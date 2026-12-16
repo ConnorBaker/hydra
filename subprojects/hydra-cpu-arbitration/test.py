@@ -59,7 +59,7 @@ def test(case):
             assert manager.call_count == 1
             manager.reset_mock()
             delay = {"slow preflight": 0.25, "expired in preflight": 0.5, "expired in poll": 0.5}.get(case)
-            if delay:
+            if delay or case == "blocked freeze":
                 clock = resources.enter_context(patch("time.monotonic", return_value=8.0))
             if case == "aged during recheck":
                 resources.enter_context(patch("time.monotonic", return_value=1.0))
@@ -100,6 +100,10 @@ def test(case):
                     result = write(handle, b, offset)
                     if b == b"1":
                         assert path.read_text() == "1"
+                        if case == "blocked freeze":
+                            # Keep the pipe open. A write past expiry must not
+                            # start another wait for the controller.
+                            clock.return_value = issued + 2.25
                         if case == "lost write":
                             raise OSError("uncertain write")
                         if case == "expired wrapper":
@@ -111,13 +115,13 @@ def test(case):
                     return result
 
                 with patch("os.pwrite", side_effect=effect), patch("os.pread", side_effect=readback):
-                    if delay:
+                    if delay or case == "blocked freeze":
                         wait = select.select
 
                         def poll(readers, writers, errors, timeout):
                             if case == "expired in poll":
                                 clock.return_value = issued + delay
-                            assert timeout == (adapter["LEASE"] - delay if calls else 0)
+                            assert timeout == (adapter["LEASE"] - delay if calls and delay else 0)
                             return wait(readers, writers, errors, timeout)
 
                         with patch("select.select", poll):
@@ -149,7 +153,8 @@ def test(case):
                 "expired in poll": "stale", "thaw retry": "deadline",
                 "lost ack": "control-error", "lost write": "write-error",
                 "expired wrapper": "deadline", "lost arbiter": "control-closed",
-                "deadline": "deadline", "replaced": "deadline", "already closed": "withdrawn",
+                "deadline": "deadline", "blocked freeze": "deadline",
+                "replaced": "deadline", "already closed": "withdrawn",
             }.get(case, "unavailable")
             assert report["reason"] == reason, report
             if reason in {"stale", "withdrawn", "unavailable"}:
@@ -169,6 +174,8 @@ def test(case):
                 assert report["release"] == "cleared"
                 if delay:
                     assert int(report["age_ms"]) == 250
+                if case == "blocked freeze":
+                    assert int(report["age_ms"]) == 0 and old.record.read_text() == old.nonce + "+"
                 assert run()["requested"] == "0"
                 assert calls == [b"1"] + [b"0"] * (3 if case == "thaw retry" else 1)
             assert path.read_text() == ("1" if case in {"foreign", "replaced", "thaw retry"} else "0")
@@ -178,7 +185,7 @@ def test(case):
             print(case, calls)
 
 
-for scenario in ("deadline", "stale", "aged during recheck", "restarted", "orphan",
+for scenario in ("deadline", "blocked freeze", "stale", "aged during recheck", "restarted", "orphan",
                  "already closed", "foreign", "expired in preflight", "expired in poll",
                  "slow preflight", "thaw retry",
                  "expired wrapper", "lost ack", "lost write", "lost arbiter", "replaced"):

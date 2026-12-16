@@ -118,6 +118,7 @@ import HydraQueueLaws.WorkerDispatch.GrpcObservation
 import HydraWorker.WorkerDispatch.Observation
 import HydraPlacementRpc.Grpc
 import HydraPlacementLaws.Visits
+import HydraPlacementLaws.Pause.Watchdog
 import HydraStore.DerivationReplica
 import HydraWorkerRpcLaws.WorkerDispatch.Grpc.Reply
 import HydraWorkerRpcLaws.Grpc.Revoke
@@ -1049,8 +1050,26 @@ One `systemctl` call reads both unit IDs. Reject duplicate or incomplete records
 
 A transient service opens the follower’s freezer control file, rechecks both targets and spends the invocation’s opportunity before attempting pause. On clear, pipe loss or timeout, it requests thaw through the same descriptor to exclude replacements. Clearing the request cannot establish resumption.
 
-:::theorem "cpu-arbitration-refinement" (parent := "worker-control-implementation") (uses := "managed-local-nix-execution, paused-resumption, paused-forecast") (tags := "open-obligation")
-*Open obligation.* Tie registration and cgroup lifetime to a grant across replacement. Establish exclusive control, one bounded pause window per invocation, independent watchdog progress and bounded thaw or disappearance. Include suspended work in recovery. Align meter intervals before attribution. Even a correct pause can delay peers through a store lock.
+:::theorem "watchdog-release-window" (parent := "worker-control-implementation") (uses := "paused-resumption, paused-forecast") (lean := "Hydra.Usage.Pause.Watchdog.Decision, Hydra.Usage.Pause.Watchdog.Accepted, Hydra.Usage.Pause.Watchdog.Accepted.unique, Hydra.Usage.Pause.Watchdog.Accepted.withdrawn, Hydra.Usage.Pause.Watchdog.Limits, Hydra.Usage.Pause.Watchdog.Window, Hydra.Usage.Pause.Watchdog.Window.stop, Hydra.Usage.Pause.Watchdog.Window.limit, Hydra.Usage.Pause.Watchdog.Window.Within, Hydra.Usage.Pause.Watchdog.Window.confirmed, Hydra.Usage.Pause.Watchdog.Window.exposure, Hydra.Usage.Pause.Watchdog.exposure, Hydra.Usage.Pause.Watchdog.Accepted.single, Hydra.Usage.Pause.Watchdog.Accepted.resume, Hydra.Usage.Pause.Watchdog.Accepted.eligible, Hydra.Usage.Pause.Watchdog.blocked_issue")
+Fix one preserved registration and a serialized history of decisions under the lease lock. Only the first spend can act. If it aborts before issuing a freeze, no extension of that history can issue one.
+
+For an attempted freeze, supply a complete trace on one monotonic clock through the final restore attempt. Bound the delay from the last check through issue and acknowledgement by `issue`. Let `stop` be the earlier of the original deadline and observable withdrawal. Allow a wakeup delay, an upper bound per restore attempt, a delay between attempts and a bound on failures. The last attempt finishes by
+
+```
+max (checked + issue) stop + wake + attempt + failures * (retry + attempt)
+```
+
+Assume every physical suspension tick follows a tick in this opportunity’s exposure within a bounded lag. At the displayed limit plus that lag, the occurrence has disappeared or regained eligibility with the hold intact, given the managed session and recovery premises of {bpref "paused-resumption"}[resumption]. With an independently aligned suspension count, the elapsed sample exceeds eligible time by at most the interval from the last check to the limit plus lag.
+:::
+
+:::proof "watchdog-release-window"
+Find the first marker write in the history. The last check precedes the deadline. At the poll, waiting at most the remaining time gives the later of poll time and `stop` as the wakeup target. Induct over retry completions and apply the single-opportunity bounds. An empty exposure permits no suspension under the response premise.
+
+The {ref "check-cpu-arbitration"}[Linux tests] distinguish request cleanup from physical response. In `subprojects/hydra-cpu-arbitration/test.py`, the clock advances 2.25 seconds inside a freeze write with the controller pipe still open. The age reported for the preceding check is zero. The next poll waits zero and cleanup clears the request. A two-second lease alone cannot bound suspension. Pipe loss can shorten the wait only once observable. The watchdog also retries failed restores with 20 ms sleeps and no fixed retry limit.
+:::
+
+:::theorem "cpu-arbitration-refinement" (parent := "worker-control-implementation") (uses := "managed-local-nix-execution, paused-resumption, paused-forecast, watchdog-release-window") (tags := "open-obligation")
+*Open obligation.* Tie registration and cgroup lifetime to a grant across replacement. Preserve one spent marker per invocation and exclusive control of its pinned freezer handle. Establish the {bpref "watchdog-release-window"}[runtime bounds], independent watchdog progress under controller failure and bounded physical thaw or disappearance. Include suspended work in recovery. Align meter intervals before attribution. Even a correct pause can delay peers through a store lock.
 :::
 
 :::definition "kubernetes-managed-builder-endpoints" (parent := "worker-control-implementation") (uses := "managed-local-nix-execution, exact-worker-launch-selection, controller-worker-dispatch") (lean := "Hydra.Agent.NixExecutionBoundary.execute, Hydra.Agent.ExecutionBoundary.Boundary.retire")
