@@ -216,6 +216,29 @@ private def token? {α : Type} [FromJson α] [ToJson α] (segment : String) : Op
   guard (toJson value == json)
   return value
 
+/-- Parse a canonical invocation number and one complete selection token. -/
+def Historical.inputKey? (project name epoch id encoded : String) : Option Jobset.InputKey := do
+  let runId ← decimal? id
+  let selection ← token? (α := Jobset.Selection) encoded
+  guard (!epoch.trimAscii.isEmpty && Jobset.validJob selection.name &&
+    Jobset.validOutput selection.output)
+  return ⟨project, name, epoch, runId, selection⟩
+
+/-- Observe declared direct inputs through one checked historical run read.
+An unavailable observation has a null payload, distinct from empty arrays. -/
+def Historical.inputs (service : Jobset.Service) (project name epoch id encoded : String) :
+    IO (Status × Json) := do
+  let some key := inputKey? project name epoch id encoded
+    | return (.badRequest, errorJson "invalid input request" (some "invalid_inputs"))
+  let .observed answer ← dispatch service (.run key.project key.name key.epoch key.id)
+    | return (.internalServerError, errorJson "gateway request failed")
+  let some (detail, _) := answer
+    | return (.notFound, errorJson "unknown run" (some "unknown_run"))
+  match detail.val.inputs key with
+  | .missing => return (.notFound, errorJson "unknown build" (some "unknown_build"))
+  | .unavailable => return (.ok, Json.mkObj [("inputs", .null)])
+  | .observed inputs => return (.ok, Json.mkObj [("inputs", toJson inputs)])
+
 private def logRequest (service : Jobset.Service) (project name epoch id encoded : String)
     (activity : Option String) : ContextAsync (Response Body.Full) := do
   let invalid := errorResponse .badRequest "invalid log request" (code := some "invalid_log")
@@ -299,6 +322,9 @@ private def route (service : Jobset.Service) (request : Request Body.Stream) :
     -- Lift directly without scheduling another task for that value.
     let (status, payload) ← EAsync.lift (Historical.read service project name epoch id)
     jsonResponse status payload
+  | #["api", "v1", "jobsets", p, n, "inputs", epoch, id, selection], .get =>
+    let (status, payload) ← EAsync.lift (Historical.inputs service p n epoch id selection)
+    jsonResponse status payload
   | #["api", "v1", "jobsets", p, n, "logs", epoch, id, selection], .get =>
     logRequest service p n epoch id selection none
   | #["api", "v1", "jobsets", p, n, "logs", epoch, id, selection, step], .get =>
@@ -311,6 +337,7 @@ private def route (service : Jobset.Service) (request : Request Body.Stream) :
   | #["api", "v1", "catalog", "page", _, _, _], _
   | #["api", "v1", "operations"], _ | #["api", "v1", "steps"], _
   | #["api", "v1", "jobsets"], _ | #["api", "v1", "jobsets", _, _], _
+  | #["api", "v1", "jobsets", _, _, "inputs", _, _, _], _
   | #["api", "v1", "jobsets", _, _, "logs", _, _, _], _
   | #["api", "v1", "jobsets", _, _, "logs", _, _, _, _], _
   | #["api", "v1", "jobsets", _, _, "runs"], _

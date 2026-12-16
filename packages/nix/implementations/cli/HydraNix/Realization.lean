@@ -27,6 +27,9 @@ public structure Bundle where
   reportedOutputs : Array (String × String)
   /-- The subset of the report selected for use. -/
   outputs : Array (String × String)
+  /-- The entry used to check this report. Its declared inputs concern
+  building the derivation, independently of any realized references. -/
+  declaration : Derivation
 
 private def storeBasename? (storeDir : System.FilePath) (path : String) : Option String := do
   let name ← (System.FilePath.mk path).fileName
@@ -48,26 +51,30 @@ private def readSingleReport (json : String) : Except String Json := do
   return report
 
 private def readOutputPaths (storeDir : System.FilePath) (document : Document)
-    (derivationPath : String) (report : Json) : Except String (Array (String × String)) := do
-  let some derivation := findDerivation? document storeDir derivationPath
-    | throw s!"{derivationPath} was absent from the derivation document for {storeDir}"
-  let outputs ← (← report.getObjVal? "outputs").getObj?
-  if outputs.isEmpty then
-    throw "expected at least one observed output"
-  outputs.toArray.mapM fun (name, value) => do
-    let some (_, declared) := derivation.outputs.find? (fun entry => entry.1 == name)
-      | throw s!"unexpected build output {name} for {derivationPath}"
-    let path ← value.getStr?
-    let some basename := storeBasename? storeDir path
-      | throw s!"build output {name} is outside {storeDir}: {path}"
-    if let some expected := declared.path? then
-      unless basename == expected do
-        throw s!"build output {name} differs from the declared path: {path}"
-    return (name, path)
+    (derivationPath : String) (report : Json) :
+    Except String ({ d : Derivation // findDerivation? document storeDir derivationPath = some d } ×
+      Array (String × String)) := do
+  match found : findDerivation? document storeDir derivationPath with
+  | none => throw s!"{derivationPath} was absent from the derivation document for {storeDir}"
+  | some derivation =>
+    let outputs ← (← report.getObjVal? "outputs").getObj?
+    if outputs.isEmpty then
+      throw "expected at least one observed output"
+    let paths ← outputs.toArray.mapM fun (name, value) => do
+      let some (_, declared) := derivation.outputs.find? (fun entry => entry.1 == name)
+        | throw s!"unexpected build output {name} for {derivationPath}"
+      let path ← value.getStr?
+      let some basename := storeBasename? storeDir path
+        | throw s!"build output {name} is outside {storeDir}: {path}"
+      if let some expected := declared.path? then
+        unless basename == expected do
+          throw s!"build output {name} differs from the declared path: {path}"
+      return (name, path)
+    return (⟨derivation, found⟩, paths)
 
 private def observeOutputs (client : Nix.Client) (storeDir : System.FilePath)
     (document : Document) (derivationPath : String) (report : Json) : Except String Bundle :=
-  (fun outputs => Bundle.mk client storeDir derivationPath outputs outputs) <$>
+  (fun checked => Bundle.mk client storeDir derivationPath checked.2 checked.2 checked.1.val) <$>
     readOutputPaths storeDir document derivationPath report
 
 private theorem observeOutputs_scope {client : Nix.Client} {storeDir : System.FilePath}
@@ -112,10 +119,11 @@ public theorem observeBuild_scope {client : Nix.Client} {storeDir : System.FileP
 
 /-- Before projecting a worker selection the usable paths are all
 the named paths in the checked build report. -/
-public theorem observeBuild_outputs {client : Nix.Client} {storeDir : System.FilePath}
+private theorem observeBuild_checked {client : Nix.Client} {storeDir : System.FilePath}
     {document : Document} {derivationPath json : String} {bundle : Bundle}
     (observed : observeBuild client storeDir document derivationPath json = .ok bundle) :
-    bundle.reportedOutputs = bundle.outputs := by
+    bundle.reportedOutputs = bundle.outputs ∧
+      findDerivation? document storeDir derivationPath = some bundle.declaration := by
   unfold observeBuild at observed
   cases read : readSingleReport json <;> rw [read] at observed
   · cases observed
@@ -128,8 +136,26 @@ public theorem observeBuild_outputs {client : Nix.Client} {storeDir : System.Fil
   · simp only [observeOutputs] at observed
     cases paths : readOutputPaths storeDir document derivationPath report <;>
       rw [paths] at observed <;> cases observed
-    rfl
+    rename_i checked
+    exact ⟨rfl, checked.1.property⟩
   · cases observed
+
+/-- Before selection all reported outputs are usable. -/
+public theorem observeBuild_outputs {client : Nix.Client} {storeDir : System.FilePath}
+    {document : Document} {derivationPath json : String} {bundle : Bundle}
+    (observed : observeBuild client storeDir document derivationPath json = .ok bundle) :
+    bundle.reportedOutputs = bundle.outputs :=
+  (observeBuild_checked observed).1
+
+/-- Each accepted report retains the entry at its original store path. -/
+public theorem observeBuild_declaration {client : Nix.Client} {storeDir : System.FilePath}
+    {document : Document} {derivationPath json : String} {bundle : Bundle}
+    (observed : observeBuild client storeDir document derivationPath json = .ok bundle) :
+    ∃ base : String, (storeDir / base).toString = derivationPath ∧ document.find? base = some bundle.declaration := by
+  have found := (observeBuild_checked observed).2
+  simp [findDerivation?, storeBasename?, Option.bind_eq_some_iff] at found
+  obtain ⟨base, ⟨_, _, path⟩, _, entry⟩ := found
+  exact ⟨base, path, entry⟩
 
 /-- Look up an output supplied by this build report. -/
 public def Bundle.output? (bundle : Bundle) (name : String) : Option String :=
@@ -145,6 +171,14 @@ public def Bundle.selectOutput? (bundle : Bundle) (name : String) : Option (Stri
 public theorem Bundle.selectOutput_report {bundle selected : Bundle} {name path : String}
     (selection : bundle.selectOutput? name = some (path, selected)) :
     selected.reportedOutputs = bundle.reportedOutputs := by
+  cases observed : bundle.output? name <;> simp [Bundle.selectOutput?, observed] at selection
+  obtain ⟨_, rfl⟩ := selection
+  rfl
+
+/-- Selecting a single output preserves its derivation's declared inputs. -/
+public theorem Bundle.selectOutput_declaration {bundle selected : Bundle} {name path : String}
+    (selection : bundle.selectOutput? name = some (path, selected)) :
+    selected.declaration = bundle.declaration := by
   cases observed : bundle.output? name <;> simp [Bundle.selectOutput?, observed] at selection
   obtain ⟨_, rfl⟩ := selection
   rfl

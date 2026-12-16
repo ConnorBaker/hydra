@@ -99,7 +99,7 @@ public theorem Config.runtime_direct {config : Config} {processes : Option Hydra
     runtime.evaluate = (config.tools.runtime processes).evaluate ∧
       match config.workers with
       | none => runtime = { config.tools.runtime processes with
-          topology := some ⟨.tool, .store, .direct⟩ } ∧ runtime.machines = pure #[] ∧ s = t
+          topology := some ⟨.tool, .store, .direct⟩, retainInputs := config.localBuildInputs } ∧ runtime.machines = pure #[] ∧ s = t
       | some workers => runtime.topology = some ⟨.tool, .pool, .reference⟩ ∧
           ∃ pool, Pool.openWith workers (pure ∘ Hydra.Scheduler.Snapshot.plan) s = .ok pool t ∧
           runtime.dispatch = pool.dispatch config.tools.nix ⟨config.tools.nixStore, config.tools.store⟩

@@ -45,6 +45,8 @@ public structure Config where
   realizationPlanner : Option Scheduler.RemotePlanner := none
   /-- Allow log reads from the explicitly trusted local store. -/
   localBuildLogs : Bool := false
+  /-- Retain declared direct inputs for local builds without a worker pool. -/
+  localBuildInputs : Bool := false
 
 public instance : FromJson Config where
   fromJson? json := do
@@ -52,6 +54,7 @@ public instance : FromJson Config where
     return {
       tools := ← json.getObjValAs? Tools "tools"
       jobsets := ← json.getObjValAs? (Array Jobset) "jobsets"
+      localBuildInputs := (← (fields.get? "localBuildInputs").mapM fromJson?).getD false
       localBuildLogs := (← (fields.get? "localBuildLogs").mapM fromJson?).getD false
       workers := ← (fields.get? "workers").mapM fromJson?
       realizationPlanner := (← (fields.get? "realizationPlanner").mapM
@@ -77,6 +80,8 @@ public structure Runtime where
   machines : BaseIO (Array Machine) := pure #[]
   /-- A custom dispatcher need not reveal its execution paths. -/
   topology : Option Topology := none
+  /-- Retain declared inputs from the trusted realization observation. -/
+  retainInputs : Bool := false
 
 /-- A successful realization observation at its configured worker. -/
 public structure Realized where
@@ -96,6 +101,41 @@ public structure ObservedRealization (admission : Admission) where
   selected : bundle.output? admission.selection.output = some result.path
   /-- Exactly one declaration, with any known literal equal to the observed path. -/
   declared : OutputPath.agrees admission.job.outputs admission.selection.output result.path = true
+
+/-- Project the checked document in the admission's own invocation. A dynamic
+requirement cannot be represented by a flat list of output names. -/
+public def ObservedRealization.inputs {a : Admission} (r : ObservedRealization a)
+    (project name epoch : String) : Option DeclaredInputs :=
+  let d := r.bundle.declaration
+  if d.inputDerivations.all (fun row => row.2.dynamicOutputs.isEmpty) then
+    some {
+      key := ⟨project, name, epoch, a.source.id, ⟨a.selection.name, a.selection.output⟩⟩
+      derivationPath := r.bundle.derivationPath
+      outputPath := r.result.path
+      sources := d.inputSources.map fun (base : String) => (r.bundle.storeDir / base).toString
+      derivations := d.inputDerivations.map fun (base, requirements) =>
+        ⟨(r.bundle.storeDir / base).toString, requirements.outputs⟩ }
+  else none
+
+/-- Successful projection preserves every source and requested output in
+this document, at the exact admitted derivation and invocation. -/
+public theorem ObservedRealization.inputs_exact {a : Admission} (r : ObservedRealization a)
+    {project name epoch : String} {inputs : DeclaredInputs}
+    (found : r.inputs project name epoch = some inputs) :
+    inputs.key = ⟨project, name, epoch, a.source.id, ⟨a.selection.name, a.selection.output⟩⟩ ∧
+    inputs.derivationPath = a.job.drvPath ∧ r.bundle.output? a.selection.output = some inputs.outputPath ∧
+    r.bundle.declaration.inputDerivations.all (fun row => row.2.dynamicOutputs.isEmpty) ∧
+    inputs.sources = r.bundle.declaration.inputSources.map
+      (fun (base : String) => (r.bundle.storeDir / base).toString) ∧
+    inputs.derivations = r.bundle.declaration.inputDerivations.map (fun (base, requirements) =>
+      ⟨(r.bundle.storeDir / base).toString, requirements.outputs⟩) := by
+  unfold ObservedRealization.inputs at found
+  dsimp only at found
+  split at found
+  · rename_i flat
+    cases found
+    exact ⟨rfl, r.derivation, r.selected, flat, rfl, rfl⟩
+  · cases found
 
 /-- In particular the original first-match lookup agrees with the path. -/
 public theorem ObservedRealization.reported {admission : Admission} (r : ObservedRealization admission) :
@@ -250,7 +290,7 @@ public def Config.runtime (config : Config) (processes : Option Iets.Processes :
   let some workers := config.workers | do
     if config.realizationPlanner.isSome || planner.isSome then
       throw (IO.userError "realizationPlanner requires a configured direct worker inventory")
-    return { runtime with topology := some ⟨.tool, .store, .direct⟩ }
+    return { runtime with topology := some ⟨.tool, .store, .direct⟩, retainInputs := config.localBuildInputs }
   if config.realizationPlanner.isSome && planner.isNone then
     throw (IO.userError "the gateway must supply its configured planner transport")
   let pool ← planner.elim (Pool.open workers) (Pool.openWith workers)
@@ -429,7 +469,7 @@ public theorem localBuild_unconfirmed_iff (selection derivationPath observation)
   | ok => simp [localBuild]
   | error failure => cases failure <;> simp [localBuild]
 
-private def LocalService.realize (service : LocalService) (index id : Nat) (selection : Selection)
+private def LocalService.realize (service : LocalService) (index id : Nat) (jobset : Jobset) (selection : Selection)
     (admission : Admission) : IO Unit := do
   let derivationPath := admission.job.drvPath
   let began ← Stamp.now
@@ -440,7 +480,10 @@ private def LocalService.realize (service : LocalService) (index id : Nat) (sele
     (some fun rows => activities.set (some rows))
   let ended ← Stamp.now
   let observed := localBuild selection derivationPath (observation.map ObservedRealization.result)
-  let result := { observed with activities := ← activities.get, timing := began.finish ended }
+  let declaredInputs := if service.runtime.retainInputs then
+    observation.toOption.bind fun r => r.inputs jobset.project jobset.name service.epoch
+    else none
+  let result := { observed with declaredInputs, activities := ← activities.get, timing := began.finish ended }
   service.updateRun index id fun run => { run with builds := run.builds.map fun build =>
     if build.selection == selection then result else build }
 
@@ -460,7 +503,7 @@ private def LocalService.evaluate (service : LocalService) (index : Nat) (jobset
         let (_, accepted) := initial.offer name answer
         for selection in selections do
           if let some admission := Scheduler.admit ⟨selection.name, selection.output⟩ accepted then
-            let task ← IO.asTask (prio := .dedicated) (service.realize index run.id selection admission)
+            let task ← IO.asTask (prio := .dedicated) (service.realize index run.id jobset selection admission)
             tasks.atomically do modify (·.push task)
   let ended ← Stamp.now
   service.updateRun index run.id fun run =>

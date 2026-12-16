@@ -58,6 +58,40 @@ public inductive Timing where
   | finished (startedAtMs finishedAtMs : Int) (elapsedMs : Option Nat)
   deriving DecidableEq, BEq, Repr
 
+/-- Exact retained build selection within one process history. -/
+public structure InputKey where
+  /-- Owning project. -/
+  project : String
+  /-- Jobset name within the project. -/
+  name : String
+  /-- Service lifetime of the retained run. -/
+  epoch : String
+  /-- Invocation within the epoch. -/
+  id : Nat
+  /-- Segmented job name and literal output name. -/
+  selection : Selection
+  deriving DecidableEq
+
+/-- A direct derivation input and its required output names. -/
+public structure InputDerivation where
+  /-- Store path of this input derivation. -/
+  path : String
+  /-- Names required from the input. -/
+  outputs : Array String
+
+/-- Declared direct build inputs, independent of runtime references. -/
+public structure DeclaredInputs where
+  /-- Exact run and selection that retained this observation. -/
+  key : InputKey
+  /-- Derivation whose document supplied these inputs. -/
+  derivationPath : String
+  /-- The checked realization of this output. -/
+  outputPath : String
+  /-- Direct source paths in the derivation document. -/
+  sources : Array String
+  /-- Direct input derivations in that same document. -/
+  derivations : Array InputDerivation
+
 /-- Work admitted for one selected output, with its observed result. -/
 public structure Build where
   /-- The admitted report name and selected output. -/
@@ -81,6 +115,8 @@ public structure Build where
   activities : Option (Array Hydra.Store.Realization.Activity) := none
   /-- The service's observation interval for this dispatch. -/
   timing : Option Timing := none
+  /-- Optional retained evidence available only through the input query. -/
+  declaredInputs : Option DeclaredInputs := none
 
 /-- Combine a scheduled decision with its selected Nix report. A literal
 beginning with a slash is shown verbatim without a store lookup. A floating
@@ -479,6 +515,34 @@ public def RunDetail.validParent (detail : RunDetail) : Bool :=
   detail.parent.all fun parent =>
     0 < parent.id && parent.id < detail.run.id &&
       parent.epoch.any fun epoch => !epoch.trimAscii.isEmpty && epoch != detail.epoch
+
+/-- A missing selection differs from a retained build without evidence.
+An observed declaration can contain no edges. -/
+public inductive InputResult where
+  /-- No matching retained build. -/
+  | missing
+  /-- A unique build exists but no supported declaration was retained. -/
+  | unavailable
+  /-- Direct build-time inputs for the selected observation. -/
+  | observed (inputs : DeclaredInputs)
+
+/-- Resolve exactly one configured and reported selection. Recheck the
+retained citation against this run, derivation and selected result. -/
+public def RunDetail.inputs (detail : RunDetail) (key : InputKey) : InputResult :=
+  if detail.project = key.project ∧ detail.name = key.name ∧ detail.epoch = key.epoch ∧
+      ¬key.epoch.trimAscii.isEmpty ∧ detail.run.id = key.id ∧
+      detail.selections.toList.filter (· == key.selection) = [key.selection] then
+    match detail.run.builds.toList.filter (·.selection == key.selection) with
+    | [build] =>
+      match build.declaredInputs with
+      | none => .unavailable
+      | some inputs =>
+        if inputs.key = key ∧ inputs.derivationPath = build.derivationPath ∧
+            (build.status == .succeeded) ∧ build.outputPath = some inputs.outputPath then
+          .observed inputs
+        else .unavailable
+    | _ => .missing
+  else .missing
 
 /-- A zero-based activity position and the subject the caller observed there. -/
 public structure LogStep where
