@@ -253,6 +253,56 @@ private theorem persists {later : List Input} (kept : log <+: later)
       · split <;> exact ih
       · split <;> simp [Function.update, Ne.symm same, ih]
 
+/-- Lookup of the same scoped trigger after this command is protected.
+Conflict retains a different submission. Only exhaustion leaves it absent. -/
+public def AtReply (cmd : Input) (answer : Reply) (found : Option (Run Request Binding)) : Prop :=
+  match answer with
+  | .accepted r => found = some r ∧ r.request = cmd.call.submission ∧ r.binding = cmd.candidate
+  | .replayed r => found = some r ∧ r.request = cmd.call.submission
+  | .conflict => ∃ r, found = some r ∧ r.request ≠ cmd.call.submission
+  | .exhausted => found = none
+
+private theorem full (space : a.last < s.next) (cmd : Input) : (register a s cmd).2 = s := by
+  have no := Nat.not_le.mpr space
+  simp [register, Service.perform, Authority.perform, registry, no]
+  split
+  · split <;> rfl
+  · rfl
+
+/-- Any applied extension of the completed operation has the same lookup
+result. In particular exhaustion cannot be reversed under this allocation,
+even by commands in other scopes. -/
+public theorem after_register {later : List Input} {cmd : Input}
+    (kept : log ++ [cmd] <+: later) :
+    AtReply cmd (register a (recover a log) cmd).1 ((recover a later).history cmd.call.address) := by
+  have next : recover a (log ++ [cmd]) = (register a (recover a log) cmd).2 := by
+    simp [recover, List.foldl_append]
+  cases h : (recover a log).history cmd.call.address with
+  | some r =>
+    have found := persists kept (run := r) (address := cmd.call.address) (a := a) (by
+      rw [next]
+      simp [register, Service.perform, Authority.perform, registry, h]
+      split <;> exact h)
+    by_cases same : r.request = cmd.call.submission <;>
+      simp [AtReply, register, Service.perform, Authority.perform, registry, h, same, found]
+  | none =>
+    by_cases space : (recover a log).next ≤ a.last
+    · let r : Run Request Binding := ⟨cmd.call.submission, cmd.candidate, ⟨(recover a log).next.toUInt64, 0⟩⟩
+      have found := persists kept (run := r) (address := cmd.call.address) (a := a) (by
+        rw [next]
+        simp [register, Service.perform, Authority.perform, registry, h, space, r])
+      simp [AtReply, register, Service.perform, Authority.perform, registry, h, space, found, r]
+    · obtain ⟨tail, rfl⟩ := kept
+      have unchanged : recover a (log ++ [cmd] ++ tail) = recover a log := by
+        induction tail using List.reverseRecOn with
+        | nil => rw [List.append_nil, next, full (Nat.lt_of_not_le space)]
+        | append_singleton tail c ih =>
+          rw [← List.append_assoc, show recover a (log ++ [cmd] ++ tail ++ [c]) =
+            (register a (recover a (log ++ [cmd] ++ tail)) c).2 by simp [recover, List.foldl_append],
+            ih, full (Nat.lt_of_not_le space)]
+      rw [unchanged]
+      simp [AtReply, register, Service.perform, Authority.perform, registry, h, space]
+
 private theorem answer {i : Invocation Input Reply} {r : Reply} {n : Nat}
     {prior tail : List (Invocation Input Reply)}
     (agrees : ConcurrentGrants.Agrees (register a) s (prior ++ i :: tail))

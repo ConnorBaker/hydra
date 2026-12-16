@@ -51,6 +51,7 @@ import HydraWeb.Jobsets.Notifications
 import HydraRegistryPostgres.JobsetRunRegistry
 import HydraRegistryPostgres.RealizationRegistration
 import HydraRegistryStorageLaws.JobsetReplay
+import HydraRegistryStorageLaws.JobsetTransfer
 import HydraAdmission.PreparedGrant
 import HydraDelivery.PublicationDispatch
 import HydraRegistryLaws.Reconcile
@@ -653,7 +654,15 @@ Give each paired read its applied prefix of the same owner order. Assume the pro
 Concurrent reads may use different cuts. Register precedence alone does not order reads. If the earlier Latest cut is protected, restricting a later authoritative page to that high cursor recovers the earlier page through modeled promotion.
 :::
 
-:::theorem "native-trigger-registry-refinement" (parent := "jobset-web-implementation") (uses := "native-registry-owner-traversal, native-registry-owner-reads, registration-order-fork") (tags := "open-obligation")
+:::theorem "native-registry-interruption" (parent := "jobset-web-implementation") (uses := "native-registry-owner-traversal, native-registry-owner-reads, reserved-registration-history, independent-registry-policy") (lean := "Hydra.Protocol.JobsetRegistration.AllocationHistory.AtReply, Hydra.Protocol.JobsetRegistration.AllocationHistory.after_register, Hydra.Controller.JobsetRunRegistry.GrpcObservation.History.Cut.transfer, Hydra.Controller.PostgresJobsetRunRegistry.Transfer.write, Hydra.Controller.PostgresJobsetRunRegistry.Transfer.read, Hydra.Controller.PostgresJobsetRunRegistry.Transfer.Fields, Hydra.Controller.PostgresJobsetRunRegistry.Transfer.initial, Hydra.Controller.PostgresJobsetRunRegistry.Transfer.Decision, Hydra.Controller.PostgresJobsetRunRegistry.Transfer.Point, Hydra.Controller.PostgresJobsetRunRegistry.Transfer.compared, Hydra.Controller.PostgresJobsetRunRegistry.Transfer.applied, Hydra.Controller.PostgresJobsetRunRegistry.Transfer.interrupted")
+Protect an owner order through a selected Register occurrence, including one whose reply was lost. A paired Lookup of that scoped trigger at a serving extension after promotion exposes the effect of this occurrence. Acceptance retains the candidate. Replay retains the original binding. Conflict leaves a row with a different submission. Exhaustion leaves the trigger absent because this assignment remains full. Each positive lookup identifies an accepting occurrence. The installed handler returns the backend result or a failure, and every observed registration receipt agrees with this position.
+
+For the assigned PostgreSQL listener, supply the actual transaction positions, the SQL result tags and the decoded invocation, submission and binding fields from the corresponding rows. The registration function checks the assignment, and the point read checks it in the read transaction. The installed actions give the required port comparisons. Attempt zero follows from the accepting occurrence. A failed read propagates its error.
+
+In `PostgresInvocationRanges.lean`, the Register callback returns unavailable after a committed acceptance. After restart, the Lookup callback exposes the original row. The fixture compares reply bodies and subsequent lookups for all four decisions on PostgreSQL and SQLite separately. It also checks a rejected authority and an interrupted read. The SQL proof covers assigned PostgreSQL. The operator must establish actual commits, protection and pairing of each network exchange. A failed operation alone cannot justify selecting a commit.
+:::
+
+:::theorem "native-trigger-registry-refinement" (parent := "jobset-web-implementation") (uses := "native-registry-owner-traversal, native-registry-owner-reads, native-registry-interruption, registration-order-fork") (tags := "open-obligation")
 *Open obligation.* Supply the actual {bpref "native-registry-owner-traversal"}[owner order] and {bpref "native-registry-owner-reads"}[read cuts] for each deployment. Establish common assignment, scope routing, serialization, fencing, protection before launch or exposure, and the applied prefix at each serving replica. Justify backend comparisons and commit selection across failures. An IO error alone leaves commitment uncertain. Match each consumed response to the actual invocation, listener and authority, including retries and delayed replies. Equal bytes can arise from different replay candidates or empty reads at different cursors. Show that outages and oversized responses cannot yield conflicting observations or false empty pages.
 :::
 

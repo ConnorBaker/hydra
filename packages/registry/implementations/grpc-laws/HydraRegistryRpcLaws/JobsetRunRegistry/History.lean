@@ -279,6 +279,58 @@ theorem retained (later : h.Cut) {before after : Hydra.AuthorityPromotion.State 
   exact Hydra.Protocol.JobsetRegistryRead.page_at_cut _ _ _ _ _ top high
     (rows_prefix a (extension.map (fun e : Event => e.call)) scope)
 
+/-- Protect one selected registration occurrence, possibly unanswered.
+After promotion the paired lookup exposes its effect, including a retained
+conflicting row or an exhausted address with no binding. This uses actual
+selection in the protected prefix, never merely a failed call. -/
+theorem transfer {prior tail : List Event} {e : Event}
+    {before after : Hydra.AuthorityPromotion.State Event} {epoch : Nat}
+    (place : h.order = prior ++ e :: tail)
+    (covered : prior ++ [e] <+: before.protectedLog)
+    (steps : Relation.ReflTransGen Hydra.AuthorityPromotion.State.Step before after)
+    (served : after.CanServe epoch cut.events)
+    (exchange : Lookup.Exchange authority e.call.call.address.1 e.call.call.address.2
+      port endpoint resolve u v s t)
+    (applied : ∀ result, port.lookup e.call.call.address.1 e.call.call.address.2 u = .ok result v →
+      result = (recover a (cut.events.map (·.call))).history e.call.call.address) :
+    let answer := (register a (recover a (prior.map (·.call))) e.call).1
+    let i := (h.site e.start).handler
+    (∀ r ∈ e.reply, answer = r.2) ∧
+    (∃ (actual : Except IO.Error Receipt) (finish : Token),
+      (i.registry.ensure e.call.call.address.1 e.call.call.address.2
+        e.call.call.submission e.call.candidate).toBaseIO i.start = ⟨actual, finish⟩ ∧
+      (actual = .ok answer ∨ ∃ err, actual = .error err) ∧
+      Grpc.registerHandler authority i.registry i.bytes i.start =
+        .ok (Grpc.registrationResponse authority e.call.call.address.1 e.call.call.address.2 actual) finish) ∧
+    ∃ found, (Grpc.client authority endpoint resolve).lookup e.call.call.address.1 e.call.call.address.2 s =
+      .ok found t ∧ AtReply e.call answer found ∧
+      ∀ run, found = some run → h.Origin cut.events e.call.call.address.1 e.call.call.address.2 run := by
+  intro answer i
+  have selected : e ∈ h.order := by rw [place]; simp
+  have compare := h.compared prior e tail place
+  refine ⟨?_, ?_, ?_⟩
+  · intro r heard
+    obtain ⟨paired, visible⟩ := h.received e (h.schedule.occurrences.1 selected) r heard
+    exact (EST.Out.ok.inj ((paired.client compare).symm.trans visible)).1
+  · obtain ⟨actual, finish, backend, handler⟩ := invoked (i := i) (h.admitted e selected)
+    refine ⟨actual, finish, backend, ?_, handler⟩
+    unfold EIO.toBaseIO at backend
+    cases action : i.registry.ensure e.call.call.address.1 e.call.call.address.2
+        e.call.call.submission e.call.candidate i.start with
+    | error err state =>
+      rw [action] at backend
+      cases backend
+      exact .inr ⟨err, rfl⟩
+    | ok result state =>
+      rw [action] at backend
+      cases backend
+      exact .inl (congrArg Except.ok (compare _ _ action).symm)
+  · obtain ⟨found, read, visible⟩ := exchange.client
+    refine ⟨found, visible, ?_, fun run hit => (cut.lookup exchange applied).2 run (hit ▸ visible)⟩
+    rw [applied _ read]
+    have kept := covered.trans (Hydra.AuthorityPromotion.State.served_prefix_of_steps steps served)
+    exact after_register (by simpa using kept.map (fun e : Event => e.call))
+
 end Cut
 
 /-- A selected occurrence sent with a checked policy cannot pass a

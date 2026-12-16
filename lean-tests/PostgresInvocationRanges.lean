@@ -1,4 +1,6 @@
 import HydraRegistryLaws.Protocol.JobsetRegistration.AllocationHistory
+import HydraRegistryRpcLaws.JobsetRunRegistry.History
+import HydraRegistryStorageLaws.JobsetTransfer
 import HydraRegistryPostgres.JobsetRunRegistry
 import HydraRegistrySQLite.JobsetRunRegistry
 
@@ -120,7 +122,50 @@ private def checkLatest (registry : ByteRegistry) (key : ByteArray) (expected : 
   let some (actual, run) ← registry.latest scope | throw (IO.userError "empty latest")
   require (actual == key && same run expected) "wrong latest run"
 
-private def compareHistory (registry : ByteRegistry) (allocation : Allocation)
+-- Check both specializations across the SQL and RPC law packages without
+-- introducing a dependency between implementations.
+section
+open Hydra.Controller.JobsetRunRegistry.GrpcObservation
+open Hydra.Controller.PostgresJobsetRunRegistry.Transfer
+open Hydra.Protocol.JobsetRegistration Hydra.Protocol.JobsetRegistration.AllocationHistory
+
+local notation "Token" => ST.Internal.Void IO.RealWorld
+example {execute : Hydra.Sql.Postgres.Transaction} {port : ByteRegistry} {pin : Assignment} {s t u : Token}
+    {cmd : Command} {prior : List Command} (opened : PostgresJobsetRunRegistry.recoverAssigned execute pin s = .ok port t)
+    (provider : ∀ answer w, execute (write pin cmd) false u = .ok answer w →
+      Decision pin prior cmd answer) :
+    Corresponds port u (registry pin.allocation (recover pin.allocation prior)) cmd :=
+  compared opened provider
+
+example {execute : Hydra.Sql.Postgres.Transaction} {port : ByteRegistry} {pin : Assignment} {s t u v x y : Token}
+    {h : History pin.binding pin.allocation} {cut : h.Cut} {scope trigger : ByteArray}
+    {endpoint resolve}
+    (opened : PostgresJobsetRunRegistry.recoverAssigned execute pin s = .ok port t)
+    (provider : ∀ answer w, execute (read pin scope trigger) true u = .ok answer w →
+      Point pin (cut.events.map (·.call)) scope trigger answer)
+    (exchange : Lookup.Exchange pin.binding scope trigger port endpoint resolve u v x y) :
+    (Grpc.client pin.binding endpoint resolve).lookup scope trigger x =
+      .ok (Hydra.Protocol.JobsetRegistryRead.observe cut.view (.lookup scope trigger)) y :=
+  (cut.lookup exchange (applied opened provider)).1
+end
+
+open private encodeCommand Grpc.Command.register from HydraRegistryRpc.JobsetRunRegistry.Grpc
+
+private def registerBody (authority : ByteArray) (cmd : Command) :=
+  encodeCommand authority cmd.call.address.1
+    (Grpc.Command.register cmd.call.address.2 cmd.call.submission cmd.candidate)
+
+-- Invoke the installed callbacks across process restart. No transport
+-- delivery is inferred from equality of the observed reply bodies.
+private def checkLookup (registry : ByteRegistry) (authority : ByteArray) (cmd : Command)
+    (expected : Option Receipt) : IO Unit := do
+  let (jobset, key) := cmd.call.address
+  let (body, status) ← GrpcObservation.Lookup.callback authority registry
+    #[GrpcObservation.Lookup.request authority jobset key]
+  let encoded ← IO.ofExcept (GrpcObservation.Lookup.response authority jobset key expected)
+  require (status.code == .ok && body == encoded) "listener lookup disagreed with the applied prefix"
+
+private def compareHistory (registry : ByteRegistry) (authority : ByteArray) (allocation : Allocation)
     (seed : Bool) (save resume : System.FilePath) : IO Unit := do
   let peer := scope.push 0
   let next := trigger.push 0
@@ -139,8 +184,9 @@ private def compareHistory (registry : ByteRegistry) (allocation : Allocation)
         let reply ← registry.ensure s t r b
         if let .accepted _ := reply then throw (IO.userError "dropped acceptance")
         return reply }
-    let .error (.userError "dropped acceptance") ← (register unreliable initial).toBaseIO
-      | throw (IO.userError "expected a dropped acceptance")
+    let (body, status) ← Grpc.registerHandler authority unreliable (registerBody authority initial)
+    require (body.isEmpty && status.code == .unavailable) "dropped acceptance became a receipt"
+    checkLookup registry authority initial (some original)
     for cmd in remaining do
       let .accepted run ← register registry cmd | throw (IO.userError "expected fresh registration")
       require ((before.history cmd.call.address).any (same run)) "wrong fresh receipt"
@@ -154,6 +200,7 @@ private def compareHistory (registry : ByteRegistry) (allocation : Allocation)
   -- Read before any retry could repair an incomplete index.
   for cmd in initial :: remaining do
     let (jobset, key) := cmd.call.address
+    checkLookup registry authority cmd (before.history (jobset, key))
     let some actual ← registry.lookup jobset key | throw (IO.userError "lost retained trigger")
     require ((before.history (jobset, key)).any (same actual)) "lookup changed the protected run"
   require (← (registry.lookup scope fresh).map Option.isNone) "invented a fresh registration"
@@ -169,11 +216,18 @@ private def compareHistory (registry : ByteRegistry) (allocation : Allocation)
     ⟨⟨(peer, fresh), request⟩, binding⟩]
   for cmd in continuation do
     let (expected, after) := AllocationHistory.register allocation model cmd
+    let call := Grpc.registerHandler authority registry
+    let (_, rejected) ← call (registerBody (authority.push 0) cmd)
+    require (rejected.code == .failedPrecondition) "wrong listener identity was admitted"
+    let (body, status) ← call (registerBody authority cmd)
+    let encoded ← IO.ofExcept (Grpc.encodeRegistration authority cmd.call.address.1 cmd.call.address.2 expected)
+    require (status.code == .ok && body == encoded) "listener reply diverged from reserved history"
+    checkLookup registry authority cmd (after.history cmd.call.address)
     match expected, ← register registry cmd with
-    | .accepted a, .accepted b | .replayed a, .replayed b =>
+    | .accepted a, .replayed b | .replayed a, .replayed b =>
       require (same a b) "changed registration receipt"
     | .exhausted, .exhausted | .conflict, .conflict => pure ()
-    | _, _ => throw (IO.userError "registration diverged from reserved history")
+    | _, _ => throw (IO.userError "retry diverged from reserved history")
     if cmd.call.address == (scope, trigger) then checkLatest registry next second
     model := after
   let some last := model.history (scope, fresh) | throw (IO.userError "missing fresh model run")
@@ -202,10 +256,15 @@ private def alternatives (seed : Bool) (psql sqlite database : String) : IO Unit
     discard (SQLiteJobsetRunRegistry.openAssigned sqlite db assigned)
   let pg ← PostgresJobsetRunRegistry.recoverAssigned execute assigned
   let localDb ← SQLiteJobsetRunRegistry.recoverAssigned sqlite db assigned
+  -- A failed backend read must not be encoded as a missing trigger.
+  let broken := { pg with lookup := fun _ _ => throw (IO.userError "interrupted lookup") }
+  let (body, status) ← GrpcObservation.Lookup.callback assigned.binding broken
+    #[GrpcObservation.Lookup.request assigned.binding scope trigger]
+  require (body.isEmpty && status.code == .unavailable) "an interrupted lookup returned absence"
   let p := database ++ ".pg-cursor"
   let s := database ++ ".sqlite-cursor"
-  compareHistory pg allocation seed p s
-  compareHistory localDb allocation seed s p
+  compareHistory pg assigned.binding allocation seed p s
+  compareHistory localDb assigned.binding allocation seed s p
   refused (PostgresJobsetRunRegistry.openAssigned execute changed) "PostgreSQL changed quota on active work"
   refused (SQLiteJobsetRunRegistry.openAssigned sqlite db changed) "SQLite changed quota on active work"
   refused (PostgresJobsetRunRegistry.openWithRange execute allocation) "PostgreSQL dropped admission policy"
