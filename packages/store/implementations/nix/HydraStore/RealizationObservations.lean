@@ -1,6 +1,7 @@
 module
 
 public import HydraNix.Realization
+public import HydraNix.Direct
 
 /-!
 Combine checked Nix build reports in one named store. The finite table
@@ -95,5 +96,44 @@ public def observeGeneratedChain (root : Bundle) (reports : List GeneratedReport
     Except String ChainObservation := do
   let initial ← (Observations.empty root.client root.storeDir).accept root
   observeChain initial root reports
+
+/-- One generated step. Keep the exact producer projection and nested report
+for replay. The terminal observation can include unrequested siblings. -/
+public structure GeneratedResult where
+  private mk ::
+  /-- The selected producer output. -/
+  producer : Bundle
+  /-- The child document and nested build report. -/
+  report : GeneratedReport
+  /-- Joint observations through the generated derivation. -/
+  chain : ChainObservation
+  /-- The requested terminal output's observed path. -/
+  path : String
+
+open Hydra.Evaluator
+
+/-- Realize a producer, query its selected output as a derivation on the
+target and build exactly one named child output through that producer.
+The client and store must support dynamic derivations. A cross-store
+producer is staged first. The generated derivation lives at the target. -/
+public def realizeGenerated (nix : System.FilePath) (origin target : Nix.Client)
+    (dir : System.FilePath) (job : Iets.Job) (name terminal : String) :
+    IO GeneratedResult := do
+  let producer ← Hydra.Agent.realizeFrom nix origin target dir job name
+  let some child := producer.output? name
+    | throw (IO.userError "missing selected producer output")
+  let selected ← IO.ofExcept (DerivationEvidence.request dir ⟨child, #[(terminal, none)]⟩ terminal)
+  let observed ← Hydra.Agent.observeDerivation nix target selected
+  let reply ← IO.Process.output {
+    cmd := nix.toString
+    args := #["--store", target.store, "--extra-experimental-features", "nix-command",
+      "build", "--no-link", "--json", "--", s!"{job.drvPath}^{name}^{terminal}"] }
+  unless reply.exitCode == 0 do
+    throw (IO.userError s!"Nix generated build exited with code {reply.exitCode}\n{reply.stderr}")
+  let report := GeneratedReport.mk name observed.document reply.stdout
+  let chain ← IO.ofExcept (observeGeneratedChain producer [report])
+  let some path := chain.terminal.output? terminal
+    | throw (IO.userError s!"missing generated output {terminal}")
+  return ⟨producer, report, chain, path⟩
 
 end Hydra.Store.Realization

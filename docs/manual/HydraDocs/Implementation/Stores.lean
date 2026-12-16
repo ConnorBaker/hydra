@@ -53,6 +53,7 @@ import HydraStoreLaws.PublicationTransfer
 import HydraNix.Realization
 import HydraStoreLaws.RealizationRefinement
 import HydraStoreLaws.RealizationRefinement.Invocation
+import HydraStoreLaws.RealizationRefinement.GeneratedInvocation
 import HydraWorkerLaws.Protocol.NamedAuthority.Staging
 import HydraStore.Retention
 import HydraStore.ArtifactTransfer
@@ -168,7 +169,17 @@ Given successful direct calls for the terminal job and a checked generated chain
 In `ManagedNixHandover.lean` a deliberately impure floating builder reads a changing file. Replace the private store and registry behind one selector between runs. The observation table accepts the first `dev` and second `out` together. It then rejects both complete build reports. The adapter check rejects the mixed pair against either report. A third report keeps the first `dev` but changes `out`. Its projection passes for `dev` alone. Combining that projection with the first `out` fails because the third report contradicts the demanded sibling.
 :::
 
-:::theorem "nix-realization-refinement" (parent := "nix-realization-backend") (uses := "nix-generated-build-identity, realization-witness, nix-realization-acceptance, nix-coordinated-demand, nix-exact-publication-selection") (tags := "open-obligation")
+:::theorem "nix-generated-invocation" (parent := "nix-realization-backend") (uses := "nix-worker-invocation, nix-generated-path-coherence, nix-realization-acceptance") (lean := "Hydra.Store.Realization.GeneratedResult, Hydra.Store.Realization.realizeGenerated, Hydra.Agent.NixInvocation.Generated, Hydra.Agent.NixInvocation.generated, Hydra.Agent.NixInvocation.Generated.nested, Hydra.Agent.NixInvocation.Generated.lookup, Hydra.Agent.NixInvocation.Generated.accepted_iff")
+For one generated step the caller supplies the producer job, its output name and one terminal name. Enable content-addressed and dynamic derivations. A successful call stages and realizes the selected producer output, queries that path as a derivation at the target and checks the terminal declaration. It then builds `producer^name^terminal` at that target. The nested report identifies the producer, its selected name and the child path. The terminal path agrees with lookup through the generated step in the joint observation table.
+
+For one evidence record with that interpretation, the selected path is admissible exactly when the record matches the input and producer and passes validity, trust and freshness checks. The child query supplies no additional admission. The producer may have finished before terminal validation fails. The provider still has to honor the executable and store selections.
+:::
+
+:::proof "nix-generated-invocation"
+Trace the producer call and both subsequent zero-status commands in order. Decode the target query, replay the one-step chain and inspect the single nested report. In `nixos-tests/IetsReports.lean`, changing just the nested producer output from `out` to `dev` leaves all paths intact and fails the check. Repeating the same terminal report also fails.
+:::
+
+:::theorem "nix-realization-refinement" (parent := "nix-realization-backend") (uses := "nix-generated-invocation, nix-generated-build-identity, realization-witness, nix-realization-acceptance, nix-coordinated-demand, nix-exact-publication-selection") (tags := "open-obligation")
 *Open obligation.* Establish provenance and admissibility of each build bundle. Justify the generated derivation lookup against the provider. Establish agreement across calls for one demand where paths remain unknown, or check them together and reject conflicts. The {bpref "nix-exact-publication-selection"}[selector] checks the chain and uses one terminal report for all requested outputs.
 
 Pair returned actions with their actual submissions. Justify the demanded origin and target throughout staging, query and build. Show that callers combining separate outputs actually apply the {bpref "nix-coordinated-demand"}[joint comparison] or provide equivalent evidence. Bind the complete demand and its terminal report to the same authorized input and store history.
