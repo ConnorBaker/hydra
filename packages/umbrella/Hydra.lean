@@ -238,7 +238,7 @@ public import HydraEvaluationLaws.IetsStats
 public import HydraIngestion.Ingestion
 public import HydraEvaluation.InputStaging
 public import HydraEvaluationApi.Journal
-public import HydraEvaluation.JournalAuthority
+public import HydraEvaluationApi.JournalAuthority
 public import HydraEvaluationSQLite.JournalAuthority
 public import HydraEvaluationLinux.ManagedIets
 public import HydraEvaluationLinux.ManagedIets.Telemetry
@@ -246,7 +246,7 @@ public import HydraEvaluation.NixEvalJobs
 public import HydraNix.Outputs
 public import HydraEvaluation.PhaseTelemetry
 public import HydraEvaluationPostgres.Journal
-public import HydraEvaluation.Prelaunch
+public import HydraEvaluationApi.Prelaunch
 public import HydraEvaluationLaws.Profiles.ManagedObservation
 public import HydraEvaluationApi.Remote
 public import HydraIngestion.ReportDelivery

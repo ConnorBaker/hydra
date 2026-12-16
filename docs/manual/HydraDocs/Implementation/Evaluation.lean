@@ -85,7 +85,7 @@ import HydraEvaluation.IetsInventory
 import HydraEvaluationLaws.IetsInventory.Agreement
 import HydraEvaluation.IetsInventoryJournal
 import HydraEvaluation.IetsInventoryLive
-import HydraEvaluation.ExecutionEvidence
+import HydraEvaluationApi.ExecutionEvidence
 import HydraEvaluation.IetsInventoryProfile
 import HydraEvaluation.IetsInventoryProfile.Binding
 import HydraEvaluation.IetsJournal
@@ -93,7 +93,7 @@ import HydraEvaluationLaws.IetsStats
 import HydraIngestion.Ingestion
 import HydraEvaluation.InputStaging
 import HydraEvaluationApi.Journal
-import HydraEvaluation.JournalAuthority
+import HydraEvaluationApi.JournalAuthority
 import HydraEvaluationSQLite.JournalAuthority
 import HydraEvaluationLinux.ManagedIets
 import HydraEvaluationLinux.ManagedIets.Detached
@@ -101,12 +101,12 @@ import HydraEvaluationLinux.ManagedIets.Observation
 import HydraEvaluationLinux.ManagedIets.Replay
 import HydraEvaluation.NixEvalJobs
 import HydraEvaluationPostgres.Journal
-import HydraEvaluation.Prelaunch
+import HydraEvaluationApi.Prelaunch
 import HydraEvaluation.Profiles
 import HydraEvaluationLaws.Profiles.Attribution
-import HydraEvaluation.Profiles.Binding
+import HydraEvaluationApi.Profiles.Binding
 import HydraEvaluationLaws.Profiles.ManagedObservation
-import HydraEvaluation.Remote
+import HydraIngestion.Remote
 import HydraEvaluationLaws.Remote.Poll
 import HydraEvaluationSQLite.Journal
 import HydraEvaluationShards.ShardPlanner

@@ -9,7 +9,7 @@ import all HydraRegistryLaws.ReportMaterialization.Runtime
 import all HydraQueue.ReportMaterialization
 import all HydraQueueLaws.NamedEvaluationMaterialization.OpenPrefix
 import all HydraEvaluation.IetsJournal.Reader
-import all HydraEvaluation.Remote
+import all HydraIngestion.Remote
 import all HydraEvaluationApi.Remote
 import all Init.System.IO
 import all Init.System.ST

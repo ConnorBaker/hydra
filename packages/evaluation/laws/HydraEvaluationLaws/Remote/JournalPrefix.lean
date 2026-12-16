@@ -1,7 +1,7 @@
 module
 
 public import HydraEvaluationLaws.Remote.PageHistory
-import all HydraEvaluation.Remote
+import all HydraIngestion.Remote
 import all HydraEvaluationApi.Remote
 import all HydraEvaluationLaws.Protocol.EvaluationPages
 import all Init.System.IO

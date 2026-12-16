@@ -1,9 +1,9 @@
 module
 
 public import HydraAuthority.GrantProposal
-public import HydraEvaluation.JournalAuthority
-public import HydraEvaluation.Profiles.Binding
-import HydraEvaluation.IetsInventoryProfile.Binding
+public import HydraEvaluationApi.JournalAuthority
+public import HydraEvaluationApi.Profiles.Binding
+import HydraNixReportApi.Partition
 
 /-! Canonical bytes for the evaluation work accepted by a grant. Check
 the original profile, attempt and any inventory partition without invoking
@@ -38,8 +38,7 @@ public structure Descriptor where
 private def Descriptor.bindingInfo (binding : ByteArray) : Except String (String × Option String) := do
   let some text := String.fromUTF8? binding
     | throw "evaluation profile binding is not UTF-8"
-  let mode ← IetsInventoryProfile.ofBinding text
-  return (text, mode.map (·.authority))
+  return (text, ← IetsInventoryProfile.boundAuthority text)
 
 private def Descriptor.build (attempt : Attempt) (authority profile : String)
     (binding : String × Option String) (operation : ByteArray) (requiresAuthority : Bool) :
@@ -75,9 +74,9 @@ private theorem Descriptor.bindingInfo_bytes {binding : ByteArray} {info : Strin
   split at ok
   case h_2 => cases ok
   rename_i text utf
-  cases parsed : IetsInventoryProfile.ofBinding text with
+  cases parsed : IetsInventoryProfile.boundAuthority text with
   | error why => rw [parsed] at ok; cases ok
-  | ok mode =>
+  | ok authority =>
     rw [parsed] at ok
     cases ok
     unfold String.fromUTF8? at utf

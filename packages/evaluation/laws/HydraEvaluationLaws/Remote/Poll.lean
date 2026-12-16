@@ -3,7 +3,7 @@ module
 public import HydraEvaluationLaws.Protocol.PagedReportDelivery
 import all HydraEvaluationLaws.Protocol.PagedReportDelivery
 import all HydraEvaluationLaws.Protocol.EvaluationPages
-import all HydraEvaluation.Remote
+import all HydraIngestion.Remote
 import all HydraEvaluationApi.Remote
 import all HydraIngestion.ReportDelivery
 import all HydraIngestion.ReportStream

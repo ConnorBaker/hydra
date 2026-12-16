@@ -2,5 +2,5 @@
 
 mkLeanLibrary {
   src = ./.;
-  meta.description = "Named job and diagnostic records shared by Nix evaluators";
+  meta.description = "Nix evaluation reports and retained journal profile checks";
 }

@@ -4,7 +4,7 @@ public import HydraEvaluationLaws.Remote.Replay
 public import HydraEvaluationLaws.Remote.Snapshot
 public import HydraAuthority.AuthorityPromotion
 import all HydraAuthority.AuthorityPromotion
-import all HydraEvaluation.Remote
+import all HydraIngestion.Remote
 
 /-! The byte journal at a protected cut. The logical entry for a seal binds
 both the count and outcome. This projection of an applied snapshot is not a

@@ -1,6 +1,6 @@
 module
 
-public import HydraEvaluation.Profiles.Binding
+public import HydraEvaluationApi.Profiles.Binding
 public import HydraEvaluation.IetsGeometry
 import Std.Net.Addr
 

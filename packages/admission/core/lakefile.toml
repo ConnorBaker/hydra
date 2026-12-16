@@ -18,12 +18,16 @@ name = "hydra-lib-completion-api"
 path = "../../completion/api"
 
 [[require]]
-name = "hydra-lib-evaluation"
-path = "../../evaluation/runtime"
+name = "hydra-lib-evaluation-api"
+path = "../../evaluation/api"
 
 [[require]]
 name = "hydra-lib-foundation"
 path = "../../foundation"
+
+[[require]]
+name = "hydra-lib-nix-report-api"
+path = "../../nix/report-api"
 
 [[require]]
 name = "hydra-lib-planning"

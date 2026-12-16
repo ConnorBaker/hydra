@@ -2,7 +2,7 @@ module
 
 public import HydraEvaluationLinux.ManagedIets
 public import HydraEvaluation.Profiles
-public import HydraEvaluation.JournalAuthority
+public import HydraEvaluationApi.JournalAuthority
 public import HydraEvaluation.DerivationPublication
 import HydraEvaluationSQLite.Journal
 

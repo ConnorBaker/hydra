@@ -3,7 +3,7 @@ module
 public import HydraEvaluationLaws.ReportRanges.JournalPull
 public import HydraEvaluationSQLite.Journal
 import all HydraEvaluationSQLite.Journal
-import all HydraEvaluation.JournalAuthority
+import all HydraEvaluationApi.JournalAuthority
 import HydraEvaluationSQLite.JournalAuthority
 import all HydraEvaluation.ReportRanges.Reader
 import all HydraEvaluationLaws.ReportRanges.History

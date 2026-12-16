@@ -8,8 +8,8 @@ public import HydraAdmission.RemoteEvaluationWork.Quiescence
 public import HydraEvaluation.ManagedIets.Descriptor
 import all HydraAdmission.RemoteEvaluationWork.Quiescence
 import all HydraRegistry.EvaluationWork
-import all HydraEvaluation.Prelaunch
-import all HydraEvaluation.IetsJournal.Terminal
+import all HydraEvaluationApi.Prelaunch
+import all HydraEvaluationApi.Terminal
 public import HydraEvaluation.IetsInventoryProfile
 import all HydraEvaluation.IetsInventoryProfile
 import all HydraEvaluation.IetsJournal.Reader
@@ -75,6 +75,7 @@ private theorem managed (profileRead : Lean.Json.parse work.profileBinding = .ok
   unfold Seal.quiescent
   simp only [profileRead]
   erw [EST.bind_of_ok _ (show IO.ofExcept (Except.ok (ε := String) profile) w = .ok profile w from rfl)]
+  unfold ManagedIets.enabled at policy
   rw [policy]
   cases outcome with
   | prelaunchRejected reason => exact (command reason rfl).elim

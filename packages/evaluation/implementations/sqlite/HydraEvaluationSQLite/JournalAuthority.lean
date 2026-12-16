@@ -1,6 +1,6 @@
 module
 
-public import HydraEvaluation.JournalAuthority
+public import HydraEvaluationApi.JournalAuthority
 
 /-! SQLite evaluator journal provisioning. An authority identifies one
 protected history across process restarts and address changes. The

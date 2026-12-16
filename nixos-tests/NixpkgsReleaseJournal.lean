@@ -2,7 +2,7 @@ import Grpc
 import HydraRegistry.StandingEvaluation
 import HydraEvaluationRpc.Grpc.Client
 import HydraEvaluation.IetsJournal
-import HydraEvaluation.Remote
+import HydraIngestion.Remote
 import HydraEvaluationSQLite.Journal
 import Lean.Data.Json
 

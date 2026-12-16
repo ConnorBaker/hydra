@@ -1,6 +1,6 @@
 module
 
-public import Lean.Data.Json
+public import HydraNixReportApi.ExecutionPolicy
 
 /-! Callers can interpret the journal's producer policy without loading
 the execution and telemetry adapters. -/
@@ -16,17 +16,12 @@ public inductive Provider where
   | nixEvalJobs
   deriving DecidableEq, BEq, FromJson, ToJson
 
-private def profileVersion := "systemd-cgroup-v2"
-
 /-- The producer opt-in is part of the exact profile's journal binding. -/
 public def profileDescriptor : Json :=
-  Json.mkObj [("managedExecution", toJson profileVersion)]
+  Json.mkObj [("managedExecution", toJson ExecutionPolicy.managedVersion)]
 
-/-- Recognize the opt-in and reject unknown versions of the same field. -/
-public def enabled (descriptor : Option Json) : Except String Bool := do
-  let some descriptor := descriptor | return false
-  let .ok requested := descriptor.getObjVal? "managedExecution" | return false
-  unless requested == toJson profileVersion do throw "unsupported managed evaluator boundary"
-  return true
+/-- Launch uses the same managed marker that settlement checks. -/
+public abbrev enabled (descriptor : Option Json) : Except String Bool :=
+  ExecutionPolicy.requiresJoin descriptor
 
 end Hydra.Evaluator.ManagedIets

@@ -1,6 +1,6 @@
 module
 
-public import HydraEvaluation.Profiles.Binding
+public import HydraEvaluationApi.Profiles.Binding
 public import HydraEvaluation.InputStaging.Artifact
 public import HydraEvaluation.ManagedIets.Descriptor
 

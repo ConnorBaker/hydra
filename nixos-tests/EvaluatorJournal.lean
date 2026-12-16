@@ -5,7 +5,7 @@ import HydraEvaluation.Capture
 import HydraEvaluationRpc.Grpc
 import HydraNix.Iets
 import HydraEvaluation.IetsJournal
-import HydraEvaluation.Remote
+import HydraIngestion.Remote
 import HydraEvaluationSQLite.Journal
 import HydraWeb.Jobsets.Durable
 

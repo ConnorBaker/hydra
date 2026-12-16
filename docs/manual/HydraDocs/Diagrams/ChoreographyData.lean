@@ -3,7 +3,7 @@ module
 import HydraWorkerRecovery.WorkerInstance
 import HydraDelivery.NamedDelivery
 import all HydraDelivery.NamedDelivery.Core
-import HydraEvaluation.Prelaunch
+import HydraEvaluationApi.Prelaunch
 public import HydraExecutionLaws.Protocol.CompletionRecovery
 public import HydraSessions.Discovery
 import HydraRegistryLaws.Protocol.EvaluationRecovery

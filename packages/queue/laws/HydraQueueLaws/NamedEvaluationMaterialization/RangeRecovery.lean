@@ -12,7 +12,7 @@ import all HydraQueueSQLite.NamedEvaluationMaterialization
 import all HydraRegistryLaws.ReportMaterialization.History
 import all HydraEvaluationLaws.Protocol.ReportMaterialization
 import all HydraEvaluationApi.Remote
-import all HydraEvaluation.Remote
+import all HydraIngestion.Remote
 import all Init.System.IO
 import all Init.System.ST
 import HydraFoundation.EST

@@ -3,7 +3,7 @@ module
 public import Batteries.Data.Except
 public import HydraRegistryRealizationApi.RealizationRegistration
 public import HydraIngestion.Ingestion
-public import HydraEvaluation.Remote
+public import HydraIngestion.Remote
 
 /-! Register durable realization requests from the first accepted positive
 binding at each name. The cursor retains the exact journal records. An

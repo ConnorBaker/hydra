@@ -18,7 +18,7 @@ open ReportRanges (World Returns)
 open PageWire
 open private readPageWith readChunk callRead readRanges readOrThrow
   PageWire.validateLimit PageWire.encodeRequest from HydraEvaluationRpc.Grpc.Client
-open private JournalAuthority.Reader.mk JournalAuthority.Box.get_wrap from HydraEvaluation.JournalAuthority
+open private JournalAuthority.Reader.mk JournalAuthority.Box.get_wrap from HydraEvaluationApi.JournalAuthority
 
 variable {endpoint : Endpoint} {deadline start limit : Nat} {attempt : Journal.Attempt}
     {authority : Option JournalAuthority.Id} {s t u v : World}
