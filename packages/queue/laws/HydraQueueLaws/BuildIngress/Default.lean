@@ -7,6 +7,7 @@ import HydraQueue.BuildIngress
 import HydraQueueLaws.BuildIngress.Grpc
 import HydraQueueLaws.BuildIngress.Served
 import HydraQueueRpc.BuildIngress
+import HydraQueueRpc.BuildIngress.Correlation
 import HydraQueueRpc.BuildIngress.Receive
 import HydraQueueRpc.BuildIngress.Wire
 import HydraTransport.Grpc
@@ -24,6 +25,7 @@ open private handle register submission query encodeReceipt decodeRequest observ
 open private submit_route observe_route from HydraQueueLaws.BuildIngress.Grpc
 open private answered reply_status Framed.dispatch from HydraQueueLaws.BuildIngress.Served
 open private headerAscii findHandler from Grpc.Server
+open private Grpc.Client.headerAscii from Grpc.Client
 
 local notation "World" => ST.Internal.Void IO.RealWorld
 variable {scope : Scope} {service : Service} {payload body : ByteArray} {a b c : World}
@@ -44,6 +46,23 @@ theorem default_start (conn : H2.ClientConn) (method auth : String) (input : Byt
       return (sid, none) : Async (UInt32 × Option Nat)) := by
   unfold Grpc.Client.startUnaryAsync
   simp only [Array.append_empty]
+  rfl
+
+open Std.Async in
+/-- The owned caller appends a single challenge to the pinned headers. -/
+theorem tagged_start (conn : H2.ClientConn) (method auth : String) (input token : ByteArray) :
+    Grpc.Client.startUnaryAsync conn "hydra.adhoc.v1.BuildIngress" method auth input
+        #[Correlation.field token] = (do
+      let body ← liftM (Grpc.Message.encodeIO input .identity)
+      let sid ← H2.Client.startRequestAsync conn
+        ((defaultHeaders auth method).push (Correlation.field token)) body true
+      return (sid, none) : Async (UInt32 × Option Nat)) := by
+  unfold Grpc.Client.startUnaryAsync
+  have key : (Grpc.Client.headerAscii (Correlation.field token)).1 = "x-hydra-ingress-call" := by
+    unfold Grpc.Client.headerAscii Correlation.field
+    dsimp only
+    decide +kernel
+  simp only [Array.append_singleton, List.forIn_toArray, List.forIn_cons, List.forIn_nil, key]
   rfl
 
 private theorem negotiated :
@@ -195,24 +214,30 @@ theorem Client.owned (client : Client) (deadline : Nat) (method : Method) (input
       let budget := limit + 65536
       let checked ← withConnectionBefore address deadline (maxReceivedWireBytes := some budget) fun conn => do
         let incarnation ← Client.allocate client
+        let challenge ← Correlation.fresh
         let (stream, _) ← (do
           let body ← liftM (Grpc.Message.encodeIO input .identity)
           let sid ← H2.Client.startRequestAsync conn
-            (defaultHeaders s!"127.0.0.1:{client.port}" method.name) body true
+            ((defaultHeaders s!"127.0.0.1:{client.port}" method.name).push (Correlation.field challenge)) body true
           return (sid, none) : Std.Async.Async (UInt32 × Option Nat))
         let response ← H2.Client.awaitResponseAsync conn stream (budget + 1)
-        finish client ⟨incarnation, stream⟩ method input limit response
+        finish client ⟨incarnation, stream⟩ method input limit challenge response
       IO.ofExcept checked) := by
-  simp only [Client.callBefore, default_start]
+  simp only [Client.callBefore, tagged_start]
 
 /-- Finishing the local call retains the response on its own stream and
 the actual unary decoder invocation at these IO boundaries. -/
-theorem finish_checked {client : Client} {handle : Handle} {method : Method} {response : H2.Response}
+theorem finish_checked {client : Client} {handle : Handle} {method : Method} {wire : H2.Response} {challenge : ByteArray}
     {got : Received client method input limit}
-    (ok : finish client handle method input limit response u = .ok (.ok got) v) :
-    got.handle = handle ∧ got.response = response ∧
-      ∃ reply, unaryResult limit response u = .ok reply v ∧
+    (ok : finish client handle method input limit challenge wire u = .ok (.ok got) v) :
+    got.handle = handle ∧ got.challenge = challenge ∧ got.wire = wire ∧
+      ∃ reply, unaryResult limit got.response u = .ok reply v ∧
         method.outcome limit input reply = some got.outcome := by
+  simp only [finish] at ok
+  split at ok
+  case isFalse => cases ok
+  rename_i hEcho
+  let response := (Correlation.accept challenge wire).get hEcho
   obtain ⟨checked, _, decoder, rest⟩ := Hydra.EST.bind_ok.mp ok
   change @MonadAttach.attach (EST IO.Error IO.RealWorld) _ _ (unaryResult limit response) u = _ at decoder
   simp only [MonadAttach.attach] at decoder
@@ -221,7 +246,7 @@ theorem finish_checked {client : Client} {handle : Handle} {method : Method} {re
     cases decoder
     dsimp only at rest
     split at rest <;> cases rest
-    exact ⟨rfl, rfl, _, ran, (Option.some_get _).symm⟩
+    exact ⟨rfl, rfl, rfl, _, ran, (Option.some_get _).symm⟩
   · cases decoder
 
 variable {client : Client}

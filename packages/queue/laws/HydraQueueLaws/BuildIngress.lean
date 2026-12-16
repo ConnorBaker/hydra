@@ -42,6 +42,20 @@ public def observed (query : Query) (reply : Query × Observation) : Prop :=
     | .keyMismatch => query.expected ≠ none
     | .registered key _ _ _ => ∀ expected, query.expected = some expected → expected = key
 
+/-- One exchange owns its attempt identity independently of the retained
+logical request. Retrying that request can allocate a different owner. -/
+public def Owned {Owner Q R : Type} (answers : Q → R → Prop)
+    (call : Owner × Q) (reply : Owner × R) : Prop :=
+  reply.1 = call.1 ∧ answers call.2 reply.2
+
+/-- Both endpoint projections finish on this reply exactly when the
+attempt agrees and the original unwrapped exchange can finish. -/
+public theorem owned_iff {Owner Q R : Type} {answers : Q → R → Prop}
+    {request : Q} {reply : R} {owner source : Owner} (old initial) :
+    Answered (Owned answers) (owner, request) old [(source, reply)] (source, reply) ↔
+      source = owner ∧ Answered answers request initial [reply] reply := by
+  simp only [answered_iff, Owned, true_and]
+
 /-- One lost attempt and a fresh attempt at exactly the same request.
 Only the second attempt has a delivered reply. -/
 public def Retried {Q R : Type} (answers : Q → R → Prop) (q : Q) (r : R) : Prop :=
