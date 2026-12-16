@@ -402,7 +402,14 @@ done
 
 On 16 December 2026 two smaller development guests exercised the four control jobs and one deliberate diagnostic per invocation. Across both orders the earlier four-worker cold trial recorded zero resident pages per tree, and the later six-worker warm trial recorded all 87,761 pages per tree. Each tree had 56,012 regular files. All eight builds reached the unpack phase and their five-path signed transfers delivered 8,165,496 compressed NAR bytes each. A warm attempt with only 3.5 GiB guest RAM stopped before the second launch. The original tree's `.mailmap` had zero resident pages despite the prior read. The warm repeat used 6.5 GiB. These controls test the residency requirement and the build path. They do not measure a complete traversal.
 
-The full earlier four-worker cold cell passed at `93062f1f` on 16 December 2026. Each sweep found zero of 87,761 pages resident per tree. Every pair agreed on 83,739 names and their job or diagnostic observations. Across providers the text differed for all 4,408 diagnostics and warning fields differed on 25 names. All four launches preceded evaluator exit. Both the CPU and peak memory readings were present throughout. Each signed import copied the same five-path closure with 8,165,496 compressed NAR bytes.
+The full earlier four-worker cold cell passed at `93062f1f` on 16 December 2026. The check was `hydraJobs.nixosTests.release-cache-earlier-4-cold.x86_64-linux`. The recorded archive can be identified by its store path and SHA-256 digest. A fresh run will produce different timings and signing keys.
+
+```
+/nix/store/150pvv3y5c403q3xyrdlp6g3ysy74lmb-vm-test-run-release-cache-earlier-4-cold/evidence.tar.gz
+5e6ca1c78c9bebf296ab4b74d77bb8895ce584463fddb799b38076173dbf5fe6
+```
+
+Each sweep found zero of 87,761 pages resident per tree. Every pair agreed on 83,739 names and their job or diagnostic observations. Across providers the text differed for all 4,408 diagnostics and warning fields differed on 25 names. All four launches preceded evaluator exit. Both the CPU and peak memory readings were present throughout. Each signed import copied the same five-path closure with 8,165,496 compressed NAR bytes.
 
 In the first pair, `nix-eval-jobs` launched the selected build at 26.599–26.722 seconds compared with 30.987–31.118 seconds for Iets. In reverse order the bounds were 37.941–38.102 and 38.658–38.836 seconds respectively, rounded outwards. Iets completed evaluation sooner in both pairs. This example distinguishes time to the first selected build from total evaluation time even with measured source residency.
 
