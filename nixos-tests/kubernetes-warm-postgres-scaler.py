@@ -104,9 +104,13 @@ def invocation(unit):
     return kube1.succeed(f"systemctl show {quote(unit)} -p InvocationID --value", timeout=timeout).strip()
 
 
-def action_count(unit, action):
+def log_count(unit, marker):
     logs = kube1.succeed(f"journalctl -u {quote(unit)} -o cat --no-pager", timeout=timeout)
-    return sum(f'"action":"{action}"' in line for line in logs.splitlines())
+    return sum(marker in line for line in logs.splitlines())
+
+
+def action_count(unit, action):
+    return log_count(unit, f'"action":"{action}"')
 
 
 def active(node):
@@ -230,11 +234,14 @@ with subtest("Preserve the Pod and hold across a fenced PostgreSQL writer handof
     assert assignment(replica, 101) == before and fleet_row(replica) == fleet
     assert directory(replica) == route_record(first, 1)
 
+    writer_error = f"hydra-scheduler: warm-pool {name}: {pg}/psql exited with status "
+    prior_errors = log_count(service, writer_error)
     kube1.succeed("systemctl stop postgresql.target postgresql.service && "
                    "systemctl mask --runtime postgresql.service", timeout=timeout)
     kube1.fail(f"{pg}/pg_isready -q -h kube1 -t 2", timeout=timeout)
     kube1.fail(shlex.join([*scaler, "--inspect"]), timeout=timeout)
     assert desired() == 1 and pods()[0]["metadata"]["uid"] == first
+    retry(lambda _: log_count(service, writer_error) > prior_errors, timeout=timeout)
     running = action_count(service, "running")
     assert admin(replica, "SELECT pg_is_in_recovery()") == "t"
     assert admin(replica, "SELECT pg_promote(true, 20)") == "t"
