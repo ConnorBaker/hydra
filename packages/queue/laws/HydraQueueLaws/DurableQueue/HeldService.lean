@@ -2,11 +2,67 @@ import Cslib.Foundations.Semantics.LTS.OmegaExecution
 import Cslib.Foundations.Data.OmegaSequence.InfOcc
 import HydraQueueLaws.NamedEvaluationConsumer.Service
 import HydraQueueLaws.NamedRealizationConsumer.Service
+import HydraQueue.DurableQueue.HeldRound
+import HydraRegistryLaws.RealizationInventory
+import HydraQueueLaws.DurableQueue.HeldDecision
+import HydraCompletionApi.GrantRecovery
+import HydraRegistryLaws.JobsetRunRegistry.HeldRevisits
+import HydraFoundation.EST
+import Init.System.ST
+import Init.System.IO
 
 /-! Service after grant. Each consumer counts its own winning revisions.
 A stalled task can prevent the next cursor advance, even when a different
 consumer continues to serve requests. A held row alone grants no permission
 to start work or complete it. -/
+
+namespace Hydra.Controller.DurableQueue.HeldRound
+
+open scoped Hydra.Controller.RealizationInventory
+variable {role : Role} {pin : Hydra.Completion.LedgerLineage}
+
+local notation "World" => ST.Internal.Void IO.RealWorld
+local notation "Handle" => Task (Except IO.Error Unit)
+
+/-- The traversal submitted this occurrence between the tasks for the
+preceding and following rows. This records the task handle, independently
+of whether the worker was contacted. -/
+def Submitted (visit : Grant role pin → IO Unit) (rows : Array (Grant role pin))
+    (row : Grant role pin) (s : World) : Prop :=
+  let spawn := fun g => (liftM (IO.asTask (prio := .dedicated) (visit g)) : IO Handle)
+  ∃ before after left task right a b c,
+    rows.toList = before ++ row :: after ∧
+    before.mapM spawn s = .ok left a ∧
+    IO.asTask (prio := .dedicated) (visit row) a = ⟨task, b⟩ ∧
+    after.mapM spawn b = .ok right c ∧
+    rows.mapM spawn s = .ok (left ++ task :: right).toArray c
+
+/-- Each grant value in a completed consideration has a matching submission, including when
+one of the visits reported an error. -/
+theorem consider_submitted
+    {visit : Grant role pin → IO Unit} {rows : Array (Grant role pin)} {s t failed}
+    (done : consider visit rows s = .ok failed t)
+    {row : Grant role pin} (member : row ∈ rows) :
+    Submitted visit rows row s := by
+  unfold consider at done
+  obtain ⟨tasks, c, launched, _⟩ := EST.bind_ok.mp done
+  obtain ⟨before, after, split⟩ := List.mem_iff_append.mp (Array.mem_toList_iff.mpr member)
+  have complete := launched
+  rw [Array.mapM_eq_mapM_toList, ← bind_pure_comp, split, List.mapM_append,
+    List.mapM_cons] at launched
+  obtain ⟨_, _, traversed, array⟩ := EST.bind_ok.mp launched
+  obtain ⟨left, a, prefixTasks, tail⟩ := EST.bind_ok.mp traversed
+  obtain ⟨_, _, rest, joined⟩ := EST.bind_ok.mp tail
+  obtain ⟨task, b, issued, suffixTasks⟩ := EST.bind_ok.mp rest
+  obtain ⟨right, _, suffixTasks, found⟩ := EST.bind_ok.mp suffixTasks
+  cases found
+  cases joined
+  cases array
+  refine ⟨before, after, left, task, right, a, b, _, split, prefixTasks, ?_, suffixTasks, complete⟩
+  cases issued
+  rfl
+
+end Hydra.Controller.DurableQueue.HeldRound
 
 namespace Hydra.Controller.HeldService
 
@@ -135,6 +191,167 @@ theorem Watch.Fair.visit (fair : w.Fair hit ts states labels)
   · exact fair.enabled n reached (waiting n reached) terminal
 
 variable {K : Type} [LinearOrder K]
+
+section Submission
+
+open DurableQueue DurableQueue.HeldRound JobsetRunRegistry.Recovery
+open Hydra.CausalAdmission.Held
+local notation "World" => ST.Internal.Void IO.RealWorld
+local notation "Ledger" => GrantRecovery.State UInt64 UInt64 String
+local notation "Steps" => Relation.ReflTransGen GrantRecovery.State.Step
+variable {role : Role} {pin : LedgerLineage}
+
+/-- One local attempt at the winning revision. Identify the source and
+visitor independently of the row sought. The role and ledger pin scope
+both the source and its visitor. -/
+structure Round (role : Role) (pin : LedgerLineage) where
+  /-- The cursor and page reader used by this call. -/
+  source : Source role pin
+  /-- The callback submitted for each grant. -/
+  visit : Grant role pin → IO Unit
+  /-- The check between joining all tasks and saving the cursor. -/
+  verify : IO Unit
+  /-- Whether the caller reports visit errors after saving. -/
+  once : Bool
+  /-- Input world of this call. -/
+  start : World
+  /-- Output world of this call. -/
+  stop : World
+
+/-- Require an actual winning comparison after the joins and verification.
+A losing caller's observation does not identify the winning page. -/
+def Round.Won (r : Round role pin) (rows : Array (Grant role pin)) : Prop :=
+  ∃ cursor token u v failed x y,
+    r.source.observe r.start = .ok cursor u ∧
+    r.source.read cursor.after u = .ok (rows, some token) v ∧
+    consider r.visit rows v = .ok failed x ∧
+    r.verify x = .ok () y ∧ cursor.advance token y = .ok true r.stop
+
+/-- The matching submission belongs to the same read, verification and
+successful cursor update. Include the result of the actual round. -/
+def Round.Submits (r : Round role pin) (rows : Array (Grant role pin))
+    (row : Grant role pin) : Prop :=
+    ∃ cursor token u v failed x y,
+      r.source.observe r.start = .ok cursor u ∧
+      r.source.read cursor.after u = .ok (rows, some token) v ∧
+      Submitted r.visit rows row v ∧ consider r.visit rows v = .ok failed x ∧
+      r.verify x = .ok () y ∧ cursor.advance token y = .ok true r.stop ∧
+      let result := HeldRound.run r.source r.visit r.verify r.once r.start
+      if failed && r.once then ∃ cause, result = .error cause r.stop else result = .ok () r.stop
+
+/-- A one-shot invocation can report a failed visit after successfully
+saving its cursor. The submission still precedes that comparison. -/
+theorem Round.Won.submitted {r : Round role pin} {rows : Array (Grant role pin)}
+    {row : Grant role pin} (won : r.Won rows) (member : row ∈ rows) : r.Submits rows row := by
+  obtain ⟨cursor, token, u, v, failed, x, y, seen, page, joined, check, saved⟩ := won
+  refine ⟨cursor, token, u, v, failed, x, y, seen, page,
+    consider_submitted joined member, joined, check, saved, ?_⟩
+  have actual := run_joined r.source r.visit r.verify r.once seen page joined
+  rw [check] at actual
+  simp only [saved] at actual
+  exact actual
+
+private theorem exact_grant {row other : Grant role pin} {ledger : Ledger}
+    (recorded : ledger.records (row.call.key, row.call.operation) =
+      some ⟨row.call.request, .granted row.assignment⟩)
+    (found : ledger.records (other.call.key, other.call.operation) =
+      some ⟨other.call.request, .granted other.assignment⟩)
+    (same : (other.call.key, other.call.operation) = (row.call.key, row.call.operation)) :
+    other = row := by
+  rw [same, recorded] at found
+  rcases row with ⟨⟨_, _, _⟩, _⟩
+  rcases other with ⟨⟨_, _, _⟩, _⟩
+  simp at same found
+  grind
+
+/-- After a protected grant, a fair winning revision eventually submits
+the complete recorded comparison and assignment. The source supplies
+ordered page positions, including the wrap from the retained suffix,
+and faithfully reads held grants from one extending ledger. No other
+role needs to advance. The assignment can have been superseded. -/
+theorem held_submission (target : Grant role pin)
+    (round : Nat → Round role pin) (pages : Nat → Array (Grant role pin))
+    (ledger : Nat → Ledger) (held : Nat → Set (Key × Authorized.Assignment))
+    (legal : Steps GrantRecovery.State.empty (ledger 0))
+    (stored : (ledger 0).records (target.call.key, target.call.operation) =
+      some ⟨target.call.request, .granted target.assignment⟩)
+    (order : ∀ j, Steps (ledger j) (ledger (j+1)))
+    (faithful : ∀ j, ∀ g ∈ pages j,
+      (ledger j).records (g.call.key, g.call.operation) =
+        some ⟨g.call.request, .granted g.assignment⟩ ∧ (g.call.key, g.assignment) ∈ held j)
+    (run : Maximal ts states labels)
+    (fair : w.Fair (fun j => target ∈ pages j) ts states labels)
+    (wins : ∀ i, Reached ts states labels (i+1) → w.pending (states i) →
+      w.next (states (i+1)) = w.next (states i) + 1 → (round i).Won (pages (w.next (states i))))
+    (anchor : Key × UInt64 → K) (unique : Function.Injective anchor)
+    (window : ts.OmegaExecution states labels → (∀ i, w.pending (states i)) →
+      ∃ start ≥ w.next (states 0), ∃ old fresh : Sweep K,
+        let key := anchor (target.call.key, target.call.operation)
+        fresh.cursor 0 < key ∧
+        (∀ m, fresh.cursor m < key → key ∈ fresh.visible m) ∧
+        (∀ n, (∀ i < n, old.rows i ≠ []) → old.rows n ≠ [] →
+          (pages (start + n)).toList.map (fun g => anchor (g.call.key, g.call.operation)) =
+            old.rows n) ∧
+        (∀ n, old.rows n = [] → (∀ i < n, old.rows i ≠ []) →
+          ∀ m, (∀ i < m, fresh.rows i ≠ []) → fresh.rows m ≠ [] →
+            n + m ≤ budget key old fresh →
+            (pages (start + (n + m))).toList.map (fun g => anchor (g.call.key, g.call.operation)) =
+              fresh.rows m) ∧
+        Keeps w.eligible (fun j => target ∈ pages j) start (budget key old fresh)) :
+    ∃ i, let j := w.next (states i)
+      Reached ts states labels (i+1) ∧
+      w.Visit (fun n => target ∈ pages n) (states i) (states (i+1)) ∧
+      (round i).Submits (pages j) target ∧
+      (target.call.key, target.assignment) ∈ held j ∧
+      Steps GrantRecovery.State.empty (ledger j) ∧
+      (ledger j).grant target.call.key target.call.operation target.call.request =
+        (.recorded (.granted target.assignment), ledger j) := by
+  have extendsLedger (j : Nat) : Steps (ledger 0) (ledger j) := by
+    induction j with
+    | zero => exact .refl
+    | succ j ih => exact ih.trans (order j)
+  have recorded (j) := GrantRecovery.State.records_survive_steps (extendsLedger j) stored
+  obtain ⟨i, reached, visit⟩ := fair.visit run fun infinite pending => by
+    obtain ⟨start, later, old, fresh, low, visible, _, returned, keeps⟩ := window infinite pending
+    obtain ⟨n, m, empty, prior, prefixPages, found, bound⟩ := held_revisit old fresh _ low visible
+    have rows := returned n empty prior m prefixPages (List.ne_nil_of_mem found) bound
+    rw [← rows] at found
+    obtain ⟨other, mem, eq⟩ := List.mem_map.mp found
+    have member := Array.mem_toList_iff.mp mem
+    have same := exact_grant (recorded _) (faithful _ other member).1 (unique eq)
+    exact ⟨start, later, _, keeps, n + m, bound, same ▸ member⟩
+  have seen := visit.2.2.2
+  exact ⟨i, reached, visit, (wins i reached visit.1 visit.2.1).submitted seen,
+    (faithful _ target seen).2, legal.trans (extendsLedger _),
+    GrantRecovery.State.replay _ _ _ _ _ (recorded _)⟩
+
+/-- A legal held comparison can be superseded before a visit. Replaying
+its successful grant through the same history never restores permission
+to resolve on the old assignment. -/
+theorem superseded_grant :
+    let key : Key := ⟨12, 3⟩
+    let first : GrantRecovery.Request UInt64 String := ⟨7, none, "old"⟩
+    let next : GrantRecovery.Request UInt64 String := ⟨8, some 0, "new"⟩
+    let initial := (GrantRecovery.State.empty : Ledger).reserve key
+    let granted := (initial.grant key 1 first).2
+    let later := (granted.grant key 2 next).2
+    Steps GrantRecovery.State.empty later ∧
+    later.records (key, 1) = some ⟨first, .granted 0⟩ ∧
+    later.pendingDispatch key = some ⟨2, 8, 1, "new"⟩ ∧
+    ∀ last, Steps later last → last.grant key 1 first = (.recorded (.granted 0), last) ∧
+      last.resolve key 7 0 .succeeded = (.stale, last) := by
+  intro key first next initial granted later
+  have old : later.records (key, 1) = some ⟨first, .granted 0⟩ := by
+    exact GrantRecovery.State.records_survive_steps
+      (.single (.grant granted key 2 next)) (by rfl)
+  refine ⟨((Relation.ReflTransGen.single (.reserve _ key)).tail
+    (.grant initial key 1 first)).tail (.grant granted key 2 next), old, ?_, ?_⟩
+  · rfl
+  · intro last steps
+    exact GrantRecovery.State.replay_superseded steps key 1 first .succeeded old
+      (newer := 1) (by rfl) (by decide)
+
+end Submission
 
 section Evaluation
 open NamedEvaluationConsumer Hydra.Evaluator
