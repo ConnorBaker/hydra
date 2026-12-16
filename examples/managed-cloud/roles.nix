@@ -1,7 +1,8 @@
 # Import the appropriate role on each private NixOS EC2 host.
 {
   hydra,
-  writer,
+  writer ? null,
+  route ? null,
   executor,
 }:
 let
@@ -16,7 +17,17 @@ let
     let
       system = pkgs.stdenv.hostPlatform.system;
       packages = hydra.packages.${system};
-      bundle = import ./package.nix { inherit pkgs writer executor; };
+      bundle = import ./package.nix {
+        inherit
+          pkgs
+          writer
+          route
+          executor
+          ;
+      };
+      inherit (bundle.profile.gateway) remote;
+      endpoint = role: "${role.host}:${toString role.port}";
+      gatewayPort = 8089;
       web = lib.getExe packages.hydra-web;
       worker = lib.getExe packages.hydra-realization-worker;
       evaluator = lib.getExe packages.hydra-evaluator-worker;
@@ -66,16 +77,16 @@ let
             hydra-cloud-evaluator = unit [
               evaluator
               "${bundle}/evaluator.json"
-              "${executor}:20060"
+              (endpoint remote.evaluator)
             ];
             hydra-cloud-worker =
               (unit [
                 worker
                 "${bundle}/worker.json"
-                "${executor}:20070"
+                (endpoint remote.realizationWorker)
               ])
               // {
-                unitConfig.ConditionPathIsDirectory = "${state}/execution";
+                unitConfig.ConditionPathIsDirectory = bundle.profile.worker.managedNix.directory;
               };
           }
         else
@@ -85,7 +96,7 @@ let
                 web
                 "${bundle}/gateway.json"
                 "3000"
-                "8089"
+                (toString gatewayPort)
               ])
               // {
                 environment.HYDRA_WEB_STATE_DIR = "${state}/web";
@@ -112,7 +123,7 @@ let
               port = 8080;
             }
           ];
-          locations = import ./ingress.nix 8089;
+          locations = import ./ingress.nix gatewayPort;
         };
       };
     };
