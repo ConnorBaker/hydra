@@ -5,6 +5,7 @@
   detachedWorker,
   port ? 50070,
   unit ? "hydra-managed-warm-stock",
+  remoteProfile ? null,
 }:
 
 let
@@ -17,12 +18,14 @@ let
   executor = lib.getExe detachedWorker;
   nix = "${pkgs.nix}/bin";
   lean = lib.getExe (leanRuntime.interpreterFor [ "lean-tests/ManagedWarmWorkerService.lean" ]);
-  profile = pkgs.writeText "managed-warm-worker-pg-service.conf" ''
+  localProfile = pkgs.writeText "managed-warm-worker-pg-service.conf" ''
     [fixture]
     host=/run/postgresql
     dbname=${database}
     user=${database}
   '';
+  profile = if remoteProfile == null then localProfile else remoteProfile;
+  postgresDependency = lib.optional (remoteProfile == null) "postgresql-setup.service";
   prepare = "${unit}-boundary";
   initialize = pkgs.writeShellScript "initialize-${unit}" ''
     if ! test -e ${directory}/execution; then
@@ -89,6 +92,28 @@ in
       sandbox-build-dir = "/build";
       substitute = false;
     };
+    systemd.services.${prepare} = {
+      serviceConfig = {
+        Type = "oneshot";
+        RemainAfterExit = true;
+        StateDirectory = unit;
+        StateDirectoryMode = "0700";
+        ExecStart = initialize;
+      };
+    };
+    systemd.services.${unit} = {
+      after = postgresDependency ++ [ "${prepare}.service" ];
+      requires = postgresDependency ++ [ "${prepare}.service" ];
+      environment.TMPDIR = directory;
+      serviceConfig = {
+        Type = "exec";
+        StateDirectory = unit;
+        StateDirectoryMode = "0700";
+        ExecStart = start;
+      };
+    };
+  }
+  // lib.optionalAttrs (remoteProfile == null) {
     services.postgresql = {
       enable = true;
       package = postgres;
@@ -103,32 +128,6 @@ in
         local ${database} ${database} trust
         local all all peer
       '';
-    };
-    systemd.services.${prepare} = {
-      serviceConfig = {
-        Type = "oneshot";
-        RemainAfterExit = true;
-        StateDirectory = unit;
-        StateDirectoryMode = "0700";
-        ExecStart = initialize;
-      };
-    };
-    systemd.services.${unit} = {
-      after = [
-        "postgresql-setup.service"
-        "${prepare}.service"
-      ];
-      requires = [
-        "postgresql-setup.service"
-        "${prepare}.service"
-      ];
-      environment.TMPDIR = directory;
-      serviceConfig = {
-        Type = "exec";
-        StateDirectory = unit;
-        StateDirectoryMode = "0700";
-        ExecStart = start;
-      };
     };
   };
 
