@@ -315,6 +315,8 @@ At `5b17fd65` the two-guest test finished its script in 76.61 seconds. It produc
 
 The same host and PostgreSQL writer serve both invocations. The fixture provisions the directory, grant and gate separately and calls the worker directly. It covers same-host supervisor replacement. Scheduler selection, replicated authority and cross-host execution recovery require separate checks.
 
+At `79a01ddea`, the two-guest `kubernetes-managed-warm-scheduled` test passed. The driver saved one trigger ID before submission to the Helm gateway. It checked replay, rejected a conflicting force choice and confirmed that an unknown token admitted no work. A separate reconciler transferred the first live report for that trigger. The scheduler sent the selected `ci.job` output to claimant 19 through the worker Service. The gateway showed the stock Nix result while the evaluator still waited at the seal. A replacement gateway Pod returned the same result for the original run before the driver released the evaluator. Direct success retained its charge until the reconciler explicitly trusted that producer. Replay preserved the receipt, one grant per ledger and one managed launch. The evaluator and worker shared a host and Nix store. One PostgreSQL writer served all three databases. The script took 104.72 seconds and cleanup finished at 105.38 seconds. The result was `/nix/store/3fafszdpphb839grrf5p7j68k4hd3pc1-vm-test-run-hydra-kubernetes-managed-warm-scheduled`.
+
 # Warming a standby before the next grant
 %%%
 tag := "warm-pressure-checks"
