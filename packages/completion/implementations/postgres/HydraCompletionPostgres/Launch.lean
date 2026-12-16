@@ -83,15 +83,17 @@ public def LaunchAuthority.externalRoute (scope : String) (identity : PromotionR
 private def scope : Postgres.RecoverableNamespace := .reservedLaunch
 private def table : String := scope.sqlName
 
--- Both providers use the same claim and settlement protocol. Only the
+-- These pools use the same claim and settlement protocol. Only the
 -- provider owning the reservation transaction can choose its namespace.
 private inductive LaunchHistory where
   | status
   | evidenced
+  | named
 
 private def LaunchHistory.table : LaunchHistory → String
   | .status => scope.sqlName
   | .evidenced => Postgres.RecoverableNamespace.reservedEvidence.sqlName
+  | .named => Postgres.RecoverableNamespace.resourceLaunch.sqlName
 
 private def schema (history : LaunchHistory) := s!"
 CREATE TABLE IF NOT EXISTS {history.table}.launches (

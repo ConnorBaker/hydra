@@ -114,6 +114,7 @@ private inductive RecoverableNamespace where
   | reservedEvaluation
   | reservedEvidence
   | resourceReserved
+  | resourceLaunch
 
 private def RecoverableNamespace.sqlName : RecoverableNamespace → String
   | .ordinary => "hydra_completion"
@@ -121,7 +122,7 @@ private def RecoverableNamespace.sqlName : RecoverableNamespace → String
   | .reservedLaunch => "hydra_reserved_launch_completion"
   | .reservedEvaluation => "hydra_reserved_evaluation"
   | .reservedEvidence => "hydra_reserved_evidenced"
-  | .resourceReserved => "hydra_resource_reserved"
+  | .resourceReserved | .resourceLaunch => "hydra_resource_reserved"
 
 private def classifyGrantReceipt (record claimant expected descriptor : String) : String := s!"CASE
   WHEN {record}.claimant IS DISTINCT FROM {claimant} THEN 'claimant-mismatch'
@@ -132,10 +133,10 @@ END"
 
 private def recoverableSchema (scope : RecoverableNamespace) : String :=
   let schemaName := scope.sqlName
-  -- Only the evidenced namespace accepts a success reference. Other
+  -- Only evidenced histories accept a success reference. Other
   -- schemas keep their original function signatures and status semantics.
   let evidence := fun (sql : String) => match scope with
-    | .reservedEvidence => sql
+    | .reservedEvidence | .resourceLaunch => sql
     | _ => ""
   s!"
 SELECT pg_advisory_xact_lock(hashtext('{schemaName}.schema'));

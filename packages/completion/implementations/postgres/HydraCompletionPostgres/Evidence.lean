@@ -32,7 +32,7 @@ public def Pool := representation.1
 
 private def Pool.adapter (pool : Pool) : Adapter := representation.2.symm pool
 
-private def resolve (execute : Transaction) (key : Key) (claimant : UInt64)
+private def resolve (table : String) (execute : Transaction) (key : Key) (claimant : UInt64)
     (assignment : Authorized.Assignment) (decision : Evidenced.Decision ByteArray) :
     IO Authorized.ResolveResult := do
   let reference ← match decision with
@@ -44,7 +44,7 @@ private def resolve (execute : Transaction) (key : Key) (claimant : UInt64)
     SELECT {table}.resolve_recoverable_request({key.request}, {key.generation}, {claimant},
       '{assignment}', '{Sql.outcomeName decision.status}', {reference})" false)
 
-private def read (execute : Transaction) (key : Key) : IO (Evidenced.Observation ByteArray) := do
+private def read (table : String) (execute : Transaction) (key : Key) : IO (Evidenced.Observation ByteArray) := do
   let answer ← execute s!"
     SELECT COALESCE((
       SELECT CASE WHEN state = 'succeeded' THEN state || ':' || encode(success_reference, 'hex')
@@ -73,8 +73,8 @@ public def Pool.store (pool : Pool) : ReservedEvidenceStore UInt64 UInt64 String
     dispatch := ReservedPostgres.dispatch scope execute
     discover := ReservedPostgres.discover scope execute
     authority := ReservedPostgres.authority table execute
-    resolve := resolve execute
-    read := read execute
+    resolve := resolve table execute
+    read := read table execute
     release := ReservedPostgres.release table execute
     held := ReservedPostgres.held table execute
   }

@@ -56,6 +56,8 @@ import HydraWorkerLaws.SupervisedExecution
 import HydraWorkerRecovery.WorkerInstance
 import HydraCompletionApi.Reserved
 import HydraCompletionPostgres.Launch
+import HydraCompletionPostgres.ResourceReserved.Launch
+import HydraCompletionPostgresLaws.ResourceReserved.Launch
 import HydraCompletionSQLite.ResourceReserved
 import HydraCompletionSQLite.History
 import HydraCompletionSql.Codec
@@ -1024,7 +1026,25 @@ Detached executors resolve the serialized provider to local SQLite or shared nam
 Initial configuration transactionally binds fixed mode or exact routing scope and external provider. Fixed and locally routed pools retain bindings and accept older detached descriptors. Changing the mode, scope or stored PostgreSQL route identity blocks reopening and detached confirmation. Use mode-aware adapters and one retained route authority per scope.
 :::
 
-:::theorem "postgres-worker-launch-refinement" (parent := "worker-control-implementation") (uses := "postgres-routed-launch-authority, fenced-route-refinement, worker-execution-refinement") (tags := "open-obligation")
+:::definition "postgres-managed-named-launch" (parent := "worker-control-implementation") (uses := "postgres-named-capacity-ledger, postgres-held-page, postgres-managed-worker-launches, postgres-evidenced-launch-authority") (lean := "Hydra.Completion.ResourceReservedPostgres.Mode, Hydra.Completion.ResourceReservedPostgres.Launch.Pool, Hydra.Completion.ResourceReservedPostgres.Launch.openWith, Hydra.Completion.ResourceReservedPostgres.Launch.Pool.store, Hydra.Completion.ResourceReservedPostgres.Launch.Pool.journal, Hydra.Completion.ResourceReservedPostgres.Launch.Pool.capacity, Hydra.Completion.ResourceReservedPostgres.Launch.Pool.winnerWhileHeld, Hydra.Completion.ResourceReservedPostgres.Launch.Pool.readLaunchable")
+This adapter places the named grant, resource charges, managed launch and evidence-bearing decision in one PostgreSQL history. First provisioning fixes ordinary or managed mode. Each operation checks the pool, ordered limits, mode and ledger identity. The {bpref "postgres-held-page"}[held reader] takes the same mode, including on empty pages.
+
+Use one protected writer with durable commits at READ COMMITTED. Restrict schema changes to the matching provider. A legacy client cannot open the tagged managed binding, but an obsolete schema installer with sufficient privileges can still add a status-only resolution function before it discovers the mismatch.
+
+Only fresh acquisition permits a new launch. A current claim read identifies a pending, held and unretired occurrence. The execution boundary must still coordinate entry and retirement. Authenticate claimants and verify success references and whole-attempt quiescence independently. Resolving a generation leaves its resource vector charged. Release requires unused retirement or retirement of a claimed occurrence with retained drain evidence.
+:::
+
+:::theorem "postgres-named-launch-replies" (parent := "worker-control-implementation") (uses := "postgres-managed-named-launch") (lean := "Hydra.Completion.ResourceReservedPostgres.Launch.same_history, Hydra.Completion.ResourceReservedPostgres.Launch.Returned, Hydra.Completion.ResourceReservedPostgres.Launch.ClaimReply, Hydra.Completion.ResourceReservedPostgres.Launch.acquired, Hydra.Completion.ResourceReservedPostgres.Launch.ReplayReply, Hydra.Completion.ResourceReservedPostgres.Launch.replay, Hydra.Completion.ResourceReservedPostgres.Launch.SettlementReply, Hydra.Completion.ResourceReservedPostgres.Launch.released")
+The managed journal and reservation store expose one ledger identity. Fresh permission requires the acquisition reply for the exact dispatch, boundary and occurrence. A successful replay sends the supplied result bytes for that generation, claimant and assignment and receives the already committed reply. A positive release reports one updated row for the specified generation and assignment.
+:::
+
+:::proof "postgres-named-launch-replies"
+Follow the actual operations through input encoding, transaction submission and reply decoding. These implications stop at the pinned transaction port. They require separate database and execution correspondence.
+
+In `NamedLaunchPostgres.lean`, lose both acquisition and success replies after commit. Restart PostgreSQL immediately. Recover the claimed occurrence, retained bytes, held page and full resource charges. Reject changed result bytes, the wrong claimant and drain evidence for a different occurrence. Release once and reuse the capacity for another generation. Retire its unused permission before a delayed claim. Exercise both opening orders and refuse status-only resolution on the managed history.
+:::
+
+:::theorem "postgres-worker-launch-refinement" (parent := "worker-control-implementation") (uses := "postgres-named-launch-replies, postgres-routed-launch-authority, fenced-route-refinement, worker-execution-refinement") (tags := "open-obligation")
 *Open obligation.* Relate grants, claims, occurrences and settlements to one authoritative PostgreSQL history. Across writer changes require a common fence, preserved applied prefix and exclusion of consumed permissions despite partial replies. Fixed-writer tests assume retained storage and trusted evidence.
 :::
 

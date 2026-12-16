@@ -25,6 +25,8 @@ public structure Window where
   minimum : UInt64
   /-- Inclusive upper request bound. -/
   maximum : UInt64
+  /-- Expected launch and completion binding. -/
+  mode : Mode := .ordinary
   deriving DecidableEq
 
 /-- The SQL position orders requests numerically, then generation and
@@ -75,7 +77,7 @@ public def Row.exact (row : Row) (w : Window) : Bool :=
   (chargeVector w.limits row.call.request.descriptor).toOption == some row.charges
 
 /-- Canonical bytes retained by the reservation pool. -/
-public def Window.binding (w : Window) := (toJson (w.pool, w.limits)).compress.toUTF8
+public def Window.binding (w : Window) := (poolBinding w.pool w.limits w.mode).toUTF8
 
 /-- A page contains only the bounded suffix and a cursor for the final row. -/
 public def checked (w : Window) (after : Option Position) (limit : Nat)
@@ -139,6 +141,7 @@ public structure Observation where
 
 /-- Decode one complete response, including the header for an empty page. -/
 public def parse (reply : String) : Except String Observation := do
+  if reply.isEmpty then throw "missing held page"
   let #[history, binding, rows] ← (← Json.parse reply).getArr? | throw "missing held page"
   let some raw := Sql.decodeBlob (← fromJson? binding) | throw "invalid pool binding"
   return ⟨← fromJson? history, raw, ← (← rows.getArr?).toList.mapM decodeRow⟩
@@ -156,16 +159,17 @@ public def query (execute : Postgres.Transaction) (w : Window)
 
 /-- Construct a window from an opened authority and its configured limits. -/
 public def window (lineage : LedgerLineage) (pool : String)
-    (limits : Array Limit) (minimum maximum : UInt64) : Window :=
-  ⟨lineage.identity, pool, limits.qsort (fun a b => a.name < b.name), minimum, maximum⟩
+    (limits : Array Limit) (minimum maximum : UInt64)
+    (mode : Mode := .ordinary) : Window :=
+  ⟨lineage.identity, pool, limits.qsort (fun a b => a.name < b.name), minimum, maximum, mode⟩
 
 /-- The pool header guards even an empty page. The supplied transaction
 must read one protected writer and the original reservation history. -/
 public def read (execute : Postgres.Transaction) (lineage : LedgerLineage)
     (pool : String) (limits : Array Limit) (minimum maximum : UInt64)
-    (after : Option Cursor) (limit : Nat) : IO (List Row × Option Cursor) := do
+    (after : Option Cursor) (limit : Nat) (mode : Mode := .ordinary) : IO (List Row × Option Cursor) := do
   unless lineage.domain == table do throw (IO.userError "expected the named reservation ledger")
-  let w := window lineage pool limits minimum maximum
+  let w := window lineage pool limits minimum maximum mode
   let observed ← query execute w after limit
   IO.ofExcept (checked w (after.map Cursor.position) limit observed.history observed.binding observed.rows)
 

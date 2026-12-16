@@ -38,7 +38,10 @@ private def charges (limits : Array Limit) (descriptor : String) : Except String
 
 -- Only a fresh namespace may acquire a new identity. Lock schema creation
 -- before deciding freshness, including across concurrent first opens.
-private def configure (execute : Postgres.Transaction) (binding : String) : IO String := do
+private def configure (execute : Postgres.Transaction) (binding : String)
+    (launch : Option String) : IO String := do
+  let managed := if launch.isSome then "TRUE" else "FALSE"
+  let history := if launch.isSome then Postgres.RecoverableNamespace.resourceLaunch else scope
   let prepare := s!"
     DO $prepare$ BEGIN
       PERFORM pg_advisory_xact_lock(hashtext('{table}.schema'));
@@ -48,6 +51,14 @@ private def configure (execute : Postgres.Transaction) (binding : String) : IO S
           to_regclass('{table}.pool') IS NULL OR
           to_regclass('{table}.slot_grants') IS NULL) THEN
         RAISE EXCEPTION 'incomplete PostgreSQL named reservation history';
+      END IF;
+      IF to_regnamespace('{table}') IS NOT NULL THEN
+        IF NOT EXISTS (SELECT FROM {table}.pool WHERE singleton AND binding = {binding})
+           OR (to_regclass('{table}.launches') IS NOT NULL) <> {managed}
+           OR EXISTS (SELECT FROM pg_attribute WHERE attrelid = '{table}.recoverable_requests'::regclass
+                AND attname = 'success_reference' AND NOT attisdropped) <> {managed} THEN
+          RAISE EXCEPTION 'PostgreSQL named pool, limits or launch mode changed';
+        END IF;
       END IF;
       PERFORM set_config('hydra.fresh_pool', (to_regnamespace('{table}') IS NULL)::text, true);
     END $prepare$;"
@@ -73,8 +84,9 @@ private def configure (execute : Postgres.Transaction) (binding : String) : IO S
           DEFERRABLE INITIALLY DEFERRED;
       END IF;
     END $install$;
+    {launch.getD ""}
     SELECT encode(uuid_send(lineage), 'hex') FROM {table}.pool WHERE singleton AND binding = {binding}"
-  let id ← execute (prepare ++ Postgres.recoverableSchema scope ++ install) false
+  let id ← execute (prepare ++ Postgres.recoverableSchema history ++ install) false
   unless id.length == 32 && (Sql.decodeBlob id).isSome do
     throw (IO.userError "PostgreSQL named reservation pool or limits changed")
   return id
@@ -161,6 +173,41 @@ private def winnerWhileHeld (execute : Postgres.Transaction) (limits : Array Lim
         AND h.descriptor = decode('{descriptor}', 'hex') AND s.held AND s.charges = {demand}
     ), 'none')" true)
 
+/-- The immutable launch and completion mode of a PostgreSQL named pool. -/
+public inductive Mode where
+  /-- Status-only decisions with caller-authorized settlement. -/
+  | ordinary
+  /-- Evidence-bearing decisions with managed launch and settlement. -/
+  | managed
+  deriving DecidableEq
+
+-- Preserve the original byte representation for ordinary pools.
+private def poolBinding (pool : String) (limits : Array Limit) : Mode → String
+  | .managed => (Lean.toJson ("managed", pool, limits)).compress
+  | .ordinary => (Lean.toJson (pool, limits)).compress
+
+-- A managed history must start with both the evidence column and the
+-- launch journal. A client cannot add them to a status-only pool.
+private def provision (transaction : Postgres.Transaction) (pool : String) (limits : Array Limit)
+    (launch : Option String) : IO (Array Limit × LedgerLineage × Postgres.Transaction) := do
+  let names := limits.toList.map (·.name)
+  unless !pool.trimAscii.isEmpty && names.eraseDups.length == names.length &&
+      limits.all (fun l => !l.name.trimAscii.isEmpty && l.maximum ≤ maximum) do
+    throw (IO.userError "configure distinct named resources and signed 64-bit limits")
+  let limits := limits.qsort (fun a b => a.name < b.name)
+  let binding := bytes (poolBinding pool limits (if launch.isSome then .managed else .ordinary))
+  let id ← configure transaction binding launch
+  let execute : Postgres.Transaction := fun sql _ => transaction s!"
+    DO $pin$ BEGIN
+      IF NOT EXISTS (SELECT FROM {table}.pool WHERE singleton AND binding = {binding}
+          AND (to_regclass('{table}.launches') IS NOT NULL) = {if launch.isSome then "TRUE" else "FALSE"}
+          AND uuid_send(lineage) = decode('{id}', 'hex')) THEN
+        RAISE EXCEPTION 'PostgreSQL named reservation history changed';
+      END IF;
+    END $pin$;
+    {sql}" false
+  return (limits, ⟨table, id, discard (execute "SELECT 1" true)⟩, execute)
+
 /-- Open an immutable named pool. The transaction port must provide one
 protected writable history, trusted schema and READ COMMITTED transactions
 acknowledged only after durable commit. The caller authenticates claimants
@@ -168,23 +215,9 @@ and settlement. Quantities must fit signed 64-bit integers. Each grant
 descriptor occupies at most 16384 UTF-8 bytes. -/
 public def openWith (transaction : Postgres.Transaction) (pool : String) (limits : Array Limit) :
     IO ResourceReservation.Store := do
-  let names := limits.toList.map (·.name)
-  unless !pool.trimAscii.isEmpty && names.eraseDups.length == names.length &&
-      limits.all (fun l => !l.name.trimAscii.isEmpty && l.maximum ≤ maximum) do
-    throw (IO.userError "configure distinct named resources and signed 64-bit limits")
-  let limits := limits.qsort (fun a b => a.name < b.name)
-  let binding := bytes (Lean.toJson (pool, limits)).compress
-  let id ← configure transaction binding
-  let execute : Postgres.Transaction := fun sql _ => transaction s!"
-    DO $pin$ BEGIN
-      IF NOT EXISTS (SELECT FROM {table}.pool WHERE singleton AND binding = {binding}
-          AND uuid_send(lineage) = decode('{id}', 'hex')) THEN
-        RAISE EXCEPTION 'PostgreSQL named reservation history changed';
-      END IF;
-    END $pin$;
-    {sql}" false
+  let (limits, lineage, execute) ← provision transaction pool limits none
   return ⟨{
-    lineage := some ⟨table, id, discard (execute "SELECT 1" true)⟩
+    lineage := some lineage
     reserve := Postgres.reserveRecoverable scope execute
     grant := grant execute limits
     lookupGrantReceipt := ReservedPostgres.lookupGrantReceipt table execute

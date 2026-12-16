@@ -47,14 +47,14 @@ public theorem query_scope {tx : Postgres.Transaction} {w : Window} {cursor : Op
 
 /-- Connect a live read to the single checked reader invocation. -/
 public theorem read_ok {tx : Postgres.Transaction} {pin : LedgerLineage}
-    {pool : String} {limits : Array ResourceReservation.Limit} {lo hi : UInt64}
+    {pool : String} {limits : Array ResourceReservation.Limit} {lo hi : UInt64} {mode : Mode}
     {after : Option Cursor} {n : Nat} {s t : Token} {rows : List Row} {next : Option Cursor}
-    (ok : read tx pin pool limits lo hi after n s = .ok (rows, next) t) :
-    let w := window pin pool limits lo hi
+    (ok : read tx pin pool limits lo hi after n mode s = .ok (rows, next) t) :
+    let w := window pin pool limits lo hi mode
     query tx w after n s = .ok ⟨w.history, w.binding, rows⟩ t ∧
       rows.length ≤ n ∧ (∀ r ∈ rows, w.contains (after.map Cursor.position) r ∧ r.exact w) ∧
       next = rows.getLast?.map fun r => ⟨w, r.position⟩ := by
-  let w := window pin pool limits lo hi
+  let w := window pin pool limits lo hi mode
   unfold read at ok
   split at ok
   · change ((query tx w after n) >>= fun obs =>
@@ -136,15 +136,15 @@ public def Reflects (tx : Postgres.Transaction) (w : Window) (after : Option Cur
 combined prefix. Changing holds can invalidate a common snapshot.
 Independent statement snapshots alone do not imply both prefix equations. -/
 public theorem pages {tx : Postgres.Transaction} {pin : LedgerLineage} {pool : String}
-    {limits : Array ResourceReservation.Limit} {lo hi : UInt64} {n m : Nat} {s t u v : Token}
+    {limits : Array ResourceReservation.Limit} {lo hi : UInt64} {mode : Mode} {n m : Nat} {s t u v : Token}
     {rows rest : List Row} {cursor : Cursor} {next : Option Cursor}
     {held : Row → Bool} {grants : List Row}
     (ordered : Ordered grants)
-    (first : read tx pin pool limits lo hi none n s = .ok (rows, some cursor) t)
-    (second : read tx pin pool limits lo hi (some cursor) m u = .ok (rest, next) v)
-    (prefix₁ : Reflects tx (window pin pool limits lo hi) none n s t held grants)
-    (prefix₂ : Reflects tx (window pin pool limits lo hi) (some cursor) m u v held grants) :
-    rows ++ rest = (inventory (window pin pool limits lo hi) held grants).take (n + m) := by
+    (first : read tx pin pool limits lo hi none n mode s = .ok (rows, some cursor) t)
+    (second : read tx pin pool limits lo hi (some cursor) m mode u = .ok (rest, next) v)
+    (prefix₁ : Reflects tx (window pin pool limits lo hi mode) none n s t held grants)
+    (prefix₂ : Reflects tx (window pin pool limits lo hi mode) (some cursor) m u v held grants) :
+    rows ++ rest = (inventory (window pin pool limits lo hi mode) held grants).take (n + m) := by
   obtain ⟨observed, _, _, saved⟩ := read_ok first
   have left := prefix₁ _ observed
   have right := prefix₂ _ (read_ok second).1
