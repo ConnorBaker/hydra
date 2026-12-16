@@ -97,7 +97,46 @@ nix build --no-link -L --impure --expr 'import ./examples/nixos-ha/routed/test.n
 Set `redundantBrowser = true;` beside `hydra` to exercise both frontends.
 Alternatively, set `headless = true;` to exercise a separate controller.
 The example depends on the fixture's private network and trusted database
-clients. All variants retain the evaluator, worker, journal and store.
+clients. These variants retain the evaluator, worker, journal and store.
+
+## Replace the combined host after settlement
+
+Set both `redundantBrowser = true;` and `replaceExecution = true;` in the
+test expression above. This variant adds two guests after the preferred
+frontend and original route primary have gone offline. It runs at most seven
+guests concurrently. The data primary has returned with its stale gate closed.
+
+The original gateway uses a separate address, `192.168.1.201`, on its own
+host for the evaluator and worker. All three jobset profiles are bound before
+the first trigger. Once both original builds have joined and the grants have
+settled, the test stops the gateways, evaluator and worker. The driver
+retains a cold copy of the evaluator journal, managed execution directory,
+inputs, derivations and outputs. It also saves the original browser request
+bytes, native receipts, route history and nine tables covering registration,
+realization and evaluation. It powers off the combined host, checks loss of
+the gateway listener and keeps that host off.
+
+* `execution` restores the journal and execution directory at the same paths.
+  It verifies their checksums and imports the Nix paths into a separate
+  writable store. It takes the execution address and starts the evaluator and
+  worker with their original configurations.
+* `successor` takes the original gateway and client address. It starts the
+  gateway without the local execution state. Through the surviving browser
+  frontend it retries both saved forms and checks both completed builds.
+  Each native replay must return the saved receipt. Both histories must
+  remain unchanged.
+* A new form for `fixed-writer/fresh` must produce a third run and a
+  previously absent result. The test requires exactly one new evaluator
+  launch and one new Nix build, the same execution boundary, released
+  capacity, whole-action quiescence and the original rows intact. All three
+  outputs must verify in the replacement store.
+
+This is a controlled cold transfer after settlement. The test driver
+provides protected storage and exclusive power control. The gateway and
+execution services restart on different hosts, while evaluation and
+realization still share a store. The fixture does not cover losing an
+in-flight executor, losing the saved journal, independently failing the
+evaluator and builder, or publication to an external receiving store.
 
 ## Separate reconciliation and execution
 
@@ -131,7 +170,7 @@ the execution guest's tracing wrapper to record capacity decisions.
 This is an orchestrated restart on the surviving execution guest. The test
 does not elect a controller or combine its loss with browser host loss.
 
-Execution host loss, automatic fencing of an unreachable writer, rebuilding
+Unexpected execution host loss, automatic fencing of an unreachable writer, rebuilding
 redundancy and retained delivery to another store remain separate obligations.
 
 ## Run the route authority on a NixOS pair
@@ -232,3 +271,21 @@ recovers the exact promotion receipt, replays the browser request and
 finishes fresh work. Later the old **data** writer returns with PostgreSQL
 reachable but the stale Hydra epoch denied. These checks rely on operator
 fencing and say nothing about automatic election during a partition.
+
+## Partition boundary
+
+The NixOS promotion unit consumes an operator attestation. Its local
+PostgreSQL checks cannot determine whether an unreachable primary can
+still serve other clients. Automating that unit on a timeout would permit
+two writers if the old host merely lost contact with the standby.
+
+An automatic controller would need an independent authority to reserve a
+single successor for the scope and durably exclude the old writer across
+reboots. It would need a protected cutoff covering every acknowledged
+operation, available even when the old host cannot report its final WAL
+position. Bind both the exclusion and the cutoff to the same cluster,
+timeline, writer epoch and promotion operation. Keep decisions unavailable
+until exclusion is confirmed and the candidate has replayed that prefix.
+Publish the new route once and recover the same receipt on retry. The route
+authority itself needs equivalent protection. Neither a floating address nor
+a synchronous standby alone supplies these guarantees.

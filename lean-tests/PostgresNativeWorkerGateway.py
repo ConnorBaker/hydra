@@ -315,7 +315,7 @@ def execution_snapshot(query):
     return rows
 
 
-def check_held(rows, invocation, profile, trigger=TRIGGER):
+def check_execution(rows, invocation, profile, trigger, *, settled=False):
     run, intent, request, grant, slot, launch = rows
     assert bytes.fromhex(run["trigger_id"][2:]).decode() == trigger["triggerId"]
     assert run["invocation"] == intent["invocation"] == int(invocation)
@@ -327,11 +327,19 @@ def check_held(rows, invocation, profile, trigger=TRIGGER):
     assert all(row["request_id"] == intent["request_id"] and row["generation"] == 0 for row in rows[2:])
     assert request["winning_operation"] == grant["operation"] == slot["operation"]
     assert grant["assignment"] == launch["assignment"]
-    assert request["state"] == "pending" and slot["held"]
-    assert launch["state"] == "claimed" and launch["quiet_evidence"] is None
+    if settled:
+        assert request["state"] == "succeeded" and not slot["held"]
+        assert launch["state"] == "retired-claimed" and launch["quiet_evidence"] == "\\x" + b"whole-action-joined".hex()
+    else:
+        assert request["state"] == "pending" and slot["held"]
+        assert launch["state"] == "claimed" and launch["quiet_evidence"] is None
     occurrence = "-".join(str(grant[key]) for key in ("request_id", "generation", "assignment"))
     assert bytes.fromhex(launch["occurrence"][2:]).decode() == occurrence
     return occurrence
+
+
+def check_held(rows, invocation, profile, trigger=TRIGGER):
+    return check_execution(rows, invocation, profile, trigger)
 
 
 def settled_execution(held):
@@ -600,13 +608,16 @@ def run(work, gateway, evaluator, worker, iets, psql, sqlite, nix, nix_store,
     routed_headless = os.getenv("HYDRA_FIXTURE_ROUTED_HEADLESS_HOST")
     if routed_headless:
         assert browser and not headless and promotion
+    replacement_ip = os.getenv("HYDRA_FIXTURE_EXECUTION_IP")
+    if replacement_ip:
+        assert browser and not headless and not routed_headless
     execution_host = headless or routed_headless
     scheduler = os.getenv("HYDRA_FIXTURE_SCHEDULER")
     if scheduler:
         assert headless
     if headless:
         assert not promotion
-    if execution_host:
+    if execution_host or replacement_ip:
         worker_port, evaluator_port = 20070, 20060
     routed = RoutedPostgres(work, psql, sqlite, service_file, promotion, cut == "external-route-authority") if promotion else None
     detached = DetachedReadGate(work, bash, systemd_run, sqlite) if cut == "before-detached-read" else None
@@ -660,7 +671,7 @@ def run(work, gateway, evaluator, worker, iets, psql, sqlite, nix, nix_store,
         dependency = 'dependency = builtins.toFile "fixture-input" "dependency bytes";'
         builder += 'printf "%s" "$dependency" >> "$out"\n'
 
-    def prepare(source, key, name):
+    def prepare(source, key, name, script=builder):
         source.write_text(f"""
           {{ job = derivation {{
             name = {json.dumps(name)};
@@ -669,7 +680,7 @@ def run(work, gateway, evaluator, worker, iets, psql, sqlite, nix, nix_store,
             coreutils = builtins.storePath {json.dumps(coreutils)};
             {dependency}
             allowSubstitutes = false;
-            args = [ "-c" {json.dumps(builder)} ];
+            args = [ "-c" {json.dumps(script)} ];
           }}; }}
         """)
         drv = checked([Path(nix).with_name("nix-instantiate"), "--store", "local", "--attr", "job", source],
@@ -690,6 +701,12 @@ def run(work, gateway, evaluator, worker, iets, psql, sqlite, nix, nix_store,
         other_output = profiles[1]["outputPath"]
         assert output != other_output
 
+    if replacement_ip:
+        # The gateway binds every authorized worker profile before first use.
+        fresh = work / "fresh.nix"
+        profiles.append(prepare(fresh, "fresh-build", "hydra-replacement-output",
+                                'echo "built after replacement" > "$out"'))
+
     roots = work / "evaluation-roots"
     roots.mkdir()
     # Iets delegates instantiation to the guest daemon. The managed worker
@@ -701,6 +718,8 @@ def run(work, gateway, evaluator, worker, iets, psql, sqlite, nix, nix_store,
     sources = [{"key": "source", "source": str(source), "evaluationArgs": evaluation_args}]
     if compete:
         sources.append({"key": "other", "source": str(other), "evaluationArgs": evaluation_args})
+    if replacement_ip:
+        sources.append({"key": "fresh", "source": str(fresh), "evaluationArgs": evaluation_args})
     evaluator_config = json_file(work / "evaluator.json", {
         "iets": producer, "sqlite": sqlite, "journal": str(work / "reports.sqlite"),
         "profiles": sources,
@@ -734,6 +753,11 @@ def run(work, gateway, evaluator, worker, iets, psql, sqlite, nix, nix_store,
         web["jobsets"].append(web["jobsets"][0] | {"name": "other", "source": str(other)})
         web["remote"]["profiles"].append({"project": PROJECT, "jobset": "other", "profile": "other"})
         web["remote"]["registry"]["executable"] = capacity.trace_client(work, bash, psql)
+    if replacement_ip:
+        web["jobsets"].append(web["jobsets"][0] | {"name": "fresh", "source": str(fresh)})
+        web["remote"]["profiles"].append({"project": PROJECT, "jobset": "fresh", "profile": "fresh"})
+        for key in ("evaluator", "realizationWorker"):
+            web["remote"][key]["host"] = replacement_ip
     if evaluation_quota:
         web["remote"]["evaluationAdmission"] = {"pool": "gateway-evaluation", "slots": 1}
     if execution_host:
@@ -799,7 +823,7 @@ def run(work, gateway, evaluator, worker, iets, psql, sqlite, nix, nix_store,
         def gateway_at(port, label):
             return start(gateway, gateway_config, port, port, label)
 
-        bind = "0.0.0.0" if execution_host and not EVIDENCED else "127.0.0.1"
+        bind = "0.0.0.0" if (execution_host or replacement_ip) and not EVIDENCED else "127.0.0.1"
         start(evaluator, evaluator_config, f"{bind}:{evaluator_port}", evaluator_port, "evaluator")
         managed_worker = start(worker, worker_config, f"{bind}:{worker_port}", worker_port, "worker")
         if EVIDENCED:
@@ -1286,6 +1310,9 @@ def run(work, gateway, evaluator, worker, iets, psql, sqlite, nix, nix_store,
                     if routed_headless:
                         assert replacement.poll() is None
                         (work / "replacement-settled").touch()
+        if replacement_ip:
+            from Replacement import save
+            save(work, query, routed.route_history(), completed, (form, other_form), (replay, repeated))
         if detached:
             assert query(claim_query) == original_claim, "settlement changed the original claim"
 

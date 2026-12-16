@@ -12,8 +12,10 @@
   browserServer ? null,
   redundantBrowser ? false,
   managedRoute ? false,
+  replaceExecution ? false,
 }:
 
+assert !replaceExecution || redundantBrowser;
 assert !managedRoute || (browserServer != null && !headless && !redundantBrowser);
 assert !redundantBrowser || browserServer != null;
 assert browserServer == null || (externalRoute && !evidenced);
@@ -70,8 +72,11 @@ let
       promoter = nodes.machine.networking.primaryIPAddress;
       readers = [ nodes.machine.networking.primaryIPAddress ];
     };
+  executionIP = "192.168.1.201";
   name =
-    if managedRoute then
+    if replaceExecution then
+      "hydra-nixos-ha-routed-execution"
+    else if managedRoute then
       "hydra-nixos-ha-route-authority"
     else if routedController then
       "hydra-nixos-ha-routed-headless"
@@ -99,6 +104,46 @@ let
       "hydra-postgres-routed-worker-gateway"
     else
       "hydra-postgres-native-worker-gateway";
+  executionNode = memorySize: {
+    virtualisation = {
+      inherit memorySize;
+      writableStore = true;
+      additionalPaths = [
+        pkgs.bash
+        pkgs.coreutils
+      ];
+    };
+    boot.kernel.sysctl."vm.overcommit_memory" = 1;
+    nix.package = pkgs.nix;
+    nix.distributedBuilds = false;
+    nix.settings = {
+      experimental-features = [ "nix-command" ];
+      sandbox = true;
+      sandbox-build-dir = "/build";
+      substitute = false;
+    };
+  };
+  gatewayProxy = { nodes, ... }: {
+    # Keep the Lean listener private. Only web guests can reach its forwarded port.
+    networking.firewall.interfaces.eth1.allowedTCPPorts = lib.mkIf browser [ 18094 ];
+    services.haproxy = lib.mkIf browser {
+      enable = true;
+      config = ''
+        defaults
+          mode http
+          timeout connect 2s
+          timeout client 30s
+          timeout server 30s
+          retries 0
+        frontend jobsets
+          bind :18094
+          http-request deny unless { src ${frontendHosts nodes} }
+          default_backend lean
+        backend lean
+          server local 127.0.0.1:18093
+      '';
+    };
+  };
   state = "/run/${name}";
   database = "hydra_gateway_fixture";
   replicator = "hydra_gateway_replication";
@@ -161,6 +206,19 @@ let
         };
       in
       "${files}/PostgresNativeWorkerGateway.py";
+  browserFiles =
+    if replaceExecution then
+      lib.fileset.toSource {
+        root = ../examples/nixos-ha/routed;
+        fileset = lib.fileset.unions [
+          ../examples/nixos-ha/routed/RoutedBrowser.py
+          ../examples/nixos-ha/routed/Replacement.py
+        ];
+      }
+    else
+      pkgs.writeTextDir "RoutedBrowser.py" (
+        builtins.readFile ../examples/nixos-ha/routed/RoutedBrowser.py
+      );
   python =
     if evidenced then
       pkgs.python3.withPackages (p: [
@@ -225,42 +283,10 @@ in
 
   nodes = {
     machine = { nodes, ... }: {
-      virtualisation = {
-        memorySize = 3072;
-        writableStore = true;
-        additionalPaths = [
-          pkgs.bash
-          pkgs.coreutils
-        ];
-      };
-      boot.kernel.sysctl."vm.overcommit_memory" = 1;
-      nix.package = pkgs.nix;
-      nix.distributedBuilds = false;
-      nix.settings = {
-        experimental-features = [ "nix-command" ];
-        sandbox = true;
-        sandbox-build-dir = "/build";
-        substitute = false;
-      };
-      # Keep the Lean listener private. Only web guests can reach its forwarded port.
-      networking.firewall.interfaces.eth1.allowedTCPPorts = lib.mkIf browser [ 18094 ];
-      services.haproxy = lib.mkIf browser {
-        enable = true;
-        config = ''
-          defaults
-            mode http
-            timeout connect 2s
-            timeout client 30s
-            timeout server 30s
-            retries 0
-          frontend jobsets
-            bind :18094
-            http-request deny unless { src ${frontendHosts nodes} }
-            default_backend lean
-          backend lean
-            server local 127.0.0.1:18093
-        '';
-      };
+      imports = [
+        gatewayProxy
+        (executionNode 3072)
+      ];
       networking.firewall.allowedTCPPorts =
         lib.optionals peerController [
           5432
@@ -289,6 +315,20 @@ in
         tmpfiles.rules = [ "d ${state} 0700 root root -" ];
         globalEnvironment.TMPDIR = state;
       };
+    };
+  }
+  // lib.optionalAttrs replaceExecution {
+    successor = {
+      imports = [ gatewayProxy ];
+      virtualisation.memorySize = 1536;
+      boot.kernel.sysctl."vm.overcommit_memory" = 1;
+    };
+    execution = {
+      imports = [ (executionNode 2304) ];
+      networking.firewall.interfaces.eth1.allowedTCPPorts = [
+        20060
+        20070
+      ];
     };
   }
   // lib.optionalAttrs browser {
@@ -334,7 +374,12 @@ in
     + (
       if routed then
         ''
-          start_all()
+          ${
+            if replaceExecution then
+              "for guest in (machine, frontend, backup, primary, replica, routes, routesreplica):\n    guest.start()"
+            else
+              "start_all()"
+          }
           timeout = timedelta(seconds=45)
           pg = "${postgres}/bin"
           as_postgres = ["${pkgs.util-linux}/bin/runuser", "-u", "postgres", "--"]
@@ -383,11 +428,15 @@ in
     + ''
       machine.wait_for_unit("systemd-tmpfiles-setup.service")
       machine.wait_for_unit("nix-daemon.socket")
+      ${lib.optionalString replaceExecution ''
+        machine.succeed("ip addr add ${executionIP}/32 dev eth1")
+      ''}
       fixture = shlex.join([
           "${pkgs.coreutils}/bin/env", "TMPDIR=${state}",
           ${lib.optionalString browser ''
             "HYDRA_FIXTURE_BROWSER=http://${browserAddress nodes}:3003",
-            "PYTHONPATH=${pkgs.writeTextDir "RoutedBrowser.py" (builtins.readFile ../examples/nixos-ha/routed/RoutedBrowser.py)}",
+            "PYTHONPATH=${browserFiles}",
+            ${lib.optionalString replaceExecution ''"HYDRA_FIXTURE_EXECUTION_IP=${executionIP}",''}
           ''}
           ${lib.optionalString managedRoute ''
             "HYDRA_FIXTURE_ROUTE_GRANTS=${pkgs.writeText "route-reader.sql" (routeRoles nodes).readerGrants}",
@@ -580,6 +629,21 @@ in
           ${lib.optionalString routedController ''machine.succeed("test -f ${state}/replacement-settled")''}
           ${lib.optionalString redundantBrowser ''
             backup.succeed(owns, posted)
+          ''}
+          ${lib.optionalString replaceExecution ''
+            old_ip = "${nodes.machine.networking.primaryIPAddress}"
+            execution_ip = "${executionIP}"
+            browser_ip = "${browserAddress nodes}"
+            state = "${state}"
+            nix_store = "${pkgs.nix}/bin/nix-store"
+            gateway = "${lib.getExe leanPrograms.hydra-web-gateway}"
+            worker = "${lib.getExe leanPrograms.hydra-worker}"
+            evaluator = "${lib.getExe leanPrograms.hydra-lean-evaluator}"
+            verify = ("${python}/bin/python3 ${browserFiles}/Replacement.py "
+                      "http://${browserAddress nodes}:3003 ${postgres}/bin/psql ${service nodes}")
+            driver_path = "${builtins.dirOf driver}"
+            arping = "${pkgs.iputils}/bin/arping"
+            ${builtins.readFile ../examples/nixos-ha/routed/replace_execution.py}
           ''}
         ''
       else

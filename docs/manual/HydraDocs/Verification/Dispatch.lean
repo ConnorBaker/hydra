@@ -225,6 +225,9 @@ In `NamedFailure.lean` two ledgers record identical grants and claims. The secon
 :::
 
 ## Compare delivery routes for the same order
+%%%
+tag := "check-delivery-routes"
+%%%
 
 Run `nix build --no-link .#checks.x86_64-linux.delivery-routes`. Run two comparisons with independent worker stores so each can collect its source. Within each comparison, `DeliveryRoutes.py` supplies one worker receipt and one signed cache advertisement. It serves the original NARs over loopback HTTP. For the file cache, `hydra-nar-transfer` packs the same two trees and restores each NAR against the worker’s digest and size. A wrong digest leaves no output. Stock Nix checks both signed cache routes. The direct route supplies a different transfer callback to the same receiver. It copies from the protected worker store with `nix copy`. Each comparison uses HTTP as a control at the same configured receiver location before switching to the file cache or direct route. Across comparisons, compare the selected roots and complete closure tables byte for byte after sorting JSON keys. Each worker has its own retention identity. All routes use stock Nix for import and registration with plugins disabled and no SSH store.
 
