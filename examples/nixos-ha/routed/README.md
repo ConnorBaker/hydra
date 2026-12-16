@@ -290,6 +290,37 @@ and all three outputs verified in the worker store. This interruption
 keeps the detached executor and its host alive. Power loss during a
 consumed launch and recovery without its journal remain open.
 
+### Reboot the builder after a durable join
+
+Run the separate builder variant with
+
+```sh
+nix build --no-link .#checks.x86_64-linux.nixos-ha-routed-builder-reboot
+```
+
+Set `builderReboot = true;` alongside `roleLoss = "builder";` to use this
+cut. The replacement builder keeps its execution directory and writable
+store on disk. With the listener stopped, release the detached builder.
+Check the original admission, version-two join record, selected result
+and Nix output. Independently require PostgreSQL to retain the original
+pending request, charged slot and claimed launch without recorded
+quiescence.
+
+Sync and power off only the builder. Replay the third form at the same
+browser address and compare the native receipt and both database
+histories. Boot the original disk without importing the earlier archive.
+Verify the join bytes, ledger binding and output before starting the
+listener. Only then may the authority settle the original occurrence and
+release its slot. Require one evaluation and one build command through
+recovery. The detached build had already finished before the outage.
+
+Submit a new form for `fixed-writer/other` through the surviving frontend.
+Require a fourth invocation, another managed occurrence and retirement,
+with all three prior histories intact. These are three preconfigured
+jobsets with prepared derivations. Nix may reuse the second output.
+Repeating this cut with both revisions of the paired workload, losing
+the active builder before join, and losing its disk remain open.
+
 ## Deploy a reconciler on a NixOS host
 
 Import the [reconciler module](../../../nixos-modules/reconciler.nix) from

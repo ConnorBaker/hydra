@@ -48,7 +48,7 @@ def added_execution(query, saved, invocation):
     rows = snapshot(query)
     delta = []
     for table, previous in zip(rows, saved["rows"], strict=True):
-        assert len(table) == 3
+        assert len(table) == len(previous) + 1
         for row in previous:
             table.remove(row)
         delta.append(table[0])
@@ -95,7 +95,8 @@ def recover(work, origin, psql, service_file, mode="all"):
     assert invocation not in [row["invocation"] for row in saved["rows"][0]]
     route = f"/api/v1/jobsets/{PROJECT}/fresh"
 
-    if mode == "builder":
+    controlled = mode in ("builder", "reboot")
+    if controlled:
         until(lambda: query(f"SELECT 1 FROM {LAUNCH_SCHEMA}.launches WHERE state='claimed'"),
               "the replacement builder to claim the third launch")
         held = added_execution(query, saved, invocation)
@@ -106,9 +107,16 @@ def recover(work, origin, psql, service_file, mode="all"):
                          decision="admitted-bound-join")
         (work / "admission.json").write_text(json.dumps(admission))
         (work / "occurrence").write_text(occurrence)
-        for cut in ("offline", "reopened"):
-            until((work / cut).exists, f"worker listener {cut}")
+        cuts = ("offline", "reopened")
+        if mode == "reboot":
+            receipt = http(18093, True, fresh.trigger, route=route)
+            assert receipt["durable"] and receipt["replayed"] and int(receipt["runId"]) == invocation
+            cuts = ("offline", "joined", "powered-off", "booted")
+        for cut in cuts:
+            until((work / cut).exists, f"worker listener {cut}", seconds=120)
             assert fresh.submit(replay=True) == invocation
+            if mode == "reboot":
+                assert http(18093, True, fresh.trigger, route=route) == receipt
             assert added_execution(query, saved, invocation) == held
             assert history() == saved["history"]
             (work / f"{cut}-checked").touch()
@@ -130,7 +138,7 @@ def recover(work, origin, psql, service_file, mode="all"):
         current = added_execution(query, saved, invocation)
         if current[4]["held"]:
             assert current[2]["state"] == "succeeded"
-            if mode == "builder":
+            if controlled:
                 expected = settled_execution(held[:6])
                 assert current[:5] == expected[:4] + [held[4]]
                 assert current[6:] == held[6:]
@@ -142,9 +150,40 @@ def recover(work, origin, psql, service_file, mode="all"):
 
     delta = until(released, "retirement of the completed realization grant")
     check_execution(delta[:6], invocation, profiles[2], fresh.trigger, settled=True)
-    if mode == "builder":
+    if controlled:
         assert delta == settled_execution(held[:6]) + held[6:]
     assert history() == saved["history"]
+
+    if mode == "reboot":
+        assert http(18093, True, fresh.trigger, route=route) == receipt
+        # Retain the three complete histories. Reuse a prepared output but
+        # require a separate evaluation, grant, managed occurrence and join.
+        previous = [table + [row] for table, row in zip(saved["rows"], delta, strict=True)]
+        (work / "settled").touch()
+        until((work / "verified").exists, "the first joined occurrence on disk after settlement")
+        later = Form(origin, PROJECT, "other", until)
+        assert later.trigger["triggerId"] != saved["requests"][1]["trigger"]["triggerId"]
+        next_run = later.submit(replay=False)
+        assert next_run > invocation
+
+        def done():
+            latest = http(18093, route=f"/api/v1/jobsets/{PROJECT}/other")["jobset"]["latest"]
+            assert latest["id"] == next_run and latest["status"] != "failed", latest
+            return latest["status"] == "succeeded"
+
+        until(done, "a fresh submission to reuse capacity after the original join")
+        later.completed(next_run, profiles[1])
+        assert later.submit(replay=True) == next_run
+
+        def settled():
+            rows = added_execution(query, {"rows": previous}, next_run)
+            return rows if not rows[4]["held"] else None
+
+        fourth = until(settled, "the new assignment to retire")
+        assert check_execution(fourth[:6], next_run, profiles[1], later.trigger, settled=True) != occurrence
+        assert fresh.submit(replay=True) == invocation
+        assert http(18093, True, fresh.trigger, route=route) == receipt
+        assert settled() == fourth and history() == saved["history"]
 
 
 if __name__ == "__main__":

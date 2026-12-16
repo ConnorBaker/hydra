@@ -147,10 +147,55 @@ if split_roles:
             evaluator_guest = spare_guest
 
 
+def restore_joined_builder(observe, occurrence, checkpoint):
+    worker_guest.succeed(f"{observe} release")
+    boundary = f"{state}/execution-boundary"
+    join = f"{boundary}/{occurrence}.quiescence"
+    worker_guest.wait_until_succeeds(f"test -s {join}", timeout=timeout)
+
+    def joined():
+        worker_guest.succeed(f"{observe} joined")
+        record = json.loads(worker_guest.succeed(f"cat {join}"))
+        result, = json.loads(json.loads(record["result"])["report"])
+        assert result["drvPath"] == profiles[2]["derivationPath"]
+        assert result["outputs"] == {"out": outputs[2]}
+        worker_guest.succeed(f"{nix_store} --store local --verify-path {shlex.join(outputs)}")
+        assert worker_guest.succeed(f"cat {outputs[2]}") == "built after replacement\n"
+        return worker_guest.succeed(f"cd {state} && sha256sum execution-boundary/* worker.json "
+                                    "trace-nix detached-identity build-invocations.log")
+
+    retained = joined()
+    checkpoint("joined")
+    previous = boot_id(worker_guest)
+    worker_guest.succeed("sync")
+    worker_guest.crash()
+    checkpoint("powered-off")
+
+    # Reopen the same disk. Never restore the pre-launch archive over it.
+    worker_guest.start()
+    worker_guest.wait_for_unit("multi-user.target", timeout=timeout)
+    current = boot_id(worker_guest)
+    assert previous and current and current != previous
+    assert joined() == retained
+    worker_guest.succeed(f"ip addr add {execution_ip}/32 dev eth1",
+                         f"{arping} -U -c 3 -I eth1 {execution_ip}")
+    checkpoint("booted")
+    listen(worker_guest, "worker")
+    successor.wait_until_succeeds(rpc("worker"), timeout=timeout)
+    successor.wait_for_file(f"{state}/settled", timeout=timedelta(seconds=120))
+    # Exclude a second launch during recovery before inviting fresh work.
+    assert joined() == retained
+    worker_guest.succeed(f"test $(wc -l < {state}/build-invocations.log) = 1")
+    evaluator_guest.succeed(f"test $(wc -l < {state}/evaluation-launches.log) = 1")
+    assert survivors() == unchanged
+    successor.succeed(f"touch {state}/verified")
+
+
 def exercise_listener_loss():
     unit = "hydra-verify"
+    mode = "reboot" if builder_reboot else "builder"
     successor.succeed(f"systemd-run --unit={unit} --remain-after-exit --setenv=TMPDIR={state} "
-                      f"--setenv=PYTHONPATH={driver_path} {verify} builder")
+                      f"--setenv=PYTHONPATH={driver_path} {verify} {mode}")
     try:
         successor.wait_for_file(f"{state}/occurrence", timeout=timedelta(seconds=120))
         occurrence = successor.succeed(f"cat {state}/occurrence").strip()
@@ -162,19 +207,28 @@ def exercise_listener_loss():
         successor.succeed(rpc("worker"))
         worker_guest.succeed("systemctl kill -s KILL hydra-worker.service")
         successor.wait_until_fails(rpc("worker"), timeout=timeout)
-        for cut in ("offline", "reopened"):
-            if cut == "reopened":
-                listen(worker_guest, "worker", "-reopened")
-                assert live_service(worker_guest, "hydra-worker-reopened") != listener
-                successor.succeed(rpc("worker"))
+
+        def checkpoint(cut):
             successor.succeed(f"touch {state}/{cut}")
             successor.wait_for_file(f"{state}/{cut}-checked", timeout=timeout)
-            if cut == "offline":
+            if cut != "reopened":
                 successor.fail(rpc("worker"))
-            worker_guest.succeed(f"{observe} {cut}")
-            worker_guest.fail(f"test -e {outputs[2]}")
             assert survivors() == unchanged
-        worker_guest.succeed(f"{observe} release")
+
+        checkpoint("offline")
+        worker_guest.succeed(f"{observe} offline")
+        worker_guest.fail(f"test -e {outputs[2]}")
+        if builder_reboot:
+            with subtest("Reboot the joined builder before the authority can release its grant"):
+                restore_joined_builder(observe, occurrence, checkpoint)
+        else:
+            listen(worker_guest, "worker", "-reopened")
+            assert live_service(worker_guest, "hydra-worker-reopened") != listener
+            successor.succeed(rpc("worker"))
+            checkpoint("reopened")
+            worker_guest.succeed(f"{observe} reopened")
+            worker_guest.fail(f"test -e {outputs[2]}")
+            worker_guest.succeed(f"{observe} release")
         successor.wait_until_succeeds(f"test x$(systemctl show -p SubState --value {unit}) = xexited",
                                       timeout=timedelta(seconds=100))
         successor.succeed(f"test x$(systemctl show -p Result --value {unit}) = xsuccess")
@@ -198,8 +252,9 @@ with subtest("Replay the exact browser requests and realize a new output"):
         assert survivors() == unchanged
     backup.succeed(owns, "journalctl -u haproxy.service -o cat --no-pager "
                    "| grep -Fx 'status=303 method=POST path=/jobset/fixed-writer/fresh'")
-    evaluator_guest.succeed(f"test $(wc -l < {state}/evaluation-launches.log) = 1")
-    worker_guest.succeed(f"test $(wc -l < {state}/build-invocations.log) = 1",
+    calls = 2 if builder_reboot else 1
+    evaluator_guest.succeed(f"test $(wc -l < {state}/evaluation-launches.log) = {calls}")
+    worker_guest.succeed(f"test $(wc -l < {state}/build-invocations.log) = {calls}",
                          f"{nix_store} --store local --verify-path {shlex.join(outputs)}")
     for path, expected in zip(outputs, ["managed build after gateway loss"] * 2 + ["built after replacement"]):
         assert worker_guest.succeed(f"cat {path}").strip() == expected
