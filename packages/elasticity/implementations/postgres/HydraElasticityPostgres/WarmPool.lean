@@ -5,6 +5,7 @@ public import HydraCompletionApi.ResourceReservation.Json
 import HydraCompletionPostgres.ResourceReserved.HeldPage
 public import HydraSqlPostgres.Transaction
 import HydraSql.Batch
+public import HydraWorker.NamedAuthority
 import HydraWorker.ReservationScope.Core
 import HydraWorkerRecovery.WorkerInstance
 
@@ -24,11 +25,13 @@ namespace Hydra.Controller.WarmPool.Postgres
 open Hydra.Completion.ResourceReservedPostgres
 open Hydra.Sql.Postgres (Transaction)
 
-/-- The native ledger UUID and the separate deployment scope are immutable.
+/-- The ledger UUID, worker protocol history and deployment scope are immutable.
 The roster is fixed at installation. Only ordinary reservations are supported. -/
 public structure Config where
   /-- Original PostgreSQL pool UUID in 32 lowercase hexadecimal digits. -/
   history : String
+  /-- Independently provisioned worker history in 64 lowercase hexadecimal digits. -/
+  wireHistory : String
   /-- Name of the ordinary reservation pool. -/
   pool : String
   /-- Resource limits compared in canonical name order. -/
@@ -41,13 +44,15 @@ public structure Config where
 private structure Binding where
   lock : String
   roster : String
+  wireHistory : String
   scope : String
 
 -- As in grant and release, take the pool lock before the statement
 -- reading grants. A statement that waited for the lock can have an old snapshot.
 private def bind (c : Config) : IO Binding := do
   unless c.history.length == 32 && (Sql.decodeBlob c.history).isSome &&
-      Agent.ReservationScope.valid c.scope && !c.claimants.isEmpty &&
+      Agent.ReservationScope.valid c.wireHistory && Agent.ReservationScope.valid c.scope &&
+      !c.claimants.isEmpty &&
       c.claimants.toList.eraseDups.length == c.claimants.size do
     throw (IO.userError "invalid PostgreSQL warm pool identity, scope or roster")
   let w : HeldPage.Window :=
@@ -55,6 +60,7 @@ private def bind (c : Config) : IO Binding := do
   let roster := String.intercalate "," ((c.claimants.qsort (· < ·)).toList.map toString)
   return {
     roster := s!"ARRAY[{roster}]::numeric[]"
+    wireHistory := s!"decode('{c.wireHistory}', 'hex')"
     scope := s!"decode('{c.scope}', 'hex')"
     lock := s!"
       DO $lock$ BEGIN
@@ -85,6 +91,7 @@ public def provision (tx : Transaction) (c : Config) : IO Unit := do
     CREATE TABLE hydra_resource_reserved.warm_fleet (
       singleton boolean PRIMARY KEY CHECK (singleton),
       lineage uuid NOT NULL, binding bytea NOT NULL,
+      wire_history bytea NOT NULL CHECK (octet_length(wire_history) = 32),
       scope bytea NOT NULL CHECK (octet_length(scope) = 32),
       claimants numeric[] NOT NULL, epoch bigint NOT NULL CHECK (epoch >= 0));
     CREATE TABLE hydra_resource_reserved.warm_workers (
@@ -94,7 +101,8 @@ public def provision (tx : Transaction) (c : Config) : IO Unit := do
       IF {held s!"ANY({b.roster})"} THEN RAISE EXCEPTION 'new warm claimant has a hold'; END IF;
     END $install$;
     INSERT INTO hydra_resource_reserved.warm_fleet
-      SELECT singleton, lineage, binding, {b.scope}, {b.roster}, 0 FROM hydra_resource_reserved.pool;
+      SELECT singleton, lineage, binding, {b.wireHistory}, {b.scope}, {b.roster}, 0
+      FROM hydra_resource_reserved.pool;
     INSERT INTO hydra_resource_reserved.warm_workers (claimant) SELECT unnest({b.roster});
     SELECT 'installed'" false
   unless answer == "installed" do throw (IO.userError "unconfirmed warm pool installation")
@@ -103,22 +111,46 @@ private def guardFleet (b : Binding) (epoch : Option Nat) :=
   let owner := epoch.elim "true" fun n => s!"f.epoch = {n}"
   s!"{b.lock}
     DO $guard$ BEGIN
+      IF NOT EXISTS (SELECT FROM pg_attribute
+        WHERE attrelid = 'hydra_resource_reserved.warm_fleet'::regclass
+          AND attname = 'wire_history' AND NOT attisdropped) THEN
+        RAISE EXCEPTION 'warm fleet lacks worker history, offline migration required';
+      END IF;
       IF NOT EXISTS (
         SELECT 1 FROM hydra_resource_reserved.warm_fleet f
         JOIN hydra_resource_reserved.pool p USING (singleton, lineage, binding)
-        WHERE {owner} AND f.scope = {b.scope} AND f.claimants = {b.roster}
+        WHERE {owner} AND f.wire_history = {b.wireHistory}
+          AND f.scope = {b.scope} AND f.claimants = {b.roster}
           AND f.claimants = ARRAY(SELECT claimant FROM hydra_resource_reserved.warm_workers ORDER BY claimant)
       ) THEN RAISE EXCEPTION 'missing, changed or superseded warm fleet'; END IF;
     END $guard$;"
+
+private def instanceBytes := "COALESCE(encode(w.instance, 'hex'), '-')"
+
+private def decodeInstance (uid : String) : IO (Option Agent.WorkerInstance) := do
+  if uid == "-" then return none
+  let some text := (Sql.decodeBlob uid).bind String.fromUTF8?
+    | throw (IO.userError "invalid warm worker identity")
+  return some (← IO.ofExcept (Agent.WorkerInstance.parse text))
+
+/-- Check the submitted worker route against the configured listener and
+the retained ordinary fleet. A matching closed gate returns none. An open
+gate names the admitted instance only at this observation. Neither result
+confers permission to launch or authenticates the caller. -/
+public def observeRoute (tx : Transaction) (c : Config) (claimant : UInt64)
+    (submitted : Agent.NamedAuthority.Route) : IO (Option Agent.WorkerInstance) := do
+  let b ← bind c
+  unless c.claimants.contains claimant && submitted == ⟨c.wireHistory, c.scope, claimant⟩ do
+    throw (IO.userError "unexpected warm worker route")
+  decodeInstance (← tx s!"{guardFleet b none}
+    SELECT {instanceBytes} FROM hydra_resource_reserved.warm_workers w
+    WHERE w.claimant = {claimant}" false)
 
 private def decode (value : String) : IO Demand := do
   let [charge, uid, count] := value.splitOn ":" | throw (IO.userError "missing warm worker")
   let some generation := count.toNat? | throw (IO.userError "invalid warm grant count")
   unless charge == "true" || charge == "false" do throw (IO.userError "invalid warm hold")
-  let admitted ← if uid == "-" then pure none else do
-    let some text := (Sql.decodeBlob uid).bind String.fromUTF8?
-      | throw (IO.userError "invalid warm worker identity")
-    pure (some (← IO.ofExcept (Agent.WorkerInstance.parse text)))
+  let admitted ← decodeInstance uid
   return ⟨charge == "true", admitted, generation⟩
 
 /-- Acquire the next epoch without resetting any admitted instance.
@@ -139,7 +171,7 @@ public def openLedger (tx : Transaction) (c : Config) : IO Ledger := do
   return {
     observe := fun who => do
       decode (← run who s!"
-        SELECT {charged}::text || ':' || COALESCE(encode(w.instance, 'hex'), '-') || ':' || {generation}
+        SELECT {charged}::text || ':' || {instanceBytes} || ':' || {generation}
         FROM hydra_resource_reserved.warm_workers w WHERE w.claimant = {who}")
     closeIdle := fun who count => do
       let result ← run who s!"

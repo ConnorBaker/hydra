@@ -1517,12 +1517,16 @@ To fence orphaned reopen commands, read the retained counter then transactionall
 Explicitly requiring assigned holds enables the claimant and hold partial index. Count released assignments too, or a grant and release between idle reads disappears.
 :::
 
-:::definition "postgres-warm-pool-ledger" (parent := "warm-pool-implementation") (uses := "warm-pool-idle, postgres-named-capacity-ledger") (lean := "Hydra.Controller.WarmPool.Postgres.Config, Hydra.Controller.WarmPool.Postgres.provision, Hydra.Controller.WarmPool.Postgres.openLedger")
-This adapter supplies the scaler’s ledger on one protected ordinary PostgreSQL pool. Provision a fixed roster with no holds and closed gates. Retain the native pool UUID, canonical limits and separate deployment scope. Each new scaler compares and advances the epoch while preserving admitted instances. Serialize turns within an epoch and replace the scaler after an uncertain write.
+:::definition "postgres-warm-pool-ledger" (parent := "warm-pool-implementation") (uses := "warm-pool-idle, postgres-named-capacity-ledger") (lean := "Hydra.Controller.WarmPool.Postgres.Config, Hydra.Controller.WarmPool.Postgres.provision, Hydra.Controller.WarmPool.Postgres.openLedger, Hydra.Controller.WarmPool.Postgres.observeRoute")
+This adapter supplies the scaler’s ledger on one protected ordinary PostgreSQL pool. Provision a fixed roster with no holds and closed gates. Retain the native pool UUID, canonical limits, deployment scope and an independently provisioned worker history. Each new scaler compares and advances the epoch while preserving admitted instances. Serialize turns within an epoch and replace the scaler after an uncertain write.
 
 Grant, release and gate decisions lock the same pool row. Under `READ COMMITTED` the next statement sees grants committed while the scaler waited. Close requires the observed cumulative count of successful assignments and no remaining hold, including superseded and zero-unit assignments.
 
 At `2139380d`, `WarmLedgerPostgres.lean` passed on PostgreSQL 17.12 and 18.7 across immediate restart. A close blocked behind an uncommitted grant refused closure after commit. A complete grant and release between observations also defeated the earlier close. Replacement preserved the fresh worker identity and rejected a delayed enrollment and stale gate writes.
+
+The worker protocol uses 32 bytes of history alongside the 16-byte native database UUID. Keep the worker history unique across independent authorities. `observeRoute` checks the submitted history, scope and claimant against the configured listener and retained fleet. It reports the admitted instance at that read or no instance for a closed gate. Older fleets without a worker history require offline migration. The adapter refuses to assign one on restart.
+
+The two-database fixture crosses histories while keeping the scope, limits and roster unchanged. A read waiting behind gate closure must return no instance. The read supplies neither caller authentication nor launch permission.
 
 The scaler alone cannot authorize launch or safe contraction. Every launch writer must atomically check the admitted instance, scope and exact held dispatch when consuming permission. Outstanding permissions and executing attempts must stay charged through retirement and drain. Contraction also requires ordered, versioned replica writes. Worker enforcement and promotion across writers remain open.
 :::
