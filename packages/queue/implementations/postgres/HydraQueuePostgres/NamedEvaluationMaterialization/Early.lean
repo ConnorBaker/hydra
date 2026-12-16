@@ -166,6 +166,7 @@ public def deliver (source writer : Tx) (c : Config) (rule : Rule) (render : Ren
   let item ← IO.ofExcept (classify g rule render page)
   let offer ← validateOffer c rule item
   let needed ← needsAppend source writer c rule g item page
+  preflight (ledger source writer c) (policy c rule) g needed
   let key ← confirm source c item
   record source writer c rule g page needed
   unless (← retained source writer c rule g page).isSome do
@@ -180,7 +181,8 @@ local notation "Token" => ST.Internal.Void IO.RealWorld
 operation immediately following it appends only for an empty predecessor. -/
 public def Recorded (source writer : Tx) (c : Config) (rule : Rule) (g : Grant)
     (page : Page) (item : SelectedIntent) (key : Key) (needed : Bool) (s t : Token) : Prop :=
-  ∃ u, ensure source c item s = .ok (.registered key) u ∧
+  ∃ v u, preflight (ledger source writer c) (policy c rule) g needed s = .ok () v ∧
+    ensure source c item v = .ok (.registered key) u ∧
     record source writer c rule g page needed u = .ok () t
 
 private theorem confirmed {source : Tx} {c item key a b}
@@ -220,6 +222,7 @@ public theorem delivered {source writer : Tx} {c rule render g} {id : JournalAut
   obtain ⟨selected, rfl⟩ := PostgresCursor.ofExcept_ok.mp name
   obtain ⟨_, _, valid, ok⟩ := Hydra.EST.bind_ok.mp ok
   obtain ⟨_, _, needed, ok⟩ := Hydra.EST.bind_ok.mp ok
+  obtain ⟨⟨⟩, _, readyWriter, ok⟩ := Hydra.EST.bind_ok.mp ok
   obtain ⟨_, _, receipt, ok⟩ := Hydra.EST.bind_ok.mp ok
   obtain ⟨⟨⟩, _, saved, ok⟩ := Hydra.EST.bind_ok.mp ok
   obtain ⟨pos, _, check, ok⟩ := Hydra.EST.bind_ok.mp ok
@@ -229,7 +232,7 @@ public theorem delivered {source writer : Tx} {c rule render g} {id : JournalAut
   obtain ⟨⟨⟩, _, enrolled, done⟩ := Hydra.EST.bind_ok.mp ok
   cases done
   exact ⟨_, _, _, _, _, _, _, _, _, _, _, ready, poll, selected, valid, needed,
-    ⟨_, confirmed receipt, saved⟩, check, rfl, enrolled⟩
+    ⟨_, _, readyWriter, confirmed receipt, saved⟩, check, rfl, enrolled⟩
 
 /-- Pair the original registered attempt with the protected endpoint,
 selection and scoped checkpoint. A released grant remains readable. -/

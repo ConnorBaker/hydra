@@ -110,6 +110,40 @@ public def canonical (r : Range) : Bool :=
 private def validate (g : Grant) (r : Range) : Except String Unit := do
   unless r.page.reports.size ≤ 256 && canonical r && r.valid (← g.work) do throw "invalid report checkpoint range"
 
+/-- Observe the provisioned report format and column permissions on the
+actual write route. The original schema supports ordinal-zero readback
+but lacks the name bytes and generated predecessor used by new appends.
+Assume a protected, unchanged schema and writer across the later effects. -/
+public def writerStatement (scope : Scope) (g : Grant) : Except String String := do
+  let guard ← exact scope g
+  return s!"SELECT 'appendable' WHERE {guard}
+    AND current_setting('transaction_read_only') = 'off'
+    AND (SELECT count(*) = 6 FROM pg_attribute
+      WHERE attrelid = '{table}.report_cursor'::regclass AND NOT attisdropped
+        AND attgenerated = '' AND has_column_privilege(attrelid, attnum, 'SELECT')
+        AND ((attname IN ('request_id','generation','operation')
+              AND has_column_privilege(attrelid, attnum, 'INSERT'))
+          OR (attname IN ('frontier','total','outcome')
+              AND has_column_privilege(attrelid, attnum, 'UPDATE'))))
+    AND (SELECT count(*) = 6 FROM pg_attribute
+      WHERE attrelid = '{table}.report_rows'::regclass AND NOT attisdropped
+        AND attnotnull AND attgenerated = ''
+        AND ((attname IN ('report','name') AND atttypid = 'bytea'::regtype)
+          OR (attname IN ('request_id','generation','operation','ordinal') AND atttypid = 'numeric'::regtype))
+        AND has_column_privilege(attrelid, attnum, 'INSERT')
+        AND has_column_privilege(attrelid, attnum, 'SELECT'))
+    AND EXISTS (SELECT FROM pg_attribute
+      WHERE attrelid = '{table}.report_rows'::regclass AND NOT attisdropped
+        AND attname = 'previous' AND atttypid = 'numeric'::regtype AND attgenerated = 's')"
+
+/-- Refuse an unsupported ledger before requesting a child registration
+when a new report row is needed. Replay skips the report writer check. -/
+public def preflight (tx : Tx) (scope : Scope) (g : Grant) (needed : Bool) : IO Unit := do
+  if needed then
+    let sql ← IO.ofExcept (writerStatement scope g)
+    unless (← tx sql false) == "appendable" do
+      throw (IO.userError "unsupported report checkpoint writer")
+
 /-- Guarded SQL for exactly one predecessor and its original evidence. -/
 public def update (scope : Scope) (g : Grant) (r : Range) : Except String String := do
   let guard ← exact scope g
@@ -234,6 +268,29 @@ private theorem checked :
   unfold validate
   cases h : g.work <;> simp [Except.bind, Bind.bind]
   split <;> simp_all [and_assoc]; rfl
+
+/-- A required preflight observed an affirmative response to the
+grant-bound writer query. Skipping it performs no transaction. -/
+public theorem preflight_checked {needed : Bool}
+    (ok : preflight tx scope g needed s = .ok () t) :
+    if needed then ∃ sql, writerStatement scope g = .ok sql ∧ tx sql false s = .ok "appendable" t
+    else s = t := by
+  unfold preflight at ok
+  split at ok
+  · rename_i required
+    obtain ⟨_, _, formed, ok⟩ := Hydra.EST.bind_ok.mp ok
+    obtain ⟨query, rfl⟩ := ofExcept_ok.mp formed
+    obtain ⟨_, _, reply, ok⟩ := Hydra.EST.bind_ok.mp ok
+    split at ok
+    case isFalse => contradiction
+    rename_i yes
+    cases ok
+    rw [eq_of_beq yes] at reply
+    simp only [required, ↓reduceIte]
+    exact ⟨_, query, reply⟩
+  · rename_i skip
+    cases ok
+    rw [ite_eq_right skip]
 
 /-- A successful append requires the original producer coordinates and
 a returned acknowledgement from the exact compare-and-append transaction.

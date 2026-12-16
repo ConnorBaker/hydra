@@ -2196,6 +2196,27 @@ def managed (target source ledger : Postgres.Transaction) (seed : Bool)
       check ((← bindings).isEmpty && before.next == selectedOrdinal &&
         before.terminal == (if later then complete.terminal else none))
         "rejected pages changed the frontier or destination"
+      unless later do
+        -- Hide the two new columns in this isolated fixture. The old
+        -- five-column projection still suffices for the retained child.
+        let rename := fun (src dst : String) =>
+          s!"ALTER TABLE hydra_resource_reserved.report_rows RENAME COLUMN {src} TO {dst};"
+        discard <| ledger (rename "name" "hidden_name" ++ rename "previous" "hidden_previous") false
+        try
+          let attempted ← IO.mkRef false
+          let watched : Postgres.Transaction := fun sql ro => do
+            if sql.contains "register_intent(" then attempted.set true
+            target sql ro
+          let .error (.userError "unsupported report checkpoint writer") ←
+              (deliver {link with destination.source := watched} render late endpoint).toBaseIO
+            | throw (IO.userError "unsupported writer did not refuse fresh transfer")
+          check (!(← attempted.get) && (← bindings).isEmpty &&
+            decide ((← appendFrom link late expected complete) = some before))
+            "incompatible ledger reached registration or changed the frontier"
+          check (decide ((← deliver link render g endpoint) = saved) &&
+            decide ((← recoverChild link g child) = saved)) "legacy replay lost the original child"
+        finally
+          discard <| ledger (rename "hidden_name" "name" ++ rename "hidden_previous" "previous") false
       let transferred ← Scheduled.deliver resumed render fast endpoint
       check ((← stepped.get) == (if later then #[1, 2] else #[0]) &&
         decide (transferred.1 = expected) && transferred.2.key != child &&
