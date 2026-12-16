@@ -231,12 +231,14 @@ def advance(spec, key, required, generation=None):
         return generation
 
 
-def issue(spec, key, required, generation, *, check_consumed=False):
+def issue(spec, key, required, generation, *, interrupt=None):
     if not generation or advance(spec, key, required, generation) is None:
         return False
     # Consumption commits before the command. Even a live standby cannot
     # justify another dispatch from here onward.
-    if check_consumed:
+    if interrupt == "consume-interrupt":
+        os._exit(74)
+    if interrupt == "issue-interrupt":
         assert pg.query(spec, pg.NEW, "SELECT pg_is_in_recovery()") == "t"
         assert advance(spec, key, required) is None
         assert advance(spec, key, required, generation) is None
@@ -304,6 +306,15 @@ def callback(path, action, request, *extra):
     if action == "prepare-interrupt":
         prepare(spec, key, int(extra[0]))
         os._exit(71)
+    if action == "inventory":
+        with closing(database(spec, "supervisor")) as db, db:
+            binding, target, cutoff, _, prepared, issued, _ = locked_switch(db, spec, key)
+            assert prepared is not None and not issued and prepared["required"] == int(extra[0])
+            return request_key({
+                "retained": json.loads(binding)["databases"], "observed": inventory(spec, pg.NEW),
+                "pinned": target, "actual": incarnation(spec, pg.NEW),
+                "cutoff": cutoff, "required": prepared["required"],
+            })
     if action == "claim-wait":
         required = int(extra[0])
         generation = advance(spec, key, required)
@@ -312,25 +323,29 @@ def callback(path, action, request, *extra):
         return "sent" if issue(spec, key, required, generation) else "stale"
     if action == "confirm":
         return confirm(spec, key, int(extra[0]), pg.NEW)
-    if action in ("activate", "claim-interrupt", "issue-interrupt"):
+    if action in ("activate", "claim-interrupt", "consume-interrupt", "issue-interrupt"):
         required = int(extra[0])
         with closing(database(spec, "supervisor")) as db, db:
             prepared = locked_switch(db, spec, key)[4]
         if prepared is None:
             prepare(spec, key, required)
         generation = advance(spec, key, required)
+        # Record the actual claim attempt independently of the coordinator
+        # result. A confirmation-only probe would also return "unknown".
+        if action == "activate":
+            with (root(spec) / "retries").open("a") as trace:
+                print(json.dumps(generation), file=trace)
         if generation is not None:
             if action == "claim-interrupt":
                 os._exit(73)
-            interrupted = action == "issue-interrupt"
-            sent = issue(spec, key, required, generation, check_consumed=interrupted)
-            if sent and interrupted:
+            sent = issue(spec, key, required, generation, interrupt=action)
+            if sent and action == "issue-interrupt":
                 os._exit(72)
         return confirm(spec, key, required, pg.NEW)
     raise ValueError(f"unsupported callback {action}")
 
 
-def run(common, lean, driver, pg_bin, sqlite, work):
+def run(common, lean, driver, pg_bin, sqlite, work, *, before_send):
     spec = dict(root=str(work), pg=str(Path(pg_bin).resolve()), sqlite=str(Path(sqlite).resolve()))
     old_connection = None
     try:
@@ -340,6 +355,10 @@ def run(common, lean, driver, pg_bin, sqlite, work):
             pg.sql(spec, pg.OLD, f"GRANT CREATE ON DATABASE {name} TO {pg.ROLE}")
         denied = pg.sql(spec, pg.OLD, "CREATE DATABASE late", pg.ROLE, check=False)
         assert denied.returncode != 0 and "permission denied to create database" in denied.stderr
+        # The base backups inherit statement logging. Count SQL commands at
+        # the candidate separately from confirmations in the supervisor.
+        with (work / pg.OLD / "postgresql.conf").open("a") as config:
+            config.write("\nlog_statement = 'all'\n")
         pg.setup_standby(spec)
         # A second, isolated endpoint follows the same source. It never
         # receives an application route, even when reporting a writer role.
@@ -510,7 +529,33 @@ def run(common, lean, driver, pg_bin, sqlite, work):
         assert not issue({**spec, "target": other_target}, key, required, 2)
         assert pg.query(spec, pg.NEW, "SELECT pg_is_in_recovery()") == "t"
         print("stale dispatcher refused before send, interrupted claim available for takeover", flush=True)
+        def check_commands(expected):
+            assert pg.query(spec, pg.NEW, "SHOW log_statement") == "all"
+            recorded = (work / f"{pg.NEW}.log").read_text()
+            assert "statement: SHOW log_statement" in recorded
+            assert recorded.lower().count("pg_promote(") == expected
+
+        if before_send:
+            drive("consume-interrupt")
+            for attempt in range(3):
+                if attempt:
+                    # Each retry opens the actual route store and drives
+                    # activate, not just the read-only confirmation probe.
+                    drive("retry-consumed")
+                    assert (work / "retries").read_text().splitlines() == ["null"] * attempt
+                with closing(database(spec, "supervisor")) as db:
+                    assert db.execute("""
+                        SELECT prepared, generation, issued, confirmed, activations FROM control
+                    """).fetchall() == [(prepared, 3, 1, None, 0)]
+                assert stopped(spec) and incarnation(spec, pg.NEW) == spec["target"]
+                assert candidate_replay(spec) >= required and observe(spec, pg.NEW) == snapshot
+                assert not issue(spec, key, required, 3)
+                check_commands(0)
+            print("consumed before send: two restarted senders left the route pending, no promotion SQL", flush=True)
+            return
+
         drive("issue-interrupt")
+        check_commands(1)
         assert successor(spec, pg.NEW) >= required
         assert not issue(spec, key, required, 3)
         assert advance(spec, key, required) is None
@@ -529,6 +574,7 @@ def run(common, lean, driver, pg_bin, sqlite, work):
         drive("unconfirmed", crossed)
         drive("publish-lost")
         drive("recover")
+        check_commands(1)
         receipt = json.loads((work / "first-receipt.json").read_text())
         assert receipt["replayed"]["applied"]["offset"] == required
         assert receipt["activated"]["applied"]["offset"] == successor(spec, pg.NEW)
@@ -566,8 +612,8 @@ if __name__ == "__main__":
         print(callback(*sys.argv[3:]))
     elif len(sys.argv) == 4 and sys.argv[2] == "restart":
         print(restart(read_spec(sys.argv[3])))
-    elif len(sys.argv) == 6:
+    elif len(sys.argv) == 6 or sys.argv[6:] == ["--consumed-before-send"]:
         with tempfile.TemporaryDirectory(prefix="ppf-", dir=os.environ["TMPDIR"]) as scratch:
-            run(common, *sys.argv[2:], Path(scratch).resolve())
+            run(common, *sys.argv[2:6], Path(scratch).resolve(), before_send=len(sys.argv) == 7)
     else:
-        raise SystemExit(f"usage: {sys.argv[0]} COMMON_FIXTURE LEAN DRIVER POSTGRES_BIN SQLITE3")
+        raise SystemExit(f"usage: {sys.argv[0]} COMMON_FIXTURE LEAN DRIVER POSTGRES_BIN SQLITE3 [--consumed-before-send]")
