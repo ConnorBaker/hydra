@@ -55,6 +55,7 @@ import HydraEvaluationLaws.ShardAuthority.Replacement
 import HydraEvaluationShardSQLite.Replacement
 import HydraEvaluationShardSQLite.ReplayCheckpoint
 import HydraEvaluationShardSQLite.Registry
+import HydraEvaluationShardLaws.ShardAuthority.Materialization
 import HydraEvaluationShardLaws.ShardAuthority.Refinement
 import HydraEvaluationShardLaws.ShardAuthority.ReportRefinement
 import HydraEvaluationShardLaws.ShardAuthority.SQLite
@@ -846,6 +847,16 @@ The registry provider must check parent input, assigned journal row and normaliz
 After positive commit, register by parent attempt, segmented name and entire selection using the first citation. Sweeps reuse citation and selection policy after interruption or reply loss. Provisioning supplies scope, epoch and durable producer binding.
 :::
 
+:::theorem "protected-shard-reconciliation" (parent := "shard-discovery-implementation") (uses := "sqlite-static-shard-recovery, shard-report-realization-materialization") (lean := "Hydra.Controller.ShardAuthority.Materialize.citation, Hydra.Controller.ShardAuthority.Materialize.Attempted, Hydra.Controller.ShardAuthority.Materialize.reconcile_selected, Hydra.Controller.ShardAuthority.Materialize.protected_reconcile")
+Suppose a protected static checkpoint includes a first publication that cites itself. Serve a checked extension under the same parent, peer scopes and policy. The publishing worker was authorized at that publication’s position, even if another worker now owns the shard.
+
+Require the later checkpoint’s inventory to include every restored canonical citation. The reconciliation query must return that same array. These are separate observations even on one database. For the matching parent attempt, require the original fact to decode and the selector to retain the requested selection. A completed reconciliation then includes a registration attempt with the original ordinal and encoded first citation. It retains the individual reply, including a conflict or IO error.
+
+Recovering the original generation also needs an intact realization registry. This result neither excludes extra rows nor establishes producer coverage or subsequent dispatch.
+:::
+
+In `ShardReplacement.lean` the static checkpoint contains three publications of the same fact. Each cites the first producer. One successor used the original ordinal and the next used a different one. SQLite rejects both successor citations for the existing selection. With the evaluators offline, reconciliation returns the original evidence and generation.
+
 :::theorem "shard-report-receipt-session" (parent := "shard-discovery-implementation") (uses := "shard-settlement-receipt, canonical-shard-report-citation") (lean := "Hydra.Controller.ShardAuthority.ReportRefinement.cite, Hydra.Controller.ShardAuthority.ReportRefinement.observe, Hydra.Controller.ShardAuthority.ReportRefinement.exchange_trace, Hydra.Controller.ShardAuthority.ReportRefinement.project_trace")
 Map the controller’s `Ledger.Report` to a citation by parent, shard, assignment, ordinal, segmented name and fact. New and replayed receipts supply the canonical registration citation. Hiding authority effects and replacements yields a finite caller trace of the two-role choreography.
 :::
@@ -1059,7 +1070,7 @@ For {bpref "shard-joint-recovery"}[joint recovery], compare each successful comm
 
 The SQLite query joins both kinds of history entry to their retained receipts under one parent. It compares counts and checks each canonical report against the earliest publication of its name. The reader checks physical key fields and rejects repeated decoded keys. In `ShardRestart.lean`, deleting either side of a receipt, duplicating a key, reversing the first two publications of one job or changing its canonical citation blocks recovery. Moving a submission before its claim, past replacement or past settlement also fails. Exact retries leave all fifteen entries unchanged. Removing an event together with its receipt or reordering independent refusals can still pass. Deployment must protect the order and completeness of the stored history.
 
-:::theorem "durable-shard-runtime-refinement" (parent := "shard-discovery-implementation") (uses := "durable-shard-delegation, iets-replacement-binding, sqlite-recorded-shard-check, checked-shard-citation, shard-report-realization-materialization, shard-parent-seal-observations, shard-checkpoint-decision, shard-checkpoint-citation, shard-checkpoint-freshness, sqlite-static-shard-recovery") (tags := "open-obligation")
+:::theorem "durable-shard-runtime-refinement" (parent := "shard-discovery-implementation") (uses := "durable-shard-delegation, iets-replacement-binding, sqlite-recorded-shard-check, checked-shard-citation, shard-report-realization-materialization, shard-parent-seal-observations, shard-checkpoint-decision, shard-checkpoint-citation, shard-checkpoint-freshness, sqlite-static-shard-recovery, protected-shard-reconciliation") (tags := "open-obligation")
 *Open obligation.* Refine concurrent SQLite acceptance, settlement and sealing to guarded discovery across restart and lost replies. Bind journal identities to authorities. Establish common inputs and context across configuration, environment, options and store resolution. Require coherent coverage across replacements and cross-shard ancestor diagnostics. Preserve every required selection through replay. SQLite and NixOS fixtures cover particular inputs and policies.
 :::
 

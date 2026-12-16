@@ -1,3 +1,4 @@
+import HydraEvaluationShardSQLite.Delegation
 import HydraEvaluationShardSQLite.Replacement
 import HydraEvaluationShardSQLite.IetsCoverage
 import HydraRegistrySQLite.RealizationRegistration
@@ -344,9 +345,38 @@ private def reopen (sqlite directory : System.FilePath) : IO Unit := do
       history.physical.any (fun r => r.assignment == latest && r.ordinal == 1 &&
         r.name == stable.name && r.fact == stable.fact))
     "confused the first citation with the renewed producer's ordinal"
-  let #[(intent, _)] ← offline.realizations.observe | throw (IO.userError "missing original intent")
+  let checkpoint ← SQLite.readStaticCheckpoint sqlite (directory / "authority.sqlite")
+    offline.config.parent #[shard]
+  require ((← offline.authority.reports offline.config.parent.id) == some checkpoint.canonical &&
+      checkpoint.canonical.contains stable) "offline inventory differed from the parent checkpoint"
+  let mut publishers := #[]
+  for row in checkpoint.history do
+    if let .report published original := row then
+      if published.name == stable.name then
+        require (original == stable) "replacement changed the committed first citation"
+        publishers := publishers.push published.assignment
+  require (publishers == #[initial, previous, latest]) "incomplete publication history"
+  let #[(intent, key)] ← offline.realizations.observe | throw (IO.userError "missing original intent")
   require ((← IO.ofExcept (Materialize.SelectedIntent.report? intent)) == stable)
     "realization registration no longer cites the original job"
+  -- Both successors really published this fact. The second epoch even
+  -- used the same ordinal. Neither publication replaces the first citation.
+  for (owner, position) in [(previous, 0), (latest, 1)] do
+    let some rival := history.physical.find? (fun r => r.assignment == owner &&
+        r.ordinal == position && r.name == stable.name && r.fact == stable.fact)
+      | throw (IO.userError "missing compatible successor publication")
+    let crossed ← IO.ofExcept (Materialize.intentFor parentAttempt rival "out")
+    require (crossed.origin == intent.origin && crossed.evidence != intent.evidence)
+      "expected the same realization with different citation bytes"
+    let .conflict ← offline.realizations.ensure crossed
+      | throw (IO.userError "a later physical report replaced the original evidence")
+  let some replay ← offline.reconcile | throw (IO.userError "missing offline canonical inventory")
+  let some recovered := replay.find? (·.canonical == stable)
+    | throw (IO.userError "reconciliation skipped the original citation")
+  let .ok #[(again, .ok (.registered recoveredKey))] := recovered.registrations
+    | throw (IO.userError "reconciliation did not register the original selection")
+  require (again == intent && recoveredKey == key && (← offline.realizations.observe) == #[(intent, key)])
+    "offline reconciliation changed the original evidence or generation"
   let old ← event (← originFor offline original 0) 0 positive
   let .ok (.accepted result) ← materialize offline initial old
     | throw (IO.userError "exact historical positive required the old evaluator")
