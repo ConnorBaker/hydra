@@ -59,20 +59,25 @@ private def History.bound (h : History) : ManagedWarm.Ledger :=
 private def Reader.link (r : Reader) : ManagedWarm.Link :=
   ⟨r.evaluator.bound, r.destination.bound, r.route, r.rule⟩
 
-private def Reader.tx (r : Reader) :=
-  let e := r.evaluator.bound
+private def History.tx (h : History) :=
+  let e := h.bound
   PostgresAdmission.Identity.ledger e.writer (PostgresAdmission.Identity.scope e.source e.writer e.config)
 
-/-- Before accepting submissions, check the installed transfer on the
-original evaluator ledger. No report or grant needs to exist yet. Both
-authorities must keep their bindings immutable while this reader serves. -/
-public def Reader.verifyPolicy (r : Reader) : IO Unit := do
-  let e := r.evaluator.bound
+private def Reader.tx (r : Reader) := r.evaluator.tx
+
+/-- Exact installed bytes for the pair of histories, worker audience
+and report selection. The evaluator address can change independently. -/
+public def policyBytes (l : ManagedWarm.Link) : ByteArray := l.policy.policy
+
+private def verify (evaluator destination : History) (route : Hydra.Agent.NamedAuthority.Route)
+    (rule : Rule) : IO Unit := do
+  let e := evaluator.bound
+  let link : ManagedWarm.Link := ⟨e, destination.bound, route, rule⟩
   (PostgresAdmission.Identity.scope e.source e.writer e.config).binding.verify
-  r.link.target.binding.verify
+  link.target.binding.verify
   let table := ResourceReservedPostgres.table
-  let expected := Hydra.Sql.encodeBlob r.link.policy.policy
-  let answer ← r.tx s!"SELECT CASE WHEN b.policy = decode('{expected}', 'hex')
+  let expected := Hydra.Sql.encodeBlob (policyBytes link)
+  let answer ← evaluator.tx s!"SELECT CASE WHEN b.policy = decode('{expected}', 'hex')
       THEN 'matched' ELSE 'changed' END
     FROM {table}.pool p JOIN {table}.report_policy b
       ON b.singleton AND b.lineage = p.lineage AND b.binding = p.binding
@@ -81,6 +86,19 @@ public def Reader.verifyPolicy (r : Reader) : IO Unit := do
   | "matched" => pure ()
   | "changed" => throw (IO.userError "scheduled transfer policy differs")
   | _ => throw (IO.userError "unconfirmed scheduled transfer policy")
+
+private def history (l : ManagedWarm.Ledger) : History :=
+  ⟨(l.source · true), (l.writer · true), l.config⟩
+
+/-- Check the installed policy using only reads of the original histories.
+No evaluator endpoint, grant or report renderer is required. -/
+public def verifyTransfer (l : ManagedWarm.Link) : IO Unit :=
+  verify (history l.evaluator) (history l.destination) l.route l.rule
+
+/-- Before accepting submissions check the same installed transfer.
+Both authorities must keep their bindings immutable while serving. -/
+public def Reader.verifyPolicy (r : Reader) : IO Unit :=
+  verify r.evaluator r.destination r.route r.rule
 
 /-- The destination reader has only the two guarded read callbacks. -/
 public def Reader.results (r : Reader) : ManagedObservation.Reader :=

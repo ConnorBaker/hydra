@@ -92,7 +92,11 @@ Keep readers on the same current primary as their writers.
 For discovery, install the trigger cursor **once** after the transfer
 policy, before starting the timer. Use the operator's copy of the
 reconciler settings with permission to create the table on the original
-evaluation ledger. From the same checkout run
+evaluation ledger. Keep `project`, `jobset`, `managedWarmQueue` and the
+same optional `trustDirectSuccess` setting. The installer accepts the
+full visit configuration or a copy without `host`, `port` and `deadlineMs`.
+Both exact and discovery visits require the evaluator’s IPv4 host
+and port. An optional deadline must be positive. From the same checkout run
 
 ```sh
 nix run .#hydra-evaluation-reconciler-postgres -- --install-roster /absolute/path/to/operator.json

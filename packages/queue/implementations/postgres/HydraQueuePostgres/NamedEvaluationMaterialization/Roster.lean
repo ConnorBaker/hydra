@@ -1,8 +1,6 @@
 module
 
-public import HydraQueuePostgres.NamedEvaluationMaterialization.Reconcile
-import all HydraQueuePostgres.NamedEvaluationMaterialization.Reconcile
-import all HydraQueuePostgres.NamedEvaluationMaterialization.ManagedWarm
+public import HydraQueuePostgres.NamedEvaluationMaterialization.ScheduledObservation
 import HydraFoundation.EST
 import all Init.System.IO
 import all Init.System.ST
@@ -29,7 +27,7 @@ public structure Config where
 /-- Keep the original scope, both ledger and registration identities, worker
 audience and report policy, even when the caller or client endpoint changes. -/
 private def key (c : Config) :=
-  (toJson ("scheduled-trigger-v1", c.scope, Sql.encodeBlob c.link.policy.policy,
+  (toJson ("scheduled-trigger-v1", c.scope, Sql.encodeBlob (ScheduledObservation.policyBytes c.link),
     c.placement, c.trustDirectSuccess)).compress
 
 /-- Include the complete cursor identity in each saved position. -/
@@ -50,17 +48,14 @@ public def cursor (c : Config) : PostgresCursor.Scope :=
    s.valid && e.config.scopes == #[c.scope], fun m => discard (decode c m)⟩
 
 /-- Check both protected histories and the original report policy. -/
-public def verify (c : Config) (render : Render) : IO Unit := do
-  let l := c.link
-  let id ← IO.ofExcept (JournalAuthority.parse l.rule.authority)
-  let r : ScheduledObservation.Reader := ⟨Reconcile.history l.evaluator,
-    Reconcile.history l.destination, id, c.placement.claimant, l.route, l.rule, render⟩
-  r.verifyPolicy
+public def verify (c : Config) : IO Unit := do
+  discard <| IO.ofExcept (JournalAuthority.parse c.link.rule.authority)
+  ScheduledObservation.verifyTransfer c.link
 
 /-- Install once with operator authority. Neither a read nor a failed
 comparison provisions or resets this independent ledger table. -/
-public def install (c : Config) (render : Render) : IO Unit := do
-  verify c render
+public def install (c : Config) : IO Unit := do
+  verify c
   PostgresCursor.provision c.link.evaluator.writer .trigger #[cursor c]
 
 local notation "Entry" => ByteArray × JobsetRunRegistry.Run ByteArray ByteArray
@@ -115,8 +110,8 @@ public def interval (c : Config) (saved : WindowCursor)
 
 /-- Never move an unfinished cut. Refresh it only on first use or after
 the last key, rejecting regression even at the wrap. -/
-public def next (c : Config) (render : Render) : IO (Option Turn) := do
-  verify c render
+public def next (c : Config) : IO (Option Turn) := do
+  verify c
   let e := c.link.evaluator
   let saved ← PostgresCursor.observe e.writer (cursor c)
   let source ← Scheduled.registry e
@@ -139,12 +134,12 @@ public structure Result where
 
 /-- Keep per-trigger failures visible and give the next trigger a turn.
 Failures to authenticate the page, policy or point read do not advance it. -/
-private def attempt (c : Config) (render : Render) (turn : Turn)
+private def attempt (c : Config) (turn : Turn)
     (visit : ByteArray → IO Bool) : IO Result := do
   let t := turn.trigger
   let _ ← Scheduled.lookup c.link.evaluator t
   let outcome ← (visit t.token).toBaseIO
-  verify c render
+  verify c
   let _ ← Scheduled.lookup c.link.evaluator t
   let n := t.run.attempt.invocation
   let advanced ← turn.saved.advance (marker c (n, turn.through))
@@ -152,19 +147,19 @@ private def attempt (c : Config) (render : Render) (turn : Turn)
 
 /-- Attempt the single row selected from this scope, if any. Supply the
 exact reconciler for this same configuration and protected history. -/
-public def runOnce (c : Config) (render : Render) (visit : ByteArray → IO Bool) :
+public def runOnce (c : Config) (visit : ByteArray → IO Bool) :
     IO (Option Result) := do
-  let some turn ← next c render | return none
-  return some (← attempt c render turn visit)
+  let some turn ← next c | return none
+  return some (← attempt c turn visit)
 
 local notation "Token" => ST.Internal.Void IO.RealWorld
 /-- The callback's turn uses this jobset's registry and a width-one read.
 The selected invocation equals the minimum reported by that statement.
 Trust the scoped snapshot and the independent minimum observation. -/
-public theorem next_selected {c render turn} {s t : Token}
-    (ok : next c render s = .ok (some turn) t) :
+public theorem next_selected {c turn} {s t : Token}
+    (ok : next c s = .ok (some turn) t) :
     ∃ source u a b d after rows,
-      verify c render s = .ok () u ∧
+      verify c s = .ok () u ∧
       PostgresCursor.observe c.link.evaluator.writer (cursor c) u = .ok turn.saved a ∧
       Scheduled.registry c.link.evaluator a = .ok source b ∧
       interval c turn.saved source b = .ok (after, turn.through) d ∧
@@ -200,14 +195,14 @@ public theorem next_selected {c render turn} {s t : Token}
 the selected token with the reported outcome between two checks of that
 full registration. It compares the observed cursor using that invocation
 and retained cut. Trust the source to preserve its history between reads. -/
-public theorem attempted {c render visit result} {s t : Token}
-    (ok : runOnce c render visit s = .ok (some result) t) :
-    ∃ turn a b d e f, next c render s = .ok (some turn) a ∧
+public theorem attempted {c visit result} {s t : Token}
+    (ok : runOnce c visit s = .ok (some result) t) :
+    ∃ turn a b d e f, next c s = .ok (some turn) a ∧
       Scheduled.lookup c.link.evaluator turn.trigger a = .ok turn.trigger.run b ∧
       (match result.outcome with
        | .ok value => visit turn.trigger.token b = .ok value d
        | .error cause => visit turn.trigger.token b = .error cause d) ∧
-      verify c render d = .ok () e ∧
+      verify c d = .ok () e ∧
       Scheduled.lookup c.link.evaluator turn.trigger e = .ok turn.trigger.run f ∧
       result.invocation = turn.trigger.run.attempt.invocation ∧
       turn.saved.advance (marker c (result.invocation, turn.through)) f =

@@ -3,7 +3,6 @@ import HydraEvaluationSQLite.JournalAuthority
 import HydraWeb.Jobsets.Durable
 import HydraElasticityPostgres.Managed
 import HydraQueuePostgres.NamedEvaluationMaterialization.Roster
-import HydraQueueNix.NamedPlacement.Offer
 import HydraRegistryPostgres.RealizationRegistration
 import HydraSqlPostgres.Service
 
@@ -69,26 +68,45 @@ def main (args : List String) : IO Unit := do
         targetStore := "local", demand := #[⟨"cpu", 1⟩] }] }
   let link : ManagedWarm.Link := ⟨⟨tx, tx, e⟩, ⟨target, target, d⟩, fleet.route 19, rule⟩
   ManagedWarm.install link
-  let render := NamedPlacement.encodeOffer limits
   let c : Roster.Config := ⟨link, scope, ⟨"eval", 3, 4, #[⟨"cpu", 1⟩]⟩, false⟩
   let source ← Scheduled.registry link.evaluator
   let queue := Json.mkObj [("evaluator", history (service "evaluation") e),
     ("destination", history (service "destination") d), ("wireHistory", toJson fleet.wireHistory),
     ("scope", toJson fleet.scope), ("evaluationPlacement", toJson c.placement), ("rule", toJson rule)]
-  IO.FS.writeFile file (Json.mkObj [("project", "demo"), ("jobset", "ci"),
-    ("managedWarmQueue", queue), ("host", "127.0.0.1"), ("port", toJson port.toNat)]).compress
+  let settings := Json.mkObj [("project", "demo"), ("jobset", "ci"), ("managedWarmQueue", queue)]
+  let client := (settings.setObjVal! "host" "127.0.0.1").setObjVal! "port" (toJson port.toNat)
+  IO.FS.writeFile file client.compress
+  let setup := (directory / "install.json").toString
   let invoke := fun args => IO.Process.output {cmd := exe, args}
   let once := invoke #["--visit-roster", file]
   check ((← once).exitCode != 0) "missing cursor silently installed"
-  let installed ← invoke #["--install-roster", file]
+  let install := fun (json : Json) => do
+    IO.FS.writeFile setup json.compress
+    invoke #["--install-roster", setup]
+  let changedRule := {rule with authority := "hydra-journal-v1:" ++ pin 'e'}
+  let changed := settings.setObjVal! "managedWarmQueue" (queue.setObjVal! "rule" (toJson changedRule))
+  let wrong ← install changed
+  check (wrong.exitCode != 0 && wrong.stderr.contains "scheduled transfer policy differs")
+    "installation did not check the original journal policy"
+  check ((← install (settings.setObjVal! "jobset" "other")).exitCode != 0)
+    "installation accepted a foreign jobset"
+  let installed ← install settings
   check (installed.exitCode == 0) installed.stderr
-  reject (Roster.install c render)
+  reject (Roster.install c)
+  for invalid in [settings, client.setObjVal! "host" "invalid", client.setObjVal! "port" (toJson 0),
+      client.setObjVal! "deadlineMs" (toJson 0)] do
+    IO.FS.writeFile setup invalid.compress
+    check ((← invoke #["--visit-roster", setup]).exitCode != 0)
+      "empty scan accepted a missing or invalid evaluator route"
+    let denied ← invoke #[setup, "missing"]
+    check (denied.exitCode != 0 && !denied.stderr.contains "missing scheduled trigger")
+      "exact visit reached the trigger registry without a valid evaluator route"
   let empty ← once
   check (empty.exitCode == 0 && empty.stdout == "empty\n") s!"expected empty roster: {empty.stderr}"
   for wrong in [{c with scope := "other"}, {c with placement.operation := 9},
       {c with trustDirectSuccess := true}, {c with link.route.scope := fleet.wireHistory},
       {c with link.evaluator.config.origin.evaluation := pin 'd'}] do
-    reject (Roster.next wrong render)
+    reject (Roster.next wrong)
   let endpoint := Protected.grpc id 4 address
   NamedEvaluationConsumer.Postgres.provision tx tx e #[Endpoint.bound endpoint]
   let job : Hydra.Web.Jobsets.Jobset := {
@@ -119,7 +137,7 @@ def main (args : List String) : IO Unit := do
   reject (witness 0 8)
   reject (witness 8 second)
   reject (witness 0 41)
-  let some old ← Roster.next c render | throw (IO.userError "missing initial page")
+  let some old ← Roster.next c | throw (IO.userError "missing initial page")
   check (old.trigger.run.attempt.invocation == first && old.through == second) "wrong first row"
   -- Omit the actual minimum only from the candidate subquery. Row 42
   -- passes the range and point checks but disagrees with the witness.
@@ -130,15 +148,15 @@ def main (args : List String) : IO Unit := do
   check (least == first && run.attempt.invocation == second) "failed to isolate candidate omission"
   discard <| Scheduled.lookup link.evaluator ⟨scope, token, run⟩
   let called ← IO.mkRef false
-  let .error fault ← (Roster.runOnce {c with link.evaluator.source := skipFirst} render fun _ => do
+  let .error fault ← (Roster.runOnce {c with link.evaluator.source := skipFirst} fun _ => do
     called.set true
     return false).toBaseIO | throw (IO.userError "accepted skipped row")
   check (fault.toString.contains "skipped scheduled registration" && !(← called.get))
     "skipped row reached the visitor or failed for the wrong reason"
   let skipAll : Sql.Postgres.Transaction := fun sql ro =>
     tx (sql.replace "ORDER BY invocation LIMIT 1" "ORDER BY invocation LIMIT 1 OFFSET 2") ro
-  reject (Roster.next {c with link.evaluator.source := skipAll} render)
-  let some again ← Roster.next c render | throw (IO.userError "lost registration after refusal")
+  reject (Roster.next {c with link.evaluator.source := skipAll})
+  let some again ← Roster.next c | throw (IO.userError "lost registration after refusal")
   check (again.saved.after.isNone && again.trigger.run.attempt.invocation == first)
     "cursor moved past an unverified page"
   let fail := do
@@ -175,20 +193,20 @@ def main (args : List String) : IO Unit := do
     if token == "unavailable".toUTF8 then throw (IO.userError "unavailable")
     return token == "ready".toUTF8
   let one := fun (n : UInt64) (status : Option Bool) => do
-    let some result ← Roster.runOnce c render visit | throw (IO.userError "expected registration")
+    let some result ← Roster.runOnce c visit | throw (IO.userError "expected registration")
     check (result.advanced && result.invocation == n && result.outcome.toOption == status)
       s!"wrong result at {n}"
   -- The cut at second wrapped before late. Now finish the new traversal.
   one second (some true)
   one late (some false)
-  let some prior ← Roster.next c render | throw (IO.userError "missing completed cut")
-  let some lost ← Roster.runOnce c render (fun token => do
+  let some prior ← Roster.next c | throw (IO.userError "missing completed cut")
+  let some lost ← Roster.runOnce c (fun token => do
     one first none
     visit token) | throw (IO.userError "missing overlapping attempt")
   check (!lost.advanced && lost.invocation == first && lost.outcome.toOption.isNone) "stale comparison won"
   one second (some true)
   one late (some false)
-  let some current ← Roster.next c render | throw (IO.userError "missing recurring cut")
+  let some current ← Roster.next c | throw (IO.userError "missing recurring cut")
   check (prior.saved.after == current.saved.after &&
     !(← prior.saved.advance (Roster.marker c (first, late)))) "stale comparison won after marker recurrence"
   let row := (current.trigger.token, current.trigger.run)

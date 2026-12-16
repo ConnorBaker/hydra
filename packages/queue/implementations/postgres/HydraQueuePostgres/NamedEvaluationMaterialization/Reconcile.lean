@@ -14,9 +14,6 @@ namespace Hydra.Controller.NamedEvaluationMaterialization.Postgres.Reconcile
 
 open Hydra.Evaluator DurableQueue RemoteEvaluationWork Checkpoint
 
-private def history (l : ManagedWarm.Ledger) : ScheduledObservation.History :=
-  ⟨(l.source · true), (l.writer · true), l.config⟩
-
 /-- Enroll and transfer only the named trigger. Admission and held visits each
 advance one bounded round for the whole dedicated evaluator roster. Return
 true for a confirmed transfer, independently of seal or physical release. -/
@@ -24,9 +21,7 @@ public def runOnce (l : ManagedWarm.Link) (render : Render) (scope : String) (to
     (placement : EvaluationEnrollment.Placement) {id : JournalAuthority.Id} (route : Protected ε id)
     (decode : ExecutionDecoder) (quiescent : Seal → IO Bool) : IO Bool := do
   let e := l.evaluator
-  let reader : ScheduledObservation.Reader := ⟨history e, history l.destination, id, route.claimant,
-    l.route, l.rule, render⟩
-  reader.verifyPolicy
+  ScheduledObservation.verifyTransfer l
   let registry ← Scheduled.registry e
   let some run ← registry.lookup scope.toUTF8 token | throw (IO.userError "missing scheduled trigger")
   let some text := String.fromUTF8? run.binding | throw (IO.userError "invalid scheduled binding")
@@ -202,14 +197,12 @@ public theorem transfer {grant result}
 
 /-- Point lookup and enrollment use the exact trigger. The ordinary
 admission and held visits that follow have the whole evaluator roster. -/
-public def Rounds (l : ManagedWarm.Link) (render : Render) (trigger : Scheduled.Trigger)
+public def Rounds (l : ManagedWarm.Link) (trigger : Scheduled.Trigger)
     (placement : EvaluationEnrollment.Placement) {id : JournalAuthority.Id} (route : Protected ε id)
     (decode : ExecutionDecoder) (quiescent : Seal → IO Bool) (s t : Token) : Prop :=
   let e := l.evaluator
-  let reader : ScheduledObservation.Reader := ⟨history e, history l.destination, id, route.claimant,
-    l.route, l.rule, render⟩
   ∃ u registry v w text enrolled call x y,
-    reader.verifyPolicy s = .ok () u ∧
+    ScheduledObservation.verifyTransfer l s = .ok () u ∧
     Scheduled.registry e u = .ok registry v ∧
     registry.lookup trigger.scope.toUTF8 trigger.token v = .ok (some trigger.run) w ∧
     String.fromUTF8? trigger.run.binding = some text ∧
@@ -275,7 +268,7 @@ public def Result (l : ManagedWarm.Link) (render : Render) (trigger : Scheduled.
 both roster-wide rounds and the requested trigger's own grant observation. -/
 public theorem reconciled {sent}
     (ok : runOnce l render scope token placement route decode quiescent s = .ok sent t) :
-    ∃ run u, Rounds l render ⟨scope, token, run⟩ placement route decode quiescent s u ∧
+    ∃ run u, Rounds l ⟨scope, token, run⟩ placement route decode quiescent s u ∧
       Result l render ⟨scope, token, run⟩ route sent u t := by
   unfold runOnce at ok
   obtain ⟨⟨⟩, _, policy, ok⟩ := Hydra.EST.bind_ok.mp ok
