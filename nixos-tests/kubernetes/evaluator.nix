@@ -88,6 +88,7 @@ in
     secondaryProfile
     port
     cachePort
+    transferState
     gate
     state
     ;
