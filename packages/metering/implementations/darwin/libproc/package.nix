@@ -4,7 +4,7 @@
   leanToolchain,
 }:
 
-# Compile just the source contract and this adapter. This check does not need
+# Compile the source contract, adapter and forecast projection. This check does not need
 # a worker deployment, a Nix daemon inside the test or the rest of Hydra.
 runCommandCC "hydra-darwin-process-telemetry"
   {
@@ -13,7 +13,7 @@ runCommandCC "hydra-darwin-process-telemetry"
     meta.platforms = lib.platforms.darwin;
   }
   ''
-    mkdir -p "$out/bin" HydraMetering HydraMeteringDarwin
+    mkdir -p "$out/bin" HydraMetering HydraMeteringDarwin HydraForecast/PhaseTelemetry HydraPlacementApi/Snapshot
     flags=(-std=c17 -D_DARWIN_C_SOURCE -Wall -Wextra -Werror)
     "$CC" "''${flags[@]}" ${./read.c} -o "$out/bin/hydra-libproc"
     "$CC" "''${flags[@]}" ${./test-worker.c} -o test-worker
@@ -22,7 +22,13 @@ runCommandCC "hydra-darwin-process-telemetry"
     cp ${../../../core/HydraMetering/PhaseProfile.lean} HydraMetering/PhaseProfile.lean
     cp ${../../../core/HydraMetering/PhaseSampler.lean} HydraMetering/PhaseSampler.lean
     cp ${../HydraMeteringDarwin/ProcessTelemetry.lean} HydraMeteringDarwin/ProcessTelemetry.lean
-    for name in HydraMetering/{PhaseProfile,PhaseSampler} HydraMeteringDarwin/ProcessTelemetry; do
+    cp ${../../../core/HydraMetering/PhaseRecording.lean} HydraMetering/PhaseRecording.lean
+    cp ${../../../../placement/api/HydraPlacementApi/Snapshot/Basic.lean} HydraPlacementApi/Snapshot/Basic.lean
+    cp ${../../../../planning/forecast/HydraForecast/ForecastGuard.lean} HydraForecast/ForecastGuard.lean
+    cp ${../../../../planning/forecast/HydraForecast/PhaseTelemetry/Metric.lean} HydraForecast/PhaseTelemetry/Metric.lean
+    cp ${../../../../planning/forecast/HydraForecast/PhaseTelemetry/Projection.lean} HydraForecast/PhaseTelemetry/Projection.lean
+    for name in HydraMetering/{PhaseProfile,PhaseSampler,PhaseRecording} HydraMeteringDarwin/ProcessTelemetry \
+        HydraPlacementApi/Snapshot/Basic HydraForecast/ForecastGuard HydraForecast/PhaseTelemetry/{Metric,Projection}; do
       ${leanToolchain}/bin/lean -DwarningAsError=true -o "$name.olean" "$name.lean"
     done
     ${leanToolchain}/bin/lean -DwarningAsError=true --run ${../../../../../lean-tests/DarwinProcessTelemetry.lean} \

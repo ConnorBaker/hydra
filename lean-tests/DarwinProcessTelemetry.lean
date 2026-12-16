@@ -1,3 +1,5 @@
+import HydraForecast.PhaseTelemetry.Projection
+import HydraMetering.PhaseRecording
 import HydraMeteringDarwin.ProcessTelemetry
 
 open Hydra.Usage Hydra.Usage.PhaseSampler
@@ -39,6 +41,37 @@ private def checkIntervals : IO Unit := do
   unless (interval prior lower).bind (·.cpuUsec) == some 1 do
     throw (IO.userError "missing carry across the microsecond boundary")
 
+open Hydra.Scheduler.PhaseTelemetry
+
+-- Run the actual destination projection. A rejection must name this slot,
+-- so a bad citation or an invalid grid cannot masquerade as missing usage.
+private def checkSlot (p : RetainedProfile) (metric : Metric) (domain : PhaseProfile.Domain)
+    (basis : Option PhaseProfile.MemoryBasis) (expected : Option Nat) : IO Unit := do
+  let #[point] := p.points | throw (IO.userError "expected one interval")
+  let worker := p.citation.worker
+  let series : Series := ⟨worker, metric, 1000, #[some 0], some ⟨domain, basis⟩⟩
+  let grid : Grid := ⟨p.citation.recordedAtMs, point.runningUsec, 1, #[series], some .elapsed⟩
+  let offer : Offer := ⟨"request", "placement", false, p.citation, none, p.kind⟩
+  let input : Profile := ⟨p.citation, none, some p.execution, grid.originMs, p.points,
+    p.clock, p.scope, p.kind⟩
+  let .ok report := project "fixture" grid #[(offer, .ok input)]
+    | throw (IO.userError "invalid fixture grid")
+  match expected with
+  | some value =>
+    unless report.issues.isEmpty && report.offers.map (·.charges) == #[#[value]] do
+      throw (IO.userError "missing or incorrect process charge")
+  | none =>
+    unless report.offers.isEmpty && report.issues.map (·.dimension) == #[some (name worker metric 0)] do
+      throw (IO.userError "expected an unavailable destination slot")
+
+private def checkZero : IO Unit := do
+  -- Portable control. Identical counter values are a measured zero.
+  let profile : RetainedProfile := ⟨⟨"a", "mac", "cpu", 0⟩, ⟨"test", "1", "control"⟩,
+    #[⟨100, some 0, none, none⟩], some .elapsed, some ⟨"test", "a", .process, none⟩, .realization⟩
+  checkSlot profile .cpuMilli .process none (some 0)
+  checkSlot { profile with points := #[⟨100, none, none, none⟩] } .cpuMilli .process none none
+  checkSlot profile .cpuMilli .ownedProcesses none none
+
 private def live (helper worker : String) : IO Unit := do
   let child ← IO.Process.spawn { cmd := worker, stdin := .piped, stdout := .piped }
   try
@@ -61,6 +94,46 @@ private def live (helper worker : String) : IO Unit := do
         profile.execution == source.execution && profile.citation.build == source.incarnation &&
         cpu ≥ 80000 && cpu ≤ 200000 && point.memoryBytes.any (· > 0) &&
         point.runnableMilli.isNone do throw (IO.userError "invalid process accounting")
+    checkSlot profile .cpuMilli .process none (some ((cpu * 1000 + point.runningUsec - 1) / point.runningUsec))
+    checkSlot profile .memoryBytes .process (some .physicalFootprint) point.memoryBytes
+    checkSlot profile .memoryBytes .process (some .charged) none
+    checkSlot profile .runnableMilli .process none none
+
+    -- The worker forks exactly once and blocks the grandchild until "d".
+    -- Take membership from that handshake before sampling either endpoint.
+    child.stdin.putStr "f"
+    child.stdin.flush
+    let some [pid, birth] := ((← child.stdout.getLine).trimAscii.toString.splitOn " ").mapM String.toNat?
+      | throw (IO.userError "missing descendant identity")
+    let departed := s!"{source.execution.occurrence}:{pid}:{birth}"
+    let roster := #[source.incarnation, departed]
+    let readDescendant := do
+      let result ← IO.Process.output { cmd := helper, args := #[toString pid] }
+      return Darwin.checkedReading departed birth result.exitCode none result.stdout
+    let some marker ← readDescendant | throw (IO.userError "missing live grandchild")
+    unless pid > 0 && pid != child.pid.toNat do throw (IO.userError "invalid descendant pid")
+    let terminal ← IO.mkRef (none : Option Nat)
+    let some recording ← PhaseRecording.collectFrom source .postSpawn marker.clockUsec 1 (do
+      child.stdin.putStr "d"
+      child.stdin.flush
+      terminal.set (← child.stdout.getLine).trimAscii.toString.toNat?)
+      | throw (IO.userError "missing parent interval")
+    let some reaped ← terminal.get | throw (IO.userError "missing wait4 result")
+    let #[parent] := recording.profile.points | throw (IO.userError "missing parent point")
+    let some own := parent.cpuUsec | throw (IO.userError "missing parent CPU")
+    unless recording.stopped == .sampleLimit && reaped ≥ 80000 && own < reaped &&
+        (← readDescendant).isNone do throw (IO.userError "expected separately reaped grandchild")
+    checkSlot recording.profile .cpuMilli .process none
+      (some ((own * 1000 + parent.runningUsec - 1) / parent.runningUsec))
+    checkSlot recording.profile .cpuMilli .ownedProcesses none none
+    checkSlot recording.profile .memoryBytes .ownedProcesses (some .physicalFootprint) none
+    -- Replay just the observed parent recording against the original roster.
+    -- The terminal total supplies neither a live interval nor a memory gauge.
+    let replay := Lean.Json.mkObj [
+      ("worker", Lean.toJson (child.pid.toNat, start)), ("grandchild", Lean.toJson (pid, birth)),
+      ("roster", Lean.toJson roster), ("recording", Lean.toJson recording),
+      ("wait4Usec", Lean.toJson reaped)]
+    IO.println s!"Darwin departed fixture {replay.compress}"
     child.stdin.putStr "q"
     child.stdin.flush
     unless (← child.wait) == 0 && (← source.read).isNone do
@@ -74,6 +147,7 @@ private def live (helper worker : String) : IO Unit := do
 def main (args : List String) : IO Unit := do
   checkConversion
   checkIntervals
+  checkZero
   match args with
   | [] => pure ()
   | [helper, worker] => live helper worker
