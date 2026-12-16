@@ -74,6 +74,8 @@ private def runPartition (executable : System.FilePath) (store : JournalStore) (
       "the traversal diagnostic decided membership"
     check ((projected.omission hidden).isNone && (sealed.cover [["good"], hidden]).isSome == force)
       "a successful exit concealed the missing traversal"
+    check ((sealed.requireJobs [⟨["good"], []⟩, ⟨hidden, []⟩]).isSome == force)
+      "a successful terminal or equal derivation path substituted for the required hidden job"
     if force then
       let some (.ok job) := projected.answer hidden | throw (IO.userError "forced traversal missed a real job")
       let some (.ok sibling) := projected.answer ["good"] | throw (IO.userError "missing sibling")

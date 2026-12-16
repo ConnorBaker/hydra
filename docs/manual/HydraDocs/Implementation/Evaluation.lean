@@ -226,7 +226,15 @@ Fix a successful projection and a separately requested finite list of segmented 
 In `IetsInventoryLive.lean`, `blocked.hidden` and `good` name the same derivation. Evaluating `blocked.recurseForDerivations` throws. With ordinary recursion the pinned collector exits successfully, reports a diagnostic at `blocked` and leaves `blocked.hidden` unknown. With `--force-recurse` on the same expression it reports the job and the diagnostic at the throwing attribute. Both runs preserve the pre-seal `good` bytes and ordinal and certify a separate missing root child. The traversal choice belongs to the launch binding.
 :::
 
-:::theorem "iets-discovery-refinement" (parent := "evaluator-backend") (uses := "iets-report-stream, iets-positive-discovery-refinement, absence-requires-coverage, iets-cited-discovery, iets-controlled-inventory-launch") (tags := "open-obligation")
+:::theorem "iets-required-job-paths" (parent := "evaluator-backend") (uses := "iets-cited-discovery") (lean := "Hydra.Evaluator.IetsInventoryJournal.JobRequirement, Hydra.Evaluator.IetsInventoryJournal.requiredPaths, Hydra.Evaluator.IetsInventoryJournal.mem_requiredPaths, Hydra.Evaluator.IetsInventoryJournal.Sealed.requireJobs, Hydra.Evaluator.IetsInventoryJournal.Sealed.requireJobs_cited, Hydra.Evaluator.IetsInventoryJournal.Sealed.requireJobs_iff")
+Supply each required job and its required member paths independently of the collector. In one successfully projected mixed journal, the check requires a positive job row at every target and member. Each row cites the original producer, ordinal and bytes. Assuming those positives are genuine for one input, the check succeeds exactly when discovery agrees with that input on the supplied paths and every path names a job.
+
+In `IetsInventoryJournal.lean`, two pinned collector runs emit the same named results for an aggregate at `["nested", "literal.dot"]`. One expression names the job `member` and the other names `missing`. The first request succeeds. A witnessed absence decides `missing` but cannot satisfy the second request. Omitting that obligation would admit the second run. A diagnostic, an unobserved member, a late fatal error or an unsuccessful exit also blocks the corresponding check. In `IetsInventoryLive.lean`, only forced traversal supplies both required paths despite both runs exiting successfully.
+:::
+
+The caller must establish which aggregate edges and transitive members the input requires. This single-journal check neither reconstructs that relation nor verifies selected outputs.
+
+:::theorem "iets-discovery-refinement" (parent := "evaluator-backend") (uses := "iets-report-stream, iets-positive-discovery-refinement, absence-requires-coverage, iets-required-job-paths, iets-controlled-inventory-launch") (tags := "open-obligation")
 *Open obligation.* Establish discovery coverage for the actual snapshot and context despite traversal errors, late failure or aggregate-only reporting. A journal prefix and terminal count alone cannot establish coverage.
 :::
 

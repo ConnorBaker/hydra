@@ -447,6 +447,97 @@ public theorem Sealed.cover_iff_eqOn (projected : sealed.project = .ok projectio
       exact inventory target requested omission (same ▸ Projection.omission_cited hit)
   · exact cover_of_eqOn projected
 
+/-- One job and every constituent path required for it. The caller supplies
+these segmented paths independently of the collector's named reports. -/
+public structure JobRequirement where
+  /-- The requested job, which can itself be an aggregate. -/
+  target : List String
+  /-- Required job paths, including any transitive dependencies in scope. -/
+  members : List (List String)
+
+/-- Each group includes its target even when no members are specified. -/
+public def requiredPaths (requirements : List JobRequirement) : List (List String) :=
+  requirements.flatMap fun request => request.target :: request.members
+
+/-- The checked domain includes exactly the listed targets and their supplied members. -/
+public theorem mem_requiredPaths {requirements : List JobRequirement} {path : List String} :
+    path ∈ requiredPaths requirements ↔
+      ∃ request ∈ requirements, path = request.target ∨ path ∈ request.members := by
+  simp [requiredPaths]
+
+/-- After checking the entire journal and deciding every requested path,
+exclude witnessed absences. Diagnostics already fail the coverage check. -/
+public def Sealed.requireJobs (sealed : Sealed geometry) (requirements : List JobRequirement) :
+    Option (Projection geometry) := do
+  let paths := requiredPaths requirements
+  let some p := sealed.cover paths | none
+  if paths.all (fun path => (p.answer path).isSome) then some p else none
+
+variable {requirements : List JobRequirement}
+
+/-- Every required path has a positive at its precise physical position
+in the same completed replay, including the members of each aggregate. -/
+public theorem Sealed.requireJobs_cited (checked : sealed.requireJobs requirements = some projection) :
+    sealed.project = .ok projection ∧
+      ∀ path ∈ requiredPaths requirements, ∃ job row, projection.answer path = some (.ok job) ∧
+        sealed.Cites row ∧ row.event = .report ⟨path, .ok job⟩ := by
+  unfold requireJobs at checked
+  cases covered : sealed.cover (requiredPaths requirements) with
+  | none => simp [covered] at checked
+  | some p =>
+    simp [covered, List.all_eq_true] at checked
+    obtain ⟨present, rfl⟩ := checked
+    unfold cover at covered
+    cases projected : sealed.project with
+    | error => simp [projected] at covered
+    | ok view =>
+      simp [projected, List.all_eq_true] at covered
+      obtain ⟨complete, rfl⟩ := covered
+      refine ⟨rfl, ?_⟩
+      intro path requested
+      have good := complete path requested
+      obtain ⟨answer, hit⟩ := Option.isSome_iff_exists.mp (present path requested)
+      cases answer with
+      | error => simp [hit, Except.isOk, Except.toBool] at good
+      | ok job =>
+        obtain ⟨row, found, event⟩ := Projection.answer_row hit
+        exact ⟨job, row, hit, project_replay projected ▸ Projection.report_cited found, event⟩
+
+/-- Under fidelity of cited positives alone, success means discovery agrees
+on the supplied paths and every one is a job. Actual presence by itself
+cannot certify that the traversal observed the job. -/
+public theorem Sealed.requireJobs_iff (projected : sealed.project = .ok projection)
+    (requirements : List JobRequirement) (actual : List String → Option Iets.Job)
+    (positive : ∀ path ∈ requiredPaths requirements, ∀ row job, sealed.Cites row →
+      row.event = .report ⟨path, .ok job⟩ → actual path = some job) :
+    sealed.requireJobs requirements = some projection ↔
+      Set.EqOn projection.discovery.lookup (fun path => (actual path).elim .absent .present)
+        {path | path ∈ requiredPaths requirements} ∧
+      ∀ path ∈ requiredPaths requirements, ∃ job, actual path = some job := by
+  constructor
+  · intro checked
+    have observed := (requireJobs_cited checked).2
+    constructor
+    · intro path requested
+      obtain ⟨job, row, hit, cited, event⟩ := observed path requested
+      dsimp only
+      rw [positive path requested row job cited event]
+      exact (Hydra.Evaluation.Discovery.lookup_present_iff _ _ _).mpr hit
+    · intro path requested
+      obtain ⟨job, row, _, cited, event⟩ := observed path requested
+      exact ⟨job, positive path requested row job cited event⟩
+  · rintro ⟨agrees, present⟩
+    have covered := cover_of_eqOn projected agrees
+    simp [requireJobs, covered, List.all_eq_true]
+    intro path requested
+    obtain ⟨job, found⟩ := present path requested
+    have same := agrees (x := path) requested
+    dsimp only at same
+    rw [found] at same
+    have hit := (Hydra.Evaluation.Discovery.lookup_present_iff _ _ job).mp same
+    change projection.answer path = some (.ok job) at hit
+    simp [hit]
+
 private def Projection.indexed (p : Projection geometry) (path : List String) : Bool :=
   match p.byPath[path]? with
   | some found => found.val.event.path == path
