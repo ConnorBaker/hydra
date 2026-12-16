@@ -1,4 +1,4 @@
-import HydraEvaluationShardSQLite.IetsRun
+import HydraEvaluationShardSQLite.IetsRun.Audit
 import HydraEvaluationShardSQLite.IetsCoverage
 import HydraRegistrySQLite.RealizationRegistration
 import HydraEvaluationSQLite.Journal
@@ -123,7 +123,7 @@ private inductive AncestorFixture where
 
 private def agreeOnRoot (sqlite database : System.FilePath) (depth : UInt32) (different : Bool)
     (leafAlsoBranch := false) (omitPrior := false) (ancestor := AncestorFixture.full)
-    (selectPositive := true) : IO Unit := do
+    (selectPositive := true) (retiredDiagnostic := false) : IO Unit := do
   let partition ← IO.ofExcept (ShardPlanner.geometry 2 2 depth)
   let parentAttempt : Journal.Attempt := ⟨14, 0⟩
   let input : ParallelEvaluation.Input := {
@@ -176,7 +176,7 @@ private def agreeOnRoot (sqlite database : System.FilePath) (depth : UInt32) (di
   for chunk in partition.chunks do
     let scope := scopeFor chunk
     let origin := originOf chunk (workerFor chunk)
-    let replaced := omitPrior && partition.owner ["retired"] == chunk
+    let replaced := (omitPrior || retiredDiagnostic) && partition.owner ["retired"] == chunk
     if replaced then
       let .recorded (.assigned initial) ← service.claim s!"prior-{chunk}" scope.id 0 (priorWorker chunk)
         | throw (IO.userError "could not claim the superseded assignment")
@@ -196,7 +196,8 @@ private def agreeOnRoot (sqlite database : System.FilePath) (depth : UInt32) (di
       | throw (IO.userError "could not assign observed branch")
     check ((← journal.begin origin.attempt origin.binding) == .created) "could not initialize observed branch"
     let emitsJob := partition.owner ["leaf"] == chunk
-    let children := if emitsJob || !different then #["leaf"] else #[]
+    let children := if retiredDiagnostic then #["leaf", "retired"]
+      else if emitsJob || !different then #["leaf"] else #[]
     let mut ordinal := 0
     if ancestor != .full && !emitsJob then
       check ((← journal.append origin.attempt ordinal (inventory #[] 2 chunk.val depth.toNat ["retired"])) ==
@@ -205,6 +206,11 @@ private def agreeOnRoot (sqlite database : System.FilePath) (depth : UInt32) (di
     else if ancestor != .unobserved then
       check ((← journal.append origin.attempt ordinal (inventory children 2 chunk.val depth.toNat)) == .appended)
         "could not record the branch inventory"
+      ordinal := ordinal + 1
+    if retiredDiagnostic && replaced then
+      let diagnostic := r#"{"attrPath":["retired"],"fatal":false,"error":"unrelated to leaf"}"#
+      check ((← journal.append origin.attempt ordinal diagnostic.toUTF8) == .appended)
+        "could not record the replacement diagnostic"
       ordinal := ordinal + 1
     if emitsJob && selectPositive then
       check ((← journal.append origin.attempt ordinal leaf.toUTF8) == .appended) "could not append the observed leaf"
@@ -248,12 +254,25 @@ private def agreeOnRoot (sqlite database : System.FilePath) (depth : UInt32) (di
   if selectPositive then
     let .present positive := view.lookup manifest.member ["leaf"] | throw (IO.userError "lost admitted positive")
     let expectedOrdinal := if ancestor == .unobserved then 0 else 1
-    let expectedCount := if omitPrior then 2 else 1
+    let expectedCount := if omitPrior || retiredDiagnostic then 2 else 1
     check (positive.ordinal == expectedOrdinal && (← registrations.observe).size == expectedCount)
       "closure changed the positive citation"
   else
     check (view.canonical.isEmpty && (← registrations.observe).isEmpty) "the frame supplied unexpected positive evidence"
-  if omitPrior then
+  let expectedAudit := selectPositive && !conflicting && ancestor == .full && !retiredDiagnostic
+  let inspected ← service.auditPartition
+  check (inspected.isSome == expectedAudit && (← config.auditExisting sqlite database) == inspected)
+    "a static partition audit disagreed with its replay evidence"
+  if let some counts := inspected then
+    check (counts == ⟨2, 1, 0⟩) "audit counts included inventory rows"
+    let restricted := { config with replayReports := 1 }
+    check (← restricted.auditExisting sqlite database).isNone "an exhausted replay budget supplied coverage"
+    let offline : IetsRun.Config String := { config with connect := fun _ => pure none }
+    check (← offline.auditExisting sqlite database).isNone "an unavailable shard supplied coverage"
+  let some after ← service.seals.observe config.parent.id | throw (IO.userError "lost the parent after audit")
+  check (after.receipt == view.receipt && after.canonical == view.canonical && after.physical == view.physical)
+    "auditing changed a finite receipt or accepted positive"
+  if omitPrior || retiredDiagnostic then
     let .present previous := view.lookup manifest.member ["retired"]
       | throw (IO.userError "closure lost the superseded positive")
     check (previous.assignment.epoch == 1) "the first positive citation changed after replacement"
@@ -268,6 +287,7 @@ def main (args : List String) : IO Unit := do
   agreeOnRoot ⟨sqlite⟩ ⟨database ++ ".different"⟩ 2 true
   agreeOnRoot ⟨sqlite⟩ ⟨database ++ ".leaf-branch"⟩ 2 false (leafAlsoBranch := true)
   agreeOnRoot ⟨sqlite⟩ ⟨database ++ ".superseded-positive"⟩ 2 false (omitPrior := true)
+  agreeOnRoot ⟨sqlite⟩ ⟨database ++ ".superseded-diagnostic"⟩ 2 false (retiredDiagnostic := true)
   agreeOnRoot ⟨sqlite⟩ ⟨database ++ ".excluded-frame"⟩ 2 false (ancestor := .omitted) (selectPositive := false)
   agreeOnRoot ⟨sqlite⟩ ⟨database ++ ".excluded-frame-with-positive"⟩ 2 false (ancestor := .omitted)
   agreeOnRoot ⟨sqlite⟩ ⟨database ++ ".uncovered-frame"⟩ 1 false (ancestor := .omitted)

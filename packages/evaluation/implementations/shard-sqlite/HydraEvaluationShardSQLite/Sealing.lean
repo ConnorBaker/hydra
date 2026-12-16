@@ -286,10 +286,10 @@ public structure Store where
   «seal» : Parent → IO Result
   observe : String → IO (Option Observation)
 
-private def observe (executable database : System.FilePath) (roster : Option Ledger.Roster) (parent : String) :
+private def observeWith (read : String → IO String) (roster : Option Ledger.Roster) (parent : String) :
     IO (Option Observation) := do
   let key := blob parent
-  let answer ← query executable database s!"
+  let answer ← read s!"
     WITH frontier(value) AS ({SQLite.snapshotSql parent})
     SELECT CASE WHEN {SQLite.matchesRoster parent roster} THEN json_object(
       'frontier', json(frontier.value),
@@ -306,6 +306,16 @@ private def observe (executable database : System.FilePath) (roster : Option Led
     unless receipt.parent = observation.frontier.parent do
       throw (IO.userError "seal does not match the retained parent binding")
   return some observation
+
+private def observe (executable database : System.FilePath) (roster : Option Ledger.Roster) (parent : String) :
+    IO (Option Observation) :=
+  observeWith (fun sql => query executable database sql) roster parent
+
+/-- Observe a parent through a read-only connection to an existing database.
+No registry initialization, seal or receipt replay takes place. -/
+public def observeExisting (executable database : System.FilePath) (parent : String)
+    (roster : Option Ledger.Roster := none) : IO (Option Observation) :=
+  observeWith (Hydra.Sql.readOnlySQLite executable database) roster parent
 
 private def settledUnder (entry : Entry) : Option (String × Assignment) :=
   match entry.terminal with

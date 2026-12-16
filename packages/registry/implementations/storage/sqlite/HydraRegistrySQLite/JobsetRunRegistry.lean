@@ -51,10 +51,11 @@ COMMIT;
 "#
 
 private def query (executable database : System.FilePath) (sql : String)
-    (create := false) : IO String := do
+    (create := false) (readOnly := false) : IO String := do
   let options := #["-batch", "-bail", "-init", "/dev/null", "-noheader", "-list",
     "-cmd", ".timeout 5000"]
   let options := if create then options else options.push "-ifexists"
+  let options := if readOnly then options.push "-readonly" else options
   let args := options ++ #["--", database.toString]
   let input := "PRAGMA synchronous = EXTRA;\n" ++ sql ++ "\n"
   let result ← IO.Process.output { cmd := executable.toString, args } (some input)
@@ -129,11 +130,20 @@ private def ensure (executable database : System.FilePath) (access : Access)
     {leave}"
   parseRegistration (← transaction executable database access true sql)
 
+private def lookupSql (scope trigger : ByteArray) (ordinary : Bool := false) : String :=
+  let guard := if ordinary then s!" AND {unreserved}" else ""
+  s!"SELECT {runColumns} FROM hydra_jobset_runs WHERE scope = {blob scope} AND trigger = {blob trigger}{guard};"
+
+/-- Read a trigger from an ordinary registry through a read-only SQLite
+connection without initializing the database. A retained range assignment
+withholds the result, even when the trigger exists. -/
+public def lookupReadOnly (executable database : System.FilePath) (scope trigger : ByteArray) :
+    IO (Option (Run ByteArray ByteArray)) :=
+  do parseLookup (← query executable database (lookupSql scope trigger (ordinary := true)) (readOnly := true))
+
 private def lookup (executable database : System.FilePath) (access : Access) (scope trigger : ByteArray) :
     IO (Option (Run ByteArray ByteArray)) := do
-  let sql := s!"SELECT {runColumns} FROM hydra_jobset_runs
-    WHERE scope = {blob scope} AND trigger = {blob trigger};"
-  parseLookup (← transaction executable database access false sql)
+  parseLookup (← transaction executable database access false (lookupSql scope trigger))
 
 /-- Observe a trigger in an already provisioned history without initializing
 the database or schema. A missing trigger returns none. An unavailable

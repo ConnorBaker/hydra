@@ -53,6 +53,7 @@ import HydraQueueLaws.ReportMaterialization.Streaming
 import HydraRegistrySQLite.RealizationRegistration
 import HydraEvaluationShardSQLite.IetsCoverage
 import HydraEvaluationShardSQLite.IetsRun
+import HydraEvaluationShardSQLite.IetsRun.Audit
 import HydraEvaluationShards.ShardAuthority.JournalBinding
 import HydraEvaluationShards.ShardAuthority.Materialize
 import HydraEvaluationLaws.ShardAuthority.Replacement
@@ -130,6 +131,7 @@ import HydraWeb.Jobsets.IetsDurableEvaluator
 import HydraWeb.Jobsets.PostgresMode
 import HydraWeb.Jobsets.ShardConfig
 import HydraWeb.Jobsets.Sharded
+import HydraWeb.Jobsets.Remote
 import HydraWebLaws.Jobsets.ShardReattachment
 import HydraEvaluationLaws.Remote.PageHistory
 import HydraEvaluationLaws.Remote.Replay
@@ -1159,7 +1161,15 @@ On a new seal, each retained segmented selection goes to its owning chunk. Succe
 The gateway checks explicitly selected jobs. The caller must establish which aggregate members to include. Deployment must bind the physical journals and their reports to one effective input. A previously committed seal replays without a fresh check.
 :::
 
-:::theorem "web-shard-runtime-refinement" (parent := "shard-discovery-implementation") (uses := "web-shard-orchestration, shared-shard-evaluator-admission, web-shard-opening-replay, protected-shard-page-history, protected-journal-prefixes, durable-shard-runtime-refinement") (tags := "open-obligation")
+:::definition "web-shard-inventory-audit" (parent := "shard-discovery-implementation") (uses := "web-mixed-shard-orchestration, iets-partition-report-tree, shard-parent-seal-observations, protected-shard-page-history") (lean := "Hydra.Web.Jobsets.RemoteConfig.auditShardInventory, Hydra.Web.Jobsets.DurableReceipt.lookup, Hydra.Web.Jobsets.Sharded.auditPartition, Hydra.Controller.ShardAuthority.Sealing.observeExisting, Hydra.Controller.ShardAuthority.IetsRun.Config.auditExisting, Hydra.Controller.ShardAuthority.IetsRun.Service.auditPartition")
+Run `nix run .#hydra-web -- --audit-shard-inventory CONFIG PROJECT JOBSET TRIGGER` for a successful static mixed trigger in the ordinary SQLite registry. Use the original plan with provisioned evaluator journal authorities. Listener addresses and parallelism may change. The command reads the existing trigger and settled parent through read-only connections. It starts no listener or producer and allocates no work.
+
+The retained launch, operation and chunk determine the expected journal binding. Replay each assigned journal from zero through its terminal within the configured limits. Match the finite receipt’s child citations and physical positives. Require every first positive, even from a superseded assignment, to occur with the same normalized fact. Then check the whole partition. Success prints `runId` and `reports` containing `chunks`, `jobs` and `diagnostics`. Failure exits nonzero without an answer. Neither result changes web membership or the existing seal.
+
+This is a fresh observation. Protect the registry, routes, source and journal histories against replacement. A copied identity with the same count and positive facts can conceal changed diagnostics or inventories. A skipped child leaves coverage unavailable. A diagnostic does not certify missing jobs below it. The collector does not recover aggregate constituents.
+:::
+
+:::theorem "web-shard-runtime-refinement" (parent := "shard-discovery-implementation") (uses := "web-shard-orchestration, shared-shard-evaluator-admission, web-shard-opening-replay, protected-shard-page-history, protected-journal-prefixes, durable-shard-runtime-refinement, web-shard-inventory-audit") (tags := "open-obligation")
 *Open obligation.* Relate gateway retries, partition claims and evaluator calls to exact parent and child histories. Placement stays fixed per run. {bpref "shared-shard-evaluator-admission"}[Shared admission] accounts for admitted producers. Dynamic replacement needs fencing and accounting for prior and overlapping work. Settlement requires whole-attempt execution evidence.
 :::
 

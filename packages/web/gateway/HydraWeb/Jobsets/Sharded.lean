@@ -2,7 +2,7 @@ import HydraEvaluationShardGrpc.Calls
 import HydraWeb.Jobsets.Durable
 import HydraWeb.Jobsets.EvaluationAdmission
 import HydraEvaluationShardSQLite.IetsCoverage
-import HydraEvaluationShardSQLite.IetsRun
+import HydraEvaluationShardSQLite.IetsRun.Audit
 import HydraEvaluationShardSQLite.Replacement
 import HydraEvaluationRpc.Grpc.Start.Client
 
@@ -184,11 +184,10 @@ private def checkSettlement (geometry : ShardPlanner.Geometry) : SQLite.CheckSet
 private def manifestFor (run : DurableReceipt) : Except String IetsCoverage.Manifest :=
   IetsCoverage.Manifest.named (run.binding.selections.map (·.name)).toList.eraseDups.toArray
 
-private def openRun (sqlite database : System.FilePath) (realizations : Materialize.RegistrationRegistry)
-    (run : DurableReceipt) (pool : Option EvaluationAdmission.Pool := none)
+private def configuration (run : DurableReceipt) (pool : Option EvaluationAdmission.Pool := none)
     (replayBudget : Option Nat := none) (live : Option ShardConfig.Plan := none)
     (reconstructionBytes : Nat := Grpc.maxReportBytes) (requests : Array ShardConfig.Reassignment := #[]) :
-    IO (IetsRun.Service Grpc.Start.Error) := do
+    IO (IetsRun.Config Grpc.Start.Error) := do
   let some plan := run.binding.producer.shards | throw (IO.userError "run has no retained shard plan")
   let some operation := run.binding.producer.operation
     | throw (IO.userError "run has no retained shard operation identity")
@@ -198,7 +197,7 @@ private def openRun (sqlite database : System.FilePath) (realizations : Material
   let replayReports := match plan.inventoryRowLimit with
     | none => replayBudget.getD 100000
     | some capture => min capture (replayBudget.getD capture)
-  IetsRun.openSQLite sqlite database {
+  return {
     parentAttempt := run.attempt
     input := inputFor run plan
     root := manifest.root "required-jobs"
@@ -217,7 +216,30 @@ private def openRun (sqlite database : System.FilePath) (realizations : Material
     replayReports
     incrementalManifest := if plan.inventoryRowLimit.isNone && replayReports > 0 then some manifest else none
     mixedManifest := plan.inventoryRowLimit.map fun _ => manifest
-  } realizations
+  }
+
+private def openRun (sqlite database : System.FilePath) (realizations : Materialize.RegistrationRegistry)
+    (run : DurableReceipt) (pool : Option EvaluationAdmission.Pool := none)
+    (replayBudget : Option Nat := none) (live : Option ShardConfig.Plan := none)
+    (reconstructionBytes : Nat := Grpc.maxReportBytes) (requests : Array ShardConfig.Reassignment := #[]) :
+    IO (IetsRun.Service Grpc.Start.Error) := do
+  let config ← configuration run pool replayBudget live reconstructionBytes requests
+  IetsRun.openSQLite sqlite database config realizations
+
+/-- Read the original protected static partition at its current listeners.
+No registration, pool, controller initialization or journal opening is needed.
+The retained operation and placement determine the expected child bindings. -/
+def auditPartition (sqlite database : System.FilePath) (run : DurableReceipt)
+    (live : ShardConfig.Plan) (budget : Option Nat) (reconstructionBytes : Nat) :
+    IO (Option IetsRun.Audit) := do
+  let some plan := run.binding.producer.shards | return none
+  IO.ofExcept live.validate
+  unless plan.inventoryRowLimit.isSome && plan.workers.all (JournalAuthority.valid ·.authority) &&
+      plan.snapshot == live.snapshot && plan.context == live.context && plan.iets == live.iets &&
+      plan.depth == live.depth && plan.inventoryRowLimit == live.inventoryRowLimit &&
+      plan.workers.size == live.workers.size do return none
+  let config ← configuration run none budget (some live) reconstructionBytes
+  config.auditExisting sqlite database
 
 -- The commissioning address is part of the operation. A replay with a
 -- different address cannot turn a relocation into permission to start there.

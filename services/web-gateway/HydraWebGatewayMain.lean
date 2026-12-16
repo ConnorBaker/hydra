@@ -228,6 +228,7 @@ end HydraWebGateway.ManagedWarm
 private def usage := String.intercalate "\n" [
   "usage: hydra-web-gateway CONFIG [PORT] (default 8089, IPv4 loopback)",
   "       hydra-web-gateway --reconcile CONFIG (no listener)",
+  "       hydra-web-gateway --audit-shard-inventory CONFIG PROJECT JOBSET TRIGGER",
   "       hydra-web-gateway --provision-notifications ABSOLUTE_DATABASE",
   "       hydra-web-gateway --provision-postgres-notifications SERVICE_FILE SERVICE",
   "       hydra-web-gateway --provision-postgres-notification-source CONFIG",
@@ -323,6 +324,12 @@ private def provisionNotifications (database : System.FilePath) : IO Unit := do
   IO.println history.identity
 
 def main : List String → IO Unit
+  | ["--audit-shard-inventory", file, project, jobset, trigger] => do
+    let .direct config (some remote) ← readConfig (← IO.ofExcept (Json.parse (← IO.FS.readFile file)))
+      | throw (IO.userError "expected a direct remote gateway configuration")
+    let some result ← remote.auditShardInventory config (project, jobset) trigger
+      | throw (IO.userError "static shard report coverage unavailable")
+    IO.println result.compress
   | ["--reconcile", file] => Command.run usage readConfig reconcile file
   | ["--provision-notifications", database] => provisionNotifications database
   | ["--provision-postgres-notifications", serviceFile, service] => do

@@ -60,8 +60,9 @@ def listening(port):
 
 
 def fixture(gateway, evaluator, iets, sqlite, nix, nix_store, bash, system, mode="ordinary"):
-    assert mode in ("ordinary", "mixed", "replacement"), mode
-    mixed = mode == "mixed"
+    assert mode in ("ordinary", "mixed", "replacement", "protected"), mode
+    protected = mode == "protected"
+    mixed = mode == "mixed" or protected
     row_limit = 1000
     work = Path(tempfile.mkdtemp(prefix="hydra-web-shards-", dir=os.environ["TMPDIR"])).resolve()
     print(f"Web shard state {work}", flush=True)
@@ -107,6 +108,8 @@ def fixture(gateway, evaluator, iets, sqlite, nix, nix_store, bash, system, mode
     producer.chmod(0o700)
     expression = work / "jobs.nix"
     extra_job = '' if mixed else 'left.extra = job "unselected";'
+    if protected:
+        extra_job = 'right.unrelated = throw "named diagnostic";'
     expression.write_text(f"""let job = label: derivation {{
       name = "hydra-web-shard-" + label;
       system = "{system}";
@@ -184,6 +187,14 @@ def fixture(gateway, evaluator, iets, sqlite, nix, nix_store, bash, system, mode
                 profile["evaluationArgs"] += ["--chunks", "2", "--chunk", str(index), "--chunk-depth", "1"]
             worker_config = {"iets": str(producer), "sqlite": sqlite, "journal": str(work / f"journal-{index}.sqlite"),
                              "profiles": [profile]}
+            if protected:
+                provision = work / f"provision-{index}.json"
+                provision.write_text(json.dumps(worker_config))
+                authority = subprocess.check_output(
+                    [evaluator, "--provision-journal", provision], env=environment, text=True, timeout=10).strip()
+                worker_config["prelaunchAuthority"] = authority
+                worker["authority"] = authority
+                profile["bindingDescriptor"]["authority"] = authority
             evaluator_configs.append(worker_config)
             evaluator_processes.append(
                 start(evaluator, worker_config, f"127.0.0.1:{worker['port']}", f"evaluator-{index}", daemon_socket)
@@ -274,6 +285,59 @@ def fixture(gateway, evaluator, iets, sqlite, nix, nix_store, bash, system, mode
                                "SELECT CAST(report AS TEXT) FROM hydra_eval_reports WHERE ordinal = '0'")
             assert first_row["kind"] == "branchInventory", first_row
         wait_for(lambda: sorted(launches.read_text().splitlines()) == ["0", "1"], "both shards did not start")
+        if protected:
+            # Observe the retained registry under SQLite's read-only flag.
+            # The workers still serve the original protected journals.
+            readonly = work / "readonly-sqlite"
+            readonly.write_text(
+                f"#!{sys.executable}\n"
+                "import os, sys\n"
+                "assert '-readonly' in sys.argv and '-ifexists' in sys.argv\n"
+                f"os.execv({sqlite!r}, [{sqlite!r}, *sys.argv[1:]])\n"
+            )
+            readonly.chmod(0o700)
+            audit_config = work / "audit.json"
+
+            def audit(available, **updates):
+                remote = gateway_config["remote"] | updates
+                remote["registry"] = remote["registry"] | {"executable": str(readonly)}
+                audit_config.write_text(json.dumps(gateway_config | {"remote": remote}))
+                result = subprocess.run(
+                    [gateway, "--audit-shard-inventory", audit_config, "probe", "shards", "one"],
+                    env=environment, capture_output=True, timeout=30,
+                )
+                if available:
+                    assert result.returncode == 0, result.stderr
+                    assert json.loads(result.stdout) == {
+                        "runId": run[0], "reports": {"chunks": 2, "jobs": 2, "diagnostics": 1},
+                    }
+                else:
+                    assert result.returncode != 0 and not result.stdout, result
+                assert retained_left() == retained
+                assert sorted(launches.read_text().splitlines()) == ["0", "1"]
+
+            audit(False)
+            gate.touch()
+            wait_for(lambda: latest()["status"] == "succeeded", "protected finite request did not seal")
+            stop(original)
+            before = (work / "gateway.sqlite").read_bytes()
+            audit(True)
+            # Require the ordinary trigger registry, even on an otherwise
+            # identical copy containing the original seal.
+            copy = work / "copy.sqlite"
+            copy.write_bytes(before)
+            registry = gateway_config["remote"]["registry"] | {"database": str(copy)}
+            audit(True, registry=registry)
+            with closing(sqlite3.connect(copy)) as db:
+                db.execute("INSERT INTO hydra_jobset_allocation VALUES (1, 1, 10, X'01', 0)")
+                db.commit()
+            audit(False, registry=registry)
+            audit(False, shardReplayReports=1)
+            stop(evaluator_processes[0])
+            audit(False)
+            assert (work / "gateway.sqlite").read_bytes() == before, "audit changed the parent registry"
+            print("Read-only partition audit checked protected mixed reports without changing early work")
+            return
         stop(original)
         wait_for(lambda: rows(work / "journal-0.sqlite",
                               "SELECT count(*) FROM hydra_eval_attempts WHERE outcome IS NOT NULL") == [1],

@@ -193,6 +193,13 @@ public def DurableService.register (service : DurableService) (scope : Scope) (t
   | .conflict => return .conflict
   | .exhausted => return .exhausted
 
+/-- Decode the retained receipt using only a trusted trigger lookup, without
+opening a service with the power to allocate a new run. -/
+public def DurableReceipt.lookup
+    (read : ByteArray → ByteArray → IO (Option (JobsetRunRegistry.Run ByteArray ByteArray)))
+    (scope : Scope) (triggerId : String) : IO (Option DurableReceipt) := do
+  (← read (encode scope) triggerId.toUTF8).mapM (receipt scope triggerId)
+
 /-- Recover an exact receipt independently of the current jobset configuration. -/
 public def DurableService.lookup (service : DurableService) (scope : Scope) (triggerId : String) :
     IO (Option DurableReceipt) := do

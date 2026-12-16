@@ -12,7 +12,10 @@ let
   directManifest = inventory && manifestInterpreter != null;
   modes =
     if inventory then
-      [ "mixed" ]
+      [
+        "mixed"
+        "protected"
+      ]
     else
       [
         "ordinary"

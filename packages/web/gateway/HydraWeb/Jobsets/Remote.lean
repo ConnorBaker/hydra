@@ -264,6 +264,24 @@ private def pinnedTool (executable : Option System.FilePath) (environment : Stri
   unless path.isAbsolute do throw (IO.userError s!"expected an absolute path for {environment}")
   return path
 
+/-- Audit one committed fixed mixed trigger using the ordinary local SQLite
+registry. Resolve the original plan through the configured protected readers.
+This path never boots a listener, allocator, worker or background controller. -/
+def RemoteConfig.auditShardInventory (remote : RemoteConfig) (config : Config)
+    (scope : Scope) (trigger : String) : IO (Option Json) := do
+  let .sqlite database executable := remote.registry | return none
+  unless remote.triggerRegistry.isNone && remote.independentRegistry.isNone &&
+      remote.namedQueue.isNone && config.jobsets.any (fun j => (j.project, j.name) == scope) &&
+      !remote.profiles.any (fun p => (p.project, p.jobset) == scope) do return none
+  let #[policy] := remote.shards.filter (fun p => (p.project, p.jobset) == scope) | return none
+  let sqlite ← pinnedTool executable "HYDRA_WEB_SQLITE"
+  let some run ← DurableReceipt.lookup (SQLiteJobsetRunRegistry.lookupReadOnly sqlite database)
+      scope trigger | return none
+  if policy.replacements.any (·.any (·.invocation == run.attempt.invocation.toNat)) then return none
+  let some counts ← Sharded.auditPartition sqlite database run policy.plan
+      remote.shardReplayReports remote.reconstructionBytes | return none
+  return some (Json.mkObj [("runId", toJson run.attempt.invocation.toNat), ("reports", toJson counts)])
+
 private def RemoteConfig.checkNotificationMode (remote : RemoteConfig) : IO Unit := do
   unless !remote.headlessReconciliation && !remote.plannedRealization && remote.namedQueue.isNone &&
       remote.reservations.isNone && remote.publication.isNone && remote.realizationWorker.isNone do

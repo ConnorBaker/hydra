@@ -30,6 +30,7 @@ pkgs.writeShellApplication {
     usage() {
       printf 'Usage: hydra-web CONFIG [WEB-PORT [GATEWAY-PORT]]\n'
       ${remoteOnly "printf '       hydra-web --reconcile CONFIG (no listeners)\\n'"}
+      ${remoteOnly "printf '       hydra-web --audit-shard-inventory CONFIG PROJECT JOBSET TRIGGER\\n'"}
       ${remoteOnly "printf '       hydra-web --provision-notifications ABSOLUTE_DATABASE\\n'"}
       ${remoteOnly "printf '       hydra-web --provision-postgres-notifications SERVICE_FILE SERVICE\\n'"}
       ${remoteOnly "printf '       hydra-web --provision-postgres-notification-source CONFIG\\n'"}
@@ -42,6 +43,17 @@ pkgs.writeShellApplication {
       usage
       exit 0
     fi
+    ${remoteOnly ''
+      audit=()
+      if [[ ''${1:-} == --audit-shard-inventory ]]; then
+        if (( $# != 5 )); then
+          usage >&2
+          exit 2
+        fi
+        audit=("$@")
+        set -- "$2"
+      fi
+    ''}
     if (( $# < 1 || $# > 3 )); then
       usage >&2
       exit 2
@@ -99,6 +111,9 @@ pkgs.writeShellApplication {
     export IETS_NIX_FALLBACK="''${IETS_NIX_FALLBACK:-never}"
 
     ${remoteOnly ''
+      if (( ''${#audit[@]} )); then
+        exec ${gateway} "''${audit[@]}"
+      fi
       if [[ $reconcile == true ]]; then
         exec ${gateway} --reconcile "$config"
       fi
