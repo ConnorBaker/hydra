@@ -186,6 +186,39 @@ and all three outputs verified in the worker store. This interruption
 keeps the detached executor and its host alive. Power loss during a
 consumed launch and recovery without its journal remain open.
 
+## Deploy a reconciler on a NixOS host
+
+Import the [reconciler module](../../../nixos-modules/reconciler.nix) from
+the Hydra flake in the host configuration. This role runs the separately
+packaged `hydra-web-gateway --reconcile` without an HTTP listener.
+
+```nix
+{
+  imports = [ hydra.nixosModules.reconciler ];
+  services.hydra-reconciler = {
+    enable = true;
+    configFile = "/etc/hydra/controller.json";
+  };
+}
+```
+
+Provision that absolute path for the `hydra-reconciler` system user, or
+set `user` to an existing account. Use the [gateway deployment
+file](../../../docs/manual/HydraDocs/Deployment/Web.lean) with
+`remote.headlessReconciliation = true`. Supply absolute paths for the
+tools and registry client. Keep the required executables, PostgreSQL service
+file and credentials available to the account. Match the gateways' jobsets,
+evaluator authority, worker profiles, reservations and protected registry
+history. Provision the providers and gateway listeners independently.
+
+By default `hydra-reconciler.service` starts at boot and restarts locally
+on failure. Set `startAtBoot = false;` for an operator-controlled start
+with `systemctl start hydra-reconciler`. After replacing the file, use
+`systemctl restart hydra-reconciler`. The journal message
+`Hydra reconciliation started` confirms that polling has started. Observe
+individual runs through the gateways. Stopping local polling leaves
+outstanding work under its existing authorities.
+
 ## Separate reconciliation and execution
 
 By default both gateways reconcile on `machine`. With `headless = true`,
@@ -197,6 +230,10 @@ PostgreSQL route authority, data cluster and fixed worker profiles. See
 The controller sees the same service file and private evaluator and worker
 addresses as the gateways. It calls psql directly. The replacement uses
 the execution guest's tracing wrapper to record capacity decisions.
+The first guest uses the module above with manual startup, the fixture's
+root account and local restarts disabled. The driver checks the unit is
+inactive before provisioning the file and waits for the polling message
+after starting it.
 
 1. In step 2, observe the pending registration through both gateways before
    starting the first controller. Check for zero evaluation and launch

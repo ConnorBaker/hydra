@@ -75,7 +75,7 @@ private def usage := String.intercalate "\n" [
   "Provision the ordinary fixed PostgreSQL source without sourceIdentity, then set it to the printed value.",
   "Set remote.headlessReconciliation to true for separate reconciliation.",
   "For scheduled receiving observations, configure remote.namedPublication with remote.namedQueue.",
-  "Requires SQLite or a fixed PostgreSQL service, evaluator admission and a reserved fixed worker route.",
+  "Reconciliation requires SQLite, fixed PostgreSQL or externally routed PostgreSQL, evaluator admission and a fixed reserved worker endpoint.",
   "For remote.plannedRealization configure realizationPlanner only on --reconcile."]
 
 private inductive Gateway where
