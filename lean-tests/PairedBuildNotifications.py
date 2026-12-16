@@ -10,6 +10,7 @@ import socket
 import sqlite3
 import subprocess
 import sys
+from urllib.error import HTTPError
 
 
 def rows(database, query):
@@ -17,7 +18,7 @@ def rows(database, query):
         return db.execute(query).fetchall()
 
 
-def fixture(helpers, gateway, evaluator, sqlite, psql, iets, nix, bash, system, directory):
+def fixture(helpers, gateway, evaluator, sqlite, psql, iets, nix, bash, system, directory, *, handoff=None):
     common = runpy.run_path(helpers)
     stop, request = common["stop"], common["request"]
 
@@ -118,10 +119,12 @@ def fixture(helpers, gateway, evaluator, sqlite, psql, iets, nix, bash, system, 
         tool(nix, "--store", store, "store", "verify", "--recursive", "--no-trust", "--", output)
         return shared, {p: (v["narHash"], v["narSize"], sorted(v["references"])) for p, v in info.items()}
 
-    def run(remote):
+    def run(remote, pg_source=False):
         work.mkdir()
         assert not root.exists()
         inputs = {rev: snapshot(rev) for rev in revisions}
+        if handoff:
+            handoff.prepare(work, remote, pg_source, pg, tool)
 
         def local(path):
             return {"database": str(path), "identity": tool(gateway, "--provision-notifications", path)}
@@ -193,19 +196,30 @@ def fixture(helpers, gateway, evaluator, sqlite, psql, iets, nix, bash, system, 
                         stop(holder)
                         raise
 
+        selected_registry = {"backend": "sqlite", "database": str(registry), "executable": sqlite}
+        if pg_source:
+            selected_registry = {"backend": "postgres", "executable": psql,
+                                 "postgres": {"service": "source", "serviceFile": str(pg)}}
+        notifications = {"sender": publisher, "wakeOnChange": False,
+                         "subscribers": [subscriber | {"inbox": recipient}]}
+
         def gateway_config(revision):
             return {
                 "tools": {"iets": iets, "nix": nix, "nixStore": str(Path(nix).with_name("nix-store")),
                           "store": store, "storeDir": str(root)},
                 "jobsets": [inputs[revision][0] | {"project": "demo", "name": "native", "selections": selections}],
                 "remote": {
-                    "registry": {"backend": "sqlite", "database": str(registry), "executable": sqlite},
+                    "registry": selected_registry,
                     "evaluator": {"authority": "fixture", "host": "127.0.0.1", "port": evaluation, "iets": iets},
                     "profiles": [{"project": "demo", "jobset": "native", "profile": revision}],
-                    "notifications": {"sender": publisher, "wakeOnChange": False,
-                                      "subscribers": [subscriber | {"inbox": recipient}]},
+                    "notifications": notifications,
                 },
             }
+
+        if pg_source:
+            config = work / "provision.json"
+            config.write_text(json.dumps(gateway_config("one")))
+            notifications["sourceIdentity"] = tool(gateway, "--provision-postgres-notification-source", config)
 
         with ExitStack() as stack:
             def start(label, program, config, address, listener):
@@ -228,7 +242,21 @@ def fixture(helpers, gateway, evaluator, sqlite, psql, iets, nix, bash, system, 
             start("evaluator", evaluator, {"sqlite": sqlite, "iets": iets, "journal": str(work / "evaluation"),
                   "profiles": [inputs[rev][0] | {"key": rev} for rev in revisions]},
                   f"127.0.0.1:{evaluation}", evaluation)
+
+            def namespace_rows():
+                if pg_source:
+                    return handoff.namespace()
+                return rows(registry, "SELECT lower(hex(history)),binding FROM hydra_web_notifications")
+
+            def intent_rows():
+                if pg_source:
+                    return handoff.intents()
+                return rows(registry, "SELECT request_id,invocation,attempt_number,job_name,selection,ordinal,evidence "
+                                      "FROM hydra_realization_intents ORDER BY request_id")
+
             def registrations():
+                if pg_source:
+                    return handoff.registrations()
                 return rows(registry, "SELECT invocation, scope, trigger, submission, binding "
                                       "FROM hydra_jobset_runs ORDER BY invocation")
 
@@ -237,7 +265,7 @@ def fixture(helpers, gateway, evaluator, sqlite, psql, iets, nix, bash, system, 
 
             def event(number, confirmed=False):
                 key = [{"history": history, "kind": "build-decision", "project": "demo", "jobset": "native",
-                        "invocation": number // 2 + 1, "attempt": 0, "request": number, "generation": 0}, subscriber]
+                        "invocation": invocations[number // 2], "attempt": 0, "request": number, "generation": 0}, subscriber]
                 payload = {"job": names[number % 2], "output": "dev", "decision": "success"}
                 return [key, subscriber, payload, [key, [subscriber, payload]] if confirmed else None]
 
@@ -263,15 +291,36 @@ def fixture(helpers, gateway, evaluator, sqlite, psql, iets, nix, bash, system, 
                     if count == 1 or run["status"] == "succeeded":
                         return run["builds"]
 
+            def historical(registration):
+                epoch = json.loads(registration[-1])["producer"]["historyEpoch"]
+                invocation = registration[0]
+
+                def read():
+                    detail = request(port, path=f"/runs/{epoch}/{invocation}", timeout=30)
+                    assert detail["epoch"] == epoch and detail["run"]["id"] == invocation
+                    if detail["run"]["status"] == "succeeded":
+                        return detail
+                    assert detail["run"]["status"] == "pending", detail
+
+                detail = wait(read, "historical evaluator accounting")
+                builds = detail["run"]["builds"]
+                assert [build["selection"] for build in builds] == selections
+                assert all(build["status"] == "succeeded" for build in builds)
+                return detail
+
+            first = durable = original_reply = None
+            invocations = []
             observations = []
-            for run_id, revision in enumerate(revisions, 1):
-                if run_id == 2:
+            for revision_number, revision in enumerate(revisions, 1):
+                if revision_number == 2:
                     assert delivered(2, 1)
                     check_writes(1, 2)
                 listener = start(revision, gateway, gateway_config(revision), str(port), port)
-                namespace, = rows(registry, "SELECT lower(hex(history)),binding FROM hydra_web_notifications")
-                if run_id == 1:
+                namespace, = namespace_rows()
+                if revision_number == 1:
                     history, roster = namespace
+                    if pg_source:
+                        assert history == notifications["sourceIdentity"]
                     pin = ("postgres:" if remote else "") + recipient["identity"]
                     assert json.loads(roster) == [publisher["identity"], [[subscriber, pin]]]
                 else:
@@ -279,16 +328,34 @@ def fixture(helpers, gateway, evaluator, sqlite, psql, iets, nix, bash, system, 
                     wait(lambda: delivered(2, 2), "recover the outstanding admission without a new trigger")
                     check_writes(2, 2)
                     assert registrations() == [first]
+                    if handoff:
+                        assert (prior := historical(first)) == durable, (prior, durable)
+                        retry = request(port, "one", timeout=30)
+                        assert retry == original_reply | {"replayed": True}
+                        assert latest()["id"] == 1 and registrations() == [first]
+                        handoff.verify(namespace_rows, registrations, intent_rows, recovered=True)
+                        handoff.consume()
                 stack.callback(unblock, revision)
                 reply = request(port, revision, timeout=30)
-                assert reply["accepted"] and not reply["replayed"] and reply["runId"] == run_id, reply
-                total = 2 * run_id
+                assert reply["accepted"] and not reply["replayed"], reply
+                # PostgreSQL may skip unused sequence values after promotion.
+                run_id = reply["runId"]
+                if pg_source and revision_number == 2:
+                    assert run_id > invocations[0]
+                else:
+                    assert run_id == revision_number
+                if handoff:
+                    assert reply == {"accepted": True, "durable": True, "replayed": False, "runId": run_id}
+                    if revision_number == 1:
+                        original_reply = reply
+                invocations.append(run_id)
+                total = 2 * revision_number
                 early, = wait(lambda: builds(run_id, 1), "first selected output")
                 assert early["selection"] == selections[0]
                 wait(lambda: delivered(total - 1, total - 1), "first selected receipt")
                 assert latest()["evaluation"]["status"] == "pending"
-                assert rows(registry, "SELECT count(*) FROM hydra_realization_intents") == [(total - 1,)]
-                with (exclude_inbox_writes() if run_id == 1 else nullcontext()) as failure:
+                assert len(intent_rows()) == total - 1
+                with (exclude_inbox_writes() if revision_number == 1 else nullcontext()) as failure:
                     log = work / f"{revision}.log"
                     offset = len(log.read_text())
                     wait(lambda: release(revision), "release delayed sibling")
@@ -303,21 +370,52 @@ def fixture(helpers, gateway, evaluator, sqlite, psql, iets, nix, bash, system, 
                         assert journal(inbox) == [event(0)]
                         check_writes(1, 1)
                 assert complete[0]["outputPath"] == early["outputPath"]
-                if run_id == 1:
+                if revision_number == 1:
                     wait(lambda: "sender interrupted" in (work / "one.log").read_text(), "sender write cut")
                     wait(lambda: delivered(2, 1), "two admissions but one receipt")
                     first, = registrations()
+                    if handoff:
+                        durable = historical(first)
+                        # Ordinary realization paths are process-local observations.
+                        # The historical decisions and identities must survive.
+                        for build in durable["run"]["builds"]:
+                            build["outputPath"] = None
                 else:
                     wait(lambda: delivered(4, 4), "fresh receipts")
                     before = registrations()
                     replay = request(port, "one", timeout=30)
                     assert replay["accepted"] and replay["replayed"] and replay["runId"] == 1, replay
-                    assert latest()["id"] == 2 and registrations() == before and before[0] == first
+                    assert latest()["id"] == run_id and registrations() == before and before[0] == first
+                    if handoff:
+                        assert replay == original_reply | {"replayed": True}
+                        assert historical(first) == durable
+                        fresh = historical(before[1])
+                        assert fresh["run"]["builds"] == complete
+                        epoch = fresh["epoch"]
+                        assert epoch != durable["epoch"]
+                        try:
+                            request(port, path=f"/runs/{epoch}/1", timeout=30)
+                        except HTTPError as error:
+                            assert error.code == 404 and json.load(error)["code"] == "unknown_run"
+                        else:
+                            raise AssertionError("crossed history epoch returned a run")
+                        handoff.verify(namespace_rows, registrations, intent_rows, recovered=True)
+                        handoff.check_effect()
                 stop(listener)
-                settled = 1 if run_id == 1 else 4
+                settled = 1 if revision_number == 1 else 4
                 assert delivered(total, settled)
                 check_writes(settled, total)
-                if run_id == 1:
+                if revision_number == 2 and handoff:
+                    handoff.verify(namespace_rows, registrations, intent_rows, recovered=True)
+                    handoff.check_effect()
+                    print(f"Verified first and fresh invocation {run_id} on HTTP port {port}", flush=True)
+                if revision_number == 1:
+                    if handoff:
+                        handoff.capture(namespace_rows, registrations, intent_rows)
+                        handoff.replace(port)
+                        handoff.verify(namespace_rows, registrations, intent_rows, recovered=False)
+                        assert delivered(2, 1)
+                        check_writes(1, 2)
                     with closing(sqlite3.connect(sender)) as db:
                         db.execute("DROP TRIGGER cut")
 
@@ -330,11 +428,12 @@ def fixture(helpers, gateway, evaluator, sqlite, psql, iets, nix, bash, system, 
                 assert binding["source"] == source["source"] and binding["selections"] == selections
                 assert profile["profile"] == revision and profile["authority"] == "fixture"
                 assert json.loads(bytes(profile["journalSource"])) == source | {"executable": iets, "profile": revision}
-                intents = rows(registry, "SELECT request_id,invocation,attempt_number,job_name,selection,ordinal,evidence "
-                                         "FROM hydra_realization_intents ORDER BY request_id")
+                intents = intent_rows()
                 assert len(intents) == total
-                assert rows(registry, "SELECT request_id,generation,state FROM hydra_authorized_requests "
-                                      "ORDER BY request_id") == [(str(i), "0", "succeeded") for i in range(total)]
+                decisions = ([row[:3] for row in handoff.decisions()] if handoff else
+                             rows(registry, "SELECT request_id,generation,state FROM hydra_authorized_requests "
+                                            "ORDER BY request_id"))
+                assert decisions == [(str(i), "0", "succeeded") for i in range(total)]
                 closures = []
                 for i, (intent, build) in enumerate(zip(intents[-2:], complete)):
                     number, run, attempt, job, selection, ordinal, raw = intent
@@ -344,7 +443,7 @@ def fixture(helpers, gateway, evaluator, sqlite, psql, iets, nix, bash, system, 
                     evidence = json.loads(raw)
                     assert evidence["derivationPath"] == build["derivationPath"] == drvs[i]
                     output = build["outputPath"]
-                    floating = i == run_id - 1
+                    floating = i == revision_number - 1
                     if floating:
                         assert dict(evidence["outputs"]) == {"out": None, "dev": None}
                     else:
@@ -352,9 +451,28 @@ def fixture(helpers, gateway, evaluator, sqlite, psql, iets, nix, bash, system, 
                     shared, info = closure(drvs[i], output, ("early", "sibling")[i], revision, floating)
                     closures.append((shared, info))
                 assert closures[0][0] == closures[1][0]
-                observations.append((Path(source["source"]).read_bytes(), binding["arguments"], intents, closures))
+                # Compare the two independently allocated invocations by revision
+                # only after checking their actual IDs throughout each history.
+                comparable = [(row[0], invocations.index(int(row[1])), *row[2:]) for row in intents]
+                observations.append((Path(source["source"]).read_bytes(), binding["arguments"], comparable, closures))
                 print(f"{'postgres' if remote else 'sqlite'} inbox revision {revision} verified", flush=True)
             return observations, history
+
+    if handoff:
+        observations = []
+        histories = set()
+        for remote, pg_source, label in ((False, False, "sqlite"), (True, False, "mixed-inbox"),
+                                         (True, True, "postgres")):
+            try:
+                result, history = run(remote, pg_source)
+            finally:
+                handoff.stop()
+            work.rename(base / label)
+            observations.append(result)
+            histories.add(history)
+            print(f"{label} controlled handoff recovered old and fresh work", flush=True)
+        assert len(histories) == 3 and observations[0] == observations[1] == observations[2]
+        return
 
     left, original = run(False)
     # Start with a cold store at exactly the same logical paths. Neither

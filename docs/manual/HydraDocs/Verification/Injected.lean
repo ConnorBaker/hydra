@@ -204,6 +204,40 @@ Check all four exact admissions and sender receipts under each deployment’s ow
 
 This check covers temporary loss of inbox write access and a gateway restart on one host with both histories retained. Scheduled dispatch, consumer effects and replacement of a lost authority have separate obligations.
 
+## Replace the notification and completion writers
+%%%
+tag := "check-notification-handoff"
+%%%
+
+Run `nix build -L --no-link .#checks.x86_64-linux.notification-handoff`. The {ref "check-paired-build-notifications"}[ordinary gateway fixture] repeats the {ref "completion-plan"}[fixed workload] on three cold stores. Each run uses the same HTTP address, jobset and subscriber generation. The SQLite sender stays fixed. The source controls the jobset registry, realization intents, guarded completions and notification publisher.
+
+:::table +header
+* * Source
+  * Subscriber inbox
+  * Replacement
+* * SQLite
+  * SQLite
+  * Move the source, sender and inbox to independent SQLite backups.
+* * SQLite
+  * PostgreSQL
+  * Move the source and sender. Promote the inbox standby.
+* * PostgreSQL
+  * PostgreSQL
+  * Move the sender. Promote both databases on one standby.
+:::
+
+*Read before closing.* Hold back the sibling until the early job succeeds and its notification is acknowledged. Block the sibling’s inbox write, restore it, then interrupt the sender’s acknowledgement. Read the first successful historical run through its epoch and invocation. Stop the gateway and verify that the port has closed. Preserve both complete admission rows, the first sender receipt and the second pending row, including the original scope and JSON bytes. Save the publisher identity, roster, registrations, intents and decisions with assignments.
+
+*Transfer under exclusive control.* Use SQLite backup after the gateway stops. Retire the original files and any journal or WAL sidecars. Verify distinct replacements and unchanged retired bytes. For PostgreSQL wait for standby replay through the primary’s flushed WAL position. Stop the primary in immediate mode, require the old endpoint to fail and recheck replay before promotion. Redirect the same service names to the writable successor. Compare the protected rows before allowing a retry.
+
+*Replay through the original ingress.* Reopen the gateway on the same port. Polling must recover the pending receipt before any new trigger. Count successful inbox inserts and sender receipt writes independently. Read the original historical URL after evaluator accounting settles. Compare the complete response with the first observation, clearing only the ordinary gateway’s process-local output paths. Replay the original trigger and require the same durable reply with only the replay flag changed.
+
+*Separate subscriber work.* Once both sender receipts exist the subscriber’s effect file is still absent. Have a test consumer record just the delayed sibling’s occurrence in that file. Recheck the file after the next revision. Both sender receipts coexist with unacknowledged inbox rows. This observation gives no exactly-once guarantee for external work.
+
+*Fresh work.* Submit revision two through the same ingress. Check its successful historical response against both live build results. Cross its epoch with the original invocation and require an unknown run. Replay revision one again without displacing revision two. Check all four admissions and receipts, original decision rows and registered outputs. PostgreSQL can skip invocation numbers after promotion. Check the returned ID throughout each history before comparing the inputs, intent evidence and verified Nix closures by revision.
+
+The fixture controls every writer on one host. It retains the evaluator, store and gateway configuration paths. It assumes exclusive access during replacement and keeps the old PostgreSQL primary stopped. It does not exercise automatic fencing or concurrent promotion. The {ref "check-native-publication-providers"}[managed publication comparison] separately checks worker grants, execution receipts and receiving roots through the Perl form.
+
 # Verify inputs and resume a gated evaluation
 
 * Verified transfer. Pinned Nix copies a signed closure into an empty store. Another destination has the same selected path and root NAR but different dependency bytes. Copy may preserve those bytes. Checking exact origin identities rejects that closure.
