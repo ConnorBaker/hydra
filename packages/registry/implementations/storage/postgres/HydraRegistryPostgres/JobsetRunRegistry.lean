@@ -5,6 +5,7 @@ public import HydraRegistryApi.JobsetRunRegistry
 public import HydraRegistry.JobsetRunRegistry.Allocation
 import HydraRegistryStorage.JobsetRunRegistry
 import HydraSql.Batch
+import HydraSql.Identifier
 
 /-!
 # Jobset run registration in PostgreSQL
@@ -170,6 +171,25 @@ $pin$;"
 
 private def checkAllocation (expected : String) : String :=
   s!"DO $$ BEGIN PERFORM hydra_jobset_run_registry.check_allocation({expected}); END $$;"
+
+/-- Read only the high water mark of a dedicated scope. The caller
+guards the original registration history in each read transaction. -/
+public def latestInvocationUsing (read : String → IO String) (scope : ByteArray) :
+    IO (Option UInt64) := do
+  let sql := s!"SELECT invocation FROM hydra_jobset_run_registry.runs
+    WHERE {equalBytes "scope" scope} ORDER BY invocation DESC LIMIT 1;"
+  let reply ← read (checkAllocation "NULL" ++ sql)
+  if reply.isEmpty then return none
+  some <$> Hydra.Sql.decodeUInt64 reply
+
+/-- Read the bounded suffix of one dedicated scope without decoding
+registrations made above the retained cut. -/
+public def pageThroughUsing (read : String → IO String) (scope : ByteArray)
+    (after through : UInt64) (limit : Nat) : IO (Array (ByteArray × Run ByteArray ByteArray)) := do
+  let sql := s!"SELECT {entryColumns} FROM hydra_jobset_run_registry.runs
+    WHERE {equalBytes "scope" scope} AND invocation > {after} AND invocation <= {through}
+    ORDER BY invocation LIMIT {min limit maxPageSize};"
+  parseInventory (← read (checkAllocation "NULL" ++ sql))
 
 /-- Recover the exact scope and original launch in a dedicated invocation
 namespace. The caller checks the source history in this transaction. -/
