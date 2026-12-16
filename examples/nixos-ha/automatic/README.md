@@ -111,6 +111,44 @@ before the cut. Patroni promoted `db1` with a timeline fork at `0/5019468`.
 Exact replay and conflict checks finished at 32.05 s. After a fresh
 registration and restored contact, `db2` caught up read-only on the same boot.
 
+## Application replicas during a live build
+
+The [seven-guest test](./replicas.nix) exercises application host loss
+with the PostgreSQL writer unchanged. Run it separately on x86_64 Linux
+from the Hydra root.
+
+```sh
+mkdir -p .lake/tmp
+export TMPDIR="$PWD/.lake/tmp"
+nix build -L --no-link .#checks.x86_64-linux.nixos-ha-patroni-replicas
+```
+
+Each application host runs a Perl frontend, a gateway listener and a
+reconciler. Keepalived moves the browser address on port 3003. Its probe
+reads a static asset through the local frontend. The driver separately
+checks both gateways. Each host reaches the same writer through its own
+loopback proxy. The database roles accept the worker's fixed address
+through `extraClients`, which defaults to an empty list. Each entry adds
+a trusted PostgreSQL client for the registry role on this isolated LAN.
+
+The [driver](./replicas.py) discards the original redirect and lets the
+answering host drive a cold build. With the output locked on the worker,
+the other reconciler joins. Both must read the same pending dispatch.
+The driver checks the worker's admission and both standbys before powering
+off the address owner. The same browser retries its saved form through
+the surviving host. The original charge, executor and build must survive
+the retry. The test then releases the lock, checks settlement, runs a
+distinct fresh derivation and replays both forms.
+
+Both gateways use the same evaluator journal and managed worker over RPC.
+They stage signed derivations separately. The worker alone owns its
+execution directory. The check compares native result records with
+the worker's actual output bytes, NAR metadata and references. It omits
+the local publication destination and requires an empty publication
+journal. Receiver failover, simultaneous writer loss, interrupted RPCs
+and network partitions are outside this test. Browser requests can fail
+while the address moves.
+
 ## Limits
 
 In the power-loss case, stopping the VM excludes the old writer.

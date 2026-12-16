@@ -417,6 +417,7 @@
             hydra = self;
             applicationLoss = true;
           };
+          nixos-ha-patroni-replicas = import ./examples/nixos-ha/automatic/replicas.nix { hydra = self; };
           nixos-ha-patroni-dcs-loss = import ./examples/nixos-ha/automatic/test.nix {
             hydra = self;
             dcsLoss = true;
