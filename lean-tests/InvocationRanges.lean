@@ -1,6 +1,7 @@
 import HydraWeb.Jobsets.Remote
 import HydraQueue.NamedEvaluationConsumer
 import HydraWeb.Jobsets.EvaluationAdmission
+import HydraWeb.Jobsets.IndependentRegistry
 import HydraEvaluation.IetsJournal.Reader
 import HydraRegistryRpc.JobsetRunRegistry.Grpc
 import HydraRegistrySQLite.JobsetRunRegistry

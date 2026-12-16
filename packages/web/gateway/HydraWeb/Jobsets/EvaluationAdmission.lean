@@ -1,5 +1,4 @@
 import HydraRegistry.JobsetRunRegistry.Allocation
-import HydraRegistryRpc.JobsetRunRegistry.Grpc
 import HydraCompletionPostgres.Store
 import HydraCompletionSQLite.Reserved
 import HydraCompletionPostgres.Reserved
@@ -102,17 +101,7 @@ def openSQLite (sqlite database : System.FilePath) (configured : Option (Config 
   let store ← ReservedSQLite.openScopedStore sqlite database binding configured.slots "evaluation"
   return some ⟨store, configured.authorities⟩
 
-open Hydra.Controller.JobsetRunRegistry (AdmissionPolicy InvocationRange Allocation Assignment)
-
-/-- Independent registry selection. A replacement address must serve the
-same owner under the same complete assignment. -/
-structure RegistryRoute where
-  authority : String
-  invocationRanges : Array InvocationRange
-  host : String
-  port : Nat
-  timeoutMs : Option Nat := none
-  deriving FromJson
+open Hydra.Controller.JobsetRunRegistry (AdmissionPolicy InvocationRange)
 
 /-- Pin the deployment mode and entire range plan alongside the quota.
 Different owners may share this ledger. Return its actual lineage so a new
@@ -129,22 +118,6 @@ def openIndependent (sqlite database : System.FilePath) (ranges : Array Invocati
   let store ← ReservedSQLite.openScopedStore sqlite database binding configured.slots "evaluation"
   let some ledger := store.lineage | throw (IO.userError "missing evaluation reservation history")
   return (⟨store, configured.authorities⟩, ⟨ledger.identity, configured.policy⟩)
-
-/-- Only a successful lookup on the policy-qualified endpoint enables
-registration. Every subsequent call uses the same qualified authority. -/
-def RegistryRoute.open (route : RegistryRoute) (sqlite database : System.FilePath)
-    (config : Config) (authorities : Array String) (managedExecution := false) :
-    IO (Hydra.Controller.JobsetRunRegistry.Grpc.ByteRegistry × Pool) := do
-  let timeout := route.timeoutMs.getD 2000
-  unless !route.host.trimAscii.isEmpty && 0 < route.port && route.port < UInt16.size && timeout > 0 do
-    throw (IO.userError "expected an independent trigger listener host, port and positive deadline")
-  let allocation ← IO.ofExcept (Allocation.reserve route.authority route.invocationRanges)
-  let (pool, policy) ← openIndependent sqlite database route.invocationRanges config authorities managedExecution
-  let assigned ← IO.ofExcept (Assignment.qualified allocation policy)
-  let client := Hydra.Controller.JobsetRunRegistry.Grpc.client assigned.binding
-    (pure ⟨route.host, route.port.toUInt16, timeout⟩)
-  discard (client.lookup ByteArray.empty ByteArray.empty)
-  return (client, pool)
 
 /-- An exact admission configuration for the registration writer. A routed
 policy names the protected logical scope independently of its physical writer. -/

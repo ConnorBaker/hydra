@@ -13,6 +13,7 @@ import HydraWeb.Jobsets.SelectedPublication
 import HydraWebLocal.Jobsets.OutputPath
 import HydraWeb.Jobsets.SharedResult
 import HydraWeb.Jobsets.EvaluationAdmission
+import HydraWeb.Jobsets.IndependentRegistry
 import HydraWeb.Jobsets.IetsDurableEvaluator
 import HydraWeb.Jobsets.NativeWorker
 import HydraWeb.Jobsets.NativeAdmission
