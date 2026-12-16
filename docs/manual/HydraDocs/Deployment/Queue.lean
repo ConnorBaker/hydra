@@ -358,6 +358,18 @@ The ledger compares the pending assignment and charges the successor with the sa
 
 Repeat the second command to advance bounded pages through Start and settlement. The command can advance the successor and still report an outage of the original journal. The original grant stays charged until its own release evidence arrives. Automatic registration follows the original grant. Read successor reports separately.
 
+## Retrying a sealed managed failure
+
+Use {bpref "joined-evaluation-retry-command"}[explicit retry] only when authorized to leave this request pending after the exact failed occurrence. Authenticate the protected journal and verify the manager drained all work. The operator supplies the decision. No exit code selects retry automatically. Coordinate the one-shot consumers before the seal if the retry must win. A committed failure or a released charge prevents transfer.
+
+Save a protected `retry.json` on the linked headless SQLite queue. Set `ledgerIdentity` to the original `history` from `named-pins`. In `replacement` nest the complete replacement object above with `nextAttempt` on the same journal. Copy `unit`, `reportCount`, `exitCode` and `stderr` from the joined command seal to the top level. Keep counts and codes numeric. Reserve the higher attempt, new operation and fresh token exclusively before submitting.
+
+```
+nix run .#hydra-scheduler -- retry-evaluation ./queue.json ./retry.json
+```
+
+`transferred` reports a fresh assignment. After a lost reply repeat the identical file. `recorded` reports a historical grant and does not recheck the attestation or imply current ownership. Continue the ordinary `execute-evaluations` sweep for Start and settlement. Automatic report registration still follows the initial grant.
+
 # Ad hoc build RPCs
 %%%
 tag := "local-build-ingress-deployment"

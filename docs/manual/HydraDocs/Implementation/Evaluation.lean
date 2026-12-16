@@ -2,12 +2,14 @@ import HydraNixExecution.Agent
 import HydraCompletionPostgres.Reserved
 import HydraCompletionApi.ResourceReservation.Json
 import HydraCompletionSQLite.ResourceReserved
+import HydraCompletionSQLite.ResourceReserved.Turnover
 import HydraQueueSQLite.DurableQueue.Cursor
 import HydraQueue.NamedEvaluationConsumer
 import HydraQueueSQLite.NamedEvaluationConsumer
 import HydraQueueSQLite.NamedEvaluationMaterialization
 import HydraQueuePostgres.NamedEvaluationMaterialization
 import HydraQueueLaws.NamedEvaluationConsumer.JoinedRetry
+import HydraQueueLaws.NamedEvaluationConsumer.JoinedRetry.Apply
 import HydraQueueLaws.NamedEvaluationMaterialization.Delivery
 import HydraQueueLaws.NamedEvaluationMaterialization.Interrupted
 import HydraQueueLaws.NamedEvaluationMaterialization.OpenPrefix
@@ -1143,6 +1145,16 @@ Inspect one explicit retry against a protected journal and ledger. Replacing the
 In `JoinedEvaluationRetry.lean` the same diagnostic fails inspection without authorization. Releasing the old charge leaves the stamp pending and inspection can still propose. These separate reads confer no permission at effect time.
 
 For matching histories and authenticated quiescence of a still-held attempt, suppose the request policy abstains on that seal. With the same pending winner, fresh operation and admissible placement after retirement, the {bpref "joined-attempt-resolution"}[abstract successor step] agrees with its grant receipt. The {bpref "managed-evaluator-execution-boundary"}[deployed boundary] remains open. Inspection leaves one-shot settlement unchanged and executes no release, grant or Start.
+:::
+
+:::theorem "joined-evaluation-retry-command" (parent := "evaluation-admission-implementation") (uses := "joined-evaluation-retry-inspection, evaluation-replacement-command, held-grant-rounds") (lean := "Hydra.Controller.NamedEvaluationConsumer.retryFile, Hydra.Completion.ResourceReservedSQLite.turnover, Hydra.Controller.NamedEvaluationConsumer.JoinedRetry.run, Hydra.Controller.NamedEvaluationConsumer.JoinedRetry.transferred, Hydra.Controller.NamedEvaluationConsumer.JoinedRetry.replay")
+A fresh transfer result requires the {bpref "joined-evaluation-retry-inspection"}[authorized proposal] followed by a positive provider comparison on the same key, predecessor stamp and new operation. If confirmation recovers the exact predecessor and lookup returns the expected successor receipt for the prepared call, replay reports its assignment without a second transfer.
+
+The SQLite command checks the linked headless queue and excludes retained browser selections. At one pinned writer transaction it checks the pending winner, old receipt, hold, charges and unused operation. It transfers the same demand to the next assignment. Concurrent settlement can prevent the comparison. A duplicate can lose the race and need another receipt lookup.
+
+In `JoinedEvaluationRetry.lean` two scheduler processes use a protected evaluator reader. The first reply is discarded. The second recovers the grant. A reopened held sweep then reaches a scripted Start and later settles the successor. Separate controls cover stale settlement, competing replacement, an independently released stamp and rollback after suppressed charge insertion.
+
+The Lean result concerns the provider calls. The SQL transaction is tested. Protect the registration, permission, exclusive identities and histories through the comparison. The fixture supplies joined terminals. Physical containment and truthful quiescence remain part of the {bpref "managed-evaluator-execution-boundary"}[open deployment obligation].
 :::
 
 :::theorem "managed-evaluator-execution-boundary" (parent := "evaluation-admission-implementation") (uses := "managed-evaluator-completion-receipt, managed-evaluator-retirement, managed-replacement-settlement, worker-replacement-settlement") (tags := "open-obligation")
