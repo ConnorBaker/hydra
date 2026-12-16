@@ -695,12 +695,14 @@ private def checkLargeUpload (address : SocketAddressV4) (calls : IO.Ref Nat) : 
 private def withServer (expected : Snapshot)
     (exercise : SocketAddressV4 → IO.Ref Nat → IO Unit)
     (decorate : Grpc.Server → Grpc.Server := id) (cut : Option (IO.Ref Bool) := none)
-    (active : Nat := 1) : IO Unit := do
+    (active : Nat := 1)
+    (solve : Nat → Snapshot → IO (Except Grpc.Status Snapshot.Plan) :=
+      fun _ => Hydra.Scheduler.Grpc.firstFitPlanner) : IO Unit := do
   let calls ← IO.mkRef (0 : Nat)
   let planner : Snapshot → IO (Except Grpc.Status Snapshot.Plan) := fun snapshot => do
       expect (decide (snapshot = expected)) "the planner received a different logical snapshot"
-      calls.modify (· + 1)
-      return snapshot.plan.mapError fun cause => .invalidArgument cause
+      let index ← calls.modifyGet fun n => (n, n + 1)
+      solve index snapshot
   let server ← Hydra.Scheduler.Grpc.Upload.register (Hydra.Scheduler.Grpc.nativeServer planner .default)
     { active, retainedBytes := 1024 * 1024 } .default planner
   let handler := Hydra.Scheduler.Grpc.Upload.handler (decorate server) .default
@@ -719,6 +721,42 @@ private def withServer (expected : Snapshot)
       IO.cancel peer
   finally
     listener.close
+
+-- The two invocations submit the same bytes on separate owned connections.
+-- Preserve both handler results before substituting a stale reply.
+open Hydra.Scheduler.Grpc in
+private def checkRepeatedPlan : IO Unit := do
+  let s : Snapshot := ⟨"same", #[⟨"cpu", 1, 0⟩], #[⟨"job", .realization, #[⟨"slot", "A", #[1]⟩]⟩]⟩
+  for replay in [false, true] do
+    let replies ← IO.mkRef (#[] : Array ByteArray)
+    let wrap := fun (method : _root_.Grpc.ServiceMethod) => Id.run do
+      if method.method != "Plan" then return method
+      let .clientStream handle := method.handler | return method
+      return { method with handler := .clientStream fun messages => do
+        expect (messages == #[encodeRequest s]) "repeated Plan changed its request"
+        let (payload, status) ← handle messages
+        expect (status.code == .ok) "repeated Plan handler failed"
+        replies.modify (·.push payload)
+        if replay then
+          let some first := (← replies.get)[0]? | throw (IO.userError "missing first Plan result")
+          return (first, status)
+        return (payload, status) }
+    withServer s (decorate := fun server => { server with methods := server.methods.map wrap })
+        (solve := fun index input =>
+          if index == 0 then firstFitPlanner input else pure (.ok ⟨input.id, #[]⟩)) fun address calls => do
+      let submit := planRemote "127.0.0.1" address 10000 s
+      let .ok first ← submit | throw (IO.userError "first Plan failed")
+      let .ok second ← submit | throw (IO.userError "second Plan failed")
+      let #[a, b] ← replies.get | throw (IO.userError "expected two Plan replies")
+      let expected ← IO.ofExcept s.plan
+      let empty : Snapshot.Plan := ⟨s.id, #[]⟩
+      let rows := fun payload => do
+        let body ← IO.ofExcept (hydra_scheduler_v1.PlanReply.decode payload)
+        IO.ofExcept (decodeSelectionBatch s body.selected)
+      expect ((← calls.get) == 2 && (← rows a) == expected.selected && (← rows b).isEmpty)
+        "the repeated Plan handlers did not return one selection then zero"
+      expect (first == expected && second == (if replay then expected else empty))
+        "wrong repeated Plan attribution"
 
 -- Each unary call opens a socket. Close only the connection carrying the first
 -- successful Finish, then retry explicitly against each registered table.
@@ -929,6 +967,7 @@ def main : IO Unit := do
   checkAppendBudget
   checkWindow
   checkUnaryReply
+  checkRepeatedPlan
   checkCrossedBegin
   checkForecastReplay
   checkUploadError

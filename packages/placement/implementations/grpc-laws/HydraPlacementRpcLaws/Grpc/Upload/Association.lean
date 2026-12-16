@@ -183,3 +183,171 @@ theorem planBefore_associated {name : String} {address : Std.Net.SocketAddressV4
 
 end Client
 end Hydra.Scheduler.Grpc.Upload
+
+namespace Hydra.Scheduler.Grpc.Upload.Server
+
+open Hydra.Protocol.AuthorityCall
+open Read (World)
+
+/-- An owned connection carries one request. A replacement registration can
+reuse the address and start numbering connections from the beginning. -/
+structure CallKey where
+  /-- Identity of the registration, independent of the upload handle. -/
+  registration : Nat
+  /-- Connection occurrence within this registration. -/
+  connection : Nat
+  deriving DecidableEq
+
+/-- One successful handler visit, before assigning its reply to a caller. -/
+structure Invocation where
+  /-- Fully qualified gRPC method path. -/
+  path : String
+  /-- Request presented to the registered method. -/
+  request : ByteArray
+  /-- Bytes returned by the handler. -/
+  payload : ByteArray
+  /-- World at handler entry. -/
+  entered : World
+  /-- World after method completion. -/
+  exited : World
+
+/-- Provenance observed independently of method, token and reply contents.
+The ordinary protobuf response alone cannot supply this evidence. -/
+structure Receipt where
+  /-- Source observed by the transport. -/
+  origin : CallKey
+  /-- Bytes delivered to the caller. -/
+  payload : ByteArray
+  /-- World before the caller issued this request. -/
+  sent : World
+  /-- World after receiving the response. -/
+  received : World
+
+/-- Separate indexes for registration, handler dispatch and caller return.
+A lost response may leave a dispatch without a caller return. -/
+structure CallLog where
+  /-- Registration owning the mutex. -/
+  listener : Nat → Option Listener
+  /-- Handler visit by owned connection. -/
+  dispatch : CallKey → Option Invocation
+  /-- Receipt indexed by the caller’s selected connection. -/
+  returned : CallKey → Option Receipt
+
+namespace CallLog
+
+/-- Check dispatch against the installed route at the selected connection.
+The origin of the returned payload must also be that connection. -/
+def answers (log : CallLog) (host : Listener) (visit : Invocation)
+    (request : CallKey × String × ByteArray) (reply : Receipt) : Prop :=
+  let selected := request.1
+  log.listener selected.registration = some host ∧
+  log.dispatch selected = some { visit with path := request.2.1, request := request.2.2 } ∧
+  log.returned selected = some reply ∧
+  reply.origin = selected ∧ reply.payload = visit.payload ∧
+  ∃ status, Routes.Ran host.server request.2.1 #[request.2.2] visit.payload status
+    visit.entered visit.exited ∧ status.code = .ok
+
+/-- Project the selected connection to both endpoints and retain the
+particular receipt at the caller. -/
+def Completed (log : CallLog) (host : Listener) (visit : Invocation)
+    (selected : CallKey) (reply : Receipt) : Prop :=
+  let request := (selected, visit.path, visit.request)
+  ∃ events final, (serviceLts (log.answers host visit)).MTr
+    (initial request (.request request)) events final ∧
+    final.store .client () = .response request reply ∧ ∀ role, final.net role = .nil
+
+variable {log : CallLog} {host : Listener} {visit : Invocation} {key : CallKey} {reply : Receipt}
+
+/-- The exchange fixes one installed invocation, its exact reply and the
+two independent observations. Neither codecs nor mutex order enter this test. -/
+theorem completed_iff : log.Completed host visit key reply ↔
+    log.answers host visit (key, visit.path, visit.request) reply := by
+  constructor
+  · rintro ⟨_, _, trace, heard, done⟩
+    obtain ⟨_, _, stored, _, allowed⟩ := service_completed_trace trace done
+    cases heard.symm.trans stored
+    exact allowed
+  · intro allowed
+    obtain ⟨final, trace, heard, done⟩ := service_trace allowed (.request _)
+    exact ⟨_, final, trace, heard, done⟩
+
+/-- Even if a stale receipt has the expected bytes, its origin rules out
+a completed exchange on the selected connection or registration. -/
+theorem stale (recorded : log.returned key = some reply) (wrong : reply.origin ≠ key) :
+    ¬ ∃ other, log.Completed host visit key other := by
+  rintro ⟨other, completed⟩
+  obtain ⟨_, _, returned, same, _⟩ := completed_iff.mp completed
+  cases recorded.symm.trans returned
+  exact wrong same
+
+/-- The same registered service supplies unary Plan. The typed exchange
+chooses its handler before the application codec is used. -/
+theorem plan {limits : Envelope.Limits} {name : String} {address : Std.Net.SocketAddressV4} {deadline : Nat}
+    {s : Snapshot} {p : Snapshot.Plan} {result : _root_.Grpc.CallResult}
+    (completed : log.Completed host visit key reply)
+    (path : visit.path = "/hydra.scheduler.v1.Scheduler/Plan")
+    (request : visit.request = encodeRequest s)
+    (observed : planRemoteBefore name address deadline s limits reply.sent = .ok (.ok p) reply.received)
+    (called : Unary.attempt name address deadline limits (encodeRequest s) reply.sent =
+      .ok (.ok result) reply.received)
+    (message : reply.payload = result.message)
+    (codec : Unary.Faithful host.planner s) :
+    host.planner s visit.entered = .ok (.ok p) visit.exited ∧
+      Hydra.Protocol.Placement.Service.Delivered
+        (fun input answer => host.planner input visit.entered = .ok (.ok answer) visit.exited) s p := by
+  obtain ⟨_, _, _, _, bytes, status, ran, good⟩ := completed_iff.mp completed
+  obtain ⟨u, v, registered, _⟩ := host.installed
+  dsimp only at ran
+  rw [path, request, ← bytes, message] at ran
+  change planWith limits (Unary.attempt name address deadline limits) s reply.sent = _ at observed
+  exact (Routes.delivered (.inr ⟨host.policy, u, v, registered⟩) observed called rfl ran good codec).2
+
+/-- The observer fixes each returned connection for one successful upload
+before checking its provenance. In particular the Finish slot names the
+delivered attempt, which may differ from the computing attempt. -/
+def link (log : CallLog) (host : Listener) (registration : Nat)
+    (connection : String → ByteArray → Nat) : Link :=
+  fun method request payload sent received a b =>
+    ∃ origin, log.Completed host
+      ⟨"/hydra.scheduler.v1.SnapshotUpload/" ++ method, request, payload, a, b⟩
+      ⟨registration, connection method request⟩ ⟨origin, payload, sent, received⟩
+
+/-- Begin and the delivered Finish use different owned connections on the same
+registration. Generation continuity comes from joining the input history and
+the Finish history at the same mutex visit, independently of the call log. -/
+theorem associated {registration extent : Nat} {connection : String → ByteArray → Nat}
+    {call : Read.Call} {token : String} {snapshot : Snapshot}
+    {inputs : List (List Snapshot.Request)} {before opened sealed received a : World} {payload : ByteArray}
+    (began : InputOrigin host (log.link host registration connection) call token snapshot inputs
+      before opened (beforeEdit host.table a))
+    (following : Following host (log.link host registration connection) call token snapshot
+      sealed received payload extent a)
+    (order : inputs.flatten = snapshot.requests.toList)
+    (codec : ∀ part ∈ inputs, Grpc.decodeRequestBatch snapshot.resources
+      (Client.encode snapshot part) = .ok part.toArray) :
+    let beginKey : CallKey := ⟨registration, connection "Begin" (Client.header snapshot).encode⟩
+    let position := hydra_scheduler_v1.UploadPosition.mk token (toString snapshot.requests.size)
+    let finishKey : CallKey := ⟨registration, connection "Finish" position.encode⟩
+    log.listener registration = some host ∧ beginKey ≠ finishKey ∧
+    log.returned beginKey = some ⟨beginKey,
+      (ack token (common snapshot) 0 snapshot.requests.size).encode, before, opened⟩ ∧
+    ∃ first last rows,
+      Computed host (log.link host registration connection) token snapshot sealed received payload
+        first last rows ∧
+      log.returned finishKey = some ⟨finishKey,
+        (ack token (common snapshot) 0 rows.size).encode, sealed, received⟩ := by
+  obtain ⟨first, last, rows, computed, _⟩ := (began.exchange following).confirmed order codec
+  obtain ⟨_, _, _, _, _, _, _, _, ⟨_, started⟩, _⟩ := began
+  have ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, encoded, same, _, _, ⟨_, finished⟩, _⟩ := computed
+  obtain ⟨listener, dispatched, returned, selected, _⟩ := completed_iff.mp started
+  obtain ⟨_, closed, got, chosen, _⟩ := completed_iff.mp finished
+  dsimp only at selected chosen dispatched closed
+  rw [selected] at returned
+  rw [chosen, same, encoded] at got
+  refine ⟨listener, ?_, returned, first, last, rows, computed, got⟩
+  intro collision
+  rw [collision] at dispatched
+  cases dispatched.symm.trans closed
+
+end CallLog
+end Hydra.Scheduler.Grpc.Upload.Server
