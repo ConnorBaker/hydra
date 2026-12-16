@@ -152,6 +152,7 @@ in
     import json
     tools = json.loads(${builtins.toJSON (builtins.toJSON tools)})
     ${builtins.readFile ./scheduled-cache.py}
+    ${builtins.readFile ../examples/nixos-ha/routed/retained_setup.py}
     ${builtins.readFile ./routed-retained.py}
   '';
 }
