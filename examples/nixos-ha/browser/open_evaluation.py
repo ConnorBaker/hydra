@@ -2,6 +2,22 @@ boot = "cat /proc/sys/kernel/random/boot_id"
 probe = f"timeout 4 bash -c 'exec 3<>/dev/tcp/{worker_ip}/18060'"
 
 
+def capture_gate(pid, reader):
+    # The absolute multicall binary can report a truncated store path in comm.
+    # Match the exact arguments and the pipe shared with this evaluator.
+    check = """
+        set -eu
+        mapfile -d '' -t args < "/proc/$1/cmdline"
+        [[ ${#args[@]} == 2 && ${args[0]} == "$3" && ${args[1]} == infinity ]]
+        [[ /proc/$1/exe -ef $3 && -p /proc/$1/fd/1 ]]
+        for fd in /proc/$2/fd/*; do
+            if [[ $fd -ef /proc/$1/fd/1 ]]; then exit 0; fi
+        done
+        exit 1
+    """
+    return shlex.join(["bash", "-c", check, "capture-gate", pid, reader, gate_sleep])
+
+
 def survivors():
     second.succeed(owns)
     ids = [machine.succeed(boot).strip() for machine in (controller, second, caller)]
@@ -73,11 +89,20 @@ with subtest("Observe the early greeting while the first capture still awaits EO
     assert all(committed.values())
     launches = f"cat {state}/launches"
     producer = worker.succeed(launches)
-    assert producer == worker.succeed(f"cat {state}/opened") and producer.strip().isdigit()
+    assert producer.strip().isdigit()
     alive = survivors()
     previous = worker.succeed(boot).strip()
     controller.succeed(probe)
-    worker.succeed(f"sync && grep -Fx sleep /proc/{producer.strip()}/comm")
+    evaluator = worker.succeed("systemctl show hydra-fleet-evaluator -p MainPID --value").strip()
+    assert evaluator.isdigit() and int(evaluator) > 1
+    gate = capture_gate(producer.strip(), evaluator)
+    worker.wait_until_succeeds(gate, timeout=timedelta(seconds=10))
+    assert producer == worker.succeed(f"cat {state}/opened")
+    worker.fail(capture_gate(producer.strip(), "1"))
+    worker.succeed("sync")
+    assert evaluation_history([original], original) == before
+    assert worker.succeed(launches) == producer
+    worker.succeed(gate)
     worker.crash()
 
 
