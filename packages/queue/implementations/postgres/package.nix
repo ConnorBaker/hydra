@@ -2,5 +2,5 @@
 
 mkLeanLibrary {
   src = ./.;
-  meta.description = "PostgreSQL checkpoints for named evaluation reports";
+  meta.description = "PostgreSQL enrollment, held grants and report checkpoints for named queues";
 }

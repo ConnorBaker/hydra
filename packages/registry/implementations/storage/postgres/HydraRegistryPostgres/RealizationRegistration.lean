@@ -116,6 +116,18 @@ private def observe (execute : Transaction) :
   RegistrationSql.decodeInventory RegistrationSql.decodeUInt64
     (← execute (selections ++ " ORDER BY request_id;") true)
 
+/-- Recover one immutable selection by its assigned completion key under
+the caller's transaction guard. This registry allocates generation zero. -/
+public def byKeyUsing (read : String → IO String) (key : Hydra.Completion.Key) :
+    IO (Option RealizationHandoff.SelectedIntent) := do
+  if key.generation != 0 then return none
+  let rows ← RegistrationSql.decodeInventory RegistrationSql.decodeUInt64
+    (← read (selections ++ s!" WHERE request_id = {key.request};"))
+  if rows.isEmpty then return none
+  let #[(intent, found)] := rows | throw (IO.userError "ambiguous realization key")
+  unless found == key do throw (IO.userError "unexpected realization key")
+  return some intent
+
 /-- Read one attempt in registration order in a single snapshot. The caller
 supplies the same history guard as for the original registrations. -/
 public def byAttemptUsing (read : String → IO String) (attempt : Attempt) :

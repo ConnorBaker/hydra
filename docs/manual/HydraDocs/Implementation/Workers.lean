@@ -73,6 +73,8 @@ import HydraQueueSQLite.DurableQueue.Pins
 import HydraQueueNix.DurableQueue.RealizationEligibility
 import HydraQueueSQLite.DurableQueue.Cursor
 import HydraQueueSQLite.DurableQueue.HeldRound
+import HydraQueuePostgres.Enrollment
+import HydraRegistryPostgres.RealizationRegistration
 import HydraQueuePostgres.HeldRound
 import HydraQueuePostgres.HeldRound.Cursor
 import HydraQueueLaws.DurableQueue.SQLiteHeldProgress
@@ -313,6 +315,14 @@ The planner reads named limits and current holds from the supplied reservation s
 `NamedAdmission.lean` runs the admission loop against the {bpref "postgres-named-capacity-ledger"}[PostgreSQL store] and {bpref "postgres-grant-proposal-journal"}[caller journal] in one database. Two other databases in the same PostgreSQL instance supply independent {bpref "sql-realization-registry"}[registration histories]. After an immediate restart the loop settles a committed grant whose reply was lost. A second call stopped after reservation but before comparison. The fixture defers it under changed demand and retries it with its original enrollment.
 
 Both registration sources allocated the same invocation and realization keys. One offered the same exact call for a different job. Matching the offer cannot authenticate the source. Deployment must protect the source binding as well as the journal and grant history. The installed named queue, gateway and worker authority still require SQLite. This fixture exercises no worker activation or writer promotion.
+:::
+
+:::theorem "postgres-named-enrollment" (parent := "queue-admission-implementation") (uses := "registration-binding-at-submission, named-realization-citation-check, named-capacity-observation") (lean := "Hydra.Controller.PostgresRealizationRegistration.byKeyUsing, Hydra.Controller.DurableQueue.PostgresEnrollment.Entry, Hydra.Controller.DurableQueue.PostgresEnrollment.lookup, Hydra.Controller.DurableQueue.PostgresEnrollment.Entry.offers, Hydra.Controller.DurableQueue.PostgresEnrollment.matchesOffer, Hydra.Controller.DurableQueue.PostgresEnrollment.check, Hydra.Controller.DurableQueue.PostgresEnrollment.checked")
+A PostgreSQL point read compares the original jobset scope, submission, producer binding and attempt or the exact selected intent, including its parent attempt and evidence. The caller retains that expectation independently of the first grant proposal. On success one alternative supplies the placement ID, worker, operation, claimant and charged descriptor. The source and ledger checks follow in order.
+
+The reader must guard the dedicated registry history in the query transaction. Its origin must match the history observed by the binding and both authorizations must remain stable through any effect. The check establishes enrollment only. Winning the grant, retaining a report checkpoint and permission to launch require separate evidence.
+
+Before and after restart, `NamedAdmission.lean` checks both registries on fixed connections. It rejects a different producer authority, a changed selection with identical grant arguments, and a changed startup pair. The pairing observations are synthetic. Deployment still needs protected PostgreSQL source and ledger identities.
 :::
 
 :::definition "headless-named-capacity-admission" (parent := "queue-admission-implementation") (uses := "durable-queue-admission, named-capacity-observation, sqlite-named-capacity-ledger") (lean := "Hydra.Controller.DurableQueue.Capacity.Mode.bind, Hydra.Controller.DurableQueue.Capacity.Mode.descriptor")

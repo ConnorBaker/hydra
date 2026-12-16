@@ -3,6 +3,7 @@ import HydraCompletionPostgres.ResourceReserved
 import HydraQueue.DurableQueue.Capacity.Observation
 import HydraQueue.DurableQueue.EnrollmentPlacements
 import HydraQueue.DurableQueue.RequestRange
+import HydraQueuePostgres.Enrollment
 import HydraRegistryPostgres.JobsetRunRegistry
 import HydraRegistryPostgres.RealizationRegistration
 
@@ -29,16 +30,25 @@ private def enrollment (cpu : Nat) (first : Bool) : Json :=
     ("descriptor", toJson (if first then "compile" else "check")),
     ("demand", toJson (demand.map fun (n, k) => Json.mkObj [("name", toJson n), ("units", toJson k)]))]])]
 
+private def tokenBytes := Array.replicate 32 (7 : UInt8)
+
+private def producer (authority : String) : ByteArray :=
+  (Json.mkObj [
+    ("producer", Json.mkObj [("profile", toJson "jobs"), ("authority", toJson authority),
+      ("journalSource", toJson ("config".toUTF8.data.map UInt8.toNat)), ("operation", toJson (tokenBytes.map UInt8.toNat))]),
+    ("evaluationPlacement", toJson (EvaluationEnrollment.Placement.mk "eval" 3 4 #[⟨"cpu", 1⟩]))]).compress.toUTF8
+
 private def source (transaction : Postgres.Transaction) (seed changed : Bool) : IO Frame := do
   let runs ← PostgresJobsetRunRegistry.openWith transaction
   let registry ← PostgresRealizationRegistration.openWith transaction firstRealization lastRealization
   let scope := "project".toUTF8
   let token := "push".toUTF8
   let input := (if changed then "another revision" else "original revision").toUTF8
+  let binding := producer (if changed then "foreign" else "local")
   if seed then
-    let .accepted _ ← runs.ensure scope token input input | throw (IO.userError "missing run")
+    let .accepted _ ← runs.ensure scope token input binding | throw (IO.userError "missing run")
   let some run ← runs.lookup scope token | throw (IO.userError "missing retained run")
-  check (run.request == input && run.binding == input && run.attempt.invocation == 1 &&
+  check (run.request == input && run.binding == binding && run.attempt.invocation == 1 &&
     run.attempt.number == 0) "changed invocation"
   let intent (first : Bool) : RealizationHandoff.SelectedIntent :=
     let name := if first then (if changed then "foreign" else "build") else "test"
@@ -63,6 +73,52 @@ private def call (first : Bool) : IO Call := do
 private def enrolled (frame : Frame) (c : Call) : Bool :=
   frame.work.any (fun w => w.key == c.key && hasExactOffer w.placements c)
 
+-- The fixed connections stand in for protected readers. Source and ledger
+-- observations here are synthetic. Neither database names nor equal offer
+-- bytes authenticate an otherwise replaceable registration history.
+private def pointReads (original other : Postgres.Transaction) (first : Call) : IO Unit := do
+  let origin : RegistrationOrigin := ⟨"runs", "selections"⟩
+  let authorization : RegistrationAuthorization := ⟨origin, some "route"⟩
+  let guard : RegistrationBinding := ⟨authorization, true, pure ⟨origin, some "route"⟩, pure authorization⟩
+  let read := fun sql => original sql true
+  let foreignRead := fun sql => other sql true
+  let intent : RealizationHandoff.SelectedIntent :=
+    ⟨⟨⟨1, 0⟩, ["build"], "out"⟩, 0, (enrollment 1 true).compress.toUTF8⟩
+  let item := PostgresEnrollment.Entry.realization intent
+  let accepts := PostgresEnrollment.check read guard limits
+  check (← accepts item "build" "worker" first) "missing selection"
+  check (!(← accepts item "build" "other" first) && !(← accepts item "other" "worker" first) &&
+    !(← accepts item "build" "worker" { first with operation := 74 }) &&
+    !(← accepts item "build" "worker" { first with request.claimant := 20 }) &&
+    !(← accepts item "build" "worker" { first with key.generation := 1 }) &&
+    !(← accepts (.realization { intent with ordinal := 1 }) "build" "worker" first))
+    "wrong worker, alternative, operation, claimant, generation or ordinal"
+  let foreignGuard := { guard with observe := pure ⟨⟨"foreign", "other"⟩, some "route"⟩ }
+  check (!(← PostgresEnrollment.check foreignRead foreignGuard limits item "build" "worker" first))
+    "equal grant hid a different selected job"
+  let rejects := fun (b : RegistrationBinding) => do
+    let result ← (PostgresEnrollment.check read b limits item "build" "worker" first).toBaseIO
+    check (!result.isOk) "did not recheck startup pair"
+  rejects foreignGuard
+  rejects { guard with authorize := pure { authorization with activation := some "different" } }
+  let attempt : Hydra.Evaluator.Journal.Attempt := ⟨1, 0⟩
+  let entry := PostgresEnrollment.Entry.evaluation "project".toUTF8 "original revision".toUTF8
+    (producer "local") attempt
+  let work ← IO.ofExcept (RemoteEvaluationWork.Descriptor.create attempt "local" "jobs"
+    "config".toUTF8 ⟨tokenBytes⟩)
+  let descriptor ← IO.ofExcept (Binding.encode ⟨work.encode, #[⟨"cpu", 1⟩]⟩)
+  let evaluation : Call := ⟨⟨1, 0⟩, 3, ⟨4, none, descriptor⟩⟩
+  check (← accepts entry "eval" "eval" evaluation) "missing producer"
+  let otherScope := PostgresEnrollment.Entry.evaluation "other".toUTF8 "original revision".toUTF8
+    (producer "local") attempt
+  check (!(← accepts otherScope "eval" "eval" evaluation)) "changed evaluation scope"
+  let crossed ← IO.ofExcept (RemoteEvaluationWork.Descriptor.create attempt "foreign" "jobs"
+    "config".toUTF8 ⟨tokenBytes⟩)
+  let wrong ← IO.ofExcept (Binding.encode ⟨crossed.encode, #[⟨"cpu", 1⟩]⟩)
+  check (!(← accepts entry "eval" "eval" { evaluation with request.descriptor := wrong }) &&
+    !(← accepts entry "eval" "eval" { evaluation with key.generation := 1 }))
+    "changed producer or generation"
+
 def main (args : List String) : IO Unit := do
   let [phase, psql, original, other] := args | throw (IO.userError "expected phase, psql and two sources")
   let seed := phase == "seed"
@@ -75,6 +131,7 @@ def main (args : List String) : IO Unit := do
   let journal ← PostgresGrantProposalJournal.openWith execute "fixed caller"
   let first ← call true
   let second ← call false
+  pointReads (client original) (client other) first
   -- Another trigger history can reproduce the first offer and key even
   -- for a different job. Only the second offer changed its demand.
   check (enrolled changed first && !enrolled changed second) "unexpected enrollment match"
