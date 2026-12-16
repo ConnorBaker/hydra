@@ -28,6 +28,10 @@ variable {Value : Type*}
 /-- Install an authorized epoch. An older or repeated install leaves authority unchanged. -/
 public def install (state : State Value) (epoch : Nat) : State Value :=
   { state with epoch := max state.epoch epoch }
+/-- Installation keeps the visible value and never lowers the authorized epoch. -/
+public theorem install_eq (state : State Value) (epoch : Nat) :
+    state.install epoch = ⟨max state.epoch epoch, state.observation⟩ := by rfl
+
 
 /-- Commit a value from the currently authorized epoch. -/
 public def publish (state : State Value) (epoch : Nat) (value : Value) : State Value :=
