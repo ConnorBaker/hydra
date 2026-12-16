@@ -15,6 +15,18 @@ remains the identifier accepted by the reservation and dispatch authority. -/
 public def interpret : DescriptorInterpreter :=
   fun encoded => Binding.decode encoded >>= (Descriptor.decode ∘ Binding.work)
 
+/-- Recover the report classification from the work retained inside the demand. -/
+public theorem interpreted_reports {encoded : String} {work : Descriptor}
+    (ok : interpret encoded = .ok work) :
+    Descriptor.classifyReports work.profileBinding = .ok work.reportKind := by
+  unfold interpret at ok
+  cases parsed : Binding.decode encoded with
+  | error => rw [parsed] at ok; cases ok
+  | ok binding =>
+    rw [parsed] at ok
+    have decoded : Descriptor.decode binding.work = .ok work := ok
+    exact (Descriptor.decoded_reports decoded).2
+
 end Hydra.Controller.RemoteEvaluationWork.NamedCapacity
 
 namespace Hydra.Controller.NamedEvaluationConsumer

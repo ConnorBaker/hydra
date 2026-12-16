@@ -101,26 +101,8 @@ public theorem created {attempt : Journal.Attempt} {authority profile : String}
     work.profileBinding.toUTF8 = binding ∧ work.operation = token ∧
     work.source = Profiles.journalBinding binding (some token) ∧
     work.requiresAuthority = authority.startsWith JournalAuthority.marker := by
-  unfold Descriptor.create at ok
-  cases parsed : Descriptor.bindingInfo binding with
-  | error why => rw [parsed] at ok; cases ok
-  | ok info =>
-    rw [parsed] at ok
-    dsimp only [Bind.bind, Except.bind] at ok
-    unfold Descriptor.build at ok
-    dsimp only at ok
-    split at ok
-    case isFalse => cases ok
-    split at ok
-    case isTrue => cases ok
-    split at ok
-    case isFalse => cases ok
-    split at ok
-    case isFalse => cases ok
-    cases ok
-    have bytes := Descriptor.bindingInfo_bytes parsed
-    simp at bytes
-    simp [Descriptor.source, bytes]
+  obtain ⟨a, auth, key, bytes, op, route, _⟩ := Descriptor.created ok
+  exact ⟨a, auth, key, bytes, op, by rw [Descriptor.source, bytes, op], by simpa using route⟩
 
 /-- Every successfully prepared roster entry is protected and equals the
 ordinary single constructor at this same authority and immutable binding. -/

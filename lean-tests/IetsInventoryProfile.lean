@@ -2,6 +2,7 @@ import HydraEvaluation.IetsInventoryProfile
 import HydraCompletionSQLite.Reserved
 import HydraAdmission.RemoteEvaluationWork
 import HydraAdmission.RemoteEvaluationWork.Quiescence
+import HydraQueue.NamedEvaluationMaterialization.Checkpoint
 import HydraEvaluation.Profiles
 import HydraEvaluationSQLite.Journal
 
@@ -23,6 +24,40 @@ private def descriptorFields : List (String × Json) := [
   ("chunk", toJson (0 : Nat)), ("depth", toJson (2 : Nat)),
   ("branchInventory", Json.mkObj [("version", toJson (1 : Nat)), ("rowLimit", toJson (64 : Nat))])]
 
+private def checkpoint (encoded journal : String) :
+    IO Hydra.Controller.NamedEvaluationMaterialization.Checkpoint.Grant := do
+  let charged ← IO.ofExcept (ResourceReservation.Binding.encode ⟨encoded, #[⟨"cpu", 1⟩]⟩)
+  return ⟨⟨⟨attempt.invocation, 0⟩, 0, ⟨claimant, none, charged⟩⟩, 0, journal⟩
+
+private def checkRetained : IO Unit := do
+  -- Bytes emitted before the report classification was retained in memory.
+  let legacy := r#"{"attempt":"3","authority":"journal","invocation":"71","operation":["# ++
+    "40,40,40,40,40,40,40,40,40,40,40,40,40,40,40,40,40,40,40,40,40,40,40,40,40,40,40,40,40,40,40,40" ++
+    r#"],"profile":"jobs","profileBinding":"legacy"}"#
+  let fields ← IO.ofExcept (Json.parse legacy)
+  for text in #["legacy", "  {broken", "{}", "{  }", "opaque" ++ String.singleton (Char.ofNat 0)] do
+    let encoded := (fields.setObjVal! "profileBinding" (toJson text)).compress
+    let grant ← checkpoint encoded "journal"
+    let work ← IO.ofExcept grant.work
+    check (work.reportKind == .ordinary && work.profileBinding == text && work.encode == encoded &&
+        work.source == Profiles.journalBinding text.toUTF8 (some token))
+      "recovery changed the original profile bytes or report kind"
+    if text == "legacy" then
+      check (work.encode == legacy) "the legacy descriptor changed on replay"
+      let evidence : Seal := ⟨grant.call, 0, work, ⟨0, .completed⟩, none⟩
+      check (!(← (evidence.quiescent true).toBaseIO).isOk)
+        "legacy report admission bypassed the settlement policy"
+  let pinned := JournalAuthority.marker ++ String.ofList (List.replicate 64 'a')
+  let roster ← IO.ofExcept (Descriptor.forRoster attempt "jobs" "legacy".toUTF8 token)
+  let protectedWork ← IO.ofExcept (roster pinned)
+  let replay ← IO.ofExcept (← checkpoint protectedWork.encode pinned).work
+  check (replay == protectedWork && replay.requiresAuthority && replay.reportKind == .ordinary)
+    "the protected roster lost its report kind or authority requirement"
+  check (!(Descriptor.create attempt "journal" "jobs" ⟨#[255]⟩ token).isOk)
+    "a non-UTF-8 profile became an ordinary report"
+  for encoded in #[" " ++ legacy, (fields.setObjVal! "reportKind" (toJson "ordinary")).compress] do
+    check (!(← checkpoint encoded "journal").work.isOk) "accepted noncanonical retained work"
+
 private def expression := r#"
   let d = derivation { name = "profile-inventory"; system = "x86_64-linux"; builder = "/bin/sh"; };
   in { leaf = d; }
@@ -41,6 +76,7 @@ private def firstRow (reader : Journal.Reader ByteArray ByteArray ByteArray) : I
 
 def main (args : List String) : IO Unit := do
   let [iets, sqlite, location] := args | throw (IO.userError "expected IETS SQLITE DIRECTORY")
+  checkRetained
   let sqlite := System.FilePath.mk sqlite
   let location ← IO.FS.realPath ⟨location⟩
   let source := location / "expression.nix"
@@ -51,6 +87,10 @@ def main (args : List String) : IO Unit := do
     #["--no-instantiate", "--force-recurse", "--workers", "2"], some (Json.mkObj descriptorFields)⟩
   let binding := profile.binding iets
   let work ← IO.ofExcept (Descriptor.create attempt authority profile.key binding token)
+  let mixed ← checkpoint work.encode authority
+  let replay ← IO.ofExcept (NamedCapacity.interpret mixed.call.request.descriptor)
+  check (replay.reportKind == .partitioned authority && replay.encode == work.encode && !mixed.work.isOk)
+    "the ordinary checkpoint accepted a retained mixed report"
   check (!(Descriptor.create attempt "wrong namespace" profile.key binding token).isOk)
     "the grant relabelled the bound inventory authority"
   check (!(Descriptor.forRoster attempt profile.key binding token).isOk)
