@@ -746,6 +746,7 @@ private structure Tools where
   runner : String
   system : String
   scheduler : Option String
+  replay : Option (String × String)
 
 private def policy (tools : Tools) : NamedRealizationConsumer.Postgres.Execution.Policy where
   prepare h := do
@@ -779,22 +780,101 @@ private def inspectDispatch (j : Job) (rpc : WorkerDispatch.ScopedTransport)
       | return "unavailable"
     return reprStr snap.phase
 
+-- Every turn here is a fresh installed process. Refuse only the named
+-- release. All observations use the original protected histories.
+open NamedRealizationConsumer.Postgres.Execution in
+private def replayChild (j : Job) (valid : Policy) (runner config : String)
+    (handle : Hydra.Agent.Control.DispatchHandle) (first : Hydra.Agent.Recovery.ExecutionIdentity)
+    (stop : IO Unit) : IO Closed := do
+  let scope : HeldRound.Postgres.Cursor.Scope :=
+    ⟨NamedRealizationConsumer.Postgres.Round.role j.target, j.config.pin, j.config.pool, j.config.limits⟩
+  let cursor := do
+    let sql ← IO.ofExcept (HeldRound.Postgres.Cursor.statement scope)
+    IO.ofExcept (HeldRound.Postgres.Cursor.snapshot scope (← j.writer sql true))
+  let key := j.call.key
+  let marker := HeldRound.Postgres.Cursor.token scope ⟨key, j.call.operation⟩ key.request
+  let other := HeldRound.Postgres.Cursor.token scope ⟨⟨firstRealization, 0⟩, 73⟩
+  let saved ← IO.mkRef (2, some marker)
+  let once := fun expected => do
+    let before ← saved.get
+    check ((← cursor) == before) "scheduler did not retain the previous marker"
+    let answer ← IO.Process.output {cmd := runner, args := #["execute-realizations", config, "--once"]}
+    let next := (before.1 + 1, some expected)
+    check ((← cursor) == next) s!"wrong replay cursor ({answer.stderr})"
+    saved.set next
+    return answer
+  let unrelated := fun high => do
+    let answer ← once (other high)
+    check (answer.exitCode != 0 && answer.stderr.contains
+      s!"held realization {firstRealization}:0:73: named realization requires an exact launch descriptor")
+      s!"lost unrelated refusal ({answer.stderr})"
+  let charged := fun entry => do
+    let v ← original j
+    check (v.entry == entry && v.charged == some true) "unexpected named grant before release"
+  let fence := "fixture denied named child release"
+  discard <| j.writer s!"
+    CREATE FUNCTION hydra_resource_reserved.block_release() RETURNS trigger LANGUAGE plpgsql AS $f$
+    BEGIN RAISE EXCEPTION '{fence}'; END $f$;
+    CREATE TRIGGER block_release BEFORE UPDATE OF held ON hydra_resource_reserved.slot_grants
+      FOR EACH ROW WHEN (OLD.request_id = {key.request} AND OLD.generation = {key.generation}
+        AND OLD.operation = {j.call.operation} AND OLD.held AND NOT NEW.held)
+      EXECUTE FUNCTION hydra_resource_reserved.block_release()" false
+  let mut blocked := false
+  for _ in [:60] do
+    charged (.pending (some 0))
+    unrelated key.request
+    let answer ← once marker
+    if answer.exitCode != 0 then
+      check (answer.stderr.contains fence) s!"unexpected child refusal ({answer.stderr})"
+      blocked := true
+      break
+    check (answer.stderr.contains "awaiting result" || answer.stderr.contains "pending settlement" ||
+      answer.stderr.contains "worker retirement pending") "missing pending child status"
+    IO.eprintln answer.stderr
+    IO.sleep 200
+  check blocked "scheduler never reached the named release"
+  charged (.terminal 0 .succeeded)
+  let result ← closed j valid
+  check (decide (result.handle = handle ∧ result.quiet.identity = first)) "different drained occurrence"
+  stop
+  discard <| j.writer "DROP TRIGGER block_release ON hydra_resource_reserved.slot_grants;
+    DROP FUNCTION hydra_resource_reserved.block_release()" false
+  unrelated key.request
+  charged (.terminal 0 .succeeded)
+  let released ← once marker
+  check (released.exitCode == 0) s!"offline source recovery failed ({released.stderr})"
+  let settled := do
+    let view ← original j
+    check (view.entry == .terminal 0 .succeeded && view.charged == some false)
+      "missing successful named release"
+  settled
+  -- The previous upper bound included this child. Only the unrelated
+  -- grant remains when the next invocation wraps.
+  unrelated firstRealization
+  settled
+  let replay ← closed j valid
+  check (replay.receipt == result.receipt && decide (replay.quiet = result.quiet))
+    "worker evidence changed after offline replay"
+  return replay
+
 open NamedRealizationConsumer.Postgres.Execution in
 private def executeChild (tools : Tools) (j : Job) (rpc : WorkerDispatch.ScopedTransport)
-    (handle : Hydra.Agent.Control.DispatchHandle) (port : UInt16) : IO Unit := do
+    (handle : Hydra.Agent.Control.DispatchHandle) (port : UInt16) (stop : IO Unit) : IO Unit := do
   let valid := policy tools
   let charged := do
     let view ← original j
     check (view.entry == .pending (some 0) && view.charged == some true)
       "source lost its charge before worker settlement"
-  rejectPage (settle j valid)
-  rejectPage (visit j (policy {tools with system := "wrong-system"}) rpc)
+  if tools.replay.isNone then
+    rejectPage (settle j valid)
+    rejectPage (visit j (policy {tools with system := "wrong-system"}) rpc)
   let .unrecorded ← j.pool.journal.read j.call.key handle.dispatch
     | throw (IO.userError "failed preparation still claimed a launch")
   let issued ← tools.scheduler.mapM fun command => do
     charged
     try
-      discard <| IO.Process.run {cmd := command, args := #[toString port]}
+      let progress ← IO.Process.run {cmd := command, args := #[toString port]}
+      if tools.replay.isSome then IO.eprintln progress
     catch error =>
       inspectDispatch j rpc handle
       throw error
@@ -804,20 +884,29 @@ private def executeChild (tools : Tools) (j : Job) (rpc : WorkerDispatch.ScopedT
     -- A tiny build may already be retired. A duplicate Start must never
     -- consume a new permission in either phase.
     charged
-    let .ok (.start reply) ← rpc.send j.target.token handle .start
-      | throw (IO.userError "missing repeated Start observation")
-    check (decide (reply ≠ .started)) "scheduler child launched twice"
+    if tools.replay.isNone then
+      let .ok (.start reply) ← rpc.send j.target.token handle .start
+        | throw (IO.userError "missing repeated Start observation")
+      check (decide (reply ≠ .started)) "scheduler child launched twice"
     return claim.identity
-  let mut complete := false
-  for _ in [:120] do
+  let result ← if let some (runner, config) := tools.replay then do
+    let some first := issued | throw (IO.userError "missing installed scheduler launch")
+    let offline := do
+      stop
+      let .error (.unobserved _) ← rpc.send j.target.token handle .observe
+        | throw (IO.userError "worker remained reachable")
+    replayChild j valid runner config handle first offline
+  else do
+    let mut complete := false
+    for _ in [:120] do
+      charged
+      if ← drive j valid rpc then
+        complete := true
+        break
+      IO.sleep 200
+    check complete "worker did not finish"
     charged
-    if ← drive j valid rpc then
-      complete := true
-      break
-    IO.sleep 200
-  check complete "worker did not finish"
-  charged
-  let result ← closed j valid
+    closed j valid
   check (decide (result.handle = handle)) "changed worker handle"
   if let some first := issued then
     check (decide (result.quiet.identity = first)) "wrong occurrence at retirement"
@@ -828,6 +917,9 @@ private def executeChild (tools : Tools) (j : Job) (rpc : WorkerDispatch.ScopedT
     "wrong actual Nix output"
   check (Hydra.Agent.NativeResult.read {handle with dispatch.operation := 82} result.receipt).isNone
     "receipt accepted another operation"
+  if tools.replay.isSome then
+    IO.println "Installed scheduler recovered the charged success and released it offline"
+    return
   rejectPage (settle j {valid with accepts := fun _ _ => false})
   charged
   let lose := fun (needle : String) => do
@@ -1052,6 +1144,12 @@ private def bindSlot (source writer : Postgres.Transaction) (c : Config) (slot :
     let bindSlot := fun client =>
       NamedRealizationConsumer.Postgres.bindWorker source writer c t slot.pool client call original
     let server ← IO.Process.spawn {cmd := slot.worker, args := #[slot.config.toString, s!"127.0.0.1:{port}"]}
+    let exited ← IO.mkRef false
+    let stop := do
+      if ← exited.get then return
+      if (← server.tryWait).isNone then server.kill
+      discard server.wait
+      exited.set true
     try
       for _ in [:100] do
         if (← server.tryWait).isSome then throw (IO.userError "worker stopped")
@@ -1081,10 +1179,11 @@ private def bindSlot (source writer : Postgres.Transaction) (c : Config) (slot :
       if pass == 1 then
         let job : NamedRealizationConsumer.Postgres.Execution.Job :=
           ⟨source, writer, c, t, slot.pool, call, original⟩
-        withdrawal job rpc (fun h => do
-          check (decide (h = handle)) "changed prepared work"
-          if let some settings := slot.tools then (policy settings).prepare h)
-        if let some settings := slot.tools then return ← executeChild settings job rpc handle port
+        if !slot.tools.any (·.replay.isSome) then
+          withdrawal job rpc (fun h => do
+            check (decide (h = handle)) "changed prepared work"
+            if let some settings := slot.tools then (policy settings).prepare h)
+        if let some settings := slot.tools then return ← executeChild settings job rpc handle port stop
         retirementCuts job
         -- A local failure is not an authorized destination decision. No
         -- Start, Complete or retirement should follow this observation.
@@ -1129,9 +1228,7 @@ private def bindSlot (source writer : Postgres.Transaction) (c : Config) (slot :
         rejectPage (stopped.visit ⟨call, 0⟩)
         check (!(← called.get) && (← origin.authority.held).contains (call.key, 0))
           "cancelled slot authorized execution or released the source"
-    finally
-      if (← server.tryWait).isNone then server.kill
-      discard server.wait
+    finally stop
 
 def exercise (slot : Slot) (source ledger : Postgres.Transaction) (c : Config) (seed : Bool)
     (sqlite directory evaluator : System.FilePath) (exe : String) : IO Unit :=
@@ -1228,9 +1325,12 @@ def main (args : List String) : IO Unit := do
     | throw (IO.userError "expected phase, PostgreSQL clients, sources, SQLite, evaluator and worker settings")
   let tools ← match args.drop 12 with
     | [] => pure none
-    | ["execute", nix, nixStore, runner] => pure (some (Delivery.Tools.mk nix nixStore runner system none))
+    | ["execute", nix, nixStore, runner] => pure (some (Delivery.Tools.mk nix nixStore runner system none none))
     | ["execute", nix, nixStore, runner, scheduler] =>
-      pure (some (Delivery.Tools.mk nix nixStore runner system (some scheduler)))
+      pure (some (Delivery.Tools.mk nix nixStore runner system (some scheduler) none))
+    | ["execute", nix, nixStore, runner, scheduler, "replay", consumer] =>
+      pure (some (Delivery.Tools.mk nix nixStore runner system (some scheduler)
+        (some (consumer, (System.FilePath.mk directory / "consumer.json").toString))))
     | _ => throw (IO.userError "expected optional execute, nix, nix-store and systemd-run")
   let seed := phase == "seed"
   check (seed || phase == "recover") "expected seed or recover"
