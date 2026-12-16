@@ -1463,7 +1463,19 @@ Induct on the remaining failure budget. Each retry spends one attempt and one de
 The Linux adapter test injects 130 failed writes and 2.6 seconds of simulated sleeps after replacing the path. The pinned open file alone clears. Reusing its descriptor number for the replacement redirects the clear. A false `ENODEV` reports disappearance with the original request still set. The {ref "check-cpu-arbitration"}[guest at `b053eea2`] observed the charged child answer after thaw and the spent registration survive service replacement. Those observations supply no uniform scheduling, provider or physical response bound.
 :::
 
-:::theorem "cpu-arbitration-refinement" (parent := "worker-control-implementation") (uses := "managed-local-nix-execution, paused-resumption, paused-forecast, watchdog-release-window, watchdog-restore-progress") (tags := "open-obligation")
+:::theorem "watchdog-sample-bound" (parent := "worker-control-implementation") (uses := "watchdog-restore-progress, paused-forecast") (lean := "Hydra.Usage.Pause.Watchdog.Progress.eligible, Hydra.Usage.Pause.Watchdog.wrong_pin")
+Use the partial restore trace and timing premises of {bpref "watchdog-restore-progress"}[restore progress]. Fix one original freezer object and its execution. No request for this execution precedes the last freshness check. A confirmed clear excludes requests from that instant onward. Disappearance excludes physical suspension of this execution from that instant onward. Each suspended tick requires a preceding or simultaneous request within the response lag.
+
+Supply an accepted elapsed sample on the same clock. Require its counter difference to count exactly the suspended ticks of this execution inside the sample. Then elapsed time exceeds eligible time by at most the {bpref "watchdog-release-window"}[release limit] minus the check time plus the lag. The caller need not supply a completed restore trace.
+:::
+
+:::proof "watchdog-sample-bound"
+Progress supplies a final reply on the original object. After a clear, every request predates the reply. In the disappearance case, every suspended tick predates the reply, so its witnessing request does too. Apply the single interval bound to those earlier requests. The supervisor must link the grant, object lifetime and sample incarnation. The watchdog cannot establish that link from a descriptor number. A timely clear on a replacement object satisfies progress for the replacement alone.
+
+*Counterexample.* Omit the lower bound on requests. In a three-tick sample let only tick one be requested and suspended. Check and clear at tick two with zero delays and lag. The duration split gives two eligible ticks, but the calculated allowance for suspension is zero.
+:::
+
+:::theorem "cpu-arbitration-refinement" (parent := "worker-control-implementation") (uses := "managed-local-nix-execution, paused-resumption, paused-forecast, watchdog-release-window, watchdog-restore-progress, watchdog-sample-bound") (tags := "open-obligation")
 *Open obligation.* Tie registration and cgroup lifetime to a grant across replacement. Preserve one spent marker per invocation and exclusive control of its pinned freezer handle. Establish the {bpref "watchdog-release-window"}[runtime bounds], independent watchdog progress under controller failure and bounded physical thaw or disappearance. Include suspended work in recovery. Align meter intervals before attribution. Even a correct pause can delay peers through a store lock.
 :::
 
