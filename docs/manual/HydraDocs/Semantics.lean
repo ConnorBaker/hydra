@@ -992,7 +992,23 @@ To answer accepted standing requests, project the occurrence and effective input
 The caller supplies the accepted requests from the same configured scope as the release policy. Providers must authenticate the producer history, registry and receiving view.
 :::
 
-:::theorem "release-policy-correspondence" (parent := "standing-policies") (uses := "release-manifest-scan, merge-release-evidence, release-eligibility-across-cuts, standing-release, registered-release-policy, finite-release-validation, standing-release-sources") (tags := "open-obligation")
+:::theorem "standing-release-citations" (parent := "standing-policies") (uses := "standing-release-sources, joint-release-validation") (lean := "Hydra.Controller.StandingEvaluation.Release.Seal, Hydra.Controller.StandingEvaluation.Release.Read, Hydra.Controller.StandingEvaluation.Release.Cited, Hydra.Controller.StandingEvaluation.Release.citations, Hydra.Controller.StandingEvaluation.Release.citations_iff, Hydra.Controller.StandingEvaluation.Release.negative_iff, Hydra.Controller.StandingEvaluation.Release.unavailable_iff, Hydra.Controller.StandingEvaluation.Release.confirmed, Hydra.Controller.StandingEvaluation.Release.qualifies_iff, Hydra.Controller.StandingEvaluation.Release.mem_validate_iff, Hydra.Controller.StandingEvaluation.Release.outstanding_iff")
+A scan and every retained copy can agree on the wrong report position. For direct outputs, supply an independent projection of each completed producer journal. Keep every position, including an explicit absence where there is no direct output for this projection. Fix the journal authority and epoch separately from the receiving cut.
+
+The optional citation check has three outcomes. A missing projection, wrong journal cut, attempt or source, or disagreement between terminal count and list length gives no answer. Otherwise a negative answer identifies at least one receipt whose ordinal is out of bounds or lacks the claimed segmented path, derivation, output and realized artifact there. A positive answer requires all selected receipts to match the same projection.
+
+Conjoin a positive answer with the existing family check. Exactly the original qualifying families with these citations survive. The ordinary policy still binds the scan to the expected occurrence, effective inputs and provenance. Ranking returns every greatest tie among surviving families. An accepted request remains outstanding exactly when no surviving family at any rank supplies a permitted source pair.
+:::
+
+:::proof "standing-release-citations"
+Split the journal read and its identity and length checks. Invert the test over all receipts. Only the final joint condition changes in the registered policy, so the original rank comparison and standing projection apply to the surviving families.
+
+In `lean-tests/ReleaseValidator.lean`, the scan lists position eight before position four. Moving the report at eight to nine throughout the validator's observations fails against the original projection. Rewriting the independent projection too makes it pass with the same count. Without the higher-ranked journal, both earlier ties survive and the later pinned request stays open. Restoring that journal changes the winners while both revisions still discharge their requests.
+
+This executable check assumes a faithful, authenticated projection of the completed journal at the accepted cut. Matching a count and ordinal cannot authenticate a journal or detect a coherent rewrite. An unavailable read must omit the projection. Encoding a read failure as an absent job would instead assert evidence against a citation.
+:::
+
+:::theorem "release-policy-correspondence" (parent := "standing-policies") (uses := "release-manifest-scan, merge-release-evidence, release-eligibility-across-cuts, standing-release, registered-release-policy, finite-release-validation, standing-release-sources, standing-release-citations") (tags := "open-obligation")
 *Open obligation.* Establish the inventory independently of constituent edges. Bind the scan to the recorded invocation and justify the expected source. Validate history, coverage, diagnostics, realization receipts, rank and joint destination view. Require compatible contexts at merge and enforce constraints across selected witnesses.
 :::
 
