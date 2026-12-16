@@ -3,6 +3,7 @@
   nixpkgs,
   leanPrograms,
   iets,
+  journalLoss ? false,
 }:
 let
   pkgs = nixpkgs.legacyPackages.${system};
@@ -81,6 +82,13 @@ let
     # Generate the signing key on its own guest before activation.
     systemd.services.nix-serve.wantedBy = lib.mkForce [ ];
   };
+  gatedIets = pkgs.writeShellScript "gated-iets" ''
+    set -eu
+    ${lib.getExe iets} "$@"
+    if [[ -e ${state}/hold ]]; then
+      exec ${pkgs.coreutils}/bin/sleep infinity
+    fi
+  '';
   tools = {
     inherit state system;
     services = toString services;
@@ -97,10 +105,16 @@ let
     promoter = lib.getExe leanPrograms.hydra-postgres-promote;
     worker = lib.getExe leanPrograms.hydra-worker;
     iets = lib.getExe iets;
+  }
+  // lib.optionalAttrs journalLoss {
+    evaluator = lib.getExe leanPrograms.hydra-lean-evaluator;
+    gatedIets = toString gatedIets;
   };
+  scenario =
+    if journalLoss then ../examples/nixos-ha/routed/journal_loss.py else ./routed-retained.py;
 in
 (import (nixpkgs + "/nixos/lib/testing-python.nix") { inherit system; }).simpleTest {
-  name = "hydra-routed-retained";
+  name = if journalLoss then "hydra-routed-journal-loss" else "hydra-routed-retained";
   nodes = {
     routes = database;
     controller = {
@@ -153,6 +167,6 @@ in
     tools = json.loads(${builtins.toJSON (builtins.toJSON tools)})
     ${builtins.readFile ./scheduled-cache.py}
     ${builtins.readFile ../examples/nixos-ha/routed/retained_setup.py}
-    ${builtins.readFile ./routed-retained.py}
+    ${builtins.readFile scenario}
   '';
 }

@@ -139,6 +139,39 @@ the listener. Removing the indirect root must hide the output path while
 preserving the success and receipt. This variant does not promote a writer,
 move the receiver to another host or test an election.
 
+## Lose an open evaluator journal
+
+Run the four-guest journal-loss variant separately on x86-64 Linux with KVM.
+
+```sh
+nix build --no-link -L .#checks.x86_64-linux.nixos-ha-routed-journal-loss
+```
+
+The [driver](journal_loss.py) uses the retained topology and an evaluator
+with a provisioned journal identity. It first builds and publishes a real
+output. A second jobset runs Iets under a wrapper that holds the producer
+open after its first report. The selection deliberately omits that job so
+no second realization starts. The test checks the charged evaluation slot
+before cutting power to the evaluator.
+
+This variant puts SQLite and its sidecars on the evaluator's volatile
+`/run` filesystem to model complete journal loss. The same VM boots with
+its disk and address intact. A newly provisioned journal must have a
+different identity. The controller keeps the original identity pinned.
+
+The listener on the controller must replay each original HTTP receipt
+and register a third trigger. All three evaluator observations must
+report the wrong authority, including the previously sealed evaluation.
+The test compares the exact PostgreSQL rows around these requests,
+checks that the replacement journal stays empty and verifies continued
+access to the original result in the receiving store. The independent
+route database, data writer, listener, reconciler and worker stay live.
+
+The third registration conveys no permission to start a producer on the
+new journal. The original evaluation slot remains charged. This test
+does not authorize a replacement, establish producer quiescence or
+promote a writer.
+
 ## Replace the combined host after settlement
 
 Set both `redundantBrowser = true;` and `replaceExecution = true;` in the
