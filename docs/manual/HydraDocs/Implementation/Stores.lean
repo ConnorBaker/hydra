@@ -628,6 +628,14 @@ A no-op executable can return zero with those arguments. Installation still need
 On a successful observation-only restart the sender read a state file whose order and optional direct route compared equal to the requested values. It checked the saved report and passed that exact reference to {bpref "named-delivery-session"}[delivery]. An unconfirmed state cannot start an unpinned transfer on this path.
 :::
 
+:::theorem "named-delivery-restart-reads" (parent := "retained-publication-implementation") (uses := "named-delivery-worker-read, named-delivery-attribution, named-delivery-restart, named-delivery-client-agreement, named-delivery-unary-observation") (lean := "Hydra.Controller.NamedDelivery.Grpc.restart_reads")
+Suppose the SQLite worker reader returned the winner used to assemble an order. On a successful observation-only {bpref "named-delivery-restart"}[restart] with the gRPC client, the order in the actual request carries the successful dispatch’s assignment, operation, claimant and descriptor. The request pins the receiving reference accepted for both the saved report and the returned report.
+
+Pair that request and its reply bytes with the {bpref "named-delivery-unary-observation"}[handler] opened for the same order at the designated receiver. Assume it decoded the same typed request at the same limit. The receiving read used exactly the pinned handle reference. Its root and every closure entry agree with the worker’s decoded observation at issuance. The two reads need not overlap.
+
+In `NamedDeliveryGrpc.lean`, another assignment with the same worker receipt succeeds with its own ACK. Restart with the first ACK rejects that assignment before calling the peer. A synthetic peer can still echo the new challenge with the saved report without reading a store. Deployment must protect the issuance and ACK history, identify the listener and pair the calls. The four-guest `nixos-ha-routed-retained` check at `13c6ead0` exercises native PostgreSQL publication and signed cache reads. It does not establish this named exchange.
+:::
+
 :::theorem "named-delivery-source-handoff" (parent := "retained-publication-implementation") (uses := "named-delivery-restart, issued-delivery-report, named-recheck-source-release, managed-retained-read, retention-release-selector") (lean := "Hydra.Controller.NamedDelivery.Issue.restart_release")
 Start with a successfully assembled order and its checked claim. Consider a caller authorized to release that one source. After {bpref "named-delivery-restart"}[observing the saved reference], it opens the source authority at the claim’s directory, {bpref "named-recheck-source-release"}[rechecks the answer locally] and requests release inside the receiving guard.
 

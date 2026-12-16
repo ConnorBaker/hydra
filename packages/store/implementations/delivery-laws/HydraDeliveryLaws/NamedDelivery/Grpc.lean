@@ -1,3 +1,4 @@
+import HydraDeliveryLaws.NamedDelivery.Issue.Delivery
 import HydraDeliveryRpc.NamedDelivery.Grpc
 import HydraDeliveryLaws.NamedReceipt.Receiver
 import HydraStoreLaws.PublicationRefinement.Joint.Retention
@@ -153,5 +154,112 @@ theorem client_confirmed_agree {endpoint : Transport.Grpc.Endpoint} {order : Ord
     (other := cacheTransfer remote.nix source remote.client) opened also direct invoked
   rw [bytes] at received
   exact ⟨agreed, rfl, actual, claim, invoked, received, compared, checked, results⟩
+
+open Protocol.NamedDelivery in
+private theorem observe_call {order : Order} {reference : String} {publish : Publish}
+    (done : deliver order (some reference) call publish s = .ok report t) :
+    ∃ nonce echo u, call ⟨order, nonce, .observe reference⟩ u =
+      .ok ⟨echo, .confirmed report⟩ t := by
+  obtain ⟨session, ack, _, rfl, fixed, pinned, history⟩ := delivered done
+  rw [pinned] at history
+  change Exchange Phase.observe (session.send call Phase.observe) (.confirmed ack) s t at history
+  obtain ⟨action, nonce, ⟨echo, outcome⟩, u, routed, step, accepted, _⟩ := send_origin history
+  rw [pinned] at routed
+  change action = .observe reference at routed
+  change outcome = .confirmed ack.json at accepted
+  subst action outcome
+  rw [fixed] at step
+  exact ⟨nonce, echo, u, exchange_iff.mp step⟩
+
+open Store.PublicationRefinement.Joint Issue in
+/-- The issued assignment, saved reference and actual client call agree.
+For that call, pairing the bytes with a provisioned handler that decoded the
+same request yields a receiving read matching the worker's verified read.
+Endpoint identity, pairing and history provenance remain external. -/
+theorem restart_reads {id : NamedRealizationConsumer.Identity}
+    {job : List String} {output source : String} {c : Citation} {w : Winner}
+    {target : Target} {receipt : Lean.Json} {o : Order}
+    {endpoint : Transport.Grpc.Endpoint} {route : Option Command.DirectRoute}
+    {state : System.FilePath} {publish : Publish}
+    {sqlite database : System.FilePath} {claimant : UInt64}
+    {ledger : NamedRealizationConsumer.Ledger id}
+    {boundary : Agent.ExecutionAuthority.ManagedExecution UInt64 UInt64 String Store.Realization.Bundle}
+    {worker : Store.Retention.Registry} {p q : World}
+    (winner : SQLite.Worker.read sqlite database claimant ledger boundary worker
+      ⟨c.request, c.generation⟩ source p = .ok w q)
+    (issued : assemble job output c w target source receipt = .ok o)
+    (done : Command.run o state true (client endpoint limit) publish route s = .ok report t) :
+    c.job = job ∧ c.output = output ∧
+    c.history = id.history ∧ c.scope = id.scope ∧ w.offer ∈ c.offers ∧
+    ∃ lineage dispatch identity built u v z,
+      ledger.store.authority.lineage = some lineage ∧
+      Completion.ResourceReservedSQLite.successfulDispatch sqlite database lineage id.scope
+        ⟨c.request, c.generation⟩ u = .ok (some dispatch) v ∧
+      NamedRetention.selection ledger boundary worker
+          ⟨⟨c.request, c.generation⟩, dispatch.operation, ⟨claimant, none, dispatch.descriptor⟩⟩ v =
+        .ok (identity, dispatch.assignment, built) z ∧
+      dispatch.claimant = claimant ∧ built.outputName = output ∧ built.outputPath = w.path ∧
+      o = ⟨target.receiver, target.directory, id.history, id.scope, toString c.request,
+        toString c.generation, toString dispatch.operation, toString dispatch.assignment,
+        toString claimant, dispatch.descriptor, source, receipt⟩ ∧
+      ∃ (current : Store.Retention.Retained) (tag : String) (x : World) (held : Claim)
+          (prior : Lean.Json) (ref : String) (a b : World) (nonce : String) (k : World),
+        current.handle.reference = source.toUTF8 ∧
+        current.handle.key = NamedRetention.retentionKey id ⟨c.request, c.generation⟩ ∧
+        current.observation.roots.map (·.path) = #[w.path] ∧
+        VerifiedRead worker tag current x ∧ encode current = .ok w.retained ∧
+        decode w.retained source = .ok held ∧ held.root.path = w.path ∧
+        ReadConfirmation o route state prior a b ∧
+        o.checkReport prior = .ok ref ∧ o.checkReport report = .ok ref ∧
+        deliver o (some ref) (client endpoint limit) publish b = .ok report t ∧
+        let req : Request := ⟨o, nonce, .observe ref⟩
+        let bytes := encodeReply ⟨req, .confirmed report⟩
+        client endpoint limit req k = .ok ⟨req, .confirmed report⟩ t ∧
+        Received endpoint limit req bytes ∧
+        ∀ {registry : Store.Retention.Registry} {transfer : Transfer}
+          {peer : Call} {l m r z : World},
+          Receiver.openCallWith o registry transfer l = .ok peer m →
+          decodeRequest limit (encodeRequest req) = some req →
+          handle limit peer (encodeRequest req) r = .ok (bytes, .ok) z →
+          ∃ actual claim, peer req r = .ok ⟨req, .confirmed actual⟩ z ∧
+            (report == actual) = true ∧ o.check = .ok claim ∧
+            claim.source.reference = source.toUTF8 ∧
+            registry.directory.toString = target.directory ∧
+            registry.destination = claim.destination ∧
+            ∃ (result : Confirmed claim) (f g y : World),
+              observe claim registry ref f = .ok result g ∧
+              result.retained.handle.reference = ref.toUTF8 ∧
+              encode result.retained = .ok actual ∧
+              result.retained.observation.roots = #[held.root] ∧
+              (∀ path : String, held.table[path]? = result.retained.observation.table[path]?) ∧
+              VerifiedRead registry (Handoff.answer result).tag result.retained y := by
+  obtain ⟨prior, ref, a, b, saved, pinned, delivered⟩ := restart_pinned done
+  obtain ⟨_, _, _, _, _, _, check, same, _⟩ := delivered_report issued delivered
+  rw [← same ref rfl] at check
+  obtain ⟨nonce, echo, k, returned⟩ := observe_call delivered
+  obtain ⟨exactEcho, received, accepted⟩ := client_received returned
+  change echo = _ at exactEcho
+  subst echo
+  obtain ⟨lineage, dispatch, identity, built, _, current, _, _, _, _, _, origin, _, success,
+    selection, _, seen, _, owner, won, encoded, canonical, key, roots⟩ := SQLite.Worker.read_winner winner
+  obtain ⟨_, _, x, first⟩ := Handoff.active_capture seen
+  obtain ⟨name, out, history, scope, _, _, member, order, _, _, original, held, _, _, _, _, _, chosen, _, checked,
+    observed, cited, _, path, root, rows⟩ := attributed issued
+  rw [won] at history scope chosen
+  refine ⟨name, out, history.symm, scope.symm, member, lineage, dispatch, identity, built, _, _, _,
+    origin, success, selection, owner, chosen, by rw [won], by rw [order, won], current, _, x,
+    held, prior, ref, a, b, nonce, k, canonical, key, ?_, retained_read first, encoded,
+    observed, by rw [root, path], saved, pinned, check, delivered, returned, received, ?_⟩
+  · rw [won]; exact roots
+  intro registry transfer peer l m r z opened decoded paired
+  obtain ⟨_, _, _, _, actual, claim, invoked, _, compared, selected, dest, dir, result,
+    f, g, y, read, bytes, roots, entries, verified⟩ :=
+    handle_observe opened decoded rfl paired accepted
+  have eq := Except.ok.inj (selected.symm.trans checked)
+  subst claim
+  exact ⟨actual, original, invoked, compared, checked,
+    original.canonical.trans (congrArg String.toUTF8 cited), by rw [dir, order], dest, result,
+    f, g, y, read, (Handoff.observe_returns read).2, bytes, by rw [roots, root],
+    fun address => (rows address).symm.trans (entries address), verified⟩
 
 end Hydra.Controller.NamedDelivery.Grpc
