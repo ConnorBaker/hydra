@@ -340,6 +340,87 @@ public theorem Applied.endpoint_bill (h : Applied src ref owners first offers ro
   · rw [← begins, left, initial]
   · rw [finish, ← Nat.add_assoc, ← begins, chain.elapsed, right, final]
 
+/-- Check a fixed cumulative allocation rule against independent CPU readings
+at the two offsets of this segment. The rule counts microseconds owed since
+the meter epoch. Check additions to reject decreases, even at zero cost. -/
+public def checksShares (owners : Finset Owner) (due : Owner → Nat → Nat)
+    (counter : Nat → Option Nat) (r : Allocation Owner) : Bool :=
+  match counter r.recording.offsetUsec, counter r.finish with
+  | some a, some b => decide (b = a + ∑ o ∈ owners, r.share o) &&
+      decide (∀ o ∈ owners, due o b = due o a + r.share o)
+  | _, _ => false
+
+/-- After checking every retained allocation, the unexpired cache agrees
+with the counter increase and each listed owner's cumulative rule. Both
+depend only on the two outer readings, even with intermediate replays.
+The provider must authenticate the counter, epoch and policy. -/
+public theorem Applied.owner_bill (h : Applied src ref owners first offers rows last)
+    (due : Owner → Nat → Nat) (counter : Nat → Option Nat)
+    (checked : ∀ r ∈ first :: rows, checksShares owners due counter r) :
+    ∃ book : Nat → Allocation Owner,
+      let bill := fun o k => (book k).share o
+      let cache := (rows.map batch).foldl (ingest id bill) first.initial
+      (∀ r ∈ first :: rows, book r.recording.offsetUsec = r) ∧
+      ∃ a b, counter first.recording.offsetUsec = some a ∧ counter last.finish = some b ∧
+        b = a + (∑ o ∈ owners, cache.totals o) ∧
+        ∀ o ∈ owners, due o b = due o a + cache.totals o := by
+  obtain ⟨book, bound, _, _, totals, _⟩ := h.reconstruct
+  refine ⟨book, bound, ?_⟩
+  have segment (r) (hr : r ∈ first :: rows) :
+      ∃ a b, counter r.recording.offsetUsec = some a ∧ counter r.finish = some b ∧
+        b = a + (∑ o ∈ owners, r.share o) ∧
+        ∀ o ∈ owners, due o b = due o a + r.share o := by
+    have ok := checked r hr
+    unfold checksShares at ok
+    split at ok
+    · rename_i a b left right
+      exact ⟨a, b, left, right, by simpa using ok⟩
+    · contradiction
+  obtain ⟨a, left, right⟩ := h.telescope counter (fun k => ∑ o ∈ owners, (book k).share o)
+    (by
+      intro r hr
+      obtain ⟨n, b, firstRead, lastRead, amount, _⟩ := segment r hr
+      exact ⟨n, firstRead, by rw [bound r hr, lastRead, amount]⟩)
+  refine ⟨a, _, left, right, ?_, ?_⟩
+  · rw [Finset.sum_congr rfl totals, Finset.sum_comm]
+  · intro o ho
+    obtain ⟨n, start, stop⟩ := h.telescope (fun k => (counter k).map (due o))
+      (fun k => (book k).share o) (by
+        intro r hr
+        obtain ⟨x, y, l, u, _, shares⟩ := segment r hr
+        exact ⟨due o x, by simp [l], by simp [u, shares o ho, bound r hr]⟩)
+    rw [left, Option.map_some] at start
+    rw [right, Option.map_some] at stop
+    rw [totals o ho, Option.some.inj start]
+    exact Option.some.inj stop
+
+/-- On a nine-unit successor, rounding the first owner's half up locally
+gives five. Starting at counter 111 the same cumulative rule gives four.
+Both splits pass the ordinary resume guard against the same predecessor. -/
+public theorem reset_rounding {p q : Allocation Bool} (counter : Nat → Option Nat)
+    (priorOk : Matches src ref {true, false} p) (nextOk : Matches src ref {true, false} q)
+    (adjacent : p.finish = q.recording.offsetUsec)
+    (nine : (∑ o ∈ ({true, false} : Finset Bool), q.share o) = 9)
+    (left : counter q.recording.offsetUsec = some 111) (right : counter q.finish = some 120) :
+    let due := fun (o : Bool) (n : Nat) => if o then (n + 1) / 2 else n / 2
+    let reset := { q with share := fun o => if o then 5 else 4 }
+    let fixed := { q with share := fun o => if o then 4 else 5 }
+    resume src ref {true, false} p reset = some (reset, reset.batch) ∧
+    resume src ref {true, false} p fixed = some (fixed, fixed.batch) ∧
+    checksShares {true, false} due counter reset = false ∧
+    checksShares {true, false} due counter fixed = true := by
+  intro due reset fixed
+  have accept (r : Allocation Bool) (same : r.recording = q.recording)
+      (sum : (∑ o ∈ ({true, false} : Finset Bool), r.share o) = 9) :
+      resume src ref {true, false} p r = some (r, r.batch) := by
+    refine resume_iff.mpr ⟨priorOk, ?_, rfl, .inr ⟨same.symm ▸ adjacent, rfl⟩⟩
+    unfold Matches at nextOk ⊢
+    simp only [finish, same, nine, sum] at nextOk ⊢
+    exact nextOk
+  refine ⟨accept reset rfl (by simp [reset]), accept fixed rfl (by simp [fixed]), ?_⟩
+  unfold finish at right
+  simp [checksShares, reset, fixed, due, finish, left, right]
+
 /-- A later recording cannot skip a gap, even for a measured zero. -/
 public theorem resume_gap {prior next : Allocation Owner}
     (gap : prior.finish < next.recording.offsetUsec) :
