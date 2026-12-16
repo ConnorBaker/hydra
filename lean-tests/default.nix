@@ -531,6 +531,10 @@ pkgs.runCommand "hydra-lean-laws" { passthru = { inherit tests; }; } ''
     echo "Checking PostgreSQL evaluator retry turnover and hidden replies"
     "$pg_bin/createdb" evaluation_retry
     "$pg_bin/createdb" evaluation_retry_source
+    "$pg_bin/createdb" evaluation_retry_atomic
+    "$pg_bin/createdb" evaluation_retry_spare
+    check_lean --run ${./PostgresEvaluationTurnover.lean} equal \
+      "$pg_bin/psql" evaluation_retry_atomic evaluation_retry_spare
     PGDATABASE=evaluation_retry check_lean --run ${./PostgresEvaluationTurnover.lean} seed \
       "$pg_bin/psql" evaluation_retry_source ${pkgs.sqlite.bin}/bin/sqlite3 "$TMPDIR/evaluation-retry"
     "$pg_bin/createdb" warm_ledger
