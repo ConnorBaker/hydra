@@ -1,5 +1,6 @@
 import Grpc.Health
 import HydraFoundation.Hex
+import HydraQueueRpc.BuildIngress.Correlation
 import HydraQueueRpc.BuildIngress.Wire
 import HydraTransport.Grpc
 
@@ -126,6 +127,6 @@ def streamHandler (scope : Scope) (service : Service) : H2.StreamHandler :=
 
 /-- Serve the configured scope over trusted loopback h2c. -/
 def listen (scope : Scope) (service : Service) (port : UInt16) : IO Unit := do
-  Hydra.Transport.Grpc.listenH2c { host := "127.0.0.1", port } (streamHandler scope service)
+  Hydra.Transport.Grpc.listenH2c { host := "127.0.0.1", port } (Correlation.serve (streamHandler scope service))
 
 end Hydra.Controller.BuildIngress.Native

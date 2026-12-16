@@ -39,8 +39,42 @@ private def localBuild (digest : String) : Build :=
 
 private def digest := String.ofList (List.replicate 64 'a')
 
+-- Exercise the deployed handler without the owned caller. Extra ordinary
+-- metadata is permitted. Ambiguous challenges must not reach Submit.
+private def metadata (client : Client) (id : Identity) (submits : IO.Ref Nat) : IO Unit := do
+  let input := submission id
+  let send := fun (extra : Array Hpack.HeaderField) => do
+    let address : SocketAddressV4 := ⟨.ofParts 127 0 0 1, client.port⟩
+    let deadline := (← IO.monoMsNow) + 5000
+    let response ← Hydra.Transport.Grpc.withConnectionBefore address deadline fun conn => do
+      let (stream, _) ← Grpc.Client.startUnaryAsync conn "hydra.adhoc.v1.BuildIngress"
+        "Submit" s!"127.0.0.1:{client.port}" input extra
+      H2.Client.awaitResponseAsync conn stream
+    let reply ← Hydra.Transport.Grpc.unaryResult 4096 response
+    return (response, reply)
+  let other : Hpack.HeaderField := ⟨"x-client".toUTF8, "fixture".toUTF8⟩
+  let token ← Correlation.fresh
+  let field := Correlation.field token
+  let mixed := { field with name := "X-Hydra-Ingress-Call".toUTF8 }
+  expect ((Correlation.check #[field, mixed]).isNone) "ignored alternate casing"
+  let before ← submits.get
+  for extra in [#[field, other, field], #[Correlation.field ByteArray.empty],
+      #[Correlation.field ⟨Array.replicate 64 65⟩]] do
+    let (_, reply) ← send extra
+    expect (reply.status.code == .invalidArgument && reply.message.isEmpty &&
+      (← submits.get) == before) "malformed challenge reached Submit"
+  let (plain, reply) ← send #[other]
+  let some (.registered _) := acceptReceipt input reply
+    | throw (IO.userError "untagged standard request failed")
+  expect (Correlation.check plain.headers == some none) "unsolicited call echo"
+  let (tagged, reply) ← send #[field, other]
+  let some (.registered _) := acceptReceipt input reply
+    | throw (IO.userError "tagged request with metadata failed")
+  expect ((Correlation.accept token tagged).isSome && (← submits.get) == before + 2)
+    "tagged call with other metadata changed operation count"
+
 private def exercise (client : Client) (id : Identity) (submits observations : IO.Ref Nat)
-    (swap : IO.Ref Bool) : IO Unit := do
+    (swap : IO.Ref Nat) : IO Unit := do
   let call : (m : Method) → (bytes : ByteArray) → IO (Received client m bytes 4096) := fun m bytes => do
     client.callBefore ((← IO.monoMsNow) + 5000) m bytes 4096
   let query := Observe.expectationQuery id ⟨1, 2⟩
@@ -87,23 +121,41 @@ private def exercise (client : Client) (id : Identity) (submits observations : I
     decide (build = localBuild digest) && grant.operation == 7 && grant.assignment == 3 &&
     !grant.chargeHeld) "wrong registered decision or release"
 
-  -- A local handle associates one receive with its socket. A substituted
-  -- callback result on that socket can still echo the exact same query.
-  swap.set true
-  let stale ← call .observe query
-  let .ok .absent := stale.outcome | throw (IO.userError "expected the substituted absence")
-  expect ((← observations.get) == 7 && stale.handle.connection != first.handle.connection)
-    "substitution skipped the current invocation"
+  -- The old whole response must fail even on a new client which reuses
+  -- the numeric stream and connection. The query and gzip data are intact.
+  swap.set 1
+  for caller in [client, ← Client.create client.port] do
+    let .error cause ← (caller.callBefore ((← IO.monoMsNow) + 5000) .observe query 4096).toBaseIO
+      | throw (IO.userError "accepted an earlier whole response")
+    expect (cause.toString.contains "call echo") "wrong rejection for crossed response"
+  expect ((← observations.get) == 8) "substitution skipped the current invocation"
 
-  -- A second client's first socket even reuses the same numeric handle.
-  let other ← Client.create client.port
-  let crossed ← other.callBefore ((← IO.monoMsNow) + 5000) .observe query 4096
-  let .ok .absent := crossed.outcome | throw (IO.userError "expected the crossed absence")
-  expect ((← observations.get) == 8 && decide (crossed.handle = first.handle))
-    "independent clients did not reuse one numeric handle"
+  -- Reattaching a current challenge to old bytes defeats this check.
+  -- The caller needs an intact channel even with distinct challenges.
+  swap.set 2
+  let forged ← call .observe query
+  let .ok .absent := forged.outcome | throw (IO.userError "expected the substituted body")
+  expect (forged.challenge != first.challenge) "reused call challenge"
   let .error cause ← (call .observe (Observe.expectationQuery id ⟨1, 3⟩)).toBaseIO
     | throw (IO.userError "accepted an absence for a different generation")
   expect (cause.toString.contains "invalid BuildIngress reply") "changed query failed before echo validation"
+
+  -- Missing and repeated metadata fail even on otherwise valid replies.
+  for mode in [3, 4, 5] do
+    swap.set mode
+    let .error cause ← (call .observe query).toBaseIO
+      | throw (IO.userError "invalid correlation metadata passed")
+    expect (cause.toString.contains "call echo") "incorrect metadata failure"
+
+  -- An old listener can execute Submit yet omit the new metadata.
+  swap.set 3
+  let before ← submits.get
+  let .error cause ← (call .submit input).toBaseIO
+    | throw (IO.userError "an untagged response confirmed Submit")
+  expect (cause.toString.contains "call echo" && (← submits.get) == before + 1)
+    "lost correlation was treated as a negative receipt"
+  swap.set 0
+  metadata client id submits
 
 def main : IO Unit := do
   let scope : Scope := ⟨"authority", "history", "scope"⟩
@@ -125,14 +177,21 @@ def main : IO Unit := do
         let build := localBuild (if n == 3 then "zz" else digest)
         return .registered ⟨1, 2⟩ build (.terminal .failed) (some ⟨7, 3, false⟩)
       return .keyMismatch }
-  let swap ← IO.mkRef false
+  let swap ← IO.mkRef (0 : Nat)
   let saved ← IO.mkRef (none : Option H2.StreamResponse)
   let handler : H2.StreamHandler := fun stream headers data ended sent => do
-    let reply ← streamHandler scope service stream headers data ended sent
+    let reply ← Correlation.serve (streamHandler scope service) stream headers data ended sent
     unless ended do return reply
     if (← observations.get) == 5 then return { reply with body := reply.body ++ reply.body }
     if let some first ← saved.get then
-      if ← swap.get then return first
+      let some token := reply.headers.back? | throw (IO.userError "expected response metadata")
+      match ← swap.get with
+      | 1 => return first
+      | 2 => return { reply with body := first.body }
+      | 3 => return { reply with headers := reply.headers.pop }
+      | 4 => return { reply with headers := reply.headers.push token }
+      | 5 => return { reply with trailers := reply.trailers.push token }
+      | _ => pure ()
     else saved.set (some reply)
     return reply
   let listener ← TCP.Socket.Server.mk

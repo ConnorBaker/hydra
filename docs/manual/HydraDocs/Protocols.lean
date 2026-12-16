@@ -455,6 +455,10 @@ Build ingress exchanges
 Submit and Observe have independent request and reply sessions. After one interrupted attempt, the caller repeats the original request. Each accepted retry projects to the final request and reply exchange. A Submit reply echoes the full request. Observe can start with just a submission identity. It checks the echoed query and requires an expected key for a mismatch. A registered reply agrees with any supplied key. Absence describes the current read.
 :::
 
+:::theorem "build-ingress-attempt" (parent := "build-ingress-exchanges") (uses := "build-ingress-retry") (lean := "Hydra.Controller.BuildIngress.Session.Owned, Hydra.Controller.BuildIngress.Session.owned_iff")
+A retry keeps the logical request and can choose a new attempt identifier. The projected endpoints accept a single reply exactly when its identifier matches this attempt and the underlying request and reply satisfy the original exchange. Identifying one physical invocation also requires the identifiers to distinguish attempts.
+:::
+
 :::theorem "local-build-ingress-replay" (parent := "build-ingress-exchanges") (lean := "Hydra.Controller.BuildIngress.replay_registered_iff")
 An accepted replay returns the original key exactly when the immutable build agrees.
 :::
