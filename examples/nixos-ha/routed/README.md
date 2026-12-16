@@ -99,6 +99,46 @@ Alternatively, set `headless = true;` to exercise a separate controller.
 The example depends on the fixture's private network and trusted database
 clients. These variants retain the evaluator, worker, journal and store.
 
+## One routed job with a retained output
+
+Set `retained = true;` beside `hydra` in the test expression above. This
+four-guest variant uses the Lean HTTP API directly and has its own topology.
+Use it without the browser, failover or `headless` variant flags. The
+listener and the separate reconciler already run in headless mode.
+
+| Guest | Responsibility |
+| --- | --- |
+| `controller` | Data PostgreSQL, passive listener, independent reconciler service, local receiving store and retention registry |
+| `routes` | Independent PostgreSQL routing authority for the one writer |
+| `evaluator` | Iets evaluation, journal and signed input cache |
+| `worker` | Managed Nix execution, execution directory and signed result cache |
+
+The [NixOS test](../../../nixos-tests/routed-retained.nix) uses stock Nix
+clients. Each cache uses the NixOS `services.nix-serve` module with
+`pkgs.nix-serve-ng` and its own signing key. The cache server exposes
+registered paths on demand. Only use this setup on an isolated test
+network. The fixture trusts local clients and the guest network for its
+database connections and provisions the public keys through the test
+driver.
+
+Before registration, the operator instantiates the input derivation on
+`evaluator` and copies it to the controller for launch preparation. The
+worker starts with neither that derivation nor the selected output. It
+fetches the derivation closure through its configured `derivationCache`
+after admission. The reconciler copies the result from the worker's HTTP
+cache into a separate local store. The [driver](../../../nixos-tests/routed-retained.py)
+compares the exact registration, journal report, worker grant and receipt,
+then checks both the selected output and its referenced input in the
+receiving store.
+
+The listener and reconciler share one protected receiver on `controller`.
+Both must resolve its store selector, authority number and persistent
+root directory to the same physical state. The test stops reconciliation,
+the worker and both cache servers, collects the receiving store and reopens
+the listener. Removing the indirect root must hide the output path while
+preserving the success and receipt. This variant does not promote a writer,
+move the receiver to another host or test an election.
+
 ## Replace the combined host after settlement
 
 Set both `redundantBrowser = true;` and `replaceExecution = true;` in the
