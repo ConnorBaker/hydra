@@ -92,7 +92,11 @@ private structure WarmConfig where
   realizationBatch : Nat
   deriving FromJson
 
-private def visitWarm (c : WarmConfig) (psql : System.FilePath) : IO Unit := do
+private def visitWarm (c : WarmConfig) (psql nixStore : System.FilePath) : IO Unit := do
+  unless Hydra.Agent.LaunchDescriptor.validProfile c.profile do throw (IO.userError "invalid warm profile")
+  -- Check the configured route here. The worker checks the derivation system at launch.
+  let launch : Hydra.Agent.LaunchScope.Scope :=
+    ⟨c.profile, ⟨nixStore, "local"⟩, ⟨nixStore, "local"⟩, "/nix/store", #[]⟩
   let r := c.route
   unless r.valid && (Hydra.Transport.Grpc.ipv4Address? r.host).isSome do
     throw (IO.userError "expected a managed warm IPv4 endpoint")
@@ -106,7 +110,8 @@ private def visitWarm (c : WarmConfig) (psql : System.FilePath) : IO Unit := do
   let address : ExecutorDirectory.Address := ⟨r.host, r.port⟩
   let owner : ManagedWarm.Owner := {
     writer := tx, pool := fleet.pool, limits := fleet.limits, store := managed.store
-    claimant := r.claimant, profile := c.profile, scope := fleet.scope
+    claimant := r.claimant, scope := fleet.scope
+    supports work := decide (Hydra.Agent.LaunchScope.acceptsRoute launch work)
     -- Defer sends to draining routes. Only the worker can claim in the
     -- protected transaction if activation changes after these observations.
     verify row := do
@@ -126,9 +131,9 @@ private def usage := "usage: hydra-scheduler-postgres (execute-realizations | vi
 
 def main : List String → IO UInt32
   | [_, _, _, "--help"] | [_, _, _, "-h"] => IO.println usage *> pure 0
-  | [psql, _, _, "visit-managed-warm", file, "--once"] => do
+  | [psql, _, nixStore, "visit-managed-warm", file, "--once"] => do
     let config ← IO.ofExcept (Json.parse (← IO.FS.readFile file) >>= fromJson?)
-    visitWarm config psql
+    visitWarm config psql nixStore
     return 0
   | [psql, nix, nixStore, "execute-realizations", file, "--once"] => do
     let config ← IO.ofExcept (Json.parse (← IO.FS.readFile file) >>= fromJson?)

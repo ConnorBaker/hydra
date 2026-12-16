@@ -1,6 +1,7 @@
 module
 
 public import HydraCompletionApi.ReservedEvidence
+public import HydraWorker.LaunchDescriptor.NamedCapacity
 public import HydraCompletionPostgres.ResourceReserved.Decision
 public import HydraWorker.WorkerDispatch
 public import HydraQueuePostgres.HeldRound.Cursor
@@ -9,7 +10,6 @@ import HydraFoundation.EST
 import HydraQueue.DurableQueue.RequestRange
 import all Init.System.IO
 import all Init.System.ST
-import HydraWorker.LaunchDescriptor.NamedCapacity
 
 /-! One bounded observation of pre-existing named realization grants.
 Trust the issuer and the authenticated route to the original execution boundary.
@@ -28,7 +28,8 @@ public structure Owner where
   limits : Array ResourceReservation.Limit
   store : ReservedEvidenceStore UInt64 UInt64 String ByteArray
   claimant : UInt64
-  profile : String
+  /-- Service policy shared by admission and held visits. -/
+  supports : LaunchDescriptor.Expected → Bool
   scope : String
   verify : HeldPage.Row → IO Unit
   challenge : IO Bool
@@ -87,9 +88,7 @@ private def visit (owner : Owner) (pin : LedgerLineage) (row : HeldPage.Row) : I
   -- Defer superseded holds. Unused assignments still need separate retirement.
   if view.winner.any (·.row.assignment > row.assignment) then return .superseded
   let (_, work) ← IO.ofExcept (LaunchDescriptor.NamedCapacity.interpret row.call.request.descriptor)
-  unless work.profile == owner.profile && work.originStore == some "local" &&
-      work.targetStore == some "local" && work.storeDir == some "/nix/store" do
-    throw (IO.userError "expected staged local work on the configured warm profile")
+  unless owner.supports work do throw (IO.userError "unsupported managed warm work")
   let .granted grant ← WorkerDispatch.recover owner.store row.call
     | throw (IO.userError "missing original warm grant receipt")
   let handle := grant.handle
@@ -121,8 +120,8 @@ active and evidenced completions respectively. No admission or cursor writes.
 The deployment must bound the entire realization inventory by the configured
 limit. Other claimants remain with their own consumers. -/
 public def runOnce (owner : Owner) (limit : Nat) : IO (Nat × Nat) := do
-  unless LaunchDescriptor.validProfile owner.profile && 0 < limit && limit < 1024 do
-    throw (IO.userError "expected a managed warm profile and batch in 1 through 1023")
+  unless 0 < limit && limit < 1024 do
+    throw (IO.userError "expected a managed warm batch in 1 through 1023")
   let some pin := owner.store.lineage | throw (IO.userError "missing warm pool history")
   pin.verify
   let (rows, _) ← HeldPage.read owner.writer pin owner.pool owner.limits
@@ -149,7 +148,6 @@ decoder checked the charge vector before projecting each grant. Recreate
 that vector in canonical order for the independent winner comparison.
 The cursor records consideration even when a worker was unavailable. -/
 public def runPage (owner : Owner) (batch : Nat) : IO Unit := do
-  unless LaunchDescriptor.validProfile owner.profile do throw (IO.userError "invalid warm profile")
   let some pin := owner.store.lineage | throw (IO.userError "missing warm pool history")
   let s : HeldRound.Postgres.Cursor.Scope :=
     ⟨role owner.claimant, pin, owner.pool, owner.limits, .managedWarm⟩

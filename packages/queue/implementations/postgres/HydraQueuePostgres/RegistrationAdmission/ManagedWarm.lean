@@ -2,7 +2,7 @@ module
 
 public import HydraQueuePostgres.RegistrationAdmission.Identity
 public import HydraCompletionApi.ReservedEvidence
-import HydraWorker.LaunchDescriptor.NamedCapacity
+public import HydraWorker.LaunchDescriptor.NamedCapacity
 import HydraFoundation.EST
 import all Init.System.IO
 import all Init.System.ST
@@ -20,18 +20,18 @@ activation and availability separately from the original enrollment. -/
 public structure Target where
   worker : String
   claimant : UInt64
-  profile : String
+  /-- Service policy shared by admission and held visits. -/
+  supports : LaunchDescriptor.Expected → Bool
   available : IO (LiveAdmission.Routes UInt64 UInt64 String)
   attach : Tx → IO (ReservedEvidenceStore UInt64 UInt64 String ByteArray ×
     IO (Array ResourceReservation.Load))
 
-/-- Only first proposals for this worker's local realization profile. -/
+/-- Only first proposals accepted by the configured worker policy. -/
 public def Target.accepts (target : Target) (call : Call) : Bool := Id.run do
   if isEvaluationRequest call.key.request || call.request.expected.isSome ||
       call.request.claimant != target.claimant then return false
   let .ok (_, work) := LaunchDescriptor.NamedCapacity.interpret call.request.descriptor | return false
-  return work.profile == target.profile && work.originStore == some "local" &&
-    work.targetStore == some "local" && work.storeDir == some "/nix/store"
+  return target.supports work
 
 /-- Preserve the same placement and worker when recovering a pending
 proposal on a different page. -/
@@ -95,7 +95,7 @@ public def runOnce (source writer : Tx) (c : Identity.Config) (target : Target)
     (observe : Array (AdmissionLoop.Observation UInt64 UInt64 String) → IO Unit) :
     IO AdmissionLoop.Exit := do
   unless c.scopes.isEmpty && 0 < limit && limit ≤ 256 && !id.trimAscii.isEmpty &&
-      !target.worker.trimAscii.isEmpty && LaunchDescriptor.validProfile target.profile do
+      !target.worker.trimAscii.isEmpty do
     throw (IO.userError "invalid managed warm admission scope")
   let s := Identity.scope source writer c .managedWarm
   let tx := Identity.ledger writer s
