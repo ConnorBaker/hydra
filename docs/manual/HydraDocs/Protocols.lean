@@ -1796,7 +1796,7 @@ An earlier acknowledgment may still match after release. The model leaves delaye
 
 ## When does delivery require an upload?
 
-With a pinned reference the sender only observes. Otherwise it probes first. Only a publication request permits upload.
+The {bpref "named-delivery-session"}[sender] observes a pinned reference or, without one, probes first and publishes only on request. A valid `Install` for the provisioned order can reach the {bpref "named-receiver-verified-transfer"}[receiver’s transfer action] on a local miss without a preceding `Probe`.
 
 {choreography_sequence HydraDocs.ChoreographyDiagramData.namedDelivery "One successful installation. The sender orders three separate exchanges. The publisher can be a local callback. Its return alone says nothing about the receiving store."}
 
