@@ -120,6 +120,7 @@ import HydraWebLaws.Jobsets.ScheduledRead
 import HydraWeb.Jobsets.SharedResult
 import HydraWebLaws.Jobsets.SharedResult
 import HydraWebLaws.Jobsets.SharedRefusal
+import HydraWebLaws.Jobsets.UnreservedResolution
 import HydraWebLaws.Jobsets.DecisionStatus
 import HydraWebLocal.Jobsets.Inventory
 import HydraWeb.Jobsets.Verdict
@@ -258,6 +259,12 @@ The IPv4 loopback gateway returns 409 for a disabled trigger. The {ref "lean-web
 For a gateway configured with a successfully opened {bpref "direct-gateway-placement"}[direct pool], `observeBundleFrom` returns `failed` exactly when the selected origin reports a required system for the admitted job and output that no configured worker supports. The origin can be the default store or an explicit one.
 
 Two callbacks can return the same message with `failed` and `unconfirmed`. The throwing `realize` helper erases the distinction.
+:::
+
+:::theorem "direct-scalar-request-resolution" (parent := "jobset-web-implementation") (uses := "direct-worker-refusal, guarded-completion-preserves-decisions") (lean := "Hydra.Web.Jobsets.UnreservedResolution.no_assignment, Hydra.Web.Jobsets.UnreservedResolution.unconfirmed, Hydra.Web.Jobsets.UnreservedResolution.refused, Hydra.Web.Jobsets.UnreservedResolution.retained_first_assignment, Hydra.Web.Jobsets.UnreservedResolution.retry_acknowledged")
+Follow the direct gateway without a publication adapter through reservation and first assignment. An unconfirmed observation updates the diagnostic and clears local activity without offering a terminal decision. An explicit refusal offers failure for the acquired key and assignment. The configured direct pool supplies that refusal only after reading a requirement its inventory cannot satisfy.
+
+With a retained pending assignment, a faithful scalar authority rejects another first assignment. The replacement acknowledges the branch without dispatch or resolution. The assignment guard preserves pending status while the outcome is unknown. Recovering its outcome requires an observation of the original attempt under the accepted policy.
 :::
 
 :::theorem "shared-direct-refusal" (parent := "jobset-web-implementation") (uses := "direct-worker-refusal, request-evidence-guard, request-policy-substitution") (lean := "Hydra.Web.Jobsets.SharedRefusal.Demand, Hydra.Web.Jobsets.SharedRefusal.selection, Hydra.Web.Jobsets.SharedRefusal.selected, Hydra.Web.Jobsets.SharedRefusal.policy, Hydra.Web.Jobsets.SharedRefusal.citation, Hydra.Web.Jobsets.SharedRefusal.noted, Hydra.Web.Jobsets.SharedRefusal.Acknowledged, Hydra.Web.Jobsets.SharedRefusal.pending, Hydra.Web.Jobsets.SharedRefusal.classified, Hydra.Web.Jobsets.SharedRefusal.lost_support, Hydra.Web.Jobsets.SharedRefusal.noExtra_iff")
