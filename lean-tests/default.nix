@@ -247,6 +247,22 @@ pkgs.runCommand "hydra-lean-laws" { passthru = { inherit tests; }; } ''
       done
       test -S "$NIX_DAEMON_SOCKET_PATH"
 
+      # A second evaluator uses its own daemon for both measurement and staging.
+      export SECOND_INPUT_SOCKET="$base/second.socket"
+      "$nix" daemon --store "local?root=$base/second" --socket-path "$SECOND_INPUT_SOCKET" &
+      second=$!
+      trap 'kill "$daemon" "$second" || true; wait "$daemon" "$second" || true' EXIT
+      for i in {1..200}; do
+        if [[ -S "$SECOND_INPUT_SOCKET" ]]; then break; fi
+        sleep 0.05
+      done
+      test -S "$SECOND_INPUT_SOCKET"
+      for tool in nix nix-store; do
+        printf '%s\n' '#!${pkgs.runtimeShell}' 'export NIX_DAEMON_SOCKET_PATH="$SECOND_INPUT_SOCKET"' \
+          "exec ${pkgs.nix}/bin/$tool \"\$@\"" > "$base/$tool"
+        chmod +x "$base/$tool"
+      done
+
       # Give the daemon client actual /nix/store bytes for local verification.
       # Registration is private to the daemon and begins empty.
       origin="local?root=$base/origin"
@@ -260,6 +276,8 @@ pkgs.runCommand "hydra-lean-laws" { passthru = { inherit tests; }; } ''
       meta=$("$nix" --store "$origin" path-info --recursive --json --json-format 2 "$root" |
         ${pkgs.jq}/bin/jq -ec --arg root "''${root##*/}" '.info[$root]')
       payload=$(echo "$meta" | ${pkgs.jq}/bin/jq -er '.references | select(length==1) | .[0]')
+      payload_size=$("$nix" --store "$origin" path-info --json --json-format 2 "/nix/store/$payload" |
+        ${pkgs.jq}/bin/jq -er --arg payload "$payload" '.info[$payload].narSize')
       "$nix" copy --from "$origin" --to "file://$base/healthy" "$root"
       cp -r "$base/healthy" "$base/other"
       "$nix" --store "file://$base/other" store verify --recursive "$root"
@@ -267,7 +285,9 @@ pkgs.runCommand "hydra-lean-laws" { passthru = { inherit tests; }; } ''
       test -f "$base/other/$nar"
       mv "$base/other/$nar" "$base/withheld"
       check_lean --run ${./StagedInput.lean} ${pkgs.sqlite.bin}/bin/sqlite3 \
-        "$nix" ${pkgs.nix}/bin/nix-store "$root" "$meta" "file://$base/healthy" "file://$base/other"
+        "$nix" ${pkgs.nix}/bin/nix-store "$root" "$meta" "file://$base/healthy" "file://$base/other" \
+        "$base/nix" "$base/nix-store" "/nix/store/$payload" "$payload_size"
+      "$base/nix" --store daemon store verify --recursive "$root"
       "$nix" --store daemon store verify --recursive "$root"
       "$nix" --store "local?root=$base/evaluator" store verify --recursive "$root"
     )

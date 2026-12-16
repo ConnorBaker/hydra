@@ -1,11 +1,17 @@
+import HydraQueueSQLite.DurableQueue
+import HydraRegistrySQLite.JobsetRunRegistry
+import HydraRegistrySQLite.RealizationRegistration
+import HydraCompletionSQLite.ResourceReserved
+import HydraAdmission.EvaluationEnrollment
 import HydraWeb.Jobsets.Remote
 import HydraEvaluation.InputStaging
 import HydraEvaluationLinux.ManagedIets.Detached
 import HydraEvaluationSQLite.JournalAuthority
 import HydraEvaluationSQLite.Journal
+import Std.Time
 
 /-! Staging failures at a protected evaluator. Test missing tools without
-a daemon and, on Linux, a warm private daemon with an incomplete supplier.
+a daemon and, on Linux, two private daemons with an incomplete supplier.
 No provider executable or system manager runs. -/
 
 open Lean Hydra.Evaluator Hydra.Web.Jobsets
@@ -192,13 +198,112 @@ private def exercise (sqlite dir : System.FilePath) (managed : Bool) (alternate 
   let .error .bindingConflict ← replacement.start request (some (rehashed.binding executable)) (some token)
     | throw (IO.userError "changed artifact recovered a staged attempt")
 
+open Hydra.Controller Hydra.Completion in
+-- Use the real evaluation enrollment, named grant descriptors and file
+-- comparison. Only the second daemon receives the payload before planning.
+private def locality (sqlite dir : System.FilePath) (w : Warm) (second : Route)
+    (payload : String) (payloadSize : Nat) : IO Unit := do
+  let (profile, plain) ← profiles false none w.root w.identity
+  let exe := "/worker/iets"
+  let binding ← IetsDurableEvaluator.binding profile exe
+  let measure := profile.estimateInput exe binding
+  let cold := w.identity.narSize + payloadSize
+  check (payloadSize > 0 && (← measure w.healthy) == some cold &&
+    (← measure second) == some cold) "cold evaluation must include the referenced payload"
+  let altered := { profile with evaluationArgs := #["other"] }
+  check ((← plain.estimateInput exe (plain.binding exe) second).isNone &&
+    (← altered.estimateInput exe binding second).isNone &&
+    (← measure { second with profile := "other" }).isNone &&
+    (← measure { second with nix := dir / "missing" }).isNone)
+    "unbound input or missing measurement supplied a price"
+  for bad in [{ w.identity with narHash := other.narHash },
+      { w.identity with narSize := w.identity.narSize + 1 }] do
+    let wrong := { profile with bindingDescriptor := some (Json.mkObj [("inputArtifact", toJson bad)]) }
+    check (bad.validate w.root |>.isOk) "invalid negative control"
+    check (← wrong.estimateInput exe (wrong.binding exe) second).isNone
+      "accepted a different root identity"
+  discard <| IO.Process.run {
+    cmd := second.nix.toString
+    args := #["copy", "--from", second.cache, "--to", "daemon", "--", payload] }
+  let left ← JournalAuthority.fresh
+  let right ← JournalAuthority.fresh
+  let offer (worker authority : String) (op claimant : UInt64) (units : Nat) :=
+    toJson (⟨⟨worker, op, claimant, #[⟨"slot", units⟩]⟩, authority⟩ : EvaluationEnrollment.Alternative)
+  let producer := Json.mkObj [("profile", toJson profile.key), ("authority", .null),
+    ("operation", toJson (token.data.map UInt8.toNat)), ("journalSource", toJson (binding.data.map UInt8.toNat))]
+  let enrollment := Json.mkObj [("producer", producer), ("selections", .arr #[]),
+    ("evaluationPlacements", .arr #[offer "A" left.val 1 11 1, offer "B" right.val 2 12 2])]
+  -- Hold the registration inputs fixed in two isolated ledgers. Omit B's
+  -- row in the control instead of advertising a zero cost for missing data.
+  for complete in [false, true] do
+    let dir := dir / (if complete then "both" else "omitted")
+    IO.FS.createDir dir
+    let registrations := dir / "jobs"
+    let ledger := dir / "ledger"
+    let pool := "evaluation"
+    let limits : Array ResourceReservation.Limit := #[⟨"slot", 2⟩]
+    let store ← ResourceReservedSQLite.openStore sqlite ledger pool limits
+    let some lineage := store.authority.lineage | throw (IO.userError "no ledger identity")
+    let registry ← SQLiteJobsetRunRegistry.openRegistry sqlite registrations
+    discard <| SQLiteRealizationRegistration.openRegistration sqlite registrations
+      DurableQueue.firstRealization DurableQueue.lastRealization
+    let .accepted run ← registry.ensure "jobs".toUTF8 "next".toUTF8 ByteArray.empty enrollment.compress.toUTF8
+      | throw (IO.userError "failed to register evaluation")
+    let key : Key := ⟨run.attempt.invocation, run.attempt.number⟩
+    let expanded ← IO.ofExcept (EvaluationEnrollment.expand enrollment run.attempt)
+    let #[a, b] ← IO.ofExcept (expanded.getObjValAs? (Array Json) "placements")
+      | throw (IO.userError "missing evaluator alternatives")
+    let quote (entry : Json) (route : Route) (authority : String) (expected : Nat) : IO Json := do
+      let work ← IO.ofExcept (entry.getObjValAs? String "descriptor" >>= Descriptor.decode)
+      let some size ← profile.estimateInput exe work.profileBinding.toUTF8 route
+        | throw (IO.userError "missing evaluator locality")
+      check (work.authority == authority && work.attempt == run.attempt && work.operation == token &&
+        work.profile == profile.key && size == expected) "wrong evaluation call or missing byte count"
+      let worker ← IO.ofExcept (entry.getObjVal? "worker")
+      let descriptor ← IO.ofExcept (DurableQueue.Capacity.Mode.descriptor (.named limits) entry)
+      return entry.setObjVal! "request" (toJson (Planning.requestId key))
+        |>.setObjVal! "alternative" worker |>.setObjVal! "machine" worker
+        |>.setObjVal! "kind" (toJson "evaluation") |>.setObjVal! "transferBytes" (toJson size)
+        |>.setObjVal! "descriptor" (toJson descriptor)
+    let first ← quote a w.healthy left.val cold
+    let rows ← if complete then do
+      pure #[first, ← quote b second right.val w.identity.narSize]
+    else pure #[first]
+    let now := (← Std.Time.Timestamp.now).toMillisecondsSinceUnixEpoch.val.toNat
+    let file := dir / "locality.json"
+    IO.FS.writeFile file (Json.mkObj [
+      ("domain", toJson lineage.domain), ("ledger", toJson lineage.identity), ("pool", toJson pool),
+      ("snapshotId", toJson "1/0/0"), ("originMs", toJson now), ("validUntilMs", toJson (now + 60000)),
+      ("offers", toJson rows)]).compress
+    let config := Json.mkObj [("sqlite", toJson sqlite), ("registrations", toJson registrations),
+      ("ledger", toJson ledger), ("pool", toJson pool), ("resourceLimits", toJson limits),
+      ("evaluationScopes", toJson #["jobs"]), ("localityForecast", toJson file)]
+    discard <| DurableQueue.run (← IO.ofExcept (fromJson? config)) true
+    let some grant ← store.authority.dispatch key | throw (IO.userError "no held evaluator grant")
+    let (entry, op, claimant, slots) := if complete then (b, 2, 12, 2) else (a, 1, 11, 1)
+    let descriptor ← IO.ofExcept (DurableQueue.Capacity.Mode.descriptor (.named limits) entry)
+    check (grant.operation == op && grant.claimant == claimant && grant.descriptor == descriptor &&
+      (← store.capacity) == #[⟨"slot", 2, slots⟩]) "locality lost the exact call or changed the hard charge"
+  let stage ← IO.ofExcept (profile.prepareInput (some second))
+  stage
+  check ((← measure second) == some 0 && (← measure w.healthy) == some cold)
+    "staging did not warm only the selected evaluator"
+  let missing := { second with cache := w.missing }
+  let confirm ← IO.ofExcept (profile.prepareInput (some missing))
+  check ((← measure missing) == some 0 && !(← confirm.toBaseIO).isOk)
+    "a warm metadata estimate cannot establish supplier archive availability"
+
 def main (args : List String) : IO Unit := do
   let (sqlite, warm) ← match args with
     | [sqlite] => pure (sqlite, none)
-    | [sqlite, nix, nixStore, root, raw, healthy, missing] => do
+    | [sqlite, nix, nixStore, root, raw, healthy, missing, second, secondStore, payload, size] => do
       let identity : Artifact ← IO.ofExcept (Json.parse raw >>= fromJson?)
-      pure (sqlite, some (⟨root, identity, ⟨"jobs", nix, nixStore, healthy⟩, missing⟩ : Warm))
-    | _ => throw (IO.userError "expected SQLITE [NIX NIX_STORE ROOT ARTIFACT HEALTHY MISSING]")
+      let w : Warm := ⟨root, identity, ⟨"jobs", nix, nixStore, healthy⟩, missing⟩
+      let some n := size.toNat? | throw (IO.userError "invalid payload size")
+      IO.FS.withTempDir fun dir =>
+        locality sqlite dir w ⟨"jobs", second, secondStore, healthy⟩ payload n
+      pure (sqlite, some w)
+    | _ => throw (IO.userError "expected SQLITE [NIX NIX_STORE ROOT ARTIFACT HEALTHY MISSING SECOND SECOND_STORE PAYLOAD SIZE]")
   checkIdentity
   for managed in [false, true] do
     for useAlternate in [false, true] do

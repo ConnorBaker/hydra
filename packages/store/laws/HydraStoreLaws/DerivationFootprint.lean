@@ -71,23 +71,24 @@ public def Queried (nix : System.FilePath) (source target : Nix.Client)
   ∃ b, closure nix source dir drvs deadline a = .ok expected b ∧
     query nix target dir (expected.toList.map Prod.fst).toArray true deadline b = .ok actual c
 
-/-- Recover the exact closure lookup and target query from a returned count.
-Both observations share the worker's own two-second budget. -/
-public theorem estimateGroup_trace {nix dir : System.FilePath} {source target : Nix.Client}
+private theorem estimateChecked_trace {valid accept} {nix dir : System.FilePath} {source target : Nix.Client}
     {drvs : Array String} {s t : Token} {bytes : Nat}
-    (run : estimateGroup nix source target dir drvs s = .ok (some bytes) t) :
+    (run : estimateChecked nix source target dir drvs valid accept s = .ok (some bytes) t) :
     ∃ start a expected actual c finish,
       (liftM IO.monoMsNow : IO Nat) s = .ok start a ∧
       Queried nix source target dir drvs (start + 2000) expected actual a c ∧
       (∀ row ∈ actual.toList, ∀ ref ∈ row.2.references, actual.contains ref = true) ∧
       missing actual expected.toList = some bytes ∧ bytes < UInt64.size ∧
-      (liftM IO.monoMsNow : IO Nat) c = .ok finish t ∧ finish < start + 2000 := by
-  unfold estimateGroup at run
+      (liftM IO.monoMsNow : IO Nat) c = .ok finish t ∧ finish < start + 2000 ∧ accept expected = true := by
+  unfold estimateChecked at run
   obtain ⟨value, ok, out⟩ := caught run
   obtain ⟨start, a, first, rest⟩ := EST.bind_ok.mp ok
   split at rest
   case isFalse => cases rest; cases out
   obtain ⟨expected, b, src, rest⟩ := EST.bind_ok.mp rest
+  split at rest
+  case isFalse => cases rest; cases out
+  rename_i accepted
   obtain ⟨actual, c, dst, rest⟩ := EST.bind_ok.mp rest
   split at rest
   case isFalse => cases rest; cases out
@@ -107,7 +108,40 @@ public theorem estimateGroup_trace {nix dir : System.FilePath} {source target : 
           intro row hr ref hf
           obtain ⟨i, hi, rfl⟩ := Array.mem_iff_getElem.mp hf
           exact Array.all_eq_true.mp (List.all_eq_true.mp closed row hr) i hi, measured,
-        limits.1, last, limits.2⟩
+        limits.1, last, limits.2, accepted⟩
     · cases ret; cases out
+
+/-- Recover the exact closure lookup and target query from a returned count.
+Both observations share the worker's own two-second budget. -/
+public theorem estimateGroup_trace {nix dir : System.FilePath} {source target : Nix.Client}
+    {drvs : Array String} {s t : Token} {bytes : Nat}
+    (run : estimateGroup nix source target dir drvs s = .ok (some bytes) t) :
+    ∃ start a expected actual c finish,
+      (liftM IO.monoMsNow : IO Nat) s = .ok start a ∧
+      Queried nix source target dir drvs (start + 2000) expected actual a c ∧
+      (∀ row ∈ actual.toList, ∀ ref ∈ row.2.references, actual.contains ref = true) ∧
+      missing actual expected.toList = some bytes ∧ bytes < UInt64.size ∧
+      (liftM IO.monoMsNow : IO Nat) c = .ok finish t ∧ finish < start + 2000 := by
+  unfold estimateGroup at run
+  obtain ⟨start, a, expected, actual, c, finish, first, queried, closed, measured, limit, last,
+    bound, _⟩ := estimateChecked_trace run
+  exact ⟨start, a, expected, actual, c, finish, first, queried, closed, measured, limit, last, bound⟩
+
+/-- A successful input estimate used the expected root identity and
+measured missing registrations against that very source observation. -/
+public theorem estimateArtifact_trace {nix : System.FilePath} {source target : Nix.Client}
+    {root : Artifact} {s t : Token} {bytes : Nat}
+    (run : estimateArtifact nix source target root s = .ok (some bytes) t) :
+    ∃ start a expected actual c finish,
+      (liftM IO.monoMsNow : IO Nat) s = .ok start a ∧
+      Queried nix source target "/nix/store" #[root.path] (start + 2000) expected actual a c ∧
+      resolve expected root.path = some root ∧
+      missing actual expected.toList = some bytes ∧
+      (liftM IO.monoMsNow : IO Nat) c = .ok finish t ∧ finish < start + 2000 := by
+  unfold estimateArtifact at run
+  obtain ⟨start, a, expected, actual, c, finish, first, queried, _, measured, _, last,
+    bound, matched⟩ := estimateChecked_trace run
+  exact ⟨start, a, expected, actual, c, finish, first, queried, of_decide_eq_true matched,
+    measured, last, bound⟩
 
 end Hydra.Store.DerivationFootprint

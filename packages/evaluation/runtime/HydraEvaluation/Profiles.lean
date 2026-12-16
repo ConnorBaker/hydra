@@ -8,6 +8,7 @@ public import HydraEvaluation.IetsInventoryLive
 import HydraEvaluation.NixEvalJobs
 import Std.Data.HashMap
 import Std.Sync.Mutex
+import all Init.System.ST
 
 /-! Static evaluation profiles for a trusted worker. A request selects a named
 profile and an attempt identity. Configuration supplies every evaluator argument. -/
@@ -26,6 +27,54 @@ public def Profile.prepareInput (profile : Profile) (route : Option InputStaging
     unless route.profile == profile.key do throw "input staging route belongs to another profile"
     return route.stage profile.source artifact
   | _, _ => throw "input staging requires both a bound artifact and a configured route"
+
+/-- Price a staged root only for the offered profile binding on this evaluator.
+An unstaged profile supplies no estimate. Even a zero estimate leaves the
+ordinary post-begin staging and verification requirements in force. -/
+public def Profile.estimateInput (profile : Profile) (executable : String) (offered : ByteArray)
+    (route : InputStaging.Route) : IO (Option Nat) := do
+  let .ok (_, binding) := profile.launchBinding executable | return none
+  unless binding == offered && route.profile == profile.key do return none
+  let .ok (some artifact) := profile.inputArtifact? | return none
+  route.estimate profile.source artifact
+
+/-- A successful quote is for the same root and route that profile
+preparation would stage. It provides no authorization to run that action. -/
+public theorem Profile.estimateInput_binding {profile : Profile} {executable : String}
+    {offered : ByteArray} {route : InputStaging.Route} {s t : ST.Internal.Void IO.RealWorld}
+    {bytes : Nat} (ok : profile.estimateInput executable offered route s = .ok (some bytes) t) :
+    ∃ alternate artifact,
+      profile.launchBinding executable = .ok (alternate, offered) ∧
+      profile.inputArtifact? = .ok (some artifact) ∧
+      profile.prepareInput (some route) = .ok (route.stage profile.source artifact) ∧
+      route.estimate profile.source artifact s = .ok (some bytes) t := by
+  cases launch : profile.launchBinding executable with
+  | error _ =>
+    simp only [estimateInput, launch] at ok
+    cases ok
+  | ok result =>
+    obtain ⟨alt, binding⟩ := result
+    simp only [estimateInput, launch] at ok
+    split at ok
+    case isFalse => cases ok
+    rename_i eq
+    simp only [Bool.and_eq_true, beq_iff_eq] at eq
+    obtain ⟨rfl, key⟩ := eq
+    cases found : profile.inputArtifact? with
+    | error _ =>
+      rw [found] at ok
+      cases ok
+    | ok value =>
+      cases value with
+      | none =>
+        rw [found] at ok
+        cases ok
+      | some artifact =>
+        simp only [found] at ok
+        have valid := (InputStaging.Route.estimate_observed ok).1
+        refine ⟨_, _, rfl, rfl, ?_, ok⟩
+        simp [prepareInput, found, valid, key, Bind.bind, Except.bind]
+        rfl
 
 public abbrev CaptureResult := Except Capture.Error (Capture.Result (Except Iets.RunError Unit))
 

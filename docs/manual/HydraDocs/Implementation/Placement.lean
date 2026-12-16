@@ -60,6 +60,7 @@ import HydraEvaluationLinux.ManagedIets.Telemetry
 import HydraEvaluationLinux.ManagedIets.Telemetry.Usage
 import HydraEvaluationLinux.ManagedIets.Telemetry.Report
 import HydraEvaluation.PhaseTelemetry
+import HydraEvaluation.Profiles
 import HydraEvaluation.Usage.Execution
 import HydraFoundation.Injective
 import HydraPlacementLaws.Protocol.Placement.Advice
@@ -1448,6 +1449,20 @@ Compare each address in the common table. Each missing address contributes its s
 In `DerivationReplica.lean`, a worker with the complete closure stages successfully even with the cache archives offline. Keep the selector fixed and replace the backing directory with an inaccessible store. The estimate becomes unavailable. Substitute a store with the same registrations but a changed payload of the same length. The estimate returns zero, yet staging fails. Restoring the original backing restores successful staging.
 :::
 
-:::theorem "worker-locality-correspondence" (parent := "worker-locality-implementation") (uses := "worker-locality-grouped-cost, worker-locality-roster-execution, worker-locality-accounting, worker-footprint-staging, worker-footprint-registration-balance, named-realization-eligibility-correspondence, nix-store-refinement") (tags := "open-obligation")
+:::theorem "evaluation-input-locality" (parent := "worker-locality-implementation") (uses := "evaluator-input-staging, queue-locality-forecast, worker-footprint-missing-paths") (lean := "Hydra.Evaluator.Profiles.Profile.estimateInput, Hydra.Evaluator.Profiles.Profile.estimateInput_binding, Hydra.Evaluator.InputStaging.Route.estimate, Hydra.Evaluator.InputStaging.Route.estimate_observed, Hydra.Store.DerivationFootprint.estimateArtifact, Hydra.Store.DerivationFootprint.estimateArtifact_trace")
+For a staged evaluation, compare the exact offered launch binding with the evaluator profile. A successful estimate uses the root, hash, size and route that profile preparation would stage. The evaluator queries the supplier’s reference closure and its own daemon registrations under one two-second budget. The supplier must report the pinned root identity. Each reported local registration must match the supplier’s metadata. Count the logical NAR lengths of missing addresses once each.
+
+An unstaged profile supplies no estimate. The root bounds only the declared input. Evaluation may access other files. Supply independent evidence that the route identifies the intended evaluator, that the metadata is faithful and stable and that registrations survive through use. A zero estimate leaves staging and verification mandatory.
+:::
+
+:::proof "evaluation-input-locality"
+Recover the selected executable and profile bytes from the guard. Follow the same route to both queries. Apply the {bpref "worker-footprint-missing-paths"}[missing path count] to the table that passed the root check.
+
+In `StagedInput.lean`, both private daemons initially lack a source and its referenced payload. Copy only the payload to B. A still quotes both lengths. B quotes the root alone. The fixture writes the exact evaluation alternatives and their observations to a protected `localityForecast` file. Omitting B’s row retains A and its one-slot grant. Including both rows selects B and charges its original two slots. The fixture then invokes preparation directly. Only B reaches zero. Withhold the payload archive while keeping its metadata. B still quotes zero but staging fails.
+
+This exercises the file comparison and the evaluator’s staging adapter separately. The scheduler has no live evaluator footprint RPC. No estimate authorizes a launch or measures compressed traffic.
+:::
+
+:::theorem "worker-locality-correspondence" (parent := "worker-locality-implementation") (uses := "worker-locality-grouped-cost, worker-locality-roster-execution, worker-locality-accounting, worker-footprint-staging, worker-footprint-registration-balance, evaluation-input-locality, named-realization-eligibility-correspondence, nix-store-refinement") (tags := "open-obligation")
 *Open obligation.* Establish a common observation for independently changing stores. Bind observations to actual stores and consistent derivations across origins. Restores can preserve obsolete labels. Establish distinct stores per claimant, faithful counts and stable metadata and registrations, accounting for changes through admission and launch. Measure verification, compression, shared imports, retries and substitutions on winning grants. The {ref "warm-transfer-checks"}[paired test] counts completed response bodies. Metadata can outweigh archive savings. Neither count measures total traffic.
 :::

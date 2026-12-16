@@ -148,6 +148,22 @@ private def closure (nix : System.FilePath) (source : Nix.Client) (dir : System.
     if todo.isEmpty then return table
   throw (IO.userError "derivation closure too deep")
 
+private def estimateChecked (nix : System.FilePath) (source target : Nix.Client)
+    (dir : System.FilePath) (drvs : Array String) (valid : String → Bool)
+    (accept : Table → Bool) : IO (Option Nat) := do
+  try
+    let deadline := (← IO.monoMsNow) + 2000
+    unless dir.toString == "/nix/store" && !drvs.isEmpty && drvs.size ≤ maxPaths &&
+        drvs.all (fun root => root.utf8ByteSize ≤ maxPathBytes && valid root) do return none
+    let expected ← closure nix source dir drvs deadline
+    unless accept expected do return none
+    let rows := expected.toList
+    let actual ← query nix target dir (rows.map Prod.fst).toArray true deadline
+    unless actual.toList.all (fun (_, m) => m.references.all (actual.contains ·)) do return none
+    let some bytes := missing actual rows | return none
+    return if bytes < UInt64.size && (← IO.monoMsNow) < deadline then some bytes else none
+  catch _ => return none
+
 /-- Measure the union of the provisioned derivations' reference closures
 under one query budget. Both the input array and the distinct closure
 are bounded by 256. Distinct jobs can name the same derivation. The
@@ -156,18 +172,16 @@ Interpreting the result as one snapshot requires stable registrations.
 Queries may contact a cache but do not fetch or verify NAR contents.
 Only explicit nulls in a complete local reply denote missing paths. -/
 public def estimateGroup (nix : System.FilePath) (source target : Nix.Client)
-    (dir : System.FilePath) (drvs : Array String) : IO (Option Nat) := do
-  try
-    let deadline := (← IO.monoMsNow) + 2000
-    unless dir.toString == "/nix/store" && !drvs.isEmpty && drvs.size ≤ maxPaths &&
-        drvs.all (fun root => root.utf8ByteSize ≤ maxPathBytes && root.endsWith ".drv") do return none
-    let expected ← closure nix source dir drvs deadline
-    let rows := expected.toList
-    let actual ← query nix target dir (rows.map Prod.fst).toArray true deadline
-    unless actual.toList.all (fun (_, m) => m.references.all (actual.contains ·)) do return none
-    let some bytes := missing actual rows | return none
-    return if bytes < UInt64.size && (← IO.monoMsNow) < deadline then some bytes else none
-  catch _ => return none
+    (dir : System.FilePath) (drvs : Array String) : IO (Option Nat) :=
+  estimateChecked nix source target dir drvs (·.endsWith ".drv") (fun _ => true)
+
+/-- Estimate only the reference closure of one independently pinned NAR.
+Check the root identity in the source table before querying the destination.
+A fully registered closure can still require archive reads for verification. -/
+public def estimateArtifact (nix : System.FilePath) (source target : Nix.Client)
+    (root : Artifact) : IO (Option Nat) :=
+  estimateChecked nix source target "/nix/store" #[root.path] (fun _ => true)
+    (fun rows => decide (resolve rows root.path = some root))
 
 /-- Measure a single provisioned derivation under the same registration
 and budget conditions as a group. -/
