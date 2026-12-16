@@ -204,7 +204,9 @@ private def openConfigured (execute : Transaction) (allocation : Option Assignme
   let expected := (allocation.map fun a => blob a.binding).getD "NULL"
   let verify := checkAllocation expected
   let setup := if bootstrap then schema ++ (allocation.map pin).getD "" else ""
-  unless (← execute (setup ++ verify) false).isEmpty do
+  -- Recovery takes only the shared advisory lock in check_allocation.
+  -- Bootstrap installs the schema and any range pin in a writable transaction.
+  unless (← execute (setup ++ verify) (!bootstrap)).isEmpty do
     throw (IO.userError "invalid schema reply from PostgreSQL jobset run registry")
   let checked : Transaction := fun sql readOnly => execute (verify ++ sql) readOnly
   return {

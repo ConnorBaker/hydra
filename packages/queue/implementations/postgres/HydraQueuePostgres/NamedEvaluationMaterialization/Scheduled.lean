@@ -106,19 +106,54 @@ private theorem offered {l : Link} {scope run s offer t}
   cases done
   exact ⟨_, seen⟩
 
-/-- Reconstruct one registered comparison and its expected entry without retaining it. -/
-public def proposal (l : Link) (trigger : Trigger) {id : JournalAuthority.Id}
-    (route : Protected ε id) : IO (Call × PostgresAdmission.Expected) := do
+/-- Reconstruct the first comparison for one protected authority and
+claimant. No evaluator transport or Start capability is needed. -/
+public def proposalAt (l : Link) (trigger : Trigger) (id : JournalAuthority.Id)
+    (claimant : UInt64) : IO (Call × PostgresAdmission.Expected) := do
   let run ← lookup l.evaluator trigger
   let offer ← offerFor l trigger.scope run
   let call : Call := ⟨⟨run.attempt.invocation, run.attempt.number⟩, offer.operation,
     ⟨offer.claimant, none, offer.descriptor⟩⟩
-  discard <| IO.ofExcept (NamedEvaluationConsumer.Postgres.select #[.bound route] call 0)
   let work ← IO.ofExcept (PostgresEnrollment.evaluationWork call)
-  unless work.authority == l.rule.authority && work.profile == l.rule.profile do
+  unless work.authority == id.val && offer.claimant == claimant &&
+      work.authority == l.rule.authority && work.profile == l.rule.profile do
     throw (IO.userError "changed scheduled evaluator policy")
   let entry := PostgresEnrollment.Entry.evaluation trigger.scope.toUTF8 run.request run.binding run.attempt
   return (call, ⟨entry, offer.id, offer.worker⟩)
+
+/-- The caller cannot substitute a launch, generation or parent after
+the trigger comparison. The exact registration is the expectation. -/
+public theorem proposedAt {l : Link} {trigger} {id : JournalAuthority.Id} {claimant}
+    {s call original t} (ok : proposalAt l trigger id claimant s = .ok (call, original) t) :
+    let run := trigger.run
+    (call.request.claimant = claimant ∧ ∃ work, PostgresEnrollment.evaluationWork call = .ok work ∧
+      work.authority = id.val ∧ work.authority = l.rule.authority ∧ work.profile = l.rule.profile) ∧
+    (∃ u, lookup l.evaluator trigger s = .ok run u) ∧
+    ∃ offer v w, original.entry.offers l.evaluator.config.limits v = .ok #[offer] w ∧
+      call = ⟨⟨run.attempt.invocation, run.attempt.number⟩, offer.operation,
+        ⟨offer.claimant, none, offer.descriptor⟩⟩ ∧
+      original = ⟨.evaluation trigger.scope.toUTF8 run.request run.binding run.attempt,
+        offer.id, offer.worker⟩ := by
+  unfold proposalAt at ok
+  obtain ⟨run, _, read, ok⟩ := Hydra.EST.bind_ok.mp ok
+  obtain ⟨same, _⟩ := lookedUp read
+  subst run
+  obtain ⟨_, _, decoded, ok⟩ := Hydra.EST.bind_ok.mp ok
+  obtain ⟨_, _, parsed, ok⟩ := Hydra.EST.bind_ok.mp ok
+  obtain ⟨work, rfl⟩ := PostgresCursor.ofExcept_ok.mp parsed
+  split at ok
+  case isFalse => contradiction
+  rename_i policy
+  simp only [Bool.and_eq_true, beq_iff_eq] at policy
+  cases ok
+  obtain ⟨_, seen⟩ := offered decoded
+  exact ⟨⟨policy.1.1.2, _, work, policy.1.1.1, policy.1.2, policy.2⟩,
+    ⟨_, read⟩, _, _, _, seen, rfl, rfl⟩
+
+/-- Use the exact protected endpoint selected for subsequent admission. -/
+public def proposal (l : Link) (trigger : Trigger) {id : JournalAuthority.Id}
+    (route : Protected ε id) : IO (Call × PostgresAdmission.Expected) :=
+  proposalAt l trigger id route.claimant
 
 /-- The caller cannot substitute a launch, generation or parent after
 the trigger comparison. The exact registration is the expectation. -/
@@ -130,19 +165,8 @@ public theorem proposed {l : Link} {trigger} {id : JournalAuthority.Id} {route :
       call = ⟨⟨run.attempt.invocation, run.attempt.number⟩, offer.operation,
         ⟨offer.claimant, none, offer.descriptor⟩⟩ ∧
       original = ⟨.evaluation trigger.scope.toUTF8 run.request run.binding run.attempt,
-        offer.id, offer.worker⟩ := by
-  unfold proposal at ok
-  obtain ⟨run, _, read, ok⟩ := Hydra.EST.bind_ok.mp ok
-  obtain ⟨same, _⟩ := lookedUp read
-  subst run
-  obtain ⟨_, _, decoded, ok⟩ := Hydra.EST.bind_ok.mp ok
-  obtain ⟨_, _, _, ok⟩ := Hydra.EST.bind_ok.mp ok
-  obtain ⟨_, _, _, ok⟩ := Hydra.EST.bind_ok.mp ok
-  split at ok
-  case isFalse => contradiction
-  cases ok
-  obtain ⟨_, seen⟩ := offered decoded
-  exact ⟨⟨_, read⟩, _, _, _, seen, rfl, rfl⟩
+        offer.id, offer.worker⟩ :=
+  (proposedAt ok).2
 
 /-- Retain the evaluator expectation on its original ledger before ordinary
 admission. This operation neither compares a grant nor starts a producer. -/

@@ -7,7 +7,6 @@ import all HydraCompletionPostgres.ResourceReserved
 import all HydraCompletionPostgres.ResourceReserved.Decision
 import all HydraCompletionApi.AuthorizedCompletion
 import all HydraCompletionPostgres.Evidence
-import all HydraQueuePostgres.RegistrationAdmission.Enrollment
 import HydraFoundation.EST
 import all Init.System.IO
 import all Init.System.ST
@@ -45,7 +44,7 @@ private def Reader.registration (r : Reader) (call : Decision.Call) :=
 -- source-bound cursor and the immutable enrollment must already exist.
 -- The guarded read cannot install, migrate or consume either one.
 private def Reader.enrollment (r : Reader) (call : Decision.Call) : IO (Option Expected) := do
-  IO.ofExcept (Enrollment.parse r.scope call (← r.tx (Enrollment.statement r.scope call) true))
+  Identity.observeEnrollment r.source r.ledger r.config .managedWarm call
 
 /-- Return the unmodified authority observation after checking the exact
 selection and enrollment. Reject another winner even for identical work.
