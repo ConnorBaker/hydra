@@ -1,4 +1,6 @@
 import HydraWeb.Jobsets.NamedQueue
+import HydraQueue.DurableQueue.EnrollmentPlacements
+import HydraQueueSQLite.DurableQueue.ProposalFile
 import HydraWeb.Jobsets.CatalogSql
 import HydraWeb.Jobsets.ReadDetail
 import HydraRegistryRealizationApi.RealizationRegistration
@@ -156,20 +158,53 @@ theorem correlated_terminal (n : Nat) (result : Outcome) (reads : List GrantRead
       rintro rfl rfl
       simp at ne
 
-private def ledger (readGrants : Bool) (sqlite database : System.FilePath) (lineage : LedgerLineage)
+/-- Attach only the batch token and checked ordinal to an already visible
+winning route. Registration, grant and proposal are independent observations. -/
+private def annotate (batch : Option ProposalBatch.Batch) (scope : ProposalBatch.Scope)
+    (evaluation : Bool) (key : Key) (work : Work)
+    (enrolled : GrantObservation → IO Bool) : IO Work := do
+  let some batch := batch | return work
+  let some grant := work.grant | return work
+  let row : ProposalBatch.Row :=
+    ⟨evaluation, key.request, key.generation, grant.operation, grant.claimant⟩
+  let some index := batch.index? scope row | return work
+  unless (← (enrolled grant).toBaseIO).toOption == some true do return work
+  return { work with proposal := some ⟨batch.token, index + 1⟩ }
+
+/-- Reindex within one already filtered catalog page. Retain the order of
+matching proposals without publishing how many other jobs came before them. -/
+def visiblePositions (runs : Array CatalogRun) : Array CatalogRun :=
+  let positions := runs.flatMap fun run =>
+    (#[run.evaluation] ++ run.builds.map (·.work)).filterMap fun work =>
+      work.proposal.map (·.position)
+  let update := fun (work : Work) =>
+    { work with proposal := work.proposal.map fun p =>
+      { p with position := 1 + (positions.filter (· < p.position)).size } }
+  runs.map fun run =>
+    { run with
+      evaluation := update run.evaluation
+      builds := run.builds.map fun build => { build with work := update build.work } }
+
+private def ledger (readGrants : Bool) (sqlite : System.FilePath) (config : NamedQueue.Config)
+    (reader : Option ProposalBatch.Reader) (lineage : LedgerLineage)
     (identity binding : String) (entries : Array Enrollment) : IO (Array CatalogRun) := do
   let mut requests := #[]
   for e in entries do
     requests := requests.push (e.key, e.roster)
     for (_, key) in e.intents do
       requests := requests.push (key, #[])
-  let mut rest ← ResourceReservedSQLite.decisionPage sqlite database lineage identity binding requests
+  let mut rest ← ResourceReservedSQLite.decisionPage sqlite config.ledger lineage identity binding requests
     (if readGrants then some CatalogSql.observe else none)
+  let scope : ProposalBatch.Scope := ⟨lineage.identity, identity, config.pool⟩
+  let batch ← match readGrants, reader with
+    | true, some read => do pure (← (read scope).toBaseIO).toOption.join
+    | _, _ => pure none
   let mut runs := #[]
   for e in entries do
     let (key, entry, winner, reads) :: xs := rest | throw invalid
     unless key == e.key do throw invalid
-    let evaluation := winner.getD (CatalogSql.work key entry)
+    let evaluation ← annotate batch scope true key (winner.getD (CatalogSql.work key entry)) fun g =>
+      pure (e.roster.any fun (_, op, call) => op == g.operation && call.claimant == g.claimant)
     rest := xs
     let grant ← IO.ofExcept (correlated entry reads)
     let mut builds := #[]
@@ -178,7 +213,9 @@ private def ledger (readGrants : Bool) (sqlite database : System.FilePath) (line
       discard <| IO.ofExcept (NamedQueue.citedReport e.run authority op n intent)
       let (actual, decision, winner, []) :: xs := rest | throw invalid
       unless actual == key do throw invalid
-      let work := winner.getD (CatalogSql.work key decision)
+      let work ← annotate batch scope false key (winner.getD (CatalogSql.work key decision)) fun g => do
+        let offers ← DurableQueue.placements (.named config.resourceLimits) intent.evidence (intent := some intent)
+        return offers.any (fun offer => offer.operation == g.operation && offer.claimant == g.claimant)
       rest := xs
       builds := builds.push {
         selection := ⟨intent.origin.name, intent.origin.selection⟩,
@@ -188,7 +225,7 @@ private def ledger (readGrants : Bool) (sqlite database : System.FilePath) (line
       handle := DurableService.handle e.run, attempt := some e.run.attempt.number.toNat,
       evaluation, builds : CatalogRun }
   unless rest.isEmpty do throw invalid
-  return runs
+  return if batch.isSome then visiblePositions runs else runs
 
 private def checkedPage (source : CatalogSource) (token : String) (q : CatalogQuery)
     (runs : Array CatalogRun) (more : Bool) : IO CatalogResult := do
@@ -223,7 +260,8 @@ def read (sqlite database : System.FilePath) (config : NamedQueue.Config)
   let scopes := targets.map fun job => (job.project, job.name)
   let (entries, more, binding) ← enrollments sqlite database config identity scopes
     (q.before.map (·.id)) q.limit
-  let runs ← ledger readGrants sqlite config.ledger lineage identity binding entries
+  let reader := config.proposalDirectory.map DurableQueue.ProposalFile.reader
+  let runs ← ledger readGrants sqlite config reader lineage identity binding entries
   checkedPage .scheduled token q runs more
 
 end Hydra.Web.Jobsets.NamedCatalog

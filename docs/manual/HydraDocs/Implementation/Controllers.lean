@@ -247,8 +247,8 @@ In the {ref "local-hydra-deployment"}[local example], open *Projects*, then *loc
   * Optional {bpref "jobset-local-progress"}[live local steps], numbered activity pages on linked builds and optional {bpref "jobset-log-exchange"}[local derivation logs]
   * Live progress from remote workers, ordering and step comparisons across builds, and attempt-specific logs
 * * Check status
-  * Latest counts, {bpref "jobset-catalog-exchange"}[work across runs], configured executors, {bpref "scheduled-roster-projection"}[scheduler routes], {bpref "scheduled-route-observation"}[named worker replies], pool usage and shared queue capacity
-  * Queue order, continuous worker liveness and actual machine load
+  * Latest counts, {bpref "jobset-catalog-exchange"}[work across runs], configured executors, {bpref "scheduled-roster-projection"}[scheduler routes], {bpref "scheduled-route-observation"}[named worker replies], {bpref "scheduled-proposal-view"}[proposal order], pool usage and shared queue capacity
+  * Global queue order, continuous worker liveness and actual machine load
 * * Trace dependencies
   * Derivation and output paths and optional {bpref "jobset-declared-inputs"}[declared direct inputs] through the local API
   * Transitive and dynamic build dependencies, runtime references and reverse links
@@ -337,6 +337,18 @@ For a dense local index, a positive page width smaller than the remaining count 
 
 :::theorem "scheduled-catalog-assignment" (parent := "jobset-web-implementation") (uses := "jobset-work-catalog") (lean := "Hydra.Web.Jobsets.CatalogSql.work_assigned, Hydra.Web.Jobsets.NamedCatalog.correlated_terminal")
 Both SQL adapters mark a pending request as assigned exactly when the authority records a current assignment for it. The named queue also checks the original evaluator offers. For a terminal evaluation the check accepts a particular offer exactly when its assignment matches the decision and every other offer was absent or refused. A replacement can decide the same request under a different assignment. In that case the gateway rejects the page.
+:::
+
+:::theorem "scheduled-proposal-index" (parent := "jobset-web-implementation") (uses := "validated-placement-candidates, scheduled-catalog-assignment") (lean := "Hydra.Controller.ProposalBatch.Batch.index?, Hydra.Controller.ProposalBatch.Batch.index_exact")
+If the lookup returns an index, the recorded batch carries the supplied history, activation and pool. The row at that index matches the kind of work, request, generation, operation and claimant. An operation number alone can occur in many generations.
+:::
+
+:::definition "scheduled-proposal-view" (parent := "jobset-web-implementation") (uses := "scheduled-proposal-index, catalog-winning-grant") (lean := "Hydra.Controller.ProposalBatch.capture, Hydra.Controller.ProposalBatch.flush, Hydra.Controller.DurableQueue.ProposalFile.writer, Hydra.Controller.DurableQueue.ProposalFile.reader, Hydra.Jobset.ProposalObservation, Hydra.Web.Jobsets.NamedCatalog.visiblePositions")
+The named scheduler can retain the last recorded nonempty batch from the checked planner callback. It writes after the sweep. A policy deferral can lead to another proposal in that sweep. An empty sweep leaves the observation in place and a failed publication can leave an earlier batch. A batch larger than 1,024 selections or 256 KiB clears the observation on successful publication.
+
+The gateway intersects the batch with grants disclosed on the catalog page and checks the operation and claimant against the original enrollment. It counts only earlier matches when reporting each position. The web controller repeats this step after filtering. The page retains its registration order. A reference planner or HiGHS can propose a batch without establishing execution order or priority. A matching grant can come from a different reconciliation.
+
+In `JobsetRecovery.lean` two evaluations appear in reverse registration order. Hiding one leaves the other at position one. Crossing any queue pin, role, generation, request, operation or claimant loses the match. Repeated keys invalidate the batch. Correspondence depends on a trusted private directory, one publisher and the original protected histories. The token identifies a batch without authenticating its writer.
 :::
 
 :::definition "scheduled-pool-resources" (parent := "jobset-web-implementation") (uses := "jobset-service-interface") (lean := "Hydra.Jobset.PoolResource, Hydra.Jobset.PoolResource.accounted, Hydra.Web.Jobsets.NamedQueue.readResources, Hydra.Web.Jobsets.NamedQueue.readResources_disabled")

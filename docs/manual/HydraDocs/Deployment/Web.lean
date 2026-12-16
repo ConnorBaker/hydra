@@ -252,6 +252,8 @@ Open [local/hello](http://127.0.0.1:3011/jobset/local/hello), select *Evaluate j
   * Planning events for `local-scheduled` report `held` and `limit` before admission for that batch. Both `eval` and `build` have one slot. A short charge can fall between observations.
 :::
 
+The example sets `readProposals` in `deployment.json`. It defaults to false and requires the bundled named scheduler and `remote.readGrants`. Under *Scheduling*, expand *Position* to compare {bpref "scheduled-proposal-view"}[matching proposals] in the same batch and view. Positions count only the rows shown. The launcher supplies a fresh private directory for each run of the bundle. After restart a grant can still be visible without a proposal.
+
 The example enables `readSchedulerRoster` in `deployment.json`. It defaults to false and requires a bundled scheduler when enabled. The launcher supplies `remote.namedQueue.schedulerRoster` from the scheduler configuration at startup and rejects this field in `gateway.json`. Use identical resolved registry and ledger paths in both configurations. Restart the bundle to pick up route changes.
 
 The example sets `remote.namedQueue.readRouteChecks` in `gateway.json` and `enableRouteCheck` in `worker.json`. Both switches default to false. The gateway requires a disclosed scheduler roster for these checks. Each operations read, including *Queue Runner Status*, can spend up to one second on worker calls. *Machine status* reports the results. A worker can confirm its route even when the pool is full.

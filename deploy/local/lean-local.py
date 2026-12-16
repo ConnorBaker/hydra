@@ -467,6 +467,14 @@ def run(deployment, web, evaluator, worker, probe, scheduler, highs):
     if isinstance(named, dict) and "schedulerRoster" in named:
         raise DeploymentError("set readSchedulerRoster in the deployment instead of supplying schedulerRoster")
 
+    proposals = config.get("readProposals", False)
+    if type(proposals) is not bool or (proposals and (
+        "scheduler" not in config or not isinstance(named, dict) or configured.get("readGrants") is not True
+    )):
+        raise DeploymentError("readProposals must be a boolean and requires a named scheduler and readGrants when enabled")
+    if isinstance(named, dict) and "proposalDirectory" in named:
+        raise DeploymentError("set readProposals in the deployment instead of supplying proposalDirectory")
+
     ports = [web_port, gateway_port]
     remote = {}
     if any(field in config for field in ("evaluator", "evaluators", "worker", "workers", "scheduler")):
@@ -481,6 +489,11 @@ def run(deployment, web, evaluator, worker, probe, scheduler, highs):
         if resolve_databases(root, remote, "registry.database", "namedQueue.ledger"):
             copies["gateway"] = gateway_config
         check_scheduler(root, remote, queue)
+        if "proposalDirectory" in queue:
+            raise DeploymentError("set readProposals in the deployment instead of supplying proposalDirectory")
+        if proposals:
+            copies["scheduler"] = queue
+            copies["gateway"] = gateway_config
         if roster:
             # Give all three scheduler commands the same startup snapshot
             # as the inventory, even when the database paths were absolute.
@@ -519,6 +532,11 @@ def run(deployment, web, evaluator, worker, probe, scheduler, highs):
             raise DeploymentError(f"Hydra already owns {state}") from error
         if copies:
             directory = Path(files.enter_context(TemporaryDirectory(dir=state)))
+            if proposals:
+                # One writer per launch. A restart cannot consume an earlier batch.
+                private = directory / "proposals"
+                private.mkdir(mode=0o700)
+                queue["proposalDirectory"] = named["proposalDirectory"] = str(private)
             for role, settings in copies.items():
                 (directory / role).write_text(json.dumps(settings))
             if "scheduler" in copies:

@@ -135,10 +135,13 @@ instance : ToJson GrantObservation := ⟨fun g => Json.mkObj [
   ("operation", toJson (toString g.operation)), ("claimant", toJson (toString g.claimant)),
   ("assignment", toJson (toString g.assignment)), ("held", toJson g.held)]⟩
 
--- Preserve the original wire shape when grant disclosure is absent.
+deriving instance ToJson for ProposalObservation
+
+-- Preserve the original wire shape when disclosure is absent.
 instance : ToJson Work := ⟨fun w => Json.mkObj ([
   ("status", toJson w.status), ("assigned", toJson w.assigned), ("request", toJson w.request)] ++
-  w.grant.toList.map fun g => ("grant", toJson g))⟩
+  (w.grant.toList.map fun g => ("grant", toJson g)) ++
+  w.proposal.toList.map fun p => ("proposal", toJson p))⟩
 
 deriving instance ToJson for CatalogBuild
 

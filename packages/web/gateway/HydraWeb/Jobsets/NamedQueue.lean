@@ -53,6 +53,8 @@ structure Config where
   readCapacity : Bool := false
   /-- Challenge disclosed scheduler routes on each operations read. -/
   readRouteChecks : Bool := false
+  /-- Private observation supplied by the named scheduler launcher. -/
+  proposalDirectory : Option System.FilePath := none
   /-- Opt in to publishing realization route IDs for this queue. -/
   schedulerRoster : Option SchedulerRoster := none
 
@@ -68,6 +70,7 @@ instance : FromJson Config where
       readRetainedObservations := ← fromJson? ((← json.getObj?).getD "readRetainedObservations" (toJson false))
       readCapacity := ← fromJson? ((← json.getObj?).getD "readCapacity" (toJson false))
       readRouteChecks := ← fromJson? ((← json.getObj?).getD "readRouteChecks" (toJson false))
+      proposalDirectory := ← json.getObjValAs? (Option System.FilePath) "proposalDirectory"
       schedulerRoster := ← json.getObjValAs? (Option SchedulerRoster) "schedulerRoster" }
 
 /-- Validate the startup inventory against the effective queue configuration.

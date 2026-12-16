@@ -371,6 +371,14 @@ sub _gatewayCatalog {
             };
         }
     }
+    # The page was ranked before project and status filters. Reveal only
+    # relative order among the rows shown together in this view.
+    my %shown;
+    for my $row (sort { $a->{proposal}{position} <=> $b->{proposal}{position} }
+                 grep { defined $_->{proposal} } @rows) {
+        my $p = $row->{proposal};
+        $row->{proposal} = {batch => $p->{batch}, position => ++$shown{$p->{batch}}};
+    }
     $stash->{gatewayFilters} = [
         map { +{ key => $_, url => $c->uri_for('/status', {
             %$params, history => 1, state => $_, (defined $before ? (before => $before) : ()),
