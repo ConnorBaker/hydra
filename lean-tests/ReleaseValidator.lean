@@ -149,4 +149,58 @@ def renumbered : Observations :=
 #guard (Joint.validate single renumbered approved).map Prod.fst == [first]
 #guard (Joint.validate single {renumbered with history := observed.history} approved).isEmpty
 
+-- An independent projection keeps original journal positions even
+-- though the scan returns app first. The last position has no direct job.
+def cut : String × Nat := ("journal", 42)
+def projection (a : Attempt) : Release.Seal :=
+  ⟨cut, a, if a = later then nextSrc else src, 10,
+    [none, none, none, none, some (x, "one.drv", "dev", "library"),
+     none, none, none, some (y, "two.drv", "out", "application"), none]⟩
+
+def original : Release.Read := fun a => if a ∈ [first, retry, later] then some (projection a) else none
+def rowsAtFirst := [(x, receipt lib 1), (y, receipt app 2)]
+def atFirst (s : Release.Seal) := Release.citations observed cut (fun _ => some s) first rowsAtFirst
+
+#guard atFirst (projection first) == some true
+#guard (Release.citations observed cut (fun _ => none) first rowsAtFirst).isNone
+#guard (atFirst (projection retry)).isNone
+#guard (atFirst { projection first with source := ("pin", "inputs", "crossed") }).isNone
+#guard (atFirst { projection first with cut := ("journal", 43) }).isNone
+#guard (atFirst { projection first with cut := ("other", 42) }).isNone
+#guard (atFirst { projection first with reports := (projection first).reports.take 9 }).isNone
+
+-- An absent direct job in a complete projection can refute a citation.
+-- A correct count alone cannot establish the content of a single row.
+def replaceApp (entry : Option (Path × String × String × String)) :=
+  { projection first with reports := (projection first).reports.set 8 entry }
+#guard atFirst (replaceApp none) == some false
+#guard atFirst (replaceApp (some (x, "two.drv", "out", "application"))) == some false
+#guard atFirst (replaceApp (some (y, "crossed.drv", "out", "application"))) == some false
+#guard atFirst (replaceApp (some (y, "two.drv", "dev", "application"))) == some false
+#guard atFirst (replaceApp (some (y, "two.drv", "out", "crossed"))) == some false
+#guard Release.citations renumbered cut original first
+  [(x, receipt lib 1), (y, receipt moved 2)] == some false
+#guard (Joint.validate single renumbered (Release.confirmed renumbered approved cut original)).isEmpty
+#guard (Joint.validate expected full (Release.confirmed full approved cut original)).map Prod.fst ==
+  [first, retry]
+
+-- If the independent authority itself is rewritten, all checks can agree.
+def rewritten : Release.Seal :=
+  let stripped := replaceApp none
+  let entry := some (y, "two.drv", "out", "application")
+  { stripped with reports := stripped.reports.set 9 entry }
+#guard (Joint.validate single renumbered
+  (Release.confirmed renumbered approved cut (fun _ => some rewritten))).map Prod.fst == [first]
+
+-- A missing seal for the preferred candidate keeps the exact later
+-- request open and permits both earlier ties. Restoring that seal leaves
+-- the earlier revision discharged even though it loses the ranking.
+def pendingLater := Release.confirmed full (fun _ _ => true) cut
+  (fun a => if a = later then none else original a)
+def restored := Release.confirmed full (fun _ _ => true) cut original
+#guard (Joint.validate expected full pendingLater).map Prod.fst == [first, retry]
+#guard outstanding pendingLater == ["inputs2", "unseen"]
+#guard (Joint.validate expected full restored).map Prod.fst == [later]
+#guard outstanding restored == ["unseen"]
+
 end ReleaseCheck
