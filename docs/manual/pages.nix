@@ -2,14 +2,21 @@
 
 # Keep the checked manual usable by native tools and bulk API clients.
 # Only the default browser page renderer reads the extra preview files.
-pkgs.runCommand "hydra-design-manual-pages" { nativeBuildInputs = [ pkgs.nodejs ]; } ''
+pkgs.runCommand "hydra-design-manual-pages" { nativeBuildInputs = [ pkgs.jq pkgs.nodejs ]; } ''
   mkdir -p "$out"
   cp -R ${manual}/. "$out/"
   cd "$out/-verso-data"
   chmod u+w . blueprint-page-runtime.mjs
   cp ${./page-previews.mjs} page-previews.mjs
   cp ${./build-page-previews.mjs} build-page-previews.mjs
-  node build-page-previews.mjs
+  # Keep each Node input string below V8's limit, even for large manuals.
+  jq -ce 'if (.previews | type) == "array" then del(.graphs, .previews), .previews[]
+          else error("Expected Blueprint previews array") end' \
+    blueprint-manifest.json > "$TMPDIR/manifest.jsonl"
+  jq -ce 'if (.entries | type) == "array" then del(.entries), .entries[]
+          else error("Expected Blueprint HTML entries array") end' \
+    blueprint-html-cache.json > "$TMPDIR/cache.jsonl"
+  node build-page-previews.mjs "$TMPDIR/manifest.jsonl" "$TMPDIR/cache.jsonl"
   rm build-page-previews.mjs
 
   cd "$out/-verso-search"

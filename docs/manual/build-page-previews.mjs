@@ -1,15 +1,39 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { createReadStream, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { createInterface } from "node:readline";
 import { gzipSync } from "node:zlib";
 import { bucket } from "./page-previews.mjs";
-import { decodeBlueprintManifestFile, decodeBlueprintHtmlCache } from "./Commands/preview-runtime-data.mjs";
+import {
+  decodeBlueprintManifest, decodeBlueprintManifestFile, decodeBlueprintHtmlCache
+} from "./Commands/preview-runtime-data.mjs";
 
-const read = name => JSON.parse(readFileSync(name, "utf8"));
-const manifest = read("blueprint-manifest.json");
+// Each file starts with metadata followed by one keyed record per line.
+// Keep the pinned decoder's key normalization and check duplicates across lines.
+async function readRecords(path, field, decode) {
+  const lines = createInterface({ input: createReadStream(path), crlfDelay: Infinity });
+  const records = new Map();
+  let metadata;
+  for await (const line of lines) {
+    const value = JSON.parse(line);
+    if (metadata === undefined) {
+      metadata = value;
+      continue;
+    }
+    for (const [key, record] of decode({ [field]: [value] })) {
+      assert(!records.has(key), field + " contains duplicate key " + key);
+      records.set(key, record);
+    }
+  }
+  assert(metadata, "Missing metadata in " + path);
+  return { metadata, records };
+}
+
+const { metadata: manifest, records: previews } =
+  await readRecords(process.argv[2], "previews", decodeBlueprintManifest);
 assert.equal(manifest.vbpInternalSchemaVersion, 17);
-const { previews } = decodeBlueprintManifestFile(manifest);
-const entries = decodeBlueprintHtmlCache(read("blueprint-html-cache.json"));
+decodeBlueprintManifestFile(manifest, previews);
+const { records: entries } = await readRecords(process.argv[3], "entries", decodeBlueprintHtmlCache);
 assert.equal(entries.size, previews.size);
 
 // Pair each semantic record with its exact opaque HTML, including keys
