@@ -387,6 +387,10 @@
           nixos-fleet = import ./examples/nixos-fleet/test.nix { hydra = self; };
           nixos-ha = import ./examples/nixos-ha/test.nix { hydra = self; };
           nixos-ha-patroni = import ./examples/nixos-ha/automatic/test.nix { hydra = self; };
+          nixos-ha-patroni-dcs-loss = import ./examples/nixos-ha/automatic/test.nix {
+            hydra = self;
+            dcsLoss = true;
+          };
           nixos-ha-browser = import ./examples/nixos-ha/browser/test.nix { hydra = self; };
           nixos-ha-browser-execution = import ./examples/nixos-ha/browser/test.nix {
             hydra = self;
