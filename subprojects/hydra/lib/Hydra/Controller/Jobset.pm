@@ -471,6 +471,8 @@ sub jobset_POST {
         $c->flash->{successMsg} = $outcome->{replayed}
             ? "This request was already registered as run $run."
             : "Evaluation request registered as run $run.";
+        # Catalyst expires unchanged flash values when two replays precede the GET.
+        $c->keep_flash('successMsg') if $outcome->{replayed};
     } else {
         $c->flash->{successMsg} = $outcome->{reused}
             ? "Request joined run $run."

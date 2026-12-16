@@ -99,6 +99,30 @@ my $other = request(GET "$url/run/457/9", Cookie => $restart->header('Set-Cookie
 is($other->code, 200, 'same run number in another epoch remains readable');
 unlike($other->decoded_content, qr/registered as run 9/, 'confirmation requires the exact child');
 unlike(request(GET "$url/run/123/7")->decoded_content, qr/Restart of/, 'ordinary run has no parent');
+
+# A caller can repeat a committed request before following the first redirect.
+my ($trigger) = $html =~ /name="triggerId"\s+value="([0-9a-f-]{36})"/;
+ok($trigger, 'ordinary trigger token');
+$receipt = {accepted => $yes, durable => $yes, replayed => $yes, runId => 7};
+my $session;
+for (1 .. 2) {
+    my $response = request(POST $url, Referer => $url, ($session ? (Cookie => $session) : ()),
+        Content => [triggerId => $trigger]);
+    is($response->code, 303, 'replay redirects');
+    is($response->header('Location'), $url, 'same jobset');
+    is_deeply(shift @writes, ['/api/v1/jobsets/Version%25201/ci/trigger',
+        {force => $no, triggerId => $trigger}], 'same trigger bytes');
+    $session //= (split /;/, $response->header('Set-Cookie'))[0];
+}
+ok($session, 'use the same browser session');
+my $notice = qr/This request was already registered as run 7\./;
+my $page = request(GET $url, Cookie => $session);
+is($page->code, 200, 'redirected jobset readable');
+like($page->decoded_content, $notice, 'confirmation survives a second replay');
+my $refresh = request(GET $url, Cookie => $session);
+is($refresh->code, 200, 'refreshed jobset readable');
+unlike($refresh->decoded_content, $notice, 'confirmation is shown only once');
+
 $receipt = {code => 'trigger_conflict'};
 is(request(POST $url, Referer => $url, Content => $form)->code, 409, 'no alternative');
 is(scalar @writes, 1, 'no retries after refusal');
