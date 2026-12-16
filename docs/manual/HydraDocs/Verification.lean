@@ -558,6 +558,12 @@ nix build -L --no-link .#hydraJobs.nixosTests.kubernetes-concurrent-gateways.x86
 nix build -L --no-link .#hydraJobs.nixosTests.kubernetes-concurrent-gateways-writer-loss.x86_64-linux
 ```
 
+The six-guest Patroni registry test passed at `3bd9c0df` on x86-64 Linux in 202.25 s. Both standbys had applied the committed registration before the driver powered off the writer. Patroni promoted the synchronous standby. The caller recovered the exact receipt at the original RPC address after losing the reply. In this run 31.78 s elapsed from the start of the crash to the end of the replay and conflict checks. A second host registered a fresh trigger. The former writer rejoined read-only with both rows. This covers one registry authority under power loss. Fencing a partitioned writer and protecting the other authorities remain open.
+
+```
+nix build -L --no-link .#checks.x86_64-linux.nixos-ha-patroni
+```
+
 The {ref "bare-metal-nixos-ha"}[routed bare-metal fixtures] passed at `5bd69b60` on x86-64 Linux. The independent builder and evaluator tests took 127.5 s and 130.4 s respectively. Each uses eleven guests, with at most seven running at once. After settled host loss the unaffected role stays live and the original browser address recovers the saved receipts and admits fresh work. The builder test also keeps a detached execution charged across a listener restart.
 
 ```
