@@ -796,6 +796,18 @@ The final recursive query and the original binding describe the same artifacts a
 The caller must still identify the physical destination and establish the current dispatch and generation. The authority must bind each operation to an immutable dispatch. Changing only its descriptor leaves the checked key unchanged. A successful read grants no permission to release and provides no interval guarantee. Protect each admitted use through its lifetime.
 :::
 
+:::theorem "retained-family-capture" (parent := "retained-publication-implementation") (uses := "retained-selection-transfer, nix-store-replay, artifact-publication") (lean := "Hydra.Store.Retention.FamilyMember, Hydra.Store.Retention.FamilyMember.colocated, Hydra.Store.Retention.FamilySource, Hydra.Store.Retention.Registry.retainFamily, Hydra.Store.PublicationRefinement.Joint.FamilyCheck, Hydra.Store.PublicationRefinement.Joint.retainFamily_read, Hydra.Store.PublicationRefinement.Joint.retainFamily_direct")
+For an ordered, nonempty list of singleton outputs, supply each receiving registry, handle and expected artifact. The registries may have different destination labels. They must agree on the directory, Nix tools, store selector and logical store directory. One directory lock covers inspection, joint capture and installation of independent roots under a separate key.
+
+Installation or repair calls the selection check on the exact member handles in order. It requires live registrations and compatible closures. The family records the ordered canonical references separately from ordinary attachments. A retry can instead use the same family binding if all its own roots remain registered. This path verifies the joint closure again and can succeed after all members retire. Ordinary preparation cannot take over the key and ordinary resume cannot repair a family.
+
+Both paths return the requested roots in order and supply a verified read at the family registry. Authenticate the name order and its complete coverage, match the artifacts to that order, and interpret verification and the final query at one observation. Direct publication there holds iff one allowed realization supplies all the outputs together.
+
+Deploy cooperating writers that understand family records. Preserve their bindings, store identity, locks and registrations across recovery. The caller must still authenticate the input handles, determine when to release each hold and protect later uses. This local operation does not establish that a remote page performed a joint capture.
+:::
+
+In `StoreRetention.lean` two outputs share one dependency and neither reaches the other. Retiring one prevents a new family even while the existing family protects both paths. After both retire and Nix collects garbage, the existing family verifies again. Removing one family link while another pin keeps its target live prevents recovery. Changing the supplied order, directory or handle also prevents reuse.
+
 :::theorem "retained-reference-change" (parent := "retained-publication-implementation") (uses := "retained-selection-transfer") (lean := "Hydra.Store.PublicationRefinement.Joint.changed_reference")
 If a dependency row in the first recursive query adds or omits a direct reference relative to the expected table, capture from that same initial state cannot succeed. This comparison also applies outside the selected roots.
 

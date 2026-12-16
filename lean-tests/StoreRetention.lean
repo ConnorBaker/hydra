@@ -301,6 +301,74 @@ esac
   IO.FS.writeFile (directory / "current") doc.compress
   discard check
 
+-- The two receiving labels identify different sources on one physical store.
+-- Neither output reaches its sibling. Both reach the same dependency.
+private def family (nix nixStore directory : System.FilePath) (registry : Registry)
+    (release : ReleaseAuthority) : IO Unit := do
+  let member := fun (name : String) => do
+    let (owner, retire) ← openLocal nix registry.client (pins directory)
+      ("received:" ++ name) registry.storeDir
+    let expression := "let leaf = builtins.toFile \"shared-leaf\" \"shared\"; in builtins.toFile \"" ++
+      name ++ "\" leaf"
+    let path ← artifact nix directory expression
+    let (root, receipt) ← captureAt nix owner.client ⟨owner.destination, name, owner.storeDir⟩ path
+    let pin ← owner.ensure name receipt
+    return (FamilyMember.mk owner pin.handle root, retire, receipt)
+  let (a, endA, left) ← member "family-left"
+  let (b, endB, right) ← member "family-right"
+  let some #[leaf] := left.table[a.root.path]?.map (·.references) |
+    throw (IO.userError "missing shared leaf")
+  require (right.table[b.root.path]?.map (·.references) == some #[leaf] &&
+    left.table[b.root.path]?.isNone && right.table[a.root.path]?.isNone)
+    "the two outputs should protect independent roots"
+  let members := #[a, b]
+  let key := "both"
+  require (← registry.retainFamily key #[] "empty").isNone "an empty family was retained"
+  let some (group, .members) ← registry.retainFamily key members "join" |
+    throw (IO.userError "missing family handoff")
+  require (group.observation.roots == #[a.root, b.root] && group.original.size == 3 &&
+    group.original[leaf]? == left.table[leaf]?) "joint capture changed root order or closure"
+  require ((← registry.retainFamily key members.reverse "reordered").isNone &&
+    (← registry.retainFamily key #[a] "omitted").isNone) "retry rebound the family"
+  let (crossed, _) ← openLocal nix registry.client (directory / "elsewhere")
+    b.registry.destination registry.storeDir
+  require (← registry.retainFamily key #[a, {b with registry := crossed}] "crossed").isNone
+    "a different directory reused the family"
+  let duplicate ← b.registry.ensure "duplicate-right" right
+  require (← registry.retainFamily key #[a, {b with handle := duplicate.handle}] "substituted").isNone
+    "a different source handle reused the family"
+  require (← endB.release duplicate.handle) "duplicate did not retire"
+  require (← endB.release b.handle) "right member did not retire"
+  let _ ← checked nixStore directory #["--gc"]
+  require ((← registry.retainFamily "late" members "late").isNone &&
+    (← registry.lookupReference "late").isNone)
+    "a missing sibling created a family despite the absent registration"
+  let .retained _ ← a.registry.observe a.handle "unaffected" |
+    throw (IO.userError "failed family installation disturbed its live sibling")
+  require (← endA.release a.handle) "left member did not retire"
+  let _ ← checked nixStore directory #["--gc"]
+  let (reopened, _) ← openLocal nix registry.client (pins directory) registry.destination registry.storeDir
+  let some (current, .existing) ← reopened.retainFamily key members "after-collection" |
+    throw (IO.userError "independent family did not survive collection")
+  require (current.handle.reference == group.handle.reference &&
+    current.observation.scope.observation == "after-collection" &&
+    sameMetadata current.observation.table group.original) "lost the family identity or fresh read"
+  -- Preserve the bytes while removing exactly one registration from the family.
+  let backup ← b.registry.ensure "backup-right" right
+  IO.FS.removeFile (pins directory / "both.root-1")
+  require (← reopened.retainFamily key members "gap").isNone
+    "a live path replaced missing family protection"
+  rejects (reopened.resumeReference current.handle.reference "gap") "ordinary retry repaired a family"
+  rejects (reopened.ensure key current.observation) "ordinary ensure repaired a family"
+  let .pending ← reopened.observe current.handle "still-missing" |
+    throw (IO.userError "a refused retry changed the family")
+  require ((← endB.release backup.handle) && (← release.release group.handle)) "family did not retire"
+  let _ ← checked nixStore directory #["--gc"]
+  let gone ← checked nixStore directory #["--check-validity", "--print-invalid", "--",
+    a.root.path, b.root.path, leaf]
+  require (#[a.root.path, b.root.path, leaf].all (gone.splitOn "\n").contains)
+    "private collection did not remove the released family"
+
 private def recover (nix nixStore bash : System.FilePath) (directory : System.FilePath) : IO Unit := do
   let path ← IO.FS.readFile (directory / "root")
   let reference ← IO.FS.readBinFile (directory / "reference")
@@ -320,6 +388,7 @@ private def recover (nix nixStore bash : System.FilePath) (directory : System.Fi
   missingAtRename bash directory registry got
   publication directory registry authority got
   joint nix directory registry authority got
+  family nix nixStore directory registry authority
   let unrelated ← artifact nix directory "builtins.toFile \"unrelated-retention-fixture\" \"no root\""
   rejects (registry.ensure operation (← evidence nix directory unrelated "conflict"))
     "a retry rebound the operation to a different closure"

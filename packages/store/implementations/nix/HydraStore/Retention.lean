@@ -50,11 +50,13 @@ public structure Handle where
   private identity : String
   deriving DecidableEq
 
+private def Handle.canonical (handle : Handle) : String :=
+  (Json.mkObj [("key", toJson handle.key), ("destination", toJson handle.destination),
+    ("directory", toJson handle.directory), ("identity", toJson handle.identity)]).compress
+
 /-- A stable reference for persisted completion evidence. Possession of
 these bytes does not confer authority to release the root. -/
-public def Handle.reference (handle : Handle) : ByteArray :=
-  (Json.mkObj [("key", toJson handle.key), ("destination", toJson handle.destination),
-    ("directory", toJson handle.directory), ("identity", toJson handle.identity)]).compress.toUTF8
+public def Handle.reference (handle : Handle) : ByteArray := handle.canonical.toUTF8
 
 /-- Decode a historical reference. A registry checks the decoded destination
 and directory again before looking up the key. -/
@@ -134,6 +136,8 @@ private structure Binding where
   /-- Optional opaque evidence, fixed with the closure under the same lock.
   Existing bindings have no such field. -/
   attachment? : Option String
+  /-- Only the family operation records an ordered list of source handles. -/
+  family? : Option (Array String)
   deriving FromJson, ToJson, DecidableEq
 
 private def Binding.handle (binding : Binding) : Handle :=
@@ -328,6 +332,27 @@ private def finish (registry : Registry) (handle : Handle) (binding : Binding)
     throw (IO.userError "Nix did not report every required indirect GC root")
   receipt handle binding observed
 
+-- The caller already holds the directory lock.
+private def prepareLocked (registry : Registry) (key : String)
+    (binding : Binding) (table : Table) (observation : String)
+    (keep : Binding → PublicationEvidence.Receipt → IO α) : IO α := do
+  let existing ← readBinding registry key
+  unless existing.all (fun previous =>
+      previous == { binding with identity := previous.identity, entries := previous.entries } &&
+        sameObservation previous.table table) do
+    throw (IO.userError "retention key conflicts with a different closure")
+  if ← released registry key then throw (IO.userError "retention key has been released")
+  -- A retry may present the same reference sets in a different order.
+  -- Capture against the original record so its receipt stays byte-for-byte stable.
+  let before ← capture registry (existing.getD binding) observation
+  let durable ← match existing with
+    | some previous => pure previous
+    | none => do
+      let pending := { binding with identity := ← freshIdentity }
+      writeRecord (registry.bindingPath key) (toJson pending).compress
+      pure pending
+  keep durable before
+
 private def prepareBinding (registry : Registry) (key : String)
     (evidence : PublicationEvidence.Receipt) (attachment : Option String)
     (keep : Binding → PublicationEvidence.Receipt → IO α) :
@@ -337,24 +362,9 @@ private def prepareBinding (registry : Registry) (key : String)
       evidence.scope.storeDir == registry.storeDir && evidence.selector == registry.client.store do
     throw (IO.userError "publication evidence is for a different retention destination")
   let binding : Binding := ⟨key, registry.destination, registry.directory.toString,
-    registry.client.store, registry.storeDir.toString, "", evidence.roots.map Artifact.path, rows evidence.table, attachment⟩
-  registry.withLock do
-    let existing ← readBinding registry key
-    unless existing.all (fun previous =>
-        previous == { binding with identity := previous.identity, entries := previous.entries } &&
-          sameObservation previous.table evidence.table) do
-      throw (IO.userError "retention key conflicts with a different closure")
-    if ← released registry key then throw (IO.userError "retention key has been released")
-    -- A retry may present the same reference sets in a different order.
-    -- Capture against the original record so its receipt stays byte-for-byte stable.
-    let before ← capture registry (existing.getD binding) evidence.scope.observation
-    let durable ← match existing with
-      | some previous => pure previous
-      | none => do
-        let pending := { binding with identity := ← freshIdentity }
-        writeRecord (registry.bindingPath key) (toJson pending).compress
-        pure pending
-    keep durable before
+    registry.client.store, registry.storeDir.toString, "", evidence.roots.map Artifact.path,
+    rows evidence.table, attachment, none⟩
+  registry.withLock (prepareLocked registry key binding evidence.table evidence.scope.observation keep)
 
 /-- Record the exact immutable binding for a verified closure without
 installing roots. A separate authority may register this reference before
@@ -401,12 +411,12 @@ public def Registry.observe (registry : Registry) (handle : Handle) (observation
     return .retained (← receipt handle binding (← capture registry binding observation))
 
 -- Called inside the same registry lock as the receiving capture.
-private def selectedBindings (registry : Registry) (handles : Array Handle) :
+private def selectedBindings (handles : Array (Registry × Handle)) :
     IO (Option (Array Artifact × Array (Option String) × Table)) := do
   let mut roots := #[]
   let mut attachments := #[]
   let mut expected : Table := {}
-  for handle in handles do
+  for (registry, handle) in handles do
     registry.checkHandle handle
     let some binding ← readForHandle registry handle | return none
     if ← released registry handle.key then return none
@@ -421,6 +431,76 @@ private def selectedBindings (registry : Registry) (handles : Array Handle) :
     attachments := attachments.push binding.attachment?
   return some (roots, attachments, expected)
 
+/-- An independently retained output and the exact receiving authority
+for that handle. The caller supplies the requested order and membership. -/
+public structure FamilyMember where
+  /-- The original destination, which may differ for each output. -/
+  registry : Registry
+  /-- The canonical local receiving handle. -/
+  handle : Handle
+  /-- The selected artifact including its NAR identity. -/
+  root : Artifact
+
+/-- Evidence used by a successful family operation. -/
+public inductive FamilySource where
+  /-- The selected bindings protected installation or repair. -/
+  | members
+  /-- The family already had every indirect root registered. -/
+  | existing
+
+/-- Require the same lock path, store configuration and executables.
+Their physical identity and stability remain deployment obligations. -/
+public def FamilyMember.colocated (member : FamilyMember) (registry : Registry) : Bool :=
+  member.registry.directory == registry.directory &&
+  member.registry.storeDir == registry.storeDir &&
+  member.registry.client.store == registry.client.store &&
+  member.registry.client.executable == registry.client.executable &&
+  member.registry.nix == registry.nix &&
+  member.handle.destination == member.registry.destination &&
+  member.handle.directory == registry.directory.toString
+
+private def sources (members : Array FamilyMember) :=
+  members.map fun m => m.handle.canonical
+
+private def installFamily (registry : Registry) (key : String)
+    (members : Array FamilyMember) (tag : String) : IO (Option (Retained × FamilySource)) := do
+  let some (roots, _, table) ← selectedBindings (members.map fun m => (m.registry, m.handle))
+    | return none
+  unless roots = members.map (·.root) do return none
+  let binding : Binding := ⟨key, registry.destination, registry.directory.toString,
+    registry.client.store, registry.storeDir.toString, "", roots.map Artifact.path, rows table,
+    none, some (sources members)⟩
+  let retained ← prepareLocked registry key binding table tag fun durable before =>
+    finish registry durable.handle durable before
+  return some (retained, .members)
+
+private def familyLocked (registry : Registry) (key : String)
+    (members : Array FamilyMember) (tag : String) : IO (Option (Retained × FamilySource)) := do
+  if ← released registry key then return none
+  if let some old ← readBinding registry key then
+    unless old.family? == some (sources members) do return none
+    unless (← old.roots) = members.map (·.root) do return none
+    if ← rootsRegistered registry old then
+      let current ← capture registry old tag
+      return some (← receipt old.handle old current, .existing)
+  installFamily registry key members tag
+
+/-- Retain a nonempty selection of colocated singleton bindings under
+one independent key. Hold the shared directory lock from inspection
+through capture and registration. A lost reply can be retried with
+the same ordered handles. After a member retires, only an independently
+registered and reverified family can supply a result. -/
+public def Registry.retainFamily (registry : Registry) (key : String)
+    (members : Array FamilyMember) (tag : String) : IO (Option (Retained × FamilySource)) := do
+  requireKey key
+  if members.isEmpty then return none
+  unless members.all (·.colocated registry) do return none
+  let some (pin, source) ← registry.withLock (familyLocked registry key members tag) | return none
+  unless pin.handle.key = key ∧ pin.handle.directory = registry.directory.toString ∧
+      pin.handle.destination = registry.destination ∧ pin.observation.roots = members.map (·.root) do
+    throw (IO.userError "retained family differs from its requested selection")
+  return some (pin, source)
+
 /-- Check the single-output bindings in request order under one registry
 lock. Equal roots can belong to different handles. Each closure must be
 complete on its own and agree on shared dependencies. A successful result
@@ -431,7 +511,8 @@ public def Registry.observeSelectedWithAttachments (registry : Registry) (handle
     (observation : String) : IO (Option (PublicationEvidence.Receipt × Array (Option String))) := do
   if handles.isEmpty then return none
   registry.withLock do
-    let some (roots, attachments, expected) ← selectedBindings registry handles | return none
+    let some (roots, attachments, expected) ←
+        selectedBindings (handles.map fun h => (registry, h)) | return none
     let scope : Scope := ⟨registry.destination, observation, registry.storeDir⟩
     return some (← PublicationEvidence.capture registry.nix registry.client scope roots (some expected), attachments)
 
@@ -454,6 +535,7 @@ public def Registry.resumeReference (registry : Registry) (reference : ByteArray
   registry.withLock do
     let some binding ← readForHandle registry handle | return .missing
     if ← released registry handle.key then return .released
+    if binding.family?.isSome then throw (IO.userError "resume a family with its original selection")
     let before ← capture registry binding observation
     unless expectedRoots.all (· == before.roots) do
       throw (IO.userError "the prepared retention roots differ from the expected artifacts")
