@@ -1236,7 +1236,7 @@ The runner prepares durable retention for the exact dispatch before proposing su
 Use {bpref "notification-subscriber-recovery"}[one key per subscriber and event], complete inventory and independent receiver history.
 
 :::definition "notification-reconciliation-runner" (parent := "recoverable-dispatch-implementation") (uses := "notification-contract") (lean := "Hydra.Controller.Notifications.reconcile")
-Hints order the authoritative inventory. The runner journals acknowledgements and exposes uncertainty for reconciliation. Deployment must establish {bpref "notification-backend-refinement"}[persistence and receiver correspondence].
+Hints order the authoritative inventory. The runner journals acknowledgements and exposes uncertainty for reconciliation. The {bpref "notification-backend-refinement"}[adapter proof] assumes protected journal histories and cooperative writers.
 
 The legacy Perl notifier reads its PostgreSQL build and retry records. Ordinary gateways can project build decisions from SQLite or a fixed PostgreSQL registry to the separate inboxes below.
 
@@ -1286,7 +1286,7 @@ A fixed PostgreSQL registry binds one publisher identity to the ordered journal 
 
 Projection also checks the ordinary completion and evaluator policies. It follows the selected intent to its original invocation and reads the exact request generation. Separate reads depend on immutable registrations and terminal decisions in a protected history.
 
-In `BuildNotificationSource.lean`, two publishers have the same first request and assignment. A redirected write fails with both still pending. After an immediate PostgreSQL restart, substituting the other publisher only for a completion read fails too. The second page supplies a cancellation despite a newer trigger. The original pending request later supplies a failure and both decisions reach the inbox. The fixture leaves {bpref "notification-backend-refinement"}[general storage correspondence] open.
+In `BuildNotificationSource.lean`, two publishers have the same first request and assignment. A redirected write fails with both still pending. After an immediate PostgreSQL restart, substituting the other publisher only for a completion read fails too. The second page supplies a cancellation despite a newer trigger. The original pending request later supplies a failure and both decisions reach the inbox. The {bpref "notification-backend-refinement"}[adapter proof] depends on preserving the actual commit history across restart.
 :::
 
 :::theorem "build-decision-acknowledgement" (parent := "recoverable-dispatch-implementation") (uses := "build-decision-notification-projection, notification-inbox-replay, notification-sweep-runtime") (lean := "Hydra.Web.Jobsets.BuildNotifications.Subscription.opened, Hydra.Controller.Notifications.BuildDecisions.acknowledgement_iff, Hydra.Controller.Notifications.BuildDecisions.acknowledged")
