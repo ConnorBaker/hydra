@@ -546,6 +546,31 @@ private def checkBegin : IO Unit := do
         "cleanup requires a matching Begin, even on failure"
     | _ => throw (IO.userError "unexpected upload outcome")
 
+-- The table API accepts a token as an argument. The registered Begin
+-- draws it internally. Force reuse only at the table boundary.
+open Hydra.Scheduler.Grpc.Upload in
+private def checkReallocatedRelease : IO Unit := do
+  let token := String.ofList (List.replicate 64 'b')
+  let policy : Policy := {active := 2, retainedBytes := 1024}
+  let begin := Edit.begin token ⟨"same", #[⟨"cpu", 1, 0⟩], 0⟩ 32
+  let release := Edit.release token
+  let (.ok first, live) := begin.commit policy 0 {} | throw (IO.userError "first allocation failed")
+  let (.error collision, live) := begin.commit policy 1 live
+    | throw (IO.userError "replaced a live handle")
+  let (.ok _, planning) := (Edit.close ⟨token, "0"⟩).commit policy 2 live
+    | throw (IO.userError "first close failed")
+  let (.ok _, done) := (Edit.publish token (.ok #[])).commit policy 3 planning
+    | throw (IO.userError "first publish failed")
+  let (.ok original, gone) := release.commit policy 4 done
+    | throw (IO.userError "first Release failed")
+  let (.ok second, reused) := begin.commit policy 5 gone
+    | throw (IO.userError "reallocation failed")
+  let (.ok retry, erased) := release.commit policy 6 reused
+    | throw (IO.userError "delayed Release failed")
+  expect (collision.code == .internal && !gone.contains token && reused.contains token &&
+    !erased.contains token && first.encode == second.encode && original.encode == retry.encode)
+    "a delayed Release must erase the new allocation with the same acknowledgement"
+
 private def fixtureSnapshot : Snapshot :=
   let machine := String.ofList (List.replicate (48 * 1024) 'w')
   ⟨"complete-placement", #[⟨"shared slots", 8, 0⟩],
@@ -690,6 +715,13 @@ private def check (lost : IO.Ref (Option ByteArray)) (other address : SocketAddr
     Hydra.Scheduler.Grpc.Upload.service
   refused peer "Finish" (close "8").encode .notFound
   refused peer "Read" (close "0").encode .notFound
+  -- Identical input at an independent registration has its own handle.
+  let secondOwner ← call peer "Begin" begin.encode UploadAck.decode
+  expect (secondOwner.upload_id != token) "expected independent draws for the two registrations"
+  let .ok () ← Hydra.Scheduler.Grpc.Upload.Client.sendPages peer .default secondOwner.upload_id snapshot
+    | throw (IO.userError "second registration did not receive the same snapshot")
+  let cleanup := UploadId.encode ⟨token⟩
+  refused peer "Release" cleanup .notFound
   let replayed ← call rpc "Finish" (close "8").encode (fun bytes => .ok bytes)
   expect (replayed == original) "the same listener changed the retained Finish"
   let done ← IO.ofExcept (UploadAck.decode replayed)
@@ -718,7 +750,10 @@ private def check (lost : IO.Ref (Option ByteArray)) (other address : SocketAddr
   let tail ← IO.ofExcept (Hydra.Scheduler.Grpc.decodeSelectionBatch snapshot page.selected)
   let reference ← IO.ofExcept (snapshot.plan)
   expect (decide (head ++ tail = reference.selected)) "positional response changed the full plan"
-  discard <| call rpc "Release" (UploadId.encode ⟨token⟩) UploadAck.decode
+  discard <| call rpc "Release" cleanup UploadAck.decode
+  refused rpc "Release" cleanup .notFound
+  refused peer "Release" cleanup .notFound
+  discard <| call peer "Release" (UploadId.encode ⟨secondOwner.upload_id⟩) UploadAck.decode
   refused rpc "Read" (close "0").encode .notFound
   refused rpc "Finish" (close "8").encode .notFound
 
@@ -1176,6 +1211,7 @@ def main : IO Unit := do
   checkBegin
   checkResults
   checkLifetime
+  checkReallocatedRelease
   checkLargePlan
   checkReconnect
   checkRetryRoute false
