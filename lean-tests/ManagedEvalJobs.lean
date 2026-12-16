@@ -322,11 +322,18 @@ private def checkMarker (root : System.FilePath) (worker sqlite manager job ctl 
     expect ((← dest.readDir).isEmpty && (← IO.FS.readFile (root / "queries")) ==
       (if label == "replaced" then "called\n" else "")) s!"marker reuse at {label}"
 
+private inductive Mode where
+  | joined | unconfirmed | retired | consumed
+  deriving BEq
+
 open Hydra.Completion Hydra.Controller.RemoteEvaluationWork in
--- Hold the manager reply after the helper has published its exit receipt.
--- Both outcomes retain the same kind of post-spawn sample.
+-- Delay submission across retirement or consume begin before an uncertain
+-- spawn. For launched commands, withhold the manager reply after exit.
 private def checkMeteredGrant (dir : System.FilePath) (worker sqlite manager job ctl : String)
-    (joined : Bool) : IO Unit := do
+    (mode : Mode) : IO Unit := do
+  let joined := mode == .joined
+  let delayed := mode == .retired || mode == .consumed
+  let manager := if delayed then (dir / "absent-manager").toString else manager
   let samples := dir / "samples"
   IO.FS.createDirAll samples
   IO.FS.writeFile (dir / "status-code") (if joined then "0" else "7")
@@ -340,11 +347,14 @@ private def checkMeteredGrant (dir : System.FilePath) (worker sqlite manager job
   let start := owner.start none (some id) (some meter)
   let service ← Profiles.openService handle.store job #[profile] (managedIets := some start)
   let ledger ← ResourceReservedSQLite.openStore sqlite (dir / "ledger.sqlite") "meter" #[⟨"cpu", 2⟩]
-  let grant := fun (number : UInt64) (expected : Option Nat) => do
+  let prepare := fun (number : UInt64) (expected : Option Nat) => do
     let work ← IO.ofExcept (Descriptor.create ⟨72, number⟩ id.val profile.key (profile.binding job)
       ⟨Array.replicate 32 number.toUInt8⟩ (requiresAuthority := true))
     let charged ← IO.ofExcept (ResourceReservation.Binding.encode ⟨work.encode, #[⟨"cpu", 1⟩]⟩)
     let call : GrantCall := ⟨⟨72, 0⟩, number, ⟨17, expected, charged⟩⟩
+    return (call, work)
+  let grant := fun (number : UInt64) (expected : Option Nat) => do
+    let (call, work) ← prepare number expected
     ledger.authority.reserve call.key
     let .grant (.recorded (.granted n)) ← ledger.authority.grant call.key call.operation call.request
       | throw (IO.userError "metered grant failed")
@@ -361,16 +371,63 @@ private def checkMeteredGrant (dir : System.FilePath) (worker sqlite manager job
       (SQLiteJournal.readBounded sqlite owner.database (some id)) (some id)
     let server := Grpc.Start.register pages service (some (id, handle.prelaunch))
     let peer ← IO.asTask (prio := .dedicated) do
-      for _ in [:3] do
+      let calls := if mode == .retired then 4 else if delayed then 2 else 3
+      for _ in [:calls] do
         let socket ← listener.accept.block
         try
           (H2.serveTransportAsync (H2.tcpTransportAsync socket) (Grpc.Start.handlerFor server)).block
         finally
           socket.close
-    let .ok .admitted ← NamedCapacity.begin ledger endpoint call
-      | throw (IO.userError "metered Start failed")
+    let submitted ← NamedCapacity.begin ledger endpoint call
     let (next, _) ← grant 10 (some 0)
+    let (third, _) ← prepare 11 (some 1)
+    let .reservationRefused ← ledger.authority.grant third.key third.operation third.request
+      | throw (IO.userError "overlap exceeded the two available slots")
+    let #[load] ← ledger.capacity | throw (IO.userError "missing capacity")
+    expect (load.limit == 2 && load.held == 2 &&
+      (← ledger.authority.lookupGrantReceipt third.key third.operation third.request).isNone)
+      "capacity refusal displaced an assignment or left a grant receipt"
     let settle := NamedCapacity.settleSuperseded executionDecoder ledger endpoint call 0 (·.quiescent true)
+    if delayed then
+      let .error (.start _) := submitted | throw (IO.userError "absent manager acknowledged Start")
+      let #[file] := (← dir.readDir).filter (·.fileName.endsWith ".capture.json")
+        | throw (IO.userError "no delayed capture")
+      let saved ← IO.ofExcept (Json.parse (← IO.FS.readFile file.path))
+      let nonce ← IO.ofExcept (saved.getObjValAs? String "nonce")
+      let request : Prelaunch.Request :=
+        ⟨work.attempt, work.profile, work.profileBinding.toUTF8, work.operation⟩
+      expect ((← ledger.authority.held).size == 2) "uncertain Start lost a charge"
+      if mode == .retired then
+        let .ok (.settled evidence .stale true) ← settle
+          | throw (IO.userError "unused superseded grant did not retire")
+        expect (evidence.descriptor == work && evidence.assignment == 0 &&
+          evidence.terminal.reportCount == 0 && evidence.terminal.outcome == Prelaunch.outcome &&
+          evidence.joined.isNone) "wrong retirement evidence"
+        let reopened ← SQLiteJournal.openProtected sqlite owner.database id
+        let .replayed ← Prelaunch.apply reopened.prelaunch request | throw (IO.userError "lost retirement")
+        let (_, .ok .existing) ← ManagedIets.Detached.execute file.path.toString
+          | throw (IO.userError "delayed handoff reacquired launch permission")
+        IO.FS.removeFile (dir / s!"{nonce}.begin.json")
+        IO.FS.writeFile file.path (saved.setObjVal! "operation" (toJson (Array.replicate 32 8))).compress
+        let (_, .error .beginConflict) ← ManagedIets.Detached.execute file.path.toString
+          | throw (IO.userError "changed token acquired launch permission")
+        let .page page ← reopened.store.reader.readPage work.attempt 0 1
+          | throw (IO.userError "missing protected record")
+        expect (page.source == work.source && page.reports.isEmpty &&
+          page.terminal.map (·.outcome) == some Prelaunch.encodedOutcome &&
+          !(← dir.readDir).any (·.fileName.endsWith ".command.json")) "retired producer ran"
+      else
+        let (_, .ok (.unsealed 0 (.error (.processFailed _)))) ← ManagedIets.Detached.execute file.path.toString
+          | throw (IO.userError "expected uncertain command submission after begin")
+        let .ok .open ← settle | throw (IO.userError "unsealed attempt was released")
+        let .occupied ← Prelaunch.apply handle.prelaunch request | throw (IO.userError "retired a consumed grant")
+      let .replayed ← start work.attempt profile job work.operation | throw (IO.userError "restart lost binding")
+      let held ← ledger.authority.held
+      expect (held.contains (call.key, 1) && held.contains (call.key, 0) == (mode == .consumed))
+        "settlement changed the wrong hold"
+      IO.ofExcept (← IO.wait peer)
+      return
+    let .ok .admitted := submitted | throw (IO.userError "metered Start failed")
     let deadline := (← IO.monoMsNow) + 15000
     while !(← (dir / "exited").pathExists) do
       if (← IO.monoMsNow) ≥ deadline then throw (IO.userError "missing metered exit")
@@ -378,17 +435,23 @@ private def checkMeteredGrant (dir : System.FilePath) (worker sqlite manager job
     let #[file] := (← samples.readDir).filter (·.fileName.endsWith ".json")
       | throw (IO.userError "missing metered recording")
     let nonce := (file.fileName.dropEnd 5).toString
-    let some (invocation, _) := ManagedIets.Telemetry.readMarker ⟨id.val, work.attempt, nonce⟩
-        (← IO.FS.readFile (dir / s!"{nonce}.started.json"))
+    let wire ← IO.FS.readFile (dir / s!"{nonce}.started.json")
+    let execution : Usage.Execution := ⟨id.val, work.attempt, nonce⟩
+    let some (invocation, started) := ManagedIets.Telemetry.readMarker execution wire
       | throw (IO.userError "wrong producer marker")
     let raw ← IO.ofExcept (Json.parse (← IO.FS.readFile file.path))
-    let record : Hydra.Usage.PhaseRecording.Recording ← IO.ofExcept (fromJson? raw)
     let unit := ManagedIets.commandUnit nonce
+    let target : PhaseTelemetry.Target := ⟨execution, invocation, meter.worker, meter.workKey,
+      ⟨"linux-cgroup-v2", unit, .resourceGroup, some .charged⟩, started⟩
+    let some (record, [_, _]) := ManagedIets.Telemetry.checked target wire raw
+      | throw (IO.userError "metered command recording does not replay")
     let claim : ManagedIets.ExitClaim := ⟨work.attempt, work.source, .nixEvalJobs, job, #[], samples.toString, dir, nonce⟩
     expect (record.reference == .postSpawn && record.profile.kind == .evaluation && record.profile.points.size == 1 &&
       record.profile.execution == ⟨id.val, "72/9", nonce⟩ && record.profile.citation.build == invocation &&
       (← IO.ofExcept (raw.getObjValAs? String "unit")) == unit && (← claim.observe 0) == 0)
       "metered command identity changed"
+    expect ((← claim.completion 0 7) == (0, none) && (← claim.completion 0 0) == (0, some unit))
+      "logical command exit was confused with manager confirmation"
     let .ok .open ← settle | throw (IO.userError "command exit supplied a premature seal")
     expect ((← ledger.authority.held).size == 2) "sampling released a hold"
     IO.FS.writeFile (dir / "release") ""
@@ -434,8 +497,9 @@ private def fixture (worker sqlite bash chmod nix nixStore system : String)
   let meter ← script "metered" (prelude ++ meteredManager)
   let sampling ← script "waitForSample" (prelude ++ meteredJob)
   let ctl ← script "show" showUnit
-  for mode in ["joined", "unconfirmed"] do
-    checkMeteredGrant (root / mode) worker sqlite meter sampling ctl (mode == "joined")
+  for (label, mode) in [("joined", Mode.joined), ("unconfirmed", .unconfirmed),
+      ("retired", .retired), ("consumed", .consumed)] do
+    checkMeteredGrant (root / label) worker sqlite meter sampling ctl mode
   checkMarker root worker sqlite meter sampling ctl
   let job ← script "oneJob" oneJob
   checkReceipts root worker sqlite (← script "wrapper" wrapper) job

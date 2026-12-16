@@ -77,7 +77,7 @@ public def settleSuperseded (decode : ExecutionDecoder) (store : Store)
   let successor ← match interpret winner.descriptor with
     | .ok decoded => pure decoded
     | .error message => return .error (.invalidDescriptor message)
-  if successor.authority == descriptor.authority && successor.attempt == descriptor.attempt then
+  if successor.authority = descriptor.authority ∧ successor.attempt = descriptor.attempt then
     return .error .sharedAttempt
   let request : Prelaunch.Request :=
     ⟨descriptor.attempt, descriptor.profile, descriptor.profileBinding.toUTF8, descriptor.operation⟩

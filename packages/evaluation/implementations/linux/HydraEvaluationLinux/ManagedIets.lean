@@ -116,6 +116,13 @@ private def Command.observe (command : Command) (reports : Nat) : IO UInt32 := d
     throw (IO.userError "invalid managed evaluator command receipt")
   return record.exitCode.toUInt32
 
+-- The command's own exit controls its logical outcome. The manager's
+-- status controls whether the local execution boundary reports a join.
+private def Command.completion (command : Command) (reports : Nat) (manager : UInt32) :
+    IO (UInt32 × Option String) := do
+  let code ← command.observe reports
+  return (code, if manager == 0 then some command.unit else none)
+
 private def Configuration.launch (config : Configuration) (command : Command)
     (telemetry : Option Telemetry.Attachment) : IO.Process.SpawnArgs :=
   let observation := telemetry.elim #[] fun attachment => #[
@@ -170,8 +177,8 @@ private def Configuration.run (config : Configuration) (provider : Provider) (at
     observer.set (some (← IO.asTask (prio := .dedicated)
       (Telemetry.observe attachment config.directory attempt command.nonce)))
   let pending ← Iets.runCommand (config.launch command telemetry) (fun code => do
-    let observed ← command.observe (← reports.get)
-    if code == 0 then joined.set (some command.unit)
+    let (observed, completed) ← command.completion (← reports.get) code
+    joined.set completed
     return observed) fun report line => do
       emit (report, line)
       reports.modify (· + 1)

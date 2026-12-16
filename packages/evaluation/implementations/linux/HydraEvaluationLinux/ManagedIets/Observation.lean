@@ -3,6 +3,7 @@ module
 public import HydraEvaluationLinux.ManagedIets
 import all HydraEvaluationLinux.ManagedIets
 import all HydraEvaluation.ManagedIets.Descriptor
+import all HydraEvaluation.PhaseTelemetry
 import HydraFoundation.EST
 import all Init.System.ST
 import all Init.System.IO
@@ -186,6 +187,49 @@ public theorem attributed {c d : ExitClaim} {s t u v : Token} {reports code}
   cases read
   obtain ⟨same, rfl, rfl⟩ := (codec n z run).unique accepted
   exact ⟨same, run⟩
+
+/-- The supervisor's actual exit check, including the manager status. -/
+public def completion (c : ExitClaim) (reports : Nat) (manager : UInt32) : IO (UInt32 × Option String) :=
+  c.command.completion reports manager
+
+/-- Only the manager's successful return can add the unit to a checked
+command outcome. Even a positive reply needs a trusted execution boundary
+to establish what physical activity the manager waited for. -/
+public theorem completed {c d : ExitClaim} {s t u v : Token} {reports code manager unit}
+    (input : c.Supplied s) (done : execute c.handoff s = .ok () t)
+    (delivery : ∀ n z, c.Issued n z s t →
+      IO.FS.readFile (d.directory / s!"{d.nonce}.exit.json") u = .ok (c.payload n z) v)
+    (codec : ∀ n z, c.Issued n z s t → c.Recorded n z (c.payload n z))
+    (seen : d.completion reports manager u = .ok (code, unit) v) :
+    c = d ∧ c.Issued reports code s t ∧
+      unit = if manager == 0 then some (commandUnit c.nonce) else none := by
+  unfold completion Command.completion at seen
+  obtain ⟨observed, _, checked, result⟩ := Hydra.EST.bind_ok.mp seen
+  cases result
+  obtain ⟨rfl, issuedCommand⟩ := attributed input done delivery codec checked
+  exact ⟨rfl, issuedCommand, rfl⟩
+
+/-- An independently checked recording of this command identifies the
+same unit as the successful completion callback. Sampling is optional and
+does not authorize settlement. -/
+public theorem measured {c : ExitClaim} {reports code unit u v}
+    {target : PhaseTelemetry.Target} {wire envelope recording readings}
+    (identity : target.execution.id = c.nonce)
+    (attempt : target.execution.attempt = c.attempt)
+    (seen : c.completion reports 0 u = .ok (code, unit) v)
+    (sample : Telemetry.checked target wire envelope = some (recording, readings)) :
+    ∃ name, unit = some name ∧ (envelope.getObjValAs? String "unit").toOption = some name ∧
+      recording.profile.execution.authority = target.execution.authority ∧
+      recording.profile.execution.attempt = s!"{c.attempt.invocation}/{c.attempt.number}" ∧
+      recording.profile.execution.occurrence = c.nonce := by
+  unfold completion Command.completion at seen
+  obtain ⟨_, _, _, result⟩ := Hydra.EST.bind_ok.mp seen
+  cases result
+  obtain ⟨_, name, _, accepted⟩ := Telemetry.checked_binding sample
+  have source := (PhaseTelemetry.Target.identity accepted).1
+  rw [identity] at name
+  rw [source]
+  exact ⟨commandUnit c.nonce, rfl, name, rfl, by rw [← attempt]; rfl, identity⟩
 
 end ExitClaim
 end Hydra.Evaluator.ManagedIets

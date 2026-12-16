@@ -1094,8 +1094,22 @@ The scheduler’s settlement call waits for quiescence when the page lacks a joi
 
 Pair the calls in order and establish continuity of the grant ledger, journal and manager. The scheduler trusts the journal’s join and does not consult the recording. A fork with the same authority, attempt and source could supply a plausible join for a different unit while the original owner still waits.
 
-:::theorem "managed-evaluator-execution-boundary" (parent := "evaluation-admission-implementation") (uses := "managed-command-settlement, worker-replacement-settlement") (tags := "open-obligation")
-*Open obligation.* Bind reservations to exact producer attempt, permission and process boundary through failure and replacement. Fence delayed Start after retirement. Preserve unused retirement or whole-boundary completion evidence. A successor may release only the original reservation against that evidence. Overlap needs spare capacity and both charges.
+:::theorem "managed-evaluator-completion-receipt" (parent := "evaluation-admission-implementation") (uses := "managed-command-exit-receipt, managed-evaluation-phase-replay") (lean := "Hydra.Evaluator.ManagedIets.ExitClaim.completion, Hydra.Evaluator.ManagedIets.ExitClaim.completed, Hydra.Evaluator.ManagedIets.ExitClaim.measured")
+Assume the protected supervisor read delivers the helper’s exit receipt and decoding preserves that receipt. A successful completion check identifies the same command, child status and count as the helper’s spawn and wait trace. Manager status zero adds that command’s unit. For the same attempt and nonce, an optional checked phase recording names the same unit and execution occurrence. Sampling never authorizes release.
+
+The manager must cover every consuming descendant. A test wrapper can return zero after the helper exits while a descendant with closed output streams is still running. Protect the handoff, use fresh nonces and establish whole-service drain independently.
+:::
+
+:::theorem "managed-evaluator-retirement" (parent := "evaluation-admission-implementation") (uses := "managed-command-settlement, evaluation-replacement-grant, prelaunch-dispatch, evaluation-prelaunch-race") (lean := "Hydra.Controller.RemoteEvaluationWork.NamedCapacity.retirement, Hydra.Controller.RemoteEvaluationWork.NamedCapacity.PairedRetirement, Hydra.Controller.RemoteEvaluationWork.NamedCapacity.retired, Hydra.Controller.RemoteEvaluationWork.NamedCapacity.Sent.pending")
+After protected Start, recheck the exact grant. An open attempt stops settlement at the read, even with fencing enabled. A missing attempt or reserved cancellation marker can lead to retirement. Pair the protected receipt with the actual exchange in one history.
+
+If this path returns a settlement, it observed a later assignment and a different operation while checking the original hold. It checked that the successor uses another authority or attempt. It received a new or replayed exclusion, reread a matching zero-report cancellation without a join, received stale resolution and called release on the original assignment. The release result can be false. Every history preserving the exchange’s winner denies fresh begin even to a delayed request with a changed binding.
+
+In `ManagedEvalJobs.lean` a missing manager leaves a pending capture handoff. A replacement holds a second slot. An attempt to reserve a third is refused without a receipt. Retirement first makes the delayed owner return existing after reopen and a changed token conflict. Only the replacement stays charged. In the opposite order the owner consumes begin before the command submission fails. The journal stays open, retirement sees an occupied attempt and both charges remain.
+:::
+
+:::theorem "managed-evaluator-execution-boundary" (parent := "evaluation-admission-implementation") (uses := "managed-evaluator-completion-receipt, managed-evaluator-retirement, worker-replacement-settlement") (tags := "open-obligation")
+*Open obligation.* Establish continuity of the reservation, protected journal and manager through failure and replacement. Relate each actual grant and handoff to one launch permission, including unused permissions and concurrent Starts. Preserve the winning retirement or the whole-boundary completion evidence and bind it to the exact journal terminal. Verify that settlement removes only the original charge and that overlapping attempts retain both charges within capacity.
 :::
 
 :::definition "shared-shard-evaluator-admission" (parent := "evaluation-admission-implementation") (uses := "shared-gateway-evaluation, web-shard-orchestration") (lean := "Hydra.Web.Jobsets.Sharded.coordinate, Hydra.Web.Jobsets.EvaluationAdmission.Pool.producer, Hydra.Web.Jobsets.EvaluationAdmission.Producer.openJournal")

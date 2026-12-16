@@ -1,6 +1,8 @@
 module
 
 public import HydraAdmission.RemoteEvaluationWork.NamedCapacity
+public import HydraEvaluationLaws.Protocol.EvaluationPrelaunch
+import all HydraEvaluationLaws.Protocol.EvaluationPrelaunch
 public import HydraRegistryLaws.RemoteEvaluationWork.NamedCapacity.StartObservation
 public import HydraAdmission.RemoteEvaluationWork.Quiescence
 public import HydraEvaluation.ManagedIets.Descriptor
@@ -137,5 +139,169 @@ public theorem Sent.command (sent : Sent store route call work assignment answer
       cases store.authority.release call.key assignment z <;> rfl
   · simp only [joined]
     rfl
+
+open Hydra.Protocol.EvaluationPrelaunch
+
+private theorem reserved {result : IetsJournal.TerminalOutcome} (ok : result == Prelaunch.outcome) :
+    result = Prelaunch.outcome := by
+  cases result with
+  | completed => contradiction
+  | commandFailed _ _ => contradiction
+  | prelaunchRejected text =>
+    change (text == "Evaluation cancelled before journal admission") = true at ok
+    rw [beq_iff_eq] at ok
+    subst text
+    rfl
+
+private theorem observed_origin {evidence : Seal} {proof : work.authority = id.val}
+    (observed : observeSeal IetsInventoryProfile.executionDecoder (.bound route proof) call assignment v =
+      .ok (.ok (some evidence)) w) :
+    evidence.call = call ∧ evidence.assignment = assignment ∧ evidence.descriptor = work := by
+  unfold observeSeal observeWith at observed
+  cases decoder : (executionAdapter IetsInventoryProfile.executionDecoder).decoder work <;> rw [decoder] at observed
+  case error => cases observed
+  rename_i result
+  obtain ⟨event, decoder⟩ := result
+  dsimp only at observed
+  obtain ⟨_ | (_ | sealed), _, _, got⟩ := EST.bind_ok.mp observed
+  · cases got
+  · cases got
+  cases got
+  exact ⟨rfl, rfl, rfl⟩
+
+/-- Prelaunch is indexed by the same profile, attempt and operation as
+the original dispatch. The grant operation and producer token are distinct. -/
+@[expose] public def retirement (work : Descriptor) : Prelaunch.Request :=
+  ⟨work.attempt, work.profile, work.profileBinding.toUTF8, work.operation⟩
+
+/-- The prelaunch receipt is paired with a delivered response at the
+protected authority, including a retry after disconnection. -/
+public def PairedRetirement (route : Protected e id) (work : Descriptor)
+    (history : Token → Token → History → History → Prop) : Prop :=
+  ∀ s t receipt, route.prelaunch (retirement work) s = .ok (.ok receipt) t →
+    ∃ initial final events, history s t initial final ∧ (network (retirement work)).MTr
+      (initial, .ready) events (final, .answered receipt.value)
+
+/-- Release after absence or a previous cancellation marker requires the protected
+prelaunch receipt, a new zero-report read, stale resolution, then release
+of precisely the original charge. Every preserved history fences even a
+delayed request carrying a different binding. -/
+public theorem retired {decision evidence direct released}
+    (sent : Sent store route call work assignment answer s t)
+    (decoded : interpret call.request.descriptor = .ok work)
+    (again : store.authority.lookupGrantReceipt call.key call.operation call.request u =
+      .ok (some (.recorded (.granted assignment))) v)
+    (probe : observeSeal IetsInventoryProfile.executionDecoder (.bound route sent.1) call assignment v =
+      .ok (.error (.journal .unknownAttempt)) w ∨
+      ∃ prior, observeSeal IetsInventoryProfile.executionDecoder (.bound route sent.1) call assignment v =
+        .ok (.ok (some prior)) w ∧ prior.terminal.outcome = Prelaunch.outcome)
+    {history : Token → Token → History → History → Prop}
+    (paired : PairedRetirement route work history)
+    (done : settleSuperseded IetsInventoryProfile.executionDecoder store (.bound route)
+      call assignment (·.quiescent direct) true u =
+      .ok (.ok (.settled evidence decision released)) z) :
+    decision = .stale ∧
+    ∃ winner successor a b c d receipt,
+      store.winnerWhileHeld call.key ⟨call.operation, call.request.claimant, assignment, call.request.descriptor⟩ w =
+        .ok (some winner) a ∧
+      assignment < winner.assignment ∧ winner.operation ≠ call.operation ∧
+      interpret winner.descriptor = .ok successor ∧
+      ¬(successor.authority = work.authority ∧ successor.attempt = work.attempt) ∧
+      route.prelaunch (retirement work) a = .ok (.ok receipt) b ∧
+      (receipt.value = .created ∨ receipt.value = .replayed) ∧
+      observeSeal IetsInventoryProfile.executionDecoder (.bound route sent.1) call assignment b =
+        .ok (.ok (some evidence)) c ∧
+      evidence.call = call ∧ evidence.assignment = assignment ∧ evidence.descriptor = work ∧
+      evidence.terminal.reportCount = 0 ∧ evidence.terminal.outcome = Prelaunch.outcome ∧
+      evidence.joined = none ∧
+      store.authority.resolve call.key call.request.claimant assignment .failed c = .ok .stale d ∧
+      store.authority.release call.key assignment d = .ok released z ∧
+      ∃ initial final events, history a b initial final ∧ (network (retirement work)).MTr
+        (initial, .ready) events (final, .answered receipt.value) ∧
+        ∀ recovered, Preserves final recovered →
+        ∀ source, (Hydra.Evaluation.Prelaunch.begin (recovered work.attempt) source).1 ≠ .created := by
+  unfold settleSuperseded at done
+  erw [EST.bind_of_ok _ (recheck sent decoded again)] at done
+  dsimp only at done
+  erw [EST.bind_of_ok _ (show (pure _ : IO ((j : Descriptor) × Checked e j × Assignment)) v = .ok _ v from rfl)] at done
+  simp only [beq_self_eq_true, ↓reduceIte] at done
+  rcases probe with absent | ⟨prior, read, cancelled⟩
+  case' inl =>
+    erw [EST.bind_of_ok _ absent] at done
+    dsimp only at done
+  case' inr =>
+    erw [EST.bind_of_ok _ read] at done
+    dsimp only at done
+    rw [cancelled] at done
+    have eq : (Prelaunch.outcome == Prelaunch.outcome) = true := by decide
+    simp only [eq, ↓reduceIte] at done
+  all_goals
+    obtain ⟨_ | winner, a, selected, done⟩ := EST.bind_ok.mp done
+    · cases done
+    dsimp only at done
+    split at done
+    case isFalse => cases done
+    rename_i superseded
+    cases successorAt : interpret winner.descriptor <;> rw [successorAt] at done
+    case error => cases done
+    dsimp only at done
+    obtain ⟨successor, _, lifted, done⟩ := EST.bind_ok.mp done
+    cases lifted
+    split at done
+    case isTrue => cases done
+    rename_i distinct
+    cases checked : (retirement work).validate <;> erw [checked] at done
+    case error => cases done
+    dsimp only at done
+    obtain ⟨_ | receipt, b, confirmed, done⟩ := EST.bind_ok.mp done
+    · cases done
+    obtain ⟨_, _, lifted, done⟩ := EST.bind_ok.mp done
+    cases lifted
+    have win : receipt.value = .created ∨ receipt.value = .replayed := by
+      cases h : receipt.value <;> rw [h] at done <;> first | exact .inl rfl | exact .inr rfl | cases done
+    obtain ⟨initial, final, events, link, trace⟩ := paired a b receipt confirmed
+    have excludes : phase (.answered receipt.value) = .excluded := by
+      rcases win with won | won <;> rw [won] <;> rfl
+    simp only [Bool.and_eq_true, decide_eq_true_eq, bne_iff_ne] at superseded
+    rcases win with won | won <;> rw [won] at done <;> dsimp only at done
+    all_goals
+      obtain ⟨_ | (_ | checked), c, seen, done⟩ := EST.bind_ok.mp done
+      · cases done
+      · cases done
+      obtain ⟨_, _, lifted, done⟩ := EST.bind_ok.mp done
+      cases lifted
+      split at done
+      case isFalse => cases done
+      rename_i valid
+      obtain ⟨resolution, d, resolved, done⟩ := EST.bind_ok.mp done
+      cases resolution <;> try cases done
+      obtain ⟨_, _, release, done⟩ := EST.bind_ok.mp done
+      cases done
+      simp only [Bool.and_eq_true, beq_iff_eq, Option.isNone_iff_eq_none] at valid
+      exact ⟨rfl, winner, _, a, b, c, d, receipt, selected, superseded.1, superseded.2, successorAt, distinct,
+        confirmed, (by simp [won]),
+        seen, (observed_origin seen).1, (observed_origin seen).2.1, (observed_origin seen).2.2,
+        valid.1.1, reserved valid.1.2, valid.2, resolved, release, initial, final, events, link, trace,
+        fun _ covered => (confirmed_fences_start trace excludes covered).2⟩
+
+/-- An already occupied but unsealed attempt stops at the read, even
+after a supersession. Neither the quiescence callback nor the retirement
+operation can convert this observation into a release. -/
+public theorem Sent.pending (sent : Sent store route call work assignment answer s t)
+    (decoded : interpret call.request.descriptor = .ok work)
+    (again : store.authority.lookupGrantReceipt call.key call.operation call.request u =
+      .ok (some (.recorded (.granted assignment))) v)
+    (pending : observeSeal IetsInventoryProfile.executionDecoder (.bound route sent.1) call assignment v =
+      .ok (.ok none) w)
+    (quiescent : Seal → IO Bool) (fence : Bool) :
+    settleSuperseded IetsInventoryProfile.executionDecoder store (.bound route)
+      call assignment quiescent fence u = .ok (.ok .open) w := by
+  unfold settleSuperseded
+  erw [EST.bind_of_ok _ (recheck sent decoded again)]
+  dsimp only
+  erw [EST.bind_of_ok _ (show (pure _ : IO ((j : Descriptor) × Checked e j × Assignment)) v = .ok _ v from rfl)]
+  simp only [beq_self_eq_true, ↓reduceIte]
+  erw [EST.bind_of_ok _ pending]
+  rfl
 
 end Hydra.Controller.RemoteEvaluationWork.NamedCapacity
