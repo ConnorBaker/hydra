@@ -276,6 +276,21 @@ nix build -L --no-link .#hydraJobs.nixosTests.kubernetes-warm-directory.x86_64-l
 
 The full sequence passed at `a9c316ce`. Helm installs the workers. The test serializes admission and operator edits and assumes correct Service routing. In-flight admission during drain and automatic cross-host recovery remain open.
 
+## Replay completion with the standalone warm executor
+%%%
+tag := "check-standalone-warm-executor"
+%%%
+
+```
+nix build -L --no-link .#checks.x86_64-linux.managed-warm-worker-stock
+```
+
+The {bpref "managed-warm-worker-service"}[managed worker] used `hydra-realization-worker` for detached execution at `1265ae34`. At `076c505bf`, the check passed in one x86-64 NixOS guest with PostgreSQL 17.12 and stock Nix 2.35.6. The worker package supplied `/nix/store/f2r4w5pgxkk4kw61w65xkqxiy4iqzimw-hydra-managed-warm-executor`. Its wrapper ran the dedicated native executor under systemd.
+
+The driver observed the original charge during the build and again after the local join, before Complete. After release the ledger retained the same join evidence. The driver checked the receipt against Nix’s NAR metadata and checked the output bytes. A new supervisor on the same host retried Complete without Bind or Start. It received `alreadyCommitted` and a conflict for a changed output name. The receipt bytes and both transient units’ journal cursor lists stayed unchanged.
+
+The script took 15.76 seconds. Cleanup finished at 15.95 seconds. The result was `/nix/store/pd98f3pcaasfmhhngkrvvydis6z7m7cl-vm-test-run-hydra-managed-warm-worker-stock`.
+
 ## Route a managed host worker through a Helm Service
 %%%
 tag := "check-helm-managed-host"
