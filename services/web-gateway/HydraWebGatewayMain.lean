@@ -16,7 +16,7 @@ import HydraNotificationsSQLite.SQLite
 import HydraNotificationsPostgres.Postgres
 import HydraDelivery.NamedDelivery.Acknowledgement
 import HydraDelivery.NamedDelivery.Publication.Managed
-import HydraDeliveryRpc.NamedDelivery.Grpc
+import HydraDeliveryRpc.NamedDelivery.Archive
 
 open Lean Hydra.Web Std.Async
 
@@ -24,7 +24,7 @@ namespace HydraWebGateway.NamedPublication
 
 open Hydra.Controller.NamedDelivery
 
-open Hydra.Web.Jobsets.NamedPublication (SelectionKey AckPaths indexedReader)
+open Hydra.Web.Jobsets.NamedPublication (SelectionKey AckPaths indexedReader indexedCall)
 
 private structure Acknowledgement where
   project : String
@@ -38,13 +38,20 @@ private structure Acknowledgement where
 private def Acknowledgement.key (ack : Acknowledgement) : SelectionKey :=
   (ack.project, ack.jobset, ack.invocation, ack.job, ack.output)
 
+private structure RemoteArchive where
+  host : String
+  port : Nat
+  maxBytes : Nat
+  deriving FromJson
+
 private structure Config where
   receiver : String
   host : String
   port : Nat
   deadlineMs : Nat
   maxBytes : Nat
-  acknowledgements : Array Acknowledgement
+  acknowledgements : Option (Array Acknowledgement)
+  archive : Option RemoteArchive
   deriving FromJson
 
 structure Receiver where
@@ -52,9 +59,9 @@ structure Receiver where
   deadlineMs : Nat
   reader : (Order → Bool) → Nat → Publication.Reader
 
-/-- Bind the gateway to one provisioned receiver and a fixed map of
-protected acknowledgement paths. The reader independently validates the
-full protected entry against each query. -/
+/-- Bind one authenticated receiver to exactly one source for its
+protected issuance records. Both paths use the same attribution check
+before challenging the receiver with the remaining budget. -/
 def openConfig (json : Json) : IO Receiver := do
   let config : Config ← IO.ofExcept (fromJson? json)
   unless !config.receiver.trimAscii.isEmpty && !config.receiver.contains '\x00' &&
@@ -62,18 +69,31 @@ def openConfig (json : Json) : IO Receiver := do
       0 < config.port && config.port < UInt16.size && 0 < config.deadlineMs &&
       0 < config.maxBytes && config.maxBytes < UInt32.size do
     throw (IO.userError "invalid remote.namedPublication receiver or endpoint")
-  Command.checkAckPaths (config.acknowledgements.map (·.path))
-  let mut paths : AckPaths := {}
-  for ack in config.acknowledgements do
-    unless ack.invocation.toNat?.any (fun n => n < UInt64.size && toString n == ack.invocation) do
-      throw (IO.userError "named publication acknowledgements require a canonical invocation")
-    if paths.contains ack.key then
-      throw (IO.userError "duplicate named publication selection")
-    paths := paths.insert ack.key (System.FilePath.mk ack.path)
-  let reader := fun (permits : Order → Bool) =>
-    indexedReader paths config.deadlineMs fun remaining request => do
-      unless permits request.order do throw (IO.userError "wrong named publication artifact")
-      Grpc.client ⟨config.host, config.port.toUInt16, remaining⟩ config.maxBytes request
+  let client := fun (permits : Order → Bool) (remaining : Nat) (request : Request) => do
+    unless permits request.order do throw (IO.userError "wrong named publication artifact")
+    Grpc.client ⟨config.host, config.port.toUInt16, remaining⟩ config.maxBytes request
+  let reader : (Order → Bool) → Nat → Publication.Reader ← match config.acknowledgements, config.archive with
+  | some acks, none =>
+    Command.checkAckPaths (acks.map (·.path))
+    let mut paths : AckPaths := {}
+    for ack in acks do
+      unless ack.invocation.toNat?.any (fun n => n < UInt64.size && toString n == ack.invocation) do
+        throw (IO.userError "named publication acknowledgements require a canonical invocation")
+      if paths.contains ack.key then
+        throw (IO.userError "duplicate named publication selection")
+      paths := paths.insert ack.key (System.FilePath.mk ack.path)
+    pure fun permits => indexedReader paths config.deadlineMs (client permits)
+  | none, some archive =>
+    unless !archive.host.trimAscii.isEmpty && !archive.host.contains '\x00' &&
+        0 < archive.port && archive.port < UInt16.size &&
+        0 < archive.maxBytes && archive.maxBytes < UInt32.size do
+      throw (IO.userError "invalid named publication archive endpoint")
+    let lookup := Archive.lookup ⟨archive.host, archive.port.toUInt16, config.deadlineMs⟩ archive.maxBytes
+    pure fun permits remaining query => do
+      if remaining == 0 then return .unavailable
+      let deadline := (← IO.monoMsNow) + min remaining config.deadlineMs
+      Publication.reader (lookup deadline) (indexedCall (client permits) deadline) query
+  | _, _ => throw (IO.userError "choose one of named publication acknowledgements or archive")
   return ⟨config.receiver, config.deadlineMs, reader⟩
 
 end HydraWebGateway.NamedPublication

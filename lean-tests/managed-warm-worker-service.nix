@@ -230,6 +230,7 @@ pkgs.runCommand "hydra-managed-warm-worker-service" { } ''
       ${pkgs.lib.getExe leanRuntime.programs.hydra-web-gateway} ${pkgs.lib.getExe pkgs.curl} \
       ${pkgs.lib.getExe scheduler} ${pkgs.lib.getExe worker} ${pkgs.lib.getExe reconciler} \
       "$nix" ${pkgs.nix}/bin/nix-store ${lean} ${./NamedAdmission.lean} \
-      ${pkgs.lib.getExe issuer} ${pkgs.lib.getExe sender} ${publisher}
+      ${pkgs.lib.getExe issuer} ${pkgs.lib.getExe sender} ${publisher} \
+      ${pkgs.lib.getExe leanRuntime.programs.hydra-publication-archive}
   touch "$out"
 ''

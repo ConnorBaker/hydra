@@ -1518,6 +1518,7 @@ structure ManagedTools where
   issuer : System.FilePath
   sender : System.FilePath
   publisher : System.FilePath
+  archive : System.FilePath
 
 private def freePort : IO UInt16 := do
   let socket ← TCP.Socket.Server.mk
@@ -1750,19 +1751,21 @@ private def managedHttp (tools : ManagedTools) (directory : System.FilePath)
       if (← proc.tryWait).isNone then proc.kill
       discard proc.wait
   configure remote
-  let url := s!"http://127.0.0.1:{port}/api/v1/jobsets/project/scheduled"
-  let request := fun (suffix : String) (force : Option Bool) (token : String) => do
+  let requestAt := fun (p : UInt16) (suffix : String) (force : Option Bool) (token : String) => do
+    let url := s!"http://127.0.0.1:{p}/api/v1/jobsets/project/scheduled"
     let args := match force with
       | none => #[]
       | some f => #["--json", (Json.mkObj [("force", toJson f), ("triggerId", toJson token)]).compress]
     IO.Process.output {cmd := tools.curl.toString, args := #["-q", "-s", "--max-time", "20", "-w", "\n%{http_code}",
       url ++ suffix] ++ args}
-  let http := fun (suffix : String) (force : Option Bool) (status : String) => do
-    let result ← request suffix force "managed-web"
+  let request := requestAt port
+  let httpAt := fun p (suffix : String) (force : Option Bool) (status : String) => do
+    let result ← requestAt p suffix force "managed-web"
     let [body, code] := result.stdout.trimAscii.toString.splitOn "\n"
       | throw (IO.userError s!"missing HTTP response: {result.stdout}")
     check (code == status) s!"unexpected HTTP {code} for {suffix}: {body}"
     IO.ofExcept (Json.parse body)
+  let http := httpAt port
   let ready := eventually (do return (← request "" none "managed-web").exitCode == 0) "managed gateway did not listen"
   let lookup := do
     let registry ← Scheduled.registry e
@@ -1776,13 +1779,14 @@ private def managedHttp (tools : ManagedTools) (directory : System.FilePath)
     let launch : Hydra.Web.Jobsets.LaunchBinding ← IO.ofExcept (Json.parse raw >>= Lean.fromJson?)
     let some epoch := launch.producer.historyEpoch | throw (IO.userError "missing run epoch")
     return (trigger, epoch, s!"/runs/{epoch}/{trigger.run.attempt.invocation}")
-  let shown := fun (suffix epoch : String) => do
-    let page ← http suffix none "200"
+  let shownAt := fun p (suffix epoch : String) => do
+    let page ← httpAt p suffix none "200"
     check ((page.getObjValAs? String "epoch").toOption == some epoch) "changed public history"
     IO.ofExcept (page.getObjVal? "run")
   let selected := (← IO.FS.readFile (directory / "selected")).trimAscii.toString
-  let successful := fun (suffix epoch : String) (sealed published : Bool) => do
-    let run ← shown suffix epoch
+  let shown := shownAt port
+  let successfulAt := fun p (suffix epoch : String) (sealed published : Bool) => do
+    let run ← shownAt p suffix epoch
     let #[build] ← IO.ofExcept (run.getObjValAs? (Array Json) "builds") | return false
     let status ← IO.ofExcept (run.getObjValAs? String "status")
     let phase ← IO.ofExcept (run.getObjVal? "evaluation" >>= (·.getObjValAs? String "status"))
@@ -1798,6 +1802,7 @@ private def managedHttp (tools : ManagedTools) (directory : System.FilePath)
     if sealed then return status == "succeeded"
     check (phase == "pending" && status != "succeeded") "early result required a seal"
     return true
+  let successful := successfulAt port
   let endpoint := Protected.grpc id 4 address
   let writable := (config.setObjVal! "evaluator" (tools.history "source_ro" "ledger" e.config)).setObjVal!
     "destination" (tools.history "managed" "managed" d.config)
@@ -1881,11 +1886,11 @@ private def managedHttp (tools : ManagedTools) (directory : System.FilePath)
   let replacement := remote.setObjVal! "registry" (registry.setObjVal! "postgres" (tools.service "absent"))
   let receiverPort ← freePort
   let ack := directory / "ack"
-  let publication := Json.mkObj [("receiver", "receiver"), ("host", "127.0.0.1"),
-    ("port", toJson receiverPort.toNat), ("maxBytes", toJson 1048576), ("deadlineMs", toJson 10000),
-    ("acknowledgements", .arr #[.mkObj [("project", "project"), ("jobset", "scheduled"),
+  let receiverConfig := Json.mkObj [("receiver", "receiver"), ("host", "127.0.0.1"),
+    ("port", toJson receiverPort.toNat), ("maxBytes", toJson 1048576), ("deadlineMs", toJson 10000)]
+  let publication := receiverConfig.setObjVal! "acknowledgements" (.arr #[.mkObj [("project", "project"), ("jobset", "scheduled"),
       ("invocation", toJson (toString original.run.attempt.invocation)), ("job", toJson #["early"]),
-      ("output", "out"), ("path", toJson ack)]])]
+      ("output", "out"), ("path", toJson ack)]])
   configure (replacement.setObjVal! "namedPublication" publication)
   withProcess gateway do
     ready
@@ -1922,6 +1927,44 @@ private def managedHttp (tools : ManagedTools) (directory : System.FilePath)
       NamedDelivery.Command.save file saved
       check ((← successful runPath epoch true true) && (← calls) == before ++ observe)
         "restored ACK did not recover the pinned reference"
+      -- Two cold readers share the sender's index without receiving ACK paths.
+      let archivePort ← freePort
+      let archiveFile := directory / "archive.json"
+      let locations := Json.arr #[.mkObj [("selection", toJson saved.request.selection), ("path", toJson ack)]]
+      IO.FS.writeFile archiveFile (Json.mkObj [("receiver", "receiver"), ("port", toJson archivePort.toNat),
+        ("maxBytes", toJson 1048576), ("acknowledgements", locations)]).compress
+      let archive : IO.Process.SpawnArgs := {cmd := tools.archive.toString, args := #[archiveFile.toString]}
+      let endpoint := Json.mkObj [("host", "127.0.0.1"), ("port", toJson archivePort.toNat),
+        ("maxBytes", toJson 1048576)]
+      let readers := replacement.setObjVal! "namedPublication" (receiverConfig.setObjVal! "archive" endpoint)
+      let readerFile := directory / "readers.json"
+      IO.FS.writeFile readerFile (Json.mkObj [("jobsets", .arr #[job]), ("remote", readers)]).compress
+      let cold := fun (p : UInt16) => {gateway with args := #[readerFile.toString, toString p]}
+      let start := fun p => eventually (do return (← requestAt p "" none "managed-web").exitCode == 0)
+        "cold archive reader did not listen"
+      let confirmed := fun p => successfulAt p runPath epoch true
+      let left ← freePort
+      withProcess (cold left) do
+        start left
+        let right ← freePort
+        withProcess (cold right) do
+          start right
+          withProcess archive do
+            let prior ← calls
+            eventually (confirmed left true) "first reader missed archived publication"
+            check ((← confirmed right true) && (← calls) == prior ++ observe ++ observe)
+              "two readers did not independently confirm retention"
+            let good ← calls
+            NamedDelivery.Command.save file {saved with request := {saved.request with selection := other}}
+            try
+              check ((← confirmed left false) && (← confirmed right false) && (← calls) == good)
+                "another issuance reached the receiver through the archive"
+            finally NamedDelivery.Command.save file saved
+            check ((← confirmed right true) && (← calls) == good ++ observe)
+              "restored archive failed to recover the receiving reference"
+          let stopped ← calls
+          check ((← confirmed left false) && (← confirmed right false) && (← calls) == stopped)
+            "a cold reader cached publication after archive loss"
     check (← successful runPath epoch true false) "receiver outage changed history or preserved a stale badge"
     check (((← IO.FS.readFile (directory / "entered")).splitOn "\n").length == 2 &&
       (← PostgresRealizationRegistration.byAttemptUsing (read e.source e.config) trigger.run.attempt).isEmpty)
@@ -2258,10 +2301,10 @@ def main (args : List String) : IO Unit := do
     let some n := port.toNat? | throw (IO.userError "expected receiver port")
     return ← Delivery.serveReceipt directory nix store n.toUInt16
   if let ["managed-http", psql, services, sqlite, directory, evaluator, exe, gateway, curl, scheduler, worker,
-      reconciler, nix, store, lean, fixture, issuer, sender, publisher] := args then
+      reconciler, nix, store, lean, fixture, issuer, sender, publisher, archive] := args then
     let client := fun name => (Hydra.Sql.Postgres.Service.mk psql services name).transaction
     return ← Delivery.managed (client "managed") (client "source") (client "ledger") true
-      sqlite directory evaluator exe (some ⟨psql, services, gateway, curl, scheduler, worker, reconciler, nix, store, lean, fixture, issuer, sender, publisher⟩)
+      sqlite directory evaluator exe (some ⟨psql, services, gateway, curl, scheduler, worker, reconciler, nix, store, lean, fixture, issuer, sender, publisher, archive⟩)
   if let [phase, branch, psql, registry, ledger, sqlite, directory, evaluator, exe] := args then
     check (branch == "managed" || branch == "managed-prefix") "expected managed delivery mode"
     check (phase == "seed" || phase == "recover") "expected seed or recover"
