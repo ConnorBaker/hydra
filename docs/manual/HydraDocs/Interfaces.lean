@@ -52,6 +52,7 @@ import HydraPlacement.Snapshot
 import HydraStoreApi.Capabilities
 import HydraMetering.PhaseSampler
 import HydraWebLaws.Jobsets.NotificationInterleaving
+import HydraWebLaws.Jobsets.NotificationRetry
 import VersoBlueprint
 import VersoManual
 
@@ -1033,6 +1034,16 @@ Both orders must independently satisfy the protocol. Moving a sender acknowledge
 The {ref "check-notification-providers"}[journal fixture] pauses the first worker after its deposit. The second worker replays that deposit and wins the acknowledgement. The first resumes and observes acknowledgement replay. All four provider pairs must preserve those replies and the exact retained receipt. Establishing the actual order and protected histories remains a deployment obligation.
 :::
 
-:::theorem "backend-substitution" (parent := "backend-correctness") (uses := "backend-refinement, backend-response, two-port-substitution, backend-contract, observation-key-soundness, completion-context-substitution, routed-completion-substitution, basic-restart-substitution, routed-dispatch-retry, scoped-completion-substitution, release-then-grant, scoped-grant-histories, notification-interleaving, publication-read-substitution, destination-substitution") (tags := "open-obligation")
+:::theorem "notification-cold-retry" (parent := "backend-correctness") (uses := "notification-interleaving, notification-backend-refinement") (lean := "Hydra.Web.Jobsets.BuildNotifications.Subscription.Retry.Hidden, Hydra.Web.Jobsets.BuildNotifications.Subscription.Retry.Stop, Hydra.Web.Jobsets.BuildNotifications.Subscription.Retry.post, Hydra.Web.Jobsets.BuildNotifications.Subscription.Retry.Failure, Hydra.Web.Jobsets.BuildNotifications.Subscription.Retry.distinguish, Hydra.Web.Jobsets.BuildNotifications.Subscription.Retry.unique, Hydra.Web.Jobsets.BuildNotifications.Subscription.Retry.Contact, Hydra.Web.Jobsets.BuildNotifications.Subscription.Retry.Reply, Hydra.Web.Jobsets.BuildNotifications.Subscription.Retry.clients, Hydra.Web.Jobsets.BuildNotifications.Subscription.Retry.Confirmed, Hydra.Web.Jobsets.BuildNotifications.Subscription.Retry.contact, Hydra.Web.Jobsets.BuildNotifications.Subscription.Retry.cold, Hydra.Web.Jobsets.BuildNotifications.Subscription.Retry.peer_fill")
+Start with a pending notification and a vacant inbox slot. The same row error can follow a failed deposit with no effect, a committed deposit with a lost reply or a returned deposit whose confirmation read failed. Supply the protected tables immediately afterwards and an independent inbox lookup before any other write. That lookup distinguishes no effect from either commit. An error alone leaves the choice open.
+
+Reopen both journals and follow authorized writes to the retry position. Require a pending sender recheck and a vacant or exactly matching inbox slot. With faithful SQL calls and no concurrent changes during the recheck, deposit, confirmation and submission, the worker records a fresh sender receipt. The deposit is fresh exactly for a vacancy at retry. Either earlier commit forces replay. Any consumer receipt already present for that binding at restart survives.
+
+A peer can fill the vacancy after a failed deposit. Both complete journals can then agree with the hidden commit case, so even an exact later replay cannot attribute the first deposit. The deployment must supply the ordered cuts, scoped continuity and codec assumptions of the {bpref "notification-backend-refinement"}[SQL refinement].
+
+The {ref "check-notification-providers"}[journal fixture] injects errors around the store callbacks, including masking a successful deposit. The SQL loss premise instead requires a failed runner reply and a separately established commit. All four SQLite and PostgreSQL pairs check the immediate reads, reject a redirected inbox after restart and retry against the original scopes.
+:::
+
+:::theorem "backend-substitution" (parent := "backend-correctness") (uses := "backend-refinement, backend-response, two-port-substitution, backend-contract, observation-key-soundness, completion-context-substitution, routed-completion-substitution, basic-restart-substitution, routed-dispatch-retry, scoped-completion-substitution, release-then-grant, scoped-grant-histories, notification-interleaving, notification-cold-retry, publication-read-substitution, destination-substitution") (tags := "open-obligation")
 *Open obligation.* Establish trace refinement for deployed adapters and their asynchronous composition under covered faults. The {bpref "routed-dispatch-retry"}[two routed calls] assume admitted snapshots and faithful SQL fields. Establish these premises across actual writer changes and cover errors, outstanding calls and evidence receipts. A {bpref "destination-substitution"}[comparison of output replies] leaves later access open. Fixed snapshots exclude subsequent writes. Justify each operation’s histories and fault coverage. Prove promised progress on admissible maximal executions under the same environmental assumptions.
 :::
