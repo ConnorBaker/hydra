@@ -47,16 +47,19 @@ let
     };
 
   scheduledWarm =
-    publication: separateEvaluator:
-    import ./kubernetes-managed-warm-scheduled.nix {
-      inherit nixpkgs publication separateEvaluator;
-      system = "x86_64-linux";
-      leanRuntime = leanRuntimeFor "x86_64-linux";
-      managedWorker = managedWarmWorkerPostgresFor "x86_64-linux";
-      detachedWorker = realizationWorkerFor "x86_64-linux";
-      evaluator = evaluatorWorkerFor "x86_64-linux";
-      iets = ietsFor "x86_64-linux";
-    };
+    options:
+    import ./kubernetes-managed-warm-scheduled.nix (
+      {
+        inherit nixpkgs;
+        system = "x86_64-linux";
+        leanRuntime = leanRuntimeFor "x86_64-linux";
+        managedWorker = managedWarmWorkerPostgresFor "x86_64-linux";
+        detachedWorker = realizationWorkerFor "x86_64-linux";
+        evaluator = evaluatorWorkerFor "x86_64-linux";
+        iets = ietsFor "x86_64-linux";
+      }
+      // options
+    );
 
   kubernetesWarm =
     options:
@@ -311,11 +314,20 @@ in
     detachedWorker = realizationWorkerFor "x86_64-linux";
   };
 
-  kubernetes-managed-warm-scheduled.x86_64-linux = scheduledWarm false false;
+  kubernetes-managed-warm-scheduled.x86_64-linux = scheduledWarm { };
 
-  kubernetes-managed-warm-publication.x86_64-linux = scheduledWarm true false;
+  kubernetes-managed-warm-publication.x86_64-linux = scheduledWarm { publication = true; };
 
-  kubernetes-managed-warm-transfer.x86_64-linux = scheduledWarm true true;
+  kubernetes-managed-warm-transfer.x86_64-linux = scheduledWarm {
+    publication = true;
+    separateEvaluator = true;
+  };
+
+  kubernetes-managed-warm-advertised.x86_64-linux = scheduledWarm {
+    publication = true;
+    separateEvaluator = true;
+    advertised = true;
+  };
 
   kubernetes-managed-builders = forEachSystem (
     system:

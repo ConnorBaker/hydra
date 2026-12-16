@@ -327,12 +327,12 @@ The builder and the receiver both start without that derivation, its
 generated input or its output. The evaluator and receiver disable local
 builds.
 
-Staging is an explicit operator step. The managed PostgreSQL worker expects
+In this variant staging is an explicit operator step. The worker expects
 a local derivation. The driver checks the first report against the original
 registration and runs [the staging helper](../../../nixos-tests/KubernetesManagedWarmTransfer.lean)
 on the builder. With the cache hidden this fails before the scheduler starts.
 No realization grant or launch exists at that point. This checks a provisioning
-failure and leaves scheduler behavior on a cache miss untested.
+failure before admission.
 
 After exposing the cache the driver compares the checked receiving closure
 with the evaluator’s metadata and checks the output declared by the staged
@@ -341,6 +341,23 @@ must settle before evaluation seals. The managed producer releases its
 charge without trusting a direct exit. The publication test then checks
 delivery and recovery on the independent receiver. The PostgreSQL writer
 and receiver still share one guest.
+
+The [advertised variant](../../../nixos-tests/kubernetes-managed-warm-advertised.py)
+uses the same three stores. Set `advertisedDerivationCaches` in the host
+worker’s configuration to map the local profile `ci` to the evaluator’s HTTP
+cache URL. The operator provisions the trusted keys. The worker checks
+the advertised closure inside Start. The fixture disables positive and
+negative narinfo caching on the builder so each retry observes the origin.
+
+With the root advertisement hidden, the scheduler grants capacity and
+the worker leaves the assignment pending. A missing derivation archive
+then leaves just the new input in the builder’s store. Removing that
+input’s advertisement blocks Start again. Each failed pass must retain
+the original charge without a launch claim, local handoff or executor
+or build unit start. After restoration the same assignment must finish
+before the evaluator seals. The cache must serve exactly one successful
+body for each of the two new archives across all attempts. The independent
+receiver then checks delivery and recovery as in the transfer variant.
 
 ## Scale reusable realization workers
 
@@ -572,6 +589,7 @@ Run one at a time and allow room for images and the host in addition to guest me
 | [`kubernetes-managed-warm-host`](../../../nixos-tests/kubernetes-managed-warm-host.py) | Check route enrollment, closed-gate refusal, admitted stock Nix execution and replay across supervisor replacement. | 8 GiB |
 | [`kubernetes-managed-warm-scheduled`](../../../nixos-tests/kubernetes-managed-warm-scheduled.py) | Reconcile a saved trigger, realize its first report and replace the gateway before sealing evaluation. | 8 GiB |
 | [`kubernetes-managed-warm-transfer`](../../../nixos-tests/kubernetes-managed-warm-transfer.py) | Stage a signed derivation on a cold builder, build before the remote evaluator seals and publish to a third store. | 10 GiB |
+| [`kubernetes-managed-warm-advertised`](../../../nixos-tests/kubernetes-managed-warm-advertised.py) | Retry a charged assignment after missing cache inputs and reuse the partially copied closure before seal. | 10 GiB |
 | [`kubernetes-managed-warm-host-writer-loss`](../../../nixos-tests/kubernetes-managed-warm-writer-loss.py) | Lose the synchronous writer during a stock build. Retry through the original Service and replay completion after supervisor replacement. | 16 GiB |
 | [`kubernetes-managed-builders`](../../../nixos-tests/kubernetes-managed-builders.py) | The backend advertises two host builders without an evaluator or web release. Check separate grants and outputs. | 8 GiB |
 | [`kubernetes-hydra`](../../../nixos-tests/kubernetes-hydra-writer-loss.py) | Promote a writer, settle the held work, then rebuild and replay both submissions. | 16 GiB |

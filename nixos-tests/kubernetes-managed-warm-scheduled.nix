@@ -8,7 +8,9 @@
   evaluator,
   publication ? false,
   separateEvaluator ? false,
+  advertised ? false,
 }:
+assert !advertised || separateEvaluator;
 assert !separateEvaluator || publication;
 let
   pkgs = nixpkgs.legacyPackages.${system};
@@ -111,7 +113,9 @@ in
   name =
     "hydra-kubernetes-managed-warm-"
     + (
-      if separateEvaluator then
+      if advertised then
+        "advertised"
+      else if separateEvaluator then
         "transfer"
       else if publication then
         "publication"
@@ -127,6 +131,9 @@ in
       ]
       ++ lib.optional (!separateEvaluator) evaluation
       ++ lib.optional separateEvaluator cacheClient;
+
+      # Each advertised Start must read current metadata, even after a partial copy.
+      nix.settings.narinfo-cache-positive-ttl = lib.mkIf advertised 0;
 
       system.extraDependencies = lib.optionals publication [
         issuer
@@ -258,6 +265,11 @@ in
         inherit cachePort;
         origin = nodes.origin.networking.primaryIPAddress;
         bash = "${pkgs.bash}";
+      }
+      // lib.optionalAttrs advertised {
+        cacheScript = "${./kubernetes-warm-cache.py}";
+      }
+      // lib.optionalAttrs (separateEvaluator && !advertised) {
         stage = [
           (lib.getExe (leanRuntime.interpreterFor [ "nixos-tests/KubernetesManagedWarmTransfer.lean" ]))
           "-DwarningAsError=true"
@@ -295,6 +307,7 @@ in
       else
         "transfer = None\n"
     )
+    + lib.optionalString advertised (builtins.readFile ./kubernetes-managed-warm-advertised.py)
     + builtins.readFile ./kubernetes-managed-warm-scheduled.py
     + lib.optionalString publication (builtins.readFile ./kubernetes-managed-warm-publication.py)
     + lib.optionalString separateEvaluator ''
