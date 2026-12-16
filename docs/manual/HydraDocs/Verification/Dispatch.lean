@@ -207,7 +207,7 @@ In `NamedFailure.lean` two ledgers record identical grants and claims. The secon
   * Retry requires active binding. Wrong key or released binding blocks cleanup callback.
 :::
 
-{bpref "nix-publication-recovery"}[Publication recovery] simulates reply loss within one process. Cross-host crash recovery remains open.
+{bpref "nix-publication-recovery"}[Publication recovery] simulates reply loss within one process. Cross-host crash recovery of this adapter remains open. The {ref "scheduled-niks3-checks"}[named receiver check] exercises a separate delivery path.
 
 :::table +header
 * * Receiving store

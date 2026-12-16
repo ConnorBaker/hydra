@@ -404,6 +404,13 @@ Match jobset source and user options. Append `--pure-eval`, `--option allow-impo
 
 For {bpref "web-shard-listener-reattachment"}[reattachment], reopen the original journal, update `host` and `port` in active `remote.shards` and restart the gateway. Preserve `authority`, `originStore` and `profile`. Require original attempt and binding. Empty replacement journals leave runs pending. Keep any remaining Start route attached to the same journal.
 
+## Upgrade a retained SQLite shard registry
+%%%
+tag := "upgrade-shard-registry"
+%%%
+
+Before upgrading, stop all writers and seal checkers using earlier binaries. Run the current SQLite registry opener once on each retained database before using the seal store directly. It creates the additional tables and preserves legacy receipts without inventing a joint order. Keep earlier binaries fenced because they do not check the roster.
+
 ## Replacing a lost shard journal
 
 Use {bpref "web-shard-replacement"}[explicit replacement] only for open assignments with ordinary reports and no evaluator admission pool. Provision a different protected journal, reserve the invocation there and configure the original chunk profile with its new `bindingDescriptor.authority`. Preserve source, arguments, partition, origin store and effective context. Provide capacity for overlapping processes and control obsolete Start routes independently.
