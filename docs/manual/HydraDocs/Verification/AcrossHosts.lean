@@ -32,6 +32,8 @@ The {bpref "producer-derivation-publication"}[producer] publishes the selected d
   * HTTP jobset reads work. Startup fails if neither the remote route nor fallback settings supply the Iets executable.
 :::
 
+Both gated capacity VMs passed at `cf2e4cad`. In the independent-slot run, the unavailable export left both grants charged and no build had started. The same admitted build imported the closure and joined while the evaluation journal was still open. In the shared-slot run, the open journal and a reconciliation pass left only the evaluator charged, with no realization launch record or build invocation. Once the producer sealed and evaluation settled, the same request acquired the slot and finished. The ungated fixtures measure physical launch separately.
+
 ## Building a Nixpkgs release job before the seal
 
 Run `nix build -L --no-link .#checks.x86_64-linux.scheduled-jobset-release`. A sibling attribute deliberately blocks on a FIFO. This tests whether one selected job can finish before the seal. For the same job without a gate, see {ref "scheduled-release-live"}[live scheduling].
