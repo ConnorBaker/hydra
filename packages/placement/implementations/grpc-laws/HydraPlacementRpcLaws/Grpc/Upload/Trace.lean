@@ -418,7 +418,7 @@ theorem planBefore_refused {host : String} {address : Std.Net.SocketAddressV4}
     (large : limits.requestBytes < finishBytes snapshot.requests.size) :
     planBefore host address deadline snapshot limits =
       pure (.error (.invalidRequest "placement upload Finish exceeds the request limit")) := by
-  simp only [planBefore, ite_eq_left large, valid]
+  simp only [planBefore, ite_eq_left large, finishRefusal, valid]
 
 /-- No provenance is needed for the caller's advisory observation. -/
 theorem planBefore_trace {host : String} {address : Std.Net.SocketAddressV4}

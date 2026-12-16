@@ -830,6 +830,107 @@ private def checkReconnect : IO Unit := do
     withServer fixtureSnapshot (check lost other) (fun s => { s with methods := s.methods.map wrap }) (some drop)
     expect ((← unused.get) == 0) "a replacement listener solved an unknown upload"
 
+-- Keep the real tables independent. Translate the second listener's handle
+-- only at the test boundary to simulate a collision without changing draw.
+open Hydra.Scheduler.Grpc in
+private def checkRetryRoute : IO Unit := do
+  let a : Snapshot.Alternative := ⟨"a", "A", #[1]⟩
+  let b : Snapshot.Alternative := ⟨"b", "B", #[1]⟩
+  let input : Snapshot := ⟨"equal", #[⟨"cpu", 1, 0⟩], #[⟨"j", .evaluation, #[a, b]⟩]⟩
+  let expected ← IO.ofExcept input.plan
+  let other : Snapshot.Plan := ⟨input.id, #[⟨"j", .evaluation, b⟩]⟩
+  expect (expected != other) "fixture needs two different feasible answers"
+  let handles ← IO.mkRef (none : Option (String × String))
+  let translate := fun (method : _root_.Grpc.ServiceMethod) => Id.run do
+    if method.method != "Finish" && method.method != "Read" then return method
+    let .clientStream handle := method.handler | return method
+    return { method with handler := .clientStream fun messages => do
+      let some (visible, actual) ← handles.get | throw (IO.userError "missing test handles")
+      let #[bytes] := messages | throw (IO.userError "expected one position")
+      let pos ← IO.ofExcept (UploadPosition.decode bytes)
+      expect (pos.upload_id == visible) "wrong visible handle"
+      let (body, status) ← handle #[{ pos with upload_id := actual }.encode]
+      expect (status.code == .ok) "second listener lost its upload"
+      let rewrite := fun raw => do
+        let ack ← IO.ofExcept (UploadAck.decode raw)
+        expect (ack.upload_id == actual) "wrong underlying handle"
+        return { ack with upload_id := visible }.encode
+      if method.method == "Finish" then return (← rewrite body, status)
+      let page ← IO.ofExcept (UploadOutputPage.decode body)
+      return ({ page with range := ← rewrite page.range }.encode, status) }
+  let drop ← IO.mkRef false
+  let finishes ← IO.mkRef (#[] : Array (ByteArray × ByteArray))
+  let methods ← IO.mkRef (#[] : Array String)
+  let interrupt := fun (method : _root_.Grpc.ServiceMethod) => Id.run do
+    let .clientStream handle := method.handler | return method
+    return { method with handler := .clientStream fun messages => do
+      methods.modify (·.push method.method)
+      let reply ← handle messages
+      if method.method == "Finish" then
+        let #[bytes] := messages | throw (IO.userError "expected one Finish")
+        expect (reply.2.code == .ok) "Finish did not publish or replay"
+        finishes.modify (·.push (bytes, reply.1))
+        if (← finishes.get).size == 1 then drop.set true
+      return reply }
+  withServer input (decorate := fun s => { s with methods := s.methods.map translate })
+      (solve := fun _ _ => pure (.ok other)) fun replacement count => do
+    let deadline := (← IO.monoMsNow) + 15000
+    let rpc := fun addr => unaryPayloadBefore "127.0.0.1" addr deadline .default Upload.service
+    let peer := rpc replacement
+    let opened ← call peer "Begin" (Upload.Client.header input).encode UploadAck.decode
+    let .ok () ← Upload.Client.sendPages peer .default opened.upload_id input
+      | throw (IO.userError "second listener did not accept the snapshot")
+    withServer input (decorate := fun s => { s with methods := s.methods.map interrupt })
+        (cut := some drop) fun original solves => do
+      let .ok plan ← Upload.planWithFinishRetryBefore "127.0.0.1" original deadline input
+        | throw (IO.userError "lost Finish did not recover")
+      let #[first, second] ← finishes.get | throw (IO.userError "expected two Finish attempts")
+      expect (plan == expected && first == second && (← solves.get) == 1 && (← count.get) == 0 &&
+        (← methods.get) == #["Begin", "Append", "Finish", "Finish", "Read", "Release"])
+        "the retry changed the request, response, listener, call sequence or result"
+      let pos ← IO.ofExcept (UploadPosition.decode first.1)
+      refused (rpc original) "Read" (UploadPosition.encode ⟨pos.upload_id, "0"⟩) .notFound
+      handles.set (some (pos.upload_id, opened.upload_id))
+      let remote ← call peer "Finish" first.1 (fun bytes => .ok bytes)
+      expect (remote == first.2) "expected identical Finish responses on both routes"
+      let ack ← IO.ofExcept (UploadAck.decode remote)
+      let .ok extent := Upload.Client.finishExtent ack pos.upload_id input
+        | throw (IO.userError "matching Finish was rejected")
+      let .ok mistaken ← Upload.Read.readPlan peer pos.upload_id input extent
+        | throw (IO.userError "second listener did not return its feasible plan")
+      expect (mistaken == other && mistaken != plan && (← count.get) == 1)
+        "equal receipts failed to distinguish the two service histories"
+      discard <| call peer "Release" (UploadId.encode ⟨opened.upload_id⟩) UploadAck.decode
+
+-- A second Finish cut ends the retry. Neither a Read cut nor a Finish
+-- refusal gets another invocation. All three outcomes still attempt Release.
+open Hydra.Scheduler.Grpc in
+private def checkRetryStops : IO Unit := do
+  let input : Snapshot := ⟨"stop", #[⟨"cpu", 1, 0⟩],
+    #[⟨"j", .evaluation, #[⟨"a", "A", #[1]⟩]⟩]⟩
+  for phase in ["Finish", "Read", "refusal"] do
+    let drop ← IO.mkRef false
+    let methods ← IO.mkRef (#[] : Array String)
+    let wrap := fun (method : _root_.Grpc.ServiceMethod) => Id.run do
+      let .clientStream handle := method.handler | return method
+      return { method with handler := .clientStream fun messages => do
+        methods.modify (·.push method.method)
+        let reply ← handle messages
+        if method.method == phase then drop.set true
+        return reply }
+    let solve := fun (_ : Nat) snapshot =>
+      if phase == "refusal" then pure (.error (.resourceExhausted "busy")) else firstFitPlanner snapshot
+    withServer input (decorate := fun s => { s with methods := s.methods.map wrap })
+        (cut := some drop) (solve := solve) fun address solves => do
+      let answer ← Upload.planWithFinishRetryBefore "127.0.0.1" address ((← IO.monoMsNow) + 5000) input
+      let extra := if phase == "refusal" then #[] else #[phase]
+      expect ((← methods.get) == #["Begin", "Append", "Finish"] ++ extra ++ #["Release"] &&
+        (← solves.get) == 1) s!"wrong retry sequence at {phase}"
+      match phase, answer with
+      | "refusal", .error (.status status) => expect (status.code == .resourceExhausted) "wrong refusal"
+      | "Finish", .error (.transport _) | "Read", .error (.transport _) => pure ()
+      | _, _ => throw (IO.userError s!"wrong retry result at {phase}")
+
 -- Lose the first cleanup before or after its table edit. Both clients
 -- see a transport error at Release. Keep a second live allocation with
 -- the same header to distinguish per-handle cleanup from a table reset.
@@ -1039,5 +1140,7 @@ def main : IO Unit := do
   checkLifetime
   checkLargePlan
   checkReconnect
+  checkRetryRoute
+  checkRetryStops
   withServer largePlacement.1 checkLargeUpload
   IO.println "positional native placement upload passed"

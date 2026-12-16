@@ -140,6 +140,22 @@ Its first field alone is the Release request. -/
 def finishBytes (count : Nat) : Nat :=
   Grpc.fieldBytes 1 tokenBytes + Grpc.fieldBytes 2 (toString count).utf8ByteSize
 
+/-- Retry only a transport failure at Finish. A cut may precede delivery
+or follow publication. Both attempts use the same serialized request and
+absolute deadline. No other call gains a retry. -/
+def retryFinish (peer : Endpoint) : Endpoint := fun deadline method bytes =>
+  if method = "Finish" then do
+    match ← peer deadline method bytes with
+    | .error (.transport _) => peer deadline method bytes
+    | result => return result
+  else peer deadline method bytes
+
+/-- Preserve validation error precedence before opening an oversized upload. -/
+def finishRefusal (snapshot : Snapshot) : String :=
+  match snapshot.validate ⟨snapshot.id, #[]⟩ with
+  | .error message => message
+  | .ok () => "placement upload Finish exceeds the request limit"
+
 end Client
 
 /-- Submit a logical snapshot in bounded contiguous request pages. Reject a
@@ -150,13 +166,21 @@ validating the complete returned placement against the retained snapshot. -/
 def planBefore (host : String) (address : Std.Net.SocketAddressV4) (deadline : Nat)
     (snapshot : Snapshot) (limits : Limits := .default) : IO (Except PlanError Snapshot.Plan) :=
   if Client.finishBytes snapshot.requests.size > limits.requestBytes then
-    -- Keep validation errors first without validating twice on admitted uploads.
-    let cause := match snapshot.validate ⟨snapshot.id, #[]⟩ with
-      | .error message => message
-      | .ok () => "placement upload Finish exceeds the request limit"
-    pure (.error (.invalidRequest cause))
+    pure (.error (.invalidRequest (Client.finishRefusal snapshot)))
   else
     Client.run (fun untilMs => Grpc.unaryPayloadBefore host address untilMs limits service)
       deadline snapshot limits
+
+/-- Opt in to a single Finish retry on transport failure. The caller must
+route all connections to one registration with the original upload still
+live. Reusing the configured address alone cannot establish that premise.
+A refusal, malformed reply or failed Read still ends the exchange. -/
+def planWithFinishRetryBefore (host : String) (address : Std.Net.SocketAddressV4) (deadline : Nat)
+    (snapshot : Snapshot) (limits : Limits := .default) : IO (Except PlanError Snapshot.Plan) :=
+  if Client.finishBytes snapshot.requests.size > limits.requestBytes then
+    pure (.error (.invalidRequest (Client.finishRefusal snapshot)))
+  else
+    let peer := fun untilMs => Grpc.unaryPayloadBefore host address untilMs limits service
+    Client.run (Client.retryFinish peer) deadline snapshot limits
 
 end Hydra.Scheduler.Grpc.Upload

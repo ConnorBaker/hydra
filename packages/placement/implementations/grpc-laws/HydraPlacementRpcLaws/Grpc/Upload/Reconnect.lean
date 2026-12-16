@@ -324,22 +324,99 @@ open private callNativeBefore in unaryPayloadBefore
 open private headerValues in Unary.Accepted
 open private received from HydraPlacementRpc.Grpc
 
-/-- On a successful native upload, the Finish count comes from this
-invocation. Given the input and transport pairing, it equals the number
-of rows from the actual solve, even when a retained Finish supplied the
-reply and even when there were no Reads. No cleanup receipt is assumed. -/
-theorem planBefore_registered {name : String} {address : Std.Net.SocketAddressV4}
-    {deadline : Nat} {limits : Envelope.Limits} {snapshot : Snapshot}
-    {plan : Snapshot.Plan} {before after : World}
-    (ok : planBefore name address deadline snapshot limits before = .ok (.ok plan) after) :
+/-- Exactly one extra invocation on a transport error from Finish.
+The second result is final, including a second transport failure. -/
+theorem retryFinish_step (peer : Endpoint) (d : Nat) (method : String) (bytes : ByteArray)
+    (a : World) :
+    retryFinish peer d method bytes a =
+      match peer d method bytes a with
+      | .ok (.error (.transport cause)) b =>
+        if method = "Finish" then peer d method bytes b else .ok (.error (.transport cause)) b
+      | result => result := by
+  unfold retryFinish
+  split
+  · rename_i finish
+    change EST.bind (peer d method bytes) _ a = _
+    unfold EST.bind
+    cases peer d method bytes a with
+    | error => rfl
+    | ok result =>
+      cases result with
+      | ok => rfl
+      | error cause =>
+        cases cause <;> rfl
+  · rename_i other
+    cases peer d method bytes a with
+    | error => rfl
+    | ok result =>
+      cases result with
+      | ok => rfl
+      | error cause =>
+        cases cause <;> rfl
+
+/-- The original call or one transport failure followed by the exact
+same call. Even the failure need not have reached a listener. -/
+def FinishGap (call : Read.Call) (bytes : ByteArray) (a b : World) : Prop :=
+  a = b ∨ ∃ cause, call "Finish" bytes a = .ok (.error (.transport cause)) b
+
+/-- A successful Finish has a final attempt sending exactly the original
+bytes and using the original deadline. -/
+theorem retryFinish_ok {peer : Endpoint} {d : Nat} {bytes payload : ByteArray} {a b : World}
+    (ok : retryFinish peer d "Finish" bytes a = .ok (.ok payload) b) :
+    ∃ sent, FinishGap (peer d) bytes a sent ∧ peer d "Finish" bytes sent = .ok (.ok payload) b := by
+  simp only [retryFinish, ↓reduceIte] at ok
+  obtain ⟨result, mid, first, rest⟩ := EST.bind_ok.mp ok
+  cases result with
+  | ok value =>
+    cases rest
+    exact ⟨a, .inl rfl, first⟩
+  | error cause =>
+    cases cause <;> try cases rest
+    exact ⟨mid, .inr ⟨_, first⟩, rest⟩
+
+private theorem appends_retry {peer : Endpoint} {d : Nat} {token : String} {snapshot : Snapshot}
+    {offset inputs a b}
+    (calls : Appends (retryFinish peer d) token snapshot offset a inputs b) :
+    Appends (peer d) token snapshot offset a inputs b := by
+  induction calls with
+  | nil => exact .nil
+  | cons positive accepted _ ih => exact .cons positive accepted ih
+
+open private loop in Read.readPlan
+
+private theorem reads_retry (peer : Endpoint) (d : Nat) (token : String)
+    (snapshot : Snapshot) (extent : Nat) :
+    Read.readPlan (retryFinish peer d) token snapshot extent =
+      Read.readPlan (peer d) token snapshot extent := by
+  suffices ∀ fuel rows, loop (retryFinish peer d) token snapshot extent rows fuel =
+      loop (peer d) token snapshot extent rows fuel from this extent #[]
+  intro fuel
+  induction fuel with
+  | zero => intro rows; rfl
+  | succ fuel ih =>
+    intro rows
+    rw [loop, loop]
+    split
+    · rfl
+    · simp only [ih]
+      rfl
+
+/-- Native client observations on a single configured route. The gap
+between the last Append and the delivered Finish may include a failed
+attempt. Listener history and codec fidelity still require evidence. -/
+def Registered (name : String) (address : Std.Net.SocketAddressV4)
+    (deadline : Nat) (limits : Envelope.Limits) (snapshot : Snapshot)
+    (plan : Snapshot.Plan) (before after : World)
+    (gap : ByteArray → World → World → Prop) : Prop :=
     let peer : Endpoint := fun d => Grpc.unaryPayloadBefore name address d limits service
     let call := peer deadline
-    ∃ token inputs outputs opened sealed startRead lastRead reply fields,
+    ∃ token inputs outputs opened sealed sent startRead lastRead reply fields,
       Acknowledged call "Begin" (header snapshot).encode before
         ⟨token, snapshot.id, toString 0, toString snapshot.requests.size⟩ opened ∧
       Appends call token snapshot 0 opened inputs sealed ∧
+      gap (UploadPosition.encode ⟨token, toString snapshot.requests.size⟩) sealed sent ∧
       callNativeBefore name address deadline limits service "Finish"
-        (UploadPosition.encode ⟨token, toString snapshot.requests.size⟩) sealed =
+        (UploadPosition.encode ⟨token, toString snapshot.requests.size⟩) sent =
           .ok (.ok reply) startRead ∧
       (reply.status.code == .ok) = true ∧
       headerValues reply.trailers "grpc-status" == #[_root_.Grpc.Metadata.ascii "0"] ∧
@@ -354,28 +431,45 @@ theorem planBefore_registered {name : String} {address : Std.Net.SocketAddressV4
       let events := Session.history snapshot token plan.selected.size inputs (outputs.map (·.rows.toList)) plan
       (Session.caller snapshot).MTr .ready events (.done plan) ∧
       ∀ host link,
-        Server.Exchange host link call token snapshot inputs sealed startRead reply.message plan.selected.size →
+        Server.Exchange host link call token snapshot inputs sent startRead reply.message plan.selected.size →
         (∀ part ∈ inputs, Grpc.decodeRequestBatch snapshot.resources
           (encode snapshot part) = .ok part.toArray) →
         (∀ first last rows,
-          Server.Computed host link token snapshot sealed startRead reply.message first last rows →
+          Server.Computed host link token snapshot sent startRead reply.message first last rows →
           let response := Server.ack token (Server.common snapshot) 0 rows.size
           decodeAck response.encode = .ok response) →
         (0 < plan.selected.size → ∀ first last candidate,
           host.planner snapshot first = .ok (.ok candidate) last →
           snapshot.Valid candidate → Delivery.Codec snapshot candidate) →
         ∃ first last,
-          Server.Computed host link token snapshot sealed startRead reply.message first last
+          Server.Computed host link token snapshot sent startRead reply.message first last
             (Delivery.encodeRows plan) ∧
           host.planner snapshot first = .ok (.ok plan) last ∧
           (Global.service (fun s p => host.planner s first = .ok (.ok p) last) snapshot plan).MTr .ready
-            events (.done plan) ∧ Global.Projects snapshot events := by
-  unfold planBefore at ok
-  split at ok
-  · cases ok
-  obtain ⟨_, token, extent, startRead, lastRead, submitted, read, cleanup⟩ := run_success ok
-  obtain ⟨_, bound, opened, sealed, inputs, beginCall, appends, assembled,
-    payload, finishCall, decoded⟩ := submitted
+            events (.done plan) ∧ Global.Projects snapshot events
+
+private theorem registered {name : String} {address : Std.Net.SocketAddressV4}
+    {deadline : Nat} {limits : Envelope.Limits} {snapshot : Snapshot}
+    {plan : Snapshot.Plan} {before after : World} {gap : ByteArray → World → World → Prop}
+    {token : String} {inputs : List (List Snapshot.Request)} {extent : Nat}
+    {opened sealed sent startRead lastRead : World} {payload : ByteArray}
+    (bound : extent ≤ snapshot.requests.size)
+    (beginCall : Acknowledged (unaryPayloadBefore name address deadline limits service)
+      "Begin" (header snapshot).encode before
+      ⟨token, snapshot.id, toString 0, toString snapshot.requests.size⟩ opened)
+    (appends : Appends (unaryPayloadBefore name address deadline limits service)
+      token snapshot 0 opened inputs sealed)
+    (assembled : assemble ⟨snapshot.id, snapshot.resources, snapshot.requests.size⟩
+      (position inputs) = some snapshot)
+    (gapOk : gap (UploadPosition.encode ⟨token, toString snapshot.requests.size⟩) sealed sent)
+    (finishCall : unaryPayloadBefore name address deadline limits service "Finish"
+      (UploadPosition.encode ⟨token, toString snapshot.requests.size⟩) sent = .ok (.ok payload) startRead)
+    (decoded : decodeAck payload = .ok ⟨token, snapshot.id, toString 0, toString extent⟩)
+    (read : Read.readPlan (unaryPayloadBefore name address deadline limits service)
+      token snapshot extent startRead = .ok (.ok plan) lastRead)
+    (cleanup : Cleanup (fun d => unaryPayloadBefore name address d limits service)
+      deadline token lastRead after) :
+    Registered name address deadline limits snapshot plan before after gap := by
   obtain ⟨outputs, trace, accepted⟩ := Read.readPlan_trace read
   obtain ⟨aligned, ordered, count, id, valid⟩ := Response.reconstruct_exact accepted
   subst extent
@@ -386,8 +480,8 @@ theorem planBefore_registered {name : String} {address : Std.Net.SocketAddressV4
   obtain ⟨_, fields, parsed, low, high⟩ := count_fields decoded
   have client := Session.history_trace (token := token) assembled appends.positive bound
     (reads_positive aligned) (by simpa only [List.flatMap_def] using ordered) rfl id valid
-  refine ⟨token, inputs, outputs, opened, sealed, startRead, lastRead, reply, fields,
-    beginCall, appends, ran, status, trailers, limit, decoded, parsed, low, high, trace, accepted, cleanup, client, ?_⟩
+  refine ⟨token, inputs, outputs, opened, sealed, sent, startRead, lastRead, reply, fields,
+    beginCall, appends, gapOk, ran, status, trailers, limit, decoded, parsed, low, high, trace, accepted, cleanup, client, ?_⟩
   intro host link exchange inputCodec responseCodec selectionCodec
   have order := Session.input_order assembled
   obtain ⟨first, last, rows, computed, proof⟩ := exchange.confirmed order inputCodec
@@ -403,6 +497,45 @@ theorem planBefore_registered {name : String} {address : Std.Net.SocketAddressV4
   have serviceRun := (Global.lift_trace (produces := fun s p => host.planner s first = .ok (.ok p) last)
     (retained := plan) client ⟨planned, rfl⟩).1
   exact ⟨first, last, exactRows ▸ computed, planned, serviceRun, (Global.exchange_trace serviceRun).2.2⟩
+
+/-- On a successful native upload, the Finish count comes from this
+invocation. Given the input and transport pairing, it equals the number
+of rows from the actual solve, even when a retained Finish supplied the
+reply and even when there were no Reads. No cleanup receipt is assumed. -/
+theorem planBefore_registered {name : String} {address : Std.Net.SocketAddressV4}
+    {deadline : Nat} {limits : Envelope.Limits} {snapshot : Snapshot}
+    {plan : Snapshot.Plan} {before after : World}
+    (ok : planBefore name address deadline snapshot limits before = .ok (.ok plan) after) :
+    Registered name address deadline limits snapshot plan before after (fun _ a b => a = b) := by
+  unfold planBefore at ok
+  split at ok
+  · cases ok
+  obtain ⟨_, token, extent, startRead, lastRead, submitted, read, cleanup⟩ := run_success ok
+  obtain ⟨_, bound, opened, sealed, inputs, beginCall, appends, assembled,
+    payload, finishCall, decoded⟩ := submitted
+  exact registered bound beginCall appends assembled rfl finishCall decoded read cleanup
+
+/-- With explicit retry, the successful Finish either followed the last
+Append immediately or followed one transport error on identical bytes,
+endpoint and deadline. Both cases use the successful attempt's own IO
+boundaries to link the listener history and reconstruct the plan. -/
+theorem planWithFinishRetryBefore_registered {name : String} {address : Std.Net.SocketAddressV4}
+    {deadline : Nat} {limits : Envelope.Limits} {snapshot : Snapshot}
+    {plan : Snapshot.Plan} {before after : World}
+    (ok : planWithFinishRetryBefore name address deadline snapshot limits before = .ok (.ok plan) after) :
+    Registered name address deadline limits snapshot plan before after
+      (FinishGap (unaryPayloadBefore name address deadline limits service)) := by
+  unfold planWithFinishRetryBefore at ok
+  split at ok
+  · cases ok
+  obtain ⟨_, token, extent, startRead, lastRead, submitted, read, cleanup⟩ := run_success ok
+  obtain ⟨_, bound, opened, sealed, inputs, beginCall, appends, assembled,
+    payload, finishCall, decoded⟩ := submitted
+  obtain ⟨sent, gap, last⟩ := retryFinish_ok finishCall
+  rw [reads_retry] at read
+  obtain ⟨now, mid, reply, clock, released⟩ := cleanup
+  exact registered bound beginCall (appends_retry appends) assembled gap last decoded read
+    ⟨now, mid, reply, clock, released⟩
 
 end Client
 end Hydra.Scheduler.Grpc.Upload

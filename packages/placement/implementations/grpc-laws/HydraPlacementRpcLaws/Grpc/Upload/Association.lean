@@ -172,8 +172,8 @@ theorem planBefore_associated {name : String} {address : Std.Net.SocketAddressV4
           host.planner snapshot first = .ok (.ok plan) last ∧
           (Global.service (fun s p => host.planner s first = .ok (.ok p) last) snapshot plan).MTr .ready
             events (.done plan) ∧ Global.Projects snapshot events := by
-  obtain ⟨token, inputs, outputs, opened, sealed, startRead, lastRead, reply, _, beginCall,
-    appends, ran, _, _, _, _, _, _, _, trace, _, cleanup, caller, registered⟩ :=
+  obtain ⟨token, inputs, outputs, opened, sealed, sent, startRead, lastRead, reply, _, beginCall,
+    appends, rfl, ran, _, _, _, _, _, _, _, trace, _, cleanup, caller, registered⟩ :=
     planBefore_registered ok
   refine ⟨token, inputs, outputs, opened, sealed, startRead, lastRead, reply, beginCall, appends,
     Session.history_order caller, ran, trace, cleanup, caller, ?_⟩
