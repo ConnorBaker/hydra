@@ -216,6 +216,7 @@ private def openRun (sqlite database : System.FilePath) (realizations : Material
     pageReports := 32
     replayReports
     incrementalManifest := if plan.inventoryRowLimit.isNone && replayReports > 0 then some manifest else none
+    mixedManifest := plan.inventoryRowLimit.map fun _ => manifest
   } realizations
 
 -- The commissioning address is part of the operation. A replay with a

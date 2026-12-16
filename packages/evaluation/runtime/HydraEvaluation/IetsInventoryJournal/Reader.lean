@@ -110,6 +110,18 @@ public theorem Sealed.row_identity {geometry : Geometry} (sealed : Sealed geomet
     sealed.rows[position].ordinal = position ∧ sealed.rows[position].producer = sealed.invocation.producer := by
   simp [rows]
 
+private def decodeRows {geometry : Geometry} (invocation : Invocation geometry)
+    (terminal : Terminal IetsJournal.TerminalOutcome) (received : Array ByteArray) :
+    Except ReplayError (Sealed geometry) := do
+  let rows ← received.mapIdxM fun ordinal bytes => do
+    match decoded : decode invocation bytes with
+    | .error cause => throw (.invalidRow ordinal cause)
+    | .ok event => return (⟨(bytes, event), decoded⟩ :
+        { pair : ByteArray × Event geometry // decode invocation pair.1 = .ok pair.2 })
+  if count : rows.size = terminal.reportCount then
+    return ⟨invocation, terminal, rows, count⟩
+  else throw .incomplete
+
 private def finishReplay {geometry : Geometry} (invocation : Invocation geometry)
     (cursor : Remote.Cursor ByteArray ByteArray ByteArray) : Except ReplayError (Sealed geometry) := do
   let some terminal := cursor.terminal | throw .incomplete
@@ -118,14 +130,7 @@ private def finishReplay {geometry : Geometry} (invocation : Invocation geometry
     invocation.producer.binding terminal.outcome).mapError ReplayError.invalidTerminal
   let outcome := observed.outcome
   unless outcome.validReportCount terminal.reportCount do throw (.invalidTerminal "invalid Iets terminal report count")
-  let rows ← cursor.received.mapIdxM fun ordinal bytes => do
-    match decoded : decode invocation bytes with
-    | .error cause => throw (.invalidRow ordinal cause)
-    | .ok event => return (⟨(bytes, event), decoded⟩ :
-        { pair : ByteArray × Event geometry // decode invocation pair.1 = .ok pair.2 })
-  if count : rows.size = terminal.reportCount then
-    return ⟨invocation, ⟨terminal.reportCount, outcome⟩, rows, count⟩
-  else throw .incomplete
+  decodeRows invocation ⟨terminal.reportCount, outcome⟩ cursor.received
 
 /-- Replay from zero, keeping branch inventories in the same sequence as job
 rows. The cap is per entire replay, and an empty running page yields no seal.
@@ -472,6 +477,22 @@ public def Sealed.requireJobs (sealed : Sealed geometry) (requirements : List Jo
   let paths := requiredPaths requirements
   let some p := sealed.cover paths | none
   if paths.all (fun path => (p.answer path).isSome) then some p else none
+
+/-- Inspect the exact rows of a caller's already drained cursor. The caller
+checks the producer, terminal and count. Return no observation for an invalid
+stream, and keep a missing positive distinct from a structural error. This
+does not issue a journal seal from caller-supplied bytes. -/
+public def inspectCompleted (invocation : Invocation geometry) (received : Array ByteArray)
+    (outcome : IetsJournal.TerminalOutcome) (requirements : List JobRequirement) :
+    Option (Array (IetsInventory.Frame geometry) × Bool) := do
+  let sealed ← (decodeRows invocation ⟨received.size, outcome⟩ received).toOption
+  let satisfied := (sealed.requireJobs requirements).isSome
+  unless satisfied do
+    let () ← (checkStructure sealed.rows).toOption
+  let frames := sealed.rows.filterMap fun row => match row.event with
+    | .inventory frame => some frame
+    | .report _ => none
+  return (frames, satisfied)
 
 variable {requirements : List JobRequirement}
 

@@ -744,8 +744,11 @@ public theorem covered_frontier {store : Store} {manifest : Manifest}
   obtain ⟨_, _, callback⟩ := decision
   unfold IetsRun.Config.checkDecision at callback
   obtain ⟨result, w, run, reply⟩ := EST.bind_ok.mp callback
-  rcases result with (_ | _ | _) | children <;> try cases reply
+  rcases result with (_ | _ | _) | ⟨children, selected⟩ <;> try cases reply
   dsimp only at reply
+  cases selected
+  · cases failed : c.failedSelection obs <;> simp [failed] at reply <;> cases reply
+  simp only [ite_true] at reply
   obtain ⟨_ | evidence, final, certify, returned⟩ := EST.bind_ok.mp reply
   · dsimp only at returned
     cases failed : c.failedSelection obs <;> rw [failed] at returned <;> cases returned
@@ -770,7 +773,10 @@ public theorem covered_frontier {store : Store} {manifest : Manifest}
   | nil =>
     rw [List.forIn_nil] at run
     simp at run
-    cases run
+    injection run with result states
+    injection result with pair
+    injection pair with same _
+    subst children w
     exact ⟨[], by simp, .nil⟩
   | cons entry entries ih =>
     rw [List.forIn_cons] at run

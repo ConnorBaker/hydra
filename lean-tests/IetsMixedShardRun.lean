@@ -58,6 +58,7 @@ private def run (sqlite database : System.FilePath) (contradiction : Bool) : IO 
       maxPageReports := some 1 }
     select := fun name _ => if name == ["leaf"] then #["out"] else #[]
     settle := fun _ scope _ covered _ children => pure (scope == root && covered == root.scope && children.isEmpty)
+    mixedManifest := some manifest
     complete := manifest.complete
     certify := fun observed => pure (manifest.certify observed)
     parallelism := 1
@@ -89,6 +90,10 @@ private def run (sqlite database : System.FilePath) (contradiction : Bool) : IO 
   let drifted := { config with input := { input with inventoryRowLimit := none } }
   let .error _ ← (IetsRun.openSQLite sqlite database drifted registrations).toBaseIO
     | throw (IO.userError "the retained parent reopened with ordinary report encoding")
+  let changed ← IO.ofExcept (IetsCoverage.Manifest.named #[["other"]])
+  let .error _ ← (IetsRun.openSQLite sqlite database { config with mixedManifest := some changed }
+    registrations).toBaseIO
+    | throw (IO.userError "a different mixed selection reopened the same retained request")
   let reopenedRegistration ← SQLiteRealizationRegistration.openRegistration sqlite database 7 12
   let reopened ← IetsRun.openSQLite sqlite database config reopenedRegistration
   let some #[recovered] ← reopened.reconcile | throw (IO.userError "the original positive could not be reconciled")
@@ -144,6 +149,10 @@ private def agreeOnRoot (sqlite database : System.FilePath) (depth : UInt32) (di
     (JournalBinding.Identity.ofAttempt origin.authority origin.attempt origin.originStore origin.binding) == identity
   let journal ← SQLiteJournal.openJournal sqlite database
   let registrations ← SQLiteRealizationRegistration.openRegistration sqlite database 12 20
+  let starts ← IO.mkRef (#[] : Array Journal.Attempt)
+  let counted : Journal.Reader ByteArray ByteArray ByteArray := ⟨fun attempt offset limit => do
+    if offset == 0 then starts.modify (·.push attempt)
+    journal.reader.readPage attempt offset limit⟩
   let config : IetsRun.Config String := {
     parentAttempt, input, root
     geometry := partition
@@ -151,10 +160,11 @@ private def agreeOnRoot (sqlite database : System.FilePath) (depth : UInt32) (di
     chunkFor := fun scope => partition.chunks.find? (fun chunk => scopeFor chunk == scope)
     connect := fun identity => pure <| if partition.chunks.any (fun chunk =>
         matchesRoute identity chunk (workerFor chunk) || matchesRoute identity chunk (priorWorker chunk))
-      then some { openJournal := fun _ _ => throw (IO.userError "parent replay contacted Start"), reader := journal.reader }
+      then some { openJournal := fun _ _ => throw (IO.userError "parent replay contacted Start"), reader := counted }
       else none
     select := fun _ _ => #["out"]
     settle := fun _ obligation _ covered _ children => pure (obligation.scope == covered && children.isEmpty)
+    mixedManifest := some manifest
     complete := manifest.complete
     certify := fun observation => pure (manifest.certify observation)
     failedSelection := fun observation => (manifest.unsatisfied observation).map (Lean.toJson · |>.compress)
@@ -213,13 +223,25 @@ private def agreeOnRoot (sqlite database : System.FilePath) (depth : UInt32) (di
       (.settle scope.id assignment scope.scope "exact replay" #[])
       | throw (IO.userError "could not settle the finished child")
   let conflicting := (depth == 2 && (different || ancestor == .omitted)) || leafAlsoBranch || omitPrior
+  if !selectPositive && !conflicting then
+    -- Even a permissive grant cannot substitute for the missing journal row.
+    let permissive ← IetsRun.openSQLite sqlite database
+      { config with certify := fun _ => pure (some manifest.evidence), failedSelection := fun _ => none }
+      registrations
+    check ((← permissive.close) == .uncertified) "a completed journal alone certified a missing selection"
+  starts.set #[]
   match ← service.close with
   | .sealed ⟨_, .succeeded _⟩ =>
     check (!conflicting && selectPositive) "an incompatible branch observation admitted coverage"
-  | .sealed ⟨_, .unsatisfied ..⟩ =>
+  | .sealed ⟨_, .unsatisfied reason citations⟩ =>
+    check (reason == (toJson ["leaf"]).compress && citations.size == 2) "unmet selection lost its child evidence"
     check (!conflicting && !selectPositive) "an incompatible descendant frame admitted terminal failure"
   | .uncertified => check conflicting "independent or agreeing root inventories were rejected"
   | _ => throw (IO.userError "unexpected terminal receipt for observed branches")
+  unless conflicting do
+    let attempts ← starts.get
+    check (attempts.size == 2 && partition.chunks.all (fun chunk => attempts.contains (workerFor chunk).attempt))
+      "manifest verification did not use one terminal replay per current worker"
   let some view ← service.seals.observe config.parent.id | throw (IO.userError "the parent disappeared")
   let .unknown := view.lookup manifest.member ["retired", "unreported"]
     | throw (IO.userError "inventory comparison implied absence")
@@ -240,6 +262,7 @@ def main (args : List String) : IO Unit := do
   let [sqlite, database] := args | throw (IO.userError "expected SQLITE DATABASE")
   run ⟨sqlite⟩ ⟨database⟩ false
   run ⟨sqlite⟩ ⟨database ++ ".conflict"⟩ true
+  agreeOnRoot ⟨sqlite⟩ ⟨database ++ ".missing"⟩ 2 false (selectPositive := false)
   agreeOnRoot ⟨sqlite⟩ ⟨database ++ ".shared"⟩ 2 false
   agreeOnRoot ⟨sqlite⟩ ⟨database ++ ".disjoint"⟩ 1 true
   agreeOnRoot ⟨sqlite⟩ ⟨database ++ ".different"⟩ 2 true
