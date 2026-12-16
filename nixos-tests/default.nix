@@ -548,6 +548,19 @@ in
     }
   );
 
+  postgres-named-child-scheduler-replay = forEachSystem (
+    system:
+    import ./postgres-native-worker-gateway.nix {
+      inherit system nixpkgs;
+      leanPrograms = leanProgramsFor system;
+      iets = ietsFor system;
+      evidenced = true;
+      namedChild = true;
+      childScheduler = true;
+      childReplay = true;
+    }
+  );
+
   postgres-evidenced-worker-gateway = forEachSystem (
     system:
     import ./postgres-native-worker-gateway.nix {
