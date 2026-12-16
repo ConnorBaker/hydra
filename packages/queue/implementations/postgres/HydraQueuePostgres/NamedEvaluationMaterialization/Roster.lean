@@ -42,7 +42,8 @@ private def decode (c : Config) (text : String) : Except String (UInt64 × UInt6
     throw "invalid scheduled trigger cursor"
   return p
 
-private def cursor (c : Config) : PostgresCursor.Scope :=
+/-- Original trigger stream and validated ledger scope for one installation. -/
+public def cursor (c : Config) : PostgresCursor.Scope :=
   let e := c.link.evaluator
   let s := PostgresAdmission.Identity.scope e.source e.writer e.config
   ⟨.trigger, e.config.pin, s.cursor.binding, (key c).toUTF8,
@@ -94,7 +95,8 @@ public structure Turn where
   /-- Original registration selected for this visit. -/
   trigger : Scheduled.Trigger
 
-private def interval (c : Config) (saved : WindowCursor)
+/-- Read an upper key at a round boundary and preserve an unfinished cut. -/
+public def interval (c : Config) (saved : WindowCursor)
     (source : JobsetRunRegistry.Registry ByteArray ByteArray ByteArray ByteArray) :
     IO (UInt64 × UInt64) := do
   let (previous, retained) ← match saved.after with
@@ -120,7 +122,10 @@ public def next (c : Config) (render : Render) : IO (Option Turn) := do
   let source ← Scheduled.registry e
   let (after, through) ← interval c saved source
   if through == 0 then return none
-  let (token, run) ← IO.ofExcept (select after through (← source.page c.scope.toUTF8 after 1))
+  let (least, rows) ← PostgresJobsetRunRegistry.firstThroughUsing
+    (PostgresAdmission.Identity.read e.source e.config) c.scope.toUTF8 after through
+  let (token, run) ← IO.ofExcept (select after through rows)
+  unless run.attempt.invocation = least do throw (IO.userError "skipped scheduled registration")
   return some ⟨saved, through, c.scope, token, run⟩
 
 /-- A lost comparison does not erase the visit or certify its effects. -/
@@ -154,29 +159,41 @@ public def runOnce (c : Config) (render : Render) (visit : ByteArray → IO Bool
 
 local notation "Token" => ST.Internal.Void IO.RealWorld
 /-- The callback's turn uses this jobset's registry and a width-one read.
-The returned registration is inside the retained interval. -/
+The selected invocation equals the minimum reported by that statement.
+Trust the scoped snapshot and the independent minimum observation. -/
 public theorem next_selected {c render turn} {s t : Token}
     (ok : next c render s = .ok (some turn) t) :
-    ∃ source a b d after rows,
+    ∃ source u a b d after rows,
+      verify c render s = .ok () u ∧
+      PostgresCursor.observe c.link.evaluator.writer (cursor c) u = .ok turn.saved a ∧
       Scheduled.registry c.link.evaluator a = .ok source b ∧
-      source.page c.scope.toUTF8 after 1 d = .ok rows t ∧
+      interval c turn.saved source b = .ok (after, turn.through) d ∧
+      PostgresJobsetRunRegistry.firstThroughUsing
+        (PostgresAdmission.Identity.read c.link.evaluator.source c.link.evaluator.config)
+        c.scope.toUTF8 after turn.through d =
+          .ok (turn.trigger.run.attempt.invocation, rows) t ∧
       turn.trigger.scope = c.scope ∧
       (turn.trigger.token, turn.trigger.run) ∈ rows ∧
       after < turn.trigger.run.attempt.invocation ∧
       turn.trigger.run.attempt.invocation ≤ turn.through := by
   unfold next at ok
-  obtain ⟨_, _, _, ok⟩ := EST.bind_ok.mp ok
-  obtain ⟨_, _, _, ok⟩ := EST.bind_ok.mp ok
+  obtain ⟨⟨⟩, _, verified, ok⟩ := EST.bind_ok.mp ok
+  obtain ⟨_, _, saved, ok⟩ := EST.bind_ok.mp ok
   obtain ⟨_, _, opened, ok⟩ := EST.bind_ok.mp ok
-  obtain ⟨⟨_, _⟩, _, _, ok⟩ := EST.bind_ok.mp ok
+  obtain ⟨⟨_, _⟩, _, bounds, ok⟩ := EST.bind_ok.mp ok
   dsimp only at ok
   split at ok
   · cases ok
-  obtain ⟨_, _, page, ok⟩ := EST.bind_ok.mp ok
+  obtain ⟨⟨least, rows⟩, _, page, ok⟩ := EST.bind_ok.mp ok
   obtain ⟨⟨_, _⟩, _, selectedRow, ok⟩ := EST.bind_ok.mp ok
   obtain ⟨row, rfl⟩ := PostgresCursor.ofExcept_ok.mp selectedRow
+  dsimp only at ok
+  split at ok
+  case isFalse => contradiction
+  rename_i same
   cases ok
-  exact ⟨_, _, _, _, _, _, opened, page, rfl, selected row⟩
+  rw [← same] at page
+  exact ⟨_, _, _, _, _, _, _, verified, saved, opened, bounds, page, rfl, selected row⟩
 
 
 /-- A returned comparison, including a loss, follows an actual visit of

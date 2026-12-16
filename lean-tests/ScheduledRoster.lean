@@ -105,9 +105,42 @@ def main (args : List String) : IO Unit := do
     let .accepted receipt false ← registered.register ("demo", "ci") token false
       | throw (IO.userError "registration failed")
     return receipt.attempt.invocation
+  -- The same scope has IDs 7 and 42. Invocation 8 belongs to another
+  -- jobset and can be neither an anchor nor a cut for this traversal.
+  discard <| tx "SELECT setval('hydra_jobset_run_registry.invocations', 7, false)" false
   let first ← add "unavailable"
+  let foreign ← PostgresJobsetRunRegistry.recoverWith tx
+  let .accepted other ← foreign.ensure "foreign".toUTF8 "x".toUTF8 "x".toUTF8 "x".toUTF8
+    | throw (IO.userError "missing foreign row")
+  discard <| tx "SELECT setval('hydra_jobset_run_registry.invocations', 42, false)" false
   let second ← add "ready"
+  check (first == 7 && other.attempt.invocation == 8 && second == 42) "expected sparse invocations"
+  let witness := PostgresJobsetRunRegistry.firstThroughUsing (read tx e) scope.toUTF8
+  reject (witness 0 8)
+  reject (witness 8 second)
+  reject (witness 0 41)
   let some old ← Roster.next c render | throw (IO.userError "missing initial page")
+  check (old.trigger.run.attempt.invocation == first && old.through == second) "wrong first row"
+  -- Omit the actual minimum only from the candidate subquery. Row 42
+  -- passes the range and point checks but disagrees with the witness.
+  let skipFirst : Sql.Postgres.Transaction := fun sql ro =>
+    tx (sql.replace "ORDER BY invocation LIMIT 1" "ORDER BY invocation LIMIT 1 OFFSET 1") ro
+  let (least, rows) ← PostgresJobsetRunRegistry.firstThroughUsing (read skipFirst e) scope.toUTF8 0 second
+  let (token, run) ← IO.ofExcept (Roster.select 0 second rows)
+  check (least == first && run.attempt.invocation == second) "failed to isolate candidate omission"
+  discard <| Scheduled.lookup link.evaluator ⟨scope, token, run⟩
+  let called ← IO.mkRef false
+  let .error fault ← (Roster.runOnce {c with link.evaluator.source := skipFirst} render fun _ => do
+    called.set true
+    return false).toBaseIO | throw (IO.userError "accepted skipped row")
+  check (fault.toString.contains "skipped scheduled registration" && !(← called.get))
+    "skipped row reached the visitor or failed for the wrong reason"
+  let skipAll : Sql.Postgres.Transaction := fun sql ro =>
+    tx (sql.replace "ORDER BY invocation LIMIT 1" "ORDER BY invocation LIMIT 1 OFFSET 2") ro
+  reject (Roster.next {c with link.evaluator.source := skipAll} render)
+  let some again ← Roster.next c render | throw (IO.userError "lost registration after refusal")
+  check (again.saved.after.isNone && again.trigger.run.attempt.invocation == first)
+    "cursor moved past an unverified page"
   let fail := do
     let failed ← once
     check (failed.exitCode != 0 && failed.stderr.contains "visit failed (advanced)" &&

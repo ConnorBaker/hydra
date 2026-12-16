@@ -1755,12 +1755,14 @@ Exact keyset pages over an immutable ordered prefix ignore appends above the cut
 Advancing past two offers after the first declines loses both. A moving cut can outrun one confirmation per page forever.
 :::
 
-:::theorem "registration-attempt-rank" (parent := "planning-and-progress") (uses := "jobset-recovery-no-skip") (lean := "Hydra.Controller.JobsetRunRegistry.Recovery.winsBefore, Hydra.Controller.JobsetRunRegistry.Recovery.attempted_at_cut, Hydra.Controller.JobsetRunRegistry.Recovery.skipped_least")
+:::theorem "registration-attempt-rank" (parent := "planning-and-progress") (uses := "jobset-recovery-no-skip") (lean := "Hydra.Controller.JobsetRunRegistry.Recovery.page_of_least, Hydra.Controller.JobsetRunRegistry.Recovery.winsBefore, Hydra.Controller.JobsetRunRegistry.Recovery.attempted_at_cut, Hydra.Controller.JobsetRunRegistry.Recovery.skipped_least")
 Fix one traversal of a strictly ordered registration history. Retain the original rows through the cut. Later arrivals must have higher keys. Order all comparisons on this cursor by their effect at the authority, counting a committed advance even when the reply was lost. Idle slots and lost comparisons leave the cursor unchanged. Project later traversals to idle slots after this one finishes.
+
+An original row after the cursor whose key matches a lower bound on every remaining key is the exact width-one page, even with later appends. This suffices for the page premise without consecutive invocation numbers.
 
 Each win must advance to the least remaining row on the exact width-one page and have an attempted visit to that same registration. Require continued calls that eventually produce another win whenever a suffix remains. The winning rows then recover the entire initial suffix in order. For a row at zero-based rank `k`, the winning visit has exactly `k` earlier wins. Losses and elapsed time are unbounded.
 
-For the {bpref "managed-warm-trigger-roster"}[scheduled trigger scan], pair each winner with its actual callback, even on a failed visit. Establish the common revision order, correspondence of committed updates including lost replies, and exact registry pages separately. With invocations 7 and 42, a page returning only 42 from the beginning passes width, membership and bound checks. Both point reads of 42 can agree while that advance skips 7. Coverage of attempts gives no grant, release or physical start.
+For the {bpref "managed-warm-trigger-roster"}[scheduled trigger scan], pair each winner with its actual callback, even on a failed visit. Establish the common revision order, correspondence of committed updates including lost replies, and fidelity of the row and minimum observations separately. With invocations 7 and 42, a page returning only 42 from the beginning passes width, membership and bound checks. Both point reads of 42 can agree while that advance skips 7. Coverage of attempts gives no grant, release or physical start.
 :::
 
 :::theorem "finite-report-sweep" (parent := "planning-and-progress") (uses := "jobset-recovery-no-skip") (lean := "Hydra.Controller.JobsetRunRegistry.Recovery.coverage_at_finite_cut")
