@@ -1475,6 +1475,20 @@ Compare each address in the common table. Each missing address contributes its s
 In `DerivationReplica.lean`, a worker with the complete closure stages successfully even with the cache archives offline. Keep the selector fixed and replace the backing directory with an inaccessible store. The estimate becomes unavailable. Substitute a store with the same registrations but a changed payload of the same length. The estimate returns zero, yet staging fails. Restoring the original backing restores successful staging.
 :::
 
+:::theorem "worker-footprint-retries" (parent := "worker-locality-implementation") (uses := "worker-footprint-registration-balance") (lean := "Hydra.Controller.Planning.WorkerLocality.movements, Hydra.Controller.Planning.WorkerLocality.movements_balance")
+For the assigned Start above, follow the verified input paths through an ordered list of receiver inventories beginning at the quote. Every present input must agree with the verified metadata. All inputs must be present at the final observation. Count each change of registration once per path at its logical NAR length. Total additions equal the opening quote plus observed losses. The same accounting applies to a union of selected input closures at one destination.
+
+The provider must supply faithful inventories, stable metadata and coverage of changes. Two identical observations can hide eviction and reimport between them. Concurrent copies can share one addition. The observations do not assign it to a particular command.
+:::
+
+:::proof "worker-footprint-retries"
+Apply the registration balance to adjacent observations. Each intermediate estimate cancels and the final missing sum is zero.
+
+In `WorkerLocality.py`, the winner probe repeats the held calls. The fixture checks each copy’s source URL, destination and derivation against the configured worker and granted jobs. It orders inventory reads around the copy commands while allowing the copies to overlap. `WorkerFootprint.lean --imports` compares the source table with an independently verified receiver closure and checks the observed path changes against the quote. Holding descriptors for the rooted store, store directory and registration database distinguishes a replacement carrying identical input metadata at the same selector. The fixture restores the original before retry. Those identity checks apply only at the sampled boundaries.
+
+With the status of the first copy lost, the warm retry adds nothing to the initial 840 NAR bytes. Evicting the 712-byte derivation raises total additions to 1,552. Completed compressed HTTP archive bodies total 532 and 928 bytes respectively. The two jobs placed together add 3,048 NAR bytes and fetch the shared archive once. Split across stores they add 2,032 bytes each. These body counts exclude metadata and transport overhead. They measure neither elapsed time nor total network traffic.
+:::
+
 :::theorem "evaluation-input-locality" (parent := "worker-locality-implementation") (uses := "evaluator-input-staging, queue-locality-forecast, worker-footprint-missing-paths") (lean := "Hydra.Evaluator.Profiles.Profile.estimateInput, Hydra.Evaluator.Profiles.Profile.estimateInput_binding, Hydra.Evaluator.InputStaging.Route.estimate, Hydra.Evaluator.InputStaging.Route.estimate_observed, Hydra.Store.DerivationFootprint.estimateArtifact, Hydra.Store.DerivationFootprint.estimateArtifact_trace")
 For a staged evaluation, compare the exact offered launch binding with the evaluator profile. A successful estimate uses the root, hash, size and route that profile preparation would stage. The evaluator queries the supplier’s reference closure and its own daemon registrations under one two-second budget. The supplier must report the pinned root identity. Each reported local registration must match the supplier’s metadata. Count the logical NAR lengths of missing addresses once each.
 
@@ -1489,6 +1503,6 @@ In `StagedInput.lean`, both private daemons initially lack a source and its refe
 This exercises the file comparison and the evaluator’s staging adapter separately. The scheduler has no live evaluator footprint RPC. No estimate authorizes a launch or measures compressed traffic.
 :::
 
-:::theorem "worker-locality-correspondence" (parent := "worker-locality-implementation") (uses := "worker-locality-grouped-cost, worker-locality-roster-execution, worker-locality-accounting, worker-footprint-staging, worker-footprint-registration-balance, evaluation-input-locality, named-realization-eligibility-correspondence, nix-store-refinement") (tags := "open-obligation")
+:::theorem "worker-locality-correspondence" (parent := "worker-locality-implementation") (uses := "worker-locality-grouped-cost, worker-locality-roster-execution, worker-locality-accounting, worker-footprint-staging, worker-footprint-registration-balance, worker-footprint-retries, evaluation-input-locality, named-realization-eligibility-correspondence, nix-store-refinement") (tags := "open-obligation")
 *Open obligation.* Establish a common observation for independently changing stores. Bind observations to actual stores and consistent derivations across origins. Restores can preserve obsolete labels. Establish distinct stores per claimant, faithful counts and stable metadata and registrations, accounting for changes through admission and launch. Measure verification, compression, shared imports, retries and substitutions on winning grants. The {ref "warm-transfer-checks"}[paired test] counts completed response bodies. Metadata can outweigh archive savings. Neither count measures total traffic.
 :::
