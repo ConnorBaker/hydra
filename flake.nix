@@ -517,6 +517,7 @@
           hydra-scheduler = pkgs.callPackage programs.hydra-scheduler.wrap { };
           hydra-scheduler-highs = pkgs.callPackage programs.hydra-scheduler-highs.wrap { };
           hydra-phase-forecast = pkgs.callPackage programs.hydra-phase-forecast.wrap { };
+          hydra-scheduler-postgres = pkgs.callPackage programs.hydra-scheduler-postgres.wrap { };
           hydra-postgres-promote = pkgs.callPackage programs.hydra-postgres-promote.wrap { };
           hydra-trigger-registry = pkgs.callPackage programs.hydra-trigger-registry.wrap { };
           hydra-trigger-registry-sqlite = pkgs.callPackage programs.hydra-trigger-registry.wrap {
@@ -644,6 +645,11 @@
             type = "app";
             program = pkgs.lib.getExe packages.${system}.hydra-phase-forecast;
             meta.description = "Project evaluation and realization measurements into placement advice";
+          };
+          hydra-scheduler-postgres = {
+            type = "app";
+            program = pkgs.lib.getExe packages.${system}.hydra-scheduler-postgres;
+            meta.description = "Visit one page of named PostgreSQL realization grants";
           };
           hydra-postgres-promote = {
             type = "app";

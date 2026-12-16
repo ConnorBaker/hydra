@@ -1,0 +1,42 @@
+defaultTargets = [ "hydra-scheduler-postgres" ]
+name           = "hydra-scheduler-postgres"
+
+[leanOptions]
+warningAsError = true
+
+[[require]]
+name = "hydra-lib-completion-api"
+path = "../../packages/completion/api"
+
+[[require]]
+name = "hydra-lib-completion-postgres"
+path = "../../packages/completion/implementations/postgres"
+
+[[require]]
+name = "hydra-lib-nix-execution"
+path = "../../packages/nix/implementations/execution"
+
+[[require]]
+name = "hydra-lib-queue"
+path = "../../packages/queue/core"
+
+[[require]]
+name = "hydra-lib-queue-postgres"
+path = "../../packages/queue/implementations/postgres"
+
+[[require]]
+name = "hydra-lib-sql-postgres"
+path = "../../packages/sql/implementations/postgres"
+
+[[require]]
+name = "hydra-lib-transport"
+path = "../../packages/protocol/implementations/grpc"
+
+[[require]]
+name = "hydra-lib-worker-rpc"
+path = "../../packages/worker/implementations/grpc"
+
+[[lean_exe]]
+moreLinkArgs = [ "-lssl", "-lcrypto", "-lleanshared", "-lLake_shared" ]
+name         = "hydra-scheduler-postgres"
+root         = "HydraSchedulerPostgresMain"

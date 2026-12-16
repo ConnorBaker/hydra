@@ -464,11 +464,14 @@ pkgs.runCommand "hydra-lean-laws" { passthru = { inherit tests; }; } ''
     "$pg_bin/createdb" named_source
     "$pg_bin/createdb" named_other
     "$pg_bin/createdb" named_child
+    "$pg_bin/createdb" named_round
     printf '[child]\nhost=%s\nport=%s\ndbname=named_child\nuser=%s\n' \
       "$PGHOST" "$PGPORT" "$PGUSER" > "$TMPDIR/named-worker.conf"
     PGDATABASE=named_admission check_lean --run ${./NamedAdmission.lean} seed "$pg_bin/psql" named_source named_other \
       ${pkgs.sqlite.bin}/bin/sqlite3 "$TMPDIR/named-evaluator" ${leanLibrary}/bin/hydra-lean-evaluator ${earlyReportProducer} \
       "$TMPDIR/named-worker.conf" ${leanLibrary}/bin/hydra-worker ${pkgs.coreutils}/bin/false ${pkgs.stdenv.hostPlatform.system}
+    check_lean --run ${./NamedRound.lean} seed ${leanLibrary}/bin/hydra-scheduler-postgres \
+      "$pg_bin/psql" ${pkgs.nix}/bin/nix ${pkgs.nix}/bin/nix-store "$TMPDIR/named-evaluator"
     "$pg_bin/createdb" named_checkpoint
     PGDATABASE=named_checkpoint check_lean --run ${./NamedCheckpoint.lean} seed "$pg_bin/psql" \
       named_checkpoint_fork "$TMPDIR/named-checkpoint-pin"
@@ -513,6 +516,8 @@ pkgs.runCommand "hydra-lean-laws" { passthru = { inherit tests; }; } ''
     PGDATABASE=named_admission check_lean --run ${./NamedAdmission.lean} recover "$pg_bin/psql" named_source named_other \
       ${pkgs.sqlite.bin}/bin/sqlite3 "$TMPDIR/named-evaluator" ${leanLibrary}/bin/hydra-lean-evaluator ${earlyReportProducer} \
       "$TMPDIR/named-worker.conf" ${leanLibrary}/bin/hydra-worker ${pkgs.coreutils}/bin/false ${pkgs.stdenv.hostPlatform.system}
+    check_lean --run ${./NamedRound.lean} recover ${leanLibrary}/bin/hydra-scheduler-postgres \
+      "$pg_bin/psql" ${pkgs.nix}/bin/nix ${pkgs.nix}/bin/nix-store "$TMPDIR/named-evaluator"
     PGDATABASE=named_checkpoint check_lean --run ${./NamedCheckpoint.lean} recover "$pg_bin/psql" \
       named_checkpoint_fork "$TMPDIR/named-checkpoint-pin"
     PGDATABASE=named_reports check_lean --run ${./NamedReports.lean} recover "$pg_bin/psql" \

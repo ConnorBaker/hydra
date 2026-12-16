@@ -406,7 +406,10 @@ def check_component_imports(graph, roots, libraries):
             "HydraCompletionPostgres.Launch", "HydraCompletionPostgres.Publication",
             "HydraCompletionPostgres.Reserved", "HydraCompletionSql.Codec", "HydraCompletionSQLite.History",
         ),
-        "hydra-scheduler": (*evaluator_launch, "hydra-lib-metering-linux"),
+        "hydra-scheduler": (*evaluator_launch, "hydra-lib-metering-linux", "hydra-lib-queue-postgres"),
+        "hydra-scheduler-postgres": (
+            "hydra-lib-queue-sqlite", "hydra-lib-registry-sqlite", "hydra-lib-worker-server",
+        ),
         "hydra-trigger-registry": (
             *completion_sql, "hydra-lib-registry-realization-api",
         ),
@@ -820,7 +823,8 @@ def check(base):
              "hydra-trigger-registry", "hydra-web-gateway", "hydra-worker"},
         ),
         "registry-postgres": (
-            module_path(graph, "HydraRegistryPostgres.RealizationRegistration"), {"hydra-web-gateway"},
+            module_path(graph, "HydraRegistryPostgres.RealizationRegistration"),
+            {"hydra-web-gateway", "hydra-scheduler-postgres"},
         ),
         "registry-grpc": (
             module_path(graph, "HydraRegistryRpc.JobsetRunRegistry.Grpc"),

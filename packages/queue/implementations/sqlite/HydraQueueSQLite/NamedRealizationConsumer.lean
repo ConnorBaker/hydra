@@ -129,8 +129,7 @@ public theorem same_snapshot {id : Identity} (ledger : Ledger id)
 
 private def addClient (connect : Route → α) (clients : Std.HashMap UInt64 α) (route : Route) :
     Except String (Std.HashMap UInt64 α) := do
-  unless !route.host.trimAscii.isEmpty && 0 < route.port && route.port < UInt16.size &&
-      0 < route.timeoutMs.getD 5000 && !clients.contains route.claimant do
+  unless route.valid && !clients.contains route.claimant do
     throw "configure distinct claimants with a host, port and positive deadline"
   return clients.insert route.claimant (connect route)
 

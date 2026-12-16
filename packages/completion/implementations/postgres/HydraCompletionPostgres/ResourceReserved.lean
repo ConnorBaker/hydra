@@ -186,37 +186,38 @@ private def poolBinding (pool : String) (limits : Array Limit) : Mode → String
   | .managed => (Lean.toJson ("managed", pool, limits)).compress
   | .ordinary => (Lean.toJson (pool, limits)).compress
 
--- A managed history must start with both the evidence column and the
--- launch journal. A client cannot add them to a status-only pool.
-private def provision (transaction : Postgres.Transaction) (pool : String) (limits : Array Limit)
-    (launch : Option String) : IO (Array Limit × LedgerLineage × Postgres.Transaction) := do
+private def ordered (pool : String) (limits : Array Limit) : IO (Array Limit) := do
   let names := limits.toList.map (·.name)
   unless !pool.trimAscii.isEmpty && names.eraseDups.length == names.length &&
       limits.all (fun l => !l.name.trimAscii.isEmpty && l.maximum ≤ maximum) do
     throw (IO.userError "configure distinct named resources and signed 64-bit limits")
-  let limits := limits.qsort (fun a b => a.name < b.name)
-  let binding := bytes (poolBinding pool limits (if launch.isSome then .managed else .ordinary))
-  let id ← configure transaction binding launch
+  return limits.qsort (fun a b => a.name < b.name)
+
+private def pinned (transaction : Postgres.Transaction) (binding id : String) (managed : Bool) :
+    LedgerLineage × Postgres.Transaction :=
   let execute : Postgres.Transaction := fun sql _ => transaction s!"
     DO $pin$ BEGIN
       IF NOT EXISTS (SELECT FROM {table}.pool WHERE singleton AND binding = {binding}
-          AND (to_regclass('{table}.launches') IS NOT NULL) = {if launch.isSome then "TRUE" else "FALSE"}
+          AND (to_regclass('{table}.launches') IS NOT NULL) = {if managed then "TRUE" else "FALSE"}
           AND uuid_send(lineage) = decode('{id}', 'hex')) THEN
         RAISE EXCEPTION 'PostgreSQL named reservation history changed';
       END IF;
     END $pin$;
     {sql}" false
-  return (limits, ⟨table, id, discard (execute "SELECT 1" true)⟩, execute)
+  (⟨table, id, discard (execute "SELECT 1" true)⟩, execute)
 
-/-- Open an immutable named pool. The transaction port must provide one
-protected writable history, trusted schema and READ COMMITTED transactions
-acknowledged only after durable commit. The caller authenticates claimants
-and settlement. Quantities must fit signed 64-bit integers. Each grant
-descriptor occupies at most 16384 UTF-8 bytes. -/
-public def openWith (transaction : Postgres.Transaction) (pool : String) (limits : Array Limit) :
-    IO ResourceReservation.Store := do
-  let (limits, lineage, execute) ← provision transaction pool limits none
-  return ⟨{
+-- A managed history must start with both the evidence column and the
+-- launch journal. A client cannot add them to a status-only pool.
+private def provision (transaction : Postgres.Transaction) (pool : String) (limits : Array Limit)
+    (launch : Option String) : IO (Array Limit × LedgerLineage × Postgres.Transaction) := do
+  let limits ← ordered pool limits
+  let binding := bytes (poolBinding pool limits (if launch.isSome then .managed else .ordinary))
+  let id ← configure transaction binding launch
+  return (limits, pinned transaction binding id launch.isSome)
+
+private def ordinary (limits : Array Limit) (lineage : LedgerLineage) (execute : Postgres.Transaction) :
+    ResourceReservation.Store :=
+  ⟨{
     lineage := some lineage
     reserve := Postgres.reserveRecoverable scope execute
     grant := grant execute limits
@@ -229,5 +230,26 @@ public def openWith (transaction : Postgres.Transaction) (pool : String) (limits
     release := release execute
     held := ReservedPostgres.held table execute
   }, capacity execute limits, winnerWhileHeld execute limits⟩
+
+/-- Attach to an existing ordinary named ledger without schema creation privileges.
+The supplied history, mode and complete binding guard every operation. -/
+public def reopen (transaction : Postgres.Transaction) (pool : String) (limits : Array Limit)
+    (identity : String) : IO ResourceReservation.Store := do
+  unless identity.length == 32 && (Sql.decodeBlob identity).isSome do
+    throw (IO.userError "invalid PostgreSQL named ledger binding")
+  let limits ← ordered pool limits
+  let (lineage, execute) := pinned transaction (bytes (poolBinding pool limits .ordinary)) identity false
+  lineage.verify
+  return ordinary limits lineage execute
+
+/-- Open an immutable named pool. The transaction port must provide one
+protected writable history, trusted schema and READ COMMITTED transactions
+acknowledged only after durable commit. The caller authenticates claimants
+and settlement. Quantities must fit signed 64-bit integers. Each grant
+descriptor occupies at most 16384 UTF-8 bytes. -/
+public def openWith (transaction : Postgres.Transaction) (pool : String) (limits : Array Limit) :
+    IO ResourceReservation.Store := do
+  let (limits, lineage, execute) ← provision transaction pool limits none
+  return ordinary limits lineage execute
 
 end Hydra.Completion.ResourceReservedPostgres
