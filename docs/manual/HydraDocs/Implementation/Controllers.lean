@@ -467,7 +467,13 @@ Fix a retained run. Resolution requires the requested project, jobset, nonblank 
 
 A position can refer to another derivation after the trace changes. Checking the subject rejects that link. Repeating the same derivation can still produce a different log.
 
-:::theorem "jobset-log-exchange" (parent := "jobset-web-implementation") (uses := "jobset-gateway-endpoint, jobset-gateway-substitution, jobset-log-selection") (lean := "Hydra.Jobset.BuildLog, Hydra.Jobset.Service.logsEnabled, Hydra.Jobset.Service.log, Hydra.Protocol.JobsetGateway.logMatches, Hydra.Web.Http.Observation.log_exchange_iff, Hydra.Web.Http.Observation.log_support_visible")
+:::theorem "jobset-log-scope" (parent := "jobset-web-implementation") (uses := "jobset-log-selection") (lean := "Hydra.Jobset.LogAttempt, Hydra.Jobset.LogBinding, Hydra.Jobset.LogRequest, Hydra.Jobset.LogScope, Hydra.Jobset.LogObservation, Hydra.Protocol.JobsetGateway.scopedLogMatches, Hydra.Protocol.JobsetGateway.scopedLogMatches_attempt, Hydra.Protocol.JobsetGateway.logMatches_derivation")
+A checked attempt log requires a separately retained binding for the full lookup key, derivation path, provider authority, physical attempt and stream. Without that binding the check accepts neither an attempt claim nor a derivation log. Two steps can resolve to the same path. Changing the step ordinal, epoch or stream breaks the binding.
+
+The installed v1 route requests only the derivation scope. It returns `logScope` alongside the unchanged `log` object. The Perl reader treats an older response without that field as derivation scope and refuses other scopes. Attempt-specific access still requires a provider that retains and authenticates the binding and its log bytes.
+:::
+
+:::theorem "jobset-log-exchange" (parent := "jobset-web-implementation") (uses := "jobset-gateway-endpoint, jobset-gateway-substitution, jobset-log-scope") (lean := "Hydra.Jobset.BuildLog, Hydra.Jobset.Service.logsEnabled, Hydra.Jobset.Service.log, Hydra.Protocol.JobsetGateway.logMatches, Hydra.Web.Http.Observation.log_exchange_iff, Hydra.Web.Http.Observation.log_support_visible")
 The projected endpoints can return a present log exactly when the configured reader returns it on this key and the reply passes the checks. It must echo the full key, give a nonblank source and nonempty derivation path, match the subject for a step and contain at most 64 KiB of UTF-8 text. Empty text is a present observation. Only a disabled reader or an explicit miss permits an absence reply.
 
 Disabling a reader that always misses preserves those misses. It changes the caller trace for a present jobset detail because that reply advertises log support.

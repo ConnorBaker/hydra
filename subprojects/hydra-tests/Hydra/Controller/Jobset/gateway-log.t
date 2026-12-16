@@ -31,11 +31,12 @@ my $detail = {
 my $log = {key => $key, derivationPath => $build->{derivationPath}, text => '', source => 'local-store',
            truncated => JSON::MaybeXS::false};
 my @reads;
+my %scope;
 no warnings 'redefine';
 local *Hydra::Helper::JobsetGateway::_request = sub {
     my ($self, $method, $path) = @_;
     push @reads, "$method $path";
-    my $body = $path =~ m{/runs/} ? $detail : $log ? {log => $log} : undef;
+    my $body = $path =~ m{/runs/} ? $detail : $log ? {log => $log, %scope} : undef;
     return $body ? HTTP::Response->new(200, '', [], encode_json($body))
                  : HTTP::Response->new(404, '', [], '{"code":"unknown_log"}');
 };
@@ -75,6 +76,11 @@ like($html, qr{\Q$url/step/2/log/$subject\E"}, 'subject tied to ordinal');
 is(page('/step/4')->code, 404, 'unknown step');
 like(page('/log')->decoded_content, qr{empty log}, 'empty log returned');
 is_deeply(\@reads, [$api], 'one log request for the selected output');
+for my $unsupported (undef, 'attempt', 'unknown', {attempt => {authority => 'w', attempt => '1', stream => 'build'}}) {
+    %scope = (logScope => $unsupported);
+    is(page('/log')->code, 502, 'reject an unverified or invalid log scope');
+}
+%scope = (logScope => 'derivation');
 $key->{step} = {ordinal => 1, subject => $child};
 $log->{derivationPath} = $child;
 $log->{text} = "\n<script>unsafe()</script>&";

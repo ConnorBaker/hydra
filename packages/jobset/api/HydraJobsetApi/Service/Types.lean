@@ -504,8 +504,8 @@ public structure LogKey where
   step : Option LogStep := none
   deriving DecidableEq, Repr
 
-/-- A provider's current log for a derivation. Repeated attempts can share
-this derivation. The text attests neither an attempt nor its result. -/
+/-- Log content for a resolved derivation. The enclosing observation supplies
+the scope. A build verdict requires independent evidence. -/
 public structure BuildLog where
   /-- The requested build or activity. -/
   key : LogKey
@@ -517,6 +517,38 @@ public structure BuildLog where
   truncated : Bool
   /-- Provenance label supplied by the service. -/
   source : String
+  deriving Repr
+
+/-- An opaque physical attempt and its log stream in one provider namespace.
+Neither the step ordinal nor the derivation path identifies this stream. -/
+public structure LogAttempt where
+  authority : String
+  attempt : String
+  stream : String
+  deriving DecidableEq, Repr
+
+/-- Evidence retained independently of the returned log bytes. -/
+public structure LogBinding where
+  key : LogKey
+  derivationPath : String
+  identity : LogAttempt
+  deriving DecidableEq, Repr
+
+/-- An exact read with no retained evidence remains unresolved. -/
+public inductive LogRequest where
+  | derivation
+  | attempt (retained : Option LogBinding)
+
+/-- Which work the log text describes. Neither scope asserts a build result. -/
+public inductive LogScope where
+  | derivation
+  | attempt (identity : LogAttempt)
+  deriving DecidableEq, Repr
+
+/-- Preserve the existing log payload while exposing its attribution. -/
+public structure LogObservation where
+  log : BuildLog
+  logScope : LogScope
   deriving Repr
 
 /-- Resolve the path from the retained observation. The supplied subject
@@ -921,7 +953,7 @@ public structure Service where
     fun _ _ _ _ _ => throw (IO.userError "job history unavailable")
 
   /-- Optional derivation log provider scoped to this service's observations. -/
-  logReader : Option (LogKey → IO (Option BuildLog)) := none
+  logReader : Option (LogKey → IO (Option LogObservation)) := none
 
   /-- Read one page of admission history with available work observations. -/
   catalog : CatalogQuery → IO CatalogResult := fun _ => pure .unsupported
@@ -934,7 +966,7 @@ public def Service.logsEnabled (service : Service) : Bool :=
   service.logReader.isSome
 
 /-- A missing provider or absent log supplies no text. A read can also fail. -/
-public def Service.log (service : Service) (key : LogKey) : IO (Option BuildLog) :=
+public def Service.log (service : Service) (key : LogKey) : IO (Option LogObservation) :=
   service.logReader.elim (pure none) (· key)
 
 end Hydra.Jobset

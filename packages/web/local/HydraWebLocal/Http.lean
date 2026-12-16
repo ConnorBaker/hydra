@@ -232,7 +232,7 @@ private def logRequest (service : Jobset.Service) (project name epoch id encoded
   let .observed answer ← dispatch service (.log ⟨project, name, epoch, runId, selection, step⟩)
     | unavailable
   match answer with
-  | some log => jsonResponse .ok (Json.mkObj [("log", toJson log.val)])
+  | some log => jsonResponse .ok (toJson log.val)
   | none => errorResponse .notFound "unknown log" (code := some "unknown_log")
 
 private def catalog (service : Jobset.Service) (width : String) (resume : Option (String × String)) :

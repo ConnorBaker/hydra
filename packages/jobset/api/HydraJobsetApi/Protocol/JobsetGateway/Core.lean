@@ -9,7 +9,7 @@ HTTP gateway and its session semantics. -/
 namespace Hydra.Protocol.JobsetGateway
 
 open Hydra.Jobset (Command Summary Operations StepSummary CatalogQuery CatalogResult
-  LogKey BuildLog Detail History HistoryResult HistoryCursor JobResult RunDetail TriggerResult Restart RestartResult Service)
+  LogKey LogObservation Detail History HistoryResult HistoryCursor JobResult RunDetail TriggerResult Restart RestartResult Service)
 
 /-- Check a returned page against the scoped request. Only a continuation
 can report that the original upper bound has expired. -/
@@ -28,11 +28,42 @@ public def jobPageMatches (p n : String) (job : List String) (cursor : Option Hi
   | .page page => page.history.project == p && page.history.name == n &&
       page.job == job && page.valid cursor limit
 
-/-- A log must cite the complete lookup. A step also fixes the reported
-derivation. Empty text is distinct from a missing reply. -/
-public def logMatches (key : LogKey) (log : BuildLog) : Bool :=
+/-- An exact read requires a matching retained binding, independently of the
+provider's reply. Never fall back to a derivation log when an attempt was requested. -/
+public def scopedLogMatches (key : LogKey) (request : Jobset.LogRequest)
+    (observation : LogObservation) : Bool :=
+  let log := observation.log
   decide (log.key = key) && !log.source.trimAscii.isEmpty && !log.derivationPath.isEmpty &&
-    log.text.utf8ByteSize ≤ 65536 && key.step.all (·.subject == log.derivationPath)
+    log.text.utf8ByteSize ≤ 65536 && key.step.all (·.subject == log.derivationPath) &&
+    match request, observation.logScope with
+    | .derivation, .derivation => true
+    | .attempt (some binding), .attempt id =>
+      !id.authority.trimAscii.isEmpty && !id.attempt.trimAscii.isEmpty && !id.stream.trimAscii.isEmpty &&
+        decide (binding = ⟨key, log.derivationPath, id⟩)
+    | _, _ => false
+
+/-- No current v1 reader has a retained attempt binding. -/
+public def logMatches (key : LogKey) (observation : LogObservation) : Bool :=
+  scopedLogMatches key .derivation observation
+
+/-- An accepted exact read cannot substitute the current derivation log.
+Its key, derivation, authority, attempt and stream match the retained evidence. -/
+public theorem scopedLogMatches_attempt {key : LogKey} {retained : Option Jobset.LogBinding}
+    {observation : LogObservation}
+    (accepted : scopedLogMatches key (.attempt retained) observation) :
+    ∃ id, observation.logScope = .attempt id ∧
+      retained = some ⟨key, observation.log.derivationPath, id⟩ := by
+  cases observation with
+  | mk log scope =>
+    cases retained <;> cases scope <;> simp [scopedLogMatches] at accepted
+    exact ⟨_, rfl, congrArg some accepted.2.2⟩
+
+/-- A checked v1 reply cannot attribute text to an attempt. -/
+public theorem logMatches_derivation {key : LogKey} {observation : LogObservation}
+    (accepted : logMatches key observation) : observation.logScope = .derivation := by
+  cases observation with
+  | mk log scope =>
+    cases scope <;> simp_all [logMatches, scopedLogMatches]
 
 /-- The v1 gateway checks the decimal encoding in addition to the
 provider-independent catalog comparison. -/
@@ -72,7 +103,7 @@ public abbrev Reply : Command → Type
   | .operations => Operations
   | .steps => Array StepSummary
   | .catalog query => { r : CatalogResult // catalogMatches query r }
-  | .log key => Option { log : BuildLog // logMatches key log }
+  | .log key => Option { log : LogObservation // logMatches key log }
   | .read project name =>
     Option ({ detail : Detail // detail.project = project ∧ detail.name = name } × DetailCapabilities)
   | .history p n => Option { h : History // h.project = p ∧ h.name = n }
@@ -136,7 +167,7 @@ public abbrev ServiceReply : Command → Type
   | .operations => Operations
   | .steps => Array StepSummary
   | .catalog .. => CatalogResult
-  | .log .. => Option BuildLog
+  | .log .. => Option LogObservation
   | .read .. => Option Detail
   | .history .. => Option History
   | .historyPage .. => HistoryResult

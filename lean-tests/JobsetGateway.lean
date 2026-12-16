@@ -8,6 +8,30 @@ import HydraWebLocal.Http
 
 open Lean
 
+-- The derivation can recur in the same trace. An attempt log must also
+-- match the retained occurrence and its independent stream identity.
+open Hydra.Jobset Hydra.Protocol.JobsetGateway in
+#guard Id.run do
+  let key : LogKey := ⟨"p", "n", "71", 9, ⟨["a.b"], "out"⟩, some ⟨0, "/step.drv"⟩⟩
+  let log : BuildLog := ⟨key, "/step.drv", "tail", true, "fixture"⟩
+  let id : LogAttempt := ⟨"worker", "attempt-1", "build"⟩
+  let binding : LogBinding := ⟨key, log.derivationPath, id⟩
+  let exactLog : LogObservation := ⟨log, .attempt id⟩
+  let current : LogObservation := ⟨log, .derivation⟩
+  unless logMatches key current && !logMatches key exactLog &&
+      scopedLogMatches key (.attempt (some binding)) exactLog &&
+      !scopedLogMatches key (.attempt none) exactLog &&
+      !scopedLogMatches key (.attempt none) current &&
+      !scopedLogMatches key (.attempt (some binding)) current do return false
+  for other in [{ id with authority := "other" }, { id with attempt := "attempt-2" },
+      { id with stream := "other" }] do
+    if scopedLogMatches key (.attempt (some binding)) ⟨log, .attempt other⟩ then return false
+  for blank in [{ id with authority := "" }, { id with attempt := " " }, { id with stream := "" }] do
+    if scopedLogMatches key (.attempt (some { binding with identity := blank })) ⟨log, .attempt blank⟩ then return false
+  for other in [{ key with epoch := "72" }, { key with step := some ⟨1, "/step.drv"⟩ }] do
+    if scopedLogMatches other (.attempt (some binding)) ⟨{ log with key := other }, .attempt id⟩ then return false
+  return !scopedLogMatches key (.attempt (some { binding with derivationPath := "/other.drv" })) exactLog
+
 -- An ordinary lookup permits a root. A restart receipt also fixes the
 -- exact parent of its child, even when replaying an earlier acceptance.
 open Hydra.Protocol.JobsetGateway in
@@ -332,7 +356,10 @@ private def checkCommands (curl : System.FilePath) : IO Unit := do
             ("code", toJson "trigger_conflict")])
           #["--json", r#"{"triggerId":"retry","force":false,"epoch":"71","runId":9}"#]
   let service := { service with
-    logReader := some fun request => pure (if request.step.isSome then some log else none)
+    logReader := some fun request => pure <| request.step.map fun activity : Hydra.Jobset.LogStep =>
+      if activity.ordinal == 2 then
+        ⟨{ log with key := request }, .attempt ⟨"worker", "attempt-1", "build"⟩⟩
+      else ⟨log, .derivation⟩
     jobPage := fun _ _ _ cursor limit => do
       unless limit == 1 do throw (IO.userError "changed page width")
       if cursor.isSome then return .expired
@@ -412,8 +439,9 @@ private def checkCommands (curl : System.FilePath) : IO Unit := do
       "%2C%22subject%22%3A%22%2Fstep.drv%22%7D"
     check (logs ++ "%7D") 404
       (Json.mkObj [("error", toJson "unknown log"), ("code", toJson "unknown_log")]) #[]
-    check (activity 0) 200 (Json.mkObj [("log", toJson log)]) #[]
+    check (activity 0) 200 (Json.mkObj [("log", toJson log), ("logScope", toJson "derivation")]) #[]
     check (activity 1) 500 failure #[]
+    check (activity 2) 500 failure #[]
     check (activity 0) 405 (Json.mkObj [("error", toJson "expected GET")]) #["--request", "POST"]
     check (logs ++ "%2C%22step%22%3A0%7D") 400
       (Json.mkObj [("error", toJson "invalid log request"), ("code", toJson "invalid_log")]) #[]
@@ -1033,7 +1061,8 @@ private def checkActivities : IO Unit := do
               step 0 parentDrv, step 1 path, step 2 path, step 4 drv] do
             unless (← service.log wrong).isNone do throw (IO.userError "unscoped log")
           for (query, expected) in [(key, parentDrv), (step 0 drv, drv), (step 3 drv, drv)] do
-            let some log ← service.log query | throw (IO.userError "missing derivation log")
+            let some ⟨log, .derivation⟩ ← service.log query
+              | throw (IO.userError "missing or falsely attributed derivation log")
             unless decide (log.key = query) && log.source == "local-store" &&
                 log.derivationPath == expected && log.text.isEmpty && !log.truncated do
               throw (IO.userError "lost log provenance or empty text")
