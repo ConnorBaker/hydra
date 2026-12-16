@@ -19,6 +19,7 @@ import HydraAdmission.Recoverable
 import HydraAdmissionSQLite.GrantProposalJournal
 import HydraAdmissionSQLite.SharedRealization
 import HydraAuthority.CompletionJournal
+import HydraExecutionLaws.Persistence
 import VersoBlueprint
 import VersoManual
 
@@ -157,8 +158,18 @@ Each call needs a successful scoped transaction on its selected client. Assume t
 Two journals of equal length can show the same replacement dispatch after ordering the original contenders differently. The same historical operation then returns a grant in one journal and rejection in the other. The {ref "check-promotion"}[physical handoff] checks both kinds of retained receipt at full capacity. Current {bpref "postgres-dispatch-after-close"}[dispatch] requires a separate observation.
 :::
 
-:::theorem "sql-completion-refinement" (parent := "sql-backend") (uses := "sql-completion-adapters, postgres-recoverable-grants, sqlite-recoverable-grants, persistence-contract, recoverable-resolution-rows, postgres-recoverable-resolution-client, guarded-resolution-retry") (tags := "open-obligation")
-*Open obligation.* For each adapter, map rows and receipts to a sequential history respecting real time. Include unresolved calls that may have committed. Specify storage and visibility assumptions preserving acknowledged decisions and reads across failures. VM tests cover particular histories.
+:::theorem "sql-completion-refinement" (parent := "sql-backend") (uses := "sql-completion-adapters, postgres-recoverable-grants, sqlite-recoverable-grants, persistence-contract, recoverable-resolution-rows, postgres-recoverable-resolution-client, guarded-resolution-retry") (lean := "Hydra.Completion.SQLite.grant_query, Hydra.Completion.Postgres.grant_query, Hydra.Completion.GrantRecovery.reserve_project, Hydra.Completion.GrantRecovery.grant_project, Hydra.Completion.GrantRecovery.dispatch_project, Hydra.Persistence.Sql.Cuts.schedule, Hydra.Persistence.Sql.Batches, Hydra.Persistence.Sql.basic_history, Hydra.Persistence.Sql.execute_project, Hydra.Persistence.Sql.recoverable_history, Hydra.Persistence.Sql.recovered_reads")
+For either engine, take the decoded transactions in one retained database from empty, separately for basic and ordinary recoverable completion. Include authoritative reads, dispatch queries and every committed operation whose reply was lost. The resulting order explains all definitive replies and respects every strict reply-before-start precedence. The basic table retains exposed decisions. In the recoverable table, replaying just the ordered commands reproduces every status, winning operation and grant receipt. Each later journal extension retains terminal reads and all recorded grants and refusals. A terminal generation cannot dispatch again.
+
+Index invocation starts by distinct events in the history. Place each included snapshot or commit within its call and account for every effect across failures. Require faithful SQL execution, unique keys, exact codecs and comparisons, authenticated claimants, atomic transactions, no collateral writes and complete client input and output. One authority must preserve every exposed snapshot and its dependencies on restart. A writable copy can give the same terminal answer while disagreeing about a rejected grant. Replacement writers additionally need {bpref "database-failover-refinement"}[failover evidence]. Slot holds and success references use separate schemas.
+:::
+
+:::proof "sql-completion-refinement"
+PostgreSQL locks the generation. SQLite checks eligibility under its writer lock. Use the read snapshot for a missing row or an observation and the commit for a locked change. Sort the selected occurrences by these points. Keep every answered call exactly once. A rollback contributes no change. An unanswered call can contribute a commit without a definitive reply.
+
+For basic completion, both comparison orders give the sequential decision and successor. For recoverable completion, join the latest operation to recover its assignment. A first grant inserts the comparison and advances the winner only on success. An operation recorded before reservation keeps its rejection. A historical retry classifies the original request and leaves the current dispatch unchanged. The {ref "check-grant-retry"}[fixture] suppresses and substitutes writes, including the winner update. Without that check both engines could return a grant while dispatch found no assignment.
+
+Induct over the decoded batches. Each reply and full successor agree with the model. Reads and dispatches leave replay unchanged. Apply terminal stability and receipt preservation to any retained suffix.
 :::
 
 ## Recovering a guarded decision or grant
@@ -179,7 +190,7 @@ Under the writer lock, resolution saves the pending generation’s winning opera
 
 Replacement races require {bpref "guarded-outcome-refinement"}[authorized resolution]. Recoverable stores also require {bpref "assignment-grant-recovery"}[receipt and dispatch recovery]. Live writer tests leave failure coverage open.
 
-The native Lean gRPC fixture exposes reserve, grant, pending dispatch, resolve and read. The store checks the {bpref "worker-completion-session"}[worker report’s] trusted generation, claimant and assignment against the grant. {bpref "completion-session-refinement"}[RPC refinement] remains open.
+The native Lean gRPC fixture exposes reserve, grant, pending dispatch, resolve and read. The store checks the {bpref "worker-completion-session"}[worker report’s] trusted generation, claimant and assignment against the grant. This fixture must still justify the authenticated route and common protected history required by {bpref "completion-session-refinement"}[session recovery].
 
 ## Discover current grants
 

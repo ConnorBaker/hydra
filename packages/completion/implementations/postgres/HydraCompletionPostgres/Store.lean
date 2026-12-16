@@ -4,7 +4,8 @@ public import HydraAuthority.Discovery
 public import HydraCompletionApi.Store
 public import HydraCompletionPostgres.Gate
 public import HydraSqlPostgres.Transaction
-import HydraCompletionSql.Codec
+public import HydraCompletionSql.Codec
+import all Init.System.ST
 
 /-! A PostgreSQL completion store using a fresh `psql` connection per operation.
 Connections inherit libpq's environment and service settings. The configured
@@ -48,7 +49,10 @@ BEGIN
 
   UPDATE hydra_completion.requests
   SET state = proposed_state
-  WHERE request_id = input_request AND generation = input_generation;
+  WHERE request_id = input_request AND generation = input_generation
+  RETURNING CASE WHEN request_id = input_request AND generation = input_generation
+    THEN state ELSE 'mismatched' END INTO STRICT current_state;
+  IF current_state <> proposed_state THEN RAISE EXCEPTION 'incorrect completion decision'; END IF;
   RETURN 'committed';
 END;
 $resolve$;
@@ -174,15 +178,19 @@ DECLARE
   current_winner numeric;
   current_assignment numeric;
   recorded_assignment numeric;
+  placeholder boolean;
   original {schemaName}.recoverable_grants%ROWTYPE;
 BEGIN
   -- An operation can be durably refused before reservation. The unknown row
   -- keeps that receipt and provides the same lock as later reservation.
   INSERT INTO {schemaName}.recoverable_requests (request_id, generation, state)
   VALUES (input_request, input_generation, 'unknown')
-  ON CONFLICT (request_id, generation) DO NOTHING;
+  ON CONFLICT (request_id, generation) DO NOTHING
+  RETURNING (request_id = input_request AND generation = input_generation
+    AND state = 'unknown' AND winning_operation IS NULL) INTO placeholder;
+  IF placeholder IS FALSE THEN RAISE EXCEPTION 'incorrect grant placeholder'; END IF;
 
-  SELECT state, winning_operation INTO current_state, current_winner
+  SELECT state, winning_operation INTO STRICT current_state, current_winner
   FROM {schemaName}.recoverable_requests
   WHERE request_id = input_request AND generation = input_generation
   FOR UPDATE;
@@ -210,6 +218,7 @@ BEGIN
   VALUES
     (input_request, input_generation, input_operation, input_claimant, input_expected, input_descriptor,
      recorded_assignment);
+  IF NOT FOUND THEN RAISE EXCEPTION 'missing grant receipt'; END IF;
 
   IF recorded_assignment IS NOT NULL THEN
     UPDATE {schemaName}.recoverable_requests
@@ -217,6 +226,17 @@ BEGIN
     WHERE request_id = input_request AND generation = input_generation;
   END IF;
 
+  -- Verify the newly inserted receipt and companion winner together.
+  -- Historical retries already returned above and cannot move the winner.
+  PERFORM 1 FROM {schemaName}.recoverable_requests r JOIN {schemaName}.recoverable_grants g
+    USING (request_id, generation)
+    WHERE r.request_id = input_request AND r.generation = input_generation
+      AND r.state = current_state AND r.winning_operation IS NOT DISTINCT FROM
+        CASE WHEN recorded_assignment IS NULL THEN current_winner ELSE input_operation END
+      AND g.operation = input_operation AND g.claimant = input_claimant
+      AND g.expected IS NOT DISTINCT FROM input_expected AND g.descriptor = input_descriptor
+      AND g.assignment IS NOT DISTINCT FROM recorded_assignment;
+  IF NOT FOUND THEN RAISE EXCEPTION 'incorrect grant receipt or winner'; END IF;
   RETURN COALESCE(recorded_assignment::text, 'rejected');
 END;
 $grant$;
@@ -298,9 +318,15 @@ private def keyPredicate (key : Key) : String :=
   s!"request_id = {key.request} AND generation = {key.generation}"
 
 private def reserveIn (execute : String → IO String) (table : String) (key : Key) : IO Unit := do
-  let command := s!"INSERT INTO {table} (request_id, generation, state)
+  let command := s!"DO $$ DECLARE inserted boolean; BEGIN
+    INSERT INTO {table} (request_id, generation, state)
     VALUES ({key.request}, {key.generation}, 'pending')
-    ON CONFLICT (request_id, generation) DO NOTHING"
+    ON CONFLICT (request_id, generation) DO NOTHING
+    RETURNING ({keyPredicate key} AND state = 'pending') INTO inserted;
+    IF inserted IS FALSE OR NOT EXISTS (SELECT 1 FROM {table} WHERE {keyPredicate key}) THEN
+      RAISE EXCEPTION 'missing or incorrect completion reservation';
+    END IF;
+  END $$"
   discard <| execute command
 
 private def resolve (execute : String → IO String) (key : Key) (outcome : Outcome) :
@@ -398,20 +424,32 @@ public def openGuardedStore (executable : System.FilePath) : IO GuardedStore :=
 
 private def reserveRecoverable (scope : RecoverableNamespace) (execute : Transaction)
     (key : Key) : IO Unit := do
-  let command := s!"INSERT INTO {scope.sqlName}.recoverable_requests
-    (request_id, generation, state) VALUES ({key.request}, {key.generation}, 'pending')
+  let command := s!"DO $$ DECLARE applied boolean; BEGIN
+    INSERT INTO {scope.sqlName}.recoverable_requests
+      (request_id, generation, state) VALUES ({key.request}, {key.generation}, 'pending')
     ON CONFLICT (request_id, generation) DO UPDATE SET state = 'pending'
-    WHERE recoverable_requests.state = 'unknown'"
+    WHERE recoverable_requests.state = 'unknown'
+    RETURNING ({keyPredicate key} AND state = 'pending' AND winning_operation IS NULL) INTO applied;
+    IF applied IS FALSE OR NOT EXISTS (SELECT 1 FROM {scope.sqlName}.recoverable_requests
+        WHERE {keyPredicate key} AND state <> 'unknown') THEN
+      RAISE EXCEPTION 'missing or incorrect recoverable reservation';
+    END IF;
+  END $$"
   discard <| execute command false
+
+/-- Call the ordinary grant function with a validated hexadecimal descriptor. -/
+public def grantQuery (key : Key) (operation : UInt64)
+    (request : GrantRecovery.Request UInt64 String) (descriptor : String) : String :=
+  let expectedSql := Sql.assignmentLiteral request.expected
+  s!"SELECT hydra_completion.record_grant_request(
+    {key.request}, {key.generation}, {operation}, {request.claimant},
+    {expectedSql}, decode('{descriptor}', 'hex'))"
 
 private def grantRecoverable (executable : System.FilePath) (key : Key)
     (operation : UInt64) (request : GrantRecovery.Request UInt64 String) :
     IO GrantRecovery.Result := do
   let descriptor ← Sql.encodeDispatchDescriptor request.descriptor
-  let expectedSql := Sql.assignmentLiteral request.expected
-  let command := s!"SELECT hydra_completion.record_grant_request(
-    {key.request}, {key.generation}, {operation}, {request.claimant},
-    {expectedSql}, decode('{descriptor}', 'hex'))"
+  let command := grantQuery key operation request descriptor
   Sql.parseGrantResult (← transaction executable command)
 
 private def winningGrantJoin (scope : RecoverableNamespace) : String := s!"
@@ -451,6 +489,22 @@ public def openRecoverableStore (executable : System.FilePath) : IO RecoverableS
     resolve := resolveRecoverable .ordinary (defaultTransaction executable)
     read := readFrom executable "hydra_completion.recoverable_requests"
   }
+
+/-- A grant on the opened store runs the ordinary read-write
+transaction and passes its output to the same decoder as SQLite. -/
+public theorem grant_query {exe : System.FilePath} {store : RecoverableStore}
+    {s t : ST.Internal.Void IO.RealWorld} (opened : openRecoverableStore exe s = .ok store t)
+    (k : Key) (op : UInt64) (req : GrantRecovery.Request UInt64 String) :
+    store.grant k op req = (Sql.encodeDispatchDescriptor req.descriptor >>= fun descriptor =>
+      commandTransaction { cmd := exe.toString } (grantQuery k op req descriptor) false >>=
+        Sql.parseGrantResult) := by
+  unfold openRecoverableStore at opened
+  change EST.bind _ _ s = _ at opened
+  unfold EST.bind at opened
+  split at opened
+  · cases opened
+    rfl
+  · contradiction
 
 /-- Observe the initialized recoverable history on the configured PostgreSQL writer.
 `none` selects the whole history. `some request` selects that request's generations. -/

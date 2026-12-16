@@ -433,4 +433,115 @@ public theorem retry_after_write (steps : Relation.ReflTransGen State.Step .empt
   simp [Projection.sqliteResolve, status, won, retryResult, eq_comm]
   split_ifs <;> grind
 
+
+/-- The latest operation's nullable numeric field is the assignment.
+There is no independently trusted assignment column in the request. -/
+public def Projection.assignment (r : Projection Op Worker Work) (key : Key) :
+    Option Assignment :=
+  match r.winner key with
+  | some (_, .granted a) => some a
+  | _ => none
+
+private theorem assignment_project (steps : Relation.ReflTransGen State.Step .empty s) (k : Key) :
+    (project s).assignment k = (s.authority k).assignment := by
+  cases h : (s.authority k).assignment with
+  | some a =>
+    obtain ⟨op, req, latest, recorded⟩ := (State.assigned_iff steps k a).mp h
+    simp [Projection.assignment, Projection.winner, project, latest, recorded]
+  | none =>
+    unfold Projection.assignment
+    split
+    · next who a won => exact (h.symm.trans (winner_assignment steps k who a won)).symm
+    · rfl
+
+/-- Reservation only changes a missing or explicit unknown generation. -/
+public def Projection.reserve (r : Projection Op Worker Work) (key : Key) :
+    Projection Op Worker Work :=
+  { r with status := History.reserve r.status key }
+
+omit [DecidableEq Worker] [DecidableEq Op] [DecidableEq Work] in
+public theorem reserve_project (s : State Op Worker Work) (k : Key) :
+    (project s).reserve k = project (s.reserve k) := by
+  unfold Projection.reserve project State.reserve
+  congr 1
+  funext key
+  cases h : s.authority k <;> by_cases eq : key = k <;>
+    simp [History.reserve, History.read, Authorized.State.reserve, eq, h, Authorized.Entry.observe]
+
+/-- Read the operation record before comparing the current winner.
+A first rejection inserts a receipt without advancing the winner. -/
+public def Projection.grant (r : Projection Op Worker Work) (k : Key) (op : Op)
+    (req : Request Worker Work) : Result × Projection Op Worker Work :=
+  match r.grants (k, op) with
+  | some old => (if req.claimant ≠ old.request.claimant then .claimantMismatch
+      else if req = old.request then .recorded old.receipt else .conflict, r)
+  | none =>
+    let assigned := if r.status k = .pending ∧ req.expected = r.assignment k then
+        some (req.expected.elim 0 Nat.succ) else none
+    let receipt := assigned.elim Receipt.rejected Receipt.granted
+    (.recorded receipt, { r with
+      winning := if assigned.isSome then Function.update r.winning k (some op) else r.winning
+      grants := Function.update r.grants (k, op) (some ⟨req, receipt⟩) })
+
+/-- An accepted comparison changes the assignment but keeps pending status.
+Only a fresh operation writes the receipt row. -/
+public theorem grant_project (steps : Relation.ReflTransGen State.Step .empty s) (k : Key)
+    (op : Op) (req : Request Worker Work) :
+    (project s).grant k op req = (s.grant k op req).map id project := by
+  have assignment := assignment_project steps k
+  have status : (project s).status k = (s.authority k).observe := rfl
+  unfold Projection.grant State.grant
+  rw [assignment, status]
+  cases h : s.records (k, op) with
+  | some record => simp [project, h, Record.classify, Prod.map]
+  | none =>
+    cases entry : s.authority k with
+    | unknown | terminal =>
+      simp [project, h, State.remember, Authorized.State.assign, entry,
+        Authorized.Entry.observe, Prod.map]
+    | pending current =>
+      have unchanged : ∀ n, (fun key =>
+          (Function.update s.authority k (.pending (some n)) key).observe) =
+          fun key => (s.authority key).observe := by
+        intro n
+        funext key
+        by_cases eq : key = k <;> simp [eq, entry, Authorized.Entry.observe]
+      by_cases eq : req.expected = current <;>
+        simp [project, h, State.remember, Authorized.State.assign, entry, eq,
+          Authorized.Entry.observe, Authorized.Entry.assignment, Prod.map]
+      exact (unchanged _).symm
+
+/-- Dispatch joins a pending generation to its own latest operation. -/
+public def Projection.dispatch (r : Projection Op Worker Work) (k : Key) :
+    Option (Dispatch Op Worker Work) :=
+  match r.status k, r.winning k with
+  | .pending, some op => match r.grants (k, op) with
+    | some ⟨req, .granted a⟩ => some ⟨op, req.claimant, a, req.descriptor⟩
+    | _ => none
+  | _, _ => none
+
+public theorem dispatch_project (steps : Relation.ReflTransGen State.Step .empty s) (k : Key) :
+    (project s).dispatch k = s.pendingDispatch k := by
+  cases entry : s.authority k with
+  | unknown | terminal =>
+    simp [Projection.dispatch, State.pendingDispatch, project, entry, Authorized.Entry.observe]
+  | pending current =>
+    cases latest : s.latest k with
+    | none => cases current <;> simp [Projection.dispatch, State.pendingDispatch, State.currentRecord,
+        project, entry, latest, Authorized.Entry.observe]
+    | some op =>
+      cases row : s.records (k, op) with
+      | none => cases current <;> simp [Projection.dispatch, State.pendingDispatch, State.currentRecord,
+          project, entry, latest, row, Authorized.Entry.observe]
+      | some record =>
+        rcases record with ⟨req, r⟩
+        cases r with
+        | rejected => cases current <;> simp [Projection.dispatch, State.pendingDispatch,
+            State.currentRecord, project, entry, latest, row, Authorized.Entry.observe]
+        | granted n =>
+          have won := (State.assigned_iff steps k n).mpr ⟨op, req, latest, row⟩
+          simp [entry, Authorized.Entry.assignment] at won
+          simp [Projection.dispatch, State.pendingDispatch, State.currentRecord,
+            project, entry, latest, row, won, Authorized.Entry.observe]
+
 end Hydra.Completion.GrantRecovery

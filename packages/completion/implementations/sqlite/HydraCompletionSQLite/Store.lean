@@ -15,13 +15,14 @@ inside the transaction that conditionally records it. -/
 namespace Hydra.Completion.SQLite
 
 open SQLiteHistory
+open Hydra.Sql.SQLite (queryLines initializeStoreLines)
 
 /-- Open the completion table in a local SQLite file, creating it if needed.
 The adapter uses the DELETE rollback journal and EXTRA synchronization for
 commits on storage that honors SQLite's filesystem durability assumptions.
 It stores key components as decimal text to cover the full unsigned range. -/
 public def openStore (executable database : System.FilePath) : IO Store := do
-  let database ← initializeStore executable database "
+  let database ← initializeStoreLines executable database "
     CREATE TABLE IF NOT EXISTS hydra_completion (
       request_id TEXT NOT NULL,
       generation TEXT NOT NULL,
@@ -30,18 +31,30 @@ public def openStore (executable database : System.FilePath) : IO Store := do
     );"
   return {
     reserve := fun key => do
-      discard <| query executable database s!"
+      discard <| queryLines executable database s!"
+        BEGIN IMMEDIATE;
+        CREATE TEMP TABLE reservation (ok INTEGER NOT NULL CHECK (ok = 1));
+        INSERT INTO reservation SELECT 1 WHERE NOT EXISTS (
+          SELECT 1 FROM hydra_completion WHERE {keyCondition key});
         INSERT INTO hydra_completion (request_id, generation, state)
         VALUES ('{key.request}', '{key.generation}', 'pending')
-        ON CONFLICT (request_id, generation) DO NOTHING;"
+        ON CONFLICT (request_id, generation) DO NOTHING;
+        UPDATE OR ROLLBACK reservation SET ok = changes() = 1 AND EXISTS (
+          SELECT 1 FROM hydra_completion WHERE {keyCondition key} AND state = 'pending');
+        COMMIT;"
     resolve := fun key outcome => do
       let condition := keyCondition key
       let outcome := Sql.outcomeName outcome
-      let line ← query executable database s!"
+      let line ← queryLines executable database s!"
         BEGIN IMMEDIATE;
+        CREATE TEMP TABLE resolving (ok INTEGER NOT NULL CHECK (ok = 1));
+        INSERT INTO resolving SELECT 1 FROM hydra_completion
+          WHERE {condition} AND state = 'pending';
         UPDATE hydra_completion SET state = '{outcome}'
           WHERE {condition} AND state = 'pending';
-        SELECT CASE WHEN changes() = 1 THEN 'committed' ELSE COALESCE((
+        UPDATE OR ROLLBACK resolving SET ok = changes() = 1 AND EXISTS (
+          SELECT 1 FROM hydra_completion WHERE {condition} AND state = '{outcome}');
+        SELECT CASE WHEN EXISTS (SELECT 1 FROM resolving) THEN 'committed' ELSE COALESCE((
           SELECT CASE state WHEN '{outcome}' THEN 'already-committed' ELSE 'conflict' END
             FROM hydra_completion WHERE {condition}
         ), 'unknown') END;
@@ -119,7 +132,7 @@ their protocol. Assignment stamps use canonical decimal text and descriptors
 can occupy up to 16384 UTF-8 bytes. The database retains receipts and queries
 pending dispatch by generation key. -/
 public def openRecoverableStore (executable database : System.FilePath) : IO RecoverableStore := do
-  let database ← initializeStore executable database (recoverableSchema tablePrefix)
+  let database ← initializeStoreLines executable database (recoverableSchema tablePrefix)
   return {
     reserve := reserveRecoverable executable database tablePrefix
     grant := grantRecoverable executable database tablePrefix
@@ -139,10 +152,10 @@ public def resolutionBatch (key : Key) (claimant : UInt64) (assignment : Authori
 on the path obtained at open and passes its text to the shared decoder. -/
 public theorem resolution_query {exe db : System.FilePath} {store : RecoverableStore}
     {s t : ST.Internal.Void IO.RealWorld} (opened : openRecoverableStore exe db s = .ok store t) :
-    ∃ path, Hydra.Sql.SQLite.initializeStore exe db (recoverableSchema "hydra_recoverable") s =
+    ∃ path, Hydra.Sql.SQLite.initializeStoreLines exe db (recoverableSchema "hydra_recoverable") s =
       .ok path t ∧ ∀ (k : Key) (who : UInt64) (a : Authorized.Assignment) (d : Outcome),
       store.resolve k who a d =
-        (Hydra.Sql.SQLite.query exe path (resolutionBatch k who a d) >>= Sql.parseAuthorizedResolveResult) := by
+        (Hydra.Sql.SQLite.queryLines exe path (resolutionBatch k who a d) >>= Sql.parseAuthorizedResolveResult) := by
   unfold openRecoverableStore at opened
   change EST.bind _ _ s = _ at opened
   unfold EST.bind at opened
@@ -154,6 +167,24 @@ public theorem resolution_query {exe db : System.FilePath} {store : RecoverableS
     change resolveRecoverable exe path tablePrefix k who a d = _
     simp only [resolveRecoverable, resolveRecoverableUsing, resolveUsing, resolutionBatch]
     rw [pure_then]
+  · contradiction
+
+/-- The opened ordinary store validates the descriptor before sending
+the grant batch to the initialized file, then decodes its receipt. -/
+public theorem grant_query {exe db : System.FilePath} {store : RecoverableStore}
+    {s t : ST.Internal.Void IO.RealWorld} (opened : openRecoverableStore exe db s = .ok store t) :
+    ∃ path, initializeStoreLines exe db (recoverableSchema "hydra_recoverable") s = .ok path t ∧
+      ∀ (k : Key) (op : UInt64) (req : GrantRecovery.Request UInt64 String),
+        store.grant k op req = (Sql.encodeDispatchDescriptor req.descriptor >>= fun descriptor =>
+          queryLines exe path (grantBatch "hydra_recoverable" k op req descriptor) >>=
+            Sql.parseGrantResult) := by
+  unfold openRecoverableStore at opened
+  change EST.bind _ _ s = _ at opened
+  unfold EST.bind at opened
+  split at opened
+  · rename_i path _ init
+    cases opened
+    exact ⟨path, init, fun _ _ _ => rfl⟩
   · contradiction
 
 /-- Observe an initialized recoverable history in a SQLite file. `none` selects

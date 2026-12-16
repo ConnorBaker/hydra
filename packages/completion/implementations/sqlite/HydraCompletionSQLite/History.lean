@@ -15,6 +15,7 @@ open Hydra.Sql.SQLite.Lineage (guarded validPrefix)
 
 -- Preserve the historical names for existing completion clients.
 export Hydra.Sql.SQLite (query absoluteDatabasePath initializeStore)
+open Hydra.Sql.SQLite (queryLines)
 
 public def keyCondition (key : Key) (qualifier := "") : String :=
   s!"{qualifier}request_id = '{key.request}' AND {qualifier}generation = '{key.generation}'"
@@ -124,7 +125,19 @@ public def reserveRecoverableUsing (execute : String → IO String)
 
 public def reserveRecoverable (executable database : System.FilePath)
     (tablePrefix : String) (key : Key) : IO Unit :=
-  reserveRecoverableUsing (fun sql => query executable database sql) tablePrefix key
+  discard <| queryLines executable database s!"
+    BEGIN IMMEDIATE;
+    CREATE TEMP TABLE reservation (ok INTEGER NOT NULL CHECK (ok = 1));
+    INSERT INTO reservation SELECT 1 WHERE NOT EXISTS (
+      SELECT 1 FROM {tablePrefix}_requests WHERE {keyCondition key} AND state <> 'unknown');
+    INSERT INTO {tablePrefix}_requests (request_id, generation, state)
+    VALUES ('{key.request}', '{key.generation}', 'pending')
+    ON CONFLICT (request_id, generation) DO UPDATE SET state = 'pending'
+      WHERE {tablePrefix}_requests.state = 'unknown';
+    UPDATE OR ROLLBACK reservation SET ok = changes() = 1 AND EXISTS (
+      SELECT 1 FROM {tablePrefix}_requests WHERE {keyCondition key}
+        AND state = 'pending' AND winning_operation IS NULL);
+    COMMIT;"
 
 private def insertGrant (tablePrefix : String) (key : Key) (operation : UInt64)
     (request : GrantRecovery.Request UInt64 String) (descriptor : String) : String := Id.run do
@@ -137,13 +150,41 @@ private def insertGrant (tablePrefix : String) (key : Key) (operation : UInt64)
     INSERT INTO {tablePrefix}_requests (request_id, generation, state)
     VALUES ('{key.request}', '{key.generation}', 'unknown')
     ON CONFLICT (request_id, generation) DO NOTHING;
-    INSERT INTO {tablePrefix}_grants
-      (request_id, generation, operation, claimant, expected, descriptor, assignment)
-    SELECT r.request_id, r.generation, '{operation}', '{request.claimant}', {expected}, X'{descriptor}',
+    CREATE TEMP TABLE placeholder (ok INTEGER NOT NULL CHECK (ok = 1));
+    INSERT OR ROLLBACK INTO placeholder SELECT EXISTS (
+      SELECT 1 FROM {tablePrefix}_requests WHERE {keyCondition key}
+        AND (changes() = 0 OR (state = 'unknown' AND winning_operation IS NULL)));
+    CREATE TEMP TABLE fresh_grant (
+      state TEXT, winner TEXT, assigned TEXT, ok INTEGER NOT NULL DEFAULT 1 CHECK (ok = 1));
+    INSERT INTO fresh_grant (state, winner, assigned)
+    SELECT r.state, r.winning_operation,
       CASE WHEN r.state = 'pending' AND g.assignment IS {expected} THEN '{next}' ELSE NULL END
     FROM {tablePrefix}_requests AS r {winningGrantJoin tablePrefix}
-    WHERE {keyCondition key "r."}
-    ON CONFLICT (request_id, generation, operation) DO NOTHING;"
+    WHERE {keyCondition key "r."} AND NOT EXISTS (
+      SELECT 1 FROM {tablePrefix}_grants WHERE {keyCondition key} AND operation = '{operation}');
+    INSERT INTO {tablePrefix}_grants
+      (request_id, generation, operation, claimant, expected, descriptor, assignment)
+    SELECT '{key.request}', '{key.generation}', '{operation}', '{request.claimant}',
+      {expected}, X'{descriptor}', assigned FROM fresh_grant;
+    UPDATE OR ROLLBACK fresh_grant SET ok = changes() = 1 AND EXISTS (
+      SELECT 1 FROM {tablePrefix}_requests r JOIN {tablePrefix}_grants g
+        ON (r.request_id, r.generation) = (g.request_id, g.generation)
+      WHERE {keyCondition key "r."} AND r.state = fresh_grant.state
+        AND r.winning_operation IS CASE WHEN assigned IS NULL THEN winner ELSE '{operation}' END
+        AND g.operation = '{operation}' AND g.claimant = '{request.claimant}'
+        AND g.expected IS {expected} AND g.descriptor = X'{descriptor}' AND g.assignment IS assigned);"
+
+/-- Reservation and receipt readback on the same SQLite connection. -/
+public def grantBatch (tablePrefix : String) (key : Key) (operation : UInt64)
+    (request : GrantRecovery.Request UInt64 String) (descriptor : String) : String :=
+  let expected := Sql.assignmentLiteral request.expected
+  s!"{insertGrant tablePrefix key operation request descriptor}
+    SELECT CASE WHEN claimant <> '{request.claimant}' THEN 'claimant-mismatch'
+      WHEN expected IS NOT {expected} OR descriptor <> X'{descriptor}' THEN 'conflict'
+      ELSE COALESCE(assignment, 'rejected') END
+    FROM {tablePrefix}_grants
+    WHERE {keyCondition key} AND operation = '{operation}';
+    COMMIT;"
 
 /-- Share the exact comparison and receipt transaction for unreserved
 SQLite histories. The prefix names the adapter's fixed table namespace. -/
@@ -151,15 +192,8 @@ public def grantRecoverable (executable database : System.FilePath) (tablePrefix
     (key : Key) (operation : UInt64) (request : GrantRecovery.Request UInt64 String) :
     IO GrantRecovery.Result := do
   let descriptor ← Sql.encodeDispatchDescriptor request.descriptor
-  let expected := Sql.assignmentLiteral request.expected
-  let command := s!"{insertGrant tablePrefix key operation request descriptor}
-    SELECT CASE WHEN claimant <> '{request.claimant}' THEN 'claimant-mismatch'
-      WHEN expected IS NOT {expected} OR descriptor <> X'{descriptor}' THEN 'conflict'
-      ELSE COALESCE(assignment, 'rejected') END
-    FROM {tablePrefix}_grants
-    WHERE {keyCondition key} AND operation = '{operation}';
-    COMMIT;"
-  Sql.parseGrantResult (← query executable database command)
+  let command := grantBatch tablePrefix key operation request descriptor
+  Sql.parseGrantResult (← queryLines executable database command)
 
 /-- Record a first grant and hand off the attempt only on the fresh insertion
 that won it. A lost reply can leave a durable grant, whose observation alone
@@ -172,10 +206,10 @@ public def grantFresh (executable database : System.FilePath) (tablePrefix : Str
     SELECT COALESCE((
       SELECT operation || ':' || claimant || ':' || assignment || ':' || lower(hex(descriptor))
       FROM {tablePrefix}_grants
-      WHERE changes() = 1 AND {keyCondition key} AND operation = '{operation}'
+      WHERE EXISTS (SELECT 1 FROM fresh_grant) AND {keyCondition key} AND operation = '{operation}'
     ), 'none');
     COMMIT;"
-  Sql.parseDispatch (← query executable database command)
+  Sql.parseDispatch (← queryLines executable database command)
 
 public def dispatchRecoverableUsing (execute : String → IO String)
     (tablePrefix : String) (key : Key) (filter := "") :
@@ -266,6 +300,6 @@ public def resolveRecoverable (executable database : System.FilePath)
     (tablePrefix : String) (key : Key)
     (claimant : UInt64) (assignment : Authorized.Assignment) (outcome : Outcome) :
     IO Authorized.ResolveResult :=
-  resolveRecoverableUsing (fun sql => query executable database sql) tablePrefix key claimant assignment outcome
+  resolveRecoverableUsing (fun sql => queryLines executable database sql) tablePrefix key claimant assignment outcome
 
 end Hydra.Completion.SQLiteHistory

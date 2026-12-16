@@ -155,6 +155,60 @@ private def checkSQLite (exe db : String) (store : RecoverableStore) : IO Unit :
     | throw (IO.userError "changed evidence")
   unless (← pool.held) == #[(key, 0)] do throw (IO.userError "lost hold")
 
+-- Each fresh write must abort on suppression or substitution. The retry
+-- changes the descriptor to expose any receipt that escaped rollback.
+private def interrupted (store : RecoverableStore) (basic : Store)
+    (sql : String → IO Unit) (sqlite : Bool) : IO Unit := do
+  let requests := if sqlite then "hydra_recoverable_requests" else "hydra_completion.recoverable_requests"
+  let grants := if sqlite then "hydra_recoverable_grants" else "hydra_completion.recoverable_grants"
+  let decisions := if sqlite then "hydra_completion" else "hydra_completion.requests"
+  let blocked {α} (event table field value : String) (action : IO α) := do
+    for substitute in [false, true] do
+      if sqlite then
+        let trigger := if substitute then
+          s!"AFTER {event} ON {table} BEGIN UPDATE {table} SET {field} = {value}
+             WHERE rowid = NEW.rowid; END;"
+        else s!"BEFORE {event} ON {table} BEGIN SELECT RAISE(IGNORE); END;"
+        sql s!"CREATE TRIGGER interrupt_completion {trigger}"
+      else
+        let body := if substitute then s!"NEW.{field} := {value}; RETURN NEW;" else "RETURN NULL;"
+        sql s!"CREATE FUNCTION hydra_completion.interrupt_completion() RETURNS trigger LANGUAGE plpgsql
+          AS $$ BEGIN {body} END $$;
+          CREATE TRIGGER interrupt_completion BEFORE {event} ON {table}
+            FOR EACH ROW EXECUTE FUNCTION hydra_completion.interrupt_completion();"
+      let result ← action.toBaseIO
+      if sqlite then sql "DROP TRIGGER interrupt_completion;"
+      else sql s!"DROP TRIGGER interrupt_completion ON {table};
+        DROP FUNCTION hydra_completion.interrupt_completion();"
+      let .error _ := result | throw (IO.userError s!"accepted interrupted {event} on {table}")
+  let k : Key := ⟨8123, 5⟩
+  blocked "INSERT" decisions "state" "'failed'" (basic.reserve k)
+  let .unknown ← basic.read k | throw (IO.userError "basic reservation escaped rollback")
+  basic.reserve k
+  blocked "UPDATE" decisions "state" "'failed'" (basic.resolve k .succeeded)
+  let .pending ← basic.read k | throw (IO.userError "basic decision escaped rollback")
+  let .committed ← basic.resolve k .succeeded | throw (IO.userError "basic retry")
+  basic.reserve k
+  let .terminal .succeeded ← basic.read k | throw (IO.userError "basic replay lost decision")
+  blocked "INSERT" requests "state" "'pending'" (store.grant k 1 offer)
+  let .unknown ← store.read k | throw (IO.userError "grant created a reservation")
+  blocked "INSERT" requests "state" "'unknown'" (store.reserve k)
+  let .unknown ← store.read k | throw (IO.userError "reservation escaped rollback")
+  let .recorded .rejected ← store.grant k 1 offer | throw (IO.userError "pre-reservation rejection")
+  blocked "UPDATE OF state" requests "state" "'unknown'" (store.reserve k)
+  store.reserve k
+  let .recorded .rejected ← store.grant k 1 offer | throw (IO.userError "forgot rejection")
+  blocked "INSERT" grants "claimant" "19" (store.grant k 2 offer)
+  blocked "UPDATE OF winning_operation" requests "winning_operation" "17" (store.grant k 2 offer)
+  let .none ← store.dispatch k | throw (IO.userError "dispatch escaped rollback")
+  let .recorded (.granted 0) ← store.grant k 2 {offer with descriptor := "retry"}
+    | throw (IO.userError "grant receipt escaped rollback")
+  let .recorded (.granted 1) ← store.grant k 3 {offer with expected := some 0}
+    | throw (IO.userError "replacement failed")
+  let .recorded (.granted 0) ← store.grant k 2 {offer with descriptor := "retry"}
+    | throw (IO.userError "lost historical grant")
+  let some ⟨3, 7, 1, "build"⟩ ← store.dispatch k | throw (IO.userError "replay changed winner")
+
 def main (args : List String) : IO Unit := do
   let [phase, psql, exe, db] := args | throw (IO.userError "expected phase psql sqlite file")
   let sqlite := SQLite.openRecoverableStore exe db
@@ -163,11 +217,15 @@ def main (args : List String) : IO Unit := do
   | "seed" =>
     let localStore ← sqlite
     earlyFork exe db
+    interrupted localStore (← SQLite.openStore exe db)
+      (fun statement => discard (SQLiteHistory.query exe db statement)) true
     prepare localStore
     checkSQLite exe db localStore
     compete localStore (← sqlite) (db ++ ".sqlite-winner")
     race localStore (← sqlite)
     let remote ← postgres
+    interrupted remote (← Postgres.openStore psql)
+      (fun statement => discard (Hydra.Sql.Postgres.commandTransaction { cmd := psql } statement false)) false
     prepare remote
     compete remote (← postgres) (db ++ ".postgres-winner")
     race remote (← postgres)

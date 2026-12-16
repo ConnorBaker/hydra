@@ -480,7 +480,7 @@ Suppose the named realization consumer recovers a grant, reads the winner and fi
 The winner must be the recovered dispatch. The execution history holds the assignment throughout the interval. Without initial agreement, even a safe execution history can acquire the hold only at the end.
 :::
 
-The {bpref "assignment-grant-recovery"}[deployment obligation] includes justifying these observations across replacement. Workers still check launch permission at use.
+The {bpref "assignment-grant-recovery"}[recovery theorem] uses a protected history and a current hold observed at the dispatch decision. Deployment must preserve those observations across replacement. Workers still check launch permission at use.
 
 :::theorem "interrupted-grant-handoff" (parent := "queue-admission-implementation") (uses := "prepared-grant-recovery, authority-handoff-history, worker-dispatch-observation") (lean := "Hydra.Controller.WorkerDispatch.retry_then_recover, Hydra.Controller.WorkerDispatch.replay_after_takeover")
 Suppose a prepared submission returns an error after a confirmed reserve. Associate those calls with an order that protects the unanswered comparison under a fresh operation. Interpret a successful retry through the original wrapper and a subsequent receipt lookup at ordered, authorized snapshots. The lookup may use another store after handoff.

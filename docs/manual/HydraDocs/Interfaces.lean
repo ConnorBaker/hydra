@@ -658,7 +658,7 @@ The provider justifies calls, protection, fencing and port interpretations. Poll
 
 *Backend obligation.* Justify the initial state, in-scope calls, authoritative replies, acknowledgement points and legal order for every covered trace. Recovery must preserve exposed decisions.
 
-{bpref "sql-completion-refinement"}[SQL] and {bpref "database-failover-refinement"}[failover] remain open. Eventual {bpref "recover-committed-completion"}[recovery] additionally needs connectivity, responses, reply correlation and polling opportunities without hints.
+The {bpref "sql-completion-refinement"}[decoded SQL proof] requires faithful transactions and a retained database history. {bpref "database-failover-refinement"}[Failover] requires evidence that the replacement preserves that history. Eventual {bpref "recover-committed-completion"}[recovery] additionally needs connectivity, responses, reply correlation and polling opportunities without hints.
 
 [Herlihy and Wing, Linearizability](https://www.cs.cmu.edu/~wing/publications/HerlihyWing90.pdf)
 
