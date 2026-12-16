@@ -72,6 +72,52 @@ in {
    selected output on the execution host. This example provides no
    independent publication or artifact retention service.
 
+## Use an independently guarded PostgreSQL route
+
+For a **fresh** registry and pool, replace the `writer` argument to
+`roles.nix` with the following `route` argument. This mode requires
+independently addressable data writers and a separate PostgreSQL route
+authority. A single managed writer DNS name cannot supply these bindings.
+The fixed profile above remains available.
+
+```nix
+route = {
+  scope = "greeting";
+  host = "routes.example.invalid";
+  systemId = 1;
+  dataSystemId = 2;
+  writers = {
+    primary = "primary.example.invalid";
+    standby = "standby.example.invalid";
+  };
+};
+```
+
+* Replace the sample IDs with the exact positive integers from
+  `SELECT system_identifier FROM pg_catalog.pg_control_system()` on the
+  route and data clusters, respectively. The Nix profile accepts signed
+  64-bit integers. Use distinct lowercase DNS names. Match the scope
+  and writer names to the operator’s promotion plan. The gateway and
+  worker share one `postgresRoute` and the same durable launch pool.
+* Give each Hydra host network access on 5432, a trusted CA bundle and
+  external passfile entries for every endpoint. The route service uses
+  database `hydra_route` and role `hydra_route_reader`. The data services
+  use database and role `hydra`. Keep promotion credentials separate.
+  Follow the [route provisioning procedure](../nixos-ha/routed/README.md#run-the-route-authority-on-a-nixos-pair)
+  with the deployment’s own authenticated connections. Before startup,
+  provision the route and data gate, grant route reads and cluster ID
+  access, and permit the data role to use `hydra_authority_gate` and
+  execute `admit`. Confirm that the provider permits these operations.
+* Keep the affected scope unavailable until the former writer is excluded
+  and the successor has applied the protected history. Pending routes
+  withhold new authoritative transactions. Protect the route authority
+  itself across failures. Service startup, a healthy HTTP probe and
+  writable connections cannot establish any of these conditions.
+
+The module configures clients only. It cannot fence hosts, promote
+databases, or recover a lost evaluator journal or execution directory.
+The local check below exercises the fixed profile.
+
 ## Local recovery check
 
 From the checkout root on Linux with the pinned flake inputs available,
