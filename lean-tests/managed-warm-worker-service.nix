@@ -106,5 +106,14 @@ pkgs.runCommand "hydra-managed-warm-worker-service" { } ''
   ${timeout} --kill-after=5s 75s \
     ${lean} -DwarningAsError=true --run ${./ManagedWarmAdmission.lean} \
       ${postgres}/bin/psql "$TMPDIR/admission.conf"
+  for name in idle active; do
+    ${postgres}/bin/createdb "$name"
+    printf '[%s]\nhost=%s\nport=%s\nuser=%s\ndbname=%s\n' \
+      "$name" "$PGHOST" "$PGPORT" "$PGUSER" "$name" >> "$TMPDIR/poll.conf"
+  done
+  PATH=${pkgs.gzip}/bin ${timeout} --kill-after=5s 90s \
+    ${lean} -DwarningAsError=true --run ${./ManagedWarmWorkerService.lean} poll \
+      ${postgres}/bin/psql ${pkgs.lib.getExe worker} "$TMPDIR/poll.conf" "$TMPDIR/poll" \
+      ${pkgs.lib.getExe scheduler}
   touch "$out"
 ''
