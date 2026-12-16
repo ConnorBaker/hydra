@@ -14,7 +14,8 @@
         "executable": {"$ref": "#/definitions/path"},
         "curl": {"$ref": "#/definitions/path"},
         "socat": {"$ref": "#/definitions/path"},
-        "secret": {"$ref": "#/definitions/service"}
+        "secret": {"$ref": "#/definitions/service"},
+        "acknowledgementClaim": {"$ref": "#/definitions/service"}
       }
     },
     "workers": {

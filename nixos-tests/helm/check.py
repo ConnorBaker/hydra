@@ -303,6 +303,16 @@ def check(chart, directory, fixture):
         "secretName": gateway["secret"], "defaultMode": 0o400,
         "items": [{"key": k, "path": k} for k in ("gateway.json", "pg_service.conf")],
     }}]
+    claim = "scheduled-acknowledgements"
+    test_web.write_text(json.dumps({"managedWarmGateway": gateway | {"acknowledgementClaim": claim}}))
+    resources = render("scheduled", test_web)
+    _, published = pod(resources, name, gateway["hostname"], 1)
+    assert resources.pop(("Service", name))["spec"] == service and not resources
+    mount = {"name": "acknowledgements", "mountPath": "/run/hydra-acknowledgements", "readOnly": True}
+    volume = {"name": "acknowledgements", "persistentVolumeClaim": {"claimName": claim, "readOnly": True}}
+    assert published["containers"][0]["volumeMounts"].pop() == mount
+    assert published["volumes"].pop() == volume and published == spec
+    reject(package, {"managedWarmGateway": gateway | {"acknowledgementClaim": "/host"}}, "acknowledgementClaim")
     reject(package, {"managedWarmGateway": gateway | {"password": "forbidden"}}, "password")
     reject(package, {"managedWarmGateway": {k: v for k, v in gateway.items() if k != "secret"}}, "secret")
     reject(package, managed | {"builders": [first | {"name": name}]}, "Duplicate builder name")

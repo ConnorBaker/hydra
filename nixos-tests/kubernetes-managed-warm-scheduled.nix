@@ -6,6 +6,7 @@
   detachedWorker,
   iets,
   evaluator,
+  publication ? false,
 }:
 let
   pkgs = nixpkgs.legacyPackages.${system};
@@ -59,10 +60,25 @@ let
   '';
   lean = lib.getExe (leanRuntime.interpreterFor [ "nixos-tests/KubernetesManagedWarm.lean" ]);
   wrapped = program: lib.getExe (pkgs.callPackage program.wrap { });
-  common.virtualisation.diskSize = lib.mkForce 20480;
+  issuer = pkgs.callPackage leanRuntime.programs.hydra-managed-warm-issuer-postgres.wrap { };
+  channel = import ../deploy/delivery-channel/package.nix { inherit pkgs; };
+  chart = import ./helm/fixture.nix;
+  common = {
+    virtualisation.diskSize = lib.mkForce 20480;
+    # Both hosts explicitly collect garbage after issuing the order.
+    system.extraDependencies = lib.optionals publication [
+      channel
+      detachedWorker
+      pkgs.openssl.bin
+      pkgs.util-linux
+      pkgs.iproute2
+      pg
+      pkgs.curl
+    ];
+  };
 in
 (import (nixpkgs + "/nixos/lib/testing-python.nix") { inherit system; }).simpleTest {
-  name = "hydra-kubernetes-managed-warm-scheduled";
+  name = "hydra-kubernetes-managed-warm-" + (if publication then "publication" else "scheduled");
   nodes = {
     kube1 = {
       imports = [
@@ -71,6 +87,10 @@ in
         host.node
       ];
       networking.firewall.allowedTCPPorts = [ 20060 ];
+      system.extraDependencies = lib.optionals publication [
+        issuer
+        pkgs.socat
+      ];
       virtualisation.additionalPaths = [ jobs ];
       systemd.services.scheduled-evaluator = {
         environment.IETS_CACHE = "false";
@@ -111,7 +131,27 @@ in
           host source,ledger,managed web_reader 0.0.0.0/0 scram-sha-256
         '';
       };
-      networking.firewall.allowedTCPPorts = [ 5432 ];
+      networking.firewall.allowedTCPPorts = [
+        5432
+      ]
+      ++ lib.optionals publication [
+        18081
+        18082
+      ];
+      virtualisation.writableStore = lib.mkIf publication true;
+      nix = lib.mkIf publication {
+        package = pkgs.nix;
+        distributedBuilds = false;
+        settings = {
+          experimental-features = [ "nix-command" ];
+          substitute = false;
+          require-sigs = true;
+          max-jobs = 0;
+          substituters = lib.mkForce [ ];
+          keep-derivations = false;
+          keep-outputs = false;
+        };
+      };
     };
   };
   testScript =
@@ -152,6 +192,16 @@ in
           socat = lib.getExe pkgs.socat;
           secret = "scheduled-gateway";
         };
+      }
+      // lib.optionalAttrs publication {
+        inherit chart;
+        helm = "${pkgs.kubernetes-helm}/bin/helm";
+        nix = "${pkgs.nix}/bin/nix";
+        store = "${pkgs.nix}/bin/nix-store";
+        issuer = lib.getExe issuer;
+        openssl = "${pkgs.openssl.bin}/bin/openssl";
+        channel = lib.getExe channel;
+        flock = "${pkgs.util-linux}/bin/flock";
       };
     in
     cluster.setup
@@ -164,5 +214,6 @@ in
       import shlex
       tools = json.loads(${builtins.toJSON (builtins.toJSON tools)})
     ''
-    + builtins.readFile ./kubernetes-managed-warm-scheduled.py;
+    + builtins.readFile ./kubernetes-managed-warm-scheduled.py
+    + lib.optionalString publication (builtins.readFile ./kubernetes-managed-warm-publication.py);
 }

@@ -43,6 +43,11 @@ spec:
             - name: settings
               mountPath: /run/hydra
               readOnly: true
+            {{- with .acknowledgementClaim }}
+            - name: acknowledgements
+              mountPath: /run/hydra-acknowledgements
+              readOnly: true
+            {{- end }}
         - name: proxy
           image: {{ .image | quote }}
           imagePullPolicy: Never
@@ -63,6 +68,12 @@ spec:
                 path: gateway.json
               - key: pg_service.conf
                 path: pg_service.conf
+        {{- with .acknowledgementClaim }}
+        - name: acknowledgements
+          persistentVolumeClaim:
+            claimName: {{ . | quote }}
+            readOnly: true
+        {{- end }}
 ---
 apiVersion: v1
 kind: Service
