@@ -183,6 +183,7 @@ with subtest("Pin two distinct evaluator offers and one builder before any regis
     for node in (controller, primary, worker):
         node.wait_for_unit("multi-user.target", timeout=timeout)
         node.wait_for_unit("nix-daemon.socket", timeout=timeout)
+        node.succeed(shlex.join(["nix-store", "--store", "daemon", "--verify-path", fresh_jobs, fresh_greeting]))
     primary.succeed("test $(stat -f -c %T /var/lib/hydra-fleet) = tmpfs")
     routes = [provision(primary, primary_ip), provision(worker, worker_ip)]
     assert routes[0]["authority"] != routes[1]["authority"]
