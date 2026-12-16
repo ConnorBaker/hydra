@@ -2,6 +2,7 @@ module
 
 public import HydraAdmission.LiveAdmission
 public import HydraCompletionApi.ResourceReservation.Json
+import HydraEvaluation.IetsInventoryProfile.Binding
 import HydraQueue.DurableQueue.EnrollmentPlacements
 import HydraQueue.DurableQueue.RequestRange
 import all HydraQueueSQLite.DurableQueue.Pins.Core
@@ -63,20 +64,20 @@ private def evaluator (sqlite ledger : System.FilePath) (lineage : LedgerLineage
   return grant
 
 private def policy (sqlite ledger : System.FilePath) (lineage : LedgerLineage)
-    (limits : Array Limit) : IO (Array Rule) := do
+    (limits : Array Limit) : IO (SQLite.Scope × Array Rule) := do
   let row ← SQLiteHistory.queryPinned lineage sqlite ledger
     "SELECT lower(hex(binding)) FROM hydra_queue_report_policy WHERE singleton = 1;"
   let some bytes := Sql.decodeBlob row | throw (IO.userError "missing report policy")
   let selections ← IO.ofExcept (fromJson? (← json bytes))
   IO.ofExcept (validation limits ⟨selections, none⟩)
-  return selections
+  return (⟨lineage, bytes⟩, selections)
 
-private def positive (sqlite ledger : System.FilePath) (lineage : LedgerLineage)
+private def positive (sqlite ledger : System.FilePath) (scope : SQLite.Scope)
     (grant : ResourceReservedSQLite.RecordedGrant) (job : List String) (ordinal : Nat) :
     IO Iets.Job := do
   let invalid := IO.userError "missing first positive report checkpoint"
-  unless ordinal < (← SQLite.position sqlite ledger grant).next do throw invalid
-  let row ← SQLiteHistory.queryPinned lineage sqlite ledger s!"
+  unless ordinal < (← SQLite.position sqlite ledger scope grant).next do throw invalid
+  let row ← SQLite.readGrant sqlite ledger scope grant s!"
     SELECT ordinal || ':' || lower(hex(report)) FROM hydra_queue_report_rows
     WHERE {SQLite.key grant} AND name = X'{Sql.encodeBlob (toJson job).compress.toUTF8}'
     ORDER BY length(ordinal), ordinal LIMIT 1;"
@@ -127,9 +128,10 @@ public def read (sqlite registrations ledger : System.FilePath) (history scope :
   let mode ← IO.ofExcept (IetsInventoryProfile.ofBinding work.profileBinding)
   unless work.attempt == run.attempt && mode.isNone do
     throw (IO.userError "expected the registered attempt and ordinary evaluator reports")
-  let rules := rulesFor (← policy sqlite ledger lineage limits) work
+  let (reportScope, selections) ← policy sqlite ledger lineage limits
+  let rules := rulesFor selections work
   checkSelections sqlite source grant rules
-  let value ← positive sqlite ledger lineage grant job intent.ordinal
+  let value ← positive sqlite ledger reportScope grant job intent.ordinal
   let #[(_, path)] := value.outputs.filter (·.1 == output)
     | throw (IO.userError "expected one entry for the selected output")
   let report : Accepted := ⟨work.attempt, ⟨grant.call, work.source, work.authority⟩,
