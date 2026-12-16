@@ -317,6 +317,23 @@ private def checkMarker (root stat : System.FilePath) (worker sqlite manager job
   let seg : ManagedIets.Telemetry.Segment := ⟨target, before.clockUsec, after.clockUsec, 7⟩
   let snap : ManagedIets.Telemetry.Snapshot := ⟨wire, ← IO.FS.readFile entry.path⟩
   expect (seg.verify snap).isSome "lost the exact interval"
+  -- The simulated manager exposes a fixed cumulative count throughout.
+  let fixed : ManagedIets.Telemetry.CpuBrackets := ⟨71, 71, 71, 71⟩
+  expect (seg.cpuWithin snap fixed == some 0) "lost measured zero inside exact brackets"
+  let shifted := replace #[first.setObjVal! "cpuUsec" (toJson 72), last.setObjVal! "cpuUsec" (toJson 72)]
+  let moved := { snap with recording := shifted.compress }
+  expect ((seg.verify moved).isSome && (seg.cpuWithin moved fixed).isNone &&
+    seg.cpuWithin moved ⟨71, 72, 72, 73⟩ == some 0) "missed an absolute shift at unchanged charge"
+  let gap := { record.profile with
+    points := record.profile.points.map fun (p : Hydra.Usage.PhaseProfile.Point) =>
+      { p with cpuUsec := none } }
+  for final in [toJson 70, Json.null] do
+    let lost := (replace #[first, last.setObjVal! "cpuUsec" final]).setObjVal! "profile" (toJson gap)
+    let unavailable := { snap with recording := lost.compress }
+    expect ((seg.verify unavailable).isSome && (seg.cpuWithin unavailable fixed).isNone)
+      "treated a reset or unavailable endpoint as zero"
+  let delegated := { seg with target.worker := "delegated" }
+  expect (delegated.cpuWithin snap fixed).isNone "credited another worker at the same counters"
   for other in [{ seg with firstUsec := before.clockUsec + 1 },
       { seg with lastUsec := after.clockUsec + 1 }] do
     expect (other.verify snap).isNone "changed the billed interval"
@@ -334,6 +351,10 @@ private def checkMarker (root stat : System.FilePath) (worker sqlite manager job
   let revised := { snap with recording := corrected.compress }
   expect ((seg.verify revised).isSome && (← seg.reopen root run revised).isNone)
     "confused corrected CPU with the published text"
+  expect (seg.cpuWithin revised ⟨70, 72, 75, 77⟩ == some 5 &&
+    (seg.cpuWithin revised ⟨70, 72, 74, 75⟩).isNone &&
+    (seg.cpuWithin revised ⟨70, 75, 74, 77⟩).isNone)
+    "accepted an out-of-range final counter or unordered brackets"
   let cpu := ManagedIets.Telemetry.history (fun (_ : Nat) => seg)
     (fun rev _ => [snap, revised][rev]?) (fun rev _ => rev == 1)
   let cut : Hydra.UsageWindow.CpuCut Nat := ⟨0, ⟨7, {0}⟩⟩
