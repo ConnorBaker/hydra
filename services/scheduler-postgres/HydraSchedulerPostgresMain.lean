@@ -8,6 +8,8 @@ import HydraElasticityPostgres.Managed
 import HydraNixExecution.LaunchScope
 import HydraNixExecution.NativeResult
 import HydraPlacement.Snapshot
+import HydraPlacementRpc.Grpc
+import HydraPlacementRpcConfig.RemotePlanner
 import HydraQueue.NamedRealizationConsumer.Route
 import HydraQueuePostgres.NamedRealizationConsumer.ManagedWarm
 import HydraQueuePostgres.NamedRealizationConsumer.Round
@@ -97,13 +99,28 @@ private structure WarmConfig where
   realizationBatch : Nat
   deriving FromJson
 
-private structure AdmissionConfig where
+private structure AdmissionFields where
   registry : Hydra.Sql.Postgres.ServiceTarget
   evaluationOrigin : String
   realizationOrigin : String
   worker : String
   admissionBatch : Nat
+  remotePlanner : Option Hydra.Scheduler.RemotePlanner := none
   deriving FromJson
+
+private structure AdmissionConfig extends AdmissionFields where
+  planner : Hydra.Scheduler.Snapshot → IO (Except String Hydra.Scheduler.Snapshot.Plan)
+
+-- The cursor advances over the whole considered page. Send every offer
+-- to the configured adviser or fail before that advancement.
+private def AdmissionConfig.read (json : Json) : IO AdmissionConfig := do
+  let fields : AdmissionFields ← IO.ofExcept (fromJson? json)
+  let adviser ← fields.remotePlanner.mapM Hydra.Scheduler.Grpc.configuredPlanner
+  return { fields with
+    planner := fun snapshot => do
+      if let some request := adviser then
+        unless snapshot.requests.isEmpty do return ← request snapshot
+      return snapshot.plan }
 
 private def WarmConfig.validate (c : WarmConfig) : IO Unit := do
   unless Hydra.Agent.LaunchDescriptor.validProfile c.profile do throw (IO.userError "invalid warm profile")
@@ -161,7 +178,7 @@ private def runWarm (c : WarmConfig) (psql nixStore : System.FilePath)
       let pool ← WarmPool.Postgres.Managed.reopen guarded fleet r.claimant
       return (pool.store, pool.capacity) }
   let .stopped ← DurableQueue.PostgresAdmission.ManagedWarm.runOnce source tx roster target
-      config.admissionBatch "managed-warm" (fun snapshot => pure snapshot.plan) (fun events => do
+      config.admissionBatch "managed-warm" config.planner (fun events => do
         for event in events do
           if let some cause := event.unavailable then throw cause)
     | throw (IO.userError "interrupted managed warm admission")
@@ -210,12 +227,12 @@ def main : List String → IO UInt32
     let json ← IO.ofExcept (Json.parse (← IO.FS.readFile file))
     let fields ← IO.ofExcept json.getObj?
     let interval : Option Nat ← IO.ofExcept ((fields.get? "interval").mapM fromJson?)
-    pollWarm (← IO.ofExcept (fromJson? json)) (← IO.ofExcept (fromJson? json))
+    pollWarm (← IO.ofExcept (fromJson? json)) (← AdmissionConfig.read json)
       psql nixStore (interval.getD 1000)
     return 0
   | [psql, _, nixStore, "schedule-managed-warm", file, "--once"] => do
     let json ← IO.ofExcept (Json.parse (← IO.FS.readFile file))
-    runWarm (← IO.ofExcept (fromJson? json)) psql nixStore (some (← IO.ofExcept (fromJson? json)))
+    runWarm (← IO.ofExcept (fromJson? json)) psql nixStore (some (← AdmissionConfig.read json))
     IO.println "managed warm admission and held visit finished"
     return 0
   | [psql, nix, nixStore, "execute-realizations", file, "--once"] => do

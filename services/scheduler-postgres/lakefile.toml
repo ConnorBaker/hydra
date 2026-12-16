@@ -37,6 +37,14 @@ name = "hydra-lib-placement"
 path = "../../packages/placement/engine"
 
 [[require]]
+name = "hydra-lib-placement-rpc"
+path = "../../packages/placement/implementations/grpc"
+
+[[require]]
+name = "hydra-lib-placement-rpc-config"
+path = "../../packages/placement/implementations/grpc-config"
+
+[[require]]
 name = "hydra-lib-queue"
 path = "../../packages/queue/core"
 
