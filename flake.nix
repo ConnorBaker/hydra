@@ -290,6 +290,11 @@
           evaluator-registration = hydraJobs.nixosTests.evaluator-registration.${system};
           evaluator-start = hydraJobs.nixosTests.evaluator-start.${system};
           managed-iets-evaluator = hydraJobs.nixosTests.managed-iets-evaluator.${system};
+          notification-handoff = import ./lean-tests/notification-handoff.nix {
+            inherit pkgs;
+            inherit (packages.${system}.hydra-lean-runtime) programs;
+            iets = iets.packages.${system}.default;
+          };
           paired-native-publication = hydraJobs.nixosTests.paired-native-publication.${system};
           evaluation-shards = hydraJobs.nixosTests.evaluation-shards.${system};
           install = hydraJobs.nixosTests.install.${system};
