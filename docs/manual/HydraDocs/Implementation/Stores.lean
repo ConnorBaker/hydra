@@ -364,7 +364,15 @@ In `ManagedRetention.lean`, a second hold protects a different root after the fi
 
 The fixture then replaces the drained registry and opens an independent SQLite history. The directory, destination, namespace, dispatch and artifact match, but the new binding has a distinct identity. The old history still reports readiness. Its delayed release fails against the new binding, which survives collection under its own hold.
 
-Next, two SQLite histories hold the same artifact under namespaces `10` and `11` in the same registry. After the first hold ends, namespace `11` cannot release the reference for `10`. Reclaiming through `10` retires its own pin. The second pin survives collection. Nix collects the artifact after the second hold ends and its pin is released. If two histories instead share one binding, neither can see the other’s holds. They must coordinate before release.
+:::theorem "managed-release-peer-guard" (parent := "retained-publication-implementation") (uses := "managed-release-acknowledgment, retention-lock-calls, retention-release-selector") (lean := "Hydra.Controller.ManagedPublication.RootReport, Hydra.Controller.ManagedPublication.nix_reclaim_guard")
+Open one local registry and release capability. Fix the same request, generation and operation in two different namespaces. Suppose managed reclamation returns ready in the first namespace and the next call successfully guards one output under the second namespace’s checked reference.
+
+The first retirement and recorded release concern different reference bytes and a different key from the guarded binding. Under the registry lock, the second guard checks the binding and its release marker. The guard observes a symlink at that binding’s first root name. The configured store’s `--query --roots` command succeeds and reports that exact link pointing to the selected path. The callback runs from the resulting state before unlock.
+
+To infer protection during collection, require faithful root reports and collection, stable store and link identities, and exclusion of conflicting changes through the callback. The caller still needs permission to end the first hold and coordination across all histories sharing its binding.
+:::
+
+In `ManagedRetention.lean`, two SQLite histories hold the same artifact in namespaces `10` and `11`. After the first hold ends, namespace `11` cannot release the reference for `10`. Reclamation through `10` succeeds. The guard for `11` runs Nix GC and checks the path remains valid. The original guard refuses its callback despite that live path. Nix collects the artifact after the second pin is released.
 
 ## Handing a named result to another store
 %%%

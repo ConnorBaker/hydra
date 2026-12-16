@@ -314,10 +314,25 @@ private def live (sqlite nix nixStore directory : System.FilePath) : IO Unit := 
   let .error (.userError "Nix publication reference does not match its completion owner") ←
       (reclaim fresh peerBackend next).toBaseIO |
     throw (IO.userError "release accepted the wrong namespace")
-  let .retained _ ← replacement.observeReference next "after-wrong-namespace" |
+  let .retained firstPin ← replacement.observeReference next "after-wrong-namespace" |
     throw (IO.userError "wrong namespace retired a live binding")
+  let .retained sibling ← replacement.observeReference pin "before-peer-release" |
+    throw (IO.userError "missing peer before release")
+  let .ok checked := checkOwner 11 ⟨key, 1⟩ pin | throw (IO.userError "wrong peer owner")
+  require (sibling.handle = checked.val ∧ firstPin.observation.roots = #[root] ∧
+    sibling.observation.roots = #[root]) "expected two bindings of the same output"
+  let collected ← IO.mkRef false
   require ((← reclaim fresh currentBackend next) = .ready ⟨key, 1⟩) "replacement release failed"
-  let _ ← gc
+  replacement.withRetained sibling.handle.key sibling do
+    let _ ← gc
+    require (!((← invalid).splitOn "\n").contains path) "GC collected the guarded peer output"
+    collected.set true
+  require (← collected.get) "the peer guard skipped collection"
+  let ran ← IO.mkRef false
+  let .error (.userError "retention key has been released") ←
+      (replacement.withRetained firstPin.handle.key firstPin (ran.set true)).toBaseIO |
+    throw (IO.userError "a live peer path masked a released binding")
+  require (!(← ran.get)) "released guard ran its callback"
   let .released ← replacement.observeReference next "first-released" |
     throw (IO.userError "first namespace still active")
   let .retained _ ← replacement.observeReference pin "peer-held" |

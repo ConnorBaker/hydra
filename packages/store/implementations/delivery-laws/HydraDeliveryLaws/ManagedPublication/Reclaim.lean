@@ -378,4 +378,112 @@ public theorem nix_observe {registry : Registry} {observation : IO String}
       captured,
       Store.PublicationRefinement.Joint.retained_read captured⟩
 
+local instance : LawfulMonad IO := LawfulMonad.mk' _
+  (by
+    intro α x
+    funext w
+    change EST.bind x (fun a => EST.pure a) w = _
+    unfold EST.bind; cases x w <;> rfl)
+  (by intros; rfl)
+  (by
+    intro α β γ x f g
+    funext w
+    change EST.bind (EST.bind x f) g w = EST.bind x (fun a => EST.bind (f a) g) w
+    unfold EST.bind; cases x w <;> rfl)
+
+private theorem unchanged {binding : Binding} {roots : Array Store.PublicationEvidence.Artifact}
+    (ok : binding.roots s = .ok roots t) : s = t := by
+  unfold Binding.roots at ok
+  rw [Array.mapM_eq_foldlM, ← Array.foldlM_toList] at ok
+  generalize binding.rootPaths.toList = paths at ok
+  generalize (#[] : Array Store.PublicationEvidence.Artifact) = init at ok
+  induction paths generalizing init with
+  | nil => cases ok; rfl
+  | cons x xs ih =>
+    rw [List.foldlM_cons] at ok
+    obtain ⟨_, _, step, more⟩ := Hydra.EST.bind_ok.mp ok
+    split at step <;> cases step
+    exact ih _ more
+
+private theorem single {registry : Registry} {binding : Binding} {root : Store.PublicationEvidence.Artifact}
+    {a : Token} (roots : binding.roots a = .ok #[root] s)
+    (ok : rootsRegistered registry binding s = .ok true t) :
+    registered registry (registry.link binding.key 0) root s = .ok true t := by
+  cases unchanged roots
+  unfold rootsRegistered at ok
+  obtain ⟨rs, _, got, rest⟩ := Hydra.EST.bind_ok.mp ok
+  cases roots.symm.trans got
+  simp only [show (#[root]).zipIdx = #[(root, 0)] from rfl, ← Array.forIn_toList,
+    List.forIn_cons, List.forIn_nil, bind_assoc] at rest
+  obtain ⟨b, v, check, tail⟩ := Hydra.EST.bind_ok.mp rest
+  cases b <;> cases tail
+  exact check
+
+/-- The exact link was a symlink and the provisioned store command
+reported this link to this path. The deployment interprets that report. -/
+public def RootReport (registry : Registry) (key : String) (path : String) (s t : Token) : Prop :=
+  let link := registry.directory / s!"{key}.root-{(0 : Nat)}"
+  ∃ metadata u result,
+    link.symlinkMetadata s = .ok metadata u ∧ metadata.type = .symlink ∧
+    IO.Process.output {
+      cmd := registry.client.executable.toString
+      args := #["--store", registry.client.store] ++ #["--query", "--roots", "--", path]} none u =
+        .ok result t ∧ result.exitCode = 0 ∧
+    s!"{link} -> {path}" ∈ result.stdout.splitOn "\n"
+
+private theorem report {registry : Registry} {key : String} {root : Store.PublicationEvidence.Artifact}
+    (ok : registered registry (registry.link key 0) root s = .ok true t) :
+    RootReport registry key root.path s t := by
+  unfold registered at ok
+  obtain ⟨seen, u, read, rest⟩ := Hydra.EST.bind_ok.mp ok
+  cases seen
+  · cases rest
+  rename_i data
+  dsimp only at rest
+  cases h : data.type <;> rw [h] at rest <;> try cases rest
+  obtain ⟨_, _, query, line⟩ := Hydra.EST.bind_ok.mp rest
+  unfold invokeStore at query
+  obtain ⟨result, _, call, done⟩ := Hydra.EST.bind_ok.mp query
+  split at done
+  case isFalse => cases done
+  rename_i success
+  cases done
+  obtain ⟨matched, rfl⟩ := io_pure.mp line
+  exact ⟨data, u, result, probe read, h, call, beq_iff_eq.mp success,
+    List.contains_iff_mem.mp matched⟩
+
+/-- Release one namespace, then guard a singleton in another namespace
+of that same registry. Even when both publish the very same artifact,
+the action follows a fresh report for the surviving binding's own link.
+The caller must ensure physical exclusion and faithful GC registration. -/
+public theorem nix_reclaim_guard
+    {authority : Authority UInt64 Claimant Descriptor ByteArray}
+    {registry : Registry} {other : UInt64} {pin : ByteArray}
+    {retained : Retained} {root : Store.PublicationEvidence.Artifact}
+    {act : IO Unit} {finish : Token}
+    {nix directory storeDir : System.FilePath} {client : Store.Nix.Client} {destination : String}
+    {before after : Token}
+    (opened : openLocal nix client directory destination storeDir before = .ok (registry, release) after)
+    (different : namespaceId ≠ other) (checked : Owned other owner pin)
+    (same : retained.handle = checked.val) (one : retained.observation.roots = #[root])
+    (ready : reclaim authority (nixReleaser release namespaceId) reference s = .ok (.ready owner) t)
+    (guard : registry.withRetained retained.handle.key retained act t = .ok () finish) :
+    release.Provisioned registry client storeDir destination ∧ reference ≠ pin ∧
+    (∃ u handle, authority.retire reference s = .ok (.ready owner) u ∧
+      Handle.decodeReference reference = .ok handle ∧ handle.key ≠ retained.handle.key ∧
+      RecordedRelease release handle u t) ∧
+    GuardedBy registry retained.handle.key retained
+      (fun z a => (∃ y, RootReport registry retained.handle.key root.path y z) ∧
+        act z = .ok () a) t finish := by
+  obtain ⟨apart, released⟩ := nix_reclaim_distinct_namespace different checked ready
+  refine ⟨openLocal_release opened, apart, by rw [same]; exact released, ?_⟩
+  obtain ⟨_, lock, start, u, v, w, x, y, z, a, binding, valid, opened, entered, read,
+    bound, active, roots, table, registered, action, left⟩ :=
+    Registry.withRetained_guarded guard
+  refine ⟨lock, start, u, v, w, x, y, z, a, binding, valid, opened, entered, read,
+    bound, active, roots, table, registered, ⟨⟨y, ?_⟩, action⟩, left⟩
+  rw [one] at roots
+  rw [← bound]
+  exact report (single roots registered)
+
 end Hydra.Controller.ManagedPublication
