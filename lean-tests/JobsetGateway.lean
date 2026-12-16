@@ -36,11 +36,11 @@ private def expectHistory (socket : Std.Async.TCP.Socket.Client) (key : String)
     return
   throw (IO.userError s!"oversize response for {key}")
 
-private def awaitHistory (signal : IO.Promise Unit) : IO Unit := do
+private def awaitDispatch (signal : IO.Promise Unit) : IO Unit := do
   for _ in [:500] do
     if ← signal.isResolved then return
     IO.sleep 10
-  throw (IO.userError "timed out waiting for historical lookup")
+  throw (IO.userError "timed out waiting for gateway dispatch")
 
 -- Reuse run 7 in several epochs. Close one peer with a read still pending.
 private def checkPersistentHistory : IO Unit := do
@@ -73,11 +73,11 @@ private def checkPersistentHistory : IO Unit := do
         (live.connect address).block
         expectHistory peer "71/7" 200 (body "71")
         sendHistory peer "%37%32/7"
-        awaitHistory entered
+        awaitDispatch entered
         expectHistory live "73/7" 200 (body "73")
       finally
         try peer.close finally release.resolve ()
-      awaitHistory finished
+      awaitDispatch finished
       expectHistory live "stale/7" 500 (Json.mkObj [("error", toJson "gateway request failed")])
       expectHistory live "73/07" 400 (Json.mkObj [("code", toJson "invalid_run"),
         ("error", toJson "expected a nonblank epoch and canonical run ID")])
@@ -87,6 +87,74 @@ private def checkPersistentHistory : IO Unit := do
         throw (IO.userError "historical request dispatched under the wrong identity or count")
     finally
       live.close
+
+private structure Redirect where
+  origin : String
+
+open Std.Http in
+private instance : Server.Handler Redirect where
+  ResponseBody := Body.Full
+  onRequest redirect request := do
+    discard <| request.body.readAll (α := ByteArray)
+    let suffix := if request.line.method == .post then "/trigger" else ""
+    let target := redirect.origin ++ "/api/v1/jobsets/project%20%2B/job%20%231" ++ suffix
+    let response := Response.new.status .temporaryRedirect
+      |>.header (Header.Name.ofString! "location") (Header.Value.ofString! target)
+    return response.body (← Body.Full.ofString "")
+
+-- Drop the first connection before the handler can answer. The real web
+-- helper retries the same command and checks changing reads on that gateway.
+private def checkClient (perl library script : String) : IO Unit := do
+  let entered ← IO.Promise.new
+  let release ← IO.Promise.new (α := Unit)
+  let finished ← IO.Promise.new
+  let reads ← IO.mkRef (#[] : Array (String × String))
+  let calls ← IO.mkRef (#[] : Array (String × String × Bool × Option String))
+  let key := ("project +", "job #1")
+  let service : Hydra.Jobset.Service := {
+    list := pure #[]
+    logReader := some fun _ => pure none
+    restart := some fun _ _ _ _ => throw (IO.userError "unexpected restart")
+    read := fun p n => do
+      reads.modify (·.push (p, n))
+      if (p, n) != key then return none
+      let source := if (← reads.get).size == 1 then "first" else "second"
+      return some ⟨p, n, true, source, #[], none, none⟩
+    trigger := fun p n force token => do
+      calls.modify (·.push (p, n, force, token))
+      if (p, n) != key then return .unknown
+      if (← calls.get).size == 1 then
+        entered.resolve ()
+        discard <| IO.wait release.result?
+        finished.resolve ()
+        return .registered 7 false
+      return .registered 7 true }
+  Hydra.Web.Http.withServer service 0 fun server => do
+    let some address := server.localAddr | throw (IO.userError "fixture HTTP address unavailable")
+    let peer ← Std.Async.TCP.Socket.Client.mk
+    try
+      (peer.connect address).block
+      let path := "/api/v1/jobsets/project%20%2B/job%20%231/trigger"
+      let body := r#"{"triggerId":" key ","force":false}"#
+      let head := s!"POST {path} HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\n"
+      (peer.send (head ++ s!"Content-Length: {body.utf8ByteSize}\r\n\r\n{body}").toUTF8).block
+      awaitDispatch entered
+    finally
+      try peer.close finally release.resolve ()
+    awaitDispatch finished
+    let origin := s!"http://127.0.0.1:{address.port}"
+    let redirect ← (Std.Http.Server.serve (.v4 ⟨.ofParts 127 0 0 1, 0⟩) (Redirect.mk origin)).block
+    try
+      let some other := redirect.localAddr | throw (IO.userError "redirect address unavailable")
+      discard <| IO.Process.run {
+        cmd := perl
+        args := #["-I", library, script, origin, s!"http://127.0.0.1:{other.port}"] }
+    finally
+      redirect.shutdown.block
+    let command := (key.1, key.2, false, some " key ")
+    unless (← calls.get) == #[command, command, ("other", key.2, false, some " key ")] &&
+        (← reads.get) == #[key, key, ("other", key.2)] do
+      throw (IO.userError "wrong project, jobset, trigger, retry or redirect dispatch")
 
 -- Keep the first handler open until a retry on another connection has
 -- received its response. Arrival order cannot identify the caller.
@@ -1019,7 +1087,8 @@ private def checkLocal : IO Unit := do
   let .expired ← service.catalog ⟨some stale, 2⟩ | throw (IO.userError "accepted foreign cursor")
 
 def main : List String → IO Unit
+  | ["--client", perl, library, script] => checkClient perl library script
   | [curl] =>
     checkPersistentHistory *> checkOverlappingRetry curl *> checkCommands curl *> checkOperations *> checkDirect *> checkLocal *> checkActivities *> checkDurable *> checkEnrollment
   | ["--logs", nixStore, root] => checkLogs nixStore root
-  | _ => throw (IO.userError "expected CURL or --logs NIX-STORE ROOT")
+  | _ => throw (IO.userError "expected CURL, --client PERL LIB SCRIPT or --logs NIX-STORE ROOT")

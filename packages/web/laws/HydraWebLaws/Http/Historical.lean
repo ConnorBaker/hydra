@@ -2,7 +2,7 @@ import HydraWebLaws.Http.Endpoint
 import HydraWebLocal.Http
 import Batteries.Tactic.OpenPrivate
 
-/-! Correspondence at the boundary between the HTTP server and the historical run service. -/
+/-! Correspondence at the boundary between the HTTP server and the jobset service. -/
 
 namespace Hydra.Web.Http.Observation
 
@@ -158,6 +158,143 @@ theorem historical_body_iff (service : Jobset.Service) (ctx : CancellationContex
     have accepted := (historical_ok_iff (service := service) (s := s) (t := v) parsed).mpr
       ⟨canonical, valid, answer, service.logsEnabled, called, rfl⟩
     cases read.symm.trans accepted
+    exact ⟨response, u, returned, code, data⟩
+
+open private trigger in route
+open private hasJsonBody in trigger
+open private unavailable in instHandlerGateway
+open private withLogFlag in detailReply
+
+/-- The installed ordinary POST route waits for this request's full body.
+This equality leaves the stream and any scheduled task in place. -/
+theorem routed_trigger (service : Jobset.Service)
+    (target : req.line.uri = .originForm path query) (method : req.line.method = .post)
+    (parts : path.segments.mapM URI.EncodedSegment.decode =
+      some #["api", "v1", "jobsets", p, n, "trigger"])
+    (media : hasJsonBody req = true) :
+    handleRequest service req = (do
+      try
+        let bytes ← req.body.readAll (α := ByteArray)
+        Trigger.respond service p n bytes
+      catch error =>
+        discard (reportFailure error).toBaseIO
+        unavailable) := by
+  have selected : route service req = trigger service p n false req := by
+    delta route
+    rw [target]
+    dsimp only
+    rw [parts, method]
+    rfl
+  unfold handleRequest
+  change tryCatch (route service req) _ = _
+  rw [selected]
+  unfold trigger
+  rw [media]
+  rfl
+
+/-- Given the completed request body and the IO state at resumption, the
+ordinary POST continuation prepares the status and exact compact JSON bytes.
+This also covers refusal, decoding failure and unavailability. -/
+theorem trigger_body {bytes : ByteArray} {status : Status} {payload : Json}
+    (ctx : CancellationContext)
+    (done : Trigger.submit service p n bytes s = .ok (status, payload) t) :
+    ∃ response u, Trigger.respond service p n bytes ctx s = ⟨.pure (.ok response), u⟩ ∧
+      response.line.status = status ∧ Std.Http.Body.Full.data response.body = payload.compress.toUTF8 := by
+  unfold Trigger.respond
+  erw [bindIO done]
+  exact jsonDone status payload ctx t
+
+/-- A durable receipt is prepared for the decoded caller session. The caller
+may still lose it, and the same bytes can be returned for a different command. -/
+theorem registered_body {bytes : ByteArray} {id : Nat} {replayed : Bool}
+    (ctx : CancellationContext)
+    (done : Trigger.submit service p n bytes s =
+      .ok (Trigger.reply (.registered id replayed)) t) :
+    (∃ response u, Trigger.respond service p n bytes ctx s = ⟨.pure (.ok response), u⟩ ∧
+      response.line.status = .accepted ∧ Std.Http.Body.Full.data response.body =
+        (Trigger.reply (.registered id replayed)).2.compress.toUTF8) ∧
+    ∃ force key, Trigger.decode bytes = .ok (force, some key) ∧
+      let traces := callerTraces (dispatched service s) (.trigger p n force (some key))
+      [.request, .response (.observed (.registered id replayed))] ∈ traces ∧
+      [.request, .cut] ∈ traces ∧
+      ∀ reused, [.request, .response (.observed (.accepted id reused))] ∉ traces := by
+  refine ⟨trigger_body ctx done, ?_⟩
+  rw [← callerTraces_eq service s reportFailure]
+  exact (registration_session_iff reportFailure).mp ⟨_, done⟩
+
+/-- The parsed detail GET returns exactly the checked result's status and
+body. Both projected roles can exchange this command and answer. -/
+theorem routed_detail (service : Jobset.Service) (ctx : CancellationContext) (s : Token)
+    (target : req.line.uri = .originForm path query) (method : req.line.method = .get)
+    (parts : path.segments.mapM URI.EncodedSegment.decode =
+      some #["api", "v1", "jobsets", p, n]) (old : Value) :
+    ∃ answer t response u,
+      dispatch service (.read p n) s = .ok answer t ∧
+      handleRequest service req ctx s = ⟨.pure (.ok response), u⟩ ∧
+      response.line.status = (detailReply answer).1 ∧
+      Std.Http.Body.Full.data response.body = (detailReply answer).2.compress.toUTF8 ∧
+      ∃ final, (endpointLts (dispatched service s)).MTr (initial (.read p n) old)
+        [.com .caller .gateway (.command (.read p n)),
+         .com .gateway .caller (.result (.read p n) answer)] final ∧
+        final.store .caller () = .result (.read p n) answer ∧ ∀ role, final.net role = .nil := by
+  have selected : route service req = (do
+      let answer ← EAsync.lift (dispatch service (.read p n))
+      let (status, payload) := detailReply answer
+      jsonResponse status payload) := by
+    delta route
+    rw [target]
+    dsimp only
+    rw [parts, method]
+    rfl
+  have returns : ∃ answer t, dispatch service (.read p n) s = .ok answer t := by
+    rw [dispatch_outcome]
+    cases operation service _ s <;> exact ⟨_, _, rfl⟩
+  obtain ⟨answer, t, done⟩ := returns
+  obtain ⟨response, u, rendered, code, data⟩ :=
+    jsonDone (detailReply answer).1 (detailReply answer).2 ctx t
+  refine ⟨answer, t, response, u, done, ?_, code, data,
+    exchange_trace (dispatched service s) _ old answer ⟨_, done⟩⟩
+  unfold handleRequest
+  change (tryCatch (route service req) _) ctx s = _
+  apply catchOk
+  rw [selected]
+  erw [bindIO done]
+  exact rendered
+
+/-- A prepared 200 body comes from exactly this project and jobset, with
+both capabilities taken from the serving gateway at the same invocation. -/
+theorem detail_body_iff (service : Jobset.Service) (ctx : CancellationContext) (s : Token)
+    (target : req.line.uri = .originForm path query) (method : req.line.method = .get)
+    (parts : path.segments.mapM URI.EncodedSegment.decode =
+      some #["api", "v1", "jobsets", p, n]) (bytes : ByteArray) :
+    (∃ response u, handleRequest service req ctx s = ⟨.pure (.ok response), u⟩ ∧
+      response.line.status = .ok ∧ Std.Http.Body.Full.data response.body = bytes) ↔
+    ∃ (detail : {d : Jobset.Detail // d.project = p ∧ d.name = n}) (t : Token),
+      service.read p n s = .ok (some detail.val) t ∧
+        let body := withLogFlag service.logsEnabled (toJson detail.val)
+        let body := if service.restart.isSome then body.setObjVal! "restartEnabled" true else body
+        bytes = (Json.mkObj [("jobset", body)]).compress.toUTF8 := by
+  obtain ⟨answer, t, response, u, called, returned, code, data, _⟩ :=
+    routed_detail service ctx s target method parts (.command (.read p n))
+  constructor
+  · rintro ⟨_, _, got, ok, rfl⟩
+    cases returned.symm.trans got
+    have status := code.symm.trans ok
+    cases answer with
+    | unavailable => cases status
+    | observed result =>
+      cases result with
+      | none => cases status
+      | some detail =>
+        obtain ⟨read, caps⟩ := (detail_iff detail).mp called
+        obtain ⟨d, c⟩ := detail
+        change c = _ at caps
+        subst c
+        exact ⟨d, t, read, data⟩
+  · rintro ⟨d, v, read, rfl⟩
+    have accepted := (detail_iff (service := service) (s := s) (t := v)
+      (p := p) (n := n) (d, detailCapabilities service)).mpr ⟨read, rfl⟩
+    cases called.symm.trans accepted
     exact ⟨response, u, returned, code, data⟩
 
 end Hydra.Web.Http.Observation

@@ -6,6 +6,10 @@
 
 let
   leanLibrary = leanRuntime.productionLibrary;
+  gatewayPerl = pkgs.perl.withPackages (ps: [
+    ps.LWP
+    ps.JSONMaybeXS
+  ]);
   inherit (leanRuntime) programs;
   workspace = import ../packaging/lean/workspace.nix { inherit (pkgs) lib; };
   roots = map (target: target.root or target.name) workspace.programs;
@@ -254,6 +258,8 @@ pkgs.runCommand "hydra-lean-laws" { passthru = { inherit tests; }; } ''
   echo "Checking jobset registration and evaluator journal recovery across processes"
   check_lean --run ${./ControllerLifecycle.lean}
   check_lean --run ${./JobsetGateway.lean} ${pkgs.lib.getExe pkgs.curl}
+  check_lean --run ${./JobsetGateway.lean} --client ${gatewayPerl}/bin/perl \
+    ${../subprojects/hydra/lib} ${./JobsetGateway.pl}
   (
     root="$TMPDIR/jobset-logs"
     mkdir -p "$root/store"

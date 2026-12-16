@@ -125,6 +125,12 @@ def submit (service : Jobset.Service) (project name : String) (bytes : ByteArray
       | return (.internalServerError, errorJson "gateway request failed")
     return reply answer
 
+/-- The ordinary POST continuation once the complete request body arrives. -/
+def respond (service : Jobset.Service) (project name : String) (body : ByteArray) :
+    ContextAsync (Response Body.Full) := do
+  let (status, payload) ← EAsync.lift (submit service project name body)
+  jsonResponse status payload
+
 end Trigger
 
 private def trigger (service : Jobset.Service) (project name : String) (linked : Bool)
@@ -136,8 +142,7 @@ private def trigger (service : Jobset.Service) (project name : String) (linked :
     match decodeBody body with
     | .error problem => return ← jsonResponse .badRequest problem
     | .ok (_, identity, payload) => return ← restart service project name identity payload
-  let (status, payload) ← Trigger.submit service project name body
-  jsonResponse status payload
+  Trigger.respond service project name body
 
 private def decimal? (segment : String) : Option Nat := do
   let value ← segment.toNat?
@@ -178,6 +183,15 @@ private def historyPage (service : Jobset.Service) (p n width : String)
 
 private def withLogFlag (enabled : Bool) (detail : Json) : Json :=
   if enabled then detail.setObjVal! "logsEnabled" true else detail
+
+/-- Status and body for the checked detail, including mounted capabilities. -/
+def detailReply {project name : String} : Result (.read project name) → Status × Json
+  | .unavailable => (.internalServerError, errorJson "gateway request failed")
+  | .observed none => (.notFound, errorJson "unknown jobset" (some "unknown_jobset"))
+  | .observed (some (jobset, caps)) =>
+    let detail := withLogFlag caps.logsEnabled (toJson jobset.val)
+    let detail := if caps.restartEnabled then detail.setObjVal! "restartEnabled" (toJson true) else detail
+    (.ok, Json.mkObj [("jobset", detail)])
 
 /-- Serve GET for one historical run after path selection. The caller
 still has to serialize and deliver the response. -/
@@ -259,13 +273,9 @@ private def route (service : Jobset.Service) (request : Request Body.Stream) :
     let .observed summaries ← dispatch service .list | unavailable
     jsonResponse .ok (Json.mkObj [("jobsets", toJson summaries)])
   | #["api", "v1", "jobsets", project, name], .get =>
-    let .observed answer ← dispatch service (.read project name) | unavailable
-    match answer with
-    | some jobset =>
-      let detail := withLogFlag jobset.2.logsEnabled (toJson jobset.1.val)
-      let detail := if jobset.2.restartEnabled then detail.setObjVal! "restartEnabled" (toJson true) else detail
-      jsonResponse .ok (Json.mkObj [("jobset", detail)])
-    | none => errorResponse .notFound "unknown jobset" (code := some "unknown_jobset")
+    let answer ← EAsync.lift (dispatch service (.read project name))
+    let (status, payload) := detailReply answer
+    jsonResponse status payload
   | #["api", "v1", "jobsets", project, name, "runs"], .get =>
     let .observed answer ← dispatch service (.history project name) | unavailable
     match answer with
