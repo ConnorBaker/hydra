@@ -69,6 +69,44 @@ public inductive Pass (registry : Writer) (limits : Array Limit) (rules : Array 
         ∃ bytes, item.evidence = .ok bytes ∧ registry.ensure (rekey grant item bytes) u = .error cause t) :
       Pass registry limits rules grant work prior rows s t false pairs (submit grant item)
 
+  /-- Refused calls and classification failures leave no unanswered parent request. -/
+  | rejected {first : List Row} {earlier rest : List Pending} {pairs : Pairs} {u : Token} {reason : Error}
+      (failed : Rejected registry limits rules grant work prior rows s t reason)
+      (through : first <+: rows.toList)
+      (classified : Classified limits rules grant work prior first.toArray (earlier ++ rest))
+      (calls : Runtime.Rounds registry (fun _ _ => pure ()) s pairs u)
+      (count : pairs.length = earlier.length)
+      (requests : pairs.map Prod.fst = earlier.filterMap (submit grant))
+      (stop : Rejection registry grant rows first rest u t reason) :
+      Pass registry limits rules grant work prior rows s t false pairs none
+
+/-- Preserve the exact confirmed prefix, even if a later report fails
+classification. Only the separate IO case admits a hidden registration. -/
+public theorem Rejected.pass {reason : Error}
+    (failed : Rejected registry limits rules grant work prior rows s t reason) :
+    ∃ pairs, Pass registry limits rules grant work prior rows s t false pairs none := by
+  obtain ⟨first, earlier, rest, u, through, classified, confirmed, stop⟩ := failed.requests
+  obtain ⟨ps, rounds, count, same⟩ := confirmed.parentRounds
+  exact ⟨ps, .rejected failed through classified rounds count same stop⟩
+
+/-- Every attributed lost call occurs immediately after the confirmed
+calls. A local evidence failure leaves no parent operation to attribute. -/
+public theorem Pass.calls {complete : Bool}
+    (pass : Pass registry limits rules grant work prior rows s t complete pairs lost) :
+    ∃ v, Runtime.Rounds registry (fun _ _ => pure ()) s pairs v ∧
+      ∀ item, lost = some item → ∃ cause, registry.ensure item v = .error cause t := by
+  cases pass with
+  | returned _ _ calls _ _ | rejected _ _ _ calls _ _ _ =>
+    exact ⟨_, calls, by intros; contradiction⟩
+  | interrupted _ _ _ calls _ _ stop =>
+    refine ⟨_, calls, ?_⟩
+    intro item eq
+    rcases stop with ⟨_, rejected, _⟩ | ⟨_, built, failed⟩
+    · simp [submit, rejected, Except.toOption] at eq
+    · simp [submit, built, Except.toOption] at eq
+      subst item
+      exact ⟨_, failed⟩
+
 /-- Extract the actual parent calls before the registration error. -/
 public theorem Interrupted.pass (failed : Interrupted registry limits rules grant work prior rows s t n cause) :
     ∃ pairs lost, Pass registry limits rules grant work prior rows s t false pairs lost := by
@@ -137,6 +175,15 @@ public theorem Pass.requests (pass : Pass registry limits rules grant work prior
     cases effect
     rw [← classified.exact, List.append_nil, requests]
     exact ⟨List.prefix_rfl, fun _ => ⟨rfl, count, rfl⟩⟩
+  | @rejected first earlier rest ps u reason _ through classified _ _ requests _ =>
+    cases effect
+    obtain ⟨tail, eq⟩ := through
+    have order := classified.exact
+    rw [List.toList_toArray] at order
+    refine ⟨?_, by simp⟩
+    rw [← eq, due_append, ← order, List.filterMap_append, List.filterMap_append,
+      List.append_nil, requests]
+    simp
   | @interrupted first earlier ps item rest u cause _ through classified _ _ requests _ =>
     obtain ⟨tail, eq⟩ := through
     have order := classified.exact

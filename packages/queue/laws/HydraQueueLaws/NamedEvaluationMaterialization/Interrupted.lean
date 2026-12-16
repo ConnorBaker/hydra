@@ -6,6 +6,7 @@ public import HydraRegistryLaws.ReportMaterialization.History
 import all HydraRegistryLaws.ReportMaterialization.Interrupted
 import all HydraEvaluationLaws.Protocol.ReportMaterialization
 import HydraFoundation.EST
+import all HydraQueue.ReportMaterialization.Core
 import all HydraQueueSQLite.NamedEvaluationMaterialization
 import all HydraQueueLaws.NamedEvaluationMaterialization.Visit
 import all HydraRegistryLaws.ReportMaterialization.Runtime
@@ -359,12 +360,90 @@ public def Failed {ε : Type} (sqlite registrations : System.FilePath)
     (grant : RecordedGrant) (s t : Token) (cause : IO.Error) : Prop :=
   advance sqlite registrations store resolve journal registry limits config grant s = .error cause t
 
+/-- A returned page error other than a registration IO failure. -/
+public def Rejected (registry : Writer) (limits : Array Limit) (rules : Array Rule)
+    (grant : RecordedGrant) (work : Descriptor) (prior rows : SQLite.Rows)
+    (s t : Token) (reason : Error) : Prop :=
+  Core.registerRows (fun row : Iets.Report × String => (row.1.name, row.1.result)) observeJob
+    (attributedRegistry registry (parent grant) work.attempt) work.attempt
+    (prior.toList.foldl restore (initial grant work)) rows
+    (fun c => selectedOutputs rules c.name c.job) (build limits rules grant) (fun _ _ => pure ()) s =
+      .ok (.error reason) t ∧
+  ∀ n cause, reason ≠ .registrationIO n cause
+
+/-- A row rejected by the classifier starts no new registration. A refusal
+instead identifies a parent request with successfully constructed evidence.
+The tail counts only the selections left in the current row. -/
+public def Rejection (registry : Writer) (grant : RecordedGrant) (rows : SQLite.Rows)
+    (first : List Row) (rest : List Pending) (u t : Token) (reason : Error) : Prop :=
+  (∃ row later, rows.toList = first ++ row :: later ∧ rest = [] ∧ u = t ∧
+    (reason = .conflictingReport row.ordinal row.report.1.name ∨ reason = .closed row.ordinal)) ∨
+  ∃ item tail bytes, rest = item :: tail ∧ item.evidence = .ok bytes ∧
+    ((reason = .registrationConflict item.ordinal ∧
+      registry.ensure (rekey grant item bytes) u = .ok .conflict t) ∨
+     (reason = .registrationExhausted item.ordinal ∧
+      registry.ensure (rekey grant item bytes) u = .ok .exhausted t))
+
+variable {reason : Error}
+
+/-- The first rejected row or request follows exactly these confirmed
+parent calls. No assumption on classification of any later row is needed. -/
+public theorem Rejected.requests (failed : Rejected registry limits rules grant work prior rows s t reason) :
+    ∃ first earlier rest u, first <+: rows.toList ∧
+      Classified limits rules grant work prior first.toArray (earlier ++ rest) ∧
+      Confirmed registry grant work.attempt s earlier u ∧
+      Rejection registry grant rows first rest u t reason := by
+  obtain ⟨failed, other⟩ := failed
+  obtain ⟨pairs, first, row, later, z, split, previous, stop⟩ :=
+    Runtime.registerRows_stopped _ _ _ _ _ _ _ _ _ (.ok reason) failed
+  rcases stop with ⟨_, eq, bad, order, rounds⟩ |
+      ⟨item, rest, next, u, _, producer, _, last, rounds, reply⟩
+  · cases eq
+    refine ⟨first, _, [], t, ⟨_, split.symm⟩, ⟨z.1, ?_⟩, positive rounds,
+      .inl ⟨row, later, split, rfl, rfl, ?_⟩⟩
+    · rw [List.toList_toArray, List.append_nil, ← order]
+      exact previous
+    · unfold Core.selectRow at bad
+      dsimp only at bad
+      repeat' split at bad
+      all_goals cases bad
+      all_goals first | exact Or.inl rfl | exact Or.inr rfl
+  · refine ⟨first ++ [row], _, item :: rest, u, ⟨later, by simp [split]⟩, ⟨next, ?_⟩,
+      positive rounds, .inr ?_⟩
+    · simp only [List.foldlM_append, previous, List.foldlM_cons,
+        List.foldlM_nil, Option.bind_eq_bind, Option.bind_some, last]
+      rfl
+    have eq : (work.attempt == work.attempt) = true := by
+      change ((work.attempt.invocation == work.attempt.invocation) &&
+        (work.attempt.number == work.attempt.number)) = true
+      simp
+    cases reply with
+    | unanswered => exact False.elim (other _ _ rfl)
+    | conflict answer | exhausted answer =>
+      simp only [attributedRegistry, producer, eq, ↓reduceIte] at answer
+      cases h : item.evidence with
+      | error => rw [h] at answer; cases answer
+      | ok bytes =>
+        rw [h] at answer
+        refine ⟨item, rest, bytes, rfl, h, ?_⟩
+        first | exact .inl ⟨rfl, answer⟩ | exact .inr ⟨rfl, answer⟩
+
+/-- The named visit loses the distinction between exhaustion and conflict
+when it converts a registration refusal to a caller-visible diagnostic. -/
+@[expose] public def diagnostic : Error → IO.Error
+  | .registrationIO _ cause => cause
+  | .conflictingReport ordinal name =>
+    IO.userError s!"conflicting evaluator binding at ordinal {ordinal} for {Lean.toJson name}"
+  | _ => IO.userError "could not materialize the next exact evaluator report page"
+
 private theorem failedAtRegistration {ε : Type} {sqlite registrations : System.FilePath}
     {store : Hydra.Completion.ResourceReservation.Store} {resolve : String → Option (Endpoint ε)}
     {endpoint : Endpoint ε} {journal : SQLite.Journal} {config : Config}
     {pos : SQLite.Position} {page : Batch} {a b c d e : Token}
     (proceed : (page.reports.isEmpty && page.terminal.isNone) = false)
-    (stop : (∃ n, Interrupted registry limits rules grant work prior page.reports s t n cause) ∨
+    (stop : (∃ reason, Rejected registry limits rules grant work prior page.reports s t reason ∧
+        cause = diagnostic reason) ∨
+      (∃ n, Interrupted registry limits rules grant work prior page.reports s t n cause) ∨
       ∃ v, Registered registry limits rules grant work prior page.reports s v ∧
         journal.append grant pos page.reports page.terminal v = .error cause t)
     (parsed : NamedCapacity.interpret grant.call.request.descriptor = .ok work)
@@ -400,7 +479,9 @@ private theorem failedAtRegistration {ε : Type} {sqlite registrations : System.
   erw [EST.bind_of_ok _ (show (pure page : IO _) e = .ok page e from rfl)]
   simp only [proceed, Bool.false_eq_true, ↓reduceIte]
   erw [EST.bind_of_ok _ read, EST.bind_of_ok _ (restored_at (grant := grant) (work := work) (s := s) bounds)]
-  rcases stop with ⟨_, failed⟩ | ⟨v, ⟨after, pairs, completed⟩, lost⟩
+  rcases stop with ⟨reason, ⟨failed, _⟩, rfl⟩ | ⟨_, failed⟩ | ⟨v, ⟨after, pairs, completed⟩, lost⟩
+  · erw [EST.bind_of_ok _ failed]
+    cases reason <;> rfl
   · unfold Interrupted at failed
     erw [EST.bind_of_ok _ failed]
     rfl
@@ -434,7 +515,38 @@ public theorem Interrupted.aborts {ε : Type} {sqlite registrations : System.Fil
   have fresh : page.reports.isEmpty = false := by
     rw [← Array.isEmpty_toList, split]
     simp
-  exact failedAtRegistration (by simp [fresh]) (.inl ⟨n, failed⟩) parsed matched checked active
+  exact failedAtRegistration (by simp [fresh]) (.inr (.inl ⟨n, failed⟩)) parsed matched checked active
+    route confirmed mode frontier polled read bounds
+
+/-- The rejected visit exits before submitting any checkpoint write. -/
+public theorem Rejected.aborts {ε : Type} {sqlite registrations : System.FilePath}
+    {store : Hydra.Completion.ResourceReservation.Store} {resolve : String → Option (Endpoint ε)}
+    {endpoint : Endpoint ε} {journal : SQLite.Journal} {config : Config}
+    {pos : SQLite.Position} {page : Batch} {a b c d e : Token}
+    (failed : Rejected registry limits rules grant work prior page.reports s t reason)
+    (parsed : NamedCapacity.interpret grant.call.request.descriptor = .ok work)
+    (matched : rules = config.selections.filter (fun rule =>
+      rule.authority == work.authority && rule.profile == work.profile))
+    (checked : Checked sqlite registrations grant rules a b)
+    (active : rules.isEmpty = false)
+    (route : resolve work.authority = some endpoint)
+    (confirmed : NamedCapacity.confirm store endpoint grant.call b = .ok (.ok (work, grant.assignment)) c)
+    (mode : IetsInventoryProfile.ofBinding work.profileBinding = .ok none)
+    (frontier : journal.position grant c = .ok pos d)
+    (polled : Remote.pollFresh (IetsJournal.reader endpoint.reader) work.attempt work.source
+      pos.next pos.terminal (config.reportPage.getD 32) d = .ok (.ok page) e)
+    (read : journal.prior grant page.reports e = .ok prior s)
+    (bounds : ∀ row ∈ prior, row.ordinal < pos.next) :
+    Failed sqlite registrations store resolve journal registry limits config grant a t (diagnostic reason) := by
+  have fresh : page.reports.isEmpty = false := by
+    by_contra! empty
+    have eq : page.reports = #[] := by simpa using empty
+    obtain ⟨stop, _⟩ := failed
+    rw [eq] at stop
+    unfold Core.registerRows at stop
+    simp only [← Array.forIn_toList, List.forIn_nil] at stop
+    cases stop
+  exact failedAtRegistration (by simp [fresh]) (.inl ⟨reason, failed, rfl⟩) parsed matched checked active
     route confirmed mode frontier polled read bounds
 
 /-- After the registration loop has returned, an append exception escapes
@@ -461,7 +573,7 @@ public theorem Registered.aborts {ε : Type} {sqlite registrations : System.File
     (read : journal.prior grant page.reports e = .ok prior s)
     (bounds : ∀ row ∈ prior, row.ordinal < pos.next) :
     Failed sqlite registrations store resolve journal registry limits config grant a t cause := by
-  exact failedAtRegistration proceed (.inr ⟨v, completed, lost⟩) parsed matched checked
+  exact failedAtRegistration proceed (.inr (.inr ⟨v, completed, lost⟩)) parsed matched checked
     active route confirmed mode frontier polled read bounds
 
 end Hydra.Controller.NamedEvaluationMaterialization.Visit
