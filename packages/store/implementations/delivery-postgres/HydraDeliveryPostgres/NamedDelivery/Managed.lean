@@ -3,7 +3,7 @@ module
 public import HydraDelivery.NamedDelivery.Publication.Managed
 public import HydraDelivery.NamedRetention
 public import HydraElasticityPostgres.Managed
-public import HydraNixExecution.NixExecutionBoundary.Core
+public import HydraNixExecution.NixExecutionBoundary.Retained
 public import HydraQueuePostgres.NamedEvaluationMaterialization.ScheduledObservation
 import HydraDelivery.NamedDelivery.Files
 import HydraFoundation.EST
