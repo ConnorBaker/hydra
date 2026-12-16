@@ -1236,6 +1236,8 @@ Assume the durable offset never decreases or exceeds the marker count and the ma
 :::
 
 :::definition "named-report-batching" (parent := "evaluation-admission-implementation") (uses := "named-report-checkpoint, finite-report-sweep") (lean := "Hydra.Controller.NamedEvaluationMaterialization.openRounds")
+The queue provisions the registration source before report visits begin. Each SQLite enrollment lookup and selection registration checks the source identities, worker pin, journal mode and allocator range in the transaction that uses them. An unpinned source may acquire the expected pin. The report fixture refuses a different source during enrollment, first registration and exact replay. Identical copies still require deployment fencing, and the report ledger needs its own protected history.
+
 The {ref "check-report-backlog"}[native scheduler fixture] commits fifteen pages starting at ordinal four, checks every report and recovers the late selection at ordinal 483. On the measured replay two inventory batches committed eight and seven pages. These observations supply neither a guaranteed page size nor a bound on elapsed time.
 :::
 
