@@ -63,6 +63,10 @@ The private {bpref "postgres-routed-launch-authority"}[routed launch] pair assum
 * The applied successor recovers trigger, realization binding, grant receipt and consumed claim. Success commits for the original generation while all three slots remain charged. Fresh work cannot enter and its quota refusal leaves no receipt. At full capacity, read the {bpref "postgres-replay-after-close"}[losing comparison] before retry. The same proposal replays rejection and a changed descriptor conflicts. The adjacent generation replays the unanswered receipt without replacing its winner. Only the winner appears for dispatch. Retiring and releasing that unused winner removes dispatch availability while the predecessor stays charged.
 * Independent old-route SQL still reads pending. The cached gate rejects completion, claim, receipt, dispatch and hold reads as well as a grant retry. The old gate still refuses guarded transactions after old-writer restart.
 
+The {bpref "completion-writer-restart"}[serial audit] compares the 13 basic completion calls and 12 deliveries with the transaction returns. It records starts before issuing SQL, brackets each operation with table reads and uses the return observation as its logical point. It checks the directory, system identifier, writer role and unchanged sibling rows. A separate negative control exchanges calls or reply times while preserving the replayed tables.
+
+The cooperative fixture reads the whole table after close and after release before new work. The promotion receipt supplies the fence and applied positions. The harness retains the successor’s flushed position and rows after the last write, restarts that server and checks coverage and the full table again. This interpretation assumes sole control of the directories and sockets, continuous WAL lineage, no competing basic operations and an intact event record. It covers the admitted basic calls. The guarded refusals and pool operations have separate checks.
+
 # Independent fencing after SQL endpoint loss
 %%%
 tag := "partition-fence-fixture"

@@ -38,6 +38,21 @@ def main : IO Unit := do
     later, ⟨fresh, current, [(next, .pending), (k, won)]⟩⟩
   let check := fun (data : Transfer) => data.check p old fresh current
   expect (check x) "lost answer or delayed answer broke the handoff"
+  let initial := (earlier.map Transaction.invocation)
+  let more := later.map Transaction.invocation
+  let serial : Serial := ⟨initial, more, id, 6⟩
+  expect (serial.check x) "failed to account for the lost resolution and delayed read"
+  -- Identical read results keep every row and replay check intact.
+  let exchanged := { x with earlier := earlier.take 2 ++ [readAt old k 5 12 won, readAt old k 3 4 won] }
+  let replies := { x with earlier := earlier.take 2 ++ [readAt old k 3 12 won, readAt old k 5 4 won] }
+  for changed in [exchanged, replies] do
+    expect (check changed && !serial.check changed) "accepted reordered calls or replies"
+    let matching := { serial with earlier := changed.earlier.map Transaction.invocation }
+    expect (!matching.check changed) "accepted an impossible transaction time"
+  expect (!{ serial with point := fun n => if n = 5 then 7 else n }.check x &&
+    !{ serial with boundary := 7 }.check x &&
+    !{ serial with earlier := initial.take 1 ++ initial.drop 2 }.check x)
+    "accepted a late transaction, premature start or omitted lost commit"
   let resume := audit fresh x.reopened.decode
   expect (resume [readAt fresh k 16 17 won,
     ⟨fresh, ⟨18, .resolve next .failed, some (19, .resolved .committed)⟩,

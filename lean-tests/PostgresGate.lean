@@ -1,3 +1,4 @@
+import HydraExecutionLaws.DatabaseFailover.Restart
 import HydraNixExecution.NixExecutionBoundary
 import HydraCompletionPostgres.Store
 import HydraCompletionPostgres.Promotion
@@ -45,6 +46,158 @@ private def requireEpochFence (action : IO α) : IO Unit := do
 private def candidateCannotServe (app : Connection) : IO Unit :=
   requireEpochFence (Hydra.Completion.Postgres.Gate.transaction app scope standby
     "SELECT count(*) FROM public.events")
+
+namespace Probe
+
+open Hydra.Persistence Hydra.Persistence.Failover
+deriving instance Lean.ToJson, Lean.FromJson for Key, Outcome, ResolveResult, Observation, Call, Reply
+
+-- The harness admits one basic completion operation at a time. Its SQL
+-- probes bracket the transaction under exclusive control of this table.
+private structure Snapshot where
+  directory : String
+  flush : Nat
+  rows : List (Key × Observation)
+  deriving Lean.ToJson, Lean.FromJson
+
+private def snapshot (db : Connection) (cluster : String) : IO Snapshot := do
+  let result ← db.batch #["SELECT current_setting('data_directory'), pg_current_wal_flush_lsn(),
+    (SELECT system_identifier FROM pg_control_system()), pg_is_in_recovery(),
+    COALESCE((SELECT string_agg(request_id || ':' || generation || ':' || state, ',' ORDER BY request_id, generation)
+      FROM hydra_completion.requests), '')"]
+  let [directory, offset, systemId, "f", data] := result.splitOn "|"
+    | throw (IO.userError "missing a direct completion writer")
+  assertThat (systemId = cluster) "different PostgreSQL cluster"
+  let some flush := Postgres.Promotion.lsn? offset | throw (IO.userError "bad flush position")
+  let mut rows := []
+  unless data.isEmpty do
+    for row in data.splitOn "," do
+      let [raw, gen, state] := row.splitOn ":" | throw (IO.userError "invalid completion row")
+      let some id := raw.toNat? | throw (IO.userError "invalid request")
+      let some generation := gen.toNat? | throw (IO.userError "invalid generation")
+      let value : Observation ← match state with
+        | "pending" => pure .pending
+        | "succeeded" => pure (.terminal .succeeded)
+        | "failed" => pure (.terminal .failed)
+        | "cancelled" => pure (.terminal .cancelled)
+        | _ => throw (IO.userError "invalid completion state")
+      assertThat (id < 2^64 ∧ generation < 2^64) "oversize key"
+      rows := (⟨id.toUInt64, generation.toUInt64⟩, value) :: rows
+  return ⟨directory, flush, rows⟩
+
+private inductive Event where
+  | start (call : Call)
+  | returned (start : Nat) (call : Call) (directory : String)
+      (prior : Observation) (result : Reply) (after : Observation)
+  | delivered (start : Nat) (answer : Reply)
+  | closed (image : Snapshot)
+  | activated (image : Snapshot)
+  | retained (image : Snapshot)
+  deriving Lean.ToJson, Lean.FromJson
+
+-- One harness process at a time appends, including the cached client's
+-- delayed delivery after it receives the release signal.
+private def log (root : System.FilePath) (event : Event) : IO Unit :=
+  IO.FS.withFile (root / "events") .append fun h => h.putStrLn (toJson event).compress
+
+private def capture (root : System.FilePath) (cluster : String) (db : Connection)
+    (store : Hydra.Completion.Store) (call : Call) : IO (Nat × Reply) := do
+  let path := root / "events"
+  let start ← if ← path.pathExists then do pure (← IO.FS.lines path).size else pure 0
+  log root (.start call)
+  let before ← snapshot db cluster
+  let (k, answer) ← match call with
+    | .reserve k => do store.reserve k; pure (k, Reply.reserved)
+    | .read k => do pure (k, .observed (← store.read k))
+    | .resolve k outcome => do pure (k, .resolved (← store.resolve k outcome))
+  let after ← snapshot db cluster
+  let others := fun (s : Snapshot) => s.rows.filter (·.1 != k)
+  assertThat (before.directory = after.directory ∧ before.flush ≤ after.flush ∧
+    others before = others after) "writer, WAL or unrelated generation changed during call"
+  let lookup := fun (s : Snapshot) => (s.rows.lookup k).getD .unknown
+  log root (.returned start call after.directory (lookup before) answer (lookup after))
+  return (start, answer)
+
+private def deliver (root : System.FilePath) (result : Nat × Reply) : IO Reply := do
+  log root (.delivered result.1 result.2)
+  return result.2
+
+private def observed (root : System.FilePath) (cluster : String) (db : Connection)
+    (store : Hydra.Completion.Store) : Hydra.Completion.Store where
+  reserve k := do
+    let .reserved ← deliver root (← capture root cluster db store (.reserve k))
+      | throw (IO.userError "unexpected reserve reply")
+  read k := do
+    let .observed row ← deliver root (← capture root cluster db store (.read k))
+      | throw (IO.userError "unexpected read reply")
+    return row
+  resolve k outcome := do
+    let .resolved answer ← deliver root (← capture root cluster db store (.resolve k outcome))
+      | throw (IO.userError "unexpected resolution reply")
+    return answer
+
+private def check (root : System.FilePath) (cluster : String) (db : Connection)
+    (receipt : Receipt) : IO Unit := do
+  let some promotion := Promotion.verify receipt | throw (IO.userError "invalid promotion receipt")
+  let events ← (← IO.FS.lines (root / "events")).toList.mapM fun line =>
+    IO.ofExcept (Lean.Json.parse line >>= fromJson? (α := Event))
+  let indexed := events.zipIdx
+  let [(closed, boundary)] := indexed.filterMap fun (e, i) =>
+      match e with | .closed s => some (s, i) | _ => none
+    | throw (IO.userError "expected one close")
+  let [(activated, release)] := indexed.filterMap fun (e, i) =>
+      match e with | .activated s => some (s, i) | _ => none
+    | throw (IO.userError "expected one activation")
+  let [(retained, checkpoint)] := indexed.filterMap fun (e, i) =>
+      match e with | .retained s => some (s, i) | _ => none
+    | throw (IO.userError "expected one protected checkpoint")
+  let reopened ← snapshot db cluster
+  let old : Writer := ⟨scope, primary, (root / primary.writer).toString⟩
+  let fresh : Writer := ⟨scope, standby, (root / standby.writer).toString⟩
+  let fence := receipt.fence.watermark
+  let applied := receipt.activated.applied
+  let protectedAt := { applied with offset := retained.flush }
+  assertThat (boundary < release ∧ fence.offset ≤ closed.flush ∧ applied.offset ≤ activated.flush ∧
+    activated.flush ≤ retained.flush ∧ retained.flush ≤ reopened.flush) "completion cut exceeds observed flush"
+  let image := fun (pin : Writer) pos (s : Snapshot) =>
+    (⟨{ pin with incarnation := s.directory }, pos, s.rows⟩ : Image)
+  let deliveries : List (Nat × Nat × Reply) := indexed.filterMap fun (e, i) =>
+    match e with | .delivered n answer => some (n, (i, answer)) | _ => none
+  let starts : List (Hydra.ConcurrentGrants.Invocation Call Reply) := indexed.filterMap fun (e, i) =>
+    match e with
+    | .start call => some (Hydra.ConcurrentGrants.Invocation.mk i call (deliveries.lookup i))
+    | _ => none
+  let returns : List (Nat × Transaction) := indexed.filterMap fun (e, i) =>
+    match e with
+    | .returned n call directory prior answer after =>
+      let pin := if i < boundary then old else fresh
+      let reply := (deliveries.lookup n).map fun r => (r.1, answer)
+      some (i, (⟨{ pin with incarnation := directory }, ⟨n, call, reply⟩, prior, answer, after⟩ : Transaction))
+    | _ => none
+  assertThat (starts.length = 13 ∧ deliveries.length = 12 ∧
+      (deliveries.map Prod.fst).Nodup ∧ (deliveries.map Prod.fst).all (starts.map (·.start)).contains)
+    "expected one lost completion answer"
+  let [lost] := starts.filter (·.reply.isNone) | throw (IO.userError "missing lost answer")
+  let .resolve k .succeeded := lost.call | throw (IO.userError "lost the wrong operation")
+  let [delayed] := starts.filter (fun i => i.reply.any (·.1 > checkpoint))
+    | throw (IO.userError "missing delayed answer")
+  let .read saved := delayed.call | throw (IO.userError "delayed the wrong operation")
+  assertThat (k = exposed ∧ saved = exposed ∧ delayed.start < lost.start ∧ lost.start < boundary)
+    "unexpected lost or delayed operation"
+  let tx := returns.map Prod.snd
+  let points := returns.map fun (i, t) => (t.invocation.start, i)
+  let serial : Serial := ⟨starts.filter (·.start < boundary), starts.filter (·.start ≥ boundary),
+    fun n => (points.lookup n).getD 0, boundary⟩
+  let x : Transfer := ⟨tx.takeWhile (·.invocation.start < boundary), image old fence closed,
+    image fresh applied activated, tx.dropWhile (·.invocation.start < boundary),
+    image fresh protectedAt reopened⟩
+  let beforeRestart := { x with reopened := image fresh protectedAt retained }
+  unless serial.check x && beforeRestart.check promotion old fresh protectedAt &&
+      x.check promotion old fresh protectedAt &&
+      serial.later.all (fun i => release < i.start && serial.point i.start < checkpoint) do
+    throw (IO.userError "invalid completion history across writer restart")
+
+end Probe
 
 private def otherScope := "different scope"
 private def pool := "routed-fixture"
@@ -201,15 +354,16 @@ private def verifyRouted (target : SQLiteRoute.Target) : IO Unit := do
     "a predecessor hold authorized the unheld winner"
 
 private def checkCached (old : RecoveryPostgres.Service) (root : System.FilePath)
-    (endpoint : Connection) : IO Unit := do
+    (endpoint : Connection) (cluster : String) : IO Unit := do
   -- After the base backup, retain one pre-decision answer in flight.
   -- Only the following terminal read exposes the unacknowledged commit.
-  let completion ← openRoutedStore scope (pure (some (primary, endpoint)))
+  let direct ← openRoutedStore scope (pure (some (primary, endpoint)))
+  let completion := Probe.observed root cluster endpoint direct
   completion.reserve exposed
   completion.reserve undecided
-  let delayed ← completion.read exposed
+  let delayed ← Probe.capture root cluster endpoint direct (.read exposed)
   let lost : IO Unit := do
-    let .committed ← completion.resolve exposed .succeeded
+    let (_, .resolved .committed) ← Probe.capture root cluster endpoint direct (.resolve exposed .succeeded)
       | throw (IO.userError "first old-writer resolution did not commit")
     throw (IO.userError "lost completion reply")
   let .error (.userError "lost completion reply") ← lost.toBaseIO
@@ -225,10 +379,11 @@ private def checkCached (old : RecoveryPostgres.Service) (root : System.FilePath
   -- The parent signals after the successor has verified its terminal decision.
   assertThat ((← (← IO.getStdin).getLine) = "released\n") "missing release signal"
   assertThat (← (root / "routed-terminal").pathExists) "successor did not reach the terminal observation"
-  assertThat (delayed = .pending) "delayed pre-decision read changed"
-  requireEpochFence (completion.read exposed)
-  requireEpochFence (completion.resolve undecided .cancelled)
-  requireEpochFence (completion.reserve ⟨key.request, 3⟩)
+  let .observed row ← Probe.deliver root delayed | throw (IO.userError "expected delayed read")
+  assertThat (row = .pending) "delayed pre-decision read changed"
+  requireEpochFence (direct.read exposed)
+  requireEpochFence (direct.resolve undecided .cancelled)
+  requireEpochFence (direct.reserve ⟨key.request, 3⟩)
   let raw ← old.transaction
     "SELECT state FROM hydra_reserved_launch_completion.recoverable_requests WHERE request_id = 30 AND generation = 0" true
   assertThat (raw = "pending") "old writer was unreachable or did not have the stale snapshot"
@@ -267,7 +422,7 @@ def main (args : List String) : IO Unit := do
     assertThat (← Postgres.Gate.provision admin scope primary "") "could not provision the primary scope"
     requireGateError "requires exactly one active route" (provision plan)
     assertThat ((← routing.provision scope primary request.watermark) = .created) "could not provision routing"
-    let completion ← routed
+    let completion := Probe.observed rootPath cluster admin (← routed)
     completion.reserve key
     assertThat ((← completion.resolve key .succeeded) = .committed) "failed to protect completion on initial route"
     seedRouted target (service psql rootPath primary.writer)
@@ -299,7 +454,7 @@ def main (args : List String) : IO Unit := do
     requireGateError "requires exactly one active route" (effects.fence request)
   | "cached" =>
     checkCached (service psql rootPath primary.writer) rootPath
-      (connection psql root primary.writer "postgres")
+      (connection psql root primary.writer "postgres") cluster
   | "unreachable" =>
     mustReject (run routing.routes (backend plan) request) "promotion accepted an unavailable former writer"
     expectPending
@@ -315,6 +470,7 @@ def main (args : List String) : IO Unit := do
       VALUES ('late', 'alias', 42) ON CONFLICT (scope) DO NOTHING"])
     requireEpochFence (Postgres.Gate.transaction admin otherScope primary "SELECT 1")
     expectPending
+    Probe.log rootPath (.closed (← Probe.snapshot admin cluster))
   | "applied-before-record" =>
     assertThat ((← run routing.routes (backend plan) request) = .refused .activation)
       "numeric replay coverage allowed physical promotion without the durable cutoff record"
@@ -359,7 +515,8 @@ def main (args : List String) : IO Unit := do
     assertThat (← release plan receipt) "exact release was not idempotent"
     assertThat (!(← Postgres.Gate.provision candidate otherScope standby ""))
       "a fresh manager widened the promoted inventory"
-    let completion ← routed
+    Probe.log rootPath (.activated (← Probe.snapshot candidate cluster))
+    let completion := Probe.observed rootPath cluster candidate (← routed)
     assertThat ((← completion.read key) = .terminal .succeeded)
       "the guarded adapter lost an acknowledged completion across promotion"
     assertThat ((← completion.read exposed) = .terminal .succeeded)
@@ -376,5 +533,10 @@ def main (args : List String) : IO Unit := do
       "SELECT string_agg(event, ',') FROM public.events"
     assertThat (answer = "before-fence") "the new writer lost data from an in-flight former writer transaction"
     verifyRouted target
+    Probe.log rootPath (.retained (← Probe.snapshot candidate cluster))
     IO.FS.writeFile (rootPath / "routed-terminal") ""
+  | "reopened" =>
+    let .published receipt ← run routing.routes (backend plan) request
+      | throw (IO.userError "lost installed receipt after successor restart")
+    Probe.check rootPath cluster candidate receipt
   | _ => throw (IO.userError s!"unknown PostgreSQL gate fixture phase: {phase}")

@@ -411,6 +411,8 @@ def run_cooperative(lean, driver, pg_bin, sqlite, root):
         drive("released")
         cached.communicate("released\n", timeout=10)
         assert cached.returncode == 0
+        restart_server(spec, NEW)
+        drive("reopened")
         assert query(spec, OLD, "SELECT cutoff::text FROM hydra_authority_gate.routes WHERE scope = 'fixture'") == cutoff
 
         restart_server(spec, OLD)

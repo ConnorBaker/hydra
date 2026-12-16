@@ -228,6 +228,66 @@ private theorem switch {before : AuthorityHandoff.State Call} {prior : List Call
 
 local notation "Calls" => List (Invocation Call Reply)
 
+deriving instance DecidableEq for Call, Reply, Invocation
+
+/-- A serial provider records every admitted invocation independently of
+transaction order. All these calls took effect, even if delivery was lost.
+The point may be the transaction return when no other call intervenes. -/
+public structure Serial where
+  /-- Caller observations on the old route. -/
+  earlier : Calls
+  /-- Caller observations on the replacement. -/
+  later : Calls
+  /-- Logical point indexed by the invocation start. -/
+  point : Nat → Nat
+  /-- End of the first batch, before the replacement starts. -/
+  boundary : Nat
+
+private def aligned (point : Nat → Nat) (calls : Calls) (xs : List Transaction) : Bool :=
+  decide (calls = xs.map Transaction.invocation ∧ (calls.map Invocation.start).Nodup ∧
+    (∀ i ∈ calls, i.start ≤ point i.start ∧ ∀ r ∈ i.reply, point i.start ≤ r.1) ∧
+    calls.Pairwise fun i j => point i.start < j.start)
+
+/-- Require independent caller order, exact delivered responses and a
+point within each call. Delayed delivery may cross the handoff. -/
+public def Serial.check (s : Serial) (x : Transfer) : Bool :=
+  aligned s.point s.earlier x.earlier && aligned s.point s.later x.later &&
+    decide ((∀ i ∈ s.earlier, s.point i.start ≤ s.boundary) ∧
+      (∀ i ∈ s.later, s.boundary < i.start))
+
+private theorem aligned_cuts {point : Nat → Nat} {calls : Calls} {xs : List Transaction}
+    (h : aligned point calls xs) :
+    ∃ cuts : Cuts calls (xs.map Transaction.invocation), cuts.point = point := by
+  simp only [aligned, decide_eq_true_eq] at h
+  obtain ⟨rfl, unique, within, ordered⟩ := h
+  exact ⟨⟨point, fun _ => true, unique, by simp, fun i hi => (within i hi).1,
+    fun i hi => (within i hi).2, ordered.imp_of_mem fun _ hj lt =>
+      lt.le.trans (within _ hj).1⟩, rfl⟩
+
+/-- Supply exactly the scheduling premises of `Transfer.history`. Physical
+custody, completeness and the closed authority state are still external. -/
+public theorem Serial.cuts {s : Serial} (ok : s.check x) :
+    ∃ (first : Cuts s.earlier (x.earlier.map Transaction.invocation))
+      (last : Cuts s.later (x.later.map Transaction.invocation)),
+      (s.earlier.map Invocation.start).Disjoint (s.later.map Invocation.start) ∧
+      (∀ i ∈ s.earlier, max i.start (first.point i.start) ≤ s.boundary) ∧
+      (∀ i ∈ x.later.map Transaction.invocation, s.boundary ≤ last.point i.start) := by
+  simp only [check, Bool.and_eq_true, decide_eq_true_eq] at ok
+  obtain ⟨⟨a, b⟩, left, right⟩ := ok
+  obtain ⟨first, h⟩ := aligned_cuts a
+  obtain ⟨last, k⟩ := aligned_cuts b
+  simp only [aligned, decide_eq_true_eq] at a b
+  refine ⟨first, last, ?_, ?_, ?_⟩
+  · intro t ht hu
+    obtain ⟨i, hi, rfl⟩ := List.mem_map.mp ht
+    obtain ⟨j, hj, same⟩ := List.mem_map.mp hu
+    exact (right j hj).not_ge (same ▸ ((a.2.2.1 i hi).1.trans (left i hi)))
+  · intro i hi
+    rw [h, max_eq_right (a.2.2.1 i hi).1]
+    exact left i hi
+  · rw [k, ← b.1]
+    exact fun i hi => (right i hi).le.trans (b.2.2.1 i hi).1
+
 /-- A verified full copy binds the closed and restarted tables to a
 single legal history. The old calls can receive delayed answers. After
 protecting the successor checkpoint, every later admitted snapshot in
