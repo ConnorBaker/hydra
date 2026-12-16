@@ -755,6 +755,30 @@ private def policy (tools : Tools) : NamedRealizationConsumer.Postgres.Execution
     discard <| launch.prepare tools.nix
   accepts h bytes := (Hydra.Agent.NativeResult.read h bytes).isSome
 
+-- Read the independent authorities before teardown. This is diagnostic
+-- only. Even a retained claim cannot turn an unsuccessful command into
+-- a successful scheduler pass.
+open NamedRealizationConsumer.Postgres.Execution in
+private def inspectDispatch (j : Job) (rpc : WorkerDispatch.ScopedTransport)
+    (h : Hydra.Agent.Control.DispatchHandle) : IO Unit := do
+  let report := fun (label : String) (read : IO String) => do
+    match ← read.toBaseIO with
+    | .ok detail => IO.eprintln s!"{label} {detail}"
+    | .error e => IO.eprintln s!"{label} unavailable ({e})"
+  report "named origin" do
+    let v ← original j
+    return s!"{repr v.entry}, charged {repr v.charged}"
+  report "managed slot" do
+    let dst ← IO.ofExcept (NamedRealizationConsumer.Postgres.project j.target j.call)
+    let input ← j.openInput dst
+    return s!"{repr (← input.authority)}, held {← input.held 0}"
+  report "managed permission" do
+    return reprStr (← j.pool.journal.read h.key h.dispatch)
+  report "worker phase" do
+    let .ok (.observation (some snap)) ← rpc.send j.target.token h .observe
+      | return "unavailable"
+    return reprStr snap.phase
+
 open NamedRealizationConsumer.Postgres.Execution in
 private def executeChild (tools : Tools) (j : Job) (rpc : WorkerDispatch.ScopedTransport)
     (handle : Hydra.Agent.Control.DispatchHandle) (port : UInt16) : IO Unit := do
@@ -769,7 +793,11 @@ private def executeChild (tools : Tools) (j : Job) (rpc : WorkerDispatch.ScopedT
     | throw (IO.userError "failed preparation still claimed a launch")
   let issued ← tools.scheduler.mapM fun command => do
     charged
-    discard <| IO.Process.run {cmd := command, args := #[toString port]}
+    try
+      discard <| IO.Process.run {cmd := command, args := #[toString port]}
+    catch error =>
+      inspectDispatch j rpc handle
+      throw error
     let some journal := j.pool.journal.managed | throw (IO.userError "missing managed journal")
     let some claim ← journal.read handle.key handle.dispatch
       | throw (IO.userError "scheduler did not obtain the exact launch")
