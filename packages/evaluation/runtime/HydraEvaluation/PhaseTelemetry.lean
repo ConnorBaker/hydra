@@ -36,11 +36,17 @@ open Hydra.Usage.PhaseRecording (Recording)
 /-- A marker and independently selected meter on the same worker. The
 provider must preserve incarnation identity across observer replacement. -/
 public structure Target where
+  /-- Evaluation execution identified by the start marker. -/
   execution : Usage.Execution
+  /-- Provider identity that distinguishes physical launches on this scope. -/
   incarnation : String
+  /-- Worker that owns the metered execution. -/
   worker : String
+  /-- Work classification used by the phase profile. -/
   workKey : String
+  /-- Meter scope selected independently of the recorded samples. -/
   scope : Scope
+  /-- Start marker on the meter's clock, in microseconds. -/
   startedUsec : Nat
 
 private def metrics (p : Point) := (p.runningUsec, p.cpuUsec, p.runnableMilli, p.memoryBytes)
@@ -140,9 +146,13 @@ public theorem Target.identity (ok : target.accepts recording readings) :
 /-- Physical evidence over the history of a worker, including replacements.
 The marker and each returned observation have independent provenance. -/
 public structure Provider (Launch : Type) where
+  /-- This physical launch produced the execution's start marker. -/
   started : Launch → Usage.Execution → Nat → Prop
+  /-- This launch owns the worker, scope and incarnation combination. -/
   owns : Launch → String → Scope → String → Prop
+  /-- The reading came from this physical launch's meter. -/
   measured : Launch → Reading → Prop
+  /-- A worker, scope and incarnation combination identifies one launch. -/
   unique : ∀ {x y worker scope incarnation},
     owns x worker scope incarnation → owns y worker scope incarnation → x = y
 

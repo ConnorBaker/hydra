@@ -16,8 +16,11 @@ open Lean
 /-- Direct publication pins the configured locators as well as the logical
 receiver in the order. Authenticating their physical targets is external. -/
 public structure DirectRoute where
+  /-- Host configured for the receiving confirmation service. -/
   host : String
+  /-- Port configured for the receiving confirmation service. -/
   port : Nat
+  /-- Unix socket passed to the stock Nix client for the copy. -/
   socket : String
   deriving FromJson, ToJson, BEq
 
