@@ -1,3 +1,4 @@
+import HydraQueueLaws.NamedEvaluationMaterialization.Joint
 import HydraWorkerServer.Grpc.Joint
 import HydraStoreLaws.NamedReceipt.Guard
 import HydraNixExecution.Agent
@@ -294,6 +295,18 @@ After matching enrollment and before preparing a proposal, the scheduler checks 
 The SQLite opener supplies the registration file for the first read and the ledger file and reservation lineage for the second. The ledger checks its lineage in the same transaction as the reverse binding and worker scope. The two files have separate reads. Protect the opened histories, append-only registrations and proposal journal through grant commit. A copy retaining all identities still needs writer fencing.
 
 In `lean-tests/DurableQueueIdentity.lean`, the original scoped queue admits its proposal. Replacing a file at the same path between planning and submission can change one registration identity, the reverse binding, the reservation lineage or the worker activation, or remove the pin. Each case prevents preparation and reservation.
+:::
+
+:::theorem "joint-report-registration" (parent := "queue-admission-implementation") (uses := "named-report-checkpoint, report-materialization-contract") (lean := "Hydra.Controller.NamedEvaluationMaterialization.Joint.project, Hydra.Controller.NamedEvaluationMaterialization.Joint.rendered, Hydra.Controller.NamedEvaluationMaterialization.Joint.openRounds, Hydra.Controller.NamedEvaluationMaterialization.Joint.read, Hydra.Controller.NamedEvaluationMaterialization.Joint.Checked, Hydra.Controller.NamedEvaluationMaterialization.Joint.read_checked")
+For an explicit family in a protected SQLite evaluator enrollment, a successful joint read observes one matching intent and key at the original attempt and segmented job name. Its citation uses the checkpointed first positive answer and the registered evaluator grant. The selected rows give every requested name in order and preserve its unique reported path or absence of a literal. The saved coverage includes this exact registration and key.
+:::
+
+:::proof "joint-report-registration"
+Invert the checked read through the queue pin, registered evaluator schedule, enrollment check, parent inventory and first answer. Compare the reconstructed citation with the registered bytes, then check that the checkpoint covers the same key. The projection requires exactly one row per requested name. Other declared outputs remain in the original report.
+
+In `lean-tests/RegistrationPages.lean`, interrupt the checkpoint after registering `dev,out` on a job with a third output. Reading fails until replay restores coverage for the same key. Removing a requested output yields no partial registration. Changing the key, ordinal, selection, enrollment or coverage prevents confirmation. Injecting a scalar offer leaves its proposal pending under both ordinary and paged recovery.
+
+*Open obligation.* Protect the evaluator, registry and ledger across the separate reads. This check concerns one recorded attempt and its schedule. It gives no new authority to dispatch the family. Submission to the {bpref "joint-worker-command"}[joint worker] still requires binding one charged grant and its terminal evidence to this checked intent.
 :::
 
 :::theorem "report-association-eligibility" (parent := "queue-admission-implementation") (uses := "named-report-receipt-origin, named-realization-citation-check") (lean := "Hydra.Controller.DurableQueue.ReportAssociation.Producer, Hydra.Controller.DurableQueue.ReportAssociation.Lookup, Hydra.Controller.DurableQueue.ReportAssociation.Faithful, Hydra.Controller.DurableQueue.ReportAssociation.First, Hydra.Controller.DurableQueue.ReportAssociation.Eligible, Hydra.Controller.DurableQueue.ReportAssociation.eligible, Hydra.Controller.DurableQueue.ReportAssociation.crossed_assignment")

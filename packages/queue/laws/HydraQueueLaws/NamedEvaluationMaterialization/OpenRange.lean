@@ -288,7 +288,7 @@ public theorem Ready.rejected
   obtain ⟨reason, known, polled⟩ := err
   refine ⟨reason, polled, ?_⟩
   obtain ⟨parsed, matched, active, width, route, mode, check, checked, confirmed⟩ := ready
-  unfold Failed advance
+  unfold Failed advance advanceUsing
   have ok : IO.ofExcept (NamedCapacity.interpret grant.call.request.descriptor) entry =
       .ok work entry := by rw [parsed]; rfl
   unfold Checked at checked
@@ -321,7 +321,7 @@ public theorem Ready.acknowledged {s t u : Token} {prior : SQLite.Rows}
   obtain ⟨parsed, matched, active, width, route, mode, check, checked, confirmed⟩ := ready
   obtain ⟨_, table, items, registered, rfl, wrote⟩ := done
   refine ⟨!page.reports.isEmpty && page.terminal.all (before.next + page.reports.size < ·.reportCount), ?_⟩
-  unfold advance
+  unfold advance advanceUsing
   have ok : IO.ofExcept (NamedCapacity.interpret grant.call.request.descriptor) entry =
       .ok work entry := by rw [parsed]; rfl
   unfold Checked at checked

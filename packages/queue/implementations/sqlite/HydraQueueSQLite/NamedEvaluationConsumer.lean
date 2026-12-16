@@ -4,6 +4,7 @@ public import HydraQueue.NamedEvaluationConsumer
 public import HydraQueue.NamedEvaluationConsumer.Route
 public import HydraQueue.NamedEvaluationConsumer.JoinedRetry.Apply
 public import HydraQueueSQLite.NamedEvaluationMaterialization
+public import HydraQueueSQLite.NamedEvaluationMaterialization.Joint
 import HydraCompletionSQLite.ResourceReserved
 import HydraCompletionSQLite.ResourceReserved.Turnover
 import HydraCompletionSQLite.History
@@ -46,7 +47,7 @@ public structure Config where
   /-- Original queue registration path, required for report selection. -/
   registrations : Option System.FilePath := none
   /-- Opt in to registering realization intents as positive reports arrive. -/
-  materialization : Option NamedEvaluationMaterialization.Config := none
+  materialization : Option NamedEvaluationMaterialization.SelectionConfig := none
   /-- Maximum number of held attempts advanced concurrently in a pass. -/
   evaluationBatch : Option Nat := none
   /-- Poll interval in milliseconds. -/
@@ -147,8 +148,14 @@ public def run (decode : ExecutionDecoder) (config : Config) (maximumEvaluation 
   let reports ← config.materialization.mapM fun policy => do
     let some registrations := config.registrations
       | throw (IO.userError "headless report materialization requires the queue registrations path")
-    NamedEvaluationMaterialization.openRounds sqlite config.ledger registrations config.pool store config.resourceLimits
-      maximumEvaluation batch policy (fun authority => routes[authority]?.map Prod.snd)
+    let resolve := fun authority => routes[authority]?.map Prod.snd
+    match policy with
+    | .scalar c =>
+      NamedEvaluationMaterialization.openRounds sqlite config.ledger registrations config.pool store
+        config.resourceLimits maximumEvaluation batch c resolve
+    | .joint p width =>
+      NamedEvaluationMaterialization.Joint.openRounds sqlite config.ledger registrations
+        config.pool store config.resourceLimits maximumEvaluation batch p width resolve
   let roster := config.evaluators.map fun route => (route.authority, toString route.claimant)
   let some lineage := store.authority.lineage
     | throw (IO.userError "missing named evaluation ledger identity")

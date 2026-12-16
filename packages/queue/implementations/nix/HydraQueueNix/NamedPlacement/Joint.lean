@@ -1,0 +1,49 @@
+module
+
+public import HydraQueue.NamedEvaluationMaterialization.Joint
+import HydraNix.DerivationEvidence
+import HydraNix.Nix.Path
+
+/-! Static local Iets jobs. Every selected literal constrains the future
+launch. The partial set of paths alone never identifies the selection. -/
+
+namespace Hydra.Controller.NamedEvaluationMaterialization.Joint
+
+open Hydra.Evaluator
+
+/-- A policy is fixed before reading the first report. Each producer can
+select at most one family per job. -/
+public def validate (policy : Policy) : Except String Unit := do
+  let ids := policy.joint.toList.map fun rule => (rule.authority, rule.profile, rule.name)
+  unless !ids.isEmpty && ids.eraseDups.length == ids.length do
+    throw "expected distinct joint job selections"
+  for rule in policy.joint do
+    unless JournalAuthority.valid rule.authority && Profiles.validKey rule.profile &&
+        !rule.outputs.isEmpty && decide (rule.outputs.Pairwise (· < ·)) && rule.outputs.all
+          (fun name => !name.isEmpty && name.toList.all (fun c => c.isAlphanum || "+-._?=".contains c)) do
+      throw "expected a protected journal, profile and ordered static output selection"
+
+private def localJob (report : Report) (selected : Projection rule report.job) : Except String Unit := do
+  unless (Hydra.Store.Nix.pathName? "/nix/store" report.job.drvPath).isSome do
+    throw "expected a local static derivation"
+  for (name, path) in selected.entries do
+    discard <| DerivationEvidence.request "/nix/store" report.job name
+    unless path.all (fun p => (Hydra.Store.Nix.pathName? "/nix/store" p).isSome) do
+      throw "malformed selected output path"
+
+/-- Interpret a family using the same local restrictions for each name. -/
+public def render (rule : Rule) (assignment : Nat) (report : Report) : Except String ByteArray := do
+  let selected ← project rule report.job
+  localJob report selected
+  return citation rule report assignment selected
+
+/-- Authorize the exact original family against one local report. -/
+public def evidence (rules : Array Rule) (assignment : Nat) (report : Report) (selection : String) :
+    Except String ByteArray := do
+  let #[rule] := rules.filter (fun r => r.name == report.name)
+    | throw "expected a single joint selection"
+  unless rule.authority == report.source.provenance && rule.selection == selection do
+    throw "wrong joint selection or producer"
+  render rule assignment report
+
+end Hydra.Controller.NamedEvaluationMaterialization.Joint

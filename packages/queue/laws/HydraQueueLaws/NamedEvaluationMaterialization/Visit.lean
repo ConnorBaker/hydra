@@ -347,7 +347,7 @@ public theorem checked_iff_perm {ledger pool maximum batch round a b u requested
     (read : SelectionRead sqlite registrations grant requested s u) :
     Checked sqlite registrations grant rules s t ↔
       (rules.toList.map fun r => (r.name, r.output)).Perm requested ∧ u = t := by
-  unfold openRounds at opened
+  unfold openRounds openRoundsUsing at opened
   obtain ⟨⟨⟩, _, check, _⟩ := EST.bind_ok.mp opened
   have unique := distinct_selections (work := work) (ofExcept_ok check).1
   change rules = rulesFor config.selections work at filtered
@@ -392,7 +392,7 @@ public theorem returned_submission
           Observation endpoint journal grant work (config.reportPage.getD 32) v t
             (Accepted sqlite registrations journal registry limits rules grant work))) := by
   obtain ⟨_, done⟩ := done
-  unfold advance at done
+  unfold advance advanceUsing at done
   obtain ⟨work, _, interpreted, next⟩ := EST.bind_ok.mp done
   obtain ⟨parsed, rfl⟩ := ofExcept_ok interpreted
   obtain ⟨⟨⟩, u, checked, body⟩ := EST.bind_ok.mp next
@@ -693,7 +693,7 @@ public theorem false_prior (event : Event)
 validating the queue and constructing the registry transaction guard. -/
 public def SourceOpened (sqlite ledger path : System.FilePath) (pool : String) (limits : Array Limit)
     (maximum : UInt64) (lineage : Hydra.Completion.LedgerLineage) (s t : Token) : Prop :=
-  ∃ source, openSource sqlite ledger path pool limits maximum lineage s = .ok source t
+  ∃ source, openSource sqlite ledger path pool limits maximum lineage false s = .ok source t
 
 /-- A successful opener took its identity from the reservation authority.
 It supplied that same identity to registration verification, the journal
@@ -707,7 +707,7 @@ public theorem round_scope {ledger path pool maximum batch round a b}
       SourceOpened sqlite ledger path pool limits maximum lineage s t ∧
       SQLite.openJournal sqlite ledger ⟨lineage, policy⟩ maximum t = .ok journal u ∧
       DurableQueue.SQLiteCursor.openReportSweep sqlite ledger lineage policy u = .ok observe b := by
-  unfold openRounds at opened
+  unfold openRounds openRoundsUsing at opened
   obtain ⟨_, _, _, rest⟩ := EST.bind_ok.mp opened
   split at rest
   case isFalse => cases rest
