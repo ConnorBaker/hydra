@@ -44,9 +44,10 @@ private def settle (admin tx : Postgres.Transaction) : IO Unit := do
 
 def main (args : List String) : IO Unit := do
   let (phase, runner, psql, tools, dir, target, system) ← match args with
-    | ["dispatch", runner, psql, dir, port, system] => do
+    | [mode@"dispatch", runner, psql, dir, port, system]
+    | [mode@"replay", runner, psql, dir, port, system] => do
       let some port := port.toNat? | throw (IO.userError "expected worker port")
-      pure ("dispatch", runner, psql, #[], dir, port, system)
+      pure (mode, runner, psql, #[], dir, port, system)
     | [phase, runner, psql, nix, nixStore, dir] => do
       check (phase == "seed" || phase == "recover") "unknown round phase"
       pure (phase, runner, psql, #[psql, nix, nixStore], dir, 1, "x86_64-linux")
@@ -109,8 +110,14 @@ def main (args : List String) : IO Unit := do
     check (other.exitCode != 0 &&
       other.stderr.contains "named realization requires an exact launch descriptor") other.stderr
     let answer ← run config
-    if phase == "dispatch" then
+    if phase == "dispatch" || phase == "replay" then
       check (answer.exitCode == 0) answer.stderr
+      if phase == "replay" then
+        -- The original slot was pending at entry. A quick build can
+        -- already have returned success before the second Observe.
+        check (answer.stderr.contains "awaiting result" || answer.stderr.contains "pending settlement")
+          s!"missing initial child progress ({answer.stderr})"
+        IO.println answer.stderr
     else
       -- The native fixture cancels the slot after caching pending.
       check (answer.exitCode != 0 &&

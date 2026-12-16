@@ -7,6 +7,7 @@
   evidenced ? false,
   namedChild ? false,
   childScheduler ? false,
+  childReplay ? false,
   headless ? false,
   planned ? false,
   beforeDetachedRead ? false,
@@ -35,6 +36,7 @@ assert !evidenced || (!beforeDetachedRead && (!headless || planned));
 assert !planned || headless;
 assert !headless || !routed || (browserServer != null && !planned && !redundantBrowser);
 assert !childScheduler || namedChild;
+assert !childReplay || childScheduler;
 assert !namedChild || (evidenced && !routed && !headless && !planned);
 assert !beforeDetachedRead || routed;
 assert !externalRoute || (routed && !beforeDetachedRead);
@@ -108,6 +110,8 @@ let
       "hydra-postgres-external-evidenced-worker-gateway"
     else if evidenced && routed then
       "hydra-postgres-routed-evidenced-worker-gateway"
+    else if childReplay then
+      "hydra-postgres-named-child-scheduler-replay"
     else if childScheduler then
       "hydra-postgres-named-child-scheduler"
     else if namedChild then
@@ -292,7 +296,9 @@ let
   dispatchChild = pkgs.writeShellScript "dispatch-child" ''
     set -euo pipefail
     exec ${lib.getExe leanPrograms.hydra-lean} -DwarningAsError=true --run ${../lean-tests/NamedRound.lean} \
-      dispatch ${lib.getExe scheduler} ${postgres}/bin/psql ${state}/producer "$1" ${system}
+      ${
+        if childReplay then "replay" else "dispatch"
+      } ${lib.getExe scheduler} ${postgres}/bin/psql ${state}/producer "$1" ${system}
   '';
   childRun = pkgs.writeShellScript "named-child" ''
     set -euo pipefail
@@ -315,7 +321,7 @@ let
       "$1" ${postgres}/bin/psql named_source named_other ${pkgs.sqlite.bin}/bin/sqlite3 \
       ${state}/producer ${lib.getExe leanPrograms.hydra-lean-evaluator} ${childProducer} \
       ${childService} ${lib.getExe leanPrograms.hydra-worker} ${pkgs.coreutils}/bin/false ${system} \
-      execute ${pkgs.nix}/bin/nix ${pkgs.nix}/bin/nix-store ${pkgs.systemd}/bin/systemd-run${lib.optionalString childScheduler " ${dispatchChild}"}
+      execute ${pkgs.nix}/bin/nix ${pkgs.nix}/bin/nix-store ${pkgs.systemd}/bin/systemd-run${lib.optionalString childScheduler " ${dispatchChild}"}${lib.optionalString childReplay " replay ${lib.getExe scheduler}"}
   '';
   childScript = ''
     from datetime import timedelta
@@ -327,7 +333,16 @@ let
     machine.succeed("systemctl restart postgresql.service")
     machine.wait_for_unit("postgresql.service")
     result = machine.succeed("${childRun} recover", timeout=timedelta(seconds=300))
-    assert "Named child realized, drained and settled after both lost source replies" in result, result
+    ${
+      if childReplay then
+        ''
+          assert "Installed scheduler recovered the charged success and released it offline" in result, result
+        ''
+      else
+        ''
+          assert "Named child realized, drained and settled after both lost source replies" in result, result
+        ''
+    }
     ${lib.optionalString childScheduler ''
       assert "Installed scheduler consumed the child permission and replay retained its occurrence" in result, result
     ''}
