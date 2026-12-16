@@ -30,12 +30,14 @@ my $detail = {
 };
 my $log = {key => $key, derivationPath => $build->{derivationPath}, text => '', source => 'local-store',
            truncated => JSON::MaybeXS::false};
+my $archive = HTTP::Response->new(501, '', [], '{"code":"unsupported_attempt_logs"}');
 my @reads;
 my %scope;
 no warnings 'redefine';
 local *Hydra::Helper::JobsetGateway::_request = sub {
     my ($self, $method, $path) = @_;
     push @reads, "$method $path";
+    return $archive if $path =~ m{/attempt-logs/};
     my $body = $path =~ m{/runs/} ? $detail : $log ? {log => $log, %scope} : undef;
     return $body ? HTTP::Response->new(200, '', [], encode_json($body))
                  : HTTP::Response->new(404, '', [], '{"code":"unknown_log"}');
@@ -63,14 +65,64 @@ like(page('')->decoded_content, qr/Log access is unavailable/, 'no capability on
 }
 $detail->{logsEnabled} = JSON::MaybeXS::false;
 like(page('')->decoded_content, qr/Log access is disabled/, 'disabled');
-unlike(page('/step/2')->decoded_content, qr{View log}, 'disabled on step');
+unlike(page('/step/2')->decoded_content, qr{View log|Archived attempt}, 'both readers disabled');
+my $runRead = 'GET /api/v1/jobsets/p/j/runs/17/0';
+my $discovery = 'GET /api/v2/jobsets/p/j/attempt-logs/17/0/' . uri_escape($json->encode($selection)) . '/';
+my $second = {%$key, step => {ordinal => 1, subject => $child}};
+my $third = {%$key, step => {ordinal => 2, subject => $child}};
+my $first = {key => $second, derivationPath => $child,
+             identity => {authority => '<host>', attempt => 'one&two', stream => '<out>'}};
+my $other = {%$first, identity => {%{$first->{identity}}, stream => 'err'}};
+my $last = {%$first, identity => {%{$first->{identity}}, attempt => '0'}};
+
+sub bindings {
+    my ($key, @rows) = @_;
+    return HTTP::Response->new(200, '', [], encode_json({attemptBindings => {key => $key, bindings => \@rows}}));
+}
+
+$archive = bindings($second, $first, $other, $last);
+my $attempts = page('/step/2')->decoded_content;
+is_deeply(\@reads, [$runRead, $discovery . uri_escape($json->encode($second->{step}))],
+    'only the exact retained step and binding list, without fetching log bytes');
+like($attempts, qr{Archived attempt streams.*&lt;host&gt;.*one&amp;two.*&lt;out&gt;.*one&amp;two.*>err<.*>0<.*&lt;out&gt;}s,
+    'two streams and a second attempt in archive order with escaped identities');
+unlike($attempts, qr{View log|<host>|<out>}, 'independent from derivation log access');
+$archive = bindings($third);
+unlike(page('/step/3')->decoded_content, qr{Archived attempt}, 'empty archive for repeated subject');
+is_deeply(\@reads, [$runRead, $discovery . uri_escape($json->encode($third->{step}))],
+    'same subject at its own later ordinal');
+for my $reply (bindings($third, $first), bindings($second, $first, {%$last, key => $third}),
+               bindings($second, $first, $first), HTTP::Response->new(500)) {
+    $archive = $reply;
+    my $page = page('/step/2');
+    is($page->code, 200, 'archive failure preserves the build step');
+    like($page->decoded_content, qr{child&lt;0&gt;\.drv.*Archived attempt information is unavailable}s,
+        'distinguish unavailable metadata from an empty result');
+    unlike($page->decoded_content, qr{one&amp;two|Archived attempt streams}, 'no partial or crossed list');
+}
+@reads = ();
+is_deeply(decode_json(request(GET "$url/step/2", Accept => 'application/json')->content), $step, 'unchanged step JSON');
+is(request(HEAD "$url/step/2", Accept => 'text/html')->code, 200, 'step HEAD');
+is_deeply(\@reads, [$runRead, $runRead], 'no discovery for JSON or HEAD');
+{
+    local $build->{activities}[0] = {%$step, subject => '0'};
+    my $zero = {%$key, step => {ordinal => 0, subject => '0'}};
+    $archive = bindings($zero, {%$first, key => $zero, derivationPath => '0'});
+    like(page('/step/1')->decoded_content, qr{Archived attempt streams}, 'first ordinal and nonblank zero subject');
+    local $step->{subject} = ' ';
+    is(page('/step/2')->code, 200, 'blank subject still readable');
+    is_deeply(\@reads, [$runRead], 'blank subject has no attempt identity');
+}
+$archive = bindings($second, $first);
 $detail->{logsEnabled} = JSON::MaybeXS::true;
 my $html = page('')->decoded_content;
 like($html, qr{\Q$url/log\E"}, 'scoped build log link');
 like($html, qr{\Q$url/step/2\E".*\Q$url/step/3\E"}s, 'repeated steps have different links');
 is_deeply(\@reads, ['GET /api/v1/jobsets/p/j/runs/17/0'], 'rendering links never fetches logs');
 unlike(page('/step/1')->decoded_content, qr{View log}, 'copy has no build log');
+is_deeply(\@reads, [$runRead], 'no archive read for a copy');
 $html = page('/step/2')->decoded_content;
+like($html, qr{derivation log above may describe another attempt}, 'derivation link is independent');
 like($html, qr{child&lt;0&gt;\.drv.*0 ms.*Closed.*Unknown}s, 'step identity and independent observations');
 like($html, qr{\Q$url/step/2/log/$subject\E"}, 'subject tied to ordinal');
 is(page('/step/4')->code, 404, 'unknown step');

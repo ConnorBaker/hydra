@@ -28,5 +28,25 @@
       [% END %]
     </table>
     <p>The observer times the gap between receiving the start and stop messages. Buffered messages can arrive together.</p>
+    [% IF gatewayAttemptsUnavailable %]
+      <p>Archived attempt information is unavailable.</p>
+    [% ELSIF gatewayAttemptBindings.size %]
+      <h2>Archived attempt streams</h2>
+      <p>Stream records can remain after log contents expire.
+        [% IF gatewayLogsEnabled %]The derivation log above may describe another attempt.[% END %]
+      </p>
+      <table class="info-table">
+        <thead><tr><th>Authority</th><th>Attempt</th><th>Stream</th></tr></thead>
+        <tbody>
+          [% FOREACH binding IN gatewayAttemptBindings %]
+            <tr>
+              <td><code>[% HTML.escape(binding.identity.authority) %]</code></td>
+              <td><code>[% HTML.escape(binding.identity.attempt) %]</code></td>
+              <td><code>[% HTML.escape(binding.identity.stream) %]</code></td>
+            </tr>
+          [% END %]
+        </tbody>
+      </table>
+    [% END %]
   </div>
 [% END %]
