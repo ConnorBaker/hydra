@@ -26,6 +26,7 @@ import HydraExecutionLaws.PublicationRetention
 import HydraExecutionLaws.PublishedRelease
 import HydraExecutionLaws.RealizationAcceptance
 import HydraExecutionLaws.ReleasePolicy
+import HydraExecutionLaws.ReleaseValidator
 import HydraExecutionLaws.RequestResolution.Refinement
 import HydraStoreApi.AdmissibleRealization
 import HydraExecutionLaws.RealizationRegistration
@@ -904,11 +905,21 @@ Under those checks, the merged view and joint policy accept a family exactly whe
 Omitting a selected name, crossing a generation from another origin, claiming the wrong artifact or losing joint usability rules out that family. Its acceptance implies publication of those same artifacts. Any permitted accepted attempt can discharge standing demand. Current selection compares only jointly qualifying families and retains every tie at a greatest rank when one exists.
 :::
 
-:::theorem "release-policy-correspondence" (parent := "standing-policies") (uses := "release-manifest-scan, merge-release-evidence, release-eligibility-across-cuts, standing-release, registered-release-policy") (tags := "open-obligation")
+:::theorem "finite-release-validation" (parent := "standing-policies") (uses := "registered-release-policy") (lean := "Hydra.Release.Validator.Path, Hydra.Release.Validator.Attempt, Hydra.Release.Validator.Source, Hydra.Release.Validator.Manifest, Hydra.Release.Validator.Job, Hydra.Release.Validator.Scan, Hydra.Release.Validator.Origin, Hydra.Release.Validator.Evidence, Hydra.Release.Validator.Binding, Hydra.Release.Validator.Registry, Hydra.Release.Validator.Receipt, Hydra.Release.Validator.Batch, Hydra.Release.Validator.Destination, Hydra.Release.Validator.Observations, Hydra.Release.Validator.result, Hydra.Release.Validator.Receipt.witness, Hydra.Release.Validator.attempts, Hydra.Release.Validator.names, Hydra.Release.Validator.closed, Hydra.Release.Validator.policy, Hydra.Release.Validator.choose, Hydra.Release.Validator.eligible, Hydra.Release.Validator.current, Hydra.Release.Validator.selected, Hydra.Release.Validator.accepted, Hydra.Release.Validator.eligible_of_accepts, Hydra.Release.Validator.publishes, Hydra.Release.Validator.mem_current, Hydra.Release.Validator.greatest, Hydra.Release.Validator.validate, Hydra.Release.Validator.validate_attempts, Hydra.Release.Validator.mem_validate")
+For direct outputs, the executable validator takes an independent manifest of segmented job names, output names, candidate attempts, source bindings, ranks, registry scope and destination identity and epoch. It compares each successful scan with its retained history, checks coverage and distinct report positions, and searches two batches of successful receipts using the registered generation for each selected output. A diagnostic at any selected name blocks acceptance.
+
+The destination certificate lists immutable artifact identifiers and their direct references. The validator requires distinct identifiers and checks closure of the entire supplied certificate, including dependencies of dependencies. All receipts use this same certificate. This profile follows no generated derivations and imposes no additional constraint across jobs.
+
+A candidate passes exactly when the instantiated registered policy accepts some family. The receipts chosen in manifest order publish together. The validator returns every attempt tied at the greatest qualifying rank. In `lean-tests/ReleaseValidator.lean`, two singleton releases succeed at different epochs while their combined selection fails at both. The fixture also rejects crossed registry scopes, an incorrect output name, a stale epoch, a duplicated ordinal and the loss of both a job and its receipt.
+:::
+
+:::theorem "release-policy-correspondence" (parent := "standing-policies") (uses := "release-manifest-scan, merge-release-evidence, release-eligibility-across-cuts, standing-release, registered-release-policy, finite-release-validation") (tags := "open-obligation")
 *Open obligation.* Establish the inventory independently of constituent edges. Bind the scan to the recorded invocation and justify the expected source. Validate history, coverage, diagnostics, realization receipts, rank and joint destination view. Require compatible contexts at merge and enforce constraints across selected witnesses.
 :::
 
 :::proof "release-policy-correspondence"
+Connecting the finite validator to an installed release still requires independent authority for the manifest and current epoch, complete references and evidence that each direct output interpretation describes the actual derivation.
+
 The registered policy takes its selection, candidate attempts, source and rank from the caller. Providers must authenticate the completed scan, history and coverage, the common registry scope, canonical citation function, completion receipts, realization evidence and destination view. The citation uses the original report position even when the scan order changes. Key uniqueness alone cannot establish that position or completion.
 
 In the Nixpkgs release journal fixture, the driver pairs the effective inputs with the invocation, Iets executable and ordered arguments following the fixed `eval-jobs` subcommand. Before opening SQLite the verifier checks this command against the supplied binding. The reader checks the full binding on replay before projecting the original inputs for revision comparison.
