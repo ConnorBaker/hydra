@@ -131,6 +131,41 @@ The manual package runs the native Blueprint checker, then `scripts/check-bluepr
 
 The packaged Pages and layout checks passed at `ac4972bb`, and GitHub Actions built and deployed the same revision. The public manual displayed that full commit, and the rendered obligation index matched the 60 primary statement links. [Deployment run](https://github.com/ConnorBaker/hydra/actions/runs/49628829906)
 
+## Reproduce the single-revision release checks
+%%%
+tag := "verification-release"
+%%%
+
+All 63 Nix targets passed for [`9999de8b`](https://github.com/ConnorBaker/hydra/commit/9999de8b812a723c51b7d5934f5f44485a38c972) on x86-64 Linux. From a clean checkout of that revision, use the temporary directory setup above and run the following groups.
+
+* Run `bash scripts/test-lean-linux.sh` for 48 targets, including Lean conformance, the local launcher and the HiGHS and producer-recovery cross-host comparisons.
+* Run `nix build --no-link .#checks.x86_64-linux.lean-imports .#checks.x86_64-linux.nixos-ha-routed-headless`.
+* Run {ref "check-jobset-commands"}[scheduled competition and repair], {ref "check-comparison-commands"}[`scheduled-evaluator-comparison` and its `-live` variant] and the five {ref "check-loss-commands"}[continued-service cases] below. Select the three `kubernetes-hydra` and two `kubernetes-concurrent-gateways` targets.
+* Run `nix build --no-link .#hydra-design-manual .#hydra-design-manual-pages .#hydra-design-manual.tests.layout .#hydra-design-manual-pages.tests.previews`.
+
+At `fae03686` the detached executor fixture mistook SQLite’s batch completion marker for a route. The corrected diagnostic requires one row and the final marker and passes the original output to the client. All seven affected guests and four revision-specific manual targets were rebuilt. The other 52 successful checks had identical Nix derivation and output paths at both revisions.
+
+The driver recorded these intervals from the injected failure to the completed check. They include polling and verification time.
+
+:::table +header
+* * Failure
+  * Observation
+* * Writer power loss
+  * Both receipts replayed on the promoted writer within 77.69 seconds. The held attempt settled within 83.71 seconds.
+* * Evaluator power loss
+  * The rebooted evaluator served both retained prefixes within 100.83 seconds. The open journal remained open.
+* * Builder power loss
+  * Fresh work reached evaluation within 125.99 seconds. The unresolved attempt still held its slot.
+* * Answering gateway scaled to zero
+  * The survivor returned the original receipt and admitted a new trigger within 10.00 seconds of the scale request.
+* * Writer power loss after answering gateway removal
+  * The survivor returned the original receipt and admitted a new trigger within 85.52 seconds of the crash.
+:::
+
+{ref "parallel-review"}[Independent review] reproduced the framing failure and rejected missing or duplicated markers. A committed grant survived reply loss. Omitting the commit failed the hold check. The {ref "interface-client-check"}[jobset client] ran with the interface alone, which rejected worker entry, gRPC delivery and SQLite notification imports. Reviewers verified 117 distinct library roots and matched 13 service names to their entry modules.
+
+Both manual outputs linked to the exact revision. The Blueprint manifest used internal schema version 17. Checks covered 1,393 graph nodes, 88,482 local reader links, 52 open obligations, 214 tables, 20 formulas, six diagrams and browser previews. Follow the {ref "completion-checklist"}[completion checklist] for remaining provider variants, the full per-profile fault matrix and open correspondence claims.
+
 ## Share a build through the SQLite controller
 %%%
 tag := "check-shared-subscribers"
