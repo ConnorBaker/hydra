@@ -19,7 +19,7 @@ import all HydraWorker.NamedAuthority.Worker
 import all Init.System.IO
 import all Init.System.ST
 
-/-! Direct workers inspect the grant before staging a dynamic derivation.
+/-! Workers inspect the grant before staging a dynamic derivation.
 Only a later claim can authorize submission of the realization. -/
 
 namespace Hydra.Protocol.NamedAuthority
@@ -67,6 +67,23 @@ private theorem prepared
   obtain ⟨receipt, copied⟩ := discarded copied
   obtain ⟨prepared, checked⟩ := discarded checked
   exact ⟨expected, launch, receipt, prepared, z, resolve_exact resolved, resolved, copied, checked⟩
+
+private theorem staged_preflight
+    (selected : ((·.1) <$> LaunchDescriptor.NamedCapacity.interpret h.dispatch.descriptor) =
+      .ok descriptor)
+    (dynamic : scopeFor scopes descriptor = some ⟨scope, .direct cache⟩)
+    (ready : preflight nix scopes (fun d => (·.1) <$> LaunchDescriptor.NamedCapacity.interpret d)
+      h b = .ok true c) :
+    Staged nix scope cache descriptor h b c := by
+  unfold preflight at ready
+  obtain ⟨details, d, work, rest⟩ := EST.bind_ok.mp ready
+  simp only [selected] at work
+  change EST.Out.ok descriptor b = EST.Out.ok details d at work
+  cases work
+  rw [dynamic] at rest
+  obtain ⟨_, _, ran, done⟩ := EST.bind_ok.mp rest
+  cases done
+  exact prepared ran
 
 variable {worker : ExecutionAuthority.Worker UInt64 UInt64 String Store.Realization.Bundle}
   {route : Route} {call : Call}
@@ -117,15 +134,68 @@ public theorem staged_start {opened installed x y z : Token} {i : WorkerInstance
   obtain ⟨u, v, delivered, handoff⟩ := start_claim (used.withLaunchCheck _) started
   obtain ⟨a, b, c, probe, ready, pending⟩ := handoff.checked
   refine ⟨a, b, c, u, v, probe, current guard probe, ?_, pending, delivered, handoff⟩
-  unfold preflight at ready
-  obtain ⟨details, d, work, rest⟩ := EST.bind_ok.mp ready
-  simp only [selected] at work
-  change EST.Out.ok descriptor b = EST.Out.ok details d at work
-  cases work
-  rw [dynamic] at rest
-  obtain ⟨_, _, ran, done⟩ := EST.bind_ok.mp rest
-  cases done
-  exact prepared ran
+  exact staged_preflight selected dynamic ready
+
+/-- A managed boundary may use the same advertised transfer when origin
+and execution share a store. The exact dispatch is probed and prepared
+before its occurrence can acquire the managed launch permission. -/
+public theorem managed_staged_start {Decision : Type} {x y z : Token}
+    {initial configured : ExecutionAuthority.Worker UInt64 UInt64 String Store.Realization.Bundle Decision}
+    {journal claims boundary}
+    (route : initial.ManagedLaunch journal claims boundary)
+    (checked : checkLaunches initial nix scopes
+      (fun d => (·.1) <$> LaunchDescriptor.NamedCapacity.interpret d) x = .ok configured y)
+    (selected : ((·.1) <$> LaunchDescriptor.NamedCapacity.interpret h.dispatch.descriptor) =
+      .ok descriptor)
+    (dynamic : scopeFor scopes descriptor = some ⟨scope, .direct cache⟩)
+    (started : configured.start h z = .ok .started t) :
+    ∃ a b c u v, initial.Probed h z a b ∧
+      Staged nix scope cache descriptor h b c ∧ initial.Rechecked h c u ∧
+      claims.claim h.key h.dispatch (boundary.identity h) u = .ok .acquired v ∧
+      configured.Handoff h z u v t := by
+  unfold checkLaunches at checked
+  split at checked
+  · rename_i empty
+    simp [scopeFor, empty] at dynamic
+  cases checked
+  obtain ⟨u, v, claim, handoff⟩ := (route.withLaunchCheck _).start started
+  obtain ⟨a, b, c, probe, ready, pending⟩ := handoff.checked
+  exact ⟨a, b, c, u, v, probe, staged_preflight selected dynamic ready, pending, claim, handoff⟩
+
+/-- A failed advertised transfer ends this fresh Start at the failure's
+IO state, before the locked claim. It grants no authority to release. -/
+public theorem staging_failed {Decision : Type} {x y : Token} {error : IO.Error}
+    {initial configured : ExecutionAuthority.Worker UInt64 UInt64 String Store.Realization.Bundle Decision}
+    {expected : LaunchDescriptor.Expected} {launch : Launch scope expected}
+    (checked : checkLaunches initial nix scopes
+      (fun d => (·.1) <$> LaunchDescriptor.NamedCapacity.interpret d) x = .ok configured y)
+    (selected : ((·.1) <$> LaunchDescriptor.NamedCapacity.interpret h.dispatch.descriptor) =
+      .ok descriptor)
+    (dynamic : scopeFor scopes descriptor = some ⟨scope, .direct cache⟩)
+    (resolved : resolve scope descriptor = .ok ⟨expected, launch⟩)
+    (probe : initial.Probed h s a b)
+    (failed : Store.DerivationReplica.stageAdvertised nix (endpoints scope cache h).1
+      (endpoints scope cache h).2 launch.request b = .error error t) :
+    configured.start h s = .error error t := by
+  unfold checkLaunches at checked
+  split at checked
+  · rename_i empty
+    simp [scopeFor, empty] at dynamic
+  cases checked
+  apply probe.failed
+  unfold preflight
+  refine EST.bind_error.mpr (.inr ⟨descriptor, b, ?_, ?_⟩)
+  · simp only [selected]
+    rfl
+  rw [dynamic]
+  apply EST.bind_error.mpr
+  left
+  unfold prepareLaunch
+  refine EST.bind_error.mpr (.inr ⟨⟨expected, launch⟩, b, ?_, ?_⟩)
+  · rw [resolved]
+    rfl
+  dsimp only
+  exact EST.bind_error.mpr (.inl (EST.bind_error.mpr (.inl failed)))
 
 open Hydra.Store.DerivationReplica
 open Hydra.Store.PublicationEvidence (Coherent)
