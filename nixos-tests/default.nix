@@ -15,6 +15,7 @@
   webServerFor,
   grpcStoreWebFor,
   localDirectFor,
+  localWebFor,
   localHydraFor,
   twoHostInitFor,
   evaluatorWorkerFor,
@@ -243,6 +244,7 @@ in
     import ./local-hydra.nix {
       inherit system nixpkgs;
       direct = localDirectFor system;
+      localWeb = localWebFor system;
       localHydra = localHydraFor system;
       evaluator = evaluatorWorkerFor system;
       worker = realizationWorkerFor system;
