@@ -338,23 +338,87 @@ private def live (sqlite nix nixStore directory : System.FilePath) : IO Unit := 
   let .retained _ ← replacement.observeReference pin "peer-held" |
     throw (IO.userError "peer lost its pin across collection")
   require ((← reclaim peer peerBackend pin) = .consumersActive) "peer lost its hold"
+  let preparePending := fun (file : String) (pin : ByteArray) => do
+    let pending ← SQLiteManagedRetention.openStore sqlite (directory / file)
+    pending.completion.reserve key
+    require ((← pending.completion.grant key 1 ⟨8, none, "fixture"⟩) = .recorded (.granted 0))
+      "pending grant failed"
+    let some work ← pending.completion.dispatch key | throw (IO.userError "missing pending dispatch")
+    require ((← pending.stage key work pin) = .staged) "pending stage failed"
+    let .retained _ ← replacement.observeReference pin "before-confirmation" |
+      throw (IO.userError "missing pin before confirmation")
+    require (← pending.confirm pin) "pending confirmation failed"
+    return pending
+  -- Three histories share one binding. The pin in namespace 11 is
+  -- independent and must survive even an uncertain release of 12.
+  let (leader, ref, coordinated) ← install "leader.sqlite" 12
+  let (follower, copy, _) ← install "follower.sqlite" 12
+  require (copy = ref ∧ ref ≠ pin) "unexpected shared binding identity"
+  require (← leader.endUse ref holder) "leader hold did not end"
+  let staged ← preparePending "staged.sqlite" ref
+  let owner : Owner UInt64 := ⟨key, 1⟩
+  let forbidden : Releaser UInt64 ByteArray := ⟨fun _ _ =>
+    throw (IO.userError "release before agreement")⟩
+  require ((← reclaimTogether leader [peer] forbidden owner ref) = .unknown)
+    "an unrelated authority authorized the shared binding"
+  require ((← reclaimTogether leader [staged, follower] forbidden owner ref) = .completionPending)
+    "a pending commitment did not block shared release"
+  require ((← staged.completion.resolve key 8 0 (.succeeded ref)) = .committed)
+    "a refused retirement closed the pending binding"
+  require ((← reclaimTogether leader [staged, follower] forbidden owner ref) = .consumersActive)
+    "shared release ignored a surviving hold"
+  require ((← follower.acquire ref holder) = .held ∧
+    (← follower.acquire ref ⟨7, 1⟩) = .unavailable) "follower admission fence failed"
+  let _ ← gc
+  let .retained _ ← replacement.observeReference ref "blocked-release" |
+    throw (IO.userError "blocked release lost its binding")
+  require (← follower.endUse ref holder) "follower hold did not end"
+  let uncertain := { follower with retire := fun r => do
+    require ((← follower.retire r) = .ready owner) "missing follower retirement"
+    throw (IO.userError "retirement reply lost") }
+  let .error (.userError "retirement reply lost") ←
+      (reclaimTogether leader [staged, uncertain] forbidden owner ref).toBaseIO |
+    throw (IO.userError "uncertain retirement permitted release")
+  let crossed := { follower with retire := fun r => do
+    require ((← follower.retire r) = .ready owner) "follower did not drain"
+    return .ready {owner with operation := 2} }
+  let .error (.userError "retention histories disagree on the release owner") ←
+      (reclaimTogether leader [staged, crossed] forbidden owner ref).toBaseIO |
+    throw (IO.userError "release accepted a crossed operation")
+  let lostReply : Releaser UInt64 ByteArray := ⟨fun selected binding => do
+    require (selected = owner ∧ binding = ref) "wrong coordinated release"
+    coordinated.release selected binding
+    throw (IO.userError "shared release reply lost")⟩
+  let .error (.userError "shared release reply lost") ←
+      (reclaimTogether leader [staged, follower] lostReply owner ref).toBaseIO |
+    throw (IO.userError "expected an uncertain shared release")
+  let .released ← replacement.observeReference ref "before-retry" |
+    throw (IO.userError "lost reply did not follow physical release")
+  let reopen := fun (file : String) => SQLiteManagedRetention.openStore sqlite (directory / file)
+  let participants ← ["leader.sqlite", "staged.sqlite", "follower.sqlite"].mapM reopen
+  let first :: rest := participants | throw (IO.userError "missing release roster")
+  require ((← reclaimTogether first rest coordinated owner ref) = .ready owner)
+    "shared release did not recover after reopening every history"
+  for db in participants do
+    require ((← db.completion.read key) = .terminal (.succeeded ref) ∧
+      (← db.acquire ref ⟨7, 2⟩) = .unavailable) "retry changed history or reopened admission"
+  collected.set false
+  replacement.withRetained sibling.handle.key sibling do
+    let _ ← gc
+    require (!((← invalid).splitOn "\n").contains path) "shared release damaged the sibling pin"
+    collected.set true
+  require (← collected.get) "sibling guard skipped collection after shared release"
+  require ((← peer.acquire pin holder) = .held) "shared release ended a sibling hold"
+
   require (← peer.endUse pin holder) "peer hold did not end"
   -- Negative control. A second history shares the very same binding and
   -- owner. A third prepares a guarded commit while the root is still live.
   let (rival, shared, rivalBackend) ← install "rival.sqlite" 11
   require (shared = pin) "expected the same physical reference"
-  let pending ← SQLiteManagedRetention.openStore sqlite (directory / "pending.sqlite")
-  pending.completion.reserve key
-  require ((← pending.completion.grant key 1 ⟨8, none, "fixture"⟩) = .recorded (.granted 0))
-    "pending grant failed"
-  let some work ← pending.completion.dispatch key | throw (IO.userError "missing pending dispatch")
-  require ((← pending.stage key work pin) = .staged) "pending stage failed"
-  let .retained _ ← replacement.observeReference pin "before-confirmation" |
-    throw (IO.userError "missing pin before confirmation")
-  require (← pending.confirm pin) "pending confirmation failed"
+  let pending ← preparePending "pending.sqlite" pin
   require ((← reclaim pending peerBackend pin) = .completionPending) "lost pending commitment"
   require ((← reclaim rival rivalBackend shared) = .consumersActive) "lost rival hold"
-  require ((← reclaim peer peerBackend pin) = .ready ⟨key, 1⟩) "peer release failed"
+  require ((← reclaimTogether peer [] peerBackend owner pin) = .ready owner) "peer release failed"
   let _ ← gc
   require ((← invalid).splitOn "\n" |>.contains path) "GC kept the released replacement"
   let .released ← replacement.observeReference shared "after-uncoordinated-release" |

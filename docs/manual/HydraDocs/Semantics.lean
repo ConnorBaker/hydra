@@ -746,10 +746,10 @@ A prior disjointness check suffices if live reasons only shrink before the effec
 *Open obligation.* Relate retirement, admission and physical release at collection time. Establish who may end each promise and how use ends. Readiness requires drained holds and exclusion of new ones. Cover all histories naming the same reference, pending guarded commits, live promises and independent holders. Justify stable bindings and registered protection at every affected route. Check the whole affected closure at the effect or fence conflicting new reasons.
 :::
 
-:::proof "retention-release-authority-refinement" (uses := "managed-release-delay, managed-release-peer-guard, retention-lock-calls, retained-closure-loss, named-output-handover-calls, native-retained-publication, named-delivery-source-handoff, retention-release-replay")
+:::proof "retention-release-authority-refinement" (uses := "managed-release-roster, managed-release-peer-guard, retention-lock-calls, retained-closure-loss, named-output-handover-calls, native-retained-publication, named-delivery-source-handoff, retention-release-replay")
 The {bpref "named-output-handover-calls"}[worker handover] concerns a provisional root. The {bpref "native-retained-publication"}[native gateway] has no operation to release the retained publication. Reclamation requires separate authority.
 
-The {bpref "managed-release-delay"}[delay law] preserves drain after retirement in each covered history. Show that every history able to admit a use or commit the reference participates in that fence, including across recovery.
+The {bpref "managed-release-roster"}[coordinated call] checks retirement in each listed history. Establish that every history able to admit a use or commit the reference participates in that fence, including across recovery. An omitted history can still commit after collection.
 
 The {bpref "managed-release-peer-guard"}[surviving pin] supplies a fresh registration report for one guarded output after another namespace releases its pin. Establish that this registration protects the closure through collection.
 

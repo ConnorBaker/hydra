@@ -103,4 +103,25 @@ public def reclaim (authority : Authority OperationId Claimant Descriptor Refere
   if let .ready owner := result then backend.release owner reference
   return result
 
+private def retireTogether [DecidableEq Op] (owner : Owner Op) (ref : Ref) :
+    List (Authority Op Claimant Descriptor Ref) → IO (Retirement Op)
+  | [] => pure (.ready owner)
+  | a :: rest => do
+    match ← a.retire ref with
+    | .ready actual =>
+      if actual = owner then retireTogether owner ref rest
+      else throw (IO.userError "retention histories disagree on the release owner")
+    | blocked => return blocked
+
+/-- Reclaim one binding shared by a fixed, nonempty roster of histories.
+Enroll every history able to commit or admit use of this binding and
+exclude new aliases through release, including across retries. Every
+history must recognize the reference and agree on the expected owner.
+A refusal or error can leave earlier histories closed. Retry uncertain
+effects with the same roster, owner, reference and release capability. -/
+public def reclaimTogether [DecidableEq Op] (first : Authority Op Claimant Descriptor Ref)
+    (others : List (Authority Op Claimant Descriptor Ref)) (backend : Releaser Op Ref)
+    (owner : Owner Op) (ref : Ref) : IO (Retirement Op) :=
+  reclaim {first with retire := fun r => retireTogether owner r (first :: others)} backend ref
+
 end Hydra.Completion.ManagedRetention
