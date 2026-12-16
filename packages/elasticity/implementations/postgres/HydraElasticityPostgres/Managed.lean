@@ -172,16 +172,26 @@ public def reopen (tx : Transaction) (c : Config) (claimant : UInt64) : IO Pool 
       throw (IO.userError "managed entry observation changed the execution occurrence")
   }
 
-/-- Open just the admission port on the same route as the checked writer.
-The retained native PostgreSQL history is checked by `reopen`. -/
+/-- An opened authority whose admission and worker ports use one protected writer. -/
+public structure ScopedPool (route : Agent.NamedAuthority.Route) where
+  private mk ::
+  private pool : Pool
+
+/-- Check the retained native history and retain the configured worker route. -/
+public def reopenScoped (tx : Transaction) (c : Config) (claimant : UInt64) :
+    IO (ScopedPool (c.route claimant)) :=
+  ScopedPool.mk <$> reopen tx c claimant
+
+/-- Project only the admission operations from the checked pool. -/
+public def ScopedPool.admission {route : Agent.NamedAuthority.Route} (opened : ScopedPool route) :
+    Agent.NamedAuthority.ManagedAdmission.At route where
+  claim actor handle occurrence := opened.pool.admission.claimAt route actor handle.val occurrence
+  readLaunchable actor handle occurrence :=
+    opened.pool.admission.readLaunchableAt route actor handle.val occurrence
+
+/-- Open just the admission port on the same route as the checked writer. -/
 public def reopenAdmission (tx : Transaction) (c : Config) (claimant : UInt64) :
-    IO (Agent.NamedAuthority.ManagedAdmission.At (c.route claimant)) := do
-  let pool ← reopen tx c claimant
-  let route := c.route claimant
-  return {
-    claim := fun actor handle occurrence => pool.admission.claimAt route actor handle.val occurrence
-    readLaunchable := fun actor handle occurrence =>
-      pool.admission.readLaunchableAt route actor handle.val occurrence
-  }
+    IO (Agent.NamedAuthority.ManagedAdmission.At (c.route claimant)) :=
+  ScopedPool.admission <$> reopenScoped tx c claimant
 
 end Hydra.Controller.WarmPool.Postgres.Managed
