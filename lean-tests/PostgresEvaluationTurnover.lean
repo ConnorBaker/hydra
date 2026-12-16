@@ -5,7 +5,7 @@ import HydraEvaluation.JournalAuthority.Wire
 import HydraEvaluation.ManagedIets.Descriptor
 import HydraEvaluationSQLite.Journal
 import HydraEvaluationSQLite.JournalAuthority
-import HydraQueuePostgres.NamedEvaluationConsumer.Retry.Successor
+import HydraQueuePostgres.NamedEvaluationConsumer.Retry.Successor.Retirement
 
 open Hydra.Completion Hydra.Controller Hydra.Controller.DurableQueue Hydra.Evaluator RemoteEvaluationWork
 open PostgresAdmission.Identity NamedEvaluationConsumer NamedEvaluationConsumer.Postgres
@@ -286,6 +286,134 @@ private def checkEligibility (source writer : Tx) (c : Config) (sqlite dir : Sys
   won writer store old next
   check (← store.authority.release old.key 1) "could not release explicit-placement fixture"
 
+private def startAt {id : JournalAuthority.Id} (journal : SQLiteJournal.Protected id)
+    (target : Descriptor) (starts : IO.Ref (Array Profiles.Admission))
+    (request : Profiles.Request) (profile operation : ByteArray) :
+    IO (Except Unit (JournalAuthority.Receipt id Profiles.Admission)) := do
+  check (request.attempt == target.attempt && request.profile == target.profile &&
+    profile == target.profileBinding.toUTF8 && operation == target.operation) "crossed successor Start"
+  let answer ← match ← journal.store.begin request.attempt target.source with
+    | .created => pure Profiles.Admission.admitted
+    | .replayed => pure Profiles.Admission.existing
+    | .conflict => throw (IO.userError "fixture successor Start conflict")
+  starts.modify (·.push answer)
+  return .ok (← IO.ofExcept (JournalAuthority.Wire.checked id id.val answer))
+
+private abbrev Retirement := Retry.Successor.Retirement.Result
+
+private def refusedRetirement (effect : IO Retirement) (message : String) : IO Unit := do
+  let .refused ← effect | throw (IO.userError message)
+
+private inductive RetirementRace where
+  | fenceFirst
+  | beginFirst
+  | completionFirst
+  deriving BEq
+
+private def checkRetirement (source writer : Tx) (c : Config) (sqlite dir : System.FilePath)
+    {id : JournalAuthority.Id} (route : Protected Unit id) (race : RetirementRace) : IO Unit := do
+  let (label, producer, operation, successorToken) : String × UInt8 × UInt64 × UInt8 := match race with
+    | .fenceFirst => ("fence wins", 72, 61, 71)
+    | .beginFirst => ("begin wins", 73, 62, 74)
+    | .completionFirst => ("completion wins", 75, 63, 76)
+  let (old, work) ← openOriginal source writer c sqlite dir id label producer true
+  let i := { intent old with nextOperation := operation, nextToken := token successorToken }
+  let (target, next) ← successor i work
+  let .transferred 1 ← dispatch source writer c route old work i
+    | throw (IO.userError s!"missing successor for {label}")
+  let store ← ResourceReservedPostgres.reopen writer c.pool c.limits c.pin.identity
+  let db := dir / "journal.sqlite"
+  let journal ← SQLiteJournal.openProtected sqlite db id
+  let starts ← IO.mkRef #[]
+  let endpoint := {route with
+    start := startAt journal target starts
+    prelaunch := fun request => do
+      let reply ← Prelaunch.apply journal.prelaunch request
+      return .ok (← IO.ofExcept (JournalAuthority.Wire.checked id id.val reply)) }
+  let cancel := fun (tx : Tx) (targetRoute : Protected Unit id) quiescent permit stamp =>
+    let routes := #[Endpoint.bound targetRoute]
+    Retry.Successor.Retirement.cancel source tx c routes IetsInventoryProfile.executionDecoder
+      quiescent permit i ⟨next, stamp⟩
+  let permit := fun call stamp => pure (call == next && stamp == 1)
+  let quiet := fun _ => pure false
+  let refuse := { endpoint with prelaunch := fun _ => throw (IO.userError "unauthorized fence reached journal") }
+  refusedRetirement (cancel writer refuse quiet (fun _ _ => pure false) 1) "operator cancellation was not checked"
+  refusedRetirement (cancel writer refuse quiet permit 0) "wrong successor stamp reached cancellation"
+  won writer store old next
+  if race == .fenceFirst then
+    let lostFence := { endpoint with prelaunch := fun requested => do
+      let .ok reply ← endpoint.prelaunch requested | throw (IO.userError "fixture prelaunch failed")
+      let .created := reply.value | throw (IO.userError "missing initial fence")
+      return .error () }
+    -- Keep an actual Start observation paused after its last successful
+    -- dispatch read while the exact fence commits and its reply is lost.
+    let checks ← IO.mkRef (0 : Nat)
+    let cut : Tx := fun sql ro => do
+      let answer ← writer sql ro
+      if sql.contains "SELECT concat(g.operation, ':', g.claimant" then
+        check (answer != "none") "fixture read no dispatch before cut"
+        checks.modify (· + 1)
+        if (← checks.get) == 2 then
+          refusedRetirement (cancel writer lostFence quiet permit 1) "lost fence response authorized release"
+          won writer store old next
+          let .retired .fenced ⟨.committed, _⟩ true ← cancel writer endpoint quiet permit 1
+            | throw (IO.userError "durable fence replay did not cancel and release")
+      return answer
+    let routes := #[Endpoint.bound endpoint]
+    check (← Retry.Successor.visit source cut c routes IetsInventoryProfile.executionDecoder quiet i ⟨next, 1⟩)
+      "delayed successor visit did not consume its observed dispatch"
+    check ((← checks.get) == 2 && (← starts.get) == #[.existing]) "fenced delayed Begin created a producer"
+  else
+    let routes := #[Endpoint.bound endpoint]
+    check (← Retry.Successor.visit source writer c routes IetsInventoryProfile.executionDecoder quiet i ⟨next, 1⟩)
+      "begin-first successor did not start"
+    refusedRetirement (cancel writer endpoint quiet permit 1) "begun unjoined successor released"
+    won writer store old next
+    let some joined := IetsJournal.encodeJoined target.attempt target.source
+      "hydra-iets-fedcba9876543210fedcba9876543210.service" (IetsJournal.encodeTerminal .completed)
+      | throw (IO.userError "missing fixture joined bytes")
+    let .sealed ← journal.store.seal target.attempt ⟨0, joined⟩ | throw (IO.userError "missing fixture terminal")
+    refusedRetirement (cancel writer endpoint quiet permit 1) "joined marker alone released the successor"
+    won writer store old next
+    let observeUnit := fun unit (evidence : Seal) => pure (evidence.call == next && evidence.assignment == 1 &&
+      evidence.descriptor == target && evidence.terminal.reportCount == 0 &&
+      evidence.terminal.outcome == .completed && evidence.joined.any (·.unit == unit))
+    refusedRetirement (cancel writer endpoint (observeUnit "another-joined-unit") permit 1)
+      "quiescence for a different joined unit released the successor"
+    won writer store old next
+    let observed := observeUnit "hydra-iets-fedcba9876543210fedcba9876543210.service"
+    let intercepted ← IO.mkRef false
+    let resolution := "SELECT hydra_resource_reserved.resolve_recoverable_request"
+    let competing : Tx := fun sql ro => do
+      if sql.contains resolution && race == .completionFirst then
+        let .committed ← store.authority.resolve next.key next.request.claimant 1 .succeeded
+          | throw (IO.userError "competing success did not decide the request")
+        intercepted.set true
+      let reply ← writer sql ro
+      if sql.contains resolution && race == .beginFirst && reply == "committed" then
+        intercepted.set true
+        throw (IO.userError "lost exact committed cancellation reply")
+      return reply
+    if race == .completionFirst then
+      let .denied .conflict ← cancel competing endpoint observed permit 1
+        | throw (IO.userError "retirement overwrote a concurrent lawful decision")
+      check ((← intercepted.get) && (← store.authority.authority next.key) == .terminal 1 .succeeded &&
+        (← store.authority.held).contains (next.key, 1)) "conflicting cancellation changed settlement"
+      let .ok (.settled _ .alreadyCommitted true) ← NamedCapacity.settleSupersededWithPolicy
+        IetsInventoryProfile.executionDecoder store (.bound endpoint) next 1 observed false none
+        | throw (IO.userError "could not settle the lawful completion")
+    else
+      let .error _ ← (cancel competing endpoint observed permit 1).toBaseIO
+        | throw (IO.userError "cancellation reply was not lost")
+      check ((← intercepted.get) && (← store.authority.dispatch next.key).isNone &&
+        (← store.authority.held).contains (next.key, 1)) "lost cancellation prematurely released successor"
+      let .retired .joined ⟨.alreadyCommitted, _⟩ true ← cancel writer endpoint observed permit 1
+        | throw (IO.userError "could not finish cancellation after dispatch disappeared")
+    check ((← starts.get) == #[.admitted]) "running successor was admitted twice"
+  let outcome := if race == .completionFirst then Outcome.succeeded else .cancelled
+  check ((← store.authority.authority next.key) == .terminal 1 outcome) "retirement lost the exact decision"
+  check (!(← store.authority.held).contains (next.key, 1)) "retirement left successor held"
+
 private def fixture (source writer : Tx) (sqlite dir : System.FilePath) (seed : Bool) : IO Unit := do
   IO.FS.createDirAll dir
   let c ← readPins source writer dir seed
@@ -302,6 +430,9 @@ private def fixture (source writer : Tx) (sqlite dir : System.FilePath) (seed : 
     NamedEvaluationConsumer.Postgres.provision source writer c #[.bound route]
     scenarios source writer c sqlite dir route
     checkEligibility source writer c sqlite dir route
+    checkRetirement source writer c sqlite dir route .fenceFirst
+    checkRetirement source writer c sqlite dir route .beginFirst
+    checkRetirement source writer c sqlite dir route .completionFirst
   let (old, work) ← openOriginal source writer c sqlite dir id "lost committed reply" 33 seed
   let i := { intent old with nextOperation := 51, nextToken := token 21 }
   let (target, next) ← successor i work
@@ -332,16 +463,8 @@ private def fixture (source writer : Tx) (sqlite dir : System.FilePath) (seed : 
         "cold transfer lost the original joined occurrence"
     checkHistory
     let starts ← IO.mkRef (#[] : Array Profiles.Admission)
-    let journal := (← SQLiteJournal.openProtected sqlite db id).store
-    let endpoint : Protected Unit id := {route with start := fun request profile operation => do
-      check (request.attempt == target.attempt && request.profile == target.profile &&
-        profile == target.profileBinding.toUTF8 && operation == target.operation) "crossed successor Start"
-      let answer ← match ← journal.begin request.attempt target.source with
-        | .created => pure Profiles.Admission.admitted
-        | .replayed => pure Profiles.Admission.existing
-        | .conflict => throw (IO.userError "fixture successor Start conflict")
-      starts.modify (·.push answer)
-      return .ok (← IO.ofExcept (JournalAuthority.Wire.checked id id.val answer)) }
+    let journal ← SQLiteJournal.openProtected sqlite db id
+    let endpoint : Protected Unit id := {route with start := startAt journal target starts}
     let routes := #[Endpoint.bound endpoint]
     let roster := PostgresAdmission.Identity.scope source writer c
     let tx := PostgresAdmission.Enrollment.ledger (PostgresAdmission.Identity.ledger writer roster) roster
@@ -421,7 +544,7 @@ private def fixture (source writer : Tx) (sqlite dir : System.FilePath) (seed : 
     let some bytes := IetsJournal.encodeJoined target.attempt target.source
       "hydra-iets-fedcba9876543210fedcba9876543210.service" (IetsJournal.encodeTerminal outcome)
       | throw (IO.userError "could not encode joined successor failure")
-    let .sealed ← journal.seal target.attempt ⟨0, bytes⟩ | throw (IO.userError "could not seal successor failure")
+    let .sealed ← journal.store.seal target.attempt ⟨0, bytes⟩ | throw (IO.userError "could not seal successor failure")
     check (← resumed) "failed successor was not observed"
     won writer store old next
     check ((← starts.get).size == 2) "sealed successor reached Start"
