@@ -1,0 +1,278 @@
+import HydraAdmission.RemoteEvaluationWork.Quiescence
+import HydraAdmissionPostgres.GrantProposalJournal
+import HydraEvaluation.IetsInventoryProfile
+import HydraEvaluation.ManagedIets.Descriptor
+import HydraEvaluationSQLite.Journal
+import HydraEvaluationSQLite.JournalAuthority
+import HydraQueuePostgres.NamedEvaluationConsumer.Retry
+
+open Hydra.Completion Hydra.Controller Hydra.Controller.DurableQueue Hydra.Evaluator RemoteEvaluationWork
+open PostgresAdmission.Identity NamedEvaluationConsumer NamedEvaluationConsumer.Postgres
+open Lean (Json toJson)
+
+private abbrev Tx := Hydra.Sql.Postgres.Transaction
+private def limits : Array ResourceReservation.Limit := #[⟨"cpu", 2⟩, ⟨"io", 1⟩, ⟨"memory", 2⟩]
+private def pool := "evaluation turnover"
+private def scopeName := "consumer"
+private def scopeBytes := scopeName.toUTF8
+private def token (n : UInt8) : ByteArray := ⟨Array.replicate 32 n⟩
+
+private def check (test : Bool) (message : String) : IO Unit :=
+  unless test do throw (IO.userError message)
+
+private def readPins (source writer : Tx) (dir : System.FilePath) (seed : Bool) : IO Config := do
+  let file := dir / "pins"
+  if seed then
+    let store ← ResourceReservedPostgres.openWith writer pool limits
+    let some pin := store.authority.lineage | throw (IO.userError "missing fixture ledger identity")
+    let origin ← freshOrigin
+    IO.FS.writeFile file s!"{pin.identity}:{origin.evaluation}:{origin.realization}"
+  let [identity, evaluation, realization] := (← IO.FS.readFile file).splitOn ":"
+    | throw (IO.userError "invalid fixture pins")
+  let store ← ResourceReservedPostgres.reopen writer pool limits identity
+  let some pin := store.authority.lineage | throw (IO.userError "missing reopened ledger identity")
+  let c : Config := ⟨pin, ⟨evaluation, realization⟩, pool, limits, #[scopeName]⟩
+  if seed then
+    discard <| PostgresJobsetRunRegistry.openWith source
+    discard <| PostgresRealizationRegistration.openWith source firstRealization lastRealization
+    provisionSource source c
+    provisionLedger source writer c
+    provisionCaller source writer c
+    provisionEnrollment source writer c
+  return c
+
+private def binding (id : JournalAuthority.Id) (rule : FailureRule) (producer : UInt8) : ByteArray :=
+  let profile : Profiles.Profile := ⟨"headless", "fixture-only", #[], some ManagedIets.profileDescriptor⟩
+  let inputs := profile.binding "/never-run"
+  let placement : EvaluationEnrollment.Placement := ⟨"eval", 3, 4, #[⟨"cpu", 2⟩, ⟨"io", 0⟩]⟩
+  (Json.mkObj [FailureRule.field rule,
+    ("producer", Json.mkObj [("profile", toJson profile.key), ("authority", toJson id.val),
+      ("journalSource", toJson (inputs.data.map UInt8.toNat)), ("operation", toJson ((token producer).data.map UInt8.toNat))]),
+    ("evaluationPlacement", toJson placement)]).compress.toUTF8
+
+private def outcome := IetsJournal.TerminalOutcome.commandFailed 7 "fixture failure"
+
+private def openOriginal (source writer : Tx) (c : Config) (sqlite dir : System.FilePath)
+    (id : JournalAuthority.Id) (name : String) (producer : UInt8) (seed : Bool) : IO (GrantCall × Descriptor) := do
+  let registry ← PostgresJobsetRunRegistry.recoverWith source
+  let label := name.toUTF8
+  if seed then
+    let .accepted _ ← registry.ensure scopeBytes label label (binding id .abstain producer)
+      | throw (IO.userError "could not register original evaluation")
+  let some run ← registry.lookup scopeBytes label | throw (IO.userError "missing retained original")
+  let entry := PostgresEnrollment.Entry.evaluation scopeBytes run.request run.binding run.attempt
+  let #[offered] ← entry.offers c.limits | throw (IO.userError "expected exact evaluator offer")
+  let old : GrantCall := ⟨⟨run.attempt.invocation, run.attempt.number⟩, offered.operation,
+    ⟨offered.claimant, none, offered.descriptor⟩⟩
+  let work ← IO.ofExcept (PostgresEnrollment.evaluationWork old)
+  if seed then
+    retain source writer c old ⟨entry, offered.id, offered.worker⟩
+    let store ← ResourceReservedPostgres.reopen writer c.pool c.limits c.pin.identity
+    let receipt := store.authority.lookupGrantReceipt old.key old.operation old.request
+    for _ in [:6] do
+      if (← receipt).isSome then break
+      let .stopped ← runOnce source writer c 8 "evaluation" (fun frame => pure frame.plan) (fun _ => pure ())
+        | throw (IO.userError "interrupted original evaluation admission")
+    let some (.recorded (.granted 0)) ← receipt | throw (IO.userError "missing original grant")
+    let journal := (← SQLiteJournal.openProtected sqlite (dir / "journal.sqlite") id).store
+    let .created ← journal.begin work.attempt work.source | throw (IO.userError "could not seed original journal")
+    let some bytes := IetsJournal.encodeJoined work.attempt work.source
+        s!"hydra-iets-0123456789abcdef0123456789abcd{producer}.service" (IetsJournal.encodeTerminal outcome)
+      | throw (IO.userError "could not encode joined failure")
+    let .sealed ← journal.seal work.attempt ⟨0, bytes⟩ | throw (IO.userError "could not seal joined failure")
+  return (old, work)
+
+private def intent (old : GrantCall) : JoinedRetry.Intent := ⟨old, 0, 1, 42, token 12⟩
+
+private def successor (i : JoinedRetry.Intent) (work : Descriptor) : IO (Descriptor × GrantCall) := do
+  let (work, encoded) ← IO.ofExcept (i.successor work)
+  return (work, i.call encoded)
+
+private def approve (old : GrantCall) (work : Descriptor) (i : JoinedRetry.Intent) (evidence : Seal) : Bool :=
+  decide (i.old = old ∧ evidence.call = old ∧ evidence.assignment = 0 ∧ evidence.descriptor = work) &&
+    evidence.terminal.reportCount == 0 && evidence.terminal.outcome == outcome
+
+private def denied (action : IO JoinedRetry.Result) (message : String) : IO Unit := do
+  let .refused ← action | throw (IO.userError message)
+
+private def unavailable (action : IO JoinedRetry.Result) (message : String) : IO Unit := do
+  let .error _ ← action.toBaseIO | throw (IO.userError message)
+
+private def held (store : ResourceReservation.Store) (old next : GrantCall) : IO Unit := do
+  check ((← store.authority.authority old.key) == .pending (some 0) &&
+    (← store.authority.held).contains (old.key, 0) &&
+    (← store.authority.lookupGrantReceipt next.key next.operation next.request).isNone)
+    "losing comparison changed the original pending charge or created a receipt"
+
+private def vectorAt (writer : Tx) (call : GrantCall) : IO String :=
+  writer s!"SELECT concat(held, ':', charges) FROM hydra_resource_reserved.slot_grants
+      WHERE (request_id, generation, operation) = ({call.key.request}, {call.key.generation}, {call.operation})" true
+
+private def won (writer : Tx) (store : ResourceReservation.Store) (old next : GrantCall) : IO Unit := do
+  check ((← store.authority.authority old.key) == .pending (some 1) &&
+    (← store.authority.held).contains (old.key, 1) && !(← store.authority.held).contains (old.key, 0) &&
+    (← store.authority.lookupGrantReceipt old.key old.operation old.request) == some (.recorded (.granted 0)) &&
+    (← store.authority.lookupGrantReceipt next.key next.operation next.request) == some (.recorded (.granted 1)))
+    "missing exact original or successor receipt"
+  check ((← vectorAt writer old) == "f:{2,0,NULL}" && (← vectorAt writer next) == "t:{2,0,NULL}")
+    "turnover changed omitted or explicit zero charges"
+  let capacity ← store.capacity
+  check (capacity.all (fun load => load.held == load.limit)) "saturated pool lost charged units"
+
+private def dispatch (source writer : Tx) (c : Config) {id : JournalAuthority.Id} (route : Protected Unit id)
+    (old : GrantCall) (work : Descriptor) (i : JoinedRetry.Intent) : IO JoinedRetry.Result :=
+  Retry.run source writer c route IetsInventoryProfile.executionDecoder (·.quiescent false) i (approve old work)
+
+private def checkRollback (source writer : Tx) (c : Config) {id : JournalAuthority.Id}
+    (route : Protected Unit id) (old : GrantCall) (work : Descriptor) (i : JoinedRetry.Intent)
+    (next : GrantCall) (store : ResourceReservation.Store) : IO Unit := do
+  let capacity ← store.capacity
+  discard <| writer s!"CREATE FUNCTION public.skip_successor() RETURNS trigger LANGUAGE plpgsql AS $$
+    BEGIN IF NEW.operation = {next.operation} THEN RETURN NULL; END IF; RETURN NEW; END $$;
+    CREATE TRIGGER skip_successor BEFORE INSERT ON hydra_resource_reserved.slot_grants
+    FOR EACH ROW EXECUTE FUNCTION public.skip_successor()" false
+  try
+    unavailable (dispatch source writer c route old work i) "suppressed successor write did not abort turnover"
+    held store old next
+    check ((← store.capacity) == capacity) "rollback lost charged units"
+  finally
+    discard <| writer "DROP TRIGGER skip_successor ON hydra_resource_reserved.slot_grants;
+      DROP FUNCTION public.skip_successor()" false
+
+private def checkRival (source writer : Tx) (c : Config) {id : JournalAuthority.Id}
+    (route : Protected Unit id) (old : GrantCall) (work : Descriptor) (i : JoinedRetry.Intent)
+    (target : Descriptor) (next : GrantCall) (store : ResourceReservation.Store) : IO Unit := do
+  let journal ← PostgresGrantProposalJournal.openWith writer "another caller"
+  let opaqueCall : GrantCall := ⟨next.key, next.operation, ⟨next.request.claimant, none, "opaque"⟩⟩
+  let present ← IO.mkRef false
+  let racing : Tx := fun sql ro => do
+    if sql.contains "DO $turnover$" then
+      let .pending ← journal.prepare opaqueCall | throw (IO.userError "missing opaque competing preparation")
+      present.set true
+    writer sql ro
+  denied (dispatch source racing c route old work i) "raced opaque proposal did not prevent transfer"
+  check (← present.get) "competing proposal missed the comparison window"
+  denied (dispatch source writer c route old work i) "opaque same-operation proposal did not prevent transfer"
+  held store old next
+  -- A different namespace can retain a Lean-valid descriptor whose profile
+  -- text cannot be projected by PostgreSQL JSON operators.
+  let nulWork ← IO.ofExcept (Descriptor.create target.attempt id.val target.profile ⟨#[97, 0, 98]⟩
+    target.operation true)
+  let body ← IO.ofExcept (ResourceReservation.Binding.encode ⟨nulWork.encode, #[]⟩)
+  let rival : GrantCall := ⟨⟨100, 0⟩, 43, ⟨20, none, body⟩⟩
+  let .pending ← journal.prepare rival | throw (IO.userError "missing competing NUL descriptor")
+  let chosen := { i with nextOperation := 47 }
+  let (_, unoccupied) ← successor chosen work
+  denied (dispatch source writer c route old work chosen) "competing NUL descriptor did not protect its journal identity"
+  held store old unoccupied
+
+private def scenarios (source writer : Tx) (c : Config) (sqlite dir : System.FilePath)
+    {id : JournalAuthority.Id} (route : Protected Unit id) : IO Unit := do
+  let store ← ResourceReservedPostgres.reopen writer c.pool c.limits c.pin.identity
+  let other : Key := ⟨999, 0⟩
+  let demand ← IO.ofExcept (ResourceReservation.Binding.encode ⟨"other work", #[⟨"io", 1⟩, ⟨"memory", 2⟩]⟩)
+  store.authority.reserve other
+  let .grant (.recorded (.granted 0)) ← store.authority.grant other 3 ⟨20, none, demand⟩
+    | throw (IO.userError "could not saturate independent resources")
+  let (old, work) ← openOriginal source writer c sqlite dir id "controls" 11 true
+  let i := intent old
+  let (target, next) ← successor i work
+  let capacity ← store.capacity
+  check (capacity.all fun load => load.held == load.limit) "fixture is not saturated"
+  denied (Retry.run source writer c route IetsInventoryProfile.executionDecoder (fun _ => pure false) i
+    (approve old work)) "unconfirmed join permitted transfer"
+  denied (Retry.run source writer c route IetsInventoryProfile.executionDecoder (·.quiescent false) i
+    (fun _ _ => false)) "abstention supplied its own retry permission"
+  held store old next
+  checkRollback source writer c route old work i next store
+  checkRival source writer c route old work i target next store
+
+  let otherIntent : JoinedRetry.Intent := { i with nextOperation := 44, nextAttempt := 2, nextToken := token 13 }
+  let (_, otherNext) ← successor otherIntent work
+  let raced ← IO.mkRef false
+  let late : Tx := fun sql ro => do
+    if sql.contains "DO $turnover$" then
+      let .transferred 1 ← dispatch source writer c route old work otherIntent
+        | throw (IO.userError "the competing comparison did not win")
+      let answer ← writer sql ro
+      check (answer == "false") "losing comparison reported a transfer"
+      raced.set true
+      throw (IO.userError "lost the losing comparison reply")
+    writer sql ro
+  -- Both contenders inspect the same predecessor before either transfers.
+  let losingIntent := { i with nextOperation := 45, nextAttempt := 3, nextToken := token 14 }
+  unavailable (dispatch source late c route old work losingIntent) "did not hide the losing reply"
+  check (← raced.get) "competing transfer did not reach the conditional comparison"
+  denied (dispatch source writer c route old work losingIntent) "a losing reply replay created a new receipt"
+  won writer store old otherNext
+  let .stale ← store.authority.resolve old.key old.request.claimant 0 .failed
+    | throw (IO.userError "old resolution superseded the new assignment")
+  check (← store.authority.release old.key 1) "fixture could not release its winning test grant"
+
+  let (obsolete, obsoleteWork) ← openOriginal source writer c sqlite dir id "cancelled predecessor" 22 true
+  let lateIntent := { intent obsolete with nextOperation := 49, nextToken := token 19 }
+  let (_, lateNext) ← successor lateIntent obsoleteWork
+  let cancelled ← IO.mkRef false
+  let cancel : Tx := fun sql ro => do
+    if sql.contains "DO $turnover$" then
+      let .committed ← store.authority.resolve obsolete.key obsolete.request.claimant 0 .cancelled
+        | throw (IO.userError "competing cancellation did not commit")
+      cancelled.set true
+    writer sql ro
+  denied (dispatch source cancel c route obsolete obsoleteWork lateIntent) "cancelled original transferred"
+  check ((← cancelled.get) && (← store.authority.authority obsolete.key) == .terminal 0 .cancelled &&
+    (← store.authority.lookupGrantReceipt lateNext.key lateNext.operation lateNext.request).isNone &&
+    (← store.authority.held).contains (obsolete.key, 0)) "losing comparison released the cancelled hold"
+  check (← store.authority.release obsolete.key 0) "could not release the cancelled fixture occurrence"
+
+private def fixture (source writer : Tx) (sqlite dir : System.FilePath) (seed : Bool) : IO Unit := do
+  IO.FS.createDirAll dir
+  let c ← readPins source writer dir seed
+  let db := dir / "journal.sqlite"
+  let id ← if seed then JournalAuthority.SQLite.provision sqlite db else
+    IO.ofExcept (JournalAuthority.parse (← IO.FS.readFile (dir / "journal-pin")))
+  if seed then IO.FS.writeFile (dir / "journal-pin") id.val
+  let route : Protected Unit id := {
+    reader := ← SQLiteJournal.openReader sqlite db id
+    start := fun _ _ _ => throw (IO.userError "retry reached Start")
+    claimant := 4
+    prelaunch := fun _ => throw (IO.userError "retry reached prelaunch") }
+  if seed then scenarios source writer c sqlite dir route
+  let (old, work) ← openOriginal source writer c sqlite dir id "lost committed reply" 33 seed
+  let i := { intent old with nextOperation := 51, nextToken := token 21 }
+  let (_, next) ← successor i work
+  let store ← ResourceReservedPostgres.reopen writer c.pool c.limits c.pin.identity
+  if seed then
+    let lost ← IO.mkRef false
+    let dropReply : Tx := fun sql ro => do
+      let answer ← writer sql ro
+      if sql.contains "DO $turnover$" && answer == "true" then
+        lost.set true
+        throw (IO.userError "lost a committed transfer reply")
+      return answer
+    unavailable (dispatch source dropReply c route old work i) "did not hide the committed transfer reply"
+    check (← lost.get) "transfer did not commit before the cut"
+  else
+    let blocked := route.reader.checkPages fun _ =>
+      throw (IO.userError "replay visited the original evaluator journal")
+    let offline := {route with reader := blocked}
+    let .recorded 1 ← Retry.run source writer c offline IetsInventoryProfile.executionDecoder
+      (fun _ => throw (IO.userError "replay read physical quiescence")) i (fun _ _ => false)
+      | throw (IO.userError "cold retry did not recover the original successor receipt")
+    let rewrite := fun (bytes : ByteArray) => do
+      discard <| source s!"UPDATE hydra_jobset_run_registry.runs SET binding =
+        decode('{Hydra.Sql.encodeBlob bytes}', 'hex') WHERE invocation = {old.key.request}" false
+    rewrite (binding id .oneShot 33)
+    try
+      unavailable (dispatch source writer c route old work i) "historical replay read another policy"
+    finally rewrite (binding id .abstain 33)
+  won writer store old next
+
+def main (args : List String) : IO Unit := do
+  let [phase, psql, registry, sqlite, dir] := args
+    | throw (IO.userError "expected PHASE PSQL REGISTRY SQLITE FIXTURE_DIRECTORY")
+  check (phase == "seed" || phase == "recover") "expected seed or recover"
+  let source := Postgres.transactionOn {cmd := psql, args := #["-d", registry]}
+  let writer := Postgres.transactionOn {cmd := psql}
+  fixture source writer sqlite dir (phase == "seed")
+  IO.println s!"PostgreSQL evaluator turnover {phase} passed"

@@ -521,6 +521,11 @@ pkgs.runCommand "hydra-lean-laws" { passthru = { inherit tests; }; } ''
     "$pg_bin/createdb" resource_peer
     "$pg_bin/createdb" resource_large
     PGDATABASE=resource_pool check_lean --run ${./ResourceReservation.lean} seed "$pg_bin/psql" resource_large resource_peer
+    echo "Checking PostgreSQL evaluator retry turnover and hidden replies"
+    "$pg_bin/createdb" evaluation_retry
+    "$pg_bin/createdb" evaluation_retry_source
+    PGDATABASE=evaluation_retry check_lean --run ${./PostgresEvaluationTurnover.lean} seed \
+      "$pg_bin/psql" evaluation_retry_source ${pkgs.sqlite.bin}/bin/sqlite3 "$TMPDIR/evaluation-retry"
     "$pg_bin/createdb" warm_ledger
     "$pg_bin/createdb" warm_ledger_peer
     PGDATABASE=warm_ledger check_lean --run ${./WarmLedgerPostgres.lean} seed "$pg_bin/psql" "$TMPDIR/warm-ledger-history" warm_ledger_peer
@@ -624,6 +629,8 @@ pkgs.runCommand "hydra-lean-laws" { passthru = { inherit tests; }; } ''
     PGDATABASE=named_decision check_lean --run ${./NamedDecision.lean} recover "$pg_bin/psql"
     PGDATABASE=held_page check_lean --run ${./HeldPage.lean} recover "$pg_bin/psql" \
       ${pkgs.sqlite.bin}/bin/sqlite3 "$TMPDIR/held-page.sqlite"
+    PGDATABASE=evaluation_retry check_lean --run ${./PostgresEvaluationTurnover.lean} recover \
+      "$pg_bin/psql" evaluation_retry_source ${pkgs.sqlite.bin}/bin/sqlite3 "$TMPDIR/evaluation-retry"
     PGDATABASE=grant_proposals check_lean --run ${./PostgresGrantProposalJournal.lean} recover "$pg_bin/psql"
     check_lean --run ${./PostgresLaunchRecovery.lean} recover "$pg_bin/psql"
     PGDATABASE=evaluation_prelaunch check_lean --run ${./PostgresPrelaunch.lean} recover "$pg_bin/psql"

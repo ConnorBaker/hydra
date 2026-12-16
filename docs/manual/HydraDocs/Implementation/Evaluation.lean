@@ -10,6 +10,7 @@ import HydraQueueSQLite.NamedEvaluationMaterialization
 import HydraQueuePostgres.NamedEvaluationMaterialization
 import HydraQueueLaws.NamedEvaluationConsumer.JoinedRetry
 import HydraQueueLaws.NamedEvaluationConsumer.JoinedRetry.Apply
+import HydraQueuePostgres.NamedEvaluationConsumer.Retry
 import HydraQueueLaws.NamedEvaluationMaterialization.Delivery
 import HydraQueueLaws.NamedEvaluationMaterialization.Interrupted
 import HydraQueueLaws.NamedEvaluationMaterialization.ReceiptOrigin
@@ -1345,6 +1346,16 @@ The SQLite command applies the same combination of comparisons under the writer 
 In `JoinedEvaluationRetry.lean` an unknown journal target passes inspection while another claimant already holds its number. The transaction refuses before and after that claimant releases the charge. A pending proposal in another scope also blocks transfer. A different journal can use the same numbers and token.
 
 Other ledgers, unsubmitted permissions and later writers that bypass this check still need exclusive allocation. Invocation ranges alone do not assign successor attempts.
+:::
+
+:::theorem "postgres-evaluation-turnover" (parent := "evaluation-admission-implementation") (uses := "joined-evaluation-retry-command, joined-evaluation-retry-owners, retained-evaluator-failure-policy") (lean := "Hydra.Completion.ResourceReservedPostgres.turnoverWhen, Hydra.Controller.NamedEvaluationConsumer.Postgres.Retry.predecessor, Hydra.Controller.NamedEvaluationConsumer.Postgres.Retry.run, Hydra.Controller.NamedEvaluationConsumer.Postgres.Retry.accepted, Hydra.Controller.NamedEvaluationConsumer.Postgres.Retry.refused_at_predecessor, Hydra.Controller.NamedEvaluationConsumer.Postgres.Retry.retained_policy, Hydra.Controller.NamedEvaluationConsumer.Postgres.Retry.transferred")
+An explicit retry of a headless evaluator requires a retained abstention rule, authority for this particular instruction and an authenticated joined failure. Recheck the exact original enrollment, its policy and the absence of selected children. A fresh result follows an attributed inspection and a positive provider comparison. A historical reply recovers the exact successor receipt under the original policy without another transfer.
+
+The PostgreSQL comparison locks the ordinary resource pool and the pending request before changing either assignment. It compares the original receipt and the complete charged vector, then moves that vector to the successor and preserves the original receipt. An incomplete update aborts the transaction. The adapter reads successful grants and pending proposals and decodes their descriptors with Lean. It rechecks the entire encoded inventory under locks, including the proposal table because a new preparation need not acquire the pool lock. A changed inventory can defer a retry even when the new row belongs to unrelated work.
+
+`PostgresEvaluationTurnover.lean` covers a saturated pool with positive, zero and omitted charges, competing comparisons, a suppressed successor write and a pending competitor whose descriptor PostgreSQL JSON cannot project. The fixture hides the winning reply, restarts the PostgreSQL server and recovers the exact successor. It also hides a losing reply and observes refusal on replay. The test supplies the joined journal record. Keep the protected source and child histories stable through comparison, authenticate the journal and quiescence, and include every authorized writer in the inventory. Use READ COMMITTED transactions on the pinned writer with permission to lock the proposal table. The adapter reads the complete inventory in this version.
+
+The comparison does not enable a successor Start. The existing PostgreSQL evaluation visitor accepts the original assignment. Successor enrollment and dispatch need their own correspondence before this comparison is exposed as a deployed retry.
 :::
 
 :::theorem "managed-evaluator-execution-boundary" (parent := "evaluation-admission-implementation") (uses := "managed-evaluator-completion-receipt, managed-evaluator-retirement, managed-replacement-settlement, worker-replacement-settlement") (tags := "open-obligation")
