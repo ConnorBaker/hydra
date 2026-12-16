@@ -347,6 +347,10 @@
             inherit pkgs;
             leanRuntime = packages.${system}.hydra-lean-runtime;
           };
+          managed-cloud-workload = import ./examples/managed-cloud/workload.nix {
+            inherit system;
+            hydra = self;
+          };
           managed-nix-worker = hydraJobs.nixosTests.managed-nix-worker.${system};
           managed-warm-worker-stock = hydraJobs.nixosTests.managed-warm-worker-stock.${system};
           managed-nix-evidence = hydraJobs.nixosTests.managed-nix-evidence.${system};

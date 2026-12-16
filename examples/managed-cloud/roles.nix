@@ -4,6 +4,7 @@
   writer ? null,
   route ? null,
   executor,
+  builder ? executor,
 }:
 let
   role =
@@ -23,6 +24,7 @@ let
           writer
           route
           executor
+          builder
           ;
       };
       inherit (bundle.profile.gateway) remote;
@@ -31,6 +33,8 @@ let
       web = lib.getExe packages.hydra-web;
       worker = lib.getExe packages.hydra-realization-worker;
       evaluator = lib.getExe packages.hydra-evaluator-worker;
+      evaluates = kind == "execution" || kind == "evaluator";
+      builds = kind == "execution" || kind == "builder";
       state = "/var/lib/hydra-cloud";
       unit = args: {
         wantedBy = [ "multi-user.target" ];
@@ -68,50 +72,51 @@ let
         pkgs.sqlite
         hydra.inputs.iets.packages.${system}.default
       ]
-      ++ lib.optional (kind == "execution") packages.hydra-realization-worker;
+      ++ lib.optional builds packages.hydra-realization-worker;
       environment.etc."hydra-cloud/pg_service.conf".source = "${bundle}/pg_service.conf";
 
       systemd.services =
-        if kind == "execution" then
-          {
-            hydra-cloud-evaluator = unit [
-              evaluator
-              "${bundle}/evaluator.json"
-              (endpoint remote.evaluator)
-            ];
-            hydra-cloud-worker =
-              (unit [
-                worker
-                "${bundle}/worker.json"
-                (endpoint remote.realizationWorker)
-              ])
-              // {
-                unitConfig.ConditionPathIsDirectory = bundle.profile.worker.managedNix.directory;
-              };
-          }
-        else
-          {
-            hydra-cloud-web =
-              (unit [
-                web
-                "${bundle}/gateway.json"
-                "3000"
-                (toString gatewayPort)
-              ])
-              // {
-                environment.HYDRA_WEB_STATE_DIR = "${state}/web";
-              };
-            hydra-cloud-controller = unit [
+        lib.optionalAttrs evaluates {
+          hydra-cloud-evaluator = unit [
+            evaluator
+            "${bundle}/evaluator.json"
+            (endpoint remote.evaluator)
+          ];
+        }
+        // lib.optionalAttrs builds {
+          hydra-cloud-worker =
+            (unit [
+              worker
+              "${bundle}/worker.json"
+              (endpoint remote.realizationWorker)
+            ])
+            // {
+              unitConfig.ConditionPathIsDirectory = bundle.profile.worker.managedNix.directory;
+            };
+        }
+        // lib.optionalAttrs (kind == "frontend") {
+          hydra-cloud-web =
+            (unit [
               web
-              "--reconcile"
               "${bundle}/gateway.json"
-            ];
-          };
+              "3000"
+              (toString gatewayPort)
+            ])
+            // {
+              environment.HYDRA_WEB_STATE_DIR = "${state}/web";
+            };
+          hydra-cloud-controller = unit [
+            web
+            "--reconcile"
+            "${bundle}/gateway.json"
+          ];
+        };
 
-      systemd.tmpfiles.rules = lib.optionals (kind == "execution") [
-        "d ${state} 0700 root root -"
-        "d ${state}/evaluation-roots 0700 root root -"
-      ];
+      systemd.tmpfiles.rules =
+        lib.optionals (evaluates || builds) [
+          "d ${state} 0700 root root -"
+        ]
+        ++ lib.optional evaluates "d ${state}/evaluation-roots 0700 root root -";
 
       services.nginx = lib.mkIf (kind == "frontend") {
         enable = true;
@@ -130,5 +135,9 @@ let
 in
 {
   frontend = role "frontend";
-  execution = role "execution";
+  execution =
+    assert executor == builder;
+    role "execution";
+  evaluator = role "evaluator";
+  builder = role "builder";
 }
