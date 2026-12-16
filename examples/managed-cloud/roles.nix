@@ -5,6 +5,7 @@
   route ? null,
   executor,
   builder ? executor,
+  retainDerivation ? true,
 }:
 let
   role =
@@ -25,6 +26,7 @@ let
           route
           executor
           builder
+          retainDerivation
           ;
       };
       inherit (bundle.profile.gateway) remote;

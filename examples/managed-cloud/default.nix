@@ -4,6 +4,7 @@
   route ? null,
   executor,
   builder ? executor,
+  retainDerivation ? true,
   bin ? "/run/current-system/sw/bin",
 }:
 let
@@ -120,7 +121,11 @@ let
       key = "greeting";
       originStore = "local";
       targetStore = "local";
-      derivationPath = builtins.unsafeDiscardOutputDependency greeting.drvPath;
+      derivationPath =
+        if retainDerivation then
+          builtins.unsafeDiscardOutputDependency greeting.drvPath
+        else
+          builtins.unsafeDiscardStringContext greeting.drvPath;
       outputName = "out";
       outputPath = builtins.unsafeDiscardStringContext greeting.outPath;
     }

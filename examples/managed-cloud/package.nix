@@ -4,6 +4,7 @@
   route ? null,
   executor,
   builder ? executor,
+  retainDerivation ? true,
 }:
 let
   profile = import ./. {
@@ -12,6 +13,7 @@ let
       route
       executor
       builder
+      retainDerivation
       ;
   };
   json = role: pkgs.writeText "hydra-cloud-${role}.json" (builtins.toJSON profile.${role});
