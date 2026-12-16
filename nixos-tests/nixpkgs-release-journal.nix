@@ -10,7 +10,7 @@ let
   pkgs = nixpkgs.legacyPackages.${system};
   pins = import ./nixpkgs-release-inputs.nix { inherit pkgs; };
   verifier = pkgs.lib.getExe leanPrograms.hydra-check-nixpkgs-release-journal;
-  server = pkgs.lib.getExe leanPrograms.hydra-check-evaluator-journal;
+  server = pkgs.lib.getExe leanPrograms.hydra-lean-evaluator;
   sqlite = "${pkgs.sqlite}/bin/sqlite3";
   port = 50055;
   cachePort = 50056;
@@ -78,7 +78,8 @@ in
     virtualisation.memorySize = 4096;
     virtualisation.writableStore = true;
     virtualisation.additionalPaths = [
-      # Seed build inputs only. Both releases currently use this toolchain.
+      # Seed hello inputs and the coreutils output shared by the two pins.
+      pkgs.coreutils
       pkgs.stdenv
       pkgs.bashNonInteractive
       pkgs.versionCheckHook
@@ -112,7 +113,7 @@ in
       substitute = false
     '';
     systemd.services.hydra-release-journal.serviceConfig = {
-      ExecStart = "${server} serve 0.0.0.0:${toString port} ${sqlite} ${database}";
+      ExecStart = "${server} ${runtime}/active.json 0.0.0.0:${toString port}";
       StateDirectory = stateDirectory;
       Type = "exec";
     };
@@ -134,7 +135,6 @@ in
 
     start_all()
     endpoint = "${nodes.evaluator.networking.primaryIPAddress}:${toString port}"
-    verifier = "${verifier}"
     iets = "${pkgs.lib.getExe iets}"
     nix_eval_jobs = "${nix-eval-jobs}/bin/nix-eval-jobs"
     rpc = "hydra-release-journal.service"
@@ -155,10 +155,24 @@ in
         *probe_timeout, "${pkgs.nix}/bin/nix-store", "--store", "daemon", "--check-validity", "--", "${pins.earlier.source}",
     ]), timeout=rpc_timeout)
 
+    evaluator.succeed("mkdir -p /var/lib/${stateDirectory} ${runtime}")
+    config = {"sqlite": "${sqlite}", "journal": "${database}", "iets": iets, "profiles": []}
+
+    def write_config(name, data):
+        path = "${runtime}/" + name
+        evaluator.succeed(shlex.join(["printf", "%s", json.dumps(data)]) + " > " + path)
+        return path
+
+    authority = evaluator.succeed(shlex.join([
+        "${server}", "--provision-journal", write_config("new.json", config),
+    ]), timeout=rpc_timeout).strip()
+    write_config("active.json", dict(config, prelaunchAuthority=authority))
+    verifier = ["${verifier}", authority]
+
     def wait_for_journal():
         evaluator.wait_for_open_port(${toString port}, timeout=rpc_timeout)
         controller.wait_until_succeeds(shlex.join([
-            *probe_timeout, verifier, "ready", endpoint,
+            *probe_timeout, *verifier, "ready", endpoint,
         ]), timeout=rpc_timeout)
 
     def source_for(run):
@@ -184,6 +198,16 @@ in
         for rank, run in enumerate((earlier, later), start=1)
     }
 
+    # Freeze the two revision preferences and the joint receiver before capture.
+    family_store = "local?root=/var/lib/receiver-family"
+    policy = {
+        "producer": endpoint, "system": "${system}", "receiver": family_store,
+        "pins": [
+            {"invocation": run["invocation"], "binding": binding_for(run),
+             "rank": plans[run["invocation"]]["rank"]}
+            for run in (earlier, later)
+        ],
+    }
     offers = {}
 
     def offer_for(run):
@@ -191,7 +215,7 @@ in
 
     def observe(run):
         output = controller.succeed(shlex.join([
-            verifier, "verify", endpoint, run["invocation"], binding_for(run), offer_for(run),
+            *verifier, "verify", endpoint, run["invocation"], binding_for(run), offer_for(run),
         ]), timeout=rpc_timeout)
         receipt = json.loads(output)
         assert receipt["invocation"] == run["invocation"], receipt
@@ -252,7 +276,7 @@ in
             "${pkgs.coreutils}/bin/mkdir", "-p", run["roots"],
         ]), timeout=timeout)
         evaluator.succeed(shlex.join([
-            *evaluation_env, verifier, "capture", "${sqlite}", "${database}", iets,
+            *evaluation_env, *verifier, "capture", "${sqlite}", "${database}", iets,
             run["invocation"], binding_for(run), "--", *capture_args(run),
         ]), timeout=timeout)
         # Retain the original positions separately from the independent preview.
@@ -282,7 +306,7 @@ in
             (earlier_invocation, iets, capture_args(later), "release command mismatch"),
         ]:
             status, message = evaluator.execute(shlex.join([
-                *evaluation_env, verifier, "capture", "${sqlite}", unused, executable,
+                *evaluation_env, *verifier, "capture", "${sqlite}", unused, executable,
                 invocation, binding_for(earlier), "--", *args,
             ]) + " 2>&1", timeout=rpc_timeout)
             assert status != 0 and reason in message, message
@@ -307,19 +331,23 @@ in
             dict(earlier, roots=later["roots"]),
         ]:
             controller.succeed(shlex.join([
-                verifier, "reject-source", endpoint, earlier_invocation, binding_for(crossed),
+                *verifier, "reject-source", endpoint, earlier_invocation, binding_for(crossed),
             ]), timeout=rpc_timeout)
 
     with subtest("A fresh remote reader recovers both original bindings after service restart"):
         evaluator.succeed(f"systemctl restart {rpc}", timeout=rpc_timeout)
         wait_for_journal()
+        wrong = authority[:-1] + ("1" if authority[-1] == "0" else "0")
+        status, reason = controller.execute(shlex.join([verifier[0], wrong, "ready", endpoint]) + " 2>&1",
+                                             timeout=rpc_timeout)
+        assert status != 0 and "wrong evaluator authority" in reason, reason
         assert observe(earlier) == first
         assert observe(later) == second
 
     with subtest("Replay requires the independent preview even when the selected names agree"):
         offer = offers[earlier_invocation]
         jobs = offer["jobs"]
-        command = [verifier, "verify", endpoint, earlier_invocation, binding_for(earlier)]
+        command = [*verifier, "verify", endpoint, earlier_invocation, binding_for(earlier)]
         reversed_offer = dict(offer, jobs=jobs[::-1])
         replay = controller.succeed(shlex.join([*command, json.dumps(reversed_offer)]), timeout=rpc_timeout)
         assert json.loads(replay) == first
@@ -344,7 +372,7 @@ in
 
     with subtest("Later-first observation coalesces rechecks and preserves exact revision demand"):
         standing = [
-            verifier, "verify-standing", endpoint, earlier_invocation, binding_for(earlier), offer_for(earlier),
+            *verifier, "verify-standing", endpoint, earlier_invocation, binding_for(earlier), offer_for(earlier),
             later_invocation, binding_for(later),
         ]
         stale = dict(offers[earlier_invocation], binding=binding_for(later))
@@ -359,13 +387,13 @@ in
     cache = "${cache}"
     key = "${runtime}/release.key"
 
-    def closure(machine, store, output, *trust):
+    def closure(machine, store, output, *trust, extra=()):
         local = [nix, "--store", store, "--offline", *trust]
-        info = [*local, "path-info", "--recursive", "--json", "--json-format", "1", "--", output]
+        info = [*local, "path-info", "--recursive", "--json", "--json-format", "1", "--", output, *extra]
         paths = json.loads(machine.succeed(shlex.join(info), timeout=timeout))
-        assert output in paths and len(paths) > 1
+        assert output in paths and all(path in paths for path in extra) and len(paths) > 1
         policy = ["--sigs-needed", "1"] if trust else ["--no-trust"]
-        verify = [*local, "store", "verify", "--recursive", *policy, "--", output]
+        verify = [*local, "store", "verify", "--recursive", *policy, "--", output, *extra]
         machine.succeed(shlex.join(verify), timeout=timeout)
         return {path: (item["narHash"], item["narSize"], sorted(item["references"]))
                 for path, item in paths.items()}
@@ -378,7 +406,7 @@ in
 
     def verify_copy(run, evidence, *, reject=False):
         command = shlex.join([
-            verifier, "verify-copy", endpoint, run["invocation"], binding_for(run), offer_for(run),
+            *verifier, "verify-copy", endpoint, run["invocation"], binding_for(run), offer_for(run),
             json.dumps(plans[run["invocation"]]), json.dumps(evidence),
         ])
         if reject:
@@ -387,15 +415,32 @@ in
         else:
             controller.succeed(command, timeout=rpc_timeout)
 
-    def realize(run, rebuild):
+    def family_command(action):
+        return [*verifier, action, "${sqlite}", "${database}", json.dumps(policy),
+                json.dumps([offers[earlier_invocation], offers[later_invocation]])]
+
+    with subtest("Register four selected intents against the reopened triggers and protected journal"):
+        assignments = json.loads(evaluator.succeed(shlex.join(family_command("enroll")), timeout=timeout))
+        assert [(a["name"], a["request"], a["generation"]) for a in assignments] == [
+            ([name, "${system}"], i + 1, 0)
+            for i, name in enumerate(["hello", "coreutils", "hello", "coreutils"])
+        ]
+
+    successes = {}
+
+    def realize(run, rebuild, package="hello"):
         receipt = observe(run)
-        plan = plans[run["invocation"]]
-        ((ordinal, job),) = [(i, row) for i, row in enumerate(receipt["jobs"]) if row["name"] == plan["name"]]
+        name = [package, "${system}"]
+        (assigned,) = [a for a in assignments if a["name"] == name
+                       and a["built"]["binding"] == binding_for(run)]
+        ((ordinal, job),) = [(i, row) for i, row in enumerate(receipt["jobs"]) if row["name"] == name]
         drv = job["drvPath"]
         output = job["outputs"]["out"]
+        assert assigned["built"] == {"binding": binding_for(run), "retry": 0, "ordinal": ordinal,
+                                     "drvPath": drv, "artifact": output}
         # Independently select the release attribute without either stream parser.
         oracle = """
-          { manifest }:
+          { manifest, package }:
           let
             pin = builtins.fromJSON manifest;
             release = import pin.release {
@@ -407,20 +452,24 @@ in
                 outPath = builtins.storePath pin.nixpkgs;
               };
             };
-            hello = builtins.getAttr pin.system release.hello;
-          in [ hello.drvPath hello.out.outPath ]
+            job = builtins.getAttr pin.system (builtins.getAttr package release);
+          in [ job.drvPath job.out.outPath ]
         """
         stock = ["${pkgs.nix}/bin/nix-instantiate", "--eval", "--json", "--strict", "--expr", oracle,
-                 "--argstr", "manifest", source_for(run)]
+                 "--argstr", "manifest", source_for(run), "--argstr", "package", package]
         assert json.loads(evaluator.succeed(shlex.join(stock), timeout=timeout)) == [drv, output]
-        assert invalid_derivations([output]) == (set() if rebuild else {output})
+        if package == "hello":
+            assert invalid_derivations([output]) == (set() if rebuild else {output})
         command = [nix, "--store", "daemon", "--offline", "build", "--no-link", "--json", "--no-substitute"]
         if rebuild:
             command.append("--rebuild")
         (built,) = json.loads(evaluator.succeed(shlex.join([*command, "--", drv + "^out"]), timeout=timeout))
-        assert built["drvPath"] == drv and built["outputs"] == {"out": output}, built
+        assert built["drvPath"] == drv and built["outputs"]["out"] == output, built
+        if package == "hello":
+            assert built["outputs"] == {"out": output}, built
         proof = {"binding": binding_for(run), "retry": 0, "ordinal": ordinal,
                  "drvPath": built["drvPath"], "artifact": built["outputs"]["out"]}
+        successes[assigned["request"]] = dict(assigned, built=proof)
         return output, closure(evaluator, "daemon", output), proof
 
     def transfer(run, output, expected, proof):
@@ -481,5 +530,50 @@ in
                        for ref in row["references"] if ref != root)
         short = [row for row in received if row["path"] != missing]
         verify_copy(later, {**second_copy, "origin": short, "received": short}, reject=True)
+
+    with subtest("Rank the two families at a single signed receiver after cache shutdown"):
+        tools = realize(earlier, False, "coreutils")
+        assert realize(later, False, "coreutils")[:2] == tools[:2]
+        roots = [original[0], tools[0]]
+        assert roots[0] != roots[1]
+        expected = closure(evaluator, "daemon", roots[0], extra=roots[1:])
+        assert expected == {**original[1], **tools[1]}
+        origin = source + "/family"
+        evaluator.succeed(shlex.join([nix, "copy", "--from", "daemon", "--to",
+                                      f"file://{cache}/family?secret-key={key}", "--", *roots]), timeout=timeout)
+        evaluator.succeed("systemctl start hydra-release-cache")
+        controller.wait_until_succeeds(shlex.join([
+            "${pkgs.curl}/bin/curl", "-fsS", "--max-time", "5", origin + "/nix-cache-info",
+        ]), timeout=rpc_timeout)
+        assert not controller.succeed(shlex.join([nix, "--store", family_store, "path-info", "--all"])).strip()
+        trust = ["--option", "trusted-public-keys", public]
+        controller.succeed(shlex.join([nix, *trust, "copy", "--from", origin, "--to", family_store, "--", *roots]),
+                           timeout=timeout)
+        evaluator.succeed("systemctl stop hydra-release-cache")
+        # The driver excludes other writers and GC. Check that the directory
+        # and database still identify the same files across observation and use.
+        def identity():
+            return controller.succeed("stat -Lc '%d:%i' /var/lib/receiver-family{,/nix/var/nix/db/db.sqlite}")
+
+        before_read = identity()
+        actual = closure(controller, family_store, roots[0], *trust, extra=roots[1:])
+        assert actual == expected
+        builds = [successes[i] for i in range(1, 5)]
+        evidence = {"builds": builds, "receiver": family_store, "epoch": 1,
+                    "origin": objects(expected), "received": objects(actual)}
+
+        def release(data):
+            return shlex.join([*family_command("release"), json.dumps(data, separators=(",", ":"))])
+
+        winning = json.loads(evaluator.succeed(release(evidence), timeout=timeout))
+        assert winning == builds[2:], winning
+        print("Winning release", [(a["name"], a["request"], a["built"]["ordinal"]) for a in winning])
+        for changed, reason in [
+            (dict(evidence, builds=builds[:3] + [builds[1]]), "build is not the original assigned result"),
+            (dict(evidence, received=second_copy["received"]), "joint closure mismatch"),
+        ]:
+            status, message = evaluator.execute(release(changed) + " 2>&1", timeout=timeout)
+            assert status != 0 and reason in message, message
+        assert identity() == before_read
   '';
 }
