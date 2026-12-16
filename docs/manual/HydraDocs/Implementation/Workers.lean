@@ -151,6 +151,7 @@ import HydraElasticity.WarmPool.Pressure
 import HydraElasticityLaws.WarmPool.Pressure.Verified
 import HydraElasticityPostgres.WarmPool
 import HydraElasticityPostgres.Managed
+import HydraElasticityPostgres.Managed.Intake
 import HydraElasticityPostgres.Managed.Worker
 import HydraWorkerRecovery.Recovery.Admission
 import HydraElasticitySQLite.WarmPool
@@ -1948,6 +1949,24 @@ The native branch of `ManagedWarmWorkerService.lean` starts with an enrolled req
 The `highs` fixture repeats this case in another database. A closed endpoint, a crossed reply identifier and a request one byte over budget leave the fresh request unreserved with both cursors unchanged. At the exact byte limit, the packaged HiGHS adviser reports one selection. The same held assignment, completion and replay checks apply.
 
 At `e3ca8d8c` on x86-64 Linux, the packaged PostgreSQL scheduler passed `managed-warm-worker-service` with PostgreSQL 17.12. The check exercised `schedule-managed-warm CONFIG --once` and the existing-grant visitor. It used simulated Nix and manager commands.
+:::
+
+:::theorem "managed-warm-intake-projection" (parent := "warm-pool-implementation") (uses := "managed-warm-registration-pass") (lean := "Hydra.Controller.WarmPool.Postgres.Managed.Intake.attach, Hydra.Controller.WarmPool.Postgres.Managed.Intake.preserves")
+A successful controlled admission attachment returns the original store with only the grant method replaced. The receipt reader, held inventory, settlement and capacity observation still come from the first opening. The second opening uses the same fleet configuration and claimant.
+:::
+
+:::proof "managed-warm-intake-projection"
+Decompose the successful IO binds for the original opening, comparison capture and second opening. Reduce the returned record update. The proof identifies the selected operations. Transaction isolation and enforcement of the comparison by PostgreSQL remain adapter obligations.
+:::
+
+:::definition "managed-warm-intake" (parent := "warm-pool-implementation") (uses := "managed-warm-intake-projection, managed-warm-scheduler-command, postgres-warm-supervisor") (lean := "Hydra.Controller.WarmPool.Postgres.Managed.Intake.provision, Hydra.Controller.WarmPool.Postgres.Managed.Intake.Policy, Hydra.Controller.WarmPool.Postgres.Managed.Intake.Owner, Hydra.Controller.WarmPool.Postgres.Managed.Intake.acquire")
+Provision a fresh managed history with `Managed.Intake.provision` and set `controlledIntake` to true in the registration scheduler. Existing histories retain the original mode. The controlled fleet starts suspended. The scaler acquires one epoch for launch gates and intake. After verifying the route and admitting the actor, publish that actor against the current intake revision. Publishing absence suspends new assignments. Each publication advances the revision. Changing the actor at the launch gate suspends intake and advances the revision as well. Acquiring a new epoch preserves the published policy and invalidates earlier comparisons.
+
+The admission pass captures the native history, epoch, claimant, revision and actor before planning. A trigger checks the transaction-local comparison when a new winning grant would enter the ledger. An unstamped writer cannot create a winning assignment. The pool lock precedes the decision statement at `READ COMMITTED`. A committed grant can precede suspension even when its reply is lost. Exact retries recover existing receipts without inserting another grant. A later pass can reauthorize a still-pending proposal after intake resumes. Trust the schema owner, the transaction client and the original named enrollment checks. The comparison does not authenticate a SQL client.
+
+Keep the original directory route and launch gate available and separately run `hydra-scheduler-postgres visit-managed-warm CONFIG --once` until existing holds settle. An admission error can prevent the combined command from visiting them. A previously granted assignment can still start. Before physical withdrawal, establish whole-attempt closure, settle each charge and check the guarded idle close. This interface neither stops a unit nor guarantees exclusive custody of the physical worker.
+
+The `managed-intake` case in `WarmLedgerPostgres.lean` orders suspension and grant both ways, hides commit replies and challenges stale submissions after same-actor resumption and owner replacement. The controlled case in `ManagedWarmWorkerService.lean` suspends during an instrumented build, rejects a direct grant with spare capacity, visits the original claim and checks its receipt, exact local join and release before replacement. Its manager and Nix commands are fixtures.
 :::
 
 :::definition "managed-warm-scheduler-polling" (parent := "warm-pool-implementation") (uses := "managed-warm-scheduler-command")

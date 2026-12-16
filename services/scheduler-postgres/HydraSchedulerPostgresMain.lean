@@ -6,6 +6,7 @@ import HydraCompletionPostgres.ResourceReserved
 import HydraDirectoryNamed.ExecutorDirectory
 import HydraDirectoryPostgres.ExecutorDirectory
 import HydraElasticityPostgres.Managed
+import HydraElasticityPostgres.Managed.Intake
 import HydraNixExecution.LaunchScope
 import HydraNixExecution.NativeResult
 import HydraPlacement.Snapshot
@@ -156,6 +157,7 @@ private structure AdmissionFields where
   realizationOrigin : String
   worker : String
   admissionBatch : Nat
+  controlledIntake : Option Bool := none
   remotePlanner : Option Hydra.Scheduler.RemotePlanner := none
   deriving FromJson
 
@@ -226,6 +228,8 @@ private def runWarm (c : WarmConfig) (psql nixStore : System.FilePath)
   let target : DurableQueue.PostgresAdmission.ManagedWarm.Target := {
     worker := config.worker, claimant := owner.claimant, supports := owner.supports, available
     attach guarded := do
+      if config.controlledIntake.getD false then
+        return ← WarmPool.Postgres.Managed.Intake.attach guarded fleet r.claimant
       let pool ← WarmPool.Postgres.Managed.reopen guarded fleet r.claimant
       return (pool.store, pool.capacity) }
   let .stopped ← DurableQueue.PostgresAdmission.ManagedWarm.runOnce source tx roster target

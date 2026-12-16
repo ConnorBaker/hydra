@@ -17,6 +17,10 @@ name = "hydra-lib-elasticity"
 path = "../../core"
 
 [[require]]
+name = "hydra-lib-foundation"
+path = "../../../foundation"
+
+[[require]]
 name = "hydra-lib-sql"
 path = "../../../sql/core"
 

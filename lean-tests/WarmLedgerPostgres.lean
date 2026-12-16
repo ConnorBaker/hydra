@@ -1,5 +1,6 @@
 import HydraSql.Batch
 import HydraElasticityPostgres.Managed
+import HydraElasticityPostgres.Managed.Intake
 import HydraElasticityPostgres.Managed.Worker
 import HydraElasticityPostgres.WarmPool
 import HydraCompletionApi.ResourceReservation.Json
@@ -242,6 +243,92 @@ private def transactionGuard (op : IO α) : IO Unit := do
   unless e.toString.contains "slot settlement requires exact launch closure" do throw e
 
 private def occurrence : Hydra.Agent.Recovery.ExecutionIdentity := ⟨"boundary", "1"⟩
+
+-- Lock both writers in each order. Neither a queue observation nor the
+-- loss of a commit response can decide whether admission took effect.
+def managedIntake (tx : Transaction) : IO Unit := do
+  let c ← Managed.Intake.provision tx (config "")
+  reject (Managed.Intake.provision tx (config "")) "adopted an existing installation"
+  let raw ← Managed.reopen tx c 19
+  let actor ← IO.ofExcept (WorkerInstance.parse "host-A")
+  let wrong ← IO.ofExcept (WorkerInstance.parse "other")
+  let pause ← IO.mkRef false
+  let lose ← IO.mkRef false
+  let writer : Transaction := fun sql ro => do
+    let answer ← pauseWriter tx pause sql ro
+    if ← lose.get then throw (IO.userError "lost committed intake reply")
+    return answer
+  let owner ← Managed.Intake.acquire writer c
+  let publish := owner.publish 19
+  let read := owner.read 19
+  check ((← read) == ⟨0, none⟩ && !(← publish 0 (some actor))) "enabled a closed gate"
+  owner.ledger.reopen 19 actor
+  check ((← read) == ⟨1, none⟩ && !(← publish 1 (some wrong))) "enabled the wrong actor"
+  check (← publish 1 (some actor)) "failed to enable admission"
+  let descriptor ← IO.ofExcept (ResourceReservation.Binding.encode ⟨"work", #[⟨"cpu", 1⟩]⟩)
+  let request : GrantRecovery.Request UInt64 String := ⟨19, none, descriptor⟩
+  let second : Key := ⟨42, 0⟩
+  raw.store.reserve key
+  raw.store.reserve second
+  let refused := fun (attempt : IO Hydra.ReservedGrant.Result) => do
+    let .error cause ← attempt.toBaseIO | throw (IO.userError "unguarded grant succeeded")
+    check (cause.toString.contains "missing or stale warm intake comparison") cause.toString
+  refused (raw.store.grant second 1 request)
+  let (first, _) ← Managed.Intake.attach writer c 19
+  -- Grant first. Lose the response after COMMIT while suspension waits.
+  pause.set true
+  lose.set true
+  let grant ← IO.asTask (prio := .dedicated) (first.grant key 1 request)
+  waitWriter tx "slot_grants"
+  -- pauseWriter has already appended the barrier. The other transaction
+  -- must run on an independent connection without inheriting its fault.
+  pause.set false
+  let .error lost ← (publish 2 none).toBaseIO | throw (IO.userError "expected lost suspension reply")
+  check (lost.toString.contains "lost committed intake reply") lost.toString
+  let .error missing ← IO.wait grant | throw (IO.userError "expected lost grant reply")
+  check (missing.toString.contains "lost committed intake reply") missing.toString
+  lose.set false
+  check ((← read) == ⟨3, none⟩ && !(← publish 2 (some actor))) "stale revision after lost reply"
+  demand owner.ledger true (some actor) 1
+  check (!(← owner.ledger.closeIdle 19 1)) "closed a charged gate"
+  let (suspended, capacity) ← Managed.Intake.attach tx c 19
+  let .grant (.recorded (.granted 0)) ← suspended.grant key 1 request
+    | throw (IO.userError "could not replay the exact original receipt")
+  check ((← capacity).contains ⟨"cpu", 2, 1⟩ &&
+    (← suspended.held) == #[(key, 0)]) "missing spare capacity or changed charge"
+  refused (first.grant second 1 request)
+  refused (suspended.grant second 1 request)
+  refused (first.grant key 2 {request with expected := some 0})
+  check (← publish 3 (some actor)) "failed to resume the same actor"
+  refused (first.grant second 1 request)
+  refused (suspended.grant second 1 request)
+  -- Suspension first. The old grant waits on the same pool row and must
+  -- see the committed suspension after waking up.
+  let (before, _) ← Managed.Intake.attach tx c 19
+  pause.set true
+  let suspend ← IO.asTask (prio := .dedicated) (publish 4 none)
+  waitWriter tx "warm_intake"
+  refused (before.grant second 1 request)
+  check (← IO.ofExcept (← IO.wait suspend)) "suspension lost the comparison"
+  pause.set false
+  check ((← read) == ⟨5, none⟩ && (← raw.store.lookupGrantReceipt second 1 request).isNone &&
+    (← raw.store.held) == #[(key, 0)]) "waiting grant changed the original charge"
+  check (← publish 5 (some actor)) "failed to reactivate"
+  let (delayed, _) ← Managed.Intake.attach tx c 19
+  let successor ← Managed.Intake.acquire tx c
+  reject (publish 6 none) "superseded owner suspended the current worker"
+  refused (delayed.grant second 1 request)
+  check ((← successor.read 19) == ⟨6, some actor⟩) "lost intake policy across owner handoff"
+  let (fresh, _) ← Managed.Intake.attach tx c 19
+  let .grant (.recorded (.granted 0)) ← fresh.grant second 1 request
+    | throw (IO.userError "replacement failed to recover the pending call")
+  demand successor.ledger true (some actor) 2
+  let d : GrantRecovery.Dispatch UInt64 UInt64 String := ⟨1, 19, 0, descriptor⟩
+  for id in [key, second] do
+    check ((← raw.journal.retire id d) == .unused && (← raw.store.release id 0) &&
+      !(← raw.store.release id 0)) "lost or duplicated unused settlement"
+  check (← successor.ledger.closeIdle 19 2) "could not close settled gate"
+  check ((← successor.read 19) == ⟨7, none⟩) "gate closure retained the previous authorization"
 
 def managedSeed (tx generic : Transaction) (file : System.FilePath) : IO Unit := do
   let base := config ""
@@ -621,6 +708,7 @@ def managedSupervisor (tx : Transaction) (directory : System.FilePath) : IO Unit
 end WarmTest
 
 def main : List String → IO Unit
+  | ["managed-intake", psql] => WarmTest.managedIntake (transactionOn {cmd := psql})
   | ["managed-seed", psql, path, peer] => WarmTest.managedSeed (transactionOn {cmd := psql})
       (transactionOn {cmd := psql, args := #["-d", peer]}) path
   | ["managed-recover", psql, path] => WarmTest.managedRecover (transactionOn {cmd := psql}) path

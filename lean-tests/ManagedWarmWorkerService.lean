@@ -1,4 +1,5 @@
 import HydraDirectoryPostgres.ExecutorDirectory
+import HydraElasticityPostgres.Managed.Intake
 import HydraElasticityPostgres.Managed.Worker
 import HydraNixExecution.NativeResult
 import HydraNixExecution.NixExecutionBoundary.SystemdUnit
@@ -390,16 +391,20 @@ private def withHighs (program : System.FilePath) (run : Json → IO Unit) : IO 
     s!"no HiGHS selection for the initial managed batch: {log}"
 
 private def exercise (psql service profile directory : System.FilePath)
-    (scheduler highs : Option System.FilePath := none) : IO Unit := do
+    (scheduler highs : Option System.FilePath := none) (controlled : Bool := false) : IO Unit := do
   IO.FS.createDirAll directory
   let dir := directory / "execution"
   let boundary ← Boundary.openNew dir
   let postgres : Hydra.Sql.Postgres.ServiceTarget := ⟨"fixture", profile⟩
   let tx := (postgres.connection psql).transaction
-  let fleet ← Managed.provision tx ⟨"", String.ofList (List.replicate 64 'c'), "warm",
+  let provision := if controlled then Managed.Intake.provision else Managed.provision
+  let fleet ← provision tx ⟨"", String.ofList (List.replicate 64 'c'), "warm",
     #[⟨"cpu", 2⟩], String.ofList (List.replicate 64 'a'), #[19, 20]⟩
   let pool ← Managed.reopen tx fleet 19
-  let scaler ← Managed.openLedger tx fleet
+  let intake ← if controlled then some <$> Managed.Intake.acquire tx fleet else pure none
+  let scaler ← match intake with
+    | some owner => pure owner.ledger
+    | none => Managed.openLedger tx fleet
   let route := fleet.route 19
   let stale ← IO.ofExcept (WorkerInstance.parse "obsolete-host-start")
   let actor ← IO.ofExcept (WorkerInstance.parse "initial-host-start")
@@ -427,6 +432,7 @@ private def exercise (psql service profile directory : System.FilePath)
     let config := directory / "scheduler.json"
     let command := if source.isSome then "schedule-managed-warm" else "visit-managed-warm"
     let fields := schedulerConfig postgres fleet port source
+    let fields := if controlled && source.isSome then fields.setObjVal! "controlledIntake" true else fields
     let fields := if let some p := planner then fields.setObjVal! "remotePlanner" p else fields
     IO.FS.writeFile config fields.compress
     let result ← IO.Process.output {
@@ -445,6 +451,8 @@ private def exercise (psql service profile directory : System.FilePath)
     Controller.ExecutorDirectory.Postgres.provision tx id
     register 0 actor
   scaler.reopen 19 actor
+  if let some owner := intake then
+    require (← owner.publish 19 (← owner.read 19).revision (some actor)) "could not enable intake"
   withWorker (startArgs service file directory stale) do
     ready
     if let some o := origin then
@@ -502,6 +510,23 @@ private def exercise (psql service profile directory : System.FilePath)
       require ((← call .bind) == .binding .bound) "current worker did not bind"
       require ((← call .start) == .start .started) "current worker did not claim and start"
     await entered.pathExists "detached entry did not reach the instrumented build"
+    if let some owner := intake then
+      let prior ← owner.read 19
+      require (prior.actor == some actor && (← owner.publish 19 prior.revision none))
+        "did not suspend the admitted worker"
+      let held ← scaler.observe 19
+      require (held == ⟨true, some actor, 1⟩ && !(← scaler.closeIdle 19 1))
+        "suspension lost the charged worker or allowed closure"
+      -- The ongoing visitor has no need to acquire a new admission ticket.
+      let (blocked, capacity) ← Managed.Intake.attach tx fleet 19
+      let next : Key := ⟨handle.key.request + 1, 1⟩
+      blocked.reserve next
+      let request : GrantRecovery.Request UInt64 String := ⟨19, none, handle.dispatch.descriptor⟩
+      let .error denied ← (blocked.grant next 4 request).toBaseIO
+        | throw (IO.userError "suspended worker accepted a new comparison")
+      require (denied.toString.contains "missing or stale warm intake comparison" &&
+        (← blocked.lookupGrantReceipt next 4 request).isNone && (← capacity) == #[⟨"cpu", 2, 1⟩])
+        "fresh proposal failed for the wrong reason or consumed capacity"
     if scheduler.isSome then visit true "1 active, 0 evidenced"
     let some permission ← journal.read handle.key handle.dispatch
       | throw (IO.userError "started without a protected occurrence")
@@ -516,13 +541,16 @@ private def exercise (psql service profile directory : System.FilePath)
     require (receipt.result.narHash == "sha256-warm-fixture") "retained fixture evidence changed"
     IO.FS.writeBinFile (directory / "original-receipt") bytes
 
+  if let some owner := intake then
+    require ((← owner.read 19).actor.isNone && (← scaler.closeIdle 19 1))
+      "joined occurrence did not close under suspended intake"
   scaler.reopen 19 successor
   withWorker (startArgs service file directory successor) do
     ready
     replay pool handle call echo (← IO.FS.readBinFile (directory / "original-receipt"))
   require (((← IO.FS.readFile entered).splitOn "\n").length == 2)
     "the instrumented build ran more than once"
-  if scheduler.isSome then
+  if scheduler.isSome && !controlled then
     -- A successful receipt and a hold survive takeover. Neither permits
     -- sending the old dispatch, even with identical launch bytes.
     let prior ← proposal pool ⟨handle.key.request + 1, 1⟩ echo
@@ -728,6 +756,8 @@ private def stock (file : System.FilePath) : IO Unit := do
 
 def main : List String → IO Unit
   | ["stock", file] => stock file
+  | ["controlled", psql, service, profile, directory, scheduler] =>
+    exercise psql service profile directory (some scheduler) none true
   | ["poll", psql, service, profile, directory, scheduler] => polling psql service profile directory scheduler
   | ["highs", psql, service, profile, directory, scheduler, highs] =>
     exercise psql service profile directory (some scheduler) (some highs)

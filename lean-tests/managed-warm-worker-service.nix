@@ -173,6 +173,13 @@ pkgs.runCommand "hydra-managed-warm-worker-service" { } ''
     done
     exit 1
   fi
+  ${postgres}/bin/createdb controlled
+  printf '[fixture]\nhost=%s\nport=%s\nuser=%s\ndbname=controlled\n' \
+    "$PGHOST" "$PGPORT" "$PGUSER" > "$TMPDIR/controlled.conf"
+  PATH=${pkgs.gzip}/bin ${timeout} --kill-after=5s 90s \
+    ${lean} -DwarningAsError=true --run ${./ManagedWarmWorkerService.lean} controlled \
+      ${postgres}/bin/psql ${pkgs.lib.getExe worker} "$TMPDIR/controlled.conf" "$TMPDIR/controlled" \
+      ${pkgs.lib.getExe scheduler}
   ${postgres}/bin/createdb planned
   printf '[fixture]\nhost=%s\nport=%s\nuser=%s\ndbname=planned\n' \
     "$PGHOST" "$PGPORT" "$PGUSER" > "$TMPDIR/planned.conf"

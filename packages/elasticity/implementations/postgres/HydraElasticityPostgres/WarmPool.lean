@@ -168,8 +168,8 @@ private def decode (value : String) : IO Demand := do
   let admitted ← decodeInstance uid
   return ⟨charge == "true", admitted, generation⟩
 
-private def enroll (tx : Transaction) (c : Config) (b : Binding)
-    (activationGuard : UInt64 → Agent.WorkerInstance → String := fun _ _ => "") : IO Ledger := do
+private def enrollWithEpoch (tx : Transaction) (c : Config) (b : Binding)
+    (activationGuard : UInt64 → Agent.WorkerInstance → String := fun _ _ => "") : IO (Nat × Ledger) := do
   let read := "SELECT epoch FROM hydra_resource_reserved.warm_fleet"
   let some prior := (← tx (guardFleet b none ++ read) false).toNat?
     | throw (IO.userError "missing warm scaler epoch")
@@ -181,7 +181,7 @@ private def enroll (tx : Transaction) (c : Config) (b : Binding)
     tx (guardFleet b (some (prior + 1)) ++ sql) false
   let generation := s!"(SELECT count(*) {assignments} AND g.claimant = w.claimant)"
   let charged := held "w.claimant"
-  return {
+  return (prior + 1, {
     observe := fun who => do
       decode (← run who s!"
         SELECT {charged}::text || ':' || {instanceBytes} || ':' || {generation}
@@ -202,7 +202,11 @@ private def enroll (tx : Transaction) (c : Config) (b : Binding)
         SET instance = decode('{Sql.encodeBlob worker.text.toUTF8}', 'hex')
         WHERE claimant = {who}{activationGuard who worker} RETURNING 1"
       unless result == "1" do throw (IO.userError "unconfirmed warm gate activation")
-  }
+  })
+
+private def enroll (tx : Transaction) (c : Config) (b : Binding)
+    (activationGuard : UInt64 → Agent.WorkerInstance → String := fun _ _ => "") : IO Ledger :=
+  Prod.snd <$> enrollWithEpoch tx c b activationGuard
 
 /-- Acquire the next epoch without resetting any admitted instance.
 An enrollment delayed past another successful acquisition fails. -/

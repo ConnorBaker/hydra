@@ -30,10 +30,7 @@ open Hydra.Agent.Recovery
 open Hydra.Agent.RecoveryPostgres
 open Hydra.Sql.Postgres (Transaction)
 
-/-- Create the named history and initially closed gates together. Supply
-an empty native history and retain the newly returned UUID independently.
-Never upgrade or repair an existing namespace by provisioning. -/
-public def provision (tx : Transaction) (c : Config) : IO Config := do
+private def provisionWith (tx : Transaction) (c : Config) (extra : String) : IO Config := do
   unless c.history.isEmpty do throw (IO.userError "expected an unprovisioned warm pool")
   let limits ← ordered c.pool c.limits
   let b ← fleet c
@@ -47,9 +44,15 @@ public def provision (tx : Transaction) (c : Config) : IO Config := do
     ALTER TABLE hydra_resource_reserved.launches ADD COLUMN instance bytea
       CHECK (octet_length(instance) BETWEEN 1 AND 128),
       ADD CHECK ((instance IS NULL) = (state = 'retired-unused'));
-    {install b}"
+    {install b}{extra}"
   let id ← configure tx (bytes (poolBinding c.pool limits .managedWarm)) (some ddl)
   return {c with history := id}
+
+/-- Create the named history and initially closed gates together. Supply
+an empty native history and retain the newly returned UUID independently.
+Never upgrade or repair an existing namespace by provisioning. -/
+public def provision (tx : Transaction) (c : Config) : IO Config :=
+  provisionWith tx c ""
 
 -- Compare all retained foreign occurrences, including older instances
 -- behind the current gate. The enclosing activation takes the fleet lock.
