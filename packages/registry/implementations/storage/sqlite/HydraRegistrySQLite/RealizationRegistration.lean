@@ -63,7 +63,10 @@ private def decodeRequest (digits : String) : IO UInt64 := do
     return UInt64.ofNatLT decoded.toNat fits.2
   throw (IO.userError "request ID out of range from SQLite")
 
-private def ensure (executable database : System.FilePath) (intent : SelectedIntent) :
+-- A trusted adapter may assert the source under the write lock before
+-- either allocation or replay. The shell reads separate lines with -bail.
+private def ensure (executable database : System.FilePath) (guardSql : String)
+    (intent : SelectedIntent) :
     IO Hydra.Realization.Registration.Result := do
   let attempt := intent.origin.attempt
   let name := encodeName intent.origin.name
@@ -71,6 +74,7 @@ private def ensure (executable database : System.FilePath) (intent : SelectedInt
   let evidence := encodeHex intent.evidence
   let sql := s!"
     BEGIN IMMEDIATE;
+    {guardSql}
     INSERT INTO hydra_realization_intents
       (request_id, invocation, attempt_number, job_name, selection, ordinal, evidence)
     SELECT next_request, '{attempt.invocation}', '{attempt.number}',
@@ -181,7 +185,7 @@ public def openRegistration (executable database : System.FilePath)
   unless (← query executable database sql (create := true)) == "delete\nready" do
     throw (IO.userError "SQLite realization registry journal mode or request-ID interval changed")
   return {
-    ensure := ensure executable database
+    ensure := ensure executable database ""
     observe := readRows executable database " ORDER BY request_id;"
   }
 

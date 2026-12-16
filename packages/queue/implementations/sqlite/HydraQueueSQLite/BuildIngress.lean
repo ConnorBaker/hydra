@@ -24,7 +24,7 @@ private def submit (db : Backend) (approved : Array (Build × ByteArray)) (id : 
     (build : Build) : IO Result := do
   if let some (saved, key, _) ← lookup db id then return replay saved build key
   let some (_, bytes) := approved.find? (·.1 == build) | return .rejected
-  match ← SQLiteRealizationRegistration.ensure db.sqlite db.queue.registrations
+  match ← SQLiteRealizationRegistration.ensure db.sqlite db.queue.registrations (sourceGuard db)
       ⟨⟨⟨0, 0⟩, name id, ""⟩, 0, bytes⟩ with
   | .registered key => return .registered key
   | .exhausted => return .exhausted
@@ -40,21 +40,24 @@ public def openService (json : Json) : IO (Scope × Service) := do
   let some limits := queue.resourceLimits | throw invalid
   let some sqlite ← queue.sqlite.elim (do return (← IO.getEnv "HYDRA_SCHEDULER_SQLITE").map System.FilePath.mk)
       (pure ∘ some) | throw (IO.userError "configure an absolute SQLite executable")
-  let queue := { queue with sqlite := some sqlite }
   let scope : Scope := ⟨← IO.ofExcept (json.getObjValAs? String "authority"),
     ← IO.ofExcept (json.getObjValAs? String "history"), ← IO.ofExcept (json.getObjValAs? String "scope")⟩
   let targets ← IO.ofExcept (json.getObjValAs? (Array Json) "targets" >>= (·.mapM (readTarget limits)))
   let builds := targets.toList.map Prod.fst
   unless validText scope.authority && builds.eraseDups.length == builds.length &&
       (← IO.ofExcept json.getObj?).size == 5 do throw (IO.userError "invalid build ingress configuration")
-  let pins ← DurableQueue.Pins.read queue
+  let (pins, expected, observed) ← DurableQueue.Pins.readBound sqlite queue.registrations queue.ledger queue.pool limits
   unless pins.history == scope.history && pins.scope == scope.scope do throw invalid
-  DurableQueue.SQLiteIdentity.pin sqlite queue.registrations scope.scope
-  discard <| SQLiteRealizationRegistration.openRegistration sqlite queue.registrations
-    DurableQueue.firstRealization DurableQueue.lastRealization
-  let source ← Sql.readOnlySQLite sqlite queue.registrations DurableQueue.Pins.source
-  unless source.endsWith (":" ++ scope.scope) do throw invalid
-  let db : Backend := ⟨sqlite, ⟨queue.registrations, queue.ledger, queue.pool⟩, source, limits, scope⟩
+  -- The scheduler owns provisioning. Check its existing range and journal
+  -- in the pin transaction. A concurrent opener may have installed this pin.
+  let first := SQLiteRealizationRegistration.encodeRequest DurableQueue.firstRealization
+  let last := SQLiteRealizationRegistration.encodeRequest DurableQueue.lastRealization
+  DurableQueue.SQLiteIdentity.pinWhen sqlite queue.registrations scope.scope s!"
+    ({sourceMatches observed} OR {sourceMatches expected})
+    AND (SELECT journal_mode FROM pragma_journal_mode) = 'delete'
+    AND EXISTS (SELECT 1 FROM hydra_realization_range
+      WHERE singleton = 1 AND first_request = {first} AND last_request = {last})"
+  let db : Backend := ⟨sqlite, ⟨queue.registrations, queue.ledger, queue.pool⟩, expected, limits, scope⟩
   return (scope, ⟨submit db targets, observe db⟩)
 
 end Hydra.Controller.BuildIngress.SQLite

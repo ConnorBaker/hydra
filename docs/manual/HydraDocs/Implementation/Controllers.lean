@@ -1481,6 +1481,8 @@ Independent ledgers can agree on the key, operation, claimant and assignment whi
 
 :::theorem "build-ingress-transport-refinement" (parent := "build-ingress-adapter") (uses := "build-ingress-receipt-recovery, build-ingress-native-invocation, build-ingress-local-representation, build-ingress-served, build-ingress-default-gzip, build-ingress-refusals, build-ingress-confirmation, build-ingress-observe-after-submit, build-ingress-observed-grant, build-ingress-successful-dispatch, selection-registration-interface") (tags := "open-obligation")
 *Open obligation.* Establish which invocation supplied each received response and keep the index lookup, registration transaction and any second lookup on one protected history. Show that the decision and indexed receipt reads reflect one reachable grant ledger. Account for cuts, replacement, allocation and the policy authorizing each registration. Delivery and eventual admission require separate evidence.
+
+The SQLite adapter checks the configured evaluation and realization identities and the worker pin inside each registration read and write transaction. Startup checks the accepted pin, journal mode and allocator bounds before setting the worker pin. Copies that retain all identities require protection against competing writers.
 :::
 
 ## Bounded reconciliation

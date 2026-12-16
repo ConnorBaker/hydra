@@ -50,9 +50,7 @@ private theorem selected (configured : SQLite.openService config u = .ok (scope,
   obtain ⟨_, _, _, configured⟩ := Hydra.EST.bind_ok.mp configured
   split at configured
   case isFalse => obtain ⟨_, _, thrown, _⟩ := Hydra.EST.bind_ok.mp configured; cases thrown
-  repeat obtain ⟨_, _, _, configured⟩ := Hydra.EST.bind_ok.mp configured
-  split at configured
-  case isFalse => obtain ⟨_, _, thrown, _⟩ := Hydra.EST.bind_ok.mp configured; cases thrown
+  obtain ⟨_, _, _, configured⟩ := Hydra.EST.bind_ok.mp configured
   cases configured
   refine ⟨_, targets, rfl, rfl, ?_⟩
   cases eq : config.getObjValAs? (Array Lean.Json) "targets" >>=
@@ -97,16 +95,11 @@ private theorem stored_lookup {db : SQLite.Backend} {id : Identity} {build : Bui
   delta SQLite.lookup at read
   split at read
   case isFalse => obtain ⟨_, _, thrown, _⟩ := Hydra.EST.bind_ok.mp read; cases thrown
-  obtain ⟨pins, _, _, read⟩ := Hydra.EST.bind_ok.mp read
-  split at read
-  case isFalse => obtain ⟨_, _, thrown, _⟩ := Hydra.EST.bind_ok.mp read; cases thrown
-  obtain ⟨answer, _, _, read⟩ := Hydra.EST.bind_ok.mp read
-  generalize answer.splitOn "\n" = lines at read
-  rcases lines with _ | ⟨source, rows⟩
-  · cases read
+  obtain ⟨⟨pins, expected, observed⟩, _, _, read⟩ := Hydra.EST.bind_ok.mp read
   dsimp only at read
   split at read
   case isFalse => obtain ⟨_, _, thrown, _⟩ := Hydra.EST.bind_ok.mp read; cases thrown
+  obtain ⟨answer, _, _, read⟩ := Hydra.EST.bind_ok.mp read
   split at read
   · cases read
   obtain ⟨⟨rows⟩, _, _, read⟩ := Hydra.EST.bind_ok.mp read

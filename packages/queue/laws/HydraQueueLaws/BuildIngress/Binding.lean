@@ -36,7 +36,8 @@ the frozen target, including its selected placement offers. -/
 
 private def Ensured (db : SQLite.Backend) (id : Identity) (bytes : ByteArray)
     (result : Hydra.Realization.Registration.Result) (a b : World) : Prop :=
-  SQLiteRealizationRegistration.ensure db.sqlite db.queue.registrations (directIntent id bytes) a =
+  SQLiteRealizationRegistration.ensure db.sqlite db.queue.registrations (SQLite.sourceGuard db)
+    (directIntent id bytes) a =
     .ok result b
 
 private def Indexed (db : SQLite.Backend) (id : Identity) (build : Build) (key : Key)

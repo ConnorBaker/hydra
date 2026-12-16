@@ -5,6 +5,7 @@ from hashlib import sha256
 import json
 from pathlib import Path
 from runpy import run_path
+from shutil import copyfile
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
@@ -32,16 +33,21 @@ def exercise(headless, tools, executable, stack):
         for policy in ("default", "alternative")
     ]
 
+    def configuration(allowed, sqlite):
+        queue = json.loads(job.queue.read_text()) | dict(sqlite=sqlite)
+        return headless.config("ingress", **scope, queue=queue, targets=allowed)
+
     @contextmanager
-    def start(allowed):
-        config = headless.config("ingress", **scope, queue=json.loads(job.queue.read_text()), targets=allowed)
+    def start(allowed, sqlite=tools.sqlite):
+        config = configuration(allowed, sqlite)
         port = headless.free_port()
         with headless.serve(port, executable, config), grpc.insecure_channel(f"{headless.HOST}:{port}") as channel:
             yield BuildIngressStub(channel)
 
-    def registrations():
+    registry_path = json.loads(job.queue.read_text())["registrations"]
+
+    def registrations(registry=registry_path):
         # Compare the committed allocator and every immutable row, including frozen evidence.
-        registry = json.loads(job.queue.read_text())["registrations"]
         return headless.command(tools.sqlite, "-readonly", "-quote", registry,
                                 "BEGIN; SELECT * FROM hydra_realization_range; "
                                 "SELECT * FROM hydra_realization_intents ORDER BY request_id; COMMIT;")
@@ -59,7 +65,61 @@ def exercise(headless, tools, executable, stack):
 
     request = wire.SubmitRequest(identity=identity, build=build)
     query = wire.ObserveRequest(identity=identity)
-    with start(targets) as client:
+    # Redirect just the registration writer. Keep all read-only checks on
+    # the original queue, including the indexed miss before allocation.
+    substitute = Path.cwd() / "substitute.sqlite"
+    wrapper = Path.cwd() / "switch-sqlite"
+    wrapper.write_text(f"""#!{sys.executable}
+import os
+import sys
+
+args = sys.argv[1:]
+db = args.index("--") + 1
+if "-readonly" not in args and args[db] == {registry_path!r} and os.path.exists({str(substitute)!r}):
+    args[db] = {str(substitute)!r}
+    open(args[db] + ".used", "x").close()
+os.execv({tools.sqlite!r}, [{tools.sqlite!r}, *args])
+""")
+    wrapper.chmod(0o700)
+    changed_source = "UPDATE hydra_queue_registration_identity SET evaluation = randomblob(32)"
+    redirected = Path(str(substitute) + ".used")
+    for change in (
+        changed_source,
+        "UPDATE hydra_realization_range SET last_request = last_request - 1",
+        "PRAGMA journal_mode = WAL",
+    ):
+        copyfile(registry_path, substitute)
+        headless.command(tools.sqlite, substitute, "DELETE FROM hydra_queue_ledger_pin; " + change)
+        setup = configuration(targets, str(wrapper))
+        result = subprocess.run([executable, setup, f"{headless.HOST}:{headless.free_port()}"],
+                                capture_output=True, text=True, timeout=15)
+        assert result.returncode != 0, result
+        redirected.unlink()
+        assert headless.command(tools.sqlite, substitute, "SELECT count(*) FROM hydra_queue_ledger_pin") == "0"
+        if "WAL" in change:
+            assert headless.command(tools.sqlite, substitute, "PRAGMA journal_mode") == "wal"
+        substitute.unlink()
+
+    with start(targets, str(wrapper)) as client:
+        before = registrations()
+        for change in (
+            changed_source,
+            "UPDATE hydra_queue_registration_identity SET realization = randomblob(32)",
+            "UPDATE hydra_queue_ledger_pin SET identity = randomblob(32)",
+            "DELETE FROM hydra_queue_ledger_pin",
+        ):
+            copyfile(registry_path, substitute)
+            headless.command(tools.sqlite, substitute, change)
+            try:
+                client.Submit(request, timeout=10)
+            except grpc.RpcError as error:
+                assert error.code() == grpc.StatusCode.UNAVAILABLE, error
+            else:
+                raise AssertionError(f"registered after source change {change}")
+            redirected.unlink()
+            assert registrations(substitute) == registrations() == before
+            substitute.unlink()
+
         check_scope(client.Submit, lambda other: wire.SubmitRequest(identity=other, build=build))
         destination = wire.SubmitRequest(identity=identity, build=build)
         destination.build.destination = "release-cache"

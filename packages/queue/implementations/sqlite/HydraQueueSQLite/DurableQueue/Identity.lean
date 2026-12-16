@@ -42,19 +42,24 @@ private def sourceIdentity (sqlite registrations : System.FilePath) :
   unless evaluation.size == 32 && realization.size == 32 && evaluation != realization do throw invalid
   return (evaluation, realization)
 
-/-- A dedicated source may opt in to exactly one named ledger before its
-first enrollment. Other sources retain their original deployment policy. -/
-public def pin (sqlite registrations : System.FilePath) (identity : String) : IO Unit := do
+/-- Check a trusted adapter predicate under the pin's write lock, both
+before a fresh pin and when checking an existing pin. -/
+public def pinWhen (sqlite registrations : System.FilePath) (identity condition : String) : IO Unit := do
   unless Agent.ReservationScope.valid identity do throw (IO.userError "invalid named queue identity")
   let status ← Hydra.Sql.SQLite.query sqlite registrations s!"
     BEGIN IMMEDIATE;
     INSERT INTO hydra_queue_ledger_pin SELECT 1, X'{identity}'
-      WHERE NOT EXISTS (SELECT 1 FROM hydra_jobset_runs)
+      WHERE ({condition}) AND NOT EXISTS (SELECT 1 FROM hydra_jobset_runs)
         AND NOT EXISTS (SELECT 1 FROM hydra_realization_intents)
     ON CONFLICT DO NOTHING;
-    SELECT lower(hex(identity)) FROM hydra_queue_ledger_pin WHERE singleton = 1;
+    SELECT lower(hex(identity)) FROM hydra_queue_ledger_pin WHERE singleton = 1 AND ({condition});
     COMMIT;"
   unless status == identity do throw (IO.userError "cannot change the registration source's named ledger")
+
+/-- A dedicated source may opt in to exactly one named ledger before its
+first enrollment. Other sources retain their original deployment policy. -/
+public def pin (sqlite registrations : System.FilePath) (identity : String) : IO Unit :=
+  pinWhen sqlite registrations identity "1"
 
 /-- Recheck after reading the enrollment. This also fences a scheduler that
 opened an empty, unpinned source before another process activated the pin. -/
