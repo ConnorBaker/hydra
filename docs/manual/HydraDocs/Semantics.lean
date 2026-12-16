@@ -1626,7 +1626,7 @@ For realization, require an executed poll on the selected transport, successful 
 Exact alternation can give both consumers a target every second revision while every eligible revision misses it. A held charge alone supplies neither service nor physical launch. The argument begins after grant and gives no wall-clock bound.
 :::
 
-:::theorem "scheduler-progress" (parent := "planning-and-progress") (uses := "maximal-held-service, recurring-watched-decision, held-evaluation-service, paged-live-service, grant-retry-window, watched-dispatch-decision, held-page-dispatch-decision, framed-polling-progress, held-decision-persistence, held-roster-persistence, authority-history-correspondence, standing-obligations, plan-execution-refinement, placement-feasibility-composition, stale-placement-race") (tags := "open-obligation")
+:::theorem "scheduler-progress" (parent := "planning-and-progress") (uses := "one-row-registration-service, maximal-held-service, recurring-watched-decision, held-evaluation-service, paged-live-service, grant-retry-window, watched-dispatch-decision, held-page-dispatch-decision, framed-polling-progress, held-decision-persistence, held-roster-persistence, authority-history-correspondence, standing-obligations, plan-execution-refinement, placement-feasibility-composition, stale-placement-race") (tags := "open-obligation")
 *Open obligation.* For each promised class, prove progress on maximal executions under explicit eligibility, capacity, retry and fairness assumptions.
 
 * Establish roster coverage, visits and valid permissions, workers, inputs and charges. Alternating classes can still starve a job.

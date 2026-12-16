@@ -60,6 +60,7 @@ public import HydraQueueSQLite.DurableQueue
 public import HydraQueueLaws.DurableQueue.EligibilityCheck
 public import HydraQueueLaws.DurableQueue.HeldDecision.Persistence
 public import HydraQueueSQLite.DurableQueue.Pins
+public import HydraQueueLaws.DurableQueue.RegistrationService
 public import HydraQueueLaws.DurableQueue.SQLiteHeldProgress
 public import HydraQueueLaws.DurableQueue.SQLiteHeldProgress.Service
 public import HydraRegistry.EvaluationWork

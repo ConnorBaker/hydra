@@ -192,13 +192,36 @@ private def bound (inventory : Inventory) (call : QueuedCall) : Bool :=
 
 private abbrev Work := LiveAdmission.Work UInt64 UInt64 String
 
-private structure PagePosition where
+/-- Persisted registration scan over sorted scopes and one realization source. -/
+public structure PagePosition where
+  /-- Index of the next source, including sources with no rows. -/
   nextSource : Nat
+  /-- Last considered request per source. Zero begins a scan. -/
   after : Array UInt64
-  -- Legacy cursors retain every anchor but have no cuts yet. Zero means
-  -- that a source has not started a round or had no rows at its last turn.
+  /-- Legacy cursors retain every anchor but have no cuts yet. Zero means
+  that a source has not started a round or had no rows at its last turn. -/
   through : Option (Array UInt64)
   deriving FromJson, ToJson
+
+/-- Read a new upper key only for an uninitialized or completed round. -/
+public def freshCut (previous retained : UInt64) : Bool :=
+  retained == 0 || previous == retained
+
+/-- Exclusive lower key and inclusive upper key. A legacy anchor
+finishes any remaining suffix before wrapping. -/
+public def registrationBounds (previous retained latest : UInt64) : UInt64 × UInt64 :=
+  let cut := if freshCut previous retained then latest else retained
+  (if previous == retained || previous == cut then 0 else previous, cut)
+
+/-- Keep other sources' cuts when opening a page at the selected source. -/
+public def PagePosition.openAt (p : PagePosition) (cuts : Array UInt64) (cut : UInt64) :
+    PagePosition :=
+  { p with through := some (cuts.set! p.nextSource cut) }
+
+/-- Marker submitted for comparison after considering a page. -/
+public def PagePosition.advance (p : PagePosition) (last : UInt64) : PagePosition :=
+  { p with nextSource := (p.nextSource + 1) % p.after.size
+           after := p.after.set! p.nextSource last }
 
 private structure RegistrationSource where
   latest : IO (Option UInt64)
@@ -224,14 +247,14 @@ private def registrationPage (observe : IO WindowCursor)
   -- Anchor the round once, then let only consideration advance the cursor.
   -- On upgrade, finish any suffix above the old anchor before wrapping.
   let retained := cuts[i]!
-  let cut ← if retained == 0 || previous == retained then
+  let latest ← if freshCut previous retained then
       pure ((← source.latest).getD 0)
-    else pure retained
+    else pure 0
+  let (after, cut) := registrationBounds previous retained latest
   if previous > cut then throw (IO.userError "registration history behind retained cursor")
-  let after := if previous == retained || previous == cut then 0 else previous
   let work ← if cut == 0 then pure #[] else source.readPage after cut
   if work.isEmpty && after < cut then throw (IO.userError "missing retained registration suffix")
-  return ⟨cursor, { position with through := some (cuts.set! i cut) }, work⟩
+  return ⟨cursor, position.openAt cuts cut, work⟩
 
 private def advancePage (page : RegistrationPage) (snapshot : Snapshot) (remote : Bool)
     (reportedEnd : Option String) : IO Unit := do
@@ -245,10 +268,7 @@ private def advancePage (page : RegistrationPage) (snapshot : Snapshot) (remote 
   for row in page.work do
     if unconsidered.contains (Planning.requestId row.key) then break
     after := row.key.request
-  let source := page.position.nextSource
-  let marker := { page.position with
-    nextSource := (source + 1) % page.position.after.size
-    after := page.position.after.set! source after }
+  let marker := page.position.advance after
   discard <| page.cursor.advance (toJson marker).compress
 
 private def boundByKey (sqlite database : System.FilePath) (scopes : Array String) (mode : Capacity.Mode)

@@ -133,6 +133,7 @@ import HydraWorkerRpcLaws.Grpc.Routes
 import HydraPlacementLaws.Contention
 import HydraQueueLaws.DurableQueue.EligibilityCheck
 import HydraQueueLaws.DurableQueue.EligibilityLaunch
+import HydraQueueLaws.DurableQueue.RegistrationService
 import HydraQueueLaws.DurableQueue.ReportGrant
 import HydraQueueLaws.NamedEvaluationMaterialization.Interrupted
 import HydraWeb.Jobsets.NamedResult
@@ -341,7 +342,21 @@ The wire planner considers a key-ordered prefix including reported oversize rows
 Append-only sources, fixed scopes, preserved cuts and committed nonempty prefixes finish each round despite appends. Deferred rows recur. {bpref "jobset-recovery-no-skip"}[Fixed cuts] cover consideration. Grants require eligibility, capacity and authority progress.
 :::
 
-Use {bpref "bounded-registration-pages"}[registration pages] to establish the page premises of {bpref "paged-first-fit-progress"}[the reference first-fit bound]. The {bpref "snapshot-planner-equivalence"}[indexed planner equality] transfers its conclusions to that implementation.
+:::theorem "sqlite-registration-rotation" (parent := "queue-admission-implementation") (uses := "bounded-registration-pages") (lean := "Hydra.Controller.DurableQueue.PagePosition, Hydra.Controller.DurableQueue.freshCut, Hydra.Controller.DurableQueue.registrationBounds, Hydra.Controller.DurableQueue.PagePosition.openAt, Hydra.Controller.DurableQueue.PagePosition.advance, Hydra.Controller.DurableQueue.RegistrationService.submit, Hydra.Controller.DurableQueue.RegistrationService.last, Hydra.Controller.DurableQueue.RegistrationService.submit_eq, Hydra.Controller.DurableQueue.RegistrationService.Frame, Hydra.Controller.DurableQueue.RegistrationService.Frame.cuts, Hydra.Controller.DurableQueue.RegistrationService.Frame.bounds, Hydra.Controller.DurableQueue.RegistrationService.Frame.marker, Hydra.Controller.DurableQueue.RegistrationService.Frame.attempts, Hydra.Controller.DurableQueue.RegistrationService.Wins, Hydra.Controller.DurableQueue.RegistrationService.Wins.callback, Hydra.Controller.DurableQueue.RegistrationService.Wins.rotation, Hydra.Controller.DurableQueue.RegistrationService.Wins.next, Hydra.Controller.DurableQueue.RegistrationService.restart_reset")
+Set `registrationPageSize` to one and plan locally. Fix one ledger, its sorted evaluation scopes and its final realization source. Start counting winning revisions at a turn of source zero. On an empty or singleton page the local callback attempts exactly the encoded next marker. A successful comparison gives the same state transition for that callback. A normal callback return alone can hide a lost comparison.
+
+Assume a faithful sequence of decoded reads, successful comparisons and exact marker recovery. Each source gets one turn per rotation, even across empty neighbors. Its next turn uses its own last considered request and saved upper key. Repeatedly restoring the initial cursor instead can keep a second source waiting forever. The provider must establish the common history and that even empty pages reach the callback.
+:::
+
+:::theorem "one-row-registration-service" (parent := "queue-admission-implementation") (uses := "sqlite-registration-rotation, paged-first-fit-progress") (lean := "Hydra.Controller.DurableQueue.RegistrationService.Frame.page, Hydra.Controller.DurableQueue.RegistrationService.Frame.indexed, Hydra.Controller.DurableQueue.RegistrationService.Extends, Hydra.Controller.DurableQueue.RegistrationService.Wins.step, Hydra.Controller.DurableQueue.RegistrationService.Frame.funded, Hydra.Controller.DurableQueue.RegistrationService.Window, Hydra.Controller.DurableQueue.RegistrationService.Window.visit, Hydra.Controller.DurableQueue.RegistrationService.Window.selection, Hydra.Controller.DurableQueue.RegistrationService.moving_cut")
+Count registrations through each key, with zero reserved for the beginning. Watch a registered row at zero-based rank `k`. Each indexed read on that source returns the next row through the cut and identifies the upper key exactly at its rank. A fresh cut after wrapping must include the target and preserve the earlier prefix.
+
+These reads and the saved markers imply the page steps of the {bpref "paged-first-fit-progress"}[first-fit bound]. Supply winning revisions through the next source observation after the bound. Within the initial delay in source turns a row at rank `k` is visited, despite later arrivals. Continually extending the current cut can miss a row behind the anchor indefinitely in the unbounded rank model.
+
+Assume the rank uniquely identifies the immutable registration on this source. Whenever visited during the window, its eligible alternatives must enter a validated singleton request with room for one alternative. The local first-fit incumbent selects its exact generation and kind. Later advice, authority contact, grant, expiry and physical service remain separate.
+:::
+
+The {bpref "snapshot-planner-equivalence"}[indexed planner equality] transfers its conclusions to that implementation.
 
 :::theorem "first-fit-contention" (parent := "queue-admission-implementation") (uses := "paged-first-fit-progress") (lean := "Hydra.Scheduler.Visits.Watch.request, Hydra.Scheduler.Visits.Watch.alone, Hydra.Scheduler.Visits.Competes, Hydra.Scheduler.Visits.competes_of_miss, Hydra.Scheduler.Visits.recurring_or_contention, Hydra.Scheduler.Visits.recurring_of_turnover, Hydra.Scheduler.Visits.Contention.starves, Hydra.Scheduler.Visits.Contention.rotating")
 Keep the cursor steps and submission rule. Suppose the target fits against existing holds alone throughout recurring visit windows. Each miss on such a visit selects an earlier request charging a resource also needed by a fitting target offer. If all such competing IDs across snapshots form a finite pool, either the target is selected arbitrarily late or one ID recurs on arbitrarily late misses. If each ID in the pool eventually leaves the selections for this source, the target recurs.
