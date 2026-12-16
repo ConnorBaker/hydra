@@ -34,8 +34,8 @@ private def Fixture.launch (fixture : Fixture) (mode : String) :
       fixture.sqlite.toString, fixture.directory.toString]
   }
 
-private def Fixture.waitFor (fixture : Fixture) (marker : String) : IO Unit := do
-  for _ in [:300] do
+private def Fixture.waitFor (fixture : Fixture) (marker : String) (attempts := 300) : IO Unit := do
+  for _ in [:attempts] do
     if ← (fixture.directory / marker).pathExists then return
     IO.sleep 20
   throw (IO.userError s!"timed out waiting for {marker}")
@@ -107,7 +107,7 @@ private def Fixture.openService (fixture : Fixture) (scope : Scope) (executor : 
   expect (← service.request ⟨scope, .registrar, .register⟩) "registration retry refused"
   return service
 
-private def Fixture.build (fixture : Fixture) : IO String := do
+private def Fixture.build (fixture : Fixture) (active : Bool) : IO String := do
   let some nix ← IO.getEnv "HYDRA_SHARED_NIX" | throw (IO.userError "missing fixture Nix")
   let dir ← SQLiteHistory.absoluteDatabasePath fixture.directory
   let store := s!"local?store={dir}/store&state={dir}/state&log={dir}/log"
@@ -115,12 +115,24 @@ private def Fixture.build (fixture : Fixture) : IO String := do
     name = "shared-output";
     system = builtins.currentSystem;
     builder = builtins.getEnv "HYDRA_SHARED_BASH";
-    args = [ "-c" ''printf shared > "$out"'' ];
+    gate = builtins.getEnv "HYDRA_SHARED_GATE";
+    pause = builtins.getEnv "HYDRA_SHARED_SLEEP";
+    args = [ "-ec" ''
+      if [[ -n "$gate" ]]; then
+        printf started > "$gate/started"
+        until [[ -e "$gate/continue" ]]; do
+          (( SECONDS < 90 )) || exit 1
+          "$pause" 0.05
+        done
+      fi
+      printf shared > "$out"
+    '' ];
   }"#
   let output ← IO.Process.run {
     cmd := nix
     args := #["--store", store, "build", "--no-link", "--print-out-paths", "--impure", "--expr", expression]
     env := #[("NIX_CONF_DIR", some (dir / "conf").toString), ("NIX_USER_CONF_FILES", some ""),
+      ("HYDRA_SHARED_GATE", some (if active then dir.toString else "")),
       ("NIX_CONFIG", some ("experimental-features = nix-command\nplugin-files =\nbuilders =\n" ++
         "max-jobs = 1\nbuild-users-group =\nsandbox = false\nsubstitute = false\n"))] }
   let path := output.trimAscii.toString
@@ -132,7 +144,7 @@ private def subscribers (fixture : Fixture) (key : Key := latest) (owner := "Bob
   openGroupSQLite fixture.sqlite (fixture.directory / "group.sqlite") "closed" 1 key
     call.request.descriptor [(⟨second, "Alice", "out"⟩, call), (⟨third, owner, "out"⟩, call)]
 
-private def Fixture.sharedBuild (fixture : Fixture) : IO Unit := do
+private def Fixture.sharedBuild (fixture : Fixture) (active : Bool) : IO Unit := do
   let db := fixture.directory / "group.sqlite"
   IO.FS.writeFile (fixture.directory / "history") (← historySQLite fixture.sqlite db "closed" 1)
   let scope ← fixture.terms
@@ -149,7 +161,7 @@ private def Fixture.sharedBuild (fixture : Fixture) : IO Unit := do
     CREATE TRIGGER skip_issue BEFORE UPDATE ON hydra_shared_groups BEGIN SELECT RAISE(IGNORE); END;"
   let .error _ ← pending.issue.toBaseIO | throw (IO.userError "suppressed issue returned a lease")
   discard <| SQLiteHistory.query fixture.sqlite db "DROP TRIGGER skip_issue;"
-  fixture.check "withdraw"
+  unless active do fixture.check "withdraw"
   let authority ← ReservedSQLite.openEvidenceStore fixture.sqlite db "closed" 1
   let expected : Attempt := ⟨scope.history, latest, ⟨0, 0, 0, "build the shared output"⟩⟩
   let launches ← IO.mkRef (0 : Nat)
@@ -159,7 +171,10 @@ private def Fixture.sharedBuild (fixture : Fixture) : IO Unit := do
     start := fun attempt => do
       launches.modify (· + 1)
       expect (attempt == expected && (← authority.held) == #[(latest, 0)]) "wrong shared launch"
-      let path ← fixture.build
+      let observer ← if active then some <$> fixture.launch "active-withdraw" else pure none
+      let path ← try fixture.build active finally
+        if let some child := observer then
+          expect ((← child.wait) == 0) "active withdrawal failed"
       ended.set (some (attempt, false, path))
       throw (IO.userError "lost start reply") }
   -- The first controller obtained the claim but never returned its handle.
@@ -240,6 +255,23 @@ private def Fixture.subscriberStep (fixture : Fixture) (mode : String) : IO Unit
     let (live, receipts) ← service.subscribers
     expect (live.isEmpty && receipts.length == 2 && receipts.contains (second, "out") &&
       receipts.contains (third, "out")) "replacement lost independent receipts"
+
+-- Synchronize with an actual builder. Neither a terminal result nor a
+-- receipt exists yet. This controller cannot itself start any work.
+private def Fixture.activeWithdrawal (fixture : Fixture) : IO Unit := do
+  try
+    fixture.waitFor "started" 3000
+    fixture.subscriberStep "withdraw"
+    let scope ← fixture.terms
+    let replacement ← fixture.openService scope offline
+    replacement.advance
+    let db := fixture.directory / "group.sqlite"
+    let authority ← ReservedSQLite.openEvidenceStore fixture.sqlite db "closed" 1
+    expect ((← replacement.result) == .pending && (← authority.held) == #[(latest, 0)] &&
+      (← replacement.subscribers) == ([(third, "out")], []))
+      "withdrawal lost the active sibling, settled early or released its hold"
+  finally
+    IO.FS.writeFile (fixture.directory / "continue") "continue"
 
 -- Supply two possible closed groups for one real lease. The pool knows
 -- the execution grant, but cannot identify the subscriber's owner.
@@ -438,7 +470,11 @@ def main (args : List String) : IO Unit := do
   if mode == "exercise" then
     fixture.exercise
     fixture.cancelBuild
-    return ← fixture.sharedBuild
+    fixture.sharedBuild false
+    let active := {fixture with directory := fixture.directory / "active"}
+    IO.FS.createDir active.directory
+    return ← active.sharedBuild true
+  if mode == "active-withdraw" then return ← fixture.activeWithdrawal
   if ["withdraw", "first-receipt", "second-receipt", "receipts"].contains mode then
     return ← fixture.subscriberStep mode
   if mode == "exact-history" then return ← fixture.exactHistory

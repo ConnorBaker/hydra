@@ -104,6 +104,8 @@ Keep the returned `Service` inside the supervisor. Forward authenticated withdra
 
 The direct `SharedRealization.lean` check passed with SQLite and a local Nix store. After a tentative claim, another process withdrew one reason. The remaining subscriber preserved one build. The first receipt survived process replacement before any replay, and retrying it left the sibling unpaid. A further replacement recovered both receipts. This check uses fixture credentials and delivery evidence. It exercises the {bpref "shared-subscriber-commands"}[typed controller]. Gateway withdrawal and the broader {bpref "shared-work-cancellation"}[cancellation obligation] remain open.
 
+A second run uses a fresh store. The builder signals that execution has started and waits. A separate controller process withdraws the first reason, reopens the service and advances without execution evidence. It must see the sibling still waiting, no receipts, a pending result and the original slot held before letting the builder finish. The launching process survives and supplies the final quiescence evidence. This run does not simulate losing the executor.
+
 ## Checking a Lean client
 %%%
 tag := "interface-client-check"
