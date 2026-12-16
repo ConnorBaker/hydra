@@ -4,6 +4,7 @@ public import HydraQueueSQLite.NamedEvaluationMaterialization
 public import HydraQueueSQLite.NamedEvaluationMaterialization.Journal
 public import HydraQueueLaws.NamedEvaluationMaterialization.Runtime
 public import HydraAdmission.RemoteEvaluationWork.NamedCapacity
+public import HydraEvaluation.IetsInventoryProfile.Binding
 import HydraFoundation.EST
 import all HydraEvaluationApi.Journal
 import all HydraRegistryLaws.ReportMaterialization.Runtime

@@ -3,6 +3,7 @@ module
 public import HydraQueueLaws.NamedEvaluationMaterialization.Visit
 public import HydraQueueLaws.NamedEvaluationMaterialization.Prior
 public import HydraRegistryLaws.ReportMaterialization.History
+public import HydraEvaluation.IetsInventoryProfile.Binding
 import all HydraRegistryLaws.ReportMaterialization.Interrupted
 import all HydraEvaluationLaws.Protocol.ReportMaterialization
 import HydraFoundation.EST

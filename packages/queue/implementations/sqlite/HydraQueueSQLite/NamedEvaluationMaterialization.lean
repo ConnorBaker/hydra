@@ -4,6 +4,7 @@ public import HydraAdmission.RemoteEvaluationWork.NamedCapacity
 public import HydraQueue.NamedEvaluationMaterialization.Selection
 public import HydraQueueNix.NamedPlacement.Offer
 import HydraCompletionSql.Codec
+import HydraEvaluation.IetsInventoryProfile.Binding
 import HydraQueueSQLite.DurableQueue.Cursor
 import all HydraQueueSQLite.DurableQueue.Pins.Core
 import HydraSqlSQLite.Client
