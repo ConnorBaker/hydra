@@ -71,29 +71,44 @@ def main (args : List String) : IO Unit := do
       "admission created a live route or changed the worker revision"
     check ((← tx "SELECT count(*)::text FROM hydra_resource_reserved.launches" true) == "0")
       "scheduler opened a launch without an admitted instance"
+  let registration := (scope tx tx config .managedWarm).cursor
+  let registrationStatement ← IO.ofExcept (PostgresCursor.statement registration)
+  let registrationSnapshot := do
+    IO.ofExcept (PostgresCursor.snapshot registration (← tx registrationStatement true))
+  let initialRegistration ← registrationSnapshot
+  check (initialRegistration == (0, none)) "unexpected initial registration cursor"
   let missing ← run cold
-  check (missing.exitCode != 0 && (← pool.store.held).isEmpty)
-    "cold admission proceeded without the retained held cursor"
+  let diagnostic := missing.stdout ++ missing.stderr
+  check (missing.exitCode != 0 &&
+      (diagnostic.contains "held_cursor" || diagnostic.contains "missing or malformed cursor"))
+    s!"missing held cursor returned an unexpected result: {diagnostic}"
+  check ((← registrationSnapshot) == initialRegistration && (← pool.store.held).isEmpty &&
+      (← pool.capacity) == #[⟨"cpu", 1, 0⟩]) "missing held cursor changed registration or capacity"
+  assertUnspent
   let heldRole := NamedRealizationConsumer.Postgres.ManagedWarm.role 19
   HeldRound.Postgres.Cursor.provision tx pin fleet.pool fleet.limits #[heldRole] .managedWarm
-  check ((← pool.store.held).isEmpty) "provisioning charged an original registration"
-  discard <| run settings
-  check ((← pool.store.held).isEmpty) "default admission charged a cold worker"
-  assertUnspent
   let heldCursor : HeldRound.Postgres.Cursor.Scope := ⟨heldRole, pin, fleet.pool, fleet.limits, .managedWarm⟩
-  let scope := scope tx tx config .managedWarm
-  let before ← PostgresRegistration.Cursor.observe tx scope
   let statement ← IO.ofExcept (HeldRound.Postgres.Cursor.statement heldCursor)
-  let initial ← tx statement true
+  let heldSnapshot := do
+    IO.ofExcept (HeldRound.Postgres.Cursor.snapshot heldCursor (← tx statement true))
+  check ((← heldSnapshot) == (0, none)) "unexpected initial held cursor"
+  let defaultResult ← run settings
+  check (defaultResult.exitCode == 0) s!"default admission failed: {defaultResult.stdout}{defaultResult.stderr}"
+  check ((← pool.store.held).isEmpty && (← pool.capacity) == #[⟨"cpu", 1, 0⟩])
+    "default admission charged a cold worker"
+  check ((← heldSnapshot) == (0, none)) "default admission advanced the held cursor"
+  assertUnspent
+  let before ← registrationSnapshot
   for _ in [:2] do
     let result ← run cold
     check (result.exitCode == 0) s!"cold schedule failed: {result.stdout}{result.stderr}"
-    check ((← pool.store.held) == #[(key, 0)]) "cold admission did not retain the original charge"
+    check ((← pool.store.held) == #[(key, 0)] && (← pool.capacity) == #[⟨"cpu", 1, 1⟩])
+      "cold admission did not retain the original charge"
     check ((← pool.store.lookupGrantReceipt key call.operation call.request) ==
       some (.recorded (.granted 0))) "cold replay changed the original receipt"
     check ((← tx "SELECT count(*)::text FROM hydra_resource_reserved.recoverable_grants" true) == "1")
       "cold replay issued an additional grant"
-    check ((← tx statement true) == initial) "cold schedule advanced the held cursor"
+    check ((← heldSnapshot) == (0, none)) "cold schedule advanced the held cursor"
     assertUnspent
-  let after ← PostgresRegistration.Cursor.observe tx scope
-  check (after.after.isSome && before.after != after.after) "cold scheduler did not consume registration page"
+  let after ← registrationSnapshot
+  check (before.1 < after.1 && after.2.isSome) "cold scheduler did not consume registration page"

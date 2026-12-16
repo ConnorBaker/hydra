@@ -269,7 +269,7 @@ with subtest("Fence an old scaler and scale down only after retiring and releasi
     # Preserve the Service address while withholding its usable route to the next Pod.
     service_target(1)
 
-with subtest("Refresh the retained Service to a fresh Pod UID before any launch can be claimed"):
+with subtest("Refresh the retained Service after the replacement receives admission"):
     bootstrap("grant", pins["history"], "102")
     retry(lambda _: active(replica), timeout=timeout)
     replacement = fleet_row(replica)["instance"]
