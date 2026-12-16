@@ -72,6 +72,46 @@ public def run (source : Source role pin) (visit : Grant role pin → IO Unit)
       if failed && once then
         throw (IO.userError s!"the {role.name} pass had unavailable observations")
 
+private theorem io_bind_apply (x : IO α) (f : α → IO β) (s : ST.Internal.Void IO.RealWorld) :
+    (x >>= f) s = match x s with
+      | .ok a u => f a u
+      | .error e u => .error e u := by
+  have h := EST.bind_apply x f s
+  cases result : x s <;> rw [result] at h <;> exact h
+
+private theorem discard_bool (x : IO Bool) : discard x = (x >>= fun _ => pure ()) := rfl
+
+/-- Once all visits have joined on a page with a marker, verification
+precedes the revision comparison. Either error propagates. Both a winning
+and a losing reply precede any one-shot error for unavailable visits. -/
+public theorem run_joined (source : Source role pin) (visit : Grant role pin → IO Unit)
+    (verify : IO Unit) (once : Bool) {s cursor u rows token v failed w}
+    (seen : source.observe s = .ok cursor u)
+    (page : source.read cursor.after u = .ok (rows, some token) v)
+    (joined : consider visit rows v = .ok failed w) :
+    let result := run source visit verify once s
+    match verify w with
+    | .error cause t => result = .error cause t
+    | .ok () x =>
+      match cursor.advance token x with
+      | .error cause t => result = .error cause t
+      | .ok _ t =>
+        if failed && once then ∃ cause, result = .error cause t else result = .ok () t := by
+  unfold run WindowCursor.withPage
+  simp only [io_bind_apply, seen, page, joined, discard_bool]
+  cases verify w with
+  | error => rfl
+  | ok _ x =>
+    dsimp only
+    cases cursor.advance token x with
+    | error => rfl
+    | ok won t =>
+      by_cases bad : (failed && once) = true
+      · simp only [bad, ↓reduceIte]
+        exact ⟨_, rfl⟩
+      · simp only [bad]
+        rfl
+
 /-- The actual consideration used the page at this cursor observation.
 Even a lost cursor comparison requires a successful post-visit check. -/
 public theorem run_ok (source : Source role pin) (visit : Grant role pin → IO Unit)

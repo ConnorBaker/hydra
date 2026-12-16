@@ -21,6 +21,45 @@ private def submit (store : ReservedStore) (call : Call) (assignment : Nat) : IO
 private def reject (action : IO α) : IO Unit := do
   let .error _ ← action.toBaseIO | throw (IO.userError "expected a refused page")
 
+-- Refuse the first row only after its peer has had a chance to run. A
+-- failed postcheck keeps the page. A one-shot refusal can still save it.
+private def joinedPage (sqlite db : System.FilePath) (pin : LedgerLineage)
+    (role : HeldRound.Role) (first second : Call) : IO Unit := do
+  let openPage := HeldRound.SQLite.openSource sqlite db role pin
+  let source ← openPage 2
+  let prior ← source.observe
+  let entered ← IO.Promise.new (α := Unit)
+  let gate ← IO.Promise.new (α := Unit)
+  let peer ← IO.Promise.new (α := Unit)
+  let visit : HeldRound.Grant role pin → IO Unit := fun row => do
+    if row.call = first then
+      entered.resolve ()
+      IO.wait gate.result!
+      throw (IO.userError "unavailable first visit")
+    unless row.call = second do throw (IO.userError "wrong page")
+    peer.resolve ()
+  let checked ← IO.mkRef false
+  let result ← IO.asTask (prio := .dedicated) <| HeldRound.run source visit (do
+    checked.set true
+    throw (IO.userError "changed binding")) false
+  -- A serial visitor must fail this test without hanging the fixture.
+  for _ in [:500] do
+    if (← entered.isResolved) && (← peer.isResolved) then break
+    IO.sleep 10
+  let concurrent := (← entered.isResolved) && (← peer.isResolved) && !(← checked.get)
+  gate.resolve ()
+  let .error _ ← IO.wait result | throw (IO.userError "ignored a failed postcheck")
+  unless concurrent && (← checked.get) && (← source.observe).after.isNone do
+    throw (IO.userError "blocked the peer or advanced without joining and verifying")
+  let single ← openPage 1
+  reject (HeldRound.run single visit pin.verify true)
+  let reopened ← openPage 1
+  let some saved := (← reopened.observe).after | throw (IO.userError "lost advance on refusal")
+  if ← prior.advance saved then throw (IO.userError "stale comparison won")
+  let found ← IO.mkRef false
+  HeldRound.run reopened (fun row => found.set (decide (row.call = second))) pin.verify true
+  unless ← found.get do throw (IO.userError "refusal blocked next held page")
+
 -- A projection cannot silently change the role or ledger of a callback.
 example (a _b : LedgerLineage) (_g : HeldRound.Grant (.evaluation 2 #[]) a) : True := by
   fail_if_success have _ : HeldRound.Grant (.realization 0 2 #[]) a := _g
@@ -151,6 +190,8 @@ def main (args : List String) : IO Unit := do
     discard <| IO.Process.run { cmd := sqlite, args := #[db,
       "CREATE TABLE hydra_queue_registration_binding(singleton INTEGER PRIMARY KEY);
        INSERT INTO hydra_queue_registration_binding VALUES(1);"] }
+    joinedPage sqlite db localPin (.realization 2 10 #[9, 11, 17]) newer old
+    joinedPage sqlite db localPin (.evaluation 10 #[("gated", "9")]) newer old
   let source ← HeldRound.SQLite.openSource sqlite db role localPin 1
   let observed ← source.observe
   if phase == "seed" then
