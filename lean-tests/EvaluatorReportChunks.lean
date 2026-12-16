@@ -812,10 +812,12 @@ private def checkLargeDiagnostic (sqlite : String) (db : System.FilePath) (exe :
     let .error (.status rpc) ← Grpc.readPageAtAuthority ep id attempt 0 2 chunk.size
       | throw (IO.userError "default server budget was bypassed")
     require (rpc.code == .resourceExhausted) "expected a range refusal"
+  let omitMiddle ← IO.mkRef true
   let offsets ← IO.mkRef (#[] : Array Nat)
   let server := Grpc.registerChunks ordinary (fun a n off limit m => do
     require (a == attempt && n == 0 && limit == Grpc.maxChunkBytes && m == Grpc.PageWire.maxMetadataBytes) "wrong key"
     offsets.modify (·.push off)
+    if off == 8 * Grpc.maxChunkBytes && (← omitMiddle.get) then return .absent
     handle.reportChunks a n off limit m) (some id) chunk.size
   withPeer server fun ep => do
     let ep := { ep with timeoutMs := 120000 }
@@ -826,6 +828,13 @@ private def checkLargeDiagnostic (sqlite : String) (db : System.FilePath) (exe :
     require ((← offsets.get) == #[0, 0]) "reader continued after learning the retained size"
     offsets.set #[]
     let route := Hydra.Controller.RemoteEvaluationWork.Protected.grpc id 0 ep chunk.size
+    let .error failure ← (route.reader.reader.readPage attempt 0 2).toBaseIO
+      | throw (IO.userError "missing middle range produced a page")
+    require (failure.toString.contains s!"gRPC status {_root_.Grpc.StatusCode.notFound.toUInt32}:" &&
+      (← offsets.get) == (List.range 9).toArray.map (· * Grpc.maxChunkBytes))
+      "reader did not stop at the missing ninth range"
+    omitMiddle.set false
+    offsets.set #[]
     let .page p ← route.reader.reader.readPage attempt 0 2
       | throw (IO.userError "failed to reassemble the report at the exact budget")
     let #[row] := p.reports | throw (IO.userError "wrong number of reports")

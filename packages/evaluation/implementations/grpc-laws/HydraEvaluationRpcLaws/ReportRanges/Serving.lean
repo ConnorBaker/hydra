@@ -361,6 +361,89 @@ theorem ranged {state : Hydra.AuthorityPromotion.State Remote.PageHistory.Entry}
     · exact (associated paired client direct).1
     · exact (associated paired client retried).1
 
+open ReportRanges
+
+/-- Keep occurrences, even when several fragments have equal payloads. -/
+def covering (i : Nat) (fs : List Fragment) : List Fragment :=
+  fs.reverse.filter fun g => g.chunk.offset ≤ i && i < g.chunk.offset + g.chunk.bytes.size
+
+private theorem partition {r : Request} {fs : List Fragment} {session : Session r}
+    (wire : History.Delivered r read reader maxMetadataBytes)
+    (calls : Calls r read s fs session t) (i : Nat) :
+    if h : i < session.bytes.size then
+      ∃ g, covering i fs = [g] ∧
+        g.chunk.bytes[i - g.chunk.offset]? = some session.bytes[i] ∧
+        ∃ u v, Returns (reader r.attempt r.ordinal g.chunk.offset r.limit maxMetadataBytes)
+          u (.chunk g.chunk) v
+    else covering i fs = [] := by
+  induction calls with
+  | start => simp [Session.start, covering]
+  | @step prior next g fs before after _ _ returned accepted ih =>
+    have offset := (Session.checked accepted).2.2.2.1
+    have appended : next.bytes = prior.bytes ++ g.chunk.bytes := by
+      unfold Session.accept at accepted
+      split at accepted
+      · cases accepted
+        change (if prior.header.isNone then ByteArray.empty ++ prior.bytes else prior.bytes)
+          ++ g.chunk.bytes = _
+        simp
+      · contradiction
+    rw [appended]
+    have add : covering i (g :: fs) = covering i fs ++
+        (if prior.bytes.size ≤ i ∧ i < prior.bytes.size + g.chunk.bytes.size then [g] else []) := by
+      simp [covering, List.filter_cons, offset]
+    rw [add]
+    by_cases old : i < prior.bytes.size
+    · rw [dite_eq_left old] at ih
+      rw [dite_eq_left (by simp; omega), ByteArray.getElem_append_left old,
+        ite_eq_right (by omega), List.append_nil]
+      exact ih
+    rw [dite_eq_right old] at ih
+    rw [ih, List.nil_append]
+    split
+    · rename_i inside
+      rw [ByteArray.size_append] at inside
+      rw [ite_eq_left ⟨by omega, inside⟩]
+      refine ⟨g, rfl, ?_, ?_⟩
+      · rw [offset, ByteArray.getElem_append_right (by omega)]
+        exact getElem?_pos _ _ (by omega)
+      · rw [offset]
+        exact wire _ _ _ _ returned
+    · rename_i outside
+      rw [ByteArray.size_append] at outside
+      exact ite_eq_right (by omega)
+
+/-- A completed qualified report pull returns one installed page. Each
+byte comes from exactly one accepted reply occurrence with a matching
+callback. A retry can invoke the callback more than once. -/
+theorem byte_coverage {limit : Nat} {u v : World} {echo : Option String} {result : BytesResult}
+    (valid : 0 < limit ∧ limit ≤ maxPageReports)
+    (budget : Returns (liftM endpoint.deadline : IO Nat) s deadline t)
+    (trace : Fallback.Exhausted endpoint deadline (some id) attempt ordinal limit t u)
+    (client : Fallback.UsesClient endpoint deadline (some id) attempt ordinal read clientBudget)
+    (pulled : Returns (ReportRanges.pull (Fallback.request (some id) attempt ordinal)
+      (Fallback.fuel clientBudget) (retryRange (some id) read) ReadError.invalidReply)
+      u (.ok (echo, result)) v)
+    (paired : Paired endpoint deadline id attempt ordinal clientBudget base reader server serverBudget) :
+    ∃ fs session source marker,
+      Calls (Fallback.request (some id) attempt ordinal) (retryRange (some id) read) u fs session v ∧
+      (readerAtAuthority endpoint id clientBudget).reader.readPage attempt ordinal limit s =
+        .ok (.page ⟨attempt, source, ordinal, #[⟨ordinal, session.bytes⟩], marker⟩) v ∧
+      ∀ i (h : i < session.bytes.size), ∃ g, covering i fs = [g] ∧
+        g.chunk.bytes[i - g.chunk.offset]? = some session.bytes[i] ∧
+        ∃ a b, Returns (reader attempt ordinal g.chunk.offset maxChunkBytes maxMetadataBytes)
+          a (.chunk g.chunk) b := by
+  have linked := Fallback.linked valid budget trace client pulled
+  obtain ⟨fs, session, page, calls, _, done, rfl, _, _⟩ := pull_trace pulled
+  unfold Session.finish at done
+  split at done
+  · contradiction
+  split at done
+  · cases done
+    refine ⟨fs, session, _, _, calls, linked, fun i h => ?_⟩
+    exact (dite_eq_left h).mp (partition (Fallback.retry_delivered (delivered client paired)) calls i)
+  · contradiction
+
 end Hydra.Evaluator.Grpc.Chunk
 
 namespace Hydra.Evaluator.Grpc.OpenSource
