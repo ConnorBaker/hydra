@@ -1,6 +1,7 @@
 module
 
 public import HydraDelivery.NamedDelivery.Command
+public import HydraDelivery.NamedDelivery.Direct.Command
 public import HydraDelivery.NamedDelivery.Issue
 public import HydraDeliverySQLite.NamedDelivery.Worker
 public import HydraDeliveryLaws.NamedReceipt.Receiver
@@ -9,6 +10,8 @@ public import HydraStoreLaws.NamedReceipt.Guard
 public import HydraDeliveryProtocolLaws.Protocol.NamedDelivery
 import all HydraDelivery.NamedDelivery.Acknowledgement
 import all HydraDelivery.NamedDelivery.Command
+import all HydraDelivery.NamedDelivery.Direct
+import all HydraDelivery.NamedDelivery.Direct.Command
 import all HydraDelivery.NamedDelivery.Files
 import all HydraDelivery.NamedDelivery.Issue
 import all HydraDelivery.NamedDelivery
@@ -250,7 +253,7 @@ public theorem restart_pinned {route : Option Command.DirectRoute} {state : Syst
   · cases ok
 
 open Command in
-private theorem withLock_ok {path : System.FilePath} {x : IO Json} {a : Json} {s t : World}
+private theorem withLock_ok {path : System.FilePath} {α : Type} {x : IO α} {a : α} {s t : World}
     (ok : withLock path x s = .ok a t) : ∃ u v, x u = .ok a v := by
   unfold withLock IO.FS.withFile at ok
   obtain ⟨_, _, _, ok⟩ := EST.bind_ok.mp ok
@@ -258,7 +261,7 @@ private theorem withLock_ok {path : System.FilePath} {x : IO Json} {a : Json} {s
   obtain ⟨locked, u, _, ok⟩ := EST.bind_ok.mp ok
   cases locked
   · cases ok
-  change (tryFinally' x (fun _ => handle.unlock) >>= fun r => pure r.1 : IO Json) u = _ at ok
+  change (tryFinally' x (fun _ => handle.unlock) >>= fun r => pure r.1 : IO α) u = _ at ok
   obtain ⟨⟨v, _⟩, w, fin, eq⟩ := EST.bind_ok.mp ok
   change EST.Out.ok v w = _ at eq
   cases eq
@@ -378,6 +381,16 @@ public theorem Confirmation.reference {state route expected first report u v w r
   rw [stored] at valid
   cases valid
   exact .inr pinned
+
+/-- Recover the first checked reference from the returned confirmation
+and the session’s requirement to respect an existing pin. -/
+public theorem Confirmation.first_reference {state route expected first report u v w ref}
+    (ack : Confirmation o state route expected first report u v w)
+    (checked : o.checkReport report = .ok ref) (pinned : ∀ r, expected = some r → r = ref) :
+    o.checkReport first = .ok ref := by
+  rcases ack with ⟨_, rfl, _⟩ | ⟨r, _, known, _, valid, _⟩
+  · exact checked
+  exact (pinned r known) ▸ valid
 
 open Command in
 /-- Select the exact issuance companion or establish why the command
@@ -515,6 +528,108 @@ public theorem restart_release {route : Option Command.DirectRoute} {state : Sys
     exact capture
 
 end Hydra.Controller.NamedDelivery.Issue
+
+namespace Hydra.Controller.NamedDelivery.Direct
+
+open Lean
+local notation "World" => ST.Internal.Void IO.RealWorld
+
+/-- Save the complete private direct binding, including the original
+registration evidence and worker read, at this order’s companion path. -/
+public def Saved (destination : System.FilePath) (request : Request)
+    (registration : Json) (winner : Issue.Winner) (order : Order) (u v : World) : Prop :=
+  Command.save (destination.toString ++ ".direct")
+    (Record.mk request registration winner order) u = .ok () v
+
+/-- The ordered registration and worker calls and the two successful writes
+for one first export. Keep the writer and its files protected through use. -/
+@[expose] public def Export (destination : System.FilePath) (request : Request) (receipt : Json)
+    (readers : Readers) (q : BuildIngress.CheckedExpectation) (offers : Array Issue.Offer)
+    (registration : Json) (winner : Issue.Winner) (order : Order) (a : World) : Prop :=
+  let id : BuildIngress.Identity :=
+    ⟨⟨request.authority, request.history, request.scope⟩, request.token⟩
+  let key : Completion.Key := ⟨request.request, request.generation⟩
+  let target : Issue.Target := ⟨request.receiver, request.directory⟩
+  ∃ b c d e,
+    readers.registration request a = .ok (q, offers, registration) b ∧
+    readers.worker request b = .ok winner c ∧
+    q.identity = id ∧ q.key = key ∧ q.grant.operation = request.operation ∧
+    toString q.grant.assignment = request.assignment ∧
+    issue q target ⟨id, key, q.build, offers, winner, target, request.source, receipt⟩ = .ok order ∧
+    Saved destination request registration winner order c d ∧
+    Command.save destination order d = .ok () e
+
+/-- Separate the initial write from a retry against a prior binding. -/
+public theorem first_export {destination request receipt readers} {s t : World}
+    (issued : run destination request receipt readers s = .ok () t) :
+    ∃ a b present, Command.regular (destination.toString ++ ".direct") a = .ok present b ∧
+      (present = false → ∃ q offers registration winner order,
+        Export destination request receipt readers q offers registration winner order b) := by
+  unfold run at issued
+  split at issued
+  case isFalse => cases issued
+  obtain ⟨_, _, locked⟩ := Issue.withLock_ok issued
+  obtain ⟨scheduled, _, _, rest⟩ := EST.bind_ok.mp locked
+  cases scheduled
+  case true => cases rest
+  obtain ⟨exported, _, _, rest⟩ := EST.bind_ok.mp rest
+  obtain ⟨present, _, checked, rest⟩ := EST.bind_ok.mp rest
+  refine ⟨_, _, present, checked, ?_⟩
+  rintro rfl
+  cases exported
+  case true => cases rest
+  simp only [Bool.false_eq_true, ↓reduceIte] at rest
+  obtain ⟨_, _, empty, rest⟩ := EST.bind_ok.mp rest
+  cases empty
+  obtain ⟨⟨q, offers, registration⟩, _, approved, rest⟩ := EST.bind_ok.mp rest
+  dsimp only at rest
+  split at rest
+  case isFalse => cases rest
+  rename_i allowed
+  obtain ⟨winner, _, worker, rest⟩ := EST.bind_ok.mp rest
+  obtain ⟨order, _, checked, rest⟩ := EST.bind_ok.mp rest
+  obtain ⟨_, _, bound, saved⟩ := EST.bind_ok.mp rest
+  let id : BuildIngress.Identity :=
+    ⟨⟨request.authority, request.history, request.scope⟩, request.token⟩
+  let key : Completion.Key := ⟨request.request, request.generation⟩
+  let target : Issue.Target := ⟨request.receiver, request.directory⟩
+  let selection : Selection := ⟨id, key, q.build, offers, winner, target, request.source, receipt⟩
+  change IO.ofExcept (issue q target selection) _ = _ at checked
+  unfold IO.ofExcept at checked
+  cases valid : issue q target selection <;> rw [valid] at checked <;> cases checked
+  obtain ⟨identity, requestKey, _⟩ := issue_matches valid
+  simp only [Bool.and_eq_true] at allowed
+  exact ⟨q, offers, registration, winner, _, _, _, _, _, approved, worker, identity, requestKey,
+    eq_of_beq allowed.1.2, eq_of_beq allowed.2, valid, bound, saved⟩
+
+/-- Recover the scoped direct citation and frozen offer from the exported order. -/
+public theorem Export.assembled {destination request receipt readers q offers registration winner order a}
+    (issued : Export destination request receipt readers q offers registration winner order a) :
+    q.grant.operation = winner.offer.operation ∧ q.grant.assignment = winner.assignment ∧
+    q.build.expectedPath = some q.expectedPath ∧ winner.offer ∈ offers ∧
+    winner.path = q.expectedPath ∧ order.receiver = request.receiver ∧
+    order.directory = request.directory ∧ order.source = request.source ∧ order.receipt = receipt ∧
+    ∃ citation : Issue.Citation,
+      citation.job = ["hydra.adhoc.v1", request.authority, request.history, request.scope, request.token] ∧
+      citation.derivation = q.build.derivationPath ∧
+      Issue.assemble citation.job q.build.outputName citation winner
+        ⟨request.receiver, request.directory⟩ request.source receipt = .ok order := by
+  obtain ⟨_, _, _, _, _, _, _, _, _, _, built, _⟩ := issued
+  obtain ⟨_, _, _, _, expected, op, assignment, _⟩ := issue_matches built
+  unfold issue at built
+  dsimp only at built
+  split at built <;> try contradiction
+  split at built <;> try contradiction
+  split at built <;> try contradiction
+  obtain ⟨_, _, _, _, _, _, offer, exported, _, _, _, _, _, _, _, _, _, _, path, _⟩ :=
+    Issue.attributed built
+  refine ⟨op, assignment, expected, offer, ?_, by rw [exported], by rw [exported],
+    by rw [exported], by rw [exported], _, rfl, rfl, built⟩
+  change q.build.expectedPath = none ∨ q.build.expectedPath = some winner.path at path
+  rw [expected] at path
+  exact (Option.some.inj (path.resolve_left (by simp))).symm
+
+end Hydra.Controller.NamedDelivery.Direct
 
 namespace Hydra.Controller.NamedDelivery.Command
 
