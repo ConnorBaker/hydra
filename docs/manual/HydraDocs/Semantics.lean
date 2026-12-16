@@ -42,6 +42,7 @@ import HydraPlacementLaws.Admission
 import HydraPlacementLaws.Admission.Dispatch
 import HydraPlacementLaws.Admission.FramedPolling
 import HydraQueueLaws.DurableQueue.HeldDecision.Persistence
+import HydraQueueLaws.DurableQueue.HeldService
 import HydraPlacement.Placement
 import HydraPlacement.Placement.Validation
 import HydraPlacement.Snapshot
@@ -1558,7 +1559,17 @@ Without selection the page bound forces a visit with room. Without a joint oppor
 In the one-slot counterexample first fit selects the realization. An observed retry always meets a competing hold. Every free turn lacks contact. The caller and receipt projections agree with every retry, but no grant occurs. This models the competing load at each sample. It leaves the competitor’s own history open.
 :::
 
-:::theorem "scheduler-progress" (parent := "planning-and-progress") (uses := "recurring-watched-decision, held-evaluation-service, paged-live-service, grant-retry-window, watched-dispatch-decision, held-page-dispatch-decision, framed-polling-progress, held-decision-persistence, held-roster-persistence, authority-history-correspondence, standing-obligations, plan-execution-refinement, placement-feasibility-composition, stale-placement-race") (tags := "open-obligation")
+:::theorem "maximal-held-service" (parent := "planning-and-progress") (uses := "held-evaluation-service, sqlite-held-service, named-held-service") (lean := "Hydra.Controller.HeldService.Maximal, Hydra.Controller.HeldService.Reached, Hydra.Controller.HeldService.Watch, Hydra.Controller.HeldService.Watch.Visit, Hydra.Controller.HeldService.Watch.Fair, Hydra.Controller.HeldService.Keeps, Hydra.Controller.HeldService.Watch.Fair.visit, Hydra.Controller.HeldService.evaluationHit, Hydra.Controller.HeldService.evaluation, Hydra.Controller.HeldService.realizationHit, Hydra.Controller.HeldService.realization, Hydra.Controller.HeldService.Misses, Hydra.Controller.HeldService.out_of_phase")
+Watch one pending held grant on a maximal execution. Its consumer counts winning cursor revisions. Other steps may leave that count unchanged. While pending, require an enabled step and keep the watch pending until an eligible visit. If it stays pending forever, require recurring single advances of this consumer and one winning window starting at or after the initial revision. The target must stay eligible across misses through the cursor bound. With authentic rows, an eligible visit occurs within a valid execution prefix.
+
+For evaluation, attribute eligible visits to configured actors running the exact row. Assume open settlement, a matching receipt and current dispatch, and a typed Start response. The held task calls the protected client with the descriptor’s attempt, profile, binding and operation. A typed failure still witnesses the attempt.
+
+For realization, require an executed poll on the selected transport, successful Bind, accepted active output, a matching worker observation and a pending dispatch at the guard. Place that guard effect before the next sample in the same protected history as the scan. The worker and client confirm commitment. Every subsequent extension retains success and the original grant receipt.
+
+Exact alternation can give both consumers a target every second revision while every eligible revision misses it. A held charge alone supplies neither service nor physical launch. The argument begins after grant and gives no wall-clock bound.
+:::
+
+:::theorem "scheduler-progress" (parent := "planning-and-progress") (uses := "maximal-held-service, recurring-watched-decision, held-evaluation-service, paged-live-service, grant-retry-window, watched-dispatch-decision, held-page-dispatch-decision, framed-polling-progress, held-decision-persistence, held-roster-persistence, authority-history-correspondence, standing-obligations, plan-execution-refinement, placement-feasibility-composition, stale-placement-race") (tags := "open-obligation")
 *Open obligation.* For each promised class, prove progress on maximal executions under explicit eligibility, capacity, retry and fairness assumptions.
 
 * Establish roster coverage, visits and valid permissions, workers, inputs and charges. Alternating classes can still starve a job.
