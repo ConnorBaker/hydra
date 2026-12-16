@@ -236,7 +236,8 @@ pkgs.runCommand "hydra-lean-laws" { passthru = { inherit tests; }; } ''
     ${leanLibrary}/bin/hydra-lean -DwarningAsError=true ${./PhaseAdvice.lean}
   check_lean --run ${./PhaseTelemetry.lean} ${pkgs.sqlite.bin}/bin/sqlite3 \
     "$PWD/phase-telemetry.sqlite" "$PWD/phase-forecast.json"
-  check_lean --run ${./RecordingForecast.lean} ${leanLibrary}/bin/hydra-phase-forecast
+  check_lean --run ${./RecordingForecast.lean} ${leanLibrary}/bin/hydra-phase-forecast \
+    ${pkgs.highs}/bin/highs ${pkgs.coreutils}/bin/timeout
   check_lean --run ${./HeldLoad.lean}
   check_lean --run ${./MeasuredAdmission.lean} ${pkgs.sqlite.bin}/bin/sqlite3
   ${pkgs.lib.optionalString (!pkgs.stdenv.hostPlatform.isLinux) ''

@@ -372,6 +372,25 @@ Fake owned-process providers test the {bpref "phase-measurement-source"}[common 
   * Keep A. Tests stop before submission. Operators must justify workload and baseline.
 :::
 
+The same fixture compares the reference planner and HiGHS through the queue’s candidate check. A single evaluation has two captured grant calls and one hard slot. Both histories come from the sampler with synthetic counters advancing by 95 CPU microseconds in each of two 100-microsecond slots. Each offer therefore adds 950 milliCPU on its worker against a limit of 1,000. The comparison holds the calls, histories and limits fixed and varies the competing load and availability of measurements.
+
+:::table +header
+* * Held milliCPU on A and B
+  * Checked comparison
+* * 100 and 50, first without advice and then with it
+  * Only B fits both projected slots. Its 1,000 exactly fits the limit.
+* * 50 and 100, first with advice and then without it
+  * Only A fits both projected slots.
+* * 50 and 50
+  * Both fit. Check the reported effect against the actual hard and projected choices. Either tie order is permitted.
+* * 100 and 100
+  * Neither fits. The empty second reply loses the request. Advice is declined and the original call survives.
+:::
+
+Both planners chose A on the hard snapshot in the local run with HiGHS 1.16.0. Among the four load combinations above, only 100 on A and 50 on B moved either planner to B. The fixture independently validates each planner reply, checks the entire projected snapshot and recovers the exact original grant call. A missing pair, missing CPU counter, reset, changed incarnation, stale pair or stale history yields unavailable advice with only the hard planner call. One millisecond past the history limit, extending only the history ages by one millisecond restores the comparison. The live pairs still satisfy their inclusive budgets.
+
+These checks use a fixed decision clock and stop before admission. They measure placement decisions with synthetic load. They give no evidence of execution time saved or actual forecast accuracy.
+
 Two 100-microsecond slots illustrate {bpref "recorded-cpu-slots"}[CPU rates]. Spread 100 microseconds of CPU over 200 microseconds to obtain 500 milli-threads per slot. Split at the boundary with all CPU in the first half to obtain 1,000 then zero. A single 300-microsecond interval yields 334 in both after rounding up. Averages cannot bound shorter bursts.
 
 ## Compare process readings with charged load

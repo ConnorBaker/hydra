@@ -1,3 +1,4 @@
+import HydraPlacementHighs.Highs
 import HydraPlanning.Planning.Baseline.File
 import HydraPlanning.Planning.RecordingFile
 import HydraQueueSQLite.DurableQueue
@@ -147,8 +148,75 @@ private def rejectionCases (input : Json) : IO Unit := do
   -- Each worker supports a cell, but no common slot remains.
   reject "disjoint cells" (baseline #[seriesA, cpu "B" #[some 0, none, some 0, none, some 0]])
 
+private inductive ForecastCase where
+  | disabled
+  | unavailable
+  | projected (heldA heldB : Nat)
+
 open Hydra.Controller.Planning in
-private def checkCalls (directory : System.FilePath) (input : Json) : IO Unit := do
+private def checkComparison (solver : Option Highs.Config) (path : System.FilePath)
+    (lineage : Hydra.Completion.LedgerLineage) (offers : Offers UInt64 UInt64 String)
+    (now : Nat) (label : String) (mode : ForecastCase) : IO Unit := do
+  -- A failed second planner call can also return unavailable. Count entries
+  -- independently so a failed call cannot stand in for a suppressed one.
+  let calls ← IO.mkRef 0
+  let trace ← IO.mkRef (#[] : Array (Snapshot × Snapshot.Plan))
+  let planner : DurableQueue.Planner := fun snapshot => do
+    calls.modify (· + 1)
+    let result ← match solver with
+      | none => IO.ofExcept (← DurableQueue.planLocal none snapshot)
+      | some config => do
+        let .ok (.candidate result .optimal) ← Highs.solve config snapshot
+          | throw (IO.userError "expected HiGHS to solve this finite comparison")
+        pure result.val
+    IO.ofExcept (snapshot.validate result)
+    trace.modify (·.push (snapshot, result))
+    return .ok result
+  let refine := match mode with
+    | .disabled => none
+    | _ => some (RecordingFile.refine (pure now) path (some lineage) "pool" planner)
+  let events ← IO.mkRef #[]
+  let .ok #[selected] ← candidates offers planner
+      (some fun obs => events.modify (·.push (obs.snapshot, obs.phaseAdvice))) refine
+    | throw (IO.userError s!"{label}: expected one checked call")
+  let #[(input, effect)] ← events.get | throw (IO.userError "missing observation")
+  expect ((← calls.get) == (← trace.get).size) "planner failed before validation"
+  let (initial, incumbent) :: rest := (← trace.get).toList | throw (IO.userError "missing incumbent")
+  expect (input == hard && initial == hard && incumbent.selected.size == 1) "changed hard snapshot"
+  let expected ← match mode, rest with
+    | .disabled, [] => do
+      expect effect.isNone "unexpected advice"
+      pure incumbent
+    | .unavailable, [] => do
+      expect (effect == some .unavailable) "silent loss of comparison"
+      pure incumbent
+    | .projected heldA heldB, [(forecast, proposed)] => do
+      let dimensions := fun (w : String) (held : Nat) =>
+        #[0, 1].map fun slot => (⟨PhaseTelemetry.name w .cpuMilli slot, 1000, held⟩ : Snapshot.Resource)
+      let expected : Snapshot := ⟨hard.id ++ "/forecast",
+        hard.resources ++ dimensions "A" heldA ++ dimensions "B" heldB,
+        #[⟨"1/0", .evaluation, #[⟨"a", "A", #[1,950,950,0,0]⟩, ⟨"b", "B", #[1,0,0,950,950]⟩]⟩]⟩
+      expect (forecast == expected) "unexpected projection or changed offers"
+      if heldA + 950 > 1000 && heldB + 950 > 1000 then
+        expect (proposed.selected.isEmpty && effect == some .declined) "lost work on overload"
+        pure incumbent
+      else
+        let #[pick] := proposed.selected | throw (IO.userError "missed a feasible offer")
+        let restored := chosen pick.alternative.id pick.alternative.machine
+        expect (effect == some (if restored == incumbent then .preserved else .changed))
+          "effect did not describe the projected choice"
+        pure restored
+    | _, _ => throw (IO.userError s!"{label}: unexpected planner calls")
+  IO.ofExcept (hard.validate expected)
+  let #[pick] := expected.selected | throw (IO.userError "expected one evaluation")
+  let some call := offers.callFor pick.requestId pick.alternative.id | throw (IO.userError "lost call")
+  expect (selected == call.val) "wrong original grant call"
+  let backend := if solver.isSome then "highs" else "reference"
+  let #[first] := incumbent.selected | throw (IO.userError "missing hard selection")
+  IO.println s!"{backend} {label} {first.alternative.machine} → {pick.alternative.machine} {repr effect}"
+
+open Hydra.Controller.Planning in
+private def checkCalls (solver : Highs.Config) (directory : System.FilePath) (input : Json) : IO Unit := do
   let path := directory / "manifest.json"
   let key : Hydra.Completion.Key := ⟨1, 0⟩
   let a : Hydra.GrantProposal.Call UInt64 UInt64 String := ⟨key, 1, ⟨11, none, "A inputs"⟩⟩
@@ -164,13 +232,15 @@ private def checkCalls (directory : System.FilePath) (input : Json) : IO Unit :=
     |>.setObjVal! "pool" (toJson "pool")
     |>.setObjVal! "offers" (toJson #[one, two])
   let lineage : Hydra.Completion.LedgerLineage := ⟨"reserved", "instance", pure ()⟩
+  let captureFor := fun descriptor => do
+    let second := { b with request := { b.request with descriptor } }
+    IO.ofExcept (Offers.capture hard.id hard.resources #[⟨key, .evaluation,
+      #[⟨⟨"a", "A", #[1]⟩, a, rfl⟩, ⟨⟨"b", "B", #[1]⟩, second, rfl⟩]⟩])
   let projected ← IO.mkRef (none : Option Snapshot)
   let runAt (before : Nat) (manifest : Json) (descriptor : String) (changed : Bool) (expectedCalls after : Nat)
       (expectedReads : Option Nat) (onFirstRead : IO Unit) : IO Unit := do
     IO.FS.writeFile path manifest.compress
-    let second := { b with request := { b.request with descriptor } }
-    let capture ← IO.ofExcept (Offers.capture hard.id hard.resources #[⟨key, .evaluation,
-      #[⟨⟨"a", "A", #[1]⟩, a, rfl⟩, ⟨⟨"b", "B", #[1]⟩, second, rfl⟩]⟩])
+    let capture ← captureFor descriptor
     expect (capture.snapshot == hard) "grant inputs escaped into the planner snapshot"
     projected.set none
     let calls ← IO.mkRef 0
@@ -445,6 +515,52 @@ private def checkCalls (directory : System.FilePath) (input : Json) : IO Unit :=
   runAt (cut + 1) (observed.setObjVal! "offers" (targets (cut + 1)))
     "B inputs" true 2 (cut + 1) (some 3) (pure ())
 
+  -- Exercise both choices without assuming a common tie-break. Keep the
+  -- retained histories and offer bindings fixed throughout each comparison.
+  let other ← collect "B" 95
+  let now := max cut (other.profile.citation.recordedAtMs + 1)
+  write sourceB other
+  let manifest := observed.setObjVal! "validUntilMs" (toJson (now + 10))
+    |>.setObjVal! "offers" (toJson #[target now "a" busy a, target now "b" other b])
+  let capture ← captureFor b.request.descriptor
+  let load := fun worker n => IO.FS.writeFile (file worker) (sample worker (some n) now).compress
+  for backend in [none, some solver] do
+    IO.FS.writeFile path manifest.compress
+    let run := checkComparison backend path lineage capture now
+    load "A" 10
+    load "B" 5
+    run "without" .disabled
+    run "only B fits" (.projected 100 50)
+    load "A" 5
+    load "B" 10
+    run "only A fits" (.projected 50 100)
+    run "without" .disabled
+    load "B" 5
+    run "tie" (.projected 50 50)
+    load "A" 10
+    load "B" 10
+    run "neither fits" (.projected 100 100)
+    load "B" 5
+    IO.FS.writeFile (file "A") (sample "A" (some 10) (now - 2)).compress
+    run "old pair" .unavailable
+    IO.FS.writeFile (file "A") (sample "A" none now).compress
+    run "missing CPU" .unavailable
+    let reset := sample "A" (some 10) now
+    let first ← IO.ofExcept (reset.getObjVal? "first")
+    IO.FS.writeFile (file "A") (reset.setObjVal! "first" (first.setObjVal! "cpuUsec" (toJson 11))).compress
+    run "counter reset" .unavailable
+    let changed := first.setObjVal! "incarnation" (toJson "other")
+    IO.FS.writeFile (file "A") (reset.setObjVal! "first" changed).compress
+    run "replaced meter" .unavailable
+    IO.FS.removeFile (file "A")
+    run "missing pair" .unavailable
+    load "A" 10
+    let later := checkComparison backend path lineage capture (now + 1)
+    later "old recording" .unavailable
+    let renewed := toJson #[target (now + 1) "a" busy a, target (now + 1) "b" other b]
+    IO.FS.writeFile path (manifest.setObjVal! "offers" renewed).compress
+    later "inclusive age" (.projected 100 50)
+
 -- Complete coverage asks whether all configured slots survived. It does
 -- not ask whether those slots cover the recording used for CPU accounting.
 private def checkSpan : IO Unit := do
@@ -496,10 +612,10 @@ private def checkSpan : IO Unit := do
     long.report.issues.any (·.dimension == some (PhaseTelemetry.name "A" .cpuMilli 2)))
     "unmeasured tail changed the two covered slots"
 
-private def fixture (exe : String) (directory : System.FilePath) : IO Unit := do
+private def fixture (solver : Highs.Config) (exe : String) (directory : System.FilePath) : IO Unit := do
   checkSpan
   let input ← inputs directory
-  checkCalls directory input
+  checkCalls solver directory input
   let exportPath := directory / "checked.json"
   discard <| run exe exportPath (input.setObjVal! "coverage" (toJson "common"))
   IO.FS.writeFile exportPath (input.setObjVal! "coverage" (toJson "complete")).compress
@@ -553,5 +669,5 @@ private def fixture (exe : String) (directory : System.FilePath) : IO Unit := do
   legacy exe directory
 
 def main (args : List String) : IO Unit := do
-  let [exe] := args | throw (IO.userError "expected hydra-phase-forecast executable")
-  IO.FS.withTempDir (fixture exe)
+  let [exe, solver, timeout] := args | throw (IO.userError "expected hydra-phase-forecast, highs and timeout")
+  IO.FS.withTempDir (fixture ⟨solver, timeout, 5000⟩ exe)
