@@ -79,11 +79,15 @@ theorem receiving {target : Destination} {result : Completed} {current : Current
   rw [← current.exactRoot] at captured
   exact ⟨registry, tag, b, receiving_capture configured captured⟩
 
+/-- Evidence for this journal, result and exact reference at the commit
+callback's input and output states. The default requires a positive reply. -/
+abbrev LinkEvidence := NativePublication.Journal → Completed → ByteArray → Token → Token → Prop
+
 /-- The final recursive query ends at `b`. Its selector is the configured
 receiver's. No exclusion is assumed between that read and journal commit. -/
 def AcceptedCapture (journal : NativePublication.Journal) (target : Destination)
     (result : Completed) (current : Current target result) (registry : Retention.Registry)
-    (tag : String) (s b t : Token) : Prop :=
+    (tag : String) (s b t : Token) (evidence : LinkEvidence := Journal.accepted) : Prop :=
   Receiving target result result.receipt.result.artifact current.retained registry tag b ∧
   current.retained.observation.selector = registry.client.store ∧
   result.receipt.result.storeDir = registry.storeDir.toString ∧
@@ -92,7 +96,7 @@ def AcceptedCapture (journal : NativePublication.Journal) (target : Destination)
     PublicationEvidence.capture registry.nix registry.client
       ⟨registry.destination, tag, registry.storeDir⟩ current.retained.observation.roots
       (some current.retained.original) a = .ok current.retained.observation b ∧
-    journal.accepted result current.retained.handle.reference y t
+    evidence journal result current.retained.handle.reference y t
 
 /-- Only the capture branch supplies verification. A historical replay
 compares the root and reference without requiring current retention. -/
@@ -119,9 +123,10 @@ metadata. Each capture has its own final query and interpretation. -/
 theorem AcceptedCapture.recheck {target : Destination} {result : Completed}
     {journal later : NativePublication.Journal} {before now : Current target result}
     {registry : Retention.Registry} {tag : String} {s b t x y : Token}
-    (first : AcceptedCapture journal target result before registry tag s b t)
+    {evidence : LinkEvidence}
+    (first : AcceptedCapture journal target result before registry tag s b t evidence)
     (again : NativePublication.observe later target result x = .ok (some now) y)
-    (link : ∀ ref u read v, journal.accepted result ref u t →
+    (link : ∀ ref u read v, evidence journal result ref u t →
       later.read result x = .ok (some read) v → ref = read) :
     before.retained.handle = now.retained.handle ∧
     now.retained.observation.selector = registry.client.store ∧
@@ -163,9 +168,9 @@ capture may precede this invocation. A replay reads the exact original
 reference and checks its binding to this dispatch and artifact. -/
 def Acknowledged (journal : NativePublication.Journal) (target : Destination)
     (result : Completed) (current : Current target result) (registry : Retention.Registry)
-    (tag : String) (s b t : Token) : Prop :=
+    (tag : String) (s b t : Token) (evidence : LinkEvidence := Journal.accepted) : Prop :=
   NativePublication.publish journal target result s = .ok true t ∧
-  ∃ original start stop, AcceptedCapture original target result current registry tag start b stop ∧
+  ∃ original start stop, AcceptedCapture original target result current registry tag start b stop evidence ∧
     ((original = journal ∧ start = s ∧ stop = t) ∨
       ∃ v, journal.read result s = .ok (some current.retained.handle.reference) v ∧
         registry.matchesReference current.retained.handle.key current.retained.handle.reference
@@ -199,12 +204,56 @@ theorem acknowledged {journal : NativePublication.Journal} {target : Destination
     exact ⟨current, other, tag, b, ok, original, start, stop, fresh, .inr ⟨v, read, matched⟩⟩
   · exact ⟨current, registry, tag, b, ok, journal, s, t, fresh, .inl ⟨rfl, rfl, rfl⟩⟩
 
+/-- A fresh successful command has its own acceptance. For a retry, an
+insertion from the protected history can establish the original link
+even if that call returned an I/O error instead of a positive reply. -/
+def linked (inserted : LinkEvidence) : LinkEvidence := fun original result ref y stop =>
+  original.accepted result ref y stop ∨
+    (inserted original result ref y stop ∧
+      ∃ cause, original.replied result ref y (.error cause stop))
+
+/-- The history identifies the exact insertion and the issuing command,
+separately from its return value. Neither a byte-identical copied row
+nor an operation returning an error establishes that storage premise. -/
+theorem acknowledged_inserted {journal : NativePublication.Journal} {target : Destination}
+    {result : Completed} {s t : Token} (inserted : LinkEvidence)
+    (ok : NativePublication.publish journal target result s = .ok true t)
+    (history : ∀ ref v, journal.read result s = .ok (some ref) v →
+      ∃ original start y stop, Issued original target result ref start y ∧
+        inserted original result ref y stop ∧
+        (NativePublication.publish original target result start = .ok true stop ∨
+          ∃ cause, NativePublication.publish original target result start = .error cause stop)) :
+    ∃ current registry tag b, Acknowledged journal target result current registry tag s b t
+      (linked inserted) := by
+  rcases publish_at_capture ok with ⟨registry, key, ref, v, configured, _, read, matched⟩ |
+    ⟨current, registry, tag, b, fresh⟩
+  · obtain ⟨original, start, y, stop, issued, stored, answer⟩ := history ref v read
+    obtain ⟨other, current, tag, u, x, targetEq, scope, saved, missing, live, a, b, captured⟩ :=
+      issued.capture
+    have registryEq := configured.1.symm.trans targetEq.1
+    have keyEq := configured.2.symm.trans targetEq.2
+    subst registry key ref
+    rw [← current.exactRoot] at captured
+    refine ⟨current, other, tag, b, ok, original, start, stop,
+      ⟨receiving_capture targetEq captured, (capture_result captured).2.1, scope,
+        u, x, y, a, missing, live, captured, ?_⟩, .inr ⟨v, read, matched⟩⟩
+    have reply := issued.reply
+    rcases answer with accepted | ⟨cause, lost⟩
+    · rw [accepted] at reply
+      exact .inl reply
+    · rw [lost] at reply
+      exact .inr ⟨stored, cause, reply⟩
+  · obtain ⟨receiving, selector, scope, v, x, y, a, read, live, captured, accepted⟩ := fresh
+    exact ⟨current, registry, tag, b, ok, journal, s, t,
+      ⟨receiving, selector, scope, v, x, y, a, read, live, captured, .inl accepted⟩,
+      .inl ⟨rfl, rfl, rfl⟩⟩
+
 local notation "View" => DestinationObservation Artifact String
 
 /-- The verification command and final recursive read jointly certify the
 recorded closure at capture. No journal timestamp serves as that read. -/
-theorem Acknowledged.at_capture {journal target result current registry tag s b t}
-    (ack : Acknowledged journal target result current registry tag s b t)
+theorem Acknowledged.at_capture {journal target result current registry tag s b t evidence}
+    (ack : Acknowledged journal target result current registry tag s b t evidence)
     {view : View} (meaning : Interprets registry tag current.retained b view) :
     Present current.retained.observation view ∧
     required current.retained.observation ⊆ view.accepted := by
@@ -219,7 +268,7 @@ capture at its own final query. Either use that view or carry its protected
 registrations to the common destination view. Then joint publication
 requires a single allowed interpretation explaining all results and
 acceptance of every object in their captured closures. -/
-theorem acknowledged_publication_iff {Fact : Type*}
+theorem acknowledged_publication_iff {Fact : Type*} {evidence : LinkEvidence}
     (allowed : Demand Fact (Hydra.Realization.Interpretation String String Artifact))
     (facts : Set Fact) (drv : String) (names : Set String)
     (result : names → Completed) (target : Destination)
@@ -227,7 +276,7 @@ theorem acknowledged_publication_iff {Fact : Type*}
     (selection : ∀ i, (result i).receipt.result.derivationPath = drv ∧
       (result i).receipt.result.outputName = i.val)
     (reads : ∀ i, ∃ journal registry tag s b t first,
-      Acknowledged journal target (result i) (current i) registry tag s b t ∧
+      Acknowledged journal target (result i) (current i) registry tag s b t evidence ∧
       Interprets registry tag (current i).retained b first ∧
       (first = view ∨ ∃ active, Protected {a | a ∈ (current i).retained.observation.roots}
         active first view)) :

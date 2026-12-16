@@ -177,6 +177,48 @@ private theorem checked_scope {start u : Token}
     exact ⟨rfl, eq_of_beq (by assumption)⟩
   · cases checked
 
+/-- The actual prefix of a publication that reaches the commit callback.
+It identifies the command and the adapter input state before any reply. -/
+public def Issued (journal : Journal) (destination : Destination) (result : Completed)
+    (reference : ByteArray) (s y : Token) : Prop :=
+  ∃ start u v, journal.checkDestination destination s = .ok () start ∧
+    destination.checkNamespace result start = .ok () u ∧
+    journal.read result u = .ok none v ∧
+    destination.proposal result v = .ok (some (.succeeded reference)) y
+
+/-- The outcome of the configured commit callback, including an I/O error. -/
+public def Journal.replied (journal : Journal) (result : Completed) (reference : ByteArray)
+    (y : Token) (outcome : EST.Out IO.Error IO.RealWorld Bool) : Prop :=
+  ((box Adapter).get journal).commit result reference y = outcome
+
+/-- After issuing this reference, the publisher returns the adapter's
+outcome unchanged. An error alone cannot identify a committed insertion. -/
+public theorem Issued.reply (issued : Issued journal destination result reference s t) :
+    journal.replied result reference t (publish journal destination result s) := by
+  obtain ⟨start, u, v, policy, checked, read, prepared⟩ := issued
+  unfold publish Journal.replied
+  erw [Hydra.EST.bind_of_ok _ policy, Hydra.EST.bind_of_ok _ checked,
+    Hydra.EST.bind_of_ok _ read]
+  dsimp only
+  erw [Hydra.EST.bind_of_ok _ prepared]
+
+/-- Even a lost commit reply follows the exact missing-link read and
+a verified receiving observation of the reference supplied to commit. -/
+public theorem Issued.capture (issued : Issued journal destination result reference s t) :
+    ∃ registry, ∃ (current : Current destination result), ∃ tag v x,
+      destination.targets result registry current.retained.handle.key ∧
+      result.receipt.result.storeDir = registry.storeDir.toString ∧
+      current.retained.handle.reference = reference ∧ journal.read result s = .ok none v ∧
+      registry.observeReference reference tag x = .ok (.retained current.retained) t ∧
+      ∃ a b, PublicationEvidence.capture registry.nix registry.client
+        ⟨registry.destination, tag, registry.storeDir⟩ #[result.receipt.result.artifact]
+        (some current.retained.original) a = .ok current.retained.observation b := by
+  obtain ⟨start, u, v, policy, checked, read, prepared⟩ := issued
+  obtain ⟨rfl, scope⟩ := checked_scope policy checked
+  obtain ⟨_, current, seen⟩ := proposed prepared
+  obtain ⟨pinned, key, tag, x, live, captured⟩ := observed seen
+  exact ⟨_, current, tag, v, x, ⟨rfl, key.symm⟩, scope, pinned, read, live, captured⟩
+
 /-- A successful read of the retained result used this exact reference
 from the result journal and captured the singleton artifact against its
 original retention evidence at the configured receiving registry. -/
@@ -246,10 +288,12 @@ public theorem publish_exact (h : publish journal destination result s = .ok tru
     rename_i decision
     cases decision <;> try cases h
     rename_i ref
-    obtain ⟨_, current, seen⟩ := proposed attempted
-    obtain ⟨pinned, key, tag, x, observed, captured⟩ := observed seen
-    exact ⟨_, _, ref, v, ⟨rfl, rfl⟩, scope,
-      .inr ⟨read, current, tag, x, y, pinned, key, observed, captured, h⟩⟩
+    have issued : Issued journal destination result ref s y :=
+      ⟨start, s, v, policy, checked, read, attempted⟩
+    obtain ⟨registry, current, tag, _, x, configured, dir, pinned, _, live, captured⟩ :=
+      issued.capture
+    exact ⟨registry, _, ref, v, configured, dir,
+      .inr ⟨read, current, tag, x, y, pinned, rfl, live, captured, h⟩⟩
 
 /-- Compare the two stable names on the journal. Equality of physical
 ledgers across time is a separate deployment premise. -/

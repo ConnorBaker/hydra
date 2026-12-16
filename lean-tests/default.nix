@@ -898,8 +898,23 @@ pkgs.runCommand "hydra-lean-laws" { passthru = { inherit tests; }; } ''
       ${pkgs.sqlite.bin}/bin/sqlite3 ${pkgs.nix}/bin/nix ${pkgs.nix}/bin/nix-store "$TMPDIR/retained-publication"
     mkdir "$TMPDIR/native-publication"
     for mode in seed prepare commit verify; do
+      native_sqlite=${pkgs.sqlite.bin}/bin/sqlite3
+      if [[ "$mode" == commit ]]; then
+        native_sqlite=${pkgs.writeShellScript "drop-native-insert-reply" ''
+          set -eu
+          for arg in "$@"; do
+            if [[ "$arg" == *"INSERT INTO hydra_native_publications"* ]]; then
+              reply=$(${pkgs.sqlite.bin}/bin/sqlite3 "$@")
+              [[ "$reply" == 1 ]] || exit 1
+              echo "lost SQLite publication reply" >&2
+              exit 73
+            fi
+          done
+          exec ${pkgs.sqlite.bin}/bin/sqlite3 "$@"
+        ''}
+      fi
       NIX_CONFIG="$native_nix_config" check_lean --run ${./NativePublication.lean} "$mode" \
-        ${pkgs.sqlite.bin}/bin/sqlite3 ${pkgs.nix}/bin/nix ${pkgs.nix}/bin/nix-store "$TMPDIR/native-publication"
+        "$native_sqlite" ${pkgs.nix}/bin/nix ${pkgs.nix}/bin/nix-store "$TMPDIR/native-publication"
     done
     cmp "$TMPDIR/native-publication-pg/comparison.json" "$TMPDIR/native-publication/comparison.json"
     NIX_CONFIG="$native_nix_config" check_lean --run ${./NamedNativeResult.lean} \
