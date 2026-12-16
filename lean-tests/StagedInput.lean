@@ -8,7 +8,7 @@ import HydraEvaluation.InputStaging
 import HydraEvaluationLinux.ManagedIets.Detached
 import HydraEvaluationSQLite.JournalAuthority
 import HydraEvaluationSQLite.Journal
-import HydraEvaluationSQLite.InputQuote
+import HydraEvaluationApi.InputQuote
 import Std.Time
 
 /-! Staging failures at a protected evaluator. Test missing tools without
@@ -203,7 +203,7 @@ open Hydra.Controller Hydra.Completion in
 -- Use the real evaluation enrollment, named grant descriptors and file
 -- comparison. Only the second daemon receives the payload before planning.
 private def locality (sqlite dir : System.FilePath) (w : Warm) (second : Route)
-    (payload : String) (payloadSize : Nat) : IO Unit := do
+    (payload : String) (payloadSize : Nat) (evaluator : String) : IO Unit := do
   let (profile, plain) ← profiles false none w.root w.identity
   let exe := "/worker/iets"
   let binding ← IetsDurableEvaluator.binding profile exe
@@ -229,13 +229,24 @@ private def locality (sqlite dir : System.FilePath) (w : Warm) (second : Route)
   let dir ← IO.FS.realPath dir
   let left ← JournalAuthority.SQLite.provision sqlite (dir / "left")
   let right ← JournalAuthority.SQLite.provision sqlite (dir / "right")
-  let observe (file : String) (id : JournalAuthority.Id) (routes : Array Route) :=
-    InputQuote.measure sqlite (dir / file) id #[profile] routes exe profile.key
-  check (!(← (observe "left" right #[second]).toBaseIO).isOk &&
-    !(← (observe "right" right #[]).toBaseIO).isOk &&
-    !(← (observe "right" right #[second, second]).toBaseIO).isOk &&
-    !(← (observe "right" right #[{ second with nix := dir / "missing" }]).toBaseIO).isOk)
-    "unavailable evaluator input supplied an observation"
+  let command (file : String) (authority : Option String) (routes : Array Route) := do
+    let config := dir / "evaluator.json"
+    IO.FS.writeFile config (Json.mkObj [
+      ("sqlite", toJson sqlite), ("iets", toJson exe), ("journal", toJson (dir / file)),
+      ("prelaunchAuthority", toJson authority), ("profiles", toJson #[profile]),
+      ("inputStaging", toJson routes)]).compress
+    IO.Process.output { cmd := evaluator, args := #["--estimate-input", config.toString, profile.key] }
+  for (file, authority, routes) in [("left", some right.val, #[second]),
+      ("right", none, #[second]), ("right", some right.val, #[]),
+      ("right", some right.val, #[second, second]),
+      ("right", some right.val, #[{ second with nix := dir / "missing" }])] do
+    let result ← command file authority routes
+    check (result.exitCode != 0 && result.stdout.isEmpty)
+      "unavailable evaluator input supplied an observation"
+  let observe (file : String) (id : JournalAuthority.Id) (routes : Array Route) : IO InputQuote := do
+    let result ← command file (some id.val) routes
+    check (result.exitCode == 0) "evaluator input command failed"
+    IO.ofExcept (Json.parse result.stdout >>= fromJson?)
   let first ← observe "left" left #[w.healthy]
   let next ← observe "right" right #[second]
   check (first.transferBytes == cold && next.transferBytes == w.identity.narSize)
@@ -309,20 +320,20 @@ private def locality (sqlite dir : System.FilePath) (w : Warm) (second : Route)
     "staging did not warm only the selected evaluator"
   let missing := { second with cache := w.missing }
   let confirm ← IO.ofExcept (profile.prepareInput (some missing))
-  check ((← measure missing) == some 0 && !(← confirm.toBaseIO).isOk)
+  check ((← observe "right" right #[missing]).transferBytes == 0 && !(← confirm.toBaseIO).isOk)
     "a warm metadata estimate cannot establish supplier archive availability"
 
 def main (args : List String) : IO Unit := do
   let (sqlite, warm) ← match args with
     | [sqlite] => pure (sqlite, none)
-    | [sqlite, nix, nixStore, root, raw, healthy, missing, second, secondStore, payload, size] => do
+    | [sqlite, nix, nixStore, root, raw, healthy, missing, second, secondStore, payload, size, evaluator] => do
       let identity : Artifact ← IO.ofExcept (Json.parse raw >>= fromJson?)
       let w : Warm := ⟨root, identity, ⟨"jobs", nix, nixStore, healthy⟩, missing⟩
       let some n := size.toNat? | throw (IO.userError "invalid payload size")
       IO.FS.withTempDir fun dir =>
-        locality sqlite dir w ⟨"jobs", second, secondStore, healthy⟩ payload n
+        locality sqlite dir w ⟨"jobs", second, secondStore, healthy⟩ payload n evaluator
       pure (sqlite, some w)
-    | _ => throw (IO.userError "expected SQLITE [NIX NIX_STORE ROOT ARTIFACT HEALTHY MISSING SECOND SECOND_STORE PAYLOAD SIZE]")
+    | _ => throw (IO.userError "expected SQLITE [NIX NIX_STORE ROOT ARTIFACT HEALTHY MISSING SECOND SECOND_STORE PAYLOAD SIZE EVALUATOR]")
   checkIdentity
   for managed in [false, true] do
     for useAlternate in [false, true] do

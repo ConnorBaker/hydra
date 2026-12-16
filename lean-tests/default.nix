@@ -314,7 +314,8 @@ pkgs.runCommand "hydra-lean-laws" { passthru = { inherit tests; }; } ''
       mv "$base/other/$nar" "$base/withheld"
       check_lean --run ${./StagedInput.lean} ${pkgs.sqlite.bin}/bin/sqlite3 \
         "$nix" ${pkgs.nix}/bin/nix-store "$root" "$meta" "file://$base/healthy" "file://$base/other" \
-        "$base/nix" "$base/nix-store" "/nix/store/$payload" "$payload_size"
+        "$base/nix" "$base/nix-store" "/nix/store/$payload" "$payload_size" \
+        ${pkgs.lib.getExe programs.hydra-lean-evaluator}
       "$base/nix" --store daemon store verify --recursive "$root"
       "$nix" --store daemon store verify --recursive "$root"
       "$nix" --store "local?root=$base/evaluator" store verify --recursive "$root"
