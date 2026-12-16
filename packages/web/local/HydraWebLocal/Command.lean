@@ -34,8 +34,9 @@ def directConfig (config supplied : Json) : IO Jobsets.Config := do
       tools := tools.setObjVal! field (toJson value)
   IO.ofExcept (fromJson? (config.setObjVal! "tools" tools))
 
-private def serve (terminate interrupt : Signal.Waiter) (port : UInt16) (service : Jobsets.Service) : IO Bool :=
-  Http.withServer service port fun server =>
+private def serve (terminate interrupt : Signal.Waiter) (port : UInt16)
+    (attempts : Option Hydra.Jobset.AttemptLogs.Reader) (service : Jobsets.Service) : IO Bool :=
+  Http.withServer service port (attempts := attempts) fun server =>
     (Selectable.one #[
       .case server.waitShutdownSelector fun () => pure false,
       .case terminate.selector fun () => pure true,
@@ -60,9 +61,10 @@ def run (usage : String) (readConfig : Json → IO α)
 
 /-- Serve a configured jobset service on the requested IPv4 loopback port. -/
 def listen (usage : String) (readConfig : Json → IO α)
-    (withService : α → (Jobsets.Service → IO Bool) → IO Bool) (args : List String) : IO Unit := do
+    (withService : α → (Jobsets.Service → IO Bool) → IO Bool) (args : List String)
+    (attempts : Option Hydra.Jobset.AttemptLogs.Reader := none) : IO Unit := do
   let start := fun file port => run usage readConfig
-    (fun terminate interrupt config => withService config (serve terminate interrupt port)) file
+    (fun terminate interrupt config => withService config (serve terminate interrupt port attempts)) file
   match args with
   | ["--help"] | ["-h"] => IO.println usage
   | [file] => start file 8089

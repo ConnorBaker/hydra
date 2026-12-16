@@ -51,7 +51,7 @@ let
             "hydra-lib-managed-build"
           ] deps == [ ]
         );
-      # Unlike the general gateway, the direct wrapper has no app of its own.
+      # The direct web launcher starts the gateway without archive options.
       directWeb = import ../subprojects/hydra/gateway.nix {
         inherit pkgs;
         hydra = p.hydra-gateway-server;
@@ -118,6 +118,14 @@ let
           && contains (lib.getExe p.hydra-managed-warm-executor) p.hydra-managed-warm-worker-postgres.text
         )
       )
+    );
+    assert require "direct gateway" (
+      apps.hydra-direct-gateway.program == lib.getExe p.hydra-direct-gateway
+      && p.hydra-direct-gateway.system == system
+      && contains "exec ${lib.getExe programs.hydra-direct-gateway} " p.hydra-direct-gateway.text
+      && contains "${pkgs.sqlite.bin}/bin/sqlite3" p.hydra-direct-gateway.text
+      && contains (lib.getExe flake.inputs.iets.packages.${system}.default) p.hydra-direct-gateway.text
+      && contains "${pkgs.nix}/bin/nix-store" p.hydra-direct-gateway.text
     );
     assert webOnly "hydra-local-direct" directWeb programs.hydra-direct-gateway;
     assert webOnly "hydra-local-web" p.hydra-web programs.hydra-web-gateway;

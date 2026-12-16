@@ -1,3 +1,4 @@
+import HydraJobsetApi.AttemptLogs
 import HydraJobsetApi.Protocol.JobsetGateway.Core
 import HydraJobsetApi.Service
 import Std.Http
@@ -285,13 +286,57 @@ private def catalog (service : Jobset.Service) (width : String) (resume : Option
   | .expired => errorResponse .notFound "catalog cursor expired" (code := some "expired_catalog")
   | .page page => jsonResponse .ok (toJson page)
 
-private def route (service : Jobset.Service) (request : Request Body.Stream) :
+namespace Attempt
+
+open Jobset.AttemptLogs
+
+/-- Require the complete recorded step and all three identity fields. -/
+def decode (bytes : ByteArray) : Option Jobset.LogBinding := do
+  let value ← (Json.parse (← String.fromUTF8? bytes)).toOption
+  let binding ← (parseBinding value).toOption
+  guard (!binding.derivationPath.trimAscii.isEmpty &&
+    binding.key.step.any (·.subject == binding.derivationPath) &&
+    !binding.identity.authority.trimAscii.isEmpty &&
+    !binding.identity.attempt.trimAscii.isEmpty && !binding.identity.stream.trimAscii.isEmpty)
+  return binding
+
+def reply : Observation → Status × Json
+  | .unsupported => (.notImplemented, errorJson "attempt logs unavailable here" (some "unsupported_attempt_logs"))
+  | .missing => (.notFound, errorJson "unknown attempt log" (some "unknown_attempt_log"))
+  | .unavailable => (.internalServerError, errorJson "gateway request failed")
+  | .found log => (.ok, toJson log)
+
+/-- The continuation for a complete JSON request. No derivation lookup
+can satisfy a missing or crossed attempt. -/
+def submit (reader : Option Reader) (bytes : ByteArray) : IO (Status × Json) := do
+  let some binding := decode bytes
+    | return (.badRequest, errorJson "invalid attempt binding" (some "invalid_attempt_binding"))
+  return reply (← observe reader binding)
+
+def respond (reader : Option Reader) (bytes : ByteArray) : ContextAsync (Response Body.Full) := do
+  let (status, payload) ← EAsync.lift (submit reader bytes)
+  jsonResponse status payload
+
+def request (reader : Option Reader) (req : Request Body.Stream) : ContextAsync (Response Body.Full) := do
+  unless hasJsonBody req do
+    return ← errorResponse .unsupportedMediaType "expected an application/json body"
+  respond reader (← req.body.readAll (α := ByteArray))
+
+end Attempt
+
+private def route (service : Jobset.Service) (request : Request Body.Stream)
+    (attempts : Option Jobset.AttemptLogs.Reader := none) :
     ContextAsync (Response Body.Full) := do
   let .originForm path _ := request.line.uri
     | errorResponse .badRequest "expected an origin-form request target"
   let some parts := path.segments.mapM URI.EncodedSegment.decode
     | errorResponse .badRequest "expected UTF-8 path segments"
   match parts, request.line.method with
+  | #["api", "v2", "jobsets", "attempt-logs"], .get =>
+    jsonResponse .ok (Json.mkObj [("enabled", toJson attempts.isSome)])
+  | #["api", "v2", "jobsets", "attempt-logs"], .post => Attempt.request attempts request
+  | #["api", "v2", "jobsets", "attempt-logs"], _ =>
+    errorResponse .methodNotAllowed "expected GET or POST" (some "GET, POST")
   | #["api", "v1", "catalog", "page", width, "first"], .get =>
     catalog service width none
   | #["api", "v1", "catalog", "page", width, before, scope], .get =>
@@ -363,22 +408,28 @@ private def route (service : Jobset.Service) (request : Request Body.Stream) :
     errorResponse .methodNotAllowed "expected POST" (some "POST")
   | _, _ => errorResponse .notFound "unknown route"
 
-private structure Gateway where
-  service : Jobset.Service
+private inductive Gateway where
+  | mk (service : Jobset.Service)
+  | withAttempts (service : Jobset.Service) (reader : Jobset.AttemptLogs.Reader)
 
 private instance : Server.Handler Gateway where
   ResponseBody := Body.Full
   onRequest gateway request := do
-    try route gateway.service request
+    try
+      match gateway with
+      | .mk service => route service request
+      | .withAttempts service reader => route service request (some reader)
     catch error =>
       discard (reportFailure error).toBaseIO
       unavailable
 
 /-- Listen for the lifetime of the callback. The web application supplies operator
 authorization before invoking jobset actions on this loopback endpoint. -/
-def withServer (service : Jobset.Service) (port : UInt16) (use : Server → IO α) : IO α := do
+def withServer (service : Jobset.Service) (port : UInt16) (use : Server → IO α)
+    (attempts : Option Jobset.AttemptLogs.Reader := none) : IO α := do
   let address := Std.Net.IPv4Addr.ofParts 127 0 0 1
-  let server ← (Server.serve (.v4 ⟨address, port⟩) (⟨service⟩ : Gateway)
+  let gateway := attempts.elim (Gateway.mk service) (Gateway.withAttempts service)
+  let server ← (Server.serve (.v4 ⟨address, port⟩) gateway
     { maxBodySize := maxRequestBytes }).block
   try
     IO.println s!"Hydra jobset gateway listening on 127.0.0.1:{port}"

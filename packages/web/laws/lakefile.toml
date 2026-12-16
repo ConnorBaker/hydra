@@ -115,6 +115,10 @@ name = "hydra-lib-registry-storage-laws"
 path = "../../registry/implementations/storage/laws"
 
 [[require]]
+name = "hydra-lib-sessions"
+path = "../../protocol/sessions"
+
+[[require]]
 name = "hydra-lib-store"
 path = "../../store/implementations/nix"
 

@@ -67,6 +67,29 @@ public def Reader.readAttemptLog (reader : Reader) (requested : LogBinding) :
   let some (retained, reply) ← reader.lookup requested | return none
   return checked requested retained reply
 
+/-- A disabled port, a missing stream and a failed or incoherent read are
+different observations. Only the checked case carries any log bytes. -/
+public inductive Observation where
+  | unsupported
+  | missing
+  | unavailable
+  | found (reply : LogObservation)
+
+/-- Classify a successful lookup while keeping a crossed reply distinct
+from the absence of retained evidence. -/
+public def classify (requested : LogBinding) : Option (LogBinding × LogObservation) → Observation
+  | none => .missing
+  | some (retained, reply) =>
+    match checked requested retained reply with
+    | none => .unavailable
+    | some result => .found result
+
+/-- Invoke only the explicitly mounted historical reader. -/
+public def observe (reader : Option Reader) (requested : LogBinding) : IO Observation := do
+  let some port := reader | return .unsupported
+  let .ok row ← (port.lookup requested).toBaseIO | return .unavailable
+  return classify requested row
+
 /-- Archive an observed command stream. Its exit code and the caller's
 realization assessment are independent of the bytes. -/
 public structure Sink where
