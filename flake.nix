@@ -296,6 +296,8 @@
             iets = iets.packages.${system}.default;
           };
           paired-native-publication = hydraJobs.nixosTests.paired-native-publication.${system};
+          paired-native-publication-handoff =
+            hydraJobs.nixosTests.paired-native-publication-handoff.${system};
           evaluation-shards = hydraJobs.nixosTests.evaluation-shards.${system};
           install = hydraJobs.nixosTests.install.${system};
           iets-evaluator = hydraJobs.nixosTests.iets-evaluator.${system};

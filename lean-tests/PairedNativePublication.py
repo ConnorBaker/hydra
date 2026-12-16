@@ -1,7 +1,7 @@
 """One browser, scheduler, Iets and managed Nix scenario on two SQL authorities."""
 
 from base64 import urlsafe_b64encode
-from contextlib import ExitStack, closing
+from contextlib import ExitStack, closing, nullcontext
 import json
 import os
 from pathlib import Path
@@ -17,7 +17,9 @@ from PostgresNativeWorkerGateway import checked, instrument, json_file, log_entr
 
 
 class Ledger:
-    """Only adapt storage names and representations. Each table must have exactly one relevant row."""
+    """Require one row until fresh admission, then distinguish both occurrences."""
+
+    index = None
 
     def __init__(self, backend, settings):
         self.sqlite = backend == "sqlite"
@@ -40,6 +42,14 @@ class Ledger:
             rows = checked(command, env={"PGSERVICEFILE": self.service}).splitlines()
             records = [{key: bytes.fromhex(value[2:]) if isinstance(value, str) and value.startswith("\\x") else value
                         for key, value in json.loads(row).items()} for row in rows]
+        if self.index is not None and records and ("request_id" in records[0] or "invocation" in records[0]):
+            if len(records) == 1 and optional and self.index == 1:
+                return None
+            assert len(records) == 2, records
+            field = "request_id" if "request_id" in records[0] else "invocation"
+            first, second = sorted(records, key=lambda row: int(row[field]))
+            assert int(first[field]) < int(second[field])
+            return (first, second)[self.index]
         if not records and optional:
             return None
         record, = records
@@ -71,9 +81,10 @@ class Ledger:
                 assert slot[field] == row[field]
             held = slot["held"]
         assert held in (0, 1) and row["expected"] is None
-        assert str(row["generation"]) == str(row["operation"]) == str(row["claimant"]) == "0"
-        assert str(row["assignment"]) == "0"
-        binding = dict(request=str(row["request_id"]), generation="0", operation="0",
+        assert str(row["generation"]) == str(row["claimant"]) == str(row["assignment"]) == "0"
+        if self.index != 1:
+            assert str(row["operation"]) == "0"
+        binding = dict(request=str(row["request_id"]), generation="0", operation=str(row["operation"]),
                        claimant="0", assignment=0, descriptor=row["descriptor"].decode())
         return binding, bool(held)
 
@@ -114,11 +125,11 @@ class Ledger:
         return physical["boundary"].decode(), physical["occurrence"].decode()
 
 
-def selection(work, grant, run, intent, evaluator, profile, sealed):
+def selection(work, grant, run, intent, evaluator, profile, sealed, *, paired=False):
     producer = json.loads(run["binding"])["producer"]
     source = bytes(producer["journalSource"])
     assert json.loads(source) == profile
-    assert producer["authority"] == "journal" and producer["profile"] == "evaluation"
+    assert producer["authority"] == "journal" and producer["profile"] == profile["profile"]
     assert len(producer["operation"]) == 32
     assert evaluator["request"] == str(run["invocation"]) == str(intent["invocation"])
     assert grant["request"] == str(intent["request_id"])
@@ -126,11 +137,13 @@ def selection(work, grant, run, intent, evaluator, profile, sealed):
     assert json.loads(intent["name"]) == ["job"] and intent["selection"] == b"out"
     assert json.loads(evaluator["descriptor"]) == {
         "invocation": evaluator["request"], "attempt": "0", "authority": "journal",
-        "profile": "evaluation", "profileBinding": source.decode(), "operation": producer["operation"],
+        "profile": profile["profile"], "profileBinding": source.decode(), "operation": producer["operation"],
     }
     with closing(sqlite3.connect(work / "reports.sqlite")) as db:
-        row, = db.execute("SELECT invocation,number,source,ordinal,report,outcome FROM hydra_eval_attempts "
-                          "JOIN hydra_eval_reports USING(invocation,number)")
+        rows = db.execute("SELECT invocation,number,source,ordinal,report,outcome FROM hydra_eval_attempts "
+                          "JOIN hydra_eval_reports USING(invocation,number)").fetchall()
+        assert len(rows) == (2 if paired else 1)
+        row, = [r for r in rows if r[0] == evaluator["request"]]
     assert row[:4] == (evaluator["request"], "0", b"\0hydra.jobset-operation.v1" +
                        bytes(producer["operation"]) + source, "0")
     if sealed:
@@ -159,8 +172,10 @@ def check_launch(ledger, authority, grant, settled):
     pool = ledger.row("hydra_reserved_evidenced_lineage", "hydra_reserved_evidenced.slot_pool")
     identity = pool["identity"].hex() if ledger.sqlite else pool["lineage"].replace("-", "")
     assert json.loads((authority / "ledger.json").read_bytes()) == [scope, ["hydra_reserved_evidenced", identity]]
-    decision, = authority.glob("*.decision")
-    joined, = authority.glob("*.quiescence")
+    decisions, joins = list(authority.glob("*.decision")), list(authority.glob("*.quiescence"))
+    assert len(decisions) == len(joins) == (1 if ledger.index is None else 2)
+    decision, = [p for p in decisions if p.stem == occurrence]
+    joined, = [p for p in joins if p.stem == occurrence]
     assert decision.stem == joined.stem == occurrence
     record = json.loads(joined.read_bytes())
     assert record["version"] == 2 and record["scope"] == scope and record["admission"] == decision.read_text()
@@ -211,6 +226,10 @@ def verify_page(html, history, epoch, invocation, drv, output, retained, *, attr
 
 def run(settings, backend, cleanup):
     work = Path(settings["work"])
+    handoff = None
+    if "successor" in settings:
+        from ManagedPublicationHandoff import Replacement
+        handoff = Replacement(settings, backend, cleanup)
     ledger = Ledger(backend, settings)
     boundary = work / "executions"
     roots = work / "roots"
@@ -234,10 +253,13 @@ def run(settings, backend, cleanup):
     args = ["--impure", "--workers", "1", "--force-recurse"]
     profile = dict(profile="evaluation", executable=producer, source=settings["source"],
                    evaluationArgs=args, bindingDescriptor={"managedExecution": "systemd-cgroup-v2"})
+    profiles = [profile]
+    if handoff:
+        profiles.append(profile | dict(profile="next", source=settings["successor"]))
     evaluator = json_file(work / "evaluator.json", {
         "iets": producer, "sqlite": settings["sqlite"], "journal": str(work / "reports.sqlite"),
-        "profiles": [dict(key="evaluation", source=profile["source"], evaluationArgs=args,
-                          bindingDescriptor=profile["bindingDescriptor"])],
+        "profiles": [dict(key=p["profile"], source=p["source"], evaluationArgs=args,
+                          bindingDescriptor=p["bindingDescriptor"]) for p in profiles],
         "managedIets": common | {"directory": str(work / "managed")},
     })
     scope = dict(key="dynamic", originStore="local", targetStore="local", systems=[settings["system"]])
@@ -315,7 +337,11 @@ def run(settings, backend, cleanup):
         assert redirect[:4] == ["GET", api, "", 200]
         return html, receipt["runId"]
 
-    with web_pages(settings["server"], work, 20100, 20090, server_env=observer) as page:
+    def browser():
+        return web_pages(settings["server"], work, 20100, 20090, server_env=observer)
+
+    mounted = cleanup.enter_context(browser()) if handoff else None
+    with (nullcontext(mounted) if mounted else browser()) as page:
         form = page()
         token = re.search(r'name="triggerId"\s+value="([0-9a-f-]{36})"', form)[1]
         fresh, invocation = submit(page, token, False)
@@ -360,8 +386,15 @@ def run(settings, backend, cleanup):
     launch = check_launch(ledger, boundary, grant, False)
     assert len(log_entries(work / "builds")) == 1
 
+    if handoff:
+        handoff.replace(ledger)
+        assert ledger.run() == run and ledger.registration() == intent and ledger.proposal() == proposed
+        assert ledger.grant() == (grant, True) and ledger.grant(True) == (evaluator_grant, True)
+        assert ledger.completion() == completion and not ledger.publication()
+        assert check_launch(ledger, boundary, grant, False) == launch
+
     # Recover the receiving closure while both the worker and planner are offline.
-    start("replacement", "gateway", gateway, "20090", port=20090)
+    replacement = start("replacement", "gateway", gateway, "20090", port=20090)
     recovered = start("recovered", "gateway", "--reconcile", controller)
     publication = wait_for(ledger.publication, "recover the original native receipt")
     assert publication["native_result"] == completion["success_reference"]
@@ -373,7 +406,7 @@ def run(settings, backend, cleanup):
     assert manifest["identity"] == handle["identity"] and manifest["rootPaths"] == [output]
     assert ledger.grant() == (grant, True) and ledger.grant(True) == (evaluator_grant, True)
 
-    def closure(store):
+    def closure(store, output=output):
         result = json.loads(checked([nix, "--store", store, "path-info", "--recursive", "--json",
                                     "--json-format", "1", output], env=env))
         return {path: [entry["narHash"], entry["narSize"], entry["references"]] for path, entry in result.items()}
@@ -384,7 +417,20 @@ def run(settings, backend, cleanup):
     for path in original:
         assert Path(path).read_bytes() == (work / "receiver" / path.lstrip("/")).read_bytes()
 
-    def detail(page, retained, *, attributed=True):
+    def retained(key, selected, expected):
+        # Check registration, contents and root independently before trusting
+        # a positive observation on the historical Perl route.
+        assert closure(receiver, selected) == expected
+        checked([nix, "--store", receiver, "store", "verify", "--no-trust", "--recursive", "--", selected], env=env)
+        links = checked([nix_store, "--store", receiver, "--query", "--roots", "--", selected], env=env)
+        path = roots / (key + ".root-0")
+        assert str(path.readlink()) == selected and f"{path} -> {selected}" in links.splitlines()
+        return True
+
+    if handoff:
+        assert retained(root, output, original)
+
+    def detail(page, retained, *, attributed=True, epoch=epoch, invocation=invocation, drv=drv, output=output):
         trace.write_text("")
         html = page(f"/run/{epoch}/{invocation}")
         record, = map(json.loads, trace.read_bytes().splitlines())
@@ -392,7 +438,7 @@ def run(settings, backend, cleanup):
         assert (method, url, body, status) == ("GET", f"{api}/runs/{epoch}/{invocation}", "", 200)
         return verify_page(html, json.loads(raw), epoch, invocation, drv, output, retained, attributed=attributed)
 
-    with web_pages(settings["server"], work, 20100, 20090, server_env=observer) as page:
+    with (nullcontext(mounted) if mounted else browser()) as page:
         replay, repeated = submit(page, token, True)
         assert repeated == invocation
         assert f"This request was already registered as run {invocation}." in replay
@@ -435,12 +481,103 @@ def run(settings, backend, cleanup):
     assert selection(work, grant, run, intent, evaluator_grant, profile, True) == (drv, output)
     assert len(log_entries(work / "builds")) == 1 and log_entries(work / "evaluations") == ["launched"]
     assert closure(receiver) == original
+    extra = {}
+    if handoff:
+        # Recover the original link after the negative control, before any
+        # second grant. The same Perl process and browser remain mounted.
+        link.symlink_to(target)
+        assert retained(root, output, original) and detail(mounted, True) == visible
+        stop(replacement)
+        fresh_profile = profiles[1]
+        web["jobsets"][0]["source"] = fresh_profile["source"]
+        web["remote"]["profiles"][0]["profile"] = fresh_profile["profile"]
+        json_file(gateway, web)
+        json_file(controller, web | {"realizationPlanner": dict(host="127.0.0.1", port=20081, timeoutMs=10000)})
+        start("fresh-listener", "gateway", gateway, "20090", port=20090)
+        start("fresh-scheduler", "scheduler", "127.0.0.1:20080", port=20080)
+        start("fresh-oracle", "oracle", work, "127.0.0.1:20081", port=20081)
+        fresh_token = re.search(r'name="triggerId"\s+value="([0-9a-f-]{36})"', mounted())[1]
+        assert fresh_token != token
+        _, fresh_id = submit(mounted, fresh_token, False)
+        # Standby promotion can legitimately skip PostgreSQL sequence values.
+        assert fresh_id > invocation
+        ledger.index = 1
+        next_run = ledger.run()
+        assert next_run["invocation"] == fresh_id and next_run["trigger_id"] == fresh_token.encode()
+        assert next_run["scope"] == run["scope"] and next_run["submission"] == b"false"
+        next_binding = json.loads(next_run["binding"])
+        assert next_binding["source"] == fresh_profile["source"] and next_binding["selections"] == binding["selections"]
+        next_epoch = next_binding["producer"]["historyEpoch"]
+        assert next_epoch != epoch and next_binding["producer"]["operation"] != binding["producer"]["operation"]
+        driver = start("fresh-controller", "gateway", "--reconcile", controller)
+        second = wait_for(ledger.publication, "fresh managed publication", seconds=90)
+        wait_for(lambda: not ledger.grant()[1] and not ledger.grant(True)[1], "fresh retirements")
+        wait_for(lambda: request(20090)["jobset"]["latest"]["status"] == "succeeded", "fresh sealed run")
+        stop(driver)
+        second_grant, second_evaluation = ledger.grant()[0], ledger.grant(True)[0]
+        assert second_grant["request"] != grant["request"]
+        new_descriptor = second_grant["descriptor"].encode()
+        planned = ledger.proposal()
+        assert planned["expected"] is None
+        assert planned["scope"] == proposed["scope"] and planned["descriptor"] == new_descriptor
+        assert all(str(planned[k]) == str(second_grant[name]) for k, name in (
+            ("request_id", "request"), ("generation", "generation"), ("operation", "operation"),
+            ("claimant", "claimant"), ("receipt", "assignment")))
+        new_key = second_grant["request"] + "/0"
+        assert log_entries(work / "submitted") == log_entries(work / "selected") == [key, new_key]
+        second_intent = ledger.registration()
+        new_drv, new_output = selection(work, second_grant, next_run, second_intent, second_evaluation,
+                                       fresh_profile, True, paired=True)
+        assert new_drv != drv and new_output != output
+        second_launch = check_launch(ledger, boundary, second_grant, True)
+        assert second_launch != launch
+        assert len(log_entries(work / "builds")) == 2 and log_entries(work / "evaluations") == ["launched"] * 2
+        second_result = ledger.completion()
+        assert str(second_result["winning_operation"]) == second_grant["operation"]
+        for row in (second_result, second):
+            assert str(row["request_id"]) == second_grant["request"] and str(row["generation"]) == "0"
+        assert second["native_result"] == second_result["success_reference"]
+        next_receipt = json.loads(second["native_result"])
+        assert next_receipt["binding"] == second_grant
+        result = next_receipt["result"]
+        assert (result["derivationPath"], result["outputName"], result["path"]) == (new_drv, "out", new_output)
+        second_root = f"native-publication-81-{second_grant['request']}-0-{second_grant['operation']}"
+        next_handle = json.loads(second["retention_reference"])
+        assert next_handle["destination"] == "verified-receiver" and next_handle["directory"] == str(roots)
+        assert next_handle["key"] == second_root and next_handle != handle
+        new_manifest = json.loads((roots / (second_root + ".json")).read_bytes())
+        assert new_manifest["identity"] == next_handle["identity"] and new_manifest["rootPaths"] == [new_output]
+        second_closure = closure("local", new_output)
+        assert len(second_closure) == 2 and second_closure[new_output][:2] == [result["narHash"], result["narSize"]]
+        assert retained(second_root, new_output, second_closure)
+        next_visible = detail(mounted, True, epoch=next_epoch, invocation=fresh_id, drv=new_drv, output=new_output)
+        assert submit(mounted, fresh_token, True)[1] == fresh_id
+        assert submit(mounted, token, True)[1] == invocation
+        assert request(20090)["jobset"]["latest"]["id"] == fresh_id
+        assert ledger.run() == next_run and ledger.registration() == second_intent and ledger.proposal() == planned
+        assert ledger.grant() == (second_grant, False) and ledger.grant(True) == (second_evaluation, False)
+        assert ledger.completion() == second_result and ledger.publication() == second
+        assert check_launch(ledger, boundary, second_grant, True) == second_launch
+        assert retained(second_root, new_output, second_closure)
+        assert detail(mounted, True, epoch=next_epoch, invocation=fresh_id,
+                      drv=new_drv, output=new_output) == next_visible
+        ledger.index = 0
+        assert ledger.run() == run and ledger.registration() == intent and ledger.proposal() == proposed
+        assert ledger.grant() == (grant, False) and ledger.grant(True) == (evaluator_grant, False)
+        assert ledger.completion() == completion and ledger.publication() == publication
+        assert check_launch(ledger, boundary, grant, True) == launch
+        assert selection(work, grant, run, intent, evaluator_grant, profile, True, paired=True) == (drv, output)
+        assert retained(root, output, original) and detail(mounted, True) == visible
+        handoff.check()
+        extra["successor"] = dict(profile=fresh_profile, workerGrant=second_grant, receipt=next_receipt,
+                                  publication=next_visible, closure=second_closure, selection=next_binding["selections"])
+        print(f"{backend}: replayed {invocation} and verified fresh invocation {fresh_id}", flush=True)
     # Browser nonce, history epoch, evaluator operation and physical boundary
     # are independently minted. The dispatch, exact receipt and NARs must agree.
     json_file(work / "observation.json", {
         "invocation": invocation, "evaluationRequest": evaluator_grant["request"], "profile": profile,
         "workerGrant": grant, "receipt": receipt, "publication": [visible, hidden],
-        "closure": original, "selection": binding["selections"],
+        "closure": original, "selection": binding["selections"], **extra,
     })
 
 
