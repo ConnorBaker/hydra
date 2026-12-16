@@ -95,9 +95,9 @@ tag := "retained-publication-check"
 nix build -L --no-link .#checks.x86_64-linux.lean-laws.tests.retained-publication
 ```
 
-This Linux check runs the same `NativeWorkerGateway.py --published` case as `lean-laws`. It exercises the {bpref "web-dynamic-worker-realization"}[native worker route] with the packaged gateway, evaluator and worker, local SQLite, private Nix stores and a synthetic producer gated after one report.
+This Linux check runs the same `NativeWorkerGateway.py --published` cases as `lean-laws`. Both exercise the {bpref "web-dynamic-worker-realization"}[native worker route] with the packaged gateway, evaluator and worker, local SQLite and private Nix stores. The {ref "native-joint-history-check"}[two-output case] checks both paths together at one receiver.
 
-This fixture submits one job at a time with one evaluator slot. At producer entry and immediately before each Nix build, the scripts record the sole pending grant holding a slot. The worker grant must also have a claimed launch. Compare those records with the registered operation, journal source, report, selected derivation and output, terminal receipt and original grant. Check that each evaluator slot is released. These samples rely on serialized submissions.
+The single-output case submits one job at a time with one evaluator slot and gates the synthetic producer after one report. At producer entry and immediately before each Nix build, the scripts record the sole pending grant holding a slot. The worker grant must also have a claimed launch. Compare those records with the registered operation, journal source, report, selected derivation and output, terminal receipt and original grant. Check that each evaluator slot is released. These samples rely on serialized submissions.
 
 1. Withhold the worker reply after SQLite records success. Kill gateway and stop worker. Require absence of publication row, managed root and receiving file.
 2. Before producer release, the replacement gateway must show success and retained path while run and evaluation remain pending. Compare NAR hashes, sizes and references for both paths across stores. Read received output and referenced input.

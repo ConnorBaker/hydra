@@ -257,7 +257,7 @@ The projection assumes hypothetical limits and zero held loads outside the memor
 tag := "native-joint-history-check"
 %%%
 
-At `682e5c068`, `checks.x86_64-linux.retained-publication` passed with the packaged web gateway, native evaluator and worker. In `NativeWorkerGateway.py --published` a scripted report named one derivation with unknown paths for `out` and `dev`. The fixture matched each result to its own winning dispatch and checked both outputs at one receiving store. A fresh gateway’s {bpref "native-joint-history"}[historical read] returned the exact paths in the requested order, `dev` then `out`. The trace showed both roots together in recursive `path-info` calls before and after `store verify`.
+At `682e5c068`, `checks.x86_64-linux.lean-laws.tests.retained-publication` passed with the packaged web gateway, native evaluator and worker. In `NativeWorkerGateway.py --published` a scripted report named one derivation with unknown paths for `out` and `dev`. The fixture matched each result to its own winning dispatch and checked both outputs at one receiving store. A fresh gateway’s {bpref "native-joint-history"}[historical read] returned the exact paths in the requested order, `dev` then `out`. The trace showed both roots together in recursive `path-info` calls before and after `store verify`.
 
 The fixture failed only the combined query, removed a dependency of `dev`, substituted the dispatch binding of `out` into the `dev` receipt and removed the indirect root of `dev` in separate checks. Each read withheld both paths and kept both successful outcomes. After the fixture restored the receipt, both paths were visible again. The original receipts and two launch claims survived the checks. Reads caused no additional worker builds.
 
