@@ -206,8 +206,10 @@ Linux `NamedRealization.py` uses direct workers with reservation gRPC routes onl
 * * Separate ledger, cut authority reply after claim commit
   * Live and fresh worker retries leave work pending and charged. Zero Nix builds.
 * * Cut worker Start reply
-  * Fresh scheduler observes the gated builder. Original grant completes after one Nix build.
+  * Two fresh schedulers {bpref "worker-cache-uncertain-start"}[rebind the same active grant] on the original worker while the builder waits.
 :::
+
+The remote case passed on x86-64 Linux with the native worker from `d04d95e63` and `LEAN_NUM_THREADS=1` in each scheduler, worker and authority process. The relay releases both route checks together. Previously, one Bind blocked on the cache lock while the lock holder needed the same task pool to finish an authority call. The scheduler reported an unconfirmed command. With the worker handling each completed request on a dedicated task, both retries returned and the original grant settled after one Nix build. This test covers the direct worker. It establishes no general scheduling guarantee.
 
 The {bpref "managed-nix-joined-failure"}[managed failure policy] uses supplied command records, a file-backed worker and real SQLite. Uncertain or unrelated observations cannot decide. Enabled policy recovers the same failure after resolution reply loss. Release still requires quiescence. Controls cover prior revocation and default policy. OS correspondence remains open.
 
