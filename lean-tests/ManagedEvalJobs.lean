@@ -407,6 +407,8 @@ private def checkMeteredGrant (dir : System.FilePath) (worker sqlite manager job
   let start := owner.start none (some id) (some meter)
   let service ← Profiles.openService handle.store job #[profile] (managedIets := some start)
   let ledger ← ResourceReservedSQLite.openStore sqlite (dir / "ledger.sqlite") "meter" #[⟨"cpu", 2⟩]
+  let some pin := ledger.authority.lineage | throw (IO.userError "missing original history")
+  let reopen := ResourceReservedSQLite.openPinnedStore sqlite (dir / "ledger.sqlite") "meter" #[⟨"cpu", 2⟩] pin
   let prepare := fun (number : UInt64) (expected : Option Nat) => do
     let work ← IO.ofExcept (Descriptor.create ⟨72, number⟩ id.val profile.key (profile.binding job)
       ⟨Array.replicate 32 number.toUInt8⟩ (requiresAuthority := true))
@@ -447,6 +449,64 @@ private def checkMeteredGrant (dir : System.FilePath) (worker sqlite manager job
     expect (load.limit == 2 && load.held == 2 &&
       (← ledger.authority.lookupGrantReceipt third.key third.operation third.request).isNone)
       "capacity refusal displaced an assignment or left a grant receipt"
+    if mode == .retired || joined then
+      -- Admit just the successor's journal permission. No command uses it.
+      let serveOnce := fun (pool : ResourceReservation.Store) timeout (handler : _root_.Grpc.Server) => do
+        let socket ← Std.Async.TCP.Socket.Server.mk
+        try
+          socket.bind (.v4 ⟨Std.Net.IPv4Addr.ofParts 127 0 0 1, 0⟩)
+          socket.listen 1
+          let .v4 address ← socket.getSockName | throw (IO.userError "expected IPv4")
+          let serverTask ← IO.asTask (prio := .dedicated) do
+            let connection ← socket.accept.block
+            try
+              (H2.serveTransportAsync (H2.tcpTransportAsync connection) (Grpc.Start.handlerFor handler)).block
+            finally
+              connection.close
+          let route := Endpoint.grpcProtected id 17 ⟨"127.0.0.1", address.port, timeout⟩
+          return (← NamedCapacity.begin pool route next, serverTask)
+        finally
+          socket.close
+      let create ← Profiles.openService handle.store job #[profile] (managedIets := some fun key p exe token =>
+        handle.store.begin key (Profiles.journalBinding (p.binding exe) (some token)))
+      let release ← IO.Promise.new (α := Unit)
+      let hidden ← IO.mkRef (none : Option ByteArray)
+      let first := _root_.Grpc.Server.empty.registerClientStream Grpc.Start.Wire.serviceName
+        Grpc.Start.Wire.authorityMethod fun frames => do
+          let reply ← Grpc.Start.Authority.handle create id frames
+          if reply.2.code == .ok then hidden.set (some reply.1)
+          IO.wait release.result!
+          return reply
+      let ((lost, task), raw) ← try
+        let result ← serveOnce ledger 2000 first
+        pure (result, ← hidden.get)
+      finally release.resolve ()
+      discard (IO.wait task)
+      let .error (.start (.transport (.timeExpired ..))) := lost | throw (IO.userError "expected lost reply")
+      let some bytes := raw | throw (IO.userError "replacement was never admitted")
+      let .ok receipt := Grpc.Start.Authority.decodeReply id
+        ⟨replacementWork.attempt, profile.key, profile.binding job, replacementWork.operation⟩ bytes
+        | throw (IO.userError "hidden reply mismatched the replacement")
+      let .admitted := receipt.value | throw (IO.userError "replacement was already admitted")
+      let journal ← SQLiteJournal.openProtected sqlite owner.database id
+      let retry ← Profiles.openService journal.store job #[profile] (managedIets := some start)
+      let pool ← reopen
+      let (result, task) ← serveOnce pool 10000 (Grpc.Start.register _root_.Grpc.Server.empty
+        retry (some (id, journal.prelaunch)))
+      IO.ofExcept (← IO.wait task)
+      let .ok .existing := result | throw (IO.userError "replacement reacquired permission")
+      let .page observed ← journal.store.reader.readPage replacementWork.attempt 0 1
+        | throw (IO.userError "replacement missing")
+      expect (observed.source == replacementWork.source && observed.terminal.isNone &&
+        observed.reports.isEmpty && (← pool.authority.held).size == 2) "lost overlap after restart"
+    let checkCharges := fun (released : Bool) => do
+      let pool ← reopen
+      let held ← pool.authority.held
+      let #[load] ← pool.capacity | throw (IO.userError "missing reopened capacity")
+      expect (held.contains (call.key, 1) && held.contains (call.key, 0) == !released &&
+        held.size == (if released then 1 else 2) && load.held == held.size &&
+        (← pool.authority.lookupGrantReceipt call.key call.operation call.request) ==
+          some (.recorded (.granted 0))) "wrong retained charges or original receipt"
     let settle := NamedCapacity.settleSuperseded executionDecoder ledger endpoint call 0 (·.quiescent true)
     if delayed then
       let .error (.start _) := submitted | throw (IO.userError "absent manager acknowledged Start")
@@ -485,6 +545,7 @@ private def checkMeteredGrant (dir : System.FilePath) (worker sqlite manager job
       let held ← ledger.authority.held
       expect (held.contains (call.key, 1) && held.contains (call.key, 0) == (mode == .consumed))
         "settlement changed the wrong hold"
+      checkCharges (mode == .retired)
       IO.ofExcept (← IO.wait peer)
       return
     let .ok .admitted := submitted | throw (IO.userError "metered Start failed")
@@ -546,6 +607,7 @@ private def checkMeteredGrant (dir : System.FilePath) (worker sqlite manager job
       live.descriptor == next.request.descriptor && live.assignment == 1 &&
       held.contains (call.key, 1) && held.contains (call.key, 0) == !joined)
       "old settlement affected the wrong hold"
+    checkCharges joined
   finally
     listener.close
 

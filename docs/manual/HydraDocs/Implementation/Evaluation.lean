@@ -33,6 +33,7 @@ import HydraAdmission.RemoteEvaluationWork.NamedCapacity.Binding
 import HydraRegistryLaws.RemoteEvaluationWork.NamedCapacity.Restart
 import HydraRegistryLaws.RemoteEvaluationWork.NamedCapacity.Restart.Edit
 import HydraAdmissionRpcLaws.RemoteEvaluationWork.NamedCapacity.Restart
+import HydraAdmissionRpcLaws.RemoteEvaluationWork.NamedCapacity.Restart.Settlement
 import HydraRegistryLaws.RemoteEvaluationWork.NamedCapacity.Settlement
 import HydraRegistryLaws.RemoteEvaluationWork.NamedCapacity.StartObservation
 import HydraAdmission.RemoteEvaluationWork.Quiescence
@@ -1116,7 +1117,17 @@ If this path returns a settlement, it observed a later assignment and a differen
 In `ManagedEvalJobs.lean` a missing manager leaves a pending capture handoff. A replacement holds a second slot. An attempt to reserve a third is refused without a receipt. Retirement first makes the delayed owner return existing after reopen and a changed token conflict. Only the replacement stays charged. In the opposite order the owner consumes begin before the command submission fails. The journal stays open, retirement sees an occupied attempt and both charges remain.
 :::
 
-:::theorem "managed-evaluator-execution-boundary" (parent := "evaluation-admission-implementation") (uses := "managed-evaluator-completion-receipt, managed-evaluator-retirement, worker-replacement-settlement") (tags := "open-obligation")
+:::theorem "managed-replacement-settlement" (parent := "evaluation-admission-implementation") (uses := "managed-start-lost-reply, managed-command-settlement, managed-evaluator-retirement, named-capacity-headroom") (lean := "Hydra.Controller.RemoteEvaluationWork.NamedCapacity.Restart.Grpc.Slot, Hydra.Controller.RemoteEvaluationWork.NamedCapacity.Restart.Grpc.scope, Hydra.Controller.RemoteEvaluationWork.NamedCapacity.Restart.Grpc.units, Hydra.Controller.RemoteEvaluationWork.NamedCapacity.Restart.Grpc.Fresh, Hydra.Controller.RemoteEvaluationWork.NamedCapacity.Restart.Grpc.Overlap, Hydra.Controller.RemoteEvaluationWork.NamedCapacity.Restart.Grpc.Overlap.charged, Hydra.Controller.RemoteEvaluationWork.NamedCapacity.Restart.Grpc.ReflectsRelease, Hydra.Controller.RemoteEvaluationWork.NamedCapacity.Restart.Grpc.Overlap.released, Hydra.Controller.RemoteEvaluationWork.NamedCapacity.Restart.Grpc.Disposition, Hydra.Controller.RemoteEvaluationWork.NamedCapacity.Restart.Grpc.Settled, Hydra.Controller.RemoteEvaluationWork.NamedCapacity.Restart.Grpc.unused, Hydra.Controller.RemoteEvaluationWork.NamedCapacity.Restart.Grpc.completed, Hydra.Controller.RemoteEvaluationWork.NamedCapacity.Restart.Grpc.installed")
+For one replacement plan, the fresh comparison adds the canonical demand while the original assignment remains charged. Both attempts fit every named limit. After a hidden creation and listener replacement, retrying the new dispatch observes the retained producer and returns existing. The invocation stays fixed while the attempt advances and its operation changes.
+
+The earlier dispatch settles on its original handle. A protected unused permission needs a new or replayed exclusion, a zero-report cancellation and continued denial of begin. A managed command in the ordinary Iets profile needs a joined terminal and independent manager evidence for the descriptor, report count, outcome and unit. Either derivation of settlement checks stale resolution and a successful release. The next held-set read retains the replacement and every unrelated hold. Each resource returns to its load before replacement.
+
+Supply the physical ordering of these calls, handler pairings, one protected journal and ledger through reopen, accurate owner and grant observations, and the manager's coverage of all consuming work. The ledger projections require a fresh comparison checked against headroom, stable holds up to release and an exact release step followed by the read. Matching pins alone cannot establish continuity. Other interleavings remain open.
+
+In `ManagedEvalJobs.lean` a managed callback consumes the successor's journal permission without starting a command. The fixture withholds that reply, reopens both stores and observes replay through a fresh listener with the detached owner. It reopens the ledger again after the predecessor's protected retirement or joined completion. Open and unjoined controls retain both holds.
+:::
+
+:::theorem "managed-evaluator-execution-boundary" (parent := "evaluation-admission-implementation") (uses := "managed-evaluator-completion-receipt, managed-evaluator-retirement, managed-replacement-settlement, worker-replacement-settlement") (tags := "open-obligation")
 *Open obligation.* Establish continuity of the reservation, protected journal and manager through failure and replacement. Relate each actual grant and handoff to one launch permission, including unused permissions and concurrent Starts. Preserve the winning retirement or the whole-boundary completion evidence and bind it to the exact journal terminal. Verify that settlement removes only the original charge and that overlapping attempts retain both charges within capacity.
 :::
 

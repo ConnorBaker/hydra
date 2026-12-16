@@ -16,6 +16,10 @@ path = "../../../evaluation/implementations/grpc-laws"
 name = "hydra-lib-registry-laws"
 path = "../../../registry/laws"
 
+[[require]]
+name = "hydra-lib-completion-api"
+path = "../../../completion/api"
+
 [[lean_lib]]
 globs = [ "HydraAdmissionRpcLaws.+" ]
 name  = "HydraAdmissionRpcLaws"
