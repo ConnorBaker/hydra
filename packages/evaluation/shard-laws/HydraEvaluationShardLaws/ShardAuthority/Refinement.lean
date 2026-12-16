@@ -246,6 +246,26 @@ public def WitnessReturned (store : Store) (request : Request) (count : Nat) (ou
     WitnessReturned store request count outcome witness v t ∧
     witness.request = request ∧ witness.count = count
 
+/-- An empty journal still requires an acknowledged compare-and-advance
+at zero between the cursor lookup and the final witness query. -/
+public def EmptyPass (store : Store) (request : Request) (outcome : String)
+    (witness : Verified) (s t : Token) : Prop :=
+  ∃ u v, CursorLoaded store request 0 outcome #[] 0 s u ∧
+    advance store ⟨request, 0, outcome⟩ 0 0 #[] u = .ok true v ∧
+    WitnessReturned store request 0 outcome witness v t ∧
+    witness.request = request ∧ witness.count = 0
+
+private theorem returned_fields {store : Store} {request : Request} {count : Nat}
+    {outcome : String} {witness : Verified}
+    (complete : WitnessReturned store request count outcome witness s t) :
+    witness.request = request ∧ witness.count = count := by
+  unfold WitnessReturned ReplayCheckpoint.completed at complete
+  obtain ⟨_, _, _, done⟩ := EST.bind_ok.mp complete
+  split at done <;> try cases done
+  obtain ⟨_, _, _, returned⟩ := EST.bind_ok.mp done
+  cases returned
+  exact ⟨rfl, rfl⟩
+
 /-- Pausing and verification both require a fresh first-page check,
 including when a retained cursor has already reached the terminal count. -/
 public theorem checkpoint_probe {Event Outcome : Type}
@@ -267,6 +287,8 @@ public theorem checkpoint_probe {Event Outcome : Type}
          inspect row = some job ∧ positives = (job.map fun (name, fact) =>
            ⟨request.parent, request.obligation.id, request.assignment, 0, name, fact⟩).toArray)) ∧
       CheckpointLoad store request positives terminal.reportCount outcome v ∧
+      (∀ witness, result = .verified witness → terminal.reportCount = 0 →
+        EmptyPass store request outcome witness v t) ∧
       ∀ witness, result = .verified witness → 0 < terminal.reportCount →
         VerifiedSuffix store request reader identity.producerAttempt source terminal.reportCount
           outcome marker inspect pageLimit budget positives witness v t := by
@@ -329,6 +351,21 @@ public theorem checkpoint_probe {Event Outcome : Type}
       | some result =>
         refine .inr ⟨positive, row, result, rows, job, ?_⟩
         cases result <;> simp [job] at projected <;> subst_vars <;> rfl
+  constructor
+  · intro witness verified empty
+    subst result
+    have startZero : start = 0 := by omega
+    subst start
+    rcases shape with ⟨_, rows⟩ | ⟨positive, _⟩
+    · unfold checkedPositives at projected
+      simp [rows] at projected
+      rw [empty, projected] at loaded
+      simp only [empty, BEq.rfl, ↓reduceIte] at rest
+      obtain ⟨ok, finish, advanced, done⟩ := EST.bind_ok.mp rest
+      cases ok
+      · cases done
+      exact ⟨_, _, loaded, advanced, done, returned_fields done⟩
+    · omega
   intro witness verified nonempty
   subst result
   simp only [beq_iff_eq, Nat.ne_of_gt nonempty, ↓reduceIte] at rest
@@ -344,12 +381,7 @@ public theorem checkpoint_probe {Event Outcome : Type}
       ReplayCheckpoint.completed store ⟨request, terminal.reportCount, outcome⟩ finish = .ok (.verified witness) t by
     obtain ⟨eq, pages, complete⟩ := this
     refine ⟨by omega, pages, complete, ?_⟩
-    unfold ReplayCheckpoint.completed at complete
-    obtain ⟨_, _, _, done⟩ := EST.bind_ok.mp complete
-    split at done <;> try cases done
-    obtain ⟨_, _, _, returned⟩ := EST.bind_ok.mp done
-    cases returned
-    exact ⟨rfl, rfl⟩
+    exact returned_fields complete
   clear hstop loaded le resume rest
   induction fuel : stop - start using Nat.strong_induction_on generalizing start w with
   | ind n ih =>
@@ -637,7 +669,7 @@ public theorem checkpoint_report
             ⟨request.parent, request.obligation.id, request.assignment, 0, name, fact⟩).toArray
           witness v t := by
   obtain ⟨_, _, key, input, reader, page, terminal, outcome, positives, u, v, parsed, src,
-    lookup, read, same, binding, zero, term, mark, shape, loaded, suffix⟩ := checkpoint_probe run available
+    lookup, read, same, binding, zero, term, mark, shape, loaded, _, suffix⟩ := checkpoint_probe run available
   split at lookup <;> cases lookup
   rename_i found
   have eq : key = identity := beq_iff_eq.mp found
@@ -819,6 +851,69 @@ public theorem covered_requires_producer {store : Store} {manifest : Manifest} {
     parsed, worker, ⟨profile, same⟩, connect, _⟩ := replay.listed (by simpa using listed)
   cases settled.symm.trans terminal
   exact ⟨chunk, identity, profile, calls, _, _, scope, parsed, same ▸ worker, connect⟩
+
+/-- Every settled occurrence has a child whose citation uses the exact
+configured parent, settled assignment, parsed producer and freshly probed
+terminal count. Even a zero count needs a successful empty advance. -/
+public theorem covered_citation {store : Store} {manifest : Manifest} {obs : Observation}
+    {coverage : Sealing.Coverage} {entry : SQLite.Entry} {assignment : SQLite.Assignment}
+    {a b : String} {next : Array SQLite.Obligation}
+    (decision : CoveredDecision c store manifest obs coverage s t)
+    (listed : entry ∈ obs.frontier.entries)
+    (settled : entry.terminal = some (.settle entry.obligation.id assignment a b next)) :
+    let request : Request := ⟨c.parent, entry.obligation, assignment,
+      .settle entry.obligation.id assignment a b next, "hydra.iets.ordinary-manifest-replay.v2"⟩
+    ∃ child ∈ coverage.children, ∃ chunk, ∃ identity : JournalBinding.Identity,
+      ∃ profile calls start u v finish page terminal witness source,
+      let origin := ParallelEvaluation.attributionFor c.input chunk identity.producerAttempt
+        profile identity.authority identity.originStore
+      CheckpointCall c store manifest obs entry child start finish ∧
+      c.chunkFor entry.obligation = some chunk ∧
+      JournalBinding.Identity.parse assignment.worker = .ok identity ∧
+      identity.source = some source ∧ Materialize.workerIdentity origin = assignment.worker ∧
+      c.connect identity start = .ok (some calls) u ∧
+      (ParallelEvaluation.readerFor c.input chunk origin calls.reader).readPage
+        identity.producerAttempt 0 1 u = .ok (.page page) v ∧
+      page.attempt = identity.producerAttempt ∧ page.source = source ∧ page.start = 0 ∧
+      page.terminal = some terminal ∧
+      manifest.complete c.parent entry.obligation #[] terminal.outcome ∧
+      (terminal.reportCount = 0 → EmptyPass store request "completed" witness v finish) ∧
+      witness.request = request ∧ witness.count = terminal.reportCount ∧
+      obs.checkpointReplay witness = some child ∧
+      child.parent = c.parent ∧ child.obligation = entry.obligation ∧
+      child.citation = ⟨entry.obligation.id, assignment, identity.invocation, identity.attempt,
+        terminal.reportCount⟩ ∧ child.positives = witness.positives := by
+  obtain ⟨parent, _, replay, _⟩ := covered_frontier decision
+  obtain ⟨child, member, start, finish, call⟩ := replay.listed (by simpa using listed)
+  have retained := call
+  obtain ⟨_, _, _, _, chunk, identity, origin, calls, u, witness, terminal, scope, parsed, worker,
+    ⟨profile, rfl⟩, connect, verify, check⟩ := call
+  cases settled.symm.trans terminal
+  rw [parent] at verify
+  obtain ⟨_, _, key, source, reader, page, terminal, outcome, _, _, v, _, src, lookup, read,
+    attempt, binding, zero, closed, mark, _, _, empty, suffix⟩ :=
+    checkpoint_probe verify (by intro h; cases h)
+  split at lookup <;> cases lookup
+  rename_i found
+  have eq : key = identity := beq_iff_eq.mp found
+  subst key
+  simp at mark
+  obtain ⟨completed, rfl⟩ := mark
+  let request : Request := ⟨c.parent, entry.obligation, assignment,
+    .settle entry.obligation.id assignment a b next, "hydra.iets.ordinary-manifest-replay.v2"⟩
+  have exactFields : witness.request = request ∧ witness.count = terminal.reportCount := by
+    by_cases h : terminal.reportCount = 0
+    · obtain ⟨_, _, _, _, _, req, count⟩ := empty witness rfl h
+      exact ⟨req, count.trans h.symm⟩
+    · obtain ⟨_, _, _, _, _, _, _, _, fields⟩ := suffix witness rfl (Nat.pos_of_ne_zero h)
+      exact fields
+  refine ⟨child, by simpa using member, chunk, identity, profile, calls, start, u, v, finish,
+    page, terminal, witness, source, retained, scope, parsed, src, worker, connect, read, attempt, binding, zero,
+    closed, completed, empty witness rfl, exactFields.1, exactFields.2, check, ?_⟩
+  simp only [Observation.checkpointReplay, exactFields.1, request, parsed, Except.toOption,
+    Option.bind, bind, guard] at check
+  split at check <;> cases check
+  exact ⟨rfl, rfl, by rw [exactFields.2], rfl⟩
 
 /-- At any listed occurrence with a nonempty protected journal, recover
 the raw opening probe and exact typed suffix at the connection's own state. -/
