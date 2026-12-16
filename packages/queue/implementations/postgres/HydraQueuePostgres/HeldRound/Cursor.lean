@@ -1,6 +1,7 @@
 module
 
 public import HydraQueuePostgres.HeldRound
+import HydraQueuePostgres.Cursor
 import all HydraCompletionPostgres.ResourceReserved
 import HydraSql.Identifier
 import HydraFoundation.EST
@@ -28,46 +29,16 @@ public structure Scope where
 private def Scope.window (s : Scope) (through : UInt64) :=
   HeldPage.window s.pin s.pool s.limits s.role.first through .ordinary
 
-private def Scope.key (s : Scope) : String :=
+private def Scope.bytes (s : Scope) : ByteArray :=
   let roster := match s.role with
     | .evaluation _ names => Lean.toJson ("evaluation", names.qsort (fun a b =>
       decide (a.1 < b.1) || (a.1 == b.1 && decide (a.2 < b.2))))
     | .realization _ _ ids => Lean.toJson ("realization", ids.qsort (· < ·))
   let binding := (s.window s.role.last).binding
-  Sql.encodeBlob (Lean.toJson ("held-v1", s.pin.identity, Sql.encodeBlob binding, roster,
+  (Lean.toJson ("held-v1", s.pin.identity, Sql.encodeBlob binding, roster,
     toString s.role.first, toString s.role.last)).compress.toUTF8
 
-private def header (s : Scope) : Except String String := do
-  let some bytes := Sql.decodeBlob s.pin.identity | throw "invalid held ledger"
-  unless s.pin.domain == table && bytes.size == 16 && Sql.encodeBlob bytes == s.pin.identity &&
-      s.role.first ≤ s.role.last do throw "invalid held scope"
-  return s!"p.singleton AND uuid_send(p.lineage) = decode('{Sql.encodeBlob bytes}', 'hex')
-    AND p.binding = decode('{Sql.encodeBlob (s.window s.role.last).binding}', 'hex')"
-
-private def guardScope (s : Scope) : Except String String := do
-  let guard ← header s
-  return s!"{guard} AND c.lineage = p.lineage AND c.binding = p.binding
-    AND c.id = sha256(decode('{s.key}', 'hex')) AND c.scope = decode('{s.key}', 'hex')"
-
-/-- Install the complete roster list once. Normal startup never initializes
-a missing cursor. The digest serves only as an index on the exact scope. -/
-public def provision (tx : Tx) (pin : LedgerLineage) (pool : String) (limits : Array Limit)
-    (roles : Array Role) : IO Unit := do
-  if roles.isEmpty then throw (IO.userError "missing held roles")
-  let inserts ← roles.mapM fun role => do
-    let scope : Scope := ⟨role, pin, pool, limits⟩
-    let guard ← IO.ofExcept (header scope)
-    return s!"INSERT INTO {table}.held_cursor (scope, lineage, binding)
-        SELECT decode('{scope.key}', 'hex'), p.lineage, p.binding FROM {table}.pool p WHERE {guard};
-      IF NOT FOUND THEN RAISE EXCEPTION 'missing ordinary held pool'; END IF;"
-  let result ← tx s!"CREATE TABLE {table}.held_cursor (
-      scope bytea NOT NULL, id bytea GENERATED ALWAYS AS (sha256(scope)) STORED PRIMARY KEY,
-      lineage uuid NOT NULL, binding bytea NOT NULL,
-      revision bigint NOT NULL DEFAULT 0 CHECK (revision >= 0), marker bytea,
-      CHECK ((revision = 0) = (marker IS NULL)), CHECK (octet_length(marker) > 0));
-    DO $install$ BEGIN {String.intercalate "\n" inserts.toList} END $install$;
-    SELECT 'installed'" false
-  unless result == "installed" do throw (IO.userError "unconfirmed held cursor installation")
+private def Scope.key (s : Scope) := Sql.encodeBlob s.bytes
 
 /-- Serialize the checked position and fixed bound with the full scope. -/
 public def token (s : Scope) (p : HeldPage.Position) (through : UInt64) :=
@@ -83,60 +54,41 @@ public def decode (s : Scope) (text : String) : Except String HeldPage.Cursor :=
       pos.key.request ≤ through && through ≤ s.role.last do throw "crossed held marker"
   return ⟨s.window through, pos⟩
 
+private def Scope.cursor (s : Scope) : PostgresCursor.Scope :=
+  ⟨.held, s.pin, (s.window s.role.last).binding, s.bytes, decide (s.role.first ≤ s.role.last),
+    fun text => discard (decode s text)⟩
+
+/-- Install the complete roster list once. Normal startup never initializes
+a missing cursor. The digest serves only as an index on the exact scope. -/
+public def provision (tx : Tx) (pin : LedgerLineage) (pool : String) (limits : Array Limit)
+    (roles : Array Role) : IO Unit :=
+  PostgresCursor.provision tx .held (roles.map fun role => Scope.cursor ⟨role, pin, pool, limits⟩)
+
 /-- Prepare the revision comparison for the exact observed predecessor.
 Only a matching pool and cursor can return a lost comparison. -/
 public def update (s : Scope) (revision : Nat) (before : Option String) (next : String) :
-    Except String String := do
-  let guard ← guardScope s
-  let _ ← decode s next
-  let previous := before.elim "NULL" fun m => s!"decode('{Sql.encodeBlob m.toUTF8}', 'hex')"
-  return s!"WITH locked AS MATERIALIZED (
-      SELECT c.id, c.revision, c.marker FROM {table}.held_cursor c, {table}.pool p
-      WHERE {guard} FOR UPDATE OF c), moved AS (
-      UPDATE {table}.held_cursor c SET revision = c.revision + 1,
-        marker = decode('{Sql.encodeBlob next.toUTF8}', 'hex')
-      FROM locked l WHERE c.id = l.id AND l.revision = {revision}
-        AND l.marker IS NOT DISTINCT FROM {previous} RETURNING c.revision)
-    SELECT CASE WHEN EXISTS (SELECT FROM moved) THEN 'advanced'
-      WHEN EXISTS (SELECT FROM locked WHERE revision > {revision}) THEN 'lost'
-      ELSE 'unknown' END"
-
-private def answer (reply : String) : Except String Bool :=
-  if reply == "advanced" then .ok true else if reply == "lost" then .ok false
-  else .error "unconfirmed held cursor comparison"
+    Except String String :=
+  PostgresCursor.update s.cursor revision before next
 
 /-- Compare once. An uncertain reply requires observing the cursor again. -/
 public def advance (tx : Tx) (s : Scope) (revision : Nat) (before : Option String)
-    (next : String) : IO Bool := do
-  let sql ← IO.ofExcept (update s revision before next)
-  IO.ofExcept (answer (← tx sql false))
+    (next : String) : IO Bool :=
+  PostgresCursor.advance tx s.cursor revision before next
 
 /-- A scope match is mandatory even when there is no saved marker. -/
-public def statement (s : Scope) : Except String String := do
-  let guard ← guardScope s
-  return s!"SELECT c.revision::text || ':' || coalesce(encode(c.marker, 'hex'), '')
-    FROM {table}.held_cursor c, {table}.pool p WHERE {guard}"
+public def statement (s : Scope) : Except String String :=
+  PostgresCursor.statement s.cursor
 
 /-- Require a scoped, bounded marker for every positive revision. -/
-public def snapshot (s : Scope) (reply : String) : Except String (Nat × Option String) := do
-  let invalid := "missing or malformed held cursor"
-  let [rev, raw] := reply.splitOn ":" | throw invalid
-  let some revision := rev.toNat? | throw invalid
-  unless toString revision == rev && (revision == 0) == raw.isEmpty do throw invalid
-  let before ← if raw.isEmpty then pure none else do
-    let some text := Sql.decodeBlob raw >>= String.fromUTF8? | throw invalid
-    let _ ← decode s text
-    pure (some text)
-  return (revision, before)
+public def snapshot (s : Scope) (reply : String) : Except String (Nat × Option String) :=
+  PostgresCursor.snapshot s.cursor reply
 
 /-- Recover the marker and capture its revision for this single observer. -/
-public def observe (tx : Tx) (s : Scope) : IO WindowCursor := do
-  let sql ← IO.ofExcept (statement s)
-  let (revision, before) ← IO.ofExcept (snapshot s (← tx sql true))
-  return ⟨before, advance tx s revision before, true⟩
+public def observe (tx : Tx) (s : Scope) : IO WindowCursor :=
+  PostgresCursor.observe tx s.cursor
 
 private def latest (tx : Tx) (s : Scope) : IO (Option UInt64) := do
-  let guard ← IO.ofExcept (guardScope s)
+  let guard ← IO.ofExcept (PostgresCursor.guardScope s.cursor)
   let high ← tx s!"SELECT coalesce((SELECT max(request_id)::text FROM {table}.slot_grants
       WHERE held AND request_id BETWEEN {s.role.first} AND {s.role.last}), 'empty')
     FROM {table}.held_cursor c, {table}.pool p WHERE {guard}" true
@@ -175,54 +127,26 @@ public def openSource (tx : Tx) (s : Scope) (batch : Nat) : IO (Source s.role s.
 
 local notation "Token" => ST.Internal.Void IO.RealWorld
 variable {tx : Tx} {s : Scope} {u v : Token}
-private theorem ofExcept_ok {α : Type} {x : Except String α} {a : α} :
-    IO.ofExcept x u = .ok a v ↔ x = .ok a ∧ u = v := by
-  cases x <;> constructor
-  · intro h; cases h
-  · rintro ⟨h, _⟩; cases h
-  · intro h; cases h; exact ⟨rfl, rfl⟩
-  · rintro ⟨h, rfl⟩; cases h; rfl
-
 /-- The returned action compares exactly the read revision and marker. -/
 public theorem observed {cursor : WindowCursor} (ok : observe tx s u = .ok cursor v) :
     ∃ sql reply revision, statement s = .ok sql ∧ tx sql true u = .ok reply v ∧
       snapshot s reply = .ok (revision, cursor.after) ∧
-      cursor.advance = advance tx s revision cursor.after := by
-  unfold observe at ok
-  obtain ⟨sql, _, formed, ok⟩ := EST.bind_ok.mp ok
-  obtain ⟨h, rfl⟩ := ofExcept_ok.mp formed
-  obtain ⟨reply, _, sent, ok⟩ := EST.bind_ok.mp ok
-  obtain ⟨⟨revision, marker⟩, _, parsed, ok⟩ := EST.bind_ok.mp ok
-  obtain ⟨p, rfl⟩ := ofExcept_ok.mp parsed
-  cases ok
-  exact ⟨sql, reply, revision, h, sent, p, rfl⟩
+      cursor.advance = advance tx s revision cursor.after :=
+  PostgresCursor.observed (s := s.cursor) ok
 
 /-- Each returned Boolean requires its corresponding transaction reply. -/
 public theorem advanced {revision before next won}
     (ok : advance tx s revision before next u = .ok won v) :
     ∃ sql, update s revision before next = .ok sql ∧
-      tx sql false u = .ok (if won then "advanced" else "lost") v := by
-  unfold advance at ok
-  obtain ⟨sql, _, formed, ok⟩ := EST.bind_ok.mp ok
-  obtain ⟨h, rfl⟩ := ofExcept_ok.mp formed
-  obtain ⟨reply, _, sent, ok⟩ := EST.bind_ok.mp ok
-  obtain ⟨p, rfl⟩ := ofExcept_ok.mp ok
-  refine ⟨sql, h, ?_⟩
-  unfold answer at p
-  split at p
-  · cases p; simp_all
-  · split at p
-    · cases p; simp_all
-    · contradiction
+      tx sql false u = .ok (if won then "advanced" else "lost") v :=
+  PostgresCursor.advanced (s := s.cursor) ok
 
 /-- A dropped transaction reply is an error, including after commit. -/
 public theorem interrupted {revision before next sql err}
     (formed : update s revision before next = .ok sql)
     (failed : tx sql false u = .error err v) :
-    advance tx s revision before next u = .error err v := by
-  unfold advance
-  exact EST.bind_error.mpr (.inr ⟨sql, u, ofExcept_ok.mpr ⟨formed, rfl⟩,
-    EST.bind_error.mpr (.inl failed)⟩)
+    advance tx s revision before next u = .error err v :=
+  PostgresCursor.interrupted (s := s.cursor) formed failed
 
 /-- The selected page uses the ordinary pinned reader and the same bound
 on the last returned position. -/
@@ -249,7 +173,7 @@ public theorem retained {batch text cursor rows marker}
     read tx s batch (some text) u = .ok (rows, marker) v := by
   unfold read
   simp only [size.1, size.2, decide_true, Bool.true_and, ↓reduceIte]
-  refine EST.bind_ok.mpr ⟨cursor, u, ofExcept_ok.mpr ⟨saved, rfl⟩, ?_⟩
+  refine EST.bind_ok.mpr ⟨cursor, u, PostgresCursor.ofExcept_ok.mpr ⟨saved, rfl⟩, ?_⟩
   refine EST.bind_ok.mpr ⟨_, v, suffix, ?_⟩
   simp only [present, Bool.false_eq_true, ↓reduceIte]
   rfl
@@ -261,7 +185,7 @@ public theorem failed_suffix {batch text cursor err}
     read tx s batch (some text) u = .error err v := by
   unfold read
   simp only [size.1, size.2, decide_true, Bool.true_and, ↓reduceIte]
-  exact EST.bind_error.mpr (.inr ⟨cursor, u, ofExcept_ok.mpr ⟨saved, rfl⟩,
+  exact EST.bind_error.mpr (.inr ⟨cursor, u, PostgresCursor.ofExcept_ok.mpr ⟨saved, rfl⟩,
     EST.bind_error.mpr (.inl suffix)⟩)
 
 /-- Reopening retains this observer and the scoped suffix reader. -/
