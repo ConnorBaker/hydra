@@ -1,3 +1,5 @@
+import HydraQueuePostgres.RegistrationPage.Cursor
+import HydraQueuePostgres.HeldRound.Cursor
 import HydraAdmissionPostgres.GrantProposalJournal
 import HydraCompletionPostgres.ResourceReserved
 import HydraQueue.DurableQueue.Capacity.Observation
@@ -208,6 +210,97 @@ private def pages (tx : Postgres.Transaction) (seed : Bool) (first second : Call
     discard <| tx s!"UPDATE hydra_realization_registration.bindings SET name = decode('{Hydra.Sql.encodeBlob bytes}', 'hex')
       WHERE request_id = {firstRealization + 1}" false
 
+private def registrationTurns (tx source : Postgres.Transaction) (pin : LedgerLineage)
+    (seed : Bool) : IO Unit := do
+  let origin : RegistrationOrigin := ⟨"runs", "selections"⟩
+  let binding (pair : RegistrationOrigin) (activation : String) (pinned : Bool) : RegistrationBinding :=
+    ⟨⟨pair, some activation⟩, pinned, pure ⟨pair, some activation⟩, pure ⟨pair, some activation⟩⟩
+  let guard := binding origin "route" true
+  let s : PostgresRegistration.Cursor.Scope :=
+    ⟨pin, "pool", limits, #["side", "project", "empty"], guard⟩
+  let read := fun sql => source sql true
+  let observe := PostgresRegistration.Cursor.observe tx
+  let page := fun writer => PostgresRegistration.Cursor.page writer s read 1
+  let persisted := fun p => (toJson (p : PagePosition)).compress
+  let expected := persisted ⟨0, #[0, 1, 2, firstRealization],
+    some #[0, 3, 2, firstRealization + 1]⟩
+  let held : HeldRound.Postgres.Cursor.Scope :=
+    ⟨.realization firstRealization lastRealization #[19], pin, "pool", limits⟩
+  if seed then
+    HeldRound.Postgres.Cursor.provision tx pin "pool" limits #[held.role]
+    rejectPage (observe s)
+    PostgresRegistration.Cursor.provision tx s
+  rejectPage (PostgresRegistration.Cursor.provision tx s)
+  for crossed in [{s with scopes := #["side", "other", "empty"]}, {s with pool := "other"},
+      {s with limits := #[⟨"cpu", 3⟩]}, {s with binding := binding origin "foreign" true},
+      {s with binding := binding origin "route" false},
+      {s with binding := binding {origin with evaluation := "different"} "route" true},
+      {s with binding := binding {origin with realization := "other"} "route" true}] do
+    rejectPage (observe crossed)
+    let stored := PostgresRegistration.Cursor.envelope crossed expected
+    rejectPage (IO.ofExcept (PostgresRegistration.Cursor.unpack s stored))
+  let hold ← HeldRound.Postgres.Cursor.observe tx held
+  check hold.after.isNone "registration marker crossed into held stream"
+  rejectPage (hold.advance expected)
+  let original ← observe s
+  let position : ResourceReservedPostgres.HeldPage.Position := ⟨⟨firstRealization, 0⟩, 73⟩
+  rejectPage (original.advance (HeldRound.Postgres.Cursor.token held position firstRealization))
+  for invalid in [⟨4, #[0, 1, 2, firstRealization], some #[0, 3, 2, firstRealization]⟩,
+      ⟨0, #[0], some #[0]⟩, ⟨0, #[0, 0, 0, 0], none⟩,
+      ⟨0, #[0, 1, 2, 1], some #[0, 3, 2, 2]⟩,
+      ⟨0, #[0, 1, 2, firstRealization + 1], some #[0, 3, 2, firstRealization]⟩,
+      ⟨0, #[0, 0, 0, 0], some #[0, firstRealization, 0, 0]⟩] do
+    rejectPage (original.advance (persisted invalid))
+  let next := fun (turn : RegistrationPage) =>
+    persisted (turn.position.advance ((turn.work.back?.map (·.key.request)).getD 0))
+  if seed then
+    let empty ← page tx
+    check (empty.work.isEmpty && empty.cursor.after.isNone) "expected empty initial source"
+    let race := empty.cursor.advance (next empty)
+    let left ← IO.asTask (prio := .dedicated) race
+    let right ← IO.asTask (prio := .dedicated) race
+    let wins := [(← IO.wait left).toOption, (← IO.wait right).toOption]
+    check (wins.contains (some true) && wins.contains (some false)) "registration CAS race"
+    for _ in [:3] do
+      let turn ← page tx
+      check (← turn.cursor.advance (next turn)) "failed to advance source"
+    let atA ← page tx
+    check (atA.cursor.after == some expected) "unexpected first rotation"
+    for _ in [:7] do
+      let turn ← page tx
+      check (← turn.cursor.advance (next turn)) "failed rotation"
+    let lost : Postgres.Transaction := fun sql ro => do
+      let result ← tx sql ro
+      if !ro then throw (IO.userError "lost registration CAS reply")
+      return result
+    let finalTurn ← page lost
+    rejectPage (finalTurn.cursor.advance (next finalTurn))
+    check (!(← atA.cursor.advance (next atA))) "stale cursor won after ABA"
+  let reordered ← observe {s with scopes := s.scopes.reverse, limits := limits.reverse}
+  check (reordered.after == some expected) "changed saved registration marker"
+  let sameWidth := {s with scopes := #["project", "side", "elsewhere"]}
+  rejectPage (observe sameWidth)
+  let query ← IO.ofExcept (PostgresCursor.statement s.cursor)
+  let (revision, marker) ← IO.ofExcept (PostgresCursor.snapshot s.cursor (← tx query true))
+  check (revision == 12 && marker == some (PostgresRegistration.Cursor.envelope s expected))
+    "lost wrapped marker or registration revision"
+  if !seed then
+    let empty ← page tx
+    check (← empty.cursor.advance (next empty)) "empty turn did not rotate"
+    let suffix ← page tx
+    check (suffix.work.map (·.key.request) == #[3]) "failed to resume evaluation suffix"
+    let changed := {s with binding := {guard with observe := pure ⟨origin, none⟩}}
+    rejectPage ((← observe changed).advance (next suffix))
+    let foreignMarker := PostgresRegistration.Cursor.envelope sameWidth expected
+    discard <| tx s!"UPDATE {pin.domain}.registration_cursor
+      SET marker = decode('{Hydra.Sql.encodeBlob foreignMarker.toUTF8}', 'hex')" false
+    rejectPage (observe s)
+    rejectPage (suffix.cursor.advance (next suffix))
+    discard <| tx s!"DELETE FROM {pin.domain}.registration_cursor" false
+    rejectPage (suffix.cursor.advance (next suffix))
+    rejectPage (page tx)
+    rejectPage (PostgresRegistration.Cursor.provision tx s)
+
 def main (args : List String) : IO Unit := do
   let [phase, psql, original, other] := args | throw (IO.userError "expected phase, psql and two sources")
   let seed := phase == "seed"
@@ -228,6 +321,8 @@ def main (args : List String) : IO Unit := do
   let second ← call false
   pointReads (client original) (client other) first
   pages (client original) seed first second
+  let some lineage := store.authority.lineage | throw (IO.userError "missing pool ledger")
+  registrationTurns execute (client original) lineage seed
   -- Another trigger history can reproduce the first offer and key even
   -- for a different job. Only the second offer changed its demand.
   check (enrolled changed first && !enrolled changed second) "unexpected enrollment match"
