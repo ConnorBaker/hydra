@@ -9,6 +9,9 @@ The example renders Hydra configuration and services. Provision the
 network, instances, disks, ALB and RDS separately. **Managed failover
 and the live AWS topology remain unverified.**
 
+For an installed managed queue, see the optional [scheduled roles](scheduled/).
+The fixed profile below keeps its original controller.
+
 ## Configure the hosts
 
 Pin this repository as the `hydra` input in your fleet flake and follow
