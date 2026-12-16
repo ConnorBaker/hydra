@@ -91,14 +91,40 @@ private def reachable (table : Table) (start : String) : Array String := Id.run 
         seen := paths (seen ++ row.references)
   return seen
 
+-- Change only the observed JSON. The direct query below still sees the
+-- actual registration. A complete decoder cannot restore an omitted edge.
+private def decodedRows (directory : System.FilePath) (registry : Registry)
+    (dev middle leaf : String) (receipt : Receipt) : IO Table := do
+  let observed ← info registry.nix directory dev
+  require (observed.exitCode == 0) observed.stderr
+  let doc ← IO.ofExcept (Lean.Json.parse observed.stdout)
+  let rows ← IO.ofExcept (doc.getObjVal? "info")
+  let name (path : String) := (System.FilePath.mk path).fileName.getD ""
+  let top ← IO.ofExcept (rows.getObjVal? (name dev))
+  let decode (row : Lean.Json) := readMetadata registry.storeDir
+    (doc.setObjVal! "info" (rows.setObjVal! (name dev) row)).compress
+  let withRefs (refs : Array String) := decode (top.setObjVal! "references" (Lean.toJson refs))
+  let repeated ← IO.ofExcept (withRefs #[name middle, name leaf, name middle])
+  require (sameMetadata repeated receipt.table) "reference normalization changed the table"
+  require (decode (top.setObjVal! "storeDir" (.str "/another/store")) matches .error _)
+    "accepted a row from a different store directory"
+  require (decode (top.setObjVal! "version" (.num 1)) matches .error _) "accepted an older row format"
+  require (decode (top.setObjVal! "references" .null) matches .error _) "accepted a missing reference array"
+  let shortened ← IO.ofExcept (withRefs #[name middle])
+  let some expected := receipt.table[dev]? | throw (IO.userError "missing dev registration")
+  require (sameMetadata shortened (receipt.table.insert dev { expected with references := #[middle] }))
+    "decoder lost NAR identity or invented references"
+  return shortened
+
 -- The dev root names both the first output and one of its leaves.
 -- The second edge is invisible to recursive queries, even at every root.
-private def compareQueries (registry : Registry) (dev middle : String) (receipt : Receipt) : IO Unit := do
+private def compareQueries (directory : System.FilePath) (registry : Registry)
+    (dev middle : String) (receipt : Receipt) : IO Unit := do
   let some top := receipt.table[dev]? | throw (IO.userError "no dev row")
   let some nested := receipt.table[middle]? | throw (IO.userError "no intermediate row")
   let some leaf := nested.references.find? (·.endsWith "-a") | throw (IO.userError "no shared leaf")
   require (top.references == paths #[middle, leaf]) "expected a redundant direct reference"
-  let shortened := receipt.table.insert dev {top with references := #[middle]}
+  let shortened ← decodedRows directory registry dev middle leaf receipt
   require (checkClosure shortened receipt.roots && !sameObservation shortened receipt.table)
     "omitting a redundant edge must preserve internal closure but change direct references"
   for (address, row) in receipt.table do
@@ -128,7 +154,7 @@ private def joint (nix : System.FilePath) (directory : System.FilePath)
   let #[dependency] := first.observation.roots | throw (IO.userError "expected one retained root")
   let some row := second.table[dependency.path]? | throw (IO.userError "missing shared dependency")
   require (row.references.size == 2 && second.table.size == 4) "expected the nested reference graph"
-  compareQueries registry path dependency.path second
+  compareQueries directory registry path dependency.path second
   let changed := second.table.insert dependency.path { row with references := row.references.pop }
   require (checkClosure changed second.roots) "the shortened graph should still be internally closed"
   let mismatch ← try

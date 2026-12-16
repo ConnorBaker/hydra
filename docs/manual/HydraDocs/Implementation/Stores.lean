@@ -198,6 +198,16 @@ Success preserves scope, store selector and root order including duplicates. Two
 Stable metadata permits a provider to remove the first object before verifying the second. Simultaneous availability needs independent evidence.
 :::
 
+:::theorem "nix-path-info-rows" (parent := "nix-store-backend") (uses := "publication-capture-calls") (lean := "Hydra.Store.PublicationEvidence.Reported, Hydra.Store.PublicationEvidence.Decoded, Hydra.Store.PublicationEvidence.readMetadata_rows, Hydra.Store.PublicationEvidence.capture_rows")
+Fix any address. After a successful capture, inspect the parsed `info` object of either recursive `path-info` response. If no key expands to the address under the configured directory, the receipt has no row there. Otherwise the receipt reports the NAR hash and size of the last matching row in the decoder’s traversal. The row declares format version two and the configured directory. A direct reference belongs to the receipt row iff the response row lists a basename that expands to it. Repeated references and their order do not affect membership.
+:::
+
+:::proof "nix-path-info-rows"
+Follow the decoder’s insertion loop at one arbitrary address. The remaining rows either supply the last matching insertion or leave the current lookup unchanged. Starting with an empty table gives the absence case. The decoder projects the two NAR fields and converts the reference array to a set. Transfer those observations to the receipt by the normalized comparisons before and after verification.
+
+In `StoreRetention.lean`, replace the reference array of a stock Nix response by the same references with one repeated. The decoder returns the same table. Change the declared directory, version or array type and decoding fails. Omit a redundant direct edge instead and decoding succeeds with exactly that omission. Even though every reachable set stays the same, capture against the actual store rejects the shortened table. Establishing what the store declared still requires fidelity of the process output.
+:::
+
 ## Estimating and staging build inputs
 
 :::theorem "derivation-footprint-estimate" (parent := "nix-store-backend") (uses := "nix-publication-capture") (lean := "Hydra.Store.DerivationFootprint.missing, Hydra.Store.DerivationFootprint.missing_eq_some_iff, Hydra.Store.DerivationFootprint.missing_zero_iff, Hydra.Store.DerivationFootprint.estimate, Hydra.Store.DerivationFootprint.estimateGroup")
@@ -770,7 +780,7 @@ In `ManagedNixHandover.lean`, give a selected output and its input separate bind
 
 ## Store assumptions still to establish
 
-:::theorem "nix-store-refinement" (parent := "nix-store-backend") (uses := "nix-store-query-closure, reference-closure, nix-store-interval, nix-publication-capture, nix-cited-publication-bridge, retained-selection-transfer, managed-retained-read, named-cache-installation") (tags := "open-obligation")
+:::theorem "nix-store-refinement" (parent := "nix-store-backend") (uses := "nix-store-query-closure, nix-path-info-rows, reference-closure, nix-store-interval, nix-publication-capture, nix-cited-publication-bridge, retained-selection-transfer, managed-retained-read, named-cache-installation") (tags := "open-obligation")
 *Open obligation.* Show that queries return complete direct references and requisites equal to their reflexive transitive closure.
 Establish the {bpref "nix-store-query-closure"}[query premises] and {bpref "nix-store-replay"}[replay premises] for the deployed Nix process and its trust policy. Bind each selector and registry history to the intended physical store. A restored registry and matching bytes at a replacement store can preserve all the observed labels.
 
