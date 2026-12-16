@@ -2,6 +2,8 @@
   lib,
   runCommandCC,
   leanToolchain,
+  population,
+  writeShellScriptBin,
 }:
 
 # Compile the source contract, adapter and forecast projection. This check does not need
@@ -11,6 +13,12 @@ runCommandCC "hydra-darwin-process-telemetry"
     allowSubstitutes = false;
     preferLocalBuild = true;
     meta.platforms = lib.platforms.darwin;
+    # Keep Mathlib out of the native sampling path. Build the population
+    # reader only after the supervised worker has produced its log.
+    passthru.replay = writeShellScriptBin "hydra-darwin-population" ''
+      export LEAN_PATH="${population}/lib/lean"
+      exec ${leanToolchain}/bin/lean -DwarningAsError=true --run ${../../../../../lean-tests/DarwinPopulation.lean} "$@"
+    '';
   }
   ''
     mkdir -p "$out/bin" HydraMetering HydraMeteringDarwin HydraForecast/PhaseTelemetry HydraPlacementApi/Snapshot
