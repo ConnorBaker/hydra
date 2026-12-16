@@ -33,6 +33,7 @@ import HydraWorker.NamedAuthority
 import HydraWorker.NamedAuthority.Completion
 import HydraWorkerRpc.NamedAuthority.Grpc
 import HydraWorkerRpc.NamedAuthority.Managed
+import HydraWorkerRpc.NamedAuthority.ManagedAdmission
 import HydraNixExecution.NamedAuthority
 import HydraWorker.NamedAuthority.Worker
 import HydraNixExecution.NativeResult
