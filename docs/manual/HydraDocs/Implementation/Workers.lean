@@ -1044,8 +1044,8 @@ Follow the actual operations through input encoding, transaction submission and 
 In `NamedLaunchPostgres.lean`, lose both acquisition and success replies after commit. Restart PostgreSQL immediately. Recover the claimed occurrence, retained bytes, held page and full resource charges. Reject changed result bytes, the wrong claimant and drain evidence for a different occurrence. Release once and reuse the capacity for another generation. Retire its unused permission before a delayed claim. Exercise both opening orders and refuse status-only resolution on the managed history.
 :::
 
-:::theorem "postgres-worker-launch-refinement" (parent := "worker-control-implementation") (uses := "postgres-named-launch-replies, postgres-routed-launch-authority, fenced-route-refinement, worker-execution-refinement") (tags := "open-obligation")
-*Open obligation.* Relate grants, claims, occurrences and settlements to one authoritative PostgreSQL history. Across writer changes require a common fence, preserved applied prefix and exclusion of consumed permissions despite partial replies. Fixed-writer tests assume retained storage and trusted evidence.
+:::theorem "postgres-worker-launch-refinement" (parent := "worker-control-implementation") (uses := "postgres-named-launch-replies, postgres-named-grant-decision, postgres-routed-launch-authority, fenced-route-refinement, worker-execution-refinement") (tags := "open-obligation")
+*Open obligation.* Relate grants, claims, occurrences and settlements to one authoritative PostgreSQL history. Across writer changes require a common fence, preserved applied prefix and exclusion of consumed permissions despite partial replies. Relate the {bpref "postgres-named-grant-decision"}[decision and comparison read] to that same history. Permission to launch requires the separate claim. Fixed-writer tests assume retained storage and trusted evidence.
 :::
 
 ## Running Nix under local supervision
