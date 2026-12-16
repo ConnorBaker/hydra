@@ -1,0 +1,28 @@
+{ mkLeanProgram }:
+
+let
+  program = mkLeanProgram {
+    src = ./.;
+    meta.description = "Visit one page of named PostgreSQL realization grants";
+  };
+in
+program
+// {
+  wrap =
+    {
+      lib,
+      writeShellApplication,
+      postgresql_17,
+      nix,
+    }:
+
+    writeShellApplication {
+      name = "hydra-scheduler-postgres";
+      inheritPath = false;
+      text = ''
+        export NIX_CONFIG="''${NIX_CONFIG:-}"$'\n'"extra-experimental-features = nix-command flakes"
+        exec ${lib.getExe program} \
+          ${postgresql_17}/bin/psql ${nix}/bin/nix ${nix}/bin/nix-store "$@"
+      '';
+    };
+}

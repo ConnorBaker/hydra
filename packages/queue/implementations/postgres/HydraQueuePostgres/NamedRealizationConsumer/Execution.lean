@@ -110,7 +110,8 @@ public def closed (j : Job) (policy : Policy) : IO Closed := do
   return ⟨grant.handle, receipt, quiet⟩
 
 private def Job.store (j : Job) : IO ResourceReservation.Store :=
-  ResourceReservedPostgres.openWith (guarded j.writer j.scope j.target) j.config.pool j.config.limits
+  ResourceReservedPostgres.reopen (guarded j.writer j.scope j.target) j.config.pool j.config.limits
+    j.config.pin.identity
 
 /-- Transfer only the historical outcome to the named ledger. Retain
 the result bytes in the managed authority. Retry across either lost

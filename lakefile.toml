@@ -532,6 +532,10 @@ name = "hydra-scheduler-highs"
 path = "services/scheduler-highs"
 
 [[require]]
+name = "hydra-scheduler-postgres"
+path = "services/scheduler-postgres"
+
+[[require]]
 name = "hydra-postgres-promote"
 path = "services/postgres-promote"
 

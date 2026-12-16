@@ -233,16 +233,30 @@ public structure Detached where
   readLaunchable : Key → GrantRecovery.Dispatch UInt64 UInt64 String →
     IO (Option Hydra.Agent.Recovery.ManagedPermission)
 
-/-- Use the worker's original lineage. Never discover or adopt a new identity
-from the selected writer. A fixed writer still requires exclusive history. -/
-public def detached (authority : LaunchAuthority) (name : String) (slots : UInt64)
-    (domain identity : String) : IO Detached := do
-  unless domain == table && identity.length == 32 && (Sql.decodeBlob identity).isSome do
+private def managedTransaction (authority : LaunchAuthority) (name : String) (slots : UInt64)
+    (identity : String) : IO Transaction := do
+  unless identity.length == 32 && (Sql.decodeBlob identity).isSome do
     throw (IO.userError "invalid PostgreSQL evidenced ledger binding")
   let encoded ← Settlement.managed.encode name
   let (route, provider) ← modeLiterals authority.mode
   let binding := Settlement.managed.binding encoded slots route provider
-  let execute := pinned authority binding identity
+  return pinned authority binding identity
+
+/-- Recover only the specified managed history. No installation, repair or
+discovery of a different lineage is allowed on this path. -/
+public def reopenManagedPool (authority : LaunchAuthority) (name : String) (slots : UInt64)
+    (identity : String) : IO ManagedPool := do
+  let execute ← managedTransaction authority name slots identity
+  let lineage : LedgerLineage := ⟨table, identity, discard (execute "SELECT 1" true)⟩
+  lineage.verify
+  return managedRepresentation.2 (representation.2 ⟨lineage, execute⟩)
+
+/-- Use the worker's original lineage. Never discover or adopt a new identity
+from the selected writer. A fixed writer still requires exclusive history. -/
+public def detached (authority : LaunchAuthority) (name : String) (slots : UInt64)
+    (domain identity : String) : IO Detached := do
+  unless domain == table do throw (IO.userError "invalid PostgreSQL evidenced ledger binding")
+  let execute ← managedTransaction authority name slots identity
   return {
     verify := discard (execute "SELECT 1" true)
     readClaim := fun key dispatch => readManaged .evidenced execute key dispatch

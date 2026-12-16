@@ -11,6 +11,7 @@ let
     "hydra-phase-collect"
     "hydra-init-evaluator-comparison"
     "hydra-scheduler-highs"
+    "hydra-scheduler-postgres"
     "hydra-local"
     "hydra-local-web"
     "hydra-local-direct"
