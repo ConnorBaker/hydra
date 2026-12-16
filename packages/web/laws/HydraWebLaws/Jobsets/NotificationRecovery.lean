@@ -422,6 +422,50 @@ public theorem service (v : Visit row)
     exact ⟨prior.trans after, Runtime.retained (Writer.updates (projections after).1) ack,
       Inbox.present (row := row) admitted (projections after).2, .inl hit⟩
 
+/-- The deposit returns but its confirming read fails. A replacement whose
+inventory still owes this row can meet a peer receipt or confirm the existing
+deposit. Neither case requires a processing receipt. If already recorded at
+restart, that separate receipt survives this visit. -/
+public theorem confirmation_retry (v retry : Visit row)
+    {s a b c : Token} {cause : IO.Error} {next : Cut}
+    (target : row.binding.destination = row.id.2)
+    (pos : Position v s)
+    (owed : first.sender row.id = some ⟨row.binding, none⟩)
+    (fresh : first.inbox row.id = none)
+    (lookup : (sender v).lookup row.id s = .ok (first.sender row.id) a)
+    (deposit : (inbox v).record row a = .ok (first.inbox.record row).1 b)
+    (failed : (inbox v).lookup row.id b = .error cause c)
+    (continued : Path {first with inbox := (first.inbox.record row).2} next)
+    (inventory : retry.state = next.sender)
+    (pending : next.sender row.id = some ⟨row.binding, none⟩)
+    (available : Available retry next last) :
+    (row.id, .error cause) ∈ v.results ∧
+    Path first last ∧ next.inbox.record row = (.replayed, next.inbox) ∧
+    last.sender row.id = some ⟨row.binding, some row⟩ ∧ Admitted last.inbox row ∧
+    (∀ receipt, next.inbox row.id = some ⟨row.binding, some receipt⟩ →
+      last.inbox row.id = some ⟨row.binding, some receipt⟩) ∧
+    ((row.id, .ok .alreadyAcknowledged) ∈ retry.results ∨
+      ∃ start u w reply, Position retry start ∧
+        (sender retry).lookup row.id start = .ok (some ⟨row.binding, none⟩) u ∧
+        (inbox retry).record row u = .ok .replayed w ∧
+        (reply = .recorded ∨ reply = .replayed) ∧
+        (row.id, .ok (.acknowledgement reply)) ∈ retry.results) := by
+  have accepted : (first.inbox.record row).1 = .recorded := by simp [State.record, fresh]
+  have admitted : Admitted next.inbox row :=
+    Inbox.present (row := row) ⟨none, by simp [State.record, fresh]⟩ (projections continued).2
+  obtain ⟨after, acknowledged, stored, result⟩ := service retry target inventory pending available
+  refine ⟨error_at v pos (t := c) ?_,
+    (continued.head (.recipient first _ (.record _ row))).trans after,
+    (replacement retry owed fresh continued inventory).1, acknowledged, stored,
+    fun _ known => Runtime.retained (projections after).2 known, ?_⟩
+  · rw [owed] at lookup
+    unfold handler
+    rw [Writer.routed (route := ⟨row.id.2, v.recipient⟩) rfl rfl target]
+    exact Inbox.confirmation_error lookup deposit (.inl accepted) failed
+  · rcases result with peer | ⟨start, u, w, reply, position, read, record, ok, hit⟩
+    · exact .inl peer
+    · exact .inr ⟨start, u, w, reply, position, read, record admitted, ok, hit⟩
+
 /-- The primitive contract is inhabited on the existing gateway example.
 A replaying inbox and responsive sender allow settlement. Keeping the
 sender at the old snapshot contradicts the very same observations. -/
