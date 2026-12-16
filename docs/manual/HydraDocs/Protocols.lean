@@ -1,5 +1,6 @@
 import Cslib.Languages.Mech.Choreography.Basic
 import HydraWorkerLaws.ExecutionAuthority.Caches
+import HydraWorkerLaws.ExecutionAuthority.CompletionExchange
 import HydraWorkerLaws.ExecutionAuthority.CompletionHandoff
 import HydraWorkerLaws.ExecutionAuthority.CompletionSession
 import HydraWorkerLaws.WorkerDispatch.RecoveredReport
@@ -1220,12 +1221,26 @@ Suppose the grant lookup reflects a reachable cut. Place the worker’s installe
 A successor can commit identical bytes while the original grant receipt remains visible. The original guard retry then returns `stale`. An agreeing retry establishes neither the identity of the first writer nor the validity of its evidence.
 :::
 
-:::theorem "completion-session-refinement" (parent := "protocols") (uses := "completion-read-trace, worker-completion-paths, worker-report-replay, evidenced-worker-session, recovered-evidenced-session, guarded-outcome-refinement, assignment-grant-recovery, worker-report-authority-cut") (tags := "open-obligation")
-*Open obligation.* Correlate each authenticated call, identity and receipt with one request and result history across cuts, retries, conflicts and replacement. Show recovery of the durable grant and terminal answer under the persistence, notification and transport assumptions. Prove eventual dispatch and response separately for live services and retrying participants.
+:::theorem "named-worker-completion-exchange" (parent := "protocols") (uses := "completion-read-trace, worker-completion-paths, worker-report-replay, evidenced-worker-session, recovered-evidenced-session, worker-report-authority-cut") (lean := "Hydra.Agent.ExecutionAuthority.CompletionExchange.paired, Hydra.Agent.ExecutionAuthority.CompletionExchange.committed, Hydra.Agent.ExecutionAuthority.CompletionExchange.no_new_decision, Hydra.Agent.ExecutionAuthority.CompletionExchange.hidden_commit, Hydra.Agent.ExecutionAuthority.CompletionExchange.recover_after_cut, Hydra.Agent.ExecutionAuthority.CompletionExchange.Timeline, Hydra.Agent.ExecutionAuthority.CompletionExchange.ReadsFrom, Hydra.Agent.ExecutionAuthority.CompletionExchange.eventual_response, Hydra.Agent.ExecutionAuthority.CompletionExchange.ResponsiveVisit, Hydra.Agent.ExecutionAuthority.CompletionExchange.eventual_dispatch, Hydra.Agent.ExecutionAuthority.CompletionExchange.eventual_grant, Hydra.Agent.ExecutionAuthority.CompletionExchange.stale_before_and_after")
+For ordinary worker outcomes, follow the original grant lookup and installed guard through one protected grant and decision history from empty. Assume authenticated pairing of each returned proposal with its named server invocation. Place each actual ledger effect, including its receipt and successor state, in that history. The server must observe its configured history and scope and a claimed or retired claimed entry for the full dispatch.
+
+The first commit requires that exact pending dispatch. A newer assignment makes the old report stale. Otherwise a terminal assignment confirms agreement or returns conflict. These retries preserve the ledger and the original grant remains recoverable. Even when a commit response is lost, a covered continuation retains the terminal answer and returns it on an authoritative read, with or without a wake. After takeover, recovery can return the original handle alongside a successor’s decision.
+
+Progress has three separate conditions.
+
+* Recurring lookups in the same advancing history recover a protected grant receipt under eventual connectivity and responsive service.
+* For a continuously pending and held assignment, retry current dispatch through a live controller. Assume the held-filtered lookup reflects the authority and the controller completes a typed advance on a returned grant. The client sends Bind for that exact handle and receives a binding reply, which may refuse attachment.
+* A reader polls on timers or hints until a post-cut terminal reply arrives. With fair timers, eventual connectivity and responsive reads, the reader obtains the terminal answer despite missed or repeated hints. Each definitive reply must reflect a point within that poll’s interval in one advancing history.
 :::
 
-:::proof "completion-session-refinement" (uses := "recover-committed-completion, reconciliation-winner")
-*Proof plan.* For {bpref "worker-report-replay"}[ordinary proposals], justify the order and interpretation of the installed guard calls, the issued dispatch and the decision policy. Place lookup and guarded success in one history to identify the {bpref "reconciliation-winner"}[winning dispatch]. An IO error can hide a committed decision. For an authoritative read started after exposure, place its reply in a covered history containing that exposure. Justify the timer, connectivity and response assumptions of the {bpref "completion-waiter"}[waiter] for the deployed caller and service.
+:::proof "named-worker-completion-exchange" (uses := "recover-committed-completion, reconciliation-winner, recovered-worker-report, named-authority-exchange, completion-waiter")
+Invert the worker’s completion call and the projected named exchange. Recover the original issue from the receipt, then compare the assignment at the guard. Place a hidden commit at the server effect even without a client receipt. Extend that cut to the lookup and read and project the read to both endpoints. For progress, choose a retry after connectivity returns. A fresh timer poll suffices unless a post-cut reply has arrived already.
+
+The same stale reply occurs while the replacement is pending and after it fails. An old receipt identifies neither the winner nor a live hold. Adapters must justify authentication, routing, the protected order of effects and coverage through writer changes. Bind supplies no evidence of launch, quiescence or release.
+:::
+
+:::theorem "completion-session-refinement" (parent := "protocols") (uses := "named-worker-completion-exchange, completion-read-trace, worker-completion-paths, worker-report-replay, evidenced-worker-session, recovered-evidenced-session, guarded-outcome-refinement, assignment-grant-recovery, worker-report-authority-cut, recover-committed-completion, reconciliation-winner") (tags := "open-obligation")
+*Open obligation.* Establish authenticated pairing and one protected grant and result history for the deployed completion routes. Connect recovered grants and terminal reads to the installed guards through reply loss, conflicts and replacement. Establish dispatch readiness and response progress under the actual retry and service guarantees.
 :::
 
 # Worker execution control
