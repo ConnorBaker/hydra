@@ -63,27 +63,6 @@ let
     trace = toString trace;
     client = "${pkgs.python3}/bin/python ${browser}";
   };
-  driver = builtins.readFile ./replicas.py;
-  # Keep the application-only script intact. Fail at evaluation if any
-  # boundary in the shared scenario moves or becomes ambiguous.
-  extend =
-    anchor: replacement: source:
-    assert lib.length (lib.splitString anchor source) == 2;
-    builtins.replaceStrings [ anchor ] [ replacement ] source;
-  combined = lib.pipe driver [
-    # A hot standby can retain a checkpoint from the previous timeline.
-    (extend "system_identifier, timeline_id," (
-      "system_identifier, CASE WHEN pg_is_in_recovery() THEN "
-      + "(SELECT received_tli FROM pg_stat_wal_receiver) ELSE timeline_id END,"
-    ))
-    (extend "def observed_pending(app, grant):" "def observed_pending(app, grant, state=state):")
-    (extend "    cut = query(leader," "    prior = capture_writer()\n    cut = query(leader,")
-    (extend "    second.wait_until_succeeds(owns," (
-      "    leader, sync_sql = promote(prior, cut)\n"
-      + "    lifetime = recovered(lifetime, prior)\n"
-      + "    second.wait_until_succeeds(owns,"
-    ))
-  ];
   virtualIP = "192.168.1.240";
 in
 pkgs.testers.runNixOSTest (
@@ -185,18 +164,13 @@ pkgs.testers.runNixOSTest (
     ''
     + builtins.readFile ../../../nixos-tests/scheduled-cache.py
     + builtins.readFile ./cluster.py
-    + (
-      if writerLoss then
-        ''
-          session = "${import ./stale.nix { inherit pkgs; }}"
-          etcdctl = "${pkgs.etcd}/bin/etcdctl"
-        ''
-        + builtins.readFile ./replicas_writer_loss.py
-        + "\n\n"
-        + combined
-        + "\nrejoin(prior)\n"
-      else
-        driver
-    );
+    + ''
+      writer_loss = ${if writerLoss then "True" else "False"}
+      session = "${lib.optionalString writerLoss (toString (import ./stale.nix { inherit pkgs; }))}"
+      etcdctl = "${lib.optionalString writerLoss "${pkgs.etcd}/bin/etcdctl"}"
+    ''
+    + builtins.readFile ./replicas_writer_loss.py
+    + "\n\n"
+    + builtins.readFile ./replicas.py;
   }
 )

@@ -174,19 +174,22 @@ stack = ("keepalived", "haproxy", "hydra-browser", "listener", "hydra-reconciler
 
 def surviving():
     assert one(dbs, "primary") == leader and query(leader, "SELECT " + sync_sql) == "t"
+    # A hot standby can retain a checkpoint from the previous timeline.
+    timeline = ("CASE WHEN pg_is_in_recovery() THEN (SELECT received_tli FROM pg_stat_wal_receiver) "
+                "ELSE timeline_id END" if writer_loss else "timeline_id")
     return (active(second, *stack), active(evaluator, "evaluator", "nix-serve"),
             active(worker, "worker", "haproxy"),
-            [query(name, "SELECT system_identifier, timeline_id, pg_postmaster_start_time(), pg_is_in_recovery() "
+            [query(name, f"SELECT system_identifier, {timeline}, pg_postmaster_start_time(), pg_is_in_recovery() "
                          "FROM pg_control_system(), pg_control_checkpoint()") for name in dbs])
 
 
-def observed_pending(app, grant):
+def observed_pending(app, grant, directory=state):
     # Successful psql transcripts belong exclusively to the reconciler.
     # Require a pending, charged dispatch and its exact key in one transcript.
     request_id = grant["request_id"]
     answer = f"{grant['operation']}:{grant['claimant']}:{grant['assignment']}:{blob(grant['descriptor']).hex()}"
     app.wait_until_succeeds(
-        f"for f in {state}/poll-*.done; do "
+        f"for f in {directory}/poll-*.done; do "
         f"grep -Eqx '[[:space:]]*{answer}[[:space:]]*' \"$f\" && "
         f"grep -Fq 'FROM {build_schema}.recoverable_requests AS r' \"$f\" && "
         f"grep -Fq '(r.request_id, r.generation) = ({request_id}, 0)' \"$f\" && exit 0; done; exit 1",
@@ -254,6 +257,7 @@ with subtest("Lose the committed redirect and let the answering host drive the f
 with subtest("Both reconcilers observe the one held assignment before the answering host powers off"):
     second.succeed("systemctl start hydra-reconciler")
     observed_pending(second, grant)
+    prior = capture_writer() if writer_loss else None
     cut = query(leader, "SELECT pg_current_wal_flush_lsn()")
     for name in (synced, other):
         until(name, f"pg_is_in_recovery() AND pg_last_wal_replay_lsn() >= '{cut}'")
@@ -269,6 +273,9 @@ with subtest("Both reconcilers observe the one held assignment before the answer
     started = time.monotonic()
     first.crash()
     assert not first.booted and first.process is not None and first.process.poll() is not None
+    if prior is not None:
+        leader, sync_sql = promote(prior, cut)
+        lifetime = recovered(lifetime, prior)
     second.wait_until_succeeds(owns, timeout=timeout)
     evaluator.wait_until_succeeds(detail("original"), timeout=timeout)
     signal("retry")
@@ -391,3 +398,7 @@ with subtest("Serve a distinct cold build and replay both submissions through th
     second.succeed(owns)
     assert not first.booted
     print(f"Surviving replica settled requests {rid} and {fresh_result[0]} on the same worker")
+
+
+if prior is not None:
+    rejoin(prior)
