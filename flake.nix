@@ -404,6 +404,10 @@
             hydra = self;
             retained = true;
           };
+          nixos-ha-routed-retained-worker-loss = import ./examples/nixos-ha/routed/test.nix {
+            hydra = self;
+            retainedWorkerLoss = true;
+          };
           nixos-ha-routed-source-loss = import ./examples/nixos-ha/routed/test.nix {
             hydra = self;
             sourceLoss = true;

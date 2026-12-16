@@ -5,8 +5,14 @@
   iets,
   journalLoss ? false,
   sourceLoss ? false,
+  retainedWorkerLoss ? false,
 }:
-assert !(sourceLoss && journalLoss);
+assert
+  nixpkgs.lib.count (x: x) [
+    sourceLoss
+    journalLoss
+    retainedWorkerLoss
+  ] <= 1;
 let
   pkgs = nixpkgs.legacyPackages.${system};
   inherit (pkgs) lib;
@@ -125,13 +131,17 @@ let
         (builtins.readFile ./routed-retained.py)
         "\n\n"
         (lib.optionalString sourceLoss "check_staging(evaluator_id)\n")
-        (builtins.readFile (routed + "/retained_replay.py"))
+        (builtins.readFile (
+          if retainedWorkerLoss then routed + "/retained_worker_loss.py" else routed + "/retained_replay.py"
+        ))
       ];
 in
 (import (nixpkgs + "/nixos/lib/testing-python.nix") { inherit system; }).simpleTest {
   name =
     if journalLoss then
       "hydra-routed-journal-loss"
+    else if retainedWorkerLoss then
+      "hydra-routed-retained-worker-loss"
     else if sourceLoss then
       "hydra-routed-source-loss"
     else
