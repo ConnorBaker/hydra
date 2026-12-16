@@ -186,6 +186,93 @@ private theorem snoc (c : Config) (xs : List Row) (event : Row) :
     restore c (xs ++ [event]) = advance c (restore c xs) event := by
   simp [restore, List.foldl_append]
 
+/-- A successful command changes authority only on its own shard. A settlement
+may introduce successors, but each such identifier must have been fresh. -/
+public theorem command_authority {op id : String} {cmd : Ledger.Command} {reply : Ledger.Receipt}
+    {a : Ledger.Assignment} (fresh : s.1.records op = none)
+    (effect : reply ≠ .refused →
+      (s.1.perform c.policy op (action cmd)).1 = .recorded (result reply))
+    (held : match cmd, reply with
+      | .claim i .., .assigned b => if i = id then b = a else s.1.authorized id ⟨a.epoch, a.worker⟩
+      | .settle i .., .settled | .abandon i .., .abandoned =>
+        i ≠ id ∧ s.1.authorized id ⟨a.epoch, a.worker⟩
+      | _, _ => s.1.authorized id ⟨a.epoch, a.worker⟩) :
+    (advance c s (.command op cmd reply)).1.authorized id ⟨a.epoch, a.worker⟩ := by
+  by_cases refused : reply = .refused
+  · subst reply
+    cases cmd <;> exact held
+  have matched := effect refused
+  simp only [advance, ite_eq_right refused, State.perform, fresh, State.attempt] at matched ⊢
+  cases cmd with
+  | claim i epoch worker =>
+    simp only [action] at matched ⊢
+    split at matched
+    · rename_i ob found
+      split at matched
+      · rename_i same
+        cases reply <;> simp [result] at matched
+        simp only at held
+        simp only [same, ↓reduceIte, State.replacement, State.authorized]
+        split at held
+        · subst i
+          subst a
+          simp [Obligation.holds, matched.1, matched.2]
+        · rename_i ne
+          rwa [Function.update_of_ne (Ne.symm ne)]
+      · cases reply <;> simp_all [result]
+    · cases reply <;> simp_all [result]
+  | settle i b covered evidence next =>
+    simp only [action] at matched ⊢
+    split at matched
+    · rename_i ob found
+      split at matched
+      · rename_i accepted
+        cases reply <;> simp [result] at matched
+        obtain ⟨ne, old, live, current⟩ := held
+        have absent : children next id = none := by
+          cases h : children next id with
+          | none => rfl
+          | some scope => exact absurd ((accepted.2.2.2.1 id scope h).2.1.symm.trans live) (by simp)
+        exact ⟨old, by simp [accepted, State.delegated, State.delegatingFrontier, absent,
+          Ne.symm ne, live], current⟩
+      · cases reply <;> simp_all [result]
+    · cases reply <;> simp_all [result]
+  | abandon i b =>
+    simp only [action] at matched ⊢
+    split at matched
+    · rename_i ob found
+      split at matched
+      · rename_i accepted
+        cases reply <;> simp [result] at matched
+        obtain ⟨ne, old, live, current⟩ := held
+        exact ⟨old, by simp [accepted, State.abandoned, Ne.symm ne, live], current⟩
+      · cases reply <;> simp_all [result]
+    · cases reply <;> simp_all [result]
+
+/-- The report comparison needs authenticated evidence, name membership and
+the first citation in addition to a fresh address and current assignment. -/
+public theorem report_effect {r first : Ledger.Report}
+    (fresh : s.2.receipts (cite r).address = none)
+    (current : s.1.authorized r.shard ⟨r.assignment.epoch, r.assignment.worker⟩)
+    (parent : r.parent = c.parent)
+    (input : c.boundInput (cite r))
+    (member : ∃ ob, s.1.frontier r.shard = some ob ∧ r.name ∈ c.policy.denote ob.scope)
+    (canonical : match s.2.canonical (cite r).logicalKey with
+      | none => r = first
+      | some known => known = cite first ∧ known.fact = r.fact) :
+    (c.perform s r).1 = .accepted (cite first) := by
+  classical
+  have allowed : ShardReportAuthority.Authorized s.1 c.policy.denote c.parent c.boundInput (cite r) :=
+    ⟨parent, input, current, member⟩
+  have same : (cite r).parent = c.parent := parent
+  simp only [ReportRefinement.Contract.perform, ShardReportAuthority.admit, same, ↓reduceIte,
+    decide_eq_true allowed]
+  split at canonical
+  · subst first
+    exact (s.2.admit_first (cite r) fresh ‹_›).1
+  · obtain ⟨rfl, agrees⟩ := canonical
+    exact (s.2.admit_compatible (cite r) (cite first) fresh ‹_› agrees).1
+
 /-- Restoring a prefix cannot install a record for a command ID that
 does not occur there, even if another operation was refused. -/
 public theorem command_unused {op : String}
