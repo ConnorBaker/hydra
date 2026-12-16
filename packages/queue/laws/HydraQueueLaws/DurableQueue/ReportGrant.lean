@@ -131,14 +131,23 @@ private theorem filtered {intent : SelectedIntent}
   case' some text =>
     cases parsed : Json.parse text <;> simp only [parsed, Option.elim, bind, Except.bind] at placed
     case' ok json =>
-      cases offers : (Capacity.Mode.named limits).decodePlacements json <;>
-        simp only [offers] at placed
-      case' ok rows =>
-        cases report : RealizationEnrollment.citation json <;>
-          simp only [report, pure, Except.pure] at placed
-        case' ok citation =>
+      cases object : json.getObj? <;> simp only [object] at placed
+      case' ok fields =>
+        cases joint : (fields.contains "jointReport" ||
+            (some intent).any (isJointSelection ·.origin.selection)) <;>
+          simp only [joint, Bool.false_eq_true, ↓reduceIte] at placed
+        case' true =>
           cases placed
-          exact ⟨text, json, rows, citation, rfl, parsed, offers, report, rfl, ok⟩
+          simp [hasExactOffer] at ok
+        case' false =>
+          cases offers : (Capacity.Mode.named limits).decodePlacements json <;>
+            simp only [offers] at placed
+          case' ok rows =>
+            cases report : RealizationEnrollment.citation json <;>
+              simp only [report, pure, Except.pure] at placed
+            case' ok citation =>
+              cases placed
+              exact ⟨text, json, rows, citation, rfl, parsed, offers, report, rfl, ok⟩
   all_goals
     obtain ⟨_, _, _, empty⟩ := Hydra.EST.bind_ok.mp placed
     cases empty
