@@ -1523,14 +1523,34 @@ private def checkAttemptLogs (sqlite database : System.FilePath) : IO Unit := do
       { a.identity with authority := "other" }] do
     unless (← reader.readAttemptLog { a with identity := other }).isNone do
       throw (IO.userError "crossed attempt identity")
+  let unavailable : IO Unit := do
+    if let .ok _ ← (reader.bindings key).toBaseIO then
+      throw (IO.userError "reported discovery from an unknown archive")
+    for request in [a, b] do
+      let .unavailable ← observe (some reader) request
+        | throw (IO.userError "reported a lookup from an unknown archive")
   let old := database.withExtension "old"
   IO.FS.rename database old
   discard <| SQLite.AttemptLogs.provision sqlite database
   if let .ok _ ← (store.append a 1 .unconfirmed bytes).toBaseIO then
     throw (IO.userError "wrote to a replacement archive")
-  unless (← reader.readAttemptLog a).isNone do throw (IO.userError "read another archive")
+  unavailable
   if let .ok _ ← (SQLite.AttemptLogs.reader c).toBaseIO then
     throw (IO.userError "reopened a replacement archive")
+  IO.FS.rename old database
+  let .found restored ← observe (some reader) a | throw (IO.userError "lost original archive")
+  unless restored.log.text == bytes do throw (IO.userError "changed original stream")
+  let mutate := fun (sql : String) => IO.Process.run {
+    cmd := sqlite.toString
+    args := #["-batch", "-bail", "-init", "/dev/null", "-ifexists", "--", database.toString, sql] }
+  discard <| mutate "DELETE FROM attempt_streams WHERE binding =
+    (SELECT binding FROM attempt_bindings WHERE attempt=CAST('first' AS BLOB));"
+  let .missing ← observe (some reader) a | throw (IO.userError "expected pruned stream")
+  unless (← reader.bindings key) = bindings do throw (IO.userError "lost retained bindings")
+  let .found other ← observe (some reader) b | throw (IO.userError "lost other stream")
+  unless other.log.text == "later\n" do throw (IO.userError "changed other stream")
+  discard <| mutate "DELETE FROM attempt_history;"
+  unavailable
 
 def main : List String → IO Unit
   | ["--routed-publication", phase, file] => checkRoutedPublication phase file
