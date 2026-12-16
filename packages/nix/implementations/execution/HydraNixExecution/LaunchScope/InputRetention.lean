@@ -64,12 +64,12 @@ public def preflight (owner : InputRetention) (nix : System.FilePath)
 
 private def cleanup (owner : InputRetention) (nix : System.FilePath) (route : Scope)
     (h : DispatchHandle) : IO Unit := do
-  let (registry, authority) ← owner.registry nix route
-  let some reference ← registry.lookupReference (owner.boundary.occurrence h)
-    | throw (IO.userError "missing input binding")
-  let handle ← IO.ofExcept (Store.Retention.Handle.decodeReference reference)
-  unless ← authority.releaseAttached handle (owner.attachment h) do
-    throw (IO.userError "input release refused")
+  let (_, authority) ← owner.registry nix route
+  match ← authority.tryReleaseAttached (owner.boundary.occurrence h) (owner.attachment h) with
+  | .busy => throw (IO.userError "input registry busy")
+  | .missing => throw (IO.userError "missing input binding")
+  | .mismatch => throw (IO.userError "input attachment mismatch")
+  | .released => return ()
 
 open Hydra.Agent.Recovery
 

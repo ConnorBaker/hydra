@@ -236,17 +236,27 @@ private def managedStart (nix sqlite root : System.FilePath) (cache warm : Endpo
     require ((← IO.monoMsNow) < deadline) "managed action did not finish"
     IO.sleep 50
 
-  -- A crossed authority cannot acknowledge cleanup. A missing
-  -- binding still leaves the worker's physical join valid for settlement.
+  -- Contention with another preparation must not stall settlement.
   let crossed := {owner with history := "other"}
-  let some (quiet, .error _) ← crossed.quiesce nix scopes id handle
+  let some (quiet, .error mismatch) ← crossed.quiesce nix scopes id handle
     | throw (IO.userError "crossed history released inputs")
+  require (mismatch.toString == "input attachment mismatch") "wrong mismatch diagnosis"
   let binding := directory / "inputs" / (id.occurrence ++ ".json")
   IO.FS.rename binding (root / "missing")
-  let some .quiescent ← worker.confirmQuiescence handle | throw (IO.userError "join failed")
-  let .settled true ← worker.settle handle | throw (IO.userError "cleanup blocked settlement")
-  require (← store.held).isEmpty "settled capacity still held"
+  let some (_, .error missing) ← owner.quiesce nix scopes id handle
+    | throw (IO.userError "missing input binding appeared released")
+  require (missing.toString == "missing input binding") "wrong missing diagnosis"
   IO.FS.rename (root / "missing") binding
+  IO.FS.withFile (directory / "inputs" / ".lock") .append fun lock => do
+    lock.lock
+    try
+      let some (_, .error busy) ← owner.quiesce nix scopes id handle
+        | throw (IO.userError "cleanup skipped the registry lock")
+      require (busy.toString == "input registry busy") "wrong busy diagnosis"
+      let some .quiescent ← worker.confirmQuiescence handle | throw (IO.userError "join failed")
+      let .settled true ← worker.settle handle | throw (IO.userError "cleanup blocked settlement")
+      require (← store.held).isEmpty "settled capacity still held"
+    finally lock.unlock
   let .retained _ ← registry.observeReference ref "joined" | throw (IO.userError "inputs lost before release")
   for _ in [:2] do
     let some (replayed, .ok ()) ← owner.quiesce nix scopes id handle
