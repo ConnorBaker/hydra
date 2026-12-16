@@ -223,6 +223,31 @@ public theorem attempted_at_cut (key : Row → Key) (cut : Key) (retained : List
   obtain ⟨i, lt, rank, hit⟩ := win_at_rank (win := win) (n := n) listed
   exact ⟨i, lt, rank, hit, (visit i row hit).1⟩
 
+/-- A retained row whose key matches an independent lower bound on
+all eligible keys is the exact width-one page. Later appends cannot
+change this conclusion. No assumption about consecutive keys is needed. -/
+public theorem page_of_least (key : Row → Key) (after least : Key) (retained newer : List Row)
+    (ordered : retained.Pairwise (fun a b => key a < key b))
+    (row : Row) (member : row ∈ retained) (ahead : after < key row)
+    (same : key row = least) (minimum : ∀ r ∈ retained, after < key r → least ≤ key r) :
+    page key after 1 (retained ++ newer) = [row] := by
+  have listed : row ∈ pending key after retained :=
+    List.mem_filter.mpr ⟨member, decide_eq_true ahead⟩
+  have sorted : (pending key after retained).Pairwise (fun a b => key a < key b) :=
+    ordered.filter _
+  unfold page
+  rw [pending_append]
+  cases seen : pending key after retained with
+  | nil => simp [seen] at listed
+  | cons first tail =>
+    have eligible : first ∈ pending key after retained := by simp [seen]
+    obtain ⟨found, later⟩ := List.mem_filter.mp eligible
+    rw [seen] at listed sorted
+    rcases List.mem_cons.mp listed with rfl | skipped
+    · rfl
+    have lt := (List.pairwise_cons.mp sorted).1 row skipped
+    exact False.elim (not_lt_of_ge (same ▸ minimum first found (of_decide_eq_true later)) lt)
+
 /-- Both endpoints and the width can be valid while an earlier invocation
 is omitted. A point lookup of the later row cannot repair this gap. -/
 public theorem skipped_least :

@@ -191,6 +191,25 @@ public def pageThroughUsing (read : String → IO String) (scope : ByteArray)
     ORDER BY invocation LIMIT {min limit maxPageSize};"
   parseInventory (← read (checkAllocation "NULL" ++ sql))
 
+/-- Observe a candidate and the least eligible invocation independently
+in one statement on a dedicated scope. The inclusive cut must still
+exist, so a missing row cannot stand for exhaustion. The caller pins
+the original history and compares the witness with the decoded row. -/
+public def firstThroughUsing (read : String → IO String) (scope : ByteArray)
+    (after through : UInt64) : IO (UInt64 × Array (ByteArray × Run ByteArray ByteArray)) := do
+  let table := "hydra_jobset_run_registry.runs"
+  let exactScope := equalBytes "scope" scope
+  let eligible := s!"{exactScope} AND invocation > {after} AND invocation <= {through}"
+  let sql := s!"SELECT (SELECT min(invocation) FROM {table} WHERE {eligible})::text
+      || '|' || candidate.payload
+    FROM (SELECT {entryColumns} AS payload FROM {table} WHERE {eligible}
+      ORDER BY invocation LIMIT 1) candidate
+    WHERE EXISTS (SELECT FROM {table} WHERE {exactScope} AND invocation = {through})
+      AND ({after} = 0 OR EXISTS (SELECT FROM {table} WHERE {exactScope} AND invocation = {after}));"
+  let [least, payload] := (← read (checkAllocation "NULL" ++ sql)).splitOn "|"
+    | throw (IO.userError "missing scheduled registration witness")
+  return (← Hydra.Sql.decodeUInt64 least, ← parseInventory payload)
+
 /-- Recover the exact scope and original launch in a dedicated invocation
 namespace. The caller checks the source history in this transaction. -/
 public def byInvocationUsing (read : String → IO String) (invocation : UInt64) :
