@@ -82,7 +82,7 @@ At `ccab66e30`, `nix build -L --no-link .#hydraJobs.nixosTests.managed-iets-retr
 2. After the process exited, the guest confirmed an empty or removed cgroup and a joined failure. Withholding the matching archive made cancellation fail again. Both refusals preserved the successor’s exact charge and left the predecessor unheld.
 3. Restoring the archive allowed cancellation and release. Replaying the retry returned `recorded 1` without a third launch. Both journal failures retained their original bytes.
 
-The script finished at 23.64 seconds and cleanup at 24.03 seconds. The test used one local manager and continuous protected histories.
+The script finished at 23.64 seconds and cleanup at 24.03 seconds. At `0e43c4b34`, the same VM test passed with the Lean interpreter scoped to the imports of `PostgresEvaluationTurnover.lean`. The script took 18.49 seconds. The test used one local manager and continuous protected histories.
 
 # Building an existing derivation with Iets
 %%%
