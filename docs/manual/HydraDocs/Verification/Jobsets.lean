@@ -394,6 +394,10 @@ The opt-in `local-scheduled-hydra` VM runs the {ref "local-hydra-deployment"}[la
   * Bundle stops again. Run and settlement survive. Both planner switches follow settlement.
 :::
 
+At `a8ba10310` the VM script passed in 66.59 s (67.19 s through cleanup). {bpref "scheduled-route-observation"}[Route checks] default to off. The checkout example discloses the scheduler’s roster, enables gateway checks and lets the worker answer. After the scheduled greeting settled, one `/machines` JSON read showed claimant `19`, one evaluator profile and both pool slots free. A separate read returned `answered` for `19` at 50.92 s elapsed. This checks a route reply without measuring host load or testing the Machine status HTML.
+
+The example took 13.54 s and the restart check took 14.34 s. Before and after restart the same build link returned identical JSON and showed claimant `19` in HTML. The VM checked the route only before restart.
+
 ## Restart before evaluator dispatch
 %%%
 tag := "alpine-scheduled-replay"
