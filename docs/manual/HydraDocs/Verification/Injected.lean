@@ -209,7 +209,7 @@ This check covers temporary loss of inbox write access and a gateway restart on 
 tag := "check-notification-handoff"
 %%%
 
-Run `nix build -L --no-link .#checks.x86_64-linux.notification-handoff`. The {ref "check-paired-build-notifications"}[ordinary gateway fixture] repeats the {ref "completion-plan"}[fixed workload] on three cold stores. Each run uses the same HTTP address, jobset and subscriber generation. The SQLite sender stays fixed. The source controls the jobset registry, realization intents, guarded completions and notification publisher.
+Run `nix build -L --no-link .#checks.x86_64-linux.notification-handoff`. The {ref "check-paired-build-notifications"}[ordinary gateway fixture] repeats the {ref "completion-plan"}[fixed workload] on three cold stores. Each run uses the same HTTP address, jobset and subscriber generation. Every run uses SQLite for its sender journal. The source controls the jobset registry, realization intents, guarded completions and notification publisher.
 
 :::table +header
 * * Source
