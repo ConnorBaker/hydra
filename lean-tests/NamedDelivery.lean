@@ -22,6 +22,8 @@ private def scheduled (nix : System.FilePath) (client : Nix.Client) (dir : Syste
   let drv := "/nix/store/00000000000000000000000000000000-example.drv"
   let launch := toJson "fixture registration"
   let receiver := "scheduled"
+  let some operator := dir.parent | throw (IO.userError "missing policy directory")
+  let policy := operator / "family-policy.json"
   let (registry, release) ← Retention.openLocal nix client dir receiver "/nix/store"
   let prepare := fun (id : UInt64) (name ref : String) (worker : Json) => do
     let claim ← IO.ofExcept (NamedReceipt.decode worker ref)
@@ -40,17 +42,17 @@ private def scheduled (nix : System.FilePath) (client : Nix.Client) (dir : Syste
       Publication.handle winner, receiver, some claim.root.path, some launch⟩
     let authorized ← IO.ofExcept (Issue.assemble selection.job name citation winner
       ⟨receiver, dir.toString⟩ ref worker)
-    let row : FamilyRow := ⟨query, authorized, dir / (name ++ ".ack"), member⟩
+    let row : FamilyRow := ⟨query, authorized, operator / (name ++ ".ack"), member, none⟩
     if mode == "family-issue" then
-      let path := dir / (name ++ ".order")
+      let path := operator / (name ++ ".order")
       Issuance.run path (some (request, worker)) fun _ _ => pure
         ⟨pure (citation, query.evidence, launch), fun _ => pure winner⟩
       let order : Order ← Command.readExact path
       let peer ← openCallWith order member (fun _ _ _ => pure ())
       let sender : Command.Sender := ⟨"localhost", 7101, 65536, 1000,
         receiver, claim.source.directory, some "/pre-staged", none⟩
-      Command.save (dir / "sender") sender
-      discard <| Command.runSender (dir / "sender") path row.ack false
+      Command.save (operator / "sender") sender
+      discard <| Command.runSender (operator / "sender") path row.ack false
         (fun _ => peer) (fun _ _ => pure ())
     return (row, claim, endUse)
   let (a, first, endA) ← prepare 1 "out" source left
@@ -58,17 +60,17 @@ private def scheduled (nix : System.FilePath) (client : Nix.Client) (dir : Syste
   let family : FamilySelection := ⟨a.query.selection, ["dev"], launch, drv, history, scope, receiver⟩
   let key := "scheduled-pair"
   if mode == "family-issue" then return
+  if mode == "family-bad-key" then
+    discard <| runFamily nix client policy "unexpected"
+    throw (IO.userError "accepted different family key")
   if mode == "family-wrong" then
     discard <| retainScheduled registry key family [a, {b with authorized := a.authorized}] mode
     throw (IO.userError "wrong authorized command accepted")
   if mode == "family-retain" then
     unless (← retainScheduled registry key family [b, a] mode).isNone do
       throw (IO.userError "reversed output order")
-    let some (pin, .members) ← retainScheduled registry key family [a, b] mode |
-      throw (IO.userError "missing first capture")
-    unless pin.observation.roots == #[first.root, second.root] && pin.original.size == 3 do
-      throw (IO.userError "wrong family closure")
-    IO.FS.writeBinFile (dir / "retained") pin.handle.reference
+    let report ← runFamily nix client policy key
+    IO.println report.compress
     for (row, claim, retire) in [(a, first, endA), (b, second, endB)] do
       let some event ← Publication.loadAck row.ack | throw (IO.userError "missing ACK")
       let ref ← IO.ofExcept (event.issued.order.checkReport event.first)
@@ -83,11 +85,12 @@ private def scheduled (nix : System.FilePath) (client : Nix.Client) (dir : Syste
     unless (← retainScheduled registry key family [a, b] mode).isNone do
       throw (IO.userError "copied ACKs changed the retained occurrence")
     return
-  let some (pin, .existing) ← retainScheduled registry key family [a, b] mode |
-    throw (IO.userError "missing family replay")
-  unless pin.handle.reference == (← IO.FS.readBinFile (dir / "retained")) &&
-      pin.observation.scope.observation == mode do throw (IO.userError "stale replay")
-  unless ← release.release pin.handle do throw (IO.userError "missing group at release")
+  let report ← runFamily nix client policy key
+  let receipt ← IO.ofExcept (report.getObjVal? "receipt")
+  let ref ← IO.ofExcept (receipt.getObjValAs? String "reference")
+  let handle ← IO.ofExcept (Retention.Handle.decodeReference ref.toUTF8)
+  unless ← release.release handle do throw (IO.userError "missing group at release")
+  IO.println report.compress
 
 def main (args : List String) : IO Unit := do
   let nix :: store :: localStore :: directory :: mode :: source :: token :: extra := args
