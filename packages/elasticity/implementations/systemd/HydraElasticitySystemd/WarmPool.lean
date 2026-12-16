@@ -2,8 +2,11 @@ module
 
 public import HydraElasticity.WarmPool
 public import HydraElasticity.WarmPool.Lifecycle
+import all HydraElasticity.WarmPool.Lifecycle
 public import HydraWorkerRecovery.WorkerInstance
 public import Lean.Data.Json
+import all Init.System.IO
+import all Init.System.ST
 
 /-! One protected host and systemd service. The actuator is the only writer.
 No automatic restart, competing manager, unit alias, boot activation, reused
@@ -43,7 +46,8 @@ private structure Stamp where
   actor : Option String
   deriving FromJson, ToJson
 
-private def encode (v : Version) : String :=
+/-- Canonical comparison token returned by inspection. -/
+public def encode (v : Version) : String :=
   (toJson (⟨v.installation, v.claimant, v.owner, v.revision,
     v.actor.map (·.text)⟩ : Stamp)).compress
 
@@ -244,5 +248,147 @@ public def provider (c : Config) (owner : Nat) (ready : WorkerInstance → IO Bo
     let (v, prior) ← owned c owner claimant
     let r := Request.mk (← decode expected) desired
     applyLocked c v prior r authorize
+
+local notation "Token" => ST.Internal.Void IO.RealWorld
+variable {c : Config} {s t : Token} {α : Type} {result : α}
+
+private theorem finally_ok {x : IO α} {cleanup : IO Unit}
+    (ok : tryFinally x cleanup s = .ok result t) :
+    ∃ u, x s = .ok result u ∧ cleanup u = .ok () t := by
+  change (tryFinally' x (fun _ => cleanup) >>= fun r => pure r.1 : IO α) s = _ at ok
+  obtain ⟨⟨v, _⟩, w, fin, eq⟩ := EST.bind_ok.mp ok
+  change EST.Out.ok v w = _ at eq
+  cases eq
+  conv at fin => lhs; whnf
+  split at fin <;> split at fin <;> cases fin
+  exact ⟨_, by assumption, by assumption⟩
+
+/-- The initial file check precedes opening the permanent lock. -/
+public def LockChecked (c : Config) (s t : Token) : Prop :=
+  regular (System.FilePath.mk (c.journal.toString ++ ".lock")) s = .ok true t
+
+private theorem locked {x : IO α} (ok : withLock c x s = .ok result t) :
+    ∃ h a b d e,
+      LockChecked c s a ∧
+      IO.FS.Handle.mk (System.FilePath.mk (c.journal.toString ++ ".lock")) .append a = .ok h b ∧
+      h.tryLock true b = .ok true d ∧ x d = .ok result e ∧ h.unlock e = .ok () t := by
+  unfold withLock IO.FS.withFile at ok
+  obtain ⟨valid, _, regularFile, checked⟩ := EST.bind_ok.mp ok
+  split at checked
+  · rename_i configured
+    have validFile := (Bool.and_eq_true_iff.mp configured).2
+    subst valid
+    obtain ⟨h, b, opened, body⟩ := EST.bind_ok.mp checked
+    obtain ⟨yes, d, locked, rest⟩ := EST.bind_ok.mp body
+    cases yes
+    · cases rest
+    obtain ⟨e, run, unlock⟩ := finally_ok rest
+    exact ⟨h, _, b, d, e, regularFile, opened, locked, run, unlock⟩
+  · cases checked
+
+/-- The observed version is compared and confirmed before any caller IO.
+The owner changes while the worker lifetime and revision stay fixed. -/
+public def Comparison (c : Config) (expected : String) (v : Version)
+    (s t : Token) : Prop :=
+  ∃ prior a b d, readStable c s = .ok (v, prior) a ∧
+    decode expected a = .ok v b ∧ confirm c v b = .ok () d ∧
+    save c (.stable {v with owner := v.owner + 1} none) d = .ok () t
+
+/-- The decision token is consumed exactly once within this turn.
+A no-effect callback still has to confirm the observed lifetime. -/
+public def Applied (c : Config) (v : Version) (effect : Option Bool) (s t : Token) : Prop :=
+  match effect with
+  | none => confirm c v s = .ok () t
+  | some desired => applyLocked c v none ⟨v, desired⟩ (fun _ => pure ()) s = .ok () t
+
+/-- A successful turn connects the exact callback and its effect under
+the same lock. Lock integrity and exclusive manager custody are external. -/
+public theorem turn_ok {expected : String} {choose : Version → IO (Option Bool × α)}
+    (ok : turn c expected choose s = .ok result t) :
+    ∃ h a b d v u effect w e,
+      LockChecked c s a ∧
+      IO.FS.Handle.mk (System.FilePath.mk (c.journal.toString ++ ".lock")) .append a = .ok h b ∧
+      h.tryLock true b = .ok true d ∧ Comparison c expected v d u ∧
+      choose {v with owner := v.owner + 1} u = .ok (effect, result) w ∧
+      Applied c {v with owner := v.owner + 1} effect w e ∧ h.unlock e = .ok () t := by
+  unfold turn at ok
+  obtain ⟨h, a, b, d, e, checkedFile, opened, enter, body, unlock⟩ := locked ok
+  obtain ⟨⟨v, prior⟩, p, observed, step⟩ := EST.bind_ok.mp body
+  obtain ⟨request, q, decoded, cmp⟩ := EST.bind_ok.mp step
+  by_cases same : v = request
+  · subst request
+    simp only [replace, ↓reduceIte] at cmp
+    obtain ⟨_, r, current, checked⟩ := EST.bind_ok.mp cmp
+    obtain ⟨_, u, saved, ready⟩ := EST.bind_ok.mp checked
+    obtain ⟨⟨effect, answer⟩, w, callback, act⟩ := EST.bind_ok.mp ready
+    refine ⟨h, a, b, d, v, u, effect, w, e, checkedFile, opened, enter,
+      ⟨prior, p, q, r, observed, decoded, current, saved⟩, ?_⟩
+    cases effect <;> obtain ⟨_, _, applied, endState⟩ := EST.bind_ok.mp act <;>
+      cases endState <;> exact ⟨callback, applied, unlock⟩
+  · simp only [replace, same, ↓reduceIte] at cmp; cases cmp
+
+/-- The synchronous manager command lies between a recorded pending
+request and the observation of absence. Only then is the receipt saved. -/
+public def Stopped (c : Config) (v : Version) (s t : Token) : Prop :=
+  let r : Request := ⟨v, false⟩
+  let after := {v with revision := v.revision + 1, actor := none}
+  ∃ a b output d e, confirm c v s = .ok () a ∧
+    save c (.pending r) a = .ok () b ∧
+    IO.Process.run {cmd := c.systemctl.toString, args := #["stop", c.unit]} none b = .ok output d ∧
+    current c d = .ok none e ∧ acknowledge r none = some (.stable after (some r)) ∧
+    save c (.stable after (some r)) e = .ok () t
+
+/-- Specialize only to a live version and an actual Stop decision. A
+pending record alone cannot establish command delivery or completion. -/
+public theorem Applied.stopped {v : Version} {live : WorkerInstance}
+    (applied : Applied c v (some false) s t) (present : v.actor = some live) :
+    Stopped c v s t := by
+  simp only [Applied, applyLocked, beginWrite, ↓reduceIte, present, Option.isSome_some,
+    Bool.false_eq_true, ne_eq, not_false_eq_true, bne_iff_ne] at applied
+  obtain ⟨_, _, pureOk, step⟩ := EST.bind_ok.mp applied
+  cases pureOk
+  obtain ⟨_, a, same, next⟩ := EST.bind_ok.mp step
+  obtain ⟨_, b, saved, manager⟩ := EST.bind_ok.mp next
+  obtain ⟨_, d, call, observe⟩ := EST.bind_ok.mp manager
+  obtain ⟨output, _, ran, done⟩ := EST.bind_ok.mp call
+  cases done
+  obtain ⟨actor, e, current, ack⟩ := EST.bind_ok.mp observe
+  cases actor with
+  | none => exact ⟨a, b, output, d, e, same, saved, ran, current, rfl, ack⟩
+  | some actor => cases ack
+
+/-- The protected comparison pins the configured claimant as well as
+the entire observed version. -/
+public theorem Comparison.version {expected v}
+    (h : Comparison c expected v s t) : encode v = expected ∧
+    v.installation = (toJson (c.installation, c.unit)).compress ∧ v.claimant = c.claimant := by
+  obtain ⟨prior, a, _, _, read, parsed, _⟩ := h
+  constructor
+  · unfold decode at parsed
+    obtain ⟨_, _, _, parsing⟩ := EST.bind_ok.mp parsed
+    obtain ⟨_, _, _, canonical⟩ := EST.bind_ok.mp parsing
+    split at canonical
+    · rename_i eq
+      cases canonical
+      exact eq_of_beq eq
+    · cases canonical
+  unfold readStable at read
+  obtain ⟨b, _, _, file⟩ := EST.bind_ok.mp read
+  cases b
+  · cases file
+  obtain ⟨_, _, _, raw⟩ := EST.bind_ok.mp file
+  obtain ⟨_, _, _, row⟩ := EST.bind_ok.mp raw
+  split at row
+  · obtain ⟨seen, _, _, installation⟩ := EST.bind_ok.mp row
+    split at installation
+    · rename_i id
+      obtain ⟨identity, who⟩ := Bool.and_eq_true_iff.mp id
+      split at installation
+      · obtain ⟨_, _, _, final⟩ := EST.bind_ok.mp installation
+        split at final <;> cases final
+        exact ⟨eq_of_beq identity, eq_of_beq who⟩
+      · cases installation; exact ⟨eq_of_beq identity, eq_of_beq who⟩
+    · cases installation
+  · cases row
 
 end Hydra.Controller.WarmPool.Systemd

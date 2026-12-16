@@ -2,6 +2,7 @@ module
 
 public import HydraCompletionApi.ReservedEvidence
 public import HydraCompletionApi.ResourceReservation
+public import HydraElasticity.WarmPool.Host
 public import HydraElasticityPostgres.Managed
 public import HydraElasticityPostgres.WarmPool
 public import HydraWorkerRecovery.WorkerInstance
@@ -72,14 +73,8 @@ Never add this mode by adopting an existing managed namespace. -/
 public def provision (tx : Transaction) (c : Config) : IO Config :=
   provisionWith tx c install
 
-/-- The publication revision advances on every edit, including a repeated
-suspension, and on every change of the launch gate's worker lifetime. -/
-public structure Policy where
-  /-- Non-reusable revision for this claimant. -/
-  revision : Nat
-  /-- The worker allowed new assignments, absent while suspended. -/
-  actor : Option WorkerInstance
-  deriving BEq, Repr
+/-- The intake policy supplied to the host controller. -/
+public abbrev Policy := Host.Policy
 
 /-- The same epoch fences launch gates and intake publications. -/
 public structure Owner where

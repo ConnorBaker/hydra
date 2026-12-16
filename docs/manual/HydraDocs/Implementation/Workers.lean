@@ -138,6 +138,7 @@ import HydraElasticity.WarmPool.Fleet
 import HydraElasticityLaws.WarmPool.History
 import HydraElasticityLaws.WarmPool.Contraction
 import HydraElasticityLaws.WarmPool.Incarnation
+import HydraElasticity.WarmPool.Host
 import HydraElasticity.WarmPool.Lifecycle
 import HydraElasticitySystemd.WarmPool
 import HydraElasticity.WarmPool.Inspection
@@ -2193,6 +2194,22 @@ Activation starts behind a closed gate. The next turn checks the exact invocatio
 The `managed-warm-lifecycle` guest fixture interrupts reconciliation after suspension while a stock Nix build waits. It checks the successor epoch, unchanged charged occurrence, exact join, withdrawal and receipt replay. A separate interrupted Stop challenges the journal guard before another PostgreSQL effect. The `managed-intake` PostgreSQL test delays a directory withdrawal inside an already submitted transaction across takeover. These checks cover operator intent on a fixed host. Automatic demand selection and coordination across hosts remain open.
 :::
 
+:::theorem "managed-warm-host-stop" (parent := "warm-pool-implementation") (uses := "managed-warm-host-turn, warm-pool-actuator-version") (lean := "Hydra.Controller.WarmPool.Host.Decision, Hydra.Controller.WarmPool.Host.Owner, Hydra.Controller.WarmPool.Host.decide, Hydra.Controller.WarmPool.Host.Suspended, Hydra.Controller.WarmPool.Host.Withdrawal, Hydra.Controller.WarmPool.Host.Closed, Hydra.Controller.WarmPool.Host.Stopped, Hydra.Controller.WarmPool.Host.absent, Hydra.Controller.WarmPool.Host.stop, Hydra.Controller.WarmPool.Systemd.turn_ok, Hydra.Controller.WarmPool.Systemd.Comparison.version, Hydra.Controller.WarmPool.Systemd.Stopped, Hydra.Controller.WarmPool.Systemd.Applied.stopped")
+The {bpref "managed-warm-host-turn"}[host decision] has five outcomes. Only the scheduler translates them into manager commands and CLI replies. Both waiting and requesting Start report `pending`. An available worker reports `running`. An already absent worker and an acknowledged Stop both report `stopped`.
+
+A successful `stopped` reply requires stopped intent and confirmed suspended intake before observing uncharged demand. Suspension either holds already or compares the observed policy revision. With no live actor, the gate is closed and the route absent. The callback requests no manager action.
+
+With a live actor, readiness succeeds before closing at the observed grant generation. Any entry matches that actor and address. An open gate requires that actor and an active entry. Withdraw an already draining entry at its revision, or drain an active entry and withdraw at the next revision. A worker that never registered needs no directory edit. The callback rereads uncharged demand with a closed gate at the same generation, absent intake and absent registration, then confirms readiness again before requesting Stop.
+
+The actuator checks the exact installation, claimant and canonical version under the journal lock. The new owner retains the same revision and actor. For the live case, the actuator reconfirms that occurrence, saves the pending request, calls the synchronous manager with the configured unit, observes absence and saves the acknowledgment before unlocking.
+:::
+
+:::proof "managed-warm-host-stop"
+Invert the successful IO calls in order. In `HydraSchedulerPostgresMain.lean`, the private `hostTurn_stopped` theorem composes the two results assuming the claimant equality checked on configuration load. It connects the actual intake acquisition to the directory opened on that owner's ordered writer. A successful charged visit returns pending even if it settles the last charge. An interruption after Stop can leave only the pending request. The {bpref "warm-pool-actuator-version"}[pending state] blocks ordinary retry and does not identify which effect occurred.
+
+These are checks at the observed calls. Exclusive manager and listener custody, the correspondence of the serialized database history and the retirement or whole-attempt quiet evidence behind each settlement remain independent obligations.
+:::
+
 :::theorem "warm-pool-charged-rebind" (parent := "warm-pool-implementation") (uses := "warm-pool-activation, kubernetes-activation-readiness") (lean := "Hydra.Controller.WarmPool.Contraction.charged_retry, Hydra.Controller.WarmPool.Kubernetes.HotCache, Hydra.Controller.WarmPool.Kubernetes.Refresh, Hydra.Controller.WarmPool.Kubernetes.Reissued, Hydra.Controller.WarmPool.Kubernetes.refresh, Hydra.Controller.WarmPool.Kubernetes.charged_rebind")
 A charged observation followed by a serving Pod different from the admitted instance selects a versioned request for one replica, even with expired idle advice. The equation retains errors, including a lost write reply. Reopening requires a second observation.
 
@@ -2237,14 +2254,14 @@ Follow the SQLite adapter through the absolute database path, gate checks, epoch
 The {ref "warm-worker-checks"}[K3s directory test] delays the old client’s command. A fresh grant alone leaves its dry run valid. After readmission Kubernetes rejects the same patch while the build holds capacity. The counterexample permits a grant behind the closed gate while the earlier version still matches. This leaves the physical effects of {bpref "warm-pool-delayed-deletion"}[an already accepted deletion] open.
 :::
 
-:::theorem "warm-pool-correspondence" (parent := "warm-pool-implementation") (uses := "postgres-warm-pool-ledger, warm-pool-readmission, warm-pool-zero-fence, warm-pool-charged-rebind, warm-pool-zero-commit, warm-pool-inspection, warm-pool-inspection-match, warm-pool-fleet-turn, kubernetes-activation-readiness, activated-worker-claim, baseline-published-poll, warm-pool-delayed-deletion, named-replacement-bind, named-staged-start, worker-execution-refinement, managed-warm-host-turn, managed-warm-scheduler-polling") (tags := "open-obligation")
+:::theorem "warm-pool-correspondence" (parent := "warm-pool-implementation") (uses := "postgres-warm-pool-ledger, warm-pool-readmission, warm-pool-zero-fence, warm-pool-charged-rebind, warm-pool-zero-commit, warm-pool-inspection, warm-pool-inspection-match, warm-pool-fleet-turn, kubernetes-activation-readiness, activated-worker-claim, baseline-published-poll, warm-pool-delayed-deletion, named-replacement-bind, named-staged-start, worker-execution-refinement, managed-warm-host-stop, managed-warm-scheduler-polling") (tags := "open-obligation")
 *Open obligation.* Identify inspected histories and prove read-only observation. Derive ordered histories from {bpref "warm-pool-projection"}[projected turns], SQLite enrollments, claims and provider writes across uncertainty and restart. Charge all pending permissions and attempts. Justify version, readiness and template transitions. Restrict deletion to intended old instances. Bind permission issue through use to the current worker and SQL history. Establish the {bpref "activated-worker-claim"}[retained gate and matching claim] at handoff. Cover delayed calls reaching old listeners and competing claims between {bpref "named-replacement-bind"}[replacement] permission and dispatch reads. Attribute and preserve imported or reused inputs. Account for repeated staging by superseded Pods and daemon work surviving worker loss.
 
 The {bpref "warm-pool-charged-rebind"}[charged turn] covers a charge already observed. A new grant after an idle close can still precede a delayed zero write before the {bpref "warm-pool-zero-fence"}[version fence]. Excluding even a desired zero during that new hold requires ordering grants against provider commits or fencing the pending write. Another demand read alone leaves a gap.
 
 For the {bpref "warm-pool-zero-commit"}[conditional zero], align the slot history with the actual SQLite transactions and serialize gate effects through reply loss. A Deployment read and a later Pod list can straddle another writer’s scale-down. Justify readiness at use and keep all provider writers within the protocol.
 
-For the {bpref "managed-warm-host-turn"}[fixed-host turn], connect the actuator version and PostgreSQL writer epoch to the same worker lifetime. Show that suspending intake preserves service for existing grants and that withdrawal waits for whole-attempt quiescence.
+For the {bpref "managed-warm-host-stop"}[fixed-host stop], show that the observed actuator lifetime and acquired writer epoch continue to govern the actual unit and ledger through the manager effect. Show that suspending intake preserves service for existing grants and that withdrawal waits for whole-attempt quiescence.
 
 For each {bpref "managed-warm-scheduler-polling"}[managed scheduler pass], match the reopened registration and ledger histories to their persisted cursors across restart. Pair concurrent turns with requests and replies. Justify pressure population, clocks and restart continuity. Match network exchanges and file reads to writes across publication failure, stale reads and lost replay state. Prove service under explicit provider, routing, retry and settlement assumptions.
 :::

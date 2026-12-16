@@ -6,6 +6,7 @@ import HydraCompletionPostgres.ResourceReserved
 import HydraDirectoryNamed.ExecutorDirectory
 import HydraDirectoryPostgres.ExecutorDirectory
 import HydraElasticity.WarmPool
+import HydraElasticity.WarmPool.Host
 import HydraElasticitySystemd.WarmPool
 import HydraElasticityPostgres.Managed
 import HydraElasticityPostgres.Managed.Intake
@@ -274,81 +275,102 @@ private def HostConfig.desired (c : HostConfig) : IO Bool := do
   | "stopped" => return false
   | _ => throw (IO.userError "expected running or stopped")
 
+private def HostConfig.fleet (c : HostConfig) : WarmPool.Postgres.Config :=
+  ⟨c.history, c.wireHistory, c.pool, c.resourceLimits, c.scope, c.claimants⟩
+
+private def HostConfig.directoryId (c : HostConfig) : ExecutorDirectory.Identity :=
+  ⟨"hydra_resource_reserved", c.wireHistory, c.scope⟩
+
+private def HostConfig.controls (c : HostConfig) (psql nixStore : System.FilePath)
+    (owner : WarmPool.Postgres.Managed.Intake.Owner)
+    (directory : ExecutorDirectory.Provider ExecutorDirectory.Address) : WarmPool.Host.Owner :=
+  let r := c.route
+  let who := r.claimant
+  { who, ledger := owner.ledger, read := owner.read who, publish := owner.publish who,
+    id := c.directoryId, directory, address := ⟨r.host, r.port⟩
+    ready := fun live => WarmPool.Systemd.serving c.actuator live c.ss r.port do
+      let check := fun host => Hydra.Agent.Grpc.RouteCheck.client
+        ⟨host, r.port.toUInt16, r.timeoutMs.getD 5000⟩ (c.fleet.route who)
+      if !(← check "127.0.0.1") then return false
+      if r.host == "127.0.0.1" then return true
+      check r.host
+    visit := runWarm c.toWarmConfig psql nixStore none }
+
+-- Translate only at the actuator and command boundary. The two pending
+-- replies and the two stopped replies have distinct manager behavior.
+private def hostReply : WarmPool.Host.Decision → Option Bool × String
+  | .pending => (none, "pending")
+  | .start => (some true, "pending")
+  | .running => (none, "running")
+  | .absent => (none, "stopped")
+  | .stop => (some false, "stopped")
+
+private theorem hostReply_stopped {o desired actor s t decision effect}
+    (run : WarmPool.Host.decide o desired actor s = .ok decision t)
+    (reply : hostReply decision = (effect, "stopped")) :
+    desired = false ∧ WarmPool.Host.Stopped o actor s t ∧
+    effect = if actor.isSome then some false else none := by
+  cases decision <;> simp [hostReply] at reply
+  · obtain ⟨rfl, rfl, stopped⟩ := WarmPool.Host.absent run
+    exact ⟨rfl, stopped, reply.symm⟩
+  · obtain ⟨rfl, _, rfl, stopped⟩ := WarmPool.Host.stop run
+    exact ⟨rfl, stopped, reply.symm⟩
+
 -- Each invocation consumes the preceding host observation. Do not put
 -- directory reads or writer enrollment before the protected comparison.
 private def hostTurn (c : HostConfig) (psql nixStore : System.FilePath) (expected : String) :
     IO String :=
   WarmPool.Systemd.turn c.actuator expected fun observed => do
     let desired ← c.desired
-    let r := c.route
-    let who := r.claimant
-    let fleet : WarmPool.Postgres.Config :=
-      ⟨c.history, c.wireHistory, c.pool, c.resourceLimits, c.scope, c.claimants⟩
-    let tx := (c.postgres.connection psql).transaction
-    let owner ← WarmPool.Postgres.Managed.Intake.acquire tx fleet
-    let id : ExecutorDirectory.Identity := ⟨"hydra_resource_reserved", c.wireHistory, c.scope⟩
-    let role := ExecutorDirectory.Role.realization who
-    let address : ExecutorDirectory.Address := ⟨r.host, r.port⟩
-    let directory ← ExecutorDirectory.Postgres.openWith owner.ordered id
-    let snapshot ← directory.read
-    let entry := snapshot.lookup role
-    let revision := snapshot.revision role
-    let update := fun rev change => do
-      unless ← directory.update id role rev change do
-        throw (IO.userError "managed host directory comparison failed")
-    let policy ← owner.read who
-    if !desired && policy.actor.isSome then
-      unless ← owner.publish who policy.revision none do
-        throw (IO.userError "managed host suspension failed")
-    -- Suspension takes the grant lock. Reread demand after that cut.
-    let intake ← owner.read who
-    let demand ← owner.ledger.observe who
-    let actor := observed.actor
-    if let some e := entry then
-      unless actor == some e.worker && e.route == address do
-        throw (IO.userError "unexpected managed host registration")
-    if demand.openForLaunch then
-      unless demand.admitted == actor && entry.any (!·.draining) do
-        throw (IO.userError "managed host gate and directory disagree")
-    if intake.actor.isSome && (!desired || intake.actor != demand.admitted) then
-      throw (IO.userError "unexpected managed host intake policy")
-    let some live := actor | do
-      if demand.charged || demand.openForLaunch || entry.isSome then
-        throw (IO.userError "missing managed host with retained responsibility")
-      return if desired then (some true, "pending") else (none, "stopped")
-    let ready := WarmPool.Systemd.serving c.actuator live c.ss r.port do
-      let check := fun host => Hydra.Agent.Grpc.RouteCheck.client
-        ⟨host, r.port.toUInt16, r.timeoutMs.getD 5000⟩ (fleet.route who)
-      if !(← check "127.0.0.1") then return false
-      if r.host == "127.0.0.1" then return true
-      check r.host
-    unless ← ready do return (none, "pending")
-    if demand.charged then
-      unless demand.openForLaunch do throw (IO.userError "closed gate with managed holds")
-      -- Visits can complete or start an already held assignment. Never
-      -- issue new proposals in this turn. Reinspect on the next pass.
-      runWarm c.toWarmConfig psql nixStore none
-      return (none, "pending")
-    if desired then
-      if entry.isNone || entry.any (·.draining) then update revision (.register live address)
-      unless demand.openForLaunch do owner.ledger.reopen who live
-      let latest ← owner.read who
-      if latest.actor.isNone then
-        unless ← ready do return (none, "pending")
-        unless ← owner.publish who latest.revision (some live) do
-          throw (IO.userError "managed host admission comparison failed")
-      return (none, "running")
-    -- The managed settlement trigger permits release only for the exact
-    -- retired-unused assignment or retired claim with quiet evidence.
-    unless ← owner.ledger.closeIdle who demand.generation do return (none, "pending")
-    if let some e := entry then
-      unless e.draining do update revision .drain
-      update (if e.draining then revision else revision + 1) .withdraw
-    let final ← owner.ledger.observe who
-    unless final == ⟨false, none, demand.generation⟩ && (← owner.read who).actor.isNone &&
-        ((← directory.read).lookup role).isNone && (← ready) do
-      throw (IO.userError "managed host removal unconfirmed")
-    return (some false, "stopped")
+    let owner ← WarmPool.Postgres.Managed.Intake.acquire (c.postgres.connection psql).transaction c.fleet
+    let directory ← ExecutorDirectory.Postgres.openWith owner.ordered c.directoryId
+    return hostReply (← WarmPool.Host.decide (c.controls psql nixStore owner directory) desired observed.actor)
+
+-- The executable composes both provider laws. The ledger's retirement
+-- trigger and exclusive custody of this installation remain separate premises.
+open WarmPool in
+private theorem hostTurn_stopped {c : HostConfig} {psql nixStore expected s t}
+    (installed : c.actuator.claimant = c.route.claimant)
+    (ok : hostTurn c psql nixStore expected s = .ok "stopped" t) :
+    ∃ h a b d v u p owner q directory r effect w e,
+      Systemd.LockChecked c.actuator s a ∧
+      IO.FS.Handle.mk (System.FilePath.mk (c.actuator.journal.toString ++ ".lock")) .append a =
+        .ok h b ∧ h.tryLock true b = .ok true d ∧
+      Systemd.Comparison c.actuator expected v d u ∧ Systemd.encode v = expected ∧
+      v.claimant = c.route.claimant ∧
+      c.desired u = .ok false p ∧
+      Postgres.Managed.Intake.acquire (c.postgres.connection psql).transaction c.fleet p =
+        .ok owner q ∧
+      ExecutorDirectory.Postgres.openWith owner.ordered c.directoryId q = .ok directory r ∧
+      Host.Stopped (c.controls psql nixStore owner directory) v.actor r w ∧
+      (match v.actor with
+        | none => effect = none ∧
+            Systemd.Applied c.actuator {v with owner := v.owner + 1} none w e
+        | some _ => effect = some false ∧
+            Systemd.Stopped c.actuator {v with owner := v.owner + 1} w e) ∧
+      h.unlock e = .ok () t := by
+  unfold hostTurn at ok
+  obtain ⟨h, a, b, d, v, u, effect, w, e, checkedFile, file, lock, comparison, callback, applied, unlock⟩ :=
+    Systemd.turn_ok ok
+  obtain ⟨desired, p, intent, acquired⟩ := Hydra.EST.bind_ok.mp callback
+  obtain ⟨owner, q, epoch, registered⟩ := Hydra.EST.bind_ok.mp acquired
+  obtain ⟨directory, r, opened, decision⟩ := Hydra.EST.bind_ok.mp registered
+  obtain ⟨outcome, token, run, reply⟩ := Hydra.EST.bind_ok.mp decision
+  change EST.Out.ok (hostReply outcome) _ = _ at reply
+  injection reply with label same
+  subst token
+  obtain ⟨rfl, stopped, branch⟩ := hostReply_stopped run label
+  refine ⟨h, a, b, d, v, u, p, owner, q, directory, r, effect, w, e, checkedFile, file, lock, comparison,
+    comparison.version.1, comparison.version.2.2.trans installed, intent, epoch, opened, stopped, ?_, unlock⟩
+  cases live : v.actor with
+  | none =>
+    have no : effect = none := by simpa [live] using branch
+    rw [no, live] at applied
+    exact ⟨no, applied⟩
+  | some actor =>
+    have stop : effect = some false := by simpa [live] using branch
+    rw [stop, live] at applied
+    exact ⟨stop, applied.stopped (live := actor) rfl⟩
 
 -- One serial driver per independently supervised history. Reopen on
 -- every pass. Neither a slow pass nor its failures enqueue timer ticks.
