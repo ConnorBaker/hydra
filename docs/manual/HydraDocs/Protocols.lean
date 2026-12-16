@@ -6,6 +6,7 @@ import HydraWorkerLaws.ExecutionAuthority.CompletionSession
 import HydraWorkerLaws.WorkerDispatch.RecoveredReport
 import HydraWorkerLaws.ExecutionAuthority.Report
 import HydraWorkerRpcLaws.Grpc.RouteCheck
+import HydraWorkerRpcLaws.WorkerDispatch.Grpc.Completion
 import HydraQueueLaws.NamedEvaluationMaterialization.Visit
 import HydraNotifications.Notifications.Subscribers.Recovery
 import HydraRegistryLaws.ReconciliationTrace
@@ -1314,7 +1315,19 @@ The direct SQLite fixture cuts one call before submission and drops a replacemen
 Attributing a hidden commit still needs the server effect in {bpref "named-worker-completion-exchange"}[one protected history]. The managed server checks its own journal. The direct server proof does not establish that check.
 :::
 
-:::theorem "completion-session-refinement" (parent := "protocols") (uses := "failed-worker-proposal, named-worker-completion-exchange, completion-read-trace, worker-completion-paths, worker-report-replay, evidenced-worker-session, recovered-evidenced-session, guarded-outcome-refinement, assignment-grant-recovery, worker-report-authority-cut, recover-committed-completion, reconciliation-winner") (tags := "open-obligation")
+:::theorem "worker-guarded-reply-session" (parent := "protocols") (uses := "worker-control-start-retry, worker-native-completion, evidenced-worker-session, worker-completion-paths, unary-reply-observation") (lean := "Hydra.Controller.WorkerDispatch.Client.Completion.GuardAnswer, Hydra.Controller.WorkerDispatch.Client.Completion.GuardAnswer.unique, Hydra.Controller.WorkerDispatch.Client.Completion.Paired.guarded_session")
+Pair a scoped Complete reply with the installed worker listener in exact or named mode. Suppose its initial read returns pending and the caller receives a commit or confirmation. Identify the guard installed for this dispatch. Place the dispatch lookup, that guard call and a later authoritative read in one protected history.
+
+The listener captured a native receipt for the submitted evidence. Both endpoints finish one exchange with the guard’s exact result. The terminal session retains the full dispatch and the later read returns the receipt bytes. Resolving those bytes again confirms without changing the model. A concurrent commit can explain confirmation after a pending read.
+:::
+
+:::proof "worker-guarded-reply-session"
+Invert the paired call and exclude historical replay using the pending read. The worker’s capture supplies the guard arguments. Interpret the installed call between lookup and read, then project the winning dispatch and the checked exchange.
+
+The same call cannot explain a different result or assignment. The wire fixture rejects a crossed assignment but accepts a fabricated replay code with the original echo. Authentication, invocation pairing and the protected order of effects remain adapter obligations.
+:::
+
+:::theorem "completion-session-refinement" (parent := "protocols") (uses := "worker-guarded-reply-session, failed-worker-proposal, named-worker-completion-exchange, completion-read-trace, worker-completion-paths, worker-report-replay, evidenced-worker-session, recovered-evidenced-session, guarded-outcome-refinement, assignment-grant-recovery, worker-report-authority-cut, recover-committed-completion, reconciliation-winner") (tags := "open-obligation")
 *Open obligation.* Establish authenticated pairing and one protected grant and result history for the deployed completion routes. Connect recovered grants and terminal reads to the installed guards through reply loss, conflicts and replacement. Establish dispatch readiness and response progress under the actual retry and service guarantees.
 :::
 

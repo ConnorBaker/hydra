@@ -1,3 +1,4 @@
+import HydraWorkerLaws.ExecutionAuthority.CompletionSession
 import HydraWorkerLaws.ExecutionAuthority.Launch
 import HydraWorkerRpcLaws.Grpc.Routes
 import HydraWorkerRpcLaws.WorkerDispatch.Grpc.Refusal
@@ -418,5 +419,78 @@ theorem Paired.terminal_projection {bytes : ByteArray} {reply : Reply}
   obtain ⟨v, read⟩ := terminal u permitted
   obtain ⟨answer, rfl⟩ := (interpreted_terminal read).mp run
   exact ⟨⟨u, permitted, read⟩, fun _ => answered_iff.mpr ⟨rfl, rfl, answer⟩⟩
+
+local notation "EvidenceLedger" => EvidenceStore UInt64 UInt64 String ByteArray
+
+/-- A reply to this command reports the exact return of the installed
+resolve call, including its IO endpoints. -/
+def GuardAnswer (store : EvidenceLedger) (h : DispatchHandle) (e : Evidence)
+    (bytes : ByteArray) (v t : Token) (request : Request) (reply : Reply) : Prop :=
+  request = ⟨h, .complete e⟩ ∧ ∃ result, reply = .completion (.decided result) ∧
+    store.resolve h.key h.dispatch.claimant h.dispatch.assignment (.succeeded bytes) v =
+      .ok result t
+
+variable {store : EvidenceLedger} {v : Token} {bytes : ByteArray}
+
+/-- Even an unchanged echo cannot justify reporting a different return
+code or attributing the same report to a replacement dispatch. -/
+theorem GuardAnswer.unique {other : DispatchHandle} {changed : Authorized.ResolveResult}
+    (first : GuardAnswer store h e bytes v t ⟨h, .complete e⟩ (.completion (.decided result)))
+    (second : GuardAnswer store h e bytes v t ⟨other, .complete e⟩ (.completion (.decided changed))) :
+    other = h ∧ changed = result := by
+  obtain ⟨_, _, eq, called⟩ := first
+  obtain ⟨same, _, eq', called'⟩ := second
+  cases same
+  cases eq
+  cases eq'
+  exact ⟨rfl, (EST.Out.ok.inj (called'.symm.trans called)).1⟩
+
+/-- The installed listener read pending before proposing. A concurrent
+winner may still make this guard a replay. Place the returned dispatch,
+this guard and the later read in one protected history. -/
+theorem Paired.guarded_session {i j x y : Token} {answer : Evidenced.Observation ByteArray}
+    (paired : Paired l call ⟨h, .complete e⟩ scope a b s t mode)
+    (received : (viaGrpc call scope).send h (.complete e) a =
+      ⟨.ok (.completion (.decided result)), b⟩)
+    (nonempty : scope.isEmpty = false)
+    (positive : result = .committed ∨ result = .alreadyCommitted)
+    (pending : ∀ u, Permitted l scope h s u → ∃ w, l.read h.key u = .ok .pending w)
+    (uses : l.worker.UsesExecutionAt h store.execution)
+    (dispatch : store.dispatch h.key i = .ok (some h.dispatch) j)
+    (read : store.read h.key x = .ok answer y)
+    (aligned : ∀ (receipt : NativeResult.Receipt h mode) v,
+      l.worker.Guard h (.succeeded receipt.encode) result v t →
+      Explains store h receipt.encode result answer i j v t x y cut) :
+    ∃ receipt : NativeResult.Receipt h mode, ∃ u w v,
+      Permitted l scope h s u ∧ l.read h.key u = .ok .pending w ∧
+      receipt.result.evidence = e ∧
+      Agent.Grpc.Completion.Fresh l.worker l.nix h e receipt result w t ∧
+      l.worker.Guard h (.succeeded receipt.encode) result v t ∧
+      (∀ old : Value Request Reply, Answered (GuardAnswer store h e receipt.encode v t)
+        ⟨h, .complete e⟩ old [.completion (.decided result)] (.completion (.decided result))) ∧
+      answer = .terminal (.succeeded receipt.encode) ∧
+      completed cut h.key = some (.completed h (.succeeded receipt.encode)) ∧
+      Protocol.CompletionSession.Step (.assigned h)
+        (.completed h (Evidenced.Decision.succeeded receipt.encode)) ∧
+      cut.resolve h.key h.dispatch.claimant h.dispatch.assignment (.succeeded receipt.encode) =
+        (.alreadyCommitted, cut) := by
+  obtain ⟨u, permitted, invoked⟩ := paired.interpreted received nonempty
+  obtain ⟨w, initial⟩ := pending u permitted
+  obtain ⟨receipt, echo, historical | proposed⟩ :=
+    Agent.Grpc.interpreted_completion invoked positive
+  · rw [initial] at historical
+    cases historical.2.1
+  obtain ⟨history, z, before, _, fresh⟩ := proposed
+  rw [initial] at before
+  cases before
+  have captured := fresh
+  obtain ⟨_, _, _, v, _, _, _, _, guard⟩ := fresh
+  have resolved := guard.call_at uses
+  obtain ⟨_, _, issued, prior, status, suffix, projection⟩ :=
+    aligned receipt v guard dispatch resolved read
+  obtain ⟨phase, recorded, retry⟩ := confirmed issued prior (status.symm ▸ positive) suffix
+  exact ⟨receipt, u, w, v, permitted, initial, echo, captured, guard,
+    fun _ => answered_iff.mpr ⟨rfl, rfl, result, rfl, resolved⟩,
+    projection.symm.trans recorded, phase, ⟨.complete _ _⟩, retry⟩
 
 end Hydra.Controller.WorkerDispatch.Client.Completion

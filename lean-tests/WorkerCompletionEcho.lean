@@ -72,6 +72,13 @@ private def checkStatus (scope : String) (code : UInt32) (expected : Reply) : IO
       { output with outputName := "dev" }, { output with outputPath := "/store/other" }] do
     reject scope reply.encode handle changed
   reject scope reply.encode { handle with dispatch.claimant := 29 }
+  reject scope reply.encode { handle with dispatch.assignment := 14 }
+  -- The echo alone cannot authenticate the guard result. A fabricated
+  -- replay code for a first commit still passes the client's wire checks.
+  if code == 8 then
+    let changed := client scope fun _ => pure { reply with result := 9 }.encode
+    let .ok (.completion (.decided .alreadyCommitted)) ← changed.send handle (.complete output)
+      | throw (IO.userError "expected a well-formed replay with an unchanged echo")
   reject (if scope.isEmpty then String.ofList (List.replicate 64 'a') else "") reply.encode
   -- Earlier workers omitted the completion echo.
   reject scope { reply with evidence := ByteArray.empty }.encode
