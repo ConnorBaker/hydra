@@ -158,6 +158,27 @@ public structure Snapshot where
   entries : Array Entry
   deriving DecidableEq, Repr, FromJson
 
+/-- The original peers remain present after retirement. Later successors
+carry a predecessor and do not change the initial partition. -/
+public def Snapshot.peers (view : Snapshot) : Array Obligation :=
+  (view.entries.filter (·.predecessor.isNone)).map (·.obligation)
+
+/-- Compare a retained snapshot to the accepted parent and normalized descriptor. -/
+public def Snapshot.matchesInitial (view : Snapshot) (parent : Parent) (canonical : List Obligation) : Bool :=
+  decide (view.parent = parent ∧ initialPartition view.peers = some canonical)
+
+/-- Checking a normalized descriptor recovers exactly the submitted peers,
+regardless of their order or any later assignments. -/
+public theorem Snapshot.matchesInitial_iff {view : Snapshot} {parent : Parent}
+    {scopes : Array Obligation} {canonical : List Obligation}
+    (normalized : initialPartition scopes = some canonical) :
+    view.matchesInitial parent canonical = true ↔
+      view.parent = parent ∧ view.peers.toList.Perm scopes.toList := by
+  simp only [matchesInitial, decide_eq_true_eq]
+  refine and_congr_right fun _ => ⟨fun retained => ?_, fun same => ?_⟩
+  · exact (initialPartition_exact retained).1.symm.trans (initialPartition_exact normalized).1
+  · exact (initialPartition_perm same).trans normalized
+
 /-- One positive observation from the exact journal bound to a child assignment.
 The worker identity in the assignment names that journal within the scope. -/
 public structure Report where

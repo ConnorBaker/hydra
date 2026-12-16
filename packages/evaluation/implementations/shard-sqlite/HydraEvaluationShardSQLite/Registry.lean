@@ -140,6 +140,16 @@ private def ensureInitial (executable database : System.FilePath) (parent : Pare
   let key := blob parent.id
   let description := blob parent
   let descriptor := (partition.map blob).getD "NULL"
+  -- A valid JSON spelling need not be the key used by claim and report
+  -- lookups. Compare the encoded inventory before decoding the snapshot.
+  let checkPeers := if partition.isNone then "" else s!"
+    WHEN EXISTS (
+      SELECT shard, scope FROM initial_scopes
+      EXCEPT SELECT shard, scope FROM hydra_shard_obligations WHERE parent = {key} AND predecessor IS NULL
+    ) OR EXISTS (
+      SELECT shard, scope FROM hydra_shard_obligations WHERE parent = {key} AND predecessor IS NULL
+      EXCEPT SELECT shard, scope FROM initial_scopes
+    ) THEN 'conflict'"
   let provision := roster.elim "" fun binding => s!"
     INSERT INTO hydra_shard_rosters (parent, binding)
     SELECT {key}, {blob binding} FROM new_parent WHERE created;
@@ -156,7 +166,7 @@ private def ensureInitial (executable database : System.FilePath) (parent : Pare
     SELECT {key}, {descriptor} FROM new_parent WHERE created AND {descriptor} IS NOT NULL;
     INSERT INTO hydra_shard_obligations (parent, shard, scope)
     SELECT {key}, shard, scope FROM new_parent, initial_scopes WHERE created;
-    SELECT CASE WHEN created THEN 'created'
+    SELECT CASE {checkPeers} WHEN created THEN 'created'
       WHEN p.description = {description} AND i.scopes IS {descriptor} AND {matchesRoster parent.id roster} THEN 'existing' ELSE 'conflict' END
     FROM hydra_shard_parents AS p CROSS JOIN new_parent
     LEFT JOIN hydra_shard_partitions AS i ON i.parent = p.parent WHERE p.parent = {key};
@@ -166,11 +176,6 @@ private def ensureInitial (executable database : System.FilePath) (parent : Pare
   | "existing" => return .existing
   | "conflict" => return .conflict
   | _ => throw (IO.userError "invalid parent registration from SQLite shard authority")
-
-private def ensurePartition (executable database : System.FilePath) (parent : Parent)
-    (scopes : Array Obligation) : IO Registration := do
-  let some scopes := initialPartition scopes | return .conflict
-  ensureInitial executable database parent (some scopes)
 
 /-- Select the frontier snapshot for use in one SQLite observation. -/
 public def snapshotSql (parent : String) : String :=
@@ -195,6 +200,17 @@ private def snapshot (executable database : System.FilePath) (roster : Option Le
   if line == "mismatch" then throw (IO.userError "different shard roster")
   if line.isEmpty then return none
   return some (← decode line)
+
+-- An unchanged descriptor alone cannot show that its original rows are
+-- still present. Concurrent assignments and retirement preserve those rows.
+private def ensurePartition (executable database : System.FilePath) (parent : Parent)
+    (scopes : Array Obligation) : IO Registration := do
+  let some canonical := initialPartition scopes | return .conflict
+  let result ← ensureInitial executable database parent (some canonical)
+  if result == .conflict then return .conflict
+  let some view ← snapshot executable database none parent.id | return .conflict
+  unless view.matchesInitial parent canonical do return .conflict
+  return result
 
 private def lookup (executable database : System.FilePath) (parent operation : String)
     (command : Command) (roster : Option Ledger.Roster) : IO String :=
