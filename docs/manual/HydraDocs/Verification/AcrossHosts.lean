@@ -471,11 +471,13 @@ tag := "scheduled-direct-checks"
 
 Run `nix build -L --no-link .#checks.x86_64-linux.scheduled-jobset-comparison-delivery`. This variant adds one cold guest to the {ref "scheduled-niks3-checks"}[niks3 comparison]. Use the Iets controller’s retained results for both segmented jobs at both revisions. Wait for the first receiver to retain all four selected closures and stop niks3. Keep the delayed sibling and original worker grants, build log and source registry.
 
-On the controller and new guest, run the {ref "check-delivery-channel"}[delivery channel] with separate test certificates. Pin each guest’s public certificate at its peer. Sign the selected closures on the controller. Trust that signing key on the new guest’s dedicated untrusted Nix daemon and listener. Disable substitution. Check that all selected paths, derivations and unselected outputs start absent.
+On the controller and new guest, run the {ref "check-delivery-channel"}[delivery channel] with separate test certificates. Pin each guest’s public certificate at its peer. The disposable guests used root-run proxies without a chroot and assumed trusted local processes. Sign the selected closures on the controller. Trust that signing key on the new guest’s dedicated untrusted Nix daemon and listener. Disable substitution. Check that all selected paths, derivations and unselected outputs start absent.
 
 For each original worker reference and receipt, issue a new order bound to the direct guest. For the first two jobs compare the cache orders field by field, allowing only the receiver and its directory to differ. The other cache imports used the receipt directly. Before each direct delivery check that its selected output remains absent. Compare both retained reports with the worker evidence for the exact roots, NAR identities, sizes and references. Require separate receiving references and a sole managed root. Check the original grants and build log again.
 
 Stop both channel processes and the import daemon. After shutting down the controller and checking the cache receiver, run the same {ref "scheduled-receiver-checks"}[offline collection and root loss checks] on the direct guest. The two receiving stores must independently retain each selection through collection and preserve the sibling after losing one root. The {ref "check-delivery-routes"}[stream interruptions and handoff cuts] use separate isolated stores.
+
+This VM passed at `fd4f936f` in 392.32 seconds on x86-64 Linux. The four selected output paths, NAR identities and references agreed across the two receivers. The `delivery-channel` and `delivery-routes` checks passed at the same revision. Continuous availability across authority loss remains a separate obligation.
 
 ## Which headless request published the selected output?
 
