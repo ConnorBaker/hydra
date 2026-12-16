@@ -770,12 +770,15 @@ private def RemoteService.reconcile (service : RemoteService) (run : DurableRece
       service.note retained fun observed => { observed with message := some cause.toString }
       return false) (automatic := automatic)
 
-private def RemoteService.list (service : RemoteService) : IO (Array Summary) :=
-  service.targets.mapM fun jobset => do
-    let latest ← service.durable.latest (jobset.project, jobset.name)
+private def listRegistrations (durable : DurableService) (targets : Array Jobset) : IO (Array Summary) :=
+  targets.mapM fun jobset => do
+    let latest ← durable.latest (jobset.project, jobset.name)
     -- Listing registrations must not start detail reads against evaluators or workers.
     return ⟨jobset.project, jobset.name, jobset.enabled, latest.map fun r =>
       .registered r.attempt.invocation.toNat r.binding.producer.historyEpoch⟩
+
+private def RemoteService.list (service : RemoteService) : IO (Array Summary) :=
+  listRegistrations service.durable service.targets
 
 abbrev EvaluationRead := Except IO.Error
   (DurableEvaluator.Session ByteArray × Except Remote.Error DurableEvaluation)
@@ -833,10 +836,11 @@ private def checkReportAccounting (session : DurableEvaluator.Session ByteArray)
       return .conflict }
   session.account registry 32 marker retained.size
 
-private def RemoteService.readAccounting (service : RemoteService) (receipt : DurableReceipt)
+private def readAccounting (accounts : Std.Mutex (Std.HashMap Scope AccountingCache))
+    (recovery : Recovery) (receipt : DurableReceipt)
     (grant : Option NamedQueue.EvaluationGrant)
     (session : DurableEvaluator.Session ByteArray) (marker : Terminal EvaluationOutcome)
-    (retained : Array (SelectedIntent × Key)) : BaseIO Accounting := service.accounting.atomically do
+    (retained : Array (SelectedIntent × Key)) : BaseIO Accounting := accounts.atomically do
   let recorded ← get
   let expected : AccountingSnapshot := ⟨grant, receipt, session.source, marker, retained⟩
   let cache : Option AccountingCache := recorded[receipt.scope]?
@@ -876,7 +880,7 @@ private def RemoteService.readAccounting (service : RemoteService) (receipt : Du
   -- Recovery only records the latest attempt. An older run must be able
   -- to check its own read-only snapshot even during a recovery sweep.
   if newer.isNone then
-    if ← service.recovery.isActive receipt.attempt then return pending
+    if ← recovery.isActive receipt.attempt then return pending
   let task ← BaseIO.asTask (prio := .dedicated) do
     let checked ← (checkReportAccounting session marker retained).toBaseIO
     match checked with
@@ -1026,31 +1030,36 @@ private theorem RemoteService.readUnreserved_ordinary
   simp only [direct, ordinary, noPublication]
   exact Hydra.EST.bind_ok.mpr ⟨_, _, read, rfl⟩
 
+private def scheduledBuild (scheduled : NamedQueue.Gateway) (observer : Option NamedPublication.Observer)
+    (started : Nat) (intent : SelectedIntent) (key : Key)
+    (context : Option (DurableReceipt × NamedQueue.EvaluationGrant)) : IO NamedPublication.Pending := do
+  let (entry, message) ← scheduled.progress key
+  let evidence ← WorkEvidence.decode intent
+  let selection : Selection := ⟨intent.origin.name, intent.origin.selection⟩
+  match entry with
+  | .terminal winner .succeeded =>
+    let query : NamedResult.Query := ⟨key, winner, selection, evidence.derivationPath, evidence.outputs⟩
+    let some result ← scheduled.results started query | return ⟨fun _ => pure (query.build none), none⟩
+    let publication := do
+      let observe ← observer
+      let (receipt, grant) ← context
+      return observe.read receipt grant intent query result
+    let some (scope, route) := scheduled.activityRoute result.handle.dispatch.claimant
+      | return ⟨fun _ => pure (query.build (some result)), publication⟩
+    return { observe := publication, finish := fun deadline => do
+      let untilMs := min deadline ((← IO.monoMsNow) + route.timeoutMs)
+      return query.build (some (← result.withActivities scope route untilMs)) }
+  | .terminal _ outcome =>
+    return { finish := fun _ => pure (Build.scheduled selection
+      (directStatus (.terminal outcome) false) evidence.derivationPath evidence.outputs none) }
+  | .unknown | .pending _ =>
+    return { finish := fun _ => pure (Build.scheduled selection .pending evidence.derivationPath evidence.outputs message) }
+
 private def RemoteService.readBuild (service : RemoteService) (observed : Option RunObservation) (started : Nat)
     (intent : SelectedIntent) (key : Key) (context : Option (DurableReceipt × NamedQueue.EvaluationGrant)) :
     IO NamedPublication.Pending := do
   if let some scheduled := service.scheduled then
-    let (entry, message) ← scheduled.progress key
-    let evidence ← WorkEvidence.decode intent
-    let selection : Selection := ⟨intent.origin.name, intent.origin.selection⟩
-    match entry with
-    | .terminal winner .succeeded =>
-      let query : NamedResult.Query := ⟨key, winner, selection, evidence.derivationPath, evidence.outputs⟩
-      let some result ← scheduled.results started query | return ⟨fun _ => pure (query.build none), none⟩
-      let publication := do
-        let observe ← service.namedPublication
-        let (receipt, grant) ← context
-        return observe.read receipt grant intent query result
-      let some (scope, route) := scheduled.activityRoute result.handle.dispatch.claimant
-        | return ⟨fun _ => pure (query.build (some result)), publication⟩
-      return { observe := publication, finish := fun deadline => do
-        let untilMs := min deadline ((← IO.monoMsNow) + route.timeoutMs)
-        return query.build (some (← result.withActivities scope route untilMs)) }
-    | .terminal _ outcome =>
-      return { finish := fun _ => pure (Build.scheduled selection
-        (directStatus (.terminal outcome) false) evidence.derivationPath evidence.outputs none) }
-    | .unknown | .pending _ =>
-      return { finish := fun _ => pure (Build.scheduled selection .pending evidence.derivationPath evidence.outputs message) }
+    return ← scheduledBuild scheduled service.namedPublication started intent key context
   let build ← service.readUnreserved observed intent key
   return { finish := fun _ => pure build }
 
@@ -1091,7 +1100,8 @@ private def RemoteService.readRun (service : RemoteService) (receipt : DurableRe
         else .pending evaluation.message)
     else match marker, observed.bind (·.reportConflict) with
       | some _, some message => pure (.rejected message)
-      | some (terminal, session), none => service.readAccounting receipt grant session terminal selected
+      | some (terminal, session), none =>
+        readAccounting service.accounting service.recovery receipt grant session terminal selected
       | none, message => pure (.pending message)
   -- All primary observations precede the separate page budget for diagnostics.
   let deadline := (← IO.monoMsNow) + 1000
@@ -1402,6 +1412,56 @@ private def RemoteService.withGateway (service : RemoteService) (poll : IO α �
         historyPage := service.durable.historyPage service.targets
         jobPage := service.durable.jobPage service.targets
         run := service.durable.readHistory service.targets service.readRun }
+
+/-- A caller-supplied scheduled gateway owns trigger registration and
+observations. No direct completion store, evaluator Start or reconciliation
+driver is opened. Supply one evaluator and its complete profile roster. -/
+def openScheduledGateway (jobsets : Array Jobset) (remote : RemoteConfig)
+    (registry : JobsetRunRegistry.Registry ByteArray ByteArray ByteArray ByteArray)
+    (scheduled : NamedQueue.Gateway) : IO Hydra.Jobset.Service := do
+  validateJobsets jobsets
+  let some route := remote.evaluator | throw (IO.userError "missing scheduled evaluator")
+  unless !route.authority.trimAscii.isEmpty && (Std.Net.IPv4Addr.ofString route.host).isSome &&
+      route.port > 0 && route.port < UInt16.size && remote.retainedEvaluators.isEmpty &&
+      remote.shards.isEmpty && remote.triggerRegistry.isNone && remote.independentRegistry.isNone &&
+      remote.reservations.isNone && remote.publication.isNone && remote.notifications.isNone &&
+      remote.namedQueue.isNone && remote.realizationWorker.isNone && remote.evaluationAdmission.isNone &&
+      !remote.headlessReconciliation && !remote.plannedRealization && !remote.readGrants do
+    throw (IO.userError "expected one exclusive scheduled gateway and IPv4 evaluator")
+  let resolve := fun job => do
+    let profile ← configuredProfile remote job
+    return (profile.key, ← profileBinding profile route none)
+  for job in jobsets do discard <| resolve job
+  let durable ← openDurable jobsets registry fun job => do
+    let (profile, journalSource) ← resolve job
+    return {
+      profile, journalSource, authority := some route.authority
+      operation := some (← IO.getRandomBytes 32), historyEpoch := some (← freshEpoch true) }
+  let durable := scheduled.enroll durable
+  let list := listRegistrations durable jobsets
+  let recovery ← Recovery.create
+  let accounts ← Std.Mutex.new ({} : Std.HashMap Scope AccountingCache)
+  let readRun : (r : DurableReceipt) → IO (DurableService.Displayed r) := fun r => do
+    let some (grant, rows, result) ← RemoteEvaluator.inspect #[route] scheduled.evaluation r remote.reconstructionBytes
+      | return displayRun r ⟨.pending, some "Awaiting an evaluator grant"⟩ #[] (.pending none) none
+    let (evaluation, marker) := classifyEvaluation result
+    let started ← IO.monoMsNow
+    let pending ← rows.mapM fun (intent, key) => scheduledBuild scheduled none started intent key (some (r, grant))
+    let accounting ← match marker with
+      | some (terminal, session) => readAccounting accounts recovery r (some grant) session terminal rows
+      | none => pure (.pending none)
+    let deadline := (← IO.monoMsNow) + 1000
+    return displayRun r evaluation (← pending.mapM (·.finish deadline)) accounting none
+  let gateway := durable.gateway list (durable.readDetail jobsets readRun) (fun _ => pure false)
+  return { gateway with
+    steps := do return (← list).map Summary.registrationSteps
+    history := durable.history jobsets
+    historyPage := durable.historyPage jobsets
+    jobPage := durable.jobPage jobsets
+    run := durable.readHistory jobsets readRun
+    operations := do return {
+      mode := .scheduled, topology := some ⟨.scheduled, .scheduled, .scheduled⟩
+      machines := remote.evaluationMachines jobsets, jobsets := ← list, resources := ← scheduled.resources } }
 
 /-- A scheduled gateway observes work through its queue. Its only executable
 binding for evaluation is the path on the producer host. -/

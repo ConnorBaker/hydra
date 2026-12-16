@@ -5,12 +5,24 @@ name           = "hydra-web-gateway"
 warningAsError = true
 
 [[require]]
+name = "hydra-lib-admission"
+path = "../../packages/admission/core"
+
+[[require]]
+name = "hydra-lib-completion-postgres"
+path = "../../packages/completion/implementations/postgres"
+
+[[require]]
 name = "hydra-lib-delivery"
 path = "../../packages/store/delivery"
 
 [[require]]
 name = "hydra-lib-delivery-rpc"
 path = "../../packages/store/implementations/delivery-grpc"
+
+[[require]]
+name = "hydra-lib-nix-execution"
+path = "../../packages/nix/implementations/execution"
 
 [[require]]
 name = "hydra-lib-notifications-postgres"
@@ -25,12 +37,32 @@ name = "hydra-lib-placement-rpc"
 path = "../../packages/placement/implementations/grpc"
 
 [[require]]
+name = "hydra-lib-queue-nix"
+path = "../../packages/queue/implementations/nix"
+
+[[require]]
+name = "hydra-lib-queue-postgres"
+path = "../../packages/queue/implementations/postgres"
+
+[[require]]
+name = "hydra-lib-registry-postgres"
+path = "../../packages/registry/implementations/storage/postgres"
+
+[[require]]
+name = "hydra-lib-sql-postgres"
+path = "../../packages/sql/implementations/postgres"
+
+[[require]]
 name = "hydra-lib-web"
 path = "../../packages/web/gateway"
 
 [[require]]
 name = "hydra-lib-web-local"
 path = "../../packages/web/local"
+
+[[require]]
+name = "hydra-lib-worker"
+path = "../../packages/worker/core"
 
 [[lean_exe]]
 moreLinkArgs = [ "-lssl", "-lcrypto", "-lleanshared", "-lLake_shared" ]
