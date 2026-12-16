@@ -583,12 +583,14 @@ For a valid snapshot, an error returned by the Begin endpoint ends the caller at
 The native client checks the mandatory Finish size using the accepted handle format and actual request count. If Finish cannot fit, it returns before Begin. A checked handle has the predicted encoded Finish size and its Release is no larger. These bounds concern the wire adapter. Lost replies and failed cleanup still require the server’s retention policy.
 :::
 
-:::theorem "placement-upload-read-budget" (parent := "planner-rpc-implementation") (uses := "placement-upload-control-budget, placement-upload-delivery") (lean := "Hydra.Scheduler.Grpc.Upload.Server.read_budget, Hydra.Scheduler.Grpc.Upload.Server.render_end, Hydra.Scheduler.Grpc.Upload.Client.read_limits")
+:::theorem "placement-upload-read-budget" (parent := "planner-rpc-implementation") (uses := "placement-upload-control-budget, placement-upload-delivery") (lean := "Hydra.Scheduler.Grpc.Upload.Server.read_budget, Hydra.Scheduler.Grpc.Upload.Server.render_end, Hydra.Scheduler.Grpc.Upload.Client.read_limits, Hydra.Scheduler.Grpc.Upload.Client.withReadBudget, Hydra.Scheduler.Grpc.Upload.Client.withReadBudget_request, Hydra.Scheduler.Grpc.Upload.planWithReadBudgetBefore, Hydra.Scheduler.Grpc.Upload.Server.decodeRead, Hydra.Scheduler.Grpc.Upload.Server.readLimit, Hydra.Scheduler.Grpc.Upload.Server.renderRead, Hydra.Scheduler.Grpc.Upload.Server.renderRead_ok, Hydra.Scheduler.Grpc.Upload.Server.hinted_read, Hydra.Scheduler.Grpc.Upload.Server.hinted_progress, Hydra.Scheduler.Grpc.Upload.Server.hinted_end")
 Before the end of a result, suppose the next encoded row is nonempty. If its one-row page fits the listener’s reply limit, rendering returns a nonempty batch whose complete protobuf envelope fits. Otherwise rendering reports resource exhaustion. At the exact end, rendering returns just the range. The outer handler still checks the encoded reply size.
 
 Suppose a native `Read` receives the bytes obtained by rendering a plan at that handle and offset before the end. The whole batch fits both peers’ limits. Equal bytes alone leave the handler invocation and the origin of the plan open.
 
-In `lean-tests/PlacementUpload.lean`, one row fits but the client rejects the five-row batch by one byte. Retrying the same cursor at the exact batch size returns the same bytes after one solve. The request carries no client reply limit.
+The ordinary Read carries the handle and offset. An opted-in client adds its positive reply ceiling. Given a faithful request decode, the listener renders the whole envelope at the smaller configured ceiling. It checks the end-only range at that same ceiling and refuses a row that cannot fit. The caller still enforces its own limit when a legacy listener ignores the optional field.
+
+In `lean-tests/PlacementUpload.lean`, the unhinted client rejects the five-row batch by one byte. The hinted client reads the same eight rows in two batches with one solve. The listener refuses a ceiling one byte below the complete one-row page size.
 :::
 
 :::theorem "placement-upload-encoded-pages" (parent := "planner-rpc-implementation") (uses := "placement-upload-local-size-refusal, placement-upload-read-budget") (lean := "Hydra.Scheduler.Grpc.Upload.Client.append_size, Hydra.Scheduler.Grpc.Upload.Client.sendPages_congr, Hydra.Scheduler.Grpc.Upload.Client.PackingRefusal.encoded, Hydra.Scheduler.Grpc.Upload.Server.render_fits")
@@ -602,7 +604,7 @@ For a Read before the end of the retained plan, a successfully rendered batch fi
 :::theorem "placement-upload-read-receipt" (parent := "planner-rpc-implementation") (uses := "placement-upload-begin, placement-upload-table, placement-upload-session") (lean := "Hydra.Scheduler.Grpc.Upload.Server.read_receipt, Hydra.Scheduler.Grpc.Upload.Client.read_step")
 An OK Read at the registered path requires exactly one decoded request. The server copies the result and refreshes the entry under the table lock, then renders the copy.
 
-Match the caller’s accepted page to that invocation by the exact request and reply bytes. Assume the position and reply envelope round trip. The copy at the caller’s offset can precede any table log starting from the updated state. The caller advances by the decoded rows without exceeding the declared count. The full exchange still requires one ordered history, a single generation and faithful selection decoding.
+For an ordinary Read, match the caller’s accepted page to that invocation by the exact request and reply bytes. Assume the position and reply envelope round trip. The copy at the caller’s offset can precede any table log starting from the updated state. The caller advances by the decoded rows without exceeding the declared count. The full exchange still requires one ordered history, a single generation and faithful selection decoding.
 :::
 
 In `lean-tests/PlacementUpload.lean`, a Read at the exact end returns an empty page within the default budget. The client rejects it because it makes no progress. An earlier nonempty reply still completes the plan even though Release removes the entry before delivery.

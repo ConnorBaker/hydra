@@ -50,7 +50,7 @@ Set client {bpref "scheduler-payload-envelopes"}[payload limits] in `remotePlann
 
 `nix run .#hydra-scheduler -- 127.0.0.1:50080 --upload-bytes 33554432` enables {bpref "native-placement-upload"}[positional upload] alongside `Plan`. Use `Hydra.Scheduler.Grpc.Upload.planBefore` or `scheduler_upload.proto`. The solver materializes one complete snapshot after close. The headless queue still plans windows independently and can choose differently.
 
-* *Size.* Each header, complete request and individual selection must fit its RPC envelope. The upload limit bounds accumulated serialized input and stored result entries.
+* *Size.* Each header, complete request and individual selection must fit its RPC envelope. The upload limit bounds accumulated serialized input and stored result entries. `Hydra.Scheduler.Grpc.Upload.planWithReadBudgetBefore` sends the caller’s reply ceiling on Read, so a listener that supports the hint can return smaller pages. The caller enforces its ceiling with either listener. Generated stub callers construct `UploadRead`. Its first two fields match the earlier `UploadPosition` wire request.
 * *Lifetime.* The server retains eight uploads by default. Route a handle to one process. Idle input or output can expire after one minute. Release earlier when finished.
 * *Replay.* On the {bpref "placement-upload-lifetime"}[same retained handle], retry an exact `Append` only before sealing. An exact `Finish` retry returns unavailable during planning and replays the stored result or error after completion. Restart loses all sessions. A lost `Begin` reply can leave an active upload. Starting another requires a free slot.
 
