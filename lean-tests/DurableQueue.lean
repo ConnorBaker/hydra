@@ -331,11 +331,12 @@ private def remoteFixture (scheduler : String) (sqlite directory : System.FilePa
     | throw (IO.userError "could not simulate a committed grant with a lost reply")
   let checkUnavailable := fun (expected : String) => do
     let result ← launch scheduler config
-    expect (result.exitCode != 0 && result.stderr.contains "remote planner:" &&
-      result.stderr.contains expected && result.stdout.isEmpty &&
-      (← authority.held) == #[(original.key, assignment)] && (← journal.pending).isEmpty &&
+    expect ((← authority.held) == #[(original.key, assignment)] && (← journal.pending).isEmpty &&
       (← authority.dispatch evaluation).isNone && (← authority.dispatch realization).isNone)
       s!"unavailable advice ({expected}) changed grants or skipped receipt recovery: {result.stderr}"
+    expect (result.exitCode != 0 && result.stderr.contains "remote planner:" &&
+      result.stderr.contains expected && result.stdout.isEmpty)
+      s!"expected unavailable advice ({expected}), got {result.exitCode}: {result.stdout}{result.stderr}"
   let evaluate : Selection := ⟨Planning.requestId evaluation, "evaluate", "worker-a"⟩
   let build : Selection := ⟨Planning.requestId realization, "build-b", "worker-b"⟩
   let header := fun name value => Hpack.HeaderField.mk (Grpc.Metadata.ascii name) (Grpc.Metadata.ascii value)
@@ -347,16 +348,18 @@ private def remoteFixture (scheduler : String) (sqlite directory : System.FilePa
   let issues : Array (Array Hpack.HeaderField × Array Hpack.HeaderField × String) := #[
     (envelope "text/plain", #[header "grpc-status" "0"], "requires a gRPC protobuf content type"),
     (#[header "content-type" "application/grpc+proto"], #[header "grpc-status" "0"],
-      "requires one HTTP status 200"),
+      "requires an uninterrupted HTTP 200 response"),
     (#[header ":status" "200"] ++ envelope "application/grpc", #[header "grpc-status" "0"],
-      "requires one HTTP status 200"),
+      "requires an uninterrupted HTTP 200 response"),
     (envelope "application/grpc" ++ #[header "content-type" "application/grpc+proto"],
       #[header "grpc-status" "0"], "requires one gRPC protobuf content type"),
     (envelope "application/grpc" ++ #[header "grpc-status" "0"], #[header "grpc-status" "0"],
-      "requires grpc-status in trailers only"),
+      "requires a successful grpc-status trailer"),
     (envelope "application/grpc", #[header "grpc-status" "0", header "grpc-status" "0"],
-      "successful call requires grpc-status trailers"),
-    (envelope "text/plain", #[header "grpc-status" "9"], "gRPC status 9:")]
+      "requires a successful grpc-status trailer"),
+    (envelope "text/plain", #[header "grpc-status" "9"], "requires a gRPC protobuf content type"),
+    (envelope "application/grpc", #[header "grpc-status" "9"],
+      "expected one explicit unary failure status without a message")]
   for (headers, trailers, diagnostic) in issues do
     withPlannerSocket true fun listener port => do
       configure port 4000
@@ -364,6 +367,14 @@ private def remoteFixture (scheduler : String) (sqlite directory : System.FilePa
         (fun response => { replaceEnvelope headers response with trailers })
       checkUnavailable diagnostic
       IO.ofExcept (← IO.wait peer)
+
+  -- A canonical failure carries no PlanReply, unlike the malformed envelopes above.
+  withPlannerSocket true fun listener port => do
+    configure port 4000
+    let peer ← IO.asTask (prio := .dedicated) <| servePlanner listener (fun _ => pure #[])
+      (fun response => { response with trailers := #[header "grpc-status" "9"] })
+    checkUnavailable "gRPC status 9:"
+    IO.ofExcept (← IO.wait peer)
 
   withPlannerSocket true fun listener port => do
     configure port 4000
@@ -376,7 +387,7 @@ private def remoteFixture (scheduler : String) (sqlite directory : System.FilePa
     configure port 4000
     let peer ← IO.asTask (prio := .dedicated) <| servePlanner listener fun request =>
       pure #[replyFor request #[evaluate], replyFor request #[{ build with machine := "wrong-worker" }]]
-    checkUnavailable "successful planner reply requires one unary message"
+    checkUnavailable "requires one unary reply"
     IO.ofExcept (← IO.wait peer)
 
   withPlannerSocket false fun _ port => do
