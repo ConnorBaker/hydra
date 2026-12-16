@@ -1,0 +1,44 @@
+syntax = "proto3";
+
+package hydra.authority.v1;
+
+import "control.proto";
+
+// Use a fresh 32-byte invocation for each physical exchange.
+service ManagedAdmission {
+  rpc Invoke(ManagedAdmissionRequest) returns (ManagedAdmissionReply);
+}
+
+enum AdmissionOperation {
+  ADMISSION_OPERATION_UNSPECIFIED = 0;
+  CLAIM_AT = 1;
+  READ_LAUNCHABLE_AT = 2;
+}
+
+message ManagedAdmissionRequest {
+  bytes invocation = 1;
+  string history = 2;
+  string scope = 3;
+  string claimant = 4;
+  AdmissionOperation kind = 5;
+  hydra.worker.v1.HeldDispatch dispatch = 6;
+  string worker_instance = 7;
+  string boundary = 8;
+  string occurrence = 9;
+}
+
+enum AdmissionOutcome {
+  ADMISSION_OUTCOME_UNSPECIFIED = 0;
+  ADMISSION_ACQUIRED = 1;
+  ADMISSION_ALREADY_CLAIMED = 2;
+  ADMISSION_REFUSED = 3;
+  LAUNCHABLE_ABSENT = 4;
+  LAUNCHABLE_OBSERVED = 5;
+}
+
+message ManagedAdmissionReply {
+  ManagedAdmissionRequest echo = 1;
+  AdmissionOutcome outcome = 2;
+  string boundary = 3;
+  string occurrence = 4;
+}
