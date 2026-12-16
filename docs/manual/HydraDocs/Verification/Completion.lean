@@ -327,6 +327,14 @@ The first two jobsets share a source and offer both evaluators. Verify local HTT
 
 The full seven-step sequence passed in the three-guest VM at `568058ec`. The test trusts synchronous returns and uses configured alternatives and committed grants. It excludes pressure activation and cross-host derivation transfer. Equal paths cannot establish publication.
 
+The four-guest variant passed at `b1c46942`. Allow 16 GiB of guest memory and four 20 GiB virtual disks.
+
+```
+nix build -L --no-link .#hydraJobs.nixosTests.kubernetes-warm-jobset-writer-loss.x86_64-linux
+```
+
+CloudNativePG replicates the {bpref "postgres-executor-directory"}[executor directory]. Place both evaluator and worker pairs on the two standby hosts. Crash the writer host while A holds its first build. Compare the three enrolled routes directly on the old writer before loss and on the promoted writer after recovery. Require unchanged grants, launches and journals. Withhold B’s grant until explicit enrollment through the original writer Service, then finish the remaining steps through replay of all three tokens. The browser, SQLite registrations, named queue and grant ledger stay on `kube2`.
+
 # Comparing worker placement and cache traffic
 %%%
 tag := "warm-transfer-checks"
