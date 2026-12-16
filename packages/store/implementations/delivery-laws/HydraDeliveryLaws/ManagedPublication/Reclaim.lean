@@ -39,6 +39,108 @@ public theorem reclaim_ready_iff :
   · rintro ⟨u, reply, released⟩
     exact Hydra.EST.bind_ok.mpr ⟨_, u, reply, Hydra.EST.bind_ok.mpr ⟨(), t, released, rfl⟩⟩
 
+/-- Ordered retirement calls on one binding, threading the world from the
+first retirement to the point immediately before physical release. -/
+public def ReadyCalls (owner : Owner Op) (ref : Ref) :
+    List (Authority Op Claimant Descriptor Ref) → Token → Token → Prop
+  | [], s, t => s = t
+  | a :: rest, s, t => ∃ u, a.retire ref s = .ok (.ready owner) u ∧ ReadyCalls owner ref rest u t
+
+variable {others : List (Authority Op Claimant Descriptor Ref)}
+
+private theorem retireTogether_ready_iff [DecidableEq Op] {actual : Owner Op} :
+    retireTogether owner ref others s = .ok (.ready actual) t ↔
+      actual = owner ∧ ReadyCalls owner ref others s t := by
+  induction others generalizing s with
+  | nil =>
+    change EST.Out.ok (ε := IO.Error) (.ready owner : Retirement Op) s =
+      .ok (.ready actual) t ↔ actual = owner ∧ s = t
+    simp [eq_comm (a := owner)]
+  | cons a rest ih =>
+    rw [retireTogether, ReadyCalls]
+    constructor
+    · intro ok
+      obtain ⟨status, u, reply, done⟩ := Hydra.EST.bind_ok.mp ok
+      cases status <;> try cases done
+      simp only at done
+      split at done
+      · rename_i same
+        subst_vars
+        exact ⟨(ih.mp done).1, u, reply, (ih.mp done).2⟩
+      · cases done
+    · rintro ⟨rfl, u, reply, calls⟩
+      exact Hydra.EST.bind_ok.mpr ⟨_, u, reply, by simpa using ih.mpr ⟨rfl, calls⟩⟩
+
+/-- Acknowledgment is equivalent to exact agreement in roster order
+followed by a successful release of the same owner and reference. -/
+public theorem reclaimTogether_ready_iff [DecidableEq Op] {actual : Owner Op} :
+    reclaimTogether authority others backend owner ref s = .ok (.ready actual) t ↔
+      actual = owner ∧ ∃ u, ReadyCalls owner ref (authority :: others) s u ∧
+        backend.release owner ref u = .ok () t := by
+  unfold reclaimTogether
+  rw [reclaim_ready_iff]
+  constructor
+  · rintro ⟨u, retired, released⟩
+    obtain ⟨rfl, calls⟩ := retireTogether_ready_iff.mp retired
+    exact ⟨rfl, u, calls, released⟩
+  · rintro ⟨rfl, u, calls, released⟩
+    exact ⟨u, retireTogether_ready_iff.mpr ⟨rfl, calls⟩, released⟩
+
+/-- Once all retirements have agreed, the exact backend error propagates.
+This permits reply loss after a physical effect. -/
+public theorem reclaimTogether_error_of_ready [DecidableEq Op] {u : Token} {e : IO.Error}
+    (calls : ReadyCalls owner ref (authority :: others) s u) :
+    reclaimTogether authority others backend owner ref s = .error e t ↔
+      backend.release owner ref u = .error e t := by
+  have ready := retireTogether_ready_iff.mpr ⟨rfl, calls⟩
+  unfold reclaimTogether reclaim
+  constructor
+  · intro failed
+    rcases Hydra.EST.bind_error.mp failed with early | ⟨_, _, reply, rest⟩
+    · cases ready.symm.trans early
+    cases ready.symm.trans reply
+    rcases Hydra.EST.bind_error.mp rest with released | ⟨_, _, _, impossible⟩
+    · exact released
+    · cases impossible
+  · intro failed
+    exact Hydra.EST.bind_error.mpr (.inr ⟨_, u, ready, Hydra.EST.bind_error.mpr (.inl failed)⟩)
+
+private theorem ReadyCalls.member (calls : ReadyCalls owner ref others s t)
+    (mem : authority ∈ others) :
+    ∃ before after u v, others = before ++ authority :: after ∧
+      ReadyCalls owner ref before s u ∧ authority.retire ref u = .ok (.ready owner) v ∧
+      ReadyCalls owner ref after v t := by
+  induction others generalizing s with
+  | nil => cases mem
+  | cons a rest ih =>
+    obtain ⟨u, reply, more⟩ := calls
+    rcases List.mem_cons.mp mem with rfl | tail
+    · exact ⟨[], rest, s, u, rfl, rfl, reply, more⟩
+    obtain ⟨xs, ys, v, w, eq, pre, call, post⟩ := ih more tail
+    exact ⟨a :: xs, ys, v, w, by rw [eq]; rfl, ⟨u, reply, pre⟩, call, post⟩
+
+/-- Project each enrolled history's actual retirement point onto its
+ledger and follow it to the common backend effect. The roster must
+cover every history capable of using the binding. -/
+public theorem reclaimTogether_at_effect [DecidableEq Op] {History : Type*}
+    {enrolled : History → Authority Op Claimant Descriptor Ref} {cut effect : History → Ledger}
+    (cover : ∀ h, enrolled h ∈ authority :: others)
+    (project : ∀ h before after u,
+      authority :: others = before ++ enrolled h :: after →
+      ReadyCalls owner ref before s u →
+      ∃ v, (enrolled h).retire ref u = .ok ((cut h).retire owner).1 v)
+    (steps : ∀ h, Relation.ReflTransGen Ledger.Step ((cut h).retire owner).2 (effect h))
+    (done : reclaimTogether authority others backend owner ref s = .ok (.ready owner) t) :
+    ∃ u, backend.release owner ref u = .ok () t ∧
+      ∀ h, (effect h).closed ∧ ¬(effect h).pending ∧
+        (effect h).accepted = (cut h).accepted ∧ (effect h).active = ∅ := by
+  obtain ⟨_, u, calls, released⟩ := reclaimTogether_ready_iff.mp done
+  refine ⟨u, released, Ledger.ready_at_effect (owner := fun _ => owner) ?_ steps⟩
+  intro h
+  obtain ⟨before, after, v, w, eq, pre, reply, _⟩ := calls.member (cover h)
+  obtain ⟨_, modeled⟩ := project h before after v eq pre
+  exact (EST.Out.ok.inj (modeled.symm.trans reply)).1
+
 /-- The selected history supplies its decision through actual reclamation.
 Account separately for every other history capable of using this binding.
 The suffix in each history ends at the backend effect, even if delayed. -/
