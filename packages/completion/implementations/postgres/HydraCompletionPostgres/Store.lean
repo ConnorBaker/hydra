@@ -337,12 +337,18 @@ private def resolve (execute : String → IO String) (key : Key) (outcome : Outc
   let result ← execute command
   Sql.parseResolveResult result
 
-private def readUsing (execute : String → IO String) (table : String) (key : Key) : IO Observation := do
-  let command := s!"SELECT COALESCE((
+private def readQuery (table : String) (key : Key) : String :=
+  s!"SELECT COALESCE((
     SELECT state FROM {table} WHERE {keyPredicate key}
   ), 'unknown')"
-  let result ← execute command
-  Sql.parseObservation result
+
+/-- Scalar query for the basic completion API, including its generation.
+Use the ordinary observation decoder after verifying read protection. -/
+public def readStatement (key : Key) : String :=
+  readQuery "hydra_completion.requests" key
+
+private def readUsing (execute : String → IO String) (table : String) (key : Key) : IO Observation := do
+  Sql.parseObservation (← execute (readQuery table key))
 
 private def readFrom (executable : System.FilePath) (table : String) (key : Key) : IO Observation :=
   readUsing (transaction executable ·) table key

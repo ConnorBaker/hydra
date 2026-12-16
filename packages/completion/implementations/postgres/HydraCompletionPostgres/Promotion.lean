@@ -87,6 +87,167 @@ private def writerAssertion (plan : Plan) (timeline : Nat) : String :=
     END IF;
   END $$"
 
+/-- An admitted scalar read held for replay on this plan's direct standby.
+The query must be a trusted, side-effect-free SELECT yielding one non-null
+text value. Its insertion position bounds the snapshot from above. -/
+public structure ReadCut where
+  private mk ::
+  private plan : Plan
+  private database : String
+  /-- The original SELECT, including the generation or other lookup key. -/
+  statement : String
+  /-- Conservative upper bound sampled after the SELECT on the writer. -/
+  required : Position
+  private value : String
+
+private def readBatch (plan : Plan) (statement : String) : String :=
+  s!"{writerAssertion plan plan.sourceTimeline};
+    SELECT json_build_array(pg_catalog.current_database(), ({statement})::text)
+      WHERE {Gate.dedicated};
+    SELECT pg_catalog.pg_current_wal_insert_lsn()::text"
+
+private def decodeRead (plan : Plan) (statement result : String) : Option ReadCut := do
+  let [row, bound] := result.splitOn "\n" | none
+  let .ok (database, value) := Json.parse row >>= fromJson? (α := String × String) | none
+  let offset ← lsn? bound
+  guard (plan.request.watermark.offset ≤ offset)
+  return ⟨plan, database, statement, ⟨plan.request.watermark.lineage, offset⟩, value⟩
+
+/-- Read through the open dedicated gate. Sample the WAL insertion point in
+the next statement of the same session, before dropping the admission lock.
+The caller supplies a current route and trusted query as for Gate.transaction.
+This operation does not publish an answer. -/
+public def Plan.captureRead (plan : Plan) (statement : String) : IO ReadCut := do
+  if plan.valid then
+    let result ← Gate.transaction plan.old plan.request.scope plan.request.expected
+      (readBatch plan statement)
+    let some cut := decodeRead plan statement result
+      | throw (IO.userError "missing or invalid PostgreSQL read or insertion bound")
+    return cut
+  else throw (IO.userError "invalid PostgreSQL read plan")
+
+private structure Replica where
+  database : String
+  systemId : String
+  standby : Bool
+  checkpoint : Nat
+  target : String
+  receiving : Option Nat
+  active : Bool
+  replay : Option String
+  deriving FromJson
+
+private def appliedRead (cut : ReadCut) (row : Replica) : Option (Position × String) := do
+  let source := cut.plan.sourceTimeline
+  guard (row.database = cut.database ∧ row.systemId = toString cut.plan.systemId ∧
+    row.standby ∧ row.active ∧ row.checkpoint = source ∧ row.receiving = some source ∧
+    (row.target = "current" ∨ row.target = toString source))
+  let offset ← row.replay >>= lsn?
+  let position : Position := ⟨s!"postgres:{row.systemId}", offset⟩
+  guard (position.Covers cut.required)
+  return (position, cut.value)
+
+private def observeReplica (cut : ReadCut) : IO Replica := do
+  let request := cut.plan.request
+  let result ← cut.plan.candidate.batch #[s!"
+    SELECT json_build_object(
+      'database', pg_catalog.current_database(), 'systemId', {systemIdQuery},
+      'standby', pg_catalog.pg_is_in_recovery(), 'checkpoint', {sourceCheckpoint},
+      'target', pg_catalog.current_setting('recovery_target_timeline'),
+      'receiving', (SELECT received_tli FROM pg_catalog.pg_stat_wal_receiver),
+      'active', {Gate.dedicated} AND {Gate.activeQuery request.scope request.expected},
+      'replay', pg_catalog.pg_last_wal_replay_lsn()::text)"]
+  let .ok row := Json.parse result >>= fromJson? (α := Replica)
+    | throw (IO.userError "invalid PostgreSQL read replay observation")
+  return row
+
+/-- Release the original result only after fresh evidence of replay on
+the pinned direct standby. Missing or stale evidence leaves the read
+unconfirmed. The deployment must preserve this replica and its verified
+history through any handoff and exclude independent timeline changes. -/
+public def ReadCut.release (cut : ReadCut) : IO (Option (Position × String)) := do
+  return appliedRead cut (← observeReplica cut)
+
+/-- One direct replica sample at the release call. Its pinned database,
+open route and source timeline all refer to the captured read. -/
+public def ReadCut.Replayed (cut : ReadCut) (s t : ST.Internal.Void IO.RealWorld)
+    (applied : Position) (value : String) : Prop :=
+  ∃ row, observeReplica cut s = .ok row t ∧
+    row.database = cut.database ∧ row.systemId = toString cut.plan.systemId ∧
+    row.standby = true ∧ row.active = true ∧ row.checkpoint = cut.plan.sourceTimeline ∧
+    row.receiving = some cut.plan.sourceTimeline ∧
+    (row.target = "current" ∨ row.target = toString cut.plan.sourceTimeline) ∧
+    (row.replay >>= lsn?) = some applied.offset ∧
+    applied.lineage = s!"postgres:{row.systemId}" ∧ value = cut.value
+
+/-- Every released answer comes from the original scalar read and carries
+coverage by the applied position of that same qualifying standby sample. -/
+public theorem ReadCut.released {cut : ReadCut} {s t : ST.Internal.Void IO.RealWorld}
+    {applied : Position} {value : String}
+    (ok : cut.release s = .ok (some (applied, value)) t) :
+    applied.Covers cut.required ∧ cut.Replayed s t applied value := by
+  change (EST.bind (observeReplica cut) (fun row => pure (appliedRead cut row))) s = _ at ok
+  unfold EST.bind at ok
+  cases read : observeReplica cut s with
+  | error e u => rw [read] at ok; contradiction
+  | ok row u =>
+    rw [read] at ok
+    change EST.Out.ok (appliedRead cut row) u = _ at ok
+    obtain ⟨success, rfl⟩ := EST.Out.ok.inj ok
+    simp [appliedRead, Option.bind_eq_some_iff, guard] at success
+    obtain ⟨⟨db, system, standby, active, checkpoint, receiving, target⟩,
+      offset, parsed, covers, rfl, rfl⟩ := success
+    exact ⟨covers, row, read, db, system, standby, active, checkpoint, receiving,
+      or_iff_not_imp_left.mpr target, Option.bind_eq_some_iff.mpr parsed, rfl, rfl⟩
+
+/-- The writer batch returned this exact scalar and the following
+insertion bound at the expected gate. The caller supplies the physical
+session and the interpretation of the trusted SQL. -/
+public def ReadCut.Admitted (cut : ReadCut) (plan : Plan) (statement : String)
+    (s t : ST.Internal.Void IO.RealWorld) (value : String) : Prop :=
+  cut.plan = plan ∧ cut.statement = statement ∧ cut.required.Covers plan.request.watermark ∧
+  ∃ result row bound, Gate.transaction plan.old plan.request.scope plan.request.expected
+      (readBatch plan statement) s = .ok result t ∧
+    result.splitOn "\n" = [row, bound] ∧
+    (Json.parse row >>= fromJson? (α := String × String)) = .ok (cut.database, value) ∧
+    lsn? bound = some cut.required.offset
+
+/-- A successful release binds the original admitted value to one
+standby sample covering its insertion bound. Earlier failed probes do not
+supply this evidence or change the answer. -/
+public theorem ReadCut.protected_read {cut : ReadCut} {plan : Plan} {statement : String}
+    {s t u v : ST.Internal.Void IO.RealWorld} {applied : Position} {value : String}
+    (captured : plan.captureRead statement s = .ok cut t)
+    (released : cut.release u = .ok (some (applied, value)) v) :
+    cut.Admitted plan statement s t value ∧ applied.Covers cut.required ∧
+      cut.Replayed u v applied value := by
+  obtain ⟨covers, checked⟩ := ReadCut.released released
+  refine ⟨?_, covers, checked⟩
+  obtain ⟨_, _, _, _, _, _, _, _, _, _, _, same⟩ := checked
+  unfold Plan.captureRead at captured
+  split at captured
+  · change EST.bind _ _ _ = _ at captured
+    unfold EST.bind at captured
+    cases batch : Gate.transaction plan.old plan.request.scope plan.request.expected
+        (readBatch plan statement) s with
+    | error => rw [batch] at captured; contradiction
+    | ok result w =>
+      rw [batch] at captured
+      cases decoded : decodeRead plan statement result with
+      | none => simp [decoded] at captured; contradiction
+      | some got =>
+        simp [decoded] at captured
+        obtain ⟨rfl, rfl⟩ := EST.Out.ok.inj captured
+        unfold decodeRead at decoded
+        split at decoded <;> try contradiction
+        split at decoded <;> try contradiction
+        simp [Option.bind_eq_some_iff, guard] at decoded
+        rename_i row bound fields _ database original parsed
+        obtain ⟨offset, pos, advanced, rfl⟩ := decoded
+        rw [same]
+        exact ⟨rfl, rfl, ⟨rfl, advanced⟩, result, row, bound, batch, fields, parsed, pos⟩
+  · contradiction
+
 private structure Candidate where
   systemId : String
   inRecovery : Bool

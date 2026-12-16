@@ -353,7 +353,22 @@ private def verifyRouted (target : SQLiteRoute.Target) : IO Unit := do
   assertThat ((← store.authority adjacent) = .pending (some 1) ∧ (← store.dispatch adjacent).isNone)
     "a predecessor hold authorized the unheld winner"
 
-private def checkCached (old : RecoveryPostgres.Service) (root : System.FilePath)
+-- Hold the actual scalar completion result through a received-but-unapplied
+-- interval. No other completion operation runs between capture and release.
+private def protectedRead (plan : Plan) (root : System.FilePath) (key : Key) :
+    IO Observation := do
+  let statement := Postgres.readStatement key
+  let cut ← plan.captureRead statement
+  IO.FS.writeFile (root / "read-cut") (toString cut.required.offset)
+  assertThat ((← (← IO.getStdin).getLine) = "received\n") "missing receive signal"
+  assertThat (← cut.release).isNone "receipt of WAL released a terminal answer"
+  IO.FS.writeFile (root / "withheld") ""
+  assertThat ((← (← IO.getStdin).getLine) = "applied\n") "missing replay signal"
+  let some (applied, value) ← cut.release | throw (IO.userError "replayed read unavailable")
+  assertThat (applied.Covers cut.required ∧ cut.statement = statement) "wrong read evidence"
+  Sql.parseObservation value
+
+private def checkCached (plan : Plan) (old : RecoveryPostgres.Service) (root : System.FilePath)
     (endpoint : Connection) (cluster : String) : IO Unit := do
   -- After the base backup, retain one pre-decision answer in flight.
   -- Only the following terminal read exposes the unacknowledged commit.
@@ -362,13 +377,16 @@ private def checkCached (old : RecoveryPostgres.Service) (root : System.FilePath
   completion.reserve exposed
   completion.reserve undecided
   let delayed ← Probe.capture root cluster endpoint direct (.read exposed)
+  IO.FS.writeFile (root / "pending-cut") ""
+  assertThat ((← (← IO.getStdin).getLine) = "paused\n") "missing pause signal"
   let lost : IO Unit := do
     let (_, .resolved .committed) ← Probe.capture root cluster endpoint direct (.resolve exposed .succeeded)
       | throw (IO.userError "first old-writer resolution did not commit")
     throw (IO.userError "lost completion reply")
   let .error (.userError "lost completion reply") ← lost.toBaseIO
     | throw (IO.userError "did not lose the first resolution reply")
-  assertThat ((← completion.read exposed) = .terminal .succeeded)
+  let guarded := Probe.observed root cluster endpoint { direct with read := protectedRead plan root }
+  assertThat ((← guarded.read exposed) = .terminal .succeeded)
     "terminal read failed to expose the lost resolution"
   let client ← old.client
   let cached := LaunchAuthority.routed scope (pure (some (primary, client)))
@@ -453,7 +471,23 @@ def main (args : List String) : IO Unit := do
     assertThat ((← effects.replay request).isNone) "legacy close supplied replay coverage"
     requireGateError "requires exactly one active route" (effects.fence request)
   | "cached" =>
-    checkCached (service psql rootPath primary.writer) rootPath
+    let statement := "SELECT 'test'"
+    let other := systemId + 1
+    let mark := { request with watermark := ⟨s!"postgres:{other}", 0⟩ }
+    let wrongCluster := { plan with systemId := other, request := mark }
+    mustReject (wrongCluster.captureRead statement) "wrong cluster read"
+    mustReject (plan.captureRead "SELECT NULL::text") "missing scalar result"
+    mustReject (({ plan with sourceTimeline := 2 } : Plan).captureRead statement)
+      "wrong timeline read"
+    let wrong := { request with scope := otherScope }
+    mustReject (({ plan with request := wrong } : Plan).captureRead statement) "wrong scope read"
+    let otherDb := { candidate with database := candidate.database.replace "dbname=postgres" "dbname=legacy" }
+    let crossed ← ({ plan with candidate := otherDb } : Plan).captureRead statement
+    assertThat (← crossed.release).isNone "different standby database authorized release"
+    let writerEndpoint := connection psql root primary.writer "postgres"
+    let writer ← ({ plan with candidate := writerEndpoint } : Plan).captureRead statement
+    assertThat (← writer.release).isNone "writer was taken for a standby"
+    checkCached plan (service psql rootPath primary.writer) rootPath
       (connection psql root primary.writer "postgres") cluster
   | "unreachable" =>
     mustReject (run routing.routes (backend plan) request) "promotion accepted an unavailable former writer"
