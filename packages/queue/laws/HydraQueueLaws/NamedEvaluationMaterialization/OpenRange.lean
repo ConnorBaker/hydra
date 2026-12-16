@@ -319,7 +319,7 @@ public theorem Ready.acknowledged {s t u : Token} {prior : SQLite.Rows}
     (done : Submitted sqlite registrations journal registry limits rules grant work prior before page s t (.ok () u)) :
     Returned sqlite registrations store resolve journal registry limits config grant entry u := by
   obtain ⟨parsed, matched, active, width, route, mode, check, checked, confirmed⟩ := ready
-  obtain ⟨table, items, registered, wrote⟩ := done
+  obtain ⟨_, table, items, registered, rfl, wrote⟩ := done
   refine ⟨!page.reports.isEmpty && page.terminal.all (before.next + page.reports.size < ·.reportCount), ?_⟩
   unfold advance
   have ok : IO.ofExcept (NamedCapacity.interpret grant.call.request.descriptor) entry =

@@ -273,8 +273,8 @@ through commit requires continuation of that registry snapshot. -/
 public theorem Opened.coverage {evidence : SQLite.Coverage}
     (opened : Opened sqlite ledger journal)
     (done : journal.append grant before page.reports page.terminal evidence s = .ok () t) :
-    ∃ retained fresh u v,
-      Saved sqlite ledger journal.scope grant before retained u v ∧
+    ∃ retained fresh v,
+      Saved sqlite ledger journal.scope grant before retained s v ∧
       evidence.fresh = .ok fresh ∧
       (retained ++ fresh = #[] ∨ ∃ observed w,
         evidence.observe v = .ok observed w ∧
@@ -290,8 +290,20 @@ public theorem Opened.coverage {evidence : SQLite.Coverage}
     exact absurd done interruption
   | ok val =>
     unfold SQLite.writePage at action
-    obtain ⟨_, _, _, action⟩ := EST.bind_ok.mp action
-    obtain ⟨_, _, _, action⟩ := EST.bind_ok.mp action
+    obtain ⟨last, u, indices, action⟩ := EST.bind_ok.mp action
+    change forIn page.reports [:page.reports.size] (index before.next) s = .ok last u at indices
+    rw [← Array.forIn_toList] at indices
+    cases (ordinals (by simp) indices).2
+    obtain ⟨_, x, marker, action⟩ := EST.bind_ok.mp action
+    have same : s = x := by
+      unfold SQLite.validateMarker at marker
+      split at marker
+      · cases marker
+      · split at marker
+        · split at marker <;> cases marker
+          rfl
+        · cases marker; rfl
+    subst x
     obtain ⟨retained, v, saved, action⟩ := EST.bind_ok.mp action
     obtain ⟨fresh, _, built, action⟩ := EST.bind_ok.mp action
     cases eq : evidence.fresh with
@@ -299,7 +311,7 @@ public theorem Opened.coverage {evidence : SQLite.Coverage}
     | ok found =>
       rw [eq] at built
       cases built
-      refine ⟨_, _, _, _, saved, rfl, ?_⟩
+      refine ⟨_, _, _, saved, rfl, ?_⟩
       split at action
       case isFalse => cases action
       dsimp only at action
@@ -309,6 +321,133 @@ public theorem Opened.coverage {evidence : SQLite.Coverage}
         exact .inr ⟨_, _, read, contains_receipts ok⟩
       · rename_i empty
         exact .inl (by simpa using empty)
+
+local notation "ParentPairs" => List (Item ByteArray × Hydra.Completion.Key)
+local notation "Registry" => RealizationHandoff.Registry Journal.Attempt (List String) String ByteArray
+local notation "Rows" => List (Journal.ReportAt (Iets.Report × String))
+
+variable {registry : Registry} {limits : Array Limit} {rules : Array Rule}
+    {registrations : RegistrationSource} {prior : SQLite.Rows} {u : Token}
+
+/-- A submitted page which returns successfully carries exactly the
+parent replies for its new demands. All saved and fresh receipts are
+covered by one parent inventory, unless both lists are empty. -/
+public theorem SubmittedAs.snapshot {evidence : SQLite.Coverage}
+    (submitted : SubmittedAs sqlite registrations journal registry limits rules grant work prior before page
+      s t (.ok () u) evidence)
+    (opened : Opened sqlite ledger journal) :
+    ∃ parents retained v,
+      ReportMaterialization.Runtime.Rounds registry (fun _ _ => pure ()) s parents t ∧
+      (∀ p ∈ parents, p.1.origin.attempt = parent grant) ∧
+      (parents.map (producerPair work.attempt)).map Prod.fst =
+        due limits rules grant work (prior.toList.map (·.report.1.name)) page.reports.toList ∧
+      evidence.fresh = .ok (parents.map encodeReceipt).toArray ∧
+      Saved sqlite ledger journal.scope grant before retained t v ∧
+      (retained ++ (parents.map encodeReceipt).toArray = #[] ∨ ∃ observed w,
+        Inventory sqlite registrations grant observed v w ∧
+        ∀ r ∈ retained ++ (parents.map encodeReceipt).toArray, r ∈ observed) := by
+  obtain ⟨parents, calls, source, selected, wrote, encoded, inventory⟩ := submitted.encoded
+  obtain ⟨retained, fresh, v, saved, built, seen⟩ := opened.coverage (page := page) wrote
+  cases (Except.ok.inj (built.symm.trans encoded))
+  exact ⟨_, _, _, calls, source, selected, encoded, saved, seen.imp_right (by
+    rintro ⟨observed, w, read, covered⟩
+    exact ⟨observed, w, inventory _ _ _ read, covered⟩)⟩
+
+/-- A sequence of acknowledged submissions at one pinned scope. Each
+saved array must read back the preceding accumulated payload at the
+actual append state. No hypothesis specifies which rows were selected. -/
+public inductive ReceiptReplay (sqlite ledger : System.FilePath) (scope : SQLite.Scope)
+    (registrations : RegistrationSource) (registry : Registry) (limits : Array Limit) (rules : Array Rule)
+    (grant : RecordedGrant) (work : Descriptor) : Rows → SQLite.Position → Array SQLite.Receipt → Prop where
+  /-- No demands or receipts precede the initial frontier. -/
+  | empty : ReceiptReplay sqlite ledger scope registrations registry limits rules grant work [] ⟨0, none⟩ #[]
+  /-- Read first answers, register the page, append its actual payload and
+  continue the previous receipt array through this write. -/
+  | append {xs : Rows} {before : SQLite.Position} {retained fresh : Array SQLite.Receipt}
+      {journal : SQLite.Journal} {prior : SQLite.Rows}
+      {page : Batch} {a s t u v : Token} {evidence : SQLite.Coverage}
+      (history : ReceiptReplay sqlite ledger scope registrations registry limits rules grant work xs before retained)
+      (opened : Opened sqlite ledger journal) (pinned : journal.scope = scope)
+      (lookup : Lookup sqlite ledger journal.scope grant xs before.next page.reports a)
+      (read : journal.prior grant page.reports a = .ok prior s)
+      (bounds : ∀ row ∈ prior, row.ordinal < before.next)
+      (submitted : SubmittedAs sqlite registrations journal registry limits rules grant work prior before page
+        s t (.ok () u) evidence)
+      (saved : Saved sqlite ledger scope grant before retained t v)
+      (built : evidence.fresh = .ok fresh) :
+      ReceiptReplay sqlite ledger scope registrations registry limits rules grant work
+        (xs ++ page.reports.toList) ⟨before.next + page.reports.size, page.terminal⟩ (retained ++ fresh)
+
+/-- Extend the replay at a returned active visit. The continuity premise
+only concerns the read reached by this submission. The new payload is
+derived from the loop, including when the page selects nothing. -/
+public theorem ReceiptReplay.extend {xs : Rows} {items : Array SQLite.Receipt}
+    (history : ReceiptReplay sqlite ledger journal.scope registrations registry limits rules grant work xs before items)
+    (opened : Opened sqlite ledger journal)
+    (lookup : Lookup sqlite ledger journal.scope grant xs before.next page.reports s)
+    (done : Accepted sqlite registrations journal registry limits rules grant work before page s t)
+    (continuous : ∀ prior a b payload saved v,
+      journal.prior grant page.reports s = .ok prior a →
+      SubmittedAs sqlite registrations journal registry limits rules grant work prior before page a b (.ok () t) payload →
+      Saved sqlite ledger journal.scope grant before saved b v → saved = items) :
+    ∃ fresh, ReceiptReplay sqlite ledger journal.scope registrations registry limits rules grant work
+      (xs ++ page.reports.toList) ⟨before.next + page.reports.size, page.terminal⟩ (items ++ fresh) := by
+  obtain ⟨prior, a, b, read, bounds, payload, submitted⟩ := done
+  obtain ⟨parents, previous, v, _, _, _, built, saved, _⟩ := submitted.snapshot opened
+  rw [continuous _ _ _ _ _ _ read submitted saved] at saved
+  exact ⟨_, .append history opened rfl lookup read bounds submitted saved built⟩
+
+private theorem issued {parents : ParentPairs}
+    (calls : ReportMaterialization.Runtime.Rounds registry (fun _ _ => pure ()) s parents t)
+    (p) (mem : p ∈ parents) : ∃ a b, registry.ensure p.1 a = .ok (.registered p.2) b := by
+  induction calls with
+  | nil => cases mem
+  | push _ reply _ ih =>
+    rcases List.mem_append.mp mem with earlier | last
+    · exact ih earlier
+    · obtain rfl := List.mem_singleton.mp last
+      exact ⟨_, _, reply⟩
+
+/-- Forget the checkpoint receipts to recover the ordinary page replay. -/
+public theorem ReceiptReplay.replay {scope : SQLite.Scope} {xs : Rows} {items : Array SQLite.Receipt}
+    (history : ReceiptReplay sqlite ledger scope registrations registry limits rules grant work xs before items) :
+    Replay sqlite ledger registry limits rules grant work xs before := by
+  induction history with
+  | empty => exact .empty
+  | append _ opened _ lookup read bounds submitted _ _ ih =>
+    exact .append ih opened lookup (Accepted.appended ⟨_, _, _, read, bounds, _, submitted⟩)
+
+/-- The ordered receipt frontier agrees with an uninterrupted classification.
+Each contributing pair came from an actual registration, and one snapshot
+covers the entire nonempty frontier, including on a marker-only visit. -/
+public theorem ReceiptReplay.covered {scope : SQLite.Scope} {xs : Rows} {items : Array SQLite.Receipt}
+    (history : ReceiptReplay sqlite ledger scope registrations registry limits rules grant work xs before items) :
+    ∃ parents : ParentPairs,
+      (∀ p ∈ parents, p.1.origin.attempt = parent grant ∧
+        ∃ a b, registry.ensure p.1 a = .ok (.registered p.2) b) ∧
+      (parents.map (producerPair work.attempt)).map Prod.fst = due limits rules grant work [] xs ∧
+      items = (parents.map encodeReceipt).toArray ∧
+      (items = #[] ∨ ∃ observed v w, Inventory sqlite registrations grant observed v w ∧
+        ∀ r ∈ items, r ∈ observed) := by
+  induction history with
+  | empty => exact ⟨[], by simp, rfl, rfl, .inl rfl⟩
+  | @append xs before retained fresh journal prior page a s t u v evidence
+      _ opened pinned lookup read bounds submitted saved built ih =>
+    obtain ⟨old, attributed, earlier, oldBytes, _⟩ := ih
+    obtain ⟨parents, previous, x, calls, source, selected, encoded, observed, seen⟩ := submitted.snapshot opened
+    rw [pinned] at observed
+    unfold Saved at observed saved
+    rw [saved] at observed
+    cases observed
+    cases (Except.ok.inj (built.symm.trans encoded))
+    refine ⟨old ++ parents, ?_, ?_, ?_, ?_⟩
+    · exact List.forall_mem_append.mpr ⟨attributed, fun p mem => ⟨source p mem, issued calls p mem⟩⟩
+    · rw [List.map_append, List.map_append, earlier, selected, due_append, List.nil_append]
+      rw [due_congr (fun row asked _ => lookup.agrees opened read bounds row asked)]
+    · simp [oldBytes]
+    · exact seen.imp_right (by
+        rintro ⟨observed, w, read, covered⟩
+        exact ⟨_, _, _, read, covered⟩)
 
 /-- An error from the guarded write or its validation is ambiguous about
 the durable page. It may occur before SQLite executes any statement. -/

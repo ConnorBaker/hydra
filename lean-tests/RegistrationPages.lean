@@ -503,7 +503,15 @@ private def reportReadback (sqlite ledger registrations : System.FilePath) (line
     let ⟨0, none⟩ ← reader.position grant | throw (IO.userError "advanced after interrupted row")
     expect (← reader.prior grant first).isEmpty "partial page survived an insert failure"
   sql "DROP TRIGGER interrupt_row;"
-  writer.append grant start first none selected
+  -- Suppress the committed reply at the caller boundary. A stale retry
+  -- observes the original range and must not issue a second receipt.
+  let send : IO Unit := do
+    writer.append grant start first none selected
+    throw (IO.userError "dropped append response")
+  let .error lostReply ← send.toBaseIO | throw (IO.userError "expected reply loss")
+  expect (lostReply.toString.contains "dropped append response") "first write did not commit"
+  let reader ← reopen
+  reader.verify grant snapshot
   let .error cause ← (reader.append grant start first none selected).toBaseIO
     | throw (IO.userError "attributed a competing append to this client")
   expect (cause.toString.contains "matching report page") "missing readback after the stale append"
@@ -608,7 +616,7 @@ private def openPages (sqlite dir : System.FilePath) (rollback := false) : IO Un
   DurableQueue.Capacity.Mode.bind (.named limits) sqlite ledger
   discard <| SQLiteGrantProposalJournal.openJournal sqlite ledger "pages"
   DurableQueue.SQLiteIdentity.bind sqlite registrations ledger true
-  let binding := r#"{"selections":[{"name":["x"],"output":"out"},{"name":["y"],"output":"out"}]}"#
+  let binding := r#"{"selections":[{"name":["x"],"output":"dev"},{"name":["x"],"output":"out"},{"name":["y"],"output":"out"}]}"#
   let .accepted run ← runs.ensure "ci".toUTF8 "t".toUTF8 ByteArray.empty binding.toUTF8
     | throw (IO.userError "missing evaluator enrollment")
   let attempt := run.attempt
@@ -623,11 +631,13 @@ private def openPages (sqlite dir : System.FilePath) (rollback := false) : IO Un
     | throw (IO.userError "missing evaluator grant")
   let some lineage := store.authority.lineage | throw (IO.userError "missing lineage")
   let placements : Array Placement := #[⟨"build", "w", 1, 2, "worker", "local", #[⟨"cpu", 1⟩]⟩]
-  let rules : Array Rule := #["x", "y"].map fun name =>
-    ⟨"producer", "ci", [name], "out", "local", "/nix/store", placements⟩
+  let rules : Array Rule := #[("x", "dev"), ("x", "out"), ("y", "out")].map fun (name, output) =>
+    ⟨"producer", "ci", [name], output, "local", "/nix/store", placements⟩
   let maxEval := DurableQueue.firstRealization - 1
   let reopen := SQLite.openJournal sqlite ledger ⟨lineage, (toJson rules).compress.toUTF8⟩ maxEval
-  let x := r#"{"attrPath":["x"],"drvPath":"/nix/store/x.drv","outputs":{"out":null}}"#.toUTF8
+  let x := if rollback then
+    r#"{"attrPath":["x"],"drvPath":"/nix/store/x.drv","outputs":{"out":null}}"#.toUTF8
+    else r#"{"attrPath":["x"],"drvPath":"/nix/store/x.drv","outputs":{"out":null,"dev":null}}"#.toUTF8
   let y := r#"{"attrPath":["y"],"drvPath":"/nix/store/y.drv","outputs":{"out":null}}"#.toUTF8
   let page := fun n payload =>
     (⟨attempt, work.source, n, #[⟨n, payload⟩], none⟩ : Journal.Page ByteArray ByteArray ByteArray)
@@ -692,11 +702,26 @@ private def openPages (sqlite dir : System.FilePath) (rollback := false) : IO Un
     return ⟨row.ordinal, ← IO.ofExcept (IetsJournal.decodeReport row.report)⟩
   pull 0 3 (some wide) true
   let initial ← (← attach).observe
-  let #[(original, key), (later, other)] := initial | throw (IO.userError "missing early registrations")
+  let #[(dev, firstKey), (original, key), (later, other)] := initial
+    | throw (IO.userError "missing early registrations")
+  expect (dev.origin.name == ["x"] && dev.origin.selection == "dev" && dev.ordinal == 0 &&
+    original.origin.selection == "out" && firstKey != key && firstKey != other)
+    "lost the order or identity of two outputs on one report"
+  let checkReceipts := fun n => do
+    let expected : Array SQLite.Receipt := (initial.take n).map fun (item, key) =>
+      ⟨item.origin.name, item.origin.selection, item.ordinal, Hydra.Sql.encodeBlob item.evidence,
+        key.request, key.generation⟩
+    let result ← IO.Process.output { cmd := sqlite.toString, args := #["-batch", "-init", "/dev/null",
+      "-ifexists", "--", ledger.toString, "SELECT lower(hex(receipts)) FROM hydra_queue_report_receipts;"] }
+    expect (result.exitCode == 0 && result.stdout.trimAscii.toString ==
+      Hydra.Sql.encodeBlob (toJson expected).compress.toUTF8) "checkpoint changed the ordered registrations"
   expect (original.origin.name == ["x"] && original.ordinal == 0 && later.origin.name == ["y"] &&
     later.ordinal == 2 && key != other) "wrong first answers on the interrupted page"
   sql "DROP TRIGGER cut;"
   visit 0 (page 0 x) false
+  checkReceipts 2
+  let .error _ ← (SQLite.openJournal sqlite ledger ⟨lineage, (toJson rules.reverse).compress.toUTF8⟩
+      maxEval).toBaseIO | throw (IO.userError "reopened under a reordered selection policy")
   let retained ← IO.FS.readBinFile registrations
   let next := page 1 y
   let conflict := r#"{"attrPath":["x"],"drvPath":"/nix/store/z.drv","outputs":{"out":null}}"#.toUTF8
@@ -705,6 +730,7 @@ private def openPages (sqlite dir : System.FilePath) (rollback := false) : IO Un
       { next with source := "other".toUTF8 }, { next with reports := #[⟨2, y⟩] }, page 1 conflict] do
     visit 1 bad true
   visit 1 (page 1 repeated) false
+  checkReceipts 2
   -- Both x rows are now durable. The outstanding y has a key even
   -- while the next read fails and the checkpoint still excludes it.
   pull 2 1 none true
@@ -718,6 +744,7 @@ private def openPages (sqlite dir : System.FilePath) (rollback := false) : IO Un
     "checkpoint restored the later x occurrence"
   expect ((← (← attach).observe) == initial) "unavailable suffix changed the original registrations"
   visit 2 (page 2 y) false
+  checkReceipts 3
   let some ⟨3, none⟩ ← (← reopen).readback grant ⟨0, none⟩ rows none
     | throw (IO.userError "narrow retries did not restore the exact original page")
   expect ((← (← attach).observe) == initial && later.origin.attempt == attempt)
@@ -734,6 +761,7 @@ private def openPages (sqlite dir : System.FilePath) (rollback := false) : IO Un
   visit 3 markerOnly true
   IO.FS.writeBinFile ledger checkpoint
   visit 3 markerOnly false
+  checkReceipts 3
   let some ⟨3, some ⟨3, .completed⟩⟩ ← (← reopen).readback grant ⟨3, none⟩ #[] (some ⟨3, .completed⟩)
     | throw (IO.userError "could not drain after restoring the receipt frontier")
 

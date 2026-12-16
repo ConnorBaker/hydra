@@ -261,10 +261,10 @@ public theorem failed_visit {ε : Type} {registrations : RegistrationSource}
   · obtain ⟨pairs, lost, pass⟩ := failed.pass
     exact ⟨failed.aborts parsed matched checked active route confirmed mode position poll read bounds,
       identity.1, identity.2.1, identity.2.2, t, false, pairs, lost, pass, rfl⟩
-  · obtain ⟨after, entries, loop, error⟩ := submitted
+  · obtain ⟨_, after, entries, loop, rfl, error⟩ := submitted
     have registered : Registered registry limits rules grant work prior page.reports s v := ⟨_, _, loop⟩
     obtain ⟨pairs, pass⟩ := registered.pass
-    exact ⟨Registered.aborts ⟨_, _, loop, error⟩ proceed parsed matched checked active route confirmed mode position poll read bounds,
+    exact ⟨Registered.aborts ⟨_, _, _, loop, rfl, error⟩ proceed parsed matched checked active route confirmed mode position poll read bounds,
       identity.1, identity.2.1, identity.2.2, v, true, pairs, none, pass, _, error⟩
 
 /-- Apply the authority law one call at a time. A hidden receipt is

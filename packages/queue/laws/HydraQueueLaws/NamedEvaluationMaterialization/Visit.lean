@@ -191,6 +191,29 @@ order. The append receives exactly the observed frontier, rows and marker. -/
     Confirmed registry grant work.attempt u items v ∧
     AppendResult journal grant pos page.reports page.terminal v (.ok () t)
 
+/-- Submit precisely the pairs returned by the registration loop with
+the guarded parent inventory for this grant. -/
+public def SubmittedAs (sqlite : System.FilePath) (registrations : RegistrationSource)
+    (journal : SQLite.Journal) (registry : Writer) (limits : Array Limit) (rules : Array Rule)
+    (grant : RecordedGrant) (work : Descriptor) (prior : SQLite.Rows) (pos : SQLite.Position)
+    (page : Batch) (s t : Token) (result : EST.Out IO.Error IO.RealWorld Unit)
+    (evidence : SQLite.Coverage) : Prop :=
+  ∃ after pairs,
+    Core.registerRows (fun row : Iets.Report × String => (row.1.name, row.1.result)) observeJob
+      (attributedRegistry registry (parent grant) work.attempt) work.attempt
+      (prior.toList.foldl restore (initial grant work)) page.reports
+      (fun c => selectedOutputs rules c.name c.job) (build limits rules grant) (fun _ _ => pure ()) s =
+        .ok (.ok (after, pairs)) t ∧
+    evidence = coverage registrations sqlite grant pairs ∧
+    journal.append grant pos page.reports page.terminal evidence t = result
+
+/-- Keep the registration result bound to the append, hiding its payload. -/
+@[expose] public def Submitted (sqlite : System.FilePath) (registrations : RegistrationSource)
+    (journal : SQLite.Journal) (registry : Writer) (limits : Array Limit) (rules : Array Rule)
+    (grant : RecordedGrant) (work : Descriptor) (prior : SQLite.Rows) (pos : SQLite.Position)
+    (page : Batch) (s t : Token) (result : EST.Out IO.Error IO.RealWorld Unit) : Prop :=
+  ∃ evidence, SubmittedAs sqlite registrations journal registry limits rules grant work prior pos page s t result evidence
+
 /-- A normal return of the actual private action launched per grant by
 openRounds. This predicate makes no assertion about scheduling that action. -/
 public def Returned (sqlite : System.FilePath) (registrations : RegistrationSource) (store : Store)
@@ -206,9 +229,9 @@ public def Checked (sqlite : System.FilePath) (registrations : RegistrationSourc
 
 /-- The actual page poll was unknown, empty and unmarked, or led to
 a returned append. Even a page with just a marker follows the last branch. -/
-@[expose] public def Observed (endpoint : Endpoint ε) (journal : SQLite.Journal) (registry : Writer)
-    (limits : Array Limit) (rules : Array Rule) (grant : RecordedGrant) (work : Descriptor)
-    (limit : Nat) (s t : Token) : Prop :=
+@[expose] public def Observation (endpoint : Endpoint ε) (journal : SQLite.Journal)
+    (grant : RecordedGrant) (work : Descriptor)
+    (limit : Nat) (s t : Token) (accepted : SQLite.Position → Batch → Token → Token → Prop) : Prop :=
   ∃ pos u result v,
     journal.position grant s = .ok pos u ∧
     Remote.pollFresh (IetsJournal.reader endpoint.reader) work.attempt work.source
@@ -217,7 +240,21 @@ a returned append. Even a page with just a marker follows the last branch. -/
       ∃ page, result = .ok page ∧
         ((page.reports.isEmpty = true ∧ page.terminal = none ∧ v = t) ∨
           ((page.reports.isEmpty && page.terminal.isNone) = false ∧
-          Appended journal registry limits rules grant work pos page v t)))
+          accepted pos page v t)))
+
+/-- Observe only the classification and parent calls for the accepted page. -/
+@[expose] public def Observed (endpoint : Endpoint ε) (journal : SQLite.Journal) (registry : Writer)
+    (limits : Array Limit) (rules : Array Rule) (grant : RecordedGrant) (work : Descriptor)
+    (limit : Nat) (s t : Token) : Prop :=
+  Observation endpoint journal grant work limit s t (Appended journal registry limits rules grant work)
+
+/-- Keep the actual registration result passed to the checkpoint. -/
+@[expose] public def Accepted (sqlite : System.FilePath) (registrations : RegistrationSource)
+    (journal : SQLite.Journal) (registry : Writer) (limits : Array Limit) (rules : Array Rule)
+    (grant : RecordedGrant) (work : Descriptor) (pos : SQLite.Position) (page : Batch) (s t : Token) : Prop :=
+  ∃ prior u v, journal.prior grant page.reports s = .ok prior u ∧
+    (∀ row ∈ prior, row.ordinal < pos.next) ∧
+    Submitted sqlite registrations journal registry limits rules grant work prior pos page u v (.ok () t)
 
 variable {sqlite : System.FilePath} {registrations : RegistrationSource} {resolve : String → Option (Endpoint ε)}
   {limits : Array Limit} {config : Config}
@@ -340,7 +377,7 @@ public theorem checked_iff_perm {ledger pool maximum batch round a b u requested
 /-- Invert the private visit at its input and output IO states. An empty
 policy finishes separately. A selected producer needs the matching route,
 confirmed descriptor and assignment before the consumer reads the journal. -/
-public theorem returned
+public theorem returned_submission
     (done : Returned sqlite registrations store resolve journal registry limits config grant s t) :
     ∃ work rules u,
       NamedCapacity.interpret grant.call.request.descriptor = .ok work ∧
@@ -352,7 +389,8 @@ public theorem returned
           resolve work.authority = some endpoint ∧
           NamedCapacity.confirm store endpoint grant.call u = .ok (.ok (work, grant.assignment)) v ∧
           IetsInventoryProfile.ofBinding work.profileBinding = .ok none ∧
-          Observed endpoint journal registry limits rules grant work (config.reportPage.getD 32) v t)) := by
+          Observation endpoint journal grant work (config.reportPage.getD 32) v t
+            (Accepted sqlite registrations journal registry limits rules grant work))) := by
   obtain ⟨_, done⟩ := done
   unfold advance at done
   obtain ⟨work, _, interpreted, next⟩ := EST.bind_ok.mp done
@@ -416,14 +454,41 @@ public theorem returned
               | error err => cases err <;> cases applied
               | ok val =>
                 obtain ⟨after, pairs⟩ := val
-                obtain ⟨fold, rounds⟩ := registerRows_returns (fun row : Event => (row.1.name, row.1.result))
-                  observeJob (attributedRegistry registry (parent grant) work.attempt) work.attempt
-                  (fun c : Citation => selectedOutputs rules c.name c.job)
-                  (evidence limits rules grant) (fun _ _ => pure ())
-                  _ _ _ _ registered
                 obtain ⟨⟨⟩, _, appended, ret⟩ := EST.bind_ok.mp applied
                 cases ret
-                exact ⟨prior, a, _, b, previous, bounds, ⟨after, fold⟩, positive rounds, _, appended⟩
+                exact ⟨prior, a, b, previous, bounds, _, after, pairs, registered, rfl, appended⟩
+
+/-- Forget the encoded checkpoint evidence, retaining the ordered calls. -/
+public theorem Accepted.appended {rules : Array Rule} {pos : SQLite.Position} {page : Batch}
+    (done : Accepted sqlite registrations journal registry limits rules grant work pos page s t) :
+    Appended journal registry limits rules grant work pos page s t := by
+  obtain ⟨prior, u, v, previous, bounds, _, after, pairs, registered, rfl, appended⟩ := done
+  obtain ⟨fold, rounds⟩ := registerRows_returns _ _ _ _ _ _ _ _ _ _ _ registered
+  exact ⟨prior, u, _, v, previous, bounds, ⟨after, fold⟩, positive rounds, _, appended⟩
+
+/-- Project the full submission to the registration and checkpoint trace. -/
+public theorem returned
+    (done : Returned sqlite registrations store resolve journal registry limits config grant s t) :
+    ∃ work rules u,
+      NamedCapacity.interpret grant.call.request.descriptor = .ok work ∧
+      rules = config.selections.filter (fun rule =>
+        rule.authority == work.authority && rule.profile == work.profile) ∧
+      Checked sqlite registrations grant rules s u ∧
+      ((rules.isEmpty = true ∧ journal.finishUnselected grant u = .ok () t) ∨
+        (rules.isEmpty = false ∧ ∃ endpoint v,
+          resolve work.authority = some endpoint ∧
+          NamedCapacity.confirm store endpoint grant.call u = .ok (.ok (work, grant.assignment)) v ∧
+          IetsInventoryProfile.ofBinding work.profileBinding = .ok none ∧
+          Observed endpoint journal registry limits rules grant work (config.reportPage.getD 32) v t)) := by
+  obtain ⟨work, rules, u, parsed, filtered, checked, path⟩ := returned_submission done
+  refine ⟨_, _, _, parsed, filtered, checked, ?_⟩
+  rcases path with idle | ⟨active, route, v, resolved, confirmed, ordinary, pos, a, result, b,
+      frontier, poll, seen⟩
+  · exact .inl idle
+  refine .inr ⟨active, route, v, resolved, confirmed, ordinary, pos, a, result, b, frontier, poll, ?_⟩
+  rcases seen with unknown | ⟨page, polled, pageResult⟩
+  · exact .inl unknown
+  exact .inr ⟨page, polled, pageResult.imp_right (fun h => ⟨h.1, h.2.appended⟩)⟩
 
 local notation "Row" => ReportAt (Iets.Report × String)
 local notation "Names" => List (List String)

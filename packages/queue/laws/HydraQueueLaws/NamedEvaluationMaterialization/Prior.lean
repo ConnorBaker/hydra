@@ -245,9 +245,9 @@ private def index (next : Nat) (row : Row) (indices : Std.Legacy.Range) :
 private theorem ordinals {xs : List Row} {i stop next : Nat} {last : Std.Legacy.Range}
     (size : i + xs.length = stop)
     (checked : forIn xs [i:stop] (index next) s = .ok last t) :
-    xs.map (·.ordinal) = List.range' (next + i) xs.length := by
+    xs.map (·.ordinal) = List.range' (next + i) xs.length ∧ s = t := by
   induction xs generalizing i s with
-  | nil => simp
+  | nil => rw [List.forIn_nil] at checked; cases checked; simp
   | cons row xs ih =>
     rw [List.forIn_cons] at checked
     obtain ⟨step, u, first, more⟩ := EST.bind_ok.mp checked
@@ -261,7 +261,7 @@ private theorem ordinals {xs : List Row} {i stop next : Nat} {last : Std.Legacy.
     · rename_i valid
       cases first
       have rest := ih (i := i+1) (by simp at size; omega) more
-      simp [List.range'_succ, eq_of_beq valid, rest, Nat.add_assoc]
+      exact ⟨by simp [List.range'_succ, eq_of_beq valid, rest.1, Nat.add_assoc], rest.2⟩
     · cases first
 
 private theorem toBase {α β : Type} (action : IO α) (f : Except IO.Error α → IO β) (s : Token) :
@@ -300,7 +300,7 @@ public theorem Opened.consecutive (opened : Opened sqlite ledger journal)
     obtain ⟨last, v, test, _⟩ := EST.bind_ok.mp action
     change forIn page.reports [:page.reports.size] (index before.next) s = .ok last v at test
     rw [← Array.forIn_toList] at test
-    simpa using ordinals (by simp) test
+    simpa using (ordinals (by simp) test).1
 
 /-- The replayed prefix has exactly one row at each ordinal below the
 frontier. This says nothing about future SQL snapshots. -/
