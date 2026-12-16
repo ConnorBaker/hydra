@@ -209,7 +209,7 @@ The same VM enables the {bpref "managed-evaluation-phase-observer"}[observer] on
 * * Replace the API and replay after one open-journal report.
   * Launcher and Iets remain in the command cgroup. One recording matches journal authority, attempt, command nonce, systemd invocation and cgroup.
 * * 24 intervals
-  * Positive charged memory and unknown runnable demand. Independent `cpu.stat` reads bound each CPU interval.
+  * The 25 retained endpoints reproduce all durations and CPU deltas, positive charged memory and unknown runnable demand. Independent `cpu.stat` reads bracket each endpoint.
 * * Sum of interval CPU times
   * It covers the observed post-restart increase (at least 10 ms) and is bounded by the total CPU increase measured across the sampling window.
 * * `sampleLimit` while charged
@@ -226,7 +226,7 @@ The same VM enables the {bpref "managed-evaluation-phase-observer"}[observer] on
   * No usable forecast. Projection leaves the recording unchanged.
 :::
 
-The citation identifies an occurrence under the history owner’s conventions. It does not authenticate the file’s contents. The test changes the copy between reads and leaves the producer’s file untouched.
+The {bpref "managed-evaluation-phase-replay"}[observer] checks the original recording before publication. The citation identifies an occurrence under the history owner’s conventions. It does not authenticate the file’s contents. The test changes the copy between reads and leaves the producer’s file untouched.
 
 The projection assumes hypothetical limits and zero held loads outside the memory gap. It exercises neither automatic history selection nor a later grant. {bpref "managed-evaluation-phase-attachment"}[General attribution] and {bpref "recording-forecast-correspondence"}[future demand correspondence] remain open. Samples establish neither producer restart continuity nor physical release.
 

@@ -121,13 +121,96 @@ public theorem readMarker_unique {x y : Usage.Execution} {wire a b}
   rename_i hx hy
   exact ⟨hx.symm.trans hy, Option.some.inj (left.symm.trans right)⟩
 
+private def encodeReading (r : PhaseSampler.Reading) : Json :=
+  Json.mkObj [("incarnation", toJson r.incarnation), ("clockUsec", toJson r.clockUsec),
+    ("cpuUsec", toJson r.cpuUsec), ("runnableMilli", toJson r.runnableMilli), ("memoryBytes", toJson r.memoryBytes)]
+
+private def decodeReading (raw : Json) : Except String PhaseSampler.Reading := do
+  return ⟨← raw.getObjValAs? String "incarnation", ← raw.getObjValAs? Nat "clockUsec",
+    ← raw.getObjValAs? (Option Nat) "cpuUsec", ← raw.getObjValAs? (Option Nat) "runnableMilli",
+    ← raw.getObjValAs? (Option Nat) "memoryBytes"⟩
+
+/-- Check a retained envelope against the independently selected command,
+meter and private marker. This does not authenticate the storage medium. -/
+public def checked (target : PhaseTelemetry.Target) (wire : String) (envelope : Json) :
+    Option (PhaseRecording.Recording × List PhaseSampler.Reading) := do
+  let recording ← (fromJson? (α := PhaseRecording.Recording) envelope).toOption
+  let unit ← (envelope.getObjValAs? String "unit").toOption
+  let raw ← (envelope.getObjValAs? (Array Json) "readings").toOption
+  let readings ← (raw.mapM decodeReading).toOption
+  if readMarker target.execution wire = some (target.incarnation, target.startedUsec) ∧
+      unit = commandUnit target.execution.id ∧ target.accepts recording readings.toList then
+    return (recording, readings.toList)
+  none
+
+public theorem checked_binding {target : PhaseTelemetry.Target} {wire envelope recording readings}
+    (ok : checked target wire envelope = some (recording, readings)) :
+    readMarker target.execution wire = some (target.incarnation, target.startedUsec) ∧
+    (envelope.getObjValAs? String "unit").toOption = some (commandUnit target.execution.id) ∧
+    (fromJson? (α := PhaseRecording.Recording) envelope).toOption = some recording ∧
+    target.accepts recording readings := by
+  simp only [checked, Bind.bind, Option.bind_eq_some_iff] at ok
+  obtain ⟨_, parsed, _, unit, _, _, _, _, ok⟩ := ok
+  split at ok
+  · rename_i validated
+    cases ok
+    exact ⟨validated.1, validated.2.1 ▸ unit, parsed, validated.2.2⟩
+  · contradiction
+
+/-- An independently attributed recording and each of its measured CPU
+increments belong to one physical launch, even under a replacement observer.
+A CPU total requires a complete series of known nondecreasing counters. -/
+public theorem attached {Launch : Type} {provider : PhaseTelemetry.Provider Launch}
+    {target : PhaseTelemetry.Target} {wire envelope recording readings}
+    (ok : checked target wire envelope = some (recording, readings))
+    (origin : provider.evidence target readings) :
+    readMarker target.execution wire = some (target.incarnation, target.startedUsec) ∧
+    (envelope.getObjValAs? String "unit").toOption = some (commandUnit target.execution.id) ∧
+    ∃ launch first tail last,
+      provider.started launch target.execution target.startedUsec ∧
+      provider.owns launch target.worker target.scope target.incarnation ∧
+      (∀ r ∈ readings, provider.measured launch r) ∧
+      (∀ y, provider.owns y target.worker target.scope target.incarnation → y = launch) ∧
+      readings = first :: tail ∧
+      PhaseAccounting.Chain first tail recording.profile.points.toList last ∧
+      ∀ n, PhaseAccounting.cpuTotal recording.profile.points.toList = some n ↔
+        recording.profile.points.toList ≠ [] ∧ (first :: tail).IsChain PhaseAccounting.Advances ∧
+        ∃ start, first.cpuUsec = some start ∧ last.cpuUsec = some (start + n) := by
+  obtain ⟨binding, unit, _, verified⟩ := checked_binding ok
+  obtain ⟨x, started, owner, samples, unique⟩ := PhaseTelemetry.Provider.attached verified origin
+  obtain ⟨first, tail, last, rows, _, chain, _⟩ := PhaseTelemetry.Target.intervals verified
+  exact ⟨binding, unit, x, first, tail, last, started, owner, samples, unique, rows, chain, chain.cpu_exact⟩
+
+/-- Rereading the same private marker after replacing the observer preserves
+physical ownership when worker and meter scope are unchanged. The two
+prefixes can overlap and their sums require reconciliation. -/
+public theorem reread {Launch : Type} {provider : PhaseTelemetry.Provider Launch}
+    {a b : PhaseTelemetry.Target} {wire left right ra rb xs ys}
+    (first : checked a wire left = some (ra, xs)) (later : checked b wire right = some (rb, ys))
+    (worker : a.worker = b.worker) (scope : a.scope = b.scope)
+    (before : provider.evidence a xs) (after : provider.evidence b ys) :
+    a.execution = b.execution ∧ a.startedUsec = b.startedUsec ∧
+    ∃ launch, provider.started launch a.execution a.startedUsec ∧
+      ∀ r ∈ xs ++ ys, provider.measured launch r := by
+  obtain ⟨ea, _, _, va⟩ := checked_binding first
+  obtain ⟨eb, _, _, vb⟩ := checked_binding later
+  obtain ⟨execution, same⟩ := readMarker_unique ea eb
+  obtain ⟨incarnation, clock⟩ := Prod.mk.inj same
+  obtain ⟨x, started, _, leftSamples, unique⟩ := PhaseTelemetry.Provider.attached va before
+  obtain ⟨y, _, owns, rightSamples, _⟩ := PhaseTelemetry.Provider.attached vb after
+  rw [← worker, ← scope, ← incarnation] at owns
+  obtain rfl := unique y owns
+  refine ⟨execution, clock, _, started, ?_⟩
+  intro r mem
+  exact (List.mem_append.mp mem).elim (leftSamples r) (rightSamples r)
+
 private def awaitStart (directory : System.FilePath) (execution : Usage.Execution) :
-    IO (Option (String × Nat)) := do
+    IO (Option String) := do
   let path := marker directory execution.id
   for _ in [:400] do
     if ← IO.checkCanceled then return none
     if ← path.pathExists then
-      return readMarker execution (← IO.FS.readFile path)
+      return some (← IO.FS.readFile path)
     IO.sleep 25
   return none
 
@@ -148,17 +231,28 @@ public def observe (attachment : Attachment) (directory : System.FilePath)
   let config := attachment.config
   config.check
   let execution : Usage.Execution := ⟨attachment.authority.val, attempt, nonce⟩
-  let some (invocationId, startedUsec) ← awaitStart directory execution | return
+  let some wire ← awaitStart directory execution | return
+  let some (invocationId, startedUsec) := readMarker execution wire | return
   let unit := commandUnit nonce
   let some meter ← SystemdTelemetry.attach config.systemctl config.cgroupRoot unit (some invocationId)
     | return
+  let samples ← IO.mkRef (#[] : Array PhaseSampler.Reading)
   let source := PhaseTelemetry.source execution
     meter.invocation config.worker config.workKey meter.scope .elapsed do
       if ← IO.checkCanceled then return none
-      meter.read
+      let some reading ← meter.read | return none
+      samples.modify (·.push reading)
+      return some reading
   let some recording ← PhaseRecording.collectFrom source .postSpawn startedUsec
       config.intervals (delay config.intervalMs) | return
-  publish (config.directory / s!"{nonce}.json") ((toJson recording).setObjVal! "unit" (toJson unit))
+  -- A final stale reading can stop the sampler without forming a point.
+  let retained := (← samples.get).extract 0 (recording.profile.points.size + 1)
+  let envelope := ((toJson recording).setObjVal! "unit" (toJson unit)).setObjVal!
+    "readings" (toJson (retained.map encodeReading))
+  let target : PhaseTelemetry.Target :=
+    ⟨execution, invocationId, config.worker, config.workKey, meter.scope, startedUsec⟩
+  unless (checked target wire envelope).isSome do return
+  publish (config.directory / s!"{nonce}.json") envelope
 
 end Telemetry
 

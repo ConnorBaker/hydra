@@ -235,6 +235,10 @@ private def showUnit := r#"
 set -eu
 root=${0%/*}
 echo called >> "$root/queries"
+if [[ -f $root/lose-meter ]]; then
+  mapfile -t calls < "$root/queries"
+  if (( ${#calls[@]} > 5 )); then exit 1; fi
+fi
 id=11111111111111111111111111111111
 if [[ -d $root/replaced ]]; then id=22222222222222222222222222222222; fi
 echo "InvocationID=$id"
@@ -258,8 +262,52 @@ private def checkMarker (root : System.FilePath) (worker sqlite manager job ctl 
   let #[entry] := (← run.readDir).filter (·.fileName.endsWith ".json")
     | throw (IO.userError "missing recording")
   let nonce := (entry.fileName.dropEnd 5).toString
-  let record : Hydra.Usage.PhaseRecording.Recording ←
-    IO.ofExcept (Json.parse (← IO.FS.readFile entry.path) >>= fromJson?)
+  let wire ← IO.FS.readFile (root / s!"{nonce}.started.json")
+  let execution : Usage.Execution := ⟨id.val, attempt, nonce⟩
+  let some (invocation, started) := ManagedIets.Telemetry.readMarker execution wire
+    | throw (IO.userError "missing bound start")
+  let unit := ManagedIets.commandUnit nonce
+  let target : PhaseTelemetry.Target := ⟨execution, invocation, "worker", "kind",
+    ⟨"linux-cgroup-v2", unit, .resourceGroup, some .charged⟩, started⟩
+  let raw ← IO.ofExcept (Json.parse (← IO.FS.readFile entry.path))
+  let verify := ManagedIets.Telemetry.checked target wire
+  let some (record, [before, after]) := verify raw
+    | throw (IO.userError "cannot replay the two retained endpoints")
+  expect (before.cpuUsec == some 71 && after.cpuUsec == some 71 &&
+    before.clockUsec == started + record.offsetUsec && before.clockUsec < after.clockUsec)
+    "wrong sample attribution or clock"
+  let #[first, last] ← IO.ofExcept (raw.getObjValAs? (Array Json) "readings")
+    | throw (IO.userError "wrong number of samples")
+  let replace := fun (rows : Array Json) => raw.setObjVal! "readings" (toJson rows)
+  for changed in [raw.setObjVal! "unit" (toJson "other.service"), replace #[], replace #[first],
+      replace #[first, first], replace #[last, first],
+      replace #[first, last.setObjVal! "cpuUsec" .null],
+      replace #[first, last.setObjVal! "incarnation" (toJson "replacement")]] do
+    expect (verify changed).isNone "accepted changed telemetry evidence"
+  let mark ← IO.ofExcept (Json.parse wire)
+  for changed in [mark.setObjVal! "invocationId" (toJson "replacement"),
+      mark.setObjVal! "startedUsec" (toJson (started + 1))] do
+    expect (ManagedIets.Telemetry.checked target changed.compress raw).isNone "accepted a crossed marker"
+  -- Reopening the journal and replaying an existing begin needs no meter.
+  IO.FS.writeFile (root / "queries") ""
+  let reopened := (← SQLiteJournal.openProtected sqlite db id).store
+  let .ok .existing ← ManagedIets.capture cfg reopened attempt "op".toUTF8 job
+      #[run.toString] (some (attachment run id)) .nixEvalJobs
+    | throw (IO.userError "replay submitted another launch")
+  let retained ← IO.ofExcept (Json.parse (← IO.FS.readFile entry.path))
+  expect (retained == raw && (verify retained).isSome && (← IO.FS.readFile (root / "queries")).isEmpty)
+    "replay changed a recording or queried the manager"
+  -- Simulate observation loss after the two complete, bracketed readings.
+  let interrupted := root / "interrupted"
+  IO.FS.createDirAll interrupted
+  IO.FS.writeFile (root / "lose-meter") ""
+  let observing := attachment interrupted id
+  ManagedIets.Telemetry.observe { observing with config.intervals := 3 } root attempt nonce
+  let saved ← IO.ofExcept (Json.parse (← IO.FS.readFile (interrupted / entry.fileName)))
+  let some (short, [_, _]) := verify saved | throw (IO.userError "lost complete interval on meter loss")
+  expect (short.profile.points.size == 1 && short.stopped == .sourceUnavailable)
+    "reported a partial interval or continued after loss"
+  IO.FS.removeFile (root / "lose-meter")
   let #[point] := record.profile.points | throw (IO.userError "expected one interval")
   expect (point.cpuUsec == some 0 && point.memoryBytes == some 103 && point.runnableMilli.isNone &&
     record.reference == .postSpawn && record.profile.kind == .evaluation &&

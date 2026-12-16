@@ -185,7 +185,19 @@ def check_profile(raw, marker, group, authority, attempt, reads, burst_cpu):
     rows = [line.split() for line in reads.splitlines()]
     assert len(rows) == 1 + 2 * (intervals + 1) and all(path == group for path, _ in rows), rows
     bounds = [int(value) for _, value in rows[1:]]
+    endpoints = record["readings"]
+    assert len(endpoints) == intervals + 1
+    assert endpoints[0]["clockUsec"] == marker["startedUsec"] + record["offsetUsec"]
+    for i, sample in enumerate(endpoints):
+        assert sample["incarnation"] == marker["invocationId"], sample
+        low, high = bounds[2 * i:2 * i + 2]
+        assert low <= sample["cpuUsec"] <= high, (sample, low, high)
     for i, point in enumerate(points):
+        before, after = endpoints[i:i + 2]
+        assert point["runningUsec"] == after["clockUsec"] - before["clockUsec"]
+        assert point["cpuUsec"] == after["cpuUsec"] - before["cpuUsec"]
+        assert point["memoryBytes"] == after["memoryBytes"]
+        assert point["runnableMilli"] == after["runnableMilli"]
         assert point["runningUsec"] >= (interval_ms - 1) * 1000, point
         assert point["memoryBytes"] > 0 and point["runnableMilli"] is None, point
         low, high, next_low, next_high = bounds[2 * i:2 * i + 4]
