@@ -951,7 +951,7 @@ Use `nix build -L --no-link .#checks.x86_64-linux.cpu-policy .#checks.x86_64-lin
   * Discard earlier choices. Clear tick sends nothing. Forward only subsequent fresh choice. Changed or missing pair, expiry, malformed frames or closed pipe blocks new holds. Timely activation under contention remains open.
 :::
 
-`nix build -L --no-link .#hydraJobs.nixosTests.managed-nix-cpu.x86_64-linux` runs an isolated two-CPU guest. Three local managed builds share numeric request and assignment IDs across distinct scopes and SQLite ledgers. Two opt in. Ordinary and older load must leave idle younger build alone. Sustained demand from both participants must pause the younger one. Its memory and slot remain charged. CPU stays flat over at least 50 ms while peers advance. The VM passed at `bd385719` with the revised clock reading, which excludes a scheduler delay after the last counter sample.
+`nix build -L --no-link .#hydraJobs.nixosTests.managed-nix-cpu.x86_64-linux` runs an isolated two-CPU guest. Three local managed builds share numeric request and assignment IDs across distinct scopes and SQLite ledgers. Two opt in. Ordinary and older load must leave idle younger build alone. Sustained demand from both participants must pause the younger one. Its memory and slot remain charged. CPU stays flat over at least 50 ms while peers advance. The VM passed at `bd385719` with the revised clock reading, before the service replacement and per-child CPU checks. The clock excludes a scheduler delay after the last counter sample. Both interventions assume the separate watchdog can run.
 
 One busy child opens the reply file before the pause. The guest identifies it through the original builder’s child list and pins a process descriptor. After observing the freeze, the guest sends a fresh challenge into that build’s sandbox. The reply stays empty through the peer progress window. After observing thaw, require the exact reply and recheck the same live child, open reply file, cgroup and grant. This relies on guest access to `/proc` and on that child being the only writer in the test builder.
 
@@ -960,13 +960,17 @@ One busy child opens the reply file before the pause. The guest identifies it th
   * Required observations
 * * `HYDRA_CPU_PAUSE`
   * Kill paused build’s arbiter through pinned process descriptor. Observe thaw within five seconds of cut, CPU progress, unchanged invocations, original holds and no early join. Check the child’s answer with the arbiter dead. The test cannot distinguish release by pipe closure from timeout or order the write against controller death.
+* * `HYDRA_CPU_REPLACEMENT`, after the loss trial thaws
+  * Restart the younger worker on its ledger and start a new arbiter. Require new service invocations while the build invocation, pinned child, cgroup and reply file stay the same. The original registration must still show its spent nonce and block a shared lock. Quiescence and settlement probes must keep reporting an active, charged build.
 * * `HYDRA_CPU_EXPIRY`, fresh boundaries and outputs
   * Stall decision process only, pipe open and watchdog running. Younger unit frozen after stall then thaws, uses CPU and answers before controller resume. Two-second lease requires at least 1.5 and under 5 seconds cumulative freeze. One pause with `reason=deadline` and `release=cleared`. `proposalAgeMs` measures sample age at the last userspace check before the freeze write.
-* * Resume same process
-  * Two four-second windows each show CPU progress on all builds without further freeze. Further writes may include empty samples. Younger registration stays spent, all slots charged until builder release.
+* * Replacement or resumed arbiter
+  * Two four-second windows each show increasing CPU ticks on the pinned child and CPU use on all three builds without further freeze. Controller writes may include empty samples. The younger registration stays spent and all slots remain charged until builder release. Check the child’s process descriptor for exit when the settlement command returns.
 :::
 
-Both scenarios require three expected outputs and original settlements. Earlier two-vCPU loss trial recorded 61,994 microseconds suspended. CPU use in microseconds was 44,030 for the older build, 45,958 for the unrestricted build and zero for the paused build. Thaw observed about 9 milliseconds after interruption. All outputs verified. Two earlier samples failed joint identity and freshness checks. Guest deadlines imply no general kernel, scheduler or physical response bound.
+At `b053eea2` both scenarios settled the three original grants with verified outputs. The guest observed thaw about 26 milliseconds after killing the arbiter. After worker and arbiter replacement, cumulative frozen time stayed at 63,278 microseconds and the pinned child gained 40 and 43 CPU ticks in the two windows. In the separate stall trial the guest observed thaw after 1.95 seconds while the arbiter was still stopped.
+
+The earlier two-vCPU loss trial recorded 61,994 microseconds suspended. CPU use in microseconds was 44,030 for the older build, 45,958 for the unrestricted build and zero for the paused build. Thaw observed about 9 milliseconds after interruption. All outputs verified. Two earlier samples failed joint identity and freshness checks. Guest deadlines imply no general kernel, scheduler or physical response bound.
 
 ## Reconnect through PostgreSQL after a route change
 
