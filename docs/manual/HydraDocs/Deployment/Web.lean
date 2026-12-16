@@ -459,10 +459,10 @@ tag := "host-capability-deployment"
 * * Linux
   * Direct Nix or systemd with cgroup v2 for managed evaluation and builds. The optional {bpref "evaluator-cgroup-usage"}[meter] observes one identified execution.
 * * Apple Silicon Darwin (`aarch64-darwin`)
-  * App and package attributes evaluate for `hydra`, `hydra-web`, `hydra-evaluator-worker` and `hydra-realization-worker`. The launcher runtime check covers x86-64 Linux.
+  * App and package attributes evaluate for `hydra`, `hydra-web`, `hydra-evaluator-worker` and `hydra-realization-worker`. For managed evaluation and realization, use remote Linux providers with systemd and cgroup v2.
 :::
 
-Check the three host package sets from a checkout with cached flake inputs.
+The {ref "check-launcher-profiles"}[launcher checks] cover eight x86-64 Linux VM cases and native Arm Linux runs with direct, separately supervised and bundled services. Darwin coverage is limited to package evaluation. Check all three host package sets from a checkout with cached flake inputs.
 
 ```
 nix eval --offline --impure --json --file scripts/check-platforms.nix
