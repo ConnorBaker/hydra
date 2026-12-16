@@ -60,11 +60,20 @@ Configure the writer through a libpq service file. The scheduler, worker and sca
 
 ```
 nix run .#hydra-scheduler-postgres -- provision-warm-pool scaler.json
-# Set scaler.json's history to the native history printed above.
+```
+
+Set `scaler.json`'s `history` to the value printed above. Run the scaler and scheduler under separate supervisors.
+
+```
 nix run .#hydra-scheduler-postgres -- warm-pool scaler.json
+nix run .#hydra-scheduler-postgres -- schedule-managed-warm scheduler.json
+```
+
+Inspect the retained gate and refresh the worker directory independently.
+
+```
 nix run .#hydra-scheduler-postgres -- warm-pool scaler.json --inspect
 nix run .#hydra-scheduler-postgres -- refresh-warm-worker scaler.json 19 SERVICE_IPV4 20070
-nix run .#hydra-scheduler-postgres -- schedule-managed-warm scheduler.json
 ```
 
 To use {ref "highs-placement-deployment"}[HiGHS], run `nix run .#hydra-scheduler-highs -- 0.0.0.0:50080` on the trusted planner host. Set the managed scheduler's `remotePlanner` to `{"host":"192.0.2.5","port":50080,"timeoutMs":10000}`, replacing the address with the planner's numeric IPv4 address. Use one configured planner per scheduler. HiGHS proposes work from the snapshot. PostgreSQL still checks capacity when it grants a reservation.
