@@ -30,8 +30,11 @@ local notation "Offer" => LiveAdmission.Placement UInt64 UInt64 String
 /-- The original evaluator comparison, including its independent authority.
 A replacement producer need not have the registered parent attempt. -/
 public structure Producer (Evaluation : Type) where
+  /-- Protected history that issued the evaluation grant. -/
   authority : Evaluation
+  /-- Exact generation, operation, claimant and charged evaluator work. -/
   call : Call
+  /-- Assignment returned for that comparison. -/
   assignment : Nat
 
 /-- A positive lookup is scoped by the realization authority and generation.
