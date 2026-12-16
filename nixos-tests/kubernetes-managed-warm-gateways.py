@@ -52,6 +52,14 @@ with subtest("Remove the Pod that acknowledged the registration and replay throu
     assert run_on(kube1, "cat", ack) == saved_ack and run_on(kube1, "cat", ack + ".publication") == first_event
 
 
+with subtest("Withdraw the settled worker and restore service under a fresh supervisor identity"):
+    successor = lifecycle.replace()
+    assert successor != actor and observe() == confirmed
+    assert child() == receipt and trigger_row() == original
+    assert run_on(kube1, "cat", ack) == saved_ack and run_on(kube1, "cat", ack + ".publication") == first_event
+    replicas.unchanged()
+
+
 with subtest("Submit a distinct revision to the surviving Pod before starting either controller"):
     write(origin, state + "/revision", "survivor cold result\n")
     # Each cache process creates a new log with exclusive creation.
@@ -97,7 +105,7 @@ with subtest("Admit a new managed execution from a second Iets report with cold 
     assert grants("ledger") == "2"
     run_on(kube2, tools["systemdRun"], "--unit=survivor-builds", "--service-type=exec",
            tools["scheduler"], "schedule-managed-warm", schedule)
-    fresh_prefix = f"{fresh_id}|0|0|81|19|f|succeeded|{actor}|retired-claimed|t|"
+    fresh_prefix = f"{fresh_id}|0|0|81|19|f|succeeded|{successor}|retired-claimed|t|"
     retry(lambda _: child(fresh_id).startswith(fresh_prefix), timeout=timeout)
     settled = child(fresh_id)
     assert len(settled.splitlines()) == 1
@@ -105,7 +113,7 @@ with subtest("Admit a new managed execution from a second Iets report with cold 
     assert boundary == receipt.split("|")[10] and occurrence and occurrence != receipt.split("|")[11]
     assert evidence and evidence != receipt.split("|")[12]
     kube2.succeed("systemctl stop survivor-builds")
-    assert owner() == actor and run_on(kube1, "cat", new_output) == "survivor cold result\n"
+    assert owner() == successor and run_on(kube1, "cat", new_output) == "survivor cold result\n"
     run_on(kube1, nix_store, "--store", "daemon", "--verify-path", new_output)
     transfer.absent(origin, new_output)
     transfer.absent(kube2, new_output)

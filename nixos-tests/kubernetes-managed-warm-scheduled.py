@@ -95,7 +95,7 @@ with subtest("Install the host worker Service and pin three empty PostgreSQL dat
     evaluation_host.succeed("systemctl start scheduled-evaluator")
     kube1.succeed("systemctl start " + tools["prepareUnit"])
     kube2.wait_for_open_port(20060, addr=evaluation_ip, timeout=timeout)
-    pins = json.loads(bootstrap("install", authority, evaluation_ip))
+    pins = json.loads(bootstrap("install" if lifecycle is None else "install-controlled", authority, evaluation_ip))
     evaluator, destination = pins["evaluator"], pins["destination"]
     assert evaluator["ledgerHistory"] != destination["ledgerHistory"]
     assert pins["rule"]["authority"] == authority
@@ -121,18 +121,23 @@ with subtest("Check the host supervisor through the Service before admitting its
     if transfer is not None:
         transfer.configure_worker(worker, address)
     write(kube1, tools["directory"] + "/worker.json", worker)
-    kube1.succeed("systemctl start " + unit)
     probe = settings + "/probe.json"
     write(kube2, probe, address | {"history": fleet["wireHistory"], "scope": fleet["scope"]})
-    kube2.wait_until_succeeds(shlex.join([tools["worker"], "--check-route", probe]), timeout=timeout)
-    actor = owner()
-    bootstrap("admit", fleet["history"], fleet["wireHistory"], fleet["scope"], actor, route)
-    assert owner() == actor
     schedule = settings + "/schedule.json"
-    write(kube2, schedule, fleet | {"registry": service("managed"), "worker": "builder", "route": address,
-                                  "evaluationOrigin": destination["evaluationOrigin"],
-                                  "realizationOrigin": destination["realizationOrigin"], "profile": "ci",
-                                  "admissionBatch": 1, "realizationBatch": 2, "interval": 500})
+    config_fields = fleet | {"registry": service("managed"), "worker": "builder", "route": address,
+                             "evaluationOrigin": destination["evaluationOrigin"],
+                             "realizationOrigin": destination["realizationOrigin"], "profile": "ci",
+                             "admissionBatch": 1, "realizationBatch": 2, "interval": 500}
+    if lifecycle is None:
+        kube1.succeed("systemctl start " + unit)
+        kube2.wait_until_succeeds(shlex.join([tools["worker"], "--check-route", probe]), timeout=timeout)
+        actor = owner()
+        bootstrap("admit", fleet["history"], fleet["wireHistory"], fleet["scope"], actor, route)
+    else:
+        config_fields["controlledIntake"] = True
+        actor = lifecycle.install(config_fields)
+    assert owner() == actor
+    write(kube2, schedule, config_fields)
 
 
 def history(read_only):
@@ -317,8 +322,11 @@ def completed_run(sealed):
 
 
 with subtest("Observe a settled stock Nix result through the gateway while the evaluator remains open"):
-    kube2.succeed(shlex.join([tools["systemdRun"], "--unit=scheduled-builds", "--service-type=exec",
-                              tools["scheduler"], "schedule-managed-warm", schedule]))
+    if lifecycle is None:
+        kube2.succeed(shlex.join([tools["systemdRun"], "--unit=scheduled-builds", "--service-type=exec",
+                                 tools["scheduler"], "schedule-managed-warm", schedule]))
+    else:
+        lifecycle.interrupt_and_settle()
     retry(lambda _: completed_run(False), timeout=timeout)
     prefix = f"{invocation}|0|0|81|19|f|succeeded|{actor}|retired-claimed|t|"
     retry(lambda _: child().startswith(prefix), timeout=timeout)
@@ -327,7 +335,8 @@ with subtest("Observe a settled stock Nix result through the gateway while the e
     assert owner() == actor and held() == charge + "t"
     assert journal(attempt) == f"{invocation}|0|1|1"
     assert kube1.succeed("cat " + quote(output)) == "managed scheduled result\n"
-    kube2.succeed("systemctl stop scheduled-builds")
+    if lifecycle is None:
+        kube2.succeed("systemctl stop scheduled-builds")
 
 
 with subtest("Recover the same result before sealing the producer"):

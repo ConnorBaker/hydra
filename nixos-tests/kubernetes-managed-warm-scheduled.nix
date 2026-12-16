@@ -96,6 +96,15 @@ let
       };
     };
   };
+  # Interrupt only the controller, after intake suspension and before listener verification.
+  probe = pkgs.writeShellScript "scheduled-worker-probe" ''
+    set -eu
+    if test -f /var/lib/scheduled/pause-probe; then
+      echo probing > /var/lib/scheduled/probing
+      exec ${pkgs.coreutils}/bin/sleep 240
+    fi
+    exec ${pkgs.iproute2}/bin/ss "$@"
+  '';
   # Keep evaluation open after report zero, independently of the build.
   jobs = pkgs.writeText "managed-scheduled.nix" ''
     {
@@ -113,7 +122,26 @@ let
                 else
                   ''"managed scheduled result\n"''
               };
-              args = [ "-ec" "IFS= read -r text < \"$input\"; printf '%s\\n' \"$text\" > \"$out\"" ];
+              ${
+                if gateways then
+                  ''
+                    coreutils = builtins.storePath "${pkgs.coreutils}";
+                    args = [ "-ec" ${builtins.toJSON ''
+                      IFS= read -r text < "$input"
+                      if test "$text" = "managed scheduled result"; then
+                        "$coreutils/bin/mkfifo" "$PWD/release"
+                        exec 4<> "$PWD/release"
+                        IFS= read -r -t 360 release <&4
+                        test "$release" = release
+                      fi
+                      printf '%s\n' "$text" > "$out"
+                    ''} ];
+                  ''
+                else
+                  ''
+                    args = [ "-ec" "IFS= read -r text < \"$input\"; printf '%s\\n' \"$text\" > \"$out\"" ];
+                  ''
+              }
             ''
           else
             ''args = [ "-ec" "printf 'managed scheduled result\\n' > \"$out\"" ];''
@@ -178,6 +206,10 @@ in
         lib.optionals publication [
           issuer
           pkgs.socat
+        ]
+        ++ lib.optionals gateways [
+          scheduler
+          probe
         ]
         ++ lib.optionals remoteArchive [
           leanRuntime.programs.hydra-publication-archive
@@ -267,7 +299,7 @@ in
       virtualisation = {
         memorySize = 2048;
         writableStore = true;
-        additionalPaths = [ pkgs.bash ];
+        additionalPaths = [ pkgs.bash ] ++ lib.optional gateways pkgs.coreutils;
       };
       nix.package = pkgs.nix;
       nix.distributedBuilds = false;
@@ -337,6 +369,10 @@ in
         origin = nodes.origin.networking.primaryIPAddress;
         bash = "${pkgs.bash}";
       }
+      // lib.optionalAttrs gateways {
+        inherit (host.settings) systemctl locateFIFO;
+        hostProbe = probe;
+      }
       // lib.optionalAttrs replicated {
         inherit (db) operatorManifest resources;
       }
@@ -393,7 +429,11 @@ in
         "replication = None\n"
     )
     + (
-      if gateways then builtins.readFile ./kubernetes-managed-warm-replicas.py else "replicas = None\n"
+      if gateways then
+        builtins.readFile ./kubernetes-managed-warm-replicas.py
+        + builtins.readFile ./kubernetes-managed-warm-lifecycle.py
+      else
+        "replicas = None\nlifecycle = None\n"
     )
     + builtins.readFile ./kubernetes-managed-warm-scheduled.py
     + lib.optionalString publication (builtins.readFile ./kubernetes-managed-warm-publication.py)
