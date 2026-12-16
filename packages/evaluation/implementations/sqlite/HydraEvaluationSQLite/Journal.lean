@@ -450,19 +450,13 @@ public def terminalChunks (executable database : System.FilePath)
     return .chunk ⟨attempt, count, offset, sourceSize, outcomeSize, snapshot, bytes⟩
   | _ => throw invalid
 
-/-- Slice one BLOB per statement. Identify the immutable source and report
-independently of a later seal. As for terminal ranges, comparison relies on
-trusted queries and collision resistance of each SHA3-256 fingerprint. -/
-public def recordChunks (executable database : System.FilePath)
-    (authority : Option JournalAuthority.Id) : RecordChunks :=
-    fun attempt ordinal field offset limit budget => do
-  let invalid := IO.userError "invalid record range from SQLite evaluation journal"
-  unless 0 < limit && offset + limit < 9223372036854775807 do throw invalid
+private def recordQuery (attempt : Attempt) (ordinal : Nat) (field : RecordField)
+    (offset limit budget : Nat) : String :=
   let column := match field with
     | .source => "a.source"
     | .report => "r.report"
     | .outcome => "a.outcome"
-  let row ← JournalAuthority.SQLite.transaction executable database authority s!"
+  s!"
     SELECT coalesce((
       SELECT CASE
         WHEN length(a.source) + coalesce(length(a.outcome),0) > {budget}
@@ -478,6 +472,17 @@ public def recordChunks (executable database : System.FilePath)
       WHERE {attemptCondition attempt "a."} AND r.ordinal = '{ordinal}'
         AND {offset} <= length({column})
     ), 'absent');"
+
+/-- Slice one BLOB per statement. Identify the immutable source and report
+independently of a later seal. As for terminal ranges, comparison relies on
+trusted queries and collision resistance of each SHA3-256 fingerprint. -/
+public def recordChunks (executable database : System.FilePath)
+    (authority : Option JournalAuthority.Id) : RecordChunks :=
+    fun attempt ordinal field offset limit budget => do
+  let invalid := IO.userError "invalid record range from SQLite evaluation journal"
+  unless 0 < limit && offset + limit < 9223372036854775807 do throw invalid
+  let row ← JournalAuthority.SQLite.transaction executable database authority
+    (recordQuery attempt ordinal field offset limit budget)
   match row.splitOn ":" with
   | ["absent"] => return .absent
   | ["large"] => return .tooLarge

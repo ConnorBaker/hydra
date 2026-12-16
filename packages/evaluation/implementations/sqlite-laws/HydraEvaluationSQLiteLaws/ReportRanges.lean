@@ -208,4 +208,101 @@ public theorem protected_open_slice {source : ByteArray} {offset : Nat}
     change EST.Out.error _ _ = EST.Out.ok _ _ at thrown
     contradiction
 
+/-- A component SELECT under the requested authority, including the selected
+column, report position, byte interval and reconstruction budget. -/
+public def RecordSelected (executable database : System.FilePath) (authority : Option JournalAuthority.Id)
+    (attempt : Journal.Attempt) (ordinal : Nat) (field : Journal.RecordField)
+    (offset limit budget : Nat) (fields : List String) : Prop :=
+  ∃ u v text, Returns (JournalAuthority.SQLite.transaction executable database authority
+    (recordQuery attempt ordinal field offset limit budget)) u text v ∧ text.splitOn ":" = fields
+
+/-- The seal columns describe the outcome in this row's own attempt snapshot.
+The source and report fingerprint supplies no evidence about this outcome. -/
+@[expose] public def RecordEnding (snap : Snapshot) (outcomeId : ByteArray → ByteArray)
+    (fields : List String) : Prop :=
+  match snap.outcome with
+  | none => fields = ["open"]
+  | some outcome => ∃ count size digest, fields = [count, size, digest] ∧
+      count.toNat? = some snap.rows.length ∧ size.toNat? = some outcome.size ∧
+      Blob digest (outcomeId outcome)
+
+/-- SQLite chooses the payload from one column of the joined row. -/
+@[expose] public def recordValue (snap : Snapshot) (report : ByteArray) :
+    Journal.RecordField → Option ByteArray
+  | .source => some snap.source
+  | .report => some report
+  | .outcome => snap.outcome
+
+/-- Database premise on the raw fields, before the callback parses or checks
+them. The caller chooses which snapshots are admissible for this attempt.
+In particular this can require coverage by the same protected journal cut. -/
+@[expose] public def RecordRows (executable database : System.FilePath)
+    (authority : Option JournalAuthority.Id) (attempt : Journal.Attempt) (ordinal limit budget : Nat)
+    (journal : Snapshot → Prop) (recordId : ByteArray × ByteArray → ByteArray)
+    (outcomeId : ByteArray → ByteArray) : Prop :=
+  ∀ field offset fields, 0 < limit → offset + limit < 9223372036854775807 →
+    RecordSelected executable database authority attempt ordinal field offset limit budget fields →
+    fields = ["absent"] ∨ fields = ["large"] ∨
+    ∃ snap report value s r token payload ending, journal snap ∧ snap.rows[ordinal]? = some report ∧
+      recordValue snap report field = some value ∧
+      fields = s :: r :: token :: payload :: ending ∧
+      s.toNat? = some snap.source.size ∧ r.toNat? = some report.size ∧
+      Blob token (recordId (snap.source, report)) ∧
+      Blob payload (value.extract offset (offset + limit)) ∧ RecordEnding snap outcomeId ending
+
+/-- A successful component callback returns the exact slice and both identities
+from one selected snapshot. A later call may observe a longer journal. -/
+public theorem record_slice {field : Journal.RecordField} {offset : Nat}
+    {recordId : ByteArray × ByteArray → ByteArray} {outcomeId : ByteArray → ByteArray}
+    {u v : World} {c : Journal.RecordChunk}
+    (rows : RecordRows executable database authority attempt ordinal limit metadata journal recordId outcomeId)
+    (ok : Returns (recordChunks executable database authority attempt ordinal field offset limit metadata)
+      u (.chunk c) v) :
+    ∃ snap report value, journal snap ∧ snap.rows[ordinal]? = some report ∧
+      recordValue snap report field = some value ∧
+      c = ⟨attempt, ordinal, field, offset, snap.source.size, report.size, recordId (snap.source, report),
+          snap.outcome.map (fun y => ⟨snap.rows.length, y.size, outcomeId y⟩),
+          value.extract offset (offset + limit)⟩ := by
+  unfold recordChunks at ok
+  dsimp only at ok
+  split at ok
+  · rename_i within
+    simp only [Bool.and_eq_true, decide_eq_true_eq] at within
+    obtain ⟨text, w, selected, received⟩ := returns_bind ok
+    rcases rows field offset _ within.1 within.2 ⟨u, w, text, selected, rfl⟩ with missing | tooBig |
+      ⟨snap, report, value, s, r, token, payload, ending, authentic, stored, chosen,
+        fields, src, len, label, data, tail⟩
+    · rw [missing] at received
+      cases (returns_pure received).1
+    · rw [tooBig] at received
+      cases (returns_pure received).1
+    · refine ⟨snap, report, value, authentic, stored, chosen, ?_⟩
+      unfold Blob at data label
+      rw [fields] at received
+      unfold RecordEnding at tail
+      cases sealed : snap.outcome
+      case' none =>
+        rw [sealed] at tail
+        change ending = ["open"] at tail
+        subst ending
+        simp only [parseOrdinal, src, len, label, data, io_bind] at received
+      case' some y =>
+        rw [sealed] at tail
+        obtain ⟨count, size, digest, rfl, n, total, hash⟩ := tail
+        unfold Blob at hash
+        simp only [parseOrdinal, src, len, label, data, n, total, hash, io_bind] at received
+      all_goals
+        repeat' split at received
+        all_goals
+          first
+          | cases (returns_pure received).1; rfl
+          | obtain ⟨_, _, thrown, _⟩ := returns_bind received
+            change EST.Out.error _ _ = EST.Out.ok _ _ at thrown
+            contradiction
+          | change EST.Out.error _ _ = EST.Out.ok _ _ at received
+            contradiction
+  · obtain ⟨_, _, thrown, _⟩ := returns_bind ok
+    change EST.Out.error _ _ = EST.Out.ok _ _ at thrown
+    contradiction
+
 end Hydra.Evaluator.SQLiteJournal

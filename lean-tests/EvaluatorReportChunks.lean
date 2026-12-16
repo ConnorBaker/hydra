@@ -85,6 +85,7 @@ private def checkFork (sqlite : String) : IO Unit := IO.FS.withTempDir fun dir =
 private def checkRecordResume (sqlite : String) : IO Unit := IO.FS.withTempDir fun dir => do
   let left := dir / "left.sqlite"
   let right := dir / "right.sqlite"
+  let twin := dir / "twin.sqlite"
   let id ← JournalAuthority.SQLite.provision sqlite left
   let original := (← SQLiteJournal.openProtected sqlite left id).store
   let first := "first".toUTF8
@@ -96,19 +97,42 @@ private def checkRecordResume (sqlite : String) : IO Unit := IO.FS.withTempDir f
     cmd := sqlite, cwd := some dir
     args := #["left.sqlite", "VACUUM INTO 'right.sqlite';"] }
   let copy := (← SQLiteJournal.openProtected sqlite right id).store
+  discard <| IO.Process.run {
+    cmd := sqlite, cwd := some dir
+    args := #["right.sqlite", "VACUUM INTO 'twin.sqlite';"] }
+  let sibling := (← SQLiteJournal.openProtected sqlite twin id).store
   require ((← original.append attempt 1 next) == .appended &&
     (← original.seal attempt marker) == .sealed &&
     (← copy.append attempt 1 fork) == .appended) "missing divergent suffix"
+  -- Give the second copy exactly the same source and both reports.
+  -- Only the outcome changes, without changing its length.
+  let other := { marker with outcome := "rival! outcome".toUTF8 }
+  require (marker.outcome.size == other.outcome.size &&
+    (← sibling.append attempt 1 next) == .appended &&
+    (← sibling.seal attempt other) == .sealed) "missing same-size rival outcome"
+  let read := fun db => SQLiteJournal.recordChunks sqlite db (some id) attempt 1 .outcome 0
+    Grpc.maxChunkBytes Grpc.maxReportBytes
+  let .chunk x ← read left | throw (IO.userError "missing original outcome slice")
+  let .chunk y ← read twin | throw (IO.userError "missing rival outcome slice")
+  require (x.snapshot == y.snapshot && x.bytes == marker.outcome && y.bytes == other.outcome &&
+    x.terminal.map (·.snapshot) != y.terminal.map (·.snapshot)) "record identity did not isolate the outcome"
   let fields ← IO.mkRef (#[] : Array Journal.RecordField)
-  let server := fun db =>
+  let server := fun db (outcomeDB : System.FilePath) =>
     let pages := Grpc.registerBounded _root_.Grpc.Server.empty (fun budget key n limit =>
       if n == 0 then SQLiteJournal.readBounded sqlite db (some id) budget key n limit else pure none) (some id)
     let ranges := Grpc.registerChunks pages (fun _ _ _ _ _ => pure .metadataTooLarge) (some id)
     Grpc.registerRecordChunks ranges (fun key n field off limit budget => do
       require (key == attempt && n == 1 && off == 0) "record did not resume at ordinal one"
       fields.modify (·.push field)
-      SQLiteJournal.recordChunks sqlite db (some id) key n field off limit budget) (some id)
-  withPeer (server left) fun a => do
+      SQLiteJournal.recordChunks sqlite (if field == .outcome then outcomeDB else db) (some id)
+        key n field off limit budget) (some id)
+  withPeer (server left twin) fun mixed => do
+    let .error (.invalidReply "record seal disappeared or changed") ←
+        Grpc.readPageAtAuthority mixed id attempt 1 1
+      | throw (IO.userError "accepted a rival outcome with the same record fingerprint")
+    require ((← fields.get) == #[.source, .report, .outcome]) "missed the outcome boundary"
+  fields.set #[]
+  withPeer (server left left) fun a => do
     let reader := (Grpc.readerAtAuthority a id).reader
     let .ok p ← Remote.poll reader (.initial attempt source) 1
       | throw (IO.userError "missing opening page")
@@ -117,13 +141,12 @@ private def checkRecordResume (sqlite : String) : IO Unit := IO.FS.withTempDir f
     let .ok q ← Remote.poll reader p.cursor 1 | throw (IO.userError "lost authentic record")
     require (q.cursor.received == #[first, next] && q.cursor.outcome == some marker.outcome &&
       (← fields.get) == #[.source, .report, .outcome]) "wrong authentic completion"
-    withPeer (server right) fun b => do
+    withPeer (server right right) fun b => do
       let rival := (Grpc.readerAtAuthority b id).reader
       fields.set #[]
       let .ok crossed ← Remote.poll rival p.cursor 1 | throw (IO.userError "open copy rejected")
       require (crossed.cursor.received == #[first, fork] && crossed.cursor.outcome == some marker.outcome &&
         (← fields.get) == #[.source, .report]) "missing retained outcome on the open copy"
-      let other := { marker with outcome := "rival outcome".toUTF8 }
       require ((← copy.seal attempt other) == .sealed) "missing rival seal"
       fields.set #[]
       let .error .conflictingTerminal ← Remote.poll rival p.cursor 1
