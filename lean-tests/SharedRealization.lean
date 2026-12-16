@@ -1,3 +1,4 @@
+import HydraAdmissionSQLite.SubscriberController
 import HydraAdmissionSQLite.Subscribers
 import HydraAdmissionSQLite.SharedRealization
 import HydraExecutionLaws.SharedAdmission
@@ -62,31 +63,51 @@ private def second : Key := ⟨1, 0⟩
 private def third : Key := ⟨2, 0⟩
 private def fourth : Key := ⟨3, 0⟩
 
-private def subscribers (fixture : Fixture) (key : Key := first) (owner := "Bob") : IO Group := do
-  let call : Submission := ⟨key, 0, ⟨0, none, "build the shared output"⟩⟩
-  openGroupSQLite fixture.sqlite (fixture.directory / "group.sqlite") "closed" 1 key
-    call.request.descriptor [(⟨second, "Alice", "out"⟩, call), (⟨third, owner, "out"⟩, call)]
+open Hydra.Controller.SharedSubscribers
 
-private def Fixture.sharedBuild (fixture : Fixture) : IO Unit := do
-  let db := fixture.directory / "group.sqlite"
-  let group ← subscribers fixture
-  let .error _ ← (openEvidenceSQLite fixture.sqlite db "closed" 1).toBaseIO
-    | throw (IO.userError "direct launch bypassed subscriber checks")
-  let .error _ ← (subscribers fixture first "Alice").toBaseIO
-    | throw (IO.userError "reopening transferred subscriber ownership")
-  let .error _ ← (subscribers fixture fourth).toBaseIO
-    | throw (IO.userError "one subscriber joined two executions")
-  let some pending ← group.prepare | throw (IO.userError "missing shared hold")
-  discard <| SQLiteHistory.query fixture.sqlite db "
-    CREATE TRIGGER skip_issue BEFORE UPDATE ON hydra_shared_groups BEGIN SELECT RAISE(IGNORE); END;"
-  let .error _ ← pending.issue.toBaseIO | throw (IO.userError "suppressed issue returned a lease")
-  discard <| SQLiteHistory.query fixture.sqlite db "DROP TRIGGER skip_issue;"
-  fixture.check "withdraw"
-  let some lease ← pending.issue | throw (IO.userError "withdrawal lost the live sibling")
-  expect (lease.key == first && lease.dispatch == ⟨0, 0, 0, "build the shared output"⟩ &&
-      (← pending.issue).isNone && (← group.prepare).isNone) "shared launch repeated or changed"
-  let authority ← ReservedSQLite.openEvidenceStore fixture.sqlite db "closed" 1
-  expect ((← authority.held) == #[(first, 0)]) "shared build used more than one slot"
+private def latest : Key := ⟨first.request, UInt64.ofNat (2^64 - 1)⟩
+
+private def Fixture.terms (fixture : Fixture) : IO Scope := do
+  let history ← historySQLite fixture.sqlite (fixture.directory / "group.sqlite") "closed" 1
+  return ⟨history, ⟨latest, 0, ⟨0, none, "build the shared output"⟩⟩,
+    [⟨second, "Alice", "out"⟩, ⟨third, "Bob", "out"⟩]⟩
+
+private inductive Credential where
+  | registrar | left | right | receiver | invalid
+
+private def policy (scope : Scope) : Policy Credential Key where
+  authenticate q := match q.credential with
+    | .registrar => some "registrar"
+    | .left => some "Alice"
+    | .right => some "Bob"
+    | .receiver => some "receiver"
+    | .invalid => none
+  admit requested principal := decide (requested = scope) && principal == "registrar"
+  interruptUnused requested := decide (requested = scope)
+  delivered requested who key token proof :=
+    decide (requested = scope) && who == "receiver" && token == "out" && proof == key
+
+private abbrev Ended := Attempt × Bool × String
+
+private def offline : Executor Ended where
+  start _ := throw (IO.userError "offline controller launched work")
+  inspect _ := pure none
+  quiescent actual evidence := decide (actual = evidence.1) && evidence.2.1
+  accept actual evidence := if actual = evidence.1 then some (.succeeded evidence.2.2.toUTF8) else none
+
+private def Fixture.openService (fixture : Fixture) (scope : Scope) (executor : Executor Ended) :
+    IO (Service Credential Key Ended) := do
+  let openAt := openControllerSQLite fixture.sqlite (fixture.directory / "group.sqlite") "closed" 1
+  let gate := policy scope
+  expect ((← openAt gate executor scope .invalid).isNone &&
+      (← openAt gate executor scope .left).isNone &&
+      (← openAt {gate with interruptUnused := fun _ => false} executor scope .registrar).isNone)
+    "accepted unauthenticated, unauthorized or noninterruptible admission"
+  let some service ← openAt gate executor scope .registrar | throw (IO.userError "registration refused")
+  expect (← service.request ⟨scope, .registrar, .register⟩) "registration retry refused"
+  return service
+
+private def Fixture.build (fixture : Fixture) : IO String := do
   let some nix ← IO.getEnv "HYDRA_SHARED_NIX" | throw (IO.userError "missing fixture Nix")
   let dir ← SQLiteHistory.absoluteDatabasePath fixture.directory
   let store := s!"local?store={dir}/store&state={dir}/state&log={dir}/log"
@@ -104,8 +125,58 @@ private def Fixture.sharedBuild (fixture : Fixture) : IO Unit := do
         "max-jobs = 1\nbuild-users-group =\nsandbox = false\nsubstitute = false\n"))] }
   let path := output.trimAscii.toString
   expect ((← IO.FS.readFile path) == "shared") "wrong shared result"
-  expect (← lease.complete (.succeeded path.toUTF8)) "quiescent shared execution did not settle"
-  expect (← authority.held).isEmpty "terminal lease still charged"
+  return path
+
+private def subscribers (fixture : Fixture) (key : Key := latest) (owner := "Bob") : IO Group := do
+  let call : Submission := ⟨key, 0, ⟨0, none, "build the shared output"⟩⟩
+  openGroupSQLite fixture.sqlite (fixture.directory / "group.sqlite") "closed" 1 key
+    call.request.descriptor [(⟨second, "Alice", "out"⟩, call), (⟨third, owner, "out"⟩, call)]
+
+private def Fixture.sharedBuild (fixture : Fixture) : IO Unit := do
+  let db := fixture.directory / "group.sqlite"
+  let scope ← fixture.terms
+  discard <| fixture.openService scope offline
+  let group ← subscribers fixture
+  let .error _ ← (openEvidenceSQLite fixture.sqlite db "closed" 1).toBaseIO
+    | throw (IO.userError "direct launch bypassed subscriber checks")
+  let .error _ ← (subscribers fixture latest "Alice").toBaseIO
+    | throw (IO.userError "reopening transferred subscriber ownership")
+  let .error _ ← (subscribers fixture fourth).toBaseIO
+    | throw (IO.userError "one subscriber joined two executions")
+  let some pending ← group.prepare | throw (IO.userError "missing shared hold")
+  discard <| SQLiteHistory.query fixture.sqlite db "
+    CREATE TRIGGER skip_issue BEFORE UPDATE ON hydra_shared_groups BEGIN SELECT RAISE(IGNORE); END;"
+  let .error _ ← pending.issue.toBaseIO | throw (IO.userError "suppressed issue returned a lease")
+  discard <| SQLiteHistory.query fixture.sqlite db "DROP TRIGGER skip_issue;"
+  fixture.check "withdraw"
+  let authority ← ReservedSQLite.openEvidenceStore fixture.sqlite db "closed" 1
+  let expected : Attempt := ⟨scope.history, latest, ⟨0, 0, 0, "build the shared output"⟩⟩
+  let launches ← IO.mkRef (0 : Nat)
+  let ended ← IO.mkRef (none : Option Ended)
+  let executor : Executor Ended := { offline with
+    inspect := fun _ => ended.get
+    start := fun attempt => do
+      launches.modify (· + 1)
+      expect (attempt == expected && (← authority.held) == #[(latest, 0)]) "wrong shared launch"
+      let path ← fixture.build
+      ended.set (some (attempt, false, path))
+      throw (IO.userError "lost start reply") }
+  -- The first controller obtained the claim but never returned its handle.
+  -- The replacement recovers the current grant and wins against stale issuance.
+  let service ← fixture.openService scope executor
+  let .error (.userError "lost start reply") ← service.advance.toBaseIO
+    | throw (IO.userError "expected a committed build with a lost response")
+  let some (_, _, path) ← ended.get | throw (IO.userError "missing build")
+  let replacement ← fixture.openService scope executor
+  replacement.advance
+  expect ((← pending.issue).isNone && (← group.prepare).isNone &&
+    (← authority.held) == #[(latest, 0)]) "repeated launch or settlement without quiescence"
+  ended.set (some ({expected with key := first}, true, path))
+  expect (!(← replacement.reconcile) && (← authority.held) == #[(latest, 0)])
+    "an older generation settled the current attempt"
+  ended.set (some (expected, true, path))
+  replacement.advance
+  expect ((← launches.get) == 1 && (← authority.held).isEmpty) "did not settle exactly one build"
   fixture.check "first-receipt"
   fixture.check "second-receipt"
   fixture.check "receipts"
@@ -136,32 +207,35 @@ private def Fixture.cancelBuild (fixture : Fixture) : IO Unit := do
     expect (← authority.held).isEmpty "quiescent call kept its slot"
 
 private def Fixture.subscriberStep (fixture : Fixture) (mode : String) : IO Unit := do
-  let group ← subscribers fixture
+  let scope ← fixture.terms
+  let service ← fixture.openService scope offline
+  let send := fun credential change => service.request ⟨scope, credential, change⟩
   let unpaid := [(third, "out")]
   let paid := [(second, "out")]
   if mode == "withdraw" then
-    group.withdraw second "Alice"
-    group.withdraw second "Alice"
-    group.withdraw third "Alice"
-    group.withdraw ⟨third.request, 1⟩ "Bob"
-    expect (!(← group.acknowledge third "other") && (← group.observe) == (unpaid, []))
-      "withdrawal or unknown receipt paid a sibling"
+    let stale := {scope with call := {scope.call with key := first}}
+    expect (!(← send .invalid (.withdraw second)) &&
+      !(← service.request ⟨stale, .left, .withdraw second⟩) &&
+      (← send .left (.withdraw second)) && (← send .left (.withdraw second)) &&
+      !(← send .left (.withdraw third)) && !(← send .right (.withdraw ⟨third.request, 1⟩)) &&
+      !(← send .receiver (.acknowledge third "other" third)) &&
+      !(← send .right (.acknowledge third "out" third)) &&
+      !(← send .receiver (.acknowledge third "out" second)) &&
+      (← service.subscribers) == (unpaid, [])) "withdrawal or unknown receipt paid a sibling"
     return
-  let .terminal (.succeeded raw) ← group.history | throw (IO.userError "lost build evidence")
+  let .terminal (.succeeded raw) ← service.result | throw (IO.userError "lost build evidence")
   let some path := String.fromUTF8? raw | throw (IO.userError "invalid output receipt")
-  expect ((← IO.FS.readFile path) == "shared" && (← group.prepare).isNone) "lost result or relaunched"
-  expect (← group.recoverCompleted fun key dispatch => do
-    expect (key == first && dispatch == ⟨0, 0, 0, "build the shared output"⟩) "wrong recovered grant"
-    return some (.succeeded raw)) "could not replay terminal evidence"
+  expect ((← IO.FS.readFile path) == "shared") "lost result"
+  service.advance
   match mode with
   | "first-receipt" =>
-    expect ((← group.observe) == (unpaid, []) && (← group.acknowledge second "out"))
+    expect ((← service.subscribers) == (unpaid, []) && (← send .receiver (.acknowledge second "out" second)))
       "withdrawal or late acknowledgment lost"
   | "second-receipt" =>
-    expect ((← group.acknowledge second "out") && (← group.observe) == (unpaid, paid) &&
-      (← group.acknowledge third "out")) "receipt replay consumed the sibling"
+    expect ((← send .receiver (.acknowledge second "out" second)) && (← service.subscribers) == (unpaid, paid) &&
+      (← send .receiver (.acknowledge third "out" third))) "receipt replay consumed the sibling"
   | _ =>
-    let (live, receipts) ← group.observe
+    let (live, receipts) ← service.subscribers
     expect (live.isEmpty && receipts.length == 2 && receipts.contains (second, "out") &&
       receipts.contains (third, "out")) "replacement lost independent receipts"
 

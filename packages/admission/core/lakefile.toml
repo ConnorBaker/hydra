@@ -41,6 +41,10 @@ path = "../../registry/api"
 name = "hydra-lib-registry-realization-api"
 path = "../../registry/realization-api"
 
+[[require]]
+name = "hydra-lib-sessions"
+path = "../../protocol/sessions"
+
 [[lean_lib]]
 globs = [ "HydraAdmission.+" ]
 name  = "HydraAdmission"

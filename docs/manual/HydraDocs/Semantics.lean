@@ -1,3 +1,4 @@
+import HydraAdmission.SharedSubscribers
 import HydraAdmissionSQLite.Subscribers
 import HydraRegistry.JobsetRunRegistry.Allocation
 import HydraEvaluationShardLaws.ShardAuthority.Refinement
@@ -997,11 +998,17 @@ Follow the same execution key, assignment zero, worker and descriptor from an em
 For a closed group the launch check passes exactly when the call has never been issued and at least one reason remains. With fixed members and accumulating withdrawals and receipts, an empty check rules out every later issue. Reopening a window or adding a subscriber would invalidate that argument.
 :::
 
-The SQLite subscriber adapter for the direct evidenced pool compares the complete journal at issuance. In `SharedRealization.lean` a replacement withdraws the first subscriber after the tentative claim. The second subscriber preserves one Nix build. Further replacements read the same accepted output and recover both receipts independently. Withdrawing the last subscriber before issuance permits unused cancellation. After issuance the charge survives until the executor supplies completion evidence. Losing a fresh claim reply while demand remains can block progress.
+:::theorem "shared-subscriber-commands" (parent := "standing-policies") (uses := "closed-subscriber-issuance, shared-withdrawal-replay") (lean := "Hydra.Controller.SharedSubscribers.register_iff, Hydra.Controller.SharedSubscribers.withdraw_iff, Hydra.Controller.SharedSubscribers.acknowledge_iff, Hydra.Controller.SharedSubscribers.submit_success_iff, Hydra.Controller.SharedSubscribers.submit_projected, Hydra.Controller.SharedSubscribers.Executor.decision_iff")
+The typed controller checks the history, initial grant call and closed roster. Registration requires an authenticated principal, permission to admit the group and standing permission to cancel unused work. A withdrawal must authenticate the registered owner for that generation. A receipt requires the exact generation and occurrence and independent verification of delivery.
 
-This check assumes one fenced history, exclusive use of the adapter, authenticated principals, verified receipts and a complete roster of compatible one-shot requests. It supplies neither a deployed gateway command nor evidence for stopping active processes.
+Every returned authorization reply has a projected request and response. A positive reply requires successful application of that command for the authenticated principal. The executor decision requires one observation that both establishes quiescence and supports the accepted decision for this attempt.
+:::
 
-:::theorem "shared-work-cancellation" (parent := "standing-policies") (uses := "closed-subscriber-issuance, shared-revocation-and-capacity, shared-withdrawal-replay, shared-gateway-lease-withdrawals, shared-work-recovery, shared-work-recovery-suffixes, shared-work-stop-window, managed-use-drain") (tags := "open-obligation")
+The SQLite adapter for the direct evidenced pool compares the complete subscriber journal at issuance. In `SharedRealization.lean` a replacement withdraws the first subscriber after the tentative claim. Another controller recovers the pending handle for the same held grant. The sibling preserves one Nix build. Losing the start reply leaves its slot charged. An older generation’s completion cannot settle the new attempt. Further replacements recover both receipts independently.
+
+The direct controller assumes one fenced history, exclusive use of the adapter, faithful authentication and evidence providers, and complete compatible one-shot terms. Quiescence must rule out delayed starts. If issuance commits and the executor never observes the call, progress needs independent evidence. The typed controller supplies no public gateway route for these commands.
+
+:::theorem "shared-work-cancellation" (parent := "standing-policies") (uses := "shared-subscriber-commands, shared-revocation-and-capacity, shared-withdrawal-replay, shared-gateway-lease-withdrawals, shared-work-recovery, shared-work-recovery-suffixes, shared-work-stop-window, managed-use-drain") (tags := "open-obligation")
 *Open obligation.* Verify owner authentication, immutable terms, complete sharing and rechecks at the effect. Before revoking because subscribers withdrew, match the exact execution, check permission and establish that no live reason remains. A worker can finish naturally while demand remains. Settlement still requires evidence of quiescence. The {bpref "shared-gateway-lease-withdrawals"}[acquired lease comparison] requires a protected subscriber history and an independent phase observation. A {bpref "exact-prepared-proposal-retirement"}[retired grant proposal] alone cannot establish that all subscriber claims have lapsed. Recovery must preserve grant attribution on late reports, subscriber retry keys, accepted evidence, acknowledgments and all live reasons. An authenticated withdrawal still needs separate evidence of stopped use before ending a {bpref "managed-use-drain"}[consumer hold]. Justify interruption, publication removal, window freshness, continuous retention and eventual delivery separately.
 :::
 

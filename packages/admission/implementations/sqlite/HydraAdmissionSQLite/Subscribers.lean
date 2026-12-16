@@ -61,7 +61,8 @@ private def schema : String := "
 /-- Register a nonempty roster and its exact initial call once. Keys cannot
 move between groups, even after payment. Reopening requires identical terms. -/
 public def openGroupSQLite (sqlite database : System.FilePath) (name : String) (slots : UInt64)
-    (key : Key) (descriptor : String) (entries : List (Member × Submission)) : IO Group := do
+    (key : Key) (descriptor : String) (entries : List (Member × Submission))
+    (history : Option String := none) : IO Group := do
   let call : Submission := ⟨key, 0, ⟨0, none, descriptor⟩⟩
   let some roster := Ledger.register call entries
     | throw (IO.userError "incompatible shared realization terms")
@@ -69,8 +70,11 @@ public def openGroupSQLite (sqlite database : System.FilePath) (name : String) (
   let terms := Hydra.Sql.encodeBlob (toJson (descriptor, roster.members.map fun m =>
     (idOf m.key, m.owner, m.occurrence))).compress.toUTF8
   let database ← SQLiteHistory.absoluteDatabasePath database
+  if let some expected := history then
+    (SQLiteHistory.atIdentity "hydra_reserved_evidenced" expected sqlite database).verify
   let pool ← evidencePool sqlite database name slots true
   let some pin := pool.store.lineage | throw (IO.userError "unbound realization pool")
+  unless history.all (· == pin.identity) do throw (IO.userError "subscriber history mismatch")
   let query := SQLiteHistory.queryPinnedWrite pin sqlite database
   let target := SQLiteHistory.keyCondition key
   let condition := s!"{target} AND terms = X'{terms}'"
@@ -136,22 +140,35 @@ public def observe (group : Group) : IO (List (Key × String) × List (Key × St
 public def history (group : Group) : IO (Evidenced.Observation ByteArray) :=
   group.pool.read group.roster.execution.key
 
-/-- A fresh claim is necessary but insufficient to issue shared work. -/
+/-- A pending handle can only compete for the durable issuance update.
+Several controllers can hold the same handle. -/
 public structure Pending where
   private mk ::
   private group : Group
-  private lease : Lease (Evidenced.Decision ByteArray) (Evidenced.Observation ByteArray)
 
-/-- Prepare a single tentative hold. Recheck the group before issuing it.
-A lost claim reply confers no launch authority on a replacement. -/
-public def prepare (group : Group) : IO (Option Pending) := do
+private def dispatch (group : Group) : GrantRecovery.Dispatch UInt64 UInt64 String :=
   let call := group.roster.execution
-  if (← group.observe).1.isEmpty then return none
+  ⟨call.operation, call.request.claimant, 0, call.request.descriptor⟩
+
+private def claimed (group : Group) : IO Bool := do
+  let key := group.roster.execution.key
+  unless (← group.pool.store.dispatch key) == some group.dispatch do return false
+  let .claimed ← group.pool.launches.read key group.dispatch | return false
+  return true
+
+/-- Reconcile a lost acquisition reply against the exact held dispatch and
+claim. Only the subscriber adapter can use this pool. Its initial claim is
+tentative and never leaves the adapter as an executable lease. -/
+public def prepare (group : Group) : IO (Option Pending) := do
+  let state ← group.read
+  if state.issued || ((state.ledger group.roster).reasons state.receipts).isEmpty then
+    return none
+  let call := group.roster.execution
   match ← group.pool.acquire call.key call.request.descriptor with
-  | .acquired lease =>
-    unless lease.dispatch.assignment == 0 do throw (IO.userError "unexpected shared assignment")
-    return some ⟨group, lease⟩
-  | .full | .alreadyAccounted => return none
+  | .full => return none
+  | .acquired _ | .alreadyAccounted =>
+    if ← group.claimed then return some ⟨group⟩
+    return none
 
 /-- A closed, unpaid reason can disappear but cannot reappear. After the
 last one disappears, a never-issued claim is permanently unusable. This
@@ -162,8 +179,7 @@ public def cancelUnused (group : Group) : IO Bool := do
   if state.issued || !((state.ledger group.roster).reasons state.receipts).isEmpty then
     return false
   let call := group.roster.execution
-  let dispatch : GrantRecovery.Dispatch UInt64 UInt64 String :=
-    ⟨call.operation, call.request.claimant, 0, call.request.descriptor⟩
+  let dispatch := group.dispatch
   if (← group.pool.store.dispatch call.key) == some dispatch then
     -- A crash may have separated the grant from its claim.
     discard <| group.pool.launches.claim call.key dispatch
@@ -216,13 +232,12 @@ settle the call. The executor may complete its lease only on quiescence. -/
 public def Pending.issue (pending : Pending) :
     IO (Option (Lease (Evidenced.Decision ByteArray) (Evidenced.Observation ByteArray))) := do
   let group := pending.group
-  let lease := pending.lease
-  unless (← group.pool.store.dispatch lease.key) == some lease.dispatch do return none
+  unless ← group.claimed do return none
   let issued ← group.edit fun state =>
     if mayIssue (state.ledger group.roster) state.receipts state.issued then
       ({state with issued := true}, true)
     else (state, false)
-  if issued then return some lease
+  if issued then return some ⟨group.pool, group.roster.execution.key, group.dispatch⟩
   discard <| group.cancelUnused
   return none
 
