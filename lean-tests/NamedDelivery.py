@@ -51,6 +51,49 @@ one, first = publish("first", 1)
 two, second = publish("second", 2)
 shared, = first["closure"].keys() & second["closure"].keys()
 assert set(first["closure"]) == {one, shared} and set(second["closure"]) == {two, shared}
+
+# The two scheduled orders use separate named labels on a single pre-staged
+# store. Release both members after the handoff, then retry in a new process.
+site = f"local?root={root}/family-store"
+pins = root / "family-pins"
+invoke(nix, "copy", "--from", source, "--to", site, one, two)
+
+
+def scheduled(phase, location=site, **kwargs):
+    return client(location, "family-pins", "family-" + phase, first["reference"],
+                  second["reference"], data=json.dumps([first, second]), **kwargs)
+
+
+scheduled("issue")
+scheduled("wrong", failure="unexpected scheduled receiving reference")
+confirmation = next(pins.glob("*.delivery.json"))
+original = confirmation.read_bytes()
+prepared = json.loads(original)
+prepared["report"] = None
+confirmation.write_text(json.dumps(prepared, separators=(",", ":"), sort_keys=True))
+scheduled("retain", failure="missing matching receiver confirmation")
+assert not (pins / "scheduled-pair.json").exists()
+confirmation.write_bytes(original)
+scheduled("retain")
+invoke(store, "--store", site, "--gc")
+invoke(store, "--store", site, "--verify-path", one, two, shared)
+scheduled("crossed", source, failure="retention binding conflicts with the configured registry")
+# A copied ACK pair can be made internally consistent with a different
+# occurrence. The existing family must still require the original entries.
+originals = {p: p.read_bytes() for p in pins.glob("*.ack.publication")}
+assert len(originals) == 2
+for path, original in originals.items():
+    copied = json.loads(original)
+    copied["request"]["selection"]["trigger"] = "copied"
+    path.write_text(json.dumps(copied))
+scheduled("forged")
+for path, original in originals.items():
+    path.write_bytes(original)
+scheduled("replay")
+invoke(store, "--store", site, "--gc")
+assert set(invoke(store, "--store", site, "--check-validity", "--print-invalid",
+                  one, two, shared).splitlines()) == {one, two, shared}
+
 key = root / "test-key"
 key.write_text(invoke(nix, "key", "generate-secret", "--key-name", "fixture-1"))
 public = invoke(nix, "key", "convert-secret-to-public", data=key.read_text())

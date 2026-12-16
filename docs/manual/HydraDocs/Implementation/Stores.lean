@@ -18,6 +18,7 @@ import HydraDelivery.NamedDelivery.Issuance
 import HydraDelivery.NamedDelivery.Issue
 import HydraDeliveryLaws.NamedDelivery.Issue.Delivery
 import HydraDeliveryLaws.NamedDelivery.Publication
+import HydraDeliveryLaws.NamedDelivery.Publication.Subscriber
 import HydraDeliverySQLite.NamedDelivery.Registration
 import HydraQueueSQLite.DurableQueue.Selection
 import HydraRegistrySQLite.JobsetRunRegistry
@@ -809,7 +810,7 @@ The caller must still identify the physical destination and establish the curren
 :::theorem "retained-family-capture" (parent := "retained-publication-implementation") (uses := "retained-selection-transfer, nix-store-replay, artifact-publication") (lean := "Hydra.Store.Retention.FamilyMember, Hydra.Store.Retention.FamilyMember.colocated, Hydra.Store.Retention.FamilySource, Hydra.Store.Retention.Registry.retainFamily, Hydra.Store.PublicationRefinement.Joint.FamilyCheck, Hydra.Store.PublicationRefinement.Joint.retainFamily_read, Hydra.Store.PublicationRefinement.Joint.retainFamily_direct")
 For an ordered, nonempty list of singleton outputs, supply each receiving registry, handle and expected artifact. The registries may have different destination labels. They must agree on the directory, Nix tools, store selector and logical store directory. One directory lock covers inspection, joint capture and installation of independent roots under a separate key.
 
-Installation or repair calls the selection check on the exact member handles in order. It requires live registrations and compatible closures. The family records the ordered canonical references separately from ordinary attachments. A retry can instead use the same family binding if all its own roots remain registered. This path verifies the joint closure again and can succeed after all members retire. Ordinary preparation cannot take over the key and ordinary resume cannot repair a family.
+Installation or repair calls the selection check on the exact member handles in order. It requires live registrations and compatible closures. The family records the ordered canonical references and any supplied attachment. Legacy ordinary bindings omit the family field. An explicit null or malformed list fails the binding check. A retry can instead use the same family binding if all its own roots remain registered. This path verifies the joint closure again and can succeed after all members retire. Ordinary preparation cannot take over the key and ordinary resume cannot repair a family.
 
 Both paths return the requested roots in order and supply a verified read at the family registry. Authenticate the name order and its complete coverage, match the artifacts to that order, and interpret verification and the final query at one observation. Direct publication there holds iff one allowed realization supplies all the outputs together.
 
@@ -817,6 +818,16 @@ Deploy cooperating writers that understand family records. Preserve their bindin
 :::
 
 In `StoreRetention.lean` two outputs share one dependency and neither reaches the other. Retiring one prevents a new family even while the existing family protects both paths. After both retire and Nix collects garbage, the existing family verifies again. Removing one family link while another pin keeps its target live prevents recovery. Changing the supplied order, directory or handle also prevents reuse.
+
+:::theorem "scheduled-retained-family" (parent := "retained-publication-implementation") (uses := "retained-family-capture, scheduled-shared-publication, named-publication-index-read, named-receiver-observe, named-sender-publication, named-publication-at-capture") (lean := "Hydra.Store.NamedReceipt.Receiver.FamilySelection, Hydra.Store.NamedReceipt.Receiver.FamilyRow, Hydra.Store.NamedReceipt.Receiver.FamilySelection.matchesRow, Hydra.Store.NamedReceipt.Receiver.retainScheduled, Hydra.Store.NamedReceipt.Receiver.ScheduledMember, Hydra.Store.NamedReceipt.Receiver.retainScheduled_read, Hydra.Store.NamedReceipt.Receiver.retainScheduled_direct")
+For the {bpref "scheduled-shared-publication"}[scheduled selection], provision one complete ordered list of distinct output names, invocation, job, launch document, derivation, history, scope and receiver. Give each row its authorized order, successful dispatch query, protected sender path and local receiving registry. The adapter checks the {bpref "named-sender-publication"}[first acknowledgment] and issuance under the sender lock. Under each order lock it requires a prior receiver confirmation of the same reference. A prepared record cannot supply it.
+
+These locks end before the {bpref "retained-family-capture"}[joint verification]. Keep the confirmed histories immutable and free of file aliases across this gap. A sibling may retire between reads. Installation and repair must find every member still protected under the common registry lock. The binding fixes the ordered publication entries alongside the source handles. After member retirement a retry requires the same histories and fresh verification of every independent family root.
+
+Supply the original worker reads behind the loaded events to recover the successful dispatches. Align the captured artifacts with the complete authorized order and interpret the capture at one observation of the intended physical store. Direct publication there holds exactly when one allowed realization supplies all those artifacts. This local retention operation can install roots. It leaves the wire observation unchanged. A deployment must authenticate the inputs, select this operation and protect subsequent uses.
+:::
+
+The named delivery fixture runs the sender and local receiver with fixture dispatches and pre-staged Nix paths. It rejects a crossed authorization, a prepared receiver record and reversed rows. After both members retire and collection runs, another process recovers the family. A different store containing the same paths and an internally consistent copy of the sender records for another trigger both fail to recover it.
 
 :::theorem "retained-reference-change" (parent := "retained-publication-implementation") (uses := "retained-selection-transfer") (lean := "Hydra.Store.PublicationRefinement.Joint.changed_reference")
 If a dependency row in the first recursive query adds or omits a direct reference relative to the expected table, capture from that same initial state cannot succeed. This comparison also applies outside the selected roots.

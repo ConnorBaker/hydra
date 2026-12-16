@@ -321,6 +321,16 @@ private def family (nix nixStore directory : System.FilePath) (registry : Regist
   require (right.table[b.root.path]?.map (·.references) == some #[leaf] &&
     left.table[b.root.path]?.isNone && right.table[a.root.path]?.isNone)
     "the two outputs should protect independent roots"
+  -- Legacy ordinary bindings omit the discriminator. No explicit family
+  -- marker, even null, may silently decode as an ordinary registration.
+  let path := pins directory / "family-left.json"
+  let raw ← IO.FS.readFile path
+  let binding ← IO.ofExcept (Lean.Json.parse raw)
+  require (binding.getObjVal? "family").toOption.isNone "unexpected ordinary family marker"
+  for invalid in [Lean.Json.null, .str "invalid", .arr #[], .arr #[.null], .arr #[.str "invalid"]] do
+    IO.FS.writeFile path (binding.setObjVal! "family" invalid).compress
+    rejects (a.registry.lookupReference a.handle.key) "malformed family marker was accepted"
+  IO.FS.writeFile path raw
   let members := #[a, b]
   let key := "both"
   require (← registry.retainFamily key #[] "empty").isNone "an empty family was retained"
