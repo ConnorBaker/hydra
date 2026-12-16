@@ -1,4 +1,4 @@
-import HydraWeb.Jobsets.NativeWorker
+import HydraWeb.Jobsets.Remote
 
 open Hydra.Agent.Control (Command DispatchHandle Evidence Reply)
 open Hydra.Completion
@@ -74,6 +74,37 @@ private def checkOutputs (sqlite : System.FilePath) : IO Unit := IO.FS.withTempD
   require (← pool.observe key valid "out").2.isSome "lost the matching path"
   require (← pool.observe key duplicate "out").2.isNone "ambiguous report inherited a path"
 
+-- A terminal failure can settle a worker step without issuing a publication.
+private def failedPublication (sqlite : System.FilePath) (planned : Bool) : IO Unit :=
+    IO.FS.withTempDir fun root => do
+  let db := root / "ledger"
+  let configured := { worker with
+      profiles := #[]
+      dynamicScope := some ⟨"key", "local", "local", #["linux"]⟩
+      publication := some ⟨"local", "receiver", "local", root / "roots", 81⟩ }
+  discard <| Hydra.Controller.SQLiteJobsetRunRegistry.openRegistry sqlite db
+  discard <| Hydra.Controller.SQLiteRealizationRegistration.openRegistration sqlite db 0 255
+  discard <| Hydra.Completion.SQLite.openGuardedStore sqlite db
+  let pool ← NativeWorker.openSQLite sqlite db "evidence" 1 configured tools
+    (if planned then .planned else .direct)
+  let authority ← ReservedSQLite.openEvidenceStore sqlite db "evidence" 1
+  let offer ← IO.ofExcept (pool.offer job "out")
+  let call := offer.firstCall key
+  authority.reserve key
+  let .grant (.recorded (.granted 0)) ← authority.grant key call.operation call.request
+    | throw (IO.userError "the worker fixture could not record its grant")
+  let .committed ← authority.resolve key 0 0 .failed | throw (IO.userError "the worker fixture could not record failure")
+  unless ← authority.release key 0 do throw (IO.userError "the failed hold was still charged")
+  let config : RemoteConfig := { evaluator := none, registry := .sqlite db (some sqlite)
+                                 realizationWorker := some configured, plannedRealization := planned }
+  config.advanceWorker pool key job "out"
+  let (.terminal .failed, none, none) ← pool.observePublication key job "out"
+    | throw (IO.userError "published failed result")
+  let count ← IO.Process.run {
+    cmd := sqlite.toString
+    args := #[db.toString, "SELECT count(*) FROM hydra_native_publications;"] }
+  require (count.trimAscii.toString == "0") "a failed job acquired a publication link"
+
 private def exercise (sqlite database : System.FilePath) : IO Unit := do
   let authority ← ReservedSQLite.openStore sqlite database "native-recovery" 2
   let commands ← IO.mkRef (#[] : Array Command)
@@ -116,5 +147,6 @@ private def exercise (sqlite database : System.FilePath) : IO Unit := do
   IO.println "Native web reconciliation ignored a superseded result and settled only its exact old hold."
 
 def main : List String → IO Unit
-  | [sqlite, database] => checkLegacyBinding *> checkOutputs sqlite *> exercise sqlite database
+  | [sqlite, database] => checkLegacyBinding *> checkOutputs sqlite *>
+    failedPublication sqlite true *> failedPublication sqlite false *> exercise sqlite database
   | _ => throw (IO.userError "expected SQLITE DATABASE")
