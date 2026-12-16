@@ -182,7 +182,7 @@ For one evidence record with that interpretation, the selected path is admissibl
 :::
 
 :::proof "nix-generated-invocation"
-Trace the producer call and both subsequent zero-status commands in order. Decode the target query, replay the one-step chain and inspect the single nested report. In `nixos-tests/IetsReports.lean`, changing just the nested producer output from `out` to `dev` leaves all paths intact and fails the check. Repeating the same terminal report also fails.
+Trace the producer call and both subsequent zero-status commands in order. Decode the target query, replay the one-step chain and inspect the single nested report. The packaged Iets checker in `nixos-tests/IetsReports.lean` calls this adapter. Production workers do not invoke this generated step. Changing just the nested producer output from `out` to `dev` leaves all paths intact and fails the check. Repeating the same terminal report also fails.
 :::
 
 :::theorem "nix-realization-refinement" (parent := "nix-realization-backend") (uses := "nix-generated-invocation, nix-generated-build-identity, realization-witness, nix-realization-acceptance, nix-coordinated-demand, nix-exact-publication-selection") (tags := "open-obligation")
