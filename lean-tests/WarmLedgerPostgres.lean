@@ -2,11 +2,13 @@ import HydraSql.Batch
 import HydraElasticityPostgres.Managed
 import HydraElasticityPostgres.WarmPool
 import HydraCompletionApi.ResourceReservation.Json
+import HydraWorkerFilesystem.ExecutionBoundary
 
 open Hydra.Completion
 open Hydra.Controller.WarmPool
 open Hydra.Sql.Postgres (Transaction transactionOn)
 open Hydra.Agent (WorkerInstance)
+open Hydra.Agent.ExecutionBoundary (Binding Boundary)
 
 private abbrev Pool := ResourceReservation.Store
 
@@ -262,6 +264,9 @@ def managedSeed (tx generic : Transaction) (file : System.FilePath) : IO Unit :=
   let a ← IO.ofExcept (WorkerInstance.parse "actor-A")
   let b ← IO.ofExcept (WorkerInstance.parse "actor-B")
   let pool ← Managed.reopen tx c 19
+  let boundary ← Boundary.openNew (file.withExtension "boundary")
+  boundary.pinLedger pool.store.lineage
+  let occurrence := boundary.identity ⟨key, d⟩
   let some journal := pool.journal.managed | throw (IO.userError "missing managed journal")
   let pause ← IO.mkRef false
   let writer := pauseWriter tx pause
@@ -288,7 +293,8 @@ def managedSeed (tx generic : Transaction) (file : System.FilePath) : IO Unit :=
   pause.set false
   check ((← IO.ofExcept stale) == .refused && (← pool.journal.read key d) == .unrecorded)
     "stale executor consumed permission"
-  -- Claim first. A waiting replacement cannot transfer that permission.
+  -- Claim first. A waiting replacement cannot change the gate while
+  -- the original launch could still enter without a retained receipt.
   let lose : Transaction := fun sql ro => do
     let result ← writer sql ro
     if result == Hydra.Sql.encodeBlob b.text.toUTF8 then throw (IO.userError "lost actor-B insertion reply")
@@ -301,46 +307,105 @@ def managedSeed (tx generic : Transaction) (file : System.FilePath) : IO Unit :=
   let replaced ← (other.reopen 19 a).toBaseIO
   let .error lost ← IO.wait taking | throw (IO.userError "claim reply reached caller")
   check (lost.toString.contains "lost actor-B insertion reply") "wrong insertion result"
-  IO.ofExcept replaced
+  let .error blocked := replaced | throw (IO.userError "changed gate over an uncertain claim")
+  check (blocked.toString.contains "unconfirmed warm gate activation") "unexpected rebind refusal"
+  demand other true (some b) 1
   check ((← claim a) == .alreadyClaimed) "gave replacement a second launch"
   check ((← claim b) == .alreadyClaimed) "gave original worker a second launch"
-  demand other true (some a) 1
+  other.reopen 19 b
+  demand other true (some b) 1
   transactionGuard (pool.store.release key 0)
   transactionGuard (tx "UPDATE hydra_resource_reserved.slot_grants SET held = false" false)
   check (!(← other.closeIdle 19 1)) "closed on a claimed zero-unit grant"
+  -- Recreate a gate from an earlier implementation that had already
+  -- replaced B without collecting the retained closure first.
+  let old ← IO.ofExcept (WorkerInstance.parse "legacy-current")
+  discard <| tx s!"UPDATE hydra_resource_reserved.warm_workers
+    SET instance = decode('{Hydra.Sql.encodeBlob old.text.toUTF8}', 'hex') WHERE claimant = 19" false
+  other.reopen 19 old
+  reject (other.reopen 19 a) "checked only the current UID instead of older retained claims"
+  demand other true (some old) 1
 
 def managedRecover (tx : Transaction) (file : System.FilePath) : IO Unit := do
   let c := config (← IO.FS.readFile file)
   let pool ← Managed.reopen tx c 19
   let some journal := pool.journal.managed | throw (IO.userError "missing journal")
   let ledger ← Managed.openLedger tx c
+  let scope ← Boundary.reopen (file.withExtension "boundary")
+  let some lineage := pool.store.lineage | throw (IO.userError "missing managed lineage")
+  scope.requireLedger (some (lineage.domain, lineage.identity))
   let a ← IO.ofExcept (WorkerInstance.parse "actor-A")
-  let d ← assignment
-  demand ledger true (some a) 1
   let b ← IO.ofExcept (WorkerInstance.parse "actor-B")
-  check ((← pool.readInstance key d occurrence) == some b) "claimant lifetime changed on replacement"
-  check (← pool.readInstance key d ⟨"boundary", "2"⟩).isNone "crossed occurrence"
+  let older ← IO.ofExcept (WorkerInstance.parse "legacy-current")
+  let d ← assignment
+  let binding : Binding := ⟨key, d⟩
+  let original := scope.identity binding
+  demand ledger true (some older) 1
+  check ((← pool.readInstance key d original) == some b) "claimant lifetime changed on replacement"
+  check (← pool.readInstance key d {original with occurrence := "different"}).isNone "crossed occurrence"
   let some retained ← journal.read key d | throw (IO.userError "lost permission")
-  check (retained.identity == occurrence && retained.quiescence.isNone) "lost execution identity"
+  check (retained.identity == original && retained.quiescence.isNone) "lost execution identity"
   let successor := {d with operation := 2, assignment := 1}
   discard <| pool.store.grant key 2 ⟨19, some 0, d.descriptor⟩
   check ((← pool.journal.retire key successor) == .unused) "lost unused tombstone"
-  check ((← pool.claimAt (route c) a key successor ⟨"boundary", "2"⟩) == .refused)
+  check ((← pool.claimAt (route c) a key successor (scope.identity ⟨key, successor⟩)) == .refused)
     "claimed after unused retirement"
   check (← pool.store.release key 1) "unused release failed"
   check ((← pool.journal.retire key d) == .claimed) "lost prior claim at retirement"
   transactionGuard (pool.store.release key 0)
-  check (!(← journal.recordQuiet key d ⟨⟨"boundary", "2"⟩, "drain"⟩)) "wrong drain accepted"
+  reject (ledger.reopen 19 a) "retirement without quiescence changed the gate"
   check (!(← ledger.closeIdle 19 2)) "closed on superseded charge"
-  check (← journal.recordQuiet key d ⟨occurrence, "drain"⟩) "missing exact drain"
+
+  let some prevented ← scope.retire binding | throw (IO.userError "missing local launch prevention")
+  check (← journal.recordQuiet key d prevented) "missing exact prevention evidence"
+  ledger.reopen 19 a
+  demand ledger true (some a) 2
+  let delayed : Option Unit ← scope.run binding (throw (IO.userError "delayed original executor entered"))
+  check delayed.isNone "prevention allowed delayed entry"
   check (← pool.store.release key 0) "claimed settlement failed"
   check (!(← pool.store.release key 0)) "released twice"
-  check (← ledger.closeIdle 19 2) "drained fleet remained charged"
-  ledger.reopen 19 a
+
   let fresh : Key := ⟨42, 0⟩
+  let freshBinding : Binding := ⟨fresh, d⟩
+  let freshIdentity := scope.identity freshBinding
   pool.store.reserve fresh
   discard <| pool.store.grant fresh 1 ⟨19, none, d.descriptor⟩
-  check ((← pool.claimAt (route c) a fresh d ⟨"boundary", "3"⟩) == .acquired) "fresh claim refused"
+  check ((← pool.claimAt (route c) b fresh d freshIdentity) == .refused)
+    "obsolete UID acquired a fresh claim after replacement"
+  check ((← pool.claimAt (route c) a fresh d freshIdentity) == .acquired) "fresh claim refused"
+  check ((← pool.readInstance fresh d freshIdentity) == some a) "wrong lifetime on fresh claim"
+  let sibling : Key := ⟨44, 0⟩
+  let siblingBinding : Binding := ⟨sibling, d⟩
+  let siblingIdentity := scope.identity siblingBinding
+  pool.store.reserve sibling
+  discard <| pool.store.grant sibling 1 ⟨19, none, d.descriptor⟩
+  check ((← pool.claimAt (route c) a sibling d siblingIdentity) == .acquired) "sibling claim refused"
+  check ((← pool.readInstance sibling d siblingIdentity) == some a) "sibling uses a different UID"
+  let some siblingQuiet ← scope.retire siblingBinding | throw (IO.userError "missing sibling prevention")
+  check ((← pool.journal.retire sibling d) == .claimed && (← journal.recordQuiet sibling d siblingQuiet))
+    "missing exact sibling closure"
+  check (← pool.store.release sibling 0) "failed to release sibling hold"
+  let entered ← IO.Promise.new (α := Unit)
+  let release ← IO.Promise.new (α := Unit)
+  let joined ← IO.asTask (prio := .dedicated) <| scope.run freshBinding do
+    entered.resolve ()
+    IO.wait release.result!
+  try
+    IO.wait entered.result!
+    check ((← pool.journal.retire fresh d) == .claimed) "lost fresh claim before join"
+    check (← scope.retire freshBinding).isNone "unfinished execution supplied quiescence"
+    check (!(← journal.recordQuiet fresh d siblingQuiet)) "recorded another occurrence as this UID's closure"
+    reject (ledger.reopen 19 b) "changed gate while old executor still ran"
+  finally
+    release.resolve ()
+  let some () ← IO.ofExcept (← IO.wait joined)
+    | throw (IO.userError "missing joined local action")
+  let some closed ← scope.retire freshBinding | throw (IO.userError "missing local join evidence")
+  check (← journal.recordQuiet fresh d closed) "failed to retain exact joined evidence"
+  ledger.reopen 19 b
+  demand ledger true (some b) 4
+  check (← pool.store.release fresh 0) "failed to release after rebind"
+  check (← ledger.closeIdle 19 4) "drained fleet remained charged"
   discard <| tx "DELETE FROM hydra_resource_reserved.warm_workers WHERE claimant = 20" false
   reject (pool.store.reserve ⟨43, 0⟩) "live handle accepted incomplete fleet"
   reject (Managed.provision tx (config "")) "repaired incomplete fleet"

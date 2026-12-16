@@ -50,9 +50,21 @@ public def provision (tx : Transaction) (c : Config) : IO Config := do
   let id ← configure tx (bytes (poolBinding c.pool limits .managedWarm)) (some ddl)
   return {c with history := id}
 
-/-- Acquire scaler ownership of this specific managed fleet. -/
+-- Compare all retained foreign occurrences, including older instances
+-- behind the current gate. The enclosing activation takes the fleet lock.
+private def activationGuard (claimant : UInt64) (worker : WorkerInstance) : String :=
+  let instanceId := bytes worker.text
+  s!" AND (instance = {instanceId} OR NOT EXISTS (
+    SELECT 1 FROM hydra_resource_reserved.recoverable_grants g
+    JOIN hydra_resource_reserved.launches l USING (request_id, generation, assignment)
+    WHERE g.claimant = {claimant} AND l.instance IS NOT NULL AND l.instance <> {instanceId}
+      AND (l.state <> 'retired-claimed' OR l.quiet_evidence IS NULL)))"
+
+/-- Acquire scaler ownership of this specific managed fleet. A gate change
+waits for exact closure of every foreign retained claim. Reasserting the
+current instance proceeds. The hold can remain until separate settlement. -/
 public def openLedger (tx : Transaction) (c : Config) : IO Ledger := do
-  enroll tx c (← bind c .managedWarm)
+  enroll tx c (← bind c .managedWarm) activationGuard
 
 private abbrev Contract := GrantRecovery.Dispatch UInt64 UInt64 String
 
