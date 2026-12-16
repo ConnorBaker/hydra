@@ -131,11 +131,14 @@ theorem Copies.history (h : Copies host link token start pages last) :
   | read r prior _ ran decoded codec _ ih =>
     obtain ⟨_, _, registered, allocated⟩ := host.installed
     obtain ⟨req, _, invoked, ok⟩ := ran
-    obtain ⟨_, _, _, _, _, _, ack, encoded, data, created, single, parsed, copied, rendered, output⟩ :=
+    obtain ⟨_, _, _, _, _, _, _, ack, encoded, data, created, single, parsed, copied, rendered, _, _, output⟩ :=
       read_receipt registered invoked ok
     rw [allocated] at created
     cases created
-    cases same_position single parsed req
+    have pos := decodeRead_position parsed
+    simp only [Array.mk.injEq, List.cons.injEq, and_true] at single
+    rw [← single] at pos
+    cases req.symm.trans pos
     have looked := commit_ok copied.2.1
     obtain ⟨_, _, _, _, _, same, _⟩ := lookup_ok looked
     rw [same] at rendered

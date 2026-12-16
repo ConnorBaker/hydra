@@ -696,6 +696,46 @@ private def checkSingleRequest (address : SocketAddressV4) (deadline : Nat) (beg
   expect (status.code == .invalidArgument && status.message.contains "one complete unary message")
     "a two-message upload request reached the unary handler"
 
+-- An older caller sends UploadPosition. A budgeted caller adds field 3
+-- at each cursor and still enforces its own decoder ceiling.
+open Hydra.Scheduler.Grpc in
+private def checkReadBudget (rpc : Rpc) (address : SocketAddressV4) (deadline : Nat)
+    (token : String) (snapshot : Snapshot) (page : UploadOutputPage) (row : ByteArray) : IO Unit := do
+  let hinted := fun (offset budget : Nat) =>
+    hydra_scheduler_v1.UploadRead.encode ⟨token, toString offset, toString budget⟩
+  let original := UploadPosition.encode ⟨token, "0"⟩
+  let plain := hydra_scheduler_v1.UploadRead.encode ⟨token, "0", ""⟩
+  expect (plain == original) "omitting the Read hint changed the request"
+  for field in ["", "0", "01", "-1", "1.0", toString (Hydra.Scheduler.Envelope.nativeMaxBytes + 1),
+      "99999999999999999999"] do
+    refused rpc "Read" (Proto.Wire.encodeString original 3 field) .invalidArgument
+  refused rpc "Read" (Proto.Wire.encodeString (hinted 0 10) 3 "20") .invalidArgument
+  refused rpc "Read" (Proto.Wire.encodeVarint (Proto.Wire.encodeKey original 3 .varint) 1) .invalidArgument
+  let first := UploadOutputPage.encode ⟨page.range, row⟩
+  refused rpc "Read" (hinted 0 (first.size - 1)) .resourceExhausted
+  let exact ← call rpc "Read" (hinted 0 first.size) (fun bytes => .ok bytes)
+  expect (exact == first) "Read refused the exact one-row envelope"
+  let high ← call rpc "Read" (hinted 0 Hydra.Scheduler.Envelope.nativeMaxBytes) (fun bytes => .ok bytes)
+  expect (high == page.encode) "Read hint enlarged the server budget"
+  let endRange := UploadAck.encode ⟨token, snapshot.id, "8", "8"⟩
+  let last := UploadOutputPage.encode ⟨endRange, ByteArray.empty⟩
+  refused rpc "Read" (hinted 8 (last.size - 1)) .resourceExhausted
+  let endPage ← call rpc "Read" (hinted 8 last.size) (fun bytes => .ok bytes)
+  expect (endPage == last) "wrong exact-end reply"
+  let limit := page.encode.size - 1
+  let limits ← IO.ofExcept (Hydra.Scheduler.Envelope.Limits.checked 1024 limit)
+  let offsets ← IO.mkRef (#[] : Array String)
+  let peer : Upload.Read.Call := fun method bytes => do
+    let wire ← IO.ofExcept (hydra_scheduler_v1.UploadRead.decode bytes)
+    expect (method == "Read" && wire.upload_id == token && wire.reply_bytes == toString limit &&
+      bytes == wire.encode) "wrong request for bounded Read"
+    offsets.modify (·.push wire.position)
+    unaryPayloadBefore "127.0.0.1" address deadline limits Upload.service method bytes
+  let .ok result ← Upload.Read.readPlan (Upload.Client.withReadBudget limits peer) token snapshot 8
+    | throw (IO.userError "failed to reconstruct the retained plan under the smaller caller budget")
+  expect ((← offsets.get) == #["0", "4"] && result == (← IO.ofExcept snapshot.plan))
+    "bounded Reads did not advance by the returned rows"
+
 private def check (lost : IO.Ref (Option ByteArray)) (other address : SocketAddressV4)
     (calls : IO.Ref Nat) : IO Unit := do
   let snapshot := fixtureSnapshot
@@ -753,7 +793,7 @@ private def check (lost : IO.Ref (Option ByteArray)) (other address : SocketAddr
   let page ← call rpc "Read" (close "0").encode UploadOutputPage.decode
   let head ← IO.ofExcept (Hydra.Scheduler.Grpc.decodeSelectionBatch snapshot page.selected)
   expect (head.size == 5) "first result page did not use its independent reply bound"
-  -- A Read carries no client reply limit. Even if the first row fits,
+  -- A legacy Read carries no client reply limit. Even if the first row fits,
   -- the listener still sends its own five-row batch on the same cursor.
   let size := page.encode.size
   let some row := (Hydra.Scheduler.Grpc.Upload.Delivery.encodeRows ⟨snapshot.id, head⟩)[0]?
@@ -768,6 +808,8 @@ private def check (lost : IO.Ref (Option ByteArray)) (other address : SocketAddr
   expect (cause == "decompressed message too large") s!"unexpected Read refusal {cause}"
   let .ok same ← readAt size | throw (IO.userError "client refused its exact Read budget")
   expect (same == page.encode && (← calls.get) == 1) "retry changed the batch or reran the solver"
+  checkReadBudget rpc address deadline token snapshot page row
+  expect ((← calls.get) == 1) "Read budgets changed the retained solve"
   let page ← call rpc "Read" (close (toString head.size)).encode UploadOutputPage.decode
   let tail ← IO.ofExcept (Hydra.Scheduler.Grpc.decodeSelectionBatch snapshot page.selected)
   let reference ← IO.ofExcept (snapshot.plan)
@@ -794,7 +836,10 @@ private def check (lost : IO.Ref (Option ByteArray)) (other address : SocketAddr
   discard <| call rpc "Release" (UploadId.encode ⟨reopened.upload_id⟩) UploadAck.decode
 
   let deadline := (← IO.monoMsNow) + 20000
-  let plan ← match ← Hydra.Scheduler.Grpc.Upload.planBefore "127.0.0.1" address deadline snapshot with
+  let limits ← IO.ofExcept (Hydra.Scheduler.Envelope.Limits.checked
+    Hydra.Scheduler.Grpc.maxRequestBytes (size - 1))
+  let plan ← match ← Hydra.Scheduler.Grpc.Upload.planWithReadBudgetBefore
+      "127.0.0.1" address deadline snapshot limits with
     | .ok plan => pure plan
     | .error cause => throw (IO.userError s!"owned placement upload: {cause.message}")
   expect (decide (plan = reference) && (← calls.get) == 2)

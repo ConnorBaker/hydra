@@ -156,6 +156,12 @@ def finishRefusal (snapshot : Snapshot) : String :=
   | .error message => message
   | .ok () => "placement upload Finish exceeds the request limit"
 
+/-- Extend just the Read request. The underlying unary call still enforces
+both message bounds even when the peer ignores the hint. -/
+def withReadBudget (limits : Limits) (call : Read.Call) : Read.Call := fun method bytes =>
+  if method = "Read" then call method (Proto.Wire.encodeString bytes 3 (toString limits.replyBytes))
+  else call method bytes
+
 end Client
 
 /-- Submit a logical snapshot in bounded contiguous request pages. Reject a
@@ -170,6 +176,16 @@ def planBefore (host : String) (address : Std.Net.SocketAddressV4) (deadline : N
   else
     Client.run (fun untilMs => Grpc.unaryPayloadBefore host address untilMs limits service)
       deadline snapshot limits
+
+/-- Ask the server to pack Read pages within the local response ceiling.
+The hint itself counts against the request ceiling. No call is retried. -/
+def planWithReadBudgetBefore (host : String) (address : Std.Net.SocketAddressV4) (deadline : Nat)
+    (snapshot : Snapshot) (limits : Limits := .default) : IO (Except PlanError Snapshot.Plan) :=
+  if Client.finishBytes snapshot.requests.size > limits.requestBytes then
+    pure (.error (.invalidRequest (Client.finishRefusal snapshot)))
+  else
+    Client.run (fun untilMs => Client.withReadBudget limits
+      (Grpc.unaryPayloadBefore host address untilMs limits service)) deadline snapshot limits
 
 /-- Opt in to a single Finish retry on transport failure. The caller must
 route all connections to one registration with the original upload still

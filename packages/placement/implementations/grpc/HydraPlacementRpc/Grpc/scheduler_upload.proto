@@ -10,7 +10,7 @@ service SnapshotUpload {
   rpc Begin(UploadHeader) returns (UploadAck);
   rpc Append(UploadInputPage) returns (UploadAck);
   rpc Finish(UploadPosition) returns (UploadAck);
-  rpc Read(UploadPosition) returns (UploadOutputPage);
+  rpc Read(UploadRead) returns (UploadOutputPage);
   rpc Release(UploadId) returns (UploadAck);
 }
 
@@ -34,8 +34,18 @@ message UploadInputPage {
 
 message UploadPosition {
   string upload_id = 1;
-  // At Finish, the exact final request extent. At Read, a selection offset.
+  // Exact final request extent at Finish.
   string position = 2;
+}
+
+// Fields 1 and 2 retain the original UploadPosition encoding.
+message UploadRead {
+  string upload_id = 1;
+  string position = 2;
+  // Optional positive canonical decimal bound on the encoded UploadOutputPage.
+  // The hint must fit the native message ceiling.
+  // Omit to use the server limit. Older peers may ignore this field.
+  string reply_bytes = 3;
 }
 
 // All counts and offsets use canonical unsigned decimal notation.

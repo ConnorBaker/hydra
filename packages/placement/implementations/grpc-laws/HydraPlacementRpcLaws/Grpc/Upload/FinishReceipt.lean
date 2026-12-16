@@ -140,7 +140,7 @@ private theorem position_routes
       some (.clientStream (oneRequest (handleMethod limits #[text, text] UploadPosition.decode
         (fun request _ => finish state request) UploadAck.encode))) ∧
     findHandler server "/hydra.scheduler.v1.SnapshotUpload/Read" =
-      some (.clientStream (oneRequest (handleMethod limits #[text, text] UploadPosition.decode
+      some (.clientStream (oneRequest (handleMethod limits #[text, text, text] Server.decodeRead
         (fun request _ => read state limits request) UploadOutputPage.encode))) := by
   unfold register at registered
   dsimp only at registered
@@ -188,12 +188,12 @@ theorem finish_incomplete {input : ByteArray} {stamp bytes next : Nat} {pages : 
 
 /-- Even a complete cursor in the receiving phase supplies no rows.
 A Read needs an outcome published by Finish. -/
-theorem read_receiving {input : ByteArray} {stamp bytes next offset : Nat} {pages : Array Page}
+theorem read_receiving {hint : Option Nat} {input : ByteArray} {stamp bytes next offset : Nat} {pages : Array Page}
     (registered : register (nativeServer planner limits) policy limits planner u = .ok server v)
     (allocated : (liftM (m := BaseIO) Registration.new :
       IO Registration) u = .ok table v)
     (fits : input.size ≤ limits.requestBytes)
-    (decoded : (checkFields input #[text, text] *> UploadPosition.decode input) = .ok wire)
+    (decoded : (checkFields input #[text, text, text] *> decodeRead input) = .ok (wire, hint))
     (parsed : position wire.position = .ok offset)
     (live : (afterSweep table policy a)[wire.upload_id]? =
       some ⟨header, stamp, .receiving bytes next pages⟩) :
@@ -207,7 +207,7 @@ theorem read_receiving {input : ByteArray} {stamp bytes next offset : Nat} {page
     intro now
     simp [Edit.run, lookup, entry, live, parsed, bind, Except.bind, pure, Except.pure]
     rfl
-  have rejected : (read state limits wire).run a = .ok (.error cause) (afterRefusal table policy a) := by
+  have rejected : (read state limits (wire, hint)).run a = .ok (.error cause) (afterRefusal table policy a) := by
     change ((edit state (.read wire)).run >>= ExceptT.bindCont _) a = _
     exact EST.bind_ok.mpr ⟨_, _, lookupFailed, rfl⟩
   refine ⟨_, (position_routes registered allocated).2, ?_⟩
