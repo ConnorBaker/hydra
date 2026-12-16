@@ -3,6 +3,7 @@ module
 public import HydraEvaluationShardSQLite.Registry
 import all HydraEvaluationShardSQLite.Registry
 import HydraSqlSQLite.Client
+import Std.Data.HashSet.Basic
 
 /-! Recover the two receipt histories in their common commit order.
 A legacy parent has no such order and cannot be upgraded on read. -/
@@ -23,24 +24,51 @@ public structure Checkpoint where
 
 private def decodeEntry (entry : Array Json) : IO Ledger.Committed := do
   match entry with
-  | #[op, request, reply, .null, .null] =>
+  | #[op, request, reply, .null, .null, .null] =>
     let operation ← IO.ofExcept (fromJson? op)
     let command ← IO.ofExcept (fromJson? request)
     return .command operation command (← receipt command (← IO.ofExcept reply.getStr?))
-  | #[.null, .null, .null, submitted, canonical] =>
-    return .report (← IO.ofExcept (fromJson? submitted)) (← IO.ofExcept (fromJson? canonical))
+  | #[.null, .null, .null, submitted, canonical, .arr address] =>
+    let report : Report ← IO.ofExcept (fromJson? submitted)
+    let first : Report ← IO.ofExcept (fromJson? canonical)
+    let key := #[toJson (toJson report.shard).compress, toJson (toString report.assignment.epoch),
+      toJson (toJson report.assignment.worker).compress, toJson (toString report.ordinal),
+      toJson (toJson report.name).compress, toJson (toJson report.fact).compress]
+    unless address == key && first.name == report.name && first.fact == report.fact do
+      throw (IO.userError "shard publication differs from its retained address or first answer")
+    return .report report first
   | _ => throw (IO.userError "incomplete shard history entry")
 
 private def eligible (pin : Ledger.Roster) (report : Report) : Bool :=
   decide (report.parent = pin.parent ∧ (report.shard, report.assignment.worker) ∈ pin.members)
 
+-- Compare decoded keys as well as SQLite blobs. Refusals consume the
+-- command ID. A replacement has a distinct physical key even when both
+-- observations return the same canonical citation.
+private inductive ReceiptKey where
+  | operation (id : String)
+  | publication (shard : String) (epoch : Nat) (worker : String) (ordinal : Nat)
+  deriving DecidableEq, Hashable
+
+private def receiptKey : Ledger.Committed → ReceiptKey
+  | .command operation .. => .operation operation
+  | .report row _ => .publication row.shard row.assignment.epoch row.assignment.worker row.ordinal
+
+private def distinctKeys (seen : Std.HashSet ReceiptKey) : List Ledger.Committed → Bool
+  | [] => true
+  | row :: rest =>
+    let key := receiptKey row
+    if key ∈ seen then false else distinctKeys (seen.insert key) rest
+
 /-- Check the returned parent and every decoded worker, including physical
-reports of superseded producers. This cannot detect a missing suffix. -/
+reports of superseded producers. Reject repeated receipt keys. A prefix
+can still omit a suffix if the corresponding receipts are gone too. -/
 public def Checkpoint.permitted (view : Checkpoint) (pin : Ledger.Roster) : Bool :=
   decide (view.frontier.parent = pin.parent) &&
     view.frontier.entries.all (fun entry =>
       entry.worker.all fun worker => decide ((entry.obligation.id, worker) ∈ pin.members)) &&
     view.canonical.all (eligible pin) &&
+    distinctKeys {} view.history.toList &&
     view.history.all (fun
       | .command _ cmd _ => pin.admits cmd
       | .report submitted canonical => eligible pin submitted && eligible pin canonical)
@@ -48,17 +76,37 @@ public def Checkpoint.permitted (view : Checkpoint) (pin : Ledger.Roster) : Bool
 private def load (executable database : System.FilePath) (roster : Ledger.Roster) :
     IO Checkpoint := do
   let key := roster.parent.id
+  -- Each decoded history entry must join a retained receipt. Equal counts
+  -- and distinct decoded keys then exclude missing or duplicated receipts.
+  -- Check the first physical report for every logical name independently.
   let line ← Hydra.Sql.SQLite.query executable database s!"
+    WITH history AS MATERIALIZED (
+      SELECT * FROM hydra_shard_history WHERE parent = {blob key}
+    ), physical AS MATERIALIZED (
+      SELECT * FROM hydra_shard_report_receipts WHERE parent = {blob key}
+    ), firsts AS (
+      SELECT name, min(sequence) AS first FROM history WHERE report IS NOT NULL GROUP BY name
+    )
     SELECT json_array(json(({snapshotSql key})), json(({reportInventorySql key})), json((
       SELECT json_group_array(json_array(
         json(CAST(h.operation AS TEXT)), json(CAST(r.request AS TEXT)), r.result,
-        json(CAST(h.report AS TEXT)), json(CAST(c.report AS TEXT))) ORDER BY h.sequence)
-      FROM hydra_shard_history AS h
+        json(CAST(h.report AS TEXT)), json(CAST(c.report AS TEXT)),
+        CASE WHEN p.report IS NOT NULL THEN json_array(CAST(p.shard AS TEXT), p.epoch,
+          CAST(p.worker AS TEXT), p.ordinal, CAST(p.name AS TEXT), CAST(c.fact AS TEXT)) END
+        ) ORDER BY h.sequence)
+      FROM history AS h
+      LEFT JOIN physical AS p ON p.report = h.report AND p.name = h.name
       LEFT JOIN hydra_shard_receipts AS r ON r.parent = h.parent AND r.operation = h.operation
       LEFT JOIN hydra_shard_reports AS c ON c.parent = h.parent AND c.name = h.name
-      WHERE h.parent = {blob key})))
-    WHERE {matchesRoster key (some roster)};"
-  if line.isEmpty then throw (IO.userError "missing or different shard roster")
+      )))
+    WHERE {matchesRoster key (some roster)}
+      AND (SELECT count(*) FROM history) =
+        (SELECT count(*) FROM hydra_shard_receipts WHERE parent = {blob key}) + (SELECT count(*) FROM physical)
+      AND NOT EXISTS (
+        SELECT name, report FROM hydra_shard_reports WHERE parent = {blob key}
+        EXCEPT SELECT h.name, h.report FROM history h JOIN firsts f ON f.first = h.sequence
+      );"
+  if line.isEmpty then throw (IO.userError "different shard roster or incomplete checkpoint")
   let #[frontier, canonical, events] ← decode (α := Array Json) line
     | throw (IO.userError "invalid shard checkpoint")
   let snapshot : Snapshot ← IO.ofExcept (fromJson? frontier)
@@ -71,7 +119,7 @@ immutable first citation. A missing pin is never an empty checkpoint. -/
 public def readCheckpoint (executable database : System.FilePath) (roster : Ledger.Roster) :
     IO Checkpoint := do
   let view ← load executable database roster
-  unless view.permitted roster do throw (IO.userError "shard checkpoint outside the configured roster")
+  unless view.permitted roster do throw (IO.userError "duplicate shard receipt or checkpoint outside the roster")
   return view
 
 end Hydra.Controller.ShardAuthority.SQLite

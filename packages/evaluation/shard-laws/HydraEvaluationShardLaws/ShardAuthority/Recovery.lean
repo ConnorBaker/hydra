@@ -186,6 +186,52 @@ private theorem snoc (c : Config) (xs : List Row) (event : Row) :
     restore c (xs ++ [event]) = advance c (restore c xs) event := by
   simp [restore, List.foldl_append]
 
+/-- Restoring a prefix cannot install a record for a command ID that
+does not occur there, even if another operation was refused. -/
+public theorem command_unused {op : String}
+    (absent : ∀ cmd reply, Ledger.Committed.command op cmd reply ∉ log) :
+    (restore c log).1.records op = none := by
+  induction log using List.reverseRecOn with
+  | nil => rfl
+  | append_singleton xs row ih =>
+    have prior := ih (fun cmd reply mem => absent cmd reply (List.mem_append_left _ mem))
+    rw [snoc]
+    cases row with
+    | report => exact prior
+    | command id cmd reply =>
+      have ne : op ≠ id := by rintro rfl; exact absent cmd reply (by simp)
+      simp only [advance]
+      split
+      · simpa only [refused, Function.update_of_ne ne]
+      · unfold State.perform
+        split
+        · split <;> exact prior
+        · exact (Function.update_of_ne ne _ _).trans prior
+
+/-- Restoring a prefix can only install receipts at the submitted
+producer's address, independently of the returned canonical citation. -/
+public theorem report_unused {r : Ledger.Report}
+    (absent : ∀ submitted first, Ledger.Committed.report submitted first ∈ log →
+      (cite r).address ≠ (cite submitted).address) :
+    (restore c log).2.receipts (cite r).address = none := by
+  induction log using List.reverseRecOn with
+  | nil => rfl
+  | append_singleton xs row ih =>
+    have prior := ih (fun submitted first mem => absent submitted first (List.mem_append_left _ mem))
+    rw [snoc]
+    cases row with
+    | command => simp only [advance]; split <;> exact prior
+    | report submitted first =>
+      have ne := absent submitted first (by simp)
+      simp only [advance, ReportRefinement.Contract.perform, ShardReportAuthority.admit]
+      split
+      · unfold ShardReportIdentity.State.admit
+        split <;> split <;> try exact prior
+        split
+        · split <;> simp [ne, prior]
+        · simp [ne, prior]
+      · exact prior
+
 /-- Every entry for an operation recovers its submitted response in the
 later state. This includes failed partition checks. The concrete provider
 also retains the normalized successor array for exact retry comparison. -/

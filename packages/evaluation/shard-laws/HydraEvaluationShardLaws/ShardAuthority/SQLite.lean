@@ -2,6 +2,9 @@ module
 
 public import HydraEvaluationShardLaws.ShardAuthority.Recovery
 public import HydraEvaluationShardSQLite.Delegation
+import all HydraEvaluationShardLaws.ShardAuthority.Recovery
+import all HydraExecutionLaws.ShardReportIdentity
+import Std.Data.HashSet.Lemmas
 import all HydraEvaluationShardSQLite.Registry
 import all HydraEvaluationShardSQLite.Delegation
 import all HydraEvaluationShards.ShardAuthority.Registry
@@ -72,5 +75,57 @@ public theorem read_recovery {earlier later : Checkpoint} {policy : String} {c :
     (restore c later.history.toList).1.accounted c.policy.denote = c.policy.denote c.parent.root.scope ∧
     (restore c later.history.toList).2.Valid :=
   ⟨read_permitted original, read_permitted returned, protected_recovery bound covered steps served checked⟩
+
+private theorem distinct_before {seen : Std.HashSet ReceiptKey} {before after : List Ledger.Committed}
+    {row : Ledger.Committed} (valid : distinctKeys seen (before ++ row :: after) = true) :
+    receiptKey row ∉ seen ∧ ∀ prior ∈ before, receiptKey row ≠ receiptKey prior := by
+  induction before generalizing seen with
+  | nil =>
+    simp only [List.nil_append, distinctKeys] at valid
+    split at valid
+    · contradiction
+    · simp_all
+  | cons prior rest ih =>
+    simp only [List.cons_append, distinctKeys] at valid
+    split at valid
+    · contradiction
+    obtain ⟨absent, earlier⟩ := ih valid
+    simp only [Std.HashSet.mem_insert, beq_iff_eq, not_or] at absent
+    exact ⟨absent.2, fun x mem => by
+      rcases List.mem_cons.mp mem with rfl | later
+      · exact Ne.symm absent.1
+      · exact earlier x later⟩
+
+/-- A returned checkpoint supplies operation and physical receipt freshness
+at every prefix of its decoded order. The provider still compares effects
+and settlement policy at that prefix. A refusal needs no positive check. -/
+public theorem read_checked {view : Checkpoint} {c : Delegation.Config}
+    (heard : readCheckpoint exe db pin s = .ok view t)
+    (commands : ∀ before op cmd reply after,
+      view.history.toList = before ++ Ledger.Committed.command op cmd reply :: after →
+      reply ≠ .refused → ScopeCheck c cmd ∧
+        ((restore c before).1.perform c.policy op (action cmd)).1 = .recorded (result reply))
+    (reports : ∀ before submitted first after,
+      view.history.toList = before ++ Ledger.Committed.report submitted first :: after →
+      (c.perform (restore c before) submitted).1 = .accepted (ReportRefinement.cite first)) :
+    Checked pin c view.history.toList := by
+  have permitted := read_permitted heard
+  simp only [Checkpoint.permitted, Bool.and_eq_true_iff] at permitted
+  obtain ⟨⟨_, unique⟩, rows⟩ := permitted
+  intro before row after order
+  rw [order] at unique
+  have fresh := (distinct_before unique).2
+  have member : row ∈ view.history := Array.mem_toList_iff.mp (order ▸ by simp)
+  have allowed := (Array.all_eq_true_iff_forall_mem.mp rows) row member
+  cases row with
+  | command op cmd reply =>
+    refine ⟨command_unused ?_, allowed, commands _ _ _ _ _ order⟩
+    intro prior answer mem
+    exact fresh _ mem rfl
+  | report submitted first =>
+    refine ⟨report_unused ?_, reports _ _ _ _ order⟩
+    intro other answer mem same
+    apply fresh _ mem
+    simpa [receiptKey, ReportRefinement.cite, Hydra.Evaluation.ShardReportIdentity.Report.address, and_assoc] using same
 
 end Hydra.Controller.ShardAuthority.SQLite
