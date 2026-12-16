@@ -1,3 +1,4 @@
+import HydraQueueSQLite.JointRealizationConsumer
 import HydraQueueSQLite.NamedEvaluationMaterialization.Joint
 import HydraEvaluationSQLite.Journal
 import HydraEvaluationSQLite.JournalAuthority
@@ -768,6 +769,106 @@ private def openPages (sqlite dir : System.FilePath) (rollback := false) : IO Un
   let some ⟨3, some ⟨3, .completed⟩⟩ ← (← reopen).readback grant ⟨3, none⟩ #[] (some ⟨3, .completed⟩)
     | throw (IO.userError "could not drain after restoring the receipt frontier")
 
+open JointRealizationConsumer Hydra.Agent Hydra.Agent.NixExecutionBoundary in
+private def jointBridge (c : JointRealizationConsumer.Config) (key : Key) (path : String)
+    (sql : System.FilePath → String → IO Unit) (invalid : IO Unit → IO Unit) : IO Unit := do
+  let some target := c.policy.target | throw (IO.userError "missing joint target")
+  let tagged := Json.mkObj [("jointRealization", toJson c)]
+  let .ok (some _) := JointRealizationConsumer.parse tagged
+    | throw (IO.userError "joint profile did not parse")
+  expect (JointRealizationConsumer.parse (tagged.setObjVal! "ledger" (toJson c.ledger))).toOption.isNone
+    "accepted scalar fields in joint configuration"
+  let denied := fun (t : Option NamedEvaluationMaterialization.Joint.Target) =>
+    invalid (reconcile { c with policy := { c.policy with target := t } })
+  denied none
+  denied (some {target with claimant := target.claimant + 1})
+  denied (some {target with history := target.scope})
+  invalid (discard <| JointRealizationConsumer.Binding.open c false)
+  let b ← JointRealizationConsumer.Binding.open c true
+  expect (key == b.key) "joint child key changed"
+  let call := b.offer.firstCall b.key
+  let journal ← SQLiteGrantProposalJournal.openJournal c.sqlite c.database b.journalScope
+  let .pending ← journal.prepare call | throw (IO.userError "cannot prepare grouped call")
+  let restore := fun (stmt : String) => do
+    let snapshot ← IO.FS.readBinFile c.database
+    sql c.database stmt
+    invalid (reconcile c)
+    IO.FS.writeBinFile c.database snapshot
+  restore "UPDATE hydra_joint_source SET owner = X'00';"
+  restore "UPDATE hydra_joint_children SET descriptor = X'00';"
+  restore "DELETE FROM hydra_native_worker_evidenced_scope;"
+  restore "DELETE FROM hydra_joint_children;"
+  restore "DELETE FROM hydra_joint_children; DELETE FROM hydra_joint_source;"
+  expect (← b.authority.held).isEmpty "invalid pending call acquired capacity"
+  reconcile c
+  reconcile c
+  let .granted g ← WorkerDispatch.recover b.authority call | throw (IO.userError "missing family grant")
+  let h := g.handle
+  let .ok work := NamedDemand.decode h.dispatch.descriptor | throw (IO.userError "bad descriptor")
+  expect (work.outputs == [("dev", none), ("out", some path)]) "changed selection at admission"
+  let hold := fun () => do
+    expect ((← b.authority.held) == #[(key, h.dispatch.assignment)]) "expected exactly one held family"
+  hold ()
+  restore "DELETE FROM hydra_joint_source;"
+  restore "DELETE FROM hydra_joint_children;"
+  let owner := NamedDemand.subject ("hydra_reserved_evidenced", target.history) target.boundary h
+  let rows : List NamedDemand.Row := [⟨"dev", path, "dev", 4⟩, ⟨"out", path, "out", 7⟩]
+  let r := (toJson (owner, rows)).compress.toUTF8
+  let op := s!"joint-{target.history}-{key.request}-{key.generation}"
+  let successor := fun k => (Json.mkObj [("key", toJson k), ("directory", toJson target.directory),
+    ("destination", toJson target.destination), ("identity", toJson target.scope)]).compress.toUTF8
+  let t := successor op
+  invalid (b.save h r (successor "other"))
+  let run := fun mode => do
+    let visited ← IO.mkRef (0 : Nat)
+    let result ← JointRealizationConsumer.execute c fun _ _ => ⟨fun q => do
+      visited.modify (· + 1)
+      unless q.handle == h do return .ok .refused
+      match q.command with
+      | .advance =>
+        if mode == "refused" then return .ok .refused
+        if mode == "swap" then return .ok (.ready (toJson (owner, rows.reverse)).compress.toUTF8)
+        return .ok (.ready r)
+      | .commit expected =>
+        unless expected == r && mode == "commit" do return .ok .refused
+        discard <| (b.authority.resolve key h.dispatch.claimant h.dispatch.assignment (.succeeded r)).toBaseIO
+        return .error (.unobserved (IO.userError "lost commit"))
+      | .read => return .ok (.historical (if mode == "changed" then ByteArray.empty else r))
+      | .retain expected =>
+        if mode == "retain" then return .error (.unobserved (IO.userError "lost handoff"))
+        return .ok (.retained expected (if mode == "wrong" then successor "other" else t))
+      | .settle expected =>
+        if mode == "unknown" then return .ok (.settlement expected .unknown)
+        if mode == "busy" then return .ok (.settlement expected .busy)
+        if mode == "settle" then
+          discard <| (b.authority.release key h.dispatch.assignment).toBaseIO
+          return .error (.unobserved (IO.userError "lost settlement"))
+        return .ok (.settlement expected (.settled true))⟩
+    return (result, ← visited.get)
+  let .refused := (← run "refused").1 | throw (IO.userError "accepted refusal")
+  let (.unobserved, 1) ← run "swap" | throw (IO.userError "committed a changed ready report")
+  let (.unobserved, 2) ← run "commit" | throw (IO.userError "assumed commit success")
+  hold ()
+  for mode in ["changed", "retain", "wrong"] do
+    let .unobserved := (← run mode).1 | throw (IO.userError "accepted a missing handoff")
+    hold ()
+  expect (← b.saved h r).isNone "saved a missing successor"
+  sql c.database "CREATE TRIGGER cut BEFORE UPDATE ON hydra_joint_children
+    BEGIN SELECT RAISE(ABORT, 'cut before settlement'); END;"
+  invalid (discard <| run "settle")
+  hold ()
+  sql c.database "DROP TRIGGER cut;"
+  let (.refused, 3) ← run "unknown" | throw (IO.userError "unknown settlement accepted")
+  expect ((← b.saved h r) == some t) "missing durable handoff"
+  let (.waiting, 3) ← run "busy" | throw (IO.userError "busy settlement accepted")
+  let (.refused, 3) ← run "held" | throw (IO.userError "accepted held settlement")
+  hold ()
+  let (.unobserved, 3) ← run "settle" | throw (IO.userError "assumed release success")
+  expect (← b.authority.held).isEmpty "lost release remained held"
+  reconcile c
+  let (.historical r' t', 1) ← run "replay" | throw (IO.userError "mutated completed family")
+  expect (r == r' && t == t') "changed terminal or successor on replay"
+
 -- Exercise the production reader and registration loop against an actual
 -- protected SQLite journal. No evaluator or realization start is needed.
 open Hydra.Evaluator NamedEvaluationMaterialization RemoteEvaluationWork in
@@ -795,7 +896,21 @@ private def jointPages (sqlite dir : System.FilePath) (missing := false) : IO Un
     ("journalSource", toJson ((profile.binding "eval").data.map UInt8.toNat)),
     ("operation", toJson (token.data.map UInt8.toNat))]
   let rule : Joint.Rule := ⟨id.val, profile.key, ["ci", "pkg"], ["dev", "out"]⟩
-  let policy : Joint.Policy := ⟨#[rule]⟩
+  let database := dir / "joint.sqlite"
+  let unit ← ReservedSQLite.openEvidenceStore sqlite database "units" 1
+  let some pin := unit.lineage | throw (IO.userError "missing unit history")
+  Hydra.Agent.ReservationScope.prepareSQLite sqlite database .evidenced pin
+  discard <| SQLiteHistory.queryPinned pin sqlite database
+    "INSERT INTO hydra_native_worker_evidenced_scope VALUES (1, randomblob(32));"
+  let (_, some active) ← Hydra.Agent.ReservationScope.observePinnedSQLite sqlite database .evidenced pin
+    | throw (IO.userError "missing unit scope")
+  let target : Joint.Target := ⟨pin.identity, active, (toJson (Array.range 16)).compress, 13, 27, "local", (dir / "roots").toString⟩
+  let policy : Joint.Policy := ⟨#[rule], some target⟩
+  let legacy : Joint.Policy := ⟨#[rule], none⟩
+  expect (legacy.bytes == (Json.mkObj [("joint", toJson #[rule])]).compress.toUTF8) "changed old policy bytes"
+  let .ok (.joint saved _) := Lean.fromJson? (α := SelectionConfig)
+      (Json.mkObj [("selections", toJson legacy)]) | throw (IO.userError "original policy no longer parses")
+  expect (saved == legacy) "invented a target for an old selection"
   let schedule : EvaluationEnrollment.Placement := ⟨"eval", 4, 9, #[⟨"cpu", 1⟩]⟩
   let binding := Json.mkObj [("producer", producer), ("evaluationPlacement", toJson schedule),
     ("selections", toJson policy)]
@@ -839,7 +954,7 @@ private def jointPages (sqlite dir : System.FilePath) (missing := false) : IO Un
     "ignored an additional scalar selection"
   for names in [[], ["out", "dev"], ["out", "out"], ["dev"], ["extra", "out"]] do
     let other := { rule with outputs := names }
-    invalid (discard <| Joint.read sqlite registrations ledger lineage.identity scope limits ⟨#[other]⟩ attempt other)
+    invalid (discard <| Joint.read sqlite registrations ledger lineage.identity scope limits ⟨#[other], some target⟩ attempt other)
   discard <| openVisit policy
   sql ledger "CREATE TRIGGER cut BEFORE INSERT ON hydra_queue_report_receipts
     BEGIN SELECT RAISE(ABORT, 'cut after registration'); END;"
@@ -856,6 +971,8 @@ private def jointPages (sqlite dir : System.FilePath) (missing := false) : IO Un
   let reference ← IO.ofExcept (json.getObjVal? "jointReport")
   let selected ← IO.ofExcept (reference.getObjValAs? (List (String × Option String)) "selected")
   expect (selected == [("dev", none), ("out", some path)]) "changed literal, name order or sibling set"
+  jointBridge ⟨sqlite, registrations, ledger, "pages", limits, lineage.identity, scope, policy,
+    attempt.invocation, attempt.number, rule, database, "units", 1, "127.0.0.1", 50080⟩ key path sql invalid
   let scalar := enrollment 5
   let injected ← IO.ofExcept (Json.parse ((String.fromUTF8? scalar).getD ""))
   for (selection, evidence) in [(rule.selection, scalar),
@@ -864,10 +981,10 @@ private def jointPages (sqlite dir : System.FilePath) (missing := false) : IO Un
     let alternatives ← DurableQueue.placements (.unit 1) evidence (intent := some altered)
     expect alternatives.isEmpty "joint registration authorized a scalar placement"
   let other := { rule with outputs := ["extra", "out"] }
-  invalid (discard <| openVisit ⟨#[other]⟩)
-  invalid (discard <| Joint.read sqlite registrations ledger lineage.identity scope limits ⟨#[other]⟩ attempt other)
+  invalid (discard <| openVisit ⟨#[other], some target⟩)
+  invalid (discard <| Joint.read sqlite registrations ledger lineage.identity scope limits ⟨#[other], some target⟩ attempt other)
   let otherPath := { rule with name := ["ci.pkg"] }
-  invalid (discard <| Joint.read sqlite registrations ledger lineage.identity scope limits ⟨#[otherPath]⟩ attempt otherPath)
+  invalid (discard <| Joint.read sqlite registrations ledger lineage.identity scope limits ⟨#[otherPath], some target⟩ attempt otherPath)
   invalid (discard <| Joint.read sqlite registrations ledger lineage.identity scope limits policy
     { attempt with number := 1 } rule)
   let snapshot ← IO.FS.readBinFile registrations

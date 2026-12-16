@@ -1,3 +1,4 @@
+import HydraQueueSQLite.JointRealizationConsumer
 import HydraQueueLaws.NamedEvaluationMaterialization.Joint
 import HydraWorkerFilesystemLaws.NixExecutionBoundary.JointFence
 import HydraWorkerServer.Grpc.Joint
@@ -307,7 +308,21 @@ Invert the checked read through the queue pin, registered evaluator schedule, en
 
 In `lean-tests/RegistrationPages.lean`, interrupt the checkpoint after registering `dev,out` on a job with a third output. Reading fails until replay restores coverage for the same key. Removing a requested output yields no partial registration. Changing the key, ordinal, selection, enrollment or coverage prevents confirmation. Injecting a scalar offer leaves its proposal pending under both ordinary and paged recovery.
 
-*Open obligation.* Protect the evaluator, registry and ledger across the separate reads. This check concerns one recorded attempt and its schedule. It gives no new authority to dispatch the family. Submission to the {bpref "joint-worker-command"}[joint worker] still requires binding one charged grant and its terminal evidence to this checked intent.
+*Open obligation.* Protect the evaluator, registry and ledger across the separate reads. This check concerns one recorded attempt and its schedule. It gives no new authority to dispatch the family. The {bpref "joint-scheduler-visit"}[explicit scheduler visit] additionally requires a protected target in the original policy.
+:::
+
+:::theorem "joint-scheduler-visit" (parent := "queue-admission-implementation") (uses := "joint-report-registration, joint-worker-command") (lean := "Hydra.Controller.NamedEvaluationMaterialization.Joint.readJob_checked, Hydra.Controller.DurableQueue.RegistrationAdmission.guardGrant_checked, Hydra.Controller.JointRealizationConsumer.reconcile, Hydra.Controller.JointRealizationConsumer.Binding.verify, Hydra.Controller.JointRealizationConsumer.execute, Hydra.Controller.JointRealizationConsumer.Client.call, Hydra.Controller.JointRealizationConsumer.Client.correlated, Hydra.Controller.JointRealizationConsumer.Client.Committed, Hydra.Controller.JointRealizationConsumer.Client.Handoff, Hydra.Controller.JointRealizationConsumer.Client.Settled, Hydra.Controller.JointRealizationConsumer.Client.visit_settled")
+A scheduler visit reporting settlement recovered one original winning grant. The fresh branch observed that same dispatch held and runnable, then proposed the exact selection returned ready. The recovery branch read the recorded success directly. Both branches observed the same success in the ledger and worker history, requested retention while held, saved the returned successor and read it back before seeking settlement. The worker returned a settled outcome. A final read observed the same success and the original hold absent.
+:::
+
+:::proof "joint-scheduler-visit"
+Invert the successful visit through the grant receipt, readiness or terminal read, handoff and settlement. The checked port matches each reply with its command. In particular, an unknown or busy settlement cannot establish the last step. Replaying after a lost settlement reply can report historical evidence without acquiring another hold or reinstalling roots.
+
+The SQLite adapter rechecks the protected registration and projects the same typed job for its single placement. Its dedicated evidenced unit pool binds back to the source histories. The existing planner charges one unit per family and the authority rechecks capacity when granting. The registration check runs before preparation and again before grant, including on pending retries. No scalar grant enters this path.
+
+In `lean-tests/RegistrationPages.lean`, mismatched source pins, a wrong successor key, interrupted receipt persistence and a peer claiming settlement while the hold remains all fail. A controlled peer hides commit, retention and settlement replies. Repeated visits preserve the original reference and successor.
+
+*Open obligation.* The theorem concerns observations of the supplied ports. Establish correspondence to the protected histories, authenticated peer, immutable registry and live store across calls. Keep the original source, target pins and writer authority stable through each effect. A copy of the same history requires independent fencing. This single enrollment visit gives no automatic discovery, fairness, generated-chain support or remote publication.
 :::
 
 :::theorem "report-association-eligibility" (parent := "queue-admission-implementation") (uses := "named-report-receipt-origin, named-realization-citation-check") (lean := "Hydra.Controller.DurableQueue.ReportAssociation.Producer, Hydra.Controller.DurableQueue.ReportAssociation.Lookup, Hydra.Controller.DurableQueue.ReportAssociation.Faithful, Hydra.Controller.DurableQueue.ReportAssociation.First, Hydra.Controller.DurableQueue.ReportAssociation.Eligible, Hydra.Controller.DurableQueue.ReportAssociation.eligible, Hydra.Controller.DurableQueue.ReportAssociation.crossed_assignment")

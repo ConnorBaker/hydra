@@ -151,7 +151,7 @@ Provision a dedicated evidenced SQLite pool through the owning controller, inclu
 
 The controller grants the canonical descriptor from `NamedDemand.encode` using its existing reservation authority. Recover that exact call with `WorkerDispatch.recover`. Use `Grpc.Joint.client` and `Port.call` with the pinned route and destination policy. Poll `advance` until ready. Preserve the returned selection for `commit`, `retain` and `settle`. After a lost completion response use `read` for historical evidence. Keep the successor binding protected through settlement and for the full promised lifetime. Release belongs to a separately authorized owner. Missing replies, refused actions or missing protection can require operator recovery. Never recreate the ledger or reuse an occurrence to resolve uncertainty.
 
-The stock scheduler and gateway do not submit these commands automatically. The installed exercise in `ManagedNixEvidence.lean` uses the existing authority to generate the configuration and grant, then drives the worker through its typed port.
+The {bpref "joint-scheduler-visit"}[opt-in scheduler visit] drives these commands for one protected enrollment. The gateway and ordinary scalar scheduler retain their existing behavior. The installed exercise in `ManagedNixEvidence.lean` covers both direct grants and a staged evaluator report followed by scheduler admission.
 
 ## Connect the worker ledger and recover held work
 

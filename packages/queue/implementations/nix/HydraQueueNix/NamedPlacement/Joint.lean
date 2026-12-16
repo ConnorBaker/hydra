@@ -1,6 +1,7 @@
 module
 
 public import HydraQueue.NamedEvaluationMaterialization.Joint
+public import HydraNixExecution.NixExecutionBoundary.NamedDemand.Reference
 import HydraNix.DerivationEvidence
 import HydraNix.Nix.Path
 
@@ -45,5 +46,11 @@ public def evidence (rules : Array Rule) (assignment : Nat) (report : Report) (s
   unless rule.authority == report.source.provenance && rule.selection == selection do
     throw "wrong joint selection or producer"
   render rule assignment report
+
+/-- Build a single launch description from the same typed job and exact
+projection as the checked citation. No reported sibling is an offer. -/
+public def descriptor (rule : Rule) (job : Iets.Job) : Except String String := do
+  let p ← project rule job
+  Hydra.Agent.NixExecutionBoundary.NamedDemand.encode ⟨job.drvPath, p.entries⟩
 
 end Hydra.Controller.NamedEvaluationMaterialization.Joint

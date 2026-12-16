@@ -44,7 +44,7 @@ private def matching (policy : Policy) (work : Descriptor) : Array Rule :=
 -- Only the original scheduled producer is supported. Require the same
 -- placement before reading a page and before releasing a checked citation.
 private def check (sqlite : System.FilePath) (source : RegistrationSource) (limits : Array Limit)
-    (grant : RecordedGrant) (rules : Array Rule) : IO Unit := do
+    (target : Option Target) (grant : RecordedGrant) (rules : Array Rule) : IO Unit := do
   let some (_, run) ← SQLiteJobsetRunRegistry.byInvocationUsing (source.read sqlite) grant.call.key.request
     | throw (IO.userError "missing protected joint enrollment")
   let work ← IO.ofExcept (NamedCapacity.interpret grant.call.request.descriptor)
@@ -54,7 +54,7 @@ private def check (sqlite : System.FilePath) (source : RegistrationSource) (limi
   let selected ← IO.ofExcept (enrollment.getObjVal? "selections")
   unless work.requiresAuthority && run.attempt == work.attempt &&
       run.attempt == ⟨grant.call.key.request, grant.call.key.generation⟩ &&
-      selected == toJson (Policy.mk rules) && !rules.isEmpty &&
+      selected == toJson (Policy.mk rules target) && !rules.isEmpty &&
       DurableQueue.hasExactOffer (← DurableQueue.placements (.named limits) run.binding (some run.attempt))
         grant.call do
     throw (IO.userError "joint selection differs from protected evaluator enrollment")
@@ -71,7 +71,7 @@ public def openRounds (sqlite ledger registrations : System.FilePath) (pool : St
     (policy.joint.all (fun rule => (resolve rule.authority).isSome)) policy.bytes width
     (fun source journal registry =>
       advanceUsing sqlite source store resolve journal registry width (matching policy)
-        (check sqlite source limits) select (fun rules grant => evidence rules grant.assignment))
+        (check sqlite source limits policy.target) select (fun rules grant => evidence rules grant.assignment))
 
 private def selectedItem (items : Array (RealizationHandoff.SelectedIntent × Key))
     (attempt : Journal.Attempt) (rule : Rule) : Except String (RealizationHandoff.SelectedIntent × Key) := do
@@ -83,9 +83,9 @@ private def selectedItem (items : Array (RealizationHandoff.SelectedIntent × Ke
 /-- A registry insert alone is insufficient. Read the retained policy,
 scheduled evaluator grant, first positive journal row, registration and
 acknowledged coverage at this exact ordinal. -/
-public def read (sqlite registrations ledger : System.FilePath) (history scope : String)
+public def readJob (sqlite registrations ledger : System.FilePath) (history scope : String)
     (limits : Array Limit) (policy : Policy) (attempt : Journal.Attempt) (rule : Rule) :
-    IO (RealizationHandoff.SelectedIntent × Key) := do
+    IO (RealizationHandoff.SelectedIntent × Key × Iets.Job) := do
   IO.ofExcept (validate policy)
   unless rule ∈ policy.joint ∧ attempt.invocation < DurableQueue.firstRealization do
     throw (IO.userError "unrequested joint selection")
@@ -98,7 +98,7 @@ public def read (sqlite registrations ledger : System.FilePath) (history scope :
   let .none ← IO.ofExcept (IetsInventoryProfile.ofBinding work.profileBinding)
     | throw (IO.userError "expected ordinary Iets reports")
   let rules := matching policy work
-  check sqlite source limits grant rules
+  check sqlite source limits policy.target grant rules
   unless rule ∈ rules do throw (IO.userError "joint producer changed")
   let items ← source.items sqlite grant
   let (item, key) ← IO.ofExcept (selectedItem items attempt rule)
@@ -113,6 +113,12 @@ public def read (sqlite registrations ledger : System.FilePath) (history scope :
   let required ← SQLite.saved sqlite ledger context grant checkpoint
   unless receipt item key ∈ required do throw (IO.userError "missing joint coverage receipt")
   SQLite.checked (SQLite.covered required (items.map fun (i, k) => receipt i k))
+  return (item, key, job)
+
+public def read (sqlite registrations ledger : System.FilePath) (history scope : String)
+    (limits : Array Limit) (policy : Policy) (attempt : Journal.Attempt) (rule : Rule) :
+    IO (RealizationHandoff.SelectedIntent × Key) := do
+  let (item, key, _) ← readJob sqlite registrations ledger history scope limits policy attempt rule
   return (item, key)
 
 end Joint

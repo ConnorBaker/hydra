@@ -14,20 +14,11 @@ open Hydra.Protocol.WorkerControl.Joint (Route)
 open NixExecutionBoundary
 open Store
 
-def operation (q : Request) : String :=
-  s!"joint-{q.route.history}-{q.handle.key.request}-{q.handle.key.generation}"
+def operation := NamedDemand.operation
 
-/-- The destination and canonical registry path are pinned by the caller.
-A handle identifies the operation. Authority for its immutable attachment
-comes from the authenticated worker and the guarded registry observation. -/
 def policy (destination directory : String) : Policy where
-  valid q bytes :=
-    (NamedDemand.readReference (NamedDemand.subject ("hydra_reserved_evidenced", q.route.history)
-      q.route.boundary q.handle) bytes).isSome
-  retained q _ bytes := Id.run do
-    let .ok h := Retention.Handle.decodeReference bytes | return false
-    return h.reference == bytes && h.key == operation q && h.destination == destination &&
-      h.directory == directory
+  valid := NamedDemand.valid
+  retained := NamedDemand.retained destination directory
 
 structure Installed where
   session : NamedDemand.Session

@@ -21,10 +21,28 @@ public structure Rule where
   outputs : List String
   deriving DecidableEq, ToJson, FromJson
 
+/-- One independently provisioned worker route. The listener address
+is a transport choice. Its ledger and retention identity are fixed. -/
+public structure Target where
+  history : String
+  scope : String
+  boundary : String
+  claimant : UInt64
+  operation : UInt64
+  destination : String
+  directory : String
+  deriving DecidableEq, ToJson, FromJson
+
 /-- The object shape is disjoint from the ordinary array of scalar rules. -/
 public structure Policy where
   joint : Array Rule
-  deriving DecidableEq, ToJson, FromJson
+  target : Option Target := none
+  deriving DecidableEq, FromJson
+
+/-- Preserve the original read-only policy bytes in the absence of a target. -/
+public instance : ToJson Policy where
+  toJson policy := Json.mkObj <| [("joint", toJson policy.joint)] ++
+    policy.target.toList.map fun target => ("target", toJson target)
 
 public def Policy.bytes (policy : Policy) : ByteArray := (toJson policy).compress.toUTF8
 

@@ -10,6 +10,8 @@ import HydraElasticityScheduler.WarmPool.Command
 import HydraQueueSQLite.NamedEvaluationConsumer
 import HydraEvaluation.IetsInventoryProfile
 import HydraQueueSQLite.NamedRealizationConsumer
+import HydraQueueSQLite.JointRealizationConsumer
+import HydraWorkerRpc.Grpc.Joint
 import HydraWorkerRpc.WorkerDispatch.Grpc
 import HydraAdmissionRpc.RemoteEvaluationWork.Grpc
 import HydraTransport.Grpc
@@ -66,7 +68,7 @@ private def serve (address : String) (options : List String) : IO UInt32 := do
   return 0
 
 private def usage :=
-  "usage: hydra-scheduler HOST:PORT [--request-bytes N] [--reply-bytes N] [--upload-bytes N] | reconcile CONFIG [--once] | execute-evaluations CONFIG [--once] | replace-evaluation CONFIG REQUEST | retry-evaluation CONFIG REQUEST | execute-realizations CONFIG [--once] | named-pins QUEUE_JSON | warm-pool CONFIG [--once | --inspect] | directory QUEUE_JSON COMMAND | directory QUEUE_JSON refresh-kubernetes POOL_JSON CLAIMANT"
+  "usage: hydra-scheduler HOST:PORT [--request-bytes N] [--reply-bytes N] [--upload-bytes N] | reconcile CONFIG [--once | --joint --once] | execute-evaluations CONFIG [--once] | replace-evaluation CONFIG REQUEST | retry-evaluation CONFIG REQUEST | execute-realizations CONFIG [--once | --joint --once] | named-pins QUEUE_JSON | warm-pool CONFIG [--once | --inspect] | directory QUEUE_JSON COMMAND | directory QUEUE_JSON refresh-kubernetes POOL_JSON CLAIMANT"
 
 private def reconcile (file : String) (once : Bool) : IO UInt32 := do
   discard <| Hydra.Controller.DurableQueue.runFile file once (some openRemotePlanner)
@@ -100,6 +102,26 @@ private def executeRealizations (file : String) (once : Bool) : IO UInt32 := do
         (Hydra.Controller.WorkerDispatch.ScopedTransport.endpointCall endpoint)
   return 0
 
+private def jointVisit (file : String) (admit : Bool) : IO UInt32 := do
+  let json ← IO.ofExcept (Lean.Json.parse (← IO.FS.readFile file))
+  let some config ← IO.ofExcept (Hydra.Controller.JointRealizationConsumer.parse json)
+    | throw (IO.userError "expected a jointRealization profile")
+  unless (Hydra.Transport.Grpc.ipv4Address? config.host).isSome do
+    throw (IO.userError "expected an IPv4 joint worker address")
+  if admit then
+    Hydra.Controller.JointRealizationConsumer.reconcile config
+    return 0
+  let endpoint : Hydra.Transport.Grpc.Endpoint := ⟨config.host, config.port.toUInt16, 30000⟩
+  let result ← Hydra.Controller.JointRealizationConsumer.execute config fun valid retained =>
+    Hydra.Agent.Grpc.Joint.client endpoint ⟨valid, retained⟩
+  match result with
+  | .waiting => IO.println "waiting"
+  | .refused => throw (IO.userError "joint visit refused")
+  | .unobserved => throw (IO.userError "joint visit unobserved")
+  | .settled .. => IO.println "settled"
+  | .historical .. => IO.println "historical"
+  return 0
+
 def main : List String → IO UInt32
   | ["--help"] | ["-h"] => IO.println usage *> pure 0
   | ["directory", file, "refresh-kubernetes", pool, owner] =>
@@ -112,6 +134,7 @@ def main : List String → IO UInt32
   | ["warm-pool", file, "--once"] => Hydra.Controller.WarmPool.runFile file true
   | ["warm-pool", file, "--inspect"] => Hydra.Controller.WarmPool.inspectFile file
   | "warm-pool" :: _ => throw (IO.userError usage)
+  | ["reconcile", file, "--joint", "--once"] => jointVisit file true
   | ["reconcile", file] => reconcile file false
   | ["reconcile", file, "--once"] => reconcile file true
   | "reconcile" :: _ => throw (IO.userError usage)
@@ -134,6 +157,7 @@ def main : List String → IO UInt32
     | .transferred assignment => IO.println s!"transferred {assignment}"
     return 0
   | "retry-evaluation" :: _ => throw (IO.userError usage)
+  | ["execute-realizations", file, "--joint", "--once"] => jointVisit file false
   | ["execute-realizations", file] => executeRealizations file false
   | ["execute-realizations", file, "--once"] => executeRealizations file true
   | "execute-realizations" :: _ => throw (IO.userError usage)

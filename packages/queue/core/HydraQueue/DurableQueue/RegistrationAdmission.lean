@@ -45,21 +45,28 @@ public structure Port where
   check : Call → IO Bool
 
 /-- Withhold preparation unless the exact original first grant is allowed. -/
-public def Port.authorize (port : Port) : AdmissionLoop.Authorize UInt64 UInt64 String :=
+public def authorizeUsing (check : Call → IO Bool) : AdmissionLoop.Authorize UInt64 UInt64 String :=
   fun call submit => do
     if call.request.expected.isSome then return none
-    unless ← port.check call do return none
+    unless ← check call do return none
     some <$> submit
+
+public def Port.authorize (port : Port) : AdmissionLoop.Authorize UInt64 UInt64 String :=
+  authorizeUsing port.check
 
 /-- Live admission reserves after preparing. Recheck between that reserve
 and the actual grant. A failed check leaves the preparation pending.
 The authority must still protect the checked facts through commit. -/
-public def Port.guardedUsing (port : Port) (store : ReservedStore UInt64 UInt64 String Decision Read) :
+public def guardGrant (check : Call → IO Bool) (store : ReservedStore UInt64 UInt64 String Decision Read) :
     ReservedStore UInt64 UInt64 String Decision Read :=
   { store with grant := fun key operation request => do
-      unless ← port.check ⟨key, operation, request⟩ do
+      unless ← check ⟨key, operation, request⟩ do
         throw (IO.userError "registration authorization changed after reservation")
       store.grant key operation request }
+
+public def Port.guardedUsing (port : Port) (store : ReservedStore UInt64 UInt64 String Decision Read) :
+    ReservedStore UInt64 UInt64 String Decision Read :=
+  guardGrant port.check store
 
 /-- Preserve the ordinary grant interface for status-only stores. -/
 public def Port.guarded (port : Port) (store : ReservedStore) : ReservedStore :=
@@ -95,17 +102,23 @@ public def runOnce (port : Port) (journal : Journal) (store : ResourceReservatio
 
 /-- Successful authority calls carry a successful recheck at the exact
 world state preceding the underlying grant. -/
-public theorem Port.grantedUsing {port : Port} {store : ReservedStore UInt64 UInt64 String Decision Read} {call : Call}
+public theorem guardGrant_checked {check : Call → IO Bool} {store : ReservedStore UInt64 UInt64 String Decision Read} {call : Call}
     {s t result}
-    (ok : (port.guardedUsing store).grant call.key call.operation call.request s = .ok result t) :
-    ∃ u, port.check call s = .ok true u ∧
+    (ok : (guardGrant check store).grant call.key call.operation call.request s = .ok result t) :
+    ∃ u, check call s = .ok true u ∧
       store.grant call.key call.operation call.request u = .ok result t := by
-  unfold guardedUsing at ok
+  unfold guardGrant at ok
   obtain ⟨checked, u, h, rest⟩ := EST.bind_ok.mp ok
   cases checked
   · contradiction
   exact ⟨u, h, rest⟩
 
+public theorem Port.grantedUsing {port : Port} {store : ReservedStore UInt64 UInt64 String Decision Read} {call : Call}
+    {s t result}
+    (ok : (port.guardedUsing store).grant call.key call.operation call.request s = .ok result t) :
+    ∃ u, port.check call s = .ok true u ∧
+      store.grant call.key call.operation call.request u = .ok result t :=
+  guardGrant_checked (call := call) ok
 
 /-- Specialize the grant recheck to ordinary completion. -/
 public theorem Port.granted {port : Port} {store : ReservedStore} {call : Call}
@@ -121,7 +134,7 @@ public theorem Port.authorized {port : Port} {call : Call} {submit result a b}
     (ok : port.authorize call submit a = .ok (some result) b) :
     call.request.expected = none ∧
     ∃ u, port.check call a = .ok true u ∧ submit u = ⟨result, b⟩ := by
-  unfold authorize at ok
+  unfold authorize authorizeUsing at ok
   split at ok
   · cases ok
   rename_i first

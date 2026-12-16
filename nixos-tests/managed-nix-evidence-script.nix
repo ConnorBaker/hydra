@@ -35,6 +35,7 @@ in
 ''
   import json
   import shlex
+  import time
   from datetime import timedelta
   from pathlib import PurePosixPath
 
@@ -229,4 +230,61 @@ in
           unit = serve_joint("history")
           joint_rpc("read")
           machine.succeed(f"systemctl stop {unit}")
+
+  with subtest("One registered output family reaches the activated worker via scheduler admission"):
+      case = "scheduled"
+      rpc = f"{state}/rpc-{case}"
+      machine.succeed(f"install -d -m 0700 {rpc}")
+      joint_rpc("schedule")
+
+      def visit(action):
+          return machine.succeed(shlex.join([
+              "${pkgs.lib.getExe leanPrograms.hydra-scheduler}", action, rpc + "/scheduler.json",
+              "--joint", "--once",
+          ]), timeout=timeout).strip()
+
+      def evidence(query):
+          return machine.succeed(shlex.join([
+              "${sqlite}", "-batch", "-bail", "-readonly", rpc + "/ledger.sqlite", query,
+          ])).strip()
+
+      grants = "SELECT operation, assignment, slot_held FROM hydra_reserved_evidenced_grants"
+      assert evidence(grants) == ""
+      visit("reconcile")
+      assert evidence(grants) == "7|0|1"
+      unit = serve_joint("launch")
+      assert visit("execute-realizations") == "waiting"
+      for _ in range(100):
+          status = visit("execute-realizations")
+          if status != "waiting":
+              break
+          time.sleep(0.1)
+      assert status == "settled", status
+      assert evidence(grants) == "7|0|0"
+      receipt = (
+          "SELECT CAST(reference AS TEXT) FROM hydra_joint_children "
+          "JOIN hydra_reserved_evidenced_requests USING(request_id,generation) "
+          "WHERE state='succeeded' AND reference=success_reference AND length(successor)>0"
+      )
+      original = evidence(receipt)
+      successor_query = "SELECT CAST(successor AS TEXT) FROM hydra_joint_children"
+      successor = evidence(successor_query)
+      owner, rows = json.loads(original)
+      assert owner["operation"] == "7" and owner["assignment"] == 0
+      expected_key = "joint-{}-{}-0".format(owner["ledger"][1], owner["request"])
+      assert json.loads(successor)["key"] == expected_key
+      assert [row["name"] for row in rows] == ["dev", "out"]
+      assert {row["name"]: row["path"] for row in rows} == report["outputs"]
+      for row in rows:
+          info = json.loads(machine.succeed(shlex.join([
+              "${nix}", "--store", "local", "path-info", "--json", "--", row["path"],
+          ])))[row["path"]]
+          assert (row["narHash"], row["narSize"]) == (info["narHash"], info["narSize"])
+      machine.succeed(f"systemctl stop {unit}")
+      unit = serve_joint("history")
+      visit("reconcile")
+      assert visit("execute-realizations") == "historical"
+      assert evidence(receipt) == original and evidence(grants) == "7|0|0"
+      assert evidence(successor_query) == successor
+      machine.succeed(f"systemctl stop {unit}")
 ''

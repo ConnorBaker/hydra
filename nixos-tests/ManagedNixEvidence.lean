@@ -1,3 +1,10 @@
+import HydraAdmissionSQLite.GrantProposalJournal
+import HydraQueueSQLite.JointRealizationConsumer
+import HydraQueueSQLite.DurableQueue.Identity
+import HydraQueueSQLite.DurableQueue.Capacity
+import HydraQueue.DurableQueue.EnrollmentPlacements
+import HydraEvaluationSQLite.Journal
+import HydraEvaluationSQLite.JournalAuthority
 import HydraWorkerServer.Grpc.Joint
 import HydraNixExecution.NixExecutionBoundary.NamedExecution
 import HydraWorkerRecoverySQLite.Recovery
@@ -154,6 +161,63 @@ private def joint (mode : String) (sqlite state : System.FilePath) (drv : String
   expect "joint settlement" (← session.worker.settle h) (.settled true)
   IO.println (Lean.toJson committed).compress
 
+-- Only the evaluator side is staged here. The scheduler must obtain
+-- the child grant from its own admission loop after this process exits.
+open Lean (Json toJson) in
+open Hydra.Controller Hydra.Evaluator RemoteEvaluationWork in
+private def scheduledSeed (sqlite state : System.FilePath) (drv : String) (port : UInt16)
+    (target : NamedEvaluationMaterialization.Joint.Target) : IO Unit := do
+  let registrations := state / "registrations.sqlite"
+  let reports := state / "reports.sqlite"
+  let parent := state / "parent.sqlite"
+  let limits : Array ResourceReservation.Limit := #[⟨"cpu", 1⟩]
+  let store ← ResourceReservedSQLite.openStore sqlite parent "eval" limits
+  let some lineage := store.authority.lineage | throw (IO.userError "missing evaluator ledger")
+  let runs ← SQLiteJobsetRunRegistry.openRegistry sqlite registrations
+  discard <| SQLiteRealizationRegistration.openRegistration sqlite registrations
+    DurableQueue.firstRealization DurableQueue.lastRealization
+  DurableQueue.Capacity.Mode.bind (.named limits) sqlite parent
+  discard <| SQLiteGrantProposalJournal.openJournal sqlite parent "eval"
+  DurableQueue.SQLiteIdentity.bind sqlite registrations parent true
+  let scope ← ReservationScope.readNamedSQLite sqlite parent
+  DurableQueue.SQLiteIdentity.pin sqlite registrations scope
+  let id ← JournalAuthority.SQLite.provision sqlite reports
+  let source ← SQLiteJournal.openProtected sqlite reports id
+  let p : Profiles.Profile := { key := "ci", source := "jobs.nix" }
+  let rule : NamedEvaluationMaterialization.Joint.Rule :=
+    ⟨id.val, p.key, ["ci", "pkg"], ["dev", "out"]⟩
+  let policy : NamedEvaluationMaterialization.Joint.Policy := ⟨#[rule], some target⟩
+  let producer := Json.mkObj [("authority", toJson id.val), ("profile", toJson p.key),
+    ("journalSource", toJson ((p.binding "eval").data.map UInt8.toNat)),
+    ("operation", toJson (Array.range 32))]
+  let schedule : EvaluationEnrollment.Placement := ⟨"eval", 4, 9, #[⟨"cpu", 1⟩]⟩
+  let binding := Json.mkObj [("producer", producer), ("evaluationPlacement", toJson schedule),
+    ("selections", toJson policy)]
+  let .accepted run ← runs.ensure "ci".toUTF8 "t".toUTF8 ByteArray.empty binding.compress.toUTF8
+    | throw (IO.userError "missing joint enrollment")
+  let attempt := run.attempt
+  let #[offer] ← DurableQueue.placements (.named limits) run.binding (some attempt)
+    | throw (IO.userError "missing evaluation offer")
+  let call := offer.firstCall ⟨attempt.invocation, attempt.number⟩
+  store.authority.reserve call.key
+  let .grant (.recorded (.granted 0)) ← store.authority.grant call.key call.operation call.request
+    | throw (IO.userError "missing evaluation grant")
+  let work ← IO.ofExcept (NamedCapacity.interpret call.request.descriptor)
+  let .created ← source.store.begin attempt work.source | throw (IO.userError "missing protected journal")
+  let outputs := Json.mkObj [("extra", .null), ("out", .null), ("dev", .null)]
+  let raw := Json.mkObj [("attrPath", toJson rule.name), ("drvPath", toJson drv), ("outputs", outputs)]
+  let .appended ← source.store.append attempt 0 raw.compress.toUTF8 | throw (IO.userError "append failed")
+  let endpoint : RemoteEvaluationWork.Endpoint Unit := .bound (authority := id) ⟨9, fun _ _ _ =>
+    throw (IO.userError "unexpected evaluator start"), ← SQLiteJournal.openReader sqlite reports id,
+    fun _ => throw (IO.userError "unexpected prelaunch")⟩
+  let visit ← NamedEvaluationMaterialization.Joint.openRounds sqlite parent registrations "eval"
+    store limits (DurableQueue.firstRealization - 1) 1 policy (some 1) (fun _ => some endpoint)
+  if (← visit 0).failed then throw (IO.userError "failed to register joint report")
+  let config : JointRealizationConsumer.Config := ⟨sqlite, registrations, parent, "eval", limits,
+    lineage.identity, scope, policy, attempt.invocation, attempt.number, rule, state / "ledger.sqlite",
+    "joint", 1, "127.0.0.1", port.toNat⟩
+  IO.FS.writeFile (state / "scheduler.json") (Json.mkObj [("jointRealization", toJson config)]).compress
+
 private def jointRpc (mode : String) (port : UInt16) (sqlite state : System.FilePath)
     (drv system : String) (nix nixStore : System.FilePath) : IO Unit := do
   let pool := "joint"
@@ -163,7 +227,7 @@ private def jointRpc (mode : String) (port : UInt16) (sqlite state : System.File
   let destination := "joint-local"
   let work : Demand.Work := ⟨drv, [("dev", none), ("out", none)]⟩
   let descriptor ← IO.ofExcept (Demand.encode work)
-  if mode = "seed" then
+  if mode = "seed" ∨ mode = "schedule" then
     setup sqlite database pool system port nix nixStore
     discard <| ExecutionBoundary.Boundary.openNew directory
   let ledger ← ReservedSQLite.openEvidenceStore sqlite database pool 1
@@ -171,9 +235,11 @@ private def jointRpc (mode : String) (port : UInt16) (sqlite state : System.File
   let (history, some scope) ← ReservationScope.observePinnedSQLite sqlite database .evidenced lineage
     | throw (IO.userError "missing joint scope")
   let boundary ← ExecutionBoundary.Boundary.reopen directory
-  if mode = "seed" then
+  if mode = "seed" ∨ mode = "schedule" then
     discard <| Recovery.openEvidenceSQLite sqlite database ledger.lineage
-    expect "joint RPC grant" (← grant ledger key descriptor) (.grant (.recorded (.granted 0)))
+    if mode = "schedule" then
+      scheduledSeed sqlite state drv port ⟨history, scope, boundary.name, 0, 7, destination, retention.toString⟩
+    else expect "joint RPC grant" (← grant ledger key descriptor) (.grant (.recorded (.granted 0)))
     let config := Lean.Json.mkObj [
       ("database", Lean.toJson database), ("pool", Lean.toJson pool), ("slots", Lean.toJson (1 : UInt64)),
       ("directory", Lean.toJson directory), ("retentionDirectory", Lean.toJson retention),

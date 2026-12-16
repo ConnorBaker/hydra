@@ -38,16 +38,16 @@ public theorem rendered {rule assignment report bytes}
 observations do not assert a single transaction across databases. -/
 public def Checked (sqlite registrations ledger : System.FilePath) (history scope : String)
     (limits : Array Limit) (policy : Policy) (attempt : Journal.Attempt) (rule : Rule)
-    (item : SelectedIntent) (key : Key) (s t : Token) : Prop :=
+    (item : SelectedIntent) (key : Key) (job : Iets.Job) (s t : Token) : Prop :=
   rule ∈ policy.joint ∧
-  ∃ lineage source trigger run grant work items job checkpoint required a u b c d e f g,
+  ∃ lineage source trigger run grant work items checkpoint required a u b c d e f g,
     DurableQueue.SQLiteSelection.pins sqlite registrations ledger history scope limits s =
       .ok (lineage, source) a ∧
     SQLiteJobsetRunRegistry.byInvocationUsing (source.read sqlite) attempt.invocation a =
       .ok (some (trigger, run)) u ∧ run.attempt = attempt ∧
     DurableQueue.SQLiteSelection.evaluator sqlite ledger lineage limits attempt run.binding u = .ok grant b ∧
     NamedCapacity.interpret grant.call.request.descriptor = .ok work ∧
-    check sqlite source limits grant (matching policy work) b = .ok () c ∧
+    check sqlite source limits policy.target grant (matching policy work) b = .ok () c ∧
     rule ∈ matching policy work ∧
     source.items sqlite grant c = .ok items d ∧
     (items.toList.filter fun (i, _) => i.origin.attempt == attempt && i.origin.name == rule.name &&
@@ -68,11 +68,11 @@ private theorem ofExcept_ok {α} {x : Except String α} {a : α} {s t : Token}
 
 /-- A positive read requires both an exact family citation and a saved
 receipt naming that very registration and key. -/
-public theorem read_checked {sqlite registrations ledger history scope limits policy attempt rule item key s t}
-    (ok : read sqlite registrations ledger history scope limits policy attempt rule s =
-      .ok (item, key) t) :
-    Checked sqlite registrations ledger history scope limits policy attempt rule item key s t := by
-  unfold read at ok
+public theorem readJob_checked {sqlite registrations ledger history scope limits policy attempt rule item key job s t}
+    (ok : readJob sqlite registrations ledger history scope limits policy attempt rule s =
+      .ok (item, key, job) t) :
+    Checked sqlite registrations ledger history scope limits policy attempt rule item key job s t := by
+  unfold readJob at ok
   obtain ⟨_, _, valid, ok⟩ := EST.bind_ok.mp ok
   obtain ⟨_, rfl⟩ := ofExcept_ok valid
   split at ok
@@ -121,7 +121,16 @@ public theorem read_checked {sqlite registrations ledger history scope limits po
   obtain ⟨hr, rfl⟩ := ofExcept_ok built
   obtain ⟨p, ep, _⟩ := rendered hr
   exact ⟨allowed.1, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _,
-    _, _, pins, lookup, attemptOK, assigned, workParsed, confirmed, member, observed, exact, positive,
+    _, pins, lookup, attemptOK, assigned, workParsed, confirmed, member, observed, exact, positive,
     ⟨p, (eq_of_beq same).symm.trans ep⟩, position, saved, present, covered⟩
+
+public theorem read_checked {sqlite registrations ledger history scope limits policy attempt rule item key s t}
+    (ok : read sqlite registrations ledger history scope limits policy attempt rule s =
+      .ok (item, key) t) :
+    ∃ job, Checked sqlite registrations ledger history scope limits policy attempt rule item key job s t := by
+  unfold read at ok
+  obtain ⟨⟨i,k,j⟩, _, found, ok⟩ := EST.bind_ok.mp ok
+  cases ok
+  exact ⟨j, readJob_checked found⟩
 
 end Hydra.Controller.NamedEvaluationMaterialization.Joint

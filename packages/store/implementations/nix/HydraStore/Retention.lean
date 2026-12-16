@@ -1,6 +1,8 @@
 module
 
 public import HydraStore.PublicationEvidence
+public import HydraStore.Retention.Handle
+import all HydraStore.Retention.Handle
 import Lean.Data.Json.FromToJson.Basic
 import Lean.Data.Json.Parser
 
@@ -24,53 +26,11 @@ namespace Hydra.Store.Retention
 
 open Lean PublicationEvidence
 
-private def validKey (key : String) : Bool :=
-  !key.isEmpty && key.length ≤ 128 && key.toList.all fun c =>
-    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-".contains c
-
-private def validIdentity (identity : String) : Bool :=
-  identity.length == 64 && identity.toList.all fun c => "0123456789abcdef".contains c
-
 private def freshIdentity : IO String := do
   let bytes ← IO.getRandomBytes 32
   return String.ofList (bytes.toList.flatMap fun byte =>
     let value := byte.toNat
     [(value / 16).digitChar, (value % 16).digitChar])
-
-/-- An immutable retention operation within one local registry. -/
-public structure Handle where
-  private mk ::
-  /-- Stable operation name chosen by the caller. -/
-  key : String
-  /-- Logical destination of the retained closure. -/
-  destination : String
-  /-- Canonical directory of the authority that owns this operation. -/
-  directory : String
-  /-- An opaque identity assigned when the immutable binding is first prepared. -/
-  private identity : String
-  deriving DecidableEq
-
-private def Handle.canonical (handle : Handle) : String :=
-  (Json.mkObj [("key", toJson handle.key), ("destination", toJson handle.destination),
-    ("directory", toJson handle.directory), ("identity", toJson handle.identity)]).compress
-
-/-- A stable reference for persisted completion evidence. Possession of
-these bytes does not confer authority to release the root. -/
-public def Handle.reference (handle : Handle) : ByteArray := handle.canonical.toUTF8
-
-/-- Decode a historical reference. A registry checks the decoded destination
-and directory again before looking up the key. -/
-public def Handle.decodeReference (reference : ByteArray) : Except String Handle := do
-  let some raw := String.fromUTF8? reference | throw "invalid retention reference encoding"
-  let json ← Json.parse raw
-  let key ← json.getObjValAs? String "key"
-  let destination ← json.getObjValAs? String "destination"
-  let directory ← json.getObjValAs? String "directory"
-  let identity ← json.getObjValAs? String "identity"
-  unless validKey key && !destination.isEmpty && (System.FilePath.mk directory).isAbsolute &&
-      validIdentity identity do
-    throw "invalid retention reference"
-  return ⟨key, destination, directory, identity⟩
 
 /-- A retained handle with a fresh observation of the exact durable closure
 binding while its indirect root is registered. -/

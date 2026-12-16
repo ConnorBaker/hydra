@@ -268,7 +268,22 @@ For a dedicated headless SQLite queue, `execute-evaluations` can register one {b
 
 Use distinct names in increasing order. Configure the policy before the first sweep and keep it fixed. A missing member prevents registration of the family. The scalar array format remains available on ordinary queues. Keep dedicated policies separate. The scalar scheduler reserves `jointReport` and selection strings such as `^joint:["dev","out"]` for families. Check existing opaque identifiers before upgrading.
 
-A joint registration has no scalar placement. This stage ends at the checked registration. It does not automatically submit work to the joint worker or charge realization capacity.
+Without a target the policy above stops at registration. The opt-in {bpref "joint-scheduler-visit"}[scheduler visit] requires a dedicated, already activated evidenced SQLite unit pool and a `--serve-joint` worker. Keep that pool separate from the named evaluator ledger, all scalar jobs and any other allocator. Verify the worker's exact allowed descriptor, store and registry before admitting work. An unserviceable grant can hold its slot indefinitely.
+
+Before enrollment add a `target` object alongside `joint` in both copies of the selection policy. Copy `history`, `scope`, `boundary`, `claimant` and `destination` from the protected worker configuration. Set `directory` to its canonical `retentionDirectory`, and `operation` to a stable decimal string identifying the first proposal. This policy fixes one target for the queue. A fresh unit ledger binds to the original source on the first admission. Preserve its bindings and never substitute a new history for an uncertain command.
+
+For one already registered family use a separate file with exactly one top-level field `jointRealization`. Its value is an object with all of the following fields.
+
+* `sqlite`, `registrations`, `ledger`, `pool`, `resourceLimits`, `history` and `scope` identify the SQLite executable, original registrations and named evaluator ledger. Use absolute paths. The history and scope here are the evaluator's pins.
+* `policy` repeats the complete selection object including the worker target. `rule` repeats one exact member of its `joint` array. `invocation` and `attempt` are decimal strings naming the registered evaluator attempt.
+* `database`, `unitPool` and `slots` match the worker's database, pool name and decimal slot limit. `host` and `port` give its trusted IPv4 address and numeric port.
+
+```
+hydra-scheduler reconcile CONFIG --joint --once
+hydra-scheduler execute-realizations CONFIG --joint --once
+```
+
+Reconciliation considers the registered child using one unit for the entire family. Repeat the same admission after a capacity deferral. Repeat execution on `waiting`. `settled` confirms the worker response and release observation. `historical` confirms the saved handoff and absence of the hold without checking current artifact availability. After an error, recover against the same histories and configuration. Keep successor protection active through settlement and any subsequent use.
 
 ## Release capacity after execution
 %%%
