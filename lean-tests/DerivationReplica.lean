@@ -8,6 +8,7 @@ import HydraWorker.NamedAuthority.Worker
 import HydraElasticitySQLite.WarmPool
 import HydraNixExecution.Agent
 import HydraNixExecution.LaunchScope.InputRetention
+import HydraNixExecution.LaunchScope.Footprint
 import HydraWorkerFilesystem.ExecutionBoundary
 import HydraNix.Iets.Report
 import HydraStore.DerivationFootprint
@@ -191,12 +192,16 @@ private def managedStart (nix sqlite root : System.FilePath) (cache warm : Endpo
   let owner : InputRetention := ⟨directory, lineage.identity, "managed", boundary⟩
   let managed := owner.managed nix scopes
   let id := managed.identity handle
+  let interrupt ← IO.mkRef true
   let worker ← ExecutionAuthority.openManagedWorker store journal managed
   let worker := worker.withLaunchCheck fun h => do
     unless ← owner.preflight nix scopes h do return false
     let .unrecorded ← journal.read key dispatch | throw (IO.userError "claim preceded collection")
     collect warm
     require ((← valid warm job.drvPath) && !(← valid warm output)) "lost inputs or prebuilt output"
+    if ← interrupt.get then
+      interrupt.set false
+      throw (IO.userError "interrupted after input retention")
     return true
   let .bound ← worker.bind handle | throw (IO.userError "managed bind")
   let some drv := (System.FilePath.mk job.drvPath).fileName | throw (IO.userError "missing basename")
@@ -213,13 +218,37 @@ private def managedStart (nix sqlite root : System.FilePath) (cache warm : Endpo
   let .unrecorded ← journal.read key dispatch | throw (IO.userError "claim before retention")
   require ((← hits.get) == 0 && (← store.held) == #[(key, 0)]) "retention failure changed the hold"
   IO.FS.removeFile (directory / "inputs")
+  -- All archives remain offline. A warm quote cannot authorize a different
+  -- operation even with the same occurrence, worker and descriptor.
+  let quote := footprint nix scopes dispatch.descriptor
+  require ((← quote) == some 0) "warm input footprint unavailable"
+  let .error stopped ← (worker.start handle).toBaseIO | throw (IO.userError "missed interruption")
+  require (stopped.toString == "interrupted after input retention") "unexpected preflight failure"
+  let (registry, _) ← owner.registry nix profile.launch
+  let some original ← registry.lookupReference id.occurrence | throw (IO.userError "missing early pin")
+  let .retained pin ← registry.observeReference original "interrupted"
+    | throw (IO.userError "interrupted input binding is not live")
+  let source := (endpoints profile.launch cache.client handle).1
+  let (artifact, table) ← PublicationEvidence.advertiseAt nix source.client source.scope job.drvPath
+  require (pin.observation.roots == #[artifact] && PublicationEvidence.sameMetadata table pin.original)
+    "retained inputs differ from the current advertisement"
+  let crossed := { handle with dispatch := { dispatch with operation := dispatch.operation + 1 } }
+  require (boundary.occurrence crossed == id.occurrence &&
+    (← footprint nix scopes crossed.dispatch.descriptor) == some 0) "changed occurrence or quote"
+  let .error conflict ← (owner.preflight nix scopes crossed).toBaseIO
+    | throw (IO.userError "different operation adopted the retained inputs")
+  require (conflict.toString == "retention key conflicts with a different closure")
+    "crossed preflight failed before comparing the attachment"
+  let .unrecorded ← journal.read key dispatch | throw (IO.userError "preflight claimed permission")
+  require ((← store.held) == #[(key, 0)] && (← store.dispatch key) == some dispatch &&
+    (← hits.get) == 0 && (← quote) == some 0) "changed grant, execution or warm footprint"
   let .started ← worker.start handle | throw (IO.userError "managed retry failed")
   IO.FS.rename info hidden
   let .existing ← worker.start handle | throw (IO.userError "duplicate Start repeated preparation")
   IO.FS.rename hidden info
   let .claimed ← journal.read key dispatch | throw (IO.userError "missing managed launch")
-  let (registry, _) ← owner.registry nix profile.launch
   let some ref ← registry.lookupReference id.occurrence | throw (IO.userError "missing input binding")
+  require (ref == original) "warm retry changed the input binding"
   let entered := (← IO.monoMsNow) + 20000
   while (← hits.get) == 0 do
     require ((← IO.monoMsNow) < entered) "missing managed entry"
