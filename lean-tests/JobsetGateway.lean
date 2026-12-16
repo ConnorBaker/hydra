@@ -599,6 +599,9 @@ private def checkOperations : IO Unit := do
   if (← config.runtime).retainInputs || !(← ({ config with localBuildInputs := true }).runtime).retainInputs ||
       (← ({ roster with localBuildInputs := true }).runtime).retainInputs then
     throw (IO.userError "input retention escaped its configured scope")
+  if config.progressDispatch.isSome || ({ config with localBuildProgress := true }).progressDispatch.isNone ||
+      ({ roster with localBuildProgress := true }).progressDispatch.isSome then
+    throw (IO.userError "live observations escaped the opted-in direct store")
   let direct ← openService roster
   let pool ← direct.operations
   unless pool.topology == some ⟨.tool, .pool, .reference⟩ && pool.machines ==
@@ -1008,6 +1011,97 @@ private def checkLogs (nixStore root : System.FilePath) : IO Unit := do
   IO.FS.writeBinFile file ⟨#[65, 255, 66]⟩
   unless (← read drv).isNone do throw (IO.userError "invalid UTF-8 log appeared as text")
 
+-- Even a second selected output of the same derivation has its own trace.
+open Hydra.Jobset in
+#guard Id.run do
+  let b : Build := { selection := ⟨["child"], "out"⟩, derivationPath := "same", status := .running }
+  let run : Run := { id := 1, source := "source", builds := #[b,
+    { b with selection.output := "dev" }, { b with status := .succeeded }] }
+  let next := stepSnapshot 1 b.selection "same" (some #[]) run
+  return next.builds.map (·.activities) == #[some #[], none, none]
+
+-- Hold the pipe open across both reads. Invalidate the second run's trace
+-- after its timed stop by reusing an activity ID.
+private def checkLiveSteps (job : Jobset) (runtime : Runtime) (drv start noise : String) : IO Unit :=
+  IO.FS.withTempDir fun dir => do
+    let calls ← IO.mkRef (0 : Nat)
+    let events ← IO.mkRef (#[] : Array (Option (Array Bool)))
+    let stale ← IO.mkRef (none : Option Hydra.Store.Realization.Progress)
+    let outputs ← IO.mkRef (#[] : Array (UInt32 × String × String))
+    let reads ← IO.mkRef false
+    let dispatch : ProgressDispatch := fun publish observer _ => do
+      let some observe := observer | throw (IO.userError "missing final observer")
+      let n ← calls.modifyGet fun n => (n, n + 1)
+      if n == 0 then stale.set (some publish)
+      let script := r#"
+        printf '%s\n' "$2" "$7" "$3" "$4" >&2
+        count=0
+        while ! test -f "$1"; do
+          count=$((count+1))
+          test "$count" -lt 1000 || exit 4
+          sleep 0.01
+        done
+        printf '%s\n' "$5" "$5" >&2
+        if test "$6" = 1; then printf '%s\n' "$3" >&2; fi
+        printf report
+        exit 3
+      "#
+      let command : IO.Process.SpawnArgs := { cmd := "sh", args := #["-c", script, "progress",
+        (dir / toString n).toString, r#"@nix {"action":"start","id":2,"type":102}"#, start, noise,
+        r#"@nix {"action":"stop","id":9007199254740992}"#, toString n,
+        r#"@nix {"action":"start","id":3,"type":102}"#] }
+      let result ← Hydra.Agent.NixActivities.output command "/nix/store" observe (some fun rows => do
+        publish rows
+        events.modify (·.push (rows.map fun trace => trace.map (·.closed))))
+      outputs.modify (·.push (result.exitCode, result.stdout, result.stderr))
+      throw (IO.userError "lost dispatch reply")
+    let service ← openWith #[job] runtime (some fun _ => do reads.set true; return some ⟨"", false⟩)
+      (some dispatch)
+    for n in [:2] do
+      events.set #[]
+      let .accepted id false ← service.trigger job.project job.name false none
+        | throw (IO.userError "expected fresh local invocation")
+      let #[entry] ← service.list | throw (IO.userError "missing local summary")
+      let some epoch := entry.epoch | throw (IO.userError "missing invocation scope")
+      let lookup := service.run job.project job.name epoch id
+      try
+        for _ in [:500] do
+          if (← events.get).size ≥ 2 then break
+          IO.sleep 10
+        if n == 1 then
+          let some old ← stale.get | throw (IO.userError "missing old sink")
+          old none
+        let some detail ← lookup | throw (IO.userError "missing active run")
+        let #[b] := detail.run.builds | throw (IO.userError "missing active build")
+        let #[step] ← service.steps | throw (IO.userError "missing active steps")
+        let some #[row] := step.builds | throw (IO.userError "missing active steps row")
+        let some #[a] := b.activities | throw (IO.userError "missing provisional activity")
+        unless b.status == .running && a.subject == drv && !a.closed && a.observedElapsedMs.isNone &&
+            step.runId == some id && step.epoch == some epoch && row.selection == b.selection &&
+            row.activities == b.activities && (← outputs.get).size == n do
+          throw (IO.userError "wrong provisional activity or premature completion")
+        let key : Hydra.Jobset.LogKey := ⟨job.project, job.name, epoch, id, b.selection, some ⟨0, drv⟩⟩
+        unless (← service.log key).isNone && !(← reads.get) do
+          throw (IO.userError "provisional activity authorized a log read")
+      finally
+        IO.FS.writeFile (dir / toString n) ""
+      for _ in [:500] do
+        if let some detail ← lookup then
+          if detail.run.status != .running then break
+        IO.sleep 10
+      if let some old ← stale.get then old none
+      let some detail ← lookup | throw (IO.userError "missing settled run")
+      let #[b] := detail.run.builds | throw (IO.userError "missing settled build")
+      let expected := #[some #[], some #[false], some #[true]]
+      unless detail.run.status == .unconfirmed && b.status == .unconfirmed &&
+          (← events.get) == (if n == 0 then expected else expected.push none) &&
+          (← outputs.get)[n]? == some (3, "report", "") do
+        throw (IO.userError "wrong event sequence, client result or settlement")
+      if n == 0 then
+        let some #[a] := b.activities | throw (IO.userError "lost final observation")
+        unless a.closed && a.observedElapsedMs.isSome do throw (IO.userError "missing timed stop")
+      else if b.activities.isSome then throw (IO.userError "invalid suffix retained a prefix")
+
 -- IDs above the JavaScript integer range remain distinct inside the adapter.
 -- A failed child also emits a stop. No status follows from closure.
 private def checkActivities : IO Unit := do
@@ -1159,7 +1253,7 @@ private def checkActivities : IO Unit := do
               throw (IO.userError "lost log provenance or empty text")
           unless (← reads.get) == #[parentDrv, drv, drv] && (← calls.get) == 1 do
             throw (IO.userError "invalid log read or repeated dispatch")
-          return
+          return ← checkLiveSteps job runtime drv a line
     IO.sleep 10
   throw (IO.userError "activity test timed out")
 

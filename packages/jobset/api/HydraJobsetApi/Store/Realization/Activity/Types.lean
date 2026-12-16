@@ -41,6 +41,10 @@ public structure Activity where
 can omit the callback without changing the request's outcome. -/
 public abbrev Observer := Array Activity → BaseIO Unit
 
+/-- A provisional trace for a single running request. A later observation
+may withdraw it with `none`. Only the final observer supplies retained rows. -/
+public abbrev Progress := Option (Array Activity) → BaseIO Unit
+
 /-- A log tail reported for a derivation at lookup time. Its presence
 identifies neither a particular build attempt nor its outcome. -/
 public structure Log where

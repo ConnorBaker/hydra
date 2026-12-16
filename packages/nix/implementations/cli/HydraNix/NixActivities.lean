@@ -77,14 +77,27 @@ public def parse (dir : System.FilePath) (stderr : String) : Option (Array Activ
     trace ← trace.next dir line.toString
   trace.observed
 
-private def readTrace (dir : System.FilePath) (stderr : IO.FS.Handle) : IO (Option (Array Activity)) := do
+/-- Starts append one row and matching stops remove one open ID. A scope
+alone can change absence to an observed empty array. Skip unrelated records
+without comparing every row or exposing diagnostic text. -/
+private def Trace.changed (old next : Trace) : Bool :=
+  old.rows.size != next.rows.size || old.openRows.size != next.openRows.size ||
+    (old.rows.isEmpty && old.scope != next.scope)
+
+private def readTrace (dir : System.FilePath) (stderr : IO.FS.Handle)
+    (progress : Option Progress) : IO (Option (Array Activity)) := do
   let mut trace := some ({} : Trace)
   repeat
     let line ← stderr.getLine
     if line.isEmpty then return trace.bind Trace.observed
     -- Keep draining the pipe even when a malformed trace supplied no evidence.
     let received ← IO.monoMsNow
-    trace := trace.bind fun state => state.next dir line (some received)
+    if let some state := trace then
+      trace := state.next dir line (some received)
+      if let some publish := progress then
+        match trace with
+        | some next => if state.changed next then publish next.observed
+        | none => if state.observed.isSome then publish none
   return none
 
 /-- Drain stderr one record at a time while concurrently consuming the
@@ -92,10 +105,10 @@ original build report. Measure only intervals between receipt of paired
 records on this live stream. Offline parsing has no receipt times. Preserve
 the process exit code even when the activity evidence is unavailable. -/
 public def output (args : IO.Process.SpawnArgs) (dir : System.FilePath)
-    (observe : Observer) : IO IO.Process.Output := do
+    (observe : Observer) (progress : Option Progress := none) : IO IO.Process.Output := do
   let child ← IO.Process.spawn { args with stdin := .null, stdout := .piped, stderr := .piped }
   let stdout ← IO.asTask child.stdout.readToEnd (prio := .dedicated)
-  let rows ← (readTrace dir child.stderr).toBaseIO
+  let rows ← (readTrace dir child.stderr progress).toBaseIO
   let code ← child.wait
   let report ← IO.ofExcept stdout.get
   if let some activities ← IO.ofExcept rows then observe activities

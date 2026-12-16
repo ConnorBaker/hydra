@@ -15,14 +15,15 @@ namespace Hydra.Agent
 open Hydra.Evaluator Hydra.Store
 
 private def runNix (nix : System.FilePath) (client : Nix.Client) (args : Array String)
-    (trace : Option (System.FilePath × NixActivities.Observer) := none) : IO String := do
+    (trace : Option (System.FilePath × NixActivities.Observer) := none)
+    (progress : Option Realization.Progress := none) : IO String := do
   let command : IO.Process.SpawnArgs := {
     cmd := nix.toString
     args := #["--store", client.store, "--extra-experimental-features", "nix-command"] ++ args
   }
   let result ← match trace with
     | none => IO.Process.output command
-    | some (dir, observe) => NixActivities.output command dir observe
+    | some (dir, observe) => NixActivities.output command dir observe progress
   unless result.exitCode == 0 do
     let command := args[0]?.getD "command"
     let details := if result.stderr.isEmpty then "" else "\n" ++ result.stderr
@@ -217,13 +218,17 @@ public def selectedInstallable (storeDir : System.FilePath) (job : Iets.Job)
 private def buildSelected (nix : System.FilePath) (origin client : Nix.Client)
     {storeDir : System.FilePath} {job : Iets.Job} {output : String}
     (selected : DerivationEvidence.Request storeDir job output)
-    (observer : Option NixActivities.Observer := none) : IO Realization.Bundle := do
+    (observer : Option NixActivities.Observer := none)
+    (progress : Option Realization.Progress := none) : IO Realization.Bundle := do
+  let observer := match progress with
+    | none => observer
+    | some _ => some (observer.getD (fun _ => pure ()))
   let observed ← observeDerivation nix client selected
   let evaluation := if origin.store == client.store then #[] else #["--eval-store", origin.store]
   let logging := if observer.isSome then #["--log-format", "internal-json"] else #[]
   let build ← runNix nix client
     (#["build", "--no-link", "--json"] ++ evaluation ++ logging ++ #["--", s!"{job.drvPath}^{output}"])
-    (observer.map (storeDir, ·))
+    (observer.map (storeDir, ·)) progress
   IO.ofExcept (interpretSelected client storeDir observed.document job output selected.reportedPath build)
 
 /-- Realize an already selected output in one store. Read the derivation in
@@ -238,10 +243,10 @@ public def realizeSelected (nix : System.FilePath) (client : Nix.Client)
 version 4 derivation document from the selected store. The same output name and
 any output path known on admission must agree with the build report. -/
 public def realize (nix : System.FilePath) (client : Nix.Client) (storeDir : System.FilePath)
-    (job : Iets.Job) (output : String) (observer : Option NixActivities.Observer := none) :
-    IO Realization.Bundle := do
+    (job : Iets.Job) (output : String) (observer : Option NixActivities.Observer := none)
+    (progress : Option Realization.Progress := none) : IO Realization.Bundle := do
   let selected ← select storeDir job output
-  realizeSelected nix client selected observer
+  buildSelected nix client client selected observer progress
 
 /-- Hand an admitted derivation from its evaluation store to its build store
 when consuming the job. Both selected stores must use the same namespace.
