@@ -60,6 +60,8 @@ Run `nix build -L --no-link .#checks.x86_64-linux.iets-evaluator` for the {bpref
 
 Reject missing requested outputs, wrong observations and captures containing a reference without the selected root. Substituting a dependency identity in injected metadata preserves the exact root and passes closure checking. Comparison with origin rows detects it.
 
+The `x86_64-linux` VM passed at `9d25eae2a` with Iets 0.4.1 and Nix 2.35.6. Before releasing discovery, the packaged checker copied and verified the three-object closure. It rejected a changed producer output name with unchanged paths and a duplicate terminal report. Production workers do not call this generated adapter. The full VM script took 11.18 seconds, with cleanup complete at 11.30 seconds.
+
 ## Separate store registration from cache reuse
 
 * Store. `lean-denotation` issues {bpref "nix-store-queries"}[daemon queries] on a three-object chain, leaf and unregistered path. `lean-laws` accepts a complete abstract chain and rejects a shallow view.
