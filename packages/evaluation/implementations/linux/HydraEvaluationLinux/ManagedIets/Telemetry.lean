@@ -125,6 +125,59 @@ public theorem readMarker_unique {x y : Usage.Execution} {wire a b}
   rename_i hx hy
   exact ⟨hx.1.symm.trans hy.1, Option.some.inj (left.symm.trans right)⟩
 
+-- Keep the path and epoch separate. A path suffix must never be mistaken
+-- for a device and inode, including when the next observer omits stat.
+private structure Binding where
+  markerText : String
+  root : String
+  profile : String
+  worker : String
+  workKey : String
+  unit : String
+  invocation : String
+  cgroup : String
+  epoch : Option String
+  deriving FromJson, ToJson, DecidableEq
+
+private def binding (wire : String) (config : Config) (meter : SystemdTelemetry.Attachment) :
+    Binding :=
+  ⟨wire, config.cgroupRoot.toString, config.profile, config.worker, config.workKey,
+    meter.unit, meter.invocation, meter.cgroup.toString, meter.epoch⟩
+
+/-- Check the retained command-side binding before taking a sample. The
+output directory and sampling cadence may change on another observation. -/
+public def acceptsBinding (saved wire : String) (config : Config)
+    (meter : SystemdTelemetry.Attachment) : Bool :=
+  decide ((Json.parse saved >>= fromJson?).toOption = some (binding wire config meter) ∧
+    saved = (toJson (binding wire config meter)).compress)
+
+/-- Two observers accepted by the same binding and start marker agree on
+the journal execution and meter even if neither produced an interval. -/
+public theorem retry_binding {saved first later a b x y start stop}
+    {p q : SystemdTelemetry.Attachment}
+    (original : acceptsBinding saved first a p)
+    (retry : acceptsBinding saved later b q)
+    (left : readMarker x first = some start) (right : readMarker y later = some stop) :
+    x = y ∧ start = stop ∧ a.cgroupRoot = b.cgroupRoot ∧
+    a.profile = b.profile ∧ a.worker = b.worker ∧ a.workKey = b.workKey ∧
+    p.unit = q.unit ∧ p.invocation = q.invocation ∧ p.cgroup = q.cgroup ∧ p.epoch = q.epoch := by
+  simp only [acceptsBinding, decide_eq_true_eq] at original retry
+  have same := Option.some.inj (original.1.symm.trans retry.1)
+  simp only [binding, Binding.mk.injEq] at same
+  obtain ⟨rfl, root, profile, worker, key, unit, invocation, group, epoch⟩ := same
+  obtain ⟨execution, started⟩ := readMarker_unique left right
+  exact ⟨execution, started, congrArg System.FilePath.mk root, profile, worker, key,
+    unit, invocation, congrArg System.FilePath.mk group, epoch⟩
+
+-- The protected command directory survives observation loss. Use the same
+-- exclusive publication as the marker. A race can cost a sample, never an
+-- overwrite. Reread the published file even on first attachment.
+private def bindMeter (directory : System.FilePath) (nonce wire : String) (config : Config)
+    (meter : SystemdTelemetry.Attachment) : IO Bool := do
+  let path := directory / s!"{nonce}.meter.json"
+  unless ← path.pathExists do publish path (toJson (binding wire config meter))
+  return acceptsBinding (← IO.FS.readFile path) wire config meter
+
 private def encodeReading (r : PhaseSampler.Reading) : Json :=
   Json.mkObj [("incarnation", toJson r.incarnation), ("clockUsec", toJson r.clockUsec),
     ("cpuUsec", toJson r.cpuUsec), ("runnableMilli", toJson r.runnableMilli), ("memoryBytes", toJson r.memoryBytes)]
@@ -245,7 +298,7 @@ private def delay (ms : Nat) : IO Unit := do
 /-- Observe from a dedicated task in the detached capture process. A successful
 first reading establishes the offset. Keep the offset and termination reason
 outside the native profile, in a recording envelope distinct from an array of
-launch-aligned profiles. Loss before a complete interval supplies no file. -/
+launch-aligned profiles. Loss before a complete interval supplies no recording. -/
 public def observe (attachment : Attachment) (directory : System.FilePath)
     (attempt : Journal.Attempt) (nonce : String) : IO Unit := do
   unless validNonce nonce do return
@@ -258,6 +311,7 @@ public def observe (attachment : Attachment) (directory : System.FilePath)
   let some meter ← SystemdTelemetry.attachPinned config.systemctl config.cgroupRoot unit
       invocationId config.stat
     | return
+  unless ← bindMeter directory nonce wire config meter do return
   let samples ← IO.mkRef (#[] : Array PhaseSampler.Reading)
   let source := PhaseTelemetry.source execution
     meter.invocation config.worker config.workKey meter.scope .elapsed do

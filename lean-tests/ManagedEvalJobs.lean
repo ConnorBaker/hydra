@@ -362,6 +362,26 @@ private def checkMarker (root stat : System.FilePath) (worker sqlite manager job
   let some (short, [_, _]) := verify saved | throw (IO.userError "lost complete interval on meter loss")
   expect (short.profile.points.size == 1 && short.stopped == .sourceUnavailable)
     "reported a partial interval or continued after loss"
+  -- Start with just the marker. Lose the manager after one reading and
+  -- before the first complete interval. Only the meter binding survives.
+  let commands := root / "retry-commands"
+  let dest := root / "retry-samples"
+  IO.FS.createDir commands
+  IO.FS.createDir dest
+  let startFile := commands / s!"{nonce}.started.json"
+  let pin := commands / s!"{nonce}.meter.json"
+  IO.FS.writeFile startFile wire
+  -- Leave three successful queries for attachment and the first read brackets.
+  IO.FS.writeFile (root / "queries") "called\ncalled\n"
+  let retry := attachment dest id
+  let observe := fun cfg => ManagedIets.Telemetry.observe cfg commands attempt nonce
+  observe retry
+  let saved ← IO.FS.readFile pin
+  expect ((← dest.readDir).isEmpty &&
+      (← IO.FS.readFile (root / "queries")) == String.join (List.replicate 6 "called\n") &&
+      ManagedIets.Telemetry.acceptsBinding saved wire retry.config original &&
+      saved == (← IO.FS.readFile (root / s!"{nonce}.meter.json")))
+    "first observation failed to retain its meter before a complete interval"
   IO.FS.removeFile (root / "lose-meter")
   let #[point] := record.profile.points | throw (IO.userError "expected one interval")
   expect (point.cpuUsec == some 0 && point.memoryBytes == some 103 && point.runnableMilli.isNone &&
@@ -385,6 +405,26 @@ private def checkMarker (root stat : System.FilePath) (worker sqlite manager job
     let changed := { seg with target.scope := scope }
     expect (← changed.reopen root run snap).isNone "reopened a retained reading under another epoch"
   expect (← seg.reopen root run snap).isSome "replay improperly required a live directory"
+  let refuse := fun cfg => do
+    IO.FS.writeFile (root / "queries") ""
+    observe cfg
+    expect ((← dest.readDir).isEmpty && (← IO.FS.readFile pin) == saved &&
+        (← IO.FS.readFile (root / "queries")) == "called\n")
+      "observer retry sampled a changed binding or replaced its pin"
+  refuse retry
+  IO.FS.rename (root / unit) (root / "replacement")
+  IO.FS.rename prior (root / unit)
+  refuse { retry with config.stat := none }
+  refuse { retry with config.workKey := "changed" }
+  IO.FS.writeFile startFile (wire ++ "\n")
+  refuse retry
+  IO.FS.writeFile startFile wire
+  let resumed := root / "resumed"
+  IO.FS.createDir resumed
+  observe (attachment resumed id)
+  let again ← IO.ofExcept (Json.parse (← IO.FS.readFile (resumed / entry.fileName)))
+  expect ((verify again).isSome && (← IO.FS.readFile pin) == saved)
+    "the original binding failed to resume into a fresh recording directory"
   let other ← JournalAuthority.fresh
   for (label, authority, key) in [("wrong-owner", other, attempt), ("wrong-run", id, ⟨73, 9⟩),
       ("wrong-number", id, ⟨72, 10⟩), ("replaced", id, attempt)] do
