@@ -10,6 +10,7 @@ import HydraCompletionApi.Store
 import HydraCompletionPostgresLaws.RoutedDispatch
 import HydraRegistryLaws.DecisionRecovery
 import HydraRegistryLaws.DecisionRecovery.Guarded
+import HydraRegistryLaws.DecisionRecovery.Evidenced
 import HydraAdmission.GrantProposalJournal
 import HydraRegistryLaws.GrantRecoveryTrace
 import HydraRegistryApi.JobsetRunRegistry
@@ -777,11 +778,25 @@ The two cuts in `lean-tests/NamedCompletionCut.lean` exercise the installed scop
 Establishing attribution and legal ordering for deployed overlapping replicas, including failures without successful reply decoding, remains part of the guarded outcome refinement.
 :::
 
+:::theorem "guarded-evidenced-history" (parent := "completion-contracts") (uses := "guarded-runner-citation, guarded-resolution-retry, reserved-evidence-store, persistence-contract, completion-without-publication") (lean := "Hydra.Controller.DecisionRecovery.Guarded.EvidencedHistory.Call, Hydra.Controller.DecisionRecovery.Guarded.EvidencedHistory.Reply, Hydra.Controller.DecisionRecovery.Guarded.EvidencedHistory.Rows, Hydra.Controller.DecisionRecovery.Guarded.EvidencedHistory.execute, Hydra.Controller.DecisionRecovery.Guarded.EvidencedHistory.answer, Hydra.Controller.DecisionRecovery.Guarded.EvidencedHistory.still_held, Hydra.Controller.DecisionRecovery.Guarded.EvidencedHistory.observed, Hydra.Controller.DecisionRecovery.Guarded.evidenced_history")
+Start with the evidenced runner’s classified resolution. Authenticate its report, justify the policy restriction and place its dispatch poll in the same grant history. The exact dispatch must still be pending at comparison. Independently identify this guard by invocation start. Even two unanswered proposals with identical arguments need separate attribution.
+
+Supply the protected order and decoded transactions from that comparison onward. Include effective unanswered calls. Track reads, guarded resolutions and settlements for this generation with the other projected grant and status rows unchanged. Supply the initial holds and justify each physical settlement separately.
+
+For either SQLite or PostgreSQL comparison order, the first call commits the policy-admitted decision even if its reply is lost. At each later observed call, a read returns that decision. A different claimant or assignment is stale. An authorized retry confirms exactly the original decision and conflicts even on a changed success reference alone. A hold remains precisely when present initially and no included settlement removed that assignment.
+:::
+
+:::proof "guarded-evidenced-history"
+Use the pending dispatch to identify the first guarded write. Carry the full classified decision through both decoded comparisons. At each reply use the preceding settlements in the supplied order. The provider still has to establish the row interpretation, attribution, serialization and protection across failures.
+
+The separate native worker fixture in `lean-tests/NativePublication.lean` tests both providers. Abstention leaves the request pending and charged. After success, it discards a reply, recovers publication and collects the receiving closure. Settlement leaves exact completion replay and historical publication acknowledgment intact. Changed evidence conflicts and an incorrect claimant or stamp is stale. A fresh observation withholds the collected artifacts.
+:::
+
 :::theorem "guarded-outcome-refinement" (parent := "completion-contracts") (uses := "guarded-completion-store, request-policy-refinement, persistence-contract") (tags := "open-obligation")
 *Open obligation.* Authenticate worker reports for the generation and assignment. Admit only decisions allowed by outcome policy. Authority validation and commitment must form one legal transition. Order overlapping replacements and resolutions to preserve sequential meaning, observed receipts and decisions across covered failures.
 :::
 
-:::proof "guarded-outcome-refinement" (uses := "ordinary-hidden-replacement, named-hidden-completion, guarded-runner-citation, guarded-completion-preserves-decisions, worker-report-replay, worker-report-authority-cut, recovered-worker-report")
+:::proof "guarded-outcome-refinement" (uses := "guarded-evidenced-history, ordinary-hidden-replacement, named-hidden-completion, guarded-runner-citation, guarded-completion-preserves-decisions, worker-report-replay, worker-report-authority-cut, recovered-worker-report")
 *Proof plan.* Map committed assignments and receipts to the guarded model. For {bpref "worker-report-replay"}[ordinary proposals] returning guard receipts, justify the dispatch, decision policy and order of installed guard calls in one history. Include hidden commits after I/O errors in the concurrent recovery argument.
 :::
 

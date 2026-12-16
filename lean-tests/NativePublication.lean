@@ -146,6 +146,10 @@ private def seedWith (store : ReservedEvidenceStore UInt64 UInt64 String ByteArr
     IO.sleep 10
   let some ⟨_, some reply⟩ ← worker.observe handle | throw (IO.userError "timed out waiting for worker")
   discard <| IO.ofExcept reply
+  let .abstained ← worker.complete handle (fun _ => pure none)
+    | throw (IO.userError "an unclassified realization reached resolution")
+  let .pending ← store.read key | throw (IO.userError "abstention decided the generation")
+  require ((← store.held) == #[(key, assignment)]) "abstention settled the assignment"
   let uncertain := (do
     let .proposed (.succeeded _) (.ok .committed) ← worker.complete handle (fun reply => do
       let bundle ← IO.ofExcept reply
@@ -247,6 +251,45 @@ private def recordResult (directory : System.FilePath) (completed : Completed)
     ("output", toJson result.outputName), ("path", toJson result.path), ("closure", toJson table.toList)]
   IO.FS.writeFile (directory / "comparison.json") record.compress
 
+private def verifyAfterCollection (store : ReservedEvidenceStore UInt64 UInt64 String ByteArray)
+    (nixStore : System.FilePath) (config : Config) (journal : Journal) (destination : Destination)
+    (completed : Completed) (current : Current destination completed) : IO Unit := do
+  -- The same acknowledgment survives actual collection. Neither the
+  -- selected artifact nor its single dependency remains registered.
+  let paths := current.retained.observation.table.toList.map Prod.fst
+  discard <| IO.Process.run { cmd := nixStore.toString, args := #["--store", config.store, "--gc"] }
+  let missing ← IO.Process.run {
+    cmd := nixStore.toString
+    args := #["--store", config.store, "--check-validity", "--print-invalid", "--"] ++ paths.toArray }
+  require (((missing.splitOn "\n").filter (!·.isEmpty)).mergeSort == paths.mergeSort)
+    "collection left part of the native closure registered"
+  require (← publish journal destination completed) "collection changed historical acknowledgment"
+  require ((← journal.read completed) == some current.retained.handle.reference)
+    "collection changed the recorded receiving reference"
+  require (← (·.isNone) <$> observe journal destination completed)
+    "historical acknowledgment exposed collected artifacts"
+  -- The private store runs the built-in builder locally and synchronously.
+  -- Its successful return joined the build before the terminal write.
+  let dispatch := completed.handle.dispatch
+  let receipt := completed.receipt.encode
+  let replay := store.resolve key dispatch.claimant dispatch.assignment
+  require ((← store.held) == #[(key, dispatch.assignment)]) "collection released the attempt"
+  require (← store.release key dispatch.assignment) "first settlement did not release its slot"
+  let .alreadyCommitted ← replay (.succeeded receipt) | throw (IO.userError "settlement erased the result")
+  let .conflict ← replay (.succeeded (receipt.push 0)) | throw (IO.userError "changed reference replayed")
+  let .conflict ← replay .failed | throw (IO.userError "changed status replayed")
+  let .stale ← store.resolve key (dispatch.claimant + 1) dispatch.assignment (.succeeded receipt)
+    | throw (IO.userError "wrong claimant replayed the result")
+  let .stale ← store.resolve key dispatch.claimant (dispatch.assignment + 1) (.succeeded receipt)
+    | throw (IO.userError "wrong stamp replayed the result")
+  let .terminal (.succeeded saved) ← store.read key | throw (IO.userError "missing historical result")
+  require (saved == receipt && (← store.dispatch key).isNone && (← store.held).isEmpty)
+    "retries changed the retained decision or reacquired the physical slot"
+  require (!(← store.release key dispatch.assignment)) "a duplicate settlement released capacity"
+  require (← publish journal destination completed) "settlement erased historical acknowledgment"
+  require (← (·.isNone) <$> observe journal destination completed)
+    "replay after settlement exposed collected artifacts"
+
 private def verify (sqlite nix nixStore directory : System.FilePath) : IO Unit := do
   let (completed, journal, destination) ← openFixture sqlite nix nixStore directory false
   let some ref ← journal.read completed | throw (IO.userError "missing committed link after reply loss")
@@ -341,29 +384,13 @@ private def verify (sqlite nix nixStore directory : System.FilePath) : IO Unit :
   -- that link on the host can report absence even when Nix installed it.
   require (!((← config.rootDirectory.readDir).any (·.fileName == link.fileName)))
     "historical publication replay reinstalled the lost root"
-  -- The same acknowledgment survives actual collection. Neither the
-  -- selected artifact nor its single dependency remains registered.
-  let paths := current.retained.observation.table.toList.map Prod.fst
-  discard <| IO.Process.run { cmd := nixStore.toString, args := #["--store", config.store, "--gc"] }
-  let missing ← IO.Process.run {
-    cmd := nixStore.toString
-    args := #["--store", config.store, "--check-validity", "--print-invalid", "--"] ++ paths.toArray }
-  require (((missing.splitOn "\n").filter (!·.isEmpty)).mergeSort == paths.mergeSort)
-    "collection left part of the native closure registered"
-  require (← publish journal destination completed) "collection changed historical acknowledgment"
-  require ((← journal.read completed) == some current.retained.handle.reference)
-    "collection changed the recorded receiving reference"
-  require (← (·.isNone) <$> observe journal destination completed)
-    "historical acknowledgment exposed collected artifacts"
-  -- The private store runs the built-in builder locally and synchronously.
-  -- Its successful return joined the build before the terminal write.
   let store ← ledger sqlite directory
   let next : Key := ⟨key.request + 1, key.generation⟩
   let call ← proposal directory
   store.reserve next
   let .reservationRefused ← store.grant next call.operation call.request
     | throw (IO.userError "the second grant consumed the unsettled first slot")
-  require (← store.release key completed.handle.dispatch.assignment) "first settlement did not release its slot"
+  verifyAfterCollection store nixStore config journal destination completed current
   let .grant (.recorded (.granted assignment)) ← store.grant next call.operation call.request
     | throw (IO.userError "the refused grant did not advance after exact settlement")
   require (!(← store.release key completed.handle.dispatch.assignment)) "repeat settlement released a second slot"
@@ -465,6 +492,7 @@ private def pgTest (mode : String) (psql nix nixStore directory : System.FilePat
     require (← publish journal destination completed) "root loss erased publication history"
     require (!(← (directory / "roots").readDir).any (·.fileName == link.fileName)) "replay recreated lost root"
     require ((← store.held) == #[(key, assignment)]) "publication released physical capacity"
+    verifyAfterCollection store nixStore (settings directory) journal destination completed current
     -- A partial restore must not let an opener rebind retained history.
     discard <| sql "CREATE TABLE hydra_reserved_evidenced.policy_copy AS
       TABLE hydra_reserved_evidenced.publication_policy;
