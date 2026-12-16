@@ -1514,11 +1514,12 @@ Without selection the page bound forces a visit with room. Without a joint oppor
 In the one-slot counterexample first fit selects the realization. An observed retry always meets a competing hold. Every free turn lacks contact. The caller and receipt projections agree with every retry, but no grant occurs. This models the competing load at each sample. It leaves the competitor’s own history open.
 :::
 
-:::theorem "scheduler-progress" (parent := "planning-and-progress") (uses := "recurring-watched-decision, paged-live-service, grant-retry-window, watched-dispatch-decision, held-page-dispatch-decision, framed-polling-progress, held-decision-persistence, held-roster-persistence, authority-history-correspondence, standing-obligations, plan-execution-refinement, placement-feasibility-composition, stale-placement-race") (tags := "open-obligation")
+:::theorem "scheduler-progress" (parent := "planning-and-progress") (uses := "recurring-watched-decision, held-evaluation-service, paged-live-service, grant-retry-window, watched-dispatch-decision, held-page-dispatch-decision, framed-polling-progress, held-decision-persistence, held-roster-persistence, authority-history-correspondence, standing-obligations, plan-execution-refinement, placement-feasibility-composition, stale-placement-race") (tags := "open-obligation")
 *Open obligation.* For each promised class, prove progress on maximal executions under explicit eligibility, capacity, retry and fairness assumptions.
 
 * Establish roster coverage, visits and valid permissions, workers, inputs and charges. Alternating classes can still starve a job.
 * Account for competitors between observations. Show contact at the authority while capacity fits, receipt recovery and worker start. The {ref "scheduler-capacity-on-visit"}[paired fixture] varies when capacity returns relative to one bounded visit.
+* The {bpref "held-evaluation-service"}[held evaluation service law] derives local Start submissions from jointly serviced visits to a protected winning grant. The configured endpoint and current grant must agree. Establish remote receipt and physical start separately.
 * Give concurrent fragments a common order preserving bundles. Distinguish expiry from fulfillment. Expiry can resolve a request with no available worker. Fulfillment requires an opportunity to run.
 :::
 

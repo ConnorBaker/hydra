@@ -93,6 +93,7 @@ public import HydraDeliverySQLite.NamedDelivery.Registration
 public import HydraDeliverySQLite.NamedDelivery.Worker
 public import HydraQueue.NamedEvaluationConsumer
 public import HydraQueueSQLite.NamedEvaluationConsumer
+public import HydraQueueLaws.NamedEvaluationConsumer.Service
 public import HydraQueueLaws.NamedEvaluationMaterialization.Delivery
 public import HydraQueueLaws.NamedEvaluationMaterialization.History
 public import HydraQueueLaws.NamedEvaluationMaterialization.Interrupted

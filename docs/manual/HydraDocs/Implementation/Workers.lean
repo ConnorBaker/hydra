@@ -68,6 +68,7 @@ import HydraQueueSQLite.DurableQueue.Cursor
 import HydraQueueLaws.DurableQueue.SQLiteHeldProgress
 import HydraQueueLaws.DurableQueue.SQLiteHeldProgress.Cold
 import HydraQueueLaws.DurableQueue.SQLiteHeldProgress.Service
+import HydraQueueLaws.NamedEvaluationConsumer.Service
 import HydraQueueSQLite.DurableQueue.Identity
 import HydraAdmission.LiveAdmission
 import HydraQueue.NamedRealizationConsumer
@@ -369,6 +370,22 @@ The scan reaches the target tuple within the page bound under the following cond
 Apply the {bpref "held-grant-revisit"}[page bound] to consecutive winning revisions for one ledger, roster and range. Require exact ordered pages, positive limits and faithful transfer of each saved marker. Include the target request when determining each new maximum. Keep the target visible at the separate fresh read and whenever it is ahead of the cursor within the current bound. Require successful progress through the page budget or the first hit.
 
 A returned page contains the target request, generation and operation. The order key must distinguish that tuple. A projection to request 8 alone would conflate operations 2 and 10. The theorem assumes the SQL observations and cursor handoff. It guarantees no assignment identity or worker action.
+:::
+
+:::theorem "held-evaluation-start" (parent := "queue-admission-implementation") (uses := "headless-named-evaluation-consumer, managed-start-recovery, grant-receipt-replay, evaluation-start-session") (lean := "Hydra.Controller.NamedEvaluationConsumer.Target, Hydra.Controller.NamedEvaluationConsumer.selectEndpoint, Hydra.Controller.NamedEvaluationConsumer.task, Hydra.Controller.NamedEvaluationConsumer.Observed, Hydra.Controller.NamedEvaluationConsumer.Target.Opportunity, Hydra.Controller.NamedEvaluationConsumer.finish, Hydra.Controller.NamedEvaluationConsumer.Target.Issued, Hydra.Controller.NamedEvaluationConsumer.Target.Opportunity.issued, Hydra.Controller.NamedEvaluationConsumer.Target.Issued.submit, Hydra.Controller.NamedEvaluationConsumer.no_dispatch, Hydra.Controller.NamedEvaluationConsumer.awaiting, Hydra.Controller.NamedEvaluationConsumer.unavailable, Hydra.Controller.NamedEvaluationConsumer.begin_exception, Hydra.Controller.NamedEvaluationConsumer.Target.no_start, Hydra.Controller.NamedEvaluationConsumer.Target.no_remote")
+Take a recorded evaluation grant and the protected client selected for its descriptor. Require the same authority and claimant, an open settlement check, a receipt lookup on an extension of that history and an exact pending dispatch at the subsequent read. The adapter must return a typed result for this Start.
+
+The held task submits the original attempt, profile, binding and operation to that client. Each invocation projects to the caller’s submission on the same request. A typed failure still counts as a submission and fails the task. Even an adapter that always returns an error can satisfy this law. It proves neither network delivery nor physical launch. Replacement can race after the dispatch read.
+
+A missing route, a substituted journal reader that cannot launch, a failed authority check or an IO exception gives no such observation. Waiting for quiescence and finding no current dispatch can both return success without Start.
+:::
+
+:::theorem "held-evaluation-service" (parent := "queue-admission-implementation") (uses := "held-grant-progress, held-evaluation-start, grant-receipt-replay") (lean := "Hydra.Controller.NamedEvaluationConsumer.Sweep, Hydra.Controller.NamedEvaluationConsumer.Sweep.delay, Hydra.Controller.NamedEvaluationConsumer.Sweep.Wins, Hydra.Controller.NamedEvaluationConsumer.Sweep.Authentic, Hydra.Controller.NamedEvaluationConsumer.Sweep.Read, Hydra.Controller.NamedEvaluationConsumer.Sweep.Wins.exact, Hydra.Controller.NamedEvaluationConsumer.configure, Hydra.Controller.NamedEvaluationConsumer.Actor, Hydra.Controller.NamedEvaluationConsumer.Sweep.Service, Hydra.Controller.NamedEvaluationConsumer.Sweep.recurring")
+Apply the {bpref "held-grant-progress"}[revisit bound] from a saved evaluation cursor, with requests from zero through the evaluation maximum and batches of 1 through 32. Require every returned grant to agree with its receipt on one extending history. The first matching page within the bound contains the complete original request and assignment.
+
+Assume arbitrarily late winning windows with {bpref "held-evaluation-start"}[Start service] on the first target page. An actor must run that row with the configured route and observe both the receipt and the current dispatch in order after the page snapshot. Actors can overlap and use different store clients on that pinned ledger. They share the target’s protected endpoint. The same caller submission then recurs across invocations.
+
+If visits fall on even turns and service only on odd turns, both recur without a single joint opportunity. The provider must establish the winning reads, shared history, task execution and joint opportunities. Fairness from submission remains open under {bpref "scheduler-progress"}[scheduler progress].
 :::
 
 :::theorem "sqlite-held-first-page" (parent := "queue-admission-implementation") (uses := "held-grant-progress") (lean := "Hydra.Completion.ResourceReservedSQLite.held_initial, Hydra.Completion.ResourceReservedSQLite.Window, Hydra.Completion.ResourceReservedSQLite.Cold, Hydra.Completion.ResourceReservedSQLite.Cold.read, Hydra.Completion.ResourceReservedSQLite.Cold.page, Hydra.Completion.ResourceReservedSQLite.Cold.Stable, Hydra.Completion.ResourceReservedSQLite.Cold.Stable.first, Hydra.Completion.ResourceReservedSQLite.Cold.Stable.offered, Hydra.Completion.ResourceReservedSQLite.Cold.finish, Hydra.Completion.ResourceReservedSQLite.Cold.finish_empty, Hydra.Completion.ResourceReservedSQLite.Cold.finish_compared")
