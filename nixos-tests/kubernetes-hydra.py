@@ -28,7 +28,7 @@ with subtest("Route the selected outputs to independent managed Nix workers"):
             evaluator_node, inputs = "kube2", peer
             lane["evaluatorRoute"] = {"authority": "peer-evaluator", "host": peer_ip, "port": 50060}
         evaluator_hosts[label] = kube4 if evaluator_node == "kube4" else kube2
-        cache = f"http://{settings['nodeAddresses'][settings.get('mirrorNode', evaluator_node)]}:{settings['cachePort']}"
+        cache = f"http://{settings['nodeAddresses']['@cacheNode@']}:{settings['cachePort']}"
         lanes.append(lane)
         guest = servers[node]
         service_file = install_builder_credentials(guest, database, database_ip)
@@ -122,17 +122,7 @@ def active_producers(lane):
     ).splitlines()
 
 
-def submit_lane(lane):
-    browser = lane["browser"]
-    token = browser.form()
-    browser.reject_foreign_origin(token)
-    assert web.query(lane, "SELECT count(*) FROM hydra_jobset_run_registry.runs") == "0"
-    browser.submit(token)
-    lane["token"] = token
-    guest = servers[lane["node"]]
-    output = lane["realization"]["outputPath"]
-    guest.wait_until_succeeds(f"test -s {settings['state']}/descendant && test -f {quote(output)}", timeout=timeout)
-    lane["early"] = check_early(lane)
+# @submitLanes@
 
 
 def replay(lane):

@@ -127,6 +127,17 @@ in
   testScript =
     { nodes, ... }:
     let
+      # Keep the original interruption scripts stable. The cache loss test
+      # submits its second lane only after the first one has settled.
+      submitLane = lib.removeSuffix "\n" (builtins.readFile ./kubernetes-hydra-submit.py);
+      indentLane = spaces: lib.replaceStrings [ "\n" ] [ "\n${spaces}" ] submitLane;
+      submission =
+        if sourceLoss then
+          "def submit_lane(lane):\n    ${indentLane "    "}\n"
+        else
+          builtins.replaceStrings [ "pass  # @submitLane@" ] [ (indentLane "        ") ] (
+            builtins.readFile ./kubernetes-hydra-submit-both.py
+          );
       endpoint =
         name: node:
         builder.endpoint {
@@ -198,9 +209,15 @@ in
         builtins.readFile ./kubernetes-hydra-setup.py
         + "\n\n"
         + lib.optionalString sourceLoss (builtins.readFile ./kubernetes-hydra-mirror.py)
-        + builtins.replaceStrings [ "@pgTimeouts@" ] [ (lib.concatStringsSep "\\n" pgTimeouts) ] (
-          builtins.readFile ./kubernetes-hydra.py
-        )
+        +
+          builtins.replaceStrings
+            [ "@pgTimeouts@" "'@cacheNode@'" "# @submitLanes@\n" ]
+            [
+              (lib.concatStringsSep "\\n" pgTimeouts)
+              (if sourceLoss then "settings.get('mirrorNode', evaluator_node)" else "evaluator_node")
+              submission
+            ]
+            (builtins.readFile ./kubernetes-hydra.py)
         + "\n\n"
         + lib.optionalString (!sourceLoss) (builtins.readFile ./kubernetes-hydra-interrupt.py)
         + builtins.readFile scenario.${loss}
