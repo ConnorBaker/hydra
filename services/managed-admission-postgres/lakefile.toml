@@ -1,0 +1,30 @@
+defaultTargets = [ "hydra-managed-admission-postgres" ]
+name           = "hydra-managed-admission-postgres"
+
+[leanOptions]
+warningAsError = true
+
+[[require]]
+name = "hydra-lib-completion-api"
+path = "../../packages/completion/api"
+
+[[require]]
+name = "hydra-lib-elasticity-postgres"
+path = "../../packages/elasticity/implementations/postgres"
+
+[[require]]
+name = "hydra-lib-sql-postgres"
+path = "../../packages/sql/implementations/postgres"
+
+[[require]]
+name = "hydra-lib-transport"
+path = "../../packages/protocol/implementations/grpc"
+
+[[require]]
+name = "hydra-lib-worker-rpc"
+path = "../../packages/worker/implementations/grpc"
+
+[[lean_exe]]
+moreLinkArgs = [ "-lssl", "-lcrypto", "-lleanshared", "-lLake_shared" ]
+name         = "hydra-managed-admission-postgres"
+root         = "HydraManagedAdmissionPostgresMain"
