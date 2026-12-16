@@ -1143,6 +1143,63 @@ private def checkCleanupCut : IO Unit := do
       for live in [sibling, fresh] do
         discard <| call send "Release" (UploadId.encode ⟨live.upload_id⟩) UploadAck.decode
 
+-- Empty advice makes the genuine Finish and Release payloads identical.
+-- Lose the publishing Finish response, then vary only the cleanup cut.
+open Hydra.Scheduler.Grpc in
+private def checkRetryCleanup : IO Unit := do
+  let input : Snapshot := ⟨"empty", #[⟨"cpu", 1, 1⟩],
+    #[⟨"job", .evaluation, #[⟨"slot", "A", #[1]⟩]⟩]⟩
+  let expected ← IO.ofExcept input.plan
+  expect expected.selected.isEmpty "cleanup control requires an empty solve"
+  for (dispatch, deliver) in [(false, false), (true, false), (true, true)] do
+    let drop ← IO.mkRef false
+    let attempts ← IO.mkRef (#[] : Array String)
+    let finishes ← IO.mkRef (#[] : Array (ByteArray × ByteArray))
+    let cleanup ← IO.mkRef (none : Option ByteArray)
+    let wrap := fun (method : _root_.Grpc.ServiceMethod) => Id.run do
+      let .clientStream handle := method.handler | return method
+      return { method with handler := .clientStream fun messages => do
+        let #[request] := messages | throw (IO.userError "expected one request")
+        let index ← attempts.modifyGet fun seen => (seen.size, seen.push method.method)
+        if index ≥ 5 then return ← handle messages
+        if method.method == "Release" then
+          let some (wire, _) := (← finishes.get)[1]? | throw (IO.userError "no retried Finish")
+          let pos ← IO.ofExcept (UploadPosition.decode wire)
+          expect (request == (UploadId.mk pos.upload_id).encode) "wrong cleanup token"
+          unless dispatch do
+            drop.set true
+            return (ByteArray.empty, .ok)
+        let reply ← handle messages
+        expect (reply.2.code == .ok) "registered upload call failed"
+        if method.method == "Finish" then
+          finishes.modify (·.push (request, reply.1))
+          if index == 2 then drop.set true
+        if method.method == "Release" then
+          cleanup.set (some reply.1)
+          unless deliver do drop.set true
+        return reply }
+    withServer input (decorate := fun s => {s with methods := s.methods.map wrap})
+        (cut := some drop) fun address solves => do
+      let deadline := (← IO.monoMsNow) + 15000
+      let .ok plan ← Upload.planWithFinishRetryBefore "127.0.0.1" address deadline input
+        | throw (IO.userError "cleanup cut hid empty advice")
+      let #[first, second] ← finishes.get | throw (IO.userError "expected two Finish attempts")
+      expect (plan == expected && first == second && (← solves.get) == 1 &&
+        (← attempts.get) == #["Begin", "Append", "Finish", "Finish", "Release"])
+        "unexpected calls or plan after a lost empty Finish"
+      expect ((← cleanup.get) == if dispatch then some second.2 else none)
+        "unexpected Release dispatch or changed acknowledgment"
+      let rpc := unaryPayloadBefore "127.0.0.1" address deadline .default Upload.service
+      let token := (← IO.ofExcept (UploadPosition.decode second.1)).upload_id
+      let release := (UploadId.mk token).encode
+      unless dispatch do
+        let retained ← call rpc "Finish" first.1 (fun bytes => .ok bytes)
+        let erased ← call rpc "Release" release (fun bytes => .ok bytes)
+        expect (retained == first.2 && erased == retained) "undispatched cleanup erased the result"
+      refused rpc "Finish" first.1 .notFound
+      refused rpc "Release" release .notFound
+      expect ((← solves.get) == 1) "cleanup or replay reran the planner"
+
 private inductive FinishCase
   | empty | extension | missing | padded | duplicate | falseZero
   deriving BEq, Repr
@@ -1284,6 +1341,7 @@ def main : IO Unit := do
   checkDelayedRead
   checkBusyRelease
   checkCleanupCut
+  checkRetryCleanup
   checkBeginBudget
   checkFinishBudget
   checkFinishFields

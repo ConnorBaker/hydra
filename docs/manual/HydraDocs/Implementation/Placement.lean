@@ -102,6 +102,7 @@ import HydraPlacementRpcLaws.Grpc.Upload.FinishFields
 import HydraPlacementRpcLaws.Grpc.Upload.Reconnect
 import HydraPlacementRpcLaws.Grpc.Upload.Association
 import HydraPlacementRpcLaws.Grpc.Upload.Cleanup
+import HydraPlacementRpcLaws.Grpc.Upload.Release
 import HydraPlacementRpc.Grpc.Upload.Transaction
 import HydraForecast.HeldLoad
 import HydraPlacementLaws.HeldLoad
@@ -724,6 +725,18 @@ Carry that history without reallocation to the table read under the next handler
 :::
 
 In `lean-tests/PlacementUpload.lean`, two live uploads share a header on a listener with two slots. Disconnecting immediately before or after the Release handler gives the same accepted plan. Before the edit, another Read succeeds and a third Begin finds no space. Once removal succeeds, the other handle completes. On separate owned connections, Read, Finish and Release on the removed handle fail, even for a Finish extent of `01`. Retrying Finish on the other handle returns the same acknowledgement with only two solves across both uploads. A new Begin then succeeds.
+
+:::theorem "placement-upload-release-attempt" (parent := "planner-rpc-implementation") (uses := "placement-upload-cleanup, placement-call-origin, placement-upload-association, placement-upload-finish-retry, placement-upload-first-fit") (lean := "Hydra.Scheduler.Grpc.Upload.Server.ReleaseAttempt, Hydra.Scheduler.Grpc.Upload.Server.ReleaseLog, Hydra.Scheduler.Grpc.Upload.Server.CallLog.CleanupAt, Hydra.Scheduler.Grpc.Upload.Server.CallLog.CleanupResult, Hydra.Scheduler.Grpc.Upload.Server.CallLog.CleanupResult.origin, Hydra.Scheduler.Grpc.Upload.Server.release_fits, Hydra.Scheduler.Grpc.Upload.Server.Computed.cleanup, Hydra.Scheduler.Grpc.Upload.Client.release_transport, Hydra.Scheduler.Grpc.Upload.Client.Registered.cleanup")
+For a successful native upload by `planBefore` or `planWithFinishRetryBefore`, retain the cleanup deadline, request, caller states and discarded result. A transport error identifies that owned Release call. Assume the native reply ceiling, the input and read correspondences, faithful codecs and the registered Finish history. This identifies the solve behind the caller’s plan and the two session projections.
+
+Supply an independent cleanup log for the selected connection on that registration. Cover either a transport cut without a logged dispatch or a successful Release handler ordered after publication without reallocation. The delivered Finish and cleanup use distinct connections. A successful edit removes the exact encoded rows even if its reply is lost. Its acknowledgment fits the caller’s reply limit. A logged receipt must match both the registration and connection. A missing dispatch record alone supplies no removal evidence.
+:::
+
+:::proof "placement-upload-release-attempt"
+Follow the acknowledged pages to the computing Finish and the delivered Finish, which may be a retry. Compare the method paths at the two connection keys. Follow the published rows through the intervening edits to the Release sweep and commit. Replacing the selected count by zero cannot enlarge the encoded acknowledgment.
+
+The native fixture uploads one request with no available capacity. It discards the publishing Finish response. The retry and the successful Release have identical payloads. Cutting cleanup before its handler leaves Finish replayable. Cutting after the edit or allowing the reply through makes the next Finish report a missing handle. All three callers get empty advice after one solve.
+:::
 
 # Measuring and forecasting worker load
 %%%
