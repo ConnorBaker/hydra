@@ -33,6 +33,7 @@ import HydraExecutionLaws.ReleasePolicy
 import HydraExecutionLaws.ReleaseValidator
 import HydraExecutionLaws.ReleaseValidator.Joint
 import HydraExecutionLaws.RequestResolution.Refinement
+import HydraExecutionLaws.RequestResolution.Retirement
 import HydraStoreApi.AdmissibleRealization
 import HydraExecutionLaws.RealizationRegistration
 import HydraExecutionLaws.ReservedEvidence
@@ -764,10 +765,22 @@ For every attempt and observation, start both policies from the same authority s
 Mutual agreement preserves the full resolution transition for the same attempt and observations. A one-sided replacement can defer an original terminal failure and later accept a success, giving a different history. Deployment must bind the original policy, classify evidence and authenticate the relevant authority.
 :::
 
-:::theorem "request-policy-refinement" (parent := "requests-and-reports") (uses := "request-evidence-guard, request-policy-substitution, shared-direct-policy, realization-decision-status, direct-scalar-request-resolution") (tags := "open-obligation")
+:::theorem "joined-attempt-resolution" (parent := "requests-and-reports") (uses := "request-evidence-guard, held-release-effect, assignment-grant-recovery") (lean := "Hydra.RequestResolution.Request.settleJoined, Hydra.RequestResolution.Request.settleJoined_authority, Hydra.RequestResolution.Request.settleJoined_steps, Hydra.RequestResolution.Request.settleJoined_retires, Hydra.RequestResolution.Request.settleJoined_without_quiescence, Hydra.RequestResolution.Request.settleJoined_abstains, Hydra.RequestResolution.Request.settleJoined_commits, Hydra.RequestResolution.Request.settleJoined_grants_successor")
+Use matching execution and completion histories. A held attempt with confirmed quiescence settles under its own key and assignment. A provider establishes that phase by confirming whole-attempt termination or retiring an unused permission. From the same starting history, alternative request policies affect only the decision side of this step. The same release occurs on abstention or a report for a different key or assignment. A matching proposal needs admission under the request policy and a successful claimant and assignment check to commit.
+
+Abstention preserves the completion history. If the retiring assignment remains the pending winner, a fresh operation comparing its stamp can acquire the successor when placement is admissible. Its receipt and the execution history agree on the new stamp. The old attempt stays retired. The deployment supplies the mapping from each grant to the intended worker and work, and a durable way to revisit pending requests after their old holds disappear.
+:::
+
+:::theorem "exit-diagnostic-policy" (parent := "requests-and-reports") (uses := "joined-attempt-resolution") (lean := "Hydra.RequestResolution.Request.same_exit_changes_outcome")
+For the same nonzero exit, a one-shot policy with matching provenance commits failure. A retrying policy leaves the generation pending. Both retire the same quiescent attempt. If provenance is missing, the one-shot policy also abstains. For either policy, a diagnostic observed during active work supplies no quiescence evidence and the hold remains.
+:::
+
+:::theorem "request-policy-refinement" (parent := "requests-and-reports") (uses := "request-evidence-guard, request-policy-substitution, shared-direct-policy, realization-decision-status, direct-scalar-request-resolution, joined-attempt-resolution, exit-diagnostic-policy") (tags := "open-obligation")
 *Open obligation.* Validate each adapter against the accepted request and policy. Require provenance and result evidence for success. Treat Nix errors, limits and cuts as failures only with definitive policy evidence. Preserve recovery while the outcome is unknown. The {bpref "shared-direct-policy"}[direct shared gateway] pins support across replacement and checks fresh observations. Its registry must still associate the generation with the accepted selection, report and policy throughout execution. Establish the corresponding policy links for evaluator, scheduled and other realization paths, including recovery of unknown outcomes.
 
 The {bpref "direct-scalar-request-resolution"}[scalar direct path] preserves a retained pending assignment when its observation is inconclusive. It still needs protected result evidence and a way to recover that original attempt under its accepted policy.
+
+The {bpref "joined-attempt-resolution"}[retirement rule] allows a quiescent evaluator attempt to settle while a retryable result leaves the request pending. Applying it needs a retained classifier for the accepted request and a recovery trigger that survives release of the old hold.
 :::
 
 ## Decisions under replacement
