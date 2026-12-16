@@ -469,6 +469,8 @@ Build logs name the fixtures as they run. Use the {ref "retained-publication-che
 
 At `d15ac28d`, `lean-laws`, `build-ingress`, `delivery-routes` and `lean-imports` passed on x86-64 Linux. The checks cover protected invocation replay, held grants after missing planner advice, and lost publication receipts recovered from retained state.
 
+At `04c4aebc` on x86-64 Linux, `lean-laws` and `lean-imports` passed. Nix built `hydra-realization-worker`, `hydra-realization-worker-image`, `hydra-scheduler` and `hydra-local`. In `WorkerGzip.lean`, the packaged worker and its detached executor started with an empty `PATH` and decoded gzip replies from a loopback peer. The unwrapped worker failed the same route check.
+
 On Linux, run `python3 nixos-tests/test-lease-gate.py "$TMPDIR"` in the pinned development environment. The temporary filesystem must support file leases and `/proc/sys/fs/lease-break-time` must exceed 15 seconds. The helper's six cases cover both import orders, a lost or replaced reader, a lost lease owner and a timeout.
 
 ## Check local launcher profiles
