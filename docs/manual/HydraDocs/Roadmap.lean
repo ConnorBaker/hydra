@@ -359,7 +359,7 @@ Check an acceptance task when its full scope has evidence for one revision. Reco
 * ☐ Recheck session and choreography coverage against the actual entry points, including exact route, request, reply, retries, and state changes. Review generated diagrams and Lean-backed formulas against the installed types. Keep wire limits and codecs at transport boundaries.
 * ☐ Finish web parity through the jobset interface. Expose diagnostics, pending reasons, and publication evidence per run. Cover project and jobset editing, history and comparison, live steps and attempt-specific logs, queue order and machine liveness and load, dependencies and aggregate views, build controls, products, channels, cache access, and administration. {bpref "jobset-web-gateway"}[Gateway feature inventory]
 * ☐ On one revision run the required Nix package, Lean conformance, local, and multi-host acceptance checks. Have an independent reviewer exercise a missing premise for each new guarantee and review boundaries, names, and layout.
-  * `010b5278` verified the local launcher, route authority and import inventory. Its native conformance and evaluator comparison derivations match the passing `acb271ff` checks. The wider failure and provider matrix is pending.
+  * At `d15ac28d`, the packaged Lean suite, BuildIngress, delivery routes and import check passed. The local launcher and route authority passed at `010b5278`. The release still requires the local, provider and multi-host matrix on one revision.
 * ☑ Built and published `ac4972bb` after checking graph links and open prerequisites, proof attachments, diagrams, formulas and table layout. Verified the commit link on the public site. {ref "verification-commands"}[Publishing evidence]
 
 ## Open Blueprint claims
