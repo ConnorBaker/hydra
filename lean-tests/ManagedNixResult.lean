@@ -1,4 +1,4 @@
-import HydraNixExecution.NixExecutionBoundary
+import HydraNixExecutionRecovery.Boundary
 
 open Lean Hydra.Agent Hydra.Agent.ExecutionAuthority Hydra.Agent.ExecutionBoundary
 

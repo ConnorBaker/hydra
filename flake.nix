@@ -632,6 +632,7 @@
           hydra-web-grpc-store = web { nixTools = grpcNix; };
         }
         // nixpkgs.lib.optionalAttrs (builtins.elem system linuxSystems) {
+          hydra-managed-warm-executor = pkgs.callPackage programs.hydra-managed-warm-executor.wrap { };
           hydra-managed-warm-worker-postgres =
             pkgs.callPackage programs.hydra-managed-warm-worker-postgres.wrap
               {

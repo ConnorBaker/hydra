@@ -1,7 +1,10 @@
 module
 public import HydraWorkerFilesystemLaws.NixExecutionBoundary.Service
+public import HydraNixExecution.NixExecutionBoundary.Admitted
 import all HydraWorkerFilesystemLaws.NixExecutionBoundary.Service
-import all HydraNixExecution.NixExecutionBoundary
+import all HydraNixExecutionRecovery.Boundary
+import all HydraNixExecution.NixExecutionBoundary.Core
+import all HydraNixExecution.NixExecutionBoundary.Admitted
 import HydraFoundation.EST
 import all Init.System.IO
 import all Init.System.ST
@@ -16,7 +19,7 @@ local notation "Token" => ST.Internal.Void IO.RealWorld
 and exact occurrence. -/
 public def AdmittedInput (request payload : String) (worker : WorkerInstance)
     (occurrence : Recovery.ExecutionIdentity) (route : LaunchLedger) : Prop :=
-  ∃ (json : Json) (input : AdmittedHandoff),
+  ∃ (json : Json) (input : AdmittedHandoff LaunchLedger),
     Json.parse request = .ok json ∧ fromJson? json = .ok input ∧
     WorkerInstance.parse input.workerInstance = .ok worker ∧
     payload = (toJson input.execution).compress ∧ occurrence = input.execution.handoff.identity ∧
@@ -90,5 +93,63 @@ public theorem completed_admitted_entry {request report : String} {s t : Token}
       ⟨json, input, (decoded parsed).1, (decoded decodedInput).1, (decoded parsedWorker).1, rfl, rfl, mode⟩,
       admitted_readback _ _ _, trace⟩
   all_goals cases done
+
+namespace Admitted
+
+/-- The original route and instance in the slim endpoint's envelope. -/
+public def Input (request payload : String) (worker : WorkerInstance)
+    (occurrence : Recovery.ExecutionIdentity) (route : Ledger) : Prop :=
+  ∃ (json : Json) (input : AdmittedHandoff Ledger),
+    Json.parse request = .ok json ∧ fromJson? json = .ok input ∧ (toJson input == json) = true ∧
+    WorkerInstance.parse input.workerInstance = .ok worker ∧
+    payload = (toJson input.execution).compress ∧ occurrence = input.execution.handoff.identity ∧
+    input.execution.handoff.configuration.launches = route
+
+/-- The slim invocation reads admission for its decoded route and original
+actor. The matched occurrence enters the shared local decision and writes
+a protected join. -/
+public theorem completed_entry {request report : String} {s t : Token} {endpoint : AdmissionEndpoint}
+    (done : execute request endpoint s = .ok (.completed report) t) :
+    ∃ (payload : String) (worker : WorkerInstance) (occurrence : Recovery.ExecutionIdentity)
+      (originalRoute : Ledger) (dir : Boundary) (binding : Binding) (path : System.FilePath)
+      (a b c : Token) (history scope host : String) (claimant : UInt64) (port timeoutMs : Nat)
+      (observed : { observed : Recovery.ExecutionIdentity // observed = occurrence }),
+      Input request payload worker occurrence originalRoute ∧ occurrence = dir.identity binding ∧
+      (endpoint host port.toUInt16 timeoutMs).readLaunchableAt ⟨history, scope, claimant⟩
+        worker ⟨binding.key, binding.dispatch⟩ occurrence a = .ok (some observed) b ∧
+      DecisionTarget dir binding b path c ∧ Linked dir binding path c ∧
+      JoinedWrite dir binding report true t := by
+  unfold execute at done
+  obtain ⟨json, _, parsed, done⟩ := Hydra.EST.bind_ok.mp done
+  obtain ⟨input, _, decodedInput, done⟩ := Hydra.EST.bind_ok.mp done
+  split at done
+  case isFalse => cases done
+  rename_i canonical
+  obtain ⟨worker, _, parsedWorker, done⟩ := Hydra.EST.bind_ok.mp done
+  obtain ⟨config, _, binding, _, _, link, _, _, _, _, _, dir, _, _, trace, _⟩ :=
+    completed_admission_using done
+  obtain ⟨_, handoff, origin, claim, path, _, e, b, c, w, derivation, _, _, _, _, _, _, _,
+    read, matched, decision, linked, joined⟩ := trace
+  cases mode : config.launches with
+  | remoteNamed history scope claimant host port timeoutMs =>
+    simp only [mode, operations, observeNamed] at read
+    split at read
+    case isFalse =>
+      obtain ⟨_, _, impossible, _⟩ := Hydra.EST.bind_ok.mp read
+      cases impossible
+    rename_i pinned
+    obtain ⟨_, _, queried, done⟩ := Hydra.EST.bind_ok.mp read
+    cases done
+    obtain ⟨⟨observed, called⟩, same, _⟩ := admitted_readback _ _ _ queried
+    have rooted : link.isSome = true := (Bool.and_eq_true_iff.mp pinned).2
+    rw [rooted] at joined
+    exact ⟨_, worker, _, _, dir, binding, path, e, b, c, history, scope, host, claimant,
+      port, timeoutMs, observed,
+      ⟨json, input, (decoded parsed).1, (decoded decodedInput).1, canonical,
+        (decoded parsedWorker).1, rfl, rfl, rfl⟩,
+      same.symm.trans matched, called, decision, linked,
+      ⟨path, b, c, w, handoff.work, derivation, decision, joined⟩⟩
+
+end Admitted
 
 end Hydra.Agent.NixExecutionBoundary

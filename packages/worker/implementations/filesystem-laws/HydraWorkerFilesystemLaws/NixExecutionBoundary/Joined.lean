@@ -1,6 +1,6 @@
 module
 
-public import HydraNixExecution.NixExecutionBoundary
+public import HydraNixExecutionRecovery.Boundary
 public import HydraWorkerLaws.ExecutionAuthority.Terminal
 public import HydraWorker.ExecutionAuthority.Completion
 import all HydraWorker.ExecutionAuthority.Completion
@@ -9,7 +9,8 @@ import HydraFoundation.EST
 import all HydraWorkerFilesystem.ExecutionBoundary
 import all HydraWorker.ExecutionAuthority.Core
 import all Init.System.ST
-import all HydraNixExecution.NixExecutionBoundary
+import all HydraNixExecutionRecovery.Boundary
+import all HydraNixExecution.NixExecutionBoundary.Core
 
 namespace Hydra.Agent.NixExecutionBoundary
 

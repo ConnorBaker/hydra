@@ -9,10 +9,6 @@ name = "hydra-lib-completion-api"
 path = "../../../completion/api"
 
 [[require]]
-name = "hydra-lib-completion-sqlite"
-path = "../../../completion/implementations/sqlite"
-
-[[require]]
 name = "hydra-lib-jobset-api"
 path = "../../../jobset/api"
 
@@ -43,14 +39,6 @@ path = "../../../worker/core"
 [[require]]
 name = "hydra-lib-worker-filesystem"
 path = "../../../worker/implementations/filesystem"
-
-[[require]]
-name = "hydra-lib-worker-recovery-postgres"
-path = "../../../worker/implementations/recovery/postgres"
-
-[[require]]
-name = "hydra-lib-worker-recovery-sqlite"
-path = "../../../worker/implementations/recovery/sqlite"
 
 [[lean_lib]]
 globs = [ "HydraNixExecution.+" ]

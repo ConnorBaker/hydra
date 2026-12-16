@@ -6,7 +6,7 @@ import HydraRegistrySQLite.RealizationRegistration
 import HydraCompletionSQLite.ResourceReserved
 import HydraAdmissionSQLite.GrantProposalJournal
 import HydraNixExecution.LaunchScope
-import HydraNixExecution.NixExecutionBoundary
+import HydraNixExecutionRecovery.Boundary
 
 open Hydra.Agent
 open Hydra.Agent.LaunchScope

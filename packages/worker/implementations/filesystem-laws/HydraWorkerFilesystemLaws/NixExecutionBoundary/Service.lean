@@ -1,10 +1,11 @@
 module
 
-public import HydraNixExecution.NixExecutionBoundary
+public import HydraNixExecutionRecovery.Boundary
 public import HydraWorkerFilesystemLaws.NixExecutionBoundary.Retirement
 import all HydraWorkerFilesystemLaws.NixExecutionBoundary.Retirement
 import all HydraManagedBuild.NixExecutionBoundary.Build
-import all HydraNixExecution.NixExecutionBoundary
+import all HydraNixExecutionRecovery.Boundary
+import all HydraNixExecution.NixExecutionBoundary.Core
 import all HydraWorkerFilesystem.ExecutionBoundary
 import HydraFoundation.EST
 import all Init.System.ST
@@ -35,7 +36,7 @@ local notation "Token" => ST.Internal.Void IO.RealWorld
   env := #[("PGPASSWORD", none)]
 
 /-- The companion executable in packaged builds, the worker otherwise. -/
-public def buildProgram (config : Configuration) : System.FilePath :=
+public def buildProgram (config : ExecutionConfig Ledger) : System.FilePath :=
   packagedBuildHelper.getD config.worker
 
 /-- The selected helper mode, executable, service unit, installable and optional root. -/
@@ -51,7 +52,7 @@ public def buildProgram (config : Configuration) : System.FilePath :=
 
 /-- The manager command, the four-way helper dispatch and its typed reply.
 The Nix exit status can be nonzero even when the manager succeeds. -/
-@[expose] public def ManagerReply (config : Configuration) (unit installable : String)
+@[expose] public def ManagerReply (config : ExecutionConfig Ledger) (unit installable : String)
     (mode : BuildMode) (link : Option System.FilePath) (observed : CommandExit)
     (s t : Token) : Prop :=
   let args := buildArguments config.nix unit installable mode link
@@ -123,7 +124,7 @@ public theorem buildCommand_child {nix : System.FilePath} {unit installable : St
 /-- The deployment links a manager interval to the actual selected helper
 invocation that supplied its decoded result. Keep that link through the
 child call. Changing only the service name leaves the child command unchanged. -/
-public theorem ManagerReply.child {config : Configuration} {unit installable : String}
+public theorem ManagerReply.child {config : ExecutionConfig Ledger} {unit installable : String}
     {mode : BuildMode} {link : Option System.FilePath} {observed : CommandExit} {s t : Token}
     (manager : ManagerReply config unit installable mode link observed s t)
     (linked : IO.Process.SpawnArgs → CommandExit → Token → Token → Token → Token → Prop)
@@ -145,7 +146,7 @@ public theorem ManagerReply.child {config : Configuration} {unit installable : S
   obtain ⟨child, call, result⟩ := (buildCommand_child returned).2.2
   exact ⟨a, b, child, paired, call, result⟩
 
-private theorem manager_reply {handoff : Handoff} {installable : String} {mode : BuildMode}
+private theorem manager_reply {handoff : Handoff Ledger} {installable : String} {mode : BuildMode}
     {link : Option System.FilePath} {observed : CommandExit} {s t : Token}
     (ok : handoff.joinBuild installable mode link s = .ok observed t) :
     ManagerReply handoff.configuration (buildUnitName handoff.identity) installable mode link
@@ -178,8 +179,8 @@ private theorem decoded {α : Type} {a : α} {raw : Except String α} {s t : Tok
   cases raw <;> cases ok
   exact ⟨rfl, rfl⟩
 
-private def handed (json : Json) (handoff : Handoff) : Prop :=
-  (fromJson? json = .ok handoff) ∨ ∃ rooted : ProtectedHandoff,
+private def handed [FromJson Ledger] (json : Json) (handoff : Handoff Ledger) : Prop :=
+  (fromJson? json = .ok handoff) ∨ ∃ rooted : ProtectedHandoff Ledger,
     fromJson? json = .ok rooted ∧ rooted.handoff = handoff
 
 /-- Bind the service request to the configuration and complete dispatch
@@ -234,7 +235,7 @@ public theorem ClaimRead.remote {history scope claimant host port timeoutMs bind
     origin = some ("hydra_resource_reserved", history) ∧ binding.dispatch.claimant = claimant ∧
       rooted = true ∧ ∃ u, remote history scope claimant host port timeoutMs
         ⟨binding.key, binding.dispatch⟩ u = .ok (some claim) t := by
-  unfold ClaimRead LaunchLedger.observeWithReader at read
+  unfold ClaimRead LaunchLedger.observeWithReader observeNamed at read
   dsimp only at read
   split at read
   case isFalse =>
@@ -249,19 +250,26 @@ public theorem ClaimRead.remote {history scope claimant host port timeoutMs bind
 /-- The same decoded handoff, ledger pin, claim observation and local
 decision used for a completed execution. The terminal write targets the
 join file for the very decision reached from the claim read. -/
-public def ClaimedJoin (request : String) (config : Configuration) (dir : Boundary)
-    (binding : Binding) (report : String) (rooted : Bool) (b t : Token)
-    (remote : RemoteReader := noReader) : Prop :=
+private def ClaimedJoinUsing [FromJson Ledger] (request : String) (config : ExecutionConfig Ledger)
+    (dir : Boundary) (binding : Binding) (report : String) (rooted : Bool) (b t : Token)
+    (ops : LedgerOperations Ledger) : Prop :=
   ∃ json handoff origin claim path c e g k w derivation,
     Json.parse request = .ok json ∧ handed json handoff ∧
     handoff.configuration = config ∧ handoff.scope = dir.name ∧
     handoff.origin = origin ∧ binding = ⟨handoff.handle.key, handoff.handle.dispatch⟩ ∧
     dir.requireLedger origin b = .ok () c ∧
-    ClaimRead config.launches binding origin claim e g remote rooted ∧ claim.identity = dir.identity binding ∧
+    ops.observe config.launches ⟨binding.key, binding.dispatch⟩ origin rooted e = .ok (.observed (some claim)) g ∧
+    claim.identity = dir.identity binding ∧
     DecisionTarget dir binding g path k ∧ Linked dir binding path k ∧
     let transcript : Transcript := ⟨handoff.work, derivation, report⟩
     let record : JoinedRecord := ⟨2, dir.name, binding.admission, some (transcript.encode rooted)⟩
     writeRecord (path.withExtension "quiescence") (toJson record).compress w = .ok () t
+
+/-- Specialize the managed join to the configured recovery provider. -/
+public def ClaimedJoin (request : String) (config : Configuration) (dir : Boundary)
+    (binding : Binding) (report : String) (rooted : Bool) (b t : Token)
+    (remote : RemoteReader := noReader) : Prop :=
+  ClaimedJoinUsing request config dir binding report rooted b t (ledgerOperations remote)
 
 /-- Extract the observation and the exclusive publication at its continuation.
 A prior retirement for this dispatch cannot fence this successful entry.
@@ -284,16 +292,17 @@ set_option maxHeartbeats 1200000 in
 /-- A completed invocation checked the ledger and observed the matching
 claim before its exclusive admission. The resulting manager report and
 terminal write belong to that same decoded handoff. -/
-public theorem completed_admission_with_reader {request report : String} {s t : Token}
-    {remote : RemoteReader} (ok : executeWithReader request remote s = .ok (.completed report) t) :
+private theorem completed_admission_using [FromJson Ledger] [ToJson Ledger]
+    {request report : String} {s t : Token} {ops : LedgerOperations Ledger}
+    (ok : executeWith request ops s = .ok (.completed report) t) :
     ∃ config scope binding installable mode, ∃ link : Option System.FilePath,
     ∃ observed u v a b, ∃ dir : Boundary,
       Boundary.reopen config.directory a = .ok dir b ∧
-      dir.name = scope ∧ ClaimedJoin request config dir binding report link.isSome b t remote ∧
+      dir.name = scope ∧ ClaimedJoinUsing request config dir binding report link.isSome b t ops ∧
       let unit := buildUnitName ⟨scope, binding.occurrence⟩
       ManagerReply config unit installable mode link observed u v ∧
         observed.exitCode = 0 ∧ observed.report = report := by
-  unfold executeWithReader at ok
+  unfold executeWith at ok
   obtain ⟨json, _, parsed, ok⟩ := Hydra.EST.bind_ok.mp ok
   split at ok
   case' isTrue =>
@@ -396,6 +405,19 @@ public theorem completed_admission_with_reader {request report : String} {s t : 
           ⟨_, _, _, _, decision, _, _, _, _, _, captured.json, (decoded parsed).1, raw,
             rfl, (eq_of_beq sameScope).symm, rfl, rfl, pinned, by rw [linkMode]; exact observedClaim, matched,
             decisionRead, linked_of_decide admitted, written⟩, reply, good, returned⟩
+
+/-- The configured detached provider is a specialization of the common
+admission and join path. -/
+public theorem completed_admission_with_reader {request report : String} {s t : Token}
+    {remote : RemoteReader} (ok : executeWithReader request remote s = .ok (.completed report) t) :
+    ∃ config scope binding installable mode, ∃ link : Option System.FilePath,
+    ∃ observed u v a b, ∃ dir : Boundary,
+      Boundary.reopen config.directory a = .ok dir b ∧
+      dir.name = scope ∧ ClaimedJoin request config dir binding report link.isSome b t remote ∧
+      let unit := buildUnitName ⟨scope, binding.occurrence⟩
+      ManagerReply config unit installable mode link observed u v ∧
+        observed.exitCode = 0 ∧ observed.report = report :=
+  completed_admission_using (ops := ledgerOperations remote) ok
 
 /-- Without a remote reader the same admission check still applies. -/
 public theorem completed_admission {request report : String} {s t : Token}

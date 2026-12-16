@@ -197,6 +197,10 @@ name = "hydra-lib-nix-execution"
 path = "../nix/implementations/execution"
 
 [[require]]
+name = "hydra-lib-nix-execution-recovery"
+path = "../nix/implementations/execution-recovery"
+
+[[require]]
 name = "hydra-lib-nix-report-api"
 path = "../nix/report-api"
 

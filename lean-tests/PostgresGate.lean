@@ -1,5 +1,5 @@
 import HydraExecutionLaws.DatabaseFailover.Restart
-import HydraNixExecution.NixExecutionBoundary
+import HydraNixExecutionRecovery.Boundary
 import HydraCompletionPostgres.Store
 import HydraCompletionPostgres.Promotion
 import HydraCompletionSQLite.PromotionRoute

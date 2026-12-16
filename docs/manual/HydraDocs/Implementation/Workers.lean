@@ -37,7 +37,8 @@ import HydraWorkerRpc.NamedAuthority.ManagedAdmission
 import HydraNixExecution.NamedAuthority
 import HydraWorker.NamedAuthority.Worker
 import HydraNixExecution.NativeResult
-import HydraNixExecution.NixExecutionBoundary
+import HydraNixExecution.NixExecutionBoundary.Admitted
+import HydraNixExecutionRecovery.Boundary
 import HydraManagedBuild.NixExecutionBoundary.Build
 import HydraNixExecution.NixExecutionBoundary.Result
 import HydraWorkerFilesystemLaws.NixExecutionBoundary.Retirement
@@ -1465,7 +1466,13 @@ A completed detached invocation yields its original worker instance, the remote 
 
 In the reverse order, start the instrumented command through the worker's detached entry. The replacement is refused while the command is active. Let the command return a failure and record the whole-action join, then replace the worker instance. Both charges remain held.
 
-The fixture uses a capture manager and an instrumented command. Local verification ran the worker entry through its generated wrapper with the pinned Lean interpreter. The worker listener still refuses instance-bound managed Nix. Its claim-to-handoff activation, evidence publication and deployment-scale containment remain open.
+The fixture uses a capture manager and an instrumented command. The claim-to-handoff activation of the dedicated warm worker is described in {bpref "managed-warm-worker-service"}[the worker service]. Deployment-scale containment still needs separate evidence.
+:::
+
+:::theorem "managed-warm-named-executor" (parent := "worker-control-implementation") (uses := "managed-warm-detached-entry, managed-nix-service-report") (lean := "Hydra.Agent.NixExecutionBoundary.Admitted.Ledger, Hydra.Agent.NixExecutionBoundary.Admitted.openExecution, Hydra.Agent.NixExecutionBoundary.Admitted.execute, Hydra.Agent.NixExecutionBoundary.Admitted.Input, Hydra.Agent.NixExecutionBoundary.Admitted.completed_entry")
+The standalone managed warm executor decodes only the instance-bound remote named handoff. It uses the original actor and occurrence to read the configured admission route. A completed invocation follows the same exclusive local decision and writes the protected join for that occurrence. The proof records the original envelope and the admission read made from its execution payload.
+
+`ManagedWarmEntry.lean` compares the full protected handoff produced by the two openers byte for byte. It exercises a delayed positive read, retirement before entry, and a running action that blocks replacement until it joins. The shared build helper executes the local build. The standalone executor and warm supervisor use the shared boundary modules without importing the local database recovery adapters.
 :::
 
 :::theorem "managed-nix-disposition" (parent := "worker-control-implementation") (uses := "managed-nix-claim-entry, routed-worker-pre-entry-retry") (lean := "Hydra.Agent.NixExecutionBoundary.PendingRoute, Hydra.Agent.NixExecutionBoundary.retry_before_entry, Hydra.Agent.NixExecutionBoundary.PendingRoute.routed, Hydra.Agent.NixExecutionBoundary.Entered, Hydra.Agent.NixExecutionBoundary.Entered.interrupted, Hydra.Agent.NixExecutionBoundary.JoinRecorded, Hydra.Agent.NixExecutionBoundary.Entered.returned")

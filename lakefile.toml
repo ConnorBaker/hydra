@@ -292,6 +292,10 @@ name = "hydra-lib-nix-execution"
 path = "packages/nix/implementations/execution"
 
 [[require]]
+name = "hydra-lib-nix-execution-recovery"
+path = "packages/nix/implementations/execution-recovery"
+
+[[require]]
 name = "hydra-lib-nix-report-api"
 path = "packages/nix/report-api"
 
@@ -546,6 +550,10 @@ path = "services/managed-admission-postgres"
 [[require]]
 name = "hydra-managed-warm-worker-postgres"
 path = "services/managed-warm-worker-postgres"
+
+[[require]]
+name = "hydra-managed-warm-executor"
+path = "services/managed-warm-executor"
 
 [[require]]
 name = "hydra-postgres-promote"

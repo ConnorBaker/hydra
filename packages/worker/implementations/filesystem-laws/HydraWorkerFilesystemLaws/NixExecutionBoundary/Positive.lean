@@ -1,12 +1,13 @@
 module
 
-public import HydraNixExecution.NixExecutionBoundary
+public import HydraNixExecutionRecovery.Boundary
 public import HydraNixExecution.NixExecutionBoundary.Result
 public import HydraWorkerLaws.ExecutionAuthority.Origin
 public import HydraWorkerLaws.ExecutionAuthority.Retirement
 public import HydraWorkerServer.Grpc.Completion
 import HydraFoundation.EST
-import all HydraNixExecution.NixExecutionBoundary
+import all HydraNixExecutionRecovery.Boundary
+import all HydraNixExecution.NixExecutionBoundary.Core
 import all HydraNixExecution.NixExecutionBoundary.Result
 import all HydraWorkerFilesystem.ExecutionBoundary
 import all HydraWorker.ExecutionAuthority.Core
