@@ -762,8 +762,20 @@ Establishing attribution and legal ordering for deployed overlapping replicas, i
 *Open obligation.* Authenticate worker reports for the generation and assignment. Admit only decisions allowed by outcome policy. Authority validation and commitment must form one legal transition. Order overlapping replacements and resolutions to preserve sequential meaning, observed receipts and decisions across covered failures.
 :::
 
-:::proof "guarded-outcome-refinement" (uses := "named-hidden-completion, guarded-runner-citation, guarded-completion-preserves-decisions, worker-report-replay, worker-report-authority-cut, recovered-worker-report")
+:::proof "guarded-outcome-refinement" (uses := "ordinary-hidden-replacement, named-hidden-completion, guarded-runner-citation, guarded-completion-preserves-decisions, worker-report-replay, worker-report-authority-cut, recovered-worker-report")
 *Proof plan.* Map committed assignments and receipts to the guarded model. For {bpref "worker-report-replay"}[ordinary proposals] returning guard receipts, justify the dispatch, decision policy and order of installed guard calls in one history. Include hidden commits after I/O errors in the concurrent recovery argument.
+:::
+
+:::theorem "ordinary-hidden-replacement" (parent := "completion-contracts") (uses := "guarded-runner-citation, grant-receipt-replay") (lean := "Hydra.Controller.DecisionRecovery.Guarded.interruptAfterCommit, Hydra.Controller.DecisionRecovery.Guarded.interrupted_replacement")
+The ordinary runner polls work, receives evidence and classifies it. Suppose the exact dispatch is still pending at resolution. A fresh replacement expects that assignment. Interpret the installed resolution and the peer’s grant as consecutive transitions in that order.
+
+The replacement would win immediately before resolution. Immediately afterward it receives a recorded refusal. The interruption adapter discards the committed reply at that point. The runner reports the classified proposal with an I/O error. Every legal continuation reads the same terminal outcome. Both the agreeing proposal and the refused replacement replay without changing state.
+:::
+
+:::proof "ordinary-hidden-replacement"
+In `lean-tests/RecoverableResolution.lean`, SQLite and PostgreSQL each run both orders. A replacement during classification makes the older proposal stale and leaves the new dispatch pending. With the committed reply discarded, check the terminal read after reopening. Change the replacement descriptor before exact replay. A missing refusal could otherwise be recorded afresh.
+
+A refusal alone cannot date the comparison. An operation refused before the first assignment could replay that refusal while the dispatch is still pending. The order, shared history and interpretation of the calls remain adapter premises.
 :::
 
 # Delivery and notifications
