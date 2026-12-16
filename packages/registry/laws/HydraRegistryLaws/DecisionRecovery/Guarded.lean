@@ -2,6 +2,7 @@ module
 
 public import HydraRegistryLaws.DecisionRecovery
 public import HydraExecutionLaws.RequestResolution.Refinement
+import HydraFoundation.EST
 import all HydraRegistryLaws.DecisionRecovery
 import all HydraExecutionLaws.RequestResolution
 import all HydraExecutionLaws.RequestResolution.Refinement
@@ -358,6 +359,108 @@ private theorem won_at {state : State Op Worker Work}
   unfold State.resolve Authorized.State.resolve at won ⊢
   cases h : state.authority k <;> simp only [h] at won ⊢
   all_goals first | cases won | split_ifs at won ⊢ <;> first | exact Function.update_self .. | cases won
+
+/-- Exercise a replacement while the first resolution is still outstanding
+to the runner. Lose the reply only after observing the refused comparison. -/
+public def interruptAfterCommit (store peer : RecoverableStore Op Worker Work)
+    (op : Op) (request : GrantRecovery.Request Worker Work) (cause : IO.Error) :
+    Execution Op Worker Work :=
+  { store.execution with resolve := fun key who number decision => do
+      let reply ← store.resolve key who number decision
+      if let .committed := reply then
+        if let .recorded .rejected ← peer.grant key op request then throw cause
+      return reply }
+
+omit [DecidableEq Op] [DecidableEq Work] in
+private theorem resolve_pending {cut : State Op Worker Work}
+    (pending : cut.pendingDispatch k = some w) (d : Outcome) :
+    let result := cut.resolve k w.claimant w.assignment d
+    result.1 = .committed ∧ ∃ req, Winner result.2 k w.operation req w.assignment d ∧
+      req.claimant = w.claimant ∧ req.descriptor = w.descriptor := by
+  unfold State.pendingDispatch at pending
+  split at pending
+  · rename_i n op row entry current
+    split at pending
+    · rename_i granted
+      cases pending
+      unfold GrantRecovery.State.currentRecord at current
+      split at current
+      · contradiction
+      · rename_i latest
+        simp at current
+        obtain ⟨stored, rfl⟩ := current
+        refine ⟨?_, row.request, ?_, rfl, rfl⟩ <;>
+          simp [Winner, State.resolve, entry, GrantRecovery.State.currentRecord,
+            latest, stored, granted, Authorized.State.resolve]
+        cases row
+        simp_all
+    · contradiction
+  · contradiction
+
+/-- In one history the original dispatch is still current at comparison.
+Interpret both installed calls at the consecutive resolution and grant
+transitions. The runner loses the reply while the replacement observes a
+refusal. Every legal continuation preserves both answers. -/
+public theorem interrupted_replacement
+    {store peer : RecoverableStore Op Worker Work}
+    {classify : Key → Dispatch Op Worker Work → E → IO (Option Outcome)}
+    {d : Outcome} {a b c u : Token} {op : Op} {request : GrantRecovery.Request Worker Work}
+    {cut committed compared last : State Op Worker Work}
+    (cause : IO.Error)
+    (poll : store.dispatch k s = .ok (some w) a)
+    (report : work k w a = .ok (some e) b)
+    (accepted : classify k w e b = .ok (some d) c)
+    (pending : cut.pendingDispatch k = some w)
+    (resolve : store.resolve k w.claimant w.assignment d c =
+      .ok (cut.resolve k w.claimant w.assignment d).1 u)
+    (commit : (cut.resolve k w.claimant w.assignment d).2 = committed)
+    (fresh : cut.records (k, op) = none)
+    (expected : request.expected = some w.assignment)
+    (replace : peer.grant k op request u = .ok (committed.grant k op request).1 t)
+    (comparison : (committed.grant k op request).2 = compared)
+    (suffix : ReflTransGen State.Step compared last) :
+    Recoverable.runClassified (interruptAfterCommit store peer op request cause) k work classify s =
+      ⟨⟨.resolutionAttempted w e (.error cause), d⟩, t⟩ ∧
+    (cut.grant k op request).1 = .recorded (.granted (w.assignment + 1)) ∧
+    peer.grant k op request u = .ok (.recorded .rejected) t ∧
+    last.authority.read k = .terminal d ∧
+    last.resolve k w.claimant w.assignment d = (.alreadyCommitted, last) ∧
+    last.grant k op request = (.recorded .rejected, last) := by
+  subst committed compared
+  obtain ⟨first, req, winner, who, _⟩ := resolve_pending pending d
+  rw [first] at resolve
+  have earlier := congrArg Prod.fst (State.fresh_grant_refines _ k op request fresh)
+  simp [Authorized.State.assign, State.pending_dispatch_authority _ _ pending, expected] at earlier
+  have fresh : (cut.resolve k w.claimant w.assignment d).2.records (k, op) = none := by
+    unfold State.resolve
+    split <;> (try split) <;> exact fresh
+  have refused := congrArg Prod.fst (State.fresh_grant_refines _ k op request fresh)
+  have stored := State.fresh_grant_record _ k op request fresh
+  simp only [winner.1, Authorized.State.assign, Option.elim_none] at refused stored
+  rw [refused] at replace
+  have kept := evolve (State.Step.grant _ k op request) winner
+  have final : Winner last k w.operation req w.assignment d := by
+    induction suffix with
+    | refl => exact kept
+    | tail _ step ih => exact evolve step ih
+  refine ⟨?_, earlier, replace, ?_, ?_, last.replay k op request .rejected
+    (State.records_survive_steps suffix stored)⟩
+  · have dropped : (interruptAfterCommit store peer op request cause).resolve
+        k w.claimant w.assignment d c = .error cause t := by
+      unfold interruptAfterCommit
+      refine Hydra.EST.bind_error.mpr (.inr ⟨_, u, resolve, ?_⟩)
+      refine Hydra.EST.bind_error.mpr (.inr ⟨_, t, replace, ?_⟩)
+      rfl
+    have dispatched : (interruptAfterCommit store peer op request cause).dispatch k s =
+        .ok (some w) a := poll
+    simp only [Recoverable.runClassified, Recoverable.runDecision, base_bind, EIO.toBaseIO,
+      dispatched, report, accepted, dropped]
+    rw [dropped]
+    rfl
+  · change (last.authority k).observe = _
+    rw [final.1]
+    rfl
+  · simpa [who] using replay final d
 
 /-- For the evidenced runner a first guard commitment binds the full
 decision, including a success reference. An IO error can hide that

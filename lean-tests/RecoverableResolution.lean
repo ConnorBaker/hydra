@@ -2,6 +2,7 @@ import HydraCompletionPostgres.Store
 import HydraCompletionSQLite.History
 import HydraCompletionSQLite.Reserved
 import HydraCompletionSQLite.Store
+import HydraRegistryLaws.DecisionRecovery.Guarded
 
 open Hydra.Completion
 
@@ -37,6 +38,47 @@ private def race (one two : RecoverableStore) : IO Unit := do
 -- only in operation. Keep each observed winner outside the tested histories.
 private def contested : Key := ⟨key.request, adjacent.generation + 1⟩
 private def offer : GrantRecovery.Request UInt64 String := ⟨7, none, "build"⟩
+
+private def hiddenKey : Key := ⟨key.request, contested.generation + 1⟩
+private def overtaken : Key := ⟨key.request, hiddenKey.generation + 1⟩
+private def replacement : GrantRecovery.Request UInt64 String := ⟨8, some 0, "replacement"⟩
+
+-- Compare while the runner is still outstanding. Move only the comparison
+-- across the resolve call, keeping the poll and proposed outcome fixed.
+private def runReplacement (store peer : RecoverableStore) : IO Unit := do
+  for k in [hiddenKey, overtaken] do
+    store.reserve k
+    let .recorded (.granted 0) ← store.grant k 1 offer | throw (IO.userError "initial grant")
+  let work := fun (_ : Key) (dispatch : GrantRecovery.Dispatch UInt64 UInt64 String) =>
+    pure (some dispatch.descriptor)
+  let classify := fun (_ : Key) (_ : GrantRecovery.Dispatch UInt64 UInt64 String) (value : String) =>
+    pure (if value = offer.descriptor then some Outcome.succeeded else none)
+  let interrupted := Hydra.Controller.DecisionRecovery.Guarded.interruptAfterCommit
+    store peer 2 replacement (IO.userError "lost after refused replacement")
+  let ⟨.resolutionAttempted ⟨1, 7, 0, "build"⟩ "build"
+      (.error (.userError "lost after refused replacement")), .succeeded⟩ ←
+      Hydra.Controller.Recoverable.runClassified interrupted hiddenKey work classify
+    | throw (IO.userError "did not lose the classified commit after replacement refusal")
+  let ⟨.resolutionAttempted ⟨1, 7, 0, "build"⟩ "build" (.ok .stale), .succeeded⟩ ←
+      Hydra.Controller.Recoverable.runClassified interrupted overtaken work (fun k w e => do
+        let outcome ← classify k w e
+        let .recorded (.granted 1) ← peer.grant k 2 replacement
+          | throw (IO.userError "replacement failed before commit")
+        return outcome)
+    | throw (IO.userError "replaced proposal was not stale")
+
+private def recoverReplacement (store : RecoverableStore) : IO Unit := do
+  let .terminal .succeeded ← store.read hiddenKey | throw (IO.userError "lost hidden decision")
+  -- Exact replay could recreate a missing rejection on a terminal generation.
+  let .conflict ← store.grant hiddenKey 2 { replacement with descriptor := "other" }
+    | throw (IO.userError "lost replacement refusal")
+  let .recorded .rejected ← store.grant hiddenKey 2 replacement
+    | throw (IO.userError "replacement refusal changed")
+  let .alreadyCommitted ← store.resolve hiddenKey 7 0 .succeeded
+    | throw (IO.userError "hidden decision did not replay")
+  let .pending ← store.read overtaken | throw (IO.userError "stale proposal changed decision")
+  let some ⟨2, 8, 1, "replacement"⟩ ← store.dispatch overtaken
+    | throw (IO.userError "lost earlier replacement")
 
 private def compete (one two : RecoverableStore) (observed : System.FilePath) : IO Unit := do
   one.reserve contested
@@ -110,6 +152,7 @@ private def checkCompetition (store : RecoverableStore) (observed : System.FileP
   let .none ← store.dispatch contested | throw (IO.userError "grant replay revived terminal work")
 
 private def recover (store : RecoverableStore) (observed : System.FilePath) : IO Unit := do
+  recoverReplacement store
   checkCompetition store observed
   let .terminal .succeeded ← store.read key | throw (IO.userError "lost decision")
   let .pending ← store.read adjacent | throw (IO.userError "changed adjacent generation")
@@ -222,12 +265,14 @@ def main (args : List String) : IO Unit := do
     prepare localStore
     checkSQLite exe db localStore
     compete localStore (← sqlite) (db ++ ".sqlite-winner")
+    runReplacement localStore (← sqlite)
     race localStore (← sqlite)
     let remote ← postgres
     interrupted remote (← Postgres.openStore psql)
       (fun statement => discard (Hydra.Sql.Postgres.commandTransaction { cmd := psql } statement false)) false
     prepare remote
     compete remote (← postgres) (db ++ ".postgres-winner")
+    runReplacement remote (← postgres)
     race remote (← postgres)
   | "recover" =>
     recover (← sqlite) (db ++ ".sqlite-winner")
