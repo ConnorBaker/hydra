@@ -43,4 +43,48 @@ public theorem consumed_settlement (state : Permission) (id : ExecutionIdentity)
     state = .retiredClaimed ∧ ∃ q, quiet = some q ∧ q.identity = id := by
   simpa [maySettle, eq_comm (a := id)] using ok
 
+
+/-- One consumed launch and any closure evidence from its original
+executing boundary. Replacing the current worker does not rewrite it. -/
+public structure RetainedManagedClaim where
+  /-- The instance selected by the original claim comparison. -/
+  instanceId : WorkerInstance
+  /-- The current retained permission, including any retirement. -/
+  permission : Permission
+  /-- The immutable execution boundary and occurrence for this claim. -/
+  identity : ExecutionIdentity
+  /-- A closure observation attributed to the original executing boundary. -/
+  quiet : Option Quiescence
+
+/-- Reasserting the current gate is idempotent. A change needs exact
+closure for every retained occurrence belonging to another instance. -/
+@[expose] public def mayRebind (current : Option WorkerInstance) (target : WorkerInstance)
+    (retained : List RetainedManagedClaim) : Prop :=
+  current = some target ∨ ∀ claim ∈ retained,
+    claim.instanceId = target ∨ maySettle claim.permission (some claim.identity) claim.quiet
+
+/-- A foreign occurrence blocks a change until its own execution identity
+has positive retirement evidence. Another occurrence of that same UID
+cannot discharge the requirement. -/
+public theorem rebind_foreign_closure {current : Option WorkerInstance} {target : WorkerInstance}
+    {retained : List RetainedManagedClaim} {claim : RetainedManagedClaim}
+    (changing : current ≠ some target) (recorded : claim ∈ retained)
+    (foreign : claim.instanceId ≠ target) (allowed : mayRebind current target retained) :
+    claim.permission = .retiredClaimed ∧ ∃ q, claim.quiet = some q ∧ q.identity = claim.identity :=
+  consumed_settlement _ _ _ (((allowed.resolve_left changing) claim recorded).resolve_left foreign)
+
+/-- Exact closure for each foreign occurrence is sufficient even with an
+outstanding charge. Charge release is governed separately. -/
+public theorem rebind_of_closure {current : Option WorkerInstance} {target : WorkerInstance}
+    {retained : List RetainedManagedClaim}
+    (closed : ∀ claim ∈ retained, claim.instanceId ≠ target →
+      claim.permission = .retiredClaimed ∧ ∃ q, claim.quiet = some q ∧ q.identity = claim.identity) :
+    mayRebind current target retained := by
+  right
+  intro claim recorded
+  by_cases own : claim.instanceId = target
+  · exact .inl own
+  obtain ⟨retired, q, quiet, exactOccurrence⟩ := closed claim recorded own
+  exact .inr (.inr ⟨retired, q, quiet, congrArg some exactOccurrence.symm⟩)
+
 end Hydra.Agent.Recovery
