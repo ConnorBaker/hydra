@@ -114,6 +114,72 @@ printf '[]'
   finally
     IO.FS.writeFile resume ""
 
+-- A direct worker only publishes diagnostics and retained results for a
+-- successful selection. Build a real two-output floating derivation.
+private def direct (nix : System.FilePath) (client : Nix.Client) (dir : System.FilePath)
+    (root : System.FilePath) (bash system : String) : IO Unit := do
+  let expr := r#"let job = derivation {
+    name = "selected"; builder = "BASH"; system = "SYSTEM";
+    outputs = [ "out" "dev" ]; __contentAddressed = true;
+    args = [ "-ec" ''echo other > "$out"; echo selected > "$dev"'' ];
+  }; in job.drvPath"#
+  let origin := { client with store := s!"local?root={root / "origin"}&store={dir}" }
+  let drv ← checked nix origin.store #["eval", "--eval-store", origin.store, "--raw", "--expr",
+    (expr.replace "BASH" bash).replace "SYSTEM" system]
+  require (!(← System.FilePath.pathExists drv)) "derivation already present at target"
+  let selection : ExecutionAuthority.NixSelection :=
+    ⟨origin, client, dir, ⟨drv, #[("out", none), ("dev", none)]⟩, "dev"⟩
+  let handle : ExecutionAuthority.Handle UInt64 UInt64 String :=
+    ⟨⟨1, 0⟩, ⟨4, 7, 0, "direct"⟩⟩
+  let observed ← IO.mkRef 0
+  let retained ← IO.mkRef (#[] : Array (String × Option String))
+  let run := fun (work : ExecutionAuthority.NixSelection) => work.run nix handle
+    (some fun _ _ _ => observed.modify (· + 1))
+    (some fun h bundle _ => do
+      require (h == handle) "wrong recorded handle"
+      retained.modify (·.push (bundle.client.store, bundle.output? "dev")))
+  let bundle ← run selection
+  let #[("dev", path)] := bundle.outputs | throw (IO.userError "missing selected output")
+  require (bundle.client.store == client.store && bundle.storeDir == dir && bundle.derivationPath == drv)
+    "direct worker lost target identity"
+  require ((← IO.FS.readFile path) == "selected\n") "wrong selected output"
+  require (← System.FilePath.pathExists drv) "origin derivation not staged"
+  require ((← retained.get) == #[(client.store, some path)]) "missing exact recording"
+  let first ← observed.get
+  require (first == 1) "expected one direct activity callback"
+  let same := { selection with origin := client }
+  let mismatch := { same with job.outputs := #[("dev", some (path ++ "other"))] }
+  let .error (.userError why) ← (run mismatch).toBaseIO
+    | throw (IO.userError "accepted a conflicting path")
+  require (why.contains "differs from the admitted path") "expected post-build rejection"
+
+  -- Matching directory and existing files do not establish membership
+  -- in an independent registry, even with the original decoded reports.
+  let other := { client with
+    store := s!"local?store={dir}&state={root / "other-state"}&log={root / "other-log"}" }
+  let absent ← IO.Process.output {
+    cmd := nix.toString, args := #["--store", other.store, "path-info", "--", path] }
+  require (absent.exitCode != 0 && absent.stderr.contains "not valid" && absent.stderr.contains path)
+    "expected the independent registry to report this specific path absent"
+  let document ← checked nix client.store #["derivation", "show", "--", drv]
+  let report ← checked nix client.store #["build", "--no-link", "--json", "--", drv ++ "^dev"]
+  let relabelled ← IO.ofExcept (interpretRealization other dir selection.job "dev" document report)
+  require (relabelled.client.store == other.store && relabelled.outputs == bundle.outputs)
+    "expected pure replay under the supplied client"
+  rejects (run { same with origin := other, target := other }) "worker used an unrelated registry"
+
+  -- Preserve genuine successful stdout but fail the build command.
+  let tool := root / "failed-build"
+  IO.FS.writeFile tool <| s!"#!{bash}\nset -eu\n'{nix}' \"$@\"\n" ++
+    "if [[ $5 == build ]]; then exit 19; fi\n"
+  IO.setAccessRights tool { user := { read := true, write := true, execution := true } }
+  let .error (.userError failed) ← (same.run tool handle
+      (some fun _ _ _ => observed.modify (· + 1))
+      (some fun _ _ _ => retained.modify (·.push ("failed", none)))).toBaseIO
+    | throw (IO.userError "nonzero child supplied a worker result")
+  require (failed.contains "Nix build exited with code 19") "expected nonzero build"
+  require ((← observed.get) == first && (← retained.get).size == 1) "failed call published diagnostics"
+
 def main (args : List String) : IO Unit := do
   let [nixPath, nixStore, bash, system, directory] := args
     | throw (IO.userError "expected NIX NIX-STORE BASH SYSTEM PRIVATE-DIRECTORY")
@@ -127,6 +193,7 @@ def main (args : List String) : IO Unit := do
   let storeDir := root / "store"
   let store := s!"local?store={storeDir}&state={root / "state"}&log={root / "log"}"
   let client : Nix.Client := ⟨nixStore, store⟩
+  direct nix client storeDir root bash system
   let tool ← launcher root nixPath bash store
   let baseline ← build nix tool store bash system none
   require (← System.FilePath.pathExists baseline) "control build did not produce dev"

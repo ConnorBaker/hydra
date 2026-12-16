@@ -50,6 +50,8 @@ import HydraStoreLaws.PublicationRefinement.Joint.Retention
 import HydraStoreLaws.PublicationTransfer
 import HydraNix.Realization
 import HydraStoreLaws.RealizationRefinement
+import HydraStoreLaws.RealizationRefinement.Invocation
+import HydraWorkerLaws.Protocol.NamedAuthority.Staging
 import HydraStore.Retention
 import HydraStore.ArtifactTransfer
 import HydraStoreLaws.ArtifactTransfer
@@ -132,8 +134,30 @@ With no literal in either the job or a floating declaration, separate reports ca
 Consider one evidence record carrying the checked interpretation. For a selected path, or for a checked generated chain with all requested outputs read from its terminal report, the answer belongs to the results of this record alone iff the record matches the input and root and satisfies validity, trust and freshness. The generated case uses the chain’s own partial conversion of paths to derivations.
 :::
 
-:::theorem "nix-realization-refinement" (parent := "nix-realization-backend") (uses := "nix-generated-build-identity, realization-witness, nix-realization-acceptance, nix-exact-publication-selection") (tags := "open-obligation")
+:::theorem "nix-worker-invocation" (parent := "nix-realization-backend") (uses := "nix-realization-agent, named-staged-task, nix-selected-path-agreement") (lean := "Hydra.Agent.NixInvocation.command, Hydra.Agent.NixInvocation.arguments, Hydra.Agent.NixInvocation.invoke, Hydra.Agent.NixInvocation.Staged, Hydra.Agent.NixInvocation.Prepared, Hydra.Agent.NixInvocation.Built, Hydra.Agent.NixInvocation.realized, Hydra.Agent.NixInvocation.Built.selection, Hydra.Agent.NixInvocation.Failed, Hydra.Agent.NixInvocation.QueryFailed, Hydra.Agent.NixInvocation.Rejected, Hydra.Agent.NixInvocation.rejected, Hydra.Protocol.NamedAuthority.Submitted.invocation, Hydra.Protocol.NamedAuthority.Submitted.observed")
+Given a return from the direct named worker’s submitted action, trace the actual `realizeFrom` call. On success, different origin and target selectors required a completed derivation copy. The target derivation query and the target build of exactly the requested name both exited zero. A distinct origin was the build’s evaluation store. Both commands used the configured Nix executable. The client’s separate `nix-store` path remains a label for later queries.
+
+The two stdout observations from these calls pass the replay check for the same bundle. The selection carries one path at the requested target and directory even if the job supplied only a name. With activity capture, the successful action reads its own buffer and passes any observed rows, including an empty array, to the observer with the handle and bundle.
+
+Failure can occur at request selection, staging, target query, command execution or interpretation. A command can fail to return its output, exit nonzero, or exit zero with an unacceptable report. An error from realization propagates through the action without publishing a successful bundle. Earlier effects may persist.
+:::
+
+:::theorem "nix-worker-output-agreement" (parent := "nix-realization-backend") (uses := "nix-worker-invocation, nix-generated-path-coherence") (lean := "Hydra.Agent.NixInvocation.Built.accept_iff")
+The observation table accepts that worker selection exactly when its client and directory match and every prior binding for the requested derivation and name agrees with the new path. This criterion includes previously unresolved outputs. It applies when the caller actually checks the singleton projection against one table.
+:::
+
+:::proof "nix-worker-output-agreement"
+Apply the table’s exact lookup law to the single selected output. A prior lookup and a new entry must have the same value. Conversely the insertion succeeds on absence or agreement.
+
+In `ManagedNixHandover.lean`, evaluate a two-output floating derivation in an isolated origin. Stage it, build `dev` and observe the selected path at the target. A conflicting admitted path and a wrapper forwarding genuine stdout before exiting 19 both fail. Neither publishes another worker callback or recording.
+
+A separate registry shares the target’s directory but reports that path invalid. Replaying the original document and report under its selector still succeeds. The actual worker call at that registry fails. Command attribution requires the {bpref "nix-worker-invocation"}[invocation], and the provider must still honor its store selector.
+:::
+
+:::theorem "nix-realization-refinement" (parent := "nix-realization-backend") (uses := "nix-generated-build-identity, realization-witness, nix-realization-acceptance, nix-worker-output-agreement, nix-exact-publication-selection") (tags := "open-obligation")
 *Open obligation.* Establish provenance and admissibility of each build bundle. Justify the generated derivation lookup against the provider. Establish agreement across calls for one demand where paths remain unknown, or check them together and reject conflicts. The {bpref "nix-exact-publication-selection"}[selector] checks the chain and uses one terminal report for all requested outputs.
+
+Pair returned actions with their actual submissions. Justify the demanded origin and target throughout staging, query and build. The {bpref "nix-worker-output-agreement"}[single-output check] leaves coordination across separate calls and unselected sibling outputs open.
 :::
 
 # Nix artifact store adapter

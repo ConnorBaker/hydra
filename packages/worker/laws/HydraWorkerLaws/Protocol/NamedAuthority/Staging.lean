@@ -6,6 +6,7 @@ public import HydraWorker.LaunchDescriptor.NamedCapacity
 public import HydraNixExecution.NamedAuthority
 public import HydraWorkerLaws.Protocol.NamedAuthority
 public import HydraStoreLaws.DerivationReplica.Advertised
+public import HydraStoreLaws.RealizationRefinement.Invocation
 import all HydraNixExecution.LaunchScope
 import all HydraNixExecution.NamedAuthority
 import all HydraNixExecution.ExecutionAuthority
@@ -231,6 +232,58 @@ public theorem Submitted.failed {u v : Token} {job : NixSelection} {observer}
       · cases failed
       · cases done
     · cases done
+
+/-- Classify the returned action of this named dispatch. The command
+observation is internal to the worker. Posting alone supplies no return. -/
+public theorem Submitted.invocation {u v : Token} {job : NixSelection} {observer}
+    (posted : Submitted worker h (job.run nix h observer) s u v t)
+    {x : Token} {out : EST.Out IO.Error IO.RealWorld Store.Realization.Bundle}
+    (ran : Returned worker h x out) :
+    ∃ trace : Option Store.Realization.Observer, trace.isSome = observer.isSome ∧
+      match out with
+      | .ok result _ => ∃ a b, NixInvocation.Built nix job.origin job.target job.storeDir
+          job.job job.output trace a b result
+      | .error err y => ∃ a, NixInvocation.Rejected nix job.origin job.target job.storeDir
+          job.job job.output trace a y err := by
+  cases out with
+  | ok result y =>
+    obtain ⟨trace, a, b, got, same⟩ := posted.realized ran
+    exact ⟨trace, same, a, b, NixInvocation.realized got⟩
+  | error err y =>
+    obtain ⟨trace, a, bad, same⟩ := posted.failed ran
+    exact ⟨trace, same, a, NixInvocation.rejected bad⟩
+
+/-- Recover the activity buffer allocated for this call and the exact
+callback on success. A trace may be absent or present with zero rows. -/
+public theorem Submitted.observed {u v : Token} {job : NixSelection} {publish}
+    (posted : Submitted worker h (job.run nix h (some publish)) s u v t)
+    {x y : Token} {result : Store.Realization.Bundle}
+    (ran : Returned worker h x (.ok result y)) :
+    ∃ (seen : IO.Ref (Option (Array Store.Realization.Activity))), ∃ a b c rows,
+      (IO.mkRef none : IO (IO.Ref (Option (Array Store.Realization.Activity)))) x = .ok seen a ∧
+      let trace := some ((fun data => seen.set (some data)) : Store.Realization.Observer)
+      NixInvocation.Built nix job.origin job.target job.storeDir job.job job.output trace a b result ∧
+      (seen.get : IO _) b = .ok rows c ∧
+      match rows with
+      | some data => (publish h result data : IO Unit) c = .ok () y
+      | none => c = y := by
+  have ran := posted.returned_iff.mp ran
+  unfold NixSelection.run NixSelection.runObserved at ran
+  obtain ⟨seen, a, allocated, rest⟩ := EST.bind_ok.mp ran
+  obtain ⟨_, b, built, rest⟩ := EST.bind_ok.mp rest
+  obtain ⟨rows, c, read, rest⟩ := EST.bind_ok.mp rest
+  cases rows with
+  | none =>
+    obtain ⟨_, _, pair, done⟩ := EST.bind_ok.mp rest
+    cases pair
+    cases done
+    exact ⟨seen, a, b, _, none, allocated, NixInvocation.realized built, read, rfl⟩
+  | some data =>
+    obtain ⟨⟨⟩, _, called, rest⟩ := EST.bind_ok.mp rest
+    obtain ⟨_, _, pair, done⟩ := EST.bind_ok.mp rest
+    cases pair
+    cases done
+    exact ⟨seen, a, b, c, some data, allocated, NixInvocation.realized built, read, called⟩
 
 /-- The worker service's pure selector chooses this same launch. Even
 an overlapping static profile cannot override a dynamic match. -/
