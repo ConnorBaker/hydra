@@ -333,15 +333,17 @@ The first two jobsets share a source and offer both evaluators. Verify local HTT
 
 The full seven-step sequence passed in the three-guest VM at `568058ec`. The test trusts synchronous returns and uses configured alternatives and committed grants. It excludes pressure activation and cross-host derivation transfer. Equal paths cannot establish publication.
 
-To check the named queue after losing its host, run the separate three-guest variant with 10 GiB of guest memory and three 20 GiB disks.
+The named queue recovered after a forced stop of its only writer host at `75dc23a5`. The three-guest test produced `/nix/store/49sx96by7ad3xkd866bbqb54518fqgfj-vm-test-run-hydra-kubernetes-warm-jobset-queue-reboot`. From that revision, allow 10 GiB of guest memory and three 20 GiB disks.
 
 ```
 nix build -L --no-link .#hydraJobs.nixosTests.kubernetes-warm-jobset-queue-reboot.x86_64-linux
 ```
 
-After step 1, crash `kube2` with A’s build claimed and the evaluation still open. The driver waits for the old VM to exit, then starts it on the same disk. Require a new boot ID and missing transient configuration. Check SQLite integrity and compare the complete registration and queue dumps before restarting Hydra. The two agents must retain their evaluator processes and journals. Identify A’s blocked builder by its output, host boot, PID and start tick.
+After step 1 the driver crashed `kube2` with A’s build claimed and the evaluation still open. It waited for the VM to exit and restarted it on the same disk. The boot ID changed and transient configuration was absent. Before Hydra restarted, both SQLite integrity checks passed and the complete registration and queue dumps matched their pre-crash contents. Both agents retained their evaluator processes and journals. A’s blocked builder kept the same output, host boot ID, PID and start tick.
 
-Restore only the configuration. Check the history and scope pins, restart both named authorities, match the original worker Pod and Service endpoint and restart the web process. Replay the first token, reconcile and retry realization. Require the same held grant, charge, claim and builder, then continue steps 2 through 7. This is controlled recovery with an outage. It leaves disk loss, automatic relocation and coordination between concurrent writers open.
+The driver restored only the configuration, checked the scope pins, restarted the named authorities and matched A’s original Pod and Service endpoint. Replaying the first browser token through the new gateway and retrying realization preserved the same grant, charge, claim and builder. Steps 2 through 7 passed. The replacement scaler kept B running beyond idle grace and contracted it after settlement. A built fresh work and replay of all three tokens preserved the six settled grants.
+
+This was controlled recovery with an outage. Disk loss, automatic relocation and coordination between concurrent writers remain open.
 
 The four-guest variant passed at `b1c46942`. Allow 16 GiB of guest memory and four 20 GiB virtual disks.
 
