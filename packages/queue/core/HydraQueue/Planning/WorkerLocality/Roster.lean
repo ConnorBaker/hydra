@@ -119,15 +119,20 @@ public def check (q : Request) (reply : Option (Array Reply)) : Option (Accepted
 
 /-- Reject errors, backward clock movement and deadline expiry, including
 time spent checking the reply. The caller must recheck time after pricing. -/
-public def read (clock : IO Nat) (provider : Provider) (q : Request)
-    (start deadline : Nat) : IO (Option (Accepted q)) :=
+public def readTimed (clock : IO Nat) (provider : Provider) (q : Request)
+    (start deadline : Nat) : IO (Option (Accepted q × Nat)) :=
   tryCatch (do
     unless q.valid do return none
     let before ← clock
     unless start ≤ before && before < deadline do return none
     let some rows := check q (← provider q deadline) | return none
     let after ← clock
-    return if before ≤ after && after < deadline then some rows else none)
+    return if before ≤ after && after < deadline then some (rows, after) else none)
     (fun _ => pure none)
+
+/-- Return the checked rows when no further pricing step needs the last clock reading. -/
+public def read (clock : IO Nat) (provider : Provider) (q : Request)
+    (start deadline : Nat) : IO (Option (Accepted q)) := do
+  return (← readTimed clock provider q start deadline).map Prod.fst
 
 end Hydra.Controller.Planning.WorkerLocality.Roster

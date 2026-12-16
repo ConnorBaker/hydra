@@ -79,6 +79,43 @@ private def choose {q : Request} (rows : Accepted q) (groups : Choices)
         cost := bytes
   return best
 
+-- Keep the last checked clock reading with the selected plan. The window
+-- remains open until the provider has rechecked the observation pin.
+private def priceWindow (clock : IO Nat) (config : Config) (policy : Policy)
+    (offers : Capture) (incumbent : Snapshot.Plan) (groups : Choices)
+    (window : Window) (opened deadline : Nat) : IO (Option (Snapshot.Plan × Nat)) := do
+  let some q := request? config policy offers incumbent window.invocation window.cut | return none
+  let some (rows, measured) ← readTimed clock window.provider q opened deadline | return none
+  let some winner := choose rows groups incumbent | return none
+  let priced ← clock
+  unless measured ≤ priced && priced < deadline do return none
+  unless ← window.current do return none
+  return some (winner, priced)
+
+/-- End an acquired observation even when comparison refuses or raises an IO error.
+An unsuccessful release invalidates an otherwise successful comparison. -/
+public def Window.use {α : Type} (window : Window) (compare : IO α) : IO α :=
+  tryFinally compare window.release
+
+private def compareWindow (clock : IO Nat) (config : Config) (policy : Policy)
+    (budget : Nat) (acquire : Acquire) (authority : LedgerLineage)
+    (offers : Capture) (incumbent : Snapshot.Plan) :
+    IO (PhaseAdvice.Advice offers.snapshot incumbent) := do
+  let start ← clock
+  let deadline := start + config.timeoutMs
+  authority.verify
+  unless incumbent.selected.size ≤ config.maxOffers do return .unavailable
+  let some groups := choices offers.snapshot incumbent config.maxOffers budget | return .unavailable
+  let opened ← clock
+  unless start ≤ opened && opened < deadline do return .unavailable
+  let some window ← acquire deadline | return .unavailable
+  let some (plan, priced) ← window.use
+      (priceWindow clock config policy offers incumbent groups window opened deadline) | return .unavailable
+  authority.verify
+  let closed ← clock
+  unless priced ≤ closed && closed < deadline do return .unavailable
+  return .direct plan
+
 /-- Opt in via the queue's live comparison slot. The checked incumbent
 supplies the ordered work. Accept only a strict joint improvement on the
 original hard snapshot. A late or unavailable comparison keeps the first
@@ -87,31 +124,6 @@ public def refine (clock : IO Nat) (config : Config) (policy : Policy)
     (budget : Nat) (acquire : Acquire) (lineage : Option LedgerLineage) (_pool : String)
     (_planner : Snapshot → IO (Except String Snapshot.Plan)) :
     OfferedRefinement UInt64 UInt64 String :=
-  attempt config policy lineage fun authority offers incumbent => do
-    let start ← clock
-    let deadline := start + config.timeoutMs
-    let last ← IO.mkRef start
-    let now := do
-      let n ← clock
-      unless (← last.get) ≤ n && n < deadline do throw (IO.userError "expired roster comparison")
-      last.set n
-      return n
-    authority.verify
-    unless incumbent.selected.size ≤ config.maxOffers do return .unavailable
-    let some groups := choices offers.snapshot incumbent config.maxOffers budget | return .unavailable
-    discard now
-    let some window ← acquire deadline | return .unavailable
-    let plan ← try
-      let some q := request? config policy offers incumbent window.invocation window.cut
-        | return .unavailable
-      let some rows ← read now window.provider q start deadline | return .unavailable
-      let some winner := choose rows groups incumbent | return .unavailable
-      discard now
-      unless ← window.current do return .unavailable
-      pure winner
-    finally window.release
-    authority.verify
-    discard now
-    return .direct plan
+  attempt config policy lineage (compareWindow clock config policy budget acquire)
 
 end Hydra.Controller.Planning.WorkerLocality.Roster

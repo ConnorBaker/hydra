@@ -137,11 +137,11 @@ private theorem uncaught {α : Type} {x : IO (Option α)} {v : α} {s t : Token}
 
 /-- A successful read came from this exact provider invocation in the
 given monotonic comparison window. A missing reply cannot supply rows. -/
-public theorem read_some {clock : IO Nat} {provider : Provider} {start deadline : Nat}
-    {s t : Token} (ok : read clock provider q start deadline s = .ok (some r) t) :
-    ∃ before after a b, clock s = .ok before a ∧ provider q deadline a = .ok (some r.val) b ∧
+public theorem readTimed_some {clock : IO Nat} {provider : Provider} {start deadline : Nat}
+    {s t : Token} {after : Nat} (ok : readTimed clock provider q start deadline s = .ok (some (r, after)) t) :
+    ∃ before a b, clock s = .ok before a ∧ provider q deadline a = .ok (some r.val) b ∧
       clock b = .ok after t ∧ start ≤ before ∧ before ≤ after ∧ after < deadline := by
-  unfold read at ok
+  unfold readTimed at ok
   have run := uncaught ok
   split at run
   case isFalse => cases run
@@ -157,7 +157,7 @@ public theorem read_some {clock : IO Nat} {provider : Provider} {start deadline 
     | none => rw [verified] at rest; cases rest
     | some result =>
       rw [verified] at rest
-      obtain ⟨after, u, last, done⟩ := EST.bind_ok.mp rest
+      obtain ⟨finishTime, u, last, done⟩ := EST.bind_ok.mp rest
       split at done
       case isFalse => cases done
       rename_i finish
@@ -168,7 +168,22 @@ public theorem read_some {clock : IO Nat} {provider : Provider} {start deadline 
         obtain ⟨_, rfl⟩ := verified
         rfl
       rw [same]
-      exact ⟨before, after, a, b, first, provided, last, timely.1, finish⟩
+      exact ⟨before, a, b, first, provided, last, timely.1, finish⟩
+
+/-- The row-only reader has the same ordered observation and provider call. -/
+public theorem read_some {clock : IO Nat} {provider : Provider} {start deadline : Nat}
+    {s t : Token} (ok : read clock provider q start deadline s = .ok (some r) t) :
+    ∃ before after a b, clock s = .ok before a ∧ provider q deadline a = .ok (some r.val) b ∧
+      clock b = .ok after t ∧ start ≤ before ∧ before ≤ after ∧ after < deadline := by
+  unfold read at ok
+  obtain ⟨result, u, timed, returned⟩ := EST.bind_ok.mp ok
+  cases result with
+  | none => cases returned
+  | some p =>
+    obtain ⟨rows, finish⟩ := p
+    cases returned
+    obtain ⟨before, seen⟩ := readTimed_some timed
+    exact ⟨before, finish, seen⟩
 
 /-- The bounded reference uses the exact hard capture which issued the
 read. With a single inventory explaining every returned row, the winner

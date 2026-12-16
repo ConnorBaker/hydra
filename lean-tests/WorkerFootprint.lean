@@ -2,7 +2,7 @@ import HydraWorkerRpc.WorkerDispatch.Grpc
 import HydraWorkerRpc.Grpc.Footprint.Group
 import HydraNixExecution.LaunchScope.Preparation
 import HydraCompletionApi.ResourceReservation.Json
-import HydraQueueNix.Planning.WorkerLocality.Roster
+import HydraQueueNix.Planning.WorkerLocality.Roster.Refine
 
 /-! A measured zero needs the exact request, even if the operation and
 incarnation are unchanged. Exercise scoped observations with a query log and a live worker. -/
@@ -155,9 +155,13 @@ private def stage (nix nixStore system cache target drv output : String) : IO Un
 open Hydra.Controller.Planning Hydra.Controller.Planning.WorkerLocality in
 private def roster : IO Unit := do
   let json ← IO.ofExcept <| Lean.Json.parse r#"{
-    "realizationWorkers":[{"claimant":"7","host":"localhost","port":9001}],
+    "realizationWorkers":[{"claimant":"7","host":"localhost","port":9001},
+      {"claimant":"8","host":"localhost","port":9002}],
     "realizationEligibility":{"nix":"/nix","nixStore":"/nix-store","workers":[
       {"claimant":"7","host":"localhost","port":9001,"footprintScope":"worker-a/instance-2",
+       "launchScopes":[{"key":"builder","originStore":"local","targetStore":"local",
+         "storeDir":"/nix/store","systems":["x86_64-linux"]}]},
+      {"claimant":"8","host":"localhost","port":9002,"footprintScope":"worker-b/instance-3",
        "launchScopes":[{"key":"builder","originStore":"local","targetStore":"local",
          "storeDir":"/nix/store","systems":["x86_64-linux"]}]}]}}"#
   let some policy ← IO.ofExcept (Hydra.Controller.DurableQueue.RealizationEligibility.read json)
@@ -194,6 +198,62 @@ private def roster : IO Unit := do
     let clock ← IO.mkRef 10
     let result ← Roster.read clock.get (fun _ _ => do clock.set finish; return some rows) q 10 20
     unless result.isSome == expected do throw (IO.userError "roster missed deadline")
+
+  -- Distinct pins with the same backing store would give a spurious
+  -- saving here. Both jobs require the same three-byte path.
+  let pair (key : UInt64) : IO (OfferedRequest UInt64 UInt64 String) := do
+    let ga := (← sample "local" "local" "builder" x key 7).request
+    let gb := (← sample "local" "local" "builder" x key 8).request
+    let a : OfferedAlternative ⟨key,4⟩ UInt64 UInt64 String :=
+      ⟨⟨"a", "A", #[2]⟩, ⟨⟨key,4⟩, 5, ga⟩, rfl⟩
+    let b : OfferedAlternative ⟨key,4⟩ UInt64 UInt64 String :=
+      ⟨⟨"b", "B", #[2]⟩, ⟨⟨key,4⟩, 6, gb⟩, rfl⟩
+    return ⟨⟨key,4⟩, .realization, if key == 3 then #[a,b] else #[b,a]⟩
+  let batch ← IO.ofExcept (Offers.capture "both" #[⟨"cpu",5,0⟩] #[← pair 3, ← pair 4])
+  let inc ← IO.ofExcept batch.snapshot.plan
+  let ids := fun (p : Hydra.Scheduler.Snapshot.Plan) => p.selected.map (·.alternative.id)
+  unless ids inc == #["a", "b"] do throw (IO.userError "unexpected initial placement")
+  for mode in ["alias", "budget", "stale", "lost", "pin", "restore", "rollback",
+      "release", "late", "lineage"] do
+    let events ← IO.mkRef (#[] : Array String)
+    let note := fun step => events.modify (·.push step)
+    let tick ← IO.mkRef 9
+    let clock := do
+      tick.modify (· + 1)
+      let n ← tick.get
+      return if mode == "rollback" && n == 14 then 12 else n
+    let current := do
+      note "pin"
+      if mode == "pin" then throw (IO.userError "pin unavailable")
+      return mode != "restore"
+    let release := do
+      note "release"
+      if mode == "late" then tick.set 109
+      if mode == "release" then throw (IO.userError "release failed")
+    let provider : Roster.Provider := fun query _ => do
+      note "read"
+      if mode == "lost" then throw (IO.userError "lost observation")
+      return some <| query.items.map fun item =>
+        ⟨if mode == "stale" then {query.scope with cut := "old"} else query.scope, item, #[(x,3)]⟩
+    let acquire : Roster.Acquire := fun _ => do
+      note "acquire"
+      return some ⟨"read", "cut", provider, current, release⟩
+    let verify := do
+      if mode == "lineage" && (← events.get).contains "release" then
+        throw (IO.userError "ledger replaced")
+      note "verify"
+    let advice ← Roster.refine clock ⟨100,4⟩ policy (if mode == "budget" then 3 else 4)
+      acquire (some ⟨"domain","ledger",verify⟩) "pool" (fun _ => throw (IO.userError "extra solve"))
+      batch inc
+    let expected := if mode == "alias" then #["a","a"] else ids inc
+    let log ← events.get
+    let trace := if mode == "budget" then #["verify"]
+      else if ["stale","lost","rollback"].contains mode then #["verify","acquire","read","release"]
+      else if ["pin","restore","release","lineage"].contains mode then
+        #["verify","acquire","read","pin","release"]
+      else #["verify","acquire","read","pin","release","verify"]
+    unless ids advice.result.1 == expected && log == trace do
+      throw (IO.userError s!"unexpected {mode} comparison: {ids advice.result.1}, {log}")
 
 def main (args : List String) : IO Unit := do
   if let ["--stage", nix, store, system, cache, target, drv, output] := args then
