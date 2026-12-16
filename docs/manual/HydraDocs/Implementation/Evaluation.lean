@@ -216,12 +216,20 @@ Hash lookup denotes a partial function on segmented paths. The empty table denot
 A materialized open prefix suffices. The citation checks attempt, immutable journal binding, first ordinal for the segmented name and exact accepted positive answer. Recording a compatible result preserves input provenance given a provisioned binding to source, execution context and journal authority.
 :::
 
-:::theorem "iets-discovery-refinement" (parent := "evaluator-backend") (uses := "iets-report-stream, iets-positive-discovery-refinement, absence-requires-coverage, iets-finite-discovery-coverage") (tags := "open-obligation")
+:::theorem "iets-cited-discovery" (parent := "evaluator-backend") (uses := "iets-finite-discovery-coverage, iets-live-inventory-capture") (lean := "Hydra.Evaluator.IetsInventoryJournal.Sealed.Cites, Hydra.Evaluator.IetsInventoryJournal.Sealed.prefix_event, Hydra.Evaluator.IetsInventoryJournal.Sealed.project_replay, Hydra.Evaluator.IetsInventoryJournal.Projection.report_cited, Hydra.Evaluator.IetsInventoryJournal.Projection.omission_cited, Hydra.Evaluator.IetsInventoryJournal.Sealed.cover_of_eqOn, Hydra.Evaluator.IetsInventoryJournal.Sealed.cover_iff_eqOn")
+In a projected mixed journal, each report and each inventory used to justify an omission cites its producer and physical ordinal below the terminal count. The bytes there decode under this invocation to the cited event. When bytes accepted before exit are a prefix of the replay, each earlier event survives at the same ordinal even if the terminal records failure.
+
+Fix a successful projection and a separately requested finite list of segmented names. If discovery agrees with any assignment of jobs and absences on that list, the checker accepts it. A diagnostic or an unknown answer rules out such agreement. Conversely, assume one tree in which retained positives at requested names are genuine, retained inventories excluding requested names faithfully enumerate their slices and every requested job requires every edge along its path. Then acceptance implies agreement with that tree on the list.
+
+In `IetsInventoryLive.lean`, `blocked.hidden` and `good` name the same derivation. Evaluating `blocked.recurseForDerivations` throws. With ordinary recursion the pinned collector exits successfully, reports a diagnostic at `blocked` and leaves `blocked.hidden` unknown. With `--force-recurse` on the same expression it reports the job and the diagnostic at the throwing attribute. Both runs preserve the pre-seal `good` bytes and ordinal and certify a separate missing root child. The traversal choice belongs to the launch binding.
+:::
+
+:::theorem "iets-discovery-refinement" (parent := "evaluator-backend") (uses := "iets-report-stream, iets-positive-discovery-refinement, absence-requires-coverage, iets-cited-discovery") (tags := "open-obligation")
 *Open obligation.* Establish discovery coverage for the actual snapshot and context despite traversal errors, late failure or aggregate-only reporting. A journal prefix and terminal count alone cannot establish coverage.
 :::
 
 :::proof "iets-discovery-refinement" (uses := "report-table-refinement, accepted-report-preservation")
-*Proof plan.* Map stream events to table offers and termination. The positive checker establishes reported membership. Completeness needs traversal and context semantics.
+*Proof plan.* Map stream events to table offers and termination. For mixed journals, establish that the physical collector and replay supply the common input and faithful slices required by {bpref "iets-cited-discovery"}[finite agreement]. Justify which names the caller needs, including any aggregate members, independently of which names appeared.
 :::
 
 :::definition "derivation-json-observations" (parent := "evaluator-backend") (lean := "Hydra.Evaluator.DerivationJson.decode, Hydra.Evaluator.DerivationJson.parse, Hydra.Evaluator.DerivationJson.Document.find?, Hydra.Evaluator.DerivationJson.Output.path?")
