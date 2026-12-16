@@ -99,9 +99,15 @@ private def rosterRecovery (sqlite database : System.FilePath) : IO Unit := do
     unless ← released.get do
       released.set true
       throw (IO.userError "release reply lost")⟩
-  let attempt := fun a b => reclaimTogether a [b] backend owner current
+  let capture := fun ids => SQLiteManagedRetention.ReleasePlan.capture ids owner current
+  require ((capture []).isNone ∧ (capture [first, second, first]).isNone ∧
+    (capture [⟨"A" ++ String.ofList (List.replicate 63 '0')⟩]).isNone)
+    "accepted empty, duplicate or noncanonical membership"
+  let some plan := capture [second, first] | throw (IO.userError "missing release plan")
+  let attempt := fun a b => plan.reclaim sqlite (fun id =>
+    if id = second then some a else if id = first then b else none) backend
   let saved ← reopen left first
-  require ((← attempt other saved) = .completionPending) "pending completion allowed release"
+  require ((← attempt right (some left)) = .completionPending) "pending completion allowed release"
   require ((← other.completion.resolve key 8 0 (.succeeded current)) = .committed)
     "pending history could not complete"
   -- Move the held history and put the drained history at its old path.
@@ -117,17 +123,21 @@ private def rosterRecovery (sqlite database : System.FilePath) : IO Unit := do
   refused "confirm" (discard (saved.confirm current))
   refused "acquire" (discard (saved.acquire current holder))
   refused "end use" (discard (saved.endUse current holder))
-  refused "retire" (discard (attempt drained saved))
+  refused "retire" (discard (saved.retire current))
+  refused "missing final route" (discard (attempt left none))
+  refused "wrong final history" (discard (attempt left (some left)))
+  require ((← drained.acquire current holder) = .held ∧ (← drained.endUse current holder))
+    "failed roster recovery closed the first history"
   let .unknown ← drained.completion.read ⟨8, 9⟩ | throw (IO.userError "wrong history reserved work")
   let held ← reopen moved first
-  require ((← attempt drained held) = .consumersActive ∧ !(← released.get))
+  require ((← attempt left (some moved)) = .consumersActive ∧ !(← released.get))
     "a live hold allowed release"
   require (← held.endUse current holder) "could not end the held use"
-  let .error (.userError "release reply lost") ← EIO.toBaseIO (attempt drained held)
+  let .error (.userError "release reply lost") ← EIO.toBaseIO (attempt left (some moved))
     | throw (IO.userError "expected lost release reply")
   let recovered ← reopen moved first
   let peer ← reopen left second
-  require ((← attempt peer recovered) = .ready owner ∧ (← recovered.acquire current holder) = .ended)
+  require ((← attempt left (some moved)) = .ready owner ∧ (← recovered.acquire current holder) = .ended)
     "release retry changed the owner or forgot the ended use"
   for db in [peer, recovered] do
     require ((← db.acquire current ⟨9, 1⟩) = .unavailable) "retry reopened a closed reference"
@@ -361,7 +371,7 @@ private def live (sqlite nix nixStore directory : System.FilePath) : IO Unit := 
   require ((← invoke #["eval", "--raw", "--expr", expression]) = path) "replacement path changed"
   let same ← Hydra.Store.PublicationEvidence.capture nix client scope #[root] (some table)
   let install := fun (file : String) (ns : UInt64) => do
-    let db ← SQLiteManagedRetention.openStore sqlite (directory / file)
+    let (id, db) ← SQLiteManagedRetention.openPinned sqlite (directory / file)
     db.completion.reserve key
     require ((← db.completion.grant key 1 ⟨8, none, "fixture"⟩) = .recorded (.granted 0))
       "replacement grant failed"
@@ -370,8 +380,8 @@ private def live (sqlite nix nixStore directory : System.FilePath) : IO Unit := 
     let .resolutionAttempted _ ref (.ok .committed) := installed.result |
       throw (IO.userError "replacement did not commit")
     require ((← db.acquire ref holder) = .held) "replacement hold failed"
-    return (db, ref, nixReleaser replacementRelease ns)
-  let (fresh, next, currentBackend) ← install "replacement.sqlite" 10
+    return (id, db, ref, nixReleaser replacementRelease ns)
+  let (_, fresh, next, currentBackend) ← install "replacement.sqlite" 10
   let handle ← IO.ofExcept (Hydra.Store.Retention.Handle.decodeReference next)
   require (handle.key = original.key ∧ handle.directory = original.directory ∧
     handle.destination = original.destination ∧ handle ≠ original) "expected a replacement binding"
@@ -384,7 +394,7 @@ private def live (sqlite nix nixStore directory : System.FilePath) : IO Unit := 
     throw (IO.userError "stale release damaged the replacement")
 
   -- One registry and artifact, two live histories with the same dispatch.
-  let (peer, pin, peerBackend) ← install "peer.sqlite" 11
+  let (peerId, peer, pin, peerBackend) ← install "peer.sqlite" 11
   require (next ≠ pin) "distinct namespaces shared a binding"
   require ((← reclaim fresh currentBackend next) = .consumersActive) "replacement lost its hold"
   require (← fresh.endUse next holder) "replacement hold did not end"
@@ -416,7 +426,7 @@ private def live (sqlite nix nixStore directory : System.FilePath) : IO Unit := 
     throw (IO.userError "peer lost its pin across collection")
   require ((← reclaim peer peerBackend pin) = .consumersActive) "peer lost its hold"
   let preparePending := fun (file : String) (pin : ByteArray) => do
-    let pending ← SQLiteManagedRetention.openStore sqlite (directory / file)
+    let (id, pending) ← SQLiteManagedRetention.openPinned sqlite (directory / file)
     pending.completion.reserve key
     require ((← pending.completion.grant key 1 ⟨8, none, "fixture"⟩) = .recorded (.granted 0))
       "pending grant failed"
@@ -425,24 +435,34 @@ private def live (sqlite nix nixStore directory : System.FilePath) : IO Unit := 
     let .retained _ ← replacement.observeReference pin "before-confirmation" |
       throw (IO.userError "missing pin before confirmation")
     require (← pending.confirm pin) "pending confirmation failed"
-    return pending
+    return (id, pending)
   -- Three histories share one binding. The pin in namespace 11 is
   -- independent and must survive even an uncertain release of 12.
-  let (leader, ref, coordinated) ← install "leader.sqlite" 12
-  let (follower, copy, _) ← install "follower.sqlite" 12
+  let (leaderId, leader, ref, coordinated) ← install "leader.sqlite" 12
+  let (followerId, follower, copy, _) ← install "follower.sqlite" 12
   require (copy = ref ∧ ref ≠ pin) "unexpected shared binding identity"
   require (← leader.endUse ref holder) "leader hold did not end"
-  let staged ← preparePending "staged.sqlite" ref
+  let (stagedId, staged) ← preparePending "staged.sqlite" ref
   let owner : Owner UInt64 := ⟨key, 1⟩
+  let some plan := SQLiteManagedRetention.ReleasePlan.capture [leaderId, stagedId, followerId] owner ref
+    | throw (IO.userError "missing shared release plan")
+  let locate := fun id =>
+    if id = leaderId then some (directory / "leader.sqlite")
+    else if id = stagedId then some (directory / "staged.sqlite")
+    else if id = followerId then some (directory / "follower.sqlite")
+    else none
   let forbidden : Releaser UInt64 ByteArray := ⟨fun _ _ =>
     throw (IO.userError "release before agreement")⟩
   require ((← reclaimTogether leader [peer] forbidden owner ref) = .unknown)
     "an unrelated authority authorized the shared binding"
-  require ((← reclaimTogether leader [staged, follower] forbidden owner ref) = .completionPending)
+  require ((← plan.reclaim sqlite locate forbidden) = .completionPending)
     "a pending commitment did not block shared release"
+  let late : HoldId := ⟨7, 3⟩
+  require ((← leader.acquire ref late) = .unavailable ∧ (← follower.acquire ref late) = .held)
+    "pending retirement did not stop between leader and follower"
   require ((← staged.completion.resolve key 8 0 (.succeeded ref)) = .committed)
     "a refused retirement closed the pending binding"
-  require ((← reclaimTogether leader [staged, follower] forbidden owner ref) = .consumersActive)
+  require ((← plan.reclaim sqlite locate forbidden) = .consumersActive)
     "shared release ignored a surviving hold"
   require ((← follower.acquire ref holder) = .held ∧
     (← follower.acquire ref ⟨7, 1⟩) = .unavailable) "follower admission fence failed"
@@ -450,6 +470,10 @@ private def live (sqlite nix nixStore directory : System.FilePath) : IO Unit := 
   let .retained _ ← replacement.observeReference ref "blocked-release" |
     throw (IO.userError "blocked release lost its binding")
   require (← follower.endUse ref holder) "follower hold did not end"
+  require ((← plan.reclaim sqlite locate forbidden) = .consumersActive)
+    "the later use disappeared when the original hold ended"
+  let reopened ← SQLiteManagedRetention.reopenStore sqlite (directory / "follower.sqlite") followerId
+  require (← reopened.endUse ref late) "the later use did not end"
   let uncertain := { follower with retire := fun r => do
     require ((← follower.retire r) = .ready owner) "missing follower retirement"
     throw (IO.userError "retirement reply lost") }
@@ -467,16 +491,13 @@ private def live (sqlite nix nixStore directory : System.FilePath) : IO Unit := 
     coordinated.release selected binding
     throw (IO.userError "shared release reply lost")⟩
   let .error (.userError "shared release reply lost") ←
-      (reclaimTogether leader [staged, follower] lostReply owner ref).toBaseIO |
+      (plan.reclaim sqlite locate lostReply).toBaseIO |
     throw (IO.userError "expected an uncertain shared release")
   let .released ← replacement.observeReference ref "before-retry" |
     throw (IO.userError "lost reply did not follow physical release")
-  let reopen := fun (file : String) => SQLiteManagedRetention.openStore sqlite (directory / file)
-  let participants ← ["leader.sqlite", "staged.sqlite", "follower.sqlite"].mapM reopen
-  let first :: rest := participants | throw (IO.userError "missing release roster")
-  require ((← reclaimTogether first rest coordinated owner ref) = .ready owner)
+  require ((← plan.reclaim sqlite locate coordinated) = .ready owner)
     "shared release did not recover after reopening every history"
-  for db in participants do
+  for db in [leader, staged, reopened] do
     require ((← db.completion.read key) = .terminal (.succeeded ref) ∧
       (← db.acquire ref ⟨7, 2⟩) = .unavailable) "retry changed history or reopened admission"
   collected.set false
@@ -490,12 +511,15 @@ private def live (sqlite nix nixStore directory : System.FilePath) : IO Unit := 
   require (← peer.endUse pin holder) "peer hold did not end"
   -- Negative control. A second history shares the very same binding and
   -- owner. A third prepares a guarded commit while the root is still live.
-  let (rival, shared, rivalBackend) ← install "rival.sqlite" 11
+  let (_, rival, shared, rivalBackend) ← install "rival.sqlite" 11
   require (shared = pin) "expected the same physical reference"
-  let pending ← preparePending "pending.sqlite" pin
+  let (_, pending) ← preparePending "pending.sqlite" pin
   require ((← reclaim pending peerBackend pin) = .completionPending) "lost pending commitment"
   require ((← reclaim rival rivalBackend shared) = .consumersActive) "lost rival hold"
-  require ((← reclaimTogether peer [] peerBackend owner pin) = .ready owner) "peer release failed"
+  let some incomplete := SQLiteManagedRetention.ReleasePlan.capture [peerId] owner pin
+    | throw (IO.userError "expected a well-formed single-member plan")
+  require ((← incomplete.reclaim sqlite (fun _ => some (directory / "peer.sqlite")) peerBackend)
+    = .ready owner) "peer release failed"
   let _ ← gc
   require ((← invalid).splitOn "\n" |>.contains path) "GC kept the released replacement"
   let .released ← replacement.observeReference shared "after-uncoordinated-release" |

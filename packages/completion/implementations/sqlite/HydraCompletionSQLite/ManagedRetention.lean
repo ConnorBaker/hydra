@@ -250,4 +250,165 @@ public def openStore (sqlite database : System.FilePath) :
     IO (Authority UInt64 UInt64 String ByteArray) := do
   return (← openPinned sqlite database).2
 
+/-- One nonempty, ordered roster of enrolled histories for one binding.
+Keep this value through retries. The caller owns roster completeness,
+custody of the plan and the choice of physical release capability. -/
+public structure ReleasePlan where
+  private mk ::
+  /-- First history to retire. -/
+  first : Identity
+  /-- Subsequent histories, in retirement order. -/
+  others : List Identity
+  /-- Dispatch expected in every history. -/
+  owner : Owner UInt64
+  /-- Exact shared registration bytes. -/
+  reference : ByteArray
+
+namespace ReleasePlan
+
+/-- The lowercase, 32-byte encoding returned by enrollment. This rejects
+case variants that SQLite would otherwise read as the same identity. -/
+public def canonical (id : Identity) : Bool :=
+  id.value.utf8ByteSize == 64 && id.value.toList.all fun c => c.isDigit || ('a' ≤ c && c ≤ 'f')
+
+/-- Capture identities independently of their current filesystem routes. -/
+public def capture (members : List Identity) (owner : Owner UInt64) (reference : ByteArray) :
+    Option ReleasePlan := do
+  let first :: others := members | none
+  guard (members.all canonical && decide members.Nodup)
+  return ⟨first, others, owner, reference⟩
+
+/-- Capture preserves the exact order, owner and bytes. No member is
+removed or repeated, even if two routes currently reach one history. -/
+public theorem capture_exact {members : List Identity} {owner : Owner UInt64}
+    {reference : ByteArray} {plan : ReleasePlan}
+    (saved : capture members owner reference = some plan) :
+    members = plan.first :: plan.others ∧ members.Nodup ∧
+      (∀ id ∈ members, canonical id = true) ∧ plan.owner = owner ∧ plan.reference = reference := by
+  cases members with
+  | nil => cases saved
+  | cons first rest =>
+    by_cases checks : (first :: rest).all canonical && decide (first :: rest).Nodup
+    · simp only [capture, checks, guard, pure, Option.bind_eq_bind, Option.bind] at saved
+      cases saved
+      obtain ⟨valid, unique⟩ := Bool.and_eq_true_iff.mp checks
+      exact ⟨rfl, of_decide_eq_true unique, List.all_eq_true.mp valid, rfl, rfl⟩
+    · simp only [capture, guard, checks, pure, Option.bind_eq_bind, Option.bind] at saved
+      cases saved
+
+local notation "Member" => Authority UInt64 UInt64 String ByteArray
+local notation "World" => ST.Internal.Void IO.RealWorld
+
+private def reopenMembers (sqlite : System.FilePath) (locate : Identity → Option System.FilePath) :
+    List Identity → IO (List Member)
+  | [] => pure []
+  | id :: ids => do
+    let some path := locate id | throw (IO.userError "missing retention roster route")
+    let member ← reopenStore sqlite path id
+    let rest ← reopenMembers sqlite locate ids
+    return member :: rest
+
+/-- Reopen the entire saved roster before fencing its first member.
+Location changes require the same saved identities. A blocked retirement
+can still leave earlier histories closed. -/
+public def reclaim (plan : ReleasePlan) (sqlite : System.FilePath)
+    (locate : Identity → Option System.FilePath) (backend : Releaser UInt64 ByteArray) :
+    IO (Retirement UInt64) := do
+  let first :: others ← reopenMembers sqlite locate (plan.first :: plan.others)
+    | throw (IO.userError "empty retention roster")
+  reclaimTogether first others backend plan.owner plan.reference
+
+/-- Exact sequence of successful recovery calls, with no omitted or
+extra authorities, before any retirement. -/
+public def Reopened (sqlite : System.FilePath) (locate : Identity → Option System.FilePath) :
+    List Identity → List Member → World → World → Prop
+  | [], [], s, t => s = t
+  | id :: ids, member :: rest, s, t => ∃ path mid, locate id = some path ∧
+      reopenStore sqlite path id s = .ok member mid ∧ Reopened sqlite locate ids rest mid t
+  | _, _, _, _ => False
+
+variable {sqlite : System.FilePath} {locate : Identity → Option System.FilePath} {s t : World}
+
+private theorem reopened {ids : List Identity} {members : List Member}
+    (done : reopenMembers sqlite locate ids s = .ok members t) :
+    Reopened sqlite locate ids members s t := by
+  induction ids generalizing members s with
+  | nil =>
+    rw [reopenMembers] at done
+    cases done
+    rfl
+  | cons id ids ih =>
+    rw [reopenMembers] at done
+    cases found : locate id with
+    | none => rw [found] at done; cases done
+    | some path =>
+      rw [found] at done
+      change EST.bind _ _ _ = _ at done
+      unfold EST.bind at done
+      split at done
+      · rename_i member mid opened
+        change EST.bind _ _ _ = _ at done
+        unfold EST.bind at done
+        split at done
+        · rename_i rest final resumed
+          cases done
+          exact ⟨path, mid, found, opened, ih resumed⟩
+        · contradiction
+      · contradiction
+
+/-- Every returned outcome comes from coordinated reclamation on the
+complete sequence recovered for this plan, with its exact owner and bytes. -/
+public theorem reclaim_calls {plan : ReleasePlan} {backend : Releaser UInt64 ByteArray}
+    {result : Retirement UInt64} (done : plan.reclaim sqlite locate backend s = .ok result t) :
+    ∃ first others mid, Reopened sqlite locate (plan.first :: plan.others) (first :: others) s mid ∧
+      reclaimTogether first others backend plan.owner plan.reference mid = .ok result t := by
+  unfold reclaim at done
+  change EST.bind _ _ _ = _ at done
+  unfold EST.bind at done
+  split at done
+  · rename_i members mid opened
+    cases members with
+    | nil => cases done
+    | cons first others => exact ⟨first, others, mid, reopened opened, done⟩
+  · contradiction
+
+private theorem Reopened.execute {ids : List Identity} {members : List Member}
+    (checked : Reopened sqlite locate ids members s t) :
+    reopenMembers sqlite locate ids s = .ok members t := by
+  induction ids generalizing members s with
+  | nil =>
+    cases members with
+    | nil =>
+      change s = t at checked
+      cases checked
+      rfl
+    | cons => contradiction
+  | cons id ids ih =>
+    cases members with
+    | nil => contradiction
+    | cons member rest =>
+      obtain ⟨path, mid, found, opened, next⟩ := checked
+      rw [reopenMembers, found]
+      change EST.bind _ _ _ = _
+      unfold EST.bind
+      rw [opened]
+      change EST.bind _ _ _ = _
+      unfold EST.bind
+      rw [ih next]
+      rfl
+
+/-- Once every member has reopened, even an error from coordinated
+reclamation is returned with its exact final state. -/
+public theorem reclaim_after_reopen {plan : ReleasePlan} {first : Member} {others : List Member}
+    (checked : Reopened sqlite locate (plan.first :: plan.others) (first :: others) s t)
+    (backend : Releaser UInt64 ByteArray) :
+    plan.reclaim sqlite locate backend s =
+      reclaimTogether first others backend plan.owner plan.reference t := by
+  unfold reclaim
+  change EST.bind _ _ _ = _
+  unfold EST.bind
+  rw [checked.execute]
+
+end ReleasePlan
+
 end Hydra.Completion.SQLiteManagedRetention
