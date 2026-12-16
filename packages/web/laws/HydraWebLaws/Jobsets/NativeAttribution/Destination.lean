@@ -212,17 +212,23 @@ def linked (inserted : LinkEvidence) : LinkEvidence := fun original result ref y
     (inserted original result ref y stop ∧
       ∃ cause, original.replied result ref y (.error cause stop))
 
+/-- Relate a replay read to the exact command that inserted this link.
+Only a replay needs history. The provider identifies the original write. -/
+def InsertionHistory (inserted : LinkEvidence) (journal : NativePublication.Journal)
+    (target : Destination) (result : Completed) (s : Token) : Prop :=
+  ∀ ref v, journal.read result s = .ok (some ref) v →
+  ∃ original start y stop, Issued original target result ref start y ∧
+    inserted original result ref y stop ∧
+    (NativePublication.publish original target result start = .ok true stop ∨
+      ∃ cause, NativePublication.publish original target result start = .error cause stop)
+
 /-- The history identifies the exact insertion and the issuing command,
 separately from its return value. Neither a byte-identical copied row
 nor an operation returning an error establishes that storage premise. -/
 theorem acknowledged_inserted {journal : NativePublication.Journal} {target : Destination}
     {result : Completed} {s t : Token} (inserted : LinkEvidence)
     (ok : NativePublication.publish journal target result s = .ok true t)
-    (history : ∀ ref v, journal.read result s = .ok (some ref) v →
-      ∃ original start y stop, Issued original target result ref start y ∧
-        inserted original result ref y stop ∧
-        (NativePublication.publish original target result start = .ok true stop ∨
-          ∃ cause, NativePublication.publish original target result start = .error cause stop)) :
+    (history : InsertionHistory inserted journal target result s) :
     ∃ current registry tag b, Acknowledged journal target result current registry tag s b t
       (linked inserted) := by
   rcases publish_at_capture ok with ⟨registry, key, ref, v, configured, _, read, matched⟩ |
@@ -315,6 +321,108 @@ theorem acknowledged_publication_iff {Fact : Type*} {evidence : LinkEvidence}
       rw [Availability.usable_iff, closure] at resolved
       exact resolved
     · exact fun accepted => (present.transfer_iff.mpr accepted).exact.1
+
+open private publishCompleted Pool.completed from HydraWeb.Jobsets.NativeWorker
+open private completed selected from HydraWebLaws.Jobsets.NativeAttribution.Display
+
+private theorem checked_publication {remote : RemoteConfig} {pool : Pool} {store key job output}
+    {s t : Token} (mode : Pool.store pool = .inr store)
+    (ok : remote.advanceWorker pool key job output s = .ok () t) :
+    ∃ result u, publishCompleted pool store key job output result u = .ok true t := by
+  unfold RemoteConfig.advanceWorker at ok
+  obtain ⟨result, _, advanced, done⟩ := Hydra.EST.bind_ok.mp ok
+  cases result <;> cases done
+  split at advanced
+  · unfold Pool.advanceGranted at advanced
+    obtain ⟨⟨_, _⟩, _, _, advanced⟩ := Hydra.EST.bind_ok.mp advanced
+    obtain ⟨grant, _, _, advanced⟩ := Hydra.EST.bind_ok.mp advanced
+    cases grant <;> try cases advanced
+    rw [mode] at advanced
+    obtain ⟨_, _, _, accepted⟩ := Hydra.EST.bind_ok.mp advanced
+    exact ⟨_, _, accepted⟩
+  · unfold Pool.advance at advanced
+    rw [mode] at advanced
+    obtain ⟨_, _, _, accepted⟩ := Hydra.EST.bind_ok.mp advanced
+    exact ⟨_, _, accepted⟩
+
+/-- A completed native step with publication installed need not be a
+publication. Split at the actual terminal observation. On success the
+selected call and publication are for the same recovered worker result. -/
+theorem advanceWorker_publication {remote : RemoteConfig} {pool : Pool} {store pub scope}
+    {key job output} {s t : Token} (mode : Pool.store pool = .inr store)
+    (installed : Pool.publication pool = some pub)
+    (dynamic : (Pool.config pool).dynamicScope = some scope)
+    (ok : remote.advanceWorker pool key job output s = .ok () t) :
+    (∃ u status, Pool.completed pool store key job output u = .ok (status, none) t ∧
+      status ≠ .terminal .succeeded) ∨
+    ∃ result expected offer u v,
+      NativePublication.readCompleted store (LiveAdmission.Placement.firstCall offer key) u =
+        .ok (.terminal .succeeded, some result) v ∧
+      NativePublication.publish (Publication.journal pub) (Publication.destination pub) result v =
+        .ok true t ∧
+      result.handle.key = key ∧ offer.claimant = 0 ∧ offer.operation = 0 ∧
+      expected.profile = scope.key ∧
+      LaunchDescriptor.encode expected = .ok result.handle.dispatch.descriptor ∧
+      expected.derivationPath = job.drvPath ∧ expected.outputName = output ∧
+      (LaunchDescriptor.decode result.handle.dispatch.descriptor = .ok (.exact expected) →
+        result.receipt.result.derivationPath = job.drvPath ∧ result.receipt.result.outputName = output) := by
+  obtain ⟨prior, u, done⟩ := checked_publication mode ok
+  unfold publishCompleted at done
+  rw [installed] at done
+  obtain ⟨⟨status, answer⟩, v, seen, done⟩ := Hydra.EST.bind_ok.mp done
+  dsimp only at done
+  split at done
+  · cases answer with
+    | none => cases done
+    | some result =>
+      obtain ⟨success, _, published, done⟩ := Hydra.EST.bind_ok.mp done
+      cases success <;> cases done
+      obtain ⟨expected, offer, chosen, offered, read⟩ := completed seen
+      obtain ⟨drv, name, profile, _, _, _, _, encoded, claimant, operation⟩ := selected dynamic chosen offered
+      obtain ⟨_, _, _, _, _, _, _, _, handle, _⟩ := readCompleted_exact read
+      refine .inr ⟨result, expected, offer, u, v, read, published, ?_, claimant, operation,
+        profile, ?_, drv, name, ?_⟩
+      · rw [handle]; rfl
+      · rw [handle]; exact encoded
+      intro decoded
+      obtain ⟨derivation, selectedOutput, _⟩ := result.receipt.known_output decoded
+      exact ⟨derivation.trans drv, selectedOutput.trans name⟩
+  · cases done
+    have other : status ≠ .terminal .succeeded := by assumption
+    cases answer with
+    | none => exact .inl ⟨_, _, seen, other⟩
+    | some _ =>
+      obtain ⟨_, _, _, _, read⟩ := completed seen
+      exact (other (readCompleted_exact read).1).elim
+
+/-- A single direct output is published at the verified receiving capture
+exactly when one allowed realization supplies that artifact. The command
+can be a replay of an earlier insertion whose reply was lost. -/
+theorem publish_singleton_iff {Fact : Type*}
+    {journal : NativePublication.Journal} {target : Destination} {result : Completed}
+    {s t : Token} {drv output : String} (inserted : LinkEvidence)
+    (ok : NativePublication.publish journal target result s = .ok true t)
+    (history : InsertionHistory inserted journal target result s)
+    (selection : result.receipt.result.derivationPath = drv ∧ result.receipt.result.outputName = output) :
+    ∃ current registry tag b, Acknowledged journal target result current registry tag s b t
+        (linked inserted) ∧
+      ∀ view, Interprets registry tag current.retained b view →
+        ∀ (allowed : Demand Fact (Hydra.Realization.Interpretation String String Artifact)) facts,
+          (fun _ => result.receipt.result.artifact) ∈
+            directResults allowed (fun _ => none) drv [] {output} view facts ↔
+          ∃ interpretation ∈ allowed facts,
+            interpretation.output drv output = some result.receipt.result.artifact := by
+  obtain ⟨current, registry, tag, b, ack⟩ := acknowledged_inserted inserted ok history
+  refine ⟨current, registry, tag, b, ack, ?_⟩
+  intro view meaning allowed facts
+  have exactSelection (i : ({output} : Set String)) : result.receipt.result.derivationPath = drv ∧
+      result.receipt.result.outputName = i.val :=
+    ⟨selection.1, selection.2.trans (Set.mem_singleton_iff.mp i.property).symm⟩
+  rw [acknowledged_publication_iff (evidence := linked inserted) allowed facts drv {output}
+    (fun _ => result) target (fun _ => current) view exactSelection
+    (fun _ => ⟨journal, registry, tag, s, b, t, view, ack, meaning, .inl rfl⟩)]
+  have : Nonempty ({output} : Set String) := ⟨⟨output, rfl⟩⟩
+  simp only [selection.1, selection.2, forall_const, (ack.at_capture meaning).2, and_true]
 
 /-- The ordinary gateway and registration codec round trip this particular
 positive job. Sharded evidence has a different envelope. -/

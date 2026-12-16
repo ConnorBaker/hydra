@@ -686,7 +686,13 @@ Interpret verification and the final recursive query together at each capture. A
 In `NativePublication.lean`, an aborted SQLite insertion leaves a prepared reference. Inserting that reference beside the genuine terminal result in a copied database permits replay while the original journal remains empty. On the original database, a trigger records the sole writer’s exact insertion. The client drops the reply after SQLite commits. A fresh process with the source offline replays the link with further insertions forbidden. Removing the receiving root and collecting both the output and its dependency preserves successful replay of the same reference. A live observation returns no result.
 :::
 
-:::theorem "publication-acknowledgment-refinement" (parent := "availability") (uses := "artifact-publication, named-publication-at-capture, native-acknowledged-publication") (tags := "open-obligation")
+:::theorem "native-singleton-publication" (parent := "availability") (uses := "native-acknowledged-publication") (lean := "Hydra.Web.Jobsets.NativeAttribution.InsertionHistory, Hydra.Web.Jobsets.NativeAttribution.advanceWorker_publication, Hydra.Web.Jobsets.NativeAttribution.publish_singleton_iff")
+Fix a dynamic native pool with an evidence store and publication configured. A successful `advanceWorker` on either the planned or direct route can observe a status other than terminal success and return without a completed result. In `NativeWorkerAuthority.lean`, both routes finish a failed job after release of its hold. SQLite records no publication.
+
+On terminal success the worker step reads a completed result for the selected call and gets a positive `publish` reply for that result. When the exact launch descriptor round trips, the receipt names the requested derivation and output. Supply the protected insertion history for replay and interpret the verified receiving capture. At that capture the singleton answer belongs to direct results iff an allowed realization supplies that artifact. A replay can refer to an earlier capture. Combining outputs still requires a common view.
+:::
+
+:::theorem "publication-acknowledgment-refinement" (parent := "availability") (uses := "artifact-publication, named-publication-at-capture, native-acknowledged-publication, native-singleton-publication") (tags := "open-obligation")
 *Open obligation.* Relate command success to one-time publication. Establish the selected work, destination, observation time and coherence across closure reads. Specify what a recovered receipt establishes after change.
 :::
 
