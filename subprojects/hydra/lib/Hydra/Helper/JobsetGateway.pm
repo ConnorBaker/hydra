@@ -810,9 +810,11 @@ sub trigger_jobset {
     }
     _unexpected_status($response) unless $status == 202;
     my $result = _json_object($response);
+    # Only a restart receipt carries the child epoch.
     die "Jobset gateway returned an invalid trigger receipt\n"
         unless is_bool($result->{accepted}) && $result->{accepted}
-        && _nat($result->{runId});
+        && _nat($result->{runId})
+        && (defined $parent || !exists $result->{epoch});
     die "Jobset gateway returned an invalid restart receipt\n"
         if defined $parent && (!exists $result->{durable} || !_epoch($result->{epoch})
             || $result->{epoch} eq $parent->{epoch} || compare_ids($result->{runId}, $parent->{id}) <= 0);

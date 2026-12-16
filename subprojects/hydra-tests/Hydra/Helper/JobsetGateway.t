@@ -206,6 +206,11 @@ rejects('invalid jobset path component', $list, 200, {jobsets => [{%{$rows->[0]}
     is_deeply($reply, $saved, "original run and selections");
     is(encode_json([$reply->{run}->{id}]), "[0]", "run ID remains numeric after correlation");
     is_deeply(\@request, ['GET', '/api/v1/jobsets/p/j/runs/17/0'], 'scoped run route');
+    # The handle and observed builds cannot establish the original selection list.
+    # Only the registration history can rule out this extra selection.
+    my $more = [$selection, {name => ['job'], output => 'dev'}];
+    is_deeply(reply($get_run, 200, {%$saved, selections => $more})->{selections}, $more,
+        'same handle and builds admit another selection list');
     is_deeply(reply($list_runs, 200, {%$history, runs => []})->{runs}, [], 'empty history');
     is(reply($list_runs, 404, {code => 'unknown_jobset'}), undef, 'unknown jobset history');
     is(reply($get_run, 404, {code => 'unknown_run'}), undef, 'unknown run');
@@ -574,9 +579,19 @@ rejects('restart needs a durable registration', $restart, 202, {%$joined, epoch 
 rejects('restart needs an epoch', $restart, 202, $registered);
 rejects('restart cannot keep the parent epoch', $restart, 202, {%$registered, epoch => '10'});
 rejects('restart cannot reuse the parent ID', $restart, 202, {%$registered, epoch => '11', runId => 5});
-is_deeply(reply($restart, 202, {%$registered, epoch => '11'}),
+my $child_receipt = {%$registered, epoch => '11'};
+is_deeply(reply($restart, 202, $child_receipt),
     {status => 'registered', runId => 7, epoch => '11', replayed => $yes}, 'restart replay');
 is(encode_json([@{$request[2]}{qw(epoch runId)}]), '["10",5]', 'wire types for the parent handle');
+my $forced = sub { $gateway->trigger_jobset('p', 'j', 1, 'request') };
+rejects('restart replay cannot answer an ordinary trigger', $trigger, 202, $child_receipt);
+rejects('fresh restart cannot answer a forced trigger', $forced, 202, {%$child_receipt, replayed => $no});
+rejects('local acceptance cannot carry a restart epoch', $anonymous, 202, {%$joined, epoch => '11'});
+rejects('ordinary registration must omit the epoch', $trigger, 202, {%$registered, epoch => undef});
+is_deeply(reply($forced, 202, {%$registered, replayed => $no}),
+    {status => 'registered', runId => 7, replayed => $no}, 'fresh forced registration');
+is_deeply(\@request, ['POST', '/api/v1/jobsets/p/j/trigger', {force => $yes, triggerId => 'request'}],
+    'force stays on the ordinary trigger route');
 is_deeply(reply($trigger, 202, $joined), {status => 'accepted', runId => 7, reused => $yes},
     'local join with token');
 is_deeply(reply($anonymous, 202, {%$joined, reused => $no}),
