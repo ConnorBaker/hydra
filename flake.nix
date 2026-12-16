@@ -349,6 +349,7 @@
           };
           managed-nix-worker = hydraJobs.nixosTests.managed-nix-worker.${system};
           managed-warm-worker-stock = hydraJobs.nixosTests.managed-warm-worker-stock.${system};
+          managed-warm-worker-promotion = hydraJobs.nixosTests.managed-warm-worker-promotion.${system};
           managed-nix-evidence = hydraJobs.nixosTests.managed-nix-evidence.${system};
           nixpkgs-release-journal = hydraJobs.nixosTests.nixpkgs-release-journal.${system};
           postgres-headless-reconciliation = hydraJobs.nixosTests.postgres-headless-reconciliation.${system};

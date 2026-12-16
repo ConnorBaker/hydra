@@ -264,6 +264,7 @@ private structure StockConfig where
   output : String
   contents : String
   registration : Option System.FilePath := none
+  promotion : Option System.FilePath := none
   deriving FromJson
 
 private def StockConfig.systemd (config : StockConfig) (args : Array String) : IO String :=
@@ -292,6 +293,20 @@ private def StockConfig.notify (config : StockConfig) (phase : String)
   discard <| IO.Process.run {
     cmd := hook.toString
     args := #[phase, workerJson.toString, config.connectHost, actor.text]}
+
+private def StockConfig.promotionCut (config : StockConfig) (phase : String)
+    (actor : WorkerInstance) (executor build : String) : IO Unit := do
+  let some hook := config.promotion | return ()
+  discard <| IO.Process.run {cmd := hook.toString, args := #[phase, actor.text, executor, build]}
+
+-- The fixture client sees a correlated Start reply, then discards it at the
+-- application boundary. PostgreSQL and the detached worker stay live.
+private def discardStart (call : Command → IO Reply) : IO Unit := do
+  let response ← (do
+    require ((← call .start) == .start .started) "stock worker did not claim and start"
+    throw (IO.userError "discarded committed Start reply") : IO Unit).toBaseIO
+  let .error cause := response | throw (IO.userError "expected an unobserved Start reply")
+  require (cause.toString.contains "discarded committed Start reply") cause.toString
 
 private def StockConfig.buildGate (config : StockConfig) (build : String) : IO System.FilePath := do
   for _ in [:300] do
@@ -356,7 +371,11 @@ private def stock (file : System.FilePath) : IO Unit := do
     require ((← pool.journal.read handle.key handle.dispatch) == .unrecorded)
       "closed-gate Start consumed the pending grant"
     scaler.reopen 19 actor
-    require ((← call .start) == .start .started) "stock worker did not claim and start"
+    if config.promotion.isSome then
+      config.promotionCut "pending" actor executor build
+      discardStart call
+    else
+      require ((← call .start) == .start .started) "stock worker did not claim and start"
     let gate ← config.buildGate build
     let statuses ← config.systemd #["is-active", executor, build]
     require (statuses.trimAscii.toString.splitOn "\n" == ["active", "active"])
@@ -368,7 +387,27 @@ private def stock (file : System.FilePath) : IO Unit := do
       (← boundary.observesUnjoinedAdmission binding) &&
       (← pool.store.held) == #[(handle.key, handle.dispatch.assignment)] && !(← output.pathExists))
       "running stock work lacked its exact actor, unjoined occurrence or held charge"
-    require ((← call .start) == .start .existing) "another Start consumed the stock permission"
+    if config.promotion.isSome then
+      let properties := #["show", "--property=InvocationID,MainPID,ActiveState", config.unit, executor, build]
+      let originalUnits ← config.systemd properties
+      let originalJournal ← config.unitJournal executor build
+      config.promotionCut "claimed" actor executor build
+      let promoted ← Managed.reopen tx fleet 19
+      require ((← promoted.admission.claimAt route actor handle identity) == .alreadyClaimed)
+        "reopened writer granted another physical occurrence"
+      let premature ← IO.ofExcept (WorkerInstance.parse "fixture-premature-replacement")
+      let .error blocked ← (scaler.reopen 19 premature).toBaseIO
+        | throw (IO.userError "replacement admitted while the original occurrence was live")
+      require (blocked.toString.contains "unconfirmed warm gate activation" &&
+        (← Managed.admitted tx fleet 19) == some actor &&
+        (← promoted.store.held) == #[(handle.key, handle.dispatch.assignment)] &&
+        (← promoted.readInstance handle.key handle.dispatch identity) == some actor)
+        "handoff changed the admitted actor or exact held occurrence"
+      require ((← call .start) == .start .existing && (← config.systemd properties) == originalUnits &&
+        (← config.unitJournal executor build) == originalJournal && (← config.buildGate build) == gate)
+        "replaying Start after promotion changed the live units or their activity"
+    else
+      require ((← call .start) == .start .existing) "another Start consumed the stock permission"
     IO.FS.writeFile gate "release\n"
     let (original, receipt) ← completeHeld pool boundary handle call echo
     let client : Store.Nix.Client := ⟨config.nixStore, "local"⟩
@@ -389,6 +428,10 @@ private def stock (file : System.FilePath) : IO Unit := do
     config.notify "replace" workerJson successor
     require ((← config.invocation) == successor) "the successor worker instance changed during registration"
     scaler.reopen 19 successor
+    if config.promotion.isSome then
+      require ((← call .bind) == .binding .bound && (← call .start) == .start .unavailable &&
+        (← pool.readInstance handle.key handle.dispatch identity) == some actor)
+        "replacement could start the consumed occurrence or changed its historical actor"
     replay pool handle call echo original
   require ((← config.unitJournal executor build) == observed)
     "the cold completion visit added activity to the original managed units"

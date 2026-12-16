@@ -491,6 +491,16 @@ in
     }
   );
 
+  managed-warm-worker-promotion = forEachSystem (
+    system:
+    import ./managed-warm-promotion.nix {
+      inherit system nixpkgs;
+      leanRuntime = leanRuntimeFor system;
+      managedWorker = managedWarmWorkerPostgresFor system;
+      detachedWorker = realizationWorkerFor system;
+    }
+  );
+
   managed-nix-worker = forEachSystem (
     system:
     import ./managed-nix-worker.nix {
