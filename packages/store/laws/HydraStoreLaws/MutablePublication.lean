@@ -3,10 +3,12 @@ module
 public import HydraStore.MutablePublication
 public import HydraStoreLaws.NamedReceipt.Guard
 public import HydraStoreLaws.PublicationEvidence.Capture
+public import HydraStoreLaws.PublicationRefinement.Joint.Interval
 import all HydraStore.MutablePublication
 import all HydraStore.Retention
 import all HydraStoreLaws.NamedReceipt.Guard
 import all Init.System.ST
+import all Init.System.IO
 import HydraFoundation.EST
 
 namespace Hydra.Store.MutablePublication
@@ -236,5 +238,239 @@ public theorem ordered_reads {before after : State (Option Release)} {u v : Worl
   obtain ⟨head, same, order⟩ := reached faithful
     (serialized _ _ (observed first) (observed last))
   exact faithful same ▸ order
+
+/-- The two operations on a provisioned name. Creation starts a new history. -/
+public inductive Change where
+  /-- Advance the fence without changing the visible release. -/
+  | install (epoch : Nat)
+  /-- Replace the incumbent with the release selected from one retained binding. -/
+  | publish (update : Update Release) (retained : Retained)
+
+private def lockedBody (registry : Registry) (id : Destination) : Change → IO Unit
+  | .install epoch => do
+    let current ← readLocked registry id
+    writeRecord (file registry id.name) (encode registry id (current.install epoch))
+  | .publish q retained => do
+    let key := retained.handle.key
+    let some binding ← readForHandle registry retained.handle
+      | throw (IO.userError "missing exact retention binding")
+    if ← released registry key then throw (IO.userError "retention key has been released")
+    unless (← binding.roots) == retained.observation.roots &&
+        sameMetadata binding.table retained.original && (← rootsRegistered registry binding) do
+      throw (IO.userError "retention is no longer active for this closure")
+    commit registry id q retained
+
+/-- Factor out the finalizer so that a successful body can be studied
+independently of unlock. The two identities below check this against the
+actual adapter definitions. -/
+public def Change.runWith (change : Change) (registry : Registry) (id : Destination)
+    (finish : IO.FS.Handle → IO Unit → IO Unit) : IO Unit :=
+  let run := IO.FS.withFile (registry.directory / ".lock") .append fun lock => do
+    lock.lock
+    finish lock (lockedBody registry id change)
+  match change with
+  | .install _ => run
+  | .publish q retained => do
+    unless q.next = releaseOf q.next.rank retained ∧
+        q.next.reference.toUTF8 = retained.handle.reference ∧ q.next.roots ≠ #[] do
+      throw (IO.userError "publication differs from the selected retained release")
+    registry.checkHandle retained.handle
+    -- The adapter passes the handle’s own key to the generic handoff guard.
+    unless retained.handle.key == retained.handle.key do throw (IO.userError "retention operation changed")
+    run
+
+/-- The installation uses the factored body with an unconditional unlock finalizer. -/
+public theorem install_run (registry : Registry) (id : Destination) (epoch : Nat) :
+    install registry id epoch =
+      (Change.install epoch).runWith registry id (fun lock body => tryFinally body lock.unlock) := by
+  rfl
+
+/-- The publication uses the factored body with an unconditional unlock finalizer. -/
+public theorem publish_run (registry : Registry) (id : Destination) (q : Update Release)
+    (retained : Retained) :
+    publish registry id q retained =
+      (Change.publish q retained).runWith registry id (fun lock body => tryFinally body lock.unlock) := by
+  rfl
+
+/-- A prefix of the call ending at the effect. The raw IO tokens locate
+the calls in the program. The authoritative file and store observations
+must be supplied by the deployment for this occurrence. -/
+public def Change.Occurs (change : Change) (registry : Registry) (id : Destination)
+    (s t : World) : Prop :=
+  change.runWith registry id (fun _ body => body) s = .ok () t
+
+/-- Every positive local return includes a completed prefix, ending
+before the successful unlock. A recipient need never see that return. -/
+public theorem Change.replied {change : Change}
+    (ok : change.runWith registry id (fun lock body => tryFinally body lock.unlock) s = .ok () t) :
+    ∃ a, change.Occurs registry id s a ∧ ∃ lock : IO.FS.Handle, lock.unlock a = .ok () t := by
+  unfold Occurs runWith
+  unfold runWith at ok
+  cases change <;> dsimp only [IO.FS.withFile] at ok ⊢
+  case publish =>
+    split at ok <;> try cases ok
+    rename_i valid
+    obtain ⟨_, start, checked, ok⟩ := EST.bind_ok.mp ok
+    split at ok <;> try cases ok
+    rename_i key
+    obtain ⟨lock, u, opened, ok⟩ := EST.bind_ok.mp ok
+    obtain ⟨_, v, enter, ok⟩ := EST.bind_ok.mp ok
+    obtain ⟨a, body, leave⟩ := finally_ok ok
+    refine ⟨a, ?_, lock, leave⟩
+    rw [ite_eq_left valid]
+    refine EST.bind_ok.mpr ⟨_, _, checked, ?_⟩
+    rw [ite_eq_left key]
+    exact EST.bind_ok.mpr ⟨_, _, opened, EST.bind_ok.mpr ⟨_, _, enter, body⟩⟩
+  case install =>
+    obtain ⟨lock, u, opened, ok⟩ := EST.bind_ok.mp ok
+    obtain ⟨_, v, enter, ok⟩ := EST.bind_ok.mp ok
+    obtain ⟨a, body, leave⟩ := finally_ok ok
+    exact ⟨a, EST.bind_ok.mpr ⟨_, _, opened, EST.bind_ok.mpr ⟨_, _, enter, body⟩⟩, lock, leave⟩
+
+open PublicationRefinement JobPublication
+local notation "View" => DestinationObservation Artifact String
+
+/-- Interpret the final metadata read and verification in one view.
+Preserving coverage and each protected registration and reference set
+to the rename leaves acceptance there as the exact transfer condition. -/
+public theorem Commit.at_rename (effect : Commit registry id q retained s t) :
+    ∃ (live : PublicationEvidence.Receipt) (rows : Table), ∃ a b c d stdout,
+      live.roots = retained.observation.roots ∧ live.table.toList = retained.original.toList ∧
+      Command registry.nix registry.client #["store", "verify", "--stdin"]
+        (some (String.intercalate "\n" (live.table.toList.map Prod.fst) ++ "\n")) stdout a b ∧
+      Query registry.nix registry.client ⟨registry.destination, id.history, registry.storeDir⟩
+        retained.observation.roots rows b c ∧
+      IO.FS.writeFile ((file registry id.name).toString ++ ".new")
+        (encode registry id ⟨q.epoch, some q.next⟩) c = .ok () d ∧
+      IO.FS.rename ((file registry id.name).toString ++ ".new") (file registry id.name) d = .ok () t ∧
+      ∀ (checked visible : View) active,
+        (∀ path row, rows[path]? = some row →
+          checked.resolve path = some (row.artifact path) ∧
+          checked.references (row.artifact path) = {p | p ∈ row.references}) →
+        (∀ path ∈ live.table.toList.map Prod.fst, ∀ artifact,
+          checked.resolve path = some artifact → artifact ∈ checked.accepted) →
+        Joint.Protected {a | a ∈ retained.observation.roots} active checked visible →
+        Joint.Present live visible ∧
+        (AddressedClosure.usable visible.references visible.resolve visible.accepted
+          {a | a ∈ retained.observation.roots} ↔ Joint.required live ⊆ visible.accepted) ∧
+        (JobPublication.Transfer (recordedView live.table) visible
+          {a | a ∈ retained.observation.roots} ↔ Joint.required live ⊆ visible.accepted) := by
+  obtain ⟨before, live, _, _, _, _, _, epoch, _, _, captured, roots, staged, renamed⟩ := effect
+  obtain ⟨_, _, _, original, a, b, stdout, _, rows, _, _, verify, last, same⟩ :=
+    capture_calls captured
+  refine ⟨live, rows, a, b, _, _, stdout, roots, original _ rfl, verify, last,
+    by rw [epoch]; exact staged, renamed, ?_⟩
+  intro checked visible active registration trusted protection
+  have start := (Joint.present_of_coherent (receipt := live) (view := checked)
+    (Joint.verified_rows same registration trusted)).1
+  rw [← roots] at protection ⊢
+  have present := start.next protection
+  refine ⟨present, ⟨?_, fun accepted => (present.transfer_iff.mpr accepted).exact.1⟩,
+    present.transfer_iff⟩
+  intro usable
+  have resolved := ((AddressedClosure.usable_iff_resolved_usable_and_total
+    _ _ _ _ visible.resolved.refersTo (fun _ _ => Iff.rfl)).mp usable).1
+  have graph : Availability.referenceClosure visible.resolved.refersTo {a | a ∈ live.roots} =
+      Joint.required live := present.transfer.exact.2.1
+  rw [← graph]
+  exact (Availability.usable_iff ..).mp resolved
+
+/-- Those checks made under the registry lock before running the final
+comparison, capture and write. This ends at rename, before unlock. -/
+public def Held (registry : Registry) (id : Destination) (q : Update Release)
+    (retained : Retained) (s t : World) : Prop :=
+  ∃ start lock u v w x y z binding,
+    registry.checkHandle retained.handle s = .ok () start ∧
+    IO.FS.Handle.mk (registry.directory / ".lock") .append start = .ok lock u ∧
+    lock.lock true u = .ok () v ∧
+    readBinding registry retained.handle.key v = .ok (some binding) w ∧
+    binding.handle = retained.handle ∧
+    released registry retained.handle.key w = .ok false x ∧
+    binding.roots x = .ok retained.observation.roots y ∧
+    sameMetadata binding.table retained.original = true ∧
+    rootsRegistered registry binding y = .ok true z ∧
+    Commit registry id q retained z t
+
+/-- Recover the exact commit within the guard, at the same rename. -/
+public theorem Held.commit_effect (held : Held registry id q retained s t) :
+    ∃ z, Commit registry id q retained z t := by
+  obtain ⟨_, _, _, _, _, _, _, z, _, _, _, _, _, _, _, _, _, _, effect⟩ := held
+  exact ⟨z, effect⟩
+
+/-- A single local transition, indexed by its call and exact prefix. -/
+@[expose] public def Change.Effect (change : Change) (registry : Registry) (id : Destination)
+    (s t : World) (before after : State (Option Release)) : Prop :=
+  match change with
+  | .install epoch =>
+    after = before.install epoch ∧ ∃ lock u v,
+      IO.FS.Handle.mk (registry.directory / ".lock") .append s = .ok lock u ∧
+      lock.lock true u = .ok () v ∧ Installed registry id epoch before v t
+  | .publish q retained =>
+    before = ⟨q.epoch, q.incumbent⟩ ∧ q.accept id Release.rank before ∧
+    after = q.apply id Release.rank before ∧
+    q.next = releaseOf q.next.rank retained ∧ q.next.reference.toUTF8 = retained.handle.reference ∧
+    q.next.roots ≠ #[] ∧ Held registry id q retained s t
+
+attribute [local instance] lawfulArtifactBEq
+
+/-- Both operations contribute an ordered edge on the protected file.
+For publication the guard and the commit concern the same lock interval,
+even when its unlock or the caller's reply subsequently fails. -/
+public theorem Change.Occurs.refines {change : Change} (event : change.Occurs registry id s t) :
+    ∃ before after, change.Effect registry id s t before after ∧
+      Renamed registry id (encode registry id before) (encode registry id after) ∧
+      Ordered before after := by
+  cases change with
+  | install epoch =>
+    unfold Occurs runWith at event
+    dsimp only [IO.FS.withFile] at event
+    obtain ⟨lock, u, opened, event⟩ := EST.bind_ok.mp event
+    obtain ⟨_, v, enter, body⟩ := EST.bind_ok.mp event
+    unfold lockedBody at body
+    obtain ⟨before, x, got, write⟩ := EST.bind_ok.mp body
+    unfold writeRecord at write
+    obtain ⟨_, y, staged, renamed⟩ := EST.bind_ok.mp write
+    have installed : Installed registry id epoch before v t :=
+      ⟨x, y, read_exact got, staged, renamed⟩
+    refine ⟨before, before.install epoch, ⟨rfl, lock, u, v, opened, enter, installed⟩,
+      .installation installed, ?_⟩
+    rw [State.install_eq]
+    exact ⟨Nat.le_max_left .., fun old present => ⟨old, present, .inl rfl⟩⟩
+  | publish q retained =>
+    unfold Occurs runWith at event
+    dsimp only [IO.FS.withFile] at event
+    split at event <;> try cases event
+    rename_i valid
+    obtain ⟨_, start, handle, event⟩ := EST.bind_ok.mp event
+    split at event <;> try cases event
+    obtain ⟨lock, u, opened, event⟩ := EST.bind_ok.mp event
+    obtain ⟨_, v, enter, body⟩ := EST.bind_ok.mp event
+    unfold lockedBody at body
+    obtain ⟨binding, w, read, body⟩ := EST.bind_ok.mp body
+    cases binding with
+    | none => cases body
+    | some binding =>
+      obtain ⟨ended, x, checked, body⟩ := EST.bind_ok.mp body
+      cases ended
+      case true => cases body
+      obtain ⟨roots, y, found, body⟩ := EST.bind_ok.mp body
+      obtain ⟨active, z, live, body⟩ := EST.bind_ok.mp body
+      split at body <;> try cases body
+      rename_i matched
+      simp only [Bool.and_eq_true] at matched
+      obtain ⟨⟨same, table⟩, rfl⟩ := matched
+      obtain ⟨original, identity⟩ := exact_binding read
+      have effect := commit_exact body
+      have rank := effect.compared.2
+      have dest : q.destination = id := by
+        obtain ⟨_, _, _, _, _, _, dest, _⟩ := effect
+        exact dest
+      have gate : q.accept id Release.rank ⟨q.epoch, q.incumbent⟩ :=
+        (Update.accept_iff ..).mpr ⟨dest, rfl, rfl, rank⟩
+      refine ⟨⟨q.epoch, q.incumbent⟩, ⟨q.epoch, some q.next⟩,
+        ⟨rfl, gate, (Update.committed gate).1.symm, valid.1, valid.2.1, valid.2.2, ?_⟩,
+        .publication effect, le_rfl, fun old present => ⟨_, rfl, .inr (rank old present)⟩⟩
+      exact ⟨start, lock, u, v, w, x, y, z, binding, handle, opened, enter, original,
+        identity, checked, by rwa [← beq_iff_eq.mp same], table, live, effect⟩
 
 end Hydra.Store.MutablePublication

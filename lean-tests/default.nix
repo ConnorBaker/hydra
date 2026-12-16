@@ -881,7 +881,7 @@ pkgs.runCommand "hydra-lean-laws" { passthru = { inherit tests; }; } ''
       ${./NamedDelivery.lean} ${pkgs.nix}/bin/nix ${pkgs.nix}/bin/nix-store "$TMPDIR/named-delivery"
     for mode in prepare recover release replace; do
       NIX_CONFIG="$retention_nix_config" check_lean --run ${./StoreRetention.lean} "$mode" \
-        ${pkgs.nix}/bin/nix ${pkgs.nix}/bin/nix-store "$TMPDIR/store-retention"
+        ${pkgs.nix}/bin/nix ${pkgs.nix}/bin/nix-store "$TMPDIR/store-retention" ${pkgs.bash}/bin/bash
     done
     echo "Checking verified derivation transfer after stock Nix origin loss"
     (
