@@ -24,6 +24,7 @@ abbrev Command := Control.Command
 structure Request where
   handle : DispatchHandle
   command : Command
+  deriving DecidableEq
 
 abbrev Snapshot := Control.Snapshot
 abbrev CompletionReply := Control.CompletionReply
@@ -261,6 +262,15 @@ private def decodeReply (request : Request) (bytes : ByteArray) (scope : String)
         throw "worker status carried an unexpected observation"
     return response
 
+/-- Only acknowledge a handler result that the client can read back for
+this request. A failed check after execution leaves the effect uncertain. -/
+private def checkedReply (request : Request) (reply : Reply) (scope : String) :
+    Except String ByteArray := do
+  let bytes ← encodeReply request reply scope
+  let decoded ← decodeReply request bytes scope
+  unless decoded = reply do throw "worker reply changed during encoding"
+  return bytes
+
 /-- Observe a scoped route from the worker's own reservation authority. -/
 structure RouteAuthority where
   /-- Observe the reservation lineage and optional route activation together. -/
@@ -291,7 +301,7 @@ def registerScopedControl (server : _root_.Grpc.Server) (pinned : Option String)
     match ← (handle scope request).toBaseIO with
     | .error _ => return (ByteArray.empty, .unavailable "worker command could not be confirmed")
     | .ok reply =>
-      match encodeReply request reply scope with
+      match checkedReply request reply scope with
       | .ok bytes => return (bytes, .ok)
       | .error _ => return (ByteArray.empty, .unavailable "worker reply could not be encoded")
 
@@ -311,7 +321,11 @@ transport. In particular, a timeout is an unobserved outcome. -/
 def callVia (call : String → String → ByteArray → IO _root_.Grpc.CallResult)
     (request : Request) (scope := "") : IO (Except Error Reply) := do
   let encoded := encodeRequest request scope
-  if let .error reason := decodeRequest encoded then return .error (.invalidRequest reason)
+  match decodeRequest encoded with
+  | .error reason => return .error (.invalidRequest reason)
+  | .ok decoded =>
+    unless decoded = (request, scope) do
+      return .error (.invalidRequest "worker control request changed during encoding")
   match ← (call serviceName methodName encoded).toBaseIO with
   | .error cause => return .error (.transport cause)
   | .ok result =>

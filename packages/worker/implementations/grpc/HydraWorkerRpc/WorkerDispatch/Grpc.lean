@@ -25,6 +25,11 @@ def Client.viaGrpc (call : String → String → ByteArray → IO _root_.Grpc.Ca
     | .ok reply => return reply.mapError failure
     | .error cause => return .error (.unobserved cause)
 
+/-- The scheduler opens a fresh connection budget for each worker command. -/
+def ScopedTransport.endpointCall (endpoint : Hydra.Transport.Grpc.Endpoint)
+    (service method : String) (request : ByteArray) : IO _root_.Grpc.CallResult := do
+  endpoint.callBefore (← endpoint.deadline) service method request
+
 /-- The ledger supplying a worker command also selects its wire scope. -/
 def ScopedTransport.viaGrpc (call : String → String → ByteArray → IO _root_.Grpc.CallResult) :
     ScopedTransport where

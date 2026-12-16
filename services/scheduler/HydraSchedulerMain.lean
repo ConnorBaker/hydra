@@ -96,8 +96,8 @@ private def executeRealizations (file : String) (once : Bool) : IO UInt32 := do
   Hydra.Controller.NamedRealizationConsumer.runFile file Hydra.Controller.DurableQueue.firstRealization
     Hydra.Controller.DurableQueue.lastRealization once fun route =>
       let endpoint : Hydra.Transport.Grpc.Endpoint := ⟨route.host, route.port.toUInt16, route.timeoutMs.getD 5000⟩
-      Hydra.Controller.WorkerDispatch.ScopedTransport.viaGrpc (fun service method request => do
-        endpoint.callBefore (← endpoint.deadline) service method request)
+      Hydra.Controller.WorkerDispatch.ScopedTransport.viaGrpc
+        (Hydra.Controller.WorkerDispatch.ScopedTransport.endpointCall endpoint)
   return 0
 
 def main : List String → IO UInt32

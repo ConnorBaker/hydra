@@ -370,7 +370,77 @@ private def checkRecorder : IO Unit := do
     unless !failed.isOk && (← records.get).size == 1 do
       throw (IO.userError "recorded a failed command")
 
+-- Keep the endpoint, registered Control guards and full native framing.
+-- A typed handler can still return a snapshot its own client would reject.
+open Hydra.Controller.WorkerDispatch in
+private def checkInstalled : IO Unit := do
+  let listener ← TCP.Socket.Server.mk
+  try
+    listener.bind (.v4 ⟨IPv4Addr.ofParts 127 0 0 1, 0⟩)
+    listener.listen 4
+    let .v4 address ← listener.getSockName | throw (IO.userError "expected an IPv4 fixture socket")
+    let endpoint : Hydra.Transport.Grpc.Endpoint := ⟨"127.0.0.1", address.port, 5000⟩
+    let scope := String.ofList (List.replicate 64 'a')
+    let calls ← IO.mkRef (#[] : Array Hydra.Agent.Control.Command)
+    let answer ← IO.mkRef (Reply.start .started)
+    let server := Hydra.Agent.Grpc.registerScopedControl Grpc.Server.empty (some "ledger")
+      (fun seen request => do
+        unless seen == scope && request.handle == handle do throw (IO.userError "changed dispatch")
+        calls.modify (·.push request.command)
+        answer.get) (· == "profile") (some ⟨pure ("ledger", some scope), 11⟩)
+    let send := fun (table : Grpc.Server) h command => do
+      let peer ← IO.asTask (prio := .dedicated) do
+        let socket ← listener.accept.block
+        try (H2.serveTransportAsync (H2.tcpTransportAsync socket) table.handlerFor).block
+        finally socket.close
+      let raw ← IO.mkRef (none : Option Grpc.CallResult)
+      let route := ScopedTransport.viaGrpc fun service method bytes => do
+        let result ← ScopedTransport.endpointCall endpoint service method bytes
+        raw.set (some result)
+        return result
+      let result ← route.send scope h command
+      IO.ofExcept (← IO.wait peer)
+      let some reply ← raw.get | throw (IO.userError "missing Control reply")
+      return (result, reply)
+    let (.error .scopeRejected, _) ← send server { handle with dispatch.claimant := 12 } .start
+      | throw (IO.userError "claimant mismatch reached Start")
+    let (.error .launchRejected, _) ← send server { handle with dispatch.descriptor := "other" } .start
+      | throw (IO.userError "descriptor mismatch reached Start")
+    let (.ok (.start .started), first) ← send server handle .start
+      | throw (IO.userError "valid Start rejected")
+    answer.set (.start .existing)
+    let (.ok (.start .existing), _) ← send server handle .start
+      | throw (IO.userError "Start retry changed command")
+    -- An old reply passes on the identical command, even on a fresh socket.
+    let stale := Grpc.Server.empty.register "hydra.worker.v1.RealizationWorker" "Control"
+      (fun _ => pure (first.message, first.status))
+    let (.ok (.start .started), _) ← send stale handle .start
+      | throw (IO.userError "expected identical Start replay to pass")
+    let (.error (.unobserved _), _) ← send stale { handle with dispatch.assignment := 14 } .start
+      | throw (IO.userError "stale Start survived changed assignment")
+    let large := { output with outputPath := String.ofList (List.replicate 32768 'x') }
+    let invalid : List Hydra.Agent.Control.Snapshot :=
+      [⟨.pending, some (.ok output)⟩, ⟨.active, some (.ok large)⟩]
+    for snapshot in invalid do
+      answer.set (.observation (some snapshot))
+      let (.error (.unobserved _), rejected) ← send server handle .observe
+        | throw (IO.userError "unusable observation reached caller")
+      unless rejected.status.code == .unavailable && rejected.message.isEmpty do
+        throw (IO.userError "worker emitted an unusable observation as success")
+    answer.set (.observation (some ⟨.active, some (.ok output)⟩))
+    let (.ok (.observation (some ⟨.active, some (.ok evidence)⟩)), _) ← send server handle .observe
+      | throw (IO.userError "active output was rejected")
+    answer.set (.completion (.decided .committed))
+    let (.ok (.completion (.decided .committed)), _) ← send server handle (.complete evidence)
+      | throw (IO.userError "completion did not echo the observed output")
+    unless evidence == output && (← calls.get) ==
+        #[.start, .start, .observe, .observe, .observe, .complete output] do
+      throw (IO.userError "worker dispatched a different command sequence")
+  finally
+    listener.close
+
 def main : IO Unit := do
+  checkInstalled
   checkRecorder
   checkActivities
   checkFields

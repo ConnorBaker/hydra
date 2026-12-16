@@ -1,3 +1,4 @@
+import HydraWorkerLaws.ExecutionAuthority.Launch
 import HydraWorkerRpcLaws.Grpc.Routes
 import HydraWorkerRpcLaws.WorkerDispatch.Grpc.Refusal
 import HydraWorkerRpcLaws.WorkerDispatch.Grpc.Reply
@@ -12,14 +13,16 @@ A retry reads a later cut of the same protected decision history. -/
 namespace Hydra.Controller.WorkerDispatch.Client.Completion
 
 open Hydra.Agent Hydra.Completion
+open Hydra.Protocol.AuthorityCall (Answered Value answered_iff)
 open Hydra.Agent.Control (DispatchHandle Evidence Reply)
 open Hydra.Agent.Grpc (Request RouteAuthority)
 open Hydra.Agent.ExecutionAuthority.CompletionHistory
 open private Hydra.Agent.Grpc.encodeRequest Hydra.Agent.Grpc.decodeRequest
-  Hydra.Agent.Grpc.encodeReply Hydra.Agent.Grpc.serviceName Hydra.Agent.Grpc.methodName
+  Hydra.Agent.Grpc.encodeReply Hydra.Agent.Grpc.checkedReply Hydra.Agent.Grpc.decodeReply
+  Hydra.Agent.Grpc.serviceName Hydra.Agent.Grpc.methodName
   from HydraWorkerRpc.Grpc
 open private Hydra.Agent.Grpc.interpret Hydra.Agent.Grpc.completeEvidenced from HydraWorkerServer.Grpc
-open Hydra.Agent.Grpc (encodeRequest encodeReply serviceName methodName interpret completeEvidenced)
+open Hydra.Agent.Grpc (encodeRequest encodeReply checkedReply decodeReply serviceName methodName interpret completeEvidenced)
 open private Refusal.serve_register Refusal.pure_step Refusal.caught_bind from HydraWorkerRpcLaws.WorkerDispatch.Grpc.Refusal
 
 local notation "Token" => ST.Internal.Void IO.RealWorld
@@ -80,7 +83,7 @@ theorem invoked (nonempty : scope.isEmpty = false)
     (ok : status.code = .ok) :
     ∃ u reply, Permitted l scope q.handle s u ∧
       Agent.Grpc.InterpretedCommand l.worker l.read l.nix q.handle q.command reply u t ∧
-      encodeReply q reply scope = .ok body := by
+      checkedReply q reply scope = .ok body := by
   rw [installed] at ran
   unfold Refusal.RoundTrip at codec
   simp only [Refusal.serve, Agent.Grpc.registerControl, Agent.Grpc.registerScopedControl,
@@ -99,7 +102,7 @@ theorem invoked (nonempty : scope.isEmpty = false)
         simp only [Refusal.caught_bind] at ran
         split at ran
         · rename_i reply v handled
-          cases encoded : encodeReply q reply scope <;> rw [encoded] at ran <;> cases ran
+          cases encoded : checkedReply q reply scope <;> rw [encoded] at ran <;> cases ran
           · cases ok
           obtain ⟨pin, granted⟩ := ReservationScope.permitsWorker_iff.mp permitted
           cases retained with
@@ -121,23 +124,36 @@ def Emitted (l : Listener) (h : DispatchHandle) (e : Evidence) (scope : String)
   ∃ body status, l.run (encodeRequest request scope) s = .ok (body, status) t ∧
     status.code = .ok ∧ Accepts scope (.completion (.decided result)) request body
 
-/-- Decoding is faithful on generated replies to this one request. -/
-def Faithful (q : Request) (scope : String) : Prop :=
-  ∀ reply body, encodeReply q reply scope = .ok body → Accepts scope reply q body
+/-- Each successful encoding at the registered handler checks against
+the original request and reproduces the actual interpreter result. -/
+theorem checked_reply {reply : Reply} (ok : checkedReply q reply scope = .ok body) :
+    encodeReply q reply scope = .ok body ∧ Accepts scope reply q body := by
+  unfold Accepts
+  cases encoded : encodeReply q reply scope with
+  | error => simp [checkedReply, encoded, bind, Except.bind] at ok
+  | ok bytes =>
+    cases decoded : decodeReply q bytes scope with
+    | error => simp [checkedReply, encoded, decoded, bind, Except.bind] at ok
+    | ok actual =>
+      by_cases eq : actual = reply
+      · subst actual
+        simp [checkedReply, encoded, decoded, bind, Except.bind] at ok
+        cases ok
+        exact ⟨rfl, decoded⟩
+      · simp [checkedReply, encoded, decoded, eq, bind, Except.bind] at ok
 
 /-- Every positive response can be attributed to an actual interpreter
 call and its receipt source, including a concurrent replay in the guard. -/
 theorem Emitted.source (served : Emitted l h e scope result s t)
     (nonempty : scope.isEmpty = false)
     (codec : Refusal.RoundTrip ⟨h, .complete e⟩ scope)
-    (faithful : Faithful ⟨h, .complete e⟩ scope)
     (positive : result = .committed ∨ result = .alreadyCommitted) :
     ∃ u, Permitted l scope h s u ∧
       Agent.Grpc.InterpretedCompletion l.worker l.read l.nix h e result u t ∧
       Agent.Grpc.Completion.Source l.worker l.read l.nix h e result u t := by
   obtain ⟨_, _, ran, good, decoded⟩ := served
   obtain ⟨u, reply, permitted, effect, encoded⟩ := invoked nonempty codec ran good
-  have actual := faithful reply _ encoded
+  have actual := (checked_reply encoded).2
   unfold Accepts at actual decoded
   cases Except.ok.inj (decoded.symm.trans actual)
   exact ⟨u, permitted, effect, Agent.Grpc.interpreted_completion effect positive⟩
@@ -152,6 +168,89 @@ def Paired (l : Listener) (call : Call) (q : Request) (scope : String)
       status.code = response.status.code
 
 variable {call : Call} {a b : Token}
+
+/-- The callback checked the exact command and returned the result of
+the authorized interpreter invocation. The pair selects the invocation.
+Repeated bytes alone cannot select a worker or an attempt. -/
+theorem Paired.interpreted {reply : Reply}
+    (paired : Paired l call q scope a b s t)
+    (received : (viaGrpc call scope).send q.handle q.command a = ⟨.ok reply, b⟩)
+    (nonempty : scope.isEmpty = false) :
+    ∃ u, Permitted l scope q.handle s u ∧
+      Agent.Grpc.InterpretedCommand l.worker l.read l.nix q.handle q.command reply u t := by
+  have codec : Refusal.RoundTrip q scope := viaGrpc_request received
+  obtain ⟨response, called, good, checked, _⟩ := viaGrpc_answered received
+  obtain ⟨status, ran, same⟩ := paired response called
+  obtain ⟨u, actual, permitted, interpreted, encoded⟩ := invoked nonempty codec ran (same.trans good)
+  have decoded := (checked_reply encoded).2
+  unfold Accepts at decoded checked
+  cases Except.ok.inj (checked.symm.trans decoded)
+  exact ⟨u, permitted, interpreted⟩
+
+/-- Each successful scheduler command sampled its own deadline and used
+the configured endpoint for Control. The paired listener supplied this
+reply under its checked route and descriptor policy. -/
+theorem Paired.scheduler {endpoint : Transport.Grpc.Endpoint} {reply : Reply}
+    (paired : Paired l (ScopedTransport.endpointCall endpoint) q scope a b s t)
+    (received : (ScopedTransport.viaGrpc (ScopedTransport.endpointCall endpoint)).send
+      scope q.handle q.command a = ⟨.ok reply, b⟩)
+    (nonempty : scope.isEmpty = false) :
+    ∃ deadline mid response status u,
+      (liftM endpoint.deadline : IO Nat) a = .ok deadline mid ∧
+      endpoint.callBefore deadline serviceName methodName (encodeRequest q scope)
+        Transport.Grpc.systemResolve mid =
+        .ok response b ∧
+      l.run (encodeRequest q scope) s = .ok (response.message, status) t ∧
+      status.code = .ok ∧ response.status.code = .ok ∧
+      Accepts scope reply q response.message ∧
+      (∀ old : Value Request ByteArray,
+        Answered (Accepts scope reply) q old [response.message] response.message) ∧
+      Permitted l scope q.handle s u ∧
+      Agent.Grpc.InterpretedCommand l.worker l.read l.nix q.handle q.command reply u t := by
+  obtain ⟨u, allowed, interpreted⟩ := paired.interpreted received nonempty
+  obtain ⟨response, called, good, checked, _⟩ :=
+    viaGrpc_answered (call := ScopedTransport.endpointCall endpoint) (scope := scope)
+      (handle := q.handle) (command := q.command) received
+  obtain ⟨status, ran, same⟩ := paired response called
+  obtain ⟨deadline, mid, clock, used⟩ := EST.bind_ok.mp called
+  exact ⟨deadline, mid, response, status, u, clock, used, ran, same.trans good, good,
+    checked, fun _ => answered_iff.mpr ⟨rfl, checked⟩, allowed, interpreted⟩
+
+/-- A journaled Start emitted a positive reply which the controller
+might never receive. The later attempt can run on a different cache.
+With an active read, that cache reports only its own retained action. -/
+theorem start_retry {retry : Listener} {x y : Token} {answer : WorkerExecution.StartResult}
+    (first : ∃ body status, l.run (encodeRequest ⟨h, .start⟩ scope) s = .ok (body, status) t ∧
+      status.code = .ok ∧ Accepts scope (.start .started) ⟨h, .start⟩ body)
+    (journal : l.worker.Journaled)
+    (paired : Paired retry call ⟨h, .start⟩ scope a b x y)
+    (received : (viaGrpc call scope).send h .start a = ⟨.ok (.start answer), b⟩)
+    (nonempty : scope.isEmpty = false)
+    (samePin : l.worker.ledgerIdentity = retry.worker.ledgerIdentity) :
+    ∃ id u v acquired submitted,
+      Permitted l scope h s u ∧ Permitted retry scope h x v ∧
+      l.route.read s = .ok (id, some scope) u ∧ retry.route.read x = .ok (id, some scope) v ∧
+      l.worker.Acquired h acquired submitted ∧ l.worker.Handoff h u acquired submitted t ∧
+      retry.worker.start h v = .ok answer y ∧
+      ∀ present, retry.worker.StartRead h v .active → retry.worker.StartAction h v present →
+        answer = if present then .existing else .unavailable := by
+  have codec : Refusal.RoundTrip ⟨h, .start⟩ scope := viaGrpc_request received
+  obtain ⟨_, _, ran, good, checked⟩ := first
+  obtain ⟨u, actual, allowed, command, encoded⟩ := invoked nonempty codec ran good
+  have decoded := (checked_reply encoded).2
+  unfold Accepts at decoded checked
+  cases Except.ok.inj (checked.symm.trans decoded)
+  obtain ⟨acquired, submitted, permission, handoff⟩ :=
+    ExecutionAuthority.Worker.start_handoff command.start journal
+  obtain ⟨v, later, retried⟩ := paired.interpreted received nonempty
+  have originalAllowed := allowed
+  have retryAllowed := later
+  obtain ⟨id, original, pin, _⟩ := allowed
+  obtain ⟨other, read, pinned, _⟩ := later
+  have same := Option.some.inj (pin.symm.trans (samePin.trans pinned))
+  subst other
+  exact ⟨id, u, v, acquired, submitted, originalAllowed, retryAllowed, original, read, permission, handoff,
+    retried.start, fun _ seen kept => ExecutionAuthority.Worker.active_retry retried.start seen kept⟩
 
 /-- The typed response identifies the callback's actual request and the
 matching server emission under the supplied transport association. -/
@@ -200,11 +299,10 @@ read cut. In particular, a concurrent replay cannot be the first commit. -/
 theorem Emitted.published (served : Emitted l h e scope .committed s t)
     (nonempty : scope.isEmpty = false)
     (codec : Refusal.RoundTrip ⟨h, .complete e⟩ scope)
-    (faithful : Faithful ⟨h, .complete e⟩ scope)
     (ordered : BeforeRetry l h e scope s t cut) :
     ∃ receipt, Published l h e scope s t cut receipt := by
   obtain ⟨u, permitted, effect, receipt, eq, prior | fresh⟩ :=
-    served.source nonempty codec faithful (.inl rfl)
+    served.source nonempty codec (.inl rfl)
   · cases prior.1
   obtain ⟨history, v, read, _, captured⟩ := fresh
   have committed := ordered u history v receipt permitted effect read captured
@@ -222,8 +320,6 @@ theorem historical {retry : Listener} {x y : Token}
       ⟨.ok (.completion (.decided result)), b⟩)
     (positive : result = .committed ∨ result = .alreadyCommitted)
     (nonempty : scope.isEmpty = false)
-    (codec : Refusal.RoundTrip ⟨h, .complete e⟩ scope)
-    (faithful : Faithful ⟨h, .complete e⟩ scope)
     (ordered : BeforeRetry l h e scope s t cut)
     (samePin : l.worker.ledgerIdentity = retry.worker.ledgerIdentity)
     (atRead : ∀ u, Permitted retry scope h x u → ∃ v, retry.read h.key u = .ok (cut.read h.key) v) :
@@ -241,9 +337,10 @@ theorem historical {retry : Listener} {x y : Token}
       retry.read h.key v = .ok (.terminal (.succeeded receipt.encode)) y ∧
       NativeResult.read h receipt.encode = some replay ∧
       replay.result.evidence = e ∧ replay.encode = receipt.encode := by
-  obtain ⟨receipt, issued⟩ := original.published nonempty codec faithful ordered
+  have codec : Refusal.RoundTrip ⟨h, .complete e⟩ scope := viaGrpc_request received
+  obtain ⟨receipt, issued⟩ := original.published nonempty codec ordered
   obtain ⟨v, permitted, command, replay, echo, branch⟩ :=
-    (paired.emitted received).source nonempty codec faithful positive
+    (paired.emitted received).source nonempty codec positive
   obtain ⟨w, observed⟩ := atRead v permitted
   rw [issued.2.2.2] at observed
   rcases branch with ⟨rfl, read, decoded⟩ | ⟨_, _, read, before, _⟩

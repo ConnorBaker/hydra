@@ -11,10 +11,10 @@ open Hydra.Agent.Control (Failure)
 open Hydra.Agent.Grpc (Request Reply RouteAuthority)
 open Hydra.Transport.Grpc (registerUnary)
 open private Hydra.Agent.Grpc.encodeRequest Hydra.Agent.Grpc.decodeRequest Hydra.Agent.Grpc.decodeReply
-  Hydra.Agent.Grpc.encodeReply Hydra.Agent.Grpc.serviceName Hydra.Agent.Grpc.methodName
+  Hydra.Agent.Grpc.checkedReply Hydra.Agent.Grpc.serviceName Hydra.Agent.Grpc.methodName
   from HydraWorkerRpc.Grpc
 open private Hydra.Controller.WorkerDispatch.failure from HydraWorkerRpc.WorkerDispatch.Grpc
-open Hydra.Agent.Grpc (encodeRequest decodeRequest decodeReply encodeReply serviceName methodName)
+open Hydra.Agent.Grpc (encodeRequest decodeRequest decodeReply checkedReply serviceName methodName)
 open _root_.Grpc (Status StatusCode CallResult)
 
 private abbrev Token := ST.Internal.Void IO.RealWorld
@@ -125,7 +125,7 @@ theorem served {body : ByteArray} {status : Status}
       · simp only [caught_bind] at run
         split at run
         · rename_i reply _ _
-          cases encoded : encodeReply q reply scope <;> rw [encoded] at run <;>
+          cases encoded : checkedReply q reply scope <;> rw [encoded] at run <;>
             cases run <;> cases guard <;> cases code
         · cases run; cases guard <;> cases code
       · next denied =>
@@ -165,6 +165,7 @@ variable {call : Call}
 command. The status itself carries no dispatch or scope. -/
 theorem refused
     (run : (viaGrpc call scope).send q.handle q.command s = ⟨.error guard.refusal, t⟩) :
+    RoundTrip q scope ∧
     ∃ result, call serviceName methodName (encodeRequest q scope) s = .ok result t ∧
       result.status.code = guard.code := by
   simp only [viaGrpc, base_bind] at run
@@ -183,6 +184,10 @@ theorem refused
       subst u
       simp only [Agent.Grpc.callVia] at h
       cases valid : decodeRequest (encodeRequest q scope) <;> rw [valid] at h <;> [cases h; skip]
+      simp only at h
+      split at h <;> [skip; cases h]
+      refine ⟨?_, ?_⟩
+      · unfold RoundTrip; rw [valid]; congr 1
       simp only [caught_bind] at h
       split at h
       · next result _ called =>
@@ -211,17 +216,17 @@ def Paired (i : Invocation) (call : Call) (q : Request) (scope : String) (s t : 
     ∃ body status, serve i.pinned i.allowed i.route i.handle (encodeRequest q scope) i.initial =
       .ok (body, status) i.final ∧ status.code = result.status.code
 
-/-- Given faithful request decoding and delivery, the reported refusal
+/-- Given delivery, the reported refusal
 identifies the failed guard at this worker. Other attempts, including
 earlier executions of the same command, remain unconstrained. -/
 theorem paired_refusal {i : Invocation}
     (run : (viaGrpc call scope).send q.handle q.command s = ⟨.error guard.refusal, t⟩)
-    (codec : RoundTrip q scope) (paired : Paired i call q scope s t) :
+    (paired : Paired i call q scope s t) :
     ∃ result body status,
       call serviceName methodName (encodeRequest q scope) s = .ok result t ∧
       result.status.code = guard.code ∧ status.code = guard.code ∧
       Declined guard i.pinned i.allowed i.route q scope body status i.initial i.final := by
-  obtain ⟨result, called, code⟩ := refused (q := q) (guard := guard) run
+  obtain ⟨codec, result, called, code⟩ := refused (q := q) (guard := guard) run
   obtain ⟨body, status, ran, same⟩ := paired result called
   exact ⟨result, body, status, called, code, same.trans code,
     served codec ran (same.trans code)⟩
