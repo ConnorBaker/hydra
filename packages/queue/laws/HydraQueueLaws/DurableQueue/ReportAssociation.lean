@@ -96,6 +96,7 @@ public theorem eligible {registry : Writer} {start finish : Token}
         .ok (inner, work) ∧
       report.name = original.origin.name ∧ report.ordinal = toString original.ordinal ∧
       original.origin.selection = work.outputName ∧ job.drvPath = work.derivationPath ∧
+      work.originStore = some report.originStore ∧
       job.outputs.filter (·.1 == work.outputName) = #[(work.outputName, work.outputPath)] := by
   obtain ⟨answer, ⟨text, json, raw, parsed, _, cited⟩, checked⟩ := accepted
   obtain ⟨prior, represented, _, receipts⟩ := calls.retained beginning sound
@@ -113,10 +114,10 @@ public theorem eligible {registry : Writer} {start finish : Token}
     exact Hydra.Realization.Registration.Intent.mk.injEq .. |>.mpr ⟨same, ordinal.symm, bytes.symm⟩
   subst item observed
   obtain ⟨drv, outputs⟩ := codec text json report raw parsed cited
-  obtain ⟨fresh, alternative, inner, work, decoded, name, ordinal, selection, output, path, _, inventory⟩ :=
+  obtain ⟨fresh, alternative, inner, work, decoded, name, ordinal, selection, output, path, store, inventory⟩ :=
     (RealizationEnrollment.exact_offer_iff ..).mp checked
   exact ⟨rfl, rfl, source, fresh, alternative, inner, work, decoded, name, ordinal,
-    selection.symm.trans output, drv.symm.trans path, outputs ▸ inventory⟩
+    selection.symm.trans output, drv.symm.trans path, store, outputs ▸ inventory⟩
 
 /-- Changing only the producer assignment leaves the complete child
 enrollment check unchanged. The same lookup cannot attest that other parent. -/
