@@ -2,6 +2,8 @@ module
 
 public import HydraAdmission.PreparedGrant
 import Std.Data.HashSet.Basic
+import all Init.System.IO
+import all Init.System.ST
 
 /-! Reconcile exact grant submissions for one configured scope. Candidate
 selection and authorization are supplied by the caller. Worker dispatch uses
@@ -72,6 +74,77 @@ public structure PlanningPass (OperationId Claimant Descriptor : Type) where
     (denied : Array (Call OperationId Claimant Descriptor)) →
     IO (Array (Call OperationId Claimant Descriptor))
 
+/-- Visit the initial inventory before planning. The flag reports cancellation. -/
+public def recoverPending [DecidableEq OperationId] [DecidableEq Claimant] [DecidableEq Descriptor]
+    (journal : Journal OperationId Claimant Descriptor)
+    (authority : ReservedStore OperationId Claimant Descriptor Decision Read)
+    (authorize : Authorize OperationId Claimant Descriptor)
+    (pending : Array (Call OperationId Claimant Descriptor)) :
+    BaseIO (Bool × Array (Observation OperationId Claimant Descriptor)) := do
+  let mut observations := #[]
+  for call in pending do
+    if ← IO.checkCanceled then return (true, observations.push .interrupted)
+    let receipt ← PreparedGrant.recoverReceipt journal authority call
+    observations := observations.push (.recovered call receipt)
+    if let .lookedUp (.ok none) none := receipt then
+      if ← IO.checkCanceled then return (true, observations.push .interrupted)
+      observations := observations.push (← submit journal authority authorize call)
+  return (false, observations)
+
+private theorem bind_apply (x : BaseIO α) (f : α → BaseIO β) (s : ST.Internal.Void IO.RealWorld) :
+    (x >>= f) s = f (x s).val (x s).state := rfl
+
+private theorem pure_apply (x : α) (s : ST.Internal.Void IO.RealWorld) :
+    (pure x : BaseIO α) s = ⟨x, s⟩ := rfl
+
+/-- Every entry in a completed inventory sweep has an observation of its
+actual recovery, even if a journal or authority call returned an error. -/
+public theorem recoverPending_covers [DecidableEq OperationId] [DecidableEq Claimant] [DecidableEq Descriptor]
+    {journal : Journal OperationId Claimant Descriptor}
+    {authority : ReservedStore OperationId Claimant Descriptor Decision Read}
+    {authorize : Authorize OperationId Claimant Descriptor}
+    {pending : Array (Call OperationId Claimant Descriptor)} {s observations t}
+    (run : recoverPending journal authority authorize pending s = ⟨(false, observations), t⟩) :
+    ∀ call ∈ pending, ∃ receipt a b,
+      PreparedGrant.recoverReceipt journal authority call a = ⟨receipt, b⟩ ∧
+      Observation.recovered call receipt ∈ observations := by
+  unfold recoverPending at run
+  rw [← Array.forIn_toList] at run
+  simp only [← Array.mem_toList_iff (xs := pending)]
+  generalize pending.toList = calls at *
+  generalize (#[] : Array (Observation OperationId Claimant Descriptor)) = log at run
+  let covered := fun c => ∃ r a b, PreparedGrant.recoverReceipt journal authority c a = ⟨r, b⟩ ∧
+    Observation.recovered c r ∈ observations
+  suffices (∀ event ∈ log, event ∈ observations) ∧ ∀ c ∈ calls, covered c from this.2
+  induction calls generalizing s log with
+  | nil =>
+    simp only [List.forIn_nil, bind_apply, pure_apply] at run
+    cases run
+    simp
+  | cons call calls ih =>
+    by_cases stop : (IO.checkCanceled s).val = true
+    · simp [List.forIn_cons, bind_apply, pure_apply, stop] at run
+    simp only [List.forIn_cons, bind_apply, stop, Bool.false_eq_true, ↓reduceIte] at run
+    generalize read : PreparedGrant.recoverReceipt journal authority call (IO.checkCanceled s).state =
+      receipt at run
+    rcases receipt with ⟨receipt, v⟩
+    have finish (next : Array (Observation OperationId Claimant Descriptor))
+        (keep : ∀ event ∈ log.push (.recovered call receipt), event ∈ next)
+        (rest : (∀ event ∈ next, event ∈ observations) ∧ ∀ c ∈ calls, covered c) :
+        (∀ event ∈ log, event ∈ observations) ∧ ∀ c ∈ call :: calls, covered c := by
+      rw [List.forall_mem_cons]
+      exact ⟨fun e h => rest.1 _ (keep _ (Array.mem_push_of_mem _ h)),
+        ⟨_, _, _, read, rest.1 _ (keep _ (by simp))⟩, rest.2⟩
+    -- Only an empty lookup can append another observation before the tail.
+    rcases receipt with _ | _ | _ | _ | ⟨(_ | (_ | _)), (_ | _)⟩
+    all_goals try
+      simp only [pure_apply] at run
+      exact finish _ (fun _ h => h) (ih _ run)
+    by_cases cancel : (IO.checkCanceled v).val = true
+    · simp [bind_apply, pure_apply, cancel] at run
+    simp only [bind_apply, pure_apply, cancel, Bool.false_eq_true, ↓reduceIte] at run
+    exact finish _ (fun _ h => Array.mem_push_of_mem _ h) (ih _ run)
+
 /-- Look up each pending call's exact receipt before considering fresh calls.
 Retry only the original call after a successful lookup found no receipt, and
 only through the supplied authorization. A missing pending inventory prevents
@@ -95,14 +168,9 @@ public def reconcilePass [DecidableEq OperationId] [DecidableEq Claimant] [Decid
     | .ok pending => pure pending
   let blocked := pending.foldl (fun (keys : Std.HashSet (UInt64 × UInt64)) call =>
     keys.insert (generation call)) ∅
-  let mut observations := #[]
-  for call in pending do
-    if ← IO.checkCanceled then return observations.push .interrupted
-    let receipt ← PreparedGrant.recoverReceipt journal authority call
-    observations := observations.push (.recovered call receipt)
-    if let .lookedUp (.ok none) none := receipt then
-      if ← IO.checkCanceled then return observations.push .interrupted
-      observations := observations.push (← submit journal authority authorize call)
+  let (cancelled, recovered) ← recoverPending journal authority authorize pending
+  if cancelled then return recovered
+  let mut observations := recovered
   if ← IO.checkCanceled then return observations.push .interrupted
   let pass ← match ← planning.toBaseIO with
     | .error cause => return observations.push (.candidateReadFailed cause)
