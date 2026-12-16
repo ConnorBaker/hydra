@@ -1943,10 +1943,16 @@ private def managedHttp (tools : ManagedTools) (directory : System.FilePath)
       let start := fun p => eventually (do return (← requestAt p "" none "managed-web").exitCode == 0)
         "cold archive reader did not listen"
       let confirmed := fun p => successfulAt p runPath epoch true
-      let left ← freePort
+      -- The archive has no listener yet when either gateway chooses a port.
+      let coldPort := do
+        for _ in [:16] do
+          let p ← freePort
+          if p != archivePort then return p
+        throw (IO.userError "could not choose a gateway port distinct from the archive")
+      let left ← coldPort
       withProcess (cold left) do
         start left
-        let right ← freePort
+        let right ← coldPort
         withProcess (cold right) do
           start right
           withProcess archive do
