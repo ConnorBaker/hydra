@@ -7,9 +7,17 @@
     "managedWarmGateway": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["hostname", "image", "executable", "curl", "socat", "secret"],
+      "required": ["image", "executable", "curl", "socat", "secret"],
+      "oneOf": [
+        {"required": ["hostname"], "not": {"required": ["hostnames"]}},
+        {"required": ["hostnames"], "not": {"anyOf": [{"required": ["hostname"]}, {"required": ["acknowledgementClaim"]}]}}
+      ],
       "properties": {
         "hostname": {"$ref": "#/definitions/nodeLabel"},
+        "hostnames": {
+          "type": "array", "minItems": 2, "uniqueItems": true,
+          "items": {"$ref": "#/definitions/nodeLabel"}
+        },
         "image": {"type": "string", "pattern": "^\\S+$"},
         "executable": {"$ref": "#/definitions/path"},
         "curl": {"$ref": "#/definitions/path"},

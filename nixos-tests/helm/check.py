@@ -317,6 +317,27 @@ def check(chart, directory, fixture):
     reject(package, {"managedWarmGateway": {k: v for k, v in gateway.items() if k != "secret"}}, "secret")
     reject(package, managed | {"builders": [first | {"name": name}]}, "Duplicate builder name")
 
+    hosts = ["kube2", "kube5", "kube4"]
+    multi = {k: v for k, v in gateway.items() if k != "hostname"} | {"hostnames": hosts}
+    test_web.write_text(json.dumps({"managedWarmGateway": multi}))
+    replicas = render("scheduled", test_web)
+    assert replicas.pop(("Service", name))["spec"] == service
+    for index, hostname in enumerate(hosts):
+        deployment = f"{name}-{index}"
+        assert replicas["Deployment", deployment]["spec"]["strategy"] == {"type": "Recreate"}
+        selected, replica = pod(replicas, deployment, hostname, 1)
+        assert selected == labels | {"hydra.io/gateway": str(index)}
+        rule, = replica.pop("affinity")["podAntiAffinity"]["requiredDuringSchedulingIgnoredDuringExecution"]
+        assert rule == {"labelSelector": {"matchLabels": labels}, "topologyKey": "kubernetes.io/hostname"}
+        assert replica == spec | {"nodeSelector": {"kubernetes.io/hostname": hostname}}
+    assert not replicas
+    for invalid in ([], ["one"], ["one", "one"], ["one", ""], ["one", "Bad label"]):
+        reject(package, {"managedWarmGateway": multi | {"hostnames": invalid}}, "hostnames")
+    for extra in ({"hostname": "other"}, {"acknowledgementClaim": claim}, {"replicas": 2}):
+        reject(package, {"managedWarmGateway": multi | extra}, "managedWarmGateway")
+    reject(package, {"managedWarmGateway": multi, "builders": [first | {"name": name + "-1"}]},
+           "Duplicate builder name")
+
     workers = yaml.safe_load(fleet.read_text())["workers"]
     check_workers(render("workers", fleet, example="workers.yaml"), workers)
     warm, cold = workers

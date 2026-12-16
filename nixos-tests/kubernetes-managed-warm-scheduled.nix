@@ -11,7 +11,9 @@
   separateEvaluator ? false,
   advertised ? false,
   writerLoss ? false,
+  gateways ? false,
 }:
+assert !gateways || (advertised && !writerLoss && !archive);
 assert !archive || (publication && !separateEvaluator);
 assert !writerLoss || advertised;
 assert !advertised || separateEvaluator;
@@ -21,6 +23,12 @@ let
   inherit (pkgs) lib;
   pg = pkgs.postgresql_17;
   gateway = leanRuntime.programs.hydra-web-gateway;
+  replicated = writerLoss || gateways;
+  remoteArchive = archive || gateways;
+  # The gateway still serves the real HTTP response. Trace only synthetic test traffic.
+  trace = pkgs.writeShellScriptBin "trace-gateway" ''
+    exec ${lib.getExe pkgs.socat} -v "$@"
+  '';
   image = pkgs.dockerTools.buildLayeredImage {
     name = "hydra-scheduled-gateway";
     tag = "fixture";
@@ -31,7 +39,8 @@ let
       pkgs.socat
       pkgs.gzip
       pkgs.dockerTools.fakeNss
-    ];
+    ]
+    ++ lib.optional gateways trace;
     config.Env = [ "PATH=/bin" ];
   };
   imageRef = "${image.imageName}:${image.imageTag}";
@@ -48,13 +57,13 @@ let
     servers = [
       "kube2"
     ]
-    ++ lib.optionals writerLoss [
+    ++ lib.optionals replicated [
       "kube3"
       "kube4"
     ];
-    agents = [ "kube1" ] ++ lib.optional writerLoss "kube5";
-    images = [ image ] ++ lib.optionals writerLoss db.images;
-    imageRefs = [ "docker.io/library/${imageRef}" ] ++ lib.optionals writerLoss db.imageRefs;
+    agents = [ "kube1" ] ++ lib.optional replicated "kube5";
+    images = [ image ] ++ lib.optionals replicated db.images;
+    imageRefs = [ "docker.io/library/${imageRef}" ] ++ lib.optionals replicated db.imageRefs;
     imageImportSeconds = 360;
   };
   host = import ./managed-warm-worker/host.nix {
@@ -98,7 +107,12 @@ let
         ${
           if separateEvaluator then
             ''
-              input = builtins.toFile "scheduled-transfer-input" "managed scheduled result\n";
+              input = builtins.toFile "scheduled-transfer-input" ${
+                if gateways then
+                  "(builtins.readFile /var/lib/scheduled/revision)"
+                else
+                  ''"managed scheduled result\n"''
+              };
               args = [ "-ec" "IFS= read -r text < \"$input\"; printf '%s\\n' \"$text\" > \"$out\"" ];
             ''
           else
@@ -109,7 +123,8 @@ let
     }
   '';
   lean = lib.getExe (leanRuntime.interpreterFor [ "nixos-tests/KubernetesManagedWarm.lean" ]);
-  wrapped = program: lib.getExe (pkgs.callPackage program.wrap { });
+  scheduler = pkgs.callPackage leanRuntime.programs.hydra-scheduler-postgres.wrap { };
+  reconciler = pkgs.callPackage leanRuntime.programs.hydra-evaluation-reconciler-postgres.wrap { };
   issuer = pkgs.callPackage leanRuntime.programs.hydra-managed-warm-issuer-postgres.wrap { };
   channel = import ../deploy/delivery-channel/package.nix { inherit pkgs; };
   chart = import ./helm/fixture.nix;
@@ -131,7 +146,9 @@ in
   name =
     "hydra-kubernetes-managed-warm-"
     + (
-      if advertised then
+      if gateways then
+        "gateways"
+      else if advertised then
         "advertised"
       else if separateEvaluator then
         "transfer"
@@ -156,13 +173,13 @@ in
       # Each advertised Start must read current metadata, even after a partial copy.
       nix.settings.narinfo-cache-positive-ttl = lib.mkIf advertised 0;
 
-      networking.firewall.allowedTCPPorts = lib.optional archive 18084;
+      networking.firewall.allowedTCPPorts = lib.optional remoteArchive 18084;
       system.extraDependencies =
         lib.optionals publication [
           issuer
           pkgs.socat
         ]
-        ++ lib.optionals archive [
+        ++ lib.optionals remoteArchive [
           leanRuntime.programs.hydra-publication-archive
           pkgs.haproxy
         ];
@@ -173,13 +190,19 @@ in
         cluster.nodes.kube2
         common
       ];
-      system.extraDependencies = lib.optionals archive [
-        chart
-        pkgs.kubernetes-helm
-        pkgs.haproxy
-        pkgs.socat
-      ];
-      services.postgresql = lib.mkIf (!writerLoss) {
+      system.extraDependencies =
+        lib.optionals remoteArchive [
+          chart
+          pkgs.kubernetes-helm
+          pkgs.haproxy
+          pkgs.socat
+        ]
+        ++ lib.optionals gateways [
+          # Both controllers must still run after receiver garbage collection.
+          scheduler
+          reconciler
+        ];
+      services.postgresql = lib.mkIf (!replicated) {
         enable = true;
         package = pg;
         enableTCPIP = true;
@@ -206,7 +229,7 @@ in
         '';
       };
       networking.firewall.allowedTCPPorts =
-        lib.optional (!writerLoss) 5432
+        lib.optional (!replicated) 5432
         ++ lib.optionals publication [
           18081
           18082
@@ -227,7 +250,7 @@ in
       };
     };
   }
-  // lib.optionalAttrs writerLoss (
+  // lib.optionalAttrs replicated (
     lib.genAttrs db.databaseHosts (name: {
       imports = [ cluster.nodes.${name} ];
       virtualisation.diskSize = lib.mkForce 20480;
@@ -278,8 +301,8 @@ in
         runuser = "${pkgs.util-linux}/bin/runuser";
         ss = "${pkgs.iproute2}/bin/ss";
         worker = lib.getExe detachedWorker;
-        scheduler = wrapped leanRuntime.programs.hydra-scheduler-postgres;
-        reconciler = wrapped leanRuntime.programs.hydra-evaluation-reconciler-postgres;
+        scheduler = lib.getExe scheduler;
+        reconciler = lib.getExe reconciler;
         install = [
           lean
           "-DwarningAsError=true"
@@ -291,20 +314,30 @@ in
         sqlite = lib.getExe pkgs.sqlite;
         curl = lib.getExe pkgs.curl;
         web = {
-          hostname = "kube2";
           image = imageRef;
           executable = lib.getExe gateway;
           curl = lib.getExe pkgs.curl;
-          socat = lib.getExe pkgs.socat;
+          socat = if gateways then "/bin/trace-gateway" else lib.getExe pkgs.socat;
           secret = "scheduled-gateway";
-        };
+        }
+        // (
+          if gateways then
+            {
+              hostnames = [
+                "kube2"
+                "kube5"
+              ];
+            }
+          else
+            { hostname = "kube2"; }
+        );
       }
       // lib.optionalAttrs separateEvaluator {
         inherit cachePort;
         origin = nodes.origin.networking.primaryIPAddress;
         bash = "${pkgs.bash}";
       }
-      // lib.optionalAttrs writerLoss {
+      // lib.optionalAttrs replicated {
         inherit (db) operatorManifest resources;
       }
       // lib.optionalAttrs advertised {
@@ -320,7 +353,7 @@ in
           "${pkgs.nix}/bin/nix-store"
         ];
       }
-      // lib.optionalAttrs archive {
+      // lib.optionalAttrs remoteArchive {
         archive = lib.getExe leanRuntime.programs.hydra-publication-archive;
         haproxy = lib.getExe pkgs.haproxy;
       }
@@ -354,14 +387,19 @@ in
     )
     + lib.optionalString advertised (builtins.readFile ./kubernetes-managed-warm-advertised.py)
     + (
-      if writerLoss then
+      if replicated then
         db.python + builtins.readFile ./kubernetes-managed-warm-advertised-writer-loss.py
       else
         "replication = None\n"
     )
+    + (
+      if gateways then builtins.readFile ./kubernetes-managed-warm-replicas.py else "replicas = None\n"
+    )
     + builtins.readFile ./kubernetes-managed-warm-scheduled.py
     + lib.optionalString publication (builtins.readFile ./kubernetes-managed-warm-publication.py)
+    + lib.optionalString remoteArchive (builtins.readFile ./kubernetes-managed-warm-archive-rpc.py)
     + lib.optionalString archive (builtins.readFile ./kubernetes-managed-warm-archive.py)
+    + lib.optionalString gateways (builtins.readFile ./kubernetes-managed-warm-gateways.py)
     + lib.optionalString separateEvaluator ''
       transfer.absent(kube2, transfer.drv, transfer.input)
       transfer.absent(origin, output)

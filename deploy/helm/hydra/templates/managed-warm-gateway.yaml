@@ -1,22 +1,47 @@
 {{- with .Values.managedWarmGateway }}
+{{- $gateway := . }}
+{{- range $index, $hostname := default (list .hostname) .hostnames }}
+{{- with $gateway }}
+{{- if $index }}
+---
+{{- end }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: hydra-managed-warm-gateway
+  name: hydra-managed-warm-gateway{{ if .hostnames }}-{{ $index }}{{ end }}
   namespace: {{ $.Release.Namespace | quote }}
 spec:
   replicas: 1
+  {{- if .hostnames }}
+  strategy:
+    type: Recreate
+  {{- end }}
   selector:
     matchLabels:
       app: hydra-managed-warm-gateway
+      {{- if .hostnames }}
+      hydra.io/gateway: {{ $index | quote }}
+      {{- end }}
   template:
     metadata:
       labels:
         app: hydra-managed-warm-gateway
+        {{- if .hostnames }}
+        hydra.io/gateway: {{ $index | quote }}
+        {{- end }}
     spec:
       automountServiceAccountToken: false
       nodeSelector:
-        kubernetes.io/hostname: {{ .hostname | quote }}
+        kubernetes.io/hostname: {{ $hostname | quote }}
+      {{- if .hostnames }}
+      affinity:
+        podAntiAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - labelSelector:
+                matchLabels:
+                  app: hydra-managed-warm-gateway
+              topologyKey: kubernetes.io/hostname
+      {{- end }}
       containers:
         - name: gateway
           image: {{ .image | quote }}
@@ -74,6 +99,8 @@ spec:
             claimName: {{ . | quote }}
             readOnly: true
         {{- end }}
+{{- end }}
+{{- end }}
 ---
 apiVersion: v1
 kind: Service
