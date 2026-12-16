@@ -91,7 +91,15 @@ pkgs.testers.runNixOSTest (
       ${builtins.readFile ./wait_for_frontend.py}
       gated_iets = ${builtins.toJSON (if openEvaluation then toString gatedIets else "")}
       ${builtins.readFile ./prepare.py}
-      ${builtins.readFile (if openEvaluation then ./open_evaluation.py else ./browser.py)}
+      ${
+        if openEvaluation then
+          ''
+            gate_sleep = "${pkgs.coreutils}/bin/sleep"
+            ${builtins.readFile ./open_evaluation.py}
+          ''
+        else
+          builtins.readFile ./browser.py
+      }
     '';
   }
 )
