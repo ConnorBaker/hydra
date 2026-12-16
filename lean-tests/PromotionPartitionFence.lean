@@ -14,6 +14,17 @@ private inductive Call
   | close | exclude | replay | activate | install
   deriving DecidableEq, Repr
 
+private def claims : IO Unit := do
+  let initial : Hydra.Fencing.State Bool := ⟨0, false⟩
+  require (SharedWriter.Claim.consume initial 0).isNone "unclaimed preparation authorized dispatch"
+  let some first := SharedWriter.Claim.take initial | throw (IO.userError "initial claim failed")
+  let some retry := SharedWriter.Claim.take first | throw (IO.userError "takeover failed")
+  require (SharedWriter.Claim.consume retry first.epoch).isNone "stale generation authorized dispatch"
+  let some sent := SharedWriter.Claim.consume retry retry.epoch
+    | throw (IO.userError "current generation refused")
+  require (SharedWriter.Claim.take sent).isNone "consumed claim transferred"
+  require (SharedWriter.Claim.consume sent retry.epoch).isNone "consumed claim dispatched twice"
+
 private def shared : IO Unit := do
   let sibling := { request with scope := "sibling" }
   let plan : SharedWriter.Plan :=
@@ -57,6 +68,7 @@ private def shared : IO Unit := do
   require ((← calls.get) = [plan]) "physical activation did not receive the retained pair"
 
 def main : IO Unit := do
+  claims
   shared
   let before : Acknowledgements := ⟨request.scope, request.expected, request.watermark, none⟩
   let (allowed, authorized) := before.authorize request.scope request.expected (position 12)

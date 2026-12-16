@@ -212,6 +212,14 @@ For each route, assume its fence denotes closure at the expected epoch and prote
 Induct over proposed changes. Compare the observed plan with the retained one and match each request to its unique preparation. Use the closed cut and applied prefix for that preparation. Follow the route from read authorization through closure, then use its verified activation to construct publication. Exclusion and prefix preservation hold on every continuation from closure.
 :::
 
+:::theorem "shared-writer-command-claim" (parent := "authority-promotion") (uses := "destination-publication-authority") (lean := "Hydra.Completion.Promotion.SharedWriter.Claim.takeover, Hydra.Completion.Promotion.SharedWriter.Claim.consumed")
+Use one supervisor cell for the exact protected preparation. Each successful takeover gives its new generation permission to consume the claim and permanently fences every earlier generation. Once consumed, the cell admits neither another takeover nor a second consumption. A sender must commit consumption for its own generation before sending one command.
+:::
+
+:::proof "shared-writer-command-claim"
+Takeover installs a greater generation. Consumption publishes a permanent flag under the current positive generation. Both transitions preserve or advance the generation. Induct over later steps to exclude every transition after consumption.
+:::
+
 :::theorem "shared-writer-confirmation" (parent := "authority-promotion") (uses := "shared-writer-activation") (lean := "Hydra.Completion.Promotion.SharedWriter.confirm_iff")
 When the supervisor loses the result of promotion, recover each pending route from its retained standby preparation. Confirmation returns a verified promotion exactly when the reservation matches, the observed incarnation matches the nonempty pin, and the verified promotion contains that preparation and the supplied writer observation. Its applied position therefore covers the retained replay position and final fence. This check needs no second promotion.
 :::
@@ -220,10 +228,10 @@ When the supervisor loses the result of promotion, recover each pending route fr
 Check request, standby role and incarnation. Revalidate the receipt assembled from the retained fence and replay evidence and the new observation. Successful verification preserves each field, and revalidating a verified receipt returns the same promotion.
 :::
 
-:::theorem "shared-writer-deployment-refinement" (parent := "deployment-refinement") (uses := "shared-writer-promotion-cut, shared-writer-activation, shared-writer-confirmation") (tags := "open-obligation")
+:::theorem "shared-writer-deployment-refinement" (parent := "deployment-refinement") (uses := "shared-writer-promotion-cut, shared-writer-activation, shared-writer-command-claim, shared-writer-confirmation") (tags := "open-obligation")
 *Open obligation.* Bind the retained inventory to one physical promotion and candidate. Freeze membership through activation, exclude old commits and new reply authorizations throughout, and verify coverage against that successor. Independent routes can publish separately after the switch. Protect cross-scope observations at their own scope.
 
-The supervisor must bind names to the exact physical incarnations, mediate all membership edits through activation, serialize retries and deduplicate the physical effect across crashes. Protect the preparation and exclusive command claim before issuing promotion. Authenticate the pinned process and its applied history through confirmation. Two promoted siblings can share a cluster identifier and direct parent timeline. If the supervisor loses the command outcome and cannot verify the writer, keep the route pending. Verify that each route uses confirmation from that same switch. The {ref "partition-fence-fixture"}[two-database test] checks a static inventory on one pair. With an extensible gate, the manager can admit a new scope on a live writer after closing the first scope. The gate manager must also participate in the membership freeze.
+The supervisor must bind names to the exact physical incarnations, mediate all membership edits through activation, serialize retries and deduplicate the physical effect across crashes. Retain the preparation and command cell across restarts without rollback. Every sender must consume its own generation through the same supervisor. A lost sender can leave the cell consumed before sending. Standby status alone cannot establish that no delayed sender or command remains. Authenticate the pinned process and its applied history through confirmation. Two promoted siblings can share a cluster identifier and direct parent timeline. If the supervisor loses the command outcome and cannot verify the writer, keep the route pending. Verify that each route uses confirmation from that same switch. The {ref "partition-fence-fixture"}[two-database test] checks a static inventory on one pair. With an extensible gate, the manager can admit a new scope on a live writer after closing the first scope. The gate manager must also participate in the membership freeze.
 :::
 
 :::theorem "partition-promotion-cut" (parent := "authority-promotion") (uses := "fenced-route-refinement") (lean := "Hydra.Completion.Promotion.PartitionFence.Acknowledgements.close_freezes, Hydra.Completion.Promotion.PartitionFence.Acknowledgements.cut_covers_authorized, Hydra.Completion.Promotion.PartitionFence.Sources.fence, Hydra.Completion.Promotion.PartitionFence.missing_exclusion, Hydra.Completion.Promotion.PartitionFence.verified_promotion_covers_authorized")

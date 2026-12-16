@@ -197,6 +197,7 @@ def main (args : List String) : IO Unit := do
       #[script, common, "callback", fixturePath, action, (toJson exact).compress] ++ extra }
     if action = "prepare-interrupt" ∧ output.exitCode = 71 then return "interrupted"
     if action = "issue-interrupt" ∧ output.exitCode = 72 then return "interrupted"
+    if action = "claim-interrupt" ∧ output.exitCode = 73 then return "interrupted"
     require (output.exitCode = 0) s!"{action}: {output.stderr}"
     return output.stdout.trimAscii.toString
   let sources : Sources :=
@@ -216,10 +217,11 @@ def main (args : List String) : IO Unit := do
         return some ⟨exact, .standby, ⟨spec.lineage, offset⟩⟩
       activate := fun ready => do
         let args := #[toString ready.replayed.applied.offset]
-        if phase = "prepare-interrupt" ∨ phase = "issue-interrupt" then
+        if ["prepare-interrupt", "claim-interrupt", "issue-interrupt"].contains phase then
           require ((← callback phase ready.request args) = "interrupted") "expected supervisor exit"
           return none
-        let output ← callback "activate" ready.request args
+        let action := if phase = "unconfirmed" then "confirm" else "activate"
+        let output ← callback action ready.request args
         if output = "unknown" then return none
         let .ok (e : Confirmation) := Json.parse output >>= fromJson?
           | throw (IO.userError "invalid supervisor confirmation")
@@ -250,7 +252,7 @@ def main (args : List String) : IO Unit := do
     require ((← run store.routes backend request) = .refused .replay)
       "WAL was accepted without applied coverage on the expected lineage"
     expectPending
-  | "prepare-interrupt" | "unconfirmed" | "issue-interrupt" =>
+  | "prepare-interrupt" | "unconfirmed" | "claim-interrupt" | "issue-interrupt" =>
     require ((← run store.routes backend request) = .refused .activation)
       "an unconfirmed switch reached publication"
     expectPending

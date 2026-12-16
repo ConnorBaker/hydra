@@ -212,16 +212,34 @@ def prepare(spec, key, required):
         db.execute("UPDATE control SET prepared = ?", (request_key(record),))
 
 
-def issue(spec, key, required):
-    # Claim before calling PostgreSQL. An interruption after this commit
-    # can leave an unknown outcome. Recovery never resubmits the command.
+def advance(spec, key, required, generation=None):
+    # A new claim advances the generation. Only its current holder can
+    # consume it. Both decisions use the same durable supervisor lock.
     with closing(database(spec, "supervisor")) as db, db:
         _, target, _, saved, prepared, issued, confirmed = locked_switch(db, spec, key)
         if target != spec["target"] or issued or prepared is None or required != prepared["required"]:
-            return False
+            return None
+        current, = db.execute("SELECT generation FROM control").fetchone()
+        if generation is not None and (generation == 0 or generation != current):
+            return None
         assert confirmed is None and incarnation(spec, pg.NEW) == target
         assert candidate_replay(spec) >= required and observe(spec, pg.NEW) == saved
+        if generation is None:
+            db.execute("UPDATE control SET generation = generation + 1")
+            return current + 1
         db.execute("UPDATE control SET issued = 1")
+        return generation
+
+
+def issue(spec, key, required, generation, *, check_consumed=False):
+    if not generation or advance(spec, key, required, generation) is None:
+        return False
+    # Consumption commits before the command. Even a live standby cannot
+    # justify another dispatch from here onward.
+    if check_consumed:
+        assert pg.query(spec, pg.NEW, "SELECT pg_is_in_recovery()") == "t"
+        assert advance(spec, key, required) is None
+        assert advance(spec, key, required, generation) is None
     assert pg.query(spec, pg.NEW, "SELECT pg_promote(true, 10)") == "t"
     return True
 
@@ -286,16 +304,28 @@ def callback(path, action, request, *extra):
     if action == "prepare-interrupt":
         prepare(spec, key, int(extra[0]))
         os._exit(71)
-    if action == "issue-interrupt":
-        assert issue(spec, key, int(extra[0]))
-        os._exit(72)
-    if action == "activate":
+    if action == "claim-wait":
+        required = int(extra[0])
+        generation = advance(spec, key, required)
+        print(generation, flush=True)
+        assert input() == "resume"
+        return "sent" if issue(spec, key, required, generation) else "stale"
+    if action == "confirm":
+        return confirm(spec, key, int(extra[0]), pg.NEW)
+    if action in ("activate", "claim-interrupt", "issue-interrupt"):
         required = int(extra[0])
         with closing(database(spec, "supervisor")) as db, db:
             prepared = locked_switch(db, spec, key)[4]
         if prepared is None:
             prepare(spec, key, required)
-            assert issue(spec, key, required)
+        generation = advance(spec, key, required)
+        if generation is not None:
+            if action == "claim-interrupt":
+                os._exit(73)
+            interrupted = action == "issue-interrupt"
+            sent = issue(spec, key, required, generation, check_consumed=interrupted)
+            if sent and interrupted:
+                os._exit(72)
         return confirm(spec, key, required, pg.NEW)
     raise ValueError(f"unsupported callback {action}")
 
@@ -344,6 +374,7 @@ def run(common, lean, driver, pg_bin, sqlite, work):
                 CREATE TABLE control (enabled INTEGER NOT NULL, held_by TEXT, pid INTEGER NOT NULL,
                      system_id TEXT NOT NULL, excluded INTEGER NOT NULL, activations INTEGER NOT NULL,
                      binding TEXT NOT NULL, target TEXT NOT NULL, prepared TEXT,
+                     generation INTEGER NOT NULL DEFAULT 0,
                      issued INTEGER NOT NULL DEFAULT 0, confirmed TEXT) STRICT
             """)
             database_.execute("""
@@ -460,12 +491,29 @@ def run(common, lean, driver, pg_bin, sqlite, work):
             prepared, issued, count = db.execute("SELECT prepared, issued, activations FROM control").fetchone()
         required = json.loads(prepared)["required"]
         assert required >= pg.lsn(cutoff) and (issued, count) == (0, 0)
-        assert not issue({**spec, "target": other_target}, key, required)
+        assert advance({**spec, "target": other_target}, key, required) is None
+        assert not issue(spec, key, required, 0)
         assert pg.query(spec, pg.NEW, "SELECT pg_is_in_recovery()") == "t"
         print("interrupted preparation survived restart without issuing promotion", flush=True)
+        # Keep one dispatcher alive across a takeover. Its stale attempt
+        # must fail while the replacement is still unconsumed.
+        with subprocess.Popen(
+            [sys.executable, str(Path(__file__).resolve()), common, "callback", str(spec_path),
+             "claim-wait", key, str(required)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
+        ) as delayed:
+            assert delayed.stdout.readline().strip() == "1"
+            drive("claim-interrupt")
+            reply, _ = delayed.communicate("resume\n", timeout=10)
+            assert delayed.returncode == 0 and reply.strip() == "stale"
+        with closing(database(spec, "supervisor")) as db:
+            assert db.execute("SELECT generation, issued FROM control").fetchone() == (2, 0)
+        assert not issue({**spec, "target": other_target}, key, required, 2)
+        assert pg.query(spec, pg.NEW, "SELECT pg_is_in_recovery()") == "t"
+        print("stale dispatcher refused before send, interrupted claim available for takeover", flush=True)
         drive("issue-interrupt")
         assert successor(spec, pg.NEW) >= required
-        assert not issue(spec, key, required)
+        assert not issue(spec, key, required, 3)
+        assert advance(spec, key, required) is None
         assert pg.query(spec, "cross", "SELECT pg_promote(true, 10)") == "t"
         assert successor(spec, "cross") >= required
         assert observe(spec, "cross") == observe(spec, pg.NEW)
@@ -473,8 +521,8 @@ def run(common, lean, driver, pg_bin, sqlite, work):
         assert confirm(spec, key, required, "cross") == "unknown"
         assert confirm(spec, key, required - 1, pg.NEW) == "unknown"
         with closing(database(spec, "supervisor")) as db:
-            assert db.execute("SELECT prepared, issued, confirmed, activations FROM control").fetchone() == (
-                prepared, 1, None, 0)
+            assert db.execute("SELECT prepared, generation, issued, confirmed, activations FROM control").fetchone() == (
+                prepared, 3, 1, None, 0)
         print("active writer survived callback exit, crossed direct successor refused", flush=True)
         crossed = work / "different-incarnation.json"
         crossed.write_text(json.dumps({**spec, "target": incarnation(spec, "cross")}))
