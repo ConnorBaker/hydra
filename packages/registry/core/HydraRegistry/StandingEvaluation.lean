@@ -15,6 +15,43 @@ open Hydra.Evaluator.Journal (Attempt)
 
 variable {Request TriggerId Id InputKey Provenance Specification : Type}
 
+/-- Compare the completed scan with a separately supplied inventory at its
+recorded binding. Require one row per selected name, in any scan order.
+The caller supplies the evidence that both observations are authoritative. -/
+public def matchesInventory {Binding Name Job : Type}
+    [DecidableEq Binding] [DecidableEq Name] [DecidableEq Job]
+    (expected actual : Binding) (selected : List Name) (offered observed : List (Name × Job)) :
+    Bool :=
+  decide (actual = expected ∧ selected.Nodup ∧ (observed.map Prod.fst).Perm selected ∧
+    observed.Perm offered)
+
+/-- An accepted comparison preserves complete jobs, including their names.
+Both inputs represent every selected name once, independent of row order. -/
+public theorem matchesInventory_iff {Binding Name Job : Type}
+    [DecidableEq Binding] [DecidableEq Name] [DecidableEq Job]
+    (expected actual : Binding) (selected : List Name) (offered observed : List (Name × Job)) :
+    matchesInventory expected actual selected offered observed = true ↔
+      actual = expected ∧ selected.Nodup ∧ (offered.map Prod.fst).Nodup ∧
+      (observed.map Prod.fst).Nodup ∧
+      (∀ name, name ∈ selected ↔ name ∈ offered.map Prod.fst) ∧
+      (∀ name job, (name, job) ∈ observed ↔ (name, job) ∈ offered) := by
+  rw [matchesInventory, decide_eq_true_eq]
+  constructor
+  · rintro ⟨bound, unique, names, rows⟩
+    have scan := names.symm.nodup unique
+    have offeredNames := rows.map Prod.fst
+    exact ⟨bound, unique, offeredNames.nodup scan, scan,
+      fun _ => (names.symm.trans offeredNames).mem_iff, fun _ _ => rows.mem_iff⟩
+  · rintro ⟨bound, unique, inventory, scan, names, jobs⟩
+    have distinct (rows : List (Name × Job)) (h : (rows.map Prod.fst).Nodup) :
+        rows.Nodup := by
+      rw [List.Nodup, List.pairwise_map] at h
+      exact h.imp fun different same => different (congrArg Prod.fst same)
+    have rows := (List.perm_ext_iff_of_nodup (distinct _ scan) (distinct _ inventory)).mpr
+      (fun (name, job) => jobs name job)
+    exact ⟨bound, unique, (rows.map Prod.fst).trans
+      ((List.perm_ext_iff_of_nodup unique inventory).mpr names).symm, rows⟩
+
 /-- A finite committed view of a configured scope. The qualified sources
 retain the correlation between occurrence and effective inputs. -/
 public structure Snapshot (Request Id InputKey : Type) where
