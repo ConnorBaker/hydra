@@ -317,10 +317,12 @@ private def checkDerivationJson (discoveryPath derivationsPath system dependency
   checkSelectedBuildReport document job
 
 private def checkGeneratedPublication (nix : String) (origin receiving : Client)
-    (transcript partialReport : Hydra.Store.Realization.ChainObservation)
+    (result : Hydra.Store.Realization.GeneratedResult)
+    (partialReport swapped : Hydra.Store.Realization.ChainObservation)
     (root generated artifact dev reference : String)
     (runNix : Array String → IO String) : IO Unit := do
   let storeDir : System.FilePath := "/nix/store"
+  let transcript := result.chain
   let metadata ← runNix #["path-info", "--recursive", "--json", "--json-format", "2", "--",
     generated, artifact, dev]
   let table ← IO.ofExcept <|
@@ -346,6 +348,26 @@ private def checkGeneratedPublication (nix : String) (origin receiving : Client)
       selected.result.output ⟨"out", by simp [request]⟩ == outputArtifact &&
       selected.result.output ⟨"dev", by simp [request]⟩ == devArtifact do
     throw (IO.userError "expected the terminal generated build and exact output NAR identity")
+  let rows ← Hydra.Store.PublicationRefinement.auditGenerated nix result selected
+  let some crossed := Hydra.Store.PublicationRefinement.select request swapped source
+    | throw (IO.userError "expected the swapped report to resolve at the same origin")
+  let named := rows.filter (fun row => row matches .named ..)
+  let opaquePaths := rows.filter (fun row => row matches .opaquePath ..)
+  let check := selected.checkTrace root "out" result.requested
+  unless named.length == 3 && opaquePaths.length == 3 && check rows.reverse &&
+      !check named && !check opaquePaths && !check (rows ++ rows) &&
+      !selected.checkTrace root "dev" result.requested rows &&
+      !selected.checkTrace root "out" ["out"] rows &&
+      !crossed.checkTrace root "out" result.requested rows do
+    throw (IO.userError "build trace failed to distinguish the complete named demand")
+  for i in [:rows.length] do
+    if check (rows.eraseIdx i) then
+      throw (IO.userError "accepted a missing build-trace row")
+  let smaller := { request with names := {"out"} }
+  let some subset := Hydra.Store.PublicationRefinement.select smaller transcript source
+    | throw (IO.userError "missing valid out projection")
+  if subset.checkTrace root "out" result.requested rows then
+    throw (IO.userError "a projection stood in for the submitted demand")
   let missingOutput := { request with names := insert "debug" request.names }
   unless (Hydra.Store.PublicationRefinement.select missingOutput transcript source).isNone do
     throw (IO.userError "a different or missing terminal output supplied the joint selection")
@@ -472,7 +494,7 @@ private def realizeGenerated (client : Client) (nix : String) (directory : Syste
   for path in [System.FilePath.mk dev, destinationRoot / "nix" / "store" / devName] do
     unless (← IO.FS.readFile path) == "dev from generation\n" do
       throw (IO.userError s!"unexpected contents for {path}")
-  checkGeneratedPublication nix client destination observed partialReport producer generatedPath
+  checkGeneratedPublication nix client destination result partialReport swapped producer generatedPath
     artifact dev reference runNix
   return chainBundle
 

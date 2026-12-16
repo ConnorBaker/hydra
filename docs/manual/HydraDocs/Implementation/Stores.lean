@@ -190,8 +190,22 @@ In `nixos-tests/IetsReports.lean`, `producer^out^out,dev` returns two floating o
 This fixture checks one invocation. Nix may reuse existing outputs. Production workers do not invoke this generated step.
 :::
 
-:::theorem "nix-realization-refinement" (parent := "nix-realization-backend") (uses := "nix-generated-invocation, nix-generated-build-identity, realization-witness, nix-realization-acceptance, nix-coordinated-demand, nix-exact-publication-selection") (tags := "open-obligation")
-*Open obligation.* Establish provenance and admissibility of each build bundle. Justify the generated derivation lookup against the provider. Establish agreement across calls for one demand where paths remain unknown, or check them together and reject conflicts. The {bpref "nix-exact-publication-selection"}[selector] checks the chain and uses one terminal report for all requested outputs.
+:::theorem "nix-generated-trace" (parent := "nix-realization-backend") (uses := "nix-generated-invocation, nix-exact-publication-selection, nix-realization-acceptance") (lean := "Hydra.Store.PublicationRefinement.TraceRow, Hydra.Store.PublicationRefinement.readTrace, Hydra.Store.PublicationRefinement.Selected.traceRows, Hydra.Store.PublicationRefinement.Selected.checkTrace, Hydra.Store.PublicationRefinement.traceCommand, Hydra.Store.PublicationRefinement.auditGenerated, Hydra.Store.PublicationRefinement.auditGenerated_calls, Hydra.Store.PublicationRefinement.auditGenerated_bindings, Hydra.Store.PublicationRefinement.auditGenerated_accepted_iff")
+For a successful one-step generated invocation, compare the caller’s independent request and exact origin selection with a separate build-trace query at the target. Success identifies the original root, generated step and entire set of terminal names. The decoded response matches one producer binding, every selected terminal binding and the distinct opaque paths, up to order. Each named path resolves to its exact artifact in the supplied origin table.
+
+Take a realization record agreeing with the origin identities on just those named rows. Require the provider’s classifier to identify the generated artifact as the terminal derivation. The joint answer belongs to the results of this record alone iff the record passes the policy for the input and root. Other outputs and generated classifications may differ.
+:::
+
+:::proof "nix-generated-trace"
+Retain the ordered output names passed to the nested command. Query both installables together with `nix store build-trace info`, requesting offline operation with zero local jobs, no builders and substitution disabled. Check the decoded rows as a permutation. Use the producer lookup to recover the intermediate identity, then use the exact selection to resolve each terminal path. Apply the single-record acceptance criterion.
+
+In `IetsReports.lean`, both floating paths pass the original and swapped selections at the same origin. The trace accepts only the original mapping. Missing, repeated and opaque-only rows fail. Selecting just `out` still succeeds as a projection, but cannot represent the submitted `out,dev` demand.
+
+This optional check requires the trace keys to name the producer and generated derivation directly. Nix can instead report a resolved key after building dependencies. Such keys fail this check. A store can retain matching traces after collection or import them from a different builder. A later trace establishes neither the source of an earlier command nor current availability. Even identical path reports from rebuilt input-addressed outputs can describe different bytes.
+:::
+
+:::theorem "nix-realization-refinement" (parent := "nix-realization-backend") (uses := "nix-generated-trace, nix-generated-build-identity, realization-witness, nix-realization-acceptance, nix-coordinated-demand, nix-exact-publication-selection") (tags := "open-obligation")
+*Open obligation.* Establish provenance and admissibility of each build bundle. For the {bpref "nix-generated-trace"}[audited step], justify the provider’s classification of the generated NAR and agreement on the named trace rows at one origin observation. More general chains and resolved keys still require a provider interpretation. Establish agreement across calls for one demand where paths remain unknown, or check them together and reject conflicts. The {bpref "nix-exact-publication-selection"}[selector] checks the chain and uses one terminal report for all requested outputs.
 
 Pair returned actions with their actual submissions. Justify the demanded origin and target throughout staging, query and build. Show that callers combining separate outputs actually apply the {bpref "nix-coordinated-demand"}[joint comparison] or provide equivalent evidence. Bind the complete demand and its terminal report to the same authorized input and store history.
 :::

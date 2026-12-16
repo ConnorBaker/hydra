@@ -3,6 +3,9 @@ module
 public import HydraStore.RealizationObservations
 public import HydraStoreApi.Capabilities
 public import HydraStore.PublicationEvidence
+import HydraNix.Nix.Path
+import Lean.Data.Json.Parser
+import Lean.Data.Json.FromToJson.Basic
 
 /-! Interpret a checked Nix transcript using one origin table of exact NAR
 identities. A single terminal bundle supplies the selected outputs. A receiving
@@ -76,5 +79,81 @@ public def checkDestination {request : Request String String}
     receiving.selector == selector &&
     decide (receiving.roots.toList.toFinset = selected.result.roots) &&
     agreesOnRows origin.table receiving.table
+
+/-- The address observations in stock Nix build-trace information.
+A named record and a bare output path carry different evidence. -/
+public inductive TraceRow where
+  /-- A derivation key and output name resolve to a reported path. -/
+  | named (derivation name path : String)
+  /-- A path enumerated independently of any name binding. -/
+  | opaquePath (path : String)
+  deriving DecidableEq
+
+private def expand (dir : System.FilePath) (base : String) : Except String String := do
+  let path := (dir / base).toString
+  unless Nix.pathName? dir path == some base do throw "expected a build-trace store basename"
+  return path
+
+/-- Decode named bindings and opaque paths. Signatures, if present,
+do not establish trust here. -/
+public def readTrace (dir : System.FilePath) (text : String) : Except String (List TraceRow) := do
+  let rows ← (← Lean.Json.parse text).getArr?
+  rows.toList.mapM fun row => do
+    match row.getObjVal? "opaquePath", row.getObjVal? "key", row.getObjVal? "value" with
+    | .ok path, .error _, .error _ => return .opaquePath (← path.getStr?)
+    | .error _, .ok key, .ok value =>
+      let drv ← expand dir (← key.getObjValAs? String "drvPath")
+      let path ← expand dir (← value.getObjValAs? String "outPath")
+      return .named drv (← key.getObjValAs? String "outputName") path
+    | _, _, _ => throw "expected a named build trace or an opaque path"
+
+variable {request : Request String String} {transcript : Realization.ChainObservation}
+  {origin : Receipt}
+
+/-- Keep one mapping per name even when paths coincide. Nix enumerates
+the opaque output paths as a set. -/
+public def Selected.traceRows (selected : Selected request transcript origin)
+    (producer : String) (names : List String) (same : names.toFinset = request.names) :
+    List TraceRow :=
+  let child := selected.result.terminal
+  let paths := names.attach.map fun n =>
+    (n.val, (selected.result.output ⟨n.val, same ▸ List.mem_toFinset.mpr n.property⟩).path)
+  .named request.root producer child ::
+    (paths.map fun p => .named child p.1 p.2) ++
+    (child :: paths.map Prod.snd).eraseDups.map TraceRow.opaquePath
+
+/-- Compare the independent demand and selected artifacts to the
+provider's mappings. Refuse a different resolved derivation key. -/
+public def Selected.checkTrace (selected : Selected request transcript origin)
+    (root producer : String) (names : List String) (rows : List TraceRow) : Bool :=
+  if same : names.toFinset = request.names then
+    decide (request.root = root ∧ request.chain = [producer] ∧
+      rows.Perm (selected.traceRows producer names same))
+  else false
+
+/-- Ask for the producer and the nested demand in one offline query. -/
+public def traceCommand (nix : System.FilePath) (target : Nix.Client)
+    (root name : String) (names : List String) : IO.Process.SpawnArgs :=
+  let producer := s!"{root}^{name}"
+  let outputs := String.intercalate "," names
+  { cmd := nix.toString
+    args := #["--store", target.store, "--extra-experimental-features", "nix-command",
+      "--offline", "--max-jobs", "0", "--option", "builders", "", "--option", "substitute", "false",
+      "store", "build-trace", "info", "--json", "--", producer, s!"{producer}^{outputs}"] }
+
+/-- Revisit both submitted installables together. Request builds and
+substitution be disabled. Only the target's trace at query time is observed.
+It may outlive the outputs and cannot identify a past command. -/
+public def auditGenerated (nix : System.FilePath) (result : Realization.GeneratedResult)
+    (selected : Selected request result.chain origin) : IO (List TraceRow) := do
+  let root := result.producer.derivationPath
+  let name := result.report.outputName
+  let reply ← IO.Process.output (traceCommand nix result.producer.client root name result.requested)
+  unless reply.exitCode == 0 do
+    throw (IO.userError s!"Nix build-trace query exited with code {reply.exitCode}\n{reply.stderr}")
+  let rows ← IO.ofExcept (readTrace result.producer.storeDir reply.stdout)
+  unless selected.checkTrace root name result.requested rows do
+    throw (IO.userError "build trace differs from the generated selection")
+  return rows
 
 end Hydra.Store.PublicationRefinement
