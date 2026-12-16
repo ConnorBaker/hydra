@@ -33,8 +33,8 @@ private def view (root : System.FilePath) (invocation unit : String) : IO Unit :
   IO.FS.writeFile (root / "systemctl-fixture.view")
     s!"InvocationID={invocation}\nControlGroup=/system.slice/{unit}\n"
 
-private def checkMemoryForecast (meter : Hydra.Scheduler.HeldLoad.Meter)
-    (sample : Baseline.Pair) (bytes : Nat) : IO Unit := do
+private def checkForecast (meter : Hydra.Scheduler.HeldLoad.Meter)
+    (sample : Baseline.Pair) (bytes : Nat) (cpu : Option Nat := none) : IO Unit := do
   let pair : Baseline.Pair ← IO.ofExcept (fromJson? (SystemdBaseline.encode sample))
   let cut := pair.lastAtMs
   let policy : Baseline.Policy := ⟨meter, pair.last.clockUsec - pair.first.clockUsec, 100⟩
@@ -50,10 +50,66 @@ private def checkMemoryForecast (meter : Hydra.Scheduler.HeldLoad.Meter)
         profile.citation, profile.execution, .postSpawn, 0⟩⟩]⟩
   let result ← IO.ofExcept (Hydra.Scheduler.HeldLoad.project config
     #[⟨meter, pair.first, pair.last⟩] #[⟨profile, .postSpawn, 0, .sampleLimit⟩] cut)
+  if let some rate := cpu then
+    let #[load, memory] := result.report.resources | throw (IO.userError "expected two resources")
+    expect (load.name == Hydra.Scheduler.PhaseTelemetry.name meter.worker .cpuMilli 0 &&
+      load.held == rate && memory.held == bytes && result.report.offers.map (·.charges) == #[#[10, 7]])
+      "lost measured CPU load or gauge"
+    return
   let #[only] := result.report.resources | throw (IO.userError "expected only charged memory")
   expect (only.name == Hydra.Scheduler.PhaseTelemetry.name meter.worker .memoryBytes 0 &&
       only.held == bytes && result.report.offers.map (·.charges) == #[#[7]])
     "memory-only projection lost the endpoint gauge or invented CPU load"
+
+private def checkPin (manager root stat : System.FilePath) : IO Unit := do
+  let unit := "owner.service"
+  let invocation := "33333333333333333333333333333333"
+  let mount := root / "cgroup"
+  let path := mount / "system.slice" / unit
+  let old := mount / "saved"
+  IO.FS.writeFile (root / "systemctl-fixture.unit") (unit ++ "\n")
+  view root invocation unit
+  let seed := fun (n : Nat) => do
+    IO.FS.createDirAll path
+    IO.FS.writeFile (path / "cpu.stat") s!"usage_usec {n}\n"
+    IO.FS.writeFile (path / "memory.current") "42\n"
+  let .ok id ← (IO.FS.readFile "/proc/sys/kernel/random/boot_id").toBaseIO
+    | return ← IO.eprintln "Cgroup pin fixture unavailable without the Linux boot ID"
+  let boot := id.trimAscii.toString
+  let pin : IO SystemdBaseline.Pin := do
+    let result ← IO.Process.output {cmd := stat.toString, args := #["-L", "-c", "%d:%i", "--", path.toString]}
+    expect (result.exitCode == 0) "independent epoch unavailable"
+    let identity := s!"system.slice/{unit}/@{boot}:{result.stdout.trimAscii}"
+    return ⟨stat, ⟨"primary", ⟨"linux-cgroup-v2", identity, .resourceGroup, some .charged⟩,
+      invocation, boot⟩⟩
+  let sample := fun (p : SystemdBaseline.Pin) wait => p.collect manager mount unit "primary" wait true
+  let replace := do
+    IO.FS.rename path old
+    seed 165
+  seed 70
+  let original ← pin
+  checkForecast original.expected (← sample original (pure ())) 42 (some 0)
+  IO.FS.removeFile (path / "cpu.stat")
+  checkForecast original.expected (← sample original (seed 70)) 42
+  expect (!(← (sample original replace).toBaseIO).isOk) "pinned pair spanned replacement"
+  expect (!(← (sample original (pure ())).toBaseIO).isOk) "old pin accepted replacement"
+  let fresh ← pin
+  let second ← sample fresh (pure ())
+  checkForecast fresh.expected second 42 (some 0)
+  let mismatch := fun (pair : Baseline.Pair) =>
+    (Baseline.bindAt pair.lastAtMs ⟨original.expected, 10000000, 100⟩ pair).isNone
+  expect (mismatch second) "old policy accepted a different cgroup"
+  expect (!(← (sample {fresh with stat := root / "missing"} (pure ())).toBaseIO).isOk)
+    "epoch failure silently downgraded"
+  IO.FS.rename path (mount / "replacement")
+  IO.FS.rename old path
+  let some weak ← attach manager mount unit (some invocation)
+    | throw (IO.userError "legacy attachment failed")
+  let mixed ← SystemdBaseline.collect weak "primary" (pure boot) replace
+  expect (mixed.first.cpuUsec == some 70 && mixed.last.cpuUsec == some 165 && mismatch mixed)
+    "legacy interval or pinned policy changed"
+  let elapsed := mixed.last.clockUsec - mixed.first.clockUsec
+  checkForecast ⟨"primary", weak.scope, invocation, boot⟩ mixed 42 (some ((95000 + elapsed - 1) / elapsed))
 
 private def checkAttachment (manager root : System.FilePath) : IO Unit := do
   let unit := "meter-fixture.service"
@@ -117,13 +173,13 @@ private def checkAttachment (manager root : System.FilePath) : IO Unit := do
   for bytes in [0, 1024] do
     IO.FS.writeFile memory s!"{bytes}\n"
     expect (!(← (sample (pure ())).toBaseIO).isOk) "default export lost the CPU requirement"
-    checkMemoryForecast expected (← optional (pure ())) bytes
+    checkForecast expected (← optional (pure ())) bytes
   expect (!(← (optional (IO.FS.removeFile memory)).toBaseIO).isOk)
     "the first memory reading stood in for a missing endpoint"
   usage 100
   IO.FS.writeFile memory "0\n"
   expect (!(← (optional (usage 0)).toBaseIO).isOk) "a memory reading hid a CPU reset"
-  checkMemoryForecast expected (← optional (IO.FS.removeFile (meter / "cpu.stat"))) 0
+  checkForecast expected (← optional (IO.FS.removeFile (meter / "cpu.stat"))) 0
   expect (!(← (optional (view root first unit)).toBaseIO).isOk)
     "a memory gauge survived a change of invocation"
   view root second unit
@@ -210,6 +266,9 @@ def main (args : List String) : IO Unit := do
   let root := System.FilePath.mk directory
   let manager ← manager shell chmod root
   checkAttachment manager root
+  if System.Platform.isLinux then
+    let some tools := (System.FilePath.mk chmod).parent | throw (IO.userError "missing tools directory")
+    checkPin manager root (tools / "stat")
   IO.FS.createDir (root / "boundary")
   IO.FS.writeFile (root / "boundary" / "boundary.json") "[0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,255]"
   let boundary ← Boundary.reopen (root / "boundary")
