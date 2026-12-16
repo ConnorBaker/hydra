@@ -10,8 +10,10 @@
 let
   pkgs = nixpkgs.legacyPackages.${system};
   inherit (pkgs) lib;
-  concurrent = loss == "gateways" || loss == "gateways-writer";
-  writerLoss = loss == "writer" || loss == "gateways-writer";
+  coldReplay = loss == "gateways-cold-replay";
+  gatewayWriterLoss = loss == "gateways-writer" || coldReplay;
+  concurrent = loss == "gateways" || gatewayWriterLoss;
+  writerLoss = loss == "writer" || gatewayWriterLoss;
   scenario = {
     writer = ./kubernetes-hydra-writer-loss.py;
     evaluator = ./kubernetes-hydra-evaluator-loss.py;
@@ -88,7 +90,9 @@ let
 in
 (import (nixpkgs + "/nixos/lib/testing-python.nix") { inherit system; }).simpleTest {
   name =
-    if concurrent then
+    if coldReplay then
+      "hydra-kubernetes-concurrent-gateways-cold-replay"
+    else if concurrent then
       "hydra-kubernetes-concurrent-gateways" + lib.optionalString writerLoss "-writer-loss"
     else
       "hydra-kubernetes-hydra" + lib.optionalString (loss != "writer") "-${loss}-loss";
@@ -102,13 +106,13 @@ in
         "kube1"
         "kube3"
       ]
-      || (loss == "gateways-writer" && name == "kube2")
+      || (gatewayWriterLoss && name == "kube2")
     ) builder.node;
     virtualisation.diskSize = lib.mkForce 20480;
     # On same-disk restart, avoid reimporting every archive before kubelet starts.
     # Each test starts with fresh disks and keeps the same offline images.
     systemd.tmpfiles.rules = lib.optional (
-      loss == "gateways-writer"
+      gatewayWriterLoss
       || (loss == "writer" && name != "kube4")
       || (loss == "builder" && (name == "kube1" || name == "kube3"))
       || (loss == "evaluator" && name == "kube4")
@@ -131,7 +135,7 @@ in
           (endpoint "builder-a" "kube1")
           (endpoint "builder-b" "kube3")
         ]
-        ++ lib.optional (loss == "gateways-writer") (endpoint "builder-c" "kube2");
+        ++ lib.optional gatewayWriterLoss (endpoint "builder-c" "kube2");
       };
       settings =
         builder.settings
