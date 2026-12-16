@@ -13,23 +13,32 @@ open Hydra.Agent (WorkerInstance)
 
 /-- The opaque provider version identifies both the writer and its subject. -/
 public structure Version where
+  /-- Unique identity of the provisioned provider resource. -/
   installation : String
+  /-- Stable worker key in the configured fleet. -/
   claimant : UInt64
+  /-- Generation of the controller allowed to write. -/
   owner : Nat
+  /-- Number of acknowledged writes, including unchanged desired state. -/
   revision : Nat
+  /-- Observed worker lifetime, absent when stopped. -/
   actor : Option WorkerInstance
   deriving DecidableEq
 
 /-- A conditional request carries the complete observation, including absence. -/
 public structure Request where
+  /-- Exact provider version observed before submitting the request. -/
   before : Version
+  /-- Request one replica when true and zero otherwise. -/
   desired : Bool
   deriving DecidableEq
 
 /-- A pending request has an unknown outcome until the actuator acknowledges it.
 Only the latest acknowledged request is available for receipt lookup. -/
 public inductive State where
+  /-- A confirmed occurrence with an optional last acknowledgment. -/
   | stable (current : Version) (receipt : Option Request)
+  /-- The recorded request may have reached the manager. -/
   | pending (request : Request)
   deriving DecidableEq
 

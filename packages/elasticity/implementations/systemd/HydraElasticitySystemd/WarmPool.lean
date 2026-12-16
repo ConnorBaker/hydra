@@ -20,10 +20,15 @@ open Lean (Json FromJson ToJson fromJson? toJson)
 
 /-- The installation ID must be unique and retained independently. -/
 public structure Config where
+  /-- Fresh operator-issued identity for this installation. -/
   installation : String
+  /-- Stable worker key for this service. -/
   claimant : UInt64
+  /-- Canonical systemd service name including its suffix. -/
   unit : String
+  /-- Absolute protected path with companion .lock and .new files. -/
   journal : System.FilePath
+  /-- Absolute path to the trusted synchronous manager client. -/
   systemctl : System.FilePath
   deriving FromJson
 
