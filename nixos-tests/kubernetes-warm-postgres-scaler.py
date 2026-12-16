@@ -1,4 +1,4 @@
-"""Scale a readiness Pod against the same managed PostgreSQL grant history."""
+"""Scale and refresh a route-only Pod against the same managed PostgreSQL history."""
 
 timeout = timedelta(seconds=120)
 state = "/run/hydra-warm-scaler"
@@ -12,6 +12,7 @@ pg = tools["pg"]
 runuser = [tools["runuser"], "-u", "postgres", "--"]
 psql = [*runuser, pg + "/psql", "-XqAtw", "-v", "ON_ERROR_STOP=1"]
 grace_ms = 4000
+route_port = 20070
 
 
 def write(path, value):
@@ -63,6 +64,38 @@ def assignment(node, key):
     """))
 
 
+def directory(node):
+    return json.loads(admin(node, """
+        SELECT coalesce(json_agg(json_build_object('claimant', claimant, 'journal', encode(journal, 'hex'),
+          'revision', revision, 'instance', convert_from(worker, 'UTF8'), 'port', port,
+          'host', convert_from(host, 'UTF8'), 'draining', draining)), '[]'::json)
+          FROM hydra_executor_directory.roles
+    """))
+
+
+def route_record(uid, revision):
+    return [{"claimant": 19, "journal": "", "revision": revision, "instance": uid,
+             "host": worker_service, "port": route_port, "draining": False}]
+
+
+def serving(uid, port=route_port):
+    slices = get("endpointslices", "-l", "kubernetes.io/service-name=" + name)
+    ready = [(row["targetRef"]["uid"], [p["port"] for p in part["ports"]])
+             for part in slices["items"] for row in part["endpoints"] if row.get("conditions", {}).get("ready")]
+    return ready == [(uid, [port])]
+
+
+def service_target(port):
+    patch = [{"op": "replace", "path": "/spec/ports/0/targetPort", "value": port}]
+    args = [*kubectl, "patch", "service/" + name, "--type=json", "-p", json.dumps(patch)]
+    kube1.succeed(shlex.join(args), timeout=timeout)
+
+
+def refresh(host, port):
+    command = [tools["scheduler"], "refresh-warm-worker", config_file, "19", host, str(port)]
+    return json.loads(kube1.succeed(shlex.join(command), timeout=timeout))
+
+
 def inspect():
     return json.loads(kube1.succeed(shlex.join([*scaler, "--inspect"]), timeout=timeout))
 
@@ -96,7 +129,7 @@ def start_scaler(unit):
 
 start_kubernetes()
 replica.start()
-with subtest("Provision one managed fleet and a synchronous standby without any build worker"):
+with subtest("Provision one managed fleet, a route-only Service and a synchronous standby"):
     kube1.wait_for_unit("postgresql-setup.service", timeout=timeout)
     kube1.succeed(f"install -d -m 0700 {state}", timeout=timeout)
     pins = {"history": "", "wireHistory": "c" * 64, "scope": "a" * 64, "pool": "warm",
@@ -128,11 +161,21 @@ with subtest("Provision one managed fleet and a synchronous standby without any 
         "spec": {"replicas": 0, "strategy": {"type": "Recreate"}, "selector": {"matchLabels": labels},
                  "template": {"metadata": {"labels": labels}, "spec": {
                      "automountServiceAccountToken": False,
-                     "containers": [{"name": "readiness", "image": tools["image"], "imagePullPolicy": "Never",
-                                     "readinessProbe": {"exec": {"command": ["/bin/true"]}, "periodSeconds": 1}}],
+                     "containers": [{"name": "route", "image": tools["image"], "imagePullPolicy": "Never",
+                                     "command": [tools["responder"], pins["wireHistory"], pins["scope"]],
+                                     "ports": [{"name": "grpc", "containerPort": route_port}],
+                                     "env": [{"name": "HYDRA_WORKER_INSTANCE", "valueFrom": {
+                                         "fieldRef": {"fieldPath": "metadata.uid"}}}],
+                                     "readinessProbe": {"tcpSocket": {"port": "grpc"}, "periodSeconds": 1}}],
                  }}},
     })
     kube1.succeed(shlex.join([*kubectl, "apply", "-f", state + "/deployment.json"]), timeout=timeout)
+    write(state + "/service.json", {
+        "apiVersion": "v1", "kind": "Service", "metadata": {"name": name, "namespace": "hydra"},
+        "spec": {"selector": labels, "ports": [{"name": "grpc", "port": route_port, "targetPort": "grpc"}]},
+    })
+    kube1.succeed(shlex.join([*kubectl, "apply", "-f", state + "/service.json"]), timeout=timeout)
+    worker_service = get("service/" + name)["spec"]["clusterIP"]
     deployment = get("deployment/" + name)["metadata"]["uid"]
     config = pins | {
         "postgres": {"service": "fleet", "serviceFile": tools["profile"]},
@@ -155,6 +198,7 @@ with subtest("Provision one managed fleet and a synchronous standby without any 
     snapshot = inspect()
     assert snapshot["epoch"] == 0 and snapshot["admitted"] is None and not snapshot["charged"]
     assert fleet_row(kube1)["epoch"] == 0
+    assert refresh(worker_service, route_port) == {"status": "unavailable"} and directory(kube1) == []
     start_scaler(service)
     retry(lambda _: action_count(service, "cold") > 0, timeout=timeout)
 
@@ -162,6 +206,11 @@ with subtest("A held grant activates exactly one Pod and prevents contraction be
     bootstrap("grant", pins["history"], "101")
     retry(lambda _: active(kube1), timeout=timeout)
     first = fleet_row(kube1)["instance"]
+    assert refresh("127.0.0.1", 1) == {"status": "unavailable"} and directory(kube1) == []
+    retry(lambda _: serving(first), timeout=timeout)
+    route = {"status": "ready", "instance": first, "host": worker_service, "port": route_port}
+    retry(lambda _: refresh(worker_service, route_port) == route, timeout=timeout)
+    assert refresh(worker_service, route_port) == route and directory(kube1) == route_record(first, 1)
     before = assignment(kube1, 101)
     assert (before["request"], before["generation"], before["operation"], before["claimant"], before["assignment"]) == (
         "101", "0", "7", "19", "0",
@@ -178,6 +227,7 @@ with subtest("Preserve the Pod and hold across a fenced PostgreSQL writer handof
     assert re.fullmatch(r"[0-9A-F]+/[0-9A-F]+", cutoff), cutoff
     retry(lambda _: admin(replica, f"SELECT pg_last_wal_replay_lsn() >= '{cutoff}'::pg_lsn") == "t", timeout=timeout)
     assert assignment(replica, 101) == before and fleet_row(replica) == fleet
+    assert directory(replica) == route_record(first, 1)
 
     kube1.succeed("systemctl stop postgresql.target postgresql.service && "
                    "systemctl mask --runtime postgresql.service", timeout=timeout)
@@ -193,6 +243,7 @@ with subtest("Preserve the Pod and hold across a fenced PostgreSQL writer handof
     retry(lambda _: action_count(service, "running") > running, timeout=timeout)
     assert invocation(service) == process and fleet_row(replica) == fleet
     assert inspect()["admitted"] == first and inspect()["charged"]
+    assert refresh(worker_service, route_port) == route and directory(replica) == route_record(first, 1)
     bootstrap("replay", pins["history"], "101")
     assert assignment(replica, 101) == before and active(replica)
     assert admin(replica, "SELECT count(*) FROM hydra_resource_reserved.recoverable_grants") == "1"
@@ -213,13 +264,26 @@ with subtest("Fence an old scaler and scale down only after retiring and releasi
     bootstrap("retire", pins["history"], "101")
     retry(lambda _: cold(replica), timeout=timeout)
     assert assignment(replica, 101) == before | {"held": False, "launch": "retired-unused"}
+    assert refresh(worker_service, route_port) == {"status": "unavailable"}
+    assert directory(replica) == route_record(first, 1)
+    # Preserve the Service address while withholding its usable route to the next Pod.
+    service_target(1)
 
-with subtest("A second activation admits a fresh Pod UID and denies the extinct UID"):
+with subtest("Refresh the retained Service to a fresh Pod UID before any launch can be claimed"):
     bootstrap("grant", pins["history"], "102")
     retry(lambda _: active(replica), timeout=timeout)
-    assert fleet_row(replica)["instance"] != first
+    replacement = fleet_row(replica)["instance"]
+    assert replacement != first and directory(replica) == route_record(first, 1)
     unconsumed = assignment(replica, 102)
     assert unconsumed["held"] and unconsumed["launch"] is None
+    retry(lambda _: serving(replacement, 1), timeout=timeout)
+    assert refresh(worker_service, route_port) == {"status": "unavailable"}
+    assert directory(replica) == route_record(first, 1)
+    service_target("grpc")
+    retry(lambda _: serving(replacement), timeout=timeout)
+    updated = route | {"instance": replacement}
+    retry(lambda _: refresh(worker_service, route_port) == updated, timeout=timeout)
+    assert refresh(worker_service, route_port) == updated and directory(replica) == route_record(replacement, 2)
     bootstrap("reject-stale-pod", pins["history"], "102", first)
     assert assignment(replica, 102) == unconsumed
     bootstrap("retire", pins["history"], "102")

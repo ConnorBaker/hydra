@@ -9,14 +9,14 @@ let
   pg = pkgs.postgresql_17;
   scheduler = pkgs.callPackage leanRuntime.programs.hydra-scheduler-postgres.wrap { };
   bootstrap = leanRuntime.interpreterFor [ "nixos-tests/KubernetesWarmPostgresScaler.lean" ];
+  routeLean = leanRuntime.interpreterFor [ "nixos-tests/KubernetesWarmPostgresRoute.lean" ];
+  responder = pkgs.writeShellScriptBin "hydra-scaler-fixture-route" ''
+    exec ${lib.getExe routeLean} -DwarningAsError=true --run ${./KubernetesWarmPostgresRoute.lean} "$@"
+  '';
   workerImage = pkgs.dockerTools.buildLayeredImage {
-    name = "hydra-warm-scaler-readiness";
+    name = "hydra-warm-scaler-route";
     tag = "fixture";
-    contents = [ pkgs.busybox ];
-    config.Cmd = [
-      "/bin/sleep"
-      "3600"
-    ];
+    contents = [ responder ];
   };
   image = "docker.io/library/${workerImage.imageName}:${workerImage.imageTag}";
   cluster = import ./kubernetes/cluster.nix {
@@ -82,6 +82,7 @@ in
     let
       tools = {
         inherit image profile;
+        responder = lib.getExe responder;
         scheduler = lib.getExe scheduler;
         pg = "${pg}/bin";
         runuser = "${pkgs.util-linux}/bin/runuser";
