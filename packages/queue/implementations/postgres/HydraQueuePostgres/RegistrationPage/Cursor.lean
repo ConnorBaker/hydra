@@ -17,7 +17,7 @@ local notation "Tx" => Hydra.Sql.Postgres.Transaction
 public structure Scope where
   /-- Independently pinned scheduler ledger. -/
   pin : LedgerLineage
-  /-- Ordinary named pool. -/
+  /-- Named pool. -/
   pool : String
   /-- Provisioned resource limits. -/
   limits : Array ResourceReservation.Limit
@@ -25,6 +25,8 @@ public structure Scope where
   scopes : Array String
   /-- Original registration pair and authorization rechecks. -/
   binding : RegistrationBinding
+  /-- The immutable reservation and launch binding. -/
+  mode : Mode := .ordinary
 
 /-- The logical identity serialized into the cursor row and every marker. -/
 public structure Identity where
@@ -32,7 +34,7 @@ public structure Identity where
   stream : String
   /-- Reservation history. -/
   ledger : String
-  /-- Exact ordinary pool binding in hexadecimal. -/
+  /-- Exact named pool binding in hexadecimal. -/
   pool : String
   /-- Evaluation sources in traversal order. -/
   evaluations : Array String
@@ -49,7 +51,7 @@ public structure Identity where
   deriving FromJson, ToJson, DecidableEq
 
 private def Scope.poolBinding (s : Scope) :=
-  (HeldPage.window s.pin s.pool s.limits 0 0 .ordinary).binding
+  (HeldPage.window s.pin s.pool s.limits 0 0 s.mode).binding
 
 /-- Bind the same order as the common registration reader. -/
 public def Scope.identity (s : Scope) : Identity :=

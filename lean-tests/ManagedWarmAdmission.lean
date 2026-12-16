@@ -1,0 +1,179 @@
+import HydraDirectoryNamed.ExecutorDirectory
+import HydraDirectoryPostgres.ExecutorDirectory
+import HydraElasticityPostgres.Managed
+import HydraQueuePostgres.NamedRealizationConsumer.ManagedWarm
+import HydraQueuePostgres.RegistrationAdmission.ManagedWarm
+import HydraRegistryPostgres.JobsetRunRegistry
+import HydraRegistryPostgres.RealizationRegistration
+import HydraSqlPostgres.Service
+import HydraPlacement.Snapshot
+
+open Lean (Json toJson)
+open Hydra Hydra.Agent Hydra.Completion Hydra.Controller Hydra.Controller.DurableQueue
+open Hydra.Controller.WarmPool.Postgres
+open PostgresAdmission.Identity
+open PostgresAdmission.ManagedWarm (Target)
+open NamedRealizationConsumer.Postgres.ManagedWarm (role Owner runPage)
+
+private abbrev Call := Hydra.GrantProposal.Call UInt64 UInt64 String
+
+private def check (ok : Bool) (reason : String) : IO Unit :=
+  unless ok do throw (IO.userError reason)
+
+private def reject (op : IO α) : IO Unit := do
+  let .error _ ← op.toBaseIO | throw (IO.userError "accepted crossed enrollment or cursor")
+
+private def rendezvous (mine other : IO.Ref Bool) : IO Unit := do
+  mine.set true
+  for _ in [:500] do
+    if ← other.get then return
+    IO.sleep 20
+  throw (IO.userError "second scheduler did not reach the final slot")
+
+private def exercise (tx : Hydra.Sql.Postgres.Transaction) : IO Unit := do
+  let fleet ← Managed.provision tx ⟨"", String.ofList (List.replicate 64 'c'), "warm",
+    #[⟨"cpu", 2⟩], String.ofList (List.replicate 64 'a'), #[19]⟩
+  let pool ← Managed.reopen tx fleet 19
+  let some pin := pool.store.lineage | throw (IO.userError "missing ledger")
+  let c : PostgresAdmission.Identity.Config := ⟨pin, ← freshOrigin, fleet.pool, fleet.limits, #[]⟩
+  discard <| PostgresJobsetRunRegistry.openWith tx
+  let registry ← PostgresRealizationRegistration.openWith tx firstRealization lastRealization
+  provisionSource tx c
+  reject (provisionLedger tx tx c)
+  reject (provisionLedger tx tx c .managed)
+  provisionLedger tx tx c .managedWarm
+  reject (provisionCaller tx tx c)
+  provisionCaller tx tx c .managedWarm
+  provisionEnrollment tx tx c .managedWarm
+  let held : HeldRound.Postgres.Cursor.Scope := ⟨role 19, pin, fleet.pool, fleet.limits, .managedWarm⟩
+  HeldRound.Postgres.Cursor.provision tx pin fleet.pool fleet.limits #[held.role] .managedWarm
+  reject (HeldRound.Postgres.Cursor.observe tx { held with mode := .ordinary })
+  reject (PostgresRegistration.Cursor.observe tx (scope tx tx c))
+  let work ← IO.ofExcept (LaunchDescriptor.encode
+    ⟨"fixture", "/nix/store/11111111111111111111111111111111-selected.drv", "out",
+      some "/nix/store/00000000000000000000000000000000-expected", some "/nix/store",
+      some "local", some "local"⟩)
+  let demand : Array ResourceReservation.Charge := #[⟨"cpu", 1⟩]
+  let descriptor ← IO.ofExcept (ResourceReservation.Binding.encode ⟨work, demand⟩)
+  let evidence := (Json.mkObj [("placements", toJson #[Json.mkObj [
+    ("id", "local"), ("worker", "worker"), ("claimant", "19"), ("operation", "3"),
+    ("descriptor", toJson work), ("demand", toJson demand)]])]).compress.toUTF8
+  let call (i : UInt64) : Call := ⟨⟨firstRealization + i, 0⟩, 3, ⟨19, none, descriptor⟩⟩
+  for i in [:3] do
+    let intent : RealizationHandoff.SelectedIntent :=
+      ⟨⟨⟨1, 0⟩, [toString i], "out"⟩, i, evidence⟩
+    let .registered key ← registry.ensure intent | throw (IO.userError "missing registration")
+    let proposal := call i.toUInt64
+    check (key == proposal.key) "registration allocation changed"
+    let item : PostgresAdmission.Expected := ⟨.realization intent, "local", "worker"⟩
+    reject (retainUsing .managedWarm tx tx c proposal {item with id := "other"})
+    reject (retainUsing .managedWarm tx tx c {proposal with key.generation := 1} item)
+    retainUsing .managedWarm tx tx c proposal item
+  let scaler ← Managed.openLedger tx fleet
+  let actor ← IO.ofExcept (WorkerInstance.parse "initial-host-start")
+  let id : ExecutorDirectory.Identity := ⟨"hydra_resource_reserved", fleet.wireHistory, fleet.scope⟩
+  ExecutorDirectory.Postgres.provision tx id
+  let directory ← ExecutorDirectory.Postgres.openWith tx id
+  let address : ExecutorDirectory.Address := ⟨"127.0.0.1", 20070⟩
+  check (← directory.update id (.realization 19) 0 (.register actor address)) "missing directory entry"
+  let target : Target := {
+    worker := "worker", claimant := 19, profile := "fixture"
+    available := do
+      let some live ← Managed.admitted tx fleet 19 | return fun _ => false
+      return (← directory.read).routes id fun r entry =>
+        decide (r = .realization 19 ∧ entry.route = address ∧ entry.worker = live)
+    attach := fun guarded => do
+      let opened ← Managed.reopen guarded fleet 19
+      return (opened.store, opened.capacity) }
+  let observe := fun (events : Array (AdmissionLoop.Observation UInt64 UInt64 String)) => do
+    for event in events do
+      match event with
+      | .pendingReadFailed e | .candidateReadFailed e | .authorizationFailed _ e => throw e
+      | _ => pure ()
+  check (!(← target.available) (call 0)) "registration alone opened admission"
+  scaler.reopen 19 actor
+  check ((← target.available) (call 0)) "missing active worker"
+  for crossed in [{target with worker := "other"}, {target with profile := "other"}] do
+    check (!(← (crossed.port tx tx c 1).check (call 0))) "accepted a crossed worker or profile"
+  -- Replace the active actor after reserve. The retained directory now
+  -- names a different actor, so no grant can follow that observation.
+  let changed ← IO.ofExcept (WorkerInstance.parse "different-host-start")
+  let interrupted := {target with attach := fun guarded => do
+    let (store, loads) ← target.attach guarded
+    return ({store with reserve := fun key => do
+      store.reserve key
+      scaler.reopen 19 changed}, loads)}
+  discard <| PostgresAdmission.ManagedWarm.runOnce tx tx c interrupted 1 "first" (fun s => pure s.plan) observe
+  let roster := scope tx tx c .managedWarm
+  let guarded := PostgresAdmission.Enrollment.ledger (PostgresAdmission.Identity.ledger tx roster) roster
+  let journal ← PostgresGrantProposalJournal.recoverWith guarded (PostgresAdmission.journalName roster)
+  check ((← journal.pending) == #[call 0] && (← pool.store.held).isEmpty &&
+    !(← target.available) (call 0)) "grant survived route change or lost preparation"
+  scaler.reopen 19 actor
+  -- Recover only from the pending journal while considering the next page.
+  discard <| PostgresAdmission.ManagedWarm.runOnce tx tx c target 2 "replacement" (fun s => do
+    check (s.requests.size == 2) "missing registration suffix"
+    return .ok ⟨s.id, #[]⟩) observe
+  check ((← pool.store.held).size == 1 && (← journal.pending).isEmpty) "missing recovered grant"
+  -- Both planners see the same remaining unit. Hold their distinct
+  -- authorized proposals immediately before the underlying grant.
+  let race := fun (reverse : Bool) (mine other prepared peer : IO.Ref Bool) => do
+    let results ← IO.mkRef (#[] : Array (Call × ReservedGrant.Result))
+    let contender := {target with attach := fun guarded => do
+      let (store, loads) ← target.attach guarded
+      return ({store with grant := fun key op req => do
+        rendezvous mine other
+        let result ← store.grant key op req
+        results.modify (·.push (⟨key, op, req⟩, result))
+        return result}, loads)}
+    let plan := fun (s : Scheduler.Snapshot) => do
+      if !(← mine.get) then
+        rendezvous prepared peer
+        check (s.resources == #[⟨"cpu", 2, 1⟩] && s.requests.size == 2) "changed final-slot snapshot"
+      return {s with requests := if reverse then s.requests.reverse else s.requests}.plan
+    let .stopped ← PostgresAdmission.ManagedWarm.runOnce tx tx c contender 3 (toString reverse) plan observe
+      | throw (IO.userError "scheduler cancelled")
+    let #[result] ← results.get | throw (IO.userError "expected exactly one grant attempt")
+    return result
+  let a ← IO.mkRef false
+  let b ← IO.mkRef false
+  let p ← IO.mkRef false
+  let q ← IO.mkRef false
+  let left ← IO.asTask (prio := .dedicated) (race false a b p q)
+  let right ← IO.asTask (prio := .dedicated) (race true b a q p)
+  let (one, firstReply) ← IO.ofExcept (← IO.wait left)
+  let (two, secondReply) ← IO.ofExcept (← IO.wait right)
+  check (one == call 1 && two == call 2) "schedulers did not compete on distinct requests"
+  let (winner, loser) ← match firstReply, secondReply with
+    | .grant (.recorded (.granted 0)), .reservationRefused => pure (one, two)
+    | .reservationRefused, .grant (.recorded (.granted 0)) => pure (two, one)
+    | _, _ => throw (IO.userError "expected one grant and one capacity refusal")
+  check ((← pool.store.lookupGrantReceipt loser.key loser.operation loser.request).isNone &&
+    (← pool.store.held).size == 2) "incorrect final slot"
+  let (rows, _) ← ResourceReservedPostgres.HeldPage.read tx pin fleet.pool fleet.limits
+    firstRealization lastRealization none 3 .managedWarm
+  let [first, second] := rows | throw (IO.userError "expected two held rows")
+  check (first.call == call 0 && second.call == winner)
+    "winner changed original proposal"
+  let visits ← IO.mkRef #[]
+  let owner : Owner := {
+    writer := tx, pool := fleet.pool, limits := fleet.limits, store := pool.store
+    claimant := 19, profile := "fixture", scope := fleet.scope
+    verify := fun row => visits.modify (·.push row.call.key)
+    challenge := pure false
+    transport := ⟨fun _ _ _ => pure (.error (.unobserved (IO.userError "unexpected send")))⟩
+    accept := fun _ _ => false }
+  let stale ← HeldRound.Postgres.Cursor.observe tx held
+  for row in [first, second, first] do
+    reject (runPage owner 1)
+    let some marker := (← HeldRound.Postgres.Cursor.observe tx held).after
+      | throw (IO.userError "absent managed marker")
+    let cursor ← IO.ofExcept (HeldRound.Postgres.Cursor.decode held marker)
+    check (cursor.position == row.position && !(← stale.advance marker)) "lost durable position"
+  check ((← visits.get) == #[first.call.key, second.call.key, first.call.key] &&
+    (← pool.store.held).size == 2) "changed held order or charges on failed challenge"
+  IO.println "managed admission: one final slot, durable held suffix and wrap"
+
+def main : List String → IO Unit
+  | [psql, profile] => exercise ((Hydra.Sql.Postgres.ServiceTarget.mk "fixture" profile).connection psql).transaction
+  | _ => throw (IO.userError "expected psql and service file")

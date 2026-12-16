@@ -91,7 +91,7 @@ public def verify : IO Unit := do
 the origin comparison. Every marker write rechecks that binding. -/
 public def openSource (batch : Nat) : IO (HeldRound.Source (role r.target) r.config.pin) :=
   HeldRound.Postgres.Cursor.openSource (guarded r.writer r.scope r.target)
-    ⟨role r.target, r.config.pin, r.config.pool, r.config.limits⟩ batch
+    ⟨role r.target, r.config.pin, r.config.pool, r.config.limits, .ordinary⟩ batch
 
 /-- The common round reports any failed visit, even after advancing. -/
 public def runOnce (batch : Nat) : IO Unit := do
@@ -205,7 +205,7 @@ public theorem reopened {batch a b} (ok : r.runOnce batch a = .ok () b) :
     ∃ u held v tx, r.verify a = .ok () u ∧
       r.openSource batch u = .ok held v ∧
       HeldRound.Postgres.Cursor.openSource tx
-        ⟨role r.target, r.config.pin, r.config.pool, r.config.limits⟩ batch u = .ok held v ∧
+        ⟨role r.target, r.config.pin, r.config.pool, r.config.limits, .ordinary⟩ batch u = .ok held v ∧
       HeldRound.run held r.visit r.verify true v = .ok () b := by
   unfold runOnce at ok
   obtain ⟨⟨⟩, _, hv, ok⟩ := EST.bind_ok.mp ok

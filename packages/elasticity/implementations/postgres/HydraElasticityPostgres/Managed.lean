@@ -85,6 +85,8 @@ The store and journal are fleet-wide. Only claimAt can grant a launch. -/
 public structure Pool where
   /-- Named reservations with protected settlement and completion evidence. -/
   store : ReservedEvidenceStore UInt64 UInt64 String ByteArray
+  /-- Live capacity from this same guarded writer for planning. -/
+  capacity : IO (Array ResourceReservation.Load)
   /-- Maintenance, retirement and drain. Both generic claim paths refuse. -/
   journal : Agent.Recovery.Journal UInt64 UInt64 String
   /-- Original instance for this exact retained execution, even after replacement. -/
@@ -174,6 +176,7 @@ private def openPools (tx : Transaction) (c : Config) (claimant : UInt64) :
       store := {store with grant := fun key op request => do
         unless c.claimants.contains request.claimant do throw (IO.userError "worker outside warm fleet")
         store.grant key op request}
+      capacity := pool.capacity
       journal := {journal with managed}
       readInstance := fun key d id => do
         let exact ← exactGrant key d

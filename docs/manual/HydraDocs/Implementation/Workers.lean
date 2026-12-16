@@ -81,6 +81,7 @@ import HydraQueuePostgres.Enrollment
 import HydraQueuePostgres.RegistrationPage
 import HydraQueuePostgres.RegistrationPage.Cursor
 import HydraQueuePostgres.RegistrationAdmission.Identity
+import HydraQueuePostgres.RegistrationAdmission.ManagedWarm
 import HydraQueuePostgres.NamedEvaluationConsumer
 import HydraQueuePostgres.NamedEvaluationMaterialization.Early
 import HydraQueuePostgres.NamedRealizationConsumer
@@ -1698,6 +1699,14 @@ At `1265ae34`, `managed-warm-worker-stock` passed in one x86-64 NixOS guest with
 
 :::definition "managed-warm-held-visitor" (parent := "warm-pool-implementation") (uses := "managed-warm-worker-service, postgres-held-page") (lean := "Hydra.Controller.WarmPool.Postgres.Managed.admitted, Hydra.Controller.NamedRealizationConsumer.Postgres.ManagedWarm.Owner.checked_winner, Hydra.Controller.NamedRealizationConsumer.Postgres.ManagedWarm.runOnce")
 To visit existing grants, run `hydra-scheduler-postgres visit-managed-warm CONFIG --once`. Supply the same PostgreSQL and fleet fields, a staged local `profile`, a `route` with `claimant`, IPv4 `host` and `port`, and `realizationBatch` from 1 to 1023 covering all held realizations. The command refuses overflow. It needs the existing PostgreSQL executor directory on that writer. Before each worker command it checks the active directory address and admitted instance, then the exact pending winner and charge. The worker decides Start and release. The counts cover only the observed holds. Counting a completion requires the exact named receipt. A later visit skips released rows even if a completion reply was lost. Admission and retirement of unused superseded grants remain separate.
+:::
+
+:::theorem "managed-warm-registration-admission" (parent := "warm-pool-implementation") (uses := "managed-warm-held-visitor, postgres-registration-source-identity, postgres-held-round") (lean := "Hydra.Controller.DurableQueue.PostgresAdmission.Identity.retainUsing, Hydra.Controller.DurableQueue.RegistrationAdmission.Port.grantedUsing, Hydra.Controller.DurableQueue.PostgresAdmission.ManagedWarm.Target.granted, Hydra.Controller.DurableQueue.PostgresAdmission.ManagedWarm.runOnce, Hydra.Controller.NamedRealizationConsumer.Postgres.ManagedWarm.runPage")
+The PostgreSQL adapter admits one class of selected local realizations. Pin the registration pair and native ledger, provision both cursors in managed warm mode and retain each expected placement before submission. Supply the evidenced store and capacity from the same managed pool on the guarded writer. The existing `visit-managed-warm` command visits prior grants only.
+
+A returned grant comparison through the managed port requires the configured claimant and profile, retained worker, original registration check and a positive route observation after reserve. Recover pending proposals independently of the fresh page. Keep the original source and writer histories protected through commit. The route can change after observation. The worker still checks activation at Start.
+
+`ManagedWarmAdmission.lean` changes the admitted instance after reserve. The proposal stays pending without a charge until a later pass recovers it. Two scheduler tasks then plan distinct requests for one remaining unit. The writer grants one and refuses capacity to the other without recording a losing receipt. The held cursor advances across failed route challenges, rejects a stale update and wraps while both charges remain. This test uses one database and no worker process.
 :::
 
 :::definition "managed-warm-writer-handoff-check" (parent := "warm-pool-implementation") (uses := "managed-warm-worker-service, postgres-worker-launch-refinement")
