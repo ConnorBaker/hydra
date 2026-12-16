@@ -916,6 +916,14 @@ Three local workers share SQLite ledger, scope and launch journal with separate 
 
 {bpref "native-web-retirement-authority"}[Native retirement] replaces SQLite assignment as original successful output arrives. Earlier gateway submitted stale proposal. New gateway rechecks grant and sends only retirement on reopening. Separate injected worker quiescence permits old release while successor stays pending and charged. Successor terminal decision yields no original output path.
 
+## Recover a managed delivery after a lost reply
+
+At `5c1b85286` on `x86_64-linux`, the `hydra-managed-warm-issuer-postgres` package built and `managed-warm-worker-service` passed with PostgreSQL 17.12 and Nix 2.35.6. The `managed-http` fixture used the same {bpref "managed-warm-assigned-issuer"}[issuer executable] with a wrapper selecting an isolated source store. The build and systemd commands were simulated.
+
+HTTP Force produced one managed launch. GET showed the named result before the evaluator sealed its report. With the trigger writer unavailable, a replacement gateway recovered the original invocation and output and refused a fresh trigger. The issuer rejected a different worker instance, a changed NAR hash and a missing provisional root before handover.
+
+After source garbage collection, the sender copied both paths once to a second local store. The receiver retained them but lost its installation reply. After receiver garbage collection, retry recovered the same reference. A fresh historical GET confirmed publication. A missing acknowledgement, one for another invocation or a stopped receiver left the result visible without publication. The loopback test assumes protected histories and authenticated endpoints. It establishes no cross-host availability guarantee.
+
 ## Wait for a managed build to settle
 %%%
 tag := "check-managed-settlement"
