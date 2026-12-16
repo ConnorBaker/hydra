@@ -211,4 +211,76 @@ def Pending.receive (call : Pending) (source : Handle) (limit : Nat)
     (response : H2.Response) : IO (Option call.method.Reply) := do
   return call.accept source limit response (← unaryResult limit response)
 
+/-- RPC method on the BuildIngress service. -/
+def Method.name : Method → String
+  | .submit => "Submit"
+  | .observe => "Observe"
+
+/-- Preserve a service refusal. Only a successful unary result can supply
+an application observation for these retained request bytes. -/
+def Method.outcome (m : Method) (limit : Nat) (input : ByteArray) (reply : Grpc.CallResult) :
+    Option (Except Grpc.Status m.Reply) :=
+  if reply.status.code == .ok then Except.ok <$> m.decode limit input reply.message
+  else some (.error reply.status)
+
+/-- One caller's connection numbering. Reuse this client across retries.
+Handles from independently created clients have no common namespace. -/
+structure Client where
+  private mk ::
+  /-- Port on the trusted loopback listener. -/
+  port : UInt16
+  private next : Std.Mutex Nat
+
+/-- One owned call. The response is retained for correlation with a callback.
+The decoder's IO witnesses are erased at runtime. -/
+structure Received (client : Client) (method : Method) (input : ByteArray) (limit : Nat) where
+  private mk ::
+  /-- Incarnation within this client and stream returned by startUnaryAsync. -/
+  handle : Handle
+  /-- Complete response from the stream awaited on this connection. -/
+  response : H2.Response
+  /-- Service status or decoded application answer. -/
+  outcome : Except Grpc.Status method.Reply
+  /-- One successful unary decoding followed by the method-specific check. -/
+  checked : ∃ u v reply, unaryResult limit response u = .ok reply v ∧
+    method.outcome limit input reply = some outcome
+
+/-- Create a caller for the trusted loopback deployment. -/
+def Client.create (port : UInt16) : IO Client := do
+  if port == 0 then throw (IO.userError "expected a nonzero BuildIngress port")
+  return ⟨port, ← Std.Mutex.new 0⟩
+
+private def Client.allocate (client : Client) : BaseIO Nat :=
+  client.next.atomically do
+    let n ← get
+    set (n + 1)
+    return n
+
+private def finish (client : Client) (handle : Handle) (method : Method) (input : ByteArray) (limit : Nat)
+    (response : H2.Response) : IO (Except String (Received client method input limit)) := do
+  let checked ← MonadAttach.attach (unaryResult limit response)
+  let parsed := method.outcome limit input checked.val
+  if h : parsed.isSome then
+    return .ok ⟨handle, response, parsed.get h, by
+      obtain ⟨u, v, ran⟩ := checked.property
+      exact ⟨u, v, _, ran, (Option.some_get h).symm⟩⟩
+  else return .error "invalid BuildIngress reply for the retained request"
+
+/-- Send one retained request on one owned connection before the absolute
+monotonic deadline. Default gRPC headers permit gzip replies. Transport and
+decoding failures throw. A returned refusal preserves the peer's status.
+No retry is implicit. -/
+def Client.callBefore (client : Client) (deadline : Nat) (method : Method) (input : ByteArray)
+    (limit : Nat := Grpc.Message.defaultMaxMsgSize) : IO (Received client method input limit) := do
+  if input.size > maxRequestBytes then throw (IO.userError "BuildIngress request too large")
+  let address : Std.Net.SocketAddressV4 := ⟨.ofParts 127 0 0 1, client.port⟩
+  let budget := limit + 65536
+  let checked ← withConnectionBefore address deadline (maxReceivedWireBytes := some budget) fun conn => do
+    let incarnation ← client.allocate
+    let (stream, _) ← Grpc.Client.startUnaryAsync conn "hydra.adhoc.v1.BuildIngress" method.name
+      s!"127.0.0.1:{client.port}" input
+    let response ← H2.Client.awaitResponseAsync conn stream (budget + 1)
+    finish client ⟨incarnation, stream⟩ method input limit response
+  IO.ofExcept checked
+
 end Hydra.Controller.BuildIngress.Native

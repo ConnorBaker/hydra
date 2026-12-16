@@ -158,6 +158,7 @@ pkgs.runCommand "hydra-lean-laws" { passthru = { inherit tests; }; } ''
   check_lean --run ${./GrpcReceiveBudget.lean}
   check_lean --run ${./WorkerRouteCheck.lean}
   ${runWorkerRouteCheck}
+  check_lean --run ${./BuildIngress.lean}
   check_lean --run ${./PlacementUpload.lean}
   check_lean ${./PlacementBoundary.lean}
   check_lean --run ${./EvaluatorOpenSource.lean} ${pkgs.sqlite.bin}/bin/sqlite3 ${openSourceProducer}

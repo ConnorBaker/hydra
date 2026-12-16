@@ -294,10 +294,6 @@ structure Invocation where
 
 def Invocation.pending (i : Invocation) (h : Handle) : Pending := ⟨h, i.method, i.input⟩
 
-def Method.name : Method → String
-  | .submit => "Submit"
-  | .observe => "Observe"
-
 /-- The loopback adapter supplies an intact completed H2 stream. Dispatch
 and reception use the same immutable index of connection incarnations and
 streams, including across retries. No payload or application result is

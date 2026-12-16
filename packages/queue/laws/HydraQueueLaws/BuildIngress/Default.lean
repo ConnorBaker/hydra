@@ -173,4 +173,118 @@ theorem observe_default {expected : Option Hydra.Completion.Key} {result : Obser
     authority stream frame (by decide +kernel) ?_ encoded
   exact observe_route.mpr (answered frame.bounded parsed called raw)
 
+open private Client.allocate finish from HydraQueueRpc.BuildIngress.Receive
+
+/-- Unfold the owned request at the pinned H2 boundary. Use exactly the
+stream allocated by the send on this connection to await the response and
+construct the local handle. A new call has its own deadline and socket. -/
+theorem Client.owned (client : Client) (deadline : Nat) (method : Method) (input : ByteArray)
+    (limit : Nat) :
+    client.callBefore deadline method input limit = (do
+      if input.size > maxRequestBytes then throw (IO.userError "BuildIngress request too large")
+      let address : Std.Net.SocketAddressV4 := ⟨.ofParts 127 0 0 1, client.port⟩
+      let budget := limit + 65536
+      let checked ← withConnectionBefore address deadline (maxReceivedWireBytes := some budget) fun conn => do
+        let incarnation ← Client.allocate client
+        let (stream, _) ← (do
+          let body ← liftM (Grpc.Message.encodeIO input .identity)
+          let sid ← H2.Client.startRequestAsync conn
+            (defaultHeaders s!"127.0.0.1:{client.port}" method.name) body true
+          return (sid, none) : Std.Async.Async (UInt32 × Option Nat))
+        let response ← H2.Client.awaitResponseAsync conn stream (budget + 1)
+        finish client ⟨incarnation, stream⟩ method input limit response
+      IO.ofExcept checked) := by
+  simp only [Client.callBefore, default_start]
+
+/-- Finishing the local call retains the response on its own stream and
+the actual unary decoder invocation at these IO boundaries. -/
+theorem finish_checked {client : Client} {handle : Handle} {method : Method} {response : H2.Response}
+    {got : Received client method input limit}
+    (ok : finish client handle method input limit response u = .ok (.ok got) v) :
+    got.handle = handle ∧ got.response = response ∧
+      ∃ reply, unaryResult limit response u = .ok reply v ∧
+        method.outcome limit input reply = some got.outcome := by
+  obtain ⟨checked, _, decoder, rest⟩ := Hydra.EST.bind_ok.mp ok
+  change @MonadAttach.attach (EST IO.Error IO.RealWorld) _ _ (unaryResult limit response) u = _ at decoder
+  simp only [MonadAttach.attach] at decoder
+  split at decoder
+  · rename_i reply t ran
+    cases decoder
+    dsimp only at rest
+    split at rest <;> cases rest
+    exact ⟨rfl, rfl, _, ran, (Option.some_get _).symm⟩
+  · cases decoder
+
+variable {client : Client}
+
+/-- A returned service refusal preserves the checked status. The decoder
+cannot turn a data-bearing reply into a refusal. -/
+theorem Received.refusal {method : Method} {status : Grpc.Status}
+    (got : Received client method input limit) (denied : got.outcome = .error status) :
+    status.code ≠ .ok ∧ got.response.data.isEmpty = true ∧
+      ∃ start stop reply, unaryResult limit got.response start = .ok reply stop ∧
+        reply.status = status ∧ reply.message = ByteArray.empty := by
+  obtain ⟨start, stop, reply, ran, accepted⟩ := got.checked
+  rw [denied] at accepted
+  unfold Method.outcome at accepted
+  split at accepted
+  · cases method.decode limit input reply.message <;> simp_all
+  · rename_i bad
+    cases accepted
+    obtain ⟨code, empty, noMessage⟩ := (unaryResult_session ran).resolve_left
+      fun good => bad ((status_ok_iff _).mpr good.1)
+    exact ⟨code, empty, start, stop, reply, ran, rfl, noMessage⟩
+
+/-- For an intact default-profile response, the decoded Submit answer
+coincides with this invocation, including conflict and rejection. -/
+theorem Received.submit {build : Build} {result : Result}
+    (got : Received client .submit input limit)
+    (frame : Framed data input s a)
+    (parsed : decodeRequest submission input = .ok (id, build))
+    (called : Invoked scope service.submit id build result a b)
+    (encoded : Grpc.Compression.compressIO .gzip (receipt (echo input) result) b = .ok body c)
+    (fits : body.size < 2^32)
+    (delivered : got.response = Gzip.asResponse (Gzip.response body))
+    (read : ∀ start, ∃ stop, Grpc.Compression.decompressIO .gzip body limit start =
+      .ok (.ok (receipt (echo input) result)) stop) :
+    streamHandler scope service got.handle.stream (defaultHeaders s!"127.0.0.1:{client.port}" "Submit") data true false s =
+      .ok (Gzip.response body) c ∧ got.outcome = .ok result := by
+  obtain ⟨start, _, reply, decoder, accepted⟩ := got.checked
+  obtain ⟨stop, roundtrip⟩ := read start
+  obtain ⟨served, actual, checked, receiptOk⟩ :=
+    submit_default s!"127.0.0.1:{client.port}" got.handle.stream frame parsed called encoded fits roundtrip
+  rw [delivered, checked] at decoder
+  cases decoder
+  unfold acceptReceipt at receiptOk
+  split at receiptOk
+  · rename_i good
+    simp only [Method.outcome, good, ite_true, Method.decode, receiptOk] at accepted
+    exact ⟨served, (Option.some.inj accepted).symm⟩
+  · cases receiptOk
+
+/-- The Observe result uses the same retained query on a fresh stream.
+A successful comparison says nothing about continuity of the storage history. -/
+theorem Received.observe {expected : Option Hydra.Completion.Key} {result : Observation}
+    (got : Received client .observe input limit)
+    (frame : Framed data input s a)
+    (parsed : decodeRequest query input = .ok (id, expected))
+    (called : Invoked scope service.observe id expected result a b)
+    (supported : Observe.Representable result)
+    (raw : observation (echo input) result b = .ok payload b)
+    (encoded : Grpc.Compression.compressIO .gzip payload b = .ok body c)
+    (fits : body.size < 2^32)
+    (delivered : got.response = Gzip.asResponse (Gzip.response body))
+    (read : ∀ start, ∃ stop, Grpc.Compression.decompressIO .gzip body limit start = .ok (.ok payload) stop)
+    (bounded : payload.size ≤ limit) (native : limit < 2^64) :
+    streamHandler scope service got.handle.stream (defaultHeaders s!"127.0.0.1:{client.port}" "Observe") data true false s =
+      .ok (Gzip.response body) c ∧ got.outcome = .ok result := by
+  obtain ⟨start, _, reply, decoder, accepted⟩ := got.checked
+  obtain ⟨stop, roundtrip⟩ := read start
+  obtain ⟨served, actual, checked, good, answer⟩ := observe_default s!"127.0.0.1:{client.port}" got.handle.stream
+    frame parsed called supported raw encoded fits roundtrip bounded native
+  rw [delivered, checked] at decoder
+  cases decoder
+  simp only [Method.outcome, good, Method.decode, answer] at accepted
+  exact ⟨served, (Option.some.inj accepted).symm⟩
+
 end Hydra.Controller.BuildIngress.Native
