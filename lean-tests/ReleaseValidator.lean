@@ -161,6 +161,36 @@ def projection (a : Attempt) : Release.Seal :=
      none, none, none, some (y, "two.drv", "out", "application"), none]⟩
 
 def original : Release.Read := fun a => if a ∈ [first, retry, later] then some (projection a) else none
+-- Restrict the discovery scan before validating a one-output publication.
+-- Keep its original offset and complete independent journal unchanged.
+def oneOutput : Manifest := {expected with selection := [(x, "dev")]}
+def restricted (a : Attempt) : Scan := {(scan a) with reports := [(x, .ok lib)]}
+def oneView : Observations :=
+  { full with
+    scan := restricted
+    history := some ∘ restricted
+    destination.objects := [("library", ["runtime"]), ("runtime", [])]}
+def origin := [("runtime", 17, ([] : List String)), ("library", 51, ["runtime"])]
+def copy : Release.Copy Nat :=
+  ⟨⟨("registry", ⟨1, 0⟩), first, (src, 4), (x, lib), ("receiver", 7)⟩, origin, origin.reverse⟩
+def ranked (c : Release.Copy Nat) :=
+  (Joint.validate oneOutput oneView
+    (Release.confirmed oneView (Release.copied oneOutput oneView c) cut original)).map Prod.fst
+
+#guard current oneOutput oneView == [later]
+#guard ranked copy == [first]
+#guard (ranked {copy with binding.attempt := retry}).isEmpty
+#guard (ranked {copy with binding.registration := ("registry", ⟨5, 0⟩)}).isEmpty
+#guard (ranked {copy with binding.candidate := (src, 5)}).isEmpty
+#guard (ranked {copy with binding.destination := ("receiver", 8)}).isEmpty
+#guard (ranked {copy with origin := [("runtime", 18, []), ("library", 51, ["runtime"])]}).isEmpty
+#guard ranked {copy with binding := ⟨("registry", ⟨5, 0⟩), later, (nextSrc, 5), (x, lib),
+  ("receiver", 7)⟩} == [later]
+
+-- A provider hiding a reference on both sides defeats mere table comparison.
+#guard Hydra.Controller.StandingEvaluation.matchesCopy 1 1 "library"
+  [("library", 51, [])] [("library", 51, [])]
+
 def rowsAtFirst := [(x, receipt lib 1), (y, receipt app 2)]
 def atFirst (s : Release.Seal) := Release.citations observed cut (fun _ => some s) first rowsAtFirst
 

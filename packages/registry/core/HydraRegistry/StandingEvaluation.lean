@@ -52,6 +52,19 @@ public theorem matchesInventory_iff {Binding Name Job : Type}
     exact ⟨bound, unique, (rows.map Prod.fst).trans
       ((List.perm_ext_iff_of_nodup unique inventory).mpr names).symm, rows⟩
 
+/-- Compare two independently verified finite observations for one direct
+output. The binding identifies the requested occurrence and the receiving
+cut. Compare complete rows, including their direct references, and require
+every referenced address in the receiving observation. Neither table can
+authenticate its own contents or prove the completeness of a reference list. -/
+public def matchesCopy {Binding Address Metadata : Type}
+    [DecidableEq Binding] [DecidableEq Address] [DecidableEq Metadata]
+    (expected actual : Binding) (root : Address)
+    (origin received : List (Address × Metadata × List Address)) : Bool :=
+  let paths := received.map Prod.fst
+  matchesInventory expected actual paths origin received &&
+    decide (root ∈ paths ∧ ∀ row ∈ received, row.2.2 ⊆ paths)
+
 section
 
 variable {Report Job Name Output Derivation Reference : Type} [BEq Name]

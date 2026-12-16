@@ -156,6 +156,58 @@ private def verify (raw : RawReader) (attempt : Journal.Attempt) (binding offer 
   IO.println (Json.mkObj [("invocation", toJson invocation), ("source", ← IO.ofExcept (Json.parse source)),
     ("jobs", .arr jobs)]).compress
 
+private structure CopyPlan where
+  producer : String
+  rank : Nat
+  receiver : String
+  epoch : Nat
+  name : List String
+  output : String
+  deriving FromJson, DecidableEq
+
+private structure Built where
+  binding : String
+  retry : Nat
+  ordinal : Nat
+  drvPath : String
+  artifact : String
+  deriving FromJson, DecidableEq
+
+private structure ObjectRow where
+  path : String
+  narHash : String
+  narSize : Nat
+  references : List String
+  deriving FromJson
+
+private def ObjectRow.entry (row : ObjectRow) :=
+  (row.path, (row.narHash, row.narSize), row.references)
+
+private structure Copy where
+  plan : CopyPlan
+  built : Built
+  origin : List ObjectRow
+  received : List ObjectRow
+  deriving FromJson
+
+/-- Replay the entire discovery inventory before checking just the selected
+copy. The driver supplies the expected plan independently of the receipt and
+verifies both recursive store reads under their respective trust policies. -/
+private def verifyCopy (raw : RawReader) (attempt : Journal.Attempt)
+    (address binding offer expected evidence : String) : IO Unit := do
+  let plan : CopyPlan ← IO.ofExcept (Json.parse expected >>= fromJson?)
+  require (plan.producer == address) "release producer mismatch"
+  let copy : Copy ← IO.ofExcept (Json.parse evidence >>= fromJson?)
+  let ((_, source), rows) ← observe raw attempt binding offer
+  let system ← IO.ofExcept (Json.parse source >>= (·.getObjValAs? String "system"))
+  require (plan.name == ["hello", system] && plan.output == "out") "unexpected release selection"
+  let some (ordinal, (_, job)) := rows.toList.zipIdx.map Prod.swap |>.find? (·.2.1 == plan.name)
+    | throw (IO.userError "missing release job")
+  let some (drv, path) := declared job plan.output | throw (IO.userError "missing declared output")
+  let built : Built := ⟨binding, attempt.number.toNat, ordinal, drv, path⟩
+  require (StandingEvaluation.matchesCopy (plan, built) (copy.plan, copy.built) path
+    (copy.origin.map ObjectRow.entry) (copy.received.map ObjectRow.entry)) "release copy mismatch"
+
 private def verifyStanding (raw : RawReader) (earlier : Journal.Attempt) (earlierSource earlierOffer : String)
     (later : Journal.Attempt) (laterSource laterOffer : String) : IO Unit := do
   -- The fixture supplies two accepted requests. Replay determines their qualifying evidence.
@@ -191,6 +243,9 @@ def main : List String → IO Unit
   | ["verify", address, invocation, source, offer] => do
     let attempt ← attempt invocation
     withReader address fun reader => verify reader attempt source offer
+  | ["verify-copy", address, invocation, source, offer, plan, evidence] => do
+    let attempt ← attempt invocation
+    withReader address fun reader => verifyCopy reader attempt address source offer plan evidence
   | ["verify-standing", address, earlierId, earlierSource, earlierOffer,
       laterId, laterSource, laterOffer] => do
     let earlier ← attempt earlierId
@@ -203,4 +258,4 @@ def main : List String → IO Unit
       let .error .wrongSource ← Remote.poll reader (.initial attempt source.toUTF8) 1
         | throw (IO.userError "a mismatched revision binding was accepted")
       pure ()
-  | _ => throw (IO.userError "expected capture, ready, verify, verify-standing, or reject-source")
+  | _ => throw (IO.userError "expected capture, ready, verify, verify-copy, verify-standing, or reject-source")
