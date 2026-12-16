@@ -447,14 +447,17 @@ evaluators on the worker hosts reserve TCP port 20060 in those guests.
 They check the listening process against the active service and probe
 gRPC health from the queue host before submitting work.
 
-The relocation variant keeps K3s cluster state on `kube1`. Four guests
-have 4 GiB RAM and 20 GiB root disks each. Only three run at once.
+The relocation variant passed at `6394042a` with K3s cluster state on
+`kube1`. Four guests have 4 GiB RAM and 20 GiB root disks each. Only
+three run at once.
 After `kube2` exits, the driver moves its 512 MiB data disk to `kube4`,
 which boots with a fresh root. The two SQLite histories travel together.
 The driver checks the disk identity, reassigns the authority address
 `192.168.1.240` on the private test network and compares both complete
-histories before reopening the authorities. The same worker Pod must
-keep its original claim and builder through browser replay.
+histories before reopening the authorities. The original worker Pod
+kept its claim and builder through browser replay on the new host.
+The replacement scaler drained the standby after settlement and the
+baseline worker completed a fresh submission.
 
 These drills depend on excluding the old writer and retaining the
 original disk. The history and scope pins alone cannot fence another
