@@ -11,36 +11,13 @@ namespace Hydra.Web.Http.Observation
 open Lean Std Async Std.Http
 open Hydra.Protocol.JobsetGateway
 open Hydra.Web.Jobsets
-open private route trigger hasJsonBody jsonResponse unavailable from HydraWebLocal.Http
+open private hasJsonBody jsonResponse unavailable from HydraWebLocal.Http
 
 local notation "Token" => ST.Internal.Void IO.RealWorld
 
 variable {front : Jobset.Service} {req : Request Body.Stream}
     {path : URI.Path} {query : Option URI.Query} {p n token : String}
     {s t : Token} {body : ByteArray} {payload : Json}
-
-private theorem routed_trigger
-    (target : req.line.uri = .originForm path query) (method : req.line.method = .post)
-    (parts : path.segments.mapM URI.EncodedSegment.decode =
-      some #["api", "v1", "jobsets", p, n, "trigger"])
-    (media : hasJsonBody req = true) :
-    handleRequest front req = tryCatch (do
-      let bytes ← req.body.readAll (α := ByteArray)
-      let (status, reply) ← (liftM (Trigger.submit front p n bytes) : ContextAsync _)
-      jsonResponse status reply) (fun error => do
-        discard (reportFailure error).toBaseIO
-        unavailable) := by
-  have routed : route front req = trigger front p n false req := by
-    delta route
-    rw [target]
-    dsimp only
-    rw [parts, method]
-    rfl
-  change tryCatch (route front req) _ = _
-  rw [routed]
-  unfold trigger
-  rw [media]
-  rfl
 
 private theorem no_local_acceptance {initial : DurableService} {wake} {id reused}
     (start : @Jobset.Service.trigger front = initial.trigger wake)
@@ -68,14 +45,11 @@ private theorem no_local_acceptance {initial : DurableService} {wake} {id reused
 private theorem accepted_submission {initial : DurableService} {wake} {ctx : CancellationContext}
     (start : @Jobset.Service.trigger front = initial.trigger wake)
     (decoded : Trigger.decode body = .ok (false, some token))
-    (taken : ((liftM (Trigger.submit front p n body) : ContextAsync _) ctx s).val.get =
+    (taken : ((liftM (EAsync.lift (Trigger.submit front p n body)) : ContextAsync _) ctx s).val.get =
       .ok (.accepted, payload)) :
     ∃ id replayed, payload = (Trigger.reply (.registered id replayed)).2 ∧
       Trigger.submit front p n body s = .ok (Trigger.reply (.registered id replayed))
-        (((liftM (Trigger.submit front p n body) : ContextAsync _) ctx s).state) := by
-  obtain ⟨result, state⟩ := direct_lift (Trigger.submit front p n body) ctx s
-  rw [result] at taken
-  rw [state]
+        (((liftM (EAsync.lift (Trigger.submit front p n body)) : ContextAsync _) ctx s).state) := by
   change ((Trigger.submit front p n body).toBaseIO s).val = _ at taken
   cases submitted : Trigger.submit front p n body s <;>
     simp only [EIO.toBaseIO, submitted] at taken
@@ -120,7 +94,7 @@ theorem browser_start {initial : DurableService} {wake} {old : Port}
     (header : req.line.headers.get? (Header.Name.ofString! "content-type") = some value)
     (media : ((value.value.splitOn ";").headD "").trimAscii.toString.toLower = "application/json") :
     let submit : ByteArray → ContextAsync (Status × Json) := fun bytes =>
-      liftM (Trigger.submit front p n bytes)
+      liftM (EAsync.lift (Trigger.submit front p n bytes))
     handleRequest front req = tryCatch (do
       let bytes ← req.body.readAll (α := ByteArray)
       let (status, reply) ← submit bytes
@@ -161,7 +135,7 @@ theorem browser_start {initial : DurableService} {wake} {old : Port}
               endpoint.start ⟨raw.attempt, run.binding.producer.profile⟩ run.binding.producer.journalSource
                 operation y = .ok (.ok result) z := by
   intro submit
-  refine ⟨routed_trigger target method parts ?_, ?_⟩
+  refine ⟨routed_trigger front target method parts ?_, ?_⟩
   · simp only [hasJsonBody, header, media, beq_self_eq_true]
   intro body token ctx s payload decoded taken
   obtain ⟨id, replayed, reply, submitted⟩ := accepted_submission start decoded taken

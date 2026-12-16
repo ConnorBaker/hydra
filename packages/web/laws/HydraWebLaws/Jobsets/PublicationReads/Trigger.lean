@@ -94,7 +94,7 @@ theorem coordinated {complete}
 
 open Lean (toJson)
 open Std.Http (URI Header)
-open Std.Async (ContextAsync)
+open Std.Async (ContextAsync EAsync)
 open Hydra.Web.Http.Observation (handleRequest)
 open private Std.Http.Body.Full.data from Std.Http.Data.Body.Full
 open private Hydra.Web.Http.Observation.accepted_submission from HydraWebLaws.Jobsets.NativeAttribution.Browser
@@ -133,7 +133,7 @@ theorem trigger_capture {front : Jobset.Service} {current : Port}
     (header : post.line.headers.get? (Header.Name.ofString! "content-type") = some value)
     (media : ((value.value.splitOn ";").headD "").trimAscii.toString.toLower = "application/json")
     (decoded : Http.Trigger.decode body = .ok (false, some token))
-    (taken : ((liftM (Http.Trigger.submit front p n body) : ContextAsync _) ctx₁ s).val.get =
+    (taken : ((liftM (EAsync.lift (Http.Trigger.submit front p n body)) : ContextAsync _) ctx₁ s).val.get =
       .ok (Http.Trigger.reply (.registered id replayed)))
     (covered : Protects before (RemoteService.durable service) current p n token false replayed s)
     (serving : Serves issued before (scopeBytes (p, n)) late)
@@ -172,7 +172,7 @@ theorem trigger_capture {front : Jobset.Service} {current : Port}
       run.scope = (p, n) ∧ run.triggerId = token ∧ run.force = false ∧
       Decodes (p, n) token raw run ∧
       (RemoteService.reconcile service run false x).state =
-        ((liftM (Http.Trigger.submit front p n body) : ContextAsync _) ctx₁ s).state ∧
+        ((liftM (EAsync.lift (Http.Trigger.submit front p n body)) : ContextAsync _) ctx₁ s).state ∧
       run.attempt.invocation.toNat = id ∧ run.binding.producer.historyEpoch = some epoch ∧
       (directRoutes (RemoteService.remote service)).filter (fun r => r.authority == route.authority) = #[route] ∧
       run.binding.producer.authority = some route.authority ∧

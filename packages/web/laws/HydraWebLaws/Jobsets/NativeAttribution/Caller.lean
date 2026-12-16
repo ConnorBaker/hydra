@@ -517,7 +517,7 @@ theorem opened_publication {config : Config} {remote : RemoteConfig}
     pub, result, live, g, y, inventory, slot, identity, destination, congrArg (·.key) handle,
     active, captured, roots, label, status, agree⟩
 
-open Std.Async (ContextAsync)
+open Std.Async (ContextAsync EAsync)
 
 /-- Follow the ordinary POST continuation across intervening work to a
 historical GET, possibly served by a replacement. A protected page fixes
@@ -534,9 +534,9 @@ theorem browser_commit {first front : Jobset.Service} {old current : Port}
     (start : @Jobset.Service.trigger first = initial.trigger wake)
     (uses : initial.Uses old)
     (decoded : Http.Trigger.decode body = .ok (false, some token))
-    (taken : ((liftM (Http.Trigger.submit first p n body) : ContextAsync _) post s).val.get =
+    (taken : ((liftM (EAsync.lift (Http.Trigger.submit first p n body)) : ContextAsync _) post s).val.get =
       .ok (Http.Trigger.reply (.registered id replayed)))
-    (continued : between ((liftM (Http.Trigger.submit first p n body) : ContextAsync _) post s).state =
+    (continued : between ((liftM (EAsync.lift (Http.Trigger.submit first p n body)) : ContextAsync _) post s).state =
       .ok () a)
     (covered : Protects before initial old p n token false replayed s)
     (serving : Serves issued before (scopeBytes (p, n)) view)
@@ -599,9 +599,6 @@ theorem browser_commit {first front : Jobset.Service} {old current : Port}
                     Coherent live.retained.observation.table receiver.references receiver.resolve receiver.accepted →
                     AddressedClosure.usable receiver.references receiver.resolve receiver.accepted
                       {receipt.result.artifact} := by
-  obtain ⟨result, state⟩ := Http.Observation.direct_lift (Http.Trigger.submit first p n body) post s
-  rw [result] at taken
-  rw [state] at continued
   change ((Http.Trigger.submit first p n body).toBaseIO s).val = _ at taken
   change between ((Http.Trigger.submit first p n body).toBaseIO s).state = _ at continued
   cases submitted : Http.Trigger.submit first p n body s <;>

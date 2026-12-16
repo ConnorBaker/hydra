@@ -138,7 +138,7 @@ public theorem Entered.interrupted {Output : Type} {action : IO (Output × Optio
 
 /-- Validate the decision namespace again and publish the version-two
 record with exactly the bytes supplied by the joined action. -/
-public def Recorded (dir : Boundary) (grant : Binding) (path : System.FilePath)
+public def JoinRecorded (dir : Boundary) (grant : Binding) (path : System.FilePath)
     (retained : Option String) (v t : Token) : Prop :=
   ∃ w, (discard (dir.decisionFile grant) : IO Unit) v = .ok () w ∧
     let record : JoinedRecord := ⟨2, dir.name, grant.admission, retained⟩
@@ -151,7 +151,7 @@ public theorem Entered.returned {action : IO (Except IO.Error String × Option S
     (entry : Entered dir grant path s u)
     (finished : action u = .ok (result, retained) v) :
     dir.runRetaining grant action s = .ok (some result) t ↔
-      Recorded dir grant path retained v t := by
+      JoinRecorded dir grant path retained v t := by
   obtain ⟨k, found, won⟩ := entry
   unfold DecisionTarget at found
   unfold Boundary.runRetaining

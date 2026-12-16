@@ -11,7 +11,7 @@ open Hydra.Web.Http.Observation Hydra.Web.Http.ReadRecovery
 open Hydra.Protocol.JobsetRegistryRead (observe)
 open DurableService NativeAttribution
 open Std.Http (URI)
-open Std.Async (ContextAsync)
+open Std.Async (ContextAsync EAsync)
 open private RemoteService RemoteService.readRun RemoteService.scheduled RemoteService.stores
   RemoteService.durable RemoteService.targets RemoteService.namedPublication Stores.reservedPublication
   from HydraWeb.Jobsets.Remote
@@ -44,7 +44,7 @@ theorem trigger_publication {first front : Jobset.Service} {initial : DurableSer
     (start : @Jobset.Service.trigger first = initial.trigger wake)
     (uses : initial.Uses old)
     (decoded : Http.Trigger.decode body = .ok (false, some token))
-    (taken : ((liftM (Http.Trigger.submit first p n body) : ContextAsync _) post s).val.get =
+    (taken : ((liftM (EAsync.lift (Http.Trigger.submit first p n body)) : ContextAsync _) post s).val.get =
       .ok (Http.Trigger.reply (.registered id replayed)))
     (covered : Protects before initial old p n token false replayed s)
     (pages : Serves issued before (scopeBytes (p, n)) pageView)
@@ -67,7 +67,7 @@ theorem trigger_publication {first front : Jobset.Service} {initial : DurableSer
       initial.register (p, n) token false s = .ok (.accepted run.val replayed) x ∧
       initial.Recorded old (p, n) token false replayed raw s x ∧
       Decodes (p, n) token raw run.val ∧
-      (wake run.val x).state = ((liftM (Http.Trigger.submit first p n body) : ContextAsync _) post s).state ∧
+      (wake run.val x).state = ((liftM (EAsync.lift (Http.Trigger.submit first p n body)) : ContextAsync _) post s).state ∧
       run.val.attempt.invocation.toNat = id ∧ run.val.binding.producer.historyEpoch = some epoch ∧
       (RemoteService.durable service).inventoryPage (p, n) (id - 1).toUInt64 1 g = .ok #[run.val] h ∧
       front.run p n epoch id g = .ok (some detail) t ∧
