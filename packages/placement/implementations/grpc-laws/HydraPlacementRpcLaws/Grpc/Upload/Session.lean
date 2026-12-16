@@ -161,7 +161,7 @@ theorem planBefore_invalidRequest {host : String} {address : Std.Net.SocketAddre
         Cleanup peer deadline token last after) := by
   unfold planBefore at failed
   split at failed
-  · simp only [valid] at failed
+  · simp only [finishRefusal, valid] at failed
     cases failed
     exact .inl ⟨rfl, rfl, by assumption⟩
   right
