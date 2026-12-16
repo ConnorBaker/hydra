@@ -50,10 +50,12 @@ import HydraEvaluationLaws.Protocol.EvaluationSweeps.Causality
 import HydraSessions.JointObservation
 import HydraJobsetLaws.Protocol.JobsetGateway
 import HydraJobsetLaws.Protocol.JobsetGateway.Handler
+import HydraJobsetLaws.Protocol.JobsetGateway.Occurrence
 import HydraJobsetLaws.Protocol.JobsetGateway.Service
 import HydraWebLocal.Http
 import HydraWebLaws.Http.Endpoint
 import HydraWebLaws.Http.AttemptLogs
+import HydraWebLaws.Http.Connection
 import HydraWebLaws.Http.Historical
 import HydraWebLaws.Jobsets.NotificationRecovery
 import HydraRegistryLaws.Protocol.JobsetRegistration
@@ -327,6 +329,10 @@ Fix one decoded command. Both caller sessions permit waiting and a cut without a
 The shared handler checks the service answer. On an exception it tries to report the error and returns unavailability even if reporting also returns an IO error. At a fixed service and initial IO state, changing the reporter preserves the reply when we hide the final state.
 :::
 
+:::theorem "jobset-gateway-occurrence" (parent := "jobset-gateway-protocol") (uses := "jobset-gateway-substitution, jobset-gateway-exchange") (lean := "Hydra.Protocol.JobsetGateway.Occurrence.Answer, Hydra.Protocol.JobsetGateway.Occurrence.project, Hydra.Protocol.JobsetGateway.Occurrence.project_iff, Hydra.Protocol.JobsetGateway.Occurrence.session")
+A completed answer carries its call position together with the result for the command at that position. Given an independently attributed arrival, the caller sees the answer exactly at its originating position. Other calls remain waiting even when the commands and answers coincide. The completed projection has the corresponding caller and gateway session trace. A retry has a separate call position.
+:::
+
 Force authorization and a {bpref "jobset-registration-protected-replay"}[retained submission] require separate evidence.
 
 :::theorem "jobset-trigger-http-session" (parent := "jobset-gateway-protocol") (uses := "http-gateway-dispatch, jobset-gateway-substitution, jobset-gateway-replies") (lean := "Hydra.Web.Http.Trigger.decode, Hydra.Web.Http.Trigger.reply, Hydra.Web.Http.Trigger.submit, Hydra.Web.Http.Observation.submit_rejected, Hydra.Web.Http.Observation.submit_registered_iff, Hydra.Web.Http.Observation.registration_session_iff")
@@ -385,7 +391,15 @@ When the HTTP/1 server processes exactly `endHeaders` followed by `needAnswer`, 
 With a pending head, the dispatch action starts the installed gateway callback as a task with that head, the retained stream, the supplied extensions and the cancellation context. It chains the result to a send on the retained channel, records the running task and clears the pending head. Without a pending head the action returns the unchanged state.
 :::
 
-:::theorem "jobset-gateway-transport-refinement" (parent := "jobset-gateway-protocol") (uses := "jobset-command-http-body, jobset-history-http-ingress, jobset-http-pending-dispatch, jobset-trigger-http-session, jobset-gateway-substitution, jobset-gateway-endpoint, jobset-status-replacement, jobset-gateway-run-lookup, jobset-history-follow-up, jobset-history-page, jobset-job-page-exchange, jobset-catalog-exchange, jobset-log-exchange, jobset-log-http-body, jobset-attempt-http-body, jobset-history-lookup, jobset-registration-protected-replay, jobset-attempt-discovery") (tags := "open-obligation")
+:::theorem "jobset-http-serial-get" (parent := "jobset-gateway-protocol") (uses := "jobset-http-pending-dispatch, jobset-command-http-body, jobset-gateway-occurrence") (lean := "Hydra.Web.Http.Observation.Serial.receive, Hydra.Web.Http.Observation.Serial.received, Hydra.Web.Http.Observation.Serial.schedule, Hydra.Web.Http.Observation.Serial.Capture, Hydra.Web.Http.Observation.Serial.emit, Hydra.Web.Http.Observation.Serial.check, Hydra.Web.Http.Observation.Serial.checked, Hydra.Web.Http.Observation.Serial.detail, Hydra.Web.Http.Observation.Serial.invalidRun")
+On one serial HTTP/1 connection, replay the recorded query-free GET head. The final step gives the pending callback with its request stream and response channel when the supplied server state contains the resulting HTTP machine. Given the captured callback result, call position and date, the frame check compares a fresh nonempty JSON response with both the completed socket writes and the caller’s reads.
+
+For a jobset detail request, the recorded handler result identifies the service call and its projected session at that position. A historical run request with a noncanonical decimal number returns a bad request without invoking the service. The check relies on faithful callback positions, transport recordings and one outstanding request. Pipelining, task completion, channel delivery and lost replies require separate evidence.
+
+In `lean-tests/JobsetGateway.lean`, four requests share one socket. Details for different jobsets return identical absence bodies. The distinct positions preserve attribution. A noncanonical run request returns a refusal between them, and the final successful detail delivers UTF-8 data.
+:::
+
+:::theorem "jobset-gateway-transport-refinement" (parent := "jobset-gateway-protocol") (uses := "jobset-command-http-body, jobset-history-http-ingress, jobset-http-pending-dispatch, jobset-http-serial-get, jobset-trigger-http-session, jobset-gateway-substitution, jobset-gateway-endpoint, jobset-status-replacement, jobset-gateway-run-lookup, jobset-history-follow-up, jobset-history-page, jobset-job-page-exchange, jobset-catalog-exchange, jobset-log-exchange, jobset-log-http-body, jobset-attempt-http-body, jobset-history-lookup, jobset-registration-protected-replay, jobset-attempt-discovery") (tags := "open-obligation")
 *Open obligation.* Tie observed connection reads and the server’s machine state to the {bpref "jobset-history-http-ingress"}[replayed head]. Establish that the connection loop reaches {bpref "jobset-http-pending-dispatch"}[dispatch] with those events and the intended stream and channel. Verify task completion and successful channel delivery. Cover keep-alive, additional HTTP commands and their intended targets and methods. Relate each {bpref "jobset-history-http-body"}[prepared body] to its handler task, response channel, framing and writes on that connection, including peer closure. Establish what the caller actually receives. Link the {bpref "jobset-command-http-body"}[trigger continuation] to the completed stream and its scheduling. Establish authenticated routing, force authorization and the Perl caller’s association of each receipt with its original request. Preserve capabilities and the complete diagnostic key through delivery. For {bpref "jobset-attempt-discovery"}[attempt discovery], pair the reply with the requesting step and preserve the ordered stream bindings. Establish delivery and reply order separately. A retry may answer first. Anonymous local retries can reuse an active run or start another. Durable retries require the same identity and exact submission. Show that replicas preserve each {bpref "jobset-history-lookup"}[run handle and its original selections] across recovery. A gRPC adapter needs its own correspondence.
 :::
 
