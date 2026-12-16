@@ -23,23 +23,28 @@ local notation "World" => ST.Internal.Void IO.RealWorld
 variable {s t : World} {index : Nat}
 
 private theorem mappedAt {α β : Type} {xs : Array α} {ys : Array β} {f : Nat → α → BaseIO β}
-    {y : β} (done : xs.mapIdxM f s = ⟨ys, t⟩) (row : ys[index]? = some y) :
+    (done : xs.mapIdxM f s = ⟨ys, t⟩) :
+    ys.size = xs.size ∧ ∀ (index : Nat) y, ys[index]? = some y →
     ∃ x a b, xs[index]? = some x ∧ f index x a = ⟨y, b⟩ := by
   have loop (n j : Nat) (h : n + j = xs.size) (acc : Array β) (len : acc.size = j)
       (u : World)
       (out : Array.mapFinIdxM.map xs (fun i x _ => f i x) n j h acc u = ⟨ys, t⟩) :
+      ys.size = xs.size ∧ ∀ (index : Nat) y, ys[index]? = some y →
       acc[index]? = some y ∨ ∃ x a b, xs[index]? = some x ∧ f index x a = ⟨y, b⟩ := by
     induction n generalizing j acc u with
     | zero =>
       rw [Array.mapFinIdxM.map.eq_1] at out
       cases out
-      exact .inl row
+      exact ⟨by omega, fun _ _ row => .inl row⟩
     | succ n ih =>
       rw [Array.mapFinIdxM.map.eq_2] at out
       have bound : j < xs.size := by omega
       let step := f j xs[j] u
-      obtain first | later := ih (j + 1) (by omega) (acc.push step.val)
+      obtain ⟨size, entries⟩ := ih (j + 1) (by omega) (acc.push step.val)
         (by simp [len]) step.state out
+      refine ⟨size, ?_⟩
+      intro index y row
+      obtain first | later := entries index y row
       · rw [Array.getElem?_push, len] at first
         split at first
         · rename_i eq
@@ -48,8 +53,9 @@ private theorem mappedAt {α β : Type} {xs : Array α} {ys : Array β} {f : Nat
           exact .inr ⟨_, u, step.state, Array.getElem?_eq_getElem bound, rfl⟩
         · exact .inl first
       · exact .inr later
-  exact (loop xs.size 0 rfl _ (show (Array.emptyWithCapacity xs.size : Array β).size = 0 from rfl)
-    s done).resolve_left (by simp)
+  obtain ⟨size, rows⟩ := loop xs.size 0 rfl _ (show (Array.emptyWithCapacity xs.size : Array β).size = 0 from rfl)
+    s done
+  exact ⟨size, fun i y row => (rows i y row).resolve_left (by simp)⟩
 
 private theorem before {α β : Type} {xs : Array α} {ys : Array β} {f : α → IO β}
     {y : β} (done : xs.mapM f s = .ok ys t) (row : ys[index]? = some y) :
@@ -75,45 +81,64 @@ private def Consulted (pending : Pending) (original build : Build) (pub : Public
 
 variable {build : Build} {pub : Publication}
 
-private theorem enriched {budget : Nat} {pending : Array Pending} {original builds : Array Build}
-    (h : (liftM (enrich budget pending original) : IO _) s = .ok builds t)
-    (shown : builds[index]? = some build) (published : build.publication = some pub)
-    : ∃ raw, original[index]? = some raw ∧
-      ∀ p, pending[index]? = some p → Consulted p raw build pub := by
-  have run := base h
+/-- The page keeps every worker row in order. A change to a row requires
+its own successful callback between two checks against the page deadline.
+The checks constrain that callback only, even if other rows also change. -/
+theorem enrich_rows {budget : Nat} {pending : Array Pending} {original builds : Array Build}
+    (run : enrich budget pending original s = ⟨builds, t⟩) :
+    builds.size = original.size ∧
+    ∀ (i : Nat) row, builds[i]? = some row →
+      ∃ raw, original[i]? = some raw ∧
+        (row = raw ∨ ∃ read pub a start b c finish d,
+          let deadline := (IO.monoMsNow s).val + budget
+          (pending[i]?.bind Pending.observe) = some read ∧
+          IO.monoMsNow a = ⟨start, b⟩ ∧ start < deadline ∧
+          read deadline b = ⟨some pub, c⟩ ∧
+          IO.monoMsNow c = ⟨finish, d⟩ ∧ finish < deadline ∧
+          row = { raw with publication := some pub, message := none }) := by
   unfold enrich at run
   change (Array.mapIdxM _ original : BaseIO (Array Build)) (IO.monoMsNow s).state = ⟨builds, t⟩ at run
-  obtain ⟨raw, a, b, hx, call⟩ := mappedAt run shown
+  obtain ⟨size, rows⟩ := mappedAt run
+  refine ⟨size, ?_⟩
+  intro i row shown
+  obtain ⟨raw, a, _, hx, call⟩ := rows i row shown
   refine ⟨raw, hx, ?_⟩
-  intro p deferred
-  rw [deferred] at call
-  cases obs : p.observe with
-  | none =>
-    simp only [Option.bind_some, obs] at call
-    cases call
-    exact .inl published
+  cases obs : pending[i]?.bind Pending.observe with
+  | none => rw [obs] at call; cases call; exact .inl rfl
   | some read =>
-    simp only [Option.bind_some, obs] at call
+    rw [obs] at call
+    dsimp only at call
     have step {α β : Type} {x : BaseIO α} {f : α → BaseIO β} {u : World} :
         (x >>= f) u = f (x u).val (x u).state := rfl
     rw [step] at call
     split at call
     · cases call
-      exact .inl published
+      exact .inl rfl
+    rename_i early
     rw [step, step] at call
     split at call
     · cases call
-      exact .inl published
+      exact .inl rfl
     rename_i timely
     cases call
     cases answer : (read ((IO.monoMsNow s).val + budget) (IO.monoMsNow a).state).val with
-    | none =>
-      rw [answer] at published
-      exact .inl published
+    | none => exact .inl rfl
     | some value =>
-      rw [answer] at published
-      cases published
-      exact .inr ⟨read, _, (IO.monoMsNow a).state, _, _, _, obs, by rw [← answer], rfl, Nat.lt_of_not_ge timely, rfl⟩
+      exact .inr ⟨read, value, a, _, _, _, _, _, rfl, rfl, Nat.lt_of_not_ge early,
+        by rw [← answer], rfl, Nat.lt_of_not_ge timely, rfl⟩
+
+private theorem enriched {budget : Nat} {pending : Array Pending} {original builds : Array Build}
+    (h : (liftM (enrich budget pending original) : IO _) s = .ok builds t)
+    (shown : builds[index]? = some build) (published : build.publication = some pub)
+    : ∃ raw, original[index]? = some raw ∧
+      ∀ p, pending[index]? = some p → Consulted p raw build pub := by
+  obtain ⟨raw, hx, result⟩ := (enrich_rows (base h)).2 index build shown
+  refine ⟨raw, hx, ?_⟩
+  intro p deferred
+  rcases result with rfl | ⟨read, value, _, _, b, c, finish, d, obs, _, _, got, tick, timely, rfl⟩
+  · exact .inl published
+  cases published
+  exact .inr ⟨read, _, b, c, finish, d, by simpa [deferred] using obs, got, tick, timely, rfl⟩
 
 variable {service : RemoteService} {gateway : NamedQueue.Gateway} {observer : Observer}
   {run : DurableReceipt} {grant : NamedQueue.EvaluationGrant}
