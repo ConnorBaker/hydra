@@ -482,6 +482,32 @@ def managedLease (tx : Transaction) (dir : System.FilePath) : IO Unit := do
   check ((← raw.journal.retire second d) == .unused && (← raw.store.release second 0))
     "unused grant stayed charged"
 
+  -- Interpose a same-holder transfer after authorization but before
+  -- intake capture. The new intake stamp alone would now be current.
+  let third : Key := ⟨43, 0⟩
+  raw.store.reserve third
+  let switched ← IO.mkRef false
+  let interposed : Transaction := fun sql ro => do
+    let answer ← tx sql ro
+    if answer == "authorized" && !(← switched.get) then
+      check (sql.contains "warm_lease") "unexpected authorization point"
+      switched.set true
+      let installed ← Managed.Intake.Lease.transfer tx c latest latest.holder
+      let supervisor ← Managed.Intake.Lease.acquire tx c installed
+      check (← supervisor.publish 19 (← supervisor.read 19).revision (some worker)) "failed to restore intake"
+    return answer
+  let (stale, _) ← Managed.Intake.Lease.attach interposed c latest
+  check ((← switched.get) && (← Managed.Intake.Lease.confirmed tx c latest latest.holder))
+    "missed the same-holder transfer"
+  let .error err ← (stale.grant third 1 request).toBaseIO
+    | throw (IO.userError "fresh intake stamp allowed a stale term to win")
+  check (err.toString.contains "missing or stale managed holder term") err.toString
+  let (replacement, _) ← Managed.Intake.Lease.attach tx c (latest.next latest.holder)
+  let .grant (.recorded (.granted 0)) ← replacement.grant third 1 request
+    | throw (IO.userError "same-holder replacement failed to grant")
+  check ((← raw.journal.retire third d) == .unused && (← raw.store.release third 0))
+    "same-holder unused grant stayed charged"
+
 def managedSeed (tx generic : Transaction) (file : System.FilePath) : IO Unit := do
   let base := config ""
   let c ← Managed.provision tx base

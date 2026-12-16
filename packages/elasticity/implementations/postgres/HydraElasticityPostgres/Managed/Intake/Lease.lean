@@ -5,6 +5,9 @@ import all HydraElasticityPostgres.Managed.Intake
 import all HydraElasticityPostgres.Managed
 import all HydraElasticityPostgres.WarmPool
 import HydraWorker.ReservationScope.Core
+import HydraFoundation.EST
+import all Init.System.IO
+import all Init.System.ST
 
 /-! Explicit holder transfer for one fresh controlled fleet. No clock,
 automatic expiration or manager effects. Independently fence the old
@@ -92,15 +95,8 @@ public def provision (tx : Transaction) (c : Config) (installation holder : Stri
   let installed ← Managed.provisionWith tx c (Intake.install ++ schema t)
   return (installed, {t with history := installed.history})
 
-/-- Clear intake and invalidate every old owner in the same transaction.
-The issuer must already have fenced external effects and serialize handoffs.
-After reply loss use confirmed on this exact request before issuing a term. -/
-public def transfer (tx : Transaction) (c : Config) (t : Term) (holder : String) : IO Term := do
-  let next := t.next holder
-  validate c t
-  validate c next
-  let b ← bind c .managedWarm
-  let answer ← stamped tx t s!"{guardFleet b none}
+private def transferSQL (b : Binding) (t : Term) (holder : String) :=
+  s!"{guardFleet b none}
     DO $transfer$ BEGIN
       UPDATE hydra_resource_reserved.warm_fleet SET epoch = epoch + 1;
       UPDATE hydra_resource_reserved.warm_intake SET instance = NULL, revision = revision + 1
@@ -110,7 +106,26 @@ public def transfer (tx : Transaction) (c : Config) (t : Term) (holder : String)
         term = term + 1 WHERE {condition t};
       IF NOT FOUND THEN RAISE EXCEPTION 'superseded managed holder'; END IF;
     END $transfer$;
-    SELECT 'transferred'" false
+    SELECT 'transferred'"
+
+private def confirmationSQL (b : Binding) (t : Term) (holder : String) :=
+  s!"{guardFleet b none}
+    SELECT EXISTS (SELECT FROM hydra_resource_reserved.warm_lease
+      WHERE {condition (t.next holder)} AND previous_holder = '{t.holder}')"
+
+private def authorizationSQL (b : Binding) (t : Term) :=
+  s!"{guardFleet b none}
+    SELECT 'authorized' FROM hydra_resource_reserved.warm_lease WHERE {condition t}"
+
+/-- Clear intake and invalidate every old owner in the same transaction.
+The issuer must already have fenced external effects and serialize handoffs.
+After reply loss use confirmed on this exact request before issuing a term. -/
+public def transfer (tx : Transaction) (c : Config) (t : Term) (holder : String) : IO Term := do
+  let next := t.next holder
+  validate c t
+  validate c next
+  let b ← bind c .managedWarm
+  let answer ← stamped tx t (transferSQL b t holder) false
   unless answer == "transferred" do throw (IO.userError "unconfirmed holder transfer")
   return next
 
@@ -120,9 +135,7 @@ public def confirmed (tx : Transaction) (c : Config) (t : Term) (holder : String
   validate c t
   validate c next
   let b ← bind c .managedWarm
-  let answer ← tx s!"{guardFleet b none}
-    SELECT EXISTS (SELECT FROM hydra_resource_reserved.warm_lease
-      WHERE {condition next} AND previous_holder = '{t.holder}')" false
+  let answer ← tx (confirmationSQL b t holder) false
   match answer with
   | "t" => return true
   | "f" => return false
@@ -131,8 +144,7 @@ public def confirmed (tx : Transaction) (c : Config) (t : Term) (holder : String
 private def authorized (tx : Transaction) (c : Config) (t : Term) : IO Transaction := do
   validate c t
   let b ← bind c .managedWarm
-  let result ← tx s!"{guardFleet b none}
-    SELECT 'authorized' FROM hydra_resource_reserved.warm_lease WHERE {condition t}" false
+  let result ← tx (authorizationSQL b t) false
   unless result == "authorized" do throw (IO.userError "missing or stale managed holder term")
   return stamped tx t
 
@@ -145,5 +157,137 @@ public def acquire (tx : Transaction) (c : Config) (t : Term) : IO Owner := do
 Stored proposal receipts and worker recovery do not require a new grant. -/
 public def attach (tx : Transaction) (c : Config) (t : Term) := do
   Intake.attach (← authorized tx c t) c t.claimant
+
+local notation "Token" => ST.Internal.Void IO.RealWorld
+
+/-- The checked predecessor and successor determine the exact transaction.
+The confirmation branch is a guarded comparison of the last handoff. -/
+public def Handoff (tx : Transaction) (c : Config) (t : Term) (holder : String)
+    (confirmation : Bool) (s u : Token) : Prop :=
+  ∃ a d b v,
+    validate c t s = .ok () a ∧ validate c (t.next holder) a = .ok () d ∧
+    bind c .managedWarm d = .ok b v ∧
+    if confirmation then tx (confirmationSQL b t holder) false v = .ok "t" u
+    else stamped tx t (transferSQL b t holder) false v = .ok "transferred" u
+
+variable {tx : Transaction} {c : Config} {t : Term} {holder : String} {s u : Token}
+
+/-- Success requires the exact issued transaction and reply. The returned
+ordinal advances even if the holder did not change. -/
+public theorem transferred {result} :
+    transfer tx c t holder s = .ok result u ↔
+      Handoff tx c t holder false s u ∧ result = t.next holder ∧ t.number < result.number := by
+  constructor
+  case mpr =>
+    rintro ⟨⟨a, d, b, v, first, second, bound, reply⟩, rfl, _⟩
+    unfold transfer
+    exact EST.bind_ok.mpr ⟨(), a, first, EST.bind_ok.mpr ⟨(), d, second,
+      EST.bind_ok.mpr ⟨b, v, bound, EST.bind_ok.mpr ⟨"transferred", u, reply, rfl⟩⟩⟩⟩
+  intro ok
+  unfold transfer at ok
+  obtain ⟨_, a, first, rest⟩ := EST.bind_ok.mp ok
+  obtain ⟨_, d, second, rest⟩ := EST.bind_ok.mp rest
+  obtain ⟨b, v, bound, rest⟩ := EST.bind_ok.mp rest
+  obtain ⟨answer, w, reply, done⟩ := EST.bind_ok.mp rest
+  split at done
+  · rename_i hit
+    have same := LawfulBEq.eq_of_beq hit
+    subst answer
+    cases done
+    exact ⟨⟨a, d, b, v, first, second, bound, reply⟩, rfl, Nat.lt_succ_self _⟩
+  · cases done
+
+/-- Only the positive comparison for this precise transfer counts. -/
+public theorem positive :
+    confirmed tx c t holder s = .ok true u ↔ Handoff tx c t holder true s u := by
+  constructor
+  case mpr =>
+    rintro ⟨a, d, b, v, first, second, bound, reply⟩
+    unfold confirmed
+    exact EST.bind_ok.mpr ⟨(), a, first, EST.bind_ok.mpr ⟨(), d, second,
+      EST.bind_ok.mpr ⟨b, v, bound, EST.bind_ok.mpr ⟨"t", u, reply, rfl⟩⟩⟩⟩
+  intro ok
+  unfold confirmed at ok
+  obtain ⟨_, a, first, rest⟩ := EST.bind_ok.mp ok
+  obtain ⟨_, d, second, rest⟩ := EST.bind_ok.mp rest
+  obtain ⟨b, v, bound, rest⟩ := EST.bind_ok.mp rest
+  obtain ⟨answer, w, reply, done⟩ := EST.bind_ok.mp rest
+  split at done <;> cases done
+  exact ⟨a, d, b, v, first, second, bound, reply⟩
+
+/-- Authorization for the exact original term at the input state. -/
+public def Authorized (tx : Transaction) (c : Config) (t : Term) (s u : Token) : Prop :=
+  ∃ a b v, validate c t s = .ok () a ∧ bind c .managedWarm a = .ok b v ∧
+    tx (authorizationSQL b t) false v = .ok "authorized" u
+
+private theorem originalTerm {writer} (ok : authorized tx c t s = .ok writer u) :
+    Authorized tx c t s u ∧ writer = stamped tx t := by
+  unfold authorized at ok
+  obtain ⟨_, a, first, rest⟩ := EST.bind_ok.mp ok
+  obtain ⟨b, v, bound, rest⟩ := EST.bind_ok.mp rest
+  obtain ⟨answer, w, reply, done⟩ := EST.bind_ok.mp rest
+  split at done
+  · rename_i hit
+    have same := LawfulBEq.eq_of_beq hit
+    subst answer
+    cases done
+    exact ⟨⟨a, b, v, first, bound, reply⟩, rfl⟩
+  · cases done
+
+/-- Acquisition passes the independently supplied term to the epoch writer. -/
+public def Enrollment (tx : Transaction) (c : Config) (t : Term)
+    (owner : Owner) (s u : Token) : Prop :=
+  ∃ a, Authorized tx c t s a ∧ Intake.acquire (stamped tx t) c a = .ok owner u
+
+/-- A scaler cannot switch the term between checking and enrolling. -/
+public theorem acquired {owner} (ok : acquire tx c t s = .ok owner u) :
+    Enrollment tx c t owner s u := by
+  unfold acquire at ok
+  obtain ⟨_, a, auth, enrolled⟩ := EST.bind_ok.mp ok
+  obtain ⟨issued, rfl⟩ := originalTerm auth
+  exact ⟨a, issued, enrolled⟩
+
+/-- Both comparisons travel on the same transaction. Capturing a newer
+intake token cannot substitute the current holder for the supplied term. -/
+public def Captured (tx : Transaction) (c : Config) (t : Term)
+    (writer : Transaction) (s u : Token) : Prop :=
+  ∃ token : String, Intake.capture (stamped tx t) c t.claimant s = .ok writer u ∧
+    ∀ sql ro, writer sql ro = stamped tx t (s!"SET LOCAL hydra.warm_intake = '{token}';" ++ sql) ro
+
+private theorem captured {writer}
+    (ok : Intake.capture (stamped tx t) c t.claimant s = .ok writer u) :
+    Captured tx c t writer s u := by
+  have proof := ok
+  unfold Intake.capture at proof
+  obtain ⟨_, _, _, rest⟩ := EST.bind_ok.mp proof
+  obtain ⟨token, _, _, done⟩ := EST.bind_ok.mp rest
+  split at done
+  · cases done
+    exact ⟨token, ok, fun _ _ => rfl⟩
+  · cases done
+
+/-- Open the original controller pool with only the supplied term. -/
+public def Original (tx : Transaction) (c : Config) (t : Term)
+    (pool : Managed.Pool) (s u : Token) : Prop :=
+  Managed.reopen (stamped tx t) c t.claimant s = .ok pool u
+
+/-- The scheduler's grant comes from the doubly stamped opening. The
+original term-stamped opening supplies all other fields and capacity. -/
+public theorem attached {result} (ok : attach tx c t s = .ok result u) :
+    ∃ a original b writer v bound,
+      Authorized tx c t s a ∧
+      Original tx c t original a b ∧
+      Captured tx c t writer b v ∧
+      Managed.reopen writer c t.claimant v = .ok bound u ∧
+      result.1 = {original.store with grant := bound.store.grant} ∧ result.2 = original.capacity := by
+  unfold attach at ok
+  obtain ⟨_, a, auth, rest⟩ := EST.bind_ok.mp ok
+  obtain ⟨issued, rfl⟩ := originalTerm auth
+  unfold Intake.attach at rest
+  obtain ⟨original, b, once, rest⟩ := EST.bind_ok.mp rest
+  obtain ⟨writer, v, read, rest⟩ := EST.bind_ok.mp rest
+  obtain ⟨bound, _, twice, done⟩ := EST.bind_ok.mp rest
+  cases done
+  exact ⟨a, original, b, writer, v, bound, issued, once, captured read, twice, rfl, rfl⟩
 
 end Hydra.Controller.WarmPool.Postgres.Managed.Intake.Lease
