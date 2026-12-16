@@ -194,6 +194,8 @@ public import HydraRegistry.StandingEvaluation
 public import HydraElasticityScheduler.WarmPool.Command
 public import HydraElasticity.WarmPool.Fleet
 public import HydraElasticityLaws.WarmPool.History
+public import HydraElasticity.WarmPool.Lifecycle
+public import HydraElasticitySystemd.WarmPool
 public import HydraElasticity.WarmPool.Inspection
 public import HydraElasticityLaws.WarmPool.Kubernetes.Incarnation
 public import HydraElasticityLaws.WarmPool.Kubernetes.Launch

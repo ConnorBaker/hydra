@@ -117,6 +117,10 @@ name = "hydra-lib-elasticity-sqlite"
 path = "../elasticity/implementations/sqlite"
 
 [[require]]
+name = "hydra-lib-elasticity-systemd"
+path = "../elasticity/implementations/systemd"
+
+[[require]]
 name = "hydra-lib-evaluation"
 path = "../evaluation/runtime"
 

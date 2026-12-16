@@ -355,6 +355,7 @@
             hydra = self;
           };
           managed-nix-worker = hydraJobs.nixosTests.managed-nix-worker.${system};
+          managed-warm-actuator = hydraJobs.nixosTests.managed-warm-actuator.${system};
           managed-warm-worker-stock = hydraJobs.nixosTests.managed-warm-worker-stock.${system};
           managed-warm-worker-promotion = hydraJobs.nixosTests.managed-warm-worker-promotion.${system};
           managed-nix-evidence = hydraJobs.nixosTests.managed-nix-evidence.${system};

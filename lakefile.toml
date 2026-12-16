@@ -188,6 +188,10 @@ name = "hydra-lib-elasticity-sqlite"
 path = "packages/elasticity/implementations/sqlite"
 
 [[require]]
+name = "hydra-lib-elasticity-systemd"
+path = "packages/elasticity/implementations/systemd"
+
+[[require]]
 name = "hydra-lib-evaluation"
 path = "packages/evaluation/runtime"
 

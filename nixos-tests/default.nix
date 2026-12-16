@@ -553,6 +553,16 @@ in
     leanPrograms = leanProgramsFor "x86_64-linux";
   };
 
+  managed-warm-actuator = forEachSystem (
+    system:
+    import ./managed-warm-actuator.nix {
+      inherit system nixpkgs;
+      leanRuntime = leanRuntimeFor system;
+      managedWorker = managedWarmWorkerPostgresFor system;
+      detachedWorker = managedWarmExecutorFor system;
+    }
+  );
+
   managed-warm-worker-stock = forEachSystem (
     system:
     import ./managed-warm-worker-postgres.nix {

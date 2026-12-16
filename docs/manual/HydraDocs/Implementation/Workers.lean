@@ -137,6 +137,8 @@ import HydraElasticity.WarmPool.Fleet
 import HydraElasticityLaws.WarmPool.History
 import HydraElasticityLaws.WarmPool.Contraction
 import HydraElasticityLaws.WarmPool.Incarnation
+import HydraElasticity.WarmPool.Lifecycle
+import HydraElasticitySystemd.WarmPool
 import HydraElasticity.WarmPool.Inspection
 import HydraElasticityKubernetes.WarmPool
 import HydraElasticityLaws.WarmPool.Kubernetes.Incarnation
@@ -2143,6 +2145,20 @@ Pair that request with the actual comparison at commit. Require that the read ve
 Recover the reconciler’s branch and reduce it through the close. Project the request prefix and use the charge invariant at close. Monotone enrollment fences older issuers. A new authorized opening would require a version change. Without serialization, one writer can publish a delayed readiness result at the still-matching version and permit a start.
 
 In `WarmPool.lean`, delay the zero request, grant new work and replace the scaler. With activation first, the stale zero fails. With zero first, the simulated provider accepts it and SQLite still reports the full charge, a closed gate and no permission. Bypassing activation and reopening directly under the current epoch admits the old executor’s serialized claim at desired zero. The fixture starts no worker process.
+:::
+
+:::theorem "warm-pool-actuator-version" (parent := "warm-pool-implementation") (uses := "warm-pool-history, warm-pool-delayed-deletion") (lean := "Hydra.Controller.WarmPool.Lifecycle.Version, Hydra.Controller.WarmPool.Lifecycle.Request, Hydra.Controller.WarmPool.Lifecycle.State, Hydra.Controller.WarmPool.Lifecycle.accepted, Hydra.Controller.WarmPool.Lifecycle.blocked, Hydra.Controller.WarmPool.Lifecycle.handedOver, Hydra.Controller.WarmPool.Lifecycle.consumed")
+Reserving a provider effect requires a stable version that matches the installation, claimant, owner, revision and observed worker lifetime, including absence. Handoff rejects requests from every previous owner even if the worker is unchanged. A pending request blocks handoff, another reservation and receipt lookup. A successful acknowledgment consumes the version even when the desired state stays the same. The exact request can retrieve the resulting receipt.
+:::
+
+:::proof "warm-pool-actuator-version"
+Split on the provider state and unfold each comparison. Handoff advances the owner and acknowledgment advances the revision. In either case equality with the earlier value would contradict strict increase. The acknowledgment lemma concerns the result of validating an observation. The actuator is responsible for associating it with the pending request.
+:::
+
+:::definition "warm-pool-systemd-actuator" (parent := "warm-pool-implementation") (uses := "warm-pool-actuator-version, warm-pool-zero-commit") (lean := "Hydra.Controller.WarmPool.Systemd.Config, Hydra.Controller.WarmPool.Systemd.install, Hydra.Controller.WarmPool.Systemd.acquire, Hydra.Controller.WarmPool.Systemd.inspect, Hydra.Controller.WarmPool.Systemd.provider, Hydra.Controller.WarmPool.Systemd.acknowledged")
+One host owns a fixed systemd unit, a fresh installation identity, a protected journal and a permanent lock file. Every actuator process holds that lock through comparison, authorization, recording the pending request, synchronous manager effects, checking the resulting occurrence and publishing the acknowledgment. The caller supplies readiness and authorization. Assume one manager, no outstanding jobs at installation, unique invocation identities, no automatic activation or restart and no independent writer. Process replacement preserves the files. Power loss, storage rollback and host replacement are outside this contract.
+
+The one-guest `managed-warm-actuator` fixture provisions an idle worker with a closed PostgreSQL gate. It checks delayed commands, unchanged-state writes and lost acknowledgments across separate processes. It interrupts the actuator for a separate sentinel before submitting Start and the stock worker actuator after Stop completes. Either unresolved record must block further operations pending independent fencing and repair. An unexpected worker loss also blocks ordinary reconciliation. Neither supervisor exit nor a listening port proves that detached work has joined. This fixture exercises no charged execution, admission handoff or cluster failover.
 :::
 
 :::theorem "warm-pool-charged-rebind" (parent := "warm-pool-implementation") (uses := "warm-pool-activation, kubernetes-activation-readiness") (lean := "Hydra.Controller.WarmPool.Contraction.charged_retry, Hydra.Controller.WarmPool.Kubernetes.HotCache, Hydra.Controller.WarmPool.Kubernetes.Refresh, Hydra.Controller.WarmPool.Kubernetes.Reissued, Hydra.Controller.WarmPool.Kubernetes.refresh, Hydra.Controller.WarmPool.Kubernetes.charged_rebind")
