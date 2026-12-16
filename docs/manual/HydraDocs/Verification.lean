@@ -680,6 +680,16 @@ The {ref "bare-metal-nixos-ha"}[routed bare-metal fixtures] passed at `5bd69b60`
 nix build -L --no-link .#checks.x86_64-linux.nixos-ha-routed-builder .#checks.x86_64-linux.nixos-ha-routed-evaluator
 ```
 
+The seven-guest {ref "bare-metal-nixos-ha"}[controller loss test] passed at `42459b731` on x86-64 Linux in 62.60 s (63.17 s including cleanup). The driver powered off the remote reconciler after evaluation settled, while the managed build held the only slot. The same browser address replayed the original trigger and accepted a second jobset. Both gateways agreed on each durable replay receipt. The second registration waited without an evaluator launch until the fixture started `hydra-web-gateway --reconcile` on the surviving execution host.
+
+The second evaluation ran. PostgreSQL committed a refusal of the second build’s reservation while the original build kept the same process, start time and launch occurrence. The second build reused the slot only after the first launch retired with whole-action join evidence. Both runs succeeded. The gateway could report pending while checking retained evaluator reports. The test retried that observation alone. A third, previously authorized jobset produced its first output. The earlier receipts and results still matched, with three evaluation launches and three build invocations in total.
+
+The frontend and database service identities matched before and after the crash. Both PostgreSQL pairs retained their original roles. Automatic controller replacement and recovery during simultaneous authority loss remain open. The result was `/nix/store/k8rhlanwayxcxaqx268h60dq40lss41h-vm-test-run-hydra-nixos-ha-routed-controller-loss`.
+
+```
+nix build -L --no-link .#checks.x86_64-linux.nixos-ha-routed-controller-loss
+```
+
 The two PostgreSQL route scenarios exercise shared quota and retained publication.
 
 ```
