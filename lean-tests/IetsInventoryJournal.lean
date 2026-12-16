@@ -58,6 +58,7 @@ private def read {partition : Geometry} (store : Journal.Store ByteArray ByteArr
 
 private def checkProjection {partition : Geometry} (sealed : Sealed partition) : IO Unit := do
   let projected ← IO.ofExcept (sealed.project.mapError reprStr)
+  check sealed.reportTree.isNone "a skipped scalar or a partial slice closed the tree"
   let query := ["nested", "missing", "job"]
   let split := ["nested", "literal", "dot"]
   check ((sealed.cover [split]).isSome == (partition.owner split == sealed.invocation.chunk))
@@ -111,6 +112,7 @@ private def checkManaged {partition : Geometry} (store : Journal.Store ByteArray
   let .ok sealed ← replay original (route original store.reader) 1 1
     | throw (IO.userError "the original joined terminal was not accepted")
   let projected ← IO.ofExcept (sealed.project.mapError reprStr)
+  check sealed.reportTree.isNone "the root frame alone closed a tree with unexamined children"
   check (projected.omission ["absent"]).isSome "the original terminal lost a checked omission"
   let otherAttempt := invocation partition chunk 17
   writeManaged store otherAttempt mixed original.producer.attempt otherAttempt.producer.binding
@@ -191,13 +193,13 @@ private def ablate {partition : Geometry} (store : Journal.Store ByteArray ByteA
   let late ← read store late rows
   let .error (.fatalDiagnostic ordinal) := late.project
     | throw (IO.userError "a late fatal diagnostic passed structural checks")
-  check (ordinal == sample.size && (late.cover jobs).isNone)
+  check (ordinal == sample.size && (late.cover jobs).isNone && late.reportTree.isNone)
     "a late fatal diagnostic left the early request certified"
   let failed := invocation partition request.chunk 14
   record store failed sample (.error (.commandFailed 1 "failed producer"))
   let failed ← read store failed sample
   let .error (.unsuccessful _) := failed.project | throw (IO.userError "an unsuccessful run authorized omissions")
-  check ((failed.cover jobs).isNone) "a failed command still supplied finite coverage"
+  check ((failed.cover jobs).isNone && failed.reportTree.isNone) "a failed command still supplied finite coverage"
   let corrupted := invocation partition request.chunk 15
   let .error (.appendFailed 0 _) ← capture store corrupted (fun push => do
     try push "{\"kind\":\"foreign\",\"attrs\":[]}".toUTF8 catch _ => pure ()
@@ -205,6 +207,39 @@ private def ablate {partition : Geometry} (store : Journal.Store ByteArray ByteA
     | throw (IO.userError "malformed output became a durable success")
   let .error .incomplete ← replay corrupted (route corrupted store.reader) 1 sample.size
     | throw (IO.userError "a partial attempt supplied a terminal projection")
+
+private def treeChecks {partition : Geometry} (store : Journal.Store ByteArray ByteArray ByteArray)
+    (chunk : Fin partition.count) (location : System.FilePath) : IO Unit := do
+  let replayRows := fun number rows => do
+    let request := invocation partition chunk number
+    record store request rows
+    read store request rows
+  let name := ["nested", "literal.dot"]
+  let member ← observe (location / "tree-member.jsonl")
+  let missing ← observe (location / "tree-missing.jsonl")
+  let original ← replayRows 40 member
+  let some p := original.reportTree | throw (IO.userError "closed collector tree rejected")
+  let some q := (← replayRows 41 missing).reportTree
+    | throw (IO.userError "the named tree depends on unresolved constituents")
+  let some (.ok job) := p.answer name | throw (IO.userError "lost the nested aggregate")
+  let some (.ok other) := q.answer name | throw (IO.userError "lost the second aggregate")
+  check (job == other && (p.answer ["nested", "literal", "dot"]).isNone &&
+    (q.answer ["missing"]).isNone) "aggregate metadata changed a named result"
+  let remove := fun path => original.rows.filterMap fun row =>
+    if row.event.path == path then none else some row.raw
+  for (path, id) in [([], 42), (["nested"], 43), (name, 44)] do
+    let incomplete ← replayRows id (remove path)
+    check (incomplete.reportTree.isNone && (incomplete.cover [["member"]]).isSome)
+      "an incomplete tree lost a finite positive or passed the whole check"
+  let some (.error _) := p.answer ["broken"] | throw (IO.userError "lost the diagnostic")
+  let pair ← IO.ofExcept (geometry 2 2 1)
+  let some first := pair.chunks[0]? | throw (IO.userError "missing first slice")
+  let slice := invocation pair first 45
+  let rows ← observe (location / "tree-slice.jsonl")
+  record store slice rows
+  let partialTree ← read store slice rows
+  check (partialTree.project.isOk && partialTree.reportTree.isNone)
+    "a closed slice supplied the whole report tree"
 
 def main (args : List String) : IO Unit := do
   let sqlite :: database :: rest := args | throw (IO.userError "expected SQLite and a fixture database")
@@ -218,6 +253,7 @@ def main (args : List String) : IO Unit := do
   match rest with
   | [] => pure ()
   | [location] =>
+    treeChecks store only ⟨location⟩
     for (count, part) in [(1, 0), (2, 0), (2, 1)] do
       let partition ← IO.ofExcept (geometry count count 2)
       let some chunk := partition.chunks[part]? | throw (IO.userError "missing native producer")
