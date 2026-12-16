@@ -1,6 +1,9 @@
 import HydraExecutionLaws.ReleaseValidator
 import HydraExecutionLaws.ReleaseValidator.Joint
 import HydraRegistryLaws.StandingEvaluation.Release
+import HydraRegistryLaws.StandingEvaluation.Release.Journal
+import HydraEvaluation.IetsJournal.Reader
+import HydraEvaluationSQLite.Journal
 
 open Hydra.Release.Validator
 
@@ -203,4 +206,73 @@ def restored := Release.confirmed full (fun _ _ => true) cut original
 #guard (Joint.validate expected full restored).map Prod.fst == [later]
 #guard outstanding restored == ["unseen"]
 
+open Hydra.Evaluator
+
+private abbrev Row := Iets.Report × String
+private abbrev Cursor := Remote.Cursor ByteArray Row IetsJournal.TerminalOutcome
+
+private def direct (job : Iets.Job) (output : String) : Option (String × String) := do
+  let some path ← job.outputs.toList.lookup output | none
+  return (job.drvPath, path)
+
+private def extract (preview : Release.Preview ByteArray Iets.Job) (cursor : Cursor) :=
+  Release.project single preview (fun (r, _) => (r.name, r.result.toOption)) direct .completed cursor
+
+private def check (ok : Bool) (why : String) : IO Unit :=
+  unless ok do throw (IO.userError why)
+
+private def recorded (sqlite db : System.FilePath) : IO Unit := do
+  let id ← JournalAuthority.SQLite.provision sqlite db
+  let attempt : Journal.Attempt := ⟨12, 0⟩
+  let binding := (Lean.toJson src).compress.toUTF8
+  -- The independently supplied preview lists application before library.
+  let preview : Release.Preview ByteArray Iets.Job := ⟨(id.val, 42), first, src, binding,
+    [(y, ⟨"two.drv", #[("out", some "application")]⟩),
+     (x, ⟨"one.drv", #[("dev", some "library")]⟩)]⟩
+  let store := (← SQLiteJournal.openProtected sqlite db id).store
+  let .created ← store.begin attempt binding | throw (IO.userError "begin")
+  for i in [:10] do
+    let line := match i with
+      | 4 => r#"{"attrPath":["a.b"],"drvPath":"one.drv","outputs":{"dev":"library"}}"#
+      | 8 => r#"{"attrPath":["a","b"],"drvPath":"two.drv","outputs":{"out":"application"}}"#
+      | _ => r#"{"attrPath":["unselected"],"error":"absent","fatal":false}"#
+    let .appended ← store.append attempt i line.toUTF8 | throw (IO.userError "append")
+  let initial : Cursor := Remote.Cursor.initial attempt binding
+  let .ok openPage ← Remote.poll (IetsJournal.reader store.reader) initial 10
+    | throw (IO.userError "open page")
+  check ((extract preview openPage.cursor).isNone) "count without a terminal supplied a projection"
+  let .sealed ← store.seal attempt ⟨10, IetsJournal.encodeTerminal .completed⟩
+    | throw (IO.userError "seal")
+  let reader := IetsJournal.reader (← SQLiteJournal.openReader sqlite db id).reader
+  let mut cursor := initial
+  for _ in [:4] do
+    let .ok page ← Remote.poll reader cursor 3 | throw (IO.userError "read")
+    cursor := page.cursor
+    if cursor.next < 10 then
+      check ((extract preview cursor).isNone) "partial prefix supplied a projection"
+  let some retained := extract preview cursor | throw (IO.userError "missing completed projection")
+  check (retained.count == 10 && retained.reports == (projection first).reports)
+    "projection changed original positions"
+  let bad : Iets.Job := ⟨"two.drv", #[("out", some "application"), ("extra", none)]⟩
+  check ((extract { preview with binding := "other".toUTF8 } cursor).isNone &&
+    (extract { preview with attempt := retry } cursor).isNone &&
+    (extract { preview with jobs := (y, bad) :: preview.jobs.drop 1 } cursor).isNone)
+    "crossed attempt, binding or changed independent preview"
+  let read : Release.Read := fun a => if a = first then some retained else none
+  check (Release.citations observed preview.cut read first rowsAtFirst == some true &&
+    Release.citations renumbered preview.cut read first
+      [(x, receipt lib 1), (y, receipt moved 2)] == some false)
+    "expected a definite answer at both cited ordinals"
+  let validateAt (o : Observations) :=
+    Joint.validate single o (Release.confirmed o approved preview.cut read)
+  check ((validateAt observed).map Prod.fst == [first] &&
+    (Joint.validate single renumbered approved).map Prod.fst == [first] &&
+    (validateAt renumbered).isEmpty)
+    "coherent renumbering escaped the recorded journal"
+
 end ReleaseCheck
+
+def main (args : List String) : IO Unit := do
+  let [sqlite] := args | throw (IO.userError "expected SQLite")
+  IO.FS.withTempDir fun dir => do
+    ReleaseCheck.recorded sqlite ((← IO.FS.realPath dir) / "release.sqlite")
