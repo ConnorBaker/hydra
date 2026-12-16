@@ -7,10 +7,12 @@
   iets,
   evaluator,
   publication ? false,
+  archive ? false,
   separateEvaluator ? false,
   advertised ? false,
   writerLoss ? false,
 }:
+assert !archive || (publication && !separateEvaluator);
 assert !writerLoss || advertised;
 assert !advertised || separateEvaluator;
 assert !separateEvaluator || publication;
@@ -133,6 +135,8 @@ in
         "advertised"
       else if separateEvaluator then
         "transfer"
+      else if archive then
+        "archive"
       else if publication then
         "publication"
       else
@@ -152,16 +156,28 @@ in
       # Each advertised Start must read current metadata, even after a partial copy.
       nix.settings.narinfo-cache-positive-ttl = lib.mkIf advertised 0;
 
-      system.extraDependencies = lib.optionals publication [
-        issuer
-        pkgs.socat
-      ];
+      networking.firewall.allowedTCPPorts = lib.optional archive 18084;
+      system.extraDependencies =
+        lib.optionals publication [
+          issuer
+          pkgs.socat
+        ]
+        ++ lib.optionals archive [
+          leanRuntime.programs.hydra-publication-archive
+          pkgs.haproxy
+        ];
 
     };
     kube2 = {
       imports = [
         cluster.nodes.kube2
         common
+      ];
+      system.extraDependencies = lib.optionals archive [
+        chart
+        pkgs.kubernetes-helm
+        pkgs.haproxy
+        pkgs.socat
       ];
       services.postgresql = lib.mkIf (!writerLoss) {
         enable = true;
@@ -304,6 +320,10 @@ in
           "${pkgs.nix}/bin/nix-store"
         ];
       }
+      // lib.optionalAttrs archive {
+        archive = lib.getExe leanRuntime.programs.hydra-publication-archive;
+        haproxy = lib.getExe pkgs.haproxy;
+      }
       // lib.optionalAttrs publication {
         inherit chart;
         helm = "${pkgs.kubernetes-helm}/bin/helm";
@@ -341,6 +361,7 @@ in
     )
     + builtins.readFile ./kubernetes-managed-warm-scheduled.py
     + lib.optionalString publication (builtins.readFile ./kubernetes-managed-warm-publication.py)
+    + lib.optionalString archive (builtins.readFile ./kubernetes-managed-warm-archive.py)
     + lib.optionalString separateEvaluator ''
       transfer.absent(kube2, transfer.drv, transfer.input)
       transfer.absent(origin, output)
