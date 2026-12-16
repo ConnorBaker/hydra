@@ -91,19 +91,31 @@ private def checkedBinding (c : Config) (key : LogKey) (hex : String) : IO LogBi
     throw (IO.userError "crossed attempt archive binding")
   return b
 
-private def bindings (c : Config) (key : LogKey) : IO (Array LogBinding) := do
+/-- The left side contributes one row only for the configured history.
+A missing match on that snapshot produces a sentinel outside the hex alphabet.
+No rows means that this archive cannot answer even a negative lookup. -/
+private def readPinned (c : Config) (query : String) : IO (Array String) := do
   let rows ← Sql.readOnlySQLite c.sqlite c.database s!"
-    SELECT lower(hex(binding)) FROM attempt_bindings
-      WHERE {pin c} AND lookup={blob (toJson key).compress} ORDER BY attempt;"
-  if rows.isEmpty then return #[]
-  (rows.splitOn "\n").toArray.mapM (checkedBinding c key)
+    SELECT coalesce(matches.result, '-') FROM (SELECT 1 WHERE {pin c})
+      LEFT JOIN ({query}) AS matches ON TRUE ORDER BY matches.attempt;"
+  if rows.isEmpty then throw (IO.userError "unexpected attempt archive history")
+  if rows == "-" then return #[]
+  return (rows.splitOn "\n").toArray
+
+private def bindings (c : Config) (key : LogKey) : IO (Array LogBinding) := do
+  let rows ← readPinned c s!"
+    SELECT attempt, lower(hex(binding)) AS result FROM attempt_bindings
+    WHERE lookup={blob (toJson key).compress}"
+  rows.mapM (checkedBinding c key)
 
 private def lookup (c : Config) (requested : LogBinding) : IO (Option (LogBinding × LogObservation)) := do
-  let row ← Sql.readOnlySQLite c.sqlite c.database s!"
-    SELECT lower(hex(binding)), lower(hex(content)) FROM attempt_bindings JOIN attempt_streams USING(binding)
-    WHERE {pin c} AND lookup={blob (toJson requested.key).compress}
-      AND attempt={blob requested.identity.attempt} AND binding={blob (bindingJson requested).compress};"
-  if row.isEmpty then return none
+  let rows ← readPinned c s!"
+    SELECT attempt, lower(hex(binding)) || '|' || lower(hex(content)) AS result
+    FROM attempt_bindings JOIN attempt_streams USING(binding)
+    WHERE lookup={blob (toJson requested.key).compress}
+      AND attempt={blob requested.identity.attempt} AND binding={blob (bindingJson requested).compress}"
+  if rows.isEmpty then return none
+  let #[row] := rows | throw (IO.userError "ambiguous attempt log")
   let [receipt, bytes] := row.splitOn "|" | throw (IO.userError "ambiguous attempt log")
   let b ← checkedBinding c requested.key receipt
   let text ← decode bytes
