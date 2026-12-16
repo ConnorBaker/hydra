@@ -287,6 +287,90 @@ done
 * *Residency.* Before starting the clock, the driver samples `pkgs/top-level/release.nix` and `pkgs/top-level/all-packages.nix` at both the host and private store paths. Each `pageSamples` entry records Linux resident pages or `null` for an unavailable reading. A sample covers only that file at that instant. A filesystem may cache data elsewhere, including in the ZFS adaptive replacement cache.
 * *Scope.* The direct report consumer builds only the matched `hello.x86_64-linux` and verifies its signed transfer, as in the pilot. This measures neither Hydra admission nor distributed scheduling. Agreement of completed streams leaves completeness against an independent inventory open.
 
+On 16 December 2026, 32 trials on a 32-thread x86-64 Linux host used Iets 0.4.1, `nix-eval-jobs` 2.35.4 and Nix 2.35.6. Each cell ran the four trials in sequence. Up to two cells ran concurrently alongside other builds. One-minute load samples just before evaluator launch ranged from 8.2 to 52.3. Two interrupted cells were restarted in fresh directories. Only complete cells contributed measurements. The earlier pin was `cb426f0cdcff` and the later pin was `c8885d2a398f`.
+
+* *Agreement.* Replay found the same 83,739 segmented names in every stream. Within each pin, systems, derivation paths and named output maps agreed for 79,331 jobs across both providers, orders, worker counts and warmups. The other 4,408 names agreed on nonfatal diagnostic status. Across providers in each cell, all 4,408 diagnostic texts differed and warning fields differed on 24–28 names per comparison. Across pins, only `ivm.x86_64-linux`, `manual`, `metrics`, `release-checks`, `tarball` and `tested` changed derivation paths and output maps.
+* *Collection.* The later four-worker `read` cell used the fixed pilot at `dd348b4e`. Its driver traversed both trees without recording file counts or an explicit cell label. Replay checked its recorded commands, environment, build and timing markers. This cell and the earlier four-worker `seeded` cell predated page sampling. The other six cells recorded page samples. Replay applied the timing checks at `225eca41` to all trials. Where available, file counts showed 56,012 reads per tree for `read` and no extra reads for `seeded`. Every host page query failed with a permission error and every private sample showed zero pages. Shared ZFS ARC contents were unknown. These procedures control the extra reads. Actual cache warmth remains unknown.
+* *Transfer.* The direct consumer built only `hello.x86_64-linux`. Every local build reproduced the pilot's exact `hello` output and NAR hash. Each trial signed the same five-path closure with a fresh key. Each cache failed verification without its key and delivered 8,165,496 compressed NAR body bytes for 38,515,480 NAR bytes. Each receiver verified the closure offline. Wire bytes remain unknown.
+
+Compare runs 1 and 2, then 3 and 4. The first table bounds physical launch in seconds from the reading just before evaluator wrapper launch. Both tables round bounds outwards.
+
+:::table +header
+* * Cell
+  * 1 Iets
+  * 2 `nix-eval-jobs`
+  * 3 `nix-eval-jobs`
+  * 4 Iets
+* * Earlier 4 seeded
+  * 45.76–46.03
+  * 66.18–66.45
+  * 56.81–57.12
+  * 86.19–86.72
+* * Earlier 4 read
+  * 45.08–45.28
+  * 63.15–63.35
+  * 44.36–44.55
+  * 56.56–56.77
+* * Earlier 6 seeded
+  * 31.64–32.16
+  * 37.49–37.69
+  * 32.94–33.15
+  * 25.92–26.43
+* * Earlier 6 read
+  * 45.48–45.79
+  * 47.76–48.26
+  * 38.43–38.58
+  * 41.81–42.38
+* * Later 4 seeded
+  * 85.43–85.84
+  * 115.92–116.56
+  * 97.46–97.92
+  * 133.31–134.11
+* * Later 4 read
+  * 37.70–38.05
+  * 47.34–47.57
+  * 54.47–54.80
+  * 67.44–68.03
+* * Later 6 seeded
+  * 29.36–29.85
+  * 39.84–40.16
+  * 34.78–34.98
+  * 30.45–30.74
+* * Later 6 read
+  * 29.24–29.63
+  * 51.63–51.84
+  * 34.45–34.66
+  * 34.45–34.89
+:::
+
+The ranges below cover 16 trials per provider. First records when the reader parsed the first comparable job and selected records when it parsed the validated `hello` report. Copy measures the subsequent signed HTTP import. CPU and peak memory cover the evaluator cgroup.
+
+:::table +header
+* * Measure
+  * Iets
+  * `nix-eval-jobs`
+* * First (s)
+  * 0.35–3.34
+  * 0.88–2.60
+* * Selected (s)
+  * 25.92–133.32
+  * 32.94–115.93
+* * End (s)
+  * 30.30–139.76
+  * 125.64–338.53
+* * CPU (s)
+  * 151.54–377.33
+  * 622.54–1032.74
+* * Peak (MiB)
+  * 4812–7405
+  * 4686–7808
+* * Copy (s)
+  * 0.31–1.54
+  * 0.32–4.04
+:::
+
+All 32 unpack markers appeared before observation of evaluator exit. Iets finished evaluation sooner and used less evaluator CPU in all 16 pairs. In all eight pairs that ran Iets first, the physical build launched earlier with Iets. In reverse order, Iets launched earlier twice, `nix-eval-jobs` launched earlier five times and one pair had overlapping launch intervals. In the earlier four-worker `seeded` cell, Iets finished evaluation sooner in both orders, yet `nix-eval-jobs` launched the second pair's build about 29 seconds sooner. Launch order varied despite consistently shorter Iets evaluation times. Shared host load and cache state limit conclusions about worker count or warmup.
+
 ### Physical build start with two capacity settings
 
 A native x86-64 Linux trial at `70dde5a9` ran Iets, `nix-eval-jobs`, `nix-eval-jobs`, Iets under each of two capacity settings. Each run used one evaluator worker, a fresh six-path store with the same Bash closure and selected derivation, an absent output and no substitutes. The unselected sibling forced eight million SHA-256 iterations without a gate. The scheduler copied all 16 reports byte for byte.
