@@ -26,9 +26,21 @@ public structure Position where
 
 public abbrev Rows := Array (Journal.ReportAt (Iets.Report × String))
 
+/-- The reservation authority and the selection bytes fixed for a sweep. -/
+public structure Scope where
+  /-- Reservation history supplied by the named authority. -/
+  lineage : LedgerLineage
+  /-- Exact serialized selection rules pinned when opening the journal. -/
+  policy : ByteArray
+
+private def Scope.selected (scope : Scope) : String :=
+  s!"EXISTS (SELECT 1 FROM hydra_queue_report_policy WHERE singleton = 1 AND binding = X'{Sql.encodeBlob scope.policy}')"
+
 /-- The unfinished, originally granted report obligations under one pinned
 materialization policy. -/
 public structure Journal where
+  /-- Authority and policy rechecked by this handle. -/
+  scope : Scope
   /-- Read one page of unfinished grants. After visiting it, advance the
   observed cursor with the returned marker, if present. -/
   readRound : DurableQueue.WindowCursor → Nat → IO (Array RecordedGrant × Option String)
@@ -83,11 +95,11 @@ private def schema : String := s!"
     {tablePrefix}_grants(length(request_id), request_id, generation, operation)
     WHERE assignment IS NOT NULL AND expected IS NULL;"
 
-private def page (sqlite ledger : System.FilePath) (maximumRequest : UInt64)
+private def page (sqlite ledger : System.FilePath) (scope : Scope) (maximumRequest : UInt64)
     (after : Option String) (limit : Nat) : IO (Array RecordedGrant) := do
   let after ← afterCondition after
   let maximum := toString maximumRequest
-  let rows ← SQLiteHistory.query sqlite ledger s!"
+  let rows ← SQLiteHistory.queryPinnedWhen scope.lineage sqlite ledger 5000 scope.selected s!"
     SELECT json_array(request_id, generation, operation, claimant, expected, lower(hex(descriptor)), assignment)
     FROM {tablePrefix}_grants AS grant_history
     WHERE assignment IS NOT NULL AND expected IS NULL
@@ -102,20 +114,34 @@ private def page (sqlite ledger : System.FilePath) (maximumRequest : UInt64)
 
 -- Include completed grants so that finishing the last one cannot lower the
 -- boundary. A delayed grant below the anchor waits for the following round.
-private def readRound (sqlite ledger : System.FilePath) (maximumRequest : UInt64)
+private def readRound (sqlite ledger : System.FilePath) (scope : Scope) (maximumRequest : UInt64)
     (cursor : DurableQueue.WindowCursor) (limit : Nat) : IO (Array RecordedGrant × Option String) := do
   unless 0 < limit && limit ≤ 32 do
     throw (IO.userError "report grant inventory limit must be in 1 through 32")
   grantRound 0 maximumRequest cursor.after
-    (lastRequest (fun sql => SQLiteHistory.query sqlite ledger sql)
+    (lastRequest (fun sql => SQLiteHistory.queryPinnedWhen scope.lineage sqlite ledger 5000 scope.selected sql)
       "assignment IS NOT NULL AND expected IS NULL" maximumRequest)
-    (fun through anchor => page sqlite ledger through anchor limit)
+    (fun through anchor => page sqlite ledger scope through anchor limit)
 
 private def key (grant : RecordedGrant) : String :=
   s!"{SQLiteHistory.keyCondition grant.call.key} AND operation = '{grant.call.operation}'"
 
-private def position (sqlite ledger : System.FilePath) (grant : RecordedGrant) : IO Position := do
-  let row ← SQLiteHistory.query sqlite ledger s!"
+private def exact (grant : RecordedGrant) : IO String := do
+  if grant.call.request.expected.isSome then throw (IO.userError "expected the original evaluator grant")
+  let descriptor ← Sql.encodeDispatchDescriptor grant.call.request.descriptor
+  return s!"{key grant} AND assignment = '{grant.assignment}' AND expected IS NULL
+      AND claimant = '{grant.call.request.claimant}' AND descriptor = X'{descriptor}'"
+
+-- An absent cursor means zero only after the original grant and policy
+-- have been established in the same snapshot.
+private def readGrant (sqlite ledger : System.FilePath) (scope : Scope) (grant : RecordedGrant)
+    (sql : String) : IO String := do
+  let condition ← exact grant
+  SQLiteHistory.queryPinnedWhen scope.lineage sqlite ledger 5000
+    s!"{scope.selected} AND EXISTS (SELECT 1 FROM {tablePrefix}_grants WHERE {condition})" sql
+
+private def position (sqlite ledger : System.FilePath) (scope : Scope) (grant : RecordedGrant) : IO Position := do
+  let row ← readGrant sqlite ledger scope grant s!"
     SELECT next_ordinal || ':' || coalesce(report_count, '') || ':' || lower(hex(outcome))
     FROM hydra_queue_report_cursor WHERE {key grant};"
   if row.isEmpty then return ⟨0, none⟩
@@ -132,10 +158,10 @@ private def position (sqlite ledger : System.FilePath) (grant : RecordedGrant) :
 private def nameLiteral (report : Iets.Report) : String :=
   s!"X'{Sql.encodeBlob (toJson report.name).compress.toUTF8}'"
 
-private def prior (sqlite ledger : System.FilePath) (grant : RecordedGrant) (rows : Rows) : IO Rows := do
+private def prior (sqlite ledger : System.FilePath) (scope : Scope) (grant : RecordedGrant) (rows : Rows) : IO Rows := do
   if rows.isEmpty then return #[]
   let names := String.intercalate "," (rows.toList.map fun row => s!"({nameLiteral row.report.1})")
-  let result ← SQLiteHistory.query sqlite ledger s!"
+  let result ← readGrant sqlite ledger scope grant s!"
     WITH sought(target) AS (VALUES {names})
     SELECT (SELECT ordinal || ':' || lower(hex(report)) FROM hydra_queue_report_rows
       WHERE {key grant} AND name = target ORDER BY length(ordinal), ordinal LIMIT 1)
@@ -150,12 +176,6 @@ private def prior (sqlite ledger : System.FilePath) (grant : RecordedGrant) (row
     answers := answers.push ⟨ordinal, ← IO.ofExcept (IetsJournal.decodeReport bytes)⟩
   return answers
 
-private def exact (grant : RecordedGrant) : IO String := do
-  if grant.call.request.expected.isSome then throw (IO.userError "expected the original evaluator grant")
-  let descriptor ← Sql.encodeDispatchDescriptor grant.call.request.descriptor
-  return s!"{key grant} AND assignment = '{grant.assignment}' AND expected IS NULL
-      AND claimant = '{grant.call.request.claimant}' AND descriptor = X'{descriptor}'"
-
 private def complete (grant : RecordedGrant) (observation : String) : IO String := do
   let condition ← exact grant
   return s!"
@@ -166,12 +186,11 @@ private def complete (grant : RecordedGrant) (observation : String) : IO String 
     SELECT COALESCE((SELECT observation FROM hydra_queue_materialized_grants WHERE {key grant}
       AND EXISTS (SELECT 1 FROM {tablePrefix}_grants WHERE {condition})), 'unconfirmed');"
 
-private def finishUnselected (sqlite ledger : System.FilePath) (grant : RecordedGrant) : IO Unit := do
+private def finishUnselected (sqlite ledger : System.FilePath) (scope : Scope) (grant : RecordedGrant) : IO Unit := do
   let observation := "no-selection-rule"
-  let status ← SQLiteHistory.query sqlite ledger s!"
-    BEGIN IMMEDIATE;
-    {← complete grant observation}
-    COMMIT;"
+  let status ← SQLiteHistory.queryPinnedWrite scope.lineage sqlite ledger #[s!"
+    CREATE TEMP TABLE report_guard (matched INTEGER CHECK (matched = 1));
+    INSERT INTO report_guard SELECT {scope.selected};", ← complete grant observation]
   unless status == observation do
     throw (IO.userError "the named evaluation report checkpoint conflicts with the retained history")
 
@@ -185,7 +204,7 @@ private abbrev Seal := Option (Journal.Terminal IetsJournal.TerminalOutcome)
 -- Only the attempted ordinals are sought, using the grant/ordinal primary
 -- key. A later suffix can be arbitrarily long. The first answer by name
 -- would conflate a duplicate with a missing or different later occurrence.
-private def readbackQuery (policy condition : String) (grant : RecordedGrant) (rows : Rows) : String :=
+private def readbackQuery (scope : Scope) (condition : String) (grant : RecordedGrant) (rows : Rows) : String :=
   let checks := String.join (rows.toList.map fun row => s!"
       AND EXISTS (SELECT 1 FROM hydra_queue_report_rows WHERE {key grant}
         AND ordinal = '{row.ordinal}' AND name = {nameLiteral row.report.1}
@@ -194,7 +213,7 @@ private def readbackQuery (policy condition : String) (grant : RecordedGrant) (r
     SELECT next_ordinal || ':' || coalesce(report_count, '') || ':' || lower(hex(outcome))
     FROM hydra_queue_report_cursor WHERE {key grant}
       AND EXISTS (SELECT 1 FROM {tablePrefix}_grants WHERE {condition})
-      AND EXISTS (SELECT 1 FROM hydra_queue_report_policy WHERE singleton = 1 AND binding = X'{policy}')
+      AND {scope.selected}
       AND (SELECT observation FROM hydra_queue_materialized_grants WHERE {key grant})
         IS CASE WHEN next_ordinal = report_count THEN next_ordinal END
       {checks};"
@@ -224,12 +243,13 @@ private def checkRange (before : Position) (rows : Rows) (terminal : Seal) (line
   guard (rows.size > 0 ∨ (before.terminal = none ∧ terminal ≠ none))
   return after
 
-private def readback (sqlite ledger : System.FilePath) (policy : String) (grant : RecordedGrant)
+private def readback (sqlite ledger : System.FilePath) (scope : Scope) (grant : RecordedGrant)
     (before : Position) (rows : Rows) (terminal : Seal) : IO (Option Position) := do
   -- The selected reader accepts at most 256 reports per visit.
   if rows.size > 256 then return none
   let condition ← exact grant
-  let line ← Hydra.Sql.readOnlySQLite sqlite ledger (readbackQuery policy condition grant rows)
+  let line ← SQLiteHistory.queryPinned scope.lineage sqlite ledger
+    (readbackQuery scope condition grant rows)
   return checkRange before rows terminal line
 
 -- Keep the original interruption visible even on an exact match. Another
@@ -240,7 +260,7 @@ private def interrupted (observe : IO (Option Position)) (cause : IO.Error) : IO
     throw (IO.userError s!"{cause} (matching report page retained at cursor {pos.next})")
   | _ => throw cause
 
-private def writePage (sqlite ledger : System.FilePath) (policy : String) (grant : RecordedGrant) (before : Position)
+private def writePage (sqlite ledger : System.FilePath) (scope : Scope) (grant : RecordedGrant) (before : Position)
     (rows : Rows) (terminal : Option (Journal.Terminal IetsJournal.TerminalOutcome)) : IO Unit := do
   let next := before.next + rows.size
   for row in rows, i in [:rows.size] do
@@ -265,7 +285,7 @@ private def writePage (sqlite ledger : System.FilePath) (policy : String) (grant
   -- argument. Keep COMMIT in its own command so -bail rolls back the whole
   -- transaction on any failed guard, row insertion or completion.
   let condition ← exact grant
-  let commands := #["BEGIN IMMEDIATE;", s!"
+  let commands := #[s!"
     INSERT INTO hydra_queue_report_cursor
       SELECT request_id, generation, operation, '0', NULL, NULL FROM {tablePrefix}_grants
       WHERE {condition} ON CONFLICT DO NOTHING;
@@ -274,37 +294,35 @@ private def writePage (sqlite ledger : System.FilePath) (policy : String) (grant
       WHERE {key grant} AND next_ordinal = '{before.next}'
         AND report_count IS {oldCount} AND outcome IS {oldOutcome}
         AND EXISTS (SELECT 1 FROM {tablePrefix}_grants WHERE {condition})
-        AND EXISTS (SELECT 1 FROM hydra_queue_report_policy WHERE singleton = 1 AND binding = X'{policy}')
+        AND {scope.selected}
         AND NOT EXISTS (SELECT 1 FROM hydra_queue_materialized_grants WHERE {key grant});
-    INSERT INTO report_guard VALUES (changes());", insert, closing, "COMMIT;"]
-  let status ← Hydra.Sql.SQLite.run sqlite ledger commands false
+    INSERT INTO report_guard VALUES (changes());", insert, closing]
+  let status ← SQLiteHistory.queryPinnedWrite scope.lineage sqlite ledger commands
   unless status == (if done then toString next else "open") do
     throw (IO.userError "the named evaluation report checkpoint conflicts with the retained history")
 
-private def append (sqlite ledger : System.FilePath) (policy : String) (grant : RecordedGrant)
+private def append (sqlite ledger : System.FilePath) (scope : Scope) (grant : RecordedGrant)
     (before : Position) (rows : Rows) (terminal : Seal) : IO Unit := do
-  match ← (writePage sqlite ledger policy grant before rows terminal).toBaseIO with
+  match ← (writePage sqlite ledger scope grant before rows terminal).toBaseIO with
   | .ok () => return
-  | .error cause => interrupted (readback sqlite ledger policy grant before rows terminal) cause
+  | .error cause => interrupted (readback sqlite ledger scope grant before rows terminal) cause
 
-private def handle (sqlite ledger : System.FilePath) (maximumRequest : UInt64) (policy : String) : Journal :=
-  ⟨readRound sqlite ledger maximumRequest, position sqlite ledger, prior sqlite ledger,
-    append sqlite ledger policy, readback sqlite ledger policy, finishUnselected sqlite ledger⟩
+private def handle (sqlite ledger : System.FilePath) (scope : Scope) (maximumRequest : UInt64) : Journal :=
+  ⟨scope, readRound sqlite ledger scope maximumRequest, position sqlite ledger scope, prior sqlite ledger scope,
+    append sqlite ledger scope, readback sqlite ledger scope, finishUnselected sqlite ledger scope⟩
 
-/-- Pin the immutable selection policy before observing any grant. The
-initialized named ledger and registration binding belong to the caller. -/
-public def openJournal (sqlite ledger : System.FilePath) (maximumRequest : UInt64)
-    (policy : ByteArray) : IO Journal := do
-  let policy := Sql.encodeBlob policy
-  let status ← SQLiteHistory.query sqlite ledger s!"
-    BEGIN IMMEDIATE;
-    {schema}
+/-- Use the reservation store's existing history. Never provision a replacement
+identity at the report path. Pin the policy before scanning any grants. -/
+public def openJournal (sqlite ledger : System.FilePath) (scope : Scope) (maximumRequest : UInt64) :
+    IO Journal := do
+  unless scope.lineage.domain == tablePrefix do throw (IO.userError "expected the named reservation ledger")
+  let policy := Sql.encodeBlob scope.policy
+  let status ← SQLiteHistory.queryPinnedWrite scope.lineage sqlite ledger #[schema, s!"
     INSERT INTO hydra_queue_report_policy VALUES (1, X'{policy}') ON CONFLICT DO NOTHING;
     SELECT CASE WHEN binding = X'{policy}' THEN 'ready' ELSE 'different' END
-      FROM hydra_queue_report_policy WHERE singleton = 1;
-    COMMIT;"
+      FROM hydra_queue_report_policy WHERE singleton = 1;"]
   unless status == "ready" do
     throw (IO.userError "the named evaluation ledger belongs to a different report selection policy")
-  return handle sqlite ledger maximumRequest policy
+  return handle sqlite ledger scope maximumRequest
 
 end Hydra.Controller.NamedEvaluationMaterialization.SQLite

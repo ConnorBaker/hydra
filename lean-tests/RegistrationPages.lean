@@ -354,9 +354,9 @@ private def wirePrefix (scheduler : String) (sqlite guard dir : System.FilePath)
 
 -- Another writer may win with the same bytes, advance farther or seal
 -- after the original page. Only the exact ordinal range is evidence.
-private def reportReadback (sqlite ledger : System.FilePath)
+private def reportReadback (sqlite ledger : System.FilePath) (lineage : LedgerLineage)
     (grant : ResourceReservedSQLite.RecordedGrant) : IO Unit := do
-  let reopen := NamedEvaluationMaterialization.SQLite.openJournal sqlite ledger 100 "policy".toUTF8
+  let reopen := NamedEvaluationMaterialization.SQLite.openJournal sqlite ledger ⟨lineage, "policy".toUTF8⟩ 100
   let reader ← reopen
   let writer ← reopen
   let start ← reader.position grant
@@ -396,6 +396,51 @@ private def reportReadback (sqlite ledger : System.FilePath)
   let some ⟨1, none⟩ ← reader.readback grant start first none
     | throw (IO.userError "stale page changed the cursor or marked completion")
   let after ← reader.position grant
+  let other := { grant with call.request.descriptor := "different source" }
+  let refused := fun (action : IO Unit) => do
+    let .error _ ← action.toBaseIO | throw (IO.userError "accepted a foreign report observation")
+  refused (discard <| reader.position other)
+  refused (discard <| reader.prior other first)
+  -- Substitute a ledger with identical grant, policy, range and cursor.
+  -- An existing handle must reject it at every read and mutation.
+  let observe ← DurableQueue.SQLiteCursor.openReportSweep sqlite ledger lineage "policy".toUTF8
+  let cursor ← observe
+  let original := ledger.addExtension "original"
+  IO.FS.rename ledger original
+  IO.FS.writeBinFile ledger (← IO.FS.readBinFile original)
+  sql "UPDATE hydra_queue_report_policy SET binding = X'00';"
+  refused (discard <| observe)
+  refused (discard <| cursor.advance "changed")
+  refused (discard <| reader.readRound cursor 1)
+  refused (discard <| reader.position grant)
+  refused (discard <| reader.prior grant first)
+  expect (← reader.readback grant start first none).isNone "matched a page under a different policy"
+  refused (reader.append grant after #[⟨1, duplicate⟩] none)
+  refused (reader.finishUnselected grant)
+  refused (discard <| reopen)
+  sql "UPDATE hydra_queue_report_policy SET binding = CAST('policy' AS BLOB);
+    UPDATE hydra_resource_reserved_lineage SET identity = randomblob(32);"
+  refused (discard <| observe)
+  refused (discard <| cursor.advance "foreign")
+  refused (discard <| reader.readRound cursor 1)
+  refused (discard <| reader.position grant)
+  refused (discard <| reader.prior grant first)
+  refused (discard <| reader.readback grant start first none)
+  let .error lost ← (reader.append grant start first none).toBaseIO
+    | throw (IO.userError "accepted stale append on another ledger")
+  expect (!(lost.toString.contains "matching report page")) "recovered the page on a foreign ledger"
+  refused (reader.append grant after #[⟨1, duplicate⟩] none)
+  refused (reader.finishUnselected grant)
+  refused (discard <| reopen)
+  sql "DELETE FROM hydra_resource_reserved_lineage;"
+  refused (discard <| reopen)
+  sql "CREATE TEMP TABLE check_foreign(ok INTEGER CHECK(ok = 1));
+    INSERT INTO check_foreign SELECT
+      NOT EXISTS (SELECT 1 FROM hydra_resource_reserved_lineage)
+      AND NOT EXISTS (SELECT 1 FROM hydra_queue_report_rows WHERE request_id = '2' AND ordinal = '1')
+      AND NOT EXISTS (SELECT 1 FROM hydra_queue_materialized_grants WHERE request_id = '2')
+      AND EXISTS (SELECT 1 FROM hydra_queue_report_cursor WHERE request_id = '2' AND next_ordinal = '1');"
+  IO.FS.rename original ledger
   writer.append grant after #[⟨1, duplicate⟩] none
   let some ⟨2, none⟩ ← reader.readback grant start first none
     | throw (IO.userError "missed a page before an unmarked continuation")
@@ -408,7 +453,6 @@ private def reportReadback (sqlite ledger : System.FilePath)
       | throw (IO.userError "lost the marker or an earlier page across reopen")
   for rows in [first.push ⟨1, a⟩, first.push ⟨0, a⟩, #[⟨0, duplicate⟩, ⟨1, duplicate⟩]] do
     expect (← reader.readback grant start rows marker).isNone "accepted a changed occurrence"
-  let other := { grant with call.request.descriptor := "different source" }
   expect (← reader.readback other start pair marker).isNone "accepted another producer"
   expect (← reader.readback grant start pair (some ⟨2, .commandFailed 1 "failed"⟩)).isNone
     "accepted another outcome"
@@ -431,10 +475,11 @@ private def reportRounds (sqlite dir : System.FilePath) : IO Unit := do
     store.authority.reserve key
     let .grant (.recorded (.granted 0)) ← store.authority.grant key n ⟨9, none, work⟩
       | throw (IO.userError s!"could not grant evaluation {n}")
+  let some lineage := store.authority.lineage | throw (IO.userError "missing reservation identity")
   let reopen := do
-    let observe ← DurableQueue.SQLiteCursor.openReportSweep sqlite ledger
-    return (← NamedEvaluationMaterialization.SQLite.openJournal sqlite ledger 100 "policy".toUTF8,
-      ← observe)
+    let journal ← NamedEvaluationMaterialization.SQLite.openJournal sqlite ledger ⟨lineage, "policy".toUTF8⟩ 100
+    let observe ← DurableQueue.SQLiteCursor.openReportSweep sqlite ledger lineage "policy".toUTF8
+    return (journal, ← observe)
   let visit := fun (expected : UInt64) => do
     let (journal, cursor) ← reopen
     let (rows, token) ← journal.readRound cursor 1
@@ -480,7 +525,7 @@ private def reportRounds (sqlite dir : System.FilePath) : IO Unit := do
   discard <| visit 3
   journal.finishUnselected last
   grant 5
-  reportReadback sqlite ledger (← visit 2)
+  reportReadback sqlite ledger lineage (← visit 2)
 
 -- Every fresh process visits held calls, but an omitted route leaves the
 -- charge intact. Keep adding higher requests to both ranges before each

@@ -31,7 +31,8 @@ local notation "Model" => Hydra.Realization.Registration.State Journal.Attempt (
 local notation "Row" => Journal.ReportAt (Iets.Report × String)
 local notation "Pairs" => List (Item ByteArray × Key)
 
-variable {sqlite ledger : System.FilePath} {journal : SQLite.Journal} {registry : Writer}
+variable {scope : SQLite.Scope} {sqlite ledger : System.FilePath} {journal : SQLite.Journal}
+    {registry : Writer}
     {limits : Array Limit} {rules : Array Rule} {grant : RecordedGrant} {work : Descriptor}
     {stream xs ys : List Row} {outcome : IetsJournal.TerminalOutcome} {before after : SQLite.Position}
     {state final current : Model} {all saved more receipts pairs hidden : Pairs}
@@ -112,12 +113,12 @@ public structure Recovery (limits : Array Limit) (rules : Array Rule) (grant : R
 /-- Compare any observed prefix of parent calls with a contributing
 history for the same grant and producer in a common registry. -/
 public theorem History.compare
-    (earlier : History sqlite ledger limits rules grant work stream outcome xs before state all saved)
+    (earlier : History sqlite ledger scope limits rules grant work stream outcome xs before state all saved)
     (order : (pairs ++ hidden).map Prod.fst <+:
       (due limits rules grant work (xs.map (·.report.1.name)) page.reports.toList).filterMap (submit grant))
     (source : xs ++ page.reports.toList <+: stream)
     (linear : Linear state (pairs ++ hidden) final)
-    (later : History sqlite ledger limits rules grant work stream outcome ys after current more receipts)
+    (later : History sqlite ledger scope limits rules grant work stream outcome ys after current more receipts)
     (common : Runtime.history final left = Runtime.history current right) :
     Recovery limits rules grant work (xs ++ page.reports.toList) ys
       (saved ++ (pairs ++ hidden)) receipts := by
@@ -154,17 +155,19 @@ authority histories have a common continuation. -/
 public theorem Pass.recovery
     (pass : Pass registry limits rules grant work prior page.reports s t complete pairs lost)
     (effect : Hidden lost hidden)
-    (earlier : History sqlite ledger limits rules grant work stream outcome xs before state all saved)
+    (earlier : History sqlite ledger scope limits rules grant work stream outcome xs before state all saved)
     (opened : Opened sqlite ledger journal)
-    (lookup : Lookup sqlite ledger grant xs before.next page.reports u)
+    (pinned : journal.scope = scope)
+    (lookup : Lookup sqlite ledger scope grant xs before.next page.reports u)
     (read : journal.prior grant page.reports u = .ok prior s)
     (bounds : ∀ row ∈ prior, row.ordinal < before.next)
     (source : xs ++ page.reports.toList <+: stream)
     (linear : Linear state (pairs ++ hidden) final)
-    (later : History sqlite ledger limits rules grant work stream outcome ys after current more receipts)
+    (later : History sqlite ledger scope limits rules grant work stream outcome ys after current more receipts)
     (common : Runtime.history final left = Runtime.history current right) :
     Recovery limits rules grant work (xs ++ page.reports.toList) ys
       (saved ++ (pairs ++ hidden)) receipts := by
+  rw [← pinned] at lookup
   exact earlier.compare (pass.requests effect (lookup.agrees opened read bounds)).1
     source linear later common
 
@@ -185,15 +188,15 @@ public theorem at_call {first : List Row} {earlier rest : List (Item (Except Str
     (confirmed : Confirmed registry grant work.attempt s earlier t)
     (producer : item.origin.attempt = work.attempt)
     (built : item.evidence = .ok bytes)
-    (effect : Hidden (some (rekey grant item bytes)) hidden)
     (opened : Opened sqlite ledger journal)
-    (lookup : Lookup sqlite ledger grant xs before.next page.reports u)
+    (pinned : journal.scope = scope)
+    (lookup : Lookup sqlite ledger scope grant xs before.next page.reports u)
     (read : journal.prior grant page.reports u = .ok prior s)
     (bounds : ∀ row ∈ prior, row.ordinal < before.next) :
     ∃ pairs, Runtime.Rounds registry (fun _ _ => pure ()) s pairs t ∧
       pairs.length = earlier.length ∧
       Forwarded registry grant work item bytes t ∧
-      (pairs ++ hidden).map Prod.fst <+:
+      pairs.map Prod.fst ++ [rekey grant item bytes] <+:
         (due limits rules grant work (xs.map (·.report.1.name)) page.reports.toList).filterMap (submit grant) := by
   obtain ⟨pairs, rounds, count, same⟩ := confirmed.parentRounds
   refine ⟨pairs, rounds, count, ?_, ?_⟩
@@ -204,6 +207,7 @@ public theorem at_call {first : List Row} {earlier rest : List (Item (Except Str
     simp only [Forwarded, attributedRegistry, producer, sameAttempt, ↓reduceIte, built]
     rfl
   · change pairs.map Prod.fst = earlier.filterMap (submit grant) at same
+    rw [← pinned] at lookup
     rw [← due_congr (fun r mem _ => lookup.agrees opened read bounds r mem)]
     obtain ⟨tail, eq⟩ := through
     have order := classified.exact
@@ -211,8 +215,8 @@ public theorem at_call {first : List Row} {earlier rest : List (Item (Except Str
     have submitted : submit grant item = some (rekey grant item bytes) := by
       simp [submit, built, Except.toOption]
     rw [← eq, due_append, ← order, List.filterMap_append, List.filterMap_append,
-      List.map_append, same, List.filterMap_cons, submitted]
-    cases effect <;> simp
+      same, List.filterMap_cons, submitted]
+    simp
 
 /-- A selected visit reaches a failed registration or a failed checkpoint
 submission. Its guards refer to the exact enrolled grant, confirmed work,
@@ -291,26 +295,115 @@ can use a different writer, later suffix or page partition. -/
 public theorem Pass.readback {r z : Token} {reopened : SQLite.Journal}
     (pass : Pass registry limits rules grant work prior page.reports s t complete pairs lost)
     (effect : Hidden lost hidden)
-    (earlier : History sqlite ledger limits rules grant work stream outcome xs before state all saved)
+    (earlier : History sqlite ledger scope limits rules grant work stream outcome xs before state all saved)
     (opened : Opened sqlite ledger journal)
-    (lookup : Lookup sqlite ledger grant xs before.next page.reports u)
+    (pinned : journal.scope = scope)
+    (lookup : Lookup sqlite ledger scope grant xs before.next page.reports u)
     (read : journal.prior grant page.reports u = .ok prior s)
     (bounds : ∀ row ∈ prior, row.ordinal < before.next)
     (source : xs ++ page.reports.toList <+: stream)
     (linear : Linear state (pairs ++ hidden) final)
-    (later : History sqlite ledger limits rules grant work stream outcome ys after current more receipts)
+    (later : History sqlite ledger scope limits rules grant work stream outcome ys after current more receipts)
     (common : Runtime.history final left = Runtime.history current right)
     (handle : Opened sqlite ledger reopened)
+    (same : reopened.scope = scope)
     (matched : reopened.readback grant before page.reports page.terminal r = .ok (some after) z) :
-    Recorded sqlite ledger grant before page.reports page.terminal r z after ∧
+    Recorded sqlite ledger scope grant before page.reports page.terminal r z after ∧
       xs ++ page.reports.toList <+: ys ∧ saved ++ (pairs ++ hidden) <+: receipts ∧
       (∀ m, page.terminal = some m → after.terminal = some m) ∧
       ∀ p ∈ saved ++ (pairs ++ hidden), recorded current p.1 p.2 := by
-  have recovery := pass.recovery effect earlier opened lookup read bounds source linear later common
+  have recovery := pass.recovery effect earlier opened pinned lookup read bounds source linear later common
   have observed := handle.recorded matched
   obtain ⟨rows, order⟩ := recovery.covered (by
     simpa [earlier.recovered.frontier, later.recovered.frontier] using observed.covers)
-  exact ⟨observed, rows, order, observed.retains, fun p mem =>
+  exact ⟨same ▸ observed, rows, order, observed.retains, fun p mem =>
     (later.recovered.retained p (later.recovered.returned _ (order.subset mem))).1⟩
+
+/-- A state reached at an arbitrary cut of one retained sequence of
+registry operations. Other clients can interleave with this consumer. -/
+@[expose] public def AtCut (base : Model) (calls : List (Nat × Item ByteArray)) (state : Model) : Prop :=
+  ∃ earlier, earlier <+: calls ∧ Runtime.history base earlier = state
+
+private theorem AtCut.keeps {base : Model} {calls : List (Nat × Item ByteArray)}
+    (cut : AtCut base calls state) : Runtime.Keeps state (Runtime.history base calls) := by
+  obtain ⟨prefixOps, ⟨tail, rfl⟩, rfl⟩ := cut
+  simp only [Runtime.history, List.foldl_append]
+  exact Runtime.history_keeps _ tail
+
+/-- A crash at a classifiable request needs no attributed registry effect.
+If the retained page later covers that request, the contributing writer
+obtained a positive reply for it. The key is forced even for an earlier
+unanswered effect anywhere on the same registry history. -/
+public theorem History.interrupted_call {first : List Row}
+    {earlier rest : List (Item (Except String ByteArray))}
+    {item : Item (Except String ByteArray)} {bytes : ByteArray}
+    {base : Model} {calls : List (Nat × Item ByteArray)} {rep : Token → Model → Prop}
+    {r z : Token} {reopened : SQLite.Journal}
+    (old : History sqlite ledger scope limits rules grant work stream outcome xs before state all saved)
+    (opened : Opened sqlite ledger journal) (pinned : journal.scope = scope)
+    (lookup : Lookup sqlite ledger scope grant xs before.next page.reports u)
+    (read : journal.prior grant page.reports u = .ok prior s)
+    (bounds : ∀ row ∈ prior, row.ordinal < before.next)
+    (source : xs ++ page.reports.toList <+: stream)
+    (through : first <+: page.reports.toList)
+    (classified : Classified limits rules grant work prior first.toArray (earlier ++ item :: rest))
+    (confirmed : Confirmed registry grant work.attempt s earlier t)
+    (producer : item.origin.attempt = work.attempt)
+    (built : item.evidence = .ok bytes)
+    (initial : rep s state)
+    (positive : ∀ a b start request key, rep a start →
+      registry.ensure request a = .ok (.registered key) b →
+      ∃ finish, Linear start [(request, key)] finish ∧ rep b finish)
+    (stopped : ∀ m, rep t m → AtCut base calls m)
+    (later : History sqlite ledger scope limits rules grant work stream outcome ys after current more receipts)
+    (observed : AtCut base calls current)
+    (handle : Opened sqlite ledger reopened) (same : reopened.scope = scope)
+    (matched : reopened.readback grant before page.reports page.terminal r = .ok (some after) z) :
+    let request := rekey grant item bytes
+    Recorded sqlite ledger scope grant before page.reports page.terminal r z after ∧
+    Forwarded registry grant work item bytes t ∧ xs ++ page.reports.toList <+: ys ∧
+      ∃ pairs key, Runtime.Rounds registry (fun _ _ => pure ()) s pairs t ∧
+        pairs.length = earlier.length ∧ saved ++ pairs ++ [(request, key)] <+: receipts ∧
+        (∀ upper, current.ensure upper request = (.registered key, current)) ∧
+        (∀ m k, AtCut base calls m → recorded m request k → k = key) ∧
+        ∃ (writer : Writer) (a b : Token), writer.ensure request a = .ok (.registered key) b := by
+  let request := rekey grant item bytes
+  obtain ⟨ps, rounds, count, forwarded, order⟩ :=
+    at_call through classified confirmed producer built opened pinned lookup read bounds
+  obtain ⟨finish, linear, reached⟩ := linear_rounds rounds initial positive
+  have retained := (stopped _ reached).keeps
+  have coverage := (handle.recorded matched).covers
+  have rows := shorter source later.recovered.prefixRows (by
+    simpa [old.recovered.frontier, later.recovered.frontier] using coverage)
+  have selected : (saved ++ ps).map Prod.fst ++ [request] <+: receipts.map Prod.fst := by
+    rw [List.map_append, old.recovered.exactRequests, List.append_assoc, later.recovered.exactRequests]
+    refine List.IsPrefix.trans ?_ (selected_prefix rows)
+    rw [requests_append]
+    obtain ⟨tail, split⟩ := order
+    exact ⟨tail, by rw [← split, List.append_assoc]⟩
+  obtain ⟨⟨i, key⟩, member, eq⟩ := List.mem_map.mp (selected.subset (List.mem_append_right _ (List.mem_singleton_self _)))
+  change i = request at eq
+  subst i
+  have binding := (later.recovered.retained _ (later.recovered.returned _ member)).1
+  have present := observed.keeps _ _ binding
+  refine ⟨same ▸ handle.recorded matched, forwarded, rows, ps, key, rounds, count, ?_, fun upper => current.ensure_replay upper _ _ binding,
+    ?_, ?_⟩
+  · apply receipt_prefix (current := Runtime.history base calls) (by simpa using selected)
+    · intro p mem
+      rcases List.mem_append.mp mem with first | last
+      · apply retained
+        rcases List.mem_append.mp first with previous | new
+        · exact linear.retained.1 _ _ (old.recovered.retained _ (old.recovered.returned _ previous)).1
+        · exact linear.retained.2 _ new
+      · cases List.mem_singleton.mp last
+        exact present
+    · exact fun p mem => observed.keeps _ _ (later.recovered.retained _ (later.recovered.returned _ mem)).1
+  · intro m k cut known
+    have other := cut.keeps _ _ known
+    unfold recorded at present other
+    cases other.symm.trans present
+    rfl
+  · obtain ⟨_, writer, _, _, _, _, _, a, b, _, _, _, _, _, _, reply, _⟩ := later.receipt member
+    exact ⟨writer, a, b, reply⟩
 
 end Hydra.Controller.NamedEvaluationMaterialization.Visit

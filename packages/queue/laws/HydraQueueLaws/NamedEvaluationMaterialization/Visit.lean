@@ -623,4 +623,37 @@ public theorem false_prior (event : Event)
       (build limits rules grant) (prior, []) ⟨1, event⟩ >>= pure = some (prior, [])
   simp [appendRow, sel, Except.toOption, Runtime.requests]
 
+/-- Registration opening uses the supplied reservation identity when
+validating the queue and constructing the registry transaction guard. -/
+public def SourceOpened (sqlite ledger path : System.FilePath) (pool : String) (limits : Array Limit)
+    (maximum : UInt64) (lineage : Hydra.Completion.LedgerLineage) (s t : Token) : Prop :=
+  ∃ source, openSource sqlite ledger path pool limits maximum lineage s = .ok source t
+
+/-- A successful opener took its identity from the reservation authority.
+It supplied that same identity to registration verification, the journal
+and the scan cursor, with the configured selection bytes at both opens. -/
+public theorem round_scope {ledger path pool maximum batch round a b}
+    (opened : openRounds sqlite ledger path pool store limits maximum batch config resolve a =
+      .ok round b) :
+    let policy := (Lean.toJson config.selections).compress.toUTF8
+    ∃ lineage s t u journal observe,
+      store.authority.lineage = some lineage ∧
+      SourceOpened sqlite ledger path pool limits maximum lineage s t ∧
+      SQLite.openJournal sqlite ledger ⟨lineage, policy⟩ maximum t = .ok journal u ∧
+      DurableQueue.SQLiteCursor.openReportSweep sqlite ledger lineage policy u = .ok observe b := by
+  unfold openRounds at opened
+  obtain ⟨_, _, _, rest⟩ := EST.bind_ok.mp opened
+  split at rest
+  case isFalse => cases rest
+  split at rest
+  case h_2 => split at rest <;> cases rest
+  rename_i lineage pinned
+  split at rest
+  case isFalse => cases rest
+  obtain ⟨source, t, check, rest⟩ := EST.bind_ok.mp rest
+  obtain ⟨journal, u, loaded, rest⟩ := EST.bind_ok.mp rest
+  obtain ⟨observe, v, cursor, done⟩ := EST.bind_ok.mp rest
+  cases done
+  exact ⟨lineage, _, t, u, journal, observe, pinned, ⟨source, check⟩, loaded, cursor⟩
+
 end Hydra.Controller.NamedEvaluationMaterialization.Visit

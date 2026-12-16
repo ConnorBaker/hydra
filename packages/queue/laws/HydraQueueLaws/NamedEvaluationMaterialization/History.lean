@@ -235,38 +235,41 @@ public theorem poll_continuity {ε : Type} {endpoint : Endpoint ε} {pos : SQLit
 each page against the same sequence, even if the consumer never appends it.
 Each prior query has the SQLite cell contract at its own frontier. The two
 storage authorities supply their individual linearization points. -/
-public inductive History (sqlite ledger : System.FilePath) (limits : Array Limit) (rules : Array Rule)
+public inductive History (sqlite ledger : System.FilePath) (scope : SQLite.Scope)
+    (limits : Array Limit) (rules : Array Rule)
     (grant : RecordedGrant) (work : Descriptor) (stream : List Row)
     (outcome : IetsJournal.TerminalOutcome) :
     List Row → SQLite.Position → Model → Pairs → Pairs → Prop where
   /-- The checkpoint begins at zero and the registry may contain earlier bindings. -/
-  | start (initial : Model) : History sqlite ledger limits rules grant work stream outcome [] ⟨0, none⟩ initial [] []
+  | start (initial : Model) : History sqlite ledger scope limits rules grant work stream outcome [] ⟨0, none⟩ initial [] []
   /-- One ordered poll and registration phase followed by its checkpoint outcome. -/
   | visit {xs : List Row} {pos : SQLite.Position} {state final : Model} {all saved pairs hidden : Pairs}
       {journal : SQLite.Journal} {registry : Writer} {prior : SQLite.Rows} {page : Batch}
       {complete commit : Bool} {lost : Option (Item ByteArray)} {ε : Type} {endpoint : Endpoint ε}
       {a b c s t : Token} {limit : Nat}
-      (earlier : History sqlite ledger limits rules grant work stream outcome xs pos state all saved)
+      (earlier : History sqlite ledger scope limits rules grant work stream outcome xs pos state all saved)
       (opened : Opened sqlite ledger journal)
+      (pinned : journal.scope = scope)
       (position : journal.position grant a = .ok pos b)
       (polled : Remote.pollFresh (IetsJournal.reader endpoint.reader) work.attempt work.source
         pos.next pos.terminal limit b = .ok (.ok page) c)
       (source : xs ++ page.reports.toList <+: stream)
       (active : (page.reports.isEmpty && page.terminal.isNone) = false)
       (authentic : pos.terminal = none → ∀ m, page.terminal = some m → m = ⟨stream.length, outcome⟩)
-      (lookup : Lookup sqlite ledger grant xs pos.next page.reports c)
+      (lookup : Lookup sqlite ledger journal.scope grant xs pos.next page.reports c)
       (read : journal.prior grant page.reports c = .ok prior s)
       (bounds : ∀ row ∈ prior, row.ordinal < pos.next)
       (pass : Pass registry limits rules grant work prior page.reports s t complete pairs lost)
       (effect : Hidden lost hidden)
       (linear : Linear state (pairs ++ hidden) final)
       (write : CheckpointWrite journal grant pos page t complete commit) :
-      History sqlite ledger limits rules grant work stream outcome
+      History sqlite ledger scope limits rules grant work stream outcome
         (if commit then xs ++ page.reports.toList else xs)
         (if commit then ⟨pos.next + page.reports.size, page.terminal⟩ else pos)
         final (all ++ (pairs ++ hidden)) (if commit then saved ++ pairs else saved)
 
-variable {outcome : IetsJournal.TerminalOutcome} {sqlite ledger : System.FilePath} {pos : SQLite.Position} {all saved : Pairs}
+variable {scope : SQLite.Scope} {outcome : IetsJournal.TerminalOutcome} {sqlite ledger : System.FilePath}
+    {pos : SQLite.Position} {all saved : Pairs}
 
 /-- The ordered requests of an uninterrupted scan, before any key allocation. -/
 @[expose] public def requests (limits : Array Limit) (rules : Array Rule)
@@ -301,12 +304,12 @@ public structure Recovered (limits : Array Limit) (rules : Array Rule) (grant : 
   retained : ∀ p ∈ all, recorded state p.1 p.2 ∧ p.1 ∈ requests limits rules grant work stream
 
 public theorem History.recovered
-    (history : History sqlite ledger limits rules grant work stream outcome xs pos state all saved) :
+    (history : History sqlite ledger scope limits rules grant work stream outcome xs pos state all saved) :
     Recovered limits rules grant work stream outcome xs pos state all saved := by
   induction history with
   | start => constructor <;> simp [requests, due]
   | @visit xs pos state final all saved pairs hidden journal registry prior page complete commit
-      lost ε endpoint a b c s t limit _ opened position polled source active authentic lookup read bounds
+      lost ε endpoint a b c s t limit _ opened _ position polled source active authentic lookup read bounds
       pass effect linear write ih =>
     obtain ⟨included, full⟩ := pass.requests effect (lookup.agrees opened read bounds)
     obtain ⟨kept, new⟩ := linear.retained
@@ -365,7 +368,7 @@ public theorem Recovered.unique (ok : Recovered limits rules grant work stream o
 /-- At a drained seal, every receipt, including a hidden one, has a
 matching returned registration on the committed pages. The registry
 replays each of them even at an exhausted allocation limit. -/
-public theorem History.drained (history : History sqlite ledger limits rules grant work stream outcome xs pos state all saved)
+public theorem History.drained (history : History sqlite ledger scope limits rules grant work stream outcome xs pos state all saved)
     {m} (seen : pos.terminal = some m) (done : pos.next = m.reportCount) :
     xs = stream ∧ saved.map Prod.fst = requests limits rules grant work stream ∧
       ∀ p ∈ all, p ∈ saved ∧ ∀ upper, state.ensure upper p.1 = (.registered p.2, state) := by
@@ -396,7 +399,7 @@ private theorem supplied (count : (items.filterMap (submit grant)).length = item
 /-- A first positive answer supplying a selected output already has
 its exact parent binding at any committed frontier covering the answer.
 Earlier diagnostics also occupy names. A seal is unnecessary. -/
-public theorem History.first (history : History sqlite ledger limits rules grant work stream outcome xs pos state all saved)
+public theorem History.first (history : History sqlite ledger scope limits rules grant work stream outcome xs pos state all saved)
     {job : Iets.Job} {rule : Rule} {path : Option String} {line earlier rest ordinal}
     (found : xs = earlier ++ ⟨ordinal, ⟨rule.name, .ok job⟩, line⟩ :: rest)
     (fresh : rule.name ∉ earlier.map (·.report.1.name))
@@ -442,10 +445,10 @@ private theorem returned_call
 /-- Every receipt on a committed page came from a positive IO return
 before the append, even if the checkpoint acknowledgement was lost. -/
 public theorem History.receipt
-    (history : History sqlite ledger limits rules grant work stream outcome xs pos state all saved)
+    (history : History sqlite ledger scope limits rules grant work stream outcome xs pos state all saved)
     {i : Item ByteArray} {k : Key} (mem : (i, k) ∈ saved) :
     ∃ journal registry prior before page s t u v calls,
-      Opened sqlite ledger journal ∧
+      Opened sqlite ledger journal ∧ journal.scope = scope ∧
       Registered registry limits rules grant work prior page.reports s t ∧
       Runtime.Rounds registry (fun _ _ => pure ()) s calls t ∧ (i, k) ∈ calls ∧
       registry.ensure i u = .ok (.registered k) v ∧
@@ -453,7 +456,7 @@ public theorem History.receipt
   induction history with
   | start => simp at mem
   | @visit xs pos state final all saved pairs hidden journal registry prior page complete commit
-      lost ε endpoint a b c s t limit _ opened _ _ _ _ _ _ _ _ pass _ _ write ih =>
+      lost ε endpoint a b c s t limit _ opened pinned _ _ _ _ _ _ _ _ pass _ _ write ih =>
     cases commit with
     | false => exact ih mem
     | true =>
@@ -464,7 +467,7 @@ public theorem History.receipt
       cases pass with
       | returned registered _ calls _ _ =>
         obtain ⟨u,v,reply⟩ := returned_call calls new
-        exact ⟨journal, registry, prior, pos, page, s, t, u, v, pairs, opened, registered, calls, new, reply, write⟩
+        exact ⟨journal, registry, prior, pos, page, s, t, u, v, pairs, opened, pinned, registered, calls, new, reply, write⟩
 
 /-- Recover the caller's observation even when a competing writer may
 have supplied the checkpoint. Two contributing histories for one producer
@@ -474,8 +477,8 @@ as well. No writer identity, page split or callback delivery is inferred. -/
 public theorem History.same_checkpoint
     {ys : List Row} {other : SQLite.Position} {more receipts : Pairs}
     {left right : List (Nat × Item ByteArray)}
-    (first : History sqlite ledger limits rules grant work stream outcome xs pos state all saved)
-    (second : History sqlite ledger limits rules grant work stream outcome ys other final more receipts)
+    (first : History sqlite ledger scope limits rules grant work stream outcome xs pos state all saved)
+    (second : History sqlite ledger scope limits rules grant work stream outcome ys other final more receipts)
     (ordinal : pos.next = other.next) (marked : pos.terminal.isSome = other.terminal.isSome)
     (common : Runtime.history state left = Runtime.history final right) :
     xs = ys ∧ pos.terminal = other.terminal ∧ saved = receipts := by

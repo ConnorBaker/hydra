@@ -50,9 +50,9 @@ private def observe (execute : String → IO String) (scope : String) : IO Windo
   return { after, advance := advance execute scope revision }
 
 private def openCursor (sqlite ledger : System.FilePath) (scope : Lean.Json)
-    (lineage : Option LedgerLineage := none) : IO (IO WindowCursor) := do
+    (lineage : Option LedgerLineage := none) (condition := "1") : IO (IO WindowCursor) := do
   let execute := match lineage with
-    | some pin => SQLiteHistory.queryPinned pin sqlite ledger
+    | some pin => SQLiteHistory.queryPinnedWhen pin sqlite ledger 5000 condition
     | none => fun sql => SQLiteHistory.query sqlite ledger sql
   let scope := s!"X'{Sql.encodeBlob scope.compress.toUTF8}'"
   discard <| execute s!"
@@ -93,8 +93,10 @@ public def openRealizationSweep (sqlite ledger : System.FilePath) (claimants : A
 
 /-- Open the report scan under this ledger's fixed selection policy. The
 bounded scan starts afresh on upgrade. Per-grant report positions survive. -/
-public def openReportSweep (sqlite ledger : System.FilePath) : IO (IO WindowCursor) :=
-  openCursor sqlite ledger (Lean.toJson "headless-selected-reports-v2")
+public def openReportSweep (sqlite ledger : System.FilePath) (lineage : LedgerLineage)
+    (policy : ByteArray) : IO (IO WindowCursor) :=
+  openCursor sqlite ledger (Lean.toJson "headless-selected-reports-v2") (some lineage)
+    s!"EXISTS (SELECT 1 FROM hydra_queue_report_policy WHERE singleton = 1 AND binding = X'{Sql.encodeBlob policy}')"
 
 end SQLiteCursor
 end Hydra.Controller.DurableQueue

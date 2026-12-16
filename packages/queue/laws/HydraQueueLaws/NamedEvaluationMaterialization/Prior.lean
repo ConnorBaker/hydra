@@ -33,16 +33,18 @@ variable {s t : Token} {journal : SQLite.Journal} {registry : Writer} {limits : 
     {rules : Array Rule} {work : Descriptor} {grant : RecordedGrant}
     {sqlite ledger : System.FilePath} {page : Batch} {before : SQLite.Position}
 
-/-- A handle returned by the SQLite journal opener. The caller identifies
-the pinned policy and serving database separately. -/
+/-- A handle returned by the SQLite journal opener. It exposes the
+reservation identity and selection policy used by its operations. -/
 @[expose] public def Opened (sqlite ledger : System.FilePath) (journal : SQLite.Journal) : Prop :=
-  ∃ maximum policy s t, SQLite.openJournal sqlite ledger maximum policy s = .ok journal t
+  ∃ maximum scope s t, SQLite.openJournal sqlite ledger scope maximum s = .ok journal t
 
 /-- Each operation uses the paths and policy of the successful opener. -/
 private theorem Opened.handle (opened : Opened sqlite ledger journal) :
-    ∃ maximum policy, journal = SQLite.handle sqlite ledger maximum (Hydra.Sql.encodeBlob policy) := by
-  obtain ⟨maximum, policy, a, b, handle⟩ := opened
+    ∃ maximum scope, journal = SQLite.handle sqlite ledger scope maximum := by
+  obtain ⟨maximum, scope, a, b, handle⟩ := opened
   unfold SQLite.openJournal at handle
+  split at handle
+  case isFalse => cases handle
   erw [EST.bind_ok] at handle
   obtain ⟨status, u, _, loaded⟩ := handle
   split at loaded
@@ -111,16 +113,21 @@ private theorem lines_exact {lines : List String} {start prior : SQLite.Rows}
         simp [number, blob, h, eq_comm]
       simp [here, or_assoc]
 
+/-- The exact original grant and pinned policy are checked together with this query. -/
+public def GrantRead (sqlite ledger : System.FilePath) (scope : SQLite.Scope) (grant : RecordedGrant)
+    (sql : String) (s : Token) (result : String) (t : Token) : Prop :=
+  SQLite.readGrant sqlite ledger scope grant sql s = .ok result t
+
 /-- Relate the actual journal read to its batch and the cells parsed from
 stdout. An empty page bypasses SQLite entirely. -/
 public theorem Opened.prior {rows prior : SQLite.Rows}
     (opened : Opened sqlite ledger journal)
     (read : journal.prior grant rows s = .ok prior t)
     (nonempty : rows.isEmpty = false) :
-    ∃ result u, Hydra.Sql.SQLite.query sqlite ledger (priorQuery grant rows) false s = .ok result u ∧
+    ∃ result u, GrantRead sqlite ledger journal.scope grant (priorQuery grant rows) s result u ∧
       ∀ row, row ∈ prior ↔ ∃ line ∈ result.splitOn "\n", Cell line row := by
-  obtain ⟨maximum, policy, rfl⟩ := opened.handle
-  change SQLite.prior sqlite ledger grant rows s = .ok prior t at read
+  obtain ⟨maximum, scope, rfl⟩ := opened.handle
+  change SQLite.prior sqlite ledger scope grant rows s = .ok prior t at read
   unfold SQLite.prior at read
   simp only [nonempty, Bool.false_eq_true, ↓reduceIte] at read
   obtain ⟨result, v, query, parse⟩ := EST.bind_ok.mp read
@@ -133,9 +140,9 @@ from the given replayed prefix, possibly extended before the statement
 runs. The decoded nonblank cells must cover exactly the first
 matching rows of the requested names. Repetition, missing blank cells and order of rows
 are immaterial. -/
-@[expose] public def Lookup (sqlite ledger : System.FilePath) (grant : RecordedGrant)
+@[expose] public def Lookup (sqlite ledger : System.FilePath) (scope : SQLite.Scope) (grant : RecordedGrant)
     (prefixRows : List Row) (next : Nat) (rows : SQLite.Rows) (s : Token) : Prop :=
-  rows.isEmpty = false → ∀ result t, Hydra.Sql.SQLite.query sqlite ledger (priorQuery grant rows) false s = .ok result t →
+  rows.isEmpty = false → ∀ result t, GrantRead sqlite ledger scope grant (priorQuery grant rows) s result t →
     ∃ suffix : List Row, (∀ row ∈ suffix, next ≤ row.ordinal) ∧
       ∀ row, (∃ line ∈ result.splitOn "\n", Cell line row) ↔
         ∃ request ∈ rows.toList,
@@ -147,7 +154,7 @@ variable {prefixRows : List Row} {next : Nat} {rows prior : SQLite.Rows}
 /-- The page may restore only part of the past and may race a concurrent
 append. In a successful visit, the actual ordinal check rules out an
 answer contributed solely by a later suffix. -/
-public theorem Lookup.agrees (lookup : Lookup sqlite ledger grant prefixRows next rows s)
+public theorem Lookup.agrees (lookup : Lookup sqlite ledger journal.scope grant prefixRows next rows s)
     (opened : Opened sqlite ledger journal)
     (read : journal.prior grant rows s = .ok prior t)
     (bound : ∀ row ∈ prior, row.ordinal < next)
@@ -184,7 +191,7 @@ keys across retries remain external. -/
 public theorem Appended.replayed
     (done : Appended journal registry limits rules grant work before page s t)
     (opened : Opened sqlite ledger journal)
-    (lookup : Lookup sqlite ledger grant prefixRows before.next page.reports s) :
+    (lookup : Lookup sqlite ledger journal.scope grant prefixRows before.next page.reports s) :
     ∃ prior u v, journal.prior grant page.reports s = .ok prior u ∧
       Confirmed registry grant work.attempt u
         (due limits rules grant work (prefixRows.map (·.report.1.name)) page.reports.toList) v ∧
@@ -206,7 +213,7 @@ public inductive Replay (sqlite ledger : System.FilePath) (registry : Writer)
       {page : Batch} {s t : Token}
       (history : Replay sqlite ledger registry limits rules grant work prefixRows before)
       (opened : Opened sqlite ledger journal)
-      (lookup : Lookup sqlite ledger grant prefixRows before.next page.reports s)
+      (lookup : Lookup sqlite ledger journal.scope grant prefixRows before.next page.reports s)
       (done : Appended journal registry limits rules grant work before page s t) :
       Replay sqlite ledger registry limits rules grant work (prefixRows ++ page.reports.toList)
         ⟨before.next + page.reports.size, page.terminal⟩
@@ -277,12 +284,12 @@ private theorem interruption {observe : IO (Option SQLite.Position)} {cause : IO
 public theorem Opened.consecutive (opened : Opened sqlite ledger journal)
     (done : journal.append grant before page.reports page.terminal s = .ok () t) :
     page.reports.toList.map (·.ordinal) = List.range' before.next page.reports.size := by
-  obtain ⟨maximum, policy, rfl⟩ := opened.handle
-  change SQLite.append sqlite ledger (Hydra.Sql.encodeBlob policy) grant before page.reports page.terminal s =
+  obtain ⟨maximum, scope, rfl⟩ := opened.handle
+  change SQLite.append sqlite ledger scope grant before page.reports page.terminal s =
     .ok () t at done
   unfold SQLite.append at done
   erw [toBase] at done
-  cases action : SQLite.writePage sqlite ledger (Hydra.Sql.encodeBlob policy) grant before
+  cases action : SQLite.writePage sqlite ledger scope grant before
       page.reports page.terminal s with
   | error =>
     rw [action] at done

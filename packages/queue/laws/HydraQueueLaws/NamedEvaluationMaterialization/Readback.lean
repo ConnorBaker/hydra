@@ -60,12 +60,13 @@ public inductive PositionCell (row : String) : SQLite.Position → Prop where
 on the response of exactly this query. -/
 public theorem Opened.position {row : String}
     (opened : Opened sqlite ledger journal)
-    (read : Hydra.Sql.SQLite.query sqlite ledger (positionQuery grant) false s = .ok row t)
+    (read : GrantRead sqlite ledger journal.scope grant (positionQuery grant) s row t)
     (cell : PositionCell row after) :
     journal.position grant s = .ok after t := by
-  obtain ⟨maximum, policy, rfl⟩ := opened.handle
-  change SQLite.position sqlite ledger grant s = .ok after t
+  obtain ⟨maximum, scope, rfl⟩ := opened.handle
+  change SQLite.position sqlite ledger scope grant s = .ok after t
   unfold SQLite.position
+  unfold GrantRead at read
   erw [EST.bind_of_ok _ read]
   cases cell with
   | missing empty => simp only [empty, ↓reduceIte]; rfl
@@ -131,7 +132,7 @@ public theorem Opened.readback {ε : Type} {endpoint : Endpoint ε} {limit : Nat
     (bounds : ∀ r ∈ prior, r.ordinal < before.next)
     (registered : Registered registry limits rules grant work prior page.reports v x)
     (lost : journal.append grant before page.reports page.terminal x = .error cause y)
-    (read : Hydra.Sql.SQLite.query sqlite ledger (positionQuery grant) false y = .ok row z)
+    (read : GrantRead sqlite ledger journal.scope grant (positionQuery grant) y row z)
     (atomic : PositionCell row (frontier before page published)) :
     ∃ observed, journal.position grant y = .ok observed z ∧
       advanced before observed = published ∧
@@ -160,21 +161,21 @@ variable {rows : SQLite.Rows} {terminal : Seal}
 original grant, policy, completion state, and each (ordinal, name, report)
 triple in a single read-only snapshot. Faithful execution of the statement
 and append-only storage outside this call remain provider obligations. -/
-public def Snapshot (sqlite ledger : System.FilePath) (grant : RecordedGrant) (rows : SQLite.Rows)
+public def Snapshot (sqlite ledger : System.FilePath) (scope : SQLite.Scope) (grant : RecordedGrant) (rows : SQLite.Rows)
     (s t : Token) (after : SQLite.Position) : Prop :=
-  ∃ policy condition u line,
+  ∃ condition u line,
     SQLite.exact grant s = .ok condition u ∧
-    Hydra.Sql.readOnlySQLite sqlite ledger
-      (SQLite.readbackQuery (Hydra.Sql.encodeBlob policy) condition grant rows) u = .ok line t ∧
+    Hydra.Completion.SQLiteHistory.queryPinned scope.lineage sqlite ledger
+      (SQLite.readbackQuery scope condition grant rows) u = .ok line t ∧
     SQLite.decodeFrontier line = some after
 
 /-- The range is present at this frontier, possibly after another writer
 advanced it. No callback, client, or winning append is identified. -/
-public structure Recorded (sqlite ledger : System.FilePath) (grant : RecordedGrant)
+public structure Recorded (sqlite ledger : System.FilePath) (scope : SQLite.Scope) (grant : RecordedGrant)
     (before : SQLite.Position) (rows : SQLite.Rows) (terminal : Seal)
     (s t : Token) (after : SQLite.Position) : Prop where
   /-- The one guarded read which returned this frontier. -/
-  snapshot : Snapshot sqlite ledger grant rows s t after
+  snapshot : Snapshot sqlite ledger scope grant rows s t after
   /-- At most one configured maximum page of ordinal probes. -/
   bounded : rows.size ≤ 256
   /-- The supplied events agree with the original report text. -/
@@ -195,9 +196,9 @@ public structure Recorded (sqlite ledger : System.FilePath) (grant : RecordedGra
 handle. The read can cross any number of intervening appends. -/
 public theorem Opened.recorded (opened : Opened sqlite ledger journal)
     (read : journal.readback grant before rows terminal s = .ok (some after) t) :
-    Recorded sqlite ledger grant before rows terminal s t after := by
-  obtain ⟨maximum, policy, rfl⟩ := opened.handle
-  change SQLite.readback sqlite ledger (Hydra.Sql.encodeBlob policy) grant before rows terminal s =
+    Recorded sqlite ledger journal.scope grant before rows terminal s t after := by
+  obtain ⟨maximum, scope, rfl⟩ := opened.handle
+  change SQLite.readback sqlite ledger scope grant before rows terminal s =
     .ok (some after) t at read
   unfold SQLite.readback at read
   split at read
@@ -210,7 +211,7 @@ public theorem Opened.recorded (opened : Opened sqlite ledger journal)
   have matchRange := (EST.Out.ok.inj checked).1
   simp [SQLite.checkRange, Option.bind_eq_some_iff, guard, Array.all_eq_true] at matchRange
   obtain ⟨parsed, decoded, ordinals, covers, previous, retains, active⟩ := matchRange
-  refine ⟨⟨policy, condition, u, line, exactGrant, query, parsed⟩, by omega, ?_, ordinals,
+  refine ⟨⟨condition, u, line, exactGrant, query, parsed⟩, by omega, ?_, ordinals,
     covers, ?_, ?_, ?_⟩
   · intro row mem
     obtain ⟨i, hi, rfl⟩ := Array.mem_iff_getElem.mp mem
@@ -225,10 +226,10 @@ public theorem Opened.recorded (opened : Opened sqlite ledger journal)
 
 /-- An error from the guarded write or its validation is ambiguous about
 the durable page. It may occur before SQLite executes any statement. -/
-public def WriteError (sqlite ledger : System.FilePath) (grant : RecordedGrant)
+public def WriteError (sqlite ledger : System.FilePath) (scope : SQLite.Scope) (grant : RecordedGrant)
     (before : SQLite.Position) (rows : SQLite.Rows) (terminal : Seal)
     (s t : Token) (cause : IO.Error) : Prop :=
-  ∃ policy, SQLite.writePage sqlite ledger (Hydra.Sql.encodeBlob policy) grant before rows terminal s =
+  SQLite.writePage sqlite ledger scope grant before rows terminal s =
     .error cause t
 
 /-- Recover the actual check made by the append error path, including an
@@ -236,20 +237,20 @@ unavailable snapshot. The positive case is justified by the observed
 range. Error text alone cannot establish it. -/
 public theorem Opened.append_error {error : IO.Error} (opened : Opened sqlite ledger journal)
     (failed : journal.append grant before rows terminal s = .error error t) :
-    ∃ cause u, WriteError sqlite ledger grant before rows terminal s u cause ∧
+    ∃ cause u, WriteError sqlite ledger journal.scope grant before rows terminal s u cause ∧
       ((journal.readback grant before rows terminal u = .ok none t ∧ error = cause) ∨
         (∃ e, journal.readback grant before rows terminal u = .error e t ∧ error = cause) ∨
         ∃ pos, journal.readback grant before rows terminal u = .ok (some pos) t ∧
-          Recorded sqlite ledger grant before rows terminal u t pos) := by
-  obtain ⟨maximum, policy, rfl⟩ := opened.handle
-  let p := Hydra.Sql.encodeBlob policy
+          Recorded sqlite ledger journal.scope grant before rows terminal u t pos) := by
+  obtain ⟨maximum, scope, rfl⟩ := opened.handle
+  let p := scope
   change SQLite.append sqlite ledger p grant before rows terminal s = _ at failed
   unfold SQLite.append at failed
   erw [toBase] at failed
   cases write : SQLite.writePage sqlite ledger p grant before rows terminal s with
   | ok value => rw [write] at failed; cases value; cases failed
   | error cause u =>
-    refine ⟨cause, u, ⟨policy, write⟩, ?_⟩
+    refine ⟨cause, u, write, ?_⟩
     rw [write] at failed
     change SQLite.interrupted (SQLite.readback sqlite ledger p grant before rows terminal) cause u =
       .error error t at failed

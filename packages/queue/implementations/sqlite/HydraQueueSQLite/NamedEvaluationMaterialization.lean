@@ -107,8 +107,11 @@ private def RegistrationSource.read (source : RegistrationSource) (sqlite : Syst
     COMMIT;"
 
 private def openSource (sqlite ledger path : System.FilePath) (pool : String)
-    (limits : Array Limit) (maximumEvaluation : UInt64) : IO RegistrationSource := do
-  let (_, expected, observed) ← DurableQueue.Pins.readBound sqlite path ledger pool limits
+    (limits : Array Limit) (maximumEvaluation : UInt64) (lineage : LedgerLineage) :
+    IO RegistrationSource := do
+  let (identity, expected, observed) ← DurableQueue.Pins.readBound sqlite path ledger pool limits
+  unless identity.domain == lineage.domain && identity.history == lineage.identity do
+    throw (IO.userError "the report source belongs to another reservation history")
   -- An unpinned source may acquire the matching worker pin after startup.
   -- An already pinned source may never lose it. The deployment still fences
   -- copies with identical identities and keeps the ledger binding stable.
@@ -219,10 +222,13 @@ public def openRounds (sqlite ledger registrations : System.FilePath) (pool : St
     throw (IO.userError "configure the queue registration path and provision every selected report authority")
   unless maximumEvaluation.toNat + 1 < UInt64.size do
     throw (IO.userError "the evaluation request range leaves no realization allocation space")
-  let registrations ← openSource sqlite ledger registrations pool limits maximumEvaluation
+  let some lineage := store.authority.lineage
+    | throw (IO.userError "report materialization requires a pinned reservation history")
+  let registrations ← openSource sqlite ledger registrations pool limits maximumEvaluation lineage
   let registry := registrations.registry sqlite
-  let journal ← SQLite.openJournal sqlite ledger maximumEvaluation (toJson config.selections).compress.toUTF8
-  let observe ← DurableQueue.SQLiteCursor.openReportSweep sqlite ledger
+  let policy := (toJson config.selections).compress.toUTF8
+  let journal ← SQLite.openJournal sqlite ledger ⟨lineage, policy⟩ maximumEvaluation
+  let observe ← DurableQueue.SQLiteCursor.openReportSweep sqlite ledger lineage policy
   let starts := maxReportPage / config.reportPage.getD 32
   return fun sliceMs => do
     let cursor ← observe
