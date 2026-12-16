@@ -40,6 +40,17 @@ public def lookup (invalid : IO.Error) (answer : String) :
   let receipt ← if receipt == "-" then pure none else some <$> decode invalid receipt
   return some ⟨⟨← decode invalid dest, ← decode invalid payload⟩, receipt⟩
 
+/-- Check the count and decode the three columns of every pending row.
+Each provider chooses its column separator. -/
+public def pending {Id : Type} [ToJson Id] [FromJson Id]
+    (invalid : IO.Error) (separator answer : String) :
+    IO (List (Occurrence Id Destination Payload)) := do
+  let count :: rows := answer.splitOn "\n" | throw invalid
+  unless count == toString rows.length do throw invalid
+  rows.mapM fun line => do
+    let [id, dest, payload] := line.splitOn separator | throw invalid
+    return ⟨← decode invalid id, ← decode invalid dest, ← decode invalid payload⟩
+
 private def Uniform {α : Type} (f : IO.Error → IO α) : Prop :=
   (∃ result, ∀ e, f e = pure result) ∨ (∀ e, f e = throw e)
 
