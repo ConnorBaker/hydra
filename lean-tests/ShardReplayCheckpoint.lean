@@ -69,7 +69,45 @@ private def reopen (sqlite database : System.FilePath) :
     | throw (IO.userError "a different authority reopened the checkpoint producer")
   return ⟨id, ← SQLiteJournal.openProtected sqlite journal id⟩
 
+-- A zero count still requires the parent's exact settlement. No ledger
+-- positive can distinguish the changed input in this case.
+private def emptyPass (sqlite database : System.FilePath) (fresh : Bool) : IO Unit := do
+  let database := database.addExtension "empty"
+  let authority ← openAuthority sqlite database
+  if fresh then
+    let id ← JournalAuthority.SQLite.provision sqlite (database.addExtension "journal")
+    IO.FS.writeFile (database.addExtension "authority") id.val
+  let ⟨id, handle⟩ ← reopen sqlite database
+  let producer := handle.store
+  let store ← ReplayCheckpoint.openSQLite sqlite database
+  let seen ← IO.mkRef (#[] : Array (Nat × Nat))
+  let reader := resolve id (recordReads producer.reader seen)
+  let request := request id
+  let changed := { request with parent := { parent with input := "other input" } }
+  let refuse := fun candidate => do
+    let .unavailable ← store.verify candidate reader marker inspect 1 0
+      | throw (IO.userError "an unbound empty journal supplied child evidence")
+  if fresh then
+    check ((← producer.begin attempt source) == .created) "could not open empty journal"
+    check ((← producer.«seal» attempt ⟨0, terminal⟩) == .sealed) "could not seal empty journal"
+    refuse request
+    check ((← authority.ensure parent) == .created) "missing empty parent"
+    check ((← authority.submit parent.id "claim" (.claim parent.root.id 0 request.assignment.worker)) ==
+      .recorded (.assigned request.assignment)) "missing empty assignment"
+    refuse request
+    check ((← authority.submit parent.id "settle" request.settlement) == .recorded .settled)
+      "missing empty settlement"
+  refuse changed
+  seen.set #[]
+  let .verified witness ← store.verify request reader marker inspect 1 0
+    | throw (IO.userError "the exact empty journal did not verify")
+  check (witness.request == request && witness.count == 0 && witness.positives.isEmpty &&
+    (← seen.get) == #[(0, 1)]) "empty verification changed the witness or skipped the probe"
+  let .unavailable ← store.verify request (fun _ => pure none) marker inspect 1 0
+    | throw (IO.userError "a retained empty checkpoint replaced the missing journal")
+
 private def seed (sqlite database : System.FilePath) : IO Unit := do
+  emptyPass sqlite database true
   let authority ← openAuthority sqlite database
   let id ← JournalAuthority.SQLite.provision sqlite (database.addExtension "journal")
   IO.FS.writeFile (database.addExtension "authority") id.val
@@ -124,6 +162,7 @@ private def resume (sqlite database : System.FilePath) : IO Unit := do
     "the reopened checkpoint rescanned its prefix or skipped its next ordinal"
 
 private def finish (sqlite database : System.FilePath) : IO Unit := do
+  emptyPass sqlite database false
   let ⟨id, handle⟩ ← reopen sqlite database
   let producer := handle.store
   let request := request id

@@ -819,6 +819,14 @@ A SQLite control used two static peers with empty sealed journals and permissive
 A separate control passed synthetic frontiers directly to the callback under the same permissive policy. Omitting one peer allowed one child. An entry with a changed epoch alone blocked coverage. Following it with the original entry allowed two children because the checkpoint witness checks for a matching entry anywhere in the list. The provider must establish a complete frontier with unique obligations and authoritative assignments. These checks alone establish neither valid delegation nor agreement of the evaluators.
 :::
 
+:::theorem "shard-checkpoint-citation" (parent := "shard-discovery-implementation") (uses := "shard-checkpoint-frontier, shard-checkpoint-probe") (lean := "Hydra.Controller.ShardAuthority.Refinement.EmptyPass, Hydra.Controller.ShardAuthority.Refinement.covered_citation")
+For every listed settlement in a covered ordinary checkpoint decision, a child carries the configured parent, that obligation and the positives from the returned witness. Its citation names the settlement’s assignment and the parsed producer invocation and attempt. Its count equals the terminal count on the decoded probe at ordinal zero for that producer and source. The manifest accepts that outcome.
+
+At count zero, verification loads cursor zero, receives a successful SQLite advance from zero to zero with no positives, then obtains the witness for the exact request. This holds even with a zero row budget. A lookup alone can return a default zero for a missing checkpoint. The result assumes the supplied frontier and does not authenticate the physical journal, establish uniqueness of entries or prove that the subsequent seal commits.
+:::
+
+In `ShardReplayCheckpoint.lean` an empty sealed journal cannot yield a witness before parent creation or before settlement. A different input under the same parent ID fails before and after the first successful pass. The exact request succeeds after restart and reads one fresh probe. Removing the journal route then blocks verification.
+
 :::theorem "shard-checkpoint-decision" (parent := "shard-discovery-implementation") (uses := "shard-checkpoint-frontier") (lean := "Hydra.Controller.ShardAuthority.Refinement.covered_checkpoint")
 Consider the ordinary checkpoint callback configured by `openSQLite` for a frontier with one settled entry. Assume the connection for its parsed worker serves the probe above a protected cut for that producer attempt with a sealed, nonempty journal. A covered decision requires the configured parent and chunk. The controller connects to the parsed identity and verifies the settlement under the version 2 policy using the assigned origin and the negotiated page limit.
 
@@ -925,7 +933,7 @@ Faithful complete static capture retains ancestors because the patched collector
 *Open obligation.* Establish unreported-name coverage under one effective input. Direct opt-in capture retains matched same-run inventories. Authenticate worker configuration, source closure and resolved inputs. Account for unresolved ancestors, skipped nodes and aggregate membership beyond finite positives. With pinned pure evaluation, fixed-hash inputs and IFD disabled, inherited `IETS_OFFLINE` alone changed a positive to a named diagnostic despite successful exit.
 :::
 
-:::theorem "durable-shard-runtime-refinement" (parent := "shard-discovery-implementation") (uses := "durable-shard-delegation, iets-replacement-binding, sqlite-recorded-shard-check, checked-shard-citation, shard-report-realization-materialization, shard-parent-seal-observations, shard-checkpoint-decision") (tags := "open-obligation")
+:::theorem "durable-shard-runtime-refinement" (parent := "shard-discovery-implementation") (uses := "durable-shard-delegation, iets-replacement-binding, sqlite-recorded-shard-check, checked-shard-citation, shard-report-realization-materialization, shard-parent-seal-observations, shard-checkpoint-decision, shard-checkpoint-citation") (tags := "open-obligation")
 *Open obligation.* Refine concurrent SQLite acceptance, settlement and sealing to guarded discovery across restart and lost replies. Bind journal identities to authorities. Establish common inputs and context across configuration, environment, options and store resolution. Require coherent coverage across replacements and cross-shard ancestor diagnostics. Preserve every required selection through replay. SQLite and NixOS fixtures cover particular inputs and policies.
 :::
 
