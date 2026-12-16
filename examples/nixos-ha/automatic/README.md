@@ -70,6 +70,13 @@ receipt, a conflicting submission and a fresh registration from another
 host. It boots the former writer on its original disk, waits for replay of
 both rows and requires SQLSTATE `25006` on a write to its own address.
 
+At `3bd9c0df` the six-guest test passed in 202.25 s. Both replicas had
+applied WAL through `0/4019368` before the driver powered off `db2`.
+Patroni promoted `db3` with a timeline fork at `0/40193D0`. The interval
+from starting the crash through exact replay and conflict checks at the
+original address was 31.78 s in this run. A second host registered a fresh
+trigger. On rejoin, `db2` held both rows and rejected a direct write.
+
 ## Limits
 
 Power loss excludes the old writer in this drill. Health checks, lease
