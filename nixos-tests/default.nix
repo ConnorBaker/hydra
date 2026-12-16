@@ -318,6 +318,11 @@ in
 
   kubernetes-managed-warm-publication.x86_64-linux = scheduledWarm { publication = true; };
 
+  kubernetes-managed-warm-archive.x86_64-linux = scheduledWarm {
+    publication = true;
+    archive = true;
+  };
+
   kubernetes-managed-warm-transfer.x86_64-linux = scheduledWarm {
     publication = true;
     separateEvaluator = true;
