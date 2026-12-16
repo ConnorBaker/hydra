@@ -1,5 +1,6 @@
 import HydraPlacementRpc.Grpc.Upload.Table
 import HydraFoundation.Hex
+import Std.Sync.Mutex
 
 /-! Random generation precedes the lock. Expiry, refusal or successful
 mutation all take effect before response encoding and delivery. -/
@@ -9,10 +10,52 @@ namespace Hydra.Scheduler.Grpc.Upload
 open Lifetime (Entries)
 open _root_.Grpc (Status)
 
-/-- Draw the opaque handle for a new upload. A collision with an active
-entry is checked later under the table lock. -/
-def Server.draw : IO String := do
-  return Hydra.Hex.encode (← IO.getRandomBytes 32)
+/-- State private to a registration. Reservation order is independent
+of acquisition of the table lock. Nothing is held during entropy IO. -/
+structure Registration extends Std.Mutex Entries where
+  /-- The next generation, or permanent exhaustion. -/
+  generations : Std.Mutex (Option UInt64)
+
+/-- A new registration starts a new history, even at the same address. -/
+def Registration.new : BaseIO Registration := do
+  return ⟨← Std.Mutex.new {}, ← Std.Mutex.new (some 0)⟩
+
+/-- Advance once without wrapping the last generation back to zero. -/
+def successor (n : UInt64) : Option UInt64 :=
+  if n.toNat + 1 < UInt64.size then some (n + 1) else none
+
+/-- Take a generation once. Refusals and abandoned calls can leave gaps. -/
+def Registration.reserve (table : Registration) : BaseIO (Option UInt64) :=
+  table.generations.atomically do
+    let cursor ← get
+    set (cursor.bind successor)
+    return cursor
+
+namespace Server
+
+/-- Fixed-width little-endian prefix. -/
+def prefixBytes : Nat → Nat → List UInt8
+  | 0, _ => []
+  | k + 1, n => n.toUInt8 :: prefixBytes k (n / 256)
+
+/-- Eight generation bytes followed by the independent random suffix. -/
+def handleBytes (generation : UInt64) (suffix : ByteArray) : ByteArray :=
+  ⟨(prefixBytes 8 generation.toNat ++ suffix.data.toList).toArray⟩
+
+/-- Reserve before issuing bytes. Never reuse a generation after release,
+expiry, a refused allocation or loss of a reply. -/
+def issue (table : Registration) : IO (Except Status ByteArray) := do
+  let some generation ← table.reserve
+    | return .error (.resourceExhausted "placement upload generations exhausted")
+  let suffix ← IO.getRandomBytes 24
+  unless suffix.size == 24 do return .error (.internal "short placement upload identity")
+  return .ok (handleBytes generation suffix)
+
+/-- The client continues to see an opaque lowercase hexadecimal handle. -/
+def draw (table : Registration) : IO (Except Status String) := do
+  return (← issue table).map Hydra.Hex.encode
+
+end Server
 
 /-- Both success and failure retain the idle sweep. -/
 def Edit.commit (op : Edit α) (policy : Policy) (now : Nat) (table : Entries) :

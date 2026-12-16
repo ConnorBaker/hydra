@@ -27,8 +27,8 @@ variable {server : _root_.Grpc.Server} {policy : Policy} {limits : Limits}
 
 private theorem route
     (registered : register (nativeServer planner limits) policy limits planner u = .ok server v) :
-    ∃ table : Std.Mutex Entries,
-      (liftM (m := BaseIO) (Std.Mutex.new (∅ : Entries)) : IO (Std.Mutex Entries)) u = .ok table v ∧
+    ∃ table : Registration,
+      (liftM (m := BaseIO) Registration.new : IO Registration) u = .ok table v ∧
       findHandler server "/hydra.scheduler.v1.SnapshotUpload/Begin" =
         some (.clientStream (oneRequest (handleMethod limits #[nested, text] UploadHeader.decode
           (begin (State.mk policy table planner) limits) UploadAck.encode))) := by
@@ -48,11 +48,15 @@ theorem Server.begin_refused {wire : UploadHeader} {header : Header} {token : St
     (fits : input.size ≤ limits.requestBytes)
     (decoded : (checkFields input #[nested, text] *> UploadHeader.decode input) = .ok wire)
     (checked : openHeader wire = .ok header)
-    (drawn : draw a = .ok token b)
+    {table : Registration}
+    (allocated : (liftM (m := BaseIO) Registration.new : IO Registration) u = .ok table v)
+    (drawn : draw table a = .ok (.ok token) b)
     (large : limits.replyBytes < (ack token header header.requestCount header.requestCount).encode.size) :
     Routes.Ran server "/hydra.scheduler.v1.SnapshotUpload/Begin" #[input] ByteArray.empty
       (.resourceExhausted "scheduler upload reply is too large") a b := by
-  obtain ⟨_, _, path⟩ := route registered
+  obtain ⟨_, created, path⟩ := route registered
+  rw [allocated] at created
+  cases created
   refine ⟨_, path, ?_⟩
   rw [oneRequest_singleton]
   unfold handleMethod
@@ -69,12 +73,16 @@ theorem Server.begin_finish_refused {wire : UploadHeader} {header : Header} {tok
     (fits : input.size ≤ limits.requestBytes)
     (decoded : (checkFields input #[nested, text] *> UploadHeader.decode input) = .ok wire)
     (checked : openHeader wire = .ok header)
-    (drawn : draw a = .ok token b)
+    {table : Registration}
+    (allocated : (liftM (m := BaseIO) Registration.new : IO Registration) u = .ok table v)
+    (drawn : draw table a = .ok (.ok token) b)
     (reply : (ack token header header.requestCount header.requestCount).encode.size ≤ limits.replyBytes)
     (large : limits.requestBytes < (UploadPosition.encode ⟨token, toString header.requestCount⟩).size) :
     Routes.Ran server "/hydra.scheduler.v1.SnapshotUpload/Begin" #[input] ByteArray.empty
       (.resourceExhausted "scheduler upload Finish is too large") a b := by
-  obtain ⟨_, _, path⟩ := route registered
+  obtain ⟨_, created, path⟩ := route registered
+  rw [allocated] at created
+  cases created
   refine ⟨_, path, ?_⟩
   rw [oneRequest_singleton]
   unfold handleMethod
@@ -125,18 +133,18 @@ private theorem release_le_finish (token : String) (count : Nat) :
 
 /-- A single serialized edit at the table allocated by registration.
 This records the reference read, transition and reference write in IO order. -/
-def Edit.Applied (table : Std.Mutex Entries) (policy : Policy) (op : Edit α)
+def Edit.Applied (table : Registration) (policy : Policy) (op : Edit α)
     (value : α) (a b : World) (now : Nat) (next : Entries) : Prop :=
-  let ref := Std.Mutex.ref table
+  let ref := Std.Mutex.ref table.toMutex
   let time := IO.monoMsNow (table.mutex.lock a).state
   let previous := (ref.get : BaseIO _) time.state
   time.val = now ∧ op.commit policy now previous.val = (.ok value, next) ∧
     (table.mutex.unlock ((ref.set next : BaseIO Unit) previous.state).state).state = b
 
-private theorem applied {table : Std.Mutex Entries} {op : Edit α} {value : α}
+private theorem applied {table : Registration} {op : Edit α} {value : α}
     (ok : (edit (State.mk policy table planner) op).run a = .ok (.ok value) b) :
     ∃ now next, op.Applied table policy value a b now next := by
-  let ref := Std.Mutex.ref table
+  let ref := Std.Mutex.ref table.toMutex
   let time := IO.monoMsNow (table.mutex.lock a).state
   let previous := (ref.get : BaseIO _) time.state
   let result := op.commit policy time.val previous.val
@@ -152,12 +160,12 @@ theorem Server.begin_receipt
     (registered : register (nativeServer planner limits) policy limits planner u = .ok server v)
     (ran : Routes.Ran server "/hydra.scheduler.v1.SnapshotUpload/Begin" messages payload status a b)
     (good : status.code = .ok) (native : limits.replyBytes ≤ Envelope.nativeMaxBytes) :
-    ∃ table : Std.Mutex Entries, ∃ input wire header token raw middle now next,
+    ∃ table : Registration, ∃ input wire header token raw middle now next,
       let reply := ack token header 0 header.requestCount
-      (liftM (m := BaseIO) (Std.Mutex.new (∅ : Entries)) : IO (Std.Mutex Entries)) u = .ok table v ∧
+      (liftM (m := BaseIO) Registration.new : IO Registration) u = .ok table v ∧
       messages = #[input] ∧
       (checkFields input #[nested, text] *> UploadHeader.decode input) = .ok wire ∧
-      openHeader wire = .ok header ∧ IO.getRandomBytes 32 a = .ok raw middle ∧ Drawn token raw ∧
+      openHeader wire = .ok header ∧ issue table a = .ok (.ok raw) middle ∧ Drawn token raw ∧
       (Edit.begin token header input.size).Applied table policy reply middle b now next ∧
       next[token]? = some ⟨header, now, .receiving input.size 0 #[]⟩ ∧
       payload = reply.encode ∧ payload.size ≤ limits.replyBytes ∧
@@ -175,11 +183,13 @@ theorem Server.begin_receipt
   | error => rw [parsed] at ok; cases ok
   | ok header =>
     rw [parsed] at ok
-    obtain ⟨token, middle, drawn, action⟩ := EST.bind_ok.mp ok
+    obtain ⟨result, middle, drawn, action⟩ := EST.bind_ok.mp ok
+    rcases result with _ | token
+    · cases action
+    dsimp only at action
     split at action
     · cases action
     rename_i fits
-    dsimp only at action
     split at action
     · cases action
     rename_i request
@@ -224,8 +234,8 @@ theorem Server.read_receipt
     (registered : register (nativeServer planner limits) policy limits planner u = .ok server v)
     (ran : Routes.Ran server "/hydra.scheduler.v1.SnapshotUpload/Read" messages payload status a b)
     (good : status.code = .ok) :
-    ∃ table : Std.Mutex Entries, ∃ input wire view now next range encoded bytes,
-      (liftM (m := BaseIO) (Std.Mutex.new (∅ : Entries)) : IO (Std.Mutex Entries)) u = .ok table v ∧
+    ∃ table : Registration, ∃ input wire view now next range encoded bytes,
+      (liftM (m := BaseIO) Registration.new : IO Registration) u = .ok table v ∧
       messages = #[input] ∧
       (checkFields input #[text, text] *> UploadPosition.decode input) = .ok wire ∧
       (Edit.read wire).Applied table policy view a b now next ∧
@@ -276,10 +286,10 @@ theorem Client.read_step {call : Read.Call} {before after : World} {token : Stri
       .ok ⟨token, toString selected.size⟩)
     (reply : ∀ ack : UploadAck, ∀ data, payload = UploadOutputPage.encode ⟨ack.encode, data⟩ →
       Read.decode payload = .ok (ack, data)) :
-    ∃ table : Std.Mutex Entries, ∃ view now next rows,
+    ∃ table : Registration, ∃ view now next rows,
       let time := IO.monoMsNow (table.mutex.lock a).state
-      let prior := ((Std.Mutex.ref table).get : BaseIO Entries) time.state
-      (liftM (m := BaseIO) (Std.Mutex.new (∅ : Entries)) : IO (Std.Mutex Entries)) u = .ok table v ∧
+      let prior := ((Std.Mutex.ref table.toMutex).get : BaseIO Entries) time.state
+      (liftM (m := BaseIO) Registration.new : IO Registration) u = .ok table v ∧
       messages = #[UploadPosition.encode ⟨token, toString selected.size⟩] ∧
       (Edit.read ⟨token, toString selected.size⟩).Applied table policy view a b now next ∧
       (∀ draws tail last, Log policy token next draws tail last →

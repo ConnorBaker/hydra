@@ -1,3 +1,4 @@
+import Batteries.Tactic.OpenPrivate
 import HydraFoundation.Hex
 import HydraFoundation.Injective
 import HydraPlacementRpc.Grpc.Upload.Transaction
@@ -14,18 +15,131 @@ open hydra_scheduler_v1 (UploadAck)
 
 variable {token : String} {before after : World}
 
-/-- The actual bytes supplied by one successful draw before taking
-the mutex. The IO worlds here do not order concurrent operations. -/
+/-- Handle bytes belong to a successful issue at some registration.
+World tokens alone do not order concurrent reservations. -/
 def Drawn (token : String) (raw : ByteArray) : Prop :=
   token = Hydra.Hex.encode raw ∧
-  ∃ first final, IO.getRandomBytes 32 first = .ok raw final
+  ∃ table first final, issue table first = .ok (.ok raw) final
 
-/-- The handle generator uses all returned bytes. -/
-theorem draw_ok (ok : draw before = .ok token after) :
-    ∃ bytes, IO.getRandomBytes 32 before = .ok bytes after ∧ Drawn token bytes := by
-  obtain ⟨bytes, mid, heard, step⟩ := EST.bind_ok.mp ok
+/-- The handle encoder uses exactly the issued bytes. -/
+theorem draw_ok {owner : Registration} (ok : draw owner before = .ok (.ok token) after) :
+    ∃ bytes, issue owner before = .ok (.ok bytes) after ∧ Drawn token bytes := by
+  obtain ⟨result, mid, heard, step⟩ := EST.bind_ok.mp ok
+  rcases result with _ | bytes
+  · cases step
   cases step
-  exact ⟨bytes, heard, rfl, _, _, heard⟩
+  exact ⟨bytes, heard, rfl, _, _, _, heard⟩
+
+open private Std.Mutex.ref in Std.Mutex.atomically
+
+/-- Exact cursor read and write under the registration's generation
+mutex. Instantiating the previous value with none writes none again. -/
+theorem reserve_effect (owner : Registration) (a : World) :
+    let lock := owner.generations
+    let ref := Std.Mutex.ref lock
+    let previous := (ref.get : BaseIO _) (lock.mutex.lock a).state
+    (liftM (m := BaseIO) owner.reserve : IO (Option UInt64)) a =
+      .ok previous.val
+        (lock.mutex.unlock ((ref.set (previous.val.bind successor) : BaseIO Unit)
+          previous.state).state).state := by
+  rfl
+
+/-- Attribute one successful issue to its actual registration, generation
+reservation and independently returned random bytes, in that order. -/
+theorem issue_ok {owner : Registration} {bytes : ByteArray}
+    (ok : issue owner before = .ok (.ok bytes) after) :
+    ∃ n middle suffix,
+      (liftM (m := BaseIO) owner.reserve : IO (Option UInt64)) before = .ok (some n) middle ∧
+      IO.getRandomBytes 24 middle = .ok suffix after ∧ suffix.size = 24 ∧
+      bytes = handleBytes n suffix := by
+  obtain ⟨cursor, middle, reserved, rest⟩ := EST.bind_ok.mp ok
+  obtain _ | n := cursor
+  · cases rest
+  obtain ⟨suffix, final, heard, complete⟩ := EST.bind_ok.mp rest
+  by_cases size : suffix.size = 24
+  · simp [size] at complete
+    obtain ⟨rfl, rfl⟩ := complete
+    exact ⟨n, middle, suffix, reserved, heard, size, rfl⟩
+  · simp [size] at complete
+    cases complete
+
+/-- A live successor is strictly greater, including at the last usable
+transition. At the maximum the counter becomes permanently empty. -/
+theorem advances {n m : UInt64} (next : successor n = some m) :
+    m.toNat = n.toNat + 1 := by
+  unfold successor at next
+  split at next
+  · rename_i bound
+    cases next
+    rw [UInt64.toNat_add, Nat.mod_eq_of_lt]
+    · rfl
+    · exact bound
+  · contradiction
+
+private theorem width (k n : Nat) : (prefixBytes k n).length = k := by
+  induction k generalizing n <;> simp_all [prefixBytes]
+
+private theorem recover_prefix (k n m : Nat) (a : n < 256 ^ k) (b : m < 256 ^ k)
+    (equal : prefixBytes k n = prefixBytes k m) : n = m := by
+  induction k generalizing n m with
+  | zero => simp only [Nat.pow_zero] at a b; omega
+  | succ k ih =>
+    rw [Nat.pow_succ] at a b
+    simp only [prefixBytes, List.cons.injEq] at equal
+    have hi := ih (n / 256) (m / 256) (by omega) (by omega) equal.2
+    have lo : n % 256 = m % 256 := congrArg UInt8.toNat equal.1
+    omega
+
+/-- The fixed prefix distinguishes different reservations even when
+the suffix is identical or adversarially correlated with the prefix. -/
+theorem same_generation {n m : UInt64} {x y : ByteArray}
+    (same : handleBytes n x = handleBytes m y) : n = m := by
+  have part := congrArg (fun bytes : ByteArray => bytes.data.toList.take 8) same
+  have first (a : UInt64) (b : ByteArray) :
+      (handleBytes a b).data.toList.take 8 = prefixBytes 8 a.toNat := by
+    simpa only [handleBytes, List.toList_toArray, width] using
+      (List.take_left (l₁ := prefixBytes 8 a.toNat) (l₂ := b.data.toList))
+  rw [first, first] at part
+  exact UInt64.toNat_inj.mp (recover_prefix 8 _ _ n.toNat_lt m.toNat_lt part)
+
+/-- A serial account of one private generation mutex. A reservation
+can be omitted when no handle from it is needed. This list is proof
+evidence only. The runtime retains just the next generation. -/
+inductive Reservations : Option UInt64 → List ByteArray → Prop where
+  /-- Stop at any cut, including exhaustion. -/
+  | done (cursor) : Reservations cursor []
+  /-- The generation was consumed, for example by a refused Begin. -/
+  | skip {n bytes} (later : Reservations (successor n) bytes) : Reservations (some n) bytes
+  /-- Keep this issue in reservation order, regardless of reply delivery. -/
+  | keep {n bytes} (suffix : ByteArray) (later : Reservations (successor n) bytes) :
+      Reservations (some n) (handleBytes n suffix :: bytes)
+
+private theorem Reservations.lower {cursor bytes n suffix}
+    (order : Reservations cursor bytes) (hit : handleBytes n suffix ∈ bytes) :
+    ∃ first, cursor = some first ∧ first.toNat ≤ n.toNat := by
+  induction order with
+  | done => cases hit
+  | skip later ih =>
+    obtain ⟨_, next, bound⟩ := ih hit
+    exact ⟨_, rfl, by have := advances next; omega⟩
+  | keep _ later ih =>
+    rcases List.mem_cons.mp hit with here | rest
+    · cases same_generation here
+      exact ⟨_, rfl, Nat.le_refl _⟩
+    obtain ⟨_, next, bound⟩ := ih rest
+    exact ⟨_, rfl, by have := advances next; omega⟩
+
+/-- No two issues in one serial reservation history have equal bytes. -/
+theorem Reservations.nodup {cursor bytes} (order : Reservations cursor bytes) :
+    bytes.Nodup := by
+  induction order with
+  | done => exact .nil
+  | skip _ ih => exact ih
+  | keep _ later ih =>
+    refine List.nodup_cons.mpr ⟨fun hit => ?_, ih⟩
+    obtain ⟨_, next, bound⟩ := later.lower hit
+    have := advances next
+    omega
 
 /-- Handler edits in mutex order. Record the draws of committed Begins
 even when the reply is lost. A refused allocation leaves the
@@ -96,7 +210,7 @@ theorem Log.history (log : Log policy token table draws events last)
   | observed commit rendered _ ih => exact .read (successful commit) rendered (ih fresh)
 
 /-- After removal a successful observed Read or a live entry at this
-key implies repetition of the original random bytes by a committed Begin. -/
+key implies repetition of the original issued bytes by a committed Begin. -/
 theorem Log.reuse (log : Log policy token table draws events last)
     (original : Drawn token raw) (gone : table[token]? = none)
     (again : last[token]? ≠ none ∨ events ≠ []) : raw ∈ draws := by
@@ -108,9 +222,9 @@ theorem Log.reuse (log : Log policy token table draws events last)
 new receiving entry to the same draw. The reply need not arrive. -/
 theorem begin_ok {header : Hydra.Protocol.Placement.Upload.Header}
     {bytes : Nat} {reply : UploadAck}
-    (issued : draw before = .ok token after)
+    {owner : Registration} (issued : draw owner before = .ok (.ok token) after)
     (commit : (Edit.begin token header bytes).commit policy now table = (.ok reply, next)) :
-    ∃ raw, IO.getRandomBytes 32 before = .ok raw after ∧ Drawn reply.upload_id raw ∧
+    ∃ raw, issue owner before = .ok (.ok raw) after ∧ Drawn reply.upload_id raw ∧
       next[reply.upload_id]? = some ⟨header, now, .receiving bytes 0 #[]⟩ := by
   obtain ⟨raw, source, link⟩ := draw_ok issued
   have ok := successful commit
@@ -201,13 +315,24 @@ the acknowledged key if no later committed Begin in this registration
 repeats the draw. Draw order itself need not follow mutex order. -/
 theorem Log.after_begin {header : Hydra.Protocol.Placement.Upload.Header}
     {bytes : Nat} {reply : UploadAck}
-    (issued : draw before = .ok token after)
+    {owner : Registration} (issued : draw owner before = .ok (.ok token) after)
     (commit : (Edit.begin token header bytes).commit policy now table = (.ok reply, next))
     (log : Log policy reply.upload_id next draws events last)
-    (fresh : ∀ raw, IO.getRandomBytes 32 before = .ok raw after → raw ∉ draws) :
+    (fresh : ∀ raw, issue owner before = .ok (.ok raw) after → raw ∉ draws) :
     next[reply.upload_id]? = some ⟨header, now, .receiving bytes 0 #[]⟩ ∧
       History policy reply.upload_id next events last := by
   obtain ⟨_, source, drawn, entry⟩ := begin_ok issued commit
   exact ⟨entry, log.history drawn (fresh _ source)⟩
+
+/-- The committed Begins can be any permutation of a subset of the
+distinct reservations of this registration. In particular a delayed
+Begin can commit after a later reservation without reviving this key. -/
+theorem Log.reserved {cursor issued} {kept : List ByteArray}
+    (log : Log policy token table draws events last) (original : Drawn token raw)
+    (serial : Reservations cursor issued)
+    (subset : kept.Sublist issued) (commits : kept.Perm (raw :: draws)) :
+    History policy token table events last := by
+  have distinct := commits.nodup_iff.mp (serial.nodup.sublist subset)
+  exact log.history original (List.nodup_cons.mp distinct).1
 
 end Hydra.Scheduler.Grpc.Upload.Server

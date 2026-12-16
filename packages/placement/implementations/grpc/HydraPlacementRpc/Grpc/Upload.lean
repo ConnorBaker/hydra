@@ -24,12 +24,12 @@ open Server (position)
 
 private structure State where
   policy : Policy
-  entries : Std.Mutex Entries
+  entries : Registration
   planner : Server.Planner
 
 private def edit (state : State) (operation : Edit α) :
     Transfer α := ExceptT.mk do
-  state.entries.atomically do
+  state.entries.toMutex.atomically do
     let now ← IO.monoMsNow
     let (response, next) := operation.commit state.policy now (← get)
     set next
@@ -49,17 +49,19 @@ private def begin (state : State) (limits : Limits) (wire : UploadHeader) (bytes
   match Server.openHeader wire with
   | .error cause => return .error cause
   | .ok header =>
-    let token ← Server.draw
-    -- Completing the input requires this final Append acknowledgment,
-    -- or Begin at (0, 0) for empty input. Its two counts
-    -- bound those in Begin, earlier Appends, Finish and Release.
-    if (Server.ack token header header.requestCount header.requestCount).encode.size > limits.replyBytes then
-      return .error (.resourceExhausted "scheduler upload reply is too large")
-    -- Finish must send the exact count. Release needs only its first field.
-    let finish : UploadPosition := ⟨token, toString header.requestCount⟩
-    if finish.encode.size > limits.requestBytes then
-      return .error (.resourceExhausted "scheduler upload Finish is too large")
-    (edit state (.begin token header bytes)).run
+    match ← Server.draw state.entries with
+    | .error cause => return .error cause
+    | .ok token =>
+      -- Completing the input requires this final Append acknowledgment,
+      -- or Begin at (0, 0) for empty input. Its two counts
+      -- bound those in Begin, earlier Appends, Finish and Release.
+      if (Server.ack token header header.requestCount header.requestCount).encode.size > limits.replyBytes then
+        return .error (.resourceExhausted "scheduler upload reply is too large")
+      -- Finish must send the exact count. Release needs only its first field.
+      let finish : UploadPosition := ⟨token, toString header.requestCount⟩
+      if finish.encode.size > limits.requestBytes then
+        return .error (.resourceExhausted "scheduler upload Finish is too large")
+      (edit state (.begin token header bytes)).run
 
 private def append (state : State) (wire : UploadInputPage) (bytes : Nat) : Transfer UploadAck :=
   edit state (.append wire bytes)
@@ -121,7 +123,7 @@ def register (server : _root_.Grpc.Server) (policy : Policy) (limits : Limits)
     (planner : Snapshot → IO (Except Status Snapshot.Plan)) : IO _root_.Grpc.Server := do
   unless policy.active > 0 && policy.retainedBytes > 0 && policy.idleMs > 0 do
     throw (IO.userError "configure positive planner upload activity, retention, and idle limits")
-  let state : State := ⟨policy, ← Std.Mutex.new {}, planner⟩
+  let state : State := ⟨policy, ← Registration.new, planner⟩
   let server := registerMethod server limits "Begin" #[nested, text] UploadHeader.decode
     (begin state limits) UploadAck.encode
   let server := registerMethod server limits "Append" #[text, text, nested] UploadInputPage.decode

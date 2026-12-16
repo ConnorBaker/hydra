@@ -27,7 +27,7 @@ open private applied from HydraPlacementRpcLaws.Grpc.Upload.Receipts
 variable {server : _root_.Grpc.Server} {policy : Policy} {limits : Limits}
   {planner : Server.Planner} {u v a b : World} {payload : ByteArray}
   {messages : Array ByteArray} {status : _root_.Grpc.Status}
-  {table : Std.Mutex Entries}
+  {table : Registration}
 
 /-- One native Append success names the decoded page, the actual request
 length supplied to the edit and the reply produced by that edit. -/
@@ -35,8 +35,8 @@ theorem Server.append_receipt
     (registered : register (nativeServer planner limits) policy limits planner u = .ok server v)
     (ran : Routes.Ran server "/hydra.scheduler.v1.SnapshotUpload/Append" messages payload status a b)
     (good : status.code = .ok) :
-    ∃ table : Std.Mutex Entries, ∃ input wire reply now next,
-      (liftM (m := BaseIO) (Std.Mutex.new (∅ : Entries)) : IO (Std.Mutex Entries)) u = .ok table v ∧
+    ∃ table : Registration, ∃ input wire reply now next,
+      (liftM (m := BaseIO) Registration.new : IO Registration) u = .ok table v ∧
       messages = #[input] ∧
       (checkFields input #[text, text, nested] *> UploadInputPage.decode input) = .ok wire ∧
       (Edit.append wire input.size).Applied table policy reply a b now next ∧
@@ -63,17 +63,17 @@ variable {call : Call} {token : String} {snapshot : Snapshot}
   {inputs : List (List Snapshot.Request)} {offset : Nat}
   {start finish : World} {initial final : Entries}
 
-private def timestamp (table : Std.Mutex Entries) (a : World) :=
+private def timestamp (table : Registration) (a : World) :=
   IO.monoMsNow (table.mutex.lock a).state
 
-private def previous (table : Std.Mutex Entries) (a : World) :=
-  ((Std.Mutex.ref table).get : BaseIO _) (timestamp table a).state
+private def previous (table : Registration) (a : World) :=
+  ((Std.Mutex.ref table.toMutex).get : BaseIO _) (timestamp table a).state
 
 /-- Correlate each client payload with one invocation on the same bytes.
 Only edits within the generation may fill the gaps before, between and
 after those invocations. The next gap starts at the table produced by
 the exact edit, without assuming that the edit succeeded. -/
-def AppendDelivery (server : _root_.Grpc.Server) (table : Std.Mutex Entries)
+def AppendDelivery (server : _root_.Grpc.Server) (table : Registration)
     (policy : Policy) (call : Call) (token : String) (snapshot : Snapshot) :
     Nat → World → List (List Snapshot.Request) → Entries → Entries → Prop
   | _, _, [], first, last => ReflTransGen (Edit.Change policy token) first last
@@ -94,8 +94,8 @@ pairing and outer page decoding. Decoding the nested requests is a separate
 premise of the assembly law. Replays may match an earlier page. -/
 theorem AppendDelivery.appended
     (registered : register (nativeServer planner limits) policy limits planner u = .ok server v)
-    (allocated : (liftM (m := BaseIO) (Std.Mutex.new (∅ : Entries)) :
-      IO (Std.Mutex Entries)) u = .ok table v)
+    (allocated : (liftM (m := BaseIO) Registration.new :
+      IO Registration) u = .ok table v)
     (calls : Client.Appends call token snapshot offset start inputs finish)
     (delivery : AppendDelivery server table policy call token snapshot offset start inputs initial final) :
     Appended policy token snapshot offset initial inputs final := by
@@ -121,13 +121,13 @@ theorem AppendDelivery.appended
 end Server
 
 /-- A successful Release removes the decoded token at its commit, even if
-the reply is lost. A later Begin may allocate the token again. -/
+the reply is lost. The table alone does not ensure nonreuse. -/
 theorem Server.release_receipt
     (registered : register (nativeServer planner limits) policy limits planner u = .ok server v)
     (ran : Routes.Ran server "/hydra.scheduler.v1.SnapshotUpload/Release" messages payload status a b)
     (good : status.code = .ok) :
-    ∃ table : Std.Mutex Entries, ∃ input wire reply now next,
-      (liftM (m := BaseIO) (Std.Mutex.new (∅ : Entries)) : IO (Std.Mutex Entries)) u = .ok table v ∧
+    ∃ table : Registration, ∃ input wire reply now next,
+      (liftM (m := BaseIO) Registration.new : IO Registration) u = .ok table v ∧
       messages = #[input] ∧
       (checkFields input #[text] *> UploadId.decode input) = .ok wire ∧
       (Edit.release wire.upload_id).Applied table policy reply a b now next ∧

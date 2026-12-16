@@ -61,7 +61,7 @@ def InputDelivery (host : Listener) (link : Link) (call : Read.Call)
       Routes.Ran host.server "/hydra.scheduler.v1.SnapshotUpload/Begin" #[wire] payload status a b ∧
       status.code = .ok ∧
       ∀ raw middle now ready,
-        IO.getRandomBytes 32 a = .ok raw middle → Drawn token raw →
+        issue host.table a = .ok (.ok raw) middle → Drawn token raw →
         (Edit.begin token (common snapshot) wire.size).Applied host.table host.policy
           (ack token (common snapshot) 0 snapshot.requests.size) middle b now ready →
         AppendDelivery host.server host.table host.policy call token snapshot 0 opened inputs ready initial
@@ -77,7 +77,7 @@ def InputOrigin (host : Listener) (link : Link) (call : Read.Call)
     call "Begin" wire before = .ok (.ok reply.encode) opened ∧
     link "Begin" wire reply.encode before opened a b ∧
     Routes.Ran host.server "/hydra.scheduler.v1.SnapshotUpload/Begin" #[wire] reply.encode status a b ∧
-    status.code = .ok ∧ IO.getRandomBytes 32 a = .ok raw middle ∧ Drawn token raw ∧
+    status.code = .ok ∧ issue host.table a = .ok (.ok raw) middle ∧ Drawn token raw ∧
     (Edit.begin token (common snapshot) wire.size).Applied host.table host.policy reply middle b now ready ∧
     ready[token]? = some ⟨common snapshot, now, .receiving wire.size 0 #[]⟩ ∧
     Appended host.policy token snapshot 0 ready inputs initial

@@ -25,7 +25,7 @@ namespace Server
 variable {server : _root_.Grpc.Server} {policy : Policy} {limits : Limits}
   {planner : Planner} {u v a b : World} {payload : ByteArray}
   {messages : Array ByteArray} {status : _root_.Grpc.Status}
-  {table : Std.Mutex Entries} {wire : UploadPosition} {header : Header}
+  {table : Registration} {wire : UploadPosition} {header : Header}
   {rows : Array ByteArray}
 
 private theorem publish_value {token : String} {stored : Outcome} {now : Nat}
@@ -42,7 +42,7 @@ private theorem publish_value {token : String} {stored : Outcome} {now : Nat}
 
 /-- The two possible sources of a successful native Finish response.
 Only the computing branch invokes the solver and publishes its result. -/
-inductive FinishReceipt (table : Std.Mutex Entries) (policy : Policy) (planner : Planner)
+inductive FinishReceipt (table : Registration) (policy : Policy) (planner : Planner)
     (wire : UploadPosition) (header : Header) (rows : Array ByteArray) (a b : World) : Prop
   /-- A single close returned the previously retained success. -/
   | retained {now next}
@@ -59,8 +59,8 @@ theorem finish_receipt
     (registered : register (nativeServer planner limits) policy limits planner u = .ok server v)
     (ran : Routes.Ran server "/hydra.scheduler.v1.SnapshotUpload/Finish" messages payload status a b)
     (good : status.code = .ok) :
-    ∃ table : Std.Mutex Entries, ∃ input wire header rows,
-      (liftM (m := BaseIO) (Std.Mutex.new (∅ : Entries)) : IO (Std.Mutex Entries)) u = .ok table v ∧
+    ∃ table : Registration, ∃ input wire header rows,
+      (liftM (m := BaseIO) Registration.new : IO Registration) u = .ok table v ∧
       messages = #[input] ∧
       (checkFields input #[text, text] *> UploadPosition.decode input) = .ok wire ∧
       FinishReceipt table policy planner wire header rows a b ∧
@@ -92,17 +92,17 @@ theorem finish_receipt
 open private Std.Mutex.ref in Std.Mutex.atomically
 
 /-- Entries actually read by an edit after locking and reading the clock. -/
-def beforeEdit (table : Std.Mutex Entries) (a : World) : Entries :=
+def beforeEdit (table : Registration) (a : World) : Entries :=
   let time := IO.monoMsNow (table.mutex.lock a).state
-  ((Std.Mutex.ref table).get : BaseIO _) time.state |>.val
+  ((Std.Mutex.ref table.toMutex).get : BaseIO _) time.state |>.val
 
 /-- The table after the idle sweep, before the requested change. -/
-def afterSweep (table : Std.Mutex Entries) (policy : Policy) (a : World) : Entries :=
+def afterSweep (table : Registration) (policy : Policy) (a : World) : Entries :=
   Lifetime.sweep (beforeEdit table a) (IO.monoMsNow (table.mutex.lock a).state).val policy.idleMs
 
 /-- The world after committing only the sweep and unlocking. -/
-def afterRefusal (table : Std.Mutex Entries) (policy : Policy) (a : World) : World :=
-  let ref := Std.Mutex.ref table
+def afterRefusal (table : Registration) (policy : Policy) (a : World) : World :=
+  let ref := Std.Mutex.ref table.toMutex
   let time := IO.monoMsNow (table.mutex.lock a).state
   let previous := (ref.get : BaseIO _) time.state
   (table.mutex.unlock ((ref.set (afterSweep table policy a) : BaseIO Unit) previous.state).state).state
@@ -111,7 +111,7 @@ private theorem refused {op : Edit α} {cause : _root_.Grpc.Status}
     (denied : ∀ now, op.run policy now (afterSweep table policy a) = .error cause) :
     (edit (State.mk policy table planner) op).run a =
       .ok (.error cause) (afterRefusal table policy a) := by
-  let ref := Std.Mutex.ref table
+  let ref := Std.Mutex.ref table.toMutex
   let time := IO.monoMsNow (table.mutex.lock a).state
   let previous := (ref.get : BaseIO _) time.state
   let result := op.commit policy time.val previous.val
@@ -133,8 +133,8 @@ open hydra_scheduler_v1 (UploadOutputPage)
 
 private theorem position_routes
     (registered : register (nativeServer planner limits) policy limits planner u = .ok server v)
-    (allocated : (liftM (m := BaseIO) (Std.Mutex.new (∅ : Entries)) :
-      IO (Std.Mutex Entries)) u = .ok table v) :
+    (allocated : (liftM (m := BaseIO) Registration.new :
+      IO Registration) u = .ok table v) :
     let state := State.mk policy table planner
     findHandler server "/hydra.scheduler.v1.SnapshotUpload/Finish" =
       some (.clientStream (oneRequest (handleMethod limits #[text, text] UploadPosition.decode
@@ -158,8 +158,8 @@ missing suffix. The handler returns at the first unlock, with only the
 sweep committed, before any planner or publication step. -/
 theorem finish_incomplete {input : ByteArray} {stamp bytes next : Nat} {pages : Array Page}
     (registered : register (nativeServer planner limits) policy limits planner u = .ok server v)
-    (allocated : (liftM (m := BaseIO) (Std.Mutex.new (∅ : Entries)) :
-      IO (Std.Mutex Entries)) u = .ok table v)
+    (allocated : (liftM (m := BaseIO) Registration.new :
+      IO Registration) u = .ok table v)
     (fits : input.size ≤ limits.requestBytes)
     (decoded : (checkFields input #[text, text] *> UploadPosition.decode input) = .ok wire)
     (extent : position wire.position = .ok header.requestCount)
@@ -190,8 +190,8 @@ theorem finish_incomplete {input : ByteArray} {stamp bytes next : Nat} {pages : 
 A Read needs an outcome published by Finish. -/
 theorem read_receiving {input : ByteArray} {stamp bytes next offset : Nat} {pages : Array Page}
     (registered : register (nativeServer planner limits) policy limits planner u = .ok server v)
-    (allocated : (liftM (m := BaseIO) (Std.Mutex.new (∅ : Entries)) :
-      IO (Std.Mutex Entries)) u = .ok table v)
+    (allocated : (liftM (m := BaseIO) Registration.new :
+      IO Registration) u = .ok table v)
     (fits : input.size ≤ limits.requestBytes)
     (decoded : (checkFields input #[text, text] *> UploadPosition.decode input) = .ok wire)
     (parsed : position wire.position = .ok offset)
@@ -260,8 +260,8 @@ registered table. A successful retry of a stored answer reports its exact
 row count. In particular, an unrelated zero cannot stand in for it. -/
 theorem replay_count {input : ByteArray} {extent : Nat}
     (registered : register (nativeServer planner limits) policy limits planner u = .ok server v)
-    (allocated : (liftM (m := BaseIO) (Std.Mutex.new (∅ : Entries)) :
-      IO (Std.Mutex Entries)) u = .ok table v)
+    (allocated : (liftM (m := BaseIO) Registration.new :
+      IO Registration) u = .ok table v)
     (ran : Routes.Ran server "/hydra.scheduler.v1.SnapshotUpload/Finish" #[input] payload status a b)
     (good : status.code = .ok)
     (request : (checkFields input #[text, text] *> UploadPosition.decode input) = .ok wire)

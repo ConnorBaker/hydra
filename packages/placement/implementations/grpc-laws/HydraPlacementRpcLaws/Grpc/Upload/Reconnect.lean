@@ -28,10 +28,10 @@ structure Listener where
   /-- Planner supplied to the registration. -/
   planner : Planner
   /-- Mutex shared by the installed handlers. -/
-  table : Std.Mutex Entries
+  table : Registration
   /-- The registration and allocation have identical IO boundaries. -/
   installed : ∃ u v, register (nativeServer planner limits) policy limits planner u = .ok server v ∧
-    (liftM (m := BaseIO) (Std.Mutex.new (∅ : Entries)) : IO (Std.Mutex Entries)) u = .ok table v
+    (liftM (m := BaseIO) Registration.new : IO Registration) u = .ok table v
 
 variable {host : Listener} {token : String} {snapshot : Snapshot}
   {before after : World} {payload : ByteArray} {start last : Entries}
