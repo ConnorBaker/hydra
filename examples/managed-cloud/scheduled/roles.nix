@@ -16,7 +16,12 @@ let
       visit = actor == "reconciler";
       frontend = actor == "gateway";
       state = "/var/lib/${user}";
-      visits = f: lib.listToAttrs (map (t: lib.nameValuePair "${user}-${t}" (f t)) config.triggers);
+      visits =
+        f:
+        if config.triggers == null then
+          { ${user} = f null; }
+        else
+          lib.listToAttrs (map (t: lib.nameValuePair "${user}-${t}" (f t)) config.triggers);
       unit = args: {
         after = [ "network-online.target" ];
         wants = [ "network-online.target" ];
@@ -58,11 +63,21 @@ let
         if visit then
           visits (
             token:
-            unit [
-              (lib.getExe packages.hydra-evaluation-reconciler-postgres)
-              path
-              token
-            ]
+            unit (
+              [ (lib.getExe packages.hydra-evaluation-reconciler-postgres) ]
+              ++ (
+                if token == null then
+                  [
+                    "--visit-roster"
+                    path
+                  ]
+                else
+                  [
+                    path
+                    token
+                  ]
+              )
+            )
           )
         else
           {

@@ -1,6 +1,7 @@
 # Offline structural checks. All history pins and endpoints here are illustrative.
 {
   hydra,
+  discover ? true,
   system ? "x86_64-linux",
 }:
 let
@@ -31,10 +32,14 @@ let
     };
     wireHistory = pin "b";
     scope = pin "c";
-    triggers = [
-      "ci-1"
-      "ci-2"
-    ];
+    triggers =
+      if discover then
+        null
+      else
+        [
+          "ci-1"
+          "ci-2"
+        ];
   };
   roles = import ./roles.nix { inherit hydra settings; };
   host = lib.nixosSystem {
@@ -105,7 +110,7 @@ assert
 assert lib.all (
   actor:
   let
-    name = if actor == "reconciler" then "reconciler-ci-1" else actor;
+    name = if actor == "reconciler" && !discover then "reconciler-ci-1" else actor;
   in
   (unit name).User == "hydra-scheduled-${actor}"
   &&
@@ -122,16 +127,29 @@ assert lib.all (
     "schedule-managed-warm"
     "/etc/hydra-scheduled/scheduler.json"
   ];
-  visits = map (
-    token:
-    let
-      name = "reconciler-${token}";
-    in
-    assert (unit name).Type == "oneshot";
-    assert timers."hydra-scheduled-${name}".timerConfig.OnUnitInactiveSec == "2s";
-    check name "hydra-evaluation-reconciler-postgres" [
-      "/etc/hydra-scheduled/reconciler.json"
-      token
-    ]
-  ) settings.triggers;
+  visits =
+    if discover then
+      assert (unit "reconciler").Type == "oneshot";
+      assert timers.hydra-scheduled-reconciler.timerConfig.OnUnitInactiveSec == "2s";
+      assert !(services ? hydra-scheduled-reconciler-ci-1);
+      [
+        (check "reconciler" "hydra-evaluation-reconciler-postgres" [
+          "--visit-roster"
+          "/etc/hydra-scheduled/reconciler.json"
+        ])
+      ]
+    else
+      assert !(services ? hydra-scheduled-reconciler);
+      map (
+        token:
+        let
+          name = "reconciler-${token}";
+        in
+        assert (unit name).Type == "oneshot";
+        assert timers."hydra-scheduled-${name}".timerConfig.OnUnitInactiveSec == "2s";
+        check name "hydra-evaluation-reconciler-postgres" [
+          "/etc/hydra-scheduled/reconciler.json"
+          token
+        ]
+      ) settings.triggers;
 }
