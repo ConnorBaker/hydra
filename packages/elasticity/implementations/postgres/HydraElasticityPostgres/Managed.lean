@@ -61,6 +61,17 @@ private def activationGuard (claimant : UInt64) (worker : WorkerInstance) : Stri
     WHERE g.claimant = {claimant} AND l.instance IS NOT NULL AND l.instance <> {instanceId}
       AND (l.state <> 'retired-claimed' OR l.quiet_evidence IS NULL)))"
 
+/-- Observe the admitted instance without acquiring a scaler epoch.
+An observation cannot authorize Start. The worker must claim under its
+own identity in the protected transaction. -/
+public def admitted (tx : Transaction) (c : Config) (claimant : UInt64) :
+    IO (Option Agent.WorkerInstance) := do
+  unless c.claimants.contains claimant do throw (IO.userError "worker outside managed fleet")
+  let b ← bind c .managedWarm
+  decodeInstance (← tx s!"{guardFleet b none}
+    SELECT {instanceBytes} FROM hydra_resource_reserved.warm_workers w
+    WHERE w.claimant = {claimant}" false)
+
 /-- Acquire scaler ownership of this specific managed fleet. A gate change
 waits for exact closure of every foreign retained claim. Reasserting the
 current instance proceeds. The hold can remain until separate settlement. -/

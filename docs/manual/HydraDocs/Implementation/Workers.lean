@@ -85,6 +85,7 @@ import HydraQueuePostgres.NamedEvaluationConsumer
 import HydraQueuePostgres.NamedEvaluationMaterialization.Early
 import HydraQueuePostgres.NamedRealizationConsumer
 import HydraQueuePostgres.NamedRealizationConsumer.Execution
+import HydraQueuePostgres.NamedRealizationConsumer.ManagedWarm
 import HydraQueuePostgres.NamedRealizationConsumer.Round
 import HydraRegistryPostgres.JobsetRunRegistry
 import HydraRegistryPostgres.RealizationRegistration
@@ -1675,6 +1676,10 @@ Keep the execution directory and its lock file in the original protected filesys
 At `ed4eb498`, the Linux package built and the `managed-warm-worker-service` check passed. The check runs `lean-tests/ManagedWarmWorkerService.lean` against the compiled worker and detached executable using native gRPC and PostgreSQL 17.12. The service manager and Nix provider are simulated. It checks stale Start and external Claim refusal, a second supervisor's lock refusal, one admitted build, the hold during execution, an evidenced completion and release after the exact join. After stopping the first process, it replaces the admitted instance and reads the original receipt without Bind or Start.
 
 At `1265ae34`, `managed-warm-worker-stock` passed in one x86-64 NixOS guest with the packaged worker, systemd, stock Nix 2.35.6 and PostgreSQL 17.12. The sandboxed builder waited in the exact build cgroup while both transient units were active and PostgreSQL retained the original capacity charge. The test observed the local join before completion and checked the same join after release. It matched the retained receipt to stock Nix’s NAR metadata and checked the realized output bytes. After the first supervisor stopped and a new systemd instance was admitted on the same host, cold Complete returned `alreadyCommitted`. The ledger receipt bytes and the journals of both transient units were unchanged.
+:::
+
+:::definition "managed-warm-held-visitor" (parent := "warm-pool-implementation") (uses := "managed-warm-worker-service, postgres-held-page") (lean := "Hydra.Controller.WarmPool.Postgres.Managed.admitted, Hydra.Controller.NamedRealizationConsumer.Postgres.ManagedWarm.Owner.checked_winner, Hydra.Controller.NamedRealizationConsumer.Postgres.ManagedWarm.runOnce")
+To visit existing grants, run `hydra-scheduler-postgres visit-managed-warm CONFIG --once`. Supply the same PostgreSQL and fleet fields, a staged local `profile`, a `route` with `claimant`, IPv4 `host` and `port`, and `realizationBatch` from 1 to 1023 covering all held realizations. The command refuses overflow. It needs the existing PostgreSQL executor directory on that writer. Before each worker command it checks the active directory address and admitted instance, then the exact pending winner and charge. The worker decides Start and release. The counts cover only the observed holds. Success requires the exact named receipt. A later visit skips released rows even if a completion reply was lost. Admission and retirement of unused superseded grants remain separate.
 :::
 
 :::definition "kubernetes-warm-worker-scaling" (parent := "warm-pool-implementation") (uses := "warm-worker-launch-gate, warm-pool-idle") (lean := "Hydra.Controller.WarmPool.Kubernetes.activationRevision, Hydra.Controller.WarmPool.Kubernetes.nextActivation, Hydra.Controller.WarmPool.Kubernetes.selectedPod, Hydra.Controller.WarmPool.Kubernetes.readyCondition, Hydra.Controller.WarmPool.Kubernetes.decode, Hydra.Controller.WarmPool.Kubernetes.provider, Hydra.Controller.WarmPool.runFile")
