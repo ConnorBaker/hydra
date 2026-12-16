@@ -1,3 +1,4 @@
+import HydraAdmissionSQLite.Subscribers
 import HydraRegistry.JobsetRunRegistry.Allocation
 import HydraEvaluationShardLaws.ShardAuthority.Refinement
 import HydraExecutionLaws.Denotation
@@ -991,7 +992,15 @@ Two owners register the same call under distinct generations with equal occurren
 Follow the same execution key, assignment zero, worker and descriptor from an empty authority through reservation, grant and permission to start. The execution authority alone admits revocation of this unused permission. The resulting quiescent attempt still holds the slot. A separate settlement removes it and preserves capacity safety, even though the ledger would have kept the permission.
 :::
 
-:::theorem "shared-work-cancellation" (parent := "standing-policies") (uses := "shared-revocation-and-capacity, shared-withdrawal-replay, shared-gateway-lease-withdrawals, shared-work-recovery, shared-work-recovery-suffixes, shared-work-stop-window, managed-use-drain") (tags := "open-obligation")
+:::theorem "closed-subscriber-issuance" (parent := "standing-policies") (uses := "closed-shared-admission, shared-receipt-replay") (lean := "Hydra.Controller.SharedRealization.Group.mayIssue_iff, Hydra.Controller.SharedRealization.Group.empty_prevents_issue")
+For a closed group the launch check passes exactly when the call has never been issued and at least one reason remains. With fixed members and accumulating withdrawals and receipts, an empty check rules out every later issue. Reopening a window or adding a subscriber would invalidate that argument.
+:::
+
+The SQLite subscriber adapter for the direct evidenced pool compares the complete journal at issuance. In `SharedRealization.lean` a replacement withdraws the first subscriber after the tentative claim. The second subscriber preserves one Nix build. Further replacements read the same accepted output and recover both receipts independently. Withdrawing the last subscriber before issuance permits unused cancellation. After issuance the charge survives until the executor supplies completion evidence. Losing a fresh claim reply while demand remains can block progress.
+
+This check assumes one fenced history, exclusive use of the adapter, authenticated principals, verified receipts and a complete roster of compatible one-shot requests. It supplies neither a deployed gateway command nor evidence for stopping active processes.
+
+:::theorem "shared-work-cancellation" (parent := "standing-policies") (uses := "closed-subscriber-issuance, shared-revocation-and-capacity, shared-withdrawal-replay, shared-gateway-lease-withdrawals, shared-work-recovery, shared-work-recovery-suffixes, shared-work-stop-window, managed-use-drain") (tags := "open-obligation")
 *Open obligation.* Verify owner authentication, immutable terms, complete sharing and rechecks at the effect. Before revoking because subscribers withdrew, match the exact execution, check permission and establish that no live reason remains. A worker can finish naturally while demand remains. Settlement still requires evidence of quiescence. The {bpref "shared-gateway-lease-withdrawals"}[acquired lease comparison] requires a protected subscriber history and an independent phase observation. A {bpref "exact-prepared-proposal-retirement"}[retired grant proposal] alone cannot establish that all subscriber claims have lapsed. Recovery must preserve grant attribution on late reports, subscriber retry keys, accepted evidence, acknowledgments and all live reasons. An authenticated withdrawal still needs separate evidence of stopped use before ending a {bpref "managed-use-drain"}[consumer hold]. Justify interruption, publication removal, window freshness, continuous retention and eventual delivery separately.
 :::
 

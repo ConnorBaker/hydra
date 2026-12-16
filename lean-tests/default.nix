@@ -521,6 +521,7 @@ pkgs.runCommand "hydra-lean-laws" { passthru = { inherit tests; }; } ''
   check_lean --run ${./DurableQueueIdentity.lean} \
     ${leanLibrary}/bin/hydra-scheduler ${pkgs.sqlite.bin}/bin/sqlite3 "$TMPDIR/durable-queue-identity"
   mkdir "$TMPDIR/shared-realization"
+  HYDRA_SHARED_NIX=${pkgs.nix}/bin/nix HYDRA_SHARED_BASH=${pkgs.bash}/bin/bash \
   check_lean --run ${./SharedRealization.lean} exercise \
     ${leanLibrary}/bin/hydra-lean ${./SharedRealization.lean} ${pkgs.sqlite.bin}/bin/sqlite3 \
     "$TMPDIR/shared-realization"
