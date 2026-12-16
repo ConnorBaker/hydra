@@ -160,6 +160,7 @@ import HydraWorkerRpcLaws.Grpc.Routes
 import HydraPlacementLaws.Contention
 import HydraQueueLaws.DurableQueue.EligibilityCheck
 import HydraQueueLaws.DurableQueue.EligibilityLaunch
+import HydraQueueLaws.NamedRealizationConsumer.Start
 import HydraQueueLaws.DurableQueue.RegistrationService
 import HydraQueueLaws.DurableQueue.ReportGrant
 import HydraQueueLaws.NamedEvaluationMaterialization.Interrupted
@@ -305,8 +306,16 @@ An earlier successful direct footprint for this proposal identifies the same sel
 
 Replacing the worker store under one selector can leave the scheduler’s separate metadata check passing. Conversely, a direct copy can populate the receiver before the worker rejects an unsupported system. A derivation query alone cannot establish physical registration, particularly with a separate evaluation store.
 
-:::theorem "named-realization-eligibility-correspondence" (parent := "queue-admission-implementation") (uses := "registered-direct-launch") (tags := "open-obligation")
-*Open obligation.* Authenticate the registration for the key, its cited evaluator grant and report, and the metadata used for the worker origin. Tie the registration, proposal, dispatch and Start to the same history and physical endpoints. Establish stable capabilities through commit, fresh authorization across replans and retention from receipt to use. A successful check alone cannot guarantee reachability or build features.
+:::theorem "registered-worker-start" (parent := "queue-admission-implementation") (uses := "registered-direct-launch, headless-named-realization-consumer, named-worker-selected-client, named-worker-control-projection") (lean := "Hydra.Controller.NamedRealizationConsumer.poll_started, Hydra.Controller.NamedRealizationConsumer.recovered_start, Hydra.Controller.NamedRealizationConsumer.scope_does_not_fix_history")
+The SQLite realization visit recovers the exact grant and checks its held charge, descriptor and current dispatch. A successful advance reporting a fresh Start contains a successful Bind and a checked pending observation of that handle. The configured claimant selects the transport, and the controller rereads the protected history and scope before sending Start.
+
+Pair that send with the installed gRPC callback in the same reservation history. The callback checked the claimant and descriptor and the worker returned `started` for that exact handle. A journaled worker also supplies the acquisition and handoff. When the proposal and worker meet the {bpref "registered-direct-launch"}[staging proof] premises, this Start supplies its launch observation. If the next dispatch read still matches and the advance found no local result, the row task returns normally.
+
+Two distinct histories can both pass the local check for the same scope and claimant. Supply the common history and exact delivery independently. The selection check reads a projection of the citation that omits the producer invocation.
+:::
+
+:::theorem "named-realization-eligibility-correspondence" (parent := "queue-admission-implementation") (uses := "registered-worker-start") (tags := "open-obligation")
+*Open obligation.* Authenticate the registration for the key, its cited evaluator grant and report, and the metadata used for the worker origin. Supply binding continuity between admission and grant recovery, and tie the paired callback to the physical worker. Establish stable capabilities through commit, fresh authorization across replans and retention from receipt to use. A successful check alone cannot guarantee reachability or build features.
 :::
 
 ## From proposals to durable grants

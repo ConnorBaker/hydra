@@ -104,4 +104,57 @@ public theorem poll_ok_iff {id : Identity} {ledger : Ledger id} {exe db : System
         | settlement r => cases r <;> simp [fail, done]
         | unconfirmed phase => cases phase <;> simp [fail, done]
 
+/-- A fresh Start with a still-current dispatch and no local reply returns
+normally from the SQLite row task. Its reads and worker advance use the
+state returned by the preceding action. -/
+public theorem poll_started {id : Identity} {ledger : Ledger id} {sqlite database : System.FilePath}
+    {tr : ScopedTransport} {client : Client} {grant : Grant}
+    {call : Hydra.GrantProposal.Call UInt64 UInt64 String} {assignment : Authorized.Assignment}
+    {work : LaunchDescriptor.Expected} {payload : String} {snapshot : Control.Snapshot}
+    {a b c d e f g t : Token}
+    (via : Projected.SQLiteClient ledger sqlite database tr client)
+    (entry : verifySQLite id sqlite database a = .ok () b)
+    (recovered : recover ledger.store.authority call b = .ok (.granted grant) c)
+    (same : grant.handle.dispatch.assignment = assignment)
+    (charged : ledger.store.winnerWhileHeld grant.handle.key grant.handle.dispatch c =
+      .ok (some grant.handle.dispatch) d)
+    (verified : verifySQLite id sqlite database d = .ok () e)
+    (descriptor : LaunchDescriptor.NamedCapacity.interpret grant.handle.dispatch.descriptor =
+      .ok (payload, work))
+    (current : ledger.store.authority.dispatch grant.handle.key e = .ok (some grant.handle.dispatch) f)
+    (advanced : client.advance grant (pure <| Replay.matchesOutput work ·) f =
+      .ok (.ok (.observed (some snapshot) (some .started) none)) g)
+    (later : ledger.store.authority.dispatch grant.handle.key g = .ok (some grant.handle.dispatch) t)
+    (unreported : snapshot.localReply = none)
+    (release : Control.DispatchHandle → IO Unit) :
+    poll ledger sqlite database (some tr) release call assignment a = .ok () t := by
+  unfold Projected.SQLiteClient at via
+  unfold Replay.matchesOutput at advanced
+  unfold poll advanceWith
+  erw [Hydra.EST.bind_apply, entry]
+  dsimp only
+  erw [Hydra.EST.bind_apply, recovered]
+  dsimp only
+  simp only [same, beq_self_eq_true, ↓reduceIte]
+  erw [Hydra.EST.bind_apply, charged]
+  dsimp only
+  erw [Hydra.EST.bind_apply, verified]
+  dsimp only
+  rw [descriptor]
+  have parsed : IO.ofExcept (Except.ok (ε := String) (payload, work)) e =
+      EST.Out.ok (payload, work) e := rfl
+  erw [Hydra.EST.bind_apply, parsed]
+  dsimp only
+  erw [Hydra.EST.bind_apply, current]
+  simp only [↓reduceIte, ← via.2.2]
+  erw [Hydra.EST.bind_apply]
+  have built : (pure client : IO Client) f = EST.Out.ok client f := rfl
+  erw [built]
+  dsimp only
+  erw [Hydra.EST.bind_apply, advanced]
+  dsimp only
+  erw [Hydra.EST.bind_apply, later]
+  simp [unreported]
+  rfl
+
 end Hydra.Controller.NamedRealizationConsumer
