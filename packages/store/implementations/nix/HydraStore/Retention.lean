@@ -275,19 +275,33 @@ private def writeRecord (path : System.FilePath) (contents : String) : IO Unit :
 private def released (registry : Registry) (key : String) : IO Bool := do
   return (← absentOr (registry.tombstone key).symlinkMetadata).isSome
 
-private def invokeStore (registry : Registry) (args : Array String) : IO String := do
-  let result ← IO.Process.output {
-    cmd := registry.client.executable.toString
-    args := #["--store", registry.client.store] ++ args
-  }
+private def invoke (command : IO.Process.SpawnArgs) : IO String := do
+  let result ← IO.Process.output command
   unless result.exitCode == 0 do
     throw (IO.userError s!"Nix indirect GC root operation failed: {result.stderr}")
   return result.stdout
 
+/-- The bare store path selects the derivation object itself. Passing a
+derivation to nix-store --realise would request its outputs before Start.
+The caller supplies a path validated by the receiving capture. -/
+public def Registry.rootCommand (registry : Registry) (link : System.FilePath)
+    (path : String) : IO.Process.SpawnArgs :=
+  let options := #["--store", registry.client.store, "--option", "substitute", "false",
+    "--option", "max-jobs", "0", "--option", "builders", ""]
+  if path.endsWith ".drv" then
+    { cmd := registry.nix.toString
+      args := options ++ #["--extra-experimental-features", "nix-command", "build",
+        "--out-link", link.toString, "--", path] }
+  else
+    { cmd := registry.client.executable.toString
+      args := options ++ #["--realise", "--add-root", link.toString, "--indirect", "--", path] }
+
 private def registered (registry : Registry) (link : System.FilePath) (root : Artifact) : IO Bool := do
   let some metadata ← absentOr link.symlinkMetadata | return false
   let .symlink := metadata.type | throw (IO.userError "unexpected file at the managed GC root")
-  let report ← invokeStore registry #["--query", "--roots", "--", root.path]
+  let report ← invoke {
+    cmd := registry.client.executable.toString
+    args := #["--store", registry.client.store, "--query", "--roots", "--", root.path] }
   return (report.splitOn "\n").contains s!"{link} -> {root.path}"
 
 private def capture (registry : Registry) (binding : Binding) (observation : String) :
@@ -333,8 +347,7 @@ private def finish (registry : Registry) (handle : Handle) (binding : Binding)
   for (root, index) in roots.zipIdx do
     let link := registry.link handle.key index
     unless ← registered registry link root do
-      let _ ← invokeStore registry #["--option", "substitute", "false", "--option", "max-jobs", "0",
-        "--option", "builders", "", "--realise", "--add-root", link.toString, "--indirect", "--", root.path]
+      discard <| invoke (registry.rootCommand link root.path)
       installed := true
   let observed ← if installed then capture registry binding before.scope.observation else pure before
   unless ← rootsRegistered registry binding do
@@ -554,6 +567,11 @@ public def Registry.resumeReference (registry : Registry) (reference : ByteArray
       throw (IO.userError "the prepared retention roots differ from the expected artifacts")
     return .retained (← finish registry handle binding before)
 
+private def retireRoots (registry : Registry) (handle : Handle) (binding : Binding) : IO Bool := do
+  unless ← released registry handle.key do writeRecord (registry.tombstone handle.key) ""
+  for index in [:binding.rootPaths.size] do retireLink (registry.link handle.key index)
+  return true
+
 /-- End a known operation and reserve its former root names. The tombstone
 prevents API retries from recreating roots. The directory at each retired
 name prevents an in-flight Nix subprocess from installing a late symlink.
@@ -563,8 +581,17 @@ public def ReleaseAuthority.release (authority : ReleaseAuthority) (handle : Han
   registry.checkHandle handle
   registry.withLock do
     let some binding ← readForHandle registry handle | return false
-    unless ← released registry handle.key do writeRecord (registry.tombstone handle.key) ""
-    for index in [:binding.rootPaths.size] do retireLink (registry.link handle.key index)
-    return true
+    retireRoots registry handle binding
+
+/-- Require the original opaque attachment under the release lock. A
+matching handle alone cannot certify which use the caller has finished. -/
+public def ReleaseAuthority.releaseAttached (authority : ReleaseAuthority) (handle : Handle)
+    (attachment : String) : IO Bool := do
+  let registry := authority.registry
+  registry.checkHandle handle
+  registry.withLock do
+    let some binding ← readForHandle registry handle | return false
+    unless binding.attachment? == some attachment do return false
+    retireRoots registry handle binding
 
 end Hydra.Store.Retention
