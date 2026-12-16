@@ -3,6 +3,8 @@
 import importlib.util
 import json
 import os
+import select
+import signal
 import sqlite3
 import subprocess
 import sys
@@ -70,7 +72,7 @@ def stopped(spec):
     return observed.returncode == 3 and not (root(spec) / pg.OLD / "postmaster.pid").exists()
 
 
-def exclude(spec, key, cutoff):
+def exclude(spec, key, cutoff, timeout):
     acknowledged = retained_acknowledgement(spec, key)
     assert acknowledged is not None and acknowledged[0] == cutoff
     with closing(database(spec, "supervisor")) as database_:
@@ -80,7 +82,7 @@ def exclude(spec, key, cutoff):
                 "SELECT enabled, held_by, pid, system_id FROM control"
             ).fetchone()
             if not enabled:
-                return False
+                return "unknown"
             assert held is None or held == key
             assert system_id == spec["system_id"]
             database_.execute("UPDATE control SET held_by = ? WHERE held_by IS NULL", (key,))
@@ -88,13 +90,18 @@ def exclude(spec, key, cutoff):
         # checks the same durable row, including on a fresh process.
         with database_:
             database_.execute("BEGIN IMMEDIATE")
+            held, binding = database_.execute("SELECT held_by, binding FROM control").fetchone()
+            assert held == key
+            writer = json.loads(binding)["request"]["expected"]
             if not stopped(spec):
                 running = (root(spec) / pg.OLD / "postmaster.pid").read_text().splitlines()[0]
                 assert int(running) == pid
-                postmaster(spec, "-w", "-t", "15", "-m", "fast", "stop")
+                result = postmaster(spec, "-w", "-t", timeout, "-m", "fast", "stop", check=False)
+                if result.returncode:
+                    return json.dumps(dict(writer=writer, heldBy=json.loads(held), stopped=False))
             assert stopped(spec)
             database_.execute("UPDATE control SET excluded = 1 WHERE held_by = ?", (key,))
-    return True
+    return json.dumps(dict(writer=writer, heldBy=json.loads(held), stopped=True))
 
 
 def restart(spec):
@@ -102,7 +109,6 @@ def restart(spec):
         database_.execute("BEGIN IMMEDIATE")
         held, = database_.execute("SELECT held_by FROM control").fetchone()
         if held is not None:
-            assert stopped(spec)
             return "blocked"
         postmaster(spec, "-w", "-t", "15", "-l", root(spec) / f"{pg.OLD}.log", "start")
         return "started"
@@ -296,7 +302,7 @@ def callback(path, action, request, *extra):
     if action == "ack-cut":
         return close_acknowledgements(spec, key)
     if action == "exclude":
-        return "excluded" if exclude(spec, key, int(extra[0])) else "unknown"
+        return exclude(spec, key, int(extra[0]), extra[1])
     if action == "applied":
         with closing(database(spec, "supervisor")) as db, db:
             if db.execute("SELECT prepared IS NOT NULL FROM control").fetchone()[0]:
@@ -459,13 +465,36 @@ def run(common, lean, driver, pg_bin, sqlite, work, *, before_send):
 
         with closing(database(spec, "supervisor")) as database_, database_:
             database_.execute("UPDATE control SET enabled = 1")
+        def restart_denied():
+            denied = subprocess.run([sys.executable, str(Path(__file__).resolve()), common, "restart", str(spec_path)],
+                                    text=True, capture_output=True, timeout=20, check=True)
+            assert denied.stdout.strip() == "blocked"
+
+        # Freeze only the pinned postmaster. Its fast shutdown signal stays
+        # pending, but the transaction's backend can still execute statements.
+        assert int((work / pg.OLD / "postmaster.pid").read_text().splitlines()[0]) == old_pid
+        os.kill(old_pid, signal.SIGSTOP)
+        try:
+            drive("held")
+            with closing(database(spec, "supervisor")) as db:
+                assert db.execute("SELECT held_by, excluded FROM control").fetchone() == (
+                    request_key(spec["request"]), 0)
+            restart_denied()
+            assert not stopped(spec)
+            old_connection.stdin.write("INSERT INTO events VALUES ('held') RETURNING event;\n")
+            old_connection.stdin.flush()
+            assert select.select([old_connection.stdout], [], [], 5)[0]
+            assert old_connection.stdout.readline().strip() == "held"
+            print("restart blocked but cached transaction still wrote after stop timed out", flush=True)
+        finally:
+            os.kill(old_pid, signal.SIGCONT)
+        pg.wait_for("pending shutdown completed after resuming postmaster", lambda: stopped(spec))
         drive("behind")
         assert stopped(spec)
         _, error = old_connection.communicate("COMMIT;\n", timeout=5)
         assert old_connection.returncode != 0 and error
-        denied = subprocess.run([sys.executable, str(Path(__file__).resolve()), common, "restart", str(spec_path)],
-                                text=True, capture_output=True, timeout=20, check=True)
-        assert denied.stdout.strip() == "blocked" and stopped(spec)
+        restart_denied()
+        assert stopped(spec)
         assert pg.query(spec, pg.NEW, f"SELECT pg_last_wal_receive_lsn() >= '{cutoff}'::pg_lsn") == "t"
         assert pg.query(spec, pg.NEW, f"SELECT pg_last_wal_replay_lsn() < '{cutoff}'::pg_lsn") == "t"
         assert pg.query(spec, pg.NEW, "SELECT string_agg(event, ',' ORDER BY event) FROM events") == "protected"

@@ -20,6 +20,8 @@ private structure Spec where
   target : String
   deriving FromJson
 
+deriving instance FromJson for Supervisor
+
 private structure Confirmation where
   actual : String
   cutoff : Nat
@@ -234,9 +236,12 @@ def main (args : List String) : IO Unit := do
         let offset ← parseNat (← callback "ack-cut" exact #[])
         return some ⟨exact, ⟨spec.lineage, offset⟩⟩
       excludeWriter := fun exact => do
-        let reply ← callback "exclude" exact.request #[toString exact.watermark.offset]
-        require (reply = "excluded" ∨ reply = "unknown") s!"invalid supervisor response: {reply}"
-        return if reply = "excluded" then some ⟨exact.request⟩ else none }
+        let reply ← callback "exclude" exact.request #[toString exact.watermark.offset,
+          if phase = "held" then "1" else "15"]
+        if reply = "unknown" then return none
+        let .ok state := Json.parse reply >>= fromJson? (α := Supervisor)
+          | throw (IO.userError s!"invalid supervisor response: {reply}")
+        return state.confirm exact.request }
   let backend : Backend :=
     { fence := sources.fence
       replay := fun exact => do
@@ -280,9 +285,9 @@ def main (args : List String) : IO Unit := do
       "could not provision the private route ledger"
     require ((← store.routes.begin request) = .pending) "could not withdraw the old route"
     expectPending
-  | "partitioned" =>
+  | "partitioned" | "held" =>
     require ((← run store.routes backend request) = .refused .fence)
-      "loss of SQL access was accepted as execution exclusion"
+      "an unconfirmed stop was accepted as execution exclusion"
     expectPending
   | "behind" | "wrong-lineage" =>
     require ((← run store.routes backend request) = .refused .replay)
