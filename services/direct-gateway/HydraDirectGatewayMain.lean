@@ -21,8 +21,10 @@ end Archive
 
 private def usage := String.intercalate "\n" [
   "usage: hydra-direct-gateway CONFIG [PORT] (default 8089, IPv4 loopback)",
-  "       hydra-direct-gateway --init-attempt-logs SQLITE DATABASE > ARCHIVE.json",
+  "       hydra-direct-gateway --init-attempt-logs [SQLITE] DATABASE > ARCHIVE.json",
   "       hydra-direct-gateway --record-attempt-logs ARCHIVE.json CONFIG [PORT]",
+  "       hydra-direct-gateway --serve-attempt-logs ARCHIVE.json CONFIG [PORT]",
+  "Only --serve-attempt-logs exposes archived logs to loopback HTTP clients.",
   "       hydra-direct-gateway --attempt-bindings ARCHIVE.json STEP.json",
   "       hydra-direct-gateway --read-attempt-log ARCHIVE.json BINDING.json",
   "Keep archive files private. Log bytes can contain secrets.",
@@ -38,6 +40,9 @@ private def readConfig (config : Json) : IO Jobsets.Config := do
   Command.directConfig config (← Command.readTools config)
 
 def main : List String → IO Unit
+  | ["--init-attempt-logs", database] => do
+    let some sqlite ← IO.getEnv "HYDRA_WEB_SQLITE" | throw (IO.userError "supply the SQLite executable")
+    IO.println (toJson (← SQLite.AttemptLogs.provision sqlite database)).compress
   | ["--init-attempt-logs", sqlite, database] => do
     IO.println (toJson (← SQLite.AttemptLogs.provision sqlite database)).compress
   | ["--attempt-bindings", archive, file] => do
@@ -48,6 +53,12 @@ def main : List String → IO Unit
     let binding ← IO.ofExcept (AttemptLogs.parseBinding (← Archive.json file))
     let reader ← SQLite.AttemptLogs.reader (← Archive.config archive)
     IO.println (toJson (← reader.readAttemptLog binding)).compress
+  | "--serve-attempt-logs" :: archive :: args => do
+    let pin ← Archive.config archive
+    let reader ← SQLite.AttemptLogs.reader pin
+    let sink ← SQLite.AttemptLogs.sink pin
+    Command.listen usage readConfig (fun config serve => Jobsets.withAttemptLogs config sink serve)
+      args (some reader)
   | "--record-attempt-logs" :: archive :: args =>
     Command.listen usage readConfig (fun config serve => do
       let sink ← SQLite.AttemptLogs.sink (← Archive.config archive)

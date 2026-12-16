@@ -584,6 +584,9 @@
           };
           hydra-realization-worker = pkgs.callPackage programs.hydra-worker.wrap { };
           hydra-web = web { };
+          hydra-direct-gateway = pkgs.callPackage programs.hydra-direct-gateway.wrap {
+            iets = iets.packages.${system}.default;
+          };
           hydra-local-direct = import ./deploy/local/package.nix {
             inherit pkgs;
             web = web { direct = true; };
@@ -726,6 +729,11 @@
             type = "app";
             program = "${packages.${system}.hydra-trigger-registry}/bin/hydra-trigger-registry";
             meta.description = "Serve a configured jobset trigger registry over native gRPC";
+          };
+          hydra-direct-gateway = {
+            type = "app";
+            program = pkgs.lib.getExe packages.${system}.hydra-direct-gateway;
+            meta.description = "Serve local jobset observations and manage an optional direct attempt archive";
           };
           hydra-local-direct = {
             type = "app";

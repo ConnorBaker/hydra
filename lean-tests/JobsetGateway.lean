@@ -318,6 +318,65 @@ private def checkInputs : IO Unit := do
 
 -- Inject mismatched service replies and simulate a lost reply after
 -- registration. Check the HTTP status and full JSON body over loopback.
+open Hydra.Jobset Hydra.Jobset.AttemptLogs in
+private def checkAttemptEndpoint (curl : System.FilePath) : IO Unit := do
+  let key : LogKey := ⟨"p", "n", "71", 9, ⟨["a.b"], "out"⟩, some ⟨1, "/step.drv"⟩⟩
+  let a : LogBinding := ⟨key, "/step.drv", ⟨"local", "first", "9007199254740993"⟩⟩
+  let b := { a with identity := { a.identity with attempt := "second" } }
+  let log : BuildLog := ⟨key, a.derivationPath, "same text\n", false, "fixture"⟩
+  let answer : LogObservation := ⟨log, .attempt a.identity⟩
+  let other := { answer with logScope := .attempt b.identity }
+  let current := { answer with logScope := .derivation }
+  let service : Service := {
+    list := pure #[]
+    read := fun _ _ => pure none
+    trigger := fun _ _ _ _ => pure .unknown
+    logReader := some fun _ => pure (some current) }
+  let rows ← IO.mkRef (some (a, answer))
+  let calls ← IO.mkRef (#[] : Array LogBinding)
+  let port : Reader := {
+    bindings := fun _ => throw (IO.userError "unexpected implicit discovery")
+    lookup := fun wanted => do
+      calls.modify (·.push wanted)
+      rows.get }
+  for active in [false, true] do
+    Hydra.Web.Http.withServer service 0 (attempts := if active then some port else none) fun server => do
+      let some (.v4 address) := server.localAddr | throw (IO.userError "missing HTTP address")
+      let request := fun (path : String) (args : Array String) (status : Nat) (expected : Json) => do
+        let raw ← IO.Process.run {
+          cmd := curl.toString
+          args := #["--disable", "--noproxy", "*", "--silent", "--show-error", "--max-time", "10",
+            "--write-out", "%{http_code}", s!"http://127.0.0.1:{address.port}/api/{path}"] ++ args }
+        unless raw == expected.compress ++ toString status do throw (IO.userError raw)
+      let v2 := request "v2/jobsets/attempt-logs"
+      let read := fun b => v2 #["--json", (bindingJson b).compress]
+      let failure := Json.mkObj [("error", toJson "gateway request failed")]
+      v2 #[] 200 (Json.mkObj [("enabled", toJson active)])
+      request ("v1/jobsets/p/n/logs/71/9/%7B%22name%22%3A%5B%22a.b%22%5D%2C%22output%22%3A%22out%22%7D" ++
+        "/%7B%22ordinal%22%3A1%2C%22subject%22%3A%22%2Fstep.drv%22%7D") #[] 200 (toJson current)
+      v2 #["--data", "{}"] 415 (Json.mkObj [("error", toJson "expected an application/json body")])
+      let invalid := Json.mkObj [("error", toJson "invalid attempt binding"),
+        ("code", toJson "invalid_attempt_binding")]
+      v2 #["--json", (toJson key).compress] 400 invalid
+      read { a with key := { key with step := none } } 400 invalid
+      read { a with identity := { a.identity with stream := "" } } 400 invalid
+      if !active then
+        read a 501 (Json.mkObj [("error", toJson "attempt logs unavailable here"),
+          ("code", toJson "unsupported_attempt_logs")])
+      else
+        unless (← calls.get).isEmpty do throw (IO.userError "unexpected attempt lookup")
+        read a 200 (toJson answer)
+        read b 500 failure
+        rows.set (some (a, other))
+        read a 500 failure
+        rows.set (some (a, current))
+        read a 500 failure
+        rows.set none
+        read a 404 (Json.mkObj [("error", toJson "unknown attempt log"), ("code", toJson "unknown_attempt_log")])
+        rows.set (some (b, other))
+        read b 200 (toJson other)
+  unless (← calls.get) = #[a, b, a, a, a, b] do throw (IO.userError "unexpected attempt lookup sequence")
+
 private def checkCommands (curl : System.FilePath) : IO Unit := do
   let detail : Hydra.Jobset.Detail := ⟨"fixture", "publication", true, "private-source", #[], none, none⟩
   let selection : Hydra.Jobset.Selection := ⟨["build"], "out"⟩
@@ -1477,7 +1536,7 @@ def main : List String → IO Unit
   | ["--routed-publication", phase, file] => checkRoutedPublication phase file
   | ["--client", perl, library, script] => checkClient perl library script
   | [curl] =>
-    checkPersistentHistory *> checkOverlappingRetry curl *> checkCommands curl *> checkInputs *> checkOperations *> checkDirect *> checkLocal *> checkActivities *> checkDurable *> checkEnrollment
+    checkPersistentHistory *> checkOverlappingRetry curl *> checkAttemptEndpoint curl *> checkCommands curl *> checkInputs *> checkOperations *> checkDirect *> checkLocal *> checkActivities *> checkDurable *> checkEnrollment
   | ["--attempt-logs", sqlite, database] => checkAttemptLogs sqlite database
   | ["--logs", nixStore, root] => checkLogs nixStore root
   | _ => throw (IO.userError

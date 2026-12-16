@@ -18,6 +18,7 @@ let
     "hydra-local"
     "hydra-local-web"
     "hydra-local-direct"
+    "hydra-direct-gateway"
     "hydra-web"
     "hydra-web-grpc-store"
     "hydra-evaluator-worker"
