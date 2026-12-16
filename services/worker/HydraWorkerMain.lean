@@ -27,7 +27,7 @@ import HydraDelivery.Store.NamedReceipt.Receiver
 import HydraWorkerRecoverySQLite.ReservationScope
 import HydraNixExecution.LaunchScope.Footprint
 import HydraNixExecution.LaunchScope.Preparation
-import HydraNixExecution.NixExecutionBoundary
+import HydraNixExecutionRecovery.Boundary
 import HydraWorkerRecoveryPostgres.Evidence
 import HydraWorkerRecoveryPostgres.RouteConfig
 import HydraCompletionPostgres.Reserved

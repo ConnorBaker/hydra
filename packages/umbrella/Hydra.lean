@@ -21,7 +21,7 @@ public import HydraNixExecution.LaunchScope.Footprint
 public import HydraNixExecution.LaunchScope.Preparation
 public import HydraNixExecution.NamedAuthority
 public import HydraNixExecution.NativeResult
-public import HydraNixExecution.NixExecutionBoundary
+public import HydraNixExecutionRecovery.Boundary
 public import HydraNixExecution.NixExecutionBoundary.OutputRoot
 public import HydraNixExecution.RealizationTelemetry
 public import HydraWorkerRecoverySQLite.Recovery

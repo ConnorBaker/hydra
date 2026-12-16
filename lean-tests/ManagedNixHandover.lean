@@ -1,4 +1,4 @@
-import HydraNixExecution.NixExecutionBoundary
+import HydraNixExecutionRecovery.Boundary
 import HydraNixExecution.NixExecutionBoundary.OutputRoot
 import HydraStore.Retention
 import HydraStoreLaws.RealizationRefinement

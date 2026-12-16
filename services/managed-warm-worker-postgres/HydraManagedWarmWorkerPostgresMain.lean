@@ -2,7 +2,7 @@ import Grpc.Health
 import HydraCompletionApi.ResourceReservation.Json
 import HydraElasticityPostgres.Managed.Worker
 import HydraNixExecution.LaunchScope.Preparation
-import HydraNixExecution.NixExecutionBoundary
+import HydraNixExecution.NixExecutionBoundary.Admitted
 import HydraSqlPostgres.Service
 import HydraTransport.Grpc
 import HydraWorkerRecovery.WorkerInstance
@@ -116,9 +116,9 @@ private def serve (tools : Tools) (file : System.FilePath) : IO Unit := do
       let tx := (config.postgres.connection tools.psql).transaction
       let pool ← Controller.WarmPool.Postgres.Managed.reopenScoped tx config.fleet config.claimant
       let route := openedRoute pool
-      let launch := NixExecutionBoundary.LaunchLedger.remoteNamed route.history route.scope
+      let launch := NixExecutionBoundary.Admitted.Ledger.remoteNamed route.history route.scope
         route.claimant detachedHost config.port 5000
-      let attachment ← NixExecutionBoundary.openAdmittedExecution
+      let attachment ← NixExecutionBoundary.Admitted.openExecution
         ⟨config.directory, tools.nix, tools.manager, tools.executor, launch⟩ resolve actor
       let supervisor ← pool.openWorker actor attachment
       let worker ← checkLaunches supervisor.worker tools.nix scopes work

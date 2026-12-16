@@ -1,6 +1,6 @@
 import HydraCompletionSql.PromotionJson
 import HydraCompletionPostgres.Promotion
-import HydraNixExecution.NixExecutionBoundary
+import HydraNixExecutionRecovery.Boundary
 import HydraRegistryPostgres.JobsetRunRegistry
 import HydraRegistryPostgres.RealizationRegistration
 import HydraWorkerRecoveryPostgres.RouteConfig

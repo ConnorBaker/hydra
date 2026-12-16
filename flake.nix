@@ -226,6 +226,7 @@
           evaluatorWorkerFor = system: packages.${system}.hydra-evaluator-worker;
           realizationWorkerImageFor = system: packages.${system}.hydra-realization-worker-image;
           realizationWorkerFor = system: packages.${system}.hydra-realization-worker;
+          managedWarmExecutorFor = system: packages.${system}.hydra-managed-warm-executor;
           managedWarmWorkerPostgresFor = system: packages.${system}.hydra-managed-warm-worker-postgres;
           grpcStoreRealizationWorkerFor = system: packages.${system}.hydra-realization-worker-grpc-store;
           triggerRegistryFor = system: backend: packages.${system}."hydra-trigger-registry-${backend}";
@@ -300,7 +301,9 @@
           managed-warm-worker-service = import ./lean-tests/managed-warm-worker-service.nix {
             inherit pkgs;
             leanRuntime = packages.${system}.hydra-lean-runtime;
-            detachedWorker = packages.${system}.hydra-realization-worker;
+            detachedWorker =
+              pkgs.callPackage packages.${system}.hydra-lean-runtime.components.hydra-managed-warm-executor.wrap
+                { };
           };
           notification-handoff = import ./lean-tests/notification-handoff.nix {
             inherit pkgs;
@@ -632,10 +635,11 @@
           hydra-web-grpc-store = web { nixTools = grpcNix; };
         }
         // nixpkgs.lib.optionalAttrs (builtins.elem system linuxSystems) {
+          hydra-managed-warm-executor = pkgs.callPackage programs.hydra-managed-warm-executor.wrap { };
           hydra-managed-warm-worker-postgres =
             pkgs.callPackage programs.hydra-managed-warm-worker-postgres.wrap
               {
-                detachedWorker = packages.${system}.hydra-realization-worker;
+                detachedWorker = packages.${system}.hydra-managed-warm-executor;
               };
         }
         // nixpkgs.lib.optionalAttrs (system == "x86_64-linux") {

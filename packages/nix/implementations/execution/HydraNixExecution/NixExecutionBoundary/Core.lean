@@ -5,14 +5,8 @@ public import HydraNixExecution.ExecutionAuthority
 public import HydraNixExecution.NixExecutionBoundary.SystemdUnit
 public import HydraManagedBuild.NixExecutionBoundary.Build
 public import HydraNixExecution.NixExecutionBoundary.OutputRoot
-public import HydraWorkerRecoveryPostgres.Service
-public import HydraWorkerRecoveryPostgres.SQLiteRoute
 public import HydraWorker.NamedAuthority.ManagedAdmission
-import HydraWorkerRecoveryPostgres.Evidence
-import HydraWorkerRecoverySQLite.Recovery
-import HydraCompletionSQLite.History
 import HydraNixExecution.LaunchDescriptor
-import HydraWorker.LaunchDescriptor.NamedCapacity
 import HydraNixExecution.NixExecutionBoundary.Result
 
 /-!
@@ -29,124 +23,9 @@ open Lean Hydra.Completion
 open Hydra.Agent.ExecutionAuthority Hydra.Agent.ExecutionBoundary
 open Hydra.Protocol.WorkerControl.ColdResult (Request)
 
-/-- The exact journal the detached executor uses to confirm a managed claim. -/
-public inductive LaunchLedger where
-  | sqlite (executable database : System.FilePath)
-  | sqliteEvidence (executable database : System.FilePath)
-  | sqliteNamed (executable database : System.FilePath)
-  | remoteNamed (history scope : String) (claimant : UInt64) (host : String) (port timeoutMs : Nat)
-  | postgres (service : RecoveryPostgres.Service) (pool : String) (slots : UInt64)
-  | postgresEvidence (service : RecoveryPostgres.Service) (pool : String) (slots : UInt64)
-  | postgresEvidenceRouted (target : RecoveryPostgres.Routing.Target) (pool : String) (slots : UInt64)
-  | postgresRouted (target : RecoveryPostgres.SQLiteRoute.Target) (pool : String) (slots : UInt64)
-  | postgresRoutedAuthority (target : RecoveryPostgres.Routing.Target) (pool : String) (slots : UInt64)
-  deriving FromJson, ToJson
-
-private def LaunchLedger.validate : LaunchLedger → IO Unit
-  | .sqlite executable database | .sqliteEvidence executable database | .sqliteNamed executable database =>
-    unless executable.isAbsolute && database.isAbsolute do
-      throw (IO.userError "managed SQLite requires absolute executable and database paths")
-  | .remoteNamed history scope _ host port timeoutMs => do
-    unless history.length == 64 && scope.length == 64 && !host.isEmpty &&
-        0 < port && port < UInt16.size && timeoutMs > 0 do
-      throw (IO.userError "invalid remote named launch route")
-  | .postgres service _ _ | .postgresEvidence service _ _ => service.validate
-  | .postgresRouted target _ _ => target.validate
-  | .postgresRoutedAuthority target _ _ | .postgresEvidenceRouted target _ _ => target.validate
-
-private def LaunchLedger.domain : LaunchLedger → Option String
-  | .sqlite .. => some "hydra_reserved"
-  | .sqliteEvidence .. | .postgresEvidence .. | .postgresEvidenceRouted .. => some "hydra_reserved_evidenced"
-  | .sqliteNamed .. | .remoteNamed .. => some "hydra_resource_reserved"
-  | _ => none
-
-private def LaunchLedger.checkOrigin (ledger : LaunchLedger) (origin : Option (String × String)) :
-    IO Unit := do
-  unless ledger.domain == origin.map Prod.fst do
-    throw (IO.userError "managed Nix execution requires the configured launch ledger domain")
-
-private def LaunchLedger.pin (ledger : LaunchLedger) (boundary : Boundary)
-    (lineage : Option LedgerLineage) : IO Unit := do
-  let origin := lineage.map fun l => (l.domain, l.identity)
-  ledger.checkOrigin origin
-  match ledger with
-  | .sqlite executable database | .sqliteEvidence executable database | .sqliteNamed executable database =>
-    let some expected := lineage | throw (IO.userError "missing SQLite ledger binding")
-    discard <| SQLiteHistory.queryPinned expected executable database "SELECT 1;"
-  | .remoteNamed history .. =>
-    let some expected := lineage | throw (IO.userError "missing remote launch authority")
-    unless expected.identity == history do throw (IO.userError "remote launch history changed")
-    expected.verify
-  | .postgresEvidence service pool slots =>
-    (← RecoveryPostgres.detachedEvidence service pool slots origin).verify
-  | .postgresEvidenceRouted target pool slots =>
-    (← RecoveryPostgres.Routing.detachedEvidence target pool slots origin).verify
-  | _ => pure ()
-  boundary.pinLedger lineage
-
-/-- Read the recorded launch identity for diagnostics. This alone does
-not establish eligibility. SQLite and PostgreSQL evidence reads require
-the original worker lineage in the claim transaction.
-They cannot provision or rebind the launch journal. -/
-public def LaunchLedger.readClaim (ledger : LaunchLedger) (grant : Handle UInt64 UInt64 String)
-    (origin : Option (String × String) := none) : IO (Option Recovery.ManagedPermission) := do
-  ledger.checkOrigin origin
-  match ledger with
-  | .remoteNamed .. => throw (IO.userError "detached launch requires remote authority reader")
-  | .sqlite executable database | .sqliteEvidence executable database | .sqliteNamed executable database =>
-    let some (domain, identity) := origin | throw (IO.userError "missing SQLite ledger binding")
-    Recovery.readManagedSQLiteAt domain identity executable database grant.key grant.dispatch
-  | .postgresEvidence service pool slots =>
-    (← RecoveryPostgres.detachedEvidence service pool slots origin).readClaim grant.key grant.dispatch
-  | .postgresEvidenceRouted target pool slots =>
-    (← RecoveryPostgres.Routing.detachedEvidence target pool slots origin).readClaim grant.key grant.dispatch
-  | .postgres service pool slots =>
-    RecoveryPostgres.readClaim service pool slots grant.key grant.dispatch
-  | .postgresRouted target pool slots =>
-    RecoveryPostgres.SQLiteRoute.readClaim target pool slots grant.key grant.dispatch
-  | .postgresRoutedAuthority target pool slots =>
-    RecoveryPostgres.Routing.readClaim target pool slots grant.key grant.dispatch
-
-private def LaunchLedger.routedObservation? (ledger : LaunchLedger) (grant : Handle UInt64 UInt64 String)
-    (origin : Option (String × String)) : Option (IO RecoveryPostgres.Routing.LaunchObservation) :=
-  match ledger with
-  | .postgresRouted target pool slots =>
-    some (RecoveryPostgres.Routing.observeLaunch target.routing pool slots grant.key grant.dispatch)
-  | .postgresRoutedAuthority target pool slots =>
-    some (RecoveryPostgres.Routing.observeLaunch target pool slots grant.key grant.dispatch)
-  | .postgresEvidenceRouted target pool slots =>
-    some (RecoveryPostgres.Routing.observeEvidenceLaunch target pool slots origin grant.key grant.dispatch)
-  | _ => none
-
-private def LaunchLedger.workDescriptor (ledger : LaunchLedger) (descriptor : String) : Except String String :=
-  match ledger with
-  | .sqliteNamed .. | .remoteNamed .. => (·.1) <$> LaunchDescriptor.NamedCapacity.interpret descriptor
-  | _ => pure descriptor
-
 private inductive ClaimObservation where
   | observed (claim : Option Recovery.ManagedPermission)
   | routeStillPending
-
-private def LaunchLedger.observeClaim (ledger : LaunchLedger) (grant : Handle UInt64 UInt64 String)
-    (origin : Option (String × String)) : IO ClaimObservation := do
-  ledger.checkOrigin origin
-  if let .postgresEvidence service pool slots := ledger then
-    let reader ← RecoveryPostgres.detachedEvidence service pool slots origin
-    return .observed (← reader.readLaunchable grant.key grant.dispatch)
-  let some observe := ledger.routedObservation? grant origin
-    | return .observed (← ledger.readClaim grant origin)
-  let deadline := (← IO.monoMsNow) + 60000
-  repeat
-    if ← IO.checkCanceled then throw (IO.userError "managed Nix claim observation canceled")
-    let observed ← observe
-    if ← IO.checkCanceled then throw (IO.userError "managed Nix claim observation canceled")
-    let expired := (← IO.monoMsNow) ≥ deadline
-    match observed with
-    | .pending => if expired then return .routeStillPending
-    | .published (.ok claim) => return .observed claim
-    | .published (.error error) => if expired then throw error
-    IO.sleep 250
-  return .observed none
 
 /-- Only a retained pending PostgreSQL route may request a new supervisor
 invocation. The executor has yet to enter the exact local admission gate. -/
@@ -161,12 +40,12 @@ public def retryRouteExitStatus : UInt32 := 75
 
 /-- Local execution authority endpoints. All paths are supplied by the operator
 or the Nix package, and must be absolute. -/
-public structure Configuration where
+public structure ExecutionConfig (Ledger : Type) where
   directory : System.FilePath
   nix : System.FilePath
   systemdRun : System.FilePath
   worker : System.FilePath
-  launches : LaunchLedger
+  launches : Ledger
   deriving FromJson, ToJson
 
 private structure Work where
@@ -217,8 +96,8 @@ private def decodeRetained (encoded : String) (protectedOutput : Bool) : Option 
     return .joinedFailure failure
   none
 
-private structure Handoff where
-  configuration : Configuration
+private structure Handoff (Ledger : Type) where
+  configuration : ExecutionConfig Ledger
   scope : String
   origin : Option (String × String)
   request : UInt64
@@ -231,26 +110,26 @@ private structure Handoff where
   deriving FromJson, ToJson
 
 -- A legacy executor must reject a request for protected execution before admission.
-private structure ProtectedHandoff where
-  handoff : Handoff
+private structure ProtectedHandoff (Ledger : Type) where
+  handoff : Handoff Ledger
   nixStore : System.FilePath
   deriving FromJson, ToJson
 
 -- The detached manager starts without the worker service's environment.
 -- The protected handoff carries the original admitted lifetime explicitly.
-private structure AdmittedHandoff where
+private structure AdmittedHandoff (Ledger : Type) where
   workerInstance : String
-  execution : ProtectedHandoff
+  execution : ProtectedHandoff Ledger
   deriving FromJson, ToJson
 
-private def Handoff.handle (handoff : Handoff) : Handle UInt64 UInt64 String :=
+private def Handoff.handle (handoff : Handoff Ledger) : Handle UInt64 UInt64 String :=
   ⟨⟨handoff.request, handoff.generation⟩,
     ⟨handoff.operation, handoff.claimant, handoff.assignment, handoff.descriptor⟩⟩
 
-private def Configuration.validate (config : Configuration) : IO Unit := do
+private def ExecutionConfig.validate (config : ExecutionConfig Ledger) (validate : Ledger → IO Unit) : IO Unit := do
   unless [config.directory, config.nix, config.systemdRun, config.worker].all System.FilePath.isAbsolute do
     throw (IO.userError "managed Nix execution requires absolute authority and executable paths")
-  config.launches.validate
+  validate config.launches
 
 /-- Only builds whose closure was made available in the local store can use
 this authority. Delegated realization requires a boundary at its own executor. -/
@@ -258,11 +137,11 @@ public def supports (selection : NixSelection) : Bool :=
   selection.origin.store == "local" && selection.target.store == "local" &&
     selection.storeDir == ("/nix/store" : System.FilePath)
 
-private def Handoff.identity (handoff : Handoff) : Recovery.ExecutionIdentity :=
+private def Handoff.identity (handoff : Handoff Ledger) : Recovery.ExecutionIdentity :=
   let binding : Binding := ⟨handoff.handle.key, handoff.handle.dispatch⟩
   ⟨handoff.scope, binding.occurrence⟩
 
-private def Handoff.runService (handoff : Handoff) (role unit : String) (options : Array String)
+private def Handoff.runService (handoff : Handoff Ledger) (role unit : String) (options : Array String)
     (program : System.FilePath) (arguments : Array String) : IO String := do
   let result ← IO.Process.output {
     cmd := handoff.configuration.systemdRun.toString
@@ -308,7 +187,7 @@ public def runBuildCommand (nix : System.FilePath) (unit installable : String)
 -- the original entry point. Never try another command after invocation.
 private def packagedBuildHelper : Option System.FilePath := none
 
-private def Handoff.joinBuild (handoff : Handoff) (installable : String)
+private def Handoff.joinBuild (handoff : Handoff Ledger) (installable : String)
     (mode : BuildMode) (outLink : Option System.FilePath) : IO CommandExit := do
   let unit := buildUnitName handoff.identity
   let helper := match mode, outLink with
@@ -335,33 +214,60 @@ public abbrev RemoteReader :=
   String → String → UInt64 → String → Nat → Nat → Handle UInt64 UInt64 String →
     IO (Option Recovery.ManagedPermission)
 
-private def LaunchLedger.observeWithReader (ledger : LaunchLedger) (grant : Handle UInt64 UInt64 String)
-    (origin : Option (String × String)) (remote : RemoteReader) (rooted : Bool) :
-    IO ClaimObservation := do
-  match ledger with
-    | .remoteNamed history scope claimant host port timeoutMs => do
-      unless origin == some ("hydra_resource_reserved", history) &&
-          grant.dispatch.claimant == claimant && rooted do
-        throw (IO.userError "remote managed launch origin changed")
-      pure (ClaimObservation.observed (← remote history scope claimant host port timeoutMs grant))
-    | ledger => ledger.observeClaim grant origin
+private def validateNamedRoute (history scope host : String) (port timeoutMs : Nat) : IO Unit := do
+  unless history.length == 64 && scope.length == 64 && !host.isEmpty &&
+      0 < port && port < UInt16.size && timeoutMs > 0 do
+    throw (IO.userError "invalid remote named launch route")
+
+private def verifyNamedHistory (history : String) (expected : LedgerLineage) : IO Unit := do
+  unless expected.identity == history do throw (IO.userError "remote launch history changed")
+  expected.verify
+
+private def observeNamed (read : RemoteReader) (history scope : String) (claimant : UInt64)
+    (host : String) (port timeoutMs : Nat) (grant : Handle UInt64 UInt64 String)
+    (origin : Option (String × String)) (rooted : Bool) : IO ClaimObservation := do
+  unless origin == some ("hydra_resource_reserved", history) &&
+      grant.dispatch.claimant == claimant && rooted do
+    throw (IO.userError "remote managed launch origin changed")
+  return .observed (← read history scope claimant host port timeoutMs grant)
+
+/-- Select the instance-bound admission port for the pinned endpoint. -/
+public abbrev AdmissionEndpoint :=
+  String → UInt16 → Nat → NamedAuthority.ManagedAdmission
+
+private def admittedRead (worker : WorkerInstance) (occurrence : Recovery.ExecutionIdentity)
+    (endpoint : AdmissionEndpoint) : RemoteReader :=
+  fun history scope claimant host port timeoutMs grant => do
+    let authority := endpoint host port.toUInt16 timeoutMs
+    let some observed ← authority.readLaunchableAt ⟨history, scope, claimant⟩ worker grant occurrence
+      | return none
+    return some ⟨observed.val, none⟩
+
+-- Provider operations selected before handing off a detached execution.
+private structure LedgerOperations (Ledger : Type) where
+  validate : Ledger → IO Unit
+  pin : Ledger → Boundary → Option LedgerLineage → IO Unit
+  workDescriptor : Ledger → String → Except String String
+  observe : Ledger → Handle UInt64 UInt64 String → Option (String × String) →
+    Bool → IO ClaimObservation
+  executorOptions : Ledger → Array String
 
 /-- Entry point for the trusted detached executor. It verifies the exact
 durable claim before entering the separate local gate. The retry disposition
 is available only before admission. Ambiguous executor or manager failure
 after admission retains the hold. -/
-public def executeWithReader (request : String)
-    (remote : RemoteReader) : IO ExecutionDisposition := do
+private def executeWith [FromJson Ledger] [ToJson Ledger] (request : String)
+    (ops : LedgerOperations Ledger) : IO ExecutionDisposition := do
   let json ← IO.ofExcept (Json.parse request)
   let (handoff, nixStore) ←
     if (json.getObjVal? "handoff").isOk || (json.getObjVal? "nixStore").isOk then do
-      let rooted : ProtectedHandoff ← IO.ofExcept (fromJson? json)
+      let rooted : ProtectedHandoff Ledger ← IO.ofExcept (fromJson? json)
       unless rooted.nixStore.isAbsolute && toJson rooted == json do
         throw (IO.userError "invalid protected execution handoff")
       pure (rooted.handoff, some rooted.nixStore)
-    else pure (← IO.ofExcept (fromJson? (α := Handoff) json), none)
+    else pure (← IO.ofExcept (fromJson? (α := Handoff Ledger) json), none)
   let config := handoff.configuration
-  config.validate
+  config.validate ops.validate
   let boundary ← Boundary.reopen config.directory
   unless boundary.name == handoff.scope do
     throw (IO.userError "managed Nix execution scope changed")
@@ -371,13 +277,13 @@ public def executeWithReader (request : String)
   let selected := handoff.work.selection (nixStore.getD config.nix)
   unless supports selected do
     throw (IO.userError "managed Nix execution requires the prepared local store")
-  let work ← IO.ofExcept (config.launches.workDescriptor handoff.descriptor)
+  let work ← IO.ofExcept (ops.workDescriptor config.launches handoff.descriptor)
   unless (LaunchDescriptor.resolve (fun _ => some selected) work).isSome do
     throw (IO.userError "the executor selection differs from the exact launch descriptor")
   let installable ← Agent.selectedInstallable selected.storeDir selected.job selected.output
   let request ← IO.ofExcept (Evaluator.DerivationEvidence.request
     selected.storeDir selected.job selected.output)
-  let observation ← config.launches.observeWithReader grant handoff.origin remote nixStore.isSome
+  let observation ← ops.observe config.launches grant handoff.origin nixStore.isSome
   let .observed claim := observation | return .retryPendingRoute
   let some claim := claim | throw (IO.userError "managed Nix launch permission missing or ineligible")
   unless claim.identity = boundary.identity binding do
@@ -405,46 +311,11 @@ public def executeWithReader (request : String)
     | throw (IO.userError "the execution handoff was already reserved or retired")
   return .completed (← IO.ofExcept result)
 
-/-- Select the instance-bound admission port for the pinned endpoint. -/
-public abbrev AdmissionEndpoint :=
-  String → UInt16 → Nat → NamedAuthority.ManagedAdmission
-
-private def admittedRead (worker : WorkerInstance) (occurrence : Recovery.ExecutionIdentity)
-    (endpoint : AdmissionEndpoint) : RemoteReader :=
-  fun history scope claimant host port timeoutMs grant => do
-    let authority := endpoint host port.toUInt16 timeoutMs
-    let some observed ← authority.readLaunchableAt ⟨history, scope, claimant⟩ worker grant occurrence
-      | return none
-    return some ⟨observed.val, none⟩
-
-/-- Enter an original instance-bound handoff through its protected authority.
-Observe the exact occurrence, then compete for the same local decision
-as retirement. Neither the read nor a preceding admission reply consumes
-that decision on behalf of the detached process. -/
-public def executeAdmitted (request : String) (endpoint : AdmissionEndpoint) : IO ExecutionDisposition := do
-  let json ← IO.ofExcept (Json.parse request)
-  let admitted : AdmittedHandoff ← IO.ofExcept (fromJson? json)
-  unless toJson admitted == json do throw (IO.userError "invalid instance-bound execution handoff")
-  let worker ← IO.ofExcept (WorkerInstance.parse admitted.workerInstance)
-  let rooted := admitted.execution
-  let .remoteNamed .. := rooted.handoff.configuration.launches
-    | throw (IO.userError "instance-bound execution requires its remote admission route")
-  executeWithReader (toJson rooted).compress (admittedRead worker rooted.handoff.identity endpoint)
-
-/-- Detached execution without any network launch reader. -/
-public def execute (request : String) : IO ExecutionDisposition :=
-  executeWithReader request fun _ _ _ _ _ _ _ =>
-    throw (IO.userError "missing managed launch authority client")
-
-private def LaunchLedger.executorOptions : LaunchLedger → Array String
-  | .postgresRouted .. | .postgresRoutedAuthority .. | .postgresEvidenceRouted .. =>
-    #[s!"--property=RestartForceExitStatus={retryRouteExitStatus}", "--property=RestartSec=1s"]
-  | _ => #[]
-
-private def openExecutionFor (config : Configuration) (resolve : String → IO NixSelection)
+private def openExecutionWith [ToJson Ledger] (ops : LedgerOperations Ledger)
+    (config : ExecutionConfig Ledger) (resolve : String → IO NixSelection)
     (protectOutput : Bool) (admitted : Option WorkerInstance) :
     IO (ManagedExecution UInt64 UInt64 String Store.Realization.Bundle) := do
-  config.validate
+  config.validate ops.validate
   let boundary ← Boundary.reopen config.directory
   let adapter : ManagedExecution UInt64 UInt64 String Store.Realization.Bundle :=
     boundary.managed fun _ => throw (IO.userError "managed Nix requires a detached executor")
@@ -467,7 +338,7 @@ private def openExecutionFor (config : Configuration) (resolve : String → IO N
     let selected ← resolve handle.dispatch.descriptor
     return supports selected && decide (failure.work = Work.ofSelection selected)
   return { adapter with
-    pinLedger := config.launches.pin boundary
+    pinLedger := ops.pin config.launches boundary
     recoverResult := some recoverResult
     recoverJoinedFailure := some recoverJoinedFailure
     execute := fun expected handle => do
@@ -476,34 +347,19 @@ private def openExecutionFor (config : Configuration) (resolve : String → IO N
         throw (IO.userError "managed Nix execution requires the prepared local store")
       unless expected = adapter.identity handle do
         throw (IO.userError "managed Nix handoff selected a different occurrence")
-      let handoff : Handoff := ⟨config, expected.boundary, ← boundary.ledger,
+      let handoff : Handoff Ledger := ⟨config, expected.boundary, ← boundary.ledger,
         handle.key.request, handle.key.generation,
         handle.dispatch.operation, handle.dispatch.claimant, handle.dispatch.assignment,
         handle.dispatch.descriptor, Work.ofSelection selected⟩
-      let options := #["--property=UnsetEnvironment=PGPASSWORD"] ++ config.launches.executorOptions
-      let rooted : ProtectedHandoff := ⟨handoff, selected.target.executable⟩
+      let options := #["--property=UnsetEnvironment=PGPASSWORD"] ++ ops.executorOptions config.launches
+      let rooted : ProtectedHandoff Ledger := ⟨handoff, selected.target.executable⟩
       let (command, payload) := match admitted with
-        | some worker => ("--execute-managed-warm-nix", toJson (⟨worker.text, rooted⟩ : AdmittedHandoff))
+        | some worker => ("--execute-managed-warm-nix", toJson (⟨worker.text, rooted⟩ : AdmittedHandoff Ledger))
         | none => ("--execute-managed-nix", if protectOutput then toJson rooted else toJson handoff)
       discard <| handoff.runService "executor" (executorUnitName expected) options config.worker
         #[command, payload.compress]
       let some recovered ← recoverResult expected handle
         | throw (IO.userError "managed Nix executor returned without an exact checked result")
       return recovered }
-
-/-- Open the ordinary detached execution adapter. Observe the checked
-terminal transcript independently of whether the launch reply was received. -/
-public def openExecution (config : Configuration) (resolve : String → IO NixSelection)
-    (protectOutput : Bool := false) : IO (ManagedExecution UInt64 UInt64 String Store.Realization.Bundle) :=
-  openExecutionFor config resolve protectOutput none
-
-/-- Open the execution adapter for one supervisor lifetime on the same
-protected remote route as its admitted managed journal. Call execute
-only after that journal acknowledges the fresh claim. -/
-public def openAdmittedExecution (config : Configuration) (resolve : String → IO NixSelection)
-    (worker : WorkerInstance) : IO (ManagedExecution UInt64 UInt64 String Store.Realization.Bundle) := do
-  let .remoteNamed .. := config.launches
-    | throw (IO.userError "instance-bound execution requires its remote admission route")
-  openExecutionFor config resolve true (some worker)
 
 end Hydra.Agent.NixExecutionBoundary

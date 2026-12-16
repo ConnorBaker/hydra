@@ -1,5 +1,5 @@
 import HydraWorkerRpc.Grpc
-import HydraNixExecution.NixExecutionBoundary
+import HydraNixExecutionRecovery.Boundary
 
 open Lean (Json toJson)
 open Hydra.Agent.Grpc Hydra.Completion

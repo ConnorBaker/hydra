@@ -1,5 +1,6 @@
 import HydraElasticityPostgres.Managed
-import HydraNixExecution.NixExecutionBoundary
+import HydraNixExecution.NixExecutionBoundary.Admitted
+import HydraNixExecutionRecovery.Boundary
 import HydraSql.Batch
 import HydraWorkerRpc.NamedAuthority.ManagedAdmission
 
@@ -73,8 +74,15 @@ private def grant (pool : Managed.Pool) (key : Key) : IO DispatchHandle := do
   return ⟨key, ⟨1, 19, 0, descriptor⟩⟩
 
 private def capture (config : Configuration) (pin : LedgerLineage) (actor : WorkerInstance)
-    (handle : DispatchHandle) (destination : System.FilePath) : IO String := do
-  let adapter ← openAdmittedExecution config (fun _ => pure (source config.nix)) actor
+    (handle : DispatchHandle) (destination : System.FilePath) (slim := false) : IO String := do
+  let resolve := fun (_ : String) => pure (source config.nix)
+  let adapter ← if slim then do
+    let .remoteNamed history scope claimant host port timeoutMs := config.launches
+      | throw (IO.userError "expected named admission route")
+    Admitted.openExecution
+      ⟨config.directory, config.nix, config.systemdRun, config.worker,
+        .remoteNamed history scope claimant host port timeoutMs⟩ resolve actor
+  else openAdmittedExecution config resolve actor
   adapter.pinLedger (some pin)
   let .error cut ← (adapter.execute (adapter.identity handle) handle).toBaseIO
     | throw (IO.userError "the capture manager unexpectedly produced a successful result")
@@ -112,9 +120,11 @@ private def exercise (tx : Transaction) (worker manager nix directory : System.F
     let .acquired ← admission.claimAt route actor first firstId
       | throw (IO.userError "missing first fresh comparison")
     let old ← capture settings pin replacement first handoffs
-    reject (executeAdmitted old fun _ _ _ => admission) "a crossed startup instance reached entry"
+    reject (Admitted.execute old fun _ _ _ => admission) "a crossed startup instance reached entry"
     require (!(← entered.pathExists)) "crossed startup instance spawned the command"
     let firstHandoff ← capture settings pin actor first handoffs
+    require ((← capture settings pin actor first handoffs true) == firstHandoff)
+      "the slim opener changed the original protected handoff bytes"
     reject (executeWithReader firstHandoff fun _ _ _ _ _ _ _ => pure (some ⟨firstId, none⟩))
       "legacy entry accepted the instance-bound envelope"
     let readObserved ← IO.mkRef false
@@ -127,7 +137,7 @@ private def exercise (tx : Transaction) (worker manager nix directory : System.F
         IO.wait resume.result!
         return observed}
     let delayed ← IO.asTask (prio := .dedicated) <|
-      executeAdmitted firstHandoff fun _ _ _ => gated
+      Admitted.execute firstHandoff fun _ _ _ => gated
     try
       await readObserved.get "the first executor did not reach the launchable read"
       let .claimed ← pool.journal.retire first.key first.dispatch

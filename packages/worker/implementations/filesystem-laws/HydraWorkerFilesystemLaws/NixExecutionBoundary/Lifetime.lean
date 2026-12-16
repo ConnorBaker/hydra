@@ -5,7 +5,8 @@ public import HydraWorkerLaws.RemoteExecution.Launch
 import all HydraWorkerFilesystemLaws.NixExecutionBoundary.Service
 import all HydraWorkerFilesystemLaws.NixExecutionBoundary.Retirement
 import all HydraWorkerFilesystem.ExecutionBoundary
-import all HydraNixExecution.NixExecutionBoundary
+import all HydraNixExecutionRecovery.Boundary
+import all HydraNixExecution.NixExecutionBoundary.Core
 import HydraFoundation.EST
 import all Init.System.ST
 import all Init.System.IO
@@ -36,7 +37,7 @@ after entry cannot produce this disposition. -/
 public theorem retry_before_entry {request : String} {s t : Token}
     {remote : RemoteReader} (ok : executeWithReader request remote s = .ok .retryPendingRoute t) :
     ∃ config dir grant, PendingRoute request config dir grant remote t := by
-  unfold executeWithReader at ok
+  unfold executeWithReader executeWith at ok
   obtain ⟨json, _, parsed, ok⟩ := Hydra.EST.bind_ok.mp ok
   split at ok
   case' isTrue =>
@@ -101,6 +102,7 @@ public theorem PendingRoute.routed {request config dir grant remote t}
   all_goals
     unfold LaunchLedger.observeWithReader at read
     dsimp only at read
+    try unfold observeNamed at read
     first
     | unfold LaunchLedger.observeClaim at read
       obtain ⟨_, _, _, read⟩ := Hydra.EST.bind_ok.mp read

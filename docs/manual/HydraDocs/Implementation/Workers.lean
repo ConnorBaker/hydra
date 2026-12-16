@@ -37,7 +37,8 @@ import HydraWorkerRpc.NamedAuthority.ManagedAdmission
 import HydraNixExecution.NamedAuthority
 import HydraWorker.NamedAuthority.Worker
 import HydraNixExecution.NativeResult
-import HydraNixExecution.NixExecutionBoundary
+import HydraNixExecution.NixExecutionBoundary.Admitted
+import HydraNixExecutionRecovery.Boundary
 import HydraManagedBuild.NixExecutionBoundary.Build
 import HydraNixExecution.NixExecutionBoundary.Result
 import HydraWorkerFilesystemLaws.NixExecutionBoundary.Retirement
@@ -1476,7 +1477,13 @@ A completed detached invocation yields its original worker instance, the remote 
 
 In the reverse order, start the instrumented command through the worker's detached entry. The replacement is refused while the command is active. Let the command return a failure and record the whole-action join, then replace the worker instance. Both charges remain held.
 
-The fixture uses a capture manager and an instrumented command. Local verification ran the worker entry through its generated wrapper with the pinned Lean interpreter. The worker listener still refuses instance-bound managed Nix. Its claim-to-handoff activation, evidence publication and deployment-scale containment remain open.
+The fixture uses a capture manager and an instrumented command. The claim-to-handoff activation of the dedicated warm worker is described in {bpref "managed-warm-worker-service"}[the worker service]. Deployment-scale containment still needs separate evidence.
+:::
+
+:::theorem "managed-warm-named-executor" (parent := "worker-control-implementation") (uses := "managed-warm-detached-entry, managed-nix-service-report") (lean := "Hydra.Agent.NixExecutionBoundary.Admitted.Ledger, Hydra.Agent.NixExecutionBoundary.Admitted.openExecution, Hydra.Agent.NixExecutionBoundary.Admitted.execute, Hydra.Agent.NixExecutionBoundary.Admitted.Input, Hydra.Agent.NixExecutionBoundary.Admitted.PayloadInput, Hydra.Agent.NixExecutionBoundary.Admitted.completed_entry")
+The standalone managed warm executor decodes only the instance-bound remote named handoff. It uses the original actor and occurrence to read the configured admission route. A completed invocation follows the same exclusive local decision and writes the protected join for that occurrence. The proof records the original envelope, the shared executor’s decoded route and dispatch, and the admission read for them. Identifying the two sets of decoded fields uses the Lean JSON round trip.
+
+`ManagedWarmEntry.lean` compares the full protected handoff produced by the two openers byte for byte. It exercises a delayed positive read, retirement before entry, and a running action that blocks replacement until it joins. The shared build helper executes the local build. The standalone executor and warm supervisor use the shared boundary modules without importing the local database recovery adapters.
 :::
 
 :::theorem "managed-nix-disposition" (parent := "worker-control-implementation") (uses := "managed-nix-claim-entry, routed-worker-pre-entry-retry") (lean := "Hydra.Agent.NixExecutionBoundary.PendingRoute, Hydra.Agent.NixExecutionBoundary.retry_before_entry, Hydra.Agent.NixExecutionBoundary.PendingRoute.routed, Hydra.Agent.NixExecutionBoundary.Entered, Hydra.Agent.NixExecutionBoundary.Entered.interrupted, Hydra.Agent.NixExecutionBoundary.JoinRecorded, Hydra.Agent.NixExecutionBoundary.Entered.returned")
@@ -1697,9 +1704,9 @@ Keep one protected execution boundary per claimant and authenticate a distinct i
 :::
 
 :::definition "managed-warm-worker-service" (parent := "warm-pool-implementation") (uses := "postgres-warm-supervisor, managed-warm-detached-entry, named-native-evidenced-result, worker-terminal-readback-projection, worker-route-check")
-On Linux, run `nix run .#hydra-managed-warm-worker-postgres -- CONFIG` under a trusted supervisor that sets `HYDRA_WORKER_INSTANCE` once for the process. Configure the fixed libpq service in `postgres`, the native `history`, `wireHistory`, `scope`, `pool`, `resourceLimits`, `claimants` and this listener's `claimant`. Set a numeric `host` and `port`, the original execution `directory` initialized by `hydra-realization-worker --init-managed-nix`, and `launchScopes` giving each local profile's `key` and supported `systems`. Stage derivations in that local store before submitting their dispatches.
+On Linux, run `nix run .#hydra-managed-warm-worker-postgres -- CONFIG` under a trusted supervisor that sets `HYDRA_WORKER_INSTANCE` once for the process. Configure the fixed libpq service in `postgres`, the native `history`, `wireHistory`, `scope`, `pool`, `resourceLimits`, `claimants` and this listener's `claimant`. Set a numeric `host` and `port`, the original execution `directory` initialized by `hydra-managed-warm-executor --init-managed-nix`, and `launchScopes` giving each local profile's `key` and supported `systems`. Stage derivations in that local store before submitting their dispatches.
 
-The service opens the existing managed pool and serves Control, RouteCheck and detached admission readback from the same indexed route. RouteCheck confirms the route even before the gate admits this instance. Fresh Start consumes the instance-bound claim in-process. The cohosted admission method returns `refused` for Claim and delegates readback to the same provider. The separate `hydra-managed-admission-postgres` executable exposes both admission operations. The existing packaged worker runs the detached executor and reads the same admission listener. The Control callback retains named completion evidence.
+The service opens the existing managed pool and serves Control, RouteCheck and detached admission readback from the same indexed route. RouteCheck confirms the route even before the gate admits this instance. Fresh Start consumes the instance-bound claim in-process. The cohosted admission method returns `refused` for Claim and delegates readback to the same provider. The separate `hydra-managed-admission-postgres` executable exposes both admission operations. The separately packaged `hydra-managed-warm-executor` enters the original local boundary and reads the same admission listener. The Control callback retains named completion evidence.
 
 Keep the execution directory and its lock file in the original protected filesystem. The process holds the lock while serving and reconciling. Stop the old supervisor before admitting its replacement to preserve physical ownership of the execution boundary. The local lock excludes a second supervisor sharing its file. Writer promotion and migration of execution state to another host remain open.
 

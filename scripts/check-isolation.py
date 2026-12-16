@@ -10,7 +10,7 @@ import tomllib
 
 
 # Consumers whose names differ from their executable. Linux embeds the managed
-# build helper in the worker's NixExecutionBoundary module.
+# build helper in the shared Nix execution boundary.
 local = {"hydra-local", "hydra", "default"}
 direct_site = {"hydra-local-direct"}
 web = local | {"hydra-local-web"}
@@ -25,10 +25,8 @@ users = {
     "hydra-lean-evaluator": local | {
         "hydra-evaluator-worker", "hydra-init-two-hosts", "hydra-init-evaluator-comparison",
     },
-    # The managed wrapper passes the regular worker to its detached executor.
-    "hydra-worker": local | headless | {
-        "hydra-realization-worker", "hydra-realization-worker-grpc-store", "hydra-managed-warm-worker-postgres",
-    },
+    "hydra-worker": local | headless | {"hydra-realization-worker", "hydra-realization-worker-grpc-store"},
+    "hydra-managed-warm-executor": {"hydra-managed-warm-worker-postgres"},
     "hydra-headless-register": headless,
     "hydra-managed-build": {"hydra-cpu-arbitration", "cpu-arbitration-test"},
 }
@@ -279,6 +277,10 @@ def check_component_imports(graph, roots, libraries):
         "hydra-lib-evaluation-sqlite-laws": ("hydra-lib-evaluation-rpc", "hydra-lib-transport"),
         "hydra-lib-store-api": ("hydra-lib-store", "hydra-lib-nix"),
         "hydra-lib-store": ("hydra-lib-store-replica-sqlite", *sql),
+        "hydra-lib-nix-execution": (
+            "hydra-lib-nix-execution-recovery", "hydra-lib-worker-recovery-postgres",
+            "hydra-lib-worker-recovery-sqlite", *sql,
+        ),
         "hydra-lib-store-laws": ("hydra-lib-delivery", "hydra-lib-delivery-laws", "hydra-lib-nix-execution"),
         "hydra-lib-delivery": (
             "hydra-lib-store-laws", "hydra-lib-delivery-laws", "hydra-lib-delivery-protocol-laws", "hydra-lib-delivery-sqlite",
@@ -430,12 +432,21 @@ def check_component_imports(graph, roots, libraries):
         "hydra-scheduler-postgres": (
             "hydra-lib-queue-sqlite", "hydra-lib-registry-sqlite", "hydra-lib-worker-server",
         ),
-        # Check the executable independently of its packaged detached worker.
-        "hydra-managed-warm-worker-postgres": ("HydraStore.DerivationFootprint",),
         "HydraNixExecution.LaunchScope.Preparation": ("HydraStore.DerivationFootprint",),
         "hydra-managed-admission-postgres": (
             "hydra-lib-worker-recovery-sqlite", "hydra-lib-worker-server",
             "hydra-lib-queue-postgres", "hydra-lib-queue-sqlite", "hydra-lib-nix-execution",
+        ),
+        "hydra-managed-warm-executor": (
+            "hydra-lib-nix-execution-recovery", "hydra-lib-worker-recovery-postgres",
+            "hydra-lib-worker-recovery-sqlite", "hydra-lib-worker-server",
+            "HydraStore.DerivationFootprint", *sql,
+        ),
+        "hydra-managed-warm-worker-postgres": (
+            "hydra-lib-nix-execution-recovery", "hydra-lib-completion-sqlite",
+            "hydra-lib-sql-sqlite", "hydra-lib-worker-recovery-sqlite",
+            "hydra-lib-queue-sqlite", "hydra-lib-registry-sqlite",
+            "HydraStore.DerivationFootprint",
         ),
         "hydra-trigger-registry": (
             *completion_sql, "hydra-lib-registry-realization-api",
@@ -818,8 +829,10 @@ def check(base):
     programs = {name for name, path in roots.items() if path.startswith("services/")}
     verifiers = {name for name, path in roots.items() if path.startswith("nixos-tests/")}
     cases = {name: (path, {name}) for name, path in roots.items()}
-    # Both executables compile the boundary with the packaged helper path.
-    cases["hydra-managed-build"][1].update({"hydra-worker", "hydra-managed-warm-worker-postgres"})
+    # Each executable uses the absolute packaged build helper.
+    cases["hydra-managed-build"][1].update({
+        "hydra-worker", "hydra-managed-warm-executor", "hydra-managed-warm-worker-postgres",
+    })
     forecast = "hydra-phase-forecast"
     direct = "hydra-direct-gateway"
     # An existing import with one reader must not become a shared external
@@ -850,12 +863,10 @@ def check(base):
                         {"hydra-web-gateway", "hydra-worker"}),
         "observation-writer": (module_path(graph, "HydraWorkerServer.NamedObservationSQLite"),
                                {"hydra-worker"}),
-        # The shared LaunchLedger reader still compiles the SQLite branch for
-        # the PostgreSQL supervisor, even though it selects only remoteNamed.
         "worker-recovery-sqlite": (
             module_path(graph, "HydraWorkerRecoverySQLite.Recovery.WarmSQLite"),
             {"hydra-check-managed-nix-evidence", "hydra-headless-register",
-             "hydra-scheduler", "hydra-web-gateway", "hydra-worker", "hydra-managed-warm-worker-postgres"},
+             "hydra-scheduler", "hydra-web-gateway", "hydra-worker"},
         ),
         "registry-sqlite": (
             module_path(graph, "HydraRegistrySQLite.JobsetRunRegistry"),

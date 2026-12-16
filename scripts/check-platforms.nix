@@ -77,6 +77,14 @@ let
           && !(contains "HYDRA_SCHEDULER_SQLITE=" p.${name}.text)
         );
       helper = programs.hydra-worker.libraries.hydra-lib-nix-execution.postPatch;
+      namedExecution =
+        program:
+        let
+          libraries = builtins.attrNames program.libraries;
+        in
+        !(lib.any (
+          name: lib.hasSuffix "-sqlite" name || name == "hydra-lib-nix-execution-recovery"
+        ) libraries);
     in
     assert require "target system" (
       pkgs.stdenv.hostPlatform.system == system
@@ -98,6 +106,18 @@ let
         contains (lib.getExe programs.hydra-managed-build) helper
       else
         !(contains "packagedBuildHelper" helper)
+    );
+    assert require "managed warm executor" (
+      (p ? hydra-managed-warm-executor) == linux
+      && (programs ? hydra-managed-warm-executor) == linux
+      && (
+        !linux
+        || (
+          namedExecution programs.hydra-managed-warm-executor
+          && namedExecution programs.hydra-managed-warm-worker-postgres
+          && contains (lib.getExe p.hydra-managed-warm-executor) p.hydra-managed-warm-worker-postgres.text
+        )
+      )
     );
     assert webOnly "hydra-local-direct" directWeb programs.hydra-direct-gateway;
     assert webOnly "hydra-local-web" p.hydra-web programs.hydra-web-gateway;

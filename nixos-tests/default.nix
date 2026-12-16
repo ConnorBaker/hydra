@@ -21,6 +21,7 @@
   evaluatorWorkerFor,
   realizationWorkerFor,
   managedWarmWorkerPostgresFor,
+  managedWarmExecutorFor,
   realizationWorkerImageFor,
   grpcStoreRealizationWorkerFor,
   triggerRegistryFor,
@@ -488,7 +489,7 @@ in
       inherit system nixpkgs;
       leanRuntime = leanRuntimeFor system;
       managedWorker = managedWarmWorkerPostgresFor system;
-      detachedWorker = realizationWorkerFor system;
+      detachedWorker = managedWarmExecutorFor system;
     }
   );
 
@@ -498,7 +499,7 @@ in
       inherit system nixpkgs;
       leanRuntime = leanRuntimeFor system;
       managedWorker = managedWarmWorkerPostgresFor system;
-      detachedWorker = realizationWorkerFor system;
+      detachedWorker = managedWarmExecutorFor system;
     }
   );
 

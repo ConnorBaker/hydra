@@ -1,0 +1,26 @@
+defaultTargets = [ "hydra-managed-warm-executor" ]
+name           = "hydra-managed-warm-executor"
+
+[leanOptions]
+warningAsError = true
+
+[[require]]
+name = "hydra-lib-managed-build"
+path = "../../packages/nix/implementations/managed-build"
+
+[[require]]
+name = "hydra-lib-nix-execution"
+path = "../../packages/nix/implementations/execution"
+
+[[require]]
+name = "hydra-lib-worker-filesystem"
+path = "../../packages/worker/implementations/filesystem"
+
+[[require]]
+name = "hydra-lib-worker-rpc"
+path = "../../packages/worker/implementations/grpc"
+
+[[lean_exe]]
+moreLinkArgs = [ "-lssl", "-lcrypto", "-lleanshared", "-lLake_shared" ]
+name         = "hydra-managed-warm-executor"
+root         = "HydraManagedWarmExecutorMain"

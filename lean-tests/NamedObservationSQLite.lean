@@ -1,6 +1,6 @@
 import HydraWorker.WorkerDispatch
 import HydraWorkerServer.Grpc
-import HydraNixExecution.NixExecutionBoundary
+import HydraNixExecutionRecovery.Boundary
 import HydraWorkerServer.NamedObservationSQLite
 import HydraWorkerRecoverySQLite.ReservationScope
 import HydraCompletionSQLite.ResourceReserved

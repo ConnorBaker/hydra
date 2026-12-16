@@ -6,7 +6,7 @@
 }:
 
 let
-  boundary = "HydraNixExecution/NixExecutionBoundary.lean";
+  boundary = "HydraNixExecution/NixExecutionBoundary/Core.lean";
 in
 mkLeanLibrary {
   src = ./.;
