@@ -6,6 +6,7 @@
   headless ? false,
   managedRoute ? false,
   retained ? false,
+  journalLoss ? false,
   system ? "x86_64-linux",
 }:
 let
@@ -16,9 +17,10 @@ let
     iets = hydra.inputs.iets.packages.${system}.default;
   };
 in
-if retained then
+if retained || journalLoss then
+  assert !(retained && journalLoss);
   assert !headless && !managedRoute && !redundantBrowser && !replaceExecution && roleLoss == null;
-  import ../../../nixos-tests/routed-retained.nix common
+  import ../../../nixos-tests/routed-retained.nix (common // { inherit journalLoss; })
 else
   import ../../../nixos-tests/postgres-native-worker-gateway.nix (
     common
