@@ -1390,6 +1390,20 @@ Release requires a committed or replayed cancellation for the same claimant and 
 This is an explicit cancellation adapter. Its release proof covers calls through that adapter under authenticated roles and preserved histories. Low-level ledger access and the common terminal settlement path have their own authorization requirements. The installed evaluator routes still need the same physical-boundary and writer protection before rollout.
 :::
 
+:::definition "postgres-evaluator-retry-command" (parent := "evaluation-admission-implementation") (uses := "postgres-evaluation-turnover, postgres-evaluation-turnover-successor, postgres-evaluation-successor-retirement, managed-evaluator-join-archive") (lean := "Hydra.Controller.NamedEvaluationConsumer.Postgres.Retry.dedicated, Hydra.Controller.NamedEvaluationConsumer.Postgres.Retry.run, Hydra.Controller.NamedEvaluationConsumer.Postgres.Retry.recorded, Hydra.Controller.NamedEvaluationConsumer.Postgres.Retry.Successor.visit, Hydra.Controller.NamedEvaluationConsumer.Postgres.Retry.Successor.Retirement.cancel")
+The evaluator reconciler offers three explicit operator commands. Run them with `nix run .#hydra-evaluation-reconciler-postgres --` followed by one option, a deployment file and a request file.
+
+- `--retry-evaluation` checks the failed predecessor and transfers its charge. An exact retry reports the retained pair.
+- `--visit-retry-successor` advances the selected live successor. A completed visit can leave evaluation pending.
+- `--cancel-retry-successor` confirms an unused fence or joined producer, cancels the exact assignment and attempts release.
+
+The deployment file pins the registry, ordinary ledger, scope, protected evaluator and local join directory. The request names its action, exact original grant, successor identities and expected joined failure. Fresh joined evidence requires the archive from that evaluator’s capture directory. Historical turnover reads the retained pair and checks the same failure across restarts. Unused cancellation uses the protected journal fence.
+
+Provision the dedicated ledger and enrollment before issuing a command. A legacy held observer disqualifies the ledger. This deployment relies on exclusive trusted writer roles and a cohosted archive reader. The scheduled transfer and roster commands retain their existing deployment configuration and entry points.
+
+The CLI fixture drives a real protected gRPC evaluator and managed capture under a controlled manager. A changed pin, missing archive or legacy held observer refuses before transfer. Offline replay recovers the saved pair. It also exercises both cancellation cases. An unused fence prevents Start, and a started successor retains its charge until the exact joined archive is restored.
+:::
+
 :::theorem "managed-evaluator-execution-boundary" (parent := "evaluation-admission-implementation") (uses := "managed-evaluator-completion-receipt, managed-evaluator-retirement, managed-replacement-settlement, worker-replacement-settlement") (tags := "open-obligation")
 *Open obligation.* Establish continuity of the reservation, protected journal and manager through failure and replacement. Relate each actual grant and handoff to one launch permission, including unused permissions and concurrent Starts. Preserve the winning retirement or the whole-boundary completion evidence and bind it to the exact journal terminal. Verify that settlement removes only the original charge and that overlapping attempts retain both charges within capacity.
 :::

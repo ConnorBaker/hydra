@@ -537,6 +537,12 @@ pkgs.runCommand "hydra-lean-laws" { passthru = { inherit tests; }; } ''
       "$pg_bin/psql" evaluation_retry_atomic evaluation_retry_spare
     PGDATABASE=evaluation_retry check_lean --run ${./PostgresEvaluationTurnover.lean} seed \
       "$pg_bin/psql" evaluation_retry_source ${pkgs.sqlite.bin}/bin/sqlite3 "$TMPDIR/evaluation-retry"
+    "$pg_bin/createdb" evaluation_retry_cli
+    "$pg_bin/createdb" evaluation_retry_cli_source
+    PGDATABASE=evaluation_retry_cli PATH=${pkgs.gzip}/bin check_lean --run ${./PostgresEvaluationTurnover.lean} cli \
+      "$pg_bin/psql" evaluation_retry_cli_source ${pkgs.sqlite.bin}/bin/sqlite3 "$TMPDIR/evaluation-retry-cli" \
+      ${leanLibrary}/bin/hydra-evaluation-reconciler-postgres ${leanLibrary}/bin/hydra-lean-evaluator \
+      ${pkgs.bash}/bin/bash ${pkgs.coreutils}/bin/chmod
     "$pg_bin/createdb" warm_ledger
     "$pg_bin/createdb" warm_ledger_peer
     PGDATABASE=warm_ledger check_lean --run ${./WarmLedgerPostgres.lean} seed "$pg_bin/psql" "$TMPDIR/warm-ledger-history" warm_ledger_peer

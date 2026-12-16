@@ -20,6 +20,19 @@ local notation "Tx" => Hydra.Sql.Postgres.Transaction
 local notation "Config" => PostgresAdmission.Identity.Config
 local notation "Token" => ST.Internal.Void IO.RealWorld
 
+/-- Use only a provisioned turnover ledger without a legacy held
+observer. The dedicated database role must exclude DDL by ordinary writers.
+This guard provisions nothing and applies to each scoped retry transaction. -/
+public def dedicated (writer : Tx) : Tx := fun sql readOnly =>
+  writer s!"
+    DO $retry_scope$ BEGIN
+      IF to_regclass('hydra_resource_reserved.turnover_receipts') IS NULL
+          OR to_regclass('hydra_resource_reserved.held_cursor') IS NOT NULL THEN
+        RAISE EXCEPTION 'expected a dedicated evaluator retry history';
+      END IF;
+    END $retry_scope$;
+    {sql}" readOnly
+
 -- Include historical successful grants and unobserved caller proposals.
 -- Hex keeps the comparison exact even for descriptor bytes PostgreSQL
 -- cannot project through its JSON operators.
