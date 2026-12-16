@@ -111,8 +111,8 @@ private def control (c : Config) (args : Array String) : IO String :=
 
 -- Only the supervised process is observed here. Neither routing nor execution
 -- boundary quiescence follows from these properties.
-private def current (c : Config) : IO (Option WorkerInstance) := do
-  let output ← control c #["show", "--all", "-p", "Id,LoadState,Restart,ActiveState,MainPID,InvocationID"]
+private def sample (c : Config) : IO (Option WorkerInstance × Nat × String) := do
+  let output ← control c #["show", "--all", "-p", "Id,LoadState,Restart,ActiveState,MainPID,InvocationID,ControlGroup"]
   let field (name : String) : IO String := do
     let key := name ++ "="
     let [line] := (output.splitOn "\n").filter (·.startsWith key)
@@ -122,13 +122,43 @@ private def current (c : Config) : IO (Option WorkerInstance) := do
       (← field "Restart") == "no" do throw (IO.userError "unexpected worker unit or restart policy")
   let some pid := (← field "MainPID").toNat? | throw (IO.userError "invalid worker PID")
   match ← field "ActiveState" with
-  | "inactive" => if pid == 0 then return none
+  | "inactive" => if pid == 0 then return (none, 0, "")
   | "active" =>
     let id ← field "InvocationID"
     if pid > 0 && id.length == 32 && id.toList.all (fun x => x.isDigit || ('a' ≤ x && x ≤ 'f')) &&
-        id.toList.any (· != '0') then return some (← IO.ofExcept (WorkerInstance.parse id))
+        id.toList.any (· != '0') then
+      return (some (← IO.ofExcept (WorkerInstance.parse id)), pid, ← field "ControlGroup")
   | _ => pure ()
   throw (IO.userError "unconfirmed worker occurrence")
+
+private def current (c : Config) : IO (Option WorkerInstance) :=
+  Prod.fst <$> sample c
+
+/-- Require one wildcard IPv4 listener owned by this exact MainPID in
+the unit's cgroup. Recheck both observations around the caller's probe.
+Assume exclusive custody of the listener and pinned routes. -/
+public def serving (c : Config) (actor : WorkerInstance) (ss : System.FilePath)
+    (port : Nat) (probe : IO Bool) : IO Bool := do
+  unless ss.isAbsolute && 0 < port && port < UInt16.size do
+    throw (IO.userError "invalid managed host listener configuration")
+  let observe : IO (Option (Nat × String)) := do
+    let (observed, pid, group) ← sample c
+    unless observed == some actor && group.startsWith "/" && group != "/" do
+      throw (IO.userError "unconfirmed managed worker unit")
+    let members ← IO.FS.readFile s!"/sys/fs/cgroup{group}/cgroup.procs"
+    unless (members.splitOn "\n").contains (toString pid) do
+      throw (IO.userError "managed worker outside the observed control group")
+    let raw ← IO.Process.run {
+      cmd := ss.toString
+      args := #["-H", "-4", "-lntp", s!"sport = :{port}"]}
+    let [row] := raw.trimAscii.toString.splitOn "\n" | return none
+    let fields := (row.splitOn " ").filter (!·.isEmpty)
+    let [_, owner] := row.splitOn "pid=" | return none
+    unless fields[3]? == some s!"0.0.0.0:{port}" && owner.startsWith s!"{pid}," do return none
+    return some (pid, group)
+  let some before ← observe | return false
+  if !(← probe) then return false
+  return (← observe) == some before
 
 private def confirm (c : Config) (v : Version) : IO Unit := do
   unless (← current c) == v.actor do throw (IO.userError "worker occurrence changed")
@@ -166,6 +196,38 @@ private def owned (c : Config) (owner : Nat) (claimant : UInt64) : IO (Version �
     throw (IO.userError "stale worker owner or wrong claimant")
   return (v, prior)
 
+private def applyLocked (c : Config) (v : Version) (prior : Option Request) (r : Request)
+    (authorize : Request → IO Unit) : IO Unit := do
+  let desired := r.desired
+  let some pending := beginWrite (.stable v prior) r
+    | throw (IO.userError "stale worker version")
+  authorize r
+  confirm c v
+  save c pending
+  if desired != v.actor.isSome then
+    discard <| control c #[if desired then "start" else "stop"]
+  let some next := acknowledge r (← current c)
+    | throw (IO.userError "unconfirmed worker transition")
+  save c next
+
+/-- Consume one observation and hold the actuator lock across handoff,
+the caller's whole decision and any manager effect. The decision must
+check authority for this precise occurrence. Pending records cannot even
+enter the callback. A no-effect turn still fences the previous owner. -/
+public def turn (c : Config) (expected : String)
+    (decide : Version → IO (Option Bool × α)) : IO α := withLock c do
+  let (v, prior) ← readStable c
+  let some (.stable next none) := replace (.stable v prior) (← decode expected)
+    | throw (IO.userError "superseded worker turn")
+  confirm c v
+  save c (.stable next none)
+  let (effect, result) ← decide next
+  if let some desired := effect then
+    applyLocked c next none ⟨next, desired⟩ (fun _ => pure ())
+  else
+    confirm c next
+  return result
+
 /-- The caller authenticates readiness for the observed lifetime and
 authorizes each effect under the same lock. An acknowledgment is recorded
 only after synchronous completion and a second observation. -/
@@ -181,15 +243,6 @@ public def provider (c : Config) (owner : Nat) (ready : WorkerInstance → IO Bo
   set claimant expected desired := withLock c do
     let (v, prior) ← owned c owner claimant
     let r := Request.mk (← decode expected) desired
-    let some pending := beginWrite (.stable v prior) r
-      | throw (IO.userError "stale worker version")
-    authorize r
-    confirm c v
-    save c pending
-    if desired != v.actor.isSome then
-      discard <| control c #[if desired then "start" else "stop"]
-    let some next := acknowledge r (← current c)
-      | throw (IO.userError "unconfirmed worker transition")
-    save c next
+    applyLocked c v prior r authorize
 
 end Hydra.Controller.WarmPool.Systemd

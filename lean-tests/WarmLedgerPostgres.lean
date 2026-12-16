@@ -1,3 +1,4 @@
+import HydraDirectoryPostgres.ExecutorDirectory
 import HydraSql.Batch
 import HydraElasticityPostgres.Managed
 import HydraElasticityPostgres.Managed.Intake
@@ -255,7 +256,17 @@ def managedIntake (tx : Transaction) : IO Unit := do
   let pause ← IO.mkRef false
   let lose ← IO.mkRef false
   let writer : Transaction := fun sql ro => do
-    let answer ← pauseWriter tx pause sql ro
+    -- An already submitted directory withdrawal is delayed in the
+    -- backend, before it reaches even the enclosing epoch comparison.
+    let delay := if sql.contains "worker = NULL, host = NULL" then "
+      SET LOCAL statement_timeout = '15s';
+      DO $$ BEGIN
+        PERFORM pg_advisory_xact_lock(19573);
+        WHILE NOT (SELECT is_called FROM public.resume_withdrawal) LOOP
+          PERFORM pg_sleep(0.01);
+        END LOOP;
+      END $$;" else ""
+    let answer ← pauseWriter tx pause (delay ++ sql) ro
     if ← lose.get then throw (IO.userError "lost committed intake reply")
     return answer
   let owner ← Managed.Intake.acquire writer c
@@ -315,7 +326,28 @@ def managedIntake (tx : Transaction) : IO Unit := do
     (← raw.store.held) == #[(key, 0)]) "waiting grant changed the original charge"
   check (← publish 5 (some actor)) "failed to reactivate"
   let (delayed, _) ← Managed.Intake.attach tx c 19
-  let successor ← Managed.Intake.acquire tx c
+  let id : Hydra.Controller.ExecutorDirectory.Identity := ⟨"hydra_resource_reserved", c.wireHistory, c.scope⟩
+  let role := Hydra.Controller.ExecutorDirectory.Role.realization 19
+  Hydra.Controller.ExecutorDirectory.Postgres.provision tx id
+  let prior ← Hydra.Controller.ExecutorDirectory.Postgres.openWith owner.ordered id
+  check (← prior.update id role 0 (.register actor ⟨"127.0.0.1", 20070⟩)) "missing host route"
+  discard <| tx "CREATE SEQUENCE public.resume_withdrawal" false
+  let old ← IO.asTask (prio := .dedicated) (prior.update id role 1 .withdraw)
+  let successor ← try
+    discard <| tx (waitFor "locktype = 'advisory' AND objid = 19573 AND granted
+      AND database = (SELECT oid FROM pg_database WHERE datname = current_database())") true
+    let next ← Managed.Intake.acquire tx c
+    let active ← Hydra.Controller.ExecutorDirectory.Postgres.openWith next.ordered id
+    check ((← active.read).revision role == 1) "handoff advanced the directory"
+    pure next
+  finally
+    discard <| tx "SELECT nextval('public.resume_withdrawal')" false
+  let .error stale ← IO.wait old | throw (IO.userError "prior epoch withdrew the unchanged route")
+  check (stale.toString.contains "missing, changed or superseded warm fleet") stale.toString
+  let active ← Hydra.Controller.ExecutorDirectory.Postgres.openWith successor.ordered id
+  let freshRoute ← active.read
+  check (freshRoute.revision role == 1 && (freshRoute.lookup role).any fun e =>
+    !e.draining && e.worker == actor && e.route == ⟨"127.0.0.1", 20070⟩) "lost original route on handoff"
   reject (publish 6 none) "superseded owner suspended the current worker"
   refused (delayed.grant second 1 request)
   check ((← successor.read 19) == ⟨6, some actor⟩) "lost intake policy across owner handoff"

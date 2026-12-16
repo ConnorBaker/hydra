@@ -85,6 +85,9 @@ public structure Policy where
 public structure Owner where
   /-- The original launch and charge controls for this epoch. -/
   ledger : Ledger
+  /-- Order a trusted companion adapter on the same protected writer.
+  Acquire the pool lock and check this epoch before the adapter's statements. -/
+  ordered : Transaction
   /-- Read one claimant's intake policy independently of the launch gate. -/
   read : UInt64 → IO Policy
   /-- Compare the revision and suspend or authorize the exact admitted worker. -/
@@ -105,6 +108,7 @@ public def acquire (tx : Transaction) (c : Config) : IO Owner := do
     tx (guardFleet b (some epoch) ++ sql) false
   return {
     ledger
+    ordered := fun sql _ => tx (guardFleet b (some epoch) ++ sql) false
     read := fun who => do
       let answer ← run who s!"
         SELECT revision::text || ':' || {instanceBytes}

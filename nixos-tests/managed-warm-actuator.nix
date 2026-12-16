@@ -4,19 +4,23 @@
   leanRuntime,
   managedWorker,
   detachedWorker,
+  lifecycle ? false,
 }:
 
 let
   pkgs = nixpkgs.legacyPackages.${system};
   inherit (pkgs) lib;
-  host = import ./managed-warm-worker/host.nix {
-    inherit
-      pkgs
-      leanRuntime
-      managedWorker
-      detachedWorker
-      ;
-  };
+  host = import ./managed-warm-worker/host.nix (
+    {
+      inherit
+        pkgs
+        leanRuntime
+        managedWorker
+        detachedWorker
+        ;
+    }
+    // lib.optionalAttrs lifecycle { releaseTimeout = 180; }
+  );
   interpreter = lib.getExe (
     leanRuntime.interpreterFor [
       "lean-tests/ManagedWarmActuator.lean"
@@ -53,18 +57,49 @@ let
     claimant = "19";
     systemctl = manager;
   };
-  settings = {
-    inherit
-      client
-      install
-      state
-      config
-      ;
-    inherit (host) prepareUnit;
-  };
+  probe = pkgs.writeShellScript "managed-host-probe" ''
+    set -eu
+    if test -f "${state}/wrong-pid"; then
+      echo 'LISTEN 0 128 0.0.0.0:${toString config.port} 0.0.0.0:* users:(("other",pid=0,fd=3))'
+      exit 0
+    fi
+    if test -f "${state}/pause-probe"; then
+      echo probing > "${state}/probing"
+      for ((n=0; n<600; ++n)); do
+        test -e "${state}/pause-probe" || exit 1
+        ${pkgs.coreutils}/bin/sleep 0.1
+      done
+      exit 1
+    fi
+    exec ${pkgs.iproute2}/bin/ss "$@"
+  '';
+  scheduler = pkgs.callPackage leanRuntime.programs.hydra-scheduler-postgres.wrap { };
+  settings =
+    if lifecycle then
+      {
+        inherit (host) driver job prepareUnit;
+        inherit state;
+        scheduler = lib.getExe scheduler;
+        stock = host.settings // {
+          connectHost = "127.0.0.1";
+          ss = probe;
+          actuator = config;
+        };
+        instantiate = "${pkgs.nix}/bin/nix-instantiate";
+      }
+    else
+      {
+        inherit
+          client
+          install
+          state
+          config
+          ;
+        inherit (host) prepareUnit;
+      };
 in
 (import (nixpkgs + "/nixos/lib/testing-python.nix") { inherit system; }).simpleTest {
-  name = "hydra-managed-warm-actuator";
+  name = if lifecycle then "hydra-managed-warm-lifecycle" else "hydra-managed-warm-actuator";
   nodes.machine = {
     imports = [ host.node ];
     systemd.services.actuator-sentinel.serviceConfig = {
@@ -75,5 +110,5 @@ in
   testScript = ''
     settings = ${builtins.toJSON settings}
   ''
-  + builtins.readFile ./managed-warm-actuator.py;
+  + builtins.readFile (if lifecycle then ./managed-warm-lifecycle.py else ./managed-warm-actuator.py);
 }

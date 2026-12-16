@@ -5,6 +5,8 @@ import HydraCompletionPostgres.Evidence
 import HydraCompletionPostgres.ResourceReserved
 import HydraDirectoryNamed.ExecutorDirectory
 import HydraDirectoryPostgres.ExecutorDirectory
+import HydraElasticity.WarmPool
+import HydraElasticitySystemd.WarmPool
 import HydraElasticityPostgres.Managed
 import HydraElasticityPostgres.Managed.Intake
 import HydraNixExecution.LaunchScope
@@ -245,6 +247,109 @@ private def runWarm (c : WarmConfig) (psql nixStore : System.FilePath)
     unless ← port.check row.call do
       throw (IO.userError "unconfirmed managed warm placement or route")} c.realizationBatch
 
+-- One fixed unit owns the entire one-claimant fleet and its directory.
+-- Keep operator intent separate from the immutable installation. Change
+-- the protected intent file only while every reconciler is fenced.
+private structure HostConfig extends WarmConfig where
+  actuator : WarmPool.Systemd.Config
+  ss : System.FilePath
+  deriving FromJson
+
+private def HostConfig.read (path : System.FilePath) : IO HostConfig := do
+  let c : HostConfig ← IO.ofExcept ((Json.parse (← IO.FS.readFile path)).bind fromJson?)
+  c.validate
+  unless c.claimants == #[c.route.claimant] && c.actuator.claimant == c.route.claimant &&
+      !c.actuator.installation.isEmpty && c.ss.isAbsolute &&
+      0 < c.realizationBatch && c.realizationBatch ≤ 1024 do
+    throw (IO.userError "expected one fixed managed host and claimant")
+  let identity := (Lean.toJson [c.actuator.installation, c.history, c.wireHistory,
+    c.scope, c.pool, c.route.host, toString c.route.port, c.profile]).compress
+  return {c with actuator.installation := identity}
+
+private def HostConfig.desired (c : HostConfig) : IO Bool := do
+  let path := System.FilePath.mk (c.actuator.journal.toString ++ ".desired")
+  unless (← path.symlinkMetadata).type == .file do throw (IO.userError "expected protected host intent")
+  match (← IO.FS.readFile path).trimAscii.toString with
+  | "running" => return true
+  | "stopped" => return false
+  | _ => throw (IO.userError "expected running or stopped")
+
+-- Each invocation consumes the preceding host observation. Do not put
+-- directory reads or writer enrollment before the protected comparison.
+private def hostTurn (c : HostConfig) (psql nixStore : System.FilePath) (expected : String) :
+    IO String :=
+  WarmPool.Systemd.turn c.actuator expected fun observed => do
+    let desired ← c.desired
+    let r := c.route
+    let who := r.claimant
+    let fleet : WarmPool.Postgres.Config :=
+      ⟨c.history, c.wireHistory, c.pool, c.resourceLimits, c.scope, c.claimants⟩
+    let tx := (c.postgres.connection psql).transaction
+    let owner ← WarmPool.Postgres.Managed.Intake.acquire tx fleet
+    let id : ExecutorDirectory.Identity := ⟨"hydra_resource_reserved", c.wireHistory, c.scope⟩
+    let role := ExecutorDirectory.Role.realization who
+    let address : ExecutorDirectory.Address := ⟨r.host, r.port⟩
+    let directory ← ExecutorDirectory.Postgres.openWith owner.ordered id
+    let snapshot ← directory.read
+    let entry := snapshot.lookup role
+    let revision := snapshot.revision role
+    let update := fun rev change => do
+      unless ← directory.update id role rev change do
+        throw (IO.userError "managed host directory comparison failed")
+    let policy ← owner.read who
+    if !desired && policy.actor.isSome then
+      unless ← owner.publish who policy.revision none do
+        throw (IO.userError "managed host suspension failed")
+    -- Suspension takes the grant lock. Reread demand after that cut.
+    let intake ← owner.read who
+    let demand ← owner.ledger.observe who
+    let actor := observed.actor
+    if let some e := entry then
+      unless actor == some e.worker && e.route == address do
+        throw (IO.userError "unexpected managed host registration")
+    if demand.openForLaunch then
+      unless demand.admitted == actor && entry.any (!·.draining) do
+        throw (IO.userError "managed host gate and directory disagree")
+    if intake.actor.isSome && (!desired || intake.actor != demand.admitted) then
+      throw (IO.userError "unexpected managed host intake policy")
+    let some live := actor | do
+      if demand.charged || demand.openForLaunch || entry.isSome then
+        throw (IO.userError "missing managed host with retained responsibility")
+      return if desired then (some true, "pending") else (none, "stopped")
+    let ready := WarmPool.Systemd.serving c.actuator live c.ss r.port do
+      let check := fun host => Hydra.Agent.Grpc.RouteCheck.client
+        ⟨host, r.port.toUInt16, r.timeoutMs.getD 5000⟩ (fleet.route who)
+      if !(← check "127.0.0.1") then return false
+      if r.host == "127.0.0.1" then return true
+      check r.host
+    unless ← ready do return (none, "pending")
+    if demand.charged then
+      unless demand.openForLaunch do throw (IO.userError "closed gate with managed holds")
+      -- Visits can complete or start an already held assignment. Never
+      -- issue new proposals in this turn. Reinspect on the next pass.
+      runWarm c.toWarmConfig psql nixStore none
+      return (none, "pending")
+    if desired then
+      if entry.isNone || entry.any (·.draining) then update revision (.register live address)
+      unless demand.openForLaunch do owner.ledger.reopen who live
+      let latest ← owner.read who
+      if latest.actor.isNone then
+        unless ← ready do return (none, "pending")
+        unless ← owner.publish who latest.revision (some live) do
+          throw (IO.userError "managed host admission comparison failed")
+      return (none, "running")
+    -- The managed settlement trigger permits release only for the exact
+    -- retired-unused assignment or retired claim with quiet evidence.
+    unless ← owner.ledger.closeIdle who demand.generation do return (none, "pending")
+    if let some e := entry then
+      unless e.draining do update revision .drain
+      update (if e.draining then revision else revision + 1) .withdraw
+    let final ← owner.ledger.observe who
+    unless final == ⟨false, none, demand.generation⟩ && (← owner.read who).actor.isNone &&
+        ((← directory.read).lookup role).isNone && (← ready) do
+      throw (IO.userError "managed host removal unconfirmed")
+    return (some false, "stopped")
+
 -- One serial driver per independently supervised history. Reopen on
 -- every pass. Neither a slow pass nor its failures enqueue timer ticks.
 open Std.Async in
@@ -276,10 +381,20 @@ private def pollWarm (c : WarmConfig) (config : AdmissionConfig) (psql nixStore 
     interrupt.stop
 
 private def usage :=
-  "usage: hydra-scheduler-postgres (reconcile | execute-realizations | visit-managed-warm) CONFIG --once | schedule-managed-warm CONFIG [--once]"
+  "usage: hydra-scheduler-postgres (reconcile | execute-realizations | visit-managed-warm) CONFIG --once | schedule-managed-warm CONFIG [--once] | " ++
+  "(install-managed-host | inspect-managed-host) CONFIG | reconcile-managed-host CONFIG VERSION --once"
 
 def main : List String → IO UInt32
   | [_, _, _, "--help"] | [_, _, _, "-h"] => IO.println usage *> pure 0
+  | [_, _, _, "install-managed-host", file] => do
+    WarmPool.Systemd.install (← HostConfig.read file).actuator
+    return 0
+  | [_, _, _, "inspect-managed-host", file] => do
+    IO.println (← WarmPool.Systemd.inspect (← HostConfig.read file).actuator)
+    return 0
+  | [psql, _, nixStore, "reconcile-managed-host", file, expected, "--once"] => do
+    IO.println (← hostTurn (← HostConfig.read file) psql nixStore expected)
+    return 0
   | [psql, _, _, "reconcile", file, "--once"] => do
     let json ← IO.ofExcept (Json.parse (← IO.FS.readFile file))
     reconcile (← ReconcileConfig.read json) psql

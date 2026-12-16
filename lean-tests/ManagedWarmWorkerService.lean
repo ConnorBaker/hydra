@@ -143,7 +143,8 @@ private structure HistoricalQuery where
 -- the subsequent Start is refused by a stale worker.
 open Hydra.Controller Hydra.Controller.DurableQueue PostgresAdmission.Identity in
 private def enroll (tx : Hydra.Sql.Postgres.Transaction) (pool : Managed.Pool)
-    (fleet : Controller.WarmPool.Postgres.Config) : IO (DispatchHandle × RegistrationOrigin × HistoricalQuery) := do
+    (fleet : Controller.WarmPool.Postgres.Config) (drv : String := derivation) (out : String := output) :
+    IO (DispatchHandle × RegistrationOrigin × HistoricalQuery) := do
   let some pin := pool.store.lineage | throw (IO.userError "missing managed ledger")
   let c : PostgresAdmission.Identity.Config := ⟨pin, ← freshOrigin, fleet.pool, fleet.limits, #[]⟩
   discard <| PostgresJobsetRunRegistry.openWith tx
@@ -155,7 +156,7 @@ private def enroll (tx : Hydra.Sql.Postgres.Transaction) (pool : Managed.Pool)
   HeldRound.Postgres.Cursor.provision tx pin fleet.pool fleet.limits
     #[NamedRealizationConsumer.Postgres.ManagedWarm.role 19] .managedWarm
   let work ← IO.ofExcept (LaunchDescriptor.encode
-    ⟨"fixture", derivation, "out", some output, some "/nix/store", some "local", some "local"⟩)
+    ⟨"fixture", drv, "out", some out, some "/nix/store", some "local", some "local"⟩)
   let demand : Array ResourceReservation.Charge := #[⟨"cpu", 1⟩]
   let evidence := (Json.mkObj [("placements", toJson #[Json.mkObj [
     ("id", "local"), ("worker", "worker"), ("claimant", "19"), ("operation", "3"),
@@ -754,7 +755,131 @@ private def stock (file : System.FilePath) : IO Unit := do
     "the cold completion visit added activity to the original managed units"
   IO.println "Stock Nix and systemd completed one managed warm occurrence and replayed it after replacement"
 
+-- The operator changes the durable goal only between invocations.
+-- The scheduler owns all post-installation directory, gate and unit writes.
+private def lifecycle (file scheduler : System.FilePath) : IO Unit := do
+  let json ← IO.ofExcept (Json.parse (← IO.FS.readFile file))
+  let c : StockConfig ← IO.ofExcept (Lean.fromJson? json)
+  let state := c.directory
+  let dir := state / "execution"
+  let boundary ← Boundary.reopen dir
+  let pg : Hydra.Sql.Postgres.ServiceTarget := ⟨"fixture", c.profile⟩
+  let tx := (pg.connection c.psql).transaction
+  let fleet ← Managed.Intake.provision tx ⟨"", String.ofList (List.replicate 64 'c'), "warm",
+    #[⟨"cpu", 2⟩], String.ofList (List.replicate 64 'a'), #[19]⟩
+  let pool ← Managed.reopen tx fleet 19
+  let id : Controller.ExecutorDirectory.Identity := ⟨"hydra_resource_reserved", fleet.wireHistory, fleet.scope⟩
+  Controller.ExecutorDirectory.Postgres.provision tx id
+  let directory ← Controller.ExecutorDirectory.Postgres.openWith tx id
+  let role := Controller.ExecutorDirectory.Role.realization 19
+  let port := c.port.toUInt16
+  let (handle, origin, _) ← enroll tx pool fleet c.derivation c.output
+  let binding : Binding := ⟨handle.key, handle.dispatch⟩
+  let identity := boundary.identity binding
+  let executor := NixExecutionBoundary.executorUnitName identity
+  let build := NixExecutionBoundary.buildUnitName identity
+  let some journal := pool.journal.managed | throw (IO.userError "missing stock journal")
+  IO.FS.writeFile (state / "worker.json") (settings pg fleet dir port c.system).compress
+  let config := state / "host.json"
+  let fields := (schedulerConfig pg fleet port (some origin)).setObjVal! "controlledIntake" true
+  let fields := fields.setObjVal! "actuator" (← IO.ofExcept (json.getObjVal? "actuator"))
+  IO.FS.writeFile config (fields.setObjVal! "ss" (← IO.ofExcept (json.getObjVal? "ss"))).compress
+  let run := fun args => IO.Process.run {cmd := scheduler.toString, args}
+  let inspect := do return (← run #["inspect-managed-host", config.toString]).trimAscii.toString
+  let args := fun version => #["reconcile-managed-host", config.toString, version, "--once"]
+  let turn := fun expected => do
+    let text ← run (args (← inspect))
+    require ((text.trimAscii.toString.splitOn "\n").getLast? == some expected) s!"unexpected host turn: {text}"
+  let epoch := tx "SELECT epoch FROM hydra_resource_reserved.warm_fleet" true
+  let suspended := tx "SELECT instance IS NULL FROM hydra_resource_reserved.warm_intake" true
+  let checkActive := fun (actor : WorkerInstance) (revision : Nat) => do
+    let snapshot ← directory.read
+    require (snapshot.revision role == revision && (snapshot.lookup role).any (fun entry =>
+      !entry.draining && entry.worker == actor && entry.route == ⟨c.connectHost, c.port⟩) &&
+      (← Managed.admitted tx fleet 19) == some actor && (← c.invocation) == actor)
+      "changed worker gate, directory or supervisor lifetime"
+  let desired := state / "journal.desired"
+  let endpoint : Hydra.Transport.Grpc.Endpoint := ⟨c.connectHost, port, 5000⟩
+  let ready := await (Grpc.RouteCheck.client endpoint (fleet.route 19)) "missing managed host listener"
+  let call := readReply endpoint fleet.scope handle
+  IO.FS.writeFile desired "running"
+  discard <| run #["install-managed-host", config.toString]
+  turn "pending"
+  ready
+  let actor ← c.invocation
+  IO.FS.writeFile (state / "wrong-pid") ""
+  turn "pending"
+  require ((← suspended) == "t" && (← Managed.admitted tx fleet 19).isNone &&
+    (← directory.read).revision role == 0) "a foreign socket owner enabled a worker"
+  IO.FS.removeFile (state / "wrong-pid")
+  turn "running"
+  checkActive actor 1
+  discard <| run #["schedule-managed-warm", config.toString, "--once"]
+  let gate ← c.buildGate build
+  let props := #["show", "--property=InvocationID,MainPID,ActiveState", c.unit, executor, build]
+  let units ← c.systemd props
+  let live := do
+    checkActive actor 1
+    let some running ← journal.read handle.key handle.dispatch | throw (IO.userError "absent busy claim")
+    require (running.identity == identity && running.quiescence.isNone &&
+      (← pool.readInstance handle.key handle.dispatch identity) == some actor &&
+      (← boundary.observesUnjoinedAdmission binding) &&
+      (← pool.store.held) == #[(handle.key, handle.dispatch.assignment)] &&
+      (← c.systemd props) == units && (← c.buildGate build) == gate &&
+      !(← (System.FilePath.mk c.output).pathExists)) "busy worker or exact occurrence changed"
+  live
+  IO.FS.writeFile desired "stopped"
+  let before ← inspect
+  IO.FS.writeFile (state / "pause-probe") ""
+  let child ← IO.Process.spawn {cmd := scheduler.toString, args := args before}
+  try
+    await (state / "probing").pathExists "coordinator missed the suspension cut"
+    require ((← suspended) == "t") "coordinator reached cut before suspending"
+    live
+  finally
+    if (← child.tryWait).isNone then child.kill
+    IO.FS.removeFile (state / "pause-probe")
+  require ((← child.wait) != 0) "coordinator survived the interruption"
+  let originalEpoch ← epoch
+  turn "pending"
+  require ((← epoch).toNat? == (originalEpoch.toNat?.map (· + 1)) && (← suspended) == "t")
+    "missing successor epoch or resumed admission"
+  let after ← epoch
+  let old ← IO.Process.output {cmd := scheduler.toString, args := args before}
+  require (old.exitCode != 0 && old.stderr.contains "superseded worker turn" && (← epoch) == after)
+    "stale host observation reached the writer"
+  live
+  IO.FS.writeFile gate "release\n"
+  let echo : Evidence := ⟨c.derivation, "out", c.output⟩
+  let (original, receipt) ← completeHeld pool boundary handle call echo (some (turn "pending"))
+  let client : Store.Nix.Client := ⟨c.nixStore, "local"⟩
+  let (artifact, _) ← Store.PublicationEvidence.captureAt c.nix client
+    ⟨"local", "stock-warm-worker-fixture", "/nix/store"⟩ c.output
+  require (receipt.result.artifact == artifact && (← IO.FS.readFile c.output) == c.contents)
+    "wrong managed host receipt or realized output"
+  checkActive actor 1
+  turn "stopped"
+  let tombstone ← directory.read
+  require (tombstone.revision role == 3 && (tombstone.lookup role).isNone &&
+    (← Managed.admitted tx fleet 19).isNone && (← suspended) == "t" &&
+    (← c.systemd #["show", "-p", "ActiveState", "--value", c.unit]).trimAscii == "inactive")
+    "missing withdrawal or closed gate"
+  let observed ← c.unitJournal executor build
+  IO.FS.writeFile desired "running"
+  turn "pending"
+  ready
+  turn "running"
+  let successor ← c.invocation
+  checkActive successor 4
+  require (successor != actor && (← suspended) == "f") "replacement lacked a fresh admitted identity"
+  replay pool handle call echo original
+  require (!observed.1.isEmpty && !observed.2.isEmpty && (← c.unitJournal executor build) == observed &&
+    (← pool.readInstance handle.key handle.dispatch identity) == some actor)
+    "replay changed the original execution"
+  IO.println "Managed host settled one stock occurrence and replayed it after withdrawal and reactivation"
+
 def main : List String → IO Unit
+  | ["lifecycle", file, scheduler] => lifecycle file scheduler
   | ["stock", file] => stock file
   | ["controlled", psql, service, profile, directory, scheduler] =>
     exercise psql service profile directory (some scheduler) none true
