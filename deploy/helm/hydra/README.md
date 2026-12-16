@@ -440,6 +440,13 @@ waits for it to exit before restarting it on the same disk. It restores
 only the transient configuration and starts the authorities and site again.
 The queue is unavailable during the outage.
 
+At `1d358fba` the relocation test stopped before submission. The evaluator
+on `kube3` reported “address already in use” on startup with port 50060.
+The log did not identify the competing socket. Warm jobset tests with
+evaluators on the worker hosts reserve TCP port 20060 in those guests.
+They check the listening process against the active service and probe
+gRPC health from the queue host before submitting work.
+
 The relocation variant keeps K3s cluster state on `kube1`. Four guests
 have 4 GiB RAM and 20 GiB root disks each. Only three run at once.
 After `kube2` exits, the driver moves its 512 MiB data disk to `kube4`,

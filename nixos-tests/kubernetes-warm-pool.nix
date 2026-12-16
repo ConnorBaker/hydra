@@ -26,7 +26,9 @@ let
   pkgs = nixpkgs.legacyPackages.${system};
   inherit (pkgs) lib;
   browser = jobset != null;
-  evaluatorPort = 50060;
+  # Worker hosts also originate K3s connections before the evaluators start.
+  workerEvaluators = browser && !transfer;
+  evaluatorPort = if workerEvaluators then 20060 else 50060;
   cachePort = 50061;
   evaluatorState = "/var/lib/hydra-evaluator";
   name =
@@ -210,8 +212,11 @@ let
       substitute = false;
       extra-sandbox-paths = [ "/hydra-gates=${gates}" ];
     };
-    networking.firewall.allowedTCPPorts = lib.optional (browser && !transfer) evaluatorPort;
-    systemd.services.scheduled-evaluator = lib.mkIf (browser && !transfer) evaluator;
+    boot.kernel.sysctl."net.ipv4.ip_local_reserved_ports" = lib.mkIf workerEvaluators (
+      toString evaluatorPort
+    );
+    networking.firewall.allowedTCPPorts = lib.optional workerEvaluators evaluatorPort;
+    systemd.services.scheduled-evaluator = lib.mkIf workerEvaluators evaluator;
   };
   evaluator = {
     environment.IETS_CACHE = "false";
@@ -377,7 +382,9 @@ in
         iets = lib.getExe jobset.iets;
         evaluator = lib.getExe jobset.evaluator;
       }
-      // lib.optionalAttrs (browser && !transfer) {
+      // lib.optionalAttrs workerEvaluators {
+        health = lib.getExe pkgs.grpc-health-probe;
+        ss = "${pkgs.iproute2}/bin/ss";
         freshJobs = toString (browserJobs "fresh" "base" false);
       }
       // lib.optionalAttrs transfer {
