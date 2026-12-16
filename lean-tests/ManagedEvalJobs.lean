@@ -12,6 +12,7 @@ import HydraEvaluationLinux.ManagedIets.Detached
 import HydraEvaluationSQLite.Journal
 import HydraEvaluationSQLite.JournalAuthority
 import HydraMetering.PhaseRecording
+import HydraMeteringLinux.SystemdTelemetry
 import HydraWeb.Jobsets.IetsDurableEvaluator
 
 open Hydra.Evaluator.IetsInventoryProfile (executionDecoder)
@@ -252,7 +253,7 @@ echo "InvocationID=$id"
 echo "ControlGroup=/${!#}"
 "#
 
-private def checkMarker (root : System.FilePath) (worker sqlite manager job ctl : String) : IO Unit := do
+private def checkMarker (root stat : System.FilePath) (worker sqlite manager job ctl : String) : IO Unit := do
   let cfg : ManagedIets.Configuration := ⟨root, manager, worker⟩
   cfg.validate
   let db := root / "meter.sqlite"
@@ -260,7 +261,7 @@ private def checkMarker (root : System.FilePath) (worker sqlite manager job ctl 
   let store := (← SQLiteJournal.openProtected sqlite db id).store
   let attempt : Attempt := ⟨72, 9⟩
   let attachment := fun path authority =>
-    (⟨⟨path, ctl, root, "worker", "kind", "jobs", 3, 1⟩, authority⟩ : ManagedIets.Telemetry.Attachment)
+    (⟨⟨path, ctl, root, "worker", "kind", "jobs", 3, 1, some stat⟩, authority⟩ : ManagedIets.Telemetry.Attachment)
   let run := root / "recorded"
   IO.FS.createDirAll run
   let .ok (.sealed 0 (.ok ())) ← ManagedIets.capture cfg store attempt "op".toUTF8 job
@@ -274,8 +275,10 @@ private def checkMarker (root : System.FilePath) (worker sqlite manager job ctl 
   let some (invocation, started) := ManagedIets.Telemetry.readMarker execution wire
     | throw (IO.userError "missing bound start")
   let unit := ManagedIets.commandUnit nonce
-  let target : PhaseTelemetry.Target := ⟨execution, invocation, "worker", "kind",
-    ⟨"linux-cgroup-v2", unit, .resourceGroup, some .charged⟩, started⟩
+  let attach := fun tool => Hydra.Usage.SystemdTelemetry.attachPinned ctl root unit invocation tool
+  let some original ← attach (some stat) | throw (IO.userError "missing cgroup epoch")
+  let target : PhaseTelemetry.Target :=
+    ⟨execution, invocation, "worker", "kind", original.scope, started⟩
   let raw ← IO.ofExcept (Json.parse (← IO.FS.readFile entry.path))
   let verify := ManagedIets.Telemetry.checked target wire
   let some (record, [before, after]) := verify raw
@@ -295,6 +298,9 @@ private def checkMarker (root : System.FilePath) (worker sqlite manager job ctl 
   for changed in [mark.setObjVal! "invocationId" (toJson "replacement"),
       mark.setObjVal! "startedUsec" (toJson (started + 1))] do
     expect (ManagedIets.Telemetry.checked target changed.compress raw).isNone "accepted a crossed marker"
+  for invalid in ["x", "00000000000000000000000000000000"] do
+    let bad := mark.setObjVal! "invocationId" (toJson invalid)
+    expect (ManagedIets.Telemetry.readMarker execution bad.compress).isNone "invalid invocation ID"
   let seg : ManagedIets.Telemetry.Segment := ⟨target, before.clockUsec, after.clockUsec, 7⟩
   let snap : ManagedIets.Telemetry.Snapshot := ⟨wire, ← IO.FS.readFile entry.path⟩
   expect (seg.verify snap).isSome "lost the exact interval"
@@ -348,6 +354,24 @@ private def checkMarker (root : System.FilePath) (worker sqlite manager job ctl 
   expect (point.cpuUsec == some 0 && point.memoryBytes == some 103 && point.runnableMilli.isNone &&
     record.reference == .postSpawn && record.profile.kind == .evaluation &&
     record.profile.execution == ⟨id.val, "72/9", nonce⟩) "misattributed managed interval"
+  -- Keep the manager labels and increasing counters while replacing the directory.
+  expect (← attach (some (root / "absent-stat"))).isNone "downgraded missing stat to path-only"
+  let some legacy ← attach none | throw (IO.userError "no path-only meter")
+  let prior := root / "original"
+  IO.FS.rename (root / unit) prior
+  IO.FS.createDir (root / unit)
+  IO.FS.writeFile (root / unit / "cpu.stat") "usage_usec 106\n"
+  IO.FS.writeFile (root / unit / "memory.current") "140\n"
+  expect (← original.read).isNone "accepted a replacement cgroup under unchanged manager labels"
+  let some old ← legacy.read | throw (IO.userError "lost pinned test handles")
+  expect (old.cpuUsec == some 71 && old.memoryBytes == some 103) "followed replacement counter paths"
+  let some current ← attach (some stat) | throw (IO.userError "replacement inaccessible")
+  let some fresh ← current.read | throw (IO.userError "missing replacement readings")
+  expect (fresh.cpuUsec == some 106 && fresh.memoryBytes == some 140) "wrong replacement counters"
+  for scope in [current.scope, legacy.scope] do
+    let changed := { seg with target.scope := scope }
+    expect (← changed.reopen root run snap).isNone "reopened a retained reading under another epoch"
+  expect (← seg.reopen root run snap).isSome "replay improperly required a live directory"
   let other ← JournalAuthority.fresh
   for (label, authority, key) in [("wrong-owner", other, attempt), ("wrong-run", id, ⟨73, 9⟩),
       ("wrong-number", id, ⟨72, 10⟩), ("replaced", id, attempt)] do
@@ -377,7 +401,7 @@ private def checkMeteredGrant (dir : System.FilePath) (worker sqlite manager job
   owner.validate
   let id ← JournalAuthority.SQLite.provision sqlite owner.database
   let handle ← SQLiteJournal.openProtected sqlite owner.database id
-  let meter : ManagedIets.Telemetry.Config := ⟨samples, ctl, dir, "worker", "kind", "jobs", 3, 1⟩
+  let meter : ManagedIets.Telemetry.Config := ⟨samples, ctl, dir, "worker", "kind", "jobs", 3, 1, none⟩
   let profile : Profiles.Profile := ⟨"jobs", samples.toString, #[],
     ← IetsDurableEvaluator.bindingDescriptor true (some job)⟩
   let start := owner.start none (some id) (some meter)
@@ -550,7 +574,7 @@ private def fixture (worker sqlite bash chmod nix nixStore system : String)
   for (label, mode) in [("joined", Mode.joined), ("unconfirmed", .unconfirmed),
       ("retired", .retired), ("consumed", .consumed)] do
     checkMeteredGrant (root / label) worker sqlite meter sampling ctl mode
-  checkMarker root worker sqlite meter sampling ctl
+  checkMarker root (tools / "stat") worker sqlite meter sampling ctl
   let job ← script "oneJob" oneJob
   checkReceipts root worker sqlite (← script "wrapper" wrapper) job
   checkDuplicate root worker sqlite (← script "duplicate" (prelude ++ duplicateManager)) job

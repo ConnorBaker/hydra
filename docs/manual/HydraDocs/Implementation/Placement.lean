@@ -793,7 +793,7 @@ In `lean-tests/PhaseSampler.lean`, counters rise from 100 through 111 to 120. A 
 The check cannot establish an uninterrupted physical epoch from labels. Protect the event, readings, cursor and allocations across replacement. A new execution or meter needs a separate stream and {bpref "usage-provider-partitions"}[coverage of the physical work].
 :::
 
-:::definition "linux-phase-meter" (parent := "forecast-implementation") (uses := "phase-measurement-source") (lean := "Hydra.Usage.SystemdTelemetry.Attachment, Hydra.Usage.SystemdTelemetry.Attachment.scope, Hydra.Usage.SystemdTelemetry.attach")
+:::definition "linux-phase-meter" (parent := "forecast-implementation") (uses := "phase-measurement-source") (lean := "Hydra.Usage.SystemdTelemetry.Attachment, Hydra.Usage.SystemdTelemetry.Attachment.scope, Hydra.Usage.SystemdTelemetry.validInvocation, Hydra.Usage.SystemdTelemetry.attach, Hydra.Usage.SystemdTelemetry.attachPinned")
 The Linux adapter checks systemd invocation and cgroup path against its attachment before and after reading cgroup v2 counters. It can require an independent invocation ID. Reuse of the path with a new invocation invalidates even increasing readings.
 
 Descendant-inclusive readings give monotonic elapsed time, cumulative CPU and charged memory. Missing counters remain unknown and measured zeros survive. Runnable demand is absent. Attribution assumes a trusted manager and mount, fresh invocation IDs and stable cgroups.
@@ -804,19 +804,23 @@ Protected managed profiles can enable telemetry through the private capture hand
 
 After spawning either producer, the helper can publish a private marker. The command supplies the invocation, attempt number and nonce. The service environment supplies the journal authority checked by detached capture and the systemd invocation ID. Capture derives the unit from the nonce and meters that invocation, including helper and descendants.
 
+Managed capture opens each available counter once and rewinds the same handle for sequential readings. A missing handle leaves that metric unknown until reattachment. An optional absolute GNU `stat` path in `managedIets.telemetry.stat` enables an additional check. Capture reads the boot ID and the cgroup directory’s device and inode before and after opening the handles and around every sample. An unavailable or changed observation withholds the sample and stops this collection. A direct read can succeed again after restoration. With this option the scope identity appends `/@BOOT:DEVICE:INODE` to the relative cgroup path. Without it the scope retains just the path.
+
 One complete interval permits a recording with unit, profile, stop reason and `postSpawn` reference. `offsetUsec` counts marker-to-first-reading delay. Earlier work and the tail remain unknown. Meter loss or sample limits imply neither idleness nor release.
 
-After processing the journal outcome, capture requests cancellation. Interrupted sampling may retain a prefix. Delivery and sealing need no samples. Timely shutdown requires responsive local storage and bounded manager calls.
+After processing the journal outcome, capture requests cancellation. Interrupted sampling may retain a prefix. Delivery and sealing need no samples. Timely shutdown requires responsive local storage and bounded manager and meter commands.
 :::
 
 :::theorem "managed-evaluation-marker-binding" (parent := "forecast-implementation") (uses := "managed-evaluation-phase-observer") (lean := "Hydra.Evaluator.ManagedIets.Telemetry.readMarker, Hydra.Evaluator.ManagedIets.Telemetry.readMarker_unique")
-An accepted marker determines one execution identity, manager invocation ID and timestamp. The observer checks the journal authority, invocation, attempt number and nonce before querying the manager. Keep helpers and observers matched. The new observer ignores legacy markers without the binding. Older observers omit the check.
+An accepted marker determines one execution identity, nonzero 32-digit lowercase hexadecimal manager invocation ID and timestamp. The observer checks the journal authority, invocation, attempt number and nonce before querying the manager. Keep helpers and observers matched. The new observer ignores legacy markers without the binding. Older observers omit the check.
 
 `ManagedEvalJobs` uses the real helper and a simulated manager. Reusing a marker under another authority, invocation or attempt number gives no manager queries. A changed manager invocation stops attachment at the first query. The matching recording retains measured zero CPU and leaves runnable demand unknown. Trust the private handoff, environment and marker publication. Equal labels alone cannot distinguish a reused manager identity.
 :::
 
-:::theorem "managed-evaluation-phase-replay" (parent := "forecast-implementation") (uses := "managed-evaluation-marker-binding, consecutive-phase-accounting, evaluator-cgroup-usage") (lean := "Hydra.Evaluator.PhaseTelemetry.Target, Hydra.Evaluator.PhaseTelemetry.Target.accepts, Hydra.Evaluator.PhaseTelemetry.Target.identity, Hydra.Evaluator.PhaseTelemetry.Target.intervals, Hydra.Evaluator.PhaseTelemetry.Provider, Hydra.Evaluator.PhaseTelemetry.Provider.evidence, Hydra.Evaluator.PhaseTelemetry.Provider.attached, Hydra.Evaluator.ManagedIets.Telemetry.checked, Hydra.Evaluator.ManagedIets.Telemetry.checked_binding, Hydra.Evaluator.ManagedIets.Telemetry.attached, Hydra.Evaluator.ManagedIets.Telemetry.reread")
+:::theorem "managed-evaluation-phase-replay" (parent := "forecast-implementation") (uses := "managed-evaluation-marker-binding, consecutive-phase-accounting, evaluator-cgroup-usage") (lean := "Hydra.Evaluator.PhaseTelemetry.Target, Hydra.Evaluator.PhaseTelemetry.Target.accepts, Hydra.Evaluator.PhaseTelemetry.Target.identity, Hydra.Evaluator.PhaseTelemetry.Target.intervals, Hydra.Evaluator.PhaseTelemetry.Provider, Hydra.Evaluator.PhaseTelemetry.Provider.evidence, Hydra.Evaluator.PhaseTelemetry.Provider.attached, Hydra.Evaluator.ManagedIets.Telemetry.checked, Hydra.Evaluator.ManagedIets.Telemetry.checked_binding, Hydra.Usage.SystemdTelemetry.Attachment.epoch_eq, Hydra.Evaluator.ManagedIets.Telemetry.checked_epoch, Hydra.Evaluator.ManagedIets.Telemetry.attached, Hydra.Evaluator.ManagedIets.Telemetry.reread")
 The detached observer keeps the first reading and the endpoint of each complete interval in `readings`. Before publishing it decodes the envelope and checks the unit, private marker, workload, execution, meter scope, elapsed clock and offset. Replaying consecutive readings must reproduce every point. Missing samples before a complete interval give no file. A later loss leaves the complete prefix. The CPU total exists exactly for known, nondecreasing counters throughout that prefix.
+
+Two readers accepting the same recording envelope at a fixed cgroup path must agree on the optional epoch. This includes agreement on whether the observer recorded one. Each reader must supply a target bound to its own meter scope.
 
 Assume the provider independently attributes the marker to a launch and each endpoint to a producer. A worker, scope and meter incarnation must have one owner throughout the history, including replacement. Then every endpoint belongs to the marked launch. Rechecking the same marker and scope on that worker preserves ownership even when the two prefixes differ. Repeated observations can overlap. Their charges require reconciliation before addition.
 
@@ -842,7 +846,9 @@ A wrapper can substitute a report without changing the count. Using that substit
 :::
 
 :::theorem "managed-evaluation-phase-attachment" (parent := "forecast-implementation") (uses := "managed-evaluation-phase-replay, managed-report-sample") (tags := "open-obligation")
-*Open obligation.* Establish the physical premises of {bpref "managed-evaluation-phase-replay"}[checked interval replay] across restarts. A journal begin can precede spawn failure. An earlier producer can survive evaluator restart. Reused invocation IDs and paths can conceal replacement even with increasing counters.
+*Open obligation.* Establish the physical premises of {bpref "managed-evaluation-phase-replay"}[checked interval replay] across restarts. A journal begin can precede spawn failure. An earlier producer can survive evaluator restart. In `ManagedEvalJobs.lean` a replacement directory presents the same invocation and path with CPU increasing from 71 to 106. The pinned handles alone still read 71. The additional directory check stops the original reader. The replacement reader sees 106 under a different scope. Neither its scope nor a path-only scope reopens the original interval. Historical replay under the original scope still works without consulting the current service.
+
+Keep an independent record of the original scope. Checks can miss replacement before attachment, a swap reversed between observations or reuse of an inode on the same device and boot. A matching directory alone cannot establish who opened or used it.
 
 Protect the marker and recording and establish manager identity, cgroup membership and clock and counter semantics. Linux reads CPU, memory and the timestamp sequentially. Work delegated outside the service, including Nix daemon builds, needs separate accounting.
 :::

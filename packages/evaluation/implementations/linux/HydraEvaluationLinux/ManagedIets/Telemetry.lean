@@ -3,7 +3,7 @@ module
 public import HydraEvaluation.JournalAuthority
 public import HydraEvaluation.PhaseTelemetry
 import HydraMetering.PhaseRecording
-import HydraMeteringLinux.SystemdTelemetry
+public import HydraMeteringLinux.SystemdTelemetry
 
 /-! Observe the transient Iets service from its separate capture owner.
 The trusted operator supplies responsive private local directories, the same host's
@@ -42,11 +42,14 @@ public structure Config where
   intervalMs : Nat
   /-- Maximum number of intervals to retain. -/
   intervals : Nat
+  /-- Optional absolute GNU stat path for checking and retaining the cgroup epoch. -/
+  stat : Option System.FilePath := none
   deriving FromJson, ToJson
 
 /-- Check the handoff without depending on the availability of the meter. -/
 public def Config.check (config : Config) : IO Unit := do
-  unless [config.directory, config.systemctl, config.cgroupRoot].all System.FilePath.isAbsolute &&
+  unless !config.stat.any (!·.isAbsolute) &&
+      [config.directory, config.systemctl, config.cgroupRoot].all System.FilePath.isAbsolute &&
       [config.worker, config.workKey, config.profile].all (!·.trimAscii.isEmpty) do
     throw (IO.userError "managed telemetry requires absolute paths and nonblank worker, work key and profile")
   unless 0 < config.intervalMs && config.intervalMs ≤ 60000 &&
@@ -104,7 +107,8 @@ public def readMarker (execution : Usage.Execution) (wire : String) : Option (St
   let record : Started ← (Json.parse wire >>= fromJson?).toOption
   let marked : Usage.Execution :=
     ⟨record.authority, ⟨record.invocation, record.attempt⟩, record.nonce⟩
-  if marked = execution then return (record.invocationId, record.startedUsec)
+  if marked = execution ∧ SystemdTelemetry.validInvocation record.invocationId then
+    return (record.invocationId, record.startedUsec)
   none
 
 /-- A single marker cannot label two different execution identities, even
@@ -119,7 +123,7 @@ public theorem readMarker_unique {x y : Usage.Execution} {wire a b}
   split at left <;> try contradiction
   split at right <;> try contradiction
   rename_i hx hy
-  exact ⟨hx.symm.trans hy, Option.some.inj (left.symm.trans right)⟩
+  exact ⟨hx.1.symm.trans hy.1, Option.some.inj (left.symm.trans right)⟩
 
 private def encodeReading (r : PhaseSampler.Reading) : Json :=
   Json.mkObj [("incarnation", toJson r.incarnation), ("clockUsec", toJson r.clockUsec),
@@ -156,6 +160,23 @@ public theorem checked_binding {target : PhaseTelemetry.Target} {wire envelope r
     cases ok
     exact ⟨validated.1, validated.2.1 ▸ unit, parsed, validated.2.2⟩
   · contradiction
+
+/-- Two readers accepting the same envelope for a fixed cgroup path
+agree on its epoch, including whether the optional observation was made. -/
+public theorem checked_epoch {x y : SystemdTelemetry.Attachment}
+    {a b : PhaseTelemetry.Target} {first later envelope ra rb xs ys}
+    (original : checked a first envelope = some (ra, xs))
+    (reopened : checked b later envelope = some (rb, ys))
+    (left : a.scope = x.scope) (right : b.scope = y.scope)
+    (path : x.cgroup = y.cgroup) : x.epoch = y.epoch := by
+  obtain ⟨_, _, parsed, valid⟩ := checked_binding original
+  obtain ⟨_, _, again, accepted⟩ := checked_binding reopened
+  obtain rfl := Option.some.inj (parsed.symm.trans again)
+  obtain ⟨_, _, _, _, _, before, _⟩ := PhaseTelemetry.Target.identity valid
+  obtain ⟨_, _, _, _, _, after, _⟩ := PhaseTelemetry.Target.identity accepted
+  rw [left] at before
+  rw [right] at after
+  exact SystemdTelemetry.Attachment.epoch_eq path (Option.some.inj (before.symm.trans after))
 
 /-- An independently attributed recording and each of its measured CPU
 increments belong to one physical launch, even under a replacement observer.
@@ -234,7 +255,8 @@ public def observe (attachment : Attachment) (directory : System.FilePath)
   let some wire ← awaitStart directory execution | return
   let some (invocationId, startedUsec) := readMarker execution wire | return
   let unit := commandUnit nonce
-  let some meter ← SystemdTelemetry.attach config.systemctl config.cgroupRoot unit (some invocationId)
+  let some meter ← SystemdTelemetry.attachPinned config.systemctl config.cgroupRoot unit
+      invocationId config.stat
     | return
   let samples ← IO.mkRef (#[] : Array PhaseSampler.Reading)
   let source := PhaseTelemetry.source execution
