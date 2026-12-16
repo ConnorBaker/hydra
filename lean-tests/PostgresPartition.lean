@@ -38,6 +38,34 @@ private def require (condition : Prop) [Decidable condition] (message : String) 
 private def parseNat (value : String) : IO Nat :=
   value.toNat?.elim (throw (IO.userError s!"expected a WAL offset, received {value}")) pure
 
+-- One aggregate reservation protects a static pair of database journals.
+-- Project its physical cut onto the database names for the inventory check.
+-- These projected requests do not install separate application routes.
+private structure Inventory where
+  retained : List String
+  observed : List String
+  pinned : String
+  actual : String
+  cutoff : Nat
+  required : Nat
+  deriving FromJson
+
+private def checkInventory (ready : Ready) (inventory : Inventory) : IO Unit := do
+  require (inventory.cutoff = ready.fence.watermark.offset ∧
+    inventory.required = ready.replayed.applied.offset) "wrong inventory cut"
+  let request := fun db => { ready.request with scope := db }
+  let plan := fun pin (names : List String) =>
+    SharedWriter.Plan.mk pin ready.request.expected.writer ready.request.candidate.writer (names.map request)
+  let retained := plan inventory.pinned inventory.retained
+  let accepts (names : List String) : Bool := Id.run do
+    let some evidence := names.mapM fun db =>
+      Ready.check (request db) { ready.fence with request := request db }
+        { ready.replayed with request := request db }
+      | return false
+    return (SharedWriter.authorize retained (plan inventory.actual names) evidence).isSome
+  require (accepts inventory.observed) "shared writer inventory was rejected"
+  require (!accepts inventory.observed.tail) "jointly shortened inventory and evidence accepted"
+
 namespace Pools
 
 open Hydra.Completion Hydra.Agent.RecoveryPostgres
@@ -198,6 +226,7 @@ def main (args : List String) : IO Unit := do
     if action = "prepare-interrupt" ∧ output.exitCode = 71 then return "interrupted"
     if action = "issue-interrupt" ∧ output.exitCode = 72 then return "interrupted"
     if action = "claim-interrupt" ∧ output.exitCode = 73 then return "interrupted"
+    if action = "consume-interrupt" ∧ output.exitCode = 74 then return "interrupted"
     require (output.exitCode = 0) s!"{action}: {output.stderr}"
     return output.stdout.trimAscii.toString
   let sources : Sources :=
@@ -217,11 +246,18 @@ def main (args : List String) : IO Unit := do
         return some ⟨exact, .standby, ⟨spec.lineage, offset⟩⟩
       activate := fun ready => do
         let args := #[toString ready.replayed.applied.offset]
-        if ["prepare-interrupt", "claim-interrupt", "issue-interrupt"].contains phase then
+        if phase = "consume-interrupt" ∨ phase = "issue-interrupt" then
+          let projection ← callback "inventory" ready.request args
+          let .ok inventory := Json.parse projection >>= fromJson? (α := Inventory)
+            | throw (IO.userError "invalid retained inventory")
+          checkInventory ready inventory
+        if ["prepare-interrupt", "claim-interrupt", "consume-interrupt", "issue-interrupt"].contains phase then
           require ((← callback phase ready.request args) = "interrupted") "expected supervisor exit"
           return none
         let action := if phase = "unconfirmed" then "confirm" else "activate"
         let output ← callback action ready.request args
+        if phase = "retry-consumed" then
+          require (output = "unknown") "consumed command was confirmed without a writer"
         if output = "unknown" then return none
         let .ok (e : Confirmation) := Json.parse output >>= fromJson?
           | throw (IO.userError "invalid supervisor confirmation")
@@ -252,7 +288,8 @@ def main (args : List String) : IO Unit := do
     require ((← run store.routes backend request) = .refused .replay)
       "WAL was accepted without applied coverage on the expected lineage"
     expectPending
-  | "prepare-interrupt" | "unconfirmed" | "claim-interrupt" | "issue-interrupt" =>
+  | "prepare-interrupt" | "unconfirmed" | "claim-interrupt" | "issue-interrupt"
+  | "consume-interrupt" | "retry-consumed" =>
     require ((← run store.routes backend request) = .refused .activation)
       "an unconfirmed switch reached publication"
     expectPending
