@@ -118,7 +118,7 @@ private def selectionVia (id : Identity) (registry : Retention.Registry)
     (fetch : IO (Recovery.ExecutionIdentity × Authorized.Assignment × Realization.Bundle)) :
     IO (Recovery.ExecutionIdentity × Authorized.Assignment × Protocol.WorkerControl.Evidence) := do
   unless id.domain == "hydra_resource_reserved" && id.history.length == 64 do
-    throw (IO.userError "expected a named SQLite reservation history")
+    throw (IO.userError "expected a named reservation wire history")
   let (_, work) ← IO.ofExcept (LaunchDescriptor.NamedCapacity.interpret call.request.descriptor)
   let (identity, assignment, bundle) ← fetch
   let some output := NativeResult.evidenceOf bundle
@@ -146,13 +146,14 @@ public def retentionKey (id : Identity) (key : Key) : String :=
 private def retainVia (id : Identity) (registry : Retention.Registry)
     (call : Hydra.GrantProposal.Call UInt64 UInt64 String)
     (reference : Option ByteArray) (handover : Option System.FilePath) (verify : IO Unit)
-    (fetch : IO (Recovery.ExecutionIdentity × Authorized.Assignment × Protocol.WorkerControl.Evidence)) :
-    IO Retention.Retained := do
+    (fetch : IO (Recovery.ExecutionIdentity × Authorized.Assignment × Protocol.WorkerControl.Evidence))
+    (expected : Option PublicationEvidence.Artifact := none) : IO Retention.Retained := do
   let (identity, _, output) ← fetch
   let key := retentionKey id call.key
   let tag := Lean.Json.compress (Lean.toJson ((← IO.getRandomBytes 16).data.map UInt8.toNat))
   let (root, evidence) ← PublicationEvidence.captureAt registry.nix registry.client
     ⟨registry.destination, tag, registry.storeDir⟩ output.outputPath
+  unless expected.all (· == root) do throw (IO.userError "named source differs from terminal artifact")
   verify
   if let some directory := handover then
     unless ← NixExecutionBoundary.OutputRoot.present directory identity output.outputName
@@ -212,5 +213,20 @@ public def retainRemote (target : Target) (receipt : Retired) (lineage : LedgerL
     pure (receipt.quiet.identity, target.assignment, bundle)
   retainVia target.reservation registry target.proposal reference (some directory) lineage.verify
     (selectionVia target.reservation registry target.proposal fetch)
+
+/-- For a trusted retired assignment, accept only the original joined
+result and protect its terminal NAR before releasing the provisional root.
+The reader must check the retained ledger and exact execution identity. -/
+public def retainOriginal (target : Target) (quiet : Recovery.Quiescence)
+    (recover : Recovery.ExecutionIdentity → Control.DispatchHandle → IO (Option Realization.Bundle))
+    (verify : IO Unit) (registry : Retention.Registry) (directory : System.FilePath)
+    (expected : PublicationEvidence.Artifact) : IO Retention.Retained := do
+  let reference ← registry.lookupReference (retentionKey target.reservation target.proposal.key)
+  let fetch := do
+    let some bundle ← recover quiet.identity target.handle
+      | throw (IO.userError "missing original managed output")
+    pure (quiet.identity, target.assignment, bundle)
+  retainVia target.reservation registry target.proposal reference (some directory) verify
+    (selectionVia target.reservation registry target.proposal fetch) (some expected)
 
 end Hydra.Controller.NamedRetention

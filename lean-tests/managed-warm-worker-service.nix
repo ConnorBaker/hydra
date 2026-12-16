@@ -57,7 +57,15 @@ let
           printf '%s\n' "$*" >> "$fixture/entered"
           for ((attempt = 0; attempt < 500; ++attempt)); do
             if [ -e "$fixture/finish-build" ]; then
-              ${pkgs.coreutils}/bin/ln -s "$output" "$2"
+              if test -f "$fixture/selected"; then
+                # Keep a real indirect GC root until handover by the issuer.
+                NIX_CONFIG='build-users-group =
+                plugin-files =
+                substituters =' ${pkgs.nix}/bin/nix-store --store "local?root=$fixture/source-store" \
+                  --add-root "$2" --indirect -r "$output" >/dev/null
+              else
+                ${pkgs.coreutils}/bin/ln -s "$output" "$2"
+              fi
               printf '%s\n' "$2" > "$fixture/output-link"
               printf '[{"drvPath":"/nix/store/11111111111111111111111111111111-selected.drv","outputs":{"out":"%s"}}]\n' "$output"
               exit
@@ -98,6 +106,34 @@ let
     mkdir -p "$out/bin"
     ln -s ${supervisor} "$out/bin/systemd-run"
   '';
+  # Map local store commands to the isolated worker store.
+  sourceTool =
+    name:
+    pkgs.writeShellScript "managed-source-${name}" ''
+      set -eu
+      args=()
+      for arg in "$@"; do
+        if test "$arg" = local; then arg="local?root=$HYDRA_ISSUE_WORK/source-store"; fi
+        args+=("$arg")
+      done
+      exec ${pkgs.nix}/bin/${name} "''${args[@]}"
+    '';
+  sourceTools = pkgs.runCommand "managed-source-tools" { } ''
+    mkdir -p "$out/bin"
+    ln -s ${sourceTool "nix"} "$out/bin/nix"
+    ln -s ${sourceTool "nix-store"} "$out/bin/nix-store"
+  '';
+  publisher = pkgs.writeShellScript "managed-copy" ''
+    set -eu
+    test "$1" = push
+    printf '%s\n' "$2" >> "$HYDRA_ISSUE_WORK/pushes"
+    exec ${pkgs.nix}/bin/nix copy --from "local?root=$HYDRA_ISSUE_WORK/source-store" \
+      --to "local?root=$HYDRA_ISSUE_WORK/receiver-store" "$2"
+  '';
+  issuer = pkgs.callPackage leanRuntime.programs.hydra-managed-warm-issuer-postgres.wrap {
+    nix = sourceTools;
+  };
+  sender = pkgs.callPackage leanRuntime.programs.hydra-worker.wrap { nix = sourceTools; };
   adviser = pkgs.callPackage leanRuntime.programs.hydra-scheduler-highs.wrap { };
   reconciler = pkgs.callPackage leanRuntime.programs.hydra-evaluation-reconciler-postgres.wrap { };
   scheduler = pkgs.callPackage leanRuntime.programs.hydra-scheduler-postgres.wrap { };
@@ -165,7 +201,7 @@ pkgs.runCommand "hydra-managed-warm-worker-service" { } ''
   done
   # Use an isolated, stock two-path closure for the managed HTTP receipt.
   export NIX_CONF_DIR="$TMPDIR/conf" NIX_USER_CONF_FILES= XDG_CACHE_HOME="$TMPDIR/cache"
-  export NIX_REMOTE="local?root=$TMPDIR/default"
+  export HYDRA_ISSUE_WORK="$TMPDIR/http" NIX_REMOTE="local?root=$TMPDIR/default"
   export NIX_CONFIG='experimental-features = nix-command
   plugin-files =
   build-users-group =
@@ -183,6 +219,7 @@ pkgs.runCommand "hydra-managed-warm-worker-service" { } ''
       ${pkgs.lib.getExe leanRuntime.programs.hydra-lean-evaluator} ${producer} \
       ${pkgs.lib.getExe leanRuntime.programs.hydra-web-gateway} ${pkgs.lib.getExe pkgs.curl} \
       ${pkgs.lib.getExe scheduler} ${pkgs.lib.getExe worker} ${pkgs.lib.getExe reconciler} \
-      "$nix" ${pkgs.nix}/bin/nix-store ${lean} ${./NamedAdmission.lean}
+      "$nix" ${pkgs.nix}/bin/nix-store ${lean} ${./NamedAdmission.lean} \
+      ${pkgs.lib.getExe issuer} ${pkgs.lib.getExe sender} ${publisher}
   touch "$out"
 ''

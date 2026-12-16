@@ -311,6 +311,29 @@ private def executeWith [FromJson Ledger] [ToJson Ledger] (request : String)
     | throw (IO.userError "the execution handoff was already reserved or retired")
   return .completed (← IO.ofExcept result)
 
+private def recoverJoined (boundary : Boundary) (resolve : String → IO NixSelection)
+    (protectOutput : Bool) (expected : Recovery.ExecutionIdentity) (handle : Handle UInt64 UInt64 String) :
+    IO (Option Store.Realization.Bundle) := do
+  unless expected = boundary.identity ⟨handle.key, handle.dispatch⟩ do return none
+  discard boundary.ledger
+  let some encoded ← boundary.recoverResult ⟨handle.key, handle.dispatch⟩ | return none
+  let some (.succeeded transcript) := decodeRetained encoded protectOutput | return none
+  let selected ← resolve handle.dispatch.descriptor
+  unless supports selected do return none
+  let request : Request Recovery.ExecutionIdentity Work := ⟨boundary.identity ⟨handle.key, handle.dispatch⟩, Work.ofSelection selected⟩
+  let payload : Result.Payload := ⟨transcript.derivation, transcript.report⟩
+  -- The protected lookup supplies the binding for the decoded result.
+  return request.checkTranscript ⟨expected, transcript.work, payload⟩ (·.interpret selected)
+
+/-- Recover only the protected, joined result of this exact occurrence.
+Require a pre-existing ledger binding. There is no launch or pinning port. -/
+public def readProtected (directory : System.FilePath) (origin : String × String)
+    (resolve : String → IO NixSelection) (expected : Recovery.ExecutionIdentity)
+    (handle : Handle UInt64 UInt64 String) : IO (Option Store.Realization.Bundle) := do
+  let boundary ← Boundary.reopen directory
+  boundary.requireLedger (some origin)
+  recoverJoined boundary resolve true expected handle
+
 private def openExecutionWith [ToJson Ledger] (ops : LedgerOperations Ledger)
     (config : ExecutionConfig Ledger) (resolve : String → IO NixSelection)
     (protectOutput : Bool) (admitted : Option WorkerInstance) :
@@ -319,17 +342,7 @@ private def openExecutionWith [ToJson Ledger] (ops : LedgerOperations Ledger)
   let boundary ← Boundary.reopen config.directory
   let adapter : ManagedExecution UInt64 UInt64 String Store.Realization.Bundle :=
     boundary.managed fun _ => throw (IO.userError "managed Nix requires a detached executor")
-  let recoverResult := fun expected (handle : Handle UInt64 UInt64 String) => do
-    unless expected = adapter.identity handle do return none
-    discard boundary.ledger
-    let some encoded ← boundary.recoverResult ⟨handle.key, handle.dispatch⟩ | return none
-    let some (.succeeded transcript) := decodeRetained encoded protectOutput | return none
-    let selected ← resolve handle.dispatch.descriptor
-    unless supports selected do return none
-    let request : Request Recovery.ExecutionIdentity Work := ⟨adapter.identity handle, Work.ofSelection selected⟩
-    let payload : Result.Payload := ⟨transcript.derivation, transcript.report⟩
-    -- The protected lookup supplies the binding for the decoded result.
-    return request.checkTranscript ⟨expected, transcript.work, payload⟩ (·.interpret selected)
+  let recoverResult := recoverJoined boundary resolve protectOutput
   let recoverJoinedFailure := fun expected (handle : Handle UInt64 UInt64 String) => do
     unless expected = adapter.identity handle do return false
     discard boundary.ledger

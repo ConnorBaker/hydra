@@ -1405,6 +1405,9 @@ structure ManagedTools where
   nixStore : System.FilePath
   lean : System.FilePath
   fixture : System.FilePath
+  issuer : System.FilePath
+  sender : System.FilePath
+  publisher : System.FilePath
 
 private def freePort : IO UInt16 := do
   let socket ← TCP.Socket.Server.mk
@@ -1476,54 +1479,68 @@ private def withManagedWork (tools : ManagedTools) (directory : System.FilePath)
       observe
 
 open Hydra.Store NamedDelivery NamedEvaluationMaterialization.Postgres in
-private def issue (tools : ManagedTools) (directory : System.FilePath)
-    (reader : ScheduledObservation.Reader) (trigger : Scheduled.Trigger) : IO Unit := do
-  let some (_, some (item, call)) ← ScheduledObservation.inspect reader trigger
+private def issue (tools : ManagedTools) (directory : System.FilePath) (config : Json)
+    (reader : ScheduledObservation.Reader) (trigger : Scheduled.Trigger)
+    (pool : WarmPool.Postgres.Managed.Pool) (tx : Postgres.Transaction) : IO Unit := do
+  let some (_, some (_, call)) ← ScheduledObservation.inspect reader trigger
     | throw (IO.userError "missing managed issuance")
-  let some receipt ← NamedRealizationConsumer.Postgres.ManagedObservation.readResult
-      (fun h b => Hydra.Agent.NativeResult.read h b .named) reader.results item call 0
-    | throw (IO.userError "missing managed receipt")
-  let some text := String.fromUTF8? trigger.run.binding | throw (IO.userError "invalid binding")
-  let registration ← IO.ofExcept (Json.parse text)
-  let q ← IO.ofExcept (Publication.Managed.query reader.evaluator.config.origin.evaluation
-    "project" "scheduled" "managed-web" "receiver" reader.route registration item receipt)
-  let c := q.citation
-  let #[offer] := c.offers | throw (IO.userError "unexpected offer count")
-  let root := receipt.result.artifact
-  let client : Nix.Client := ⟨tools.nixStore, s!"local?root={directory}/source-store"⟩
-  let (worker, _) ← Retention.openLocal tools.nix client (directory / "source-pins") "local" "/nix/store"
-  let checked ← PublicationEvidence.capture tools.nix client ⟨"local", "worker", "/nix/store"⟩ #[root]
-  check (checked.table.size == 2) "expected a nontrivial worker closure"
-  let retained ← worker.ensure s!"named-{c.history}-{c.request}-{c.generation}" checked
-  let original ← IO.ofExcept (NamedReceipt.encode retained)
-  let source ← IO.ofExcept (original.getObjValAs? String "reference")
-  let dest := directory / "receiver-pins"
-  let request : Issuance.Request := ⟨q.receiver, dest.toString, source, c.history, c.scope, q.selection⟩
+  let .terminal (.succeeded bytes) ← pool.store.read call.key | throw (IO.userError "missing receipt")
+  let some text := String.fromUTF8? bytes | throw (IO.userError "invalid receipt")
+  let receipt ← IO.ofExcept (Json.parse text)
+  let result ← IO.ofExcept (receipt.getObjVal? "result")
+  let changed := receipt.setObjVal! "result" (result.setObjVal! "narHash" "changed")
+  let write := fun value => do
+    discard <| tx s!"UPDATE hydra_resource_reserved.recoverable_requests
+      SET success_reference = decode('{Hydra.Sql.encodeBlob value}', 'hex')
+      WHERE request_id = {call.key.request} AND generation = {call.key.generation}" false
+  let source := directory / "source-pins"
+  let policy := Json.mkObj [("worker", toJson (directory / "worker.json")),
+    ("workerInstance", "managed-gateway-fixture"), ("managedWarmQueue", config),
+    ("project", "project"), ("jobset", "scheduled"), ("registry", toJson source),
+    ("destination", .mkObj [("receiver", "receiver"), ("directory", toJson (directory / "receiver-pins"))])]
+  let file := directory / "issuer.json"
   let orderFile := directory / "order"
-  Issuance.run orderFile (some (request, original)) fun _ _ => pure {
-    selection := pure (c, q.evidence, registration)
-    worker := fun key => do
-      check (key == call.key) "changed managed worker key"
-      let .retained live ← worker.observeReference retained.handle.reference "issuer"
-        | throw (IO.userError "missing retained worker closure")
-      return ⟨c.history, c.scope, key.request, key.generation, q.winner.dispatch.assignment, offer,
-        c.derivation, c.output, root.path, ← IO.ofExcept (NamedReceipt.encode live)⟩ }
+  let issued := directory / "order.issuance"
+  let link := System.FilePath.mk (← IO.FS.readFile (directory / "output-link")).trimAscii.toString
+  let invoke := fun policy diagnostic => do
+    IO.FS.writeFile file (Json.compress policy)
+    let out ← IO.Process.output {
+      cmd := tools.issuer.toString,
+      args := #[file.toString, "managed-web", orderFile.toString]}
+    match diagnostic with
+    | none => check (out.exitCode == 0) s!"managed issuance failed: {out.stderr}"
+    | some msg => check (out.exitCode != 0 && out.stderr.contains (msg : String)) s!"unexpected issuer result: {out.stderr}"
+  invoke (policy.setObjVal! "workerInstance" "another-worker") (some "different assigned worker instance")
+  write changed.compress.toUTF8
+  try invoke policy (some "named source differs from terminal artifact")
+  finally write bytes
+  check ((← link.symlinkMetadata).type == .symlink && !(← orderFile.pathExists) && !(← issued.pathExists))
+    "a refused issuer transferred the provisional root or exported an order"
+  let hidden := directory / "hidden"
+  IO.FS.rename link hidden
+  try invoke policy (some "missing provisional root before retention")
+  finally IO.FS.rename hidden link
+  invoke policy none
   let order : Order ← Command.readExact orderFile
-  check (Publication.Managed.permits root order &&
-    !Publication.Managed.permits {root with narSize := root.narSize + 1} order &&
-    !Publication.Managed.permits {root with narHash := "changed"} order) "unexpected order permissions"
   let claim ← IO.ofExcept order.check
-  let target : Nix.Client := ⟨tools.nixStore, s!"local?root={directory}/receiver-store"⟩
-  let (site, _) ← Retention.openLocal tools.nix target dest claim.destination "/nix/store"
-  let peer ← NamedReceipt.Receiver.openCallWith order site (fun _ _ _ => pure ())
-  let sender : Command.Sender := ⟨"localhost", 7101, 1048576, 5000,
-    q.receiver, claim.source.directory, some "/pre-staged", none⟩
-  Command.save (directory / "sender") sender
-  discard <| Command.runSender (directory / "sender") orderFile (directory / "ack") false
-    (fun _ => peer) (fun _ _ => client.copyTo tools.nix target root.path)
-  discard <| IO.Process.run {cmd := tools.nixStore.toString, args := #["--store", target.store, "--gc"]}
-  discard <| PublicationEvidence.capture tools.nix target ⟨claim.destination, "after-gc", "/nix/store"⟩
-    #[root] (some claim.table)
+  let original ← IO.FS.readBinFile issued
+  check (!(← link.symlinkMetadata.toBaseIO).isOk && claim.table.size == 2 &&
+    Publication.Managed.permits claim.root order &&
+    !Publication.Managed.permits {claim.root with narSize := claim.root.narSize + 1} order)
+    "unexpected managed root handover"
+  let client : Nix.Client := ⟨tools.nixStore, s!"local?root={directory}/source-store"⟩
+  discard <| IO.Process.run {cmd := tools.nixStore.toString, args := #["--store", client.store, "--gc"]}
+  discard <| PublicationEvidence.capture tools.nix client ⟨"local", "after-source-gc", "/nix/store"⟩
+    #[claim.root] (some claim.table)
+  IO.FS.removeFile orderFile
+  let saved : Issuance.Stored ← Command.readExact issued
+  Command.save issued {saved with winner? := none, registration? := none}
+  try invoke policy (some "missing managed issuance winner")
+  finally IO.FS.writeBinFile issued original
+  check (!(← orderFile.pathExists)) "unattributed legacy delivery exported"
+  invoke policy none
+  check ((← IO.FS.readBinFile issued) == original && (← Command.readExact orderFile) == order)
+    "replay changed the original worker reference or issue event"
 
 open Hydra.Store NamedDelivery in
 def serveReceipt (directory nix nixStore : System.FilePath) (port : UInt16) : IO Unit := do
@@ -1531,11 +1548,56 @@ def serveReceipt (directory nix nixStore : System.FilePath) (port : UInt16) : IO
   let claim ← IO.ofExcept order.check
   let target : Nix.Client := ⟨nixStore, s!"local?root={directory}/receiver-store"⟩
   let (site, _) ← Retention.openLocal nix target (directory / "receiver-pins") claim.destination "/nix/store"
-  let peer ← NamedReceipt.Receiver.openCallWith order site (fun _ _ _ => throw (IO.userError "unexpected install"))
+  let peer ← NamedReceipt.Receiver.openCallWith order site (fun _ _ _ => pure ())
   Grpc.serve "127.0.0.1" port 1048576 fun request => do
-    IO.FS.withFile (directory / "observations") .append fun h => h.putStrLn "observe"
-    let .observe _ := request.action | throw (IO.userError "gateway requested publication")
-    peer request
+    IO.FS.withFile (directory / "observations") .append fun h => h.putStrLn (toJson request.action).compress
+    let response ← peer request
+    if let .install := request.action then
+      let .confirmed report := response.outcome | throw (IO.userError "install failed")
+      Command.save (directory / "lost") report
+      throw (IO.userError "reply lost after receiver confirmation")
+    return response
+
+open Hydra.Store NamedDelivery in
+private def transfer (tools : ManagedTools) (directory : System.FilePath) (port : UInt16)
+    (pending : IO Bool) : IO String := do
+  let file := directory / "order"
+  let ack := directory / "ack"
+  let order : Order ← Command.readExact file
+  let claim ← IO.ofExcept order.check
+  let sender : Command.Sender := ⟨"127.0.0.1", port.toNat, 1048576, 15000,
+    order.receiver, claim.source.directory, some tools.publisher.toString, none⟩
+  Command.save (directory / "sender") sender
+  let invoke := fun cmd => IO.Process.output {
+    cmd := tools.sender.toString,
+    args := #[cmd, (directory / "sender").toString, file.toString, ack.toString]}
+  eventually (do
+    let socket ← TCP.Socket.Client.mk
+    try
+      (socket.connect (.v4 ⟨IPv4Addr.ofParts 127 0 0 1, port⟩)).block
+      return true
+    catch _ => return false
+    finally socket.close) "receiver unavailable"
+  let first ← invoke "--deliver-named"
+  let calls := IO.FS.readFile (directory / "observations")
+  let before ← calls
+  check (first.exitCode != 0 && (← (directory / "lost").pathExists) &&
+    (← ack.pathExists) && (← (directory / "ack.publication").pathExists) &&
+    (← Publication.loadAck ack).isNone && (← pending) && (← calls) == before) s!"unexpected first delivery: {first.stderr}"
+  let lost : Json ← Command.readExact (directory / "lost")
+  let reference ← IO.ofExcept (order.checkReport lost)
+  let target : Nix.Client := ⟨tools.nixStore, s!"local?root={directory}/receiver-store"⟩
+  discard <| IO.Process.run {cmd := tools.nixStore.toString, args := #["--store", target.store, "--gc"]}
+  discard <| PublicationEvidence.capture tools.nix target ⟨claim.destination, "after-gc", "/nix/store"⟩
+    #[claim.root] (some claim.table)
+  for action in ["--deliver-named", "--check-named-delivery"] do
+    let result ← invoke action
+    check (result.exitCode == 0) s!"sender did not recover: {result.stderr}"
+  let some entry ← Publication.loadAck ack | throw (IO.userError "missing indexed acknowledgement")
+  check (entry.issued.order == order && (← IO.ofExcept (order.checkReport entry.first)) == reference &&
+    (← IO.FS.readFile (directory / "pushes")) == claim.root.path ++ "\n")
+    "recovery changed the receiving reference or republished"
+  return (toJson (Action.observe reference)).compress ++ "\n"
 
 open NamedEvaluationMaterialization.Postgres in
 private def managedHttp (tools : ManagedTools) (directory : System.FilePath)
@@ -1726,14 +1788,17 @@ private def managedHttp (tools : ManagedTools) (directory : System.FilePath)
     check (denied.stdout.endsWith "\n500" &&
       (← source.lookup trigger.scope.toUTF8 "disallowed".toUTF8).isNone) "gateway bypassed offline writer"
     eventually (successful runPath epoch true false) "settled result lost after gateway replacement"
-    issue tools directory queries trigger
+    issue tools directory config queries trigger pool d.writer
     let receiver : IO.Process.SpawnArgs := {cmd := tools.lean.toString, args := #["-DwarningAsError=true",
       "--run", tools.fixture.toString, "managed-receiver", directory.toString,
       tools.nix.toString, tools.nixStore.toString, toString receiverPort]}
     withProcess receiver do
-      eventually (successful runPath epoch true true) "receiver did not confirm the exact historical output"
+      let observe ← transfer tools directory receiverPort (successful runPath epoch true false)
       let calls := IO.FS.readFile (directory / "observations")
+      let sent ← calls
+      check (← successful runPath epoch true true) "receiver did not confirm the exact historical output"
       let before ← calls
+      check (before == sent ++ observe) "GET skipped the pinned receiving reference"
       discard <| http "" none "200"
       let file := directory / "ack.publication"
       let saved : NamedDelivery.Issuance.Stored ← NamedDelivery.Command.readExact file
@@ -1745,13 +1810,14 @@ private def managedHttp (tools : ManagedTools) (directory : System.FilePath)
       check (← successful runPath epoch true false) "absent ACK supplied publication"
       check ((← calls) == before) "detail or missing attribution reached the receiver"
       NamedDelivery.Command.save file saved
-      check (← successful runPath epoch true true) "restored ACK did not recover"
+      check ((← successful runPath epoch true true) && (← calls) == before ++ observe)
+        "restored ACK did not recover the pinned reference"
     check (← successful runPath epoch true false) "receiver outage changed history or preserved a stale badge"
     check (((← IO.FS.readFile (directory / "entered")).splitOn "\n").length == 2 &&
       (← PostgresRealizationRegistration.byAttemptUsing (read e.source e.config) trigger.run.attempt).isEmpty)
       "repeated launch or ordinary realization"
   IO.println "HTTP Force reached a named managed result before evaluator seal and survived gateway replacement"
-  IO.println "The original Nix closure survived receiving GC and publication required a live observation"
+  IO.println "The issued closure survived source and receiver GC and one lost installation reply"
 
 -- Use an independent pair of evaluator histories and a fresh managed
 -- destination. Only an immutable registration receipt crosses these writers.
@@ -1959,10 +2025,10 @@ def main (args : List String) : IO Unit := do
     let some n := port.toNat? | throw (IO.userError "expected receiver port")
     return ← Delivery.serveReceipt directory nix store n.toUInt16
   if let ["managed-http", psql, services, sqlite, directory, evaluator, exe, gateway, curl, scheduler, worker,
-      reconciler, nix, store, lean, fixture] := args then
+      reconciler, nix, store, lean, fixture, issuer, sender, publisher] := args then
     let client := fun name => (Hydra.Sql.Postgres.Service.mk psql services name).transaction
     return ← Delivery.managed (client "managed") (client "source") (client "ledger") true
-      sqlite directory evaluator exe (some ⟨psql, services, gateway, curl, scheduler, worker, reconciler, nix, store, lean, fixture⟩)
+      sqlite directory evaluator exe (some ⟨psql, services, gateway, curl, scheduler, worker, reconciler, nix, store, lean, fixture, issuer, sender, publisher⟩)
   if let [phase, "managed", psql, registry, ledger, sqlite, directory, evaluator, exe] := args then
     check (phase == "seed" || phase == "recover") "expected seed or recover"
     let client := fun db => Postgres.transactionOn {cmd := psql, args := #["-d", db]}

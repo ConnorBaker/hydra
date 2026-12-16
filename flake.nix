@@ -569,6 +569,9 @@
           hydra-scheduler-highs = pkgs.callPackage programs.hydra-scheduler-highs.wrap { };
           hydra-phase-forecast = pkgs.callPackage programs.hydra-phase-forecast.wrap { };
           hydra-evaluation-reconciler-postgres = pkgs.callPackage programs.hydra-evaluation-reconciler-postgres.wrap { };
+          hydra-managed-warm-issuer-postgres =
+            pkgs.callPackage programs.hydra-managed-warm-issuer-postgres.wrap
+              { };
           hydra-scheduler-postgres = pkgs.callPackage programs.hydra-scheduler-postgres.wrap { };
           hydra-managed-admission-postgres =
             pkgs.callPackage programs.hydra-managed-admission-postgres.wrap
@@ -716,6 +719,11 @@
             type = "app";
             program = pkgs.lib.getExe packages.${system}.hydra-evaluation-reconciler-postgres;
             meta.description = "Reconcile one scheduled evaluation and its first managed realization";
+          };
+          hydra-managed-warm-issuer-postgres = {
+            type = "app";
+            program = pkgs.lib.getExe packages.${system}.hydra-managed-warm-issuer-postgres;
+            meta.description = "Issue a delivery from the original retired managed worker";
           };
           hydra-scheduler-postgres = {
             type = "app";

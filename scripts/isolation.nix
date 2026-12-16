@@ -12,6 +12,7 @@ let
     "hydra-init-evaluator-comparison"
     "hydra-scheduler-highs"
     "hydra-evaluation-reconciler-postgres"
+    "hydra-managed-warm-issuer-postgres"
     "hydra-scheduler-postgres"
     "hydra-managed-admission-postgres"
     "hydra-managed-warm-executor"
