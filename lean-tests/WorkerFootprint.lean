@@ -3,6 +3,7 @@ import HydraWorkerRpc.Grpc.Footprint.Group
 import HydraNixExecution.LaunchScope.Footprint
 import HydraCompletionApi.ResourceReservation.Json
 import HydraQueueNix.Planning.WorkerLocality.Roster.Refine
+import HydraQueueLaws.Planning.WorkerLocality.Alignment
 
 /-! A measured zero needs the exact request, even if the operation and
 incarnation are unchanged. Exercise scoped observations with a query log and a live worker. -/
@@ -281,7 +282,26 @@ private def roster : IO Unit := do
     unless ids advice.result.1 == expected && log == trace do
       throw (IO.userError s!"unexpected {mode} comparison: {ids advice.result.1}, {log}")
 
+-- Replay the exact path-info observations. The independent final recursive
+-- query selects the input closure, excluding subsequent build outputs.
+open Hydra.Store Hydra.Store.PublicationEvidence in
+private def checkImports (file : String) : IO Unit := do
+  let data ← IO.ofExcept (Lean.Json.parse (← IO.FS.readFile file))
+  let read := fun json : Lean.Json => readMetadata "/nix/store" json.compress
+  let source ← IO.ofExcept (data.getObjVal? "source" >>= read)
+  let verified ← IO.ofExcept (data.getObjVal? "verified" >>= read)
+  let quote ← IO.ofExcept (data.getObjValAs? Nat "quote")
+  let cuts ← IO.ofExcept (data.getObjValAs? (List Lean.Json) "cuts" >>= List.mapM read)
+  let first :: rest := cuts | throw (IO.userError "missing opening inventory")
+  unless !source.isEmpty && sameMetadata source verified && !rest.isEmpty &&
+      DerivationFootprint.missing first verified.toList == some quote do
+    throw (IO.userError "unmatched opening quote or final closure")
+  let some (added, lost) := Hydra.Controller.Planning.WorkerLocality.movements verified first rest
+    | throw (IO.userError "incompatible registration cuts")
+  IO.println (Lean.toJson #[added, lost]).compress
+
 def main (args : List String) : IO Unit := do
+  if let "--imports" :: file :: more := args then return ← (file :: more).forM checkImports
   if let ["--winner", port, name, who, grants] := args then
     return ← winner port name who grants
   if let ["--stage", nix, store, system, cache, target, drv, output] := args then

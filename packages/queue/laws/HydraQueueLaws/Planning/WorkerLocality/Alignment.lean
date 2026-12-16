@@ -171,6 +171,46 @@ public theorem registration_balance {closure plan entry : Table} {quoted fresh :
           Option.isSome_none, Option.isSome_some, Bool.and_self, Bool.false_and,
           Bool.and_false, Bool.false_eq_true, ↓reduceIte, List.map_cons, List.sum_cons] <;> omega
 
+/-- Follow the paths of one verified closure through successive receiver
+inventories. Check the opening inventory separately with the quote. Reject
+conflicting later metadata and an incomplete final inventory.
+The result counts additions and losses separately, at logical NAR sizes. -/
+public def movements (closure current : Table) : List Table → Option (Nat × Nat)
+  | [] => do
+    guard (closure.toList.all fun row => decide (current[row.1]? = some row.2))
+    return (0, 0)
+  | next :: rest => do
+    let _ ← DerivationFootprint.missing next closure.toList
+    let (added, lost) ← movements closure next rest
+    return (registered closure current next + added, registered closure next current + lost)
+
+/-- A complete inventory trace recovers the opening quote plus the bytes
+lost along the way. Repeated observations alone cannot add any bytes. -/
+public theorem movements_balance {closure current : Table} {cuts : List Table}
+    {quoted added lost : Nat}
+    (planned : DerivationFootprint.missing current closure.toList = some quoted)
+    (trace : movements closure current cuts = some (added, lost)) :
+    added = quoted + lost := by
+  induction cuts generalizing current quoted added lost with
+  | nil =>
+    simp only [movements, guard] at trace
+    split at trace
+    · rename_i complete
+      have noneMissing : (closure.toList.filter fun row => current[row.1]?.isNone) = [] := by
+        rw [List.filter_eq_nil_iff]
+        intro row mem
+        simp [of_decide_eq_true (List.all_eq_true.mp complete row mem)]
+      rw [((DerivationFootprint.missing_eq_some_iff ..).mp planned).2, noneMissing]
+      simp at trace ⊢
+      omega
+    · simp at trace
+  | cons next rest ih =>
+    simp [movements, Option.bind_eq_some_iff] at trace
+    obtain ⟨⟨_, fresh⟩, a, b, nextTrace, rfl, rfl⟩ := trace
+    have link := (registration_balance planned fresh).2
+    have suffix := ih fresh nextTrace
+    omega
+
 /-- The two tables consulted for this offer within the worker deadline.
 The scope identifies the selector, not a persistent store incarnation. -/
 public def Target.Inventory (x : Target offers policy) (nix : System.FilePath)
@@ -229,7 +269,9 @@ public theorem Target.Measured.staged_inventory
       configured.Handoff h start u v finish ∧
       (sameMetadata quoted verified = true → sameMetadata current verified = true →
         fresh = registered verified entry verified ∧
-        fresh + registered verified plan entry = bytes + registered verified entry plan) := by
+        fresh + registered verified plan entry = bytes + registered verified entry plan ∧
+        ∀ cuts added lost, movements verified plan cuts = some (added, lost) →
+          added = bytes + lost) := by
   obtain ⟨quoted, plan, first⟩ := measured.inventory
   obtain ⟨current, entry, last⟩ := remeasured.inventory
   obtain ⟨same, _, a, b, c, u, v, probe, pending, staged, _, rechecked, claim, handoff⟩ :=
@@ -246,6 +288,7 @@ public theorem Target.Measured.staged_inventory
   unfold sameMetadata at stable recent
   rw [of_decide_eq_true stable] at planned
   rw [of_decide_eq_true recent] at before
-  exact registration_balance planned before
+  obtain ⟨now, balance⟩ := registration_balance planned before
+  exact ⟨now, balance, fun _ _ _ trace => movements_balance planned trace⟩
 
 end Hydra.Controller.Planning.WorkerLocality

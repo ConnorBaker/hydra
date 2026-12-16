@@ -202,11 +202,60 @@ os.execv({nix!r}, [{nix!r}, *args])
         finally:
             withheld.rename(source)
 
+    def monitored(root, label, target, retry):
+        # The worker runs the ordinary Nix command. Preserve inventories on
+        # both sides of each successful copy, even when losing its status.
+        shim = root / f"copy-{label}"
+        shim.write_text(f"""#!{sys.executable}
+import fcntl, json, os, subprocess, sys
+args = sys.argv[1:]
+nix = {nix!r}
+if args[:3] != ["--extra-experimental-features", "nix-command", "copy"]:
+    os.execv(nix, [nix, *args])
+
+def snapshot():
+    return json.loads(subprocess.check_output([nix, "--store", {target!r}, "path-info",
+                                               "--all", "--json", "--json-format", "2"]))
+
+def identity():
+    return [(s.st_dev, s.st_ino) for s in map(os.stat, {store_paths(root, label)!r})]
+
+# Only inventory observations are serialized. The copies can overlap.
+def observe(phase):
+    with open({str(root / f"imports-{label}")!r}, "a") as log:
+        fcntl.flock(log, fcntl.LOCK_EX)
+        pin = identity()
+        rows = snapshot()
+        assert pin == identity()
+        print(json.dumps([phase, args, pin, rows]), file=log)
+
+observe("before")
+subprocess.run([nix, *args], check=True)
+observe("after")
+if {retry!r} and not os.path.exists({str(root / 'resume')!r}):
+    with open({str(root / 'copied')!r}, "a") as log:
+        log.write("ok")
+    sys.exit(19)
+""")
+        shim.chmod(0o700)
+        return str(shim)
+
+    def store_paths(root, label):
+        path = root / label
+        return [str(path), str(path / "nix/store"), str(path / "nix/var/nix/db/db.sqlite")]
+
+    def info(store, *roots):
+        query = ["--recursive", "--", *roots] if roots else ["--all"]
+        return json.loads(tool(nix, "--store", store, "path-info", "--json", "--json-format", "2", *query))
+
+    checks = []
+
     def trial(stack, name, expected, advice, reverse=False, seed=None, accounting=None):
         http = name.startswith("http-")
         retry = name.startswith("http-retry-")
         delayed = name == "http-delayed-receipt"
         pair = seed is not None
+        trace = http and (pair or retry)
         batch = jobs if pair else [paths]
         root = work / name
         root.mkdir()
@@ -229,6 +278,22 @@ os.execv({nix!r}, [{nix!r}, *args])
             "reportAuthority": name, "realizationWorkers": [],
             "realizationEligibility": {"nix": nix, "nixStore": nix_store, "workers": []},
         }
+
+        if trace:
+            identities = []
+            for label in ("first", "second"):
+                handles = []
+                for path in store_paths(root, label):
+                    fd = os.open(path, os.O_RDONLY)
+                    stack.callback(os.close, fd)
+                    handles.append(os.fstat(fd))
+                identities.append([[s.st_dev, s.st_ino] for s in handles])
+
+            def current(i):
+                stats = map(os.stat, store_paths(root, ("first", "second")[i]))
+                return [[s.st_dev, s.st_ino] for s in stats] == identities[i]
+
+            opening = [info(target) for target in targets]
 
         def run(command="reconcile"):
             config.write_text(json.dumps(queue))
@@ -301,23 +366,8 @@ os.execv({nix!r}, [{nix!r}, *args])
                 launch = dict(scope, derivationCache=f"http://127.0.0.1:{server.server_port}")
                 del launch["metadataStore"]
                 settings["launchScopes"] = [launch]
-                if retry and policy["footprintScope"] == "second":
-                    # Lose the first successful copy result before target verification.
-                    shim = root / "copy-status"
-                    copy = ["--extra-experimental-features", "nix-command", "copy", "--from",
-                            launch["derivationCache"], "--to", targets[expected], "--derivation", "--", drv]
-                    shim.write_text(f"""#!{sys.executable}
-import os, subprocess, sys
-args = sys.argv[1:]
-if args == {copy!r} and not os.path.exists({str(root / 'resume')!r}):
-    subprocess.run([{nix!r}, *args], check=True)
-    with open({str(root / 'copied')!r}, "a") as log:
-        log.write("ok")
-    sys.exit(19)
-os.execv({nix!r}, [{nix!r}, *args])
-""")
-                    shim.chmod(0o700)
-                    settings["nix"] = str(shim)
+                if trace:
+                    settings["nix"] = monitored(root, policy["footprintScope"], launch["targetStore"], retry)
                 listener = serve(dict(pins, ledger=capacity), "--serve-named-authority")
                 settings["namedAuthority"] = dict(pins, claimant=route["claimant"], host="127.0.0.1",
                                                   port=listener, trustDirectSuccess=True)
@@ -425,7 +475,11 @@ os.execv({nix!r}, [{nix!r}, *args])
                 gap = set.union(*(closures[i] if pair else set(inputs) for i in indices)) - before[j].keys()
                 gaps.append(gap)
                 winner_command = quote(policy, calls)
+                if trace:
+                    assert current(j)
                 estimate = int(tool(*winner_command))
+                if trace:
+                    assert current(j)
                 assert estimate == sum(source[path][0] for path in gap)
                 estimates.append(estimate)
             probes = [read_cache(server) for server in servers]
@@ -555,6 +609,18 @@ os.execv({nix!r}, [{nix!r}, *args])
             assert observed[:len(probes[expected])] == probes[expected]
             failed_rows = observed[len(probes[expected]):]
             assert sorted(archive_bodies(failed_rows)) == sorted(archives[p] for p in gaps[expected])
+            if name == "http-retry-warm":
+                # Keep the same selector, claim and installed input metadata.
+                # Only the independently held store objects distinguish the copy.
+                old = root / "second"
+                old.rename(root / "original")
+                try:
+                    tool(nix, "copy", "--from", origin, "--to", targets[expected], "--derivation", "--", drv)
+                    assert inventory(nix, targets[expected]) == inputs and not current(expected)
+                finally:
+                    old.rename(root / "replacement")
+                    (root / "original").rename(old)
+                assert current(expected)
             if name == "http-retry-evicted":
                 tool(nix_store, "--store", targets[expected], "--delete", "--", drv)
             missing = {drv} if name == "http-retry-evicted" else set()
@@ -578,6 +644,57 @@ os.execv({nix!r}, [{nix!r}, *args])
 
         native["wait_for"](completed, "named settlement")
         responses = [read_cache(server) for server in servers]
+        if trace:
+            for j, target in enumerate(targets):
+                label = ("first", "second")[j]
+                log = root / f"imports-{label}"
+                indices = [i for i, offer in enumerate(winners) if offer["worker"] == label]
+                if not indices:
+                    assert not log.exists()
+                    continue
+                assert all(winners[i]["claimant"] == str(19 + j) for i in indices)
+                needs = {batch[i]["drvPath"]: closures[i] if pair else set(inputs) for i in indices}
+                roots = list(needs)
+                assert len(roots) == len(indices)
+                outputs = {batch[i]["output"] for i in indices}
+                observations = [json.loads(line) for line in log.read_text().splitlines()]
+                cache_url = f"http://127.0.0.1:{servers[j].server_port}"
+                cuts, imported, active, finished = [opening[j]], [], set(), []
+                for phase, args, pin, rows in observations:
+                    path = args[-1]
+                    assert args == ["--extra-experimental-features", "nix-command", "copy", "--from",
+                                    cache_url, "--to", target, "--derivation", "--", path]
+                    assert path in needs and pin == identities[j]
+                    # A previous job may register its output during another copy.
+                    change = {"/nix/store/" + p for p in rows["info"].keys() - cuts[-1]["info"].keys()}
+                    additions = change - outputs
+                    assert additions <= set().union(*(needs[p] for p in active))
+                    imported.extend(additions)
+                    cuts.append(rows)
+                    if phase == "before":
+                        assert path not in active
+                        active.add(path)
+                    else:
+                        assert phase == "after" and path in active
+                        assert needs[path] <= {"/nix/store/" + p for p in rows["info"]}
+                        active.remove(path)
+                        finished.append(path)
+                assert not active and sorted(finished) == sorted(roots * (2 if retry else 1))
+                assert current(j)
+                verified = info(target, *roots)
+                tool(nix_store, "--store", target, "--verify-path", "--",
+                     *["/nix/store/" + p for p in verified["info"]])
+                assert current(j)
+                evidence = root / f"registration-{label}.json"
+                evidence.write_text(json.dumps(dict(source=info(origin, *roots), verified=verified,
+                                                    quote=estimates[j], cuts=cuts)))
+                added = sum(source[p][0] for p in imported)
+                lost = inputs[drv][0] if name == "http-retry-evicted" else 0
+                assert added == estimates[j] + lost
+                checks.append((evidence, [added, lost]))
+                assert sorted(archives[p] for p in imported) == sorted(
+                    archive_bodies(responses[j][len(probes[j]):]))
+                print(name, label, "registered and lost NAR bytes", added, lost)
         if pair:
             assert completed()
             assert [read_cache(server) for server in servers] == responses
@@ -755,6 +872,13 @@ os.execv({nix!r}, [{nix!r}, *args])
             with ExitStack() as stack:
                 trial(stack, "missing-group", 0, "unavailable", seed=seed, accounting="perStore")
     assert evidence[0] == evidence[1]
+
+    # Check both single-worker retries, the split and the shared destination
+    # in one native Lean invocation, independently of the per-command log.
+    assert len(checks) == 5
+    files, expected = zip(*checks)
+    rows = tool(lean, "-DwarningAsError=true", "--run", probe, "--imports", *files)
+    assert tuple(map(json.loads, rows.splitlines())) == expected
 
 
 if __name__ == "__main__":
