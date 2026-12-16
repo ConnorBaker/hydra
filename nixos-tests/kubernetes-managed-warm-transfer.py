@@ -79,7 +79,11 @@ class InputTransfer:
                 return data[1] > 0
         return False
 
-    def stage(self):
+    def configure_worker(self, worker, address):
+        # The operator provisions the inputs before admitting the grant.
+        pass
+
+    def inventory(self):
         self.drv = report["drvPath"]
         self.enrolled = self.registration()
         capture = "journalctl -u 'hydra-iets-capture-*.service' --no-pager -o cat"
@@ -99,6 +103,10 @@ class InputTransfer:
             url, = [line[5:] for line in meta if line.startswith("URL: nar/")]
             urls.append(url)
         self.absent(kube1, self.drv, self.input, output)
+        return expected, urls
+
+    def stage(self):
+        expected, urls = self.inventory()
         report_file = state + "/selected.json"
         write(kube1, report_file, report)
         cmd = shlex.join([*tools["stage"], self.cache, f"{authority}/{invocation}/0/0", report_file])

@@ -109,9 +109,11 @@ with subtest("Check the host supervisor through the Service before admitting its
     worker = fleet | {"claimant": "19", "host": "0.0.0.0", "port": 20070,
                       "directory": tools["directory"] + "/execution",
                       "launchScopes": [{"key": "ci", "systems": [tools["system"]]}]}
+    address = {"host": route, "port": 20070, "claimant": "19", "timeoutMs": 10000}
+    if transfer is not None:
+        transfer.configure_worker(worker, address)
     write(kube1, tools["directory"] + "/worker.json", worker)
     kube1.succeed("systemctl start " + unit)
-    address = {"host": route, "port": 20070, "claimant": "19", "timeoutMs": 10000}
     probe = settings + "/probe.json"
     write(kube2, probe, address | {"history": fleet["wireHistory"], "scope": fleet["scope"]})
     kube2.wait_until_succeeds(shlex.join([tools["worker"], "--check-route", probe]), timeout=timeout)
