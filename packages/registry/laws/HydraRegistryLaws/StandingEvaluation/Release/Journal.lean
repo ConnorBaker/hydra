@@ -4,6 +4,15 @@ public import HydraRegistry.StandingEvaluation
 public import HydraRegistryLaws.StandingEvaluation.Release
 public import HydraIngestion.Remote
 public import HydraEvaluationLaws.Remote.Replay
+public import HydraEvaluationLaws.Remote.JournalPrefix
+public import HydraEvaluationApi.JournalAuthority
+import all HydraAuthority.AuthorityPromotion
+import all HydraEvaluationLaws.Protocol.EvaluationPages
+import all HydraIngestion.Remote
+import all HydraRegistry.StandingEvaluation
+import all Init.System.IO
+import all Init.System.ST
+import HydraFoundation.EST
 import all HydraRegistryLaws.StandingEvaluation.Release
 
 /-! Recover direct release citations from a completed evaluator cursor.
@@ -115,5 +124,158 @@ public theorem project_citations_iff {s : Seal}
     project_checked m p inspect direct success cursor ok
   rw [citations_iff]
   simp [Cited, fixed, cut, attempt, source, count, reports, List.getElem?_map, Option.map_eq_some_iff]
+
+namespace Replay
+
+open Remote.PageHistory
+
+local notation "Raw" => Remote.Cursor ByteArray ByteArray ByteArray
+local notation "Token" => ST.Internal.Void IO.RealWorld
+local notation "State" => AuthorityPromotion.State Entry
+
+private def pull {id : JournalAuthority.Id} (handle : JournalAuthority.Reader id)
+    (limit : Nat) (cursor : Raw) : Nat → IO (Option Raw)
+  | 0 => pure (some cursor)
+  | fuel + 1 => do
+    if cursor.outcome.isSome then return some cursor
+    let .ok page ← Remote.poll handle.reader cursor limit | return none
+    pull handle limit page.cursor fuel
+
+variable {Submission : Type} {id : JournalAuthority.Id}
+
+/-- Reopen the registered attempt at zero on the expected journal.
+Page exhaustion cannot qualify a partial cursor. The producer name and
+epoch must come from the route independently of the supplied preview. -/
+public def readSeal (m : Manifest) (p : Preview ByteArray J)
+    (decode : ByteArray → Option (Path × Option J)) (direct : J → String → Option (String × String))
+    (success : ByteArray) (encode : Source → ByteArray) (run : JobsetRunRegistry.Run Submission ByteArray)
+    (producer : String) (epoch : Nat) (handle : JournalAuthority.Reader id)
+    (limit fuel : Nat) : IO (Option Seal) := do
+  unless p.cut = (id.val, epoch) ∧ p.attempt.1 = producer ∧
+      encode p.source = run.binding do return none
+  let some raw ← pull handle limit (.initial run.attempt run.binding) fuel | return none
+  unless raw.received.all (fun bytes => (decode bytes).isSome) do return none
+  return project m p (fun bytes => (decode bytes).getD ([], none)) direct success raw
+
+variable {run : JobsetRunRegistry.Run Submission ByteArray} {handle : JournalAuthority.Reader id}
+    {state : State} {limit fuel : Nat} {s t : Token}
+
+private theorem pulled {cursor last : Raw} {rows : List (Journal.ReportAt ByteArray)} {initial : Token}
+    (storage : ∀ offset u v page, handle.reader.readPage run.attempt offset limit u =
+      .ok (.page page) v → CoveredPage state page)
+    (prior : Reads state (.initial run.attempt run.binding) initial rows cursor s)
+    (same : cursor.attempt = run.attempt)
+    (read : pull handle limit cursor fuel s = .ok (some last) t) :
+    ∃ allRows, Reads state (.initial run.attempt run.binding) initial allRows last t := by
+  induction fuel generalizing cursor rows s with
+  | zero =>
+    rw [pull] at read
+    cases read
+    exact ⟨_, prior⟩
+  | succ fuel ih =>
+    rw [pull] at read
+    split at read
+    · cases read
+      exact ⟨_, prior⟩
+    rename_i active
+    have openCursor : cursor.outcome = none := by simpa using active
+    obtain ⟨reply, u, poll, next⟩ := EST.bind_ok.mp read
+    cases reply with
+    | error => cases next
+    | ok page =>
+      obtain ⟨_, raw, _, _, _, _, step⟩ := Remote.Poll.observed openCursor poll
+      refine ih (.step prior openCursor poll ?_) ?_ next
+      · rw [same]
+        exact fun p => storage _ _ _ p
+      · exact (congrArg Hydra.Protocol.EvaluationPages.Cursor.attempt step).trans same
+
+/-- The first successful poll supplies the protected binding for replay.
+An empty fuel allowance cannot produce a completed initial cursor. -/
+private theorem firstBinding {raw : Raw} {success : ByteArray}
+    (storage : ∀ offset u v page, handle.reader.readPage run.attempt offset limit u =
+      .ok (.page page) v → CoveredPage state page)
+    (read : pull handle limit (.initial run.attempt run.binding) fuel s = .ok (some raw) t)
+    (done : raw.outcome = some success) :
+    ProtectedReplay state (.initial run.attempt run.binding) [] := by
+  cases fuel with
+  | zero =>
+    rw [pull] at read
+    cases read
+    cases done
+  | succ n =>
+    rw [pull, ite_eq_right (by intro h; cases h)] at read
+    obtain ⟨result, u, poll, rest⟩ := EST.bind_ok.mp read
+    cases result with
+    | error => cases rest
+    | ok page =>
+      obtain ⟨_, first, got, good, _⟩ := Remote.Poll.observed rfl poll
+      obtain ⟨snap, covered, binding, _⟩ := storage _ _ _ _ got
+      rw [good.sameAttempt] at covered
+      exact ⟨⟨snap, covered, binding.trans good.sameSource, List.nil_prefix⟩, by simp⟩
+
+/-- Successful bounded replay preserves the registered attempt and the
+whole order of a served journal at the independently assigned epoch.
+The protected prefix contains at least the original begin. The actual
+pages and marker must have a storage explanation at the same cut. -/
+public theorem complete {p : Preview ByteArray J} {decode : ByteArray → Option (Path × Option J)}
+    {success : ByteArray} {encode : Source → ByteArray} {producer : String} {epoch : Nat}
+    {snap : Remote.PageHistory.Snapshot} {answer : Seal}
+    (storage : ∀ offset u v page, handle.reader.readPage run.attempt offset limit u =
+      .ok (.page page) v → CoveredPage state page)
+    (served : state.CanServe epoch (Remote.PageHistory.log run.attempt snap))
+    (read : readSeal m p decode direct success encode run producer epoch handle limit fuel s =
+      .ok (some answer) t) :
+    answer.cut = (id.val, epoch) ∧ epoch = state.writer.epoch ∧
+    answer.attempt = (producer, run.attempt.invocation.toNat, run.attempt.number.toNat) ∧
+    (m.candidates.lookup answer.attempt).map Prod.fst = some answer.source ∧
+    encode answer.source = run.binding ∧ p.binding = run.binding ∧ snap.source = run.binding ∧
+    snap.outcome = some success ∧ answer.count = snap.rows.length ∧
+    (∀ row ∈ snap.rows, (decode row).isSome) ∧
+    matchesInventory p.binding snap.source (names m) (p.jobs.map fun (n, j) => (n, some j))
+      (inventory m (fun bytes => (decode bytes).getD ([], none)) snap.rows) ∧
+    answer.reports = snap.rows.map (citation m (fun bytes => (decode bytes).getD ([], none)) direct) := by
+  unfold readSeal at read
+  split at read
+  case isFalse => cases read
+  rename_i route
+  obtain ⟨cut, owner, pin⟩ := route
+  obtain ⟨result, u, poll, accept⟩ := EST.bind_ok.mp read
+  cases result
+  · cases accept
+  rename_i raw
+  dsimp only at accept
+  split at accept
+  case isFalse => cases accept
+  rename_i valid
+  change EST.Out.ok _ _ = _ at accept
+  obtain ⟨projected, rfl⟩ := EST.Out.ok.inj accept
+  obtain ⟨done, key, candidate, binding, distinct, preview, members, unique, jobs, acut, attempt, source, count, reports⟩ :=
+    project_checked m p _ direct success raw projected
+  obtain ⟨rows, calls⟩ := pulled storage .start rfl poll
+  obtain ⟨trace, identity, original, protectedRows, marker⟩ :=
+    calls.replay (firstBinding storage poll done)
+      (by simp [CoveredMarker, Remote.Cursor.initial])
+  have applied : Served state run.attempt snap := ⟨state, epoch, .refl, served⟩
+  have seen : raw.terminal.isSome := by
+    cases eq : raw.terminal <;>
+      simp [Remote.Cursor.outcome, Remote.Cursor.completedMarker, eq] at done ⊢
+  obtain ⟨allRows, terminal⟩ := replay_complete trace protectedRows done (marker seen) applied
+  change raw.attempt = run.attempt at identity
+  rw [identity] at key
+  rw [attempt, source, count, reports, allRows]
+  refine ⟨acut.trans cut, served.1, Prod.ext owner key.symm, candidate, pin,
+    binding.symm.trans original, (replay_prefix trace protectedRows applied).1, terminal, ?_, ?_, ?_, rfl⟩
+  · rw [← allRows]; simp
+  · rw [← allRows]
+    intro row mem
+    obtain ⟨i, inside, rfl⟩ := Array.mem_iff_getElem.mp (Array.mem_toList_iff.mp mem)
+    exact Array.all_eq_true.mp valid i inside
+  · rw [← allRows, matchesInventory_iff]
+    refine ⟨(replay_prefix trace protectedRows applied).1.trans (binding.symm.trans original).symm,
+      distinct, ?_, unique, ?_, jobs⟩
+    · simpa [Function.comp_def] using preview
+    · simpa [Function.comp_def] using members
+
+end Replay
 
 end Hydra.Controller.StandingEvaluation.Release

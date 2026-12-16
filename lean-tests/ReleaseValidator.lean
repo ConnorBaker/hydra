@@ -262,6 +262,23 @@ private def encode (input : Input) : ByteArray :=
   (Lean.toJson (input.source.id, input.source.effectiveInputs, input.source.provenance,
     input.specification)).compress.toUTF8
 
+private def decode (bytes : ByteArray) : Option (Path × Option Iets.Job) := do
+  let (row, _) ← (IetsJournal.decodeReport bytes).toOption
+  return (row.name, row.result.toOption)
+
+private def encodeSource (source : Source) : ByteArray :=
+  encode ⟨⟨source.1, source.2.1, source.2.2⟩, pinned.specification⟩
+
+private def populate (store : Journal.Store ByteArray ByteArray ByteArray)
+    (attempt : Journal.Attempt) (reordered : Bool) : IO Unit := do
+  for i in [:10] do
+    let line := match i with
+      | 4 => r#"{"attrPath":["a.b"],"drvPath":"one.drv","outputs":{"dev":"library"}}"#
+      | n => if n == (if reordered then 9 else 8) then
+          r#"{"attrPath":["a","b"],"drvPath":"two.drv","outputs":{"out":"application"}}"#
+        else r#"{"attrPath":["unselected"],"error":"absent","fatal":false}"#
+    let .appended ← store.append attempt i line.toUTF8 | throw (IO.userError "append")
+
 private def recorded (sqlite db : System.FilePath) : IO Unit := do
   let id ← JournalAuthority.SQLite.provision sqlite db
   let scope := "release".toUTF8
@@ -313,26 +330,39 @@ private def recorded (sqlite db : System.FilePath) : IO Unit := do
      (x, ⟨"one.drv", #[("dev", some "library")]⟩)]⟩
   let store := (← SQLiteJournal.openProtected sqlite db id).store
   let .created ← store.begin attempt binding | throw (IO.userError "begin")
-  for i in [:10] do
-    let line := match i with
-      | 4 => r#"{"attrPath":["a.b"],"drvPath":"one.drv","outputs":{"dev":"library"}}"#
-      | 8 => r#"{"attrPath":["a","b"],"drvPath":"two.drv","outputs":{"out":"application"}}"#
-      | _ => r#"{"attrPath":["unselected"],"error":"absent","fatal":false}"#
-    let .appended ← store.append attempt i line.toUTF8 | throw (IO.userError "append")
+  let fork := db.addExtension "fork"
+  discard <| IO.Process.run {
+    cmd := sqlite.toString, cwd := db.parent
+    args := #[db.toString, "VACUUM INTO 'release.sqlite.fork';"] }
+  let otherDb := db.addExtension "other"
+  let otherId ← JournalAuthority.SQLite.provision sqlite otherDb
+  let otherStore := (← SQLiteJournal.openProtected sqlite otherDb otherId).store
+  let .created ← otherStore.begin attempt binding | throw (IO.userError "alternative begin")
+  let forkStore := (← SQLiteJournal.openProtected sqlite fork id).store
+  populate store attempt false
+  populate otherStore attempt false
+  populate forkStore attempt true
   let initial : Cursor := Remote.Cursor.initial attempt binding
   let .ok openPage ← Remote.poll (IetsJournal.reader store.reader) initial 10
     | throw (IO.userError "open page")
   check ((extract preview openPage.cursor).isNone) "count without a terminal supplied a projection"
-  let .sealed ← store.seal attempt ⟨10, IetsJournal.encodeTerminal .completed⟩
-    | throw (IO.userError "seal")
-  let reader := IetsJournal.reader (← SQLiteJournal.openReader sqlite db id).reader
+  let handle ← SQLiteJournal.openReader sqlite db id
+  let success := IetsJournal.encodeTerminal .completed
+  let replay := Release.Replay.readSeal single preview decode direct success encodeSource run
+  check (← replay "producer" 42 handle 3 4).isNone "open journal supplied a release"
+  for journal in [store, otherStore, forkStore] do
+    let .sealed ← journal.seal attempt ⟨10, success⟩ | throw (IO.userError "seal")
+  let reader := IetsJournal.reader handle.reader
   let mut cursor := initial
   for _ in [:4] do
     let .ok page ← Remote.poll reader cursor 3 | throw (IO.userError "read")
     cursor := page.cursor
     if cursor.next < 10 then
       check ((extract preview cursor).isNone) "partial prefix supplied a projection"
-  let some retained := extract preview cursor | throw (IO.userError "missing completed projection")
+  let some typed := extract preview cursor | throw (IO.userError "missing completed projection")
+  let some retained ← replay "producer" 42 handle 3 4 | throw (IO.userError "bounded replay")
+  check (retained.reports == typed.reports && retained.cut == preview.cut &&
+    retained.attempt == first && retained.source == src) "raw and typed replay disagree"
   check (retained.count == 10 && retained.reports == (projection first).reports)
     "projection changed original positions"
   let bad : Iets.Job := ⟨"two.drv", #[("out", some "application"), ("extra", none)]⟩
@@ -340,6 +370,42 @@ private def recorded (sqlite db : System.FilePath) : IO Unit := do
     (extract { preview with attempt := retry } cursor).isNone &&
     (extract { preview with jobs := (y, bad) :: preview.jobs.drop 1 } cursor).isNone)
     "crossed attempt, binding or changed independent preview"
+  check ((← replay "producer" 42 handle 3 3).isNone &&
+    (← replay "producer" 43 handle 3 4).isNone &&
+    (← replay "other" 42 handle 3 4).isNone) "accepted incomplete replay or changed route"
+  check (← Release.Replay.readSeal expected { preview with attempt := retry }
+    decode direct success encodeSource run "producer" 42 handle 3 4).isNone
+    "matched a different retry with the same source"
+  let omitDiagnostics := fun bytes => (decode bytes).filter (·.2.isSome)
+  check (← Release.Replay.readSeal single preview omitDiagnostics direct success encodeSource run
+    "producer" 42 handle 3 4).isNone "ignored an undecodable unselected row"
+  let substituted := ("pin", "inputs", "elsewhere")
+  check (← Release.Replay.readSeal { single with candidates := [(first, substituted, 4)] }
+    { preview with source := substituted } decode direct success encodeSource run
+    "producer" 42 handle 3 4).isNone "preview and manifest overrode the registered provenance"
+  let alternate ← SQLiteJournal.openReader sqlite otherDb otherId
+  let .error _ ← (SQLiteJournal.openReader sqlite otherDb id).toBaseIO
+    | throw (IO.userError "rerouted database passed the original identity check")
+  check (← Release.Replay.readSeal single preview decode direct success encodeSource run
+    "producer" 42 alternate 3 4).isNone "accepted the same reports from another authority"
+  let some identical ← Release.Replay.readSeal single { preview with cut := (otherId.val, 42) }
+      decode direct success encodeSource run "producer" 42 alternate 3 4
+    | throw (IO.userError "missing alternative journal")
+  check (identical.reports == retained.reports && identical.cut != retained.cut)
+    "expected equal contents under a different authority"
+  -- A writable clone retains the identifier and reports the same inventory.
+  -- Only its raw positions change. It violates the protected-history premise.
+  let some shifted ← replay "producer" 42 (← SQLiteJournal.openReader sqlite fork id) 3 4
+    | throw (IO.userError "expected a complete but differently ordered journal")
+  let shiftedRead : Release.Read := fun a => if a = first then some shifted else none
+  check (shifted.count == retained.count && shifted.cut == retained.cut &&
+    Release.citations observed preview.cut shiftedRead first rowsAtFirst == some false &&
+    Release.citations renumbered preview.cut shiftedRead first
+      [(x, receipt lib 1), (y, receipt moved 2)] == some true)
+    "the independent read lost the moved job's physical ordinal"
+  let some (.replayed prior) ← registerPinned runs scope (sample shiftedRead) permits token request pinned encode
+    | throw (IO.userError "reordered journal discharged the original citations")
+  check (prior.descriptor == run.descriptor) "reordered journal changed the original registration"
   let read : Release.Read := fun a => if a = first then some retained else none
   let .none ← registerPinned runs scope (sample read) permits token request pinned encode
     | throw (IO.userError "reopened a discharged standing request")
