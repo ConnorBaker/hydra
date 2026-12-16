@@ -1,6 +1,7 @@
 {
   hydra,
   system ? "x86_64-linux",
+  dcsLoss ? false,
 }:
 let
   pkgs = hydra.inputs.nixpkgs.legacyPackages.${system};
@@ -74,7 +75,7 @@ pkgs.testers.runNixOSTest (
     };
   in
   {
-    name = "hydra-nixos-ha-automatic";
+    name = if dcsLoss then "hydra-nixos-ha-dcs-loss" else "hydra-nixos-ha-automatic";
     nodes = {
       db1 = host "db1";
       db2 = host "db2";
@@ -99,6 +100,28 @@ pkgs.testers.runNixOSTest (
       psql = "${pkgs.postgresql_17}/bin/psql"
       hook = "${nodes.db1.services.patroni.settings.postgresql.pre_promote}"
     ''
-    + builtins.readFile ./test.py;
+    + pkgs.lib.optionalString dcsLoss (
+      ''
+        etcdctl = "${pkgs.etcd}/bin/etcdctl"
+        nft = "${pkgs.nftables}/bin/nft"
+      ''
+      + builtins.readFile ./dcs.py
+    )
+    + builtins.replaceStrings [ "@failure@" "# @interrupt@" "    # @exclusion@\n" "# @restore@" ] (
+      if dcsLoss then
+        [
+          "Withdraw DCS contact while the old SQL endpoint stays reachable"
+          "previous = lose_contact()"
+          "    check_exclusion(previous)\n"
+          "restore_contact(previous)"
+        ]
+      else
+        [
+          "Crash only the writer and leave promotion to Patroni"
+          "dbs[leader].crash()"
+          ""
+          "dbs[leader].start()"
+        ]
+    ) (builtins.readFile ./test.py);
   }
 )

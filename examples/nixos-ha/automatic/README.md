@@ -77,6 +77,31 @@ from starting the crash through exact replay and conflict checks at the
 original address was 31.78 s in this run. A second host registered a fresh
 trigger. On rejoin, `db2` held both rows and rejected a direct write.
 
+## Loss of contact with the coordination service
+
+Run the separate six-guest case with the same NixOS roles and 7.25 GiB
+of configured guest memory. From the Hydra root, use the same temporary
+directory as above.
+
+```sh
+nix build -L --no-link .#checks.x86_64-linux.nixos-ha-patroni-dcs-loss
+```
+
+The driver cuts only outbound etcd client traffic from the current writer,
+including its connection to the local voter. Peer voting, replication, SQL
+and Patroni REST remain reachable on the network. The driver checks for
+Patroni's offline demotion, a new PostgreSQL postmaster in recovery on the
+same boot and a direct write refusal with SQLSTATE `25006`. The original
+transaction must also fail. A surviving voter must still return the same
+leader key, revision and lease in a linearizable read after these checks.
+A withdrawn route or an unavailable lookup alone cannot pass.
+
+The cut stays in place through automatic promotion, replay and a fresh
+registration. The driver checks the old host again before restoring etcd
+access, then requires it to catch up with both rows. This exercises a
+responsive Patroni process losing its coordination service. Host stalls,
+loss of a voting majority and general partition fencing remain open.
+
 ## Limits
 
 Power loss excludes the old writer in this drill. Health checks, lease

@@ -106,13 +106,14 @@ with subtest("Retain the commit independently of its lost gRPC reply"):
     assert query(leader, "SELECT " + sync_sql) == "t"
     assert one(dbs, "sync") == synced
 
-with subtest("Crash only the writer and leave promotion to Patroni"):
+with subtest("@failure@"):
     started = time.monotonic()
-    dbs[leader].crash()
+    # @interrupt@
     second.succeed("touch /run/commit")
     caller.succeed(f"{witness} unavailable original")
     second.wait_until_succeeds("test -f /run/session-rejected", timeout=timeout)
     second.fail("test -e /run/unexpected-commit")
+    # @exclusion@
     dbs[synced].wait_until_succeeds(api(synced, "primary"), timeout=timeout)
     # Patroni can hold the leader lease before PostgreSQL finishes promotion.
     until(synced, "NOT pg_is_in_recovery()")
@@ -140,7 +141,7 @@ with subtest("Crash only the writer and leave promotion to Patroni"):
     assert len(complete.splitlines()) == 2 and saved in complete.splitlines()
 
 with subtest("The former writer returns with the same disk as a recovering replica"):
-    dbs[leader].start()
+    # @restore@
     dbs[leader].wait_until_succeeds(api(leader, "replica"), timeout=timeout)
     dbs[leader].succeed("test -e /var/lib/original-writer")
     until(leader, "pg_is_in_recovery() AND current_setting('transaction_read_only')='on'")
