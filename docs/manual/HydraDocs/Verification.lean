@@ -325,7 +325,13 @@ The direct pool defaults to `planFast` and checks proposals with `validateFast`.
 
 In the pinned Lean shell, regenerate the graph after changing imports, source paths or Lake targets with `lean -DwarningAsError=true --run packaging/LeanImports.lean --update-imports`. Run `nix build --no-link .#checks.x86_64-linux.lean-imports` to compare it with source headers. Use `--check` in place of `--update-imports` to build the workspace, check visibility and typecheck standalone fixtures. It defers `nixos-tests/lean-denotation.lean` to the Linux VM that supplies SQLite.
 
-With flake inputs cached, run `python3 scripts/check-isolation.py` in the same shell. It compares package paths after edits to temporary copies of tracked files. Build the affected component and run its fixtures to check linking and execution. At `53295f82`, the Linux source-isolation checker verified 26 Lean executables and their consumers across 66 edits. The direct delivery command’s source closure omits provider packages. SQLite and PostgreSQL delivery readers and the gRPC receiver adapter now have separate packages. The generic delivery library imports none of them.
+With flake inputs cached, run `python3 scripts/check-isolation.py` in the same shell. It compares package paths after edits to temporary copies of tracked files. Build the affected component and run its fixtures to check linking and execution.
+
+At `6df38660`, the import check validated 112 library roots and their direct requirements. The Linux isolation check covered 26 executables and their consumers across 66 variants. Both the worker and web gateway import the gRPC delivery adapter. Of those two, only the gateway imports the PostgreSQL delivery reader. The generic delivery library imports none of the gRPC, PostgreSQL or SQLite delivery adapters.
+
+On x86-64 Linux, compare the libraries reported by `ldd -r` with the runtime paths from `nix-store -qR` and the packages reached through Lean imports. All three sets of local Hydra libraries agreed for the scheduler (50), HiGHS scheduler (9), worker (46) and web gateway (63). Counting each standalone library itself, the jobset API reached one library and the notification JSON adapter reached five. The {ref "interface-client-check"}[combined interfaces] contained 28 local modules. Importing the worker entry point, gRPC delivery or SQLite notifications from that package alone failed as expected.
+
+Nix evaluation on both Linux targets selected `systemd-run` for the worker and evaluator. The Apple Silicon Darwin configuration omitted those settings and the managed build and phase collector programs. It selected the libproc telemetry check and dynamic libraries with Darwin install names. The Arm targets were checked by evaluation only.
 
 Run the packaged journal, recovery, allocation and publication checks with this command. It uses pinned Lean and service executables and requires no KVM guest.
 
