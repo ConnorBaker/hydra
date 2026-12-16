@@ -101,4 +101,72 @@ public theorem afterRelease_eq_iff (before after : S) (scope : Set Allocation)
   split <;> split <;> simp_all only [not_true_eq_false, iff_self, reduceCtorEq,
     false_iff, true_iff]
 
+/-- The full authority can refuse the exact pending call repeatedly without
+changing the ledger or settling the caller. -/
+public theorem ReleaseProbe.blocked {s : S} {released : Allocation} {call : Call}
+    {assignment : Authorized.Assignment}
+    (probe : ReleaseProbe slots authorized eligible s released call assignment) :
+    let result := s.reserveGrant limit charge authorized eligible call.key call.operation call.request
+    result = (.reservationRefused, s) ∧
+      (GrantProposal.State.pending call).advance (.response call (some result.1)) =
+        .pending call := by
+  obtain ⟨a, alloc, unused⟩ := probe.additional
+  have impossible : ¬ s.reservation.admissible limit charge authorized eligible
+      (State.reservationProposal call.key call.request) := by
+    simp [Reservation.State.admissible, State.reservationProposal, alloc,
+      Capacity.withinCapacity, Capacity.load, Finset.union_singleton, unused, probe.full]
+  have refused := mt (s.reservation.reserve_succeeds_iff limit charge authorized eligible
+    (State.reservationProposal call.key call.request)).mp impossible
+  have same := s.reservation_refusal_unchanged limit charge authorized eligible
+    call.key call.operation call.request probe.fresh (Bool.eq_false_iff.mpr refused)
+  exact ⟨same, by rw [same]; exact GrantProposal.State.reservation_refusal_keeps_pending call⟩
+
+/-- Follow the pending call across a release and an immediate exact retry.
+The freed unit changes hands and an immediate replay adds no charge.
+A release on a stale allocation cannot give this observation. -/
+public theorem ReleaseProbe.retry {s : S} {released : Allocation} {call : Call}
+    {assignment : Authorized.Assignment}
+    (probe : ReleaseProbe slots authorized eligible s released call assignment) :
+    let refused := s.reserveGrant limit charge authorized eligible call.key call.operation call.request
+    let pending := (GrantProposal.State.pending call).advance (.response call (some refused.1))
+    let next := step limit charge authorized eligible refused.2 (.release {released})
+    let result := next.reserveGrant limit charge authorized eligible call.key call.operation call.request
+    pending.retry = some call ∧
+    (released ∈ s.reservation.held ↔
+      pending.advance (.response call (some result.1)) = .settled call (.granted assignment) ∧
+      result.2.reservation.held = s.reservation.held.erase released ∪
+        call.request.descriptor.allocations.toFinset ∧
+      result.2.completion.pendingDispatch call.key =
+        some ⟨call.operation, call.request.claimant, assignment, call.request.descriptor⟩ ∧
+      result.2.reserveGrant limit charge authorized eligible call.key call.operation call.request =
+        result) := by
+  intro refused pending next result
+  obtain ⟨same, kept⟩ := probe.blocked slots authorized eligible
+  have preserved : pending = .pending call := kept
+  refine ⟨by rw [preserved]; rfl, ?_⟩
+  have reply : result.1 = afterRelease slots authorized eligible s released call := by
+    simp only [result, next, refused, same, afterRelease]
+  rw [afterRelease_eq slots authorized eligible s released call assignment probe] at reply
+  by_cases member : released ∈ s.reservation.held
+  · rw [ite_eq_left member] at reply
+    have fresh : next.completion.records (call.key, call.operation) = none := by
+      simp only [next, step, refused, same]
+      exact probe.fresh
+    obtain ⟨updated, dispatch⟩ := next.fresh_grant_installs limit charge authorized eligible
+      call.key call.operation call.request assignment fresh reply
+    have admissible := ((next.fresh_grant_iff limit charge authorized eligible
+      call.key call.operation call.request assignment fresh).mp reply).1
+    have replay := next.retry_after_comparison limit charge authorized eligible call.key
+      call.operation call.request fresh ((next.reservation.reserve_succeeds_iff limit charge
+        authorized eligible _).mpr admissible)
+    refine iff_of_true member ⟨?_, ?_, dispatch, replay⟩
+    · rw [preserved, reply]; exact GrantProposal.State.recorded_response_settles _ _
+    · exact (congrArg Reservation.State.held updated).trans
+        (by simp only [next, step, refused, same, Finset.sdiff_singleton_eq_erase])
+  · rw [ite_eq_right member] at reply
+    refine iff_of_false member fun success => ?_
+    have settled := success.1
+    rw [preserved, reply, GrantProposal.State.reservation_refusal_keeps_pending] at settled
+    contradiction
+
 end Hydra.GrantAuthorization

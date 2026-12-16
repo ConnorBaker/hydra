@@ -270,6 +270,104 @@ private def returningSlot (scheduler : String) (sqlite guard dir : System.FilePa
     release fourth
     deferred
 
+-- A realization wins between the evaluation snapshot and the actual comparison.
+-- Both roles share the same ledger. Move release across a cold pending sweep.
+private def mixedRetry (scheduler : String) (sqlite guard dir : System.FilePath)
+    (early : Bool) : IO Unit := do
+  IO.FS.createDirAll dir
+  let registrations := dir / "runs.sqlite"
+  let ledger := dir / "ledger.sqlite"
+  let file := dir / "queue.json"
+  let pool := "shared"
+  let evals ← SQLiteJobsetRunRegistry.openRegistry sqlite registrations
+  let .accepted run ← evals.ensure "jobs".toUTF8 "mixed".toUTF8 ByteArray.empty (enrollment 1)
+    | throw (IO.userError "missing mixed evaluation")
+  let key : Key := ⟨run.attempt.invocation, run.attempt.number⟩
+  let call : Hydra.GrantProposal.Call UInt64 UInt64 String := ⟨key, 1, ⟨9, none, "payload 1"⟩⟩
+  let reals ← SQLiteRealizationRegistration.openRegistration sqlite registrations
+    DurableQueue.firstRealization DurableQueue.lastRealization
+  let .registered build ← reals.ensure ⟨⟨run.attempt, ["other"], "out"⟩, 0, enrollment 2⟩
+    | throw (IO.userError "missing competing realization")
+  let store ← ReservedSQLite.openStore sqlite ledger pool 1
+  let journal ← SQLiteGrantProposalJournal.openJournal sqlite ledger pool
+  let queue := Json.mkObj [("sqlite", toJson guard), ("registrations", toJson registrations),
+    ("ledger", toJson ledger), ("pool", toJson pool), ("slots", toJson (1 : Nat)),
+    ("evaluationScopes", toJson #["jobs"]), ("registrationPageSize", toJson (1 : Nat)),
+    ("reportAuthority", toJson "mixed")]
+  let visit := fun (expected : List (String × String)) => do
+    let answer ← launch scheduler file
+    expect (answer.exitCode == 0) s!"mixed scheduler failed: {answer.stderr}"
+    let mut events := #[]
+    for line in answer.stdout.splitOn "\n" do
+      if line.isEmpty then continue
+      let row ← IO.ofExcept (Json.parse line)
+      let text := fun field => IO.ofExcept (row.getObjValAs? String field)
+      if (← text "event") != "admission" then continue
+      expect ((← text "authority") == "mixed" && (← text "pool") == pool &&
+        (← text "request") == toString key.request && (← text "generation") == toString key.generation &&
+        (← text "operation") == "1") "crossed mixed retry identity"
+      events := events.push (← text "stage", ← text "status")
+    expect (events.toList == expected) s!"wrong mixed admission events: {answer.stdout}"
+  let listener ← TCP.Socket.Server.mk
+  try
+    listener.bind (.v4 ⟨IPv4Addr.ofParts 127 0 0 1, 0⟩)
+    listener.listen 1
+    let .v4 address ← listener.getSockName | throw (IO.userError "expected a planner listener")
+    let server := Hydra.Scheduler.Grpc.registerWithPlanner Grpc.Server.empty fun snapshot => do
+      let #[item] := snapshot.requests | throw (IO.userError "expected one selected evaluation")
+      let plan ← IO.ofExcept snapshot.plan
+      expect (item.kind == .evaluation && item.id == Planning.requestId key &&
+        plan.selected.map (·.requestId) == #[item.id]) "evaluation did not fit"
+      let writer ← ReservedSQLite.openStore sqlite ledger pool 1
+      writer.reserve build
+      let .grant (.recorded (.granted 0)) ← writer.grant build 2 ⟨9, none, "payload 2"⟩
+        | throw (IO.userError "competing realization missed the slot")
+      return .ok plan
+    let peer ← IO.asTask (prio := .dedicated) do
+      let socket ← listener.accept.block
+      try (H2.serveTransportAsync (H2.tcpTransportAsync socket) server.handlerFor).block
+      finally socket.close
+    IO.FS.writeFile file (queue.setObjVal! "remotePlanner" (Json.mkObj [
+      ("host", toJson "127.0.0.1"), ("port", toJson address.port.toNat)])).compress
+    visit [("submission", "capacityRefused")]
+    IO.ofExcept (← IO.wait peer)
+  finally
+    listener.close
+  IO.FS.writeFile file queue.compress
+  let observe ← DurableQueue.SQLiteCursor.openRegistrationPages sqlite ledger #["jobs"]
+  let some anchor := (← observe).after | throw (IO.userError "missing evaluation cursor")
+  let position ← IO.ofExcept (Json.parse anchor)
+  expect ((← IO.ofExcept (position.getObjValAs? Nat "nextSource")) == 1 &&
+    (← IO.ofExcept (position.getObjValAs? (Array UInt64) "after")) == #[key.request, 0])
+    "the pending retry did not begin on the realization turn"
+  let some (.recorded (.granted 0)) ← store.lookupGrantReceipt build 2 ⟨9, none, "payload 2"⟩
+    | throw (IO.userError "missing competing realization receipt")
+  let blocked := do
+    expect ((← journal.pending) == #[call] && (← store.dispatch key).isNone &&
+      (← store.lookupGrantReceipt key 1 call.request).isNone &&
+      (← store.held) == #[(build, 0)]) "lost pending evaluation or competing hold"
+  blocked
+  let .committed ← store.resolve build 9 0 .succeeded | throw (IO.userError "resolve failed")
+  expect (!(← store.release build 1)) "wrong assignment released the competitor"
+  blocked
+  let retry := fun status => visit [("recovery", "receiptNotObserved"), ("submission", status)]
+  unless early do
+    retry "capacityRefused"
+    blocked
+  expect (← store.release build 0) "failed to release the competing realization"
+  expect ((← store.held).isEmpty && (← journal.pending) == #[call]) "release settled an evaluation"
+  retry "grantReceipt"
+  let .settled saved (.granted 0) ← journal.lookup key 1 | throw (IO.userError "missing settlement")
+  let some (.recorded (.granted 0)) ← store.lookupGrantReceipt key 1 call.request
+    | throw (IO.userError "missing exact evaluation receipt")
+  let installed := do
+    expect (saved == call && (← journal.pending).isEmpty && (← store.held) == #[(key, 0)] &&
+      (← store.dispatch key) == some ⟨1, 9, 0, call.request.descriptor⟩) "wrong recovered assignment"
+  installed
+  let .grant (.recorded (.granted 0)) ← store.grant key 1 call.request
+    | throw (IO.userError "exact evaluation replay failed")
+  installed
+
 -- Full inventory can plan both classes together. When only one request
 -- fits, test lexical coverage on a fixed set and numeric page order separately.
 private def mixedWindow : IO Unit := do
@@ -720,6 +818,7 @@ def main (args : List String) : IO Unit := do
   appendWhileDeferred scheduler (System.FilePath.mk sqlite) (System.FilePath.mk guard) (dir / "append")
   for aligned in [false, true] do
     returningSlot scheduler sqlite guard (dir / (if aligned then "aligned" else "missed")) aligned
+    mixedRetry scheduler sqlite guard (dir / (if aligned then "early" else "late")) aligned
   paging scheduler (System.FilePath.mk sqlite) (System.FilePath.mk guard) (dir / "paging")
   mixedWindow
   wirePrefix scheduler (System.FilePath.mk sqlite) (System.FilePath.mk guard) (dir / "wire")
