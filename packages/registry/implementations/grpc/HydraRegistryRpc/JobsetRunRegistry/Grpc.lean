@@ -525,6 +525,53 @@ def DecodesRegistration (authority scope trigger body : ByteArray)
     (answer : Registration ByteArray ByteArray) : Prop :=
   decodeReply authority scope body = .ok (entriesFor trigger answer)
 
+private theorem registration_call {authority : ByteArray} {endpoint : IO Endpoint}
+    {resolve : Hydra.Transport.Grpc.AddressResolver}
+    {scope trigger submission candidate body : ByteArray}
+    {s t : ST.Internal.Void IO.RealWorld} {answer : Registration ByteArray ByteArray}
+    (heard : RegisterBody authority endpoint resolve scope trigger submission candidate body s t)
+    (decoded : DecodesRegistration authority scope trigger body answer) :
+    call authority endpoint resolve scope (.register trigger submission candidate) s =
+      .ok (entriesFor trigger answer) t := by
+  unfold RegisterBody at heard
+  unfold DecodesRegistration at decoded
+  unfold call
+  erw [EST.bind_of_ok _ heard]
+  rw [decoded]
+  rfl
+
+/-- A successful client can reject malformed runs, but cannot substitute a
+different registration for the one decoded from the body it consumed. -/
+theorem registration_of_client {authority : ByteArray} {endpoint : IO Endpoint}
+    {resolve : Hydra.Transport.Grpc.AddressResolver}
+    {scope trigger submission candidate body : ByteArray}
+    {s t : ST.Internal.Void IO.RealWorld} {answer : Registration ByteArray ByteArray}
+    (heard : RegisterBody authority endpoint resolve scope trigger submission candidate body s t)
+    (decoded : DecodesRegistration authority scope trigger body answer)
+    {result : Registration ByteArray ByteArray}
+    (got : (client authority endpoint resolve).ensure scope trigger submission candidate s =
+      .ok result t) : result = answer := by
+  unfold client at got
+  dsimp only at got
+  erw [EST.bind_of_ok _ (registration_call heard decoded)] at got
+  cases answer with
+  | accepted run =>
+    change (do
+      validRegistration trigger submission (trigger, run)
+      unless run.binding == candidate do
+        throw (IO.userError "fresh trigger registry reply changed the candidate binding")
+      pure (Registration.accepted run)) t = _ at got
+    obtain ⟨_, _, _, checked⟩ := EST.bind_ok.mp got
+    split at checked
+    · exact (EST.Out.ok.inj checked).1.symm
+    · cases checked
+  | replayed run =>
+    change (validRegistration trigger submission (trigger, run) >>= fun _ =>
+      pure (Registration.replayed run)) t = _ at got
+    obtain ⟨_, _, _, returned⟩ := EST.bind_ok.mp got
+    exact (EST.Out.ok.inj returned).1.symm
+  | conflict | exhausted => exact (EST.Out.ok.inj got).1.symm
+
 /-- A decoded result survives the remaining checks if successful runs
 match the submission and fresh acceptances bind the offered candidate.
 A replay is allowed to recover a different binding. -/
@@ -539,14 +586,7 @@ theorem client_registration {authority : ByteArray} {endpoint : IO Endpoint}
       | .replayed run => run.request = submission
       | _ => True) :
     (client authority endpoint resolve).ensure scope trigger submission candidate s = .ok answer t := by
-  unfold RegisterBody at heard
-  unfold DecodesRegistration at decoded
-  have called : call authority endpoint resolve scope (.register trigger submission candidate) s =
-      .ok (entriesFor trigger answer) t := by
-    unfold call
-    erw [EST.bind_of_ok _ heard]
-    rw [decoded]
-    rfl
+  have called := registration_call heard decoded
   unfold client
   dsimp only
   erw [EST.bind_of_ok _ called]
