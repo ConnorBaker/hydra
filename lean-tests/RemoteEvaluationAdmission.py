@@ -431,6 +431,7 @@ def report_scenario(scheduler, phase, root, sqlite, port, launches, gate):
             assert result.returncode != 0 and error in result.stderr, result
         else:
             assert result.returncode == 0, result
+        return result.stderr
 
     def sql(database, statement):
         return subprocess.check_output([sqlite, "-bail", "-cmd", ".timeout 2000", database, statement],
@@ -503,7 +504,8 @@ sys.stdout.buffer.write(answer.stdout)
     keys = "SELECT request_id FROM hydra_realization_intents ORDER BY request_id;"
     first_key = sql(registrations, keys)
     assert first and first_key, "registration did not commit before reply loss"
-    once("execute-evaluations", "cursor write not sent")
+    error = once("execute-evaluations", "cursor write not sent")
+    assert "matching report page retained" not in error, error
     assert sql(ledger, frontier) == "1", "advanced without submitting the cursor write"
     assert sql(registrations, rows) == first and sql(registrations, keys) == first_key
     receipts = work / "receipts"
@@ -565,7 +567,9 @@ sys.stdout.buffer.write(answer.stdout)
     (work / "drop-cursor").touch()
     settings["materialization"]["reportPage"] = 1
     config.write_text(json.dumps(settings))
-    once("execute-evaluations", "lost cursor reply")
+    error = once("execute-evaluations", "lost cursor reply")
+    assert error.count("matching report page retained") == 1, error
+    assert "(matching report page retained at cursor 4)" in error, error
     assert sql(registrations, rows) == first and sql(registrations, keys) == first_key
     settings["sqlite"] = sqlite
     assert sql(ledger, marker) == '484|"completed"', "a snapshot without a seal erased the first terminal"
