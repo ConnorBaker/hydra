@@ -50,6 +50,7 @@ import HydraQueueLaws.BuildIngress.Grant
 import HydraQueueLaws.BuildIngress.Grpc
 import HydraQueueLaws.BuildIngress.SQLite
 import HydraQueueLaws.BuildIngress.Served
+import HydraQueueLaws.NamedEvaluationConsumer.Direct
 import HydraWeb.Jobsets.Notifications
 import HydraRegistryPostgres.JobsetRunRegistry
 import HydraRegistryPostgres.RealizationRegistration
@@ -440,6 +441,16 @@ For optional receiving observations, add `remote.namedPublication` beside `remot
 Only a historical run GET requests this observation. After collecting the worker result, the gateway rechecks attribution. It requires the worker receipt’s path, NAR hash and size on the bound order before contacting the receiver and checks the returned artifact again. A late reply, unavailable receiver, failed optional lookup or mismatched acknowledgement leaves the worker row unchanged. The deadline governs acceptance and the receiving call. Synchronous registration and file reads can still delay the response.
 
 The `managed-http` fixture uses simulated derivation and supervisor commands with a real two-path Nix closure. After gateway replacement, the fixture issues from the recovered grant, copies the closure between isolated stores and checks it after receiving garbage collection. A fresh gRPC observation confirms retention. Substituting another invocation with the same order or removing its acknowledgement prevents a call. Stopping the receiver removes publication while preserving the historical output. The fixture supplies the issuer and copy step separately from HTTP. Deployment must still bind the actual worker store and retained source to the original execution and establish that the transport reaches the protected receiver.
+:::
+
+:::theorem "managed-warm-scheduled-visit" (parent := "jobset-web-implementation") (uses := "managed-warm-scheduled-evaluator") (lean := "Hydra.Controller.NamedEvaluationMaterialization.Postgres.Reconcile.reconciled, Hydra.Controller.NamedEvaluationMaterialization.Postgres.Reconcile.same_call, Hydra.Controller.NamedEvaluationMaterialization.Postgres.Reconcile.transfer, Hydra.Controller.NamedEvaluationMaterialization.Postgres.Reconcile.sealed_prior")
+A successful visit checks the policy, reads the requested scope and token, compares placement and enrolls that trigger before the admission and held rounds. Both rounds serve the roster. The following grant observation concerns the same trigger. Any observed grant is assignment zero on the original authority and has the exact enrolled call, including its operation, claimant and descriptor.
+
+A pending answer follows either a missing grant or an empty open first page. A transfer observes the protected first page, classifies the selection, checks the offer and confirms the destination key. It reads back the evaluator checkpoint after any required append and retains the child proposal on the managed ledger. A page already carrying a seal requires a prior matching registration. An open read can race a later seal. The result establishes neither a child grant nor physical release.
+:::
+
+:::theorem "managed-warm-direct-wait" (parent := "jobset-web-implementation") (uses := "managed-warm-scheduled-evaluator") (lean := "Hydra.Controller.NamedEvaluationConsumer.direct_waits")
+Suppose a held visit checks the descriptor, protected authority, claimant and original grant receipt, then observes a successful direct command. With direct trust and prelaunch disabled, the consumer returns at the state of that seal observation. This branch waits for quiescence without resolving or releasing the assignment. Other controllers can still act concurrently.
 :::
 
 :::theorem "jobset-gateway-read-failure" (parent := "jobset-web-implementation") (uses := "jobset-gateway-endpoint, jobset-gateway-checked-reply") (lean := "Hydra.Web.Http.Observation.failed_read_is_not_absence")
