@@ -708,6 +708,33 @@ private def checkRecordIdentity : IO Unit := do
       | .error (.invalidReply _) => require (change != "stable") "rejected empty record"
       | _ => throw (IO.userError "wrong record result")
 
+-- A late seal binds the final report byte, even though it cannot
+-- contribute a terminal to the page that started open.
+private def checkLateRecordSeal (id : JournalAuthority.Id) : IO Unit := do
+  let pages := Grpc.registerBounded _root_.Grpc.Server.empty (fun _ _ _ _ => pure none) (some id)
+  let server := Grpc.registerChunks pages (fun _ _ _ _ _ => pure .metadataTooLarge) (some id)
+  let marker : Journal.RecordSeal := ⟨1, 0, "original".toUTF8⟩
+  let report := ByteArray.mk (Array.replicate (Grpc.maxChunkBytes + 1) 65)
+  for finalMarker in [some marker, some { marker with outcomeSize := 1 },
+      some { marker with snapshot := "other".toUTF8 }, some { marker with reportCount := 2 }, none] do
+    let read : Journal.RecordChunks := fun key n field off limit _ => do
+      let bytes := if field == .source then source else report
+      let terminal := if field == .source then none else if off == 0 then some marker else finalMarker
+      return .chunk ⟨key, n, field, off, source.size, report.size, source, terminal,
+        bytes.extract off (off + limit)⟩
+    withPeer (Grpc.registerRecordChunks server read (some id)) fun ep => do
+      let legacy ← Grpc.readPage ep attempt 0 1
+      let guarded ← Grpc.readPageAtAuthority ep id attempt 0 1
+      for reply in [legacy, guarded.map (·.value)] do
+        match reply with
+        | .ok (.page p) =>
+          let #[row] := p.reports | throw (IO.userError "missing ranged report")
+          require (finalMarker == some marker && p.terminal.isNone && row.report == report)
+            "promoted or changed a late seal"
+        | .error (.invalidReply "record seal disappeared or changed") =>
+          require (finalMarker != some marker) "rejected stable late seal"
+        | _ => throw (IO.userError "unexpected late seal response")
+
 /-- A configured profile can seal a diagnostic larger than the default range
 budget. Recover the same retained row without a new Start or a new binding. -/
 private def checkLargeDiagnostic (sqlite : String) (db : System.FilePath) (exe : String) : IO Unit := do
@@ -858,6 +885,7 @@ def main (args : List String) : IO Unit := do
   checkMalformedRefusal
   checkTerminal sqlite ⟨database ++ ".terminal"⟩
   checkRecordIdentity
+  checkLateRecordSeal (← JournalAuthority.SQLite.provision sqlite ⟨database ++ ".late"⟩)
   checkRecordBudget sqlite
   checkGatewayBudget
   checkBinding sqlite ⟨database ++ ".binding"⟩ producer
