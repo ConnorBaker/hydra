@@ -8,6 +8,48 @@ journals = (primary, standby, primary)
 route_index = (0, 1, 0)
 
 
+def start_evaluator(guest, address):
+    number = tools["evaluatorPort"]
+    endpoint = f"{address}:{number}"
+    socket_filter = quote(f"sport = :{number}")
+    short = timedelta(seconds=5)
+    probe = shlex.join([tools["health"], f"-addr={endpoint}", "-connect-timeout=2s", "-rpc-timeout=2s"])
+
+    def owner():
+        props = guest.succeed("systemctl show scheduled-evaluator -p MainPID -p ActiveState", timeout=short)
+        unit = dict(line.split("=", 1) for line in props.splitlines())
+        assert unit["ActiveState"] == "active" and int(unit["MainPID"]) > 0, unit
+        return unit["MainPID"]
+
+    try:
+        low, high = map(int, guest.succeed("cat /proc/sys/net/ipv4/ip_local_port_range", timeout=short).split())
+        reserved = guest.succeed("cat /proc/sys/net/ipv4/ip_local_reserved_ports", timeout=short).strip()
+        assert number < low <= high and str(number) in reserved.split(","), (endpoint, low, high, reserved)
+        guest.succeed("systemctl start scheduled-evaluator", timeout=timedelta(seconds=30))
+        pid = owner()
+        last = "no listener"
+        deadline = monotonic() + 30
+        while monotonic() < deadline:
+            assert owner() == pid
+            listeners = guest.succeed(f"{tools['ss']} -H -4 -lntp {socket_filter}", timeout=short).splitlines()
+            if listeners:
+                listener, = listeners
+                assert listener.split()[3] == f"0.0.0.0:{number}", listener
+                assert re.findall(r"pid=(\d+),", listener) == [pid], listener
+                status, last = queue_host.execute(probe, timeout=short)
+                if status == 0:
+                    assert owner() == pid
+                    print(f"scheduled-evaluator PID {pid} owns the healthy listener at {endpoint}")
+                    return
+            sleep(0.5)
+        raise AssertionError(f"evaluator unavailable at {endpoint}: {last}")
+    except Exception:
+        for command in (f"{tools['ss']} -H -antp {socket_filter}",
+                        "journalctl -b --no-pager -n 20 -u scheduled-evaluator"):
+            print(guest.execute(command, timeout=short))
+        raise
+
+
 def provision(guest, address):
     path = f"{directory}/evaluator.json"
     settings = {"journal": f"{directory}/reports.sqlite", "iets": tools["iets"], "sqlite": tools["sqlite"],
@@ -21,8 +63,7 @@ def provision(guest, address):
     authority = guest.succeed(shlex.join([tools["evaluator"], "--provision-journal", path])).strip()
     settings["prelaunchAuthority"] = authority
     write()
-    guest.succeed("systemctl start scheduled-evaluator")
-    guest.wait_for_open_port(tools["evaluatorPort"], timeout=timeout)
+    start_evaluator(guest, address)
     inventory(guest)
     return {"authority": authority, "host": address, "port": tools["evaluatorPort"]}
 
