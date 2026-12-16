@@ -1,6 +1,8 @@
 module
 
 public import HydraPlacementLaws.Pause
+public import HydraCompletionApi.LaunchRecovery
+public import HydraWorker.Control
 import all HydraPlacementLaws.Pause
 
 /-! One serialized spending opportunity per registration. Account for
@@ -392,5 +394,145 @@ public theorem blocked_issue :
     w.Within 2000000 l ∧ 2000000 ∈ w.exposure ∧
       2000000 ∉ requested w.opened 2000000 none ∧ w.limit 2000000 l = 2250001 := by
   simp [Window.Within, Window.stop, Window.exposure, Window.limit, requested]
+
+open Hydra.Agent.Control (DispatchHandle)
+open Hydra.Agent.Recovery (ExecutionIdentity)
+
+/-- Deployment evidence for one opportunity. The protected launcher
+supplies the exact grant. A unit name alone cannot supply it. -/
+public structure Target (Pin : Type) where
+  /-- The charged native dispatch, execution identity and recovery epoch. -/
+  binding : Binding DispatchHandle ExecutionIdentity
+  /-- The independently observed invocation of that execution. -/
+  invocation : String
+  /-- Lifetime identity of the open control object. -/
+  pin : Pin
+
+/-- Index a spend in one serialized registration history, counting from
+zero. Skips need no control handle. A withdrawal can still spend the marker. -/
+public def Spent (log : List (Decision × Option (Target Pin))) (i : Nat)
+    (target : Target Pin) (attempt : Option Window) : Prop :=
+  log[i]? = some (.spend attempt, some target) ∧
+    ∀ j < i, log[j]?.map Prod.fst = some .skip
+
+variable {log : List (Decision × Option (Target Pin))} {i : Nat}
+  {target : Target Pin} {attempt : Option Window}
+
+/-- Erasing the launcher and handle preserves the original spend decision. -/
+public theorem Spent.accepted (spent : Spent log i target attempt) :
+    Accepted (log.map Prod.fst) attempt := by
+  obtain ⟨lt, atSpend⟩ := List.getElem?_eq_some_iff.mp spent.1
+  refine ⟨(log.take i).map Prod.fst, (log.drop (i+1)).map Prod.fst, ?_, ?_⟩
+  · have split := List.take_append_drop i log
+    rw [List.drop_eq_getElem_cons lt, atSpend] at split
+    exact (congrArg (List.map Prod.fst) split).symm.trans (by simp)
+  · intro d mem
+    obtain ⟨j, lt, eq⟩ := List.mem_iff_getElem.mp mem
+    have key := List.getElem?_eq_some_iff.mpr ⟨lt, eq⟩
+    have prior : j < i := by simp at lt; omega
+    rw [List.getElem?_map, List.getElem?_take, ite_eq_left prior] at key
+    exact Option.some.inj (key.symm.trans (spent.2 _ prior))
+
+/-- Replacement adds decisions to the history without rewriting earlier
+positions. -/
+public theorem Spent.append (spent : Spent log i target attempt) (more) :
+    Spent (log ++ more) i target attempt := by
+  obtain ⟨lt, _⟩ := List.getElem?_eq_some_iff.mp spent.1
+  exact ⟨by rw [List.getElem?_append_left lt]; exact spent.1, fun j hj => by
+    rw [List.getElem?_append_left (hj.trans lt)]
+    exact spent.2 j hj⟩
+
+/-- The position and target are unique even for indistinguishable
+timestamps. This also rules out a different descriptor at the same key. -/
+public theorem Spent.unique {j other later}
+    (spent : Spent log i target attempt) (next : Spent log j other later) :
+    i = j ∧ target = other ∧ attempt = later := by
+  have same : i = j := by
+    rcases lt_trichotomy i j with h | h | h
+    · have := next.2 i h
+      simp [spent.1] at this
+    · exact h
+    · have := spent.2 j h
+      simp [next.1] at this
+  subst j
+  have eq := spent.1.symm.trans next.1
+  simp at eq
+  exact ⟨rfl, eq.2, spent.accepted.unique next.accepted⟩
+
+/-- Requests attributed to any permitted issuer for this registration.
+The provider specifies outstanding ticks by issuer position and open object. -/
+public def outstanding (events : List (Decision × Option (Target Pin)))
+    (requests : Nat → Pin → Set Nat) : Set Nat :=
+  {t | ∃ j other window, Spent events j other (some window) ∧ t ∈ requests j other.pin}
+
+/-- Even after replacement, only the original issuer can contribute
+requests. This alone puts no bound on how long its last write persists. -/
+public theorem Spent.original (spent : Spent log i target (some w)) (more)
+    (requests : Nat → Pin → Set Nat) :
+    outstanding (log ++ more) requests = requests i target.pin := by
+  have first := spent.append more
+  ext t
+  constructor
+  · rintro ⟨j, other, _, next, h⟩
+    obtain ⟨rfl, rfl, _⟩ := first.unique next
+    exact h
+  · exact fun h => ⟨_, _, _, first, h⟩
+
+/-- Use the original deadline and physical grant after replacement.
+A clear needs to end only the original issuer's requests. No caller
+needs to assume a completed window or its list of retry times. -/
+public theorem Spent.resume (spent : Spent log i target (some w)) (more)
+    {required : Set ExecutionIdentity}
+    {closed : Quiescence DispatchHandle ExecutionIdentity → Prop}
+    {after : State DispatchHandle ExecutionIdentity} {labels} {now lag : Nat}
+    (progress : Progress target.pin steps ready l)
+    (fresh : w.opened ≤ w.checked ∧ w.checked < w.opened + lease)
+    (issue : w.checked ≤ w.poll ∧ w.poll ≤ w.checked + l.issue)
+    (wake : w.poll ≤ ready ∧ ready ≤ w.poll + (w.stop lease - w.poll))
+    (trace : (session target.binding required closed).MTr .initial labels after)
+    (actual : Inventory ExecutionIdentity)
+    (coherent : ∀ e, after.retained.evidence = some e → e.observation.Interprets actual)
+    (coverage : actual.outstanding ⊆ required)
+    (requests : Nat → Pin → Set Nat) (paused : Nat → Set ExecutionIdentity)
+    (response : Responsive (outstanding (log ++ more) requests)
+      {t | target.binding.occurrence ∈ paused t} lag)
+    (provider : ∀ j t r, Due target.pin steps ready j t → steps j = some r → r.pin = target.pin →
+      (r.reply = .cleared → requests i target.pin ⊆ Set.Iio r.finished) ∧
+      (r.reply = .gone → r.finished ≤ now → target.binding.occurrence ∉ actual.live))
+    (later : w.opened + lease + l.issue + l.wake + l.attempt +
+      l.failures * (l.retry + l.attempt) + lag ≤ now) :
+    target.binding.occurrence ∉ actual.live ∨
+      target.binding.occurrence ∈ actual.live ∧ target.binding.occurrence ∉ paused now ∧
+      after.retained.phase.holds ∧ .start .started ∉ labels := by
+  rw [spent.original more requests] at response
+  apply progress.resume issue wake trace actual coherent coverage (requests i) paused response provider
+  unfold Window.stop
+  omega
+
+/-- A replacement starting from an erased marker can accept a second
+identical spend. Preserving the marker still cannot supply the missing
+restore if the original watchdog dies after issuing the request. -/
+public theorem lost_watchdog (original : Target Pin) (window : Window) (due : Nat) (limits : Limits) :
+    let spend := (Decision.spend (some window), some original)
+    Spent [spend] 0 original (some window) ∧
+    ¬ Spent [spend, spend] 1 original (some window) ∧
+    ¬ Progress original.pin (fun _ => none) due limits := by
+  intro spend
+  refine ⟨⟨rfl, by simp⟩, fun second => ?_, fun progress => ?_⟩
+  · have early := second.2 0 Nat.zero_lt_one
+    simp [spend] at early
+  · obtain ⟨_, _, _, _, missing, _⟩ := progress.finishes
+    contradiction
+
+/-- Even with the same key, assignment, occurrence, invocation and
+control pin, changing the dispatch bytes cannot recover the spend. -/
+public theorem Spent.changed_descriptor (spent : Spent log i target attempt)
+    (more) (j : Nat) (later : Option Window) (other : String)
+    (changed : target.binding.attempt.dispatch.descriptor ≠ other) :
+    let crossed : Target Pin := { target with binding.attempt.dispatch.descriptor := other }
+    ¬ Spent (log ++ more) j crossed later := by
+  intro crossed next
+  exact changed (congrArg (fun t : Target Pin => t.binding.attempt.dispatch.descriptor)
+    ((spent.append more).unique next).2.1)
 
 end Hydra.Usage.Pause.Watchdog
