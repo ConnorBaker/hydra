@@ -1,3 +1,13 @@
+import Std.Async.TCP
+import HydraQueueSQLite.DurableQueue.Capacity
+import HydraQueueSQLite.DurableQueue
+import HydraQueueSQLite.DurableQueue.Identity
+import HydraQueueSQLite.NamedEvaluationConsumer
+import HydraAdmissionSQLite.GrantProposalJournal
+import HydraRegistrySQLite.JobsetRunRegistry
+import HydraRegistrySQLite.RealizationRegistration
+import HydraCompletionSQLite.ResourceReserved.Turnover
+import HydraSqlSQLite.Client
 import HydraAdmission.RemoteEvaluationWork.Quiescence
 import HydraCompletionSQLite.ResourceReserved
 import HydraEvaluation.IetsInventoryProfile
@@ -17,9 +27,152 @@ private def check (condition : Bool) (message : String) : IO Unit :=
 private def refused (action : IO Inspection) (message : String) : IO Unit := do
   let .refused ← action | throw (IO.userError message)
 
+open Hydra.Controller
+open Lean (Json toJson)
+
+private def setupQueue (sqlite dir : System.FilePath) (id : JournalAuthority.Id) : IO Unit := do
+  let registrations := dir / "registrations.sqlite"
+  let ledger := dir / "ledger.sqlite"
+  discard <| SQLiteJobsetRunRegistry.openRegistry sqlite registrations
+  discard <| SQLiteRealizationRegistration.openRegistration sqlite registrations
+    DurableQueue.firstRealization DurableQueue.lastRealization
+  DurableQueue.Capacity.Mode.bind (.named #[⟨"cpu", 2⟩]) sqlite ledger
+  discard <| SQLiteGrantProposalJournal.openJournal sqlite ledger "retry"
+  DurableQueue.SQLiteIdentity.bind sqlite registrations ledger true
+  let route := Json.mkObj [("authority", toJson id.val), ("claimant", toJson "17"),
+    ("host", toJson "127.0.0.1"), ("port", toJson 1), ("enablePrelaunch", toJson true)]
+  IO.FS.writeFile (dir / "queue.json") (Json.mkObj [("sqlite", toJson sqlite), ("ledger", toJson ledger),
+    ("registrations", toJson registrations), ("pool", toJson "retry"), ("evaluators", toJson #[route]),
+    ("resourceLimits", toJson #[Json.mkObj [("name", toJson "cpu"), ("maximum", toJson 2)]])]).compress
+
+-- Exercise competing operations at the comparison point in isolated
+-- ledger histories. No Start consumes these synthetic grants.
+private def races (sqlite dir : System.FilePath) (call next : GrantCall) : IO Unit := do
+  for race in ["resolved", "released", "replaced", "suppressed"] do
+    let ledger := dir / s!"{race}.sqlite"
+    let store ← ResourceReservedSQLite.openStore sqlite ledger "retry" #[⟨"cpu", 4⟩]
+    let some pin := store.authority.lineage | throw (IO.userError "missing lineage")
+    store.authority.reserve call.key
+    let .grant (.recorded (.granted 0)) ← store.authority.grant call.key call.operation call.request
+      | throw (IO.userError "race seed failed")
+    match race with
+    | "resolved" =>
+      let .committed ← store.authority.resolve call.key 17 0 .failed | throw (IO.userError "resolve")
+    | "released" => check (← store.authority.release call.key 0) "release"
+    | "replaced" =>
+      let .grant (.recorded (.granted 1)) ← store.authority.grant call.key 99 next.request
+        | throw (IO.userError "competing grant")
+    | _ =>
+      discard <| Hydra.Sql.SQLite.query sqlite ledger "
+        CREATE TRIGGER suppress BEFORE INSERT ON hydra_resource_reserved_charges
+        BEGIN SELECT RAISE(IGNORE); END;"
+    let held ← store.authority.held
+    let outcome ← (ResourceReservedSQLite.turnover sqlite ledger pin call 0 next).toBaseIO
+    match outcome with
+    | .error _ => check (race == "suppressed") s!"unexpected SQL exception {race}"
+    | .ok result => check (!result && race != "suppressed") s!"won comparison {race}"
+    check ((← store.authority.held) == held &&
+      (← store.authority.lookupGrantReceipt next.key next.operation next.request).isNone)
+      s!"partial transaction {race}"
+
+-- Run the installed scheduler entrypoint twice against the protected
+-- evaluator reader. The managed journal history is synthetic. Neither
+-- service should launch a real process while authorizing the transfer.
+private def liveRetry (scheduler evaluator : String) (sqlite dir : System.FilePath)
+    (id : JournalAuthority.Id) : IO Unit := do
+  let host := Std.Net.IPv4Addr.ofParts 127 0 0 1
+  let listener ← Std.Async.TCP.Socket.Server.mk
+  let port ← try
+      listener.bind (.v4 ⟨host, 0⟩)
+      pure (← listener.getSockName).port
+    finally listener.close
+  let config := dir / "queue.json"
+  let queue ← IO.ofExcept (Json.parse (← IO.FS.readFile config))
+  let evaluators ← IO.ofExcept (queue.getObjVal? "evaluators" >>= Json.getArr?)
+  let #[route] := evaluators | throw (IO.userError "expected one evaluator")
+  IO.FS.writeFile config (queue.setObjVal! "evaluators"
+    (toJson #[route.setObjVal! "port" (toJson port.toNat)])).compress
+  let file := dir / "evaluator.json"
+  let profile : Profiles.Profile := ⟨"managed", "fixture", #[], some ManagedIets.profileDescriptor⟩
+  IO.FS.writeFile file (Json.mkObj [("sqlite", toJson sqlite), ("journal", toJson (dir / "journal.sqlite")),
+    ("prelaunchAuthority", toJson id.val), ("iets", toJson "/never-run"), ("profiles", toJson #[profile]),
+    ("managedIets", Json.mkObj [("directory", toJson dir), ("systemdRun", toJson "/never-run")])]).compress
+  let child ← IO.Process.spawn {cmd := evaluator, args := #[file.toString, s!"127.0.0.1:{port}"]}
+  try
+    let deadline := (← IO.monoMsNow) + 10000
+    repeat
+      let peer ← Std.Async.TCP.Socket.Client.mk
+      let connected ← try ((peer.connect (.v4 ⟨host, port⟩)).block).toBaseIO finally peer.close
+      if connected.isOk then break
+      if (← child.tryWait).isSome || (← IO.monoMsNow) ≥ deadline then
+        throw (IO.userError "evaluator startup failed")
+      IO.sleep 20
+    let args := #["retry-evaluation", config.toString, (dir / "intent.json").toString]
+    let first ← IO.Process.spawn {cmd := scheduler, args, stdout := .null}
+    check ((← first.wait) == 0) "scheduler did not commit"
+    let replay ← IO.Process.output {cmd := scheduler, args}
+    check (replay.exitCode == 0 && replay.stdout.trimAscii.toString == "recorded 1")
+      s!"scheduler lost grant receipt: {replay.stderr}"
+  finally
+    if (← child.tryWait).isNone then child.kill
+    discard child.wait
+
+
+/-- Script the producer Start. Use the installed file reader,
+pinned transfer and normal held sweep on a saturated headless ledger. -/
+private def command {id : JournalAuthority.Id} (scheduler evaluator : String) (sqlite dir : System.FilePath)
+    (store : ResourceReservation.Store) (route : Protected Unit id)
+    (unit : String) (call next : GrantCall) (work : Descriptor) : IO Unit := do
+  races sqlite dir call next
+  let some pin := store.authority.lineage | throw (IO.userError "missing lineage")
+  let replacement := Json.mkObj [("request", toJson 91), ("generation", toJson 0), ("operation", toJson 41),
+    ("claimant", toJson 17), ("expected", Json.null), ("descriptor", toJson call.request.descriptor),
+    ("assignment", toJson 0), ("nextAttempt", toJson 2), ("nextOperation", toJson 42),
+    ("nextToken", toJson (Array.replicate 32 12))]
+  let config := dir / "queue.json"
+  let request := dir / "intent.json"
+  let invoke := NamedEvaluationConsumer.retryFile IetsInventoryProfile.executionDecoder
+    config request DurableQueue.lastEvaluation (fun _ => .ok (.bound route))
+  let write := fun (identity service diagnostic : String) =>
+    IO.FS.writeFile request (Json.mkObj [("ledgerIdentity", toJson identity), ("unit", toJson service),
+      ("reportCount", toJson 0), ("exitCode", toJson 1), ("stderr", toJson diagnostic),
+      ("replacement", replacement)]).compress
+  write (String.ofList (List.replicate 64 '0')) unit "diagnostic"
+  let .error _ ← invoke.toBaseIO | throw (IO.userError "wrong ledger")
+  write pin.identity "another.service" "diagnostic"
+  let .refused ← invoke | throw (IO.userError "wrong service")
+  write pin.identity unit "another"
+  let .refused ← invoke | throw (IO.userError "wrong diagnostic")
+  write pin.identity unit "diagnostic"
+  -- Discard the first reply and reconstruct the caller from its exact file.
+  liveRetry scheduler evaluator sqlite dir id
+  let .recorded 1 ← invoke | throw (IO.userError "lost committed transfer")
+  let .stale ← store.authority.resolve call.key 17 0 .failed | throw (IO.userError "stale settlement")
+  check ((← store.authority.held) == #[(call.key, 1)]) "wrong charge after stale settlement"
+  let #[load] ← store.capacity | throw (IO.userError "missing capacity")
+  check (load.held == 2) "transfer lost the saturated charge"
+  let journal := (← SQLiteJournal.openProtected sqlite (dir / "journal.sqlite") id).store
+  let start := fun (req : Profiles.Request) (binding op : ByteArray) => do
+    check (req.attempt == work.attempt && req.profile == work.profile &&
+      binding == work.profileBinding.toUTF8 && op == work.operation) "crossed Start"
+    let .created ← journal.begin req.attempt work.source | throw (IO.userError "duplicate Start")
+    return Except.error ()
+  let sweep := NamedEvaluationConsumer.runFile IetsInventoryProfile.executionDecoder
+    config DurableQueue.lastEvaluation true (fun _ => .ok (.bound { route with start }))
+  let .error _ ← sweep.toBaseIO | throw (IO.userError "expected hidden Start reply")
+  let some bytes := IetsJournal.encodeJoined work.attempt work.source
+    "hydra-iets-fedcba9876543210fedcba9876543210.service" (IetsJournal.encodeTerminal .completed)
+    | throw (IO.userError "join successor")
+  let .sealed ← journal.seal work.attempt ⟨0, bytes⟩ | throw (IO.userError "successor never started")
+  sweep
+  let .terminal 1 .succeeded ← store.authority.authority call.key | throw (IO.userError "missing success")
+  let .recorded 1 ← invoke | throw (IO.userError "lost receipt after completion")
+  check (← store.authority.held).isEmpty "replay charged terminated work"
+
+
 /-- Test policy changes on the same diagnostic. The fixture supplies the
 join and authorization as inputs, without running any evaluator. -/
-private def exercise (sqlite dir : System.FilePath) (joined : Bool) : IO Unit := do
+private def exercise (scheduler evaluator : String) (sqlite dir : System.FilePath) (joined : Bool) (applyRetry := false) : IO Unit := do
   IO.FS.createDirAll dir
   let database := dir / "journal.sqlite"
   let id ← JournalAuthority.SQLite.provision sqlite database
@@ -30,6 +183,7 @@ private def exercise (sqlite dir : System.FilePath) (joined : Bool) : IO Unit :=
     reader := ← SQLiteJournal.openReader sqlite database id
     prelaunch := fun _ => throw (IO.userError "unexpected prelaunch") }
   let store ← ResourceReservedSQLite.openStore sqlite (dir / "ledger.sqlite") "retry" #[⟨"cpu", 2⟩]
+  if applyRetry then setupQueue sqlite dir id
   let profile : Profiles.Profile := ⟨"managed", "fixture", #[], some ManagedIets.profileDescriptor⟩
   let old ← IO.ofExcept (Descriptor.create ⟨91, 1⟩ id.val profile.key (profile.binding "/never-run")
     (token 11) (requiresAuthority := true))
@@ -73,6 +227,7 @@ private def exercise (sqlite dir : System.FilePath) (joined : Bool) : IO Unit :=
   check ((← store.authority.held) == #[(call.key, 0)] &&
     (← store.authority.lookupGrantReceipt next.key next.operation next.request).isNone)
     "inspection changed predecessor or acquired grant"
+  if applyRetry then return ← command scheduler evaluator sqlite dir store route unit call next work
   -- Only the test driver performs these effects.
   check (← store.authority.release call.key 0) "predecessor release"
   -- The pending stamp can outlive its charge. A proposal alone therefore
@@ -89,6 +244,7 @@ private def exercise (sqlite dir : System.FilePath) (joined : Bool) : IO Unit :=
   check ((← store.authority.held) == #[(call.key, 1)]) "successor charge changed"
 
 def main (args : List String) : IO Unit := do
-  let [sqlite, dir] := args | throw (IO.userError "expected SQLITE FRESH_DIR")
-  exercise sqlite (System.FilePath.mk dir / "missing") false
-  exercise sqlite (System.FilePath.mk dir / "joined") true
+  let [sqlite, dir, scheduler, evaluator] := args | throw (IO.userError "expected SQLITE FRESH_DIR SCHEDULER EVALUATOR")
+  exercise scheduler evaluator sqlite (System.FilePath.mk dir / "missing") false
+  exercise scheduler evaluator sqlite (System.FilePath.mk dir / "joined") true
+  exercise scheduler evaluator sqlite (System.FilePath.mk dir / "transfer") true true

@@ -2,8 +2,11 @@ module
 
 public import HydraQueue.NamedEvaluationConsumer
 public import HydraQueue.NamedEvaluationConsumer.Route
+public import HydraQueue.NamedEvaluationConsumer.JoinedRetry.Apply
 public import HydraQueueSQLite.NamedEvaluationMaterialization
 import HydraCompletionSQLite.ResourceReserved
+import HydraCompletionSQLite.ResourceReserved.Turnover
+import HydraCompletionSQLite.History
 import HydraSqlSQLite.Client
 import HydraQueueSQLite.DurableQueue.HeldRound
 import HydraAdmission.RemoteEvaluationWork.Quiescence
@@ -106,7 +109,7 @@ private def routes (configured : Array Route) (endpointFor : Route → Except St
   if routes.isEmpty then throw (IO.userError "configure at least one evaluator route")
   return routes
 
-private def openQueue (config : Config) : IO (System.FilePath × ResourceReservation.Store) := do
+private def queueSQLite (config : Config) : IO System.FilePath := do
   let some sqlite ← (match config.sqlite with
     | some file => pure (some file)
     | none => return (← IO.getEnv "HYDRA_SCHEDULER_SQLITE").map System.FilePath.mk)
@@ -118,6 +121,10 @@ private def openQueue (config : Config) : IO (System.FilePath × ResourceReserva
        AND EXISTS (SELECT 1 FROM hydra_queue_registration_binding WHERE singleton = 1);"
   unless named == "1" do
     throw (IO.userError "expected an initialized named-capacity queue ledger")
+  return sqlite
+
+private def openQueue (config : Config) : IO (System.FilePath × ResourceReservation.Store) := do
+  let sqlite ← queueSQLite config
   let store ← ResourceReservedSQLite.openStore sqlite config.ledger config.pool config.resourceLimits
   return (sqlite, store)
 
@@ -212,11 +219,18 @@ private def Replacement.original (intent : Replacement) (maximumEvaluation : UIn
 
 -- Browser selections and citations remain tied to the original producer.
 -- Check the bound enrollment even if this invocation omits materialization.
-private def checkHeadless (config : Config) (sqlite : System.FilePath) (key : Key) : IO Unit := do
+private def checkHeadless (config : Config) (sqlite : System.FilePath) (key : Key)
+    (pin : Option LedgerLineage := none) : IO Unit := do
   let some registrations := config.registrations
     | throw (IO.userError "replacement requires the original queue registrations path")
   unless registrations.isAbsolute do throw (IO.userError "expected an absolute registrations path")
-  DurableQueue.SQLiteIdentity.bind sqlite registrations config.ledger true
+  match pin with
+  | none => DurableQueue.SQLiteIdentity.bind sqlite registrations config.ledger true
+  | some lineage =>
+    let source ← DurableQueue.SQLiteIdentity.observe sqlite registrations
+    let target ← DurableQueue.SQLiteIdentity.authorize sqlite config.ledger lineage true
+    unless source.origin = target.origin ∧ source.required = none do
+      throw (IO.userError "retry requires the original headless registration histories")
   let pinned ← Hydra.Sql.SQLite.query sqlite registrations "SELECT EXISTS (SELECT 1 FROM hydra_queue_ledger_pin);"
   unless pinned == "0" do throw (IO.userError "cannot replace an evaluation in a pinned browser queue")
   if let some (_, run) ← SQLiteJobsetRunRegistry.byInvocation sqlite registrations key.request then
@@ -252,5 +266,56 @@ public def replaceFile (decode : ExecutionDecoder) (file request : System.FilePa
     return (⟨id, target⟩ : (id : JournalAuthority.Id) × Protected StartFailure id)
   replace decode store protectedRoute old intent.assignment attempt intent.nextOperation.toUInt64
     ⟨intent.nextToken.map UInt8.ofNat⟩ destination
+
+-- Nest the full replacement so the existing open-attempt command cannot
+-- interpret a sealed-attempt retry. The authority retains only the exact
+-- grant receipt. The operator retains the authenticated command and seal.
+private structure Retry where
+  ledgerIdentity : String
+  replacement : Replacement
+  unit : String
+  reportCount : Nat
+  exitCode : Nat
+  stderr : String
+  deriving FromJson
+
+private def Retry.matchesSeal (command : Retry) (evidence : Seal) : Bool :=
+  match evidence.joined, evidence.terminal.outcome with
+  | some joined, .commandFailed code diagnostic =>
+    joined.unit == command.unit && evidence.terminal.reportCount == command.reportCount &&
+      code.toNat == command.exitCode && diagnostic == command.stderr
+  | _, _ => false
+
+/-- Execute one explicit operator instruction on an initialized headless
+queue. The protected journal must retain this exact failed managed command
+and whole-unit join. The trusted caller authorizes abstention for that
+occurrence and reserves the new identities across all writers. Comparing
+the diagnostic checks identity only. Preserve the enrollment, operator
+permission and a single protected history through the transaction.
+
+A recorded grant is historical evidence only. A caller recovering a lost
+reply must retain the original command, including the attestation. -/
+public def retryFile (decode : ExecutionDecoder) (file request : System.FilePath) (maximumEvaluation : UInt64)
+    (endpointFor : Route → Except String (Endpoint StartFailure)) : IO JoinedRetry.Result := do
+  let config : Config ← IO.ofExcept (Json.parse (← IO.FS.readFile file) >>= fromJson?)
+  let command : Retry ← IO.ofExcept (Json.parse (← IO.FS.readFile request) >>= fromJson?)
+  let replacement := command.replacement
+  let (old, attempt, destination) ← IO.ofExcept (replacement.original maximumEvaluation)
+  let descriptor ← IO.ofExcept (NamedCapacity.interpret old.request.descriptor)
+  unless destination.isNone && descriptor.attempt.invocation == old.key.request do
+    throw (IO.userError "retry requires the same journal and headless invocation")
+  let configured ← routes config.evaluators endpointFor
+  let some (_, .bound remote) := configured[descriptor.authority]?
+    | throw (IO.userError "retry requires the original protected evaluator route")
+  let sqlite ← queueSQLite config
+  let lineage := SQLiteHistory.atIdentity "hydra_resource_reserved" command.ledgerIdentity sqlite config.ledger
+  checkHeadless config sqlite old.key (some lineage)
+  let store ← ResourceReservedSQLite.openPinnedStore sqlite config.ledger config.pool config.resourceLimits lineage
+  let intent : JoinedRetry.Intent := ⟨old, replacement.assignment, attempt, replacement.nextOperation.toUInt64,
+    ⟨replacement.nextToken.map UInt8.ofNat⟩⟩
+  JoinedRetry.run decode store remote (·.quiescent false) intent (fun _ => command.matchesSeal)
+    (fun previous assignment next => do
+      checkHeadless config sqlite previous.key (some lineage)
+      ResourceReservedSQLite.turnover sqlite config.ledger lineage previous assignment next)
 
 end Hydra.Controller.NamedEvaluationConsumer

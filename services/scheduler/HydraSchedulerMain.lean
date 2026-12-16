@@ -66,7 +66,7 @@ private def serve (address : String) (options : List String) : IO UInt32 := do
   return 0
 
 private def usage :=
-  "usage: hydra-scheduler HOST:PORT [--request-bytes N] [--reply-bytes N] [--upload-bytes N] | reconcile CONFIG [--once] | execute-evaluations CONFIG [--once] | replace-evaluation CONFIG REQUEST | execute-realizations CONFIG [--once] | named-pins QUEUE_JSON | warm-pool CONFIG [--once | --inspect] | directory QUEUE_JSON COMMAND | directory QUEUE_JSON refresh-kubernetes POOL_JSON CLAIMANT"
+  "usage: hydra-scheduler HOST:PORT [--request-bytes N] [--reply-bytes N] [--upload-bytes N] | reconcile CONFIG [--once] | execute-evaluations CONFIG [--once] | replace-evaluation CONFIG REQUEST | retry-evaluation CONFIG REQUEST | execute-realizations CONFIG [--once] | named-pins QUEUE_JSON | warm-pool CONFIG [--once | --inspect] | directory QUEUE_JSON COMMAND | directory QUEUE_JSON refresh-kubernetes POOL_JSON CLAIMANT"
 
 private def reconcile (file : String) (once : Bool) : IO UInt32 := do
   discard <| Hydra.Controller.DurableQueue.runFile file once (some openRemotePlanner)
@@ -125,6 +125,15 @@ def main : List String → IO UInt32
     IO.println assignment
     return 0
   | "replace-evaluation" :: _ => throw (IO.userError usage)
+  | ["retry-evaluation", file, request] => do
+    match ← Hydra.Controller.NamedEvaluationConsumer.retryFile
+        Hydra.Evaluator.IetsInventoryProfile.executionDecoder file request
+        Hydra.Controller.DurableQueue.lastEvaluation evaluatorEndpoint with
+    | .refused => throw (IO.userError "evaluation retry refused")
+    | .recorded assignment => IO.println s!"recorded {assignment}"
+    | .transferred assignment => IO.println s!"transferred {assignment}"
+    return 0
+  | "retry-evaluation" :: _ => throw (IO.userError usage)
   | ["execute-realizations", file] => executeRealizations file false
   | ["execute-realizations", file, "--once"] => executeRealizations file true
   | "execute-realizations" :: _ => throw (IO.userError usage)
