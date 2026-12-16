@@ -282,6 +282,26 @@ After the scaler closed B’s gate, the driver captured its patch requesting zer
 
 At `11dd6295d`, `kubernetes-warm-directory-terminating-pod` passed after Kubernetes accepted deletion of B’s Pod during a claimed build. A preStop delay kept the old container running while its successor became the Service’s sole Ready endpoint. Two scaler passes separated by the idle grace period left the old UID admitted. The old worker reported `ACTIVE` and the successor returned `UNAVAILABLE` for both `BIND` and `START` on that assignment. During the overlap the driver matched the host boot, Nix daemon invocation, builder PID and start time, output and FIFO. After the old Pod disappeared the gate admitted the successor. A completed fresh work and the driver verified its output while B’s original claim and charge remained unchanged. The test leaves the old builder’s fate after Pod removal unknown. The script took 376.57 seconds and cleanup finished at 378.32 seconds. The result was `/nix/store/bx110l6si54kpxr86xqzmqpj07lfkvv1-vm-test-run-hydra-kubernetes-warm-directory-terminating-pod`.
 
+## Withdraw a worker after draining its active build
+%%%
+tag := "check-helm-worker-withdrawal"
+%%%
+
+```
+nix build -L --no-link .#hydraJobs.nixosTests.kubernetes-warm-directory-withdrawal.x86_64-linux
+```
+
+The three-guest test passed at `a8ba10310` on x86-64 Linux. The PostgreSQL {bpref "executor-directory"}[directory] controlled eligibility. The SQLite ledger held the grants and launch permissions. Both timings below start just before the driver requested the drain.
+
+1. With A occupied, the driver used revision 8 to drain B. Two scaler passes separated by the 20-second idle grace period preserved the drain at revision 9. The driver matched the charged claim, admitted Pod UID, container and host Nix builder across both passes. B reported `ACTIVE` through its Service at both checks.
+2. The driver released the builder’s FIFO, verified B’s output and checked that the observed PID and start time no longer identified a running builder on the same boot and Nix daemon invocation. The original launch was `retired-claimed` and its slot was free. The driver then withdrew B’s still reachable route. At 22.47 seconds the directory showed revision 10 and no entry.
+3. Registration retries from revisions 8 and 9 failed. Explicit Kubernetes refresh returned `disabled` while B’s Pod remained Ready. The next request received no grant. A replacement scaler contracted B to zero replicas with a closed launch gate, no Pod and no serving endpoint.
+4. After A’s first build settled, A ran the deferred build once. By 78.43 seconds the driver had verified the fresh output on A and its absence on B. All five grants had released their slots. B remained withdrawn.
+
+The direct worker used `trustDirectSuccess`. The driver ordered withdrawal after settlement. The directory command itself neither establishes quiescence nor releases capacity. This run leaves automatic removal of unreachable workers and managed process-tree recovery open.
+
+The script took 269.33 seconds and cleanup finished at 270.01 seconds. The result was `/nix/store/q473j579ghaaasyfww3k2j2sfp3mwsqq-vm-test-run-hydra-kubernetes-warm-directory-withdrawal`.
+
 ## Replay completion with the standalone warm executor
 %%%
 tag := "check-standalone-warm-executor"
