@@ -60,7 +60,9 @@ private def exercise (mode host : String) (port : UInt16) (drv output : String) 
       expect "launch the exact grant" (← call .start) (.start .started)
       expect "repeat the same start" (← call .start) (.start .existing)
       return
-    if mode == "busy" then
+    if mode == "busy" || mode == "recovered" then
+      if mode == "recovered" then
+        expect "replacement has no local action or fresh permission" (← call .start) (.start .unavailable)
       expect "no result before the whole action joins" (← call .observe)
         (.observation (some ⟨.active, none⟩))
       expect "unjoined cgroup stays active" (← call .confirmQuiescence) (.phase (some .active))
@@ -76,9 +78,11 @@ private def exercise (mode host : String) (port : UInt16) (drv output : String) 
     expect "replay released grant" (← call .start) (.start .unavailable)
 
 def main : List String → IO Unit
+  | ["descriptor", drv, output] => do
+    IO.print (← request drv output).dispatch.descriptor
   | ["seed", sqlite, path, pool, drv, output] => seed sqlite path pool drv output
   | [mode, host, port, drv, output] => do
-    unless mode ∈ ["start", "busy", "finish", "wrong"] do throw (IO.userError "invalid worker fixture mode")
+    unless mode ∈ ["start", "busy", "recovered", "finish", "wrong"] do throw (IO.userError "invalid worker fixture mode")
     let some port := port.toNat? | throw (IO.userError "expected the worker TCP port")
     exercise mode host port.toUInt16 drv output
   | _ => throw (IO.userError "expected a local seed or remote worker command")

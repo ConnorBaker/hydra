@@ -88,19 +88,36 @@ class Meter:
         self.last_cpu = b["cpuUsec"]
         print("HYDRA_CPU_METER", phase, json.dumps(pair), flush=True)
 
+    def reject_pin(self, pin, diagnostic, label):
+        assert os.path.samestat(self.group, self.job.path.stat())
+        self.file.write_text(json.dumps({**self.config, "pin": pin}))
+        try:
+            result = subprocess.run(self.command, capture_output=True, text=True, timeout=45, check=False)
+            assert result.returncode != 0 and not result.stdout
+            assert diagnostic in result.stderr, result.stderr
+            print("HYDRA_CPU_REFUSED", label, flush=True)
+        finally:
+            self.file.write_text(json.dumps(self.config))
+        assert os.path.samestat(self.group, self.job.path.stat())
+
+    def reject_replacement_samples(self, peer):
+        # Only the independent collector sees these pins, after watchdog release.
+        assert peer.invocation != self.job.invocation
+        pin = self.config["pin"]
+        crossed = {**self.expected, "incarnation": peer.invocation}
+        missing = self.file.parent / "missing-stat"
+        assert missing.is_absolute() and not missing.exists()
+        self.reject_pin({**pin, "expected": crossed}, "pinned population is unavailable", "peer-invocation")
+        self.reject_pin({**pin, "stat": str(missing)}, "pinned population is unavailable", "missing-stat")
+
     def reject_prior(self, prior):
         # Keep the fresh worker, invocation and boot. Then vary only the inode.
         assert self.group.st_ino != prior.group.st_ino
         crossed = self.identity.rsplit(":", 1)[0] + ":" + str(prior.group.st_ino)
         for identity in (prior.identity, crossed):
-            config = json.loads(self.file.read_text())
-            config["pin"]["expected"]["scope"]["identity"] = identity
-            self.file.write_text(json.dumps(config))
-            result = subprocess.run(self.command, capture_output=True, text=True, timeout=45, check=False)
-            assert result.returncode != 0 and not result.stdout
-            assert "pinned cgroup epoch changed" in result.stderr, result.stderr
-            print("HYDRA_CPU_REFUSED", identity, flush=True)
-        self.file.write_text(json.dumps(self.config))
+            pin = json.loads(self.file.read_text())["pin"]
+            pin["expected"]["scope"]["identity"] = identity
+            self.reject_pin(pin, "pinned cgroup epoch changed", identity)
 
 
 class Job:
@@ -136,6 +153,8 @@ class Job:
         (root / "worker.json").write_text(json.dumps(config))
         run("systemctl", "start", "fixture-" + label)
         until(lambda: listening(port), 30, self.unit)
+        self.descriptor = subprocess.check_output([self.driver, "descriptor", self.drv, self.out], timeout=45)
+        assert self.descriptor
         run(self.driver, "seed", cfg["sqlite"], self.db, label, self.drv, self.out)
 
     def command(self, mode):
@@ -170,8 +189,9 @@ class Job:
             self.nonce = self.marker.read_text().strip()
             assert self.nonce and info["Description"] == "hydra-cpu-" + self.nonce
         self.conn = sqlite3.connect(f"file:{self.db}?mode=ro", timeout=0.25, uri=True)
-        self.check_hold()
+        self.check_hold(initial=True)
         self.command("busy")
+        self.check_hold()
         assert self.frozen_time() == 0 and not self.frozen()
 
     def cpu(self):
@@ -183,15 +203,19 @@ class Job:
     def frozen(self):
         return metric(self.path / "cgroup.events", "frozen") == 1
 
-    def check_hold(self, joined=False):
+    def check_hold(self, joined=False, initial=False):
         rows = self.conn.execute("""
-            SELECT g.slot_held, CAST(e.quiet_evidence AS TEXT),
+            SELECT g.operation, g.claimant, g.expected, g.descriptor, l.state,
+                   g.slot_held, CAST(e.quiet_evidence AS TEXT),
                    CAST(e.boundary AS TEXT), CAST(e.occurrence AS TEXT)
               FROM hydra_reserved_grants AS g JOIN hydra_worker_executions AS e
               USING (request_id, generation, assignment)
+              JOIN hydra_worker_launches AS l USING (request_id, generation, assignment)
               WHERE g.request_id = '41' AND g.generation = '0' AND g.assignment = 0
         """).fetchall()
-        assert rows == [(int(not joined), "whole-action-joined" if joined else None,
+        state = "claimed" if initial else "retired-claimed"
+        assert rows == [("9", "0", None, self.descriptor, state,
+                         int(not joined), "whole-action-joined" if joined else None,
                          self.boundary, occurrence)], rows
         if not joined:
             assert not (self.directory / (occurrence + ".quiescence")).exists()
@@ -286,13 +310,13 @@ class Job:
         self.check_hold()
         assert not self.frozen()
 
-    def unchanged(self):
+    def unchanged(self, mode="busy"):
         info = props(self.unit)
         assert info["InvocationID"] == self.invocation and info["ActiveState"] == "active"
         assert info["ControlGroup"] == str(self.path)[len("/sys/fs/cgroup"):]
         assert self.gate.parts[2] in (self.path / "cgroup.procs").read_text().split()
         self.check_hold()
-        self.command("busy")
+        self.command(mode)
 
 
 def loss(pidfd, second):
@@ -342,7 +366,7 @@ def no_rearm(pidfd, identity, first, second, ordinary, frozen_us):
     return deltas
 
 
-def replace_services(previous, first, second, ordinary):
+def replace_services(previous, first, second, ordinary, meter):
     # The service handling RPCs can restart without replacing the build.
     unit = "fixture-" + second.label + ".service"
     old = props(unit)
@@ -361,7 +385,9 @@ def replace_services(previous, first, second, ordinary):
     until(lambda: listening(second.port), 30, unit)
     worker = props(unit)
     assert worker["InvocationID"] and worker["InvocationID"] != old["InvocationID"]
-    second.unchanged()
+    meter.reject_replacement_samples(first)
+    second.unchanged("recovered")
+    second.check_hold()
     second.check_spent()
     second.check_spinner()
     run("systemctl", "start", arbiter)
@@ -371,7 +397,12 @@ def replace_services(previous, first, second, ordinary):
     try:
         check_controller(current, controller_fd)
         deltas = no_rearm(controller_fd, current, first, second, ordinary, frozen_us)
-        second.unchanged()
+        second.unchanged("recovered")
+        meter.reject_replacement_samples(first)
+        second.check_hold()
+        second.check_spent()
+        second.check_spinner()
+        assert second.frozen_time() == frozen_us and not second.frozen()
         assert props(unit)["InvocationID"] == worker["InvocationID"]
     finally:
         os.close(controller_fd)
@@ -507,7 +538,7 @@ def scenario(cfg, prefix, prior=None):
         check_controller(identity, pidfd)
         exercise(pidfd, *jobs, meter=meter, identity=identity if prefix else None)
         if not prefix:
-            replace_services(identity, *jobs)
+            replace_services(identity, *jobs, meter=meter)
             meter.sample("listener-replaced")
         jobs[1].check_spinner()
         jobs[1].check_spent()
