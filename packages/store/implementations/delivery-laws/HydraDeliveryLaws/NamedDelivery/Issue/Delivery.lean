@@ -9,6 +9,7 @@ public import HydraStoreLaws.NamedReceipt.Guard
 public import HydraDeliveryProtocolLaws.Protocol.NamedDelivery
 import all HydraDelivery.NamedDelivery.Acknowledgement
 import all HydraDelivery.NamedDelivery.Command
+import all HydraDelivery.NamedDelivery.Files
 import all HydraDelivery.NamedDelivery.Issue
 import all HydraDelivery.NamedDelivery
 import all HydraStore.NamedReceipt.Report
@@ -111,11 +112,14 @@ public theorem substitute_job (replacement : List String)
 local notation "World" => ST.Internal.Void IO.RealWorld
 
 open Protocol.NamedDelivery in
-private theorem confirmed_call {expected : Option String} {call : Call} {publish : Publish}
+/-- The terminal confirmation came from the phase permitted by the
+existing pin, or from Probe or Install on an unconfirmed delivery. -/
+public theorem confirmed_call {expected : Option String} {call : Call} {publish : Publish}
     {s t : World} {json : Json}
     (done : deliver o expected call publish s = .ok json t) :
-    ∃ action nonce echo u, call ⟨o, nonce, action⟩ u = .ok ⟨echo, .confirmed json⟩ t := by
-  obtain ⟨session, ack, _, rfl, order, _, history⟩ := delivered done
+    ∃ action nonce echo u, call ⟨o, nonce, action⟩ u = .ok ⟨echo, .confirmed json⟩ t ∧
+      ∃ phase, Routed expected phase action := by
+  obtain ⟨session, ack, _, rfl, order, pin, history⟩ := delivered done
   have last : ∃ phase u, Exchange phase (session.send call phase) (.confirmed ack) u t := by
     unfold Conversation at history
     split at history
@@ -124,11 +128,12 @@ private theorem confirmed_call {expected : Option String} {call : Call} {publish
       · exact ⟨.probe, _, direct⟩
       · exact ⟨.install, v, installed⟩
   obtain ⟨_, _, step⟩ := last
-  obtain ⟨action, nonce, ⟨echo, outcome⟩, u, _, actual, accepted, _⟩ := send_origin step
+  obtain ⟨action, nonce, ⟨echo, outcome⟩, u, routed, actual, accepted, _⟩ := send_origin step
   change outcome = .confirmed ack.json at accepted
   subst outcome
   rw [order] at actual
-  exact ⟨action, nonce, echo, u, exchange_iff.mp actual⟩
+  rw [pin] at routed
+  exact ⟨action, nonce, echo, u, exchange_iff.mp actual, _, routed⟩
 
 open Store.PublicationRefinement.Joint in
 /-- With the actual worker reader and the locally provisioned receiver, the
@@ -177,7 +182,7 @@ public theorem delivered_reads {id : NamedRealizationConsumer.Identity}
   obtain ⟨_, _, x, first⟩ := Handoff.active_capture seen
   obtain ⟨name, out, history, scope, _, _, member, order, _, _, original, held, _, _, _, _, _, chosen, _, checked,
     observed, _, _, path, root, rows⟩ := attributed issued
-  obtain ⟨_, _, _, _, accepted⟩ := confirmed_call done
+  obtain ⟨_, _, _, _, accepted, _⟩ := confirmed_call done
   obtain ⟨_, _, _, claim, selected, dest, dir, result, report, _, _, _, y, cap⟩ :=
     Receiver.openCallWith_confirmed opened accepted
   have eq := Except.ok.inj (selected.symm.trans checked)
@@ -243,6 +248,207 @@ public theorem restart_pinned {route : Option Command.DirectRoute} {state : Syst
             exact ⟨json, _, _, _, ⟨prior, read, equal, sameRoute, report⟩, valid, done⟩
       · cases check
   · cases ok
+
+open Command in
+private theorem withLock_ok {path : System.FilePath} {x : IO Json} {a : Json} {s t : World}
+    (ok : withLock path x s = .ok a t) : ∃ u v, x u = .ok a v := by
+  unfold withLock IO.FS.withFile at ok
+  obtain ⟨_, _, _, ok⟩ := EST.bind_ok.mp ok
+  obtain ⟨handle, _, _, ok⟩ := EST.bind_ok.mp ok
+  obtain ⟨locked, u, _, ok⟩ := EST.bind_ok.mp ok
+  cases locked
+  · cases ok
+  change (tryFinally' x (fun _ => handle.unlock) >>= fun r => pure r.1 : IO Json) u = _ at ok
+  obtain ⟨⟨v, _⟩, w, fin, eq⟩ := EST.bind_ok.mp ok
+  change EST.Out.ok v w = _ at eq
+  cases eq
+  conv at fin => lhs; whnf
+  split at fin <;> split at fin <;> cases fin
+  exact ⟨_, _, by assumption⟩
+
+open Command in
+/-- The companion was compared under the lock or first saved before an
+ACK existed. JSON comparison is the command’s actual test. -/
+public def Companion (state : System.FilePath) (event : Issuance.Stored) : Prop :=
+  (∃ prior : Issuance.Stored, ∃ u v, readExact (publicationPath state) u = .ok prior v ∧
+    (toJson prior == toJson event) = true) ∨
+  ∃ u v, save (publicationPath state) event u = .ok () v
+
+open Command in
+/-- A pending or absent ACK receives its first confirmation. An existing
+confirmation pins a reference and the sender leaves that report in place. -/
+public def Confirmation (o : Order) (state : System.FilePath) (route : Option DirectRoute)
+    (expected : Option String) (first report : Json) (u v w : World) : Prop :=
+  (expected = none ∧ first = report ∧ save state (Record.mk o (some report) route) v = .ok () w) ∨
+  (∃ reference a, expected = some reference ∧ ReadConfirmation o route state first a u ∧
+    o.checkReport first = .ok reference ∧ v = w)
+
+open Command in
+private theorem started {state : System.FilePath} {route : Option DirectRoute}
+    {event : Option Issuance.Stored} {call : Call} {stage : Publish} {s t : World} {report : Json}
+    (done : start o state event route call stage s = .ok report t) :
+    (∀ saved, event = some saved → Companion state saved) ∧
+    ∃ first expected u v w, deliver o expected call stage u = .ok report v ∧
+      Confirmation o state route expected first report u v w := by
+  unfold start at done
+  obtain ⟨_, w, body⟩ := withLock_ok done
+  obtain ⟨existsAck, _, _, rest⟩ := EST.bind_ok.mp body
+  obtain ⟨existsEvent, _, _, rest⟩ := EST.bind_ok.mp rest
+  have proceed (companion : ∀ saved, event = some saved → Companion state saved)
+      (expected : Option String) (u : World)
+      (prior : ∀ reference, expected = some reference → ∃ first a,
+        ReadConfirmation o route state first a u ∧ o.checkReport first = .ok reference)
+      (ok : (do
+        let answer ← deliver o expected call stage
+        if expected.isNone then save state (Record.mk o (some answer) route)
+        return answer : IO Json) u = .ok report w) :
+      (∀ saved, event = some saved → Companion state saved) ∧
+      ∃ first expected u v w, deliver o expected call stage u = .ok report v ∧
+        Confirmation o state route expected first report u v w := by
+    obtain ⟨answer, v, sent, finish⟩ := EST.bind_ok.mp ok
+    refine ⟨companion, ?_⟩
+    cases expected with
+    | none =>
+      obtain ⟨_, _, written, ret⟩ := EST.bind_ok.mp finish
+      cases ret
+      exact ⟨_, _, _, _, _, sent, .inl ⟨rfl, rfl, written⟩⟩
+    | some ref =>
+      cases finish
+      obtain ⟨first, a, read, checked⟩ := prior ref rfl
+      exact ⟨_, _, _, _, _, sent, .inr ⟨_, _, rfl, read, checked, rfl⟩⟩
+  have next (companion : ∀ saved, event = some saved → Companion state saved)
+      (a : World)
+      (ok : (do
+        let expected ← if existsAck then recover o state route else do
+          save state (Record.mk o none route)
+          pure none
+        let answer ← deliver o expected call stage
+        if expected.isNone then save state (Record.mk o (some answer) route)
+        return answer : IO Json) a = .ok report w) :
+      (∀ saved, event = some saved → Companion state saved) ∧
+      ∃ first expected u v w, deliver o expected call stage u = .ok report v ∧
+        Confirmation o state route expected first report u v w := by
+    cases existsAck
+    · obtain ⟨_, _, _, rest⟩ := EST.bind_ok.mp ok
+      exact proceed companion none _ (by simp) rest
+    obtain ⟨expected, u, read, done⟩ := EST.bind_ok.mp ok
+    refine proceed companion expected u ?_ done
+    rintro reference rfl
+    unfold recover at read
+    obtain ⟨prior, b, found, check⟩ := EST.bind_ok.mp read
+    split at check
+    case isFalse => cases check
+    rename_i equal
+    dsimp only at check
+    split at check
+    case isFalse => cases check
+    rename_i same
+    cases h : prior.report <;> rw [h] at check
+    · cases check
+    obtain ⟨ref, _, decoded, ret⟩ := EST.bind_ok.mp check
+    cases ret
+    unfold IO.ofExcept at decoded
+    rename_i json
+    cases valid : o.checkReport json <;> rw [valid] at decoded <;> cases decoded
+    exact ⟨_, _, ⟨prior, found, equal, same, h⟩, valid⟩
+  cases existsEvent
+  · cases event with
+    | none => exact next (by simp) _ rest
+    | some event =>
+      cases existsAck
+      · obtain ⟨_, _, saved, more⟩ := EST.bind_ok.mp rest
+        exact next (by intros _ h; cases h; exact .inr ⟨_, _, saved⟩) _ more
+      · cases rest
+  cases event with
+  | none => cases rest
+  | some event =>
+    obtain ⟨prior, _, read, more⟩ := EST.bind_ok.mp rest
+    split at more
+    · rename_i eq
+      exact next (by intros _ h; cases h; exact .inl ⟨_, _, _, read, eq⟩) _ more
+    · cases more
+
+/-- A pinned replay uses the reference checked in the first report. -/
+public theorem Confirmation.reference {state route expected first report u v w ref}
+    (ack : Confirmation o state route expected first report u v w)
+    (stored : o.checkReport first = .ok ref) :
+    (expected = none ∧ first = report) ∨ expected = some ref := by
+  rcases ack with ⟨fresh, eq, _⟩ | ⟨r, _, pinned, _, valid, _⟩
+  · exact .inl ⟨fresh, eq⟩
+  rw [stored] at valid
+  cases valid
+  exact .inr pinned
+
+open Command in
+/-- Select the exact issuance companion or establish why the command
+took the ordinary path. Missing and legacy files confer no authority. -/
+public def LoadedIssuance (file : System.FilePath) (event : Option Issuance.Stored) : Prop :=
+  let input : System.FilePath := file.toString ++ ".issuance"
+  match event with
+  | some saved => (∃ a b, readExact input a = .ok saved b) ∧
+      saved.registration?.isSome = true ∧ ∃ winner, saved.winner? = some winner
+  | none => (∃ a b, regular input a = .ok false b) ∨
+      ∃ saved : Issuance.Stored, ∃ a b, readExact input a = .ok saved b ∧
+        (saved.winner?.isSome || saved.registration?.isSome) = false
+
+open Command in
+/-- A non-observation sender can also complete an ordinary delivery with
+no publication event. If it selected one, it read the companion of the
+loaded order and checked or installed that event at the ACK path. -/
+public theorem sent {file orderFile state : System.FilePath}
+    {call : Sender → Call} {stage : Sender → Publish} {s t : World} {report : Json}
+    (done : runSender file orderFile state false call stage s = .ok report t) :
+    ∃ a b cfg o x y route event first expected u v w,
+      sender a b x = .ok (cfg, o) y ∧
+      LoadedIssuance b event ∧ (∀ saved, event = some saved → Companion state saved) ∧
+      deliver o expected (call cfg) (stage cfg) u = .ok report v ∧
+      Confirmation o state route expected first report u v w := by
+  unfold runSender at done
+  obtain ⟨a, _, _, rest⟩ := EST.bind_ok.mp done
+  obtain ⟨b, _, _, rest⟩ := EST.bind_ok.mp rest
+  obtain ⟨_, _, _, rest⟩ := EST.bind_ok.mp rest
+  split at rest
+  case isFalse => obtain ⟨_, _, error, _⟩ := EST.bind_ok.mp rest; cases error
+  obtain ⟨⟨cfg, o⟩, _, picked, rest⟩ := EST.bind_ok.mp rest
+  obtain ⟨route, _, _, rest⟩ := EST.bind_ok.mp rest
+  simp only [Bool.false_eq_true, ↓reduceIte] at rest
+  obtain ⟨regular, _, existsFile, rest⟩ := EST.bind_ok.mp rest
+  have selected : ∃ event i, start o state event route (call cfg) (stage cfg) i = .ok report t ∧
+      LoadedIssuance b event := by
+    cases regular
+    · exact ⟨none, _, rest, .inl ⟨_, _, existsFile⟩⟩
+    obtain ⟨saved, _, read, more⟩ := EST.bind_ok.mp rest
+    split at more
+    case isFalse => cases more
+    split at more
+    · obtain ⟨_, _, validated, run⟩ := EST.bind_ok.mp more
+      refine ⟨some saved, _, run, ⟨_, _, read⟩, ?_⟩
+      unfold discard at validated
+      obtain ⟨_, _, valid, _⟩ := EST.bind_ok.mp validated
+      unfold validateEvent at valid
+      split at valid
+      case isFalse => cases valid
+      split at valid
+      · exact ⟨by assumption, _, by assumption⟩
+      cases valid
+    rename_i legacy
+    exact ⟨none, _, more, .inr ⟨_, _, _, read, Bool.eq_false_iff.mpr legacy⟩⟩
+  obtain ⟨event, _, run, input⟩ := selected
+  obtain ⟨index, first, expected, u, v, w, delivered, ack⟩ := started run
+  exact ⟨_, _, _, _, _, _, route, event, _, _, _, _, _, picked,
+    input, index, delivered, ack⟩
+
+/-- Recover a concrete publication entry in the indexed case. The
+command supplies the first report from its ACK transition. -/
+public theorem LoadedIssuance.entry {file event} (input : LoadedIssuance file event)
+    (indexed : event ≠ none) (first : Json) :
+    ∃ e : Publication.Entry, event = some ⟨e.issued, some e.winner, e.registration?⟩ ∧
+      e.first = first ∧ e.registration?.isSome = true := by
+  cases event with
+  | none => contradiction
+  | some saved =>
+    obtain ⟨_, registered, winner, found⟩ := input
+    exact ⟨⟨saved.toRecord, winner, first, saved.registration?⟩, by rw [← found], rfl, registered⟩
 
 open Store.Retention Store.PublicationRefinement.Joint in
 /-- For the issued claim, replaying the protected confirmation and rechecking

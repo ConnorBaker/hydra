@@ -236,6 +236,36 @@ private def subscriberRecovery (o : Order) : IO Unit := IO.FS.withTempDir fun di
     Command.runSender cfg file ack false (fun _ => wire 65536 call)
       (fun _ _ => throw (IO.userError "unexpected upload"))
   let good : Call := fun req => pure ⟨req, .confirmed (report (received 'b') "live")⟩
+  -- Ordinary delivery can return the same confirmation without an issuance.
+  let bare := dir / "bare"
+  let plain := dir / "plain"
+  Command.save bare o
+  unless (← send bare plain good) == report (received 'b') "live" &&
+      !(← Command.regular (plain.toString ++ ".publication")) do
+    throw (IO.userError "unissued delivery acquired a publication")
+  let .error _ ← (send a plain good).toBaseIO
+    | throw (IO.userError "retroactively attached an issuance")
+  -- Use the issuing command twice, including the initial install path.
+  let fresh := dir / "fresh"
+  let actions ← IO.mkRef (#[] : Array Action)
+  let stages ← IO.mkRef 0
+  let peer : Call := fun req => do
+    actions.modify (·.push req.action)
+    if req.action == .probe then return ⟨req, .need⟩
+    let tag := if req.action == .install then "installed" else "observed"
+    return ⟨req, .confirmed (report (received 'b') tag)⟩
+  let issueAgain := Command.runSender cfg a fresh false (fun _ => wire 65536 peer)
+    (fun _ _ => stages.modify (· + 1))
+  unless (← issueAgain) == report (received 'b') "installed" do
+    throw (IO.userError "missing installation report")
+  let saved ← IO.FS.readBinFile fresh
+  let binding ← IO.FS.readBinFile (fresh.toString ++ ".publication")
+  unless binding == (← IO.FS.readBinFile (a.toString ++ ".issuance")) &&
+      (← issueAgain) == report (received 'b') "observed" &&
+      (← IO.FS.readBinFile fresh) == saved &&
+      (← IO.FS.readBinFile (fresh.toString ++ ".publication")) == binding &&
+      (← actions.get) == #[.probe, .install, .observe (received 'b')] && (← stages.get) == 1 do
+    throw (IO.userError "repeated delivery changed the first confirmation or reinstalled")
   let partialReply : Call := fun req =>
     pure ⟨req, .confirmed (report (received 'b') "partial" 4)⟩
   let .error _ ← (send a one partialReply).toBaseIO | throw (IO.userError "partial reply succeeded")
