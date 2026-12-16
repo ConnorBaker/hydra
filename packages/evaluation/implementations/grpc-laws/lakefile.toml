@@ -33,6 +33,10 @@ path = "../shard-grpc"
 name = "hydra-lib-foundation"
 path = "../../../foundation"
 
+[[require]]
+name = "hydra-lib-transport"
+path = "../../../protocol/implementations/grpc"
+
 [[lean_lib]]
 globs = [ "HydraEvaluationRpcLaws.+" ]
 name  = "HydraEvaluationRpcLaws"

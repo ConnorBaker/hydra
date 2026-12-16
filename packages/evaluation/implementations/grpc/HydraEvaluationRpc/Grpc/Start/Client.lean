@@ -108,11 +108,11 @@ private def send (endpoint : Endpoint) (request : Request)
   match ← (Legacy.receive endpoint deadline bytes).toBaseIO with
   | .error cause => return .error (.transport cause)
   | .ok response =>
-    let status := _root_.Grpc.Client.statusFromHeaders response.headers response.trailers
-    unless status.code == .ok do return .error (.status status)
-    match ← (Hydra.Transport.Grpc.unaryBody Wire.methodName maxReplyBytes response).toBaseIO with
+    match ← (Hydra.Transport.Grpc.unaryResult maxReplyBytes response).toBaseIO with
     | .error cause => return .error (.invalidReply cause.toString)
-    | .ok message => return (Legacy.decodeReply request operation message).mapError .invalidReply
+    | .ok result =>
+      unless result.status.code == .ok do return .error (.status result.status)
+      return (Legacy.decodeReply request operation result.message).mapError .invalidReply
 
 private def call (endpoint : Endpoint) (request : Request) (binding : Option ByteArray) :
     IO (Except Error Admission) := do
@@ -235,11 +235,11 @@ private def callMutation (endpoint : Endpoint) (authority : JournalAuthority.Id)
   let response ← match ← call.toBaseIO with
     | .error cause => return .error (.transport cause)
     | .ok response => pure response
-  let status := _root_.Grpc.Client.statusFromHeaders response.headers response.trailers
-  unless status.code == .ok do return .error (.status status)
-  match ← (Hydra.Transport.Grpc.unaryBody method maxAuthorityReplyBytes response).toBaseIO with
+  match ← (Hydra.Transport.Grpc.unaryResult maxAuthorityReplyBytes response).toBaseIO with
   | .error cause => return .error (.invalidReply cause.toString)
-  | .ok message => return (decode authority request message).mapError .invalidReply
+  | .ok result =>
+    unless result.status.code == .ok do return .error (.status result.status)
+    return (decode authority request result.message).mapError .invalidReply
 
 /-- Exact request body used at the selected authority. -/
 def Authority.encode (id : JournalAuthority.Id) (q : Prelaunch.Request) : ByteArray :=

@@ -1,3 +1,4 @@
+import HydraTransport.Grpc.Reply
 import HydraEvaluationRpc.Grpc.Start
 import HydraFoundation.EST
 import HydraEvaluationLaws.Profiles.Attribution
@@ -99,14 +100,38 @@ structure Invocation where
 def Invocation.applied (i : Invocation) (q : Submission) (result : Except Profiles.Refusal Admission) :=
   i.worker.start q.request (some q.binding) (some q.operation) i.initial = .ok result i.final
 
-/-- The received payload or status came from the registered callback on this
-exact request. Delivery and physical call identity must be established externally. -/
+/-- The response consumed on this attempt, independently of its origin. -/
+def Received {α : Type} (endpoint : Endpoint) (call : Nat → IO H2.Response)
+    (limit : Nat) (decode : ByteArray → Except String α) (s t : Token) :
+    Except Error α → Prop
+  | .ok value => ∃ deadline u response v result,
+      (liftM endpoint.deadline : IO Nat) s = .ok deadline u ∧
+      call deadline u = .ok response v ∧
+      Hydra.Transport.Grpc.unaryResult limit response v = .ok result t ∧
+      result.status.code = .ok ∧ Hydra.Transport.Grpc.Decoded limit response result.message v t ∧
+      decode result.message = .ok value
+  | .error (.status status) => ∃ deadline u response v result,
+      (liftM endpoint.deadline : IO Nat) s = .ok deadline u ∧
+      call deadline u = .ok response v ∧
+      Hydra.Transport.Grpc.unaryResult limit response v = .ok result t ∧
+      result.status = status ∧ status.code ≠ .ok ∧ response.data.isEmpty = true
+  | .error (.invalidReply message) => ∃ deadline u response v,
+      (liftM endpoint.deadline : IO Nat) s = .ok deadline u ∧
+      call deadline u = .ok response v ∧
+      ((∃ cause, Hydra.Transport.Grpc.unaryResult limit response v = .error cause t ∧
+        cause.toString = message) ∨
+       ∃ result, Hydra.Transport.Grpc.unaryResult limit response v = .ok result t ∧
+        result.status.code = .ok ∧ decode result.message = .error message)
+  | _ => True
+
+/-- Match the checked response to this invocation externally. -/
 def Delivered (i : Invocation) (q : Submission) (endpoint : Endpoint) (s t : Token) : Prop :=
-  ∀ deadline u response v, (liftM endpoint.deadline : IO Nat) s = .ok deadline u →
+  ∀ deadline u response v result, (liftM endpoint.deadline : IO Nat) s = .ok deadline u →
     receive endpoint deadline q.bytes u = .ok response v →
-    (∀ bytes, Hydra.Transport.Grpc.unaryBody "Start" 512 response v = .ok bytes t →
-      handle i.worker #[q.bytes] i.initial = .ok (bytes, .ok) i.final) ∧
-    ((_root_.Grpc.Client.statusFromHeaders response.headers response.trailers).code = .notFound →
+    Hydra.Transport.Grpc.unaryResult 512 response v = .ok result t →
+    (result.status.code = .ok →
+      handle i.worker #[q.bytes] i.initial = .ok (result.message, .ok) i.final) ∧
+    (result.status.code = .notFound →
       ∃ bytes status, handle i.worker #[q.bytes] i.initial = .ok (bytes, status) i.final ∧
         status.code = .notFound)
 
@@ -154,19 +179,21 @@ def Result (i : Invocation) (q : Submission) (endpoint : Endpoint) (s t : Token)
 
 /-- A transport error witnesses the attempted call without certifying any effect.
 A matched checked response traces back to the service on the original input. -/
-theorem attributed {result : Except Error Admission}
+theorem observed {result : Except Error Admission}
     (run : startAttributedOn endpoint q.request q.binding q.operation s = .ok result t) :
+    Received endpoint (fun d => receive endpoint d q.bytes) 512
+      (decodeReply q.request (some q.operation)) s t result ∧
     Result i q endpoint s t result := by
   unfold startAttributedOn at run
   split at run
-  case isFalse => cases run; trivial
+  case isFalse => cases run; exact ⟨trivial, trivial⟩
   split at run
-  case isFalse => cases run; trivial
+  case isFalse => cases run; exact ⟨trivial, trivial⟩
   dsimp only at run
   split at run
-  case isTrue => cases run; trivial
+  case isTrue => cases run; exact ⟨trivial, trivial⟩
   split at run
-  case isFalse => cases run; trivial
+  case isFalse => cases run; exact ⟨trivial, trivial⟩
   rename_i valid
   have codec := Submission.checked (q := q) valid
   obtain ⟨deadline, u, clock, rest⟩ := Hydra.EST.bind_ok.mp run
@@ -174,28 +201,44 @@ theorem attributed {result : Except Error Admission}
   cases view with
   | error cause =>
     cases last
-    exact ⟨deadline, u, clock, of_lift seen⟩
+    exact ⟨trivial, deadline, u, clock, of_lift seen⟩
   | ok response =>
-    dsimp only at last
-    split at last
-    case isFalse =>
-      cases last
-      intro status paired
-      obtain ⟨bytes, code, run, eq⟩ := (paired _ _ _ _ clock (of_lift seen)).2 status
-      exact (handled codec run).2 eq
-    obtain ⟨payload, w, body, decoded⟩ := Hydra.EST.bind_ok.mp last
+    obtain ⟨payload, w, body, reply⟩ := Hydra.EST.bind_ok.mp last
     cases payload with
-    | error => cases decoded; trivial
-    | ok bytes =>
-      dsimp only at decoded
-      cases ok : decodeReply q.request (some q.operation) bytes <;> rw [ok] at decoded <;> cases decoded
-      · trivial
+    | error cause =>
+      cases reply
+      exact ⟨⟨_, _, _, _, clock, of_lift seen, .inl ⟨cause, of_lift body, rfl⟩⟩, trivial⟩
+    | ok result =>
+      have checked := of_lift body
+      have received := of_lift seen
+      have classified := Hydra.Transport.Grpc.unaryResult_session checked
+      dsimp only at reply
+      split at reply
+      case isFalse bad =>
+        cases reply
+        have failed := classified.resolve_left (fun h => bad ((Hydra.Transport.Grpc.status_ok_iff _).mpr h.1))
+        refine ⟨⟨_, _, _, _, _, clock, received, checked, rfl, failed.1, failed.2.1⟩, ?_⟩
+        intro status paired
+        obtain ⟨bytes, code, run, eq⟩ := (paired _ _ _ _ _ clock received checked).2 status
+        exact (handled codec run).2 eq
+      rename_i good
+      have code := (Hydra.Transport.Grpc.status_ok_iff _).mp good
+      have single := (classified.resolve_right (fun h => h.1 code)).2
+      cases ok : decodeReply q.request (some q.operation) result.message <;> rw [ok] at reply <;> cases reply
+      · exact ⟨⟨_, _, _, _, clock, received, .inr ⟨_, checked, code, ok⟩⟩, trivial⟩
+      refine ⟨⟨_, _, _, _, _, clock, received, checked, code, single, ok⟩, ?_⟩
       intro paired
-      have run := (paired _ _ _ _ clock (of_lift seen)).1 _ (of_lift body)
+      have run := (paired _ _ _ _ _ clock received checked).1 code
       obtain ⟨a, effect, eq⟩ := (handled codec run).1 rfl
       rw [← eq, codec.2] at ok
       cases ok
       exact effect
+
+theorem attributed {result : Except Error Admission}
+    (run : startAttributedOn endpoint q.request q.binding q.operation s = .ok result t) :
+    Result i q endpoint s t result :=
+  (observed (i := i) run).2
+
 end Hydra.Evaluator.Grpc.Start.Legacy
 
 namespace Hydra.Evaluator.Grpc.Start.Legacy
@@ -531,19 +574,22 @@ def receive (endpoint : Endpoint) (deadline : Nat) (bytes : ByteArray) :=
 This premise needs independent evidence even for a canonical response. -/
 def Delivered (i : Invocation) (server id : Id) (q : Submission) (endpoint : Endpoint)
     (s t : Token) : Prop :=
-  ∀ deadline u response v bytes, (liftM endpoint.deadline : IO Nat) s = .ok deadline u →
+  ∀ deadline u response v result, (liftM endpoint.deadline : IO Nat) s = .ok deadline u →
     receive endpoint deadline (encode id (identity q)) u = .ok response v →
-    Hydra.Transport.Grpc.unaryBody "StartAtAuthority" maxAuthorityReplyBytes response v = .ok bytes t →
-    handle i.worker server #[encode id (identity q)] i.initial = .ok (bytes, .ok) i.final
+    Hydra.Transport.Grpc.unaryResult maxAuthorityReplyBytes response v = .ok result t →
+    result.status.code = .ok →
+    handle i.worker server #[encode id (identity q)] i.initial = .ok (result.message, .ok) i.final
 
 /-- A status has no canonical echo. Match its code to the designated handler
 on this physical call independently of successful body delivery. -/
 def StatusDelivered (i : Invocation) (server id : Id) (q : Submission) (endpoint : Endpoint)
     (s t : Token) : Prop :=
-  ∀ deadline u response, (liftM endpoint.deadline : IO Nat) s = .ok deadline u →
-    receive endpoint deadline (encode id (identity q)) u = .ok response t →
+  ∀ deadline u response v result, (liftM endpoint.deadline : IO Nat) s = .ok deadline u →
+    receive endpoint deadline (encode id (identity q)) u = .ok response v →
+    Hydra.Transport.Grpc.unaryResult maxAuthorityReplyBytes response v = .ok result t →
+    result.status.code ≠ .ok →
     ∃ bytes status, handle i.worker server #[encode id (identity q)] i.initial = .ok (bytes, status) i.final ∧
-      status.code = (_root_.Grpc.Client.statusFromHeaders response.headers response.trailers).code
+      status.code = result.status.code
 
 /-- The authority check precedes profile lookup. Missing profiles and failed
 binding computations both refuse before the service's journal action. -/
@@ -602,52 +648,71 @@ def Result (i : Invocation) (server id : Id) (q : Submission) (endpoint : Endpoi
     (s t : Token) : Except Error (Receipt id Admission) → Prop
   | .ok r => Delivered i server id q endpoint s t →
       server = id ∧ i.applied q (.ok r.value)
-  | .error (.status status) => ∃ deadline u response, (liftM endpoint.deadline : IO Nat) s = .ok deadline u ∧
-      receive endpoint deadline (encode id (identity q)) u = .ok response t ∧
-      _root_.Grpc.Client.statusFromHeaders response.headers response.trailers = status
+  | .error (.status status) => Legacy.Received endpoint
+      (fun d => receive endpoint d (encode id (identity q)))
+      maxAuthorityReplyBytes (decodeReply id (identity q)) s t (.error (.status status))
   | .error (.transport cause) => ∃ deadline u, (liftM endpoint.deadline : IO Nat) s = .ok deadline u ∧
       receive endpoint deadline (encode id (identity q)) u = .error cause t
   | _ => True
 
 /-- Invert the qualified client. No round-trip law for reply bytes is needed. -/
-theorem attributed {answer}
+theorem observed {answer}
     (run : startAtAuthorityOn endpoint id q.request q.binding q.operation s = .ok answer t) :
+    Legacy.Received endpoint (fun d => receive endpoint d (encode id (identity q)))
+      maxAuthorityReplyBytes (decodeReply id (identity q)) s t answer ∧
     Result i server id q endpoint s t answer := by
   unfold startAtAuthorityOn at run
   split at run
-  case isTrue => cases run; trivial
+  case isTrue => cases run; exact ⟨trivial, trivial⟩
   split at run
-  case isFalse => cases run; trivial
+  case isFalse => cases run; exact ⟨trivial, trivial⟩
   rename_i checked
   have codec : decodeRequest (encode id (identity q)) = .ok (id.val, identity q) := Legacy.of_some checked
   change ((if _ then _ else _) : IO (Except Error (Receipt id Admission))) s = _ at run
   split at run
-  case isTrue => cases run; trivial
+  case isTrue => cases run; exact ⟨trivial, trivial⟩
   split at run
-  case h_1 => cases run; trivial
+  case h_1 => cases run; exact ⟨trivial, trivial⟩
   obtain ⟨deadline, u, clock, rest⟩ := Hydra.EST.bind_ok.mp run
   obtain ⟨view, v, seen, last⟩ := Hydra.EST.bind_ok.mp rest
   cases view with
-  | error => cases last; exact ⟨_, _, clock, Legacy.of_lift seen⟩
+  | error => cases last; exact ⟨trivial, _, _, clock, Legacy.of_lift seen⟩
   | ok response =>
     obtain ⟨reply, u, eq, last⟩ := Hydra.EST.bind_ok.mp last
     cases eq
-    split at last
-    case isFalse => cases last; exact ⟨_, _, _, clock, Legacy.of_lift seen, rfl⟩
-    obtain ⟨payload, w, body, result⟩ := Hydra.EST.bind_ok.mp last
+    obtain ⟨payload, w, body, reply⟩ := Hydra.EST.bind_ok.mp last
     cases payload with
-    | error => cases result; trivial
-    | ok bytes =>
-      dsimp only at result
-      change EST.Out.ok ((decodeReply id (identity q) bytes).mapError Error.invalidReply) w = _ at result
-      cases ok : decodeReply id (identity q) bytes <;> rw [ok] at result <;> cases result
-      · trivial
+    | error cause =>
+      cases reply
+      exact ⟨⟨_, _, _, _, clock, Legacy.of_lift seen, .inl ⟨cause, Legacy.of_lift body, rfl⟩⟩, trivial⟩
+    | ok result =>
+      have checked := Legacy.of_lift body
+      have received := Legacy.of_lift seen
+      have classified := Hydra.Transport.Grpc.unaryResult_session checked
+      dsimp only at reply
+      split at reply
+      case isFalse bad =>
+        cases reply
+        have failed := classified.resolve_left (fun h => bad ((Hydra.Transport.Grpc.status_ok_iff _).mpr h.1))
+        apply and_self_iff.mpr
+        exact ⟨_, _, _, _, _, clock, received, checked, rfl, failed.1, failed.2.1⟩
+      rename_i good
+      have code := (Hydra.Transport.Grpc.status_ok_iff _).mp good
+      have single := (classified.resolve_right (fun h => h.1 code)).2
+      change EST.Out.ok ((decodeReply id (identity q) result.message).mapError Error.invalidReply) w = _ at reply
+      cases ok : decodeReply id (identity q) result.message <;> rw [ok] at reply <;> cases reply
+      · exact ⟨⟨_, _, _, _, clock, received, .inr ⟨_, checked, code, ok⟩⟩, trivial⟩
+      refine ⟨⟨_, _, _, _, _, clock, received, checked, code, single, ok⟩, ?_⟩
       intro paired
-      have call : handle i.worker server #[encode id (identity q)] i.initial = .ok (bytes, .ok) i.final :=
-        paired _ _ _ _ _ clock (Legacy.of_lift seen) (Legacy.of_lift body)
+      have call := paired _ _ _ _ _ clock received checked code
       obtain ⟨same, answer, effect, encoded⟩ := issued codec call
       have eq := unique (encoded.trans (decoded ok).symm)
       exact ⟨same, eq ▸ effect⟩
+
+theorem attributed {answer}
+    (run : startAtAuthorityOn endpoint id q.request q.binding q.operation s = .ok answer t) :
+    Result i server id q endpoint s t answer :=
+  (observed (i := i) (server := server) run).2
 
 variable {prior : Entry}
 
@@ -661,8 +726,8 @@ theorem refused {status : _root_.Grpc.Status}
       (EvaluationStart.caller q.logical (i.heard q initial initial)).MTr .ready
         [.submit q.logical, .response (.refused .unknownProfile)] (.refused .unknownProfile) := by
   have codec := (submission_codec run).resolve_right (by rintro ⟨_, h⟩; cases h)
-  obtain ⟨_, _, _, clock, response, rfl⟩ := attributed (i := i) (server := server) run
-  obtain ⟨_, _, call, same⟩ := paired _ _ _ clock response
+  obtain ⟨_, _, _, _, _, clock, response, checked, rfl, failedCode, _⟩ := attributed (i := i) (server := server) run
+  obtain ⟨_, _, call, same⟩ := paired _ _ _ _ _ clock response checked failedCode
   obtain ⟨matched, unavailable, unchanged⟩ := missing codec call (same.trans absent)
   refine ⟨matched, unavailable, unchanged, fun initial => ?_⟩
   have heard : i.heard q initial initial q.logical (.refused .unknownProfile) := by
@@ -752,8 +817,8 @@ theorem failed_precondition {status : _root_.Grpc.Status}
       (Hydra.Evaluation.Prelaunch.begin initial q.source).1 = .conflict →
         RefusalTrace i q initial .bindingConflict))) := by
   have codec := (submission_codec run).resolve_right (by rintro ⟨_, h⟩; cases h)
-  obtain ⟨_, _, _, clock, response, rfl⟩ := attributed (i := i) (server := server) run
-  obtain ⟨_, _, call, same⟩ := paired _ _ _ clock response
+  obtain ⟨_, _, _, _, _, clock, response, checked, rfl, failedCode, _⟩ := attributed (i := i) (server := server) run
+  obtain ⟨_, _, call, same⟩ := paired _ _ _ _ _ clock response checked failedCode
   rcases precondition codec call (same.trans failed) with wrong | ⟨matched, reason⟩
   · exact .inl wrong
   refine .inr ⟨matched, ?_⟩
@@ -793,8 +858,8 @@ theorem unavailable {status : _root_.Grpc.Status} {start : Profiles.ManagedStart
         start q.request.attempt profile executable q.operation i.initial = .error cause i.final := by
   have valid := (submitted_input run (by intro _ h; cases h)).2
   have codec := (submission_codec run).resolve_right (by rintro ⟨_, h⟩; cases h)
-  obtain ⟨_, _, _, clock, response, rfl⟩ := attributed (i := i) (server := server) run
-  obtain ⟨_, _, call, linked⟩ := paired _ _ _ clock response
+  obtain ⟨_, _, _, _, _, clock, response, checked, rfl, failedCode, _⟩ := attributed (i := i) (server := server) run
+  obtain ⟨_, _, call, linked⟩ := paired _ _ _ _ _ clock response checked failedCode
   have code := linked.trans failed
   obtain ⟨worker, initial, final⟩ := i
   dsimp only at call ⊢

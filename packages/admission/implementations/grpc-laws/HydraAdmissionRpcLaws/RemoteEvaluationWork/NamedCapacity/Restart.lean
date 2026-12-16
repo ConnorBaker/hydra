@@ -34,6 +34,34 @@ def Delivered (store : Store) (call : GrantCall) (work : Descriptor)
       .ok (some ⟨call.operation, call.request.claimant, n, call.request.descriptor⟩) v →
     Authority.Delivered (invoked i) server id (submission work) endpoint v t
 
+/-- Trace the configured Begin through its two grant reads to the
+qualified client. Attribution to a candidate invocation still requires
+delivery evidence for this call. -/
+theorem configured_response {store call endpoint} {id : JournalAuthority.Id}
+    {work : Descriptor} {s t : Token} {claimant : UInt64} {budget : Nat}
+    {result : Except Hydra.Evaluator.Grpc.Start.Error Profiles.Admission}
+    (candidate : Legacy.Invocation) (server : JournalAuthority.Id)
+    (decoded : interpret call.request.descriptor = .ok work)
+    (ran : begin store (.bound (Protected.grpc id claimant endpoint budget)) call s =
+      .ok (result.mapError Error.start) t) :
+    work.authority = id.val ∧ call.request.claimant = claimant ∧
+    (Authority.identity (submission work)).source = work.source ∧
+    ∃ n answer u v,
+      store.authority.lookupGrantReceipt call.key call.operation call.request s =
+        .ok (some (.recorded (.granted n))) u ∧
+      store.authority.dispatch call.key u =
+        .ok (some ⟨call.operation, call.request.claimant, n, call.request.descriptor⟩) v ∧
+      answer.map JournalAuthority.Receipt.value = result ∧
+      Legacy.Received endpoint (fun deadline =>
+        Authority.receive endpoint deadline (Authority.encode id (Authority.identity (submission work))))
+        maxAuthorityReplyBytes (Authority.decodeReply id (Authority.identity (submission work))) v t answer ∧
+      Authority.Result candidate server id (submission work) endpoint v t answer := by
+  obtain ⟨n, answer, ⟨auth, valid, u, v, lookup, dispatch, start⟩, eq⟩ :=
+    begin_sent (result := result) decoded ran
+  exact ⟨auth, valid, rfl, n, answer, u, v, lookup, dispatch, eq,
+    Authority.observed (q := submission work) (server := server) (id := id)
+      (i := candidate) (endpoint := endpoint) start⟩
+
 /-- Supply the paired-handler premise of Restart.accepted or Restart.recovered
 for the protected gRPC route. The owner law concerns just the selected
 profile, token and invocation. -/

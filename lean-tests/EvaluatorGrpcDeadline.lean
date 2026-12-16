@@ -48,6 +48,7 @@ private def serve (listener : TCP.Socket.Server) (server : _root_.Grpc.Server) :
 
 private def checkLateStart : IO Unit := withListener fun listener port => do
   let calls ← IO.mkRef (0 : Nat)
+  let hidden ← IO.mkRef (none : Option ByteArray)
   let release ← IO.Promise.new (α := Unit)
   let server := _root_.Grpc.Server.empty.register "hydra.evaluator.v1.JobsetEvaluation" "Start" fun payload => do
     let incoming ← IO.ofExcept (StartRequest.decode payload)
@@ -57,9 +58,11 @@ private def checkLateStart : IO Unit := withListener fun listener port => do
       throw (IO.userError "start retry changed its retained request")
     let first ← calls.modifyGet fun count => (count == 0, count + 1)
     -- Account for the first request before the caller can observe its result.
-    if first then IO.wait release.result!
     let reply : StartReply := ⟨incoming.invocation, incoming.attempt, incoming.profile,
       if first then 1 else 2, incoming.operation⟩
+    if first then
+      hidden.set (some reply.encode)
+      IO.wait release.result!
     return (reply.encode, .ok)
   let peer ← IO.asTask (prio := .dedicated) do
     try serve listener server catch _ => pure ()
@@ -74,6 +77,53 @@ private def checkLateStart : IO Unit := withListener fun listener port => do
     | throw (IO.userError "the exact retry did not get its own observation after the late reply")
   unless (← calls.get) == 2 do throw (IO.userError "the exact retry did not reach the authority separately")
   IO.ofExcept (← IO.wait peer)
+
+  -- The legacy response echoes the token but omits the binding.
+  let some late ← hidden.get | throw (IO.userError "missing legacy admission")
+  let stale := _root_.Grpc.Server.empty.register Grpc.Start.Wire.serviceName
+    Grpc.Start.Wire.methodName (fun _ => pure (late, .ok))
+  let replay := fun source token => do
+    let peer ← IO.asTask (prio := .dedicated) (serve listener stale)
+    let result ← Grpc.Start.startAttributedOn endpoint request source token
+    IO.ofExcept (← IO.wait peer)
+    return result
+  let .ok .admitted ← replay binding operation | throw (IO.userError "lost stale admission control")
+  let .ok .admitted ← replay "different".toUTF8 operation
+    | throw (IO.userError "expected legacy echo to omit binding")
+  let .error (.invalidReply _) ← replay binding (operation.set! 31 255)
+    | throw (IO.userError "changed token accepted the old admission")
+
+private def checkMutationStatuses : IO Unit := withListener fun listener port => do
+  let id ← JournalAuthority.fresh
+  let endpoint : Grpc.Endpoint := ⟨"127.0.0.1", port, 5000⟩
+  let profile : Profiles.Profile := ⟨request.profile, "/fixture.nix", #[], some ManagedIets.profileDescriptor⟩
+  let expected := profile.binding "/bin/iets"
+  let q : Prelaunch.Request := ⟨request.attempt, request.profile, expected, operation⟩
+  let calls := [do return (← Grpc.Start.startAttributedOn endpoint request expected operation).map (fun _ => ()),
+    do return (← Grpc.Start.startAtAuthorityOn endpoint id request expected operation).map (fun _ => ()),
+    do return (← Grpc.Start.prelaunchOn endpoint id q).map (fun _ => ())]
+  for call in calls do
+    for withData in [false, true] do
+      let peer ← IO.asTask (prio := .dedicated) do
+        let socket ← listener.accept.block
+        try
+          let handler : H2.StreamHandler := fun _ _ _ ended _ => do
+            unless ended do return { finished := false }
+            let status : _root_.Grpc.Status := { code := .failedPrecondition, message := "conflict" }
+            let body := if withData then _root_.Grpc.Message.encodeId ByteArray.empty else ByteArray.empty
+            return {
+              headers := _root_.Grpc.Metadata.http200
+              body
+              trailers := _root_.Grpc.Metadata.statusHeaders status }
+          (H2.serveTransportAsync (H2.tcpTransportAsync socket) handler).block
+        finally socket.close
+      let result ← call
+      IO.ofExcept (← IO.wait peer)
+      match result, withData with
+      | .error (.status status), false =>
+        unless status.code == .failedPrecondition do throw (IO.userError "wrong refusal")
+      | .error (.invalidReply _), true => pure ()
+      | _, _ => throw (IO.userError "mutation did not distinguish absent data from an empty message")
 
 -- Send identical qualified requests. The first two refusals precede the
 -- managed callback. The third trusts an injected conflict without storage.
@@ -369,6 +419,20 @@ private def checkManagedRetry (sqlite : System.FilePath) : IO Unit := IO.FS.with
     let .admitted := receipt.value | throw (IO.userError "hidden Start was not fresh")
     -- The expired client may close before the server writes the reply.
     discard (IO.wait peer)
+    -- Substitute the withheld response on a fresh connection. Exact
+    -- identity checks alone cannot distinguish it from a new admission.
+    let stale := _root_.Grpc.Server.empty.register Grpc.Start.Wire.serviceName
+      Grpc.Start.Wire.authorityMethod (fun _ => pure (bytes, .ok))
+    let peer ← IO.asTask (prio := .dedicated) (serve listener stale)
+    let .ok .admitted ← NamedCapacity.begin store (route port 5000) call
+      | throw (IO.userError "expected the unpaired managed admission to pass")
+    IO.ofExcept (← IO.wait peer)
+    let peer ← IO.asTask (prio := .dedicated) (serve listener stale)
+    let other := { profile with source := "/other.nix" }
+    let .error (.invalidReply _) ← Grpc.Start.startAtAuthorityOn
+        ⟨"127.0.0.1", port, 5000⟩ id request (other.binding "/bin/iets") operation
+      | throw (IO.userError "changed binding accepted the old managed admission")
+    IO.ofExcept (← IO.wait peer)
   let copy ← SQLiteJournal.openProtected sqlite (dir / "copy.sqlite") id
   let .created ← copy.prelaunch request.attempt work.source Prelaunch.encodedOutcome
     | throw (IO.userError "copied history did not install a prelaunch fence")
@@ -488,6 +552,7 @@ def main (args : List String) : IO Unit := do
   checkManagedRetry sqlite
   checkSilentHandshake
   checkLateStart
+  checkMutationStatuses
   checkStartHandlers
   checkFragmentedMutations
   IO.println "evaluator gRPC deadlines passed"
