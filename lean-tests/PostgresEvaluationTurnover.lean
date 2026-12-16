@@ -1,10 +1,11 @@
 import HydraAdmission.RemoteEvaluationWork.Quiescence
 import HydraAdmissionPostgres.GrantProposalJournal
 import HydraEvaluation.IetsInventoryProfile
+import HydraEvaluation.JournalAuthority.Wire
 import HydraEvaluation.ManagedIets.Descriptor
 import HydraEvaluationSQLite.Journal
 import HydraEvaluationSQLite.JournalAuthority
-import HydraQueuePostgres.NamedEvaluationConsumer.Retry
+import HydraQueuePostgres.NamedEvaluationConsumer.Retry.Successor
 
 open Hydra.Completion Hydra.Controller Hydra.Controller.DurableQueue Hydra.Evaluator RemoteEvaluationWork
 open PostgresAdmission.Identity NamedEvaluationConsumer NamedEvaluationConsumer.Postgres
@@ -241,10 +242,12 @@ private def fixture (source writer : Tx) (sqlite dir : System.FilePath) (seed : 
     start := fun _ _ _ => throw (IO.userError "retry reached Start")
     claimant := 4
     prelaunch := fun _ => throw (IO.userError "retry reached prelaunch") }
-  if seed then scenarios source writer c sqlite dir route
+  if seed then
+    NamedEvaluationConsumer.Postgres.provision source writer c #[.bound route]
+    scenarios source writer c sqlite dir route
   let (old, work) ← openOriginal source writer c sqlite dir id "lost committed reply" 33 seed
   let i := { intent old with nextOperation := 51, nextToken := token 21 }
-  let (_, next) ← successor i work
+  let (target, next) ← successor i work
   let store ← ResourceReservedPostgres.reopen writer c.pool c.limits c.pin.identity
   if seed then
     let lost ← IO.mkRef false
@@ -271,6 +274,44 @@ private def fixture (source writer : Tx) (sqlite dir : System.FilePath) (seed : 
         report.terminal.outcome == outcome && fact.join.unit == "hydra-iets-0123456789abcdef0123456789abcd33.service")
         "cold transfer lost the original joined occurrence"
     checkHistory
+    let starts ← IO.mkRef (#[] : Array Profiles.Admission)
+    let journal := (← SQLiteJournal.openProtected sqlite db id).store
+    let endpoint : Protected Unit id := {route with start := fun request profile operation => do
+      check (request.attempt == target.attempt && request.profile == target.profile &&
+        profile == target.profileBinding.toUTF8 && operation == target.operation) "crossed successor Start"
+      let answer ← match ← journal.begin request.attempt target.source with
+        | .created => pure Profiles.Admission.admitted
+        | .replayed => pure Profiles.Admission.existing
+        | .conflict => throw (IO.userError "fixture successor Start conflict")
+      starts.modify (·.push answer)
+      return .ok (← IO.ofExcept (JournalAuthority.Wire.checked id id.val answer)) }
+    let routes := #[Endpoint.bound endpoint]
+    let roster := PostgresAdmission.Identity.scope source writer c
+    let tx := PostgresAdmission.Enrollment.ledger (PostgresAdmission.Identity.ledger writer roster) roster
+    let cursor ← HeldRound.Postgres.Cursor.openSource tx ⟨role routes, c.pin, c.pool, c.limits, .ordinary⟩ 8
+    let marker ← cursor.observe
+    let (rows, _) ← cursor.read marker.after
+    let some row := rows.find? (·.call.key == next.key) | throw (IO.userError "missing successor held page row")
+    check (row.call == next && row.assignment == 1) "held page did not recover exact successor"
+    let visit := Retry.Successor.visit source writer c routes IetsInventoryProfile.executionDecoder (·.quiescent false)
+    check (!(← visit i { row with assignment := 0 })) "crossed assignment visited"
+    let other := { i with nextToken := token 77 }
+    let (_, crossed) ← successor other work
+    check (!(← visit i { row with call := crossed })) "crossed token visited"
+    check (!(← visit other row)) "unrecorded retry intent visited"
+    let otherDb := dir / "other.sqlite"
+    let otherId ← JournalAuthority.SQLite.provision sqlite otherDb
+    let wrong : Protected Unit otherId := {
+      reader := ← SQLiteJournal.openReader sqlite otherDb otherId
+      claimant := endpoint.claimant
+      start := fun _ _ _ => throw (IO.userError "crossed journal reached Start")
+      prelaunch := fun _ => throw (IO.userError "crossed journal reached prelaunch") }
+    let reject := fun alternatives => Retry.Successor.visit source writer c alternatives IetsInventoryProfile.executionDecoder
+      (·.quiescent false) i ⟨row.call, row.assignment⟩
+    check (!(← reject #[.bound wrong])) "crossed authority visited"
+    check (!(← reject #[.bound { endpoint with claimant := endpoint.claimant + 1 }])) "crossed claimant visited"
+    check (!(← reject (routes ++ routes))) "ambiguous authority visited"
+    check ((← starts.get).isEmpty) "crossed successor reached Start"
     let rewrite := fun (bytes : ByteArray) => do
       discard <| source s!"UPDATE hydra_jobset_run_registry.runs SET binding =
         decode('{Hydra.Sql.encodeBlob bytes}', 'hex') WHERE invocation = {old.key.request}" false
@@ -304,15 +345,35 @@ private def fixture (source writer : Tx) (sqlite dir : System.FilePath) (seed : 
       try
         won writer store old next
         denied replay "bare exact successor grant replayed as atomic turnover"
+        check (!(← visit i row) && (← starts.get).isEmpty) "bare exact successor grant reached Start"
       finally
         discard <| writer s!"INSERT INTO {table} (request_id, generation, operation, predecessor, evidence)
           VALUES ({next.key.request}, {next.key.generation}, {next.operation}, {old.operation},
             decode('{Hydra.Sql.encodeBlob raw}', 'hex'))" false
     finally
       discard <| writer s!"ALTER TABLE {table} ENABLE TRIGGER retain_turnover" false
+    check (← visit i row) "exact successor did not reach the consumer"
+    -- Reopen the same SQLite journal at the listener before submitting Start again.
+    let reopened := { endpoint with reader := ← SQLiteJournal.openReader sqlite db id }
+    let replayRoutes := #[Endpoint.bound reopened]
+    let resumed := Retry.Successor.visit source writer c replayRoutes IetsInventoryProfile.executionDecoder
+      (·.quiescent false) i ⟨row.call, row.assignment⟩
+    check (← resumed) "exact successor Start did not replay"
+    check ((← starts.get) == #[.admitted, .existing]) "successor Start created more than one producer"
+    let some bytes := IetsJournal.encodeJoined target.attempt target.source
+      "hydra-iets-fedcba9876543210fedcba9876543210.service" (IetsJournal.encodeTerminal outcome)
+      | throw (IO.userError "could not encode joined successor failure")
+    let .sealed ← journal.seal target.attempt ⟨0, bytes⟩ | throw (IO.userError "could not seal successor failure")
+    check (← resumed) "failed successor was not observed"
+    won writer store old next
+    check ((← starts.get).size == 2) "sealed successor reached Start"
     check (← store.authority.release old.key 1) "could not release recovered successor"
     check (!(← store.authority.held).contains (old.key, 1)) "successor remains held"
     checkHistory
+    let forbidden := reopened.reader.checkPages (fun _ =>
+      throw (IO.userError "released successor reached the journal"))
+    let stale := #[Endpoint.bound { reopened with reader := forbidden }]
+    check (!(← reject stale) && (← starts.get).size == 2) "released successor reached the consumer"
     let .recorded 1 ← replay | throw (IO.userError "release erased historical transfer")
 
 private def postImage (tx : Tx) (atomic : Bool) : IO String := do

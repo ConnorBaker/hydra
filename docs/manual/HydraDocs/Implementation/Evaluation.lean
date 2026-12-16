@@ -11,6 +11,7 @@ import HydraQueuePostgres.NamedEvaluationMaterialization
 import HydraQueueLaws.NamedEvaluationConsumer.JoinedRetry
 import HydraQueueLaws.NamedEvaluationConsumer.JoinedRetry.Apply
 import HydraQueuePostgres.NamedEvaluationConsumer.Retry
+import HydraQueuePostgres.NamedEvaluationConsumer.Retry.Successor
 import HydraQueueLaws.NamedEvaluationMaterialization.Delivery
 import HydraQueueLaws.NamedEvaluationMaterialization.Interrupted
 import HydraQueueLaws.NamedEvaluationMaterialization.ReceiptOrigin
@@ -1357,7 +1358,17 @@ A historical retry reads both immutable grant calls and stamps linked by the pai
 
 `PostgresEvaluationTurnover.lean` exercises saturated vector preservation, rollback on suppressed slot or receipt writes, competing proposals, restart with hidden replies and refusal of crossed or missing evidence. It compares identical grant and charge rows after atomic transfer and after an ordinary grant with spare capacity followed by release. Only atomic transfer has the citation. The fixture supplies a synthetic joined journal record.
 
-Authenticate physical quiescence and retry permission independently. Keep source and child histories stable through comparison and include all authorized writers in the inventory. Use READ COMMITTED transactions on the pinned writer with permission to lock the proposal table. Successor enrollment and its Start path remain separate obligations. The PostgreSQL visitor still accepts only the original assignment.
+Authenticate physical quiescence and retry permission independently. Keep source and child histories stable through comparison and include all authorized writers in the inventory. Use READ COMMITTED transactions on the pinned writer with permission to lock the proposal table. The {bpref "postgres-evaluation-turnover-successor"}[explicit successor visitor] is separate from the installed first-grant visitor.
+:::
+
+:::theorem "postgres-evaluation-turnover-successor" (parent := "evaluation-admission-implementation") (uses := "postgres-evaluation-turnover, retained-evaluator-failure-policy, held-grant-rounds, authority-call-retry") (lean := "Hydra.Controller.NamedEvaluationConsumer.Postgres.Retry.Successor.select, Hydra.Controller.NamedEvaluationConsumer.Postgres.Retry.Successor.selected, Hydra.Controller.NamedEvaluationConsumer.Postgres.Retry.Successor.visit, Hydra.Controller.NamedEvaluationConsumer.Postgres.Retry.Successor.visited, Hydra.Controller.NamedEvaluationConsumer.Postgres.Retry.Successor.no_transfer, Hydra.Controller.NamedEvaluationConsumer.Postgres.Retry.Successor.not_current, Hydra.Controller.RemoteEvaluationWork.NamedCapacity.begin")
+An explicit visitor takes the retained retry intent and one held row. It reopens the original enrollment and exact pair, checks that the row carries the successor call and stamp, then chooses the protected route for the same journal and claimant. A missing pair or different current dispatch ends the visit before producer operations. The visitor uses the original abstention rule on the exact successor’s command failure.
+
+The common consumer independently checks the current dispatch before Start. This check establishes what the provider observed, and the selected evaluator must still enforce durable begin and the whole execution boundary. A completed visit can observe an existing begin, a terminal or a newer dispatch. A fresh launch requires evidence from the execution boundary.
+
+After restarting PostgreSQL, `PostgresEvaluationTurnover.lean` reads the successor from the held cursor. Missing provenance, a different claimant, a different authority, a crossed token and a discrepant assignment refuse the visit. A protected SQLite fixture callback admits once and returns existing on replay. A joined successor failure leaves the request pending under the original abstention rule. After explicit release, receipt recovery still works and the retained held row cannot reenter the consumer.
+
+The visitor handles one explicit successor. The first-grant visitor still checks assignment zero. Automatic discovery, deployed retry commands and further successors require additional enrollment and policy evidence.
 :::
 
 :::theorem "managed-evaluator-execution-boundary" (parent := "evaluation-admission-implementation") (uses := "managed-evaluator-completion-receipt, managed-evaluator-retirement, managed-replacement-settlement, worker-replacement-settlement") (tags := "open-obligation")
