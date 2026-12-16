@@ -2155,60 +2155,67 @@ def managed (target source ledger : Postgres.Transaction) (seed : Bool)
       check (decide (saved.1 = original) && saved.2.key == child) "changed warm child after restart"
       visit true
       check (← store.authority.held).isEmpty "producer remained held"
+      let complete ← poll fastWork true
+      let expected ← IO.ofExcept (classify link render late complete)
+      let openItem ← IO.ofExcept (classify link render late {complete with terminal := none})
+      let bindings := PostgresRealizationRegistration.byAttemptUsing (read target dest) fastWork.attempt
+      let count := if later then 4 else 1
+      check ((← bindings).isEmpty && complete.terminal == some ⟨count, .completed⟩ &&
+        expected.ordinal == selectedOrdinal && decide (openItem = expected))
+        "seal changed the selected prefix or its citation"
+      let gate := fun marker => appendFrom link late expected {complete with terminal := some marker}
+      let stepped ← IO.mkRef #[]
+      let observeOrdinal : Postgres.Transaction := fun sql ro => do
+        let reply ← ledger sql ro
+        if sql.contains "r.ordinal = c.frontier - 1" then
+          let snapshot ← IO.ofExcept (parse reply)
+          stepped.modify (·.push snapshot.position.next)
+        return reply
+      let resumed := {link with evaluator.writer := observeOrdinal}
       if later then
-        let bindings := PostgresRealizationRegistration.byAttemptUsing (read target dest) fastWork.attempt
-        let stepped ← IO.mkRef #[]
-        let observeOrdinal : Postgres.Transaction := fun sql ro => do
-          let reply ← ledger sql ro
-          if sql.contains "r.ordinal = c.frontier - 1" then
-            let snapshot ← IO.ofExcept (parse reply)
-            stepped.modify (·.push snapshot.position.next)
-          return reply
-        let resumed := {link with evaluator.writer := observeOrdinal}
-        for _ in [:2] do
-          check (← deliverIfReady resumed render late endpoint).isNone "fresh incomplete seal granted a child"
-        check ((← stepped.get) == #[1, 2] && (← bindings).isEmpty)
-          "lost the retained frontier after restart or registered a partial sealed selection"
-        let hide : Postgres.Transaction := fun sql ro => do
-          let reply ← target sql ro
-          if sql.contains "FROM hydra_realization_registration.bindings" && sql.contains "WHERE invocation =" then
-            return ""
-          return reply
-        rejectPage (deliverIfReady {link with destination.source := hide} render g endpoint)
-        check (decide ((← deliver link render g endpoint) = saved))
-          "sealed replay moved beyond the selected report"
-      else
-        let complete ← poll fastWork true
-        let expected ← IO.ofExcept (classify link render late complete)
-        let bindings := PostgresRealizationRegistration.byAttemptUsing (read target dest) fastWork.attempt
-        check ((← bindings).isEmpty && complete.terminal == some ⟨1, .completed⟩)
-          "fast evaluator did not leave a fresh complete singleton"
-        let gate := fun marker => needsAppend link late expected {complete with terminal := some marker}
-        rejectPage (gate ⟨2, .completed⟩)
-        rejectPage (gate ⟨1, .commandFailed 1 "failed"⟩)
-        rejectPage (deliver {link with rule.output := "changed"} render late endpoint)
-        rejectPage (deliver link render {late with assignment := 1} endpoint)
-        check ((← bindings).isEmpty && (← needsAppend link late expected complete))
-          "rejected first pages changed the fresh checkpoint or destination"
-        let transferred ← Scheduled.deliver link render fast endpoint
-        check (decide (transferred.1 = expected) && transferred.2.key != child &&
-          decide ((← recoverChild link late transferred.2.key) = transferred))
-          "fresh sealed transfer did not retain the original child"
-        historical fast late.call transferred
-        rejectPage (gate ⟨2, .completed⟩)
-        -- An empty destination read after checkpoint progress cannot grant
-        -- fresh admission, even for this complete singleton.
-        let hidden ← IO.mkRef false
-        let suppress : Postgres.Transaction := fun sql ro => do
-          let reply ← target sql ro
-          if sql.contains "FROM hydra_realization_registration.bindings" && sql.contains "WHERE invocation =" then
-            hidden.set true
-            return ""
-          return reply
-        rejectPage (needsAppend {link with destination.source := suppress} late expected complete)
-        check (← hidden.get) "checkpoint refusal missed the destination read"
-        check (decide ((← Scheduled.deliver link render fast endpoint) = transferred) &&
-          (← bindings).size == 1) "sealed replay changed or duplicated the child"
+        check (← deliverIfReady resumed render late endpoint).isNone "duplicate registered a child"
+        rejectPage (gate ⟨count + 1, .completed⟩)
+        let .ok suffix ← Remote.pollFresh (IetsJournal.reader endpoint.reader.reader)
+            fastWork.attempt fastWork.source (selectedOrdinal + 1) complete.terminal 1
+          | throw (IO.userError "missing incompatible suffix")
+        let [a, b] := complete.reports.toList ++ suffix.reports.toList
+          | throw (IO.userError "expected two answers")
+        let table : Ingestion.ReportTable GrantCall ByteArray String Iets.Job Iets.Diagnostic
+            IetsJournal.TerminalOutcome := .initial ⟨late.call, fastWork.source, fastWork.authority⟩
+        let select := ReportMaterialization.Core.selectRow ReportMaterialization.observeJob fastWork.attempt
+        let .ok (accepted, some _) := select table ⟨a.ordinal, a.report.1.name, a.report.1.result⟩
+          | throw (IO.userError "missing first positive")
+        let .error (.conflictingReport 3 _) := select accepted ⟨b.ordinal, b.report.1.name, b.report.1.result⟩
+          | throw (IO.userError "expected a conflict after the selected prefix")
+      rejectPage (gate ⟨selectedOrdinal, .completed⟩)
+      rejectPage (gate ⟨count, .commandFailed 1 "failed"⟩)
+      rejectPage (deliver {link with rule.output := "changed"} render late endpoint)
+      rejectPage (deliver link render {late with assignment := 1} endpoint)
+      let some before ← appendFrom link late expected complete
+        | throw (IO.userError "fresh sealed selection already retained")
+      check ((← bindings).isEmpty && before.next == selectedOrdinal &&
+        before.terminal == (if later then complete.terminal else none))
+        "rejected pages changed the frontier or destination"
+      let transferred ← Scheduled.deliver resumed render fast endpoint
+      check ((← stepped.get) == (if later then #[1, 2] else #[0]) &&
+        decide (transferred.1 = expected) && transferred.2.key != child &&
+        decide ((← recoverChild link late transferred.2.key) = transferred))
+        "fresh sealed transfer did not retain the original child"
+      historical fast late.call transferred
+      rejectPage (gate ⟨count + 1, .completed⟩)
+      let hidden ← IO.mkRef false
+      let suppress : Postgres.Transaction := fun sql ro => do
+        let reply ← target sql ro
+        if sql.contains "FROM hydra_realization_registration.bindings" && sql.contains "WHERE invocation =" then
+          hidden.set true
+          return ""
+        return reply
+      rejectPage (deliverIfReady {link with destination.source := suppress} render late endpoint)
+      check (← hidden.get) "checkpoint refusal missed the destination read"
+      check (decide ((← Scheduled.deliver link render fast endpoint) = transferred) &&
+        (← bindings).size == 1) "sealed replay changed or duplicated the child"
+      check (decide ((← deliver link render g endpoint) = saved))
+        "sealed replay moved beyond the selected report"
       let some replayed ← observe first | throw (IO.userError "released producer lost its grant")
       let again ← recoverChild link replayed child
       check (decide (again = saved)) "changed managed enrollment after producer release"
