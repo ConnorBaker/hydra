@@ -1,6 +1,7 @@
 import HydraAuthority.Fencing.Publication
 import HydraStoreLaws.MutablePublication
 import HydraQueueLaws.NamedRealizationConsumer.Dispatch
+import HydraQueueLaws.NamedRealizationConsumer.Dispatch.Progress
 import HydraCompletionPostgres.Store
 import HydraCompletionPostgres.Promotion
 import HydraExecutionLaws.DatabaseFailover
@@ -454,10 +455,24 @@ In `NamedRealizationScope.lean`, reopen after grant without resubmitting. Corrup
 A hidden successful Start may never yield another pending observation. Apply {bpref "worker-start-replay"}[worker replay] and {bpref "named-held-completion"}[active recovery] separately in that case. The script exercises the ledger and controller without launching a build.
 :::
 
-:::theorem "recoverable-dispatch-refinement" (parent := "deployment-refinement") (uses := "recoverable-dispatch, replay-unacknowledged-delivery, authority-and-capacity, named-held-retirement, named-dispatch-retry, named-start-grant-interval") (tags := "open-obligation")
+:::theorem "recurring-named-start" (parent := "deployment-refinement") (uses := "named-dispatch-retry, maximal-held-service, sqlite-held-service, named-held-completion") (lean := "Hydra.Controller.NamedRealizationConsumer.Dispatch.Offered, Hydra.Controller.NamedRealizationConsumer.Dispatch.recurring, Hydra.Controller.NamedRealizationConsumer.Dispatch.Ready.Attempt, Hydra.Controller.NamedRealizationConsumer.Dispatch.Ready.attempt, Hydra.Controller.NamedRealizationConsumer.Dispatch.Issued.repeated, Hydra.Controller.NamedRealizationConsumer.Dispatch.reset_starves")
+Suppose the original realization dispatch stays pending on one protected history. Each winning page reports faithful grant receipts. Follow a maximal execution with no reached deadlock. Each global step advances this realization cursor by zero or one revision. Require infinitely many advances on an infinite execution and arbitrarily late {bpref "sqlite-held-service"}[ordered windows] with successful pinned reads, retained markers and a finite bound on possible keys in each window.
+
+The exact row recurs on winning pages. Require recurrent scheduling of that row whenever it recurs. Eventually every such scheduled task must pass the checks through Bind, a pending Observe without output and the last activation check. Attribute each visit to the task actually executed for that page, with the same configured identity and reads agreeing with its history sample.
+
+The controller attempts Start on the original handle arbitrarily late, even if every Start returns a transport error. The client sees the same reply and state as the selected transport. An error at that boundary fails the task there. A worker that already became active needs {bpref "named-held-completion"}[active recovery] instead.
+:::
+
+:::proof "recurring-named-start"
+After any global step bound, ask the {bpref "maximal-held-service"}[watch] for a visit at least that many revisions beyond the initial cursor. A later bounded window and the surviving receipt supply an exact hit. Unit advances prevent an earlier global step from reaching that revision. Apply scheduling fairness and eventual readiness, then {bpref "named-dispatch-retry"}[reconstruct the grant] at each resulting visit.
+
+With a batch of one, restarting at the bottom of each ordered snapshot `[1, 2, n+3]` always serves row 1. Retaining its cursor serves row 2 next. Even with a retained cursor, readiness that recurs only on other rows can miss every visit.
+:::
+
+:::theorem "recoverable-dispatch-refinement" (parent := "deployment-refinement") (uses := "recoverable-dispatch, replay-unacknowledged-delivery, authority-and-capacity, named-held-retirement, named-dispatch-retry, recurring-named-start, named-start-grant-interval") (tags := "open-obligation")
 *Open obligation.* Interpret each successful claim as one authoritative transition incurring a dispatch obligation. Recover it from durable state even before first send. Preserve authorized scope, promised reservation and effect through retries, including success before acknowledgement. Establish eventual dispatch under explicit authority availability, worker readiness and fair retry assumptions.
 
-For the {bpref "named-dispatch-retry"}[named route], show the SQL transaction commits the grant, slot and full charge vector together. Justify the ordered scan and service assumptions across replacement. Pair each command with its authenticated receiver and guard the activation through the effect. A route can change after the last client check. Establish the {bpref "named-start-grant-interval"}[charge interval], one durable permission history and physical adoption or quiescence after reply loss.
+For the {bpref "named-dispatch-retry"}[named route], show the SQL transaction commits the grant, slot and full charge vector together. Justify the {bpref "recurring-named-start"}[ordered scan and service assumptions] across replacement. Pair each command with its authenticated receiver and guard the activation through the effect. A route can change after the last client check. Establish the {bpref "named-start-grant-interval"}[charge interval], one durable permission history and physical adoption or quiescence after reply loss.
 :::
 
 ### Fence stale publication attempts
