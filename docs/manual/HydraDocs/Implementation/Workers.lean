@@ -524,6 +524,12 @@ The fixture then stopped the worker, verified its endpoint was unavailable and r
 
 At revision `73325ce314e7c89d4a1513b1fef465bfd9297a90` the guest passed in 45.37 seconds through cleanup. Run `nix build -L --no-link .#checks.x86_64-linux.postgres-named-child-scheduler-replay`.
 
+The one-host interrupted variant restarts PostgreSQL before Start. A trigger delays the worker’s claim for operation 81 at generation and assignment zero. The installed scheduler exits after the gRPC deadline while the same PostgreSQL backend still holds the trigger’s lock. Both the named grant and the managed worker slot remain pending and charged. No claim has committed. Once the fixture opens the gate, the original worker commits the claim and reports the dispatch active before any replacement scheduler starts.
+
+The fixture counts one matching claim insertion attempt through retirement. It checks that the native receipt belongs to the original dispatch and that the local Nix output contains exactly `named-child-result`. The worker releases its slot with drain evidence for the same occurrence. A trigger blocks the named release after success commits. With the worker offline and the trigger removed, a fresh scheduler process releases the named charge. The receipt and drain evidence remain unchanged. This fixed-writer check leaves {bpref "postgres-worker-launch-refinement"}[continuity across writer changes] open.
+
+At revision `7549ca41f4578e7f69f9dcece14a716dde063d2c` the guest passed in 39.95 seconds through cleanup. Run `nix build -L --no-link .#checks.x86_64-linux.postgres-named-child-scheduler-interrupted`.
+
 Deployment still requires authenticated services, stable histories and whole-occurrence quiescence. Automatic failover remains open.
 :::
 
