@@ -206,6 +206,47 @@ private theorem card {n r a rs why b} (h : Polls src wait n r a rs why b) :
     rs.length ≤ n ∧ (why = .sampleLimit ↔ rs.length = n) := by
   induction h <;> simp_all
 
+private theorem Polls.endpoint {n r a rs why b} (polls : Polls src wait n r a rs why b)
+    {index : Nat} {endpoint : Reading} (member : rs[index]? = some endpoint) :
+    ∃ u v, src.read u = .ok (some endpoint) v ∧ endpoint.incarnation = src.incarnation := by
+  induction polls generalizing index with
+  | limit | lost | stalled => simp at member
+  | step _ read same _ _ ih =>
+    cases index with
+    | zero => cases member; exact ⟨_, _, read, same⟩
+    | succ i => exact ih (index := i) member
+
+private theorem Chain.gauges {points : List Point} (chain : Chain first tail points last)
+    {index : Nat} {point : Point} (member : points[index]? = some point) :
+    ∃ endpoint, tail[index]? = some endpoint ∧ point.runnableMilli = endpoint.runnableMilli ∧
+      point.memoryBytes = endpoint.memoryBytes := by
+  induction chain generalizing index with
+  | nil => simp at member
+  | @cons first next last tail point points step _ ih =>
+    cases index with
+    | zero =>
+      cases member
+      refine ⟨next, rfl, ?_⟩
+      simp [interval, guard] at step
+      split at step
+      · simp only [Option.bind_some, Option.some.injEq] at step
+        cases step
+        exact ⟨rfl, rfl⟩
+      · contradiction
+    | succ i => exact ih (index := i) member
+
+/-- Both gauges on a retained point come from one accepted right endpoint.
+Neither an earlier value nor a discarded final poll can fill a missing gauge. -/
+public theorem Collected.gauges (run : Collected src limit wait s t p stop first tail last)
+    {index : Nat} {point : Point} (member : p.points[index]? = some point) :
+    ∃ endpoint, tail[index]? = some endpoint ∧ ∃ u v, src.read u = .ok (some endpoint) v ∧
+      endpoint.incarnation = src.incarnation ∧
+      point.runnableMilli = endpoint.runnableMilli ∧ point.memoryBytes = endpoint.memoryBytes := by
+  obtain ⟨_, _, chain, _, _, _, _, _, polls, _⟩ := run
+  obtain ⟨endpoint, found, gauges⟩ := chain.gauges (index := index) (point := point) (by simpa using member)
+  obtain ⟨u, v, read, same⟩ := polls.endpoint found
+  exact ⟨endpoint, found, u, v, read, same, gauges⟩
+
 /-- Each retained point consumes one interval of budget. Only exhausting
 the budget permits stopping without one final unsuccessful poll. -/
 public theorem Collected.span (run : Collected src limit wait s t p stop first tail last) :

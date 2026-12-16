@@ -903,7 +903,21 @@ Split the helper result and decoded fields, then apply natural number division t
 The portable cases in `lean-tests/DarwinProcessTelemetry.lean` exercise these pairs, a stalled converted clock, failed helper, changed birth token and observed exit. They leave the physical child and libproc checks open.
 :::
 
-:::theorem "macos-realization-telemetry" (parent := "forecast-implementation") (uses := "macos-process-reading, meter-population-cpu, phase-forecast-feed") (tags := "open-obligation")
+:::theorem "recorded-endpoint-gauges" (parent := "forecast-implementation") (uses := "native-phase-collection, aligned-recording-forecast, macos-process-reading, linux-phase-meter") (lean := "Hydra.Usage.PhaseAccounting.Collected.gauges, Hydra.Scheduler.RecordingForecast.Offer.recorded_points")
+For each point in a collected profile, the accepted reading at the corresponding right endpoint supplies both runnable demand and memory. Its source returned that incarnation and those optional gauges. The initial reading and a discarded poll cannot fill a gap.
+
+Use those points unchanged in an aligned recording. At a valid slot on the offered worker, every successful charge comes from an overlapping point and every overlapping point supplies that metric. Even a zero needs a measurement. This implication excludes the zeros assigned on other workers.
+:::
+
+:::proof "recorded-endpoint-gauges"
+Follow the same index through the chain of intervals and the sampler’s polls. Invert the local series projection and use the maximum over overlapping points. Both the supervised process and cgroup readers leave runnable demand absent, so neither supplies a local runnable charge. Process footprint and group charges also have different populations and byte accounting.
+
+In `RecordingForecast.lean`, synthetic process and group sources each produce two intervals before a replacement. Equal CPU increments and byte readings give equal values on their respective grids. Swapping the populations or substituting charged bytes for footprint fails. A third source measures runnable zero only at the second endpoint. The second slot accepts zero, while a slot spanning both intervals lacks a measurement.
+
+The source is the one passed to the sampler. An elapsed recording wraps its reader to check the event offset. The provider must justify that event, physical identity and gauge semantics.
+:::
+
+:::theorem "macos-realization-telemetry" (parent := "forecast-implementation") (uses := "recorded-endpoint-gauges, macos-process-reading, meter-population-cpu, phase-forecast-feed") (tags := "open-obligation")
 *Open obligation.* Establish the supervisor’s launch binding to the admitted execution and retire the source with that child across retries and restarts. The process meter excludes descendants and delegated builds. Missing members invalidate unaccounted population readings. Population CPU must include departed members. Terminal `wait4` totals and largest-process RSS cannot substitute for live metrics. Tribuchet illustrates reaped usage and owned-UID sampling. [Reaped usage](https://github.com/connorbaker/tribuchet/blob/efbdf3d82a1e869805195527d8cb106b3e47d780/crates/tribuchet/src/worker/agent/rusage.rs#L1-L24) [Footprint sample](https://github.com/connorbaker/tribuchet/blob/efbdf3d82a1e869805195527d8cb106b3e47d780/crates/tribuchet/src/worker/agent/darwin.rs#L143-L171)
 :::
 

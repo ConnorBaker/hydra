@@ -109,6 +109,48 @@ private theorem check_cpu (grid : Grid) (series : Series) (offer : Offer)
       throw, throwThe, MonadExceptOf.throw]
   all_goals split_ifs <;> simp_all
 
+/-- A successful local charge requires a compatible measurement and
+a known estimate at the aligned slot, for any of the three metrics. -/
+private theorem Offer.recorded_value_iff (offer : Offer) (grid : Grid) (recording : Recording)
+    (acq : Nat) (series : Series) (slot value : Nat)
+    (target : series.worker = offer.selection.worker) (valid : slot < series.held.size) :
+    (offer.recordedCharges grid recording acq series)[slot]? = some (.ok value) ↔
+    let source := recording.profile
+    checkMeasurement grid.clock series offer.observation
+      ⟨source.citation, none, some source.execution, acq, source.points,
+        source.clock, source.scope, source.kind⟩ = .ok () ∧
+      estimate source.points (fun p => pointValue p series.metric)
+        (offer.offsetUsec + recording.offsetUsec) (slot * grid.slotUsec) grid.slotUsec =
+        some value := by
+  dsimp only
+  simp only [Offer.recordedCharges, seriesCharges, target, bne_self_eq_false, Bool.false_eq_true,
+    ite_false]
+  generalize checkMeasurement _ _ _ _ = check
+  cases check with
+  | error => simp [valid]
+  | ok =>
+    simp only [sweep_eq_map, Array.getElem?_map, Array.getElem?_range, valid, ite_true,
+      Option.map_some, true_and]
+    split <;> simp_all
+
+/-- A successful local slot has a measured witness. Every overlapping point
+has a value, including when the reported peak is zero. Other workers'
+dimensions use structural zeros and are outside this implication. -/
+public theorem Offer.recorded_points {offer : Offer} {grid : Grid} {recording : Recording}
+    {acq : Nat} {series : Series} {slot peak : Nat}
+    (target : series.worker = offer.selection.worker) (valid : slot < series.held.size)
+    (known : (offer.recordedCharges grid recording acq series)[slot]? = some (.ok peak)) :
+    let hit := Overlaps recording.profile.points.toList (offer.offsetUsec + recording.offsetUsec)
+      (slot * grid.slotUsec) grid.slotUsec
+    (∃ p ∈ recording.profile.points, hit p ∧ pointValue p series.metric = some peak) ∧
+      ∀ p, hit p → ∃ n, pointValue p series.metric = some n ∧ n ≤ peak := by
+  have estimate := ((offer.recorded_value_iff grid recording acq series slot peak target valid).mp known).2
+  obtain ⟨_, _, _, _, ⟨p, overlap, value⟩, bound⟩ := (estimate_eq_some_iff ..).mp estimate
+  refine ⟨⟨p, ?_, overlap, value⟩, bound⟩
+  obtain ⟨before, after, eq, _⟩ := overlap
+  rw [← Array.mem_toList_iff, eq]
+  simp
+
 /-- At the target worker, a successful CPU cell in the projector's
 series is exactly a compatible measurement and a known estimate at
 the sum of the proposed and recorded offsets. -/
@@ -121,18 +163,11 @@ public theorem Offer.recorded_cpu_iff (offer : Offer) (grid : Grid) (recording :
       estimate recording.profile.points (fun p => pointValue p .cpuMilli)
         (offer.offsetUsec + recording.offsetUsec) (slot * grid.slotUsec) grid.slotUsec =
         some rate := by
+  rw [offer.recorded_value_iff grid recording acq series slot rate target valid]
+  dsimp only
   have compatible := check_cpu grid series offer recording acq metric
   dsimp only at compatible
-  rw [← compatible]
-  simp only [Offer.recordedCharges, seriesCharges, target, bne_self_eq_false, Bool.false_eq_true,
-    ite_false]
-  generalize checkMeasurement _ _ _ _ = check
-  cases check with
-  | error => simp [valid]
-  | ok =>
-    simp only [metric, sweep_eq_map, Array.getElem?_map, Array.getElem?_range, valid, ite_true,
-      Option.map_some, true_and]
-    split <;> simp_all
+  rw [compatible, metric]
 
 open Hydra.Usage.PhaseSampler Hydra.Usage.PhaseAccounting
 
