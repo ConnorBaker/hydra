@@ -102,23 +102,24 @@ def openSQLite (sqlite database : System.FilePath) (configured : Option (Config 
   let store ← ReservedSQLite.openScopedStore sqlite database binding configured.slots "evaluation"
   return some ⟨store, configured.authorities⟩
 
-open Hydra.Controller.JobsetRunRegistry (AdmissionPolicy InvocationRange)
+open Hydra.Controller.JobsetRunRegistry (AdmissionPolicy InvocationRange ScopeOwners)
 
 /-- Pin the deployment mode and entire range plan alongside the quota.
 Different owners may share this ledger. Return its actual lineage so a new
 database at the same path cannot present the original registry authority. -/
 def openIndependent (sqlite database : System.FilePath) (ranges : Array InvocationRange)
-    (config : Config) (authorities : Array String) (managedExecution := false) :
-    IO (Pool × AdmissionPolicy) := do
+    (config : Config) (authorities : Array String) (managedExecution := false)
+    (owners : Option ScopeOwners := none) : IO (Pool × AdmissionPolicy) := do
   let database ← Hydra.Sql.SQLite.absoluteDatabasePath database
   let configured ← IO.ofExcept (quota config authorities managedExecution)
+  let policy := ScopeOwners.bind owners configured.policy
   let manifest := ranges.qsort (fun a b => a.first < b.first)
-  let binding := (Json.mkObj [("quota", configured.policy), ("invocationRanges", toJson manifest)]).compress
+  let binding := (Json.mkObj [("quota", policy), ("invocationRanges", toJson manifest)]).compress
   discard (Sql.encodeDispatchDescriptor binding)
   bind sqlite database binding
   let store ← ReservedSQLite.openScopedStore sqlite database binding configured.slots "evaluation"
   let some ledger := store.lineage | throw (IO.userError "missing evaluation reservation history")
-  return (⟨store, configured.authorities⟩, ⟨ledger.identity, configured.policy⟩)
+  return (⟨store, configured.authorities⟩, ⟨ledger.identity, policy⟩)
 
 /-- An exact admission configuration for the registration writer. A routed
 policy names the protected logical scope independently of its physical writer. -/

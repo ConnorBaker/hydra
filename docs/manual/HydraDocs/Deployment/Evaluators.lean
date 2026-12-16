@@ -287,8 +287,17 @@ For {bpref "web-native-trigger-registration"}[gateway registration], set `"coloc
 
 For {bpref "independent-registry-policy"}[independent registration], use SQLite for the gateway’s `remote.registry` and configure `remote.evaluationAdmission`. Give each standalone SQLite or PostgreSQL listener its own registration database. Gateways sharing admission must use the same protected SQLite ledger. Omit `triggerRegistry`, notifications, shards, named queues, headless reconciliation and native realization workers.
 
+To enforce fixed registration ownership, add the same optional `scopeOwners` array to every `remote.independentRegistry` before first startup. Each project and jobset pair must occur exactly once and name an authority in `invocationRanges`. Configure each gateway with jobsets belonging to its selected owner. Each serving owner needs at least one scope.
+
+```
+"scopeOwners": [
+  {"project":"app","jobset":"first","authority":"registry-a"},
+  {"project":"tools","jobset":"second","authority":"registry-b"}
+]
+```
+
 1. Add `remote.independentRegistry` with `authority`, `host`, `port`, optional `timeoutMs` (default 2000) and the complete `invocationRanges` array described below. Start the gateway once with the listener offline. It pins the quota and range plan before failing its startup probe. Verify that the failure was the expected connection refusal.
-2. Read the policy from that gateway database. Set the listener’s top-level `admissionPolicy` to the resulting JSON object. Copy `authority` and `invocationRanges` from the route. Use `hydra-trigger-registry --initialize registry.json` once for this empty owner. Initialization exits without serving.
+2. Read the policy from that gateway database. Set the listener’s top-level `admissionPolicy` to the resulting JSON object. Keep the entire quota, including the sorted `scopeOwners` if present. Copy `authority` and `invocationRanges` from the route. Use `hydra-trigger-registry --initialize registry.json` once for this empty owner. Initialization exits without serving.
 
 ```
 SELECT json_object('ledger', lower(hex(identity)),
@@ -298,7 +307,7 @@ FROM hydra_web_evaluator_pool CROSS JOIN hydra_scoped_reserved_evaluation_lineag
 
 3. Start the listener normally and restart the gateway. The assignment and policy together have a 32 KiB limit and count toward the 64 KiB RPC request limit. The gateway refuses an unavailable or mismatched listener. The catalog snapshot is unavailable in this mode.
 
-Never run initialization to repair a missing history. Restore the protected prefix and fence the old writer before switching addresses. Keep each scoped trigger with the same owner for all retries, including force comparisons. Quota, producer policy, ledger and range plan are immutable. To deploy a new policy, drain active work and retain the old histories for reads and retries. Provision a separate ledger and registry with fresh journals or coordinated disjoint invocation space. Do not reuse the old owner’s interval.
+Never run initialization to repair a missing history. Restore the protected prefix and fence the old writer before switching addresses. Keep each scoped trigger with the same owner for all retries, including force comparisons. Quota, producer policy, ledger, range plan and scope ownership are immutable. Existing histories without a map still depend on operator routing. A mapped history requires the same complete map on restart. To deploy a new policy, drain active work and retain the old histories for reads and retries. Provision a separate ledger and registry with fresh journals or coordinated disjoint invocation space. Do not reuse the old owner’s interval.
 
 ## Assigning invocation ranges
 

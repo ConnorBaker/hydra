@@ -311,7 +311,8 @@ private def RemoteRegistry.open (config : RemoteRegistry) (direct : Option Confi
       | some route => do
         let some (config, authorities) := evaluation
           | throw (IO.userError "independent registration requires evaluator admission")
-        let (registry, pool) ← route.open sqlite database config authorities managedEvaluation
+        let scopes := direct.toArray.flatMap fun gateway => gateway.jobsets.map fun j => (j.project, j.name)
+        let (registry, pool) ← route.open sqlite database config authorities managedEvaluation scopes
         pure (registry, some pool)
     let first := if scheduled then DurableQueue.firstRealization else 0
     let intents ← SQLiteRealizationRegistration.openRegistration sqlite database first last

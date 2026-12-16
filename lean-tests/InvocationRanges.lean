@@ -41,7 +41,8 @@ private def port : IO UInt16 := do
     socket.close
 
 private def withListener (sqlite directory service : System.FilePath) (policy : Option AdmissionPolicy) (owner : String)
-    (manifest : Array InvocationRange) (check : UInt16 → JobsetRunRegistry.Grpc.ByteRegistry → IO α) : IO α := do
+    (manifest : Array InvocationRange) (check : UInt16 → JobsetRunRegistry.Grpc.ByteRegistry → IO α)
+    (probe := scope) : IO α := do
   let config := directory / s!"{owner}.json"
   let database := directory / s!"{owner}.sqlite"
   let settings := Json.mkObj [("authority", toJson owner), ("backend", toJson "sqlite"),
@@ -64,7 +65,7 @@ private def withListener (sqlite directory service : System.FilePath) (policy : 
     let registry := JobsetRunRegistry.Grpc.client authority (pure ⟨"127.0.0.1", listener, 2000⟩)
     for _ in [:100] do
       if (← child.tryWait).isSome then throw (IO.userError "registry exited before readiness")
-      if (← (registry.lookup scope key).toBaseIO).isOk then return ← check listener registry
+      if (← (registry.lookup probe key).toBaseIO).isOk then return ← check listener registry
       IO.sleep 40
     throw (IO.userError "registry listener was unavailable")
   finally
@@ -81,6 +82,46 @@ private def checkManifest : IO Unit := do
       #[⟨"east", 1, 2⟩, ⟨"west", 2, 4⟩],
       #[⟨"east", 1, 1⟩, ⟨"west", 2, 5⟩, ⟨"north", 3, 4⟩]] do
     require (!(Allocation.reserve "east" bad).isOk) "accepted an invalid invocation range assignment"
+
+private def checkScopeOwners (sqlite directory service : System.FilePath) : IO Unit := do
+  IO.FS.createDirAll directory
+  let plan : Array InvocationRange := #[⟨"east", 101, 110⟩, ⟨"west", 201, 210⟩]
+  let route := Json.mkObj [("authority", toJson "east"), ("invocationRanges", toJson plan),
+    ("host", toJson "127.0.0.1"), ("port", toJson 50080)]
+  let parse := Lean.fromJson? (α := Hydra.Web.Jobsets.EvaluationAdmission.RegistryRoute)
+  for legacy in [route, route.setObjVal! "timeoutMs" .null] do
+    let parsed ← IO.ofExcept (parse legacy)
+    require (parsed.timeoutMs.isNone && parsed.scopeOwners.isNone) "changed legacy optional settings"
+  require (!(parse (route.setObjVal! "scopeOwner" .null)).isOk) "silently ignored misspelled scopeOwners"
+  let manifest := toJson (#[⟨"tools", "second", "west"⟩, ⟨"app", "first", "east"⟩] : Array ScopeOwner)
+  let owners ← IO.ofExcept (ScopeOwners.check "east" plan manifest)
+  let plain : AdmissionPolicy := ⟨String.ofList (List.replicate 64 'a'), Json.mkObj [("slots", toJson 1)]⟩
+  let policy := {plain with quota := ScopeOwners.bind (some owners) plain.quota}
+  require ((← IO.ofExcept plain.encode) == (toJson plain).compress.toUTF8) "legacy policy encoding changed"
+  require ((← IO.ofExcept policy.encode) != (toJson policy).compress.toUTF8)
+    "legacy listener could advertise a partitioned registration authority"
+  let a := (toJson ("app", "first")).compress.toUTF8
+  let b := (toJson ("tools", "second")).compress.toUTF8
+  let serve := fun owner ranges probe =>
+    withListener sqlite directory service (some policy) owner ranges (probe := probe)
+  serve "east" plan a fun _ east => serve "west" plan.reverse b fun _ west => do
+    let .accepted first ← east.ensure a key input input | throw (IO.userError "missing east registration")
+    -- The wrong listener receives its own correct authority on every RPC.
+    let unknown := (toJson ("tools", "first")).compress.toUTF8
+    for foreign in [a, ByteArray.empty, "[\"tools\", \"second\"]".toUTF8, unknown] do
+      refused (west.ensure foreign key input input) "registered an unowned scope"
+      refused (west.ensure foreign key (input.push 1) input) "returned a conflict for an unowned scope"
+      refused (west.lookup foreign key) "looked up an unowned scope"
+      refused (west.latest foreign) "reported latest for an unowned scope"
+      refused (west.inventory foreign) "inventoried an unowned scope"
+      refused (west.page foreign 0 1) "paged an unowned scope"
+    let .accepted second ← west.ensure b key input input | throw (IO.userError "missing west registration")
+    require (first.attempt == ⟨101, 0⟩ && second.attempt == ⟨201, 0⟩) "refusal consumed a registration"
+    for (client, owned) in [(west, b), (east, a)] do
+      require ((← client.lookup owned key).isSome && (← client.latest owned).isSome &&
+        (← client.inventory owned).size == 1 && (← client.page owned 0 1).size == 1)
+        "lost an owned registration"
+  IO.println "two provisioned listeners enforced exact scope ownership on all five operations"
 
 private def checkPin (sqlite directory : System.FilePath) : IO Unit := do
   let database := directory / "pin.sqlite"
@@ -135,7 +176,7 @@ private def withPolicy (sqlite directory service : System.FilePath) (policy : Ad
     (authority owner : String) (manifest : Array InvocationRange)
     (check : JobsetRunRegistry.Grpc.ByteRegistry → IO α) : IO α :=
   withListener sqlite directory service (some policy) owner manifest fun listener _ => do
-    let route : EvaluationAdmission.RegistryRoute := ⟨owner, manifest, "127.0.0.1", listener.toNat, some 2000⟩
+    let route : EvaluationAdmission.RegistryRoute := ⟨owner, manifest, "127.0.0.1", listener.toNat, some 2000, none⟩
     let unqualified := JobsetRunRegistry.Grpc.client owner.toUTF8 (pure ⟨"127.0.0.1", listener, 2000⟩)
     refused (unqualified.ensure scope key input input) "unqualified client accepted"
     let fresh := directory / "fresh.sqlite"
@@ -328,6 +369,7 @@ def main (args : List String) : IO Unit := do
   IO.FS.createDirAll directory
   let directory ← IO.FS.realPath directory
   checkManifest
+  checkScopeOwners sqlite (directory / "owners") service
   checkEvaluator (fun sql dir registry path other stale => do
     checkLaunch sql dir registry path other stale
     checkEvaluator (checkScheduled other stale) sqlite (directory / "scheduled") service evaluator exe)
