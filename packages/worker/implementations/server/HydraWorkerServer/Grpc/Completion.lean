@@ -27,8 +27,9 @@ variable {worker : Native} {handle : DispatchHandle} {echo : Evidence}
 
 /-- Historical success fixes the exact encoded reference, including the
 whole original handle and the NAR identity. -/
-public theorem read_encode {bytes : ByteArray} {receipt : NativeResult.Receipt handle}
-    (read : NativeResult.read handle bytes = some receipt) :
+public theorem read_encode {bytes : ByteArray} {mode : NativeResult.DescriptorMode}
+    {receipt : NativeResult.Receipt handle mode}
+    (read : NativeResult.read handle bytes mode = some receipt) :
     receipt.encode = bytes := by
   unfold NativeResult.read at read
   simp only [Option.bind_eq_bind, Option.bind_eq_some_iff] at read
@@ -51,8 +52,10 @@ public theorem read_encode {bytes : ByteArray} {receipt : NativeResult.Receipt h
 /-- Two successful decodings of one terminal reference identify the entire
 dispatch and result, including the generation and original assignment. -/
 public theorem read_unique {one two : NativeResult.Dispatch} {bytes : ByteArray}
-    {x : NativeResult.Receipt one} {y : NativeResult.Receipt two}
-    (first : NativeResult.read one bytes = some x) (second : NativeResult.read two bytes = some y) :
+    {firstMode secondMode : NativeResult.DescriptorMode}
+    {x : NativeResult.Receipt one firstMode} {y : NativeResult.Receipt two secondMode}
+    (first : NativeResult.read one bytes firstMode = some x)
+    (second : NativeResult.read two bytes secondMode = some y) :
     one = two ∧ x.result = y.result := by
   unfold NativeResult.read at first second
   simp only [Option.bind_eq_bind, Option.bind_eq_some_iff] at first second
@@ -110,11 +113,11 @@ private theorem captured_path {client : Store.Nix.Client} {scope : Store.Publica
 /-- A successful capture checks the bundle's sole output against the
 echo and binds the receipt to that address. Physical store coherence
 and availability are separate obligations. -/
-public theorem capture_echo {bundle : Store.Realization.Bundle}
-    {receipt : NativeResult.Receipt handle}
-    (checked : NativeResult.capture nix handle echo bundle s = .ok (some receipt) t) :
+public theorem capture_in_echo {bundle : Store.Realization.Bundle} {mode : NativeResult.DescriptorMode}
+    {receipt : NativeResult.Receipt handle mode}
+    (checked : NativeResult.captureIn mode nix handle echo bundle s = .ok (some receipt) t) :
     NativeResult.evidenceOf bundle = some echo ∧ receipt.result.evidence = echo := by
-  unfold NativeResult.capture at checked
+  unfold NativeResult.captureIn at checked
   split at checked
   · rename_i expected
     obtain ⟨⟨root, proof⟩, _, captured, rest⟩ := EST.bind_ok.mp checked
@@ -125,16 +128,24 @@ public theorem capture_echo {bundle : Store.Realization.Bundle}
     · cases rest
   · cases checked
 
+/-- Capture in exact descriptor mode binds the same echo. -/
+public theorem capture_echo {bundle : Store.Realization.Bundle}
+    {receipt : NativeResult.Receipt handle}
+    (checked : NativeResult.capture nix handle echo bundle s = .ok (some receipt) t) :
+    NativeResult.evidenceOf bundle = some echo ∧ receipt.result.evidence = echo :=
+  capture_in_echo checked
+
 /-- The precise observation, capture and guarded proposal in the fresh
 branch. The observed success may itself be recovered by the worker. -/
 @[expose] public def Fresh (worker : Native) (nix : System.FilePath) (handle : DispatchHandle)
-    (echo : Evidence) (receipt : NativeResult.Receipt handle) (result : Authorized.ResolveResult)
+    (echo : Evidence) {mode : NativeResult.DescriptorMode} (receipt : NativeResult.Receipt handle mode)
+    (result : Authorized.ResolveResult)
     (s t : Token) : Prop :=
   ∃ phase bundle u v,
     worker.observe handle s = .ok (some ⟨phase, some (.ok bundle)⟩) u ∧
     (∃ rows, worker.CacheRead s rows ∧ (handle, phase) ∈ rows) ∧
     NativeResult.evidenceOf bundle = some echo ∧
-    NativeResult.capture nix handle echo bundle u = .ok (some receipt) v ∧
+    NativeResult.captureIn mode nix handle echo bundle u = .ok (some receipt) v ∧
     worker.Guard handle (.succeeded receipt.encode) result v t
 
 /-- The initial read either supplied the whole checked receipt on replay,
@@ -142,11 +153,11 @@ or control reached the fresh branch. Even this latter branch can replay
 a concurrent decision. -/
 @[expose] public def Source (worker : Native) (read : Key → IO (Evidenced.Observation ByteArray))
     (nix : System.FilePath) (handle : DispatchHandle) (echo : Evidence)
-    (result : Authorized.ResolveResult) (s t : Token) : Prop :=
-  ∃ receipt : NativeResult.Receipt handle, receipt.result.evidence = echo ∧
+    (result : Authorized.ResolveResult) (s t : Token) (mode : NativeResult.DescriptorMode := .exact) : Prop :=
+  ∃ receipt : NativeResult.Receipt handle mode, receipt.result.evidence = echo ∧
     ((result = .alreadyCommitted ∧
       read handle.key s = .ok (.terminal (.succeeded receipt.encode)) t ∧
-      NativeResult.read handle receipt.encode = some receipt) ∨
+      NativeResult.read handle receipt.encode mode = some receipt) ∨
     ∃ history u, read handle.key s = .ok history u ∧
       (history = .unknown ∨ history = .pending ∨ history = .terminal .cancelled) ∧
       Fresh worker nix handle echo receipt result u t)
@@ -154,13 +165,13 @@ a concurrent decision. -/
 /-- A proposal from the adapter's specific classifier has a successful
 capture for the submitted evidence. An arbitrary policy need not check it. -/
 public theorem fresh_proposal {decision : Evidenced.Decision ByteArray}
-    {result : Authorized.ResolveResult}
+    {result : Authorized.ResolveResult} {mode : NativeResult.DescriptorMode}
     (returned : worker.complete handle (fun reply => do
       let .ok bundle := reply | return none
-      let receipt ← NativeResult.capture nix handle echo bundle
+      let receipt ← NativeResult.captureIn mode nix handle echo bundle
       return receipt.map fun attested => .succeeded attested.encode) s =
         .ok (.proposed decision (.ok result)) t) :
-    ∃ receipt : NativeResult.Receipt handle, receipt.result.evidence = echo ∧
+    ∃ receipt : NativeResult.Receipt handle mode, receipt.result.evidence = echo ∧
       decision = .succeeded receipt.encode ∧ Fresh worker nix handle echo receipt result s t := by
   obtain ⟨⟨phase, localReply⟩, reply, u, v, obs, cached, matched, classifier, guard⟩ :=
     Worker.complete_proposed returned
@@ -174,7 +185,7 @@ public theorem fresh_proposal {decision : Evidenced.Decision ByteArray}
     | none => cases ret
     | some receipt =>
       cases ret
-      obtain ⟨named, same⟩ := capture_echo checked
+      obtain ⟨named, same⟩ := capture_in_echo checked
       exact ⟨receipt, same, rfl, phase, bundle, u, v, obs, cached, named, checked, guard⟩
 
 open CompletionHistory

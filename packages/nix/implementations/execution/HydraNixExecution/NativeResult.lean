@@ -2,6 +2,7 @@ module
 
 public import HydraWorker.Control
 public import HydraWorker.LaunchDescriptor.Core
+public import HydraWorker.LaunchDescriptor.NamedCapacity
 public import HydraNix.DerivationEvidence
 public import HydraNix.Realization
 public import HydraWorker.Protocol.WorkerControl
@@ -65,10 +66,23 @@ public def Result.artifact (result : Result) : Artifact :=
 private def Result.request (result : Result) : Evaluator.Iets.Job :=
   ⟨result.derivationPath, #[(result.outputName, some result.path)]⟩
 
+/-- Select the representation used by the grant's reservation authority. -/
+public inductive DescriptorMode where
+  /-- The grant directly carries a versioned Nix launch selection. -/
+  | exact
+  /-- The grant carries a resource demand containing the exact selection. -/
+  | named
+
+private abbrev DescriptorMode.decode (mode : DescriptorMode) (descriptor : String) :
+    Except String LaunchDescriptor.Descriptor :=
+  match mode with
+  | .exact => LaunchDescriptor.decode descriptor
+  | .named => (LaunchDescriptor.NamedCapacity.interpret descriptor).map fun (_, expected) => .exact expected
+
 /-- The observed name, store, and any previously known output path must
 agree with the entire routed launch retained by the reservation authority. -/
-public def accepts (handle : Dispatch) (result : Result) : Bool :=
-  match (LaunchDescriptor.decode handle.dispatch.descriptor).toOption with
+public def accepts (handle : Dispatch) (result : Result) (mode : DescriptorMode := .exact) : Bool :=
+  match (mode.decode handle.dispatch.descriptor).toOption with
   | some (.exact expected) =>
     expected.derivationPath == result.derivationPath && expected.outputName == result.outputName &&
       expected.targetStore == some result.targetStore && expected.storeDir == some result.storeDir &&
@@ -84,34 +98,36 @@ private structure Encoded where
   deriving FromJson, ToJson
 
 /-- A receipt checked against its original immutable grant. -/
-public structure Receipt (handle : Dispatch) where
+public structure Receipt (handle : Dispatch) (mode : DescriptorMode := .exact) where
   private mk ::
   /-- The historical result accepted by the guard. -/
   result : Result
   /-- The result interprets the exact recorded launch. -/
-  accepted : accepts handle result = true
+  accepted : accepts handle result mode = true
 
 /-- Read an accepted terminal receipt for one exact historical grant.
 This check consults no files or live store metadata. -/
-public def read (handle : Dispatch) (bytes : ByteArray) : Option (Receipt handle) := do
+public def read (handle : Dispatch) (bytes : ByteArray) (mode : DescriptorMode := .exact) :
+    Option (Receipt handle mode) := do
   let text ← String.fromUTF8? bytes
   let encoded : Encoded ← ((Json.parse text).bind fromJson?).toOption
   unless encoded.version == 1 && encoded.binding == Binding.ofHandle handle &&
       (toJson encoded).compress == text do none
-  if accepted : accepts handle encoded.result = true then
+  if accepted : accepts handle encoded.result mode = true then
     return ⟨encoded.result, accepted⟩
   else
     none
 
 /-- The canonical success reference retained atomically with the decision. -/
-public def Receipt.encode {handle : Dispatch} (receipt : Receipt handle) : ByteArray :=
+public def Receipt.encode {handle : Dispatch} {mode : DescriptorMode}
+    (receipt : Receipt handle mode) : ByteArray :=
   (toJson (⟨1, Binding.ofHandle handle, receipt.result⟩ : Encoded)).compress.toUTF8
 
 /-- A decoded historical result agrees with the selected named output
 and any known path in the exact grant. -/
-public theorem Receipt.known_output {handle : Dispatch} (receipt : Receipt handle)
-    {expected : LaunchDescriptor.Expected}
-    (decoded : LaunchDescriptor.decode handle.dispatch.descriptor = .ok (.exact expected)) :
+private theorem Receipt.selected_output {handle : Dispatch} {mode : DescriptorMode}
+    (receipt : Receipt handle mode) {expected : LaunchDescriptor.Expected}
+    (decoded : mode.decode handle.dispatch.descriptor = .ok (.exact expected)) :
     receipt.result.derivationPath = expected.derivationPath ∧
       receipt.result.outputName = expected.outputName ∧
       ∀ path, expected.outputPath = some path → receipt.result.path = path := by
@@ -122,6 +138,27 @@ public theorem Receipt.known_output {handle : Dispatch} (receipt : Receipt handl
   intro path given
   rw [given, Option.all_some, beq_iff_eq] at agrees
   exact agrees.symm
+
+/-- Extract the selection from a receipt in the exact descriptor mode. -/
+public theorem Receipt.known_output {handle : Dispatch} (receipt : Receipt handle)
+    {expected : LaunchDescriptor.Expected}
+    (decoded : LaunchDescriptor.decode handle.dispatch.descriptor = .ok (.exact expected)) :
+    receipt.result.derivationPath = expected.derivationPath ∧
+      receipt.result.outputName = expected.outputName ∧
+      ∀ path, expected.outputPath = some path → receipt.result.path = path :=
+  receipt.selected_output decoded
+
+/-- A named receipt agrees with the exact work inside the original demand
+descriptor. The encoded receipt still binds the full descriptor. -/
+public theorem Receipt.named_output {handle : Dispatch} (receipt : Receipt handle .named)
+    {work : String} {expected : LaunchDescriptor.Expected}
+    (decoded : LaunchDescriptor.NamedCapacity.interpret handle.dispatch.descriptor = .ok (work, expected)) :
+    receipt.result.derivationPath = expected.derivationPath ∧
+      receipt.result.outputName = expected.outputName ∧
+      ∀ path, expected.outputPath = some path → receipt.result.path = path :=
+  receipt.selected_output (by
+    rw [DescriptorMode.decode, decoded]
+    rfl)
 
 /-- Extract the one named output from a checked worker bundle. -/
 public def evidenceOf (bundle : Store.Realization.Bundle) : Option Evidence :=
@@ -148,8 +185,8 @@ public theorem evidenceOf_exact {bundle : Store.Realization.Bundle} {evidence : 
 Ask Nix to verify the named artifact and its closure while reading its NAR
 identity. A deployment must establish that the store supplies a coherent
 observation for that checked build. This operation grants no retention. -/
-public def capture (nix : System.FilePath) (handle : Dispatch) (echo : Evidence)
-    (bundle : Store.Realization.Bundle) : IO (Option (Receipt handle)) := do
+public def captureIn (mode : DescriptorMode) (nix : System.FilePath) (handle : Dispatch)
+    (echo : Evidence) (bundle : Store.Realization.Bundle) : IO (Option (Receipt handle mode)) := do
   unless evidenceOf bundle = some echo do return none
   let scope : Store.PublicationEvidence.Scope :=
     ⟨bundle.client.store, s!"{handle.key.request}/{handle.key.generation}/{handle.dispatch.assignment}",
@@ -157,9 +194,14 @@ public def capture (nix : System.FilePath) (handle : Dispatch) (echo : Evidence)
   let (root, _) ← Store.PublicationEvidence.captureAt nix bundle.client scope echo.outputPath
   let result := ⟨echo.derivationPath, echo.outputName, bundle.client.store, bundle.storeDir.toString,
     root.path, root.narHash, root.narSize⟩
-  if accepted : accepts handle result = true then
+  if accepted : accepts handle result mode = true then
     return some ⟨result, accepted⟩
   else
     return none
+
+/-- Capture a success whose dispatch uses an exact Nix descriptor. -/
+public def capture (nix : System.FilePath) (handle : Dispatch) (echo : Evidence)
+    (bundle : Store.Realization.Bundle) : IO (Option (Receipt handle)) :=
+  captureIn .exact nix handle echo bundle
 
 end Hydra.Agent.NativeResult
