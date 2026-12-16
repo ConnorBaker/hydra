@@ -1,5 +1,6 @@
 {
   hydra,
+  applicationLoss ? false,
   system ? "x86_64-linux",
 }:
 let
@@ -50,6 +51,7 @@ pkgs.testers.runNixOSTest (
   { nodes, ... }:
   let
     ip = name: nodes.${name}.networking.primaryIPAddress;
+    appAddress = if applicationLoss then "192.168.1.240" else ip "controller";
     members = lib.genAttrs [ "db1" "db2" "db3" ] ip;
     # Only the voters and the two authorized SQL clients are needed. The
     # separate gRPC registry and its VRRP address are never instantiated.
@@ -59,7 +61,7 @@ pkgs.testers.runNixOSTest (
         inherit hydra;
         interface = "eth1";
         authority = "retained";
-        first = ip "controller";
+        first = appAddress;
         second = ip "worker";
         virtualIP = "192.168.1.200";
         environmentFiles = {
@@ -69,9 +71,50 @@ pkgs.testers.runNixOSTest (
       }
     );
     proxy.services.haproxy.config = import ./writer-proxy.nix { inherit lib members; };
+    application.imports = [
+      roles.controller
+      (
+        if applicationLoss then
+          {
+            services.haproxy.config = import ./writer-proxy.nix {
+              inherit lib members;
+              source = appAddress;
+            };
+            # Explicitly start after mounting the exclusive receiver volume
+            # and assigning the /32. The cold host has no access before that.
+            systemd.services.haproxy.wantedBy = lib.mkForce [ ];
+            environment.systemPackages = [
+              pkgs.e2fsprogs
+              pkgs.util-linux
+              pkgs.iproute2
+            ];
+            virtualisation.emptyDiskImages = [
+              {
+                size = 512;
+                driveConfig.deviceExtraOpts.serial = "application";
+              }
+            ];
+          }
+        else
+          proxy
+      )
+      (import ../browser/frontend.nix {
+        inherit lib pkgs;
+        server = hydra.packages.${system}.hydra-gateway-server;
+        gateway = "http://127.0.0.1:18090";
+        caller = ip "evaluator";
+        interface = "eth1";
+        virtualIP = appAddress;
+        logRequests = true;
+      })
+    ];
   in
   {
-    name = "hydra-nixos-ha-patroni-retained";
+    name =
+      if applicationLoss then
+        "hydra-nixos-ha-patroni-application-loss"
+      else
+        "hydra-nixos-ha-patroni-retained";
     nodes =
       lib.mapAttrs (name: _: {
         imports = [ fleet.${name} ];
@@ -83,19 +126,6 @@ pkgs.testers.runNixOSTest (
         ];
       }) members
       // {
-        controller.imports = [
-          roles.controller
-          proxy
-          (import ../browser/frontend.nix {
-            inherit lib pkgs;
-            server = hydra.packages.${system}.hydra-gateway-server;
-            gateway = "http://127.0.0.1:18090";
-            caller = ip "evaluator";
-            interface = "eth1";
-            virtualIP = ip "controller";
-            logRequests = true;
-          })
-        ];
         inherit (roles) evaluator;
         worker = {
           imports = [
@@ -113,17 +143,42 @@ pkgs.testers.runNixOSTest (
             '';
           };
         };
-      };
+      }
+      // (
+        if applicationLoss then
+          {
+            primary = application;
+            spare = application;
+          }
+        else
+          { controller = application; }
+      );
     testScript = ''
       import json
       addresses = json.loads(${builtins.toJSON (builtins.toJSON members)})
       tools = json.loads(${builtins.toJSON (builtins.toJSON tools)})
-      browser = "http://${ip "controller"}:3003"
+      browser = "http://${appAddress}:3003"
       session = "${import ./stale.nix { inherit pkgs; }}"
       hook = "${nodes.db1.services.patroni.settings.postgresql.pre_promote}"
     ''
     + builtins.readFile ../../../nixos-tests/scheduled-cache.py
-    + builtins.readFile ./cluster.py
-    + builtins.readFile ./retained.py;
+    + (
+      if applicationLoss then
+        ''
+          app_address = "${appAddress}"
+          controller = primary
+        ''
+        +
+          builtins.replaceStrings
+            [ "start_all()" ]
+            [ "for node in (*dbs.values(), primary, worker, evaluator):\n    node.start()" ]
+            (builtins.readFile ./cluster.py)
+        + builtins.readFile ./application_start.py
+      else
+        builtins.readFile ./cluster.py
+    )
+    + builtins.readFile ./retained.py
+    + "\n"
+    + builtins.readFile (if applicationLoss then ./application_loss.py else ./writer_loss.py);
   }
 )
