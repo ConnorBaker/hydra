@@ -552,7 +552,10 @@ private def openPages (sqlite dir : System.FilePath) : IO Unit := do
   sql "CREATE TRIGGER cut BEFORE INSERT ON hydra_queue_report_rows
     BEGIN SELECT RAISE(ABORT, 'interrupted first checkpoint'); END;"
   -- The registry commits both selections before the first checkpoint fails.
-  let wide := { page 0 x with reports := #[⟨0, x⟩, ⟨1, x⟩, ⟨2, y⟩] }
+  let repeated := x ++ " ".toUTF8
+  let wide := { page 0 x with reports := #[⟨0, x⟩, ⟨1, repeated⟩, ⟨2, y⟩] }
+  let rows : SQLite.Rows ← wide.reports.mapM fun row => do
+    return ⟨row.ordinal, ← IO.ofExcept (IetsJournal.decodeReport row.report)⟩
   pull 0 3 (some wide) true
   let initial ← (← attach).observe
   let #[(original, key), (later, other)] := initial | throw (IO.userError "missing early registrations")
@@ -566,12 +569,22 @@ private def openPages (sqlite dir : System.FilePath) : IO Unit := do
       { next with attempt.invocation := attempt.invocation + 1 },
       { next with source := "other".toUTF8 }, { next with reports := #[⟨2, y⟩] }, page 1 conflict] do
     visit 1 bad true
-  visit 1 (page 1 x) false
+  visit 1 (page 1 repeated) false
   -- Both x rows are now durable. The outstanding y has a key even
   -- while the next read fails and the checkpoint still excludes it.
   pull 2 1 none true
+  let partialJournal ← reopen
+  let some ⟨2, none⟩ ← partialJournal.readback grant ⟨0, none⟩ (rows.take 2) none
+    | throw (IO.userError "checkpoint lost or reordered the distinct x records")
+  let #[xRow, _, yRow] := rows | throw (IO.userError "expected three decoded reports")
+  let #[first] ← partialJournal.prior grant #[xRow, yRow]
+    | throw (IO.userError "checkpoint exposed y before retry")
+  expect (first.ordinal == 0 && IetsJournal.encodeReport first.report == x)
+    "checkpoint restored the later x occurrence"
   expect ((← (← attach).observe) == initial) "unavailable suffix changed the original registrations"
   visit 2 (page 2 y) false
+  let some ⟨3, none⟩ ← (← reopen).readback grant ⟨0, none⟩ rows none
+    | throw (IO.userError "narrow retries did not restore the exact original page")
   expect ((← (← attach).observe) == initial && later.origin.attempt == attempt)
     "lost selected answer across open pages"
 

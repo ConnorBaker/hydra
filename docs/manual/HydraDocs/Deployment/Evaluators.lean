@@ -470,7 +470,7 @@ A poll in that history returned the first answer for the name at the cited posit
 :::proof "named-report-checkpoint-membership"
 Find the registration in the ordered calls of a visit. The actual read and the poll agree on rows, so the page index plus the prior checkpoint gives the absolute ordinal. A committed receipt must cite a committed row. Conversely, once that row is committed its name suppresses every later occurrence. The request must therefore belong to the committed prefix, where the registry fixes its exact key.
 
-In `RegistrationPages.lean`, one page contains `x`, `x`, `y`. The first checkpoint fails after both registrations. Reopening one row at a time commits the two occurrences of `x`. The next read fails with the cursor still at two. The registry retains both original keys, ordinals and evidence through that failure and the eventual retry of `y`.
+In `RegistrationPages.lean`, one page contains `x`, `x`, `y`. The first checkpoint fails after both registrations. Reopening one row at a time commits the two occurrences of `x`. The next read fails with the cursor still at two. The prior-name query returns the original `x` and no `y`. Range readback distinguishes the two `x` rows by a trailing space and verifies all three records after retry. The registry retains both original keys, ordinals and evidence throughout.
 :::
 
 :::theorem "remote-discovery-refinement" (parent := "deployment-refinement") (uses := "accepted-report-prefix, job-membership, reference-closure, report-delivery-refinement, open-report-membership, managed-restart-producer, named-report-checkpoint-membership") (tags := "open-obligation")
