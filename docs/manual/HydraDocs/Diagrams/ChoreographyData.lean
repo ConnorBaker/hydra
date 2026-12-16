@@ -2,6 +2,7 @@ module
 
 import HydraWorkerRecovery.WorkerInstance
 import HydraDelivery.NamedDelivery
+import all HydraDelivery.NamedDelivery.Core
 import HydraEvaluation.Prelaunch
 public import HydraExecutionLaws.Protocol.CompletionRecovery
 public import HydraSessions.Discovery
@@ -76,16 +77,52 @@ public def receiptHandoff : Except String (List Arrow) :=
   requestReplyArrows (Hydra.Protocol.ReceiptHandoff.exchange Unit Unit Unit)
     "Caller" "Receiving registry" "subject, reference?" "attest"
 
-/-- One installation path through the sender. The publisher is a separate
-role even when the callback executes locally. -/
+section Delivery
+
+open Hydra.Controller.NamedDelivery
+
+private inductive DeliveryStep where
+  | received (phase : Phase) (reply : Response Unit phase)
+  | published
+
+-- Replay the sender with one supplied probe reply and successful remaining
+-- callbacks. The trace retains phases and outcomes but erases the receipt.
+private def deliveryTrace (pinned : Bool) (probe : Response Unit .probe) :=
+  let send : ∀ phase, StateM (List DeliveryStep) (Response Unit phase) := fun phase => do
+    let reply : Response Unit phase := match phase with
+      | .probe => probe
+      | .observe => .confirmed ()
+      | .install => .confirmed ()
+    modify (DeliveryStep.received phase reply :: ·)
+    pure reply
+  let (result, steps) := (perform send (modify (DeliveryStep.published :: ·)) pinned).run []
+  (result, steps.reverse)
+
+example : deliveryTrace false .need =
+    (some (), [.received .probe .need, .published, .received .install (.confirmed ())]) := rfl
+
+example : deliveryTrace false (.confirmed ()) = (some (), [.received .probe (.confirmed ())]) := rfl
+example : deliveryTrace false .refused = (none, [.received .probe .refused]) := rfl
+example : deliveryTrace true .need = (some (), [.received .observe (.confirmed ())]) := rfl
+
+private def deliveryArrows : DeliveryStep → Except String (List Arrow)
+  | .published => requestReply Order Unit "Sender" "Publisher" "order" "returned"
+  | .received phase reply =>
+    let action := match phase with
+      | .probe => "probe"
+      | .install => "install"
+      | .observe => "observe"
+    let outcome := match reply with
+      | .need => "need"
+      | .confirmed _ => "confirmed"
+      | .refused => "refused"
+    requestReply Request Reply "Sender" "Receiver" action outcome
+
+/-- One successful sender replay. Each callback has a separate exchange. -/
 public def namedDelivery : Except String (List Arrow) := do
-  let receive := requestReply Hydra.Controller.NamedDelivery.Request
-    Hydra.Controller.NamedDelivery.Reply "Sender" "Receiver"
-  let probe ← receive "probe" "need"
-  let publish ← requestReply Hydra.Controller.NamedDelivery.Order Unit
-    "Sender" "Publisher" "order" "returned"
-  let install ← receive "install" "confirmed"
-  return probe ++ publish ++ install
+  return (← (deliveryTrace false .need).2.mapM deliveryArrows).flatten
+
+end Delivery
 
 /-- One delivered joint call. The two unit parameters erase the payloads
 for display. The caller checks the full certificate in the session. -/

@@ -1798,7 +1798,7 @@ An earlier acknowledgment may still match after release. The model leaves delaye
 
 The {bpref "named-delivery-session"}[sender] observes a pinned reference or, without one, probes first and publishes only on request. A valid `Install` for the provisioned order can reach the {bpref "named-receiver-verified-transfer"}[receiver’s transfer action] on a local miss without a preceding `Probe`.
 
-{choreography_sequence HydraDocs.ChoreographyDiagramData.namedDelivery "One successful installation. The sender orders three separate exchanges. The publisher can be a local callback. Its return alone says nothing about the receiving store."}
+{choreography_sequence HydraDocs.ChoreographyDiagramData.namedDelivery "Replay of one successful unpinned sender attempt. The probe returns .need, the publisher returns and the receiver confirms installation. The publisher can be a local callback. Its return alone says nothing about the receiving store."}
 
 :::theorem "named-delivery-confirmation" (parent := "protocols") (uses := "receipt-handoff-session") (lean := "Hydra.Controller.NamedDelivery.Ack.valid, Hydra.Controller.NamedDelivery.Ack.pinned, Hydra.Controller.NamedDelivery.confirmed")
 Every typed acknowledgment in a prepared session has a canonical reference fixing directory, worker-derived key and destination derived from the worker reference. The report matches root, complete closure metadata and any pinned receiving reference.
