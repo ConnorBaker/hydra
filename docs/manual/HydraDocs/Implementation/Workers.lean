@@ -153,6 +153,7 @@ import HydraElasticityLaws.WarmPool.Pressure.Verified
 import HydraElasticityPostgres.WarmPool
 import HydraElasticityPostgres.Managed
 import HydraElasticityPostgres.Managed.Intake
+import HydraElasticityPostgres.Managed.Intake.Lease
 import HydraElasticityPostgres.Managed.Worker
 import HydraWorkerRecovery.Recovery.Admission
 import HydraElasticitySQLite.WarmPool
@@ -1968,6 +1969,16 @@ The admission pass captures the native history, epoch, claimant, revision and ac
 Keep the original directory route and launch gate available and separately run `hydra-scheduler-postgres visit-managed-warm CONFIG --once` until existing holds settle. An admission error can prevent the combined command from visiting them. A previously granted assignment can still start. Before physical withdrawal, establish whole-attempt closure, settle each charge and check the guarded idle close. This interface neither stops a unit nor guarantees exclusive custody of the physical worker.
 
 The `managed-intake` case in `WarmLedgerPostgres.lean` orders suspension and grant both ways, hides commit replies and challenges stale submissions after same-actor resumption and owner replacement. The controlled case in `ManagedWarmWorkerService.lean` suspends during an instrumented build, rejects a direct grant with spare capacity, visits the original claim and checks its receipt, exact local join and release before replacement. Its manager and Nix commands are fixtures.
+:::
+
+:::definition "managed-warm-holder-transfer" (parent := "warm-pool-implementation") (uses := "managed-warm-intake") (lean := "Hydra.Controller.WarmPool.Postgres.Managed.Intake.Lease.Term, Hydra.Controller.WarmPool.Postgres.Managed.Intake.Lease.provision, Hydra.Controller.WarmPool.Postgres.Managed.Intake.Lease.transfer, Hydra.Controller.WarmPool.Postgres.Managed.Intake.Lease.confirmed, Hydra.Controller.WarmPool.Postgres.Managed.Intake.Lease.acquire, Hydra.Controller.WarmPool.Postgres.Managed.Intake.Lease.attach")
+The optional PostgreSQL adapter assigns one fresh controlled fleet and claimant to one controller at a time. An independent issuer retains the installation identity and supplies the controller with its exact term. The controller may acquire several scaler epochs in a term. A holder change requires an explicit transfer even when reassigning the same candidate. A mounted name alone conveys no authority.
+
+Under the same pool lock as grants, transfer compares the previous holder and term, suspends intake and advances the intake revision, scaler epoch and term. After a lost reply compare only the exact last handoff. An uncertain result requires independent inspection. Triggers require the current assignment for new winning grants and changes to the epoch, policy or launch gate. Even an unclaimed charge prevents changing the admitted worker. Preserve the serving route and use only the current owner’s ordered directory writer. Existing grants, launch recovery and exact settlement remain available to the original supervisor.
+
+Trust the protected writer, schema, transaction client and authenticated delivery of assignments. Fence the previous controller and all external manager effects before transfer. A pending manager effect blocks that prerequisite. The adapter supplies no clock expiry, physical fencing, worker migration or controller election. The current setup and scheduler commands continue to use their original modes.
+
+In the native `managed-lease` case, `WarmLedgerPostgres.lean` orders grant and transfer both ways and loses a transfer reply. It tests an unclaimed grant, then a live local action on the same worker through a second handoff back to the original candidate. Stale, crossed and unstamped calls fail. The test checks original receipt replay, refusal of early release, the exact local join, one release and a fresh grant. Correspondence with all possible database interleavings remains open.
 :::
 
 :::definition "managed-warm-scheduler-polling" (parent := "warm-pool-implementation") (uses := "managed-warm-scheduler-command")

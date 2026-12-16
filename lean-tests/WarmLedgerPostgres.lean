@@ -2,6 +2,7 @@ import HydraDirectoryPostgres.ExecutorDirectory
 import HydraSql.Batch
 import HydraElasticityPostgres.Managed
 import HydraElasticityPostgres.Managed.Intake
+import HydraElasticityPostgres.Managed.Intake.Lease
 import HydraElasticityPostgres.Managed.Worker
 import HydraElasticityPostgres.WarmPool
 import HydraCompletionApi.ResourceReservation.Json
@@ -361,6 +362,125 @@ def managedIntake (tx : Transaction) : IO Unit := do
       !(← raw.store.release id 0)) "lost or duplicated unused settlement"
   check (← successor.ledger.closeIdle 19 2) "could not close settled gate"
   check ((← successor.read 19) == ⟨7, none⟩) "gate closure retained the previous authorization"
+
+-- The operator fences external effects before each explicit transfer.
+-- The original listener and its execution directory remain in custody.
+def managedLease (tx : Transaction) (dir : System.FilePath) : IO Unit := do
+  let label := fun ch => String.ofList (List.replicate 64 ch)
+  let a := label 'e'
+  let b := label 'f'
+  let base := {config "" with claimants := #[19]}
+  let (c, first) ← Managed.Intake.Lease.provision tx base (label 'd') a
+  reject (Managed.Intake.Lease.provision tx base (label 'd') a) "reinstalled a leased fleet"
+  reject (Managed.openLedger tx c) "unleased scaler enrolled"
+  reject (Managed.Intake.acquire tx c) "unstamped intake owner enrolled"
+  for other in [{first with installation := b}, {first with history := b},
+      {first with holder := b}, {first with claimant := 20}, first.next a] do
+    reject (Managed.Intake.Lease.acquire tx c other) "wrong lease enrolled"
+    reject (Managed.Intake.Lease.attach tx c other) "wrong lease attached"
+  let original ← Managed.Intake.Lease.acquire tx c first
+  let worker ← IO.ofExcept (WorkerInstance.parse "worker-A")
+  let foreign ← IO.ofExcept (WorkerInstance.parse "worker-B")
+  let id : Hydra.Controller.ExecutorDirectory.Identity := ⟨"hydra_resource_reserved", c.wireHistory, c.scope⟩
+  let role := Hydra.Controller.ExecutorDirectory.Role.realization 19
+  Hydra.Controller.ExecutorDirectory.Postgres.provision tx id
+  let directory ← Hydra.Controller.ExecutorDirectory.Postgres.openWith original.ordered id
+  check (← directory.update id role 0 (.register worker ⟨"127.0.0.1", 20070⟩)) "missing initial route"
+  original.ledger.reopen 19 worker
+  check (← original.publish 19 1 (some worker)) "initial publication failed"
+  let raw ← Managed.reopen tx c 19
+  let some journal := raw.journal.managed | throw (IO.userError "missing leased journal")
+  let scope ← Boundary.openNew dir
+  scope.pinLedger raw.store.lineage
+  let d ← assignment
+  let request : GrantRecovery.Request UInt64 String := ⟨19, none, d.descriptor⟩
+  let second : Key := ⟨42, 0⟩
+  raw.store.reserve key
+  raw.store.reserve second
+  let (legacy, _) ← Managed.Intake.attach tx c 19
+  let .error denied ← (legacy.grant second 1 request).toBaseIO
+    | throw (IO.userError "unstamped grant won")
+  check (denied.toString.contains "missing or stale managed holder term") denied.toString
+  let pause ← IO.mkRef false
+  let (old, _) ← Managed.Intake.Lease.attach (pauseWriter tx pause) c first
+  -- An earlier winning grant remains held across a lost transfer receipt.
+  pause.set true
+  let grant ← IO.asTask (prio := .dedicated) (old.grant key 1 request)
+  waitWriter tx "slot_grants"
+  pause.set false
+  let lose : Transaction := fun sql ro => do
+    discard <| tx sql ro
+    throw (IO.userError "lost transfer response")
+  let .error lost ← (Managed.Intake.Lease.transfer lose c first b).toBaseIO
+    | throw (IO.userError "unexpected transfer receipt")
+  check (lost.toString.contains "lost transfer response") lost.toString
+  let .grant (.recorded (.granted 0)) ← IO.ofExcept (← IO.wait grant)
+    | throw (IO.userError "missing original grant")
+  check ((← Managed.Intake.Lease.confirmed tx c first b) &&
+    !(← Managed.Intake.Lease.confirmed tx c first a) &&
+    !(← Managed.Intake.Lease.confirmed tx c {first with holder := b} b))
+    "failed to match the exact lost receipt"
+  reject (Managed.Intake.Lease.transfer tx c first a) "changed delayed transfer succeeded"
+  reject (directory.update id role 1 .withdraw) "prior owner withdrew the unchanged directory"
+  reject (original.publish 19 3 (some worker)) "prior owner changed intake"
+  let next := first.next b
+  let owner ← Managed.Intake.Lease.acquire tx c next
+  demand owner.ledger true (some worker) 1
+  check ((← owner.read 19) == ⟨3, none⟩) "transfer kept intake enabled"
+  reject (owner.ledger.reopen 19 foreign) "rebound an unclaimed held grant"
+  let .grant (.recorded (.granted 0)) ← old.grant key 1 request
+    | throw (IO.userError "term change prevented historical replay")
+  let binding : Binding := ⟨key, d⟩
+  let occurrence := scope.identity binding
+  check ((← raw.claimAt (route c) worker key d occurrence) == .acquired) "preclaim charge lost"
+  check (← owner.publish 19 3 (some worker)) "successor admission refused"
+  let (during, _) ← Managed.Intake.Lease.attach tx c next
+  let entered ← IO.Promise.new (α := Unit)
+  let finish ← IO.Promise.new (α := Unit)
+  let action ← IO.asTask (prio := .dedicated) <| scope.run binding do
+    entered.resolve ()
+    IO.wait finish.result!
+  let latest ← try
+    IO.wait entered.result!
+    -- Transfer first. A delayed grant must fail after the pool lock wakes.
+    pause.set true
+    let moving ← IO.asTask (prio := .dedicated)
+      (Managed.Intake.Lease.transfer (pauseWriter tx pause) c next a)
+    waitWriter tx "warm_lease"
+    reject (during.grant second 1 request) "waiting grant ignored handoff"
+    let fresh ← IO.ofExcept (← IO.wait moving)
+    pause.set false
+    check (fresh == next.next a && !(← Managed.Intake.Lease.confirmed tx c first b))
+      "superseded handoff still current"
+    reject (Managed.Intake.Lease.acquire tx c first) "old candidate regained authority"
+    let active ← Managed.Intake.Lease.acquire tx c fresh
+    check ((← active.read 19) == ⟨5, none⟩) "live handoff left intake open"
+    demand active.ledger true (some worker) 1
+    let routes ← Hydra.Controller.ExecutorDirectory.Postgres.openWith active.ordered id
+    let snapshot ← routes.read
+    check (snapshot.revision role == 1 && (snapshot.lookup role).any (·.worker == worker))
+      "lost serving route"
+    check ((← raw.readLaunchableAt (route c) worker key d occurrence).isSome &&
+      (← raw.claimAt (route c) worker key d occurrence) == .alreadyClaimed &&
+      (← raw.store.held) == #[(key, 0)] && (← raw.store.lookupGrantReceipt second 1 request).isNone)
+      "lost the consumed permission or granted new work"
+    check (← active.publish 19 5 (some worker)) "same-worker reactivation refused"
+    reject (old.grant second 1 request) "A to B to A revived an old grant comparison"
+    transactionGuard (raw.store.release key 0)
+    check ((← scope.retire binding).isNone && !(← active.ledger.closeIdle 19 1))
+      "retired while the action was live"
+    pure fresh
+  finally
+    finish.resolve ()
+  let some () ← IO.ofExcept (← IO.wait action) | throw (IO.userError "missing local join")
+  let some quiet ← scope.retire binding | throw (IO.userError "missing exact join")
+  check ((← raw.journal.retire key d) == .claimed && (← journal.recordQuiet key d quiet) &&
+    (← raw.store.release key 0) && !(← raw.store.release key 0)) "lost or duplicated settlement"
+  let (fresh, _) ← Managed.Intake.Lease.attach tx c latest
+  let .grant (.recorded (.granted 0)) ← fresh.grant second 1 request
+    | throw (IO.userError "current term failed to grant")
+  check ((← raw.journal.retire second d) == .unused && (← raw.store.release second 0))
+    "unused grant stayed charged"
 
 def managedSeed (tx generic : Transaction) (file : System.FilePath) : IO Unit := do
   let base := config ""
@@ -740,6 +860,7 @@ def managedSupervisor (tx : Transaction) (directory : System.FilePath) : IO Unit
 end WarmTest
 
 def main : List String → IO Unit
+  | ["managed-lease", psql, dir] => WarmTest.managedLease (transactionOn {cmd := psql}) dir
   | ["managed-intake", psql] => WarmTest.managedIntake (transactionOn {cmd := psql})
   | ["managed-seed", psql, path, peer] => WarmTest.managedSeed (transactionOn {cmd := psql})
       (transactionOn {cmd := psql, args := #["-d", peer]}) path

@@ -563,6 +563,9 @@ pkgs.runCommand "hydra-lean-laws" { passthru = { inherit tests; }; } ''
     PGDATABASE=warm_managed check_lean --run ${./WarmLedgerPostgres.lean} managed-seed "$pg_bin/psql" "$TMPDIR/managed-history" warm_generic
     "$pg_bin/createdb" warm_intake
     PGDATABASE=warm_intake check_lean --run ${./WarmLedgerPostgres.lean} managed-intake "$pg_bin/psql"
+    "$pg_bin/createdb" warm_lease
+    PGDATABASE=warm_lease check_lean --run ${./WarmLedgerPostgres.lean} managed-lease \
+      "$pg_bin/psql" "$TMPDIR/warm-lease"
     "$pg_bin/createdb" warm_supervisor
     PGDATABASE=warm_supervisor check_lean --run ${./WarmLedgerPostgres.lean} managed-supervisor \
       "$pg_bin/psql" "$TMPDIR/warm-supervisor"
