@@ -1494,7 +1494,7 @@ Consider a direct native run with retained publication, no named schedule and no
 
 The retaining registry holds its lock through the binding checks and the recursive queries surrounding verification. Interpret the last query and the verified paths together at one physical receiver under the configured trust policy. The receiver can use the union of the closures of the selected artifacts. More precisely, if reference declarations and address resolutions agree with the receipt on reachable objects, usability holds exactly when the receiver accepts this union. Shared dependencies count once.
 
-*Missing sibling.* In `NativeWorkerGateway.py --published`, the gateway reads two outputs of one job. Losing a dependency or an indirect root, crossing the dispatch evidence, or failing only the joint query withholds both paths. Worker successes remain visible. Restoring the dependency and the dispatch evidence allows a fresh positive observation.
+*Missing sibling.* The {ref "native-joint-history-check"}[packaged check] at `682e5c068` observed `dev` and `out` of one job together at one receiver. Losing a dependency or an indirect root, crossing the dispatch evidence, or failing only the joint query withholds both paths. Worker successes remain visible. Restoring the dependency and the dispatch evidence allows a fresh positive observation.
 
 The caller still has to authenticate the report and the assignment history. Independent worker calls do not establish one authorized realization of the whole family. Physical store continuity during verification, protection after the read, and equivalent checks for named or managed delivery remain separate obligations.
 :::
