@@ -439,6 +439,7 @@ in
       iets = ietsInventoryFor system;
       leanPrograms = leanProgramsFor system;
       inventory = true;
+      manifestInterpreter = (leanRuntimeFor system).interpreterFor [ "lean-tests/IetsContext.lean" ];
     }
   );
 
