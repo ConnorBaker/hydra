@@ -29,26 +29,39 @@ public abbrev Source := String × String × String
 /-- The expected registry and the receiver cut are supplied separately
 from the observations to be checked. Larger ranks are preferred. -/
 public structure Manifest where
+  /-- Selected job paths paired with their required output names. -/
   selection : List (Path × String)
+  /-- Candidate attempts with their expected sources and preference ranks. -/
   candidates : List (Attempt × Source × Nat)
+  /-- Registry scope required for both receipt batches. -/
   registry : String
+  /-- Expected receiver identity and acceptance epoch. -/
   destination : String × Nat
 
 /-- The ordinal belongs to the original journal, independently of scan order. -/
 public structure Job where
+  /-- Position of this report in the original journal. -/
   ordinal : Nat
+  /-- Derivation named by the report. -/
   derivation : String
+  /-- Output name within the derivation. -/
   output : String
+  /-- Artifact expected for that output. -/
   artifact : String
   deriving DecidableEq
 
 /-- A completed scan must agree with the retained result. This profile
 treats every diagnostic in the selected inventory as fatal. -/
 public structure Scan where
+  /-- Attempt identified by the scan. -/
   attempt : Attempt
+  /-- Inputs and provenance observed during evaluation. -/
   source : Source
+  /-- Job reports or diagnostics indexed by segmented path. -/
   reports : List (Path × Except Unit Job)
+  /-- Paths covered by the scan. -/
   coverage : List Path
+  /-- Whether the scan completed successfully. -/
   succeeded : Bool
   deriving DecidableEq
 
@@ -58,34 +71,51 @@ public abbrev Binding := Nat × Evidence × Completion.Key
 
 /-- The provider's immutable generation assignment under one scope. -/
 public structure Registry where
+  /-- Identity of the registry that allocated the keys. -/
   scope : String
+  /-- Exclusive upper bound on allocated request numbers. -/
   next : Nat
+  /-- Original registrations paired with their immutable bindings. -/
   rows : List (Origin × Binding)
 
 /-- A successful direct realization cites a report and its allocated key.
 The realized artifact still has to match the named output in that report. -/
 public structure Receipt where
+  /-- Completion key allocated by the registry. -/
   key : Completion.Key
+  /-- Report cited by the successful realization. -/
   job : Job
+  /-- Artifact returned by the realization. -/
   artifact : String
 
+/-- Successful receipts collected under a single registry scope. -/
 public structure Batch where
+  /-- Registry scope claimed by the batch. -/
   scope : String
+  /-- Successful realizations available for selection. -/
   successes : List Receipt
 
 /-- Each row gives one accepted artifact and its complete direct references.
 Addresses in this profile are immutable artifact identifiers. -/
 public structure Destination where
+  /-- Receiver identity and epoch of this observation. -/
   cut : String × Nat
+  /-- Accepted artifacts paired with their direct references. -/
   objects : List (String × List String)
 
 /-- The scan, history and registry are separate observations. -/
 public structure Observations where
+  /-- Scan supplied for each candidate attempt. -/
   scan : Attempt → Scan
+  /-- Retained scan for each attempt, when available. -/
   history : Attempt → Option Scan
+  /-- Registration snapshot used to check receipt keys. -/
   registry : Registry
+  /-- First batch searched for matching receipts. -/
   left : Batch
+  /-- Second batch searched for matching receipts. -/
   right : Batch
+  /-- Shared receiver observation for all selected artifacts. -/
   destination : Destination
 
 private def input (s : Source) : InputObservation String String String := ⟨s.1, s.2.1, s.2.2⟩
