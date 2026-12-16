@@ -192,6 +192,52 @@ for scenario in ("deadline", "blocked freeze", "stale", "aged during recheck", "
     test(scenario)
 
 
+def restore_after_replacement(case):
+    # Keep the old object open while its name points at a different one.
+    # Model 130 prompt failures, then success or a provider losing the pin.
+    with TemporaryDirectory() as temp, ExitStack() as resources:
+        path = Path(temp) / "control"
+        original = Path(temp) / "old"
+        path.write_bytes(b"1")
+        fd = resources.enter_context(path.open("r+b", buffering=0)).fileno()
+        path.rename(original)
+        path.write_bytes(b"1")
+        replacement = resources.enter_context(path.open("r+b", buffering=0))
+        write = os.pwrite
+        attempts = []
+
+        def restore(handle, value, offset):
+            assert (handle, value, offset) == (fd, b"0", 0)
+            attempts.append(os.fstat(handle).st_ino)
+            if len(attempts) <= 130:
+                raise OSError(errno.EIO, "temporary failure")
+            if case == "false disappearance":
+                raise OSError(errno.ENODEV, "untrustworthy provider")
+            return write(handle, value, offset)
+
+        def retry(delay):
+            assert delay == 0.02 and len(attempts) <= 130
+            assert original.read_bytes() == path.read_bytes() == b"1"
+            if case == "reused number" and len(attempts) == 130:
+                # Deliberately break open-file identity without changing fd.
+                os.dup2(replacement.fileno(), fd)
+
+        with patch("os.pwrite", side_effect=restore), patch("time.sleep", side_effect=retry) as sleep:
+            result = adapter["restore"](fd)
+        assert sleep.call_count == 130 and sleep.call_count * 0.02 > adapter["LEASE"]
+        assert attempts[:130] == [original.stat().st_ino] * 130
+        assert attempts[130:] == [(path if case == "reused number" else original).stat().st_ino]
+        assert (result, original.read_bytes(), path.read_bytes()) == {
+            "pinned": ("cleared", b"0", b"1"),
+            "false disappearance": ("gone", b"1", b"1"),
+            "reused number": ("cleared", b"1", b"0"),
+        }[case]
+
+
+for scenario in ("pinned", "false disappearance", "reused number"):
+    restore_after_replacement(scenario)
+
+
 def standby_frames():
     # An abandoned passive service cannot acquire the lease, spend a
     # registration or touch the freezer. Treat partial frames as cancellation.
