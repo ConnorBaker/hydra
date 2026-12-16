@@ -1997,6 +1997,7 @@ def managed (target source ledger : Postgres.Transaction) (seed : Bool)
       return (⟨encoded, token.toUTF8, run⟩ : Scheduled.Trigger)
     let first ← register "first"
     let next ← register "next"
+    let fast ← register "fast"
     let .conflict ← service.register scope "first" true | throw (IO.userError "changed force replayed")
     unless first.run.attempt != next.run.attempt do throw (IO.userError "duplicate invocation")
     let queries : ScheduledObservation.Reader :=
@@ -2047,7 +2048,7 @@ def managed (target source ledger : Postgres.Transaction) (seed : Bool)
       let wrong ← Scheduled.registry {link.evaluator with source := switched}
       rejectPage (wrong.ensure encoded.toUTF8 "wrong".toUTF8 first.run.request first.run.binding)
       check (← attempted.get) "registry switch did not reach Ensure"
-      for trigger in [first, next] do
+      for trigger in [first, next, fast] do
         let call ← Scheduled.enroll link trigger endpoint
         check (call.key == ⟨trigger.run.attempt.invocation, trigger.run.attempt.number⟩ &&
           call.operation == placement.operation && (← observe trigger).isNone)
@@ -2057,6 +2058,8 @@ def managed (target source ledger : Postgres.Transaction) (seed : Bool)
       visit false
     let some g ← observe first | throw (IO.userError "missing first scheduled grant")
     let some fresh ← observe next | throw (IO.userError "missing next scheduled grant")
+    let some late ← observe fast | throw (IO.userError "missing fast evaluator grant")
+    let fastWork ← IO.ofExcept late.work
     let work ← IO.ofExcept g.work
     let otherWork ← IO.ofExcept fresh.work
     check (work.attempt == first.run.attempt && otherWork.attempt == next.run.attempt &&
@@ -2107,6 +2110,7 @@ def managed (target source ledger : Postgres.Transaction) (seed : Bool)
       finally IO.FS.writeFile (directory / "release.nix") "ready"
       discard <| poll work true
       discard <| poll otherWork true
+      discard <| poll fastWork true
     else
       let .conflict ← PostgresRealizationRegistration.ensureUsing target other
         | throw (IO.userError "crossed history replaced original child")
@@ -2115,6 +2119,37 @@ def managed (target source ledger : Postgres.Transaction) (seed : Bool)
       check (decide (saved.1 = original) && saved.2.key == child) "changed warm child after restart"
       visit true
       check (← store.authority.held).isEmpty "producer remained held"
+      let complete ← poll fastWork true
+      let expected ← IO.ofExcept (classify link render late complete)
+      let bindings := PostgresRealizationRegistration.byAttemptUsing (read target dest) fastWork.attempt
+      check ((← bindings).isEmpty && complete.terminal == some ⟨1, .completed⟩)
+        "fast evaluator did not leave a fresh complete singleton"
+      let gate := fun marker => needsAppend link late expected {complete with terminal := some marker}
+      rejectPage (gate ⟨2, .completed⟩)
+      rejectPage (gate ⟨1, .commandFailed 1 "failed"⟩)
+      rejectPage (deliver {link with rule.output := "changed"} render late endpoint)
+      rejectPage (deliver link render {late with assignment := 1} endpoint)
+      check ((← bindings).isEmpty && (← needsAppend link late expected complete))
+        "rejected first pages changed the fresh checkpoint or destination"
+      let transferred ← Scheduled.deliver link render fast endpoint
+      check (decide (transferred.1 = expected) && transferred.2.key != child &&
+        decide ((← recoverChild link late transferred.2.key) = transferred))
+        "fresh sealed transfer did not retain the original child"
+      historical fast late.call transferred
+      rejectPage (gate ⟨2, .completed⟩)
+      -- An empty destination read after checkpoint progress cannot grant
+      -- fresh admission, even for this complete singleton.
+      let hidden ← IO.mkRef false
+      let suppress : Postgres.Transaction := fun sql ro => do
+        let reply ← target sql ro
+        if sql.contains "FROM hydra_realization_registration.bindings" && sql.contains "WHERE invocation =" then
+          hidden.set true
+          return ""
+        return reply
+      rejectPage (needsAppend {link with destination.source := suppress} late expected complete)
+      check (← hidden.get) "checkpoint refusal missed the destination read"
+      check (decide ((← Scheduled.deliver link render fast endpoint) = transferred) &&
+        (← bindings).size == 1) "sealed replay changed or duplicated the child"
       let some replayed ← observe first | throw (IO.userError "released producer lost its grant")
       let again ← recoverChild link replayed child
       check (decide (again = saved)) "changed managed enrollment after producer release"
@@ -2126,6 +2161,7 @@ def managed (target source ledger : Postgres.Transaction) (seed : Bool)
       rejectPage (recoverChild {link with route.history := fleet.scope} g child)
     check ((← PostgresRealizationRegistration.byAttemptUsing (read source c) work.attempt).isEmpty &&
       (← PostgresRealizationRegistration.byAttemptUsing (read source c) otherWork.attempt).isEmpty &&
+      (← PostgresRealizationRegistration.byAttemptUsing (read source c) fastWork.attempt).isEmpty &&
       (← pool.store.held).isEmpty) "transfer registered an ordinary child or charged a worker"
 
 end Delivery
