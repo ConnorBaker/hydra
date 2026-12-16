@@ -967,6 +967,24 @@ The fixture compares the derivation, named output, grant, execution receipt and 
 
 After settlement and controller shutdown, deliberately corrupt the generation and then the assignment inside the success reference, one field per trial. Change both persisted copies together. Leave the actual grant, receiving reference, live root and output unchanged. The historical gateway JSON and Perl page must still report recorded success but withhold the worker and output path. Restore the original bytes after each trial and require the verified publication to reappear before testing root loss. This tests {bpref "native-historical-reuse-policy"}[reference attribution] under controlled corruption. It assumes the grant authority itself stays intact.
 
+## Recover managed publication after writer replacement
+%%%
+tag := "check-native-publication-handoff"
+%%%
+
+Run `nix build -L --no-link .#checks.x86_64-linux.paired-native-publication-handoff`. This variant of the {ref "check-native-publication-providers"}[paired planned publication check] keeps the same Perl process and browser through controller and writer replacement. Each guest has one ledger writer. The evaluator’s SQLite journal, managed execution directory, source store and receiving store remain available.
+
+*Cut after the decision.* Hold the evaluator open. After the worker commits, lose its reply and stop the controller, gateway, planner and worker. Require no publication yet. Read the original registration and intent, both charged grants, grant proposal, committed success reference and execution evidence before closing the old writer.
+
+* SQLite. With all clients stopped, use SQLite backup to include the committed WAL. Retire the original files and sidecars. Reopen the replacement at the configured path and check the retired bytes throughout recovery.
+* PostgreSQL. Use a private primary and streaming standby. Wait for replay through the flushed WAL position. Stop the primary in immediate mode and check that the old endpoint fails. Check replay again before promotion. Redirect the original service name and keep the primary down.
+
+*Recover the outstanding work.* Check the original rows and physical evidence on the successor before restarting the gateway and controller. With the planner and worker still stopped, require publication of the committed receipt. Query the receiver’s registered closure and indirect root and verify its contents independently. Replay the original form and follow its historical link. Check the exact gateway response read by Perl and the rendered path. Restart the worker for retirement and let the evaluator seal. Run the crossed reference and root removal controls, then restore the original link and recheck the publication.
+
+*Accept fresh work.* Change the source and profile for the same jobset. Submit a new browser token through the original Perl address. The successor may skip invocation numbers. Check its actual invocation, distinct evaluator operation, planner selection, grant, physical launch, native receipt and independent receiving root. The fresh derivation and output must differ from the first. Replay both forms. Require the new invocation to remain latest and verify both historical links against the separate receiving closures. Compare the selected outputs, worker grants, native receipts and receiving closures across providers.
+
+This test exercises a controlled transfer on each isolated guest. It assumes exclusive access and retention of the selected history. The {bpref "terminal-read-handoff"}[protected read] requires a writer exclusion mechanism in a deployment with concurrent clients. Automatic fencing and route promotion remain separate obligations. The {ref "check-notification-handoff"}[ordinary gateway comparison] covers the subscriber journals independently.
+
 ## Check eligibility before submission
 
 :::table +header

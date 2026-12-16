@@ -652,6 +652,17 @@ in
     }
   );
 
+  paired-native-publication-handoff = forEachSystem (
+    system:
+    import ./paired-native-publication.nix {
+      inherit system nixpkgs;
+      handoff = true;
+      webServer = webServerFor system;
+      iets = ietsFor system;
+      leanPrograms = leanProgramsFor system;
+    }
+  );
+
   evaluation-shards = forEachSystem (
     system:
     import ./evaluation-shards.nix {
