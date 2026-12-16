@@ -3,6 +3,7 @@
 import sys
 import time
 from pathlib import Path
+from urllib.error import URLError
 
 
 def signal(name, value):
@@ -16,11 +17,30 @@ def wait(name):
         time.sleep(0.1)
 
 
-def render(name):
-    return Form(sys.argv[1], "demo", name, lambda page, _: page())
+def initial_page(page, label):
+    # Only the initial HTML GET can be repeated. HTTP status, redirect,
+    # decoding and form validation failures must reach the driver.
+    try:
+        return page()
+    except (TimeoutError, URLError) as error:
+        if isinstance(error, URLError) and not isinstance(error.reason, TimeoutError):
+            raise
+        print(f"Timeout fetching {label}, retrying the GET once", flush=True)
+        return page()
 
 
-original = render("original")
+def render(name, until=lambda page, _: page()):
+    return Form(sys.argv[1], "demo", name, until)
+
+
+if sys.argv[2:] == ["--preflight"]:
+    original = render("original", initial_page)
+    signal("rendered", original.trigger)
+    wait("submit-original")
+elif len(sys.argv) == 2:
+    original = render("original")
+else:
+    raise ValueError("expected an origin and optional --preflight")
 with socket.create_connection(original.endpoint, timeout=12) as channel:
     channel.sendall(original.request)
     signal("submitted", original.trigger)

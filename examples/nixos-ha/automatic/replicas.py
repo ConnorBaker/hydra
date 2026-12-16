@@ -107,13 +107,15 @@ def signal(event):
     evaluator.succeed(f"touch /run/{event}")
 
 
-def response(event):
+def response(event, limit=timeout):
     try:
-        evaluator.wait_until_succeeds(f"test -s /run/{event}", timeout=timeout)
+        # The final response can outlive the process that renamed it.
+        evaluator.wait_until_succeeds(
+            f"test -s /run/{event} || ! systemctl is-active --quiet forms", timeout=limit)
+        return json.loads(evaluator.succeed(f"cat /run/{event}"))
     except Exception:
         print(evaluator.succeed("journalctl -u forms --no-pager"))
         raise
-    return json.loads(evaluator.succeed(f"cat /run/{event}"))
 
 
 def receipt(name, trigger, conflict=False):
@@ -169,7 +171,29 @@ def active(node, *units):
     return ids
 
 
-stack = ("keepalived", "haproxy", "hydra-browser", "listener", "hydra-reconciler")
+frontend = ("keepalived", "haproxy", "hydra-browser", "listener")
+stack = (*frontend, "hydra-reconciler")
+
+
+def ready_to_submit():
+    # A reboot or early promotion invalidates this run. Never let a probe
+    # boot a missing machine or rediscover a different original primary.
+    for node in (*dbs.values(), *apps, worker, evaluator):
+        assert node.is_up() and node.process is not None and node.process.poll() is None
+    databases = []
+    for name, node in dbs.items():
+        databases.append((active(node, "etcd", "patroni"), query(name,
+            "SELECT system_identifier, pg_postmaster_start_time(), pg_is_in_recovery() FROM pg_control_system()")))
+    assert one(dbs, "primary") == leader and one(dbs, "sync") == synced
+    assert query(leader, f"SELECT {sync_sql} AND (SELECT count(*){streaming}) = 2") == "t"
+    lease = None
+    if writer_loss:
+        cluster, record = leader_key(leader)
+        lease = (cluster, record["lease"], record["create_revision"])
+    first.succeed(owns)
+    second.fail(owns)
+    return (databases, lease, active(first, *frontend), active(second, *frontend),
+            active(evaluator, "evaluator", "nix-serve"), active(worker, "worker", "haproxy"))
 
 
 def surviving():
@@ -205,9 +229,17 @@ def held():
 redirect = "journalctl -u haproxy -o cat | grep -F 'status=303 method=POST path=/jobset/demo/original'"
 
 
+with subtest("Render the original form and verify both application hosts and the original database roles"):
+    baseline = ready_to_submit()
+    evaluator.succeed(f"systemd-run --unit=forms {tools['client']} {browser} --preflight")
+    rendered = response("rendered", timedelta(seconds=35))
+    assert ready_to_submit() == baseline, "original cohort changed while rendering the form"
+
+
 with subtest("Lose the committed redirect and let the answering host drive the first claim"):
-    evaluator.succeed(f"systemd-run --unit=forms {tools['client']} {browser}")
+    signal("submit-original")
     token = response("submitted")
+    assert token == rendered
     first.wait_until_succeeds(redirect, timeout=timeout)
     second.fail(redirect)
     registered = json.loads(query(leader, rows))
