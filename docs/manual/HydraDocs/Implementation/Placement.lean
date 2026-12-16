@@ -1414,6 +1414,20 @@ Changing profiles can redirect identical descriptors. Eligibility can use indepe
 
 The {ref "worker-locality-checks"}[private-store comparison] remeasures winning grants before dispatch and after an interrupted staging attempt. It compares missing NAR bytes with verified input registrations and counts completed HTTP archive bodies for each destination, including replay. Losing a copied derivation can increase that count without changing the final inventory. The direct workers use fixed private stores. Managed preflight can fetch bodies even for registered inputs.
 
-:::theorem "worker-locality-correspondence" (parent := "worker-locality-implementation") (uses := "worker-locality-grouped-cost, worker-locality-roster-execution, worker-locality-accounting, worker-footprint-staging, named-realization-eligibility-correspondence, nix-store-refinement") (tags := "open-obligation")
+:::theorem "worker-footprint-registration-balance" (parent := "worker-locality-implementation") (uses := "worker-footprint-staging, worker-footprint-missing-paths") (lean := "Hydra.Controller.Planning.WorkerLocality.registered, Hydra.Controller.Planning.WorkerLocality.registration_balance, Hydra.Controller.Planning.WorkerLocality.Target.Inventory, Hydra.Controller.Planning.WorkerLocality.Target.Measured.staged_inventory")
+For the same assigned direct Start, supply two successful footprint observations of the selected offer. Recover both queries and the staging sequence through the instance claim and handoff. The source check omits contents. The receiver checks contents after the copy request, including registrations already present.
+
+Suppose both measured source tables match the verified receiving closure. Count logical NAR bytes once per path in that closure. The second estimate equals the total for paths absent from the second inventory and present in the verified table. The first estimate plus the size of paths lost between inventories equals the second estimate plus the size of paths gained.
+
+To interpret the readings as planning and pre-copy inventories, supply their order, faithful observations of the same backing stores and stable registrations from the second reading to the copy. Attributing all additions to this copy requires excluding concurrent imports. The measurements remain optional. They establish neither compressed traffic nor continued availability.
+:::
+
+:::proof "worker-footprint-registration-balance"
+Compare each address in the common table. Each missing address contributes its size. Warming removes that contribution and eviction restores it. Sum over the table and use the actual receiver verification for the final observation.
+
+In `DerivationReplica.lean`, a worker with the complete closure stages successfully even with the cache archives offline. Keep the selector fixed and replace the backing directory with an inaccessible store. The estimate becomes unavailable. Substitute a store with the same registrations but a changed payload of the same length. The estimate returns zero, yet staging fails. Restoring the original backing restores successful staging.
+:::
+
+:::theorem "worker-locality-correspondence" (parent := "worker-locality-implementation") (uses := "worker-locality-grouped-cost, worker-locality-roster-execution, worker-locality-accounting, worker-footprint-staging, worker-footprint-registration-balance, named-realization-eligibility-correspondence, nix-store-refinement") (tags := "open-obligation")
 *Open obligation.* Establish a common observation for independently changing stores. Bind observations to actual stores and consistent derivations across origins. Restores can preserve obsolete labels. Establish distinct stores per claimant, faithful counts and stable metadata and registrations, accounting for changes through admission and launch. Measure verification, compression, shared imports, retries and substitutions on winning grants. The {ref "warm-transfer-checks"}[paired test] counts completed response bodies. Metadata can outweigh archive savings. Neither count measures total traffic.
 :::

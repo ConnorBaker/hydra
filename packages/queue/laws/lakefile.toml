@@ -125,6 +125,10 @@ name = "hydra-lib-sql-sqlite"
 path = "../../sql/implementations/sqlite"
 
 [[require]]
+name = "hydra-lib-store-laws"
+path = "../../store/laws"
+
+[[require]]
 name = "hydra-lib-transport"
 path = "../../protocol/implementations/grpc"
 
