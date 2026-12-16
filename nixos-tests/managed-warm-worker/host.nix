@@ -6,6 +6,7 @@
   port ? 50070,
   unit ? "hydra-managed-warm-stock",
   remoteProfile ? null,
+  releaseTimeout ? 85,
 }:
 
 let
@@ -49,7 +50,7 @@ let
         set -eu
         "$coreutils/bin/mkfifo" "$PWD/release"
         exec 4<> "$PWD/release"
-        IFS= read -r -t 85 release <&4
+        IFS= read -r -t ${toString releaseTimeout} release <&4
         test "$release" = release
         printf '%s' ${lib.escapeShellArg contents} > "$out"
       ''} ];

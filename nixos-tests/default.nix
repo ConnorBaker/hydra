@@ -290,6 +290,15 @@ in
     detachedWorker = realizationWorkerFor "x86_64-linux";
   };
 
+  kubernetes-managed-warm-host-writer-loss.x86_64-linux = import ./kubernetes-managed-warm-host.nix {
+    inherit nixpkgs;
+    writerLoss = true;
+    system = "x86_64-linux";
+    leanRuntime = leanRuntimeFor "x86_64-linux";
+    managedWorker = managedWarmWorkerPostgresFor "x86_64-linux";
+    detachedWorker = realizationWorkerFor "x86_64-linux";
+  };
+
   kubernetes-managed-builders = forEachSystem (
     system:
     import ./kubernetes-managed-builders.nix {

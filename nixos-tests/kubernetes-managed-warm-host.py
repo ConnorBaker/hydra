@@ -4,7 +4,6 @@ import json
 import re
 import shlex
 
-start_kubernetes()
 timeout = timedelta(seconds=75)
 short = timedelta(seconds=10)
 endpoint = settings["endpoint"]
@@ -20,7 +19,7 @@ def write(guest, path, data):
 
 def topology():
     def get(kind):
-        return json.loads(kube2.succeed("k3s kubectl -n hydra get " + kind + " -o json", timeout=short))
+        return json.loads(control.succeed("k3s kubectl -n hydra get " + kind + " -o json", timeout=short))
 
     service = get("service/" + name)
     (listener,) = service["spec"]["ports"]
@@ -49,12 +48,12 @@ def verify_owner(actor):
 
 def probe(config, who, expected):
     path = "/run/check-builder.json"
-    write(kube2, path, {"history": config["wireHistory"], "scope": config["scope"],
+    write(peer, path, {"history": config["wireHistory"], "scope": config["scope"],
                         "host": address, "port": port, "claimant": who, "timeoutMs": 3000})
     check = shlex.join([settings["worker"], "--check-route", path])
     if expected:
-        kube2.wait_until_succeeds(check, timeout=timedelta(seconds=25))
-    status, text = kube2.execute(check, timeout=short)
+        peer.wait_until_succeeds(check, timeout=timedelta(seconds=25))
+    status, text = peer.execute(check, timeout=short)
     assert status == int(not expected) and json.loads(text) == {"claimant": who, "responded": expected}, text
 
 
@@ -86,10 +85,11 @@ def checkpoint(phase, original=None):
 
 
 with subtest("Route the stock client through a single Helm host Service"):
-    install_backend(kube2, timeout)
+    install_backend(control, timeout)
     initial = topology()
     address = initial[1]
-    kube1.wait_for_unit("postgresql-setup.service", timeout=timeout)
+    if lose_writer is None:
+        kube1.wait_for_unit("postgresql-setup.service", timeout=timeout)
     kube1.succeed("systemctl start " + settings["prepareUnit"], timeout=timeout)
     drv = kube1.succeed(shlex.join([settings["instantiate"], "--store", "local", settings["job"]])).strip()
     output = kube1.succeed(shlex.join([str(stock["nixStore"]), "--store", "local", "-q", "--outputs", drv])).strip()
@@ -102,6 +102,9 @@ with subtest("Route the stock client through a single Helm host Service"):
 try:
     with subtest("Check the serving instance before registration and closed-gate Start"):
         first = checkpoint("register")
+    if lose_writer is not None:
+        with subtest("Recover the exact consumed Start after losing the synchronous writer host"):
+            lose_writer(*first)
     with subtest("After admitted execution and settlement drain the original instance"):
         checkpoint("drain", first)
     with subtest("Register its successor at the same address and replay the original completion"):
