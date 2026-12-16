@@ -467,6 +467,7 @@ Run one at a time and allow room for images and the host in addition to guest me
 | [`kubernetes-warm-pool`](../../../nixos-tests/kubernetes-warm-pool.nix) | Grant-driven scaling, reuse and Pod replacement | 8 GiB |
 | [`kubernetes-warm-directory`](../../../nixos-tests/kubernetes-warm-directory.py) | Check PostgreSQL directory refresh and explicit re-enrollment after drain. Replace a busy Pod and verify that its claim stays charged while a peer completes fresh work. | 8 GiB |
 | [`kubernetes-warm-directory-stale-downscale`](../../../nixos-tests/kubernetes-warm-stale-downscale.py) | Delay a request to scale B to zero, replace the scaler and require a version conflict when the old request arrives during the next build. Check drain after settlement. | 8 GiB |
+| [`kubernetes-warm-directory-terminating-pod`](../../../nixos-tests/kubernetes-warm-terminating-pod.py) | Delete a busy Pod, check that the Ready successor refuses the original Start during termination and verify that the charge survives while a peer completes fresh work. | 8 GiB |
 | `kubernetes-warm-pressure` | CPU pressure prepares a standby before its grant | 8 GiB |
 | [`kubernetes-warm-jobset`](../../../nixos-tests/kubernetes-warm-jobset.py) | Two host evaluators instantiate the same derivation. Replace the standby before claim, then crash the scaler during its build. Check that the busy Pod survives idle grace and contracts after settlement. Submit a third jobset on the baseline worker. | 10 GiB |
 | [`kubernetes-warm-jobset-queue-reboot`](../../../nixos-tests/kubernetes-warm-queue-reboot.py) | Crash the sole queue host while A builds. Reboot with its disk intact, compare both SQLite histories, replay the held work and run the standby and fresh job checks. | 10 GiB |
@@ -492,6 +493,16 @@ admits the same Pod again. The driver delivers the delayed request during
 the next build and checks that the server rejects it. This tests a delayed
 request before acceptance. A deletion already accepted by Kubernetes
 can still take effect later.
+
+The terminating Pod variant tests an accepted deletion. At zero replicas
+the driver adds a kubelet pre-stop delay to B’s next rollout. During a
+build it deletes B’s Pod and waits for its successor to become the sole
+Ready Service endpoint. It checks both Pod identities, the old worker’s
+active reply and the host daemon’s sandboxed builder before and after
+scaler passes across the idle grace period. The replacement must refuse
+the original binding and Start. After the old Pod disappears, the test
+checks that the original launch remains charged while A completes fresh
+work. It leaves the builder’s final state unresolved.
 
 The queue reboot test instead stops the entire `kube2` VM. The driver
 waits for it to exit before restarting it on the same disk. It restores

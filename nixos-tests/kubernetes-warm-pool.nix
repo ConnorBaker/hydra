@@ -7,6 +7,7 @@
   pressure ? false,
   directory ? false,
   staleDownscale ? false,
+  terminatingPod ? false,
   writerLoss ? false,
   queueReboot ? false,
   queueRelocation ? false,
@@ -15,6 +16,7 @@
   locality ? transfer,
 }:
 
+assert !terminatingPod || (directory && !staleDownscale);
 assert !staleDownscale || directory;
 assert !directory || (!pressure && jobset == null);
 assert !pressure || jobset == null;
@@ -44,6 +46,8 @@ let
       "hydra-kubernetes-warm-jobset-writer-loss"
     else if browser then
       "hydra-kubernetes-warm-jobset"
+    else if terminatingPod then
+      "hydra-kubernetes-warm-directory-terminating-pod"
     else if staleDownscale then
       "hydra-kubernetes-warm-directory-stale-downscale"
     else if directory then
@@ -272,6 +276,7 @@ in
       cluster.nodes.kube1
       agent
     ];
+    kube3.nix.settings.use-cgroups = lib.mkIf terminatingPod false;
     kube3.imports = [
       cluster.nodes.kube3
       agent
@@ -477,6 +482,12 @@ in
             builtins.readFile ./kubernetes-warm-stale-downscale.py
           else
             "DelayedDownscale = None\n"
+        )
+        + lib.optionalString directory (
+          if terminatingPod then
+            builtins.readFile ./kubernetes-warm-terminating-pod.py
+          else
+            "terminating = None\n"
         )
         + builtins.readFile (
           if pressure then
