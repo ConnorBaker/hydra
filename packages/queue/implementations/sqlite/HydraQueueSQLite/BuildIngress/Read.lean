@@ -56,7 +56,7 @@ private def evidence (limits : Array Limit) (target : Target) : Except String By
     (NamedPlacement.encodeOffer limits b.storeDir target.originStore b.outputName job)
   return (Json.mkObj [("directBuild", toJson target), ("placements", toJson offers)]).compress.toUTF8
 
-private def readTarget (limits : Array Limit) (json : Json) : Except String (Build × ByteArray) := do
+private def prepareTarget (limits : Array Limit) (json : Json) : Except String (Build × ByteArray) := do
   let target : Target ← fromJson? json
   let fields ← (← json.getObjVal? "build").getObj?
   unless (← json.getObj?).size == 3 &&
@@ -68,6 +68,19 @@ private def readTarget (limits : Array Limit) (json : Json) : Except String (Bui
     for d in ← p.getObjValAs? (Array Json) "demand" do
       unless (← d.getObj?).size == 2 do throw "unexpected demand fields"
   return (target.build, ← evidence limits target)
+
+-- Check the exact bytes that a later indexed read will decode. This runs
+-- when loading approvals and leaves the format of retained rows unchanged.
+private def frozenBuild? (bytes : ByteArray) : Option Build := do
+  let text ← String.fromUTF8? bytes
+  let json ← (Json.parse text).toOption
+  let target ← (json.getObjValAs? Target "directBuild").toOption
+  return target.build
+
+private def readTarget (limits : Array Limit) (json : Json) : Except String (Build × ByteArray) := do
+  let pair ← prepareTarget limits json
+  if frozenBuild? pair.2 = some pair.1 then return pair
+  throw "direct build approval failed to round trip"
 
 private structure Source where
   registrations : System.FilePath

@@ -9,6 +9,7 @@ import HydraRegistryLaws.RealizationInventory
 import HydraTransport.Grpc.Reply
 import HydraQueueSQLite.BuildIngress
 import HydraQueueLaws.BuildIngress.Binding
+import HydraQueueLaws.BuildIngress.Correlation
 import HydraQueueLaws.BuildIngress.Grant
 import HydraQueueLaws.BuildIngress.Grpc
 import HydraQueueLaws.BuildIngress.SQLite
@@ -551,6 +552,71 @@ theorem Delivered.success {saved : Submission} {expected : Option Key} {early : 
   have charge := (DecisionPage.exact page pageRows).2.1 g rfl
   exact ⟨same, rfl, approval, charge, mid, entry, offer, checked, op,
     checked.successful op assignment terminal (pageRows.reflects _ _ _)
+      (GrantCut.reachable history projection)⟩
+
+/-- Two intact native callbacks, possibly on different listeners and with
+different approvals. The registration history connects the two transactions.
+The decision page is read at one cut of a reachable worker history. Neither
+the returned build nor the returned key is assumed to match the receipt. -/
+theorem Received.success_after_submit {saved : Submission} {expected : Option Key}
+    {found : Key} {reported : Build} {g : Grant} {next : Lean.Json} {other : Service}
+    {first second : Client} {bound : Nat} {ask data page token nonce : ByteArray}
+    {s c d e x y z : World} {later : World → Snapshot}
+    {point : GrantCut} {worker : Hydra.Agent.ExecutionAuthority.CompletionHistory.Ledger}
+    (sent : Received first .submit input bound) (read : Received second .observe ask limit)
+    (opened : SQLite.openService config u = .ok (scope, service) v)
+    (request : decodeRequest submission input = .ok (saved.id, saved.build))
+    (framed : Framed data input s a) (delivered : sent.Tagged token scope service data s c)
+    (compressed : GzipFaithful bound c) (receipt : sent.outcome = .ok (.registered key))
+    (reopened : SQLite.openService next x = .ok (scope, other) y)
+    (asked : decodeRequest query ask = .ok (saved.id, expected))
+    (framedRead : Framed page ask d e) (deliveredRead : read.Tagged nonce scope other page d z)
+    (compressedRead : GzipFaithful limit z) (native : limit < 2^64)
+    (answer : read.outcome =
+      .ok (.registered found reported (.terminal .succeeded) (some g)))
+    (writes : Transactions config scope service saved.id cut)
+    (replacement : ∀ mid, Invoked scope service.submit saved.id saved.build (.registered key) a mid →
+      MayRegister allows config scope service saved.id a mid ∧
+      Protected allows (cut mid) ∧ (cut mid).Extends (later e))
+    (reads : Transactions next scope other saved.id later)
+    (history : Relation.ReflTransGen Hydra.Agent.ExecutionAuthority.CompletionHistory.Step .empty worker)
+    (projection : worker.authority = point.ledger)
+    (rows : ∀ mid, Invoked scope other.observe saved.id expected
+      (.registered found reported (.terminal .succeeded) (some g)) e mid →
+      PageRows next scope other saved.id found point mid) :
+    token = sent.challenge ∧ nonce = read.challenge ∧
+      found = key ∧ reported = saved.build ∧ point.held key g.operation = g.chargeHeld ∧
+      ∃ before after bytes entry offer,
+        RegistrationSource allows config scope service saved.id saved.build key bytes a before ∧
+        Approved allows saved.id bytes key ∧
+        recorded (cut before).model (directIntent saved.id bytes) key ∧
+        Compared next scope other saved.id saved.build key bytes entry g offer e after ∧
+        offer.operation = g.operation ∧ SuccessfulOffer point.ledger key g offer := by
+  obtain ⟨⟨id, work⟩, before, decoded, submitted⟩ :=
+    sent.tagged_submit framed delivered compressed receipt
+  cases request.symm.trans decoded
+  have issued := (answered_iff.mp submitted).2.2.2
+  obtain ⟨bytes, original⟩ := submit_origin opened issued
+  obtain ⟨_, committed⟩ := original.retained writes
+  obtain ⟨permit, protectedRows, linked⟩ := replacement before issued
+  obtain ⟨⟨who, want⟩, after, parsed, observed⟩ :=
+    read.tagged_observe reopened framedRead deliveredRead compressedRead native answer
+  cases asked.symm.trans parsed
+  have invoked := (answered_iff.mp observed).2.2.2
+  obtain ⟨frozen, entry, offer, looked, checked, op, assignment, terminal⟩ := grant_read reopened invoked
+  obtain ⟨_, extended, seen⟩ := looked.retained reads
+  have kept := (linked.trans extended).keeps committed
+  unfold recorded at kept seen
+  have same : bytes = frozen ∧ key = found := by simpa [directIntent] using kept.symm.trans seen
+  obtain ⟨rfl, rfl⟩ := same
+  cases original.same_build looked
+  have pageRows := rows after invoked
+  obtain ⟨_, _, decision, _, _⟩ := checked.claimant op
+  have charge := (DecisionPage.exact decision pageRows).2.1 g rfl
+  exact ⟨(sent.owner delivered).1, (read.owner deliveredRead).1, rfl, rfl, charge,
+    before, after, _, entry, offer, original.source permit,
+    protectedRows _ _ _ ((ReportMaterialization.Inventory.check_exact (cut before).checked _ _).mp committed),
+    committed, checked, op, checked.successful op assignment terminal (pageRows.reflects _ _ _)
       (GrantCut.reachable history projection)⟩
 
 end Hydra.Controller.BuildIngress.Native
