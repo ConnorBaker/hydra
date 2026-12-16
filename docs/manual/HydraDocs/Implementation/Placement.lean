@@ -31,7 +31,7 @@ import HydraPlanning.Planning.Measured
 import HydraForecast.PhaseTelemetry.Advice
 import HydraPlacementLaws.Planning.Measured.Trace
 import HydraPlacementLaws.Planning.RecordingFile.RetainedCpu
-import HydraPlacementLaws.Planning.RecordingFile.PairedCpu
+import HydraPlacementLaws.Planning.RecordingFile.SettledCpu
 import HydraPlacementLaws.Planning.RecordingFile.Trace
 import HydraPlanning.Planning.RecordingFile
 import HydraPlanning.Planning.Scope
@@ -1122,8 +1122,8 @@ Unfold observation on the two singleton matches. Recover the CPU increase from t
 In `lean-tests/HeldLoad.lean`, adding 667 milli-threads to A’s 334 exceeds its limit of 1000. A measured zero on B lets advice move the job from A to B. Removing B’s last counter, decreasing it from seven to six or changing the final incarnation removes the shared CPU comparison and keeps A. The first two cases still predict five bytes of charged memory for B. Replacement removes that prediction too.
 :::
 
-:::theorem "recording-forecast-correspondence" (parent := "forecast-implementation") (uses := "recorded-cpu-slots, recorded-cpu-bound, recorded-cpu-series, retained-cpu-bound, recording-first-slot, held-cpu-inputs, forecast-selection-coverage, managed-evaluation-phase-attachment, queue-recording-forecast, recording-input-reads, recording-planner-rates, recording-planner-readings, recording-paired-cpu, recording-selected-cpu, recording-observed-cpu") (tags := "open-obligation")
-*Open obligation.* Establish history availability, comparable events and scopes, concurrent baseline coverage and locality of demand. Model shared demand separately. Establish when the installation supplies the original inputs for {bpref "recording-selected-cpu"}[replay of every projected alternative], when those alternatives cover all required placements and when the grid aligns with the actual start. Establish the origin of the readings and rule out double counting between held and proposed work. Dropping incompatible slots or ending the grid early can omit the busiest phase. Physical limits require reservations and enforcement.
+:::theorem "recording-forecast-correspondence" (parent := "forecast-implementation") (uses := "recorded-cpu-slots, recorded-cpu-bound, recorded-cpu-series, retained-cpu-bound, recording-first-slot, held-cpu-inputs, forecast-selection-coverage, managed-evaluation-phase-attachment, queue-recording-forecast, recording-input-reads, recording-planner-rates, recording-planner-readings, recording-paired-cpu, recording-selected-cpu, recording-observed-cpu, recording-settled-cpu") (tags := "open-obligation")
+*Open obligation.* Establish history availability, comparable events and scopes, concurrent baseline coverage and locality of demand. Model shared demand separately. Establish when the installation supplies the original inputs for {bpref "recording-selected-cpu"}[replay of every projected alternative], when those alternatives cover all required placements and when the grid aligns with the actual start. Establish the origin of the readings and rule out double counting between held and proposed work. The {bpref "recording-settled-cpu"}[worker settlement check] requires independent evidence of the complete physical roster, truthful separation and elapsed clock calibration. Dropping incompatible slots or ending the grid early can omit the busiest phase. Physical limits require reservations and enforcement.
 :::
 
 ## Checking live readings and historical forecasts
@@ -1276,6 +1276,22 @@ This retrospective check requires a protected recording, an authentic assignment
 Recover the local CPU series from replay. Project the new recording with the observed event delay. Use the attained peak and its bound on each overlapping point, then locate the selected charge after the hard resource prefix and apply capacity validation.
 
 In `lean-tests/RecordingForecast.lean`, the reference planner and HiGHS both choose B with projected charges of 950 then zero milli-threads and held load of 50. The collector samples scripted counters from 70 to 165 CPU microseconds over 100 elapsed microseconds. That interval fits at the origin. Delaying either the event or the first reading by 100 microseconds places it in the idle slot and fails. A measured zero there passes. A third interval of 150 CPU microseconds beyond the grid, a missing or decreasing counter and a completion date before the origin all fail.
+:::
+
+:::theorem "recording-settled-cpu" (parent := "forecast-implementation") (uses := "recording-selected-cpu, recording-observed-cpu, usage-settlement, snapshot-placement-validation") (lean := "Hydra.Controller.Planning.RecordingFile.SettledCpu.Role, Hydra.Controller.Planning.RecordingFile.SettledCpu.Observation, Hydra.Controller.Planning.RecordingFile.SettledCpu.Observation.picks, Hydra.Controller.Planning.RecordingFile.SettledCpu.Observation.roster, Hydra.Controller.Planning.RecordingFile.SettledCpu.Observation.matchesRun, Hydra.Controller.Planning.RecordingFile.SettledCpu.Observation.used, Hydra.Controller.Planning.RecordingFile.SettledCpu.Observation.Aligned, Hydra.Controller.Planning.RecordingFile.SettledCpu.Observation.Fits, Hydra.Controller.Planning.RecordingFile.SettledCpu.Observation.check, Hydra.Controller.Planning.RecordingFile.SettledCpu.Observation.checked")
+For one worker with selected placements, replay every alternative under complete coverage and validate the supplied reply against the identical snapshot. Each local assignment must match its placement, work, event and meter. Each event occurs at the same supplied elapsed origin corresponding to the forecast origin. Check every slot on this grid, including idle slots.
+
+The actual roster contains one epoch for competing load, one for shared services and one for each local selection. Executions and epochs are distinct within the roster. No roster execution may occur in the supplied historical rows. All roles must use the same population domain. Each slot requires a successful {bpref "usage-settlement"}[settlement] with exactly these epochs, matching sources, exact elapsed boundaries and the same absolute CPU counter on both sides of every join.
+
+At one CPU resource after the hard dimensions, each placement’s measured increase fits its own price. Shared and competing work together fit the held load. Summing all owners’ settled CPU microseconds and multiplying by 1000 gives at most the resource limit in milli-threads times slot width in microseconds.
+:::
+
+:::proof "recording-settled-cpu"
+Use the epoch roster once in the settlement total. Split off competing and shared usage. Sum the placement bounds for the local selections. All remaining prices are nonnegative, so the validated capacity bound for the whole plan suffices.
+
+In `lean-tests/RecordingForecast.lean`, the reference planner and HiGHS move the job to B. In two 100 μs slots, independent scripted counters charge 3 μs to competitors and 2 μs to shared work in each slot. The selected execution uses 95 μs then zero. Its price is 950 then zero milli-threads. The first slot exhausts the limit of 1000. One extra microsecond in the second slot fails the placement check despite ample capacity. Omitting the shared meter or advancing every second-slot starting counter by one preserves independent settlement of that slot but breaks the joint check. An absent tail, missing readings, a shifted event or unknown separation also fail.
+
+This retrospective diagnostic checks a supplied validated reply. Validation alone permits dropping incumbent work and grants no capacity. The fixture retains the actual planner inputs and reply with fixed files. Deployment must preserve those inputs, establish the physical populations and calibration, cover the complete execution and account for work outside the worker. A common millisecond timestamp alone can hide 999 μs of delay when readings are truncated. Distinct epochs require truthful separation evidence. The diagnostic neither prevents a burst nor changes admission.
 :::
 
 # Comparing worker stores

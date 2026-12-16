@@ -6,7 +6,7 @@ import HydraForecast.PhaseTelemetry.Advice
 import HydraForecast.RecordingForecast.Coverage
 import HydraForecast.RecordingForecast.RetainedCpu
 import HydraMetering.ProfileCharge
-import HydraPlacementLaws.Planning.RecordingFile.PairedCpu
+import HydraPlacementLaws.Planning.RecordingFile.SettledCpu
 
 open Hydra.Scheduler Hydra.Scheduler.PhaseTelemetry
 open Hydra.Usage.PhaseRecording
@@ -148,14 +148,89 @@ private def rejectionCases (input : Json) : IO Unit := do
   -- Each worker supports a cell, but no common slot remains.
   reject "disjoint cells" (baseline #[seriesA, cpu "B" #[some 0, none, some 0, none, some 0]])
 
+open Hydra.Usage Hydra.UsageWindow Hydra.Controller.Planning.RecordingFile.SettledCpu in
+private def checkSettled (cfg : RecordingForecast.Config) (rows : Array Recording)
+    (now : Nat) (inc : Snapshot.Plan) (input : Snapshot) (plan : Snapshot.Plan)
+    (pick : Snapshot.Selection) (run : Planning.RecordingFile.Run) : IO Unit := do
+  let source (e : Nat) : PhaseSampler.Source := {
+    execution := if e == 2 then run.execution else ⟨"authority", "baseline", s!"role-{e}"⟩
+    incarnation := if e == 2 then run.build else s!"build-{e}"
+    worker := run.worker, workKey := "jobs", kind := .evaluation
+    scope := if e == 2 then run.scope else { run.scope with identity := s!"group-{e}" }
+    clock := .elapsed, read := pure none }
+  let batch (i shared tail shift : Nat) : CpuHistory.Settlement Nat Nat Nat Nat :=
+    let used := fun e : Nat => if e == 0 then 3 else if e == 1 then shared else if i == 0 then 95 else tail
+    let span := fun e =>
+      let build := (source e).incarnation
+      let start := 700 + 100 * i
+      let before := 70 + if i == 0 then 0 else (if e == 2 then 95 else used e) + shift
+      (⟨⟨build, start, some before, none, none⟩,
+        ⟨build, start + 100, some (before + used e), none, none⟩⟩ : CpuHistory.Span)
+    let replay := fun e =>
+      let src := source e
+      let bounds := span e
+      let p : PhaseProfile.RetainedProfile := {
+        citation := ⟨src.incarnation, src.worker, src.workKey, now + 1⟩
+        execution := src.execution, kind := src.kind, clock := some src.clock, scope := some src.scope
+        points := #[⟨100, some (used e), none, none⟩] }
+      let history : CpuHistory Nat Nat := {
+        stamp := fun _ => now, source := fun _ => src
+        profile := fun _ _ => some p, owner := fun _ _ => e }
+      let bill : CpuHistory.Statement Nat Nat Nat := {
+        revision := 1, cutoff := now, keys := {i}, source := src, epoch := e, bounds
+        stamp := fun _ => now, owner := fun _ => e, spans := fun _ => bounds }
+      (⟨history, bill, ⟨1, ⟨now, {i}⟩⟩, [], src, bounds, fun _ => bounds,
+        fun _ _ => some e⟩ : CpuHistory.Replay Nat Nat Nat)
+    { ids := {0, 1, 2}, epochs := {0, 1, 2}, window := span, row := replay,
+      separate := fun _ _ => some true }
+  let epoch : Role → Nat := fun
+    | .held => 0
+    | .shared => 1
+    | .proposed _ => 2
+  let observed : Observation Nat Nat Nat Nat := {
+    worker := "B", originMs := cfg.grid.originMs, originUsec := 700
+    epoch, source := source ∘ epoch, assignment := fun _ => run
+    owners := {0, 1, 2}, slot := fun i => batch i 2 0 0 }
+  let check := fun (o : Observation Nat Nat Nat Nat) => o.check cfg rows now hard inc now input plan
+  for role in observed.roster plan do
+    let extra := { recording "C" #[some 0] with profile.execution := (observed.source role).execution }
+    let mixed := rows.push extra
+    expect (Planning.RecordingFile.auditCpu cfg mixed now .complete hard inc now input &&
+      !(observed.check cfg mixed now hard inc now input plan))
+      "a current execution occurs in an unselected historical row"
+  let first := observed.slot 0
+  let last := observed.slot 1
+  let missing := { last with ids := {0, 2}, epochs := {0, 2} }
+  let gap := batch 1 2 0 1
+  let burst := batch 1 2 1 0
+  expect (pick.alternative.machine == "B" && check observed &&
+    first.combine.map (fun f => f 0 + f 1 + f 2) == some 100 &&
+    last.combine.map (fun f => f 0 + f 1 + f 2) == some 5)
+    "aligned CPU settlement failed at capacity or in the measured idle tail"
+  expect (missing.combine.isSome && gap.combine.isSome && burst.combine.isSome)
+    "the slot controls must pass independent settlement"
+  for other in [missing, gap, burst, first, { last with ids := ∅, epochs := ∅ }, { last with separate := fun _ _ => none },
+      { last with window := fun e => { last.window e with last.cpuUsec := none } }] do
+    expect (!(check { observed with slot := fun i => if i == 0 then first else other }))
+      "incomplete roster, broken join, excess CPU, shifted or missing evidence"
+  expect (!(check { observed with slot := fun i => batch i 3 0 0 }) &&
+    !(check { observed with epoch := fun _ => 2 }) &&
+    !(check { observed with owners := {0, 2} }) &&
+    !(check { observed with originUsec := 800, assignment := fun _ =>
+      { run with originUsec := 800, eventUsec := 800 } }) &&
+    !(check { observed with assignment := fun _ => { run with eventUsec := 800 } }))
+    "excess shared demand, repeated epoch, missing owner or shifted start"
+
 open Hydra.Controller.Planning in
 private def checkRun (cfg : RecordingForecast.Config) (retained : RecordingForecast.RetainedCpu)
-    (pick : Snapshot.Selection) : IO Unit := do
+    (pick : Snapshot.Selection) (rows : Array Recording) (now : Nat)
+    (inc plan : Snapshot.Plan) : IO Unit := do
   let run : RecordingFile.Run := {
     request := pick.requestId, alternative := pick.alternative.id, worker := "B"
     execution := ⟨"authority", pick.requestId, "assigned-B"⟩
     build := "current-B", scope := ⟨"meter", "active-B", .resourceGroup, some .charged⟩
     reference := .postSpawn, originMs := cfg.grid.originMs, originUsec := 700, eventUsec := 700 }
+  checkSettled cfg rows now inc retained.projection plan pick run
   let collect (event delay : Nat) (counters : Array (Option Nat)) : IO Recording := do
     let index ← IO.mkRef 0
     let source : Hydra.Usage.PhaseSampler.Source := {
@@ -275,7 +350,7 @@ private def checkComparison (clippedA : Bool) (solver : Option Highs.Config) (pa
           let some retained := single pick.alternative.id | throw (IO.userError "missing replay")
           expect (retained.projection == forecast && retained.alternative == pick.alternative)
             "wrong selected replay"
-          checkRun cfg retained pick
+          checkRun cfg retained pick rows now incumbent proposed
         let restored := chosen pick.alternative.id pick.alternative.machine
         expect (effect == some (if restored == incumbent then .preserved else .changed))
           "effect did not describe the projected choice"
