@@ -4,6 +4,7 @@ public import HydraNixExecution.LaunchScope.Footprint
 public import HydraQueueNix.Planning.WorkerLocality
 public import HydraWorkerLaws.Protocol.NamedAuthority.Staging
 public import HydraStoreLaws.DerivationFootprint
+import HydraStoreLaws.NamedReceipt.Recovery
 import all HydraStoreLaws.DerivationFootprint
 import all HydraQueueNix.DurableQueue.RealizationEligibility
 import all HydraNixExecution.LaunchScope.Footprint
@@ -290,5 +291,70 @@ public theorem Target.Measured.staged_inventory
   rw [of_decide_eq_true recent] at before
   obtain ⟨now, balance⟩ := registration_balance planned before
   exact ⟨now, balance, fun _ _ _ trace => movements_balance planned trace⟩
+
+/-- A managed Start using the retained-input preflight stages the quoted
+derivation and offers the verified receiver receipt to the registry under
+this very dispatch before claiming it. Comparing registration cuts still
+requires matching metadata and independently ordered physical observations. -/
+public theorem Target.retained_inventory
+    {start finish : Token} {Decision : Type} {owner : InputRetention}
+    {initial : ExecutionAuthority.Worker UInt64 UInt64 String Store.Realization.Bundle Decision}
+    {journal claims} {h : Control.DispatchHandle} {assignment : Nat}
+    (quote : footprint nix scopes x.grant.val.request.descriptor s = .ok (some bytes) t)
+    (dynamic : scopeFor scopes x.selection.work = some ⟨scope, .direct cache⟩)
+    (assigned : h = ⟨x.grant.val.key, ⟨x.grant.val.operation, x.grant.val.request.claimant,
+      assignment, x.grant.val.request.descriptor⟩⟩)
+    (route : initial.ManagedLaunch journal claims (owner.managed nix scopes))
+    (started : (initial.withLaunchCheck (owner.preflight nix scopes)).start h start = .ok .started finish) :
+    let pair := endpoints scope cache h
+    scope.origin.store = scope.target.store ∧
+    ∃ quoted plan, ∃ launch : Launch scope x.selection.expected,
+    ∃ a b j k c d e f u v receipt registry authority pin prepared,
+      x.Inventory nix scope cache bytes s t quoted plan ∧
+      initial.Probed h start a b ∧
+      DerivationReplica.stageAdvertised nix pair.1 pair.2 launch.request b = .ok receipt c ∧
+      DerivationReplica.Observed nix pair.1 x.selection.expected.derivationPath receipt.advertised
+        #["store", "verify", "--no-contents", "--stdin"] b j ∧
+      cache.copyDerivationTo nix scope.origin x.selection.expected.derivationPath j = .ok () k ∧
+      DerivationReplica.Observed nix pair.2 x.selection.expected.derivationPath receipt.destination.table
+        #["store", "verify", "--stdin"] k c ∧
+      owner.registry nix scope c = .ok (registry, authority) d ∧
+      registry.ensure (owner.boundary.occurrence h) receipt.destination (some (owner.attachment h)) d =
+        .ok pin e ∧
+      (∃ p q, PublicationEvidence.capture registry.nix registry.client
+        ⟨registry.destination, receipt.destination.scope.observation, registry.storeDir⟩
+        pin.observation.roots (some pin.original) p = .ok pin.observation q) ∧
+      launch.prepare nix e = .ok prepared f ∧ initial.Rechecked h f u ∧
+      claims.claim h.key h.dispatch (owner.boundary.identity h) u = .ok .acquired v ∧
+      (initial.withLaunchCheck (owner.preflight nix scopes)).Handoff h start u v finish ∧
+      (sameMetadata quoted receipt.advertised = true →
+       sameMetadata receipt.destination.table pin.original = true →
+       ∀ cuts added lost, movements pin.observation.table plan cuts = some (added, lost) →
+         added = bytes + lost) := by
+  obtain ⟨worker, measured⟩ := Target.measured (x := x) quote
+  cases Option.some.inj (measured.1.symm.trans dynamic)
+  obtain ⟨quoted, plan, inventory⟩ := measured.inventory
+  have selected : ((·.1) <$> LaunchDescriptor.NamedCapacity.interpret h.dispatch.descriptor) =
+      .ok x.selection.work := by
+    rw [assigned]
+    dsimp only
+    rw [x.selection.decoded]
+    rfl
+  obtain ⟨_, launch, a, b, c, d, e, f, u, v, receipt, registry, authority, pin, prepared,
+      probe, found, staged, opened, ensured, ready, pending, claimed, handoff⟩ :=
+    Hydra.Protocol.NamedAuthority.retained_start route selected dynamic started
+  obtain rfl := same_selection x.selection.decoded found
+  obtain ⟨_, _, j, k, source, copy, target⟩ := DerivationReplica.stage_checks staged
+  refine ⟨measured.direct.2.2.2.1, quoted, plan, launch, a, b, j, k, c, d, e, f, u, v, receipt,
+    registry, authority, pin, prepared, inventory, probe, staged, source, copy, target, opened,
+    ensured, Store.NamedReceipt.Handoff.ensure_capture ensured, ready, pending, claimed, handoff, ?_⟩
+  intro stable bound cuts added lost trace
+  obtain ⟨_, _, _, _, _, _, planned, _⟩ := inventory
+  have verified := receipt.agrees
+  have retained := pin.exactMetadata
+  unfold sameMetadata at stable verified bound retained
+  rw [of_decide_eq_true stable, of_decide_eq_true verified, of_decide_eq_true bound,
+    of_decide_eq_true retained] at planned
+  exact movements_balance planned trace
 
 end Hydra.Controller.Planning.WorkerLocality
