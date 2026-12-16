@@ -166,8 +166,11 @@ with subtest("Provision one managed fleet, a route-only Service and a synchronou
         "spec": {"replicas": 0, "strategy": {"type": "Recreate"}, "selector": {"matchLabels": labels},
                  "template": {"metadata": {"labels": labels}, "spec": {
                      "automountServiceAccountToken": False,
+                     "volumes": [{"name": "fixture-tools", "hostPath": {"path": "/nix/store", "type": "Directory"}}],
                      "containers": [{"name": "route", "image": tools["image"], "imagePullPolicy": "Never",
                                      "command": [tools["responder"], pins["wireHistory"], pins["scope"]],
+                                     "volumeMounts": [{"name": "fixture-tools", "mountPath": "/nix/store",
+                                                       "readOnly": True}],
                                      "ports": [{"name": "grpc", "containerPort": route_port}],
                                      "env": [{"name": "HYDRA_WORKER_INSTANCE", "valueFrom": {
                                          "fieldRef": {"fieldPath": "metadata.uid"}}}],

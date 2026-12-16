@@ -16,7 +16,7 @@ let
   workerImage = pkgs.dockerTools.buildLayeredImage {
     name = "hydra-warm-scaler-route";
     tag = "fixture";
-    contents = [ responder ];
+    contents = [ pkgs.busybox ];
   };
   image = "docker.io/library/${workerImage.imageName}:${workerImage.imageTag}";
   cluster = import ./kubernetes/cluster.nix {
@@ -56,6 +56,9 @@ in
         cluster.nodes.kube1
         postgres
       ];
+      # The route-only Pod runs the pinned tool from the VM's read-only store.
+      # Keep the Lean compiler and test dependencies out of its image layers.
+      virtualisation.additionalPaths = [ responder ];
       services.postgresql = {
         ensureDatabases = [ "fleet" ];
         ensureUsers = [
