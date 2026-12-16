@@ -1,6 +1,6 @@
 import HydraWorkerRpc.Grpc
 import HydraWorkerRpc.Grpc.Activities.Generated
-import HydraJobsetApi.Store.Realization.Activity
+import HydraJobsetApi.Store.Realization.Activity.Types
 
 /-! An optional read after a matching scoped result. This method has no
 control command or access to launch, completion or settlement. -/
