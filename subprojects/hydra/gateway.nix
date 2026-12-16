@@ -23,7 +23,8 @@ pkgs.writeShellApplication {
     pkgs.coreutils
     pkgs.curl
     pkgs.gitMinimal
-  ];
+  ]
+  ++ pkgs.lib.optional (!direct) pkgs.gzip;
 
   text = ''
     usage() {

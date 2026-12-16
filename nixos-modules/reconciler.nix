@@ -1,6 +1,7 @@
 {
   config,
   lib,
+  pkgs,
   utils,
   ...
 }:
@@ -55,6 +56,8 @@ in
       wantedBy = lib.optional cfg.startAtBoot "multi-user.target";
       wants = [ "network-online.target" ];
       after = [ "network-online.target" ];
+      # The standalone gateway decodes compressed gRPC replies.
+      path = [ pkgs.gzip ];
       serviceConfig = {
         Type = "exec";
         User = cfg.user;
