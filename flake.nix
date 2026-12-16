@@ -398,6 +398,10 @@
             hydra = self;
             headless = true;
           };
+          nixos-ha-routed-retained = import ./examples/nixos-ha/routed/test.nix {
+            hydra = self;
+            retained = true;
+          };
           nixos-ha-routed-frontends = import ./examples/nixos-ha/routed/test.nix {
             hydra = self;
             redundantBrowser = true;
