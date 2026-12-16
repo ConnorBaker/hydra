@@ -11,7 +11,7 @@ open Lean (Json fromJson? toJson)
 open Hydra.Agent Hydra.Agent.RecoveryPostgres Hydra.Completion Hydra.Controller
 open Hydra.Agent.NixExecutionBoundary (LaunchLedger)
 open Hydra.Completion.Promotion (Request Route Routes Receipt Stage Result run)
-open Hydra.Completion.Postgres (openRoutedStore)
+open Hydra.Completion.Postgres (openPinnedRoutedStore)
 open Hydra.Completion.Postgres.Gate (Connection)
 open Hydra.Completion.Postgres.Promotion (Plan backend provision release)
 open Hydra.Completion.PromotionRoute.SQLite (Store openStore)
@@ -37,6 +37,14 @@ private def undecided : Key := ⟨key.request, 2⟩
 
 private def connection (psql root endpoint role : String) : Connection :=
   ⟨psql, s!"host='{root}/{endpoint}-socket' dbname=postgres port=5432 user={role}"⟩
+
+private def installation (root : System.FilePath) (systemId : Nat) (route : Route) :
+    Postgres.Gate.WriterPin :=
+  ⟨"postgres", systemId, (root / route.writer).toString⟩
+
+private def expectedWriter (root : System.FilePath) (systemId : Nat) (route : Route) :
+    Option Postgres.Gate.WriterPin :=
+  if route = primary ∨ route = standby then some (installation root systemId route) else none
 
 private def requireEpochFence (action : IO α) : IO Unit := do
   let .error error ← action.toBaseIO | throw (IO.userError "a closed route authorized application SQL")
@@ -391,7 +399,7 @@ private def verifyRouted (target : SQLiteRoute.Target) : IO Unit := do
 private def protectedRead (plan : Plan) (root : System.FilePath) (key : Key) :
     IO Observation := do
   let statement := Postgres.readStatement key
-  let cut ← plan.captureRead statement
+  let cut ← plan.captureRead statement (some (installation root plan.systemId primary))
   IO.FS.writeFile (root / "read-cut") (toString cut.required.offset)
   assertThat ((← (← IO.getStdin).getLine) = "received\n") "missing receive signal"
   assertThat (← cut.release).isNone "receipt of WAL released a terminal answer"
@@ -423,7 +431,8 @@ private def readGuarded (routes : PromotionRoute.Store) (plan : Plan) (key : Key
 private def checkCached (routes : PromotionRoute.Store) (plan : Plan)
     (old : RecoveryPostgres.Service) (root : System.FilePath) (endpoint : Connection)
     (cluster : String) : IO Unit := do
-  let direct ← openRoutedStore scope (pure (some (primary, endpoint)))
+  let locate : IO (Option (Route × Connection)) := pure (some (primary, endpoint))
+  let direct ← openPinnedRoutedStore scope locate (expectedWriter root plan.systemId)
   let completion := Probe.observed root cluster endpoint direct
   let guarded ← Postgres.openGuardedWith fun statement _ =>
     Postgres.Gate.transaction endpoint scope primary statement
@@ -439,6 +448,22 @@ private def checkCached (routes : PromotionRoute.Store) (plan : Plan)
   -- pending read in flight before the resolver loses its success reply.
   completion.reserve exposed
   completion.reserve undecided
+  -- The same active route, cluster, database and rows cannot compensate
+  -- for a different installation. Test the command used after schema open.
+  let wrong := installation root plan.systemId standby
+  let refused := "unexpected PostgreSQL writer installation"
+  let misplaced := Postgres.pinnedCommand scope locate (fun _ => some wrong)
+  let before ← Probe.snapshot endpoint cluster
+  let wrongCluster := { installation root plan.systemId primary with systemId := plan.systemId + 1 }
+  requireGateError refused (Postgres.pinnedCommand scope locate (fun _ => some wrongCluster)
+    (Postgres.readStatement exposed))
+  requireGateError refused (misplaced (Postgres.readStatement exposed))
+  requireGateError refused (misplaced (Postgres.basicResolution exposed .failed))
+  requireGateError refused (misplaced (Postgres.basicReservation ⟨key.request, 3⟩))
+  requireGateError refused (plan.captureRead (Postgres.readStatement exposed) (some wrong))
+  requireGateError "missing PostgreSQL writer installation"
+    (Postgres.pinnedCommand scope locate (fun _ => none) (Postgres.readStatement exposed))
+  assertThat (before.rows = (← Probe.snapshot endpoint cluster).rows) "rejected pin changed completion"
   let delayed ← Probe.capture root cluster endpoint direct (.read exposed)
   IO.FS.writeFile (root / "pending-cut") ""
   assertThat ((← (← IO.getStdin).getLine) = "paused\n") "missing pause signal"
@@ -492,6 +517,11 @@ private def checkCached (routes : PromotionRoute.Store) (plan : Plan)
   requireEpochFence (store.resolve resolved grant.dispatch.claimant grant.dispatch.assignment .succeeded)
   requireEpochFence store.held
   requireEpochFence (RecoveryPostgres.readClaimWith cached pool slots grant.key grant.dispatch)
+  IO.FS.writeFile (root / "cached-fenced") ""
+  assertThat ((← (← IO.getStdin).getLine) = "restarted\n") "missing former writer restart"
+  requireEpochFence (direct.read exposed)
+  requireEpochFence (direct.resolve undecided .cancelled)
+  requireEpochFence (direct.reserve ⟨key.request, 3⟩)
 
 def main (args : List String) : IO Unit := do
   let [phase, psql, sqlite, root, cluster] := args
@@ -507,9 +537,10 @@ def main (args : List String) : IO Unit := do
   let routing ← openStore sqlite target.database
   let expectPending := do
     assertThat ((← routing.observe scope) = .pending request) "an unobserved candidate exposed a route"
-  let routed := openRoutedStore scope do
+  let locate : IO (Option (Route × Connection)) := do
     let .active route _ ← routing.observe scope | return none
     return some (route, if route = primary then admin else candidate)
+  let routed := openPinnedRoutedStore scope locate (expectedWriter rootPath systemId)
   match phase with
   | "provision" =>
     assertThat (Hydra.Completion.Postgres.Promotion.directFork? "1\t0/FF\tparent\n" 2 3 = none)
@@ -532,6 +563,16 @@ def main (args : List String) : IO Unit := do
     discard <| admin.batch #["CREATE DATABASE legacy"]
     let legacy := { admin with database := admin.database.replace "dbname=postgres" "dbname=legacy" }
     assertThat (← Postgres.Gate.provision legacy scope primary "") "legacy provision failed"
+    -- The same gate is open in a second database. Switch the endpoint
+    -- after opening the store to catch checks performed only at setup.
+    let targetDb ← IO.mkRef admin
+    let switched ← openPinnedRoutedStore scope (do return some (primary, ← targetDb.get))
+      (expectedWriter rootPath systemId)
+    targetDb.set legacy
+    let refused := "unexpected PostgreSQL writer installation"
+    requireGateError refused (switched.read key)
+    requireGateError refused (switched.reserve exposed)
+    requireGateError refused (switched.resolve exposed .failed)
     discard <| legacy.batch #["ALTER TABLE hydra_authority_gate.routes SET UNLOGGED"]
     requireGateError "unexpected dedicated gate index" (provision { plan with old := legacy })
     discard <| legacy.batch #["ALTER TABLE hydra_authority_gate.routes SET LOGGED"]

@@ -442,8 +442,9 @@ def run_cooperative(lean, driver, pg_bin, sqlite, root):
         drive("published")
         restart_server(spec, NEW)
         drive("released")
-        cached.communicate("released\n", timeout=10)
-        assert cached.returncode == 0
+        cached.stdin.write("released\n")
+        cached.stdin.flush()
+        wait_for("cached calls rejected by the old writer", lambda: (root / "cached-fenced").is_file())
         restart_server(spec, NEW)
         drive("reopened")
         assert query(spec, NEW, guarded) == "cancelled"
@@ -451,6 +452,8 @@ def run_cooperative(lean, driver, pg_bin, sqlite, root):
 
         restart_server(spec, OLD)
         assert query(spec, OLD, "SELECT pg_is_in_recovery()") == "f"
+        cached.communicate("restarted\n", timeout=10)
+        assert cached.returncode == 0
         for statement in ("SELECT count(*) FROM public.events", "INSERT INTO public.events VALUES ('stale')"):
             stale = sql(spec, OLD, f"BEGIN; {guard} {statement}; COMMIT", ROLE, check=False)
             assert stale.returncode != 0 and "Hydra writer incarnation is closed or stale" in stale.stderr
