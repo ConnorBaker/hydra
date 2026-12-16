@@ -50,7 +50,8 @@ def Calls (client : Client) (h : DispatchHandle) (accept : Evidence → IO Bool)
   accept e o = .ok true r ∧
   Sent client h (.complete e) (.completion (.decided result)) r t
 
-private theorem calls {client : Client} {grant : Grant}
+/-- Recover the adjacent call suffix from the replacement controller return. -/
+theorem calls {client : Client} {grant : Grant}
     (ok : client.advance grant accept s =
       .ok (.ok (.observed (some snap) none (some (.decided result)))) t) :
     ∃ e b o r, Calls client grant.handle accept snap e result s b o r t := by
@@ -240,5 +241,253 @@ theorem after_recovery {store : ReservedEvidenceStore UInt64 UInt64 String ByteA
         .cons (.started .pending) (.cons (.rebound .active (by decide))
           (.cons (.observed _) (.cons (.completed .active e) (.nil .active))))
       exact ⟨trace, Exchange.realizes trace⟩
+
+open Hydra.Agent.ExecutionAuthority
+open Hydra.Agent.ExecutionAuthority.CompletionHistory (Ledger retained positive_read)
+local notation "Image" => ExecutionAuthority.Worker.CacheImage Store.Realization.Bundle
+
+/-- One occurrence in the provider's ordered log of a single listener,
+dispatch and activation. Positions distinguish identical attempts. The
+delivery bit is a transport observation, separate from the handler return. -/
+structure Invocation where
+  /-- Operation submitted for this dispatch. -/
+  command : Command
+  /-- Checked response emitted by the listener. -/
+  reply : Reply
+  /-- Listener state at entry to the handler. -/
+  input : Token
+  /-- Listener state when the handler returns. -/
+  output : Token
+  /-- Whether the controller received this response. -/
+  delivered : Bool
+
+/-- Only responses heard by a controller. An unanswered invocation remains
+in the cache order even if its checked response was discarded. -/
+def Invocation.heard (visit : Invocation) : Option Reply :=
+  if visit.delivered then some visit.reply else none
+
+/-- An intervening positive Bind or Observe, with a checked server emission.
+Interpret the locked read against the supplied image, without assuming a
+phase or the presence of a local action. -/
+def Probe (l : Listener) (scope : String) (h : DispatchHandle) (image : Image)
+    (visit : Invocation) : Prop :=
+  let request : Agent.Grpc.Request := ⟨h, visit.command⟩
+  Refusal.RoundTrip request scope ∧
+  (∃ body status, l.run (encodeRequest request scope) visit.input = .ok (body, status) visit.output ∧
+    status.code = .ok ∧ Accepts scope visit.reply request body) ∧
+  ((visit.command = .bind ∧ visit.reply = .binding .bound ∧
+      ∀ u, Permitted l scope h visit.input u → l.worker.BindInput u image) ∨
+    (visit.command = .observe ∧ (∃ snap, visit.reply = .observation (some snap)) ∧
+      ∀ u, Permitted l scope h visit.input u → l.worker.ObserveInput u image))
+
+/-- The adapter supplies its ordered slice from the emitted Start to the
+replacement's terminal read. Each sampled lock sees the entire image
+written by Start. This allows writes that restore the same image before
+the next read. Decision writes are independent.
+A covered commit may have been made by a different caller. -/
+def Ordered (l : Listener) (call : Call) (h : DispatchHandle) (scope : String)
+    (snap : Snapshot) (e : Evidence) (result : Authorized.ResolveResult)
+    (receipt : NativeResult.Receipt h) (cut : Ledger) (log : List Invocation)
+    (x y s b o r t : Token) : Prop :=
+  Completion.Committed h receipt cut ∧
+  ∃ image retries heard i j k m n z,
+    log = ⟨.start, .start .started, x, y, heard⟩ :: retries ++
+      [⟨.bind, .binding .bound, i, j, true⟩, ⟨.observe, .observation (some snap), k, m, true⟩,
+       ⟨.complete e, .completion (.decided result), n, z, true⟩] ∧
+    (∀ visit ∈ retries, Probe l scope h image visit) ∧
+    Paired l call ⟨h, .bind⟩ scope s b i j ∧
+    Paired l call ⟨h, .observe⟩ scope b o k m ∧
+    Paired l call ⟨h, .complete e⟩ scope r t n z ∧
+    (∀ u, Permitted l scope h x u → l.worker.Posted h u y image) ∧
+    (∀ v, Permitted l scope h i v → l.worker.BindInput v image) ∧
+    (∀ w, Permitted l scope h k w → l.worker.ObserveInput w image) ∧
+    (∀ q, Permitted l scope h n q → ∃ endRead, l.read h.key q = .ok (cut.read h.key) endRead)
+
+variable {x y o r : Token} {receipt : NativeResult.Receipt h} {cut : Ledger}
+    {log : List Invocation}
+
+/-- The raw read and write images discharge both continuity premises of
+replacement recovery. The protected decision suffix supplies the bytes. -/
+theorem Ordered.linked
+    (ordered : Ordered l call h scope snap e result receipt cut log x y s b o r t)
+    (first : Started l h scope x y) (live : scope.isEmpty = false)
+    (journal : l.worker.Journaled) :
+    Linked l call h scope e receipt.encode x y s b o r t := by
+  obtain ⟨⟨_, _, committed, suffix⟩, image, _, _, i, j, k, m, n, z, _, _, bind, observe, complete,
+    post, bindAt, observeAt, decision⟩ := ordered
+  refine ⟨i, j, k, m, n, z, bind, observe, complete, ?_⟩
+  intro u v w q startRoute bindRoute observeRoute completeRoute
+  obtain ⟨a, startPin, start⟩ := started first live
+  obtain ⟨_, read, _⟩ := startPin
+  have ⟨_, other, _⟩ := startRoute
+  cases (EST.Out.ok.inj (read.symm.trans other)).2
+  have write := post u startRoute
+  have sample := observeAt w observeRoute
+  obtain ⟨endRead, answer⟩ := decision q completeRoute
+  rw [retained suffix (positive_read (.inl committed))] at answer
+  exact ⟨write.carries sample, fun _ _ _ attached seen =>
+    (write.rebound start journal (bindAt v bindRoute) attached).2.trans
+      (write.observed start journal sample seen).symm, endRead, answer⟩
+
+private theorem Probe.step {visit : Invocation} {image : Image} {u : Token}
+    (probe : Probe l scope h image visit) (live : scope.isEmpty = false)
+    (journal : l.worker.Journaled) (pin : l.worker.ledgerIdentity = some history)
+    (write : l.worker.Posted h u y image) (start : l.worker.start h u = .ok .started y)
+    (verified : Prop) :
+    (∃ v, l.route.read visit.input = .ok (history, some scope) v) ∧
+    Step verified .active visit.command .active ∧
+    ∀ snapshot, visit.reply = .observation (some snapshot) → snapshot.phase = .active := by
+  obtain ⟨command, reply, a, b, heard⟩ := visit
+  obtain ⟨codec, ⟨_, _, run, ok, checked⟩, kind⟩ := probe
+  obtain ⟨v, _, auth, actual, encoded⟩ := Completion.invoked live codec run ok
+  have decoded := (Completion.checked_reply encoded).2
+  unfold Accepts at checked decoded
+  cases Except.ok.inj (checked.symm.trans decoded)
+  refine ⟨⟨v, route pin auth⟩, ?_⟩
+  dsimp only at kind ⊢
+  rcases kind with ⟨rfl, rfl, input⟩ | ⟨rfl, ⟨seen, rfl⟩, input⟩
+  · obtain ⟨_, _, attached⟩ := ExecutionAuthority.Worker.bind_attachment actual.bind
+    obtain ⟨rfl, rfl⟩ := write.rebound start journal (input v auth) attached
+    have ran : Caches.Event.Ran l.worker (history, h) ⟨.bind false .active, heard, v, b⟩ :=
+      ⟨pin, journal, actual.bind, attached, by decide⟩
+    exact ⟨Caches.Event.step ran _, by simp⟩
+  · obtain ⟨localRow, read, eq, _⟩ := Agent.Grpc.interpreted_observation actual.observation
+    have active := write.observed start journal (input v auth) read
+    have ran : Caches.Event.Ran l.worker (history, h) ⟨.observe .active, heard, v, b⟩ :=
+      ⟨pin, journal, localRow, read, active⟩
+    exact ⟨Caches.Event.step ran _, by simpa using eq.symm.trans active⟩
+
+private theorem checked {cmd : Command} {reply : Reply} {i j : Token}
+    (pair : Paired l call ⟨h, cmd⟩ scope a b i j)
+    (sent : Sent (viaGrpc call scope) h cmd reply a b) :
+    Refusal.RoundTrip ⟨h, cmd⟩ scope ∧
+    ∃ body status, l.run (encodeRequest ⟨h, cmd⟩ scope) i = .ok (body, status) j ∧
+      status.code = .ok ∧ Accepts scope reply ⟨h, cmd⟩ body := by
+  obtain ⟨response, called, good, decoded, _⟩ := viaGrpc_answered (received sent)
+  obtain ⟨status, ran, same⟩ := pair response called
+  exact ⟨viaGrpc_request (received sent), _, _, ran, same.trans good, decoded⟩
+
+/-- Guarded routes whose effects remain in the authorized history. -/
+def stable (path : Scoped.Route) : Prop := path.permitted ∧ path.observed = path.destination
+
+/-- Map handler occurrences to worker deliveries, including any that lost
+their reply. Only the initial Start changes the modeled phase. -/
+def deliveries (path : Scoped.Route) : List Invocation → List Scoped.Delivery
+  | [] => []
+  | launch :: rest => ⟨path, launch.command, .pending, .active⟩ ::
+      rest.map fun v => ⟨path, v.command, .active, .active⟩
+
+/-- The heard replies alone cannot distinguish a dropped invocation
+from its omission, whereas the worker deliveries differ even in length. -/
+theorem lost_reply (path : Scoped.Route) (v : Invocation) (rest : List Invocation)
+    (lost : v.delivered = false) :
+    (v :: rest).filterMap Invocation.heard = rest.filterMap Invocation.heard ∧
+    (deliveries path (v :: rest)).length ≠ (deliveries path rest).length := by
+  cases rest <;> simp [Invocation.heard, lost, deliveries]
+
+private theorem liftSteps {path : Scoped.Route} {state : Scoped.State}
+    {launch : Invocation} {rest : List Invocation} {verified : Scoped.Origin → Prop}
+    (guard : stable path) (pending : state path.cache = .pending)
+    (start : Step (verified path.cache) .pending launch.command .active)
+    (later : ∀ v ∈ rest, Step (verified path.cache) .active v.command .active) :
+    (∃ final, (Scoped.session stable verified).MTr state (deliveries path (launch :: rest)) final ∧
+      final path.target = .active) ∧
+    Trace (verified path.target) .pending ((launch :: rest).map Invocation.command) .active := by
+  have aligned : Scoped.Aligned stable :=
+    (Scoped.aligned_iff_stable (accept := stable) (fun _ ok => ok.1)).mpr (fun _ ok => ok.2)
+  have same := aligned path guard
+  let first : Scoped.Delivery := ⟨path, launch.command, .pending, .active⟩
+  let visit := fun v : Invocation => (⟨path, v.command, .active, .active⟩ : Scoped.Delivery)
+  have loop (current : Scoped.State) (atCache : current path.cache = .active) :
+      (Scoped.session stable verified).MTr current (rest.map visit) current := by
+    induction rest with
+    | nil => exact .refl
+    | cons v vs ih =>
+      refine .stepL ⟨guard, atCache, later v (by simp), ?_⟩ (ih (fun w hw => later w (by simp [hw])))
+      funext origin
+      simp only [visit, Scoped.Delivery.apply]
+      split
+      · subst origin
+        exact atCache
+      · rfl
+  have active : first.apply state path.cache = .active := by simp [first, Scoped.Delivery.apply]
+  have run : (Scoped.session stable verified).MTr state (deliveries path (launch :: rest))
+      (first.apply state) :=
+    .stepL ⟨guard, pending, start, rfl⟩ (loop _ active)
+  have last : first.apply state path.target = .active := by rw [← same]; exact active
+  refine ⟨⟨_, run, last⟩, ?_⟩
+  have trace := Scoped.project_trace aligned path.target run
+  have beginAt : state path.target = .pending := by rw [← same]; exact pending
+  rw [beginAt, last] at trace
+  simpa [deliveries, Scoped.Delivery.commandFor, List.filterMap_map, Function.comp_def] using trace
+
+/-- The handler order, including all intermediate probes, projects to a
+single destination session. Assume a stable destination separately from
+the worker's route read. The modeled Complete stutters at the last local
+sample. It does not attest the physical state after the decision read. -/
+theorem Ordered.scoped
+    (ordered : Ordered l call h scope snap e result receipt cut log x y s b o r t)
+    (first : Started l h scope x y) (live : scope.isEmpty = false)
+    (journal : l.worker.Journaled) (pin : l.worker.ledgerIdentity = some history)
+    (client : Calls (viaGrpc call scope) h accept snap e result s b o r t)
+    (positive : result = .committed ∨ result = .alreadyCommitted)
+    {destination : String} (unchanged : history = destination)
+    (verified : Scoped.Origin → Prop) (state : Scoped.State)
+    (pending : state (history, h) = .pending) :
+    let path : Scoped.Route := ⟨h, history, history, destination, some scope, l.route.claimant, scope⟩
+    result = .alreadyCommitted ∧
+    (∀ visit ∈ log, (∃ v, l.route.read visit.input = .ok (history, some scope) v) ∧
+      ∀ sample, visit.reply = .observation (some sample) → sample.phase = .active) ∧
+    (∃ final, (Scoped.session stable verified).MTr state (deliveries path log) final ∧
+      final path.target = .active) ∧
+    Trace (verified path.target) .pending (log.map Invocation.command) .active := by
+  intro path
+  obtain ⟨⟨_, _, committed, suffix⟩, image, retries, heard, i, j, k, m, n, z, hlog, probes,
+    bind, observe, complete, post, bindAt, observeAt, decision⟩ := ordered
+  obtain ⟨_, bound, observed, _, sent⟩ := client
+  obtain ⟨u, auth, start⟩ := started first live
+  have guard : stable path :=
+    ⟨ReservationScope.permitsWorker_iff.mpr
+      ⟨rfl, ReservationScope.permits_scoped_iff.mpr ⟨rfl, auth.choose_spec.2.2.1⟩⟩, unchanged⟩
+  obtain ⟨q, allowed, actual⟩ := complete.interpreted (received sent) live
+  obtain ⟨endRead, answer⟩ := decision q allowed
+  rw [retained suffix (positive_read (.inl committed))] at answer
+  obtain ⟨reply, _⟩ := (Completion.interpreted_terminal answer).mp actual
+  have already := (replay positive (Control.Reply.completion.inj reply.symm)).1
+  let launch : Invocation := ⟨.start, .start .started, x, y, heard⟩
+  let attach : Invocation := ⟨.bind, .binding .bound, i, j, true⟩
+  let sample : Invocation := ⟨.observe, .observation (some snap), k, m, true⟩
+  let last : Invocation := ⟨.complete e, .completion (.decided result), n, z, true⟩
+  let middle := retries ++ [attach, sample]
+  have events : log = launch :: (middle ++ [last]) :=
+    hlog.trans (by simp [middle, launch, attach, sample, last])
+  have all (visit) (mem : visit ∈ middle) : Probe l scope h image visit := by
+    rcases List.mem_append.mp mem with earlier | final
+    · exact probes _ earlier
+    simp only [List.mem_cons, List.not_mem_nil, or_false] at final
+    rcases final with rfl | rfl
+    · have checkedBind := checked bind bound
+      exact ⟨checkedBind.1, checkedBind.2, .inl ⟨rfl, rfl, bindAt⟩⟩
+    · have checkedObserve := checked observe observed
+      exact ⟨checkedObserve.1, checkedObserve.2, .inr ⟨rfl, ⟨snap, rfl⟩, observeAt⟩⟩
+  have steps (v) (mem : v ∈ middle) :=
+    (all v mem).step live journal pin (post u auth) start (verified path.cache)
+  obtain ⟨_, _, _, handoff⟩ := ExecutionAuthority.Worker.start_handoff start journal
+  have ran : Caches.Event.Ran l.worker (history, h) ⟨.start .pending .started, heard, u, y⟩ :=
+    ⟨pin, journal, start, handoff.pending⟩
+  rw [events]
+  refine ⟨already, ?_, liftSteps guard pending (Caches.Event.step ran _) ?_⟩
+  · intro v mem
+    simp only [List.mem_cons, List.mem_append, List.not_mem_nil, or_false] at mem
+    rcases mem with rfl | mid | rfl
+    · exact ⟨⟨u, route pin auth⟩, by simp [launch]⟩
+    · exact ⟨(steps v mid).1, (steps v mid).2.2⟩
+    · exact ⟨⟨q, route pin allowed⟩, by simp [last]⟩
+  · intro v mem
+    rcases List.mem_append.mp mem with mid | final
+    · exact (steps v mid).2.1
+    have : v = last := List.mem_singleton.mp final
+    subst v
+    exact .completed .active e
 
 end Hydra.Controller.WorkerDispatch.Client.Replacement

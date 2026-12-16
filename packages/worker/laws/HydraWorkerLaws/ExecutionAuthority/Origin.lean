@@ -204,4 +204,96 @@ public theorem start_origin {keepPhase : Bool} {phase : Phase} {output : Output}
   exact ⟨fun kept => eq.symm.trans ((phase_eq _ _).trans (unchanged kept)), u, v, _, y, claimed,
     handed, ⟨x, valid, rfl, congrArg ST.Out.state seen⟩, why⟩
 
+/-- A locked cache image in array order. Include every entry so that a
+read cannot silently skip an earlier conflicting binding. Task equality
+still needs a physical interpretation at the runtime. -/
+public abbrev CacheImage (Output : Type) :=
+  Array (DispatchHandle × Phase × Option (Task (Except IO.Error Output)))
+
+private def image (rows : Entries Output) : CacheImage Output :=
+  rows.map fun row => (row.handle, row.phase, row.action)
+
+private def entriesOf (snapshot : CacheImage Output) : Entries Output :=
+  snapshot.map fun (h, p, action) => ⟨h, p, action⟩
+
+private theorem restore (rows : Entries Output) : entriesOf (image rows) = rows := by
+  simp [entriesOf, image, Array.map_map, Function.comp_def]
+
+/-- Interpret the actual write of a successful Start in the provider's
+cache history. Existence of that write follows separately from handoff. -/
+public def Posted (worker : Worker UInt64 UInt64 String Output Decision)
+    (h : DispatchHandle) (s t : Token) (snapshot : CacheImage Output) : Prop :=
+  ∀ rows i row u v written,
+    sample worker h s true rows u →
+    findExact rows h = some (i, row) →
+    row.phase = .pending →
+    worker.Acquired h u v →
+    let launched := IO.asTask (worker.execute h) (prio := .dedicated) v
+    let updated := rows.set! i { row with phase := .active, action := some launched.val }
+    (set updated : Std.AtomicT (Entries Output) IO Unit)
+      worker.entries.ref launched.state = .ok () written →
+    (worker.entries.mutex.unlock written).state = t →
+    image updated = snapshot
+
+/-- Bind verifies inside the lock. -/
+public def BindInput (worker : Worker UInt64 UInt64 String Output Decision)
+    (s : Token) (snapshot : CacheImage Output) : Prop :=
+  ∀ x, worker.verify (worker.entries.mutex.lock s).state = .ok () x →
+    image ((worker.entries.ref.get : BaseIO _) x).val = snapshot
+
+/-- Observe takes the lock after verification. -/
+public def ObserveInput (worker : Worker UInt64 UInt64 String Output Decision)
+    (s : Token) (snapshot : CacheImage Output) : Prop :=
+  ∀ x, worker.verify s = .ok () x →
+    image ((worker.entries.ref.get : BaseIO _) (worker.entries.mutex.lock x).state).val = snapshot
+
+variable {snapshot : CacheImage Output}
+
+private theorem Posted.hit (posted : worker.Posted h s t snapshot)
+    (start : worker.start h s = .ok .started t) (journal : worker.Journaled) :
+    ∃ i row, findExact (entriesOf snapshot) h = some (i, row) ∧ row.phase = .active := by
+  obtain ⟨u, v, claimed, rows, i, row, action, written, read, old, pending, rfl, hit, write, release⟩ :=
+    start_handoff start journal
+  rw [← posted rows i row u v written read old pending claimed write release, restore]
+  exact ⟨_, _, hit, rfl⟩
+
+/-- Reading back the posted array forces an exact repeat, excluding a
+restored active binding with no local task. -/
+public theorem Posted.rebound (posted : worker.Posted h s t snapshot)
+    (start : worker.start h s = .ok .started t) (journal : worker.Journaled)
+    (seen : worker.BindInput a snapshot) {inserted phase}
+    (attached : worker.Attachment h a b inserted phase) :
+    inserted = false ∧ phase = .active := by
+  obtain ⟨i, row, hit, active⟩ := posted.hit start journal
+  obtain ⟨x, rows, _, _, verified, read, _, found⟩ := attached
+  rw [← seen x verified, read, restore] at hit
+  obtain ⟨prior, _⟩ := Option.filter_eq_some_iff.mp hit
+  rw [prior] at found
+  exact ⟨found.1, found.2.2.1.symm.trans active⟩
+
+/-- A positive observation samples the active phase at that locked read.
+Managed result recovery cannot change this phase. -/
+public theorem Posted.observed (posted : worker.Posted h s t snapshot)
+    (start : worker.start h s = .ok .started t) (journal : worker.Journaled)
+    (input : worker.ObserveInput a snapshot) {seen}
+    (read : worker.observe h a = .ok (some seen) b) : seen.phase = .active := by
+  obtain ⟨i, row, hit, active⟩ := posted.hit start journal
+  obtain ⟨x, _, check, value, same⟩ := local_phase read
+  obtain ⟨_, _, _, rfl, found, phase⟩ := local_read value
+  rw [← input x check, restore] at hit
+  cases hit.symm.trans found
+  exact same.symm.trans (phase.symm.trans active)
+
+/-- The task and phase in the observed entry follow from the two actual
+cache operations and the last-write interpretation of their images. -/
+public theorem Posted.carries (posted : worker.Posted h s t snapshot)
+    (input : worker.ObserveInput a snapshot) : worker.Carries h s t a true := by
+  intro rows i row u v written x read old pending claimed launched updated write release verified m before n after first second
+  have same := congrArg entriesOf ((posted rows i row u v written read old pending claimed write release).trans
+    (input x verified).symm)
+  rw [restore, restore] at same
+  rw [← same] at second
+  cases first.symm.trans second
+  exact ⟨rfl, fun _ => rfl⟩
+
 end Hydra.Agent.ExecutionAuthority.Worker
