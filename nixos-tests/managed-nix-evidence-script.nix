@@ -179,4 +179,54 @@ in
       assert after["narSize"] == dev["narSize"] and after["narHash"] != dev["narHash"]
       joint("changed", "changed")
       assert joint("success", "replay") == original
+
+  joint_port = port + 10
+
+  def joint_rpc(mode):
+      machine.succeed(shlex.join([
+          "${pkgs.lib.getExe leanPrograms.hydra-check-managed-nix-evidence}", "--joint-rpc",
+          mode, str(joint_port), "${sqlite}", rpc, joint_drv, "${system}",
+          "${nix}", "${pkgs.nix}/bin/nix-store",
+      ]), timeout=timeout)
+
+  def serve_joint(stage):
+      unit = f"joint-{case}-{stage}.service"
+      machine.succeed(shlex.join([
+          "${systemdRun}", "--unit=" + unit, "${workerBin}", "--serve-joint",
+          rpc + "/joint.json", f"127.0.0.1:{joint_port}",
+      ]), timeout=timeout)
+      machine.wait_for_open_port(joint_port, addr="127.0.0.1", timeout=timeout)
+      return unit
+
+  for case in ("normal", "interrupted", "missing"):
+      with subtest(f"Static joint grant over the dedicated worker listener ({case})"):
+          rpc = f"{state}/rpc-{case}"
+          machine.succeed(f"install -d -m 0700 {rpc}")
+          joint_rpc("seed")
+          unit = serve_joint("launch")
+          joint_rpc("advance")
+          machine.succeed(f"systemctl stop {unit}")
+          unit = serve_joint("commit")
+          joint_rpc("commit")
+          links = f"{rpc}/boundary/output-11-0-0/result"
+          if case == "missing":
+              machine.succeed(f"unlink {links}-dev")
+              joint_rpc("missing")
+              machine.succeed(f"test -L {links}")
+              machine.succeed(f"systemctl stop {unit}")
+              continue
+          if case == "interrupted":
+              machine.succeed(f"systemctl stop {unit}")
+              joint_rpc("interrupt")
+              machine.succeed(f"test -L {links} && test ! -L {links}-dev")
+              unit = serve_joint("recover")
+          joint_rpc("retain")
+          machine.succeed(f"test ! -L {links} && test ! -L {links}-dev")
+          joint_rpc("settle")
+          machine.succeed(f"systemctl stop {unit}")
+          joint_rpc("release")
+          machine.succeed(shlex.join(["${nix}", "--store", "local", "store", "delete", "--", *outputs]))
+          unit = serve_joint("history")
+          joint_rpc("read")
+          machine.succeed(f"systemctl stop {unit}")
 ''

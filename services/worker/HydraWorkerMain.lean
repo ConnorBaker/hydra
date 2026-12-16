@@ -1,3 +1,4 @@
+import HydraWorkerServer.Grpc.Joint
 import HydraWorkerRpc.NamedAuthority.ManagedAdmission
 import HydraWorkerFilesystem.ExecutionBoundary
 import HydraWorkerRecoverySQLite.Recovery
@@ -124,6 +125,7 @@ private structure Config where
 
 private def usage (program : String) : String := s!"usage: {program} CONFIG [HOST:PORT] (default 127.0.0.1:50070)\n" ++
   s!"       {program} --check-route FILE\n" ++
+  s!"       {program} --serve-joint CONFIG HOST:PORT\n" ++
   s!"       {program} --serve-named-authority CONFIG HOST:PORT\n" ++
   s!"       {program} --init-managed-nix DIRECTORY\n" ++
   s!"       {program} --issue-direct CONFIG REGISTRY INGRESS.json ISSUE.json RECEIPT.json ORDER.json\n" ++
@@ -970,10 +972,64 @@ private def runWorker (file : String) (action : Action) : IO Unit := do
     let server := withCheck server worker.ledgerIdentity authority
     serveWorker host port config.managedNix.isSome worker (withActivities server cache worker accepts authority)
 
+private structure JointConfig where
+  database : System.FilePath
+  pool : String
+  slots : UInt64
+  directory : System.FilePath
+  retentionDirectory : System.FilePath
+  destination : String
+  history : String
+  scope : String
+  boundary : String
+  claimant : UInt64
+  allowed : Array Agent.NixExecutionBoundary.NamedDemand.Work
+  deriving FromJson, ToJson
+
+-- A dedicated listener. It never activates the authority or reconciles
+-- unrelated grants, and it never registers the legacy worker methods.
+private def serveJoint (file bind : String) : IO Unit := do
+  let (host, port) ← listenAddress bind
+  let json ← IO.ofExcept (Json.parse (← IO.FS.readFile file))
+  let config : JointConfig ← IO.ofExcept (fromJson? json)
+  unless toJson config == json && config.database.isAbsolute && !config.pool.isEmpty &&
+      config.slots > 0 && !config.allowed.isEmpty && Agent.ReservationScope.valid config.history &&
+      Agent.ReservationScope.valid config.scope do throw (IO.userError "invalid joint worker configuration")
+  let descriptors ← IO.ofExcept (config.allowed.mapM Agent.NixExecutionBoundary.NamedDemand.encode)
+  let sqlite ← absoluteTool none "HYDRA_WORKER_SQLITE"
+  let lineage := SQLiteHistory.atIdentity "hydra_reserved_evidenced" config.history sqlite config.database
+  let inspect := Agent.ReservationScope.observePinnedSQLite sqlite config.database .evidenced lineage
+  unless (← inspect) == (config.history, some config.scope) do
+    throw (IO.userError "joint authority history or scope mismatch")
+  let boundary ← Agent.ExecutionBoundary.Boundary.reopen config.directory
+  unless boundary.name == config.boundary && (← IO.FS.realPath config.directory) == config.directory do
+    throw (IO.userError "joint execution boundary mismatch")
+  let nix ← absoluteTool none "HYDRA_WORKER_LOCAL_NIX"
+  let target : Agent.NixExecutionBoundary.NamedDemand.Local :=
+    ⟨⟨config.directory, nix, ← absoluteTool none "HYDRA_WORKER_SYSTEMD_RUN", ← detachedWorker, ()⟩,
+      ← absoluteTool none "HYDRA_WORKER_LOCAL_NIX_STORE"⟩
+  let (registry, _) ← Store.Retention.openLocal nix target.client config.retentionDirectory
+    config.destination "/nix/store"
+  unless registry.directory == config.retentionDirectory && registry.directory != config.directory do
+    throw (IO.userError "expected a separate canonical retention directory")
+  let ledger ← ReservedSQLite.openEvidenceStore sqlite config.database config.pool config.slots
+  let some opened := ledger.lineage | throw (IO.userError "missing joint authority lineage")
+  unless opened.identity == config.history do throw (IO.userError "joint authority changed")
+  let launches ← Agent.Recovery.openEvidenceSQLite sqlite config.database ledger.lineage
+  let session ← Agent.NixExecutionBoundary.NamedDemand.openSession target ledger launches
+  let installed : Agent.Grpc.Joint.Installed := ⟨session, registry,
+    ⟨config.history, config.scope, config.boundary, config.claimant⟩, inspect, descriptors⟩
+  installed.verify
+  let server := Agent.Grpc.Joint.register (_root_.Grpc.Health.register _root_.Grpc.Server.empty)
+    (Agent.Grpc.Joint.policy registry.destination registry.directory.toString) installed.perform
+  H2.Server.listen { host, port } (workerHandler server)
+
 private def runCommand (usage : String) : List String → IO UInt32
   | ["--help"] | ["-h"] => IO.println usage *> pure 0
   | ["--check-route", file] => checkRoute file
   | "--check-route" :: _ => throw (IO.userError usage)
+  | ["--serve-joint", file, bind] => serveJoint file bind *> pure 0
+  | "--serve-joint" :: _ => throw (IO.userError usage)
   | ["--serve-named-authority", file, bind] => serveNamedAuthority file bind *> pure 0
   | "--serve-named-authority" :: _ => throw (IO.userError usage)
   | ["--init-managed-nix", directory] => do

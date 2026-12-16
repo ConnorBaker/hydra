@@ -1,3 +1,4 @@
+import HydraWorkerServer.Grpc.Joint
 import HydraNixExecution.NixExecutionBoundary.NamedExecution
 import HydraWorkerRecoverySQLite.Recovery
 import HydraWorkerRpc.Grpc
@@ -73,28 +74,28 @@ private def awaitEvidence (send : Command → IO Reply) (expected : Evidence) : 
     | other => throw (IO.userError s!"unexpected observation: {repr other}")
   throw (IO.userError "the managed execution did not return its checked result")
 
-namespace Joint
+namespace Demand
 export Hydra.Agent.NixExecutionBoundary.NamedDemand (Work Local encode readReference openSession subject confirm)
-end Joint
+end Demand
 
 private def joint (mode : String) (sqlite state : System.FilePath) (drv : String)
     (nix nixStore manager helper : System.FilePath) : IO Unit := do
   let directory := state / "boundary"
   let database := state / "history.sqlite"
-  let work : Joint.Work := ⟨drv, [("dev", none), ("out", none)]⟩
-  let descriptor ← IO.ofExcept (Joint.encode work)
+  let work : Demand.Work := ⟨drv, [("dev", none), ("out", none)]⟩
+  let descriptor ← IO.ofExcept (Demand.encode work)
   unless (LaunchDescriptor.decode descriptor).toOption.isNone &&
       [[], ["dev", "dev"], ["out", "dev"], ["out,dev"], ["*"]].all (fun names =>
-        (Joint.encode ⟨drv, names.map (·, none)⟩).toOption.isNone) do
+        (Demand.encode ⟨drv, names.map (·, none)⟩).toOption.isNone) do
     throw (IO.userError "joint descriptor crossed versions or accepted malformed selection")
   let h : DispatchHandle := ⟨key, ⟨0, 0, 0, descriptor⟩⟩
-  let target : Joint.Local := ⟨⟨directory, nix, manager, helper, ()⟩, nixStore⟩
+  let target : Demand.Local := ⟨⟨directory, nix, manager, helper, ()⟩, nixStore⟩
   let ledger ← ReservedSQLite.openEvidenceStore sqlite database "joint" 1
   let launches ← Recovery.openEvidenceSQLite sqlite database ledger.lineage
   if mode == "build" then
     discard <| ExecutionBoundary.Boundary.openNew directory
     expect "joint grant" (← grant ledger key descriptor) (.grant (.recorded (.granted 0)))
-  let session ← Joint.openSession target ledger launches
+  let session ← Demand.openSession target ledger launches
   if mode == "replay" then
     let some answer ← session.committed h | throw (IO.userError "missing historical joint receipt")
     IO.println (Lean.toJson answer).compress
@@ -112,11 +113,11 @@ private def joint (mode : String) (sqlite state : System.FilePath) (drv : String
   let some original ← session.retained h | throw (IO.userError "missing independent protected terminal")
   let other := { h with dispatch := { h.dispatch with operation := 1 } }
   unless (← session.retained other).isNone &&
-      (Joint.readReference (Joint.subject session.origin session.directory.name other)
+      (Demand.readReference (Demand.subject session.origin session.directory.name other)
         original.reference).isNone do
     throw (IO.userError "wrong operation recovered the same occurrence")
   if mode == "changed" then
-    let .error cause ← (session.complete h).toBaseIO | throw (IO.userError "expected changed root rejection")
+    let .error cause ← (session.complete h original.reference).toBaseIO | throw (IO.userError "expected changed root rejection")
     unless cause.toString.contains "missing references or changed root identities" do throw cause
     expect "changed NAR leaves decision pending" (← ledger.readStatus key) .pending
     held ledger key
@@ -140,20 +141,136 @@ private def joint (mode : String) (sqlite state : System.FilePath) (drv : String
   unless (inspect selected).isOk && (inspect selected.tail).toOption.isNone &&
       (inspect (("extra", Lean.toJson ("/nix/store/" ++ declarations)) :: selected)).toOption.isNone do
     throw (IO.userError "terminal report accepted incomplete or extra names")
-  let check := fun rows => (Joint.confirm original.owner { original with rows } target.client captured).isSome
+  let check := fun rows => (Demand.confirm original.owner { original with rows } target.client captured).isSome
   unless check original.rows && !check [dev] && !check [dev, output, output] &&
       !check [{ dev with narHash := "wrong" }, output] &&
       !check [{ dev with narSize := dev.narSize + 1 }, output] &&
       !check [{ output with name := dev.name }, { dev with name := output.name }] &&
       !check [{ dev with name := "extra" }, output] do
     throw (IO.userError "joint terminal evidence accepted a changed selection")
-  let some committed ← session.complete h | throw (IO.userError "no committed joint receipt")
+  let some committed ← session.complete h original.reference | throw (IO.userError "no committed joint receipt")
   expect "guarded joint bytes" committed.reference.data original.reference.data
   let some .quiescent ← session.worker.confirmQuiescence h | throw (IO.userError "missing joint quiescence")
   expect "joint settlement" (← session.worker.settle h) (.settled true)
   IO.println (Lean.toJson committed).compress
 
+private def jointRpc (mode : String) (port : UInt16) (sqlite state : System.FilePath)
+    (drv system : String) (nix nixStore : System.FilePath) : IO Unit := do
+  let pool := "joint"
+  let database := state / "ledger.sqlite"
+  let directory := state / "boundary"
+  let retention := state / "retention"
+  let destination := "joint-local"
+  let work : Demand.Work := ⟨drv, [("dev", none), ("out", none)]⟩
+  let descriptor ← IO.ofExcept (Demand.encode work)
+  if mode = "seed" then
+    setup sqlite database pool system port nix nixStore
+    discard <| ExecutionBoundary.Boundary.openNew directory
+  let ledger ← ReservedSQLite.openEvidenceStore sqlite database pool 1
+  let some lineage := ledger.lineage | throw (IO.userError "missing joint history")
+  let (history, some scope) ← ReservationScope.observePinnedSQLite sqlite database .evidenced lineage
+    | throw (IO.userError "missing joint scope")
+  let boundary ← ExecutionBoundary.Boundary.reopen directory
+  if mode = "seed" then
+    discard <| Recovery.openEvidenceSQLite sqlite database ledger.lineage
+    expect "joint RPC grant" (← grant ledger key descriptor) (.grant (.recorded (.granted 0)))
+    let config := Lean.Json.mkObj [
+      ("database", Lean.toJson database), ("pool", Lean.toJson pool), ("slots", Lean.toJson (1 : UInt64)),
+      ("directory", Lean.toJson directory), ("retentionDirectory", Lean.toJson retention),
+      ("destination", Lean.toJson destination), ("history", Lean.toJson history), ("scope", Lean.toJson scope),
+      ("boundary", Lean.toJson boundary.name), ("claimant", Lean.toJson (0 : UInt64)),
+      ("allowed", Lean.toJson #[work])]
+    IO.FS.writeFile (state / "joint.json") config.compress
+    return
+  let .granted g ← Controller.WorkerDispatch.recover ledger ⟨key, 0, ⟨0, none, descriptor⟩⟩
+    | throw (IO.userError "missing original winning grant")
+  let h := g.handle
+  let route : Protocol.WorkerControl.Joint.Route := ⟨history, scope, boundary.name, h.dispatch.claimant⟩
+  let policy := Joint.policy destination retention.toString
+  let client := Joint.client ⟨"127.0.0.1", port, 60000⟩ policy
+  let call : Protocol.WorkerControl.Joint.Command ByteArray → IO Joint.Reply := fun cmd => do
+    let .ok reply ← client.call route g cmd policy.valid policy.retained
+      | throw (IO.userError "joint call unobserved")
+    pure reply
+  let file := state / "selection"
+  if mode = "advance" then
+    let sibling ← IO.ofExcept (Demand.encode ⟨drv, [("extra", none)]⟩)
+    let constrained ← IO.ofExcept (Demand.encode ⟨drv, [("dev", some drv), ("out", none)]⟩)
+    for bad in [{ h.dispatch with descriptor := sibling }, { h.dispatch with descriptor := constrained },
+        { h.dispatch with assignment := 1 }, { h.dispatch with claimant := 1 }] do
+      let .ok .refused ← client.send ⟨{ route with claimant := bad.claimant }, ⟨key, bad⟩, .advance⟩
+        | throw (IO.userError "joint worker failed to refuse changed dispatch")
+    let .ok .refused ← client.send ⟨{ route with scope := history }, h, .advance⟩
+      | throw (IO.userError "joint worker failed to refuse wrong scope")
+    for _ in [:300] do
+      match ← call .advance with
+      | .waiting => IO.sleep 100
+      | .ready bytes =>
+        IO.FS.writeBinFile file bytes
+        held ledger key
+        return
+      | _ => throw (IO.userError "joint advance refused")
+    throw (IO.userError "joint result not observed")
+  let bytes ← IO.FS.readBinFile file
+  let owner := Demand.subject (lineage.domain, history) boundary.name h
+  let some [dev, output] := Demand.readReference owner bytes | throw (IO.userError "bad selection")
+  let q : Joint.Request := ⟨route, h, .retain bytes⟩
+  let token ← IO.getRandomBytes 32
+  let sent := Joint.encode token q
+  let registry ← Store.Retention.openLocal nix ⟨nixStore, "local"⟩ retention destination "/nix/store"
+  let operation := Joint.operation q
+  match mode with
+  | "commit" =>
+    let changed := (Lean.toJson (owner, [{ dev with narSize := dev.narSize + 1 }, output])).compress.toUTF8
+    let .refused ← call (.commit changed) | throw (IO.userError "accepted changed root")
+    expect "still pending" (← ledger.readStatus key) .pending
+    let .accepted _ ← call (.commit bytes) | throw (IO.userError "commit refused")
+    let .terminal (.succeeded recorded) ← ledger.read key | throw (IO.userError "not committed")
+    expect "exact ledger result" recorded.data bytes.data
+    let .refused ← call (.settle bytes) | throw (IO.userError "settled before retention")
+    held ledger key
+  | "missing" =>
+    let .refused ← call q.command | throw (IO.userError "missing protection allowed retention")
+    unless (← registry.1.lookupReference operation).isNone do
+      throw (IO.userError "created a successor from partial provisional roots")
+    held ledger key
+  | "interrupt" =>
+    let capture ← Store.PublicationEvidence.capture nix ⟨nixStore, "local"⟩
+      ⟨destination, "interrupted", "/nix/store"⟩ #[dev.artifact, output.artifact]
+    let some attachment := String.fromUTF8? bytes | throw (IO.userError "invalid attachment")
+    let live ← registry.1.ensure operation capture (some attachment)
+    let .error _ ← (registry.1.withAttached operation live capture.roots "different" (pure ())).toBaseIO
+      | throw (IO.userError "accepted different attachment on same roots")
+    let id := boundary.identity ⟨key, h.dispatch⟩
+    registry.1.withAttached operation live capture.roots attachment do
+      NixExecutionBoundary.OutputRoot.release directory id dev.name dev.path ⟨nixStore, "local"⟩
+  | "retain" =>
+    let .retained _ handle ← call q.command | throw (IO.userError "joint retention refused")
+    let other := Joint.encode (← IO.getRandomBytes 32) q
+    let ok := Joint.answer sent (.retained bytes handle)
+    unless (Joint.check policy q sent ok).isSome && (Joint.check policy q other ok).isNone &&
+        (Joint.check policy q sent (Joint.answer sent (.retained bytes bytes))).isNone &&
+        (← registry.1.lookupReference operation) == some handle do
+      throw (IO.userError "wrong retention correlation")
+    IO.FS.writeBinFile (state / "successor") handle
+    held ledger key
+  | "settle" =>
+    let .settlement _ (.settled true) ← call (.settle bytes) | throw (IO.userError "missing settlement")
+    let .settlement _ (.settled false) ← call (.settle bytes) | throw (IO.userError "repeated release")
+    expect "capacity returned" (← ledger.held) #[]
+  | "release" =>
+    let handle ← IO.ofExcept (Store.Retention.Handle.decodeReference (← IO.FS.readBinFile (state / "successor")))
+    unless ← registry.2.release handle do throw (IO.userError "release failed")
+  | "read" =>
+    let .historical actual ← call .read | throw (IO.userError "missing historical result")
+    expect "historical bytes" actual.data bytes.data
+    let .refused ← call q.command | throw (IO.userError "reinstalled released roots")
+  | _ => throw (IO.userError "unknown joint RPC action")
+
 def main (args : List String) : IO Unit := do
+  if let ["--joint-rpc", mode, port, sqlite, state, drv, system, nix, nixStore] := args then
+    let some p := port.toNat? | throw (IO.userError "expected port")
+    return ← jointRpc mode p.toUInt16 sqlite state drv system nix nixStore
   if let ["--joint", mode, sqlite, state, drv, nix, nixStore, manager, helper] := args then
     return ← joint mode sqlite state drv nix nixStore manager helper
   let [mode, port, sqlite, db, pool, drv, output, artifactFile, system, nix, nixStore] := args

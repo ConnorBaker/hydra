@@ -139,6 +139,20 @@ Use an absolute temporary path containing letters, digits or `/._-`. Other path 
 
 Before claiming, the worker observes the cached derivation, copies its closure, compares both stores’ metadata to that observation and checks local graph, output and system. Establish the cache’s correspondence to the evaluator independently and preserve inputs through execution.
 
+## Serve one static named selection per grant
+
+Start a dedicated Linux worker with `nix run .#hydra-realization-worker -- --serve-joint CONFIG 127.0.0.1:50080`. Only the {bpref "joint-worker-command"}[joint worker protocol] and health service run on this listener. Keep it on an authenticated, trusted route. The packaged worker supplies SQLite, local Nix, systemd and its build helper.
+
+Provision a dedicated evidenced SQLite pool through the owning controller, including its active reservation scope. Use `--init-managed-nix` for a fresh execution directory. Supply a JSON object with exactly these fields.
+
+* `database`, `directory` and `retentionDirectory` give separate absolute paths to that ledger, the execution directory and a private retention directory. Use canonical paths and a single cooperating writer for each authority. Exclude other supervisors and inventory sweeps.
+* `pool` names the pool. `slots` and `claimant` are decimal strings for the installed capacity and permitted claimant. Pin `history` and `scope` independently to the activated ledger’s two hexadecimal identities. Copy the text of `boundary.json` into the string `boundary`. Set `destination` to the local retention authority’s logical name.
+* `allowed` is a nonempty array of exact work objects. Each has a `derivation` store path and sorted `outputs` such as `[["dev",null],["out",null]]`. Replace a null with a known path to constrain that name. The descriptor fixes the local store and standard namespace. It takes no generated steps or wildcard selectors.
+
+The controller grants the canonical descriptor from `NamedDemand.encode` using its existing reservation authority. Recover that exact call with `WorkerDispatch.recover`. Use `Grpc.Joint.client` and `Port.call` with the pinned route and destination policy. Poll `advance` until ready. Preserve the returned selection for `commit`, `retain` and `settle`. After a lost completion response use `read` for historical evidence. Keep the successor binding protected through settlement and for the full promised lifetime. Release belongs to a separately authorized owner. Missing replies, refused actions or missing protection can require operator recovery. Never recreate the ledger or reuse an occurrence to resolve uncertainty.
+
+The stock scheduler and gateway do not submit these commands automatically. The installed exercise in `ManagedNixEvidence.lean` uses the existing authority to generate the configuration and grant, then drives the worker through its typed port.
+
 ## Connect the worker ledger and recover held work
 
 Omitting `ledger.backend` selects SQLite. Use `ledger.database` only for SQLite. Fixed and routed PostgreSQL targets require `ledger.backend = "postgres"`.

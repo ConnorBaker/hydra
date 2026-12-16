@@ -340,6 +340,19 @@ public def Registry.withRetained (registry : Registry) (key : String) (retained 
       throw (IO.userError "retention is no longer active for this closure")
     handoff
 
+/-- Hold protection across a handoff for this ordered set of roots and
+the exact attachment. The extra binding read runs under the existing lock.
+It cannot create or repair a root, including on a partial retry. -/
+public def Registry.withAttached (registry : Registry) (key : String) (retained : Retained)
+    (expected : Array Artifact) (attachment : String) (handoff : IO Unit) : IO Unit := do
+  unless retained.observation.roots = expected do throw (IO.userError "retention selection changed")
+  registry.withRetained key retained do
+    let some binding ← readForHandle registry retained.handle
+      | throw (IO.userError "missing retention attachment")
+    unless binding.attachment? = some attachment ∧ binding.family? = none do
+      throw (IO.userError "retention attachment changed")
+    handoff
+
 private def finish (registry : Registry) (handle : Handle) (binding : Binding)
     (before : PublicationEvidence.Receipt) : IO Retained := do
   let roots ← binding.roots

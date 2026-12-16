@@ -120,6 +120,7 @@ def handle (policy : Policy) (perform : Request → IO Reply) :
   unless check policy request bytes out = some reply do return unknown
   return (out, .ok)
 
+/-- Install only the distinct version-two joint control method. -/
 def register (server : _root_.Grpc.Server) (policy : Policy)
     (perform : Request → IO Reply) : _root_.Grpc.Server :=
   Transport.Grpc.registerUnary server service method (handle policy perform)

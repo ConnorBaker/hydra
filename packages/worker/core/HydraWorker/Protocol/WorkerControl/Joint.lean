@@ -24,10 +24,15 @@ public structure Route where
 
 /-- Each mutation after launch names the same original evidence. -/
 public inductive Command (Reference : Type) where
+  /-- Bind or start this held grant and observe the whole result when ready. -/
   | advance
+  /-- Propose this observed selection through the completion guard. -/
   | commit (expected : Reference)
+  /-- Read the historical selection without requiring live artifacts. -/
   | read
+  /-- Confirm successor protection for this exact committed selection. -/
   | retain (expected : Reference)
+  /-- Seek quiescence and return the held capacity after handoff. -/
   | settle (expected : Reference)
   deriving DecidableEq
 

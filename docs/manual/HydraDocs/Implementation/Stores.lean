@@ -216,7 +216,7 @@ Check each name against the same derivation document, require exactly the submit
 
 The `ManagedNixEvidence.lean` fixture requests `dev,out` from a three-output derivation. It checks omissions, duplicates, another operation at the same numeric occurrence, swaps and changes to an individual hash or length. A second case removes the fixture’s roots and rebuilds the input-addressed derivation. A changed NAR with the same path and size leaves the request pending.
 
-This adapter leaves the scalar service and its original wire format unchanged. The deployment must authenticate the journal writer, connect the manager response to the command and supply a coherent store from the build through capture. The roots cover ordinary garbage collection. Nix can reuse existing artifacts. The completion retains terminal identities only. Production routing, generated chains and handoff of these roots to durable retention remain separate work.
+This adapter leaves the scalar service and its original wire format unchanged. The deployment must authenticate the journal writer, connect the manager response to the command and supply a coherent store from the build through capture. The roots cover ordinary garbage collection. Nix can reuse existing artifacts. The completion retains terminal identities only. The {bpref "joint-worker-command"}[dedicated listener] handles local retention. Automated scheduling and generated chains remain separate work.
 :::
 
 :::theorem "nix-realization-refinement" (parent := "nix-realization-backend") (uses := "nix-static-terminal, nix-generated-trace, nix-generated-build-identity, realization-witness, nix-realization-acceptance, nix-coordinated-demand, nix-exact-publication-selection") (tags := "open-obligation")

@@ -121,8 +121,8 @@ public theorem opened {target ledger journal}
 
 /-- Both the guarded decision and the independent read are explicitly
 required. A successful proposal with a conflicting decision is insufficient. -/
-public theorem completed (ok : session.complete h s = .ok (some terminal) t) :
-    Joined session h terminal ∧
+public theorem completed {expected} (ok : session.complete h expected s = .ok (some terminal) t) :
+    expected = terminal.reference ∧ Joined session h terminal ∧
     ∃ original fresh a b c result d e, Joined session h original ∧
       original.rows = terminal.rows ∧ original.reference = terminal.reference ∧
       PublicationEvidence.capture session.target.config.nix session.target.client
@@ -167,6 +167,7 @@ public theorem completed (ok : session.complete h s = .ok (some terminal) t) :
   dsimp only at policy
   split at policy
   case isFalse => cases policy
+  rename_i matched
   obtain ⟨fresh, _, captured, policy⟩ := EST.bind_ok.mp policy
   cases checked : confirm (subject session.origin session.directory.name h) original session.target.client fresh
       <;> rw [checked] at policy
@@ -182,7 +183,7 @@ public theorem completed (ok : session.complete h s = .ok (some terminal) t) :
     obtain ⟨_, _, _, _, _, _, _, _, _, right⟩ := last
     rw [references, right] at left
     exact (Option.some.inj left).symm
-  exact ⟨last, original, fresh, _, _, _, _, _, _, first, rowEquality, references, captured,
+  exact ⟨matched.2.trans references, last, original, fresh, _, _, _, _, _, _, first, rowEquality, references, captured,
     ⟨confirmed⟩, guard, accepted, historical⟩
 
 end Hydra.Agent.NixExecutionBoundary.NamedDemand
