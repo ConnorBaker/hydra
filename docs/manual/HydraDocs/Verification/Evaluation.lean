@@ -71,6 +71,19 @@ The earlier single-output `x86_64-linux` VM fixture passed at `9d25eae2a` with I
 * Inputs. With evaluation caches disabled, another process read a NAR-pinned tarball from the fetched-input store after archive removal. A private daemon's registration alone left a logically unreadable raw file inaccessible to Iets. Identical locally readable bytes with that daemon selected produced a report and registered derivation.
 * Registration. An isolated daemon registered the default evaluation's derivation without realizing outputs. `--no-instantiate` reported the same identity without registration. Journal replay is a separate check.
 
+# Cancelling a managed evaluator retry
+%%%
+tag := "managed-iets-retry-check"
+%%%
+
+At `ccab66e30`, `nix build -L --no-link .#hydraJobs.nixosTests.managed-iets-retry.x86_64-linux` passed in one Linux guest. The launcher ran pinned Iets 0.4.1 twice with an invalid option. Both commands exited with status 2 and no reports. The {bpref "postgres-evaluator-retry-command"}[retry command] transferred the PostgreSQL charge from assignment 0 to assignment 1.
+
+1. Before executing Iets for the successor, the launcher started a detached process with all three standard streams on `/dev/null`. After Iets and the command helper exited, that process alone remained in the populated systemd cgroup. Cancellation failed. The journal still had no terminal and the join archive was absent.
+2. After the process exited, the guest confirmed an empty or removed cgroup and a joined failure. Withholding the matching archive made cancellation fail again. Both refusals preserved the successor’s exact charge and left the predecessor unheld.
+3. Restoring the archive allowed cancellation and release. Replaying the retry returned `recorded 1` without a third launch. Both journal failures retained their original bytes.
+
+The script finished at 23.64 seconds and cleanup at 24.03 seconds. The test used one local manager and continuous protected histories.
+
 # Building an existing derivation with Iets
 %%%
 tag := "iets-grpc-direct-check"
