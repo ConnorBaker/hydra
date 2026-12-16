@@ -964,4 +964,106 @@ theorem associated
       obtain ⟨selected, cursor, fits⟩ := checked valid
       exact ⟨same, selected, cursor, fits, (checked verified).2.2, a, b, h⟩
 
+/-- A promised reader and the server can have different budgets. A
+report is charged independently of the source and terminal together. -/
+theorem compatible {cap : Nat} (client : cap ≤ clientBudget) (provider : cap ≤ serverBudget)
+    (admitted : Fits cap c) :
+    Fits clientBudget c ∧ Fits serverBudget c ∧
+    (∀ n ≤ cap, n ≤ rangeFuel clientBudget * maxChunkBytes ∧
+      n ≤ rangeFuel serverBudget * maxChunkBytes) := by
+  have covers : ∀ b, b ≤ rangeFuel b * maxChunkBytes := by
+    intro b
+    unfold rangeFuel maxChunkBytes
+    omega
+  exact ⟨⟨admitted.1.trans client, admitted.2.trans client⟩,
+    ⟨admitted.1.trans provider, admitted.2.trans provider⟩,
+    fun _ h => ⟨h.trans (client.trans (covers _)), h.trans (provider.trans (covers _))⟩⟩
+
+open ReportRanges (Session Trace Fragment)
+
+/-- A single protected read, shared by all component cursors. -/
+structure Pull where
+  endpoint : Endpoint
+  deadline : Nat
+  id : JournalAuthority.Id
+  attempt : Journal.Attempt
+  ordinal : Nat
+  clientBudget : Nat
+  base : _root_.Grpc.Server
+  reader : Journal.RecordChunks
+  server : JournalAuthority.Id
+  serverBudget : Nat
+
+def Pull.position (p : Pull) : ReportRanges.Request :=
+  ⟨some p.id.val, p.attempt, p.ordinal, maxChunkBytes⟩
+
+def Pull.matched (p : Pull) : Prop :=
+  Paired p.endpoint p.deadline p.id p.attempt p.ordinal p.clientBudget p.base p.reader p.server p.serverBudget
+
+/-- Each component starts with a fresh cursor. Even the empty component
+needs a first reply. The last slice supplies the stopping length. -/
+def Pull.finished (p : Pull) (kind : Journal.RecordField) (first : Journal.RecordChunk)
+    (result : ByteArray) : Prop :=
+  ∃ (later : List Fragment) (initial : Fragment) (state : Session p.position),
+    Trace p.position (later ++ [initial]) state ∧
+    state.bytes = result ∧
+    initial.chunk.offset = 0 ∧
+    (∃ last, (later ++ [initial]).head? = some last ∧ state.bytes.size = last.chunk.size) ∧
+    ∀ f ∈ later ++ [initial], ∃ a b raw,
+      Decoded p.endpoint p.deadline p.id p.attempt p.ordinal kind f.chunk.offset p.clientBudget
+        a b f.echo raw ∧
+      (f = initial → raw = first) ∧ raw.size? = some f.chunk.size ∧
+      f.chunk.source = raw.snapshot ∧ f.chunk.bytes = raw.bytes
+
+/-- Storage correspondence required of one selected field. A callback
+must slice the retained value and identify its immutable snapshot. -/
+def Pull.stored (p : Pull) (kind : Journal.RecordField) (snapshot value : ByteArray) : Prop :=
+  ∀ off a b raw,
+    Returns (p.reader p.attempt p.ordinal kind off maxChunkBytes p.serverBudget) a (.chunk raw) b →
+      raw.snapshot = snapshot ∧ raw.size? = some value.size ∧
+      raw.bytes = value.extract off (off + maxChunkBytes)
+
+variable {p : Pull} {result snapshot value : ByteArray}
+
+theorem Pull.exact_component (matched : p.matched)
+    (finished : p.finished field c result) (stored : p.stored field snapshot value) :
+    p.server = p.id ∧ Fits p.clientBudget c ∧ Fits p.serverBudget c ∧
+    (∃ a b, Returns (p.reader p.attempt p.ordinal field 0 maxChunkBytes p.serverBudget) a (.chunk c) b) ∧
+    result = value := by
+  obtain ⟨later, initial, state, trace, rfl, zero, ⟨last, lastSeen, stop⟩, calls⟩ := finished
+  have supply : ∀ f ∈ later ++ [initial], ReportRanges.Supplies p.position snapshot value f := by
+    intro f member _ _ _
+    obtain ⟨_, _, raw, decoded, _, size, src, bytes⟩ := calls f member
+    obtain ⟨_, _, _, _, _, a, b, read⟩ := associated matched decoded
+    obtain ⟨identity, width, contents⟩ := stored _ a b raw read
+    exact ⟨src.trans identity, Option.some.inj (size.symm.trans width), bytes.trans contents⟩
+  have mem := List.mem_of_mem_head? lastSeen
+  obtain ⟨auth, key, index⟩ := trace.position mem
+  have size := (supply last mem auth key index).2.1
+  obtain ⟨_, _, raw, decoded, head, _⟩ := calls initial (by simp)
+  obtain rfl := head rfl
+  rw [zero] at decoded
+  obtain ⟨same, _, _, client, provider, receipt⟩ := associated matched decoded
+  exact ⟨same, client, provider, receipt,
+    Journal.retained_report_of_complete_prefix _ _ (trace.prefix supply) (stop.trans size)⟩
+
+/-- Reassembly preserves the marker from the first source read. If
+that observation was open, no later seal can appear in the result. -/
+theorem Pull.exact_page {binding report outcome sourceBytes reportBytes outcomeBytes : ByteArray}
+    {r : Journal.RecordChunk} (matched : p.matched)
+    (source : p.finished .source c sourceBytes) (rows : p.finished .report r reportBytes)
+    (bindingAt : p.stored .source snapshot binding) (reportAt : p.stored .report snapshot report)
+    (sealed : ∀ marker, c.terminal = some marker →
+      ∃ o, p.finished .outcome o outcomeBytes ∧ p.stored .outcome snapshot outcome) :
+    recordPage p.attempt p.ordinal c.terminal sourceBytes reportBytes outcomeBytes =
+      .page ⟨p.attempt, binding, p.ordinal, #[⟨p.ordinal, report⟩],
+        c.terminal.map fun marker => ⟨marker.reportCount, outcome⟩⟩ := by
+  rw [(exact_component matched source bindingAt).2.2.2.2, (exact_component matched rows reportAt).2.2.2.2]
+  cases h : c.terminal with
+  | none => rfl
+  | some marker =>
+    obtain ⟨o, complete, retained⟩ := sealed marker h
+    rw [(exact_component matched complete retained).2.2.2.2]
+    rfl
+
 end Hydra.Evaluator.Grpc.RecordRange

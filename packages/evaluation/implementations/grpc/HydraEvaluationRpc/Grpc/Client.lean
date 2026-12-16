@@ -459,11 +459,11 @@ private def readUnary (endpoint : Endpoint) (deadline : Nat) (rpc : String)
     Hydra.Transport.Grpc.withConnectionBefore ⟨address, endpoint.port⟩ deadline
       (maxReceivedWireBytes := some wireBytes) fun connection => do
         let response ← Hydra.Transport.Grpc.boundedUnaryResponse connection wireBytes service rpc endpoint.host request
-        let status := _root_.Grpc.Client.statusFromHeaders response.headers response.trailers
-        unless status.code == .ok do return .error (.status status)
-        match ← (Hydra.Transport.Grpc.unaryBody rpc maxReplyBytes response).toBaseIO with
+        match ← (Hydra.Transport.Grpc.unaryResult maxReplyBytes response).toBaseIO with
         | .error cause => return .error (.invalidReply cause.toString)
-        | .ok bytes => return .ok bytes
+        | .ok result =>
+          unless result.status.code == .ok do return .error (.status result.status)
+          return .ok result.message
   match ← call.toBaseIO with
   | .error cause => return .error (.transport cause)
   | .ok result => return result
@@ -602,6 +602,12 @@ private def readTerminal (endpoint : Endpoint) (deadline : Nat) (attempt : Attem
         session := next
   return .error (.invalidReply "terminal range budget exhausted")
 
+/-- Only the marker from the first source slice contributes to the page. -/
+def recordPage (attempt : Attempt) (start : Nat) (initial : Option Journal.RecordSeal)
+    (source report outcome : ByteArray) : BytesResult :=
+  let terminal : Option (Journal.Terminal ByteArray) := initial.map fun marker => ⟨marker.reportCount, outcome⟩
+  .page ⟨attempt, source, start, #[⟨start, report⟩], terminal⟩
+
 /-- Read each component at its own byte cursor, with one position and
 snapshot across all three. A later seal must remain consistent, but only
 a seal at source offset zero contributes an outcome to this page. -/
@@ -653,8 +659,7 @@ private def readRecord (endpoint : Endpoint) (deadline : Nat) (attempt : Attempt
     | .source => source := session.bytes
     | .report => report := session.bytes
     | .outcome => outcome := session.bytes
-  let terminal : Option (Journal.Terminal ByteArray) := initial.map fun marker => ⟨marker.reportCount, outcome⟩
-  return .ok (position.authority, .page ⟨attempt, source, start, #[⟨start, report⟩], terminal⟩)
+  return .ok (position.authority, recordPage attempt start initial source report outcome)
 
 /-- Read one page over a native Lean channel. The journal source is returned
 for binding checks by the caller. A server can return a smaller contiguous

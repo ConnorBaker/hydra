@@ -12,7 +12,7 @@ open Hydra.Evaluator.Journal (Attempt ReportChunks)
 private def require (condition : Bool) (message : String) : IO Unit := do
   unless condition do throw (IO.userError message)
 
-private def withPeer (server : _root_.Grpc.Server) (run : Grpc.Endpoint → IO Unit) : IO Unit := do
+private def withHandler (handler : H2.StreamHandler) (run : Grpc.Endpoint → IO Unit) : IO Unit := do
   let listener ← TCP.Socket.Server.mk
   try
     listener.bind (.v4 ⟨IPv4Addr.ofParts 127 0 0 1, 0⟩)
@@ -25,7 +25,7 @@ private def withPeer (server : _root_.Grpc.Server) (run : Grpc.Endpoint → IO U
         | .error cause => unless ← stopped.get do throw cause
         | .ok socket =>
           try
-            (H2.serveTransportAsync (H2.tcpTransportAsync socket) server.handlerFor).block
+            (H2.serveTransportAsync (H2.tcpTransportAsync socket) handler).block
           finally
             socket.close
     -- A deadline can close the socket while the peer is still writing.
@@ -40,6 +40,8 @@ private def withPeer (server : _root_.Grpc.Server) (run : Grpc.Endpoint → IO U
     | _, _ => pure ()
   finally
     listener.close
+
+private def withPeer (server : _root_.Grpc.Server) := withHandler server.handlerFor
 
 private def attempt : Attempt := ⟨41, 7⟩
 private def source := "original effective input".toUTF8
@@ -713,7 +715,9 @@ private def checkLargeDiagnostic (sqlite : String) (db : System.FilePath) (exe :
   let handle ← SQLiteJournal.openProtected sqlite db id
   let profile : Profiles.Profile := { key := "probe", source := "/input.nix" }
   let done ← IO.Promise.new (α := Option Profiles.CaptureResult)
-  let svc ← Profiles.openService handle.store exe #[profile]
+  SQLiteJournal.checkAdmission sqlite db (some id) 16777267 16777267
+  let store := SQLiteJournal.withAdmission sqlite db (some id) (some 16777267) handle.store
+  let svc ← Profiles.openService store exe #[profile]
     (observeCapture := fun _ result => done.resolve (some result))
   let token := ByteArray.mk (Array.replicate 32 77)
   let .ok .admitted ← svc.start ⟨attempt, profile.key⟩ (some (profile.binding exe)) (some token)
@@ -802,9 +806,56 @@ private def checkGatewayBudget : IO Unit := do
     require (session.receipt == run && session.source == producer.reportSource && (← reads.get) == 2)
       "gateway changed the registered attempt or skipped a report read"
 
+private def checkMalformedRefusal : IO Unit := do
+  let id ← JournalAuthority.fresh
+  let chunks : ReportChunks ByteArray ByteArray := fun a n off _ _ =>
+    pure (.chunk ⟨a, n, off, 1, source, none, "x".toUTF8⟩)
+  let server := Grpc.registerChunks _root_.Grpc.Server.empty chunks (some id)
+  let calls ← IO.mkRef 0
+  let responder : H2.StreamHandler := fun stream headers data ended sent => do
+    if ended then calls.modify (· + 1)
+    if (← calls.get) == 1 then
+      return { headers := _root_.Grpc.Metadata.http200, body := ByteArray.mk #[0, 0, 0, 0, 1, 90]
+               trailers := _root_.Grpc.Metadata.statusHeaders (.resourceExhausted "invalid refusal") }
+    (server.handlerFor : H2.StreamHandler) stream headers data ended sent
+  withHandler responder fun endpoint => do
+    let .error (.invalidReply _) ← Grpc.readPageAtAuthority endpoint id attempt 0 1
+      | throw (IO.userError "accepted a refusal with a message")
+    require ((← calls.get) == 1) "retried a malformed refusal"
+
+private def checkAdmission (sqlite : String) : IO Unit := IO.FS.withTempDir fun dir => do
+  let database := dir / "admission.sqlite"
+  let id ← JournalAuthority.SQLite.provision sqlite database
+  let handle ← SQLiteJournal.openProtected sqlite database id
+  let checked := SQLiteJournal.checkAdmission sqlite database (some id)
+  let store := SQLiteJournal.withAdmission sqlite database (some id) (some 3) handle.store
+  let reject := SQLiteJournal.prelaunchWithAdmission (some 3) handle.prelaunch
+  let tooBig := "abcd".toUTF8
+  let exactSize := "abc".toUTF8
+  let one := "a".toUTF8
+  let .error _ ← (checked 2 3).toBaseIO | throw (IO.userError "promised more than server supports")
+  checked 3 3
+  let .error _ ← (reject attempt exactSize one).toBaseIO | throw (IO.userError "oversized prelaunch")
+  let .error _ ← (store.begin attempt tooBig).toBaseIO | throw (IO.userError "oversized begin")
+  require ((← store.seal attempt ⟨0, one⟩) == .unknown) "rejected begin occupied attempt"
+  require ((← store.begin attempt one) == .created) "unexpected prior history"
+  let .error _ ← (store.append attempt 0 tooBig).toBaseIO | throw (IO.userError "oversized append")
+  require ((← store.append attempt 0 exactSize) == .appended &&
+    (← store.append attempt 0 exactSize) == .replayed) "rejection advanced the journal"
+  let .error _ ← (store.seal attempt ⟨1, exactSize⟩).toBaseIO | throw (IO.userError "oversized seal")
+  require ((← store.seal attempt ⟨1, "ab".toUTF8⟩) == .sealed) "rejected seal changed history"
+  let .error _ ← (checked 3 2).toBaseIO | throw (IO.userError "incompatible restart")
+  checked 4 3
+  let empty := SQLiteJournal.withAdmission sqlite database (some id) (some 0) handle.store
+  let other := { attempt with number := 8 }
+  require ((← empty.begin other .empty) == .created && (← empty.append other 0 .empty) == .appended &&
+    (← empty.seal other ⟨1, .empty⟩) == .sealed) "zero-byte components failed"
+
 def main (args : List String) : IO Unit := do
   let [sqlite, database, producer] := args
     | throw (IO.userError "expected pinned SQLite, an isolated database and a diagnostic producer")
+  checkAdmission sqlite
+  checkMalformedRefusal
   checkTerminal sqlite ⟨database ++ ".terminal"⟩
   checkRecordIdentity
   checkRecordBudget sqlite

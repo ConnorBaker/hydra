@@ -48,6 +48,58 @@ private def parseOrdinal (digits : String) : IO Nat :=
   | some ordinal => pure ordinal
   | none => throw (IO.userError "invalid ordinal from SQLite evaluation journal")
 
+/-- Optional contract of a producer serving range-capable readers. The
+server and every promised reader must support at least this many bytes.
+Other local stores and read-only endpoints have no such restriction. -/
+public def admit {α : Type} (cap bytes : Nat) (action : IO α) : IO α :=
+  if bytes ≤ cap then action
+  else throw (IO.userError "evaluation record exceeds the configured admission budget")
+
+public theorem admit_of_le {α : Type} {cap bytes : Nat} (action : IO α) (h : bytes ≤ cap) :
+    admit cap bytes action = action := by simp [admit, h]
+
+public theorem refuse {α : Type} {cap bytes : Nat} (action : IO α) (h : cap < bytes) :
+    admit cap bytes action = throw (IO.userError "evaluation record exceeds the configured admission budget") :=
+  by simp [admit, Nat.not_le.mpr h]
+
+/-- Check the current authority before exposing a new promise. Changing
+the promise requires fencing previous producers, including detached ones. -/
+public def checkAdmission (executable database : System.FilePath) (authority : Option JournalAuthority.Id)
+    (server cap : Nat) : IO Unit := do
+  if cap > server then throw (IO.userError "evaluation admission exceeds the server reconstruction budget")
+  let sql := s!"SELECT NOT EXISTS (SELECT 1 FROM hydra_eval_attempts
+      WHERE length(source) + coalesce(length(outcome), 0) > {cap})
+    AND NOT EXISTS (SELECT 1 FROM hydra_eval_reports WHERE length(report) > {cap});"
+  unless (← JournalAuthority.SQLite.transaction executable database authority sql) == "1" do
+    throw (IO.userError "retained evaluation history exceeds the configured admission budget")
+
+/-- Source is immutable after begin. Inspect only the byte length before
+sealing, under the same journal authority. Append and begin check before
+invoking the underlying operation, including any publication callback. -/
+public def withAdmission (executable database : System.FilePath) (authority : Option JournalAuthority.Id)
+    (limit : Option Nat) (store : Store ByteArray ByteArray ByteArray) :
+    Store ByteArray ByteArray ByteArray :=
+  match limit with
+  | none => store
+  | some cap => { store with
+      «begin» := fun attempt source => admit cap source.size (store.begin attempt source)
+      append := fun attempt ordinal report => admit cap report.size (store.append attempt ordinal report)
+      «seal» := fun attempt terminal => do
+        let sql := s!"SELECT coalesce((SELECT length(source) FROM hydra_eval_attempts
+          WHERE {attemptCondition attempt}), 'unknown');"
+        let result ← JournalAuthority.SQLite.transaction executable database authority sql
+        if result == "unknown" then return .unknown
+        let size ← parseOrdinal result
+        admit cap (size + terminal.outcome.size) (store.seal attempt terminal) }
+
+public def prelaunchWithAdmission (limit : Option Nat) (reject : Prelaunch ByteArray ByteArray) :
+    Prelaunch ByteArray ByteArray :=
+  match limit with
+  | none => reject
+  | some cap => fun attempt source outcome =>
+      admit cap (source.size + outcome.size) (reject attempt source outcome)
+
+
 private def beginAttempt (executable database : System.FilePath) (authority : Option JournalAuthority.Id)
     (attempt : Attempt)
     (source : ByteArray) : IO BeginResult := do
@@ -306,7 +358,11 @@ public def readBounded (executable database : System.FilePath) (authority : Opti
     | ["sealed", source, outcome] => pure (source, some (⟨next, ← parseHex outcome⟩ : Terminal ByteArray))
     | _ => throw invalid
   if kept.isEmpty && !omitted.isEmpty then throw invalid
-  return some (.page ⟨attempt, ← parseHex source, start, reports, terminal⟩)
+  let binding ← parseHex source
+  let metadata := binding.size + terminal.elim 0 (·.outcome.size)
+  let size := reports.foldl (fun total row => total + row.report.size) metadata
+  if size > maxBytes then throw invalid
+  return some (.page ⟨attempt, binding, start, reports, terminal⟩)
 
 private def rangeQuery (attempt : Attempt) (ordinal offset limit metadataLimit : Nat) : String :=
   s!"

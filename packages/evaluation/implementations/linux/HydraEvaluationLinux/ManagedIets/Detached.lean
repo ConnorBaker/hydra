@@ -41,6 +41,7 @@ private structure Handoff where
   journalAuthority : Option String := none
   telemetry : Option Telemetry.Config := none
   inputStaging : Option InputStaging.Route := none
+  reportAdmissionBytes : Option Nat := none
   deriving FromJson, ToJson
 
 private def Handoff.attempt (request : Handoff) : Attempt :=
@@ -50,8 +51,13 @@ private def Handoff.source (request : Handoff) : ByteArray :=
   let operation : ByteArray := ⟨request.operation.map UInt8.ofNat⟩
   Profiles.journalBinding (request.profile.binding request.producerExecutable) (some operation)
 
+private def Handoff.checkAdmission (request : Handoff) : IO Unit := do
+  if let some cap := request.reportAdmissionBytes then
+    SQLiteJournal.admit cap request.source.size (pure ())
+
 private def Handoff.check (request : Handoff) : IO Provider := do
   request.authority.validate
+  request.checkAdmission
   unless !request.profile.source.trimAscii.isEmpty && !request.profile.source.startsWith "-" &&
       Profiles.validKey request.profile.key && request.operation.size == 32 &&
       request.operation.all (· < 256) && request.nonce.length == 32 &&
@@ -122,19 +128,22 @@ public def execute (file : String) : IO (Attempt × Profiles.CaptureResult) := d
   unless request.file == file do throw (IO.userError "managed capture handoff path mismatch")
   IO.FS.removeFile file
   let authority := request.authority
-  let (journal, telemetry) ← match request.journalAuthority with
+  let (journal, telemetry, identity) ← match request.journalAuthority with
     | none => do
       if request.telemetry.isSome then
         throw (IO.userError "managed telemetry requires a protected capture journal")
-      pure (← SQLiteJournal.openJournal authority.sqlite authority.database, none)
+      pure (← SQLiteJournal.openJournal authority.sqlite authority.database, none, none)
     | some raw => do
       let id ← IO.ofExcept (JournalAuthority.parse raw)
       let handle ← SQLiteJournal.openProtected authority.sqlite authority.database id
       let attachment := request.telemetry.map fun config => (⟨config, id⟩ : Telemetry.Attachment)
-      pure (handle.store, attachment)
+      pure (handle.store, attachment, some id)
   let journal := request.publication.elim journal fun publication =>
     DerivationPublication.onAppend publication request.profile.key journal
-  let acknowledging := { journal with begin := fun attempt source => do
+  -- The handoff already checked this exact source before consuming the file.
+  let limited := SQLiteJournal.withAdmission authority.sqlite authority.database identity
+    request.reportAdmissionBytes journal
+  let acknowledging := { limited with begin := fun attempt source => do
     let result ← journal.begin attempt source
     try request.acknowledge wire result catch error =>
       discard (IO.eprintln s!"unable to acknowledge managed capture: {error}").toBaseIO
@@ -154,7 +163,8 @@ public def Authority.start (authority : Authority)
     (publication : Option DerivationPublication.Config := none)
     (journalAuthority : Option JournalAuthority.Id := none)
     (telemetry : Option Telemetry.Config := none)
-    (inputStaging : Array InputStaging.Route := #[]) : Profiles.ManagedStart :=
+    (inputStaging : Array InputStaging.Route := #[])
+    (reportAdmissionBytes : Option Nat := none) : Profiles.ManagedStart :=
   fun attempt profile executable operation => do
     let selected := telemetry.filter (·.profile == profile.key)
     let route := inputStaging.find? (·.profile == profile.key)
@@ -162,9 +172,10 @@ public def Authority.start (authority : Authority)
       throw (IO.userError "managed telemetry requires a protected capture journal")
     let request : Handoff := ⟨authority, attempt.invocation, attempt.number, profile,
       executable, operation.data.map UInt8.toNat, ← freshNonce, publication,
-      journalAuthority.map Subtype.val, selected, route⟩
+      journalAuthority.map Subtype.val, selected, route, reportAdmissionBytes⟩
     if let some source ← SQLiteJournal.readBeginSource authority.sqlite authority.database journalAuthority attempt then
       return if source == request.source then .replayed else .conflict
+    request.checkAdmission
     discard <| IO.ofExcept (profile.prepareInput route)
     let wire := (toJson request).compress
     writeHandoff request.file wire

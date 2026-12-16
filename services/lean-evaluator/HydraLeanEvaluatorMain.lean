@@ -30,6 +30,8 @@ private structure Config where
   prelaunchAuthority : Option String := none
   /-- Range limit for one retained report or the source and outcome together at any ordinal. -/
   reportReconstructionBytes : Option Nat := none
+  /-- Optional write contract shared with every promised range reader. -/
+  reportAdmissionBytes : Option Nat := none
   deriving FromJson
 
 private def usage (program : String) : String := s!"usage: {program} CONFIG [HOST:PORT] (default 127.0.0.1:50060)\n" ++
@@ -126,12 +128,19 @@ private def serve (file bind : String) : IO Unit := do
     | some id => do
       let handle ← SQLiteJournal.openProtected sqlite config.journal id
       pure (handle.store, handle.reportChunks, some (id, handle.prelaunch))
+  let serverBytes := config.reportReconstructionBytes.getD Hydra.Evaluator.Grpc.maxReportBytes
+  if let some cap := config.reportAdmissionBytes then
+    SQLiteJournal.checkAdmission sqlite config.journal identity serverBytes cap
+  let journal := SQLiteJournal.withAdmission sqlite config.journal identity config.reportAdmissionBytes journal
+  let prelaunch := prelaunch.map fun (id, reject) =>
+    (id, SQLiteJournal.prelaunchWithAdmission config.reportAdmissionBytes reject)
   let managedIets ← config.managedIets.mapM fun settings => do
     let systemdRun ← tool settings.systemdRun "HYDRA_EVALUATOR_SYSTEMD_RUN"
     let authority : ManagedIets.Detached.Authority :=
       ⟨⟨settings.directory, ⟨systemdRun⟩, ← IO.appPath⟩, sqlite, config.journal⟩
     authority.validate
     pure (authority.start (publication := config.derivationPublication)
+      (reportAdmissionBytes := config.reportAdmissionBytes)
       (journalAuthority := identity) (telemetry := settings.telemetry) (inputStaging := config.inputStaging.getD #[]))
   let worker ← Profiles.openService journal iets config.profiles reportCapture
     (controlledScratch := config.controlledScratch) (managedIets := managedIets)
@@ -139,16 +148,16 @@ private def serve (file bind : String) : IO Unit := do
   let server := Hydra.Evaluator.Grpc.registerBounded (_root_.Grpc.Health.register _root_.Grpc.Server.empty)
     (SQLiteJournal.readBounded sqlite config.journal identity) (authority := identity)
   let server := Hydra.Evaluator.Grpc.registerChunks server chunks (authority := identity)
-    (reconstructionBytes := config.reportReconstructionBytes.getD Hydra.Evaluator.Grpc.maxReportBytes)
+    (reconstructionBytes := serverBytes)
   let server := Hydra.Evaluator.Grpc.registerTerminalChunks server
     (SQLiteJournal.terminalChunks sqlite config.journal identity) (authority := identity)
-    (reconstructionBytes := config.reportReconstructionBytes.getD Hydra.Evaluator.Grpc.maxReportBytes)
+    (reconstructionBytes := serverBytes)
   let server := Hydra.Evaluator.Grpc.registerRecordChunks server
     (SQLiteJournal.recordChunks sqlite config.journal identity) (authority := identity)
-    (reconstructionBytes := config.reportReconstructionBytes.getD Hydra.Evaluator.Grpc.maxReportBytes)
+    (reconstructionBytes := serverBytes)
   let server := Hydra.Evaluator.Grpc.registerOpenSourceChunks server
     (SQLiteJournal.openSourceChunks sqlite config.journal identity) (authority := identity)
-    (reconstructionBytes := config.reportReconstructionBytes.getD Hydra.Evaluator.Grpc.maxReportBytes)
+    (reconstructionBytes := serverBytes)
   let server := Hydra.Evaluator.Grpc.Start.register server worker prelaunch
   let listen := H2.Server.listen { host, port } (Hydra.Evaluator.Grpc.Start.handlerFor server)
   let some sweep := startup | listen

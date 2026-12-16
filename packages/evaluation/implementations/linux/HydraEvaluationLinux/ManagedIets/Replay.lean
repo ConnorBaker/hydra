@@ -56,9 +56,9 @@ public theorem Authority.retained {nonce : String}
     (generated : freshNonce t = .ok nonce u)
     (read : handle.store.reader.readPage attempt 0 1 u = .ok (.page page) v)
     (publication : Option DerivationPublication.Config)
-    (telemetry : Option Telemetry.Config) (staging : Array InputStaging.Route)
+    (telemetry : Option Telemetry.Config) (staging : Array InputStaging.Route) (cap : Option Nat)
     (operation : ByteArray) (profile : Profiles.Profile) (exe : String) :
-    authority.start publication (some id) telemetry staging attempt profile exe operation t =
+    authority.start publication (some id) telemetry staging cap attempt profile exe operation t =
       .ok (if page.source == Profiles.journalBinding (profile.binding exe) (some operation)
         then .replayed else .conflict) v := by
   unfold Authority.start
@@ -77,9 +77,9 @@ public theorem Authority.replayed_iff {nonce : String} {binding token operation 
     (bound : page.source = Profiles.journalBinding binding (some token))
     (original : Profiles.validOperation token) (valid : Profiles.validOperation operation)
     (publication : Option DerivationPublication.Config)
-    (telemetry : Option Telemetry.Config) (staging : Array InputStaging.Route)
+    (telemetry : Option Telemetry.Config) (staging : Array InputStaging.Route) (cap : Option Nat)
     (profile : Profiles.Profile) (exe : String) :
-    authority.start publication (some id) telemetry staging attempt profile exe operation t =
+    authority.start publication (some id) telemetry staging cap attempt profile exe operation t =
       .ok .replayed v ↔ binding = profile.binding exe ∧ token = operation := by
   rw [Authority.retained opened generated read, bound]
   constructor
@@ -102,10 +102,10 @@ variable {c : Authority} {file wire : String} {got : Attempt} {profile : Profile
 request. Transmission of these bytes from the service is a separate premise. -/
 public def Authority.Supplied (c : Authority) (id : JournalAuthority.Id) (file wire : String)
     (attempt : Attempt) (profile : Profiles.Profile) (exe : String) (op : ByteArray) (s : Token) : Prop :=
-  ∃ u nonce publication telemetry staging,
+  ∃ u nonce publication telemetry staging cap,
     IO.FS.readFile ⟨file⟩ s = .ok wire u ∧
     (Json.parse wire).bind fromJson? = .ok (⟨c, attempt.invocation, attempt.number, profile,
-      exe, op.data.map UInt8.toNat, nonce, publication, some id.val, telemetry, staging⟩ : Handoff)
+      exe, op.data.map UInt8.toNat, nonce, publication, some id.val, telemetry, staging, cap⟩ : Handoff)
 
 private abbrev Observer := Option (Task (Except IO.Error Unit))
 
@@ -208,7 +208,7 @@ public theorem Authority.admission
       let begin := handle.store.begin attempt (Profiles.journalBinding (profile.binding exe) (some op))
       let decision := (begin.toBaseIO (IO.mkRef (none : Option (Task (Except IO.Error Unit))) y).state).val
       Permits decision result ∧ (decision ≠ .ok .created → Stopped wire begin y t) := by
-  obtain ⟨u, nonce, publication, telemetry, staging, read, decoded⟩ := fileRead
+  obtain ⟨u, nonce, publication, telemetry, staging, cap, read, decoded⟩ := fileRead
   unfold execute at done
   erw [EST.bind_of_ok _ read] at done
   rw [decoded] at done
