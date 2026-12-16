@@ -1,3 +1,5 @@
+import HydraExecutionLaws.RealizationRegistration
+import HydraQueue.NamedEvaluationMaterialization.Checkpoint
 import HydraRegistryRealizationApi.RealizationRegistration
 import HydraWeb.Jobsets.Remote
 import HydraEvaluationLaws.Remote.Poll
@@ -257,6 +259,168 @@ private theorem lifted {α : Type} {action : IO α} {x : α}
 
 variable {grant : NamedQueue.EvaluationGrant} {found : Rows}
 
+local notation "Assignment" => DurableReceipt → IO (Option (NamedQueue.EvaluationGrant × Rows))
+variable {assignment : Assignment}
+
+/-- At this invocation, replacing the assignment reader preserves the
+whole inspection when both readers give the same answer (or error) and
+the same state to the continuation. No equality at other inputs is needed. -/
+theorem inspect_substitution {other : Assignment}
+    (same : assignment run s = other run s) :
+    RemoteEvaluator.inspect routes assignment run reconstructionBytes s =
+      RemoteEvaluator.inspect routes other run reconstructionBytes s := by
+  unfold RemoteEvaluator.inspect
+  change EST.bind _ _ s = EST.bind _ _ s
+  unfold EST.bind
+  rw [same]
+
+/-- Even an open or failed journal observation retains exactly the
+grant and ordered rows supplied by the assignment callback. -/
+theorem assigned {result : EvaluationRead}
+    (ok : RemoteEvaluator.inspect routes assignment run reconstructionBytes s =
+      .ok (some (grant, found, result)) t) :
+    ∃ u, assignment run s = .ok (some (grant, found)) u := by
+  unfold RemoteEvaluator.inspect at ok
+  obtain ⟨_ | ⟨g, selected⟩, _, choice, seen⟩ := EST.bind_ok.mp ok
+  · cases seen
+  obtain ⟨_, _, _, done⟩ := EST.bind_ok.mp seen
+  cases done
+  exact ⟨_, choice⟩
+
+/-- A sealed observation connects the original receipt and report source
+to the sole matching route starting at the assignment callback's return. -/
+theorem assigned_seal
+    (eligible : run.binding.producer.authority = none ∨ JournalAuthority.valid grant.authority)
+    (ok : RemoteEvaluator.inspect routes assignment run reconstructionBytes s =
+      .ok (some (grant, found, .ok (session, .ok (.sealed marker)))) t) :
+    ∃ u, assignment run s = .ok (some (grant, found)) u ∧
+      session.receipt = run ∧ session.source = run.binding.producer.reportSource ∧
+      Served session routes grant.authority run marker u t reconstructionBytes := by
+  obtain ⟨u, choice⟩ := assigned ok
+  unfold RemoteEvaluator.inspect at ok
+  rw [step choice] at ok
+  obtain ⟨_, _, observed, done⟩ := EST.bind_ok.mp ok
+  cases done
+  obtain ⟨_, _, opened, rest⟩ := EST.bind_ok.mp (lifted observed)
+  obtain ⟨_, _, checked, done⟩ := EST.bind_ok.mp rest
+  cases done
+  exact ⟨u, choice, served eligible opened checked⟩
+
+open NamedEvaluationMaterialization.Checkpoint (Grant)
+open Lean (toJson Json fromJson?)
+
+local notation "Raw" => JobsetRunRegistry.Run ByteArray ByteArray
+local notation "Lookup" => ByteArray → ByteArray → IO (Option Raw)
+variable {Trigger : Type}
+local notation "Inspect" => Trigger →
+  IO (Option (Grant × Option (SelectedIntent × RemoteEvaluationWork.GrantCall)))
+
+private def registration (lookup : Lookup) (trigger : String → ByteArray → Raw → Trigger) (receipt : DurableReceipt) : IO (Trigger × Json) := do
+  let scope := (toJson receipt.scope).compress
+  let token := receipt.triggerId.toUTF8
+  let some run ← lookup scope.toUTF8 token | throw (IO.userError "missing scheduled trigger")
+  let some text := String.fromUTF8? run.binding | throw (IO.userError "invalid scheduled binding")
+  let raw ← IO.ofExcept (Json.parse text)
+  let binding : LaunchBinding ← IO.ofExcept (fromJson? raw)
+  unless run.attempt == receipt.attempt && run.request == receipt.request &&
+      binding == receipt.binding && binding.producer.historyEpoch.isSome do
+    throw (IO.userError "changed scheduled registration")
+  return (trigger scope token run, raw)
+
+/-- The single-child callback, parameterized by the original registration
+lookup and the inspection of its protected histories. The installed
+adapter must supply these operations, including the full raw binding. -/
+def firstAssignment (lookup : Lookup) (trigger : String → ByteArray → Raw → Trigger)
+    (inspect : Inspect)
+    (receipt : DurableReceipt) :
+    IO (Option (NamedQueue.EvaluationGrant × Array (RealizationHandoff.SelectedIntent × Key))) := do
+  let (trigger, _) ← registration lookup trigger receipt
+  let some (g, child) ← inspect trigger | return none
+  let grant : NamedQueue.EvaluationGrant := ⟨g.authority, g.call.operation, g.assignment⟩
+  let some (intent, call) := child | return some (grant, #[])
+  let (drv, outputs) ← IO.ofExcept (NamedQueue.citedReport receipt grant.authority
+    grant.operation grant.assignment intent)
+  return some (grant, #[({intent with evidence := WorkEvidence.encode drv outputs}, call.key)])
+
+/-- A visible child requires the original trigger lookup, inspection and
+successful citation check. Preserve the full intent before replacing its
+evidence with the display fields. No producer seal is required. -/
+theorem first_child {lookup : Lookup} {trigger : String → ByteArray → Raw → Trigger}
+    {inspect : Inspect} {result : EvaluationRead}
+    {row : SelectedIntent × Key} {index : Nat}
+    (installed : assignment run = firstAssignment lookup trigger inspect run)
+    (ok : RemoteEvaluator.inspect routes assignment run reconstructionBytes s =
+      .ok (some (grant, found, result)) t)
+    (selected : found[index]? = some row) :
+    let scope := (toJson run.scope).compress
+    let token := run.triggerId.toUTF8
+    ∃ raw u text, ∃ binding : LaunchBinding, ∃ producer intent call v drv outputs,
+      lookup scope.toUTF8 token s = .ok (some raw) u ∧
+      String.fromUTF8? raw.binding = some text ∧
+      (Json.parse text >>= fromJson?) = .ok binding ∧
+      (raw.attempt == run.attempt && raw.request == run.request &&
+        binding == run.binding && binding.producer.historyEpoch.isSome) = true ∧
+      inspect (trigger scope token raw) u = .ok (some (producer, some (intent, call))) v ∧
+      assignment run s = .ok (some (grant, found)) v ∧
+      grant = ⟨producer.authority, producer.call.operation, producer.assignment⟩ ∧
+      NamedQueue.citedReport run grant.authority grant.operation grant.assignment intent =
+        .ok (drv, outputs) ∧
+      row = ({intent with evidence := WorkEvidence.encode drv outputs}, call.key) ∧
+      index = 0 ∧ found = #[row] := by
+  obtain ⟨v, choice⟩ := assigned ok
+  have original := choice
+  rw [installed] at choice
+  unfold firstAssignment at choice
+  obtain ⟨_, _, start, rest⟩ := EST.bind_ok.mp choice
+  unfold registration at start
+  obtain ⟨_ | raw, u, hit, registrationRead⟩ := EST.bind_ok.mp start
+  · cases registrationRead
+  dsimp only at registrationRead
+  cases txt : String.fromUTF8? raw.binding <;> simp only [txt] at registrationRead
+  case none => cases registrationRead
+  obtain ⟨_, _, parsed, launch⟩ := EST.bind_ok.mp registrationRead
+  obtain ⟨binding, _, bound, checked⟩ := EST.bind_ok.mp launch
+  have extract {α : Type} {x : Except String α} {y : α} {a b : Token}
+      (h : IO.ofExcept x a = .ok y b) : x = .ok y ∧ b = a := by
+    cases x <;> cases h
+    exact ⟨rfl, rfl⟩
+  obtain ⟨json, rfl⟩ := extract parsed
+  obtain ⟨decode, rfl⟩ := extract bound
+  split at checked
+  case isFalse => cases checked
+  rename_i guard
+  cases checked
+  obtain ⟨_ | ⟨producer, child⟩, _, inspected, rest⟩ := EST.bind_ok.mp rest
+  · cases rest
+  rcases child with _ | ⟨intent, call⟩
+  · cases rest
+    simp at selected
+  obtain ⟨⟨drv, outputs⟩, _, cited, done⟩ := EST.bind_ok.mp rest
+  obtain ⟨citation, rfl⟩ := extract cited
+  cases done
+  cases index with
+  | zero =>
+    simp at selected
+    subst row
+    exact ⟨raw, _, _, binding, producer, intent, call, _, drv, outputs, hit, txt, by rw [json]; exact decode, guard,
+      inspected, original, rfl, citation, rfl, rfl, rfl⟩
+  | succ => simp at selected
+
+/-- Even the same child call and displayed row cannot stand in for the
+original citation when replaying a registration. -/
+theorem crossed_citation
+    (registry : Hydra.Realization.Registration.State Journal.Attempt (List String) String ByteArray)
+    (upper : Nat) (intent : SelectedIntent) (call : RemoteEvaluationWork.GrantCall)
+    (other : ByteArray) (drv : String) (outputs : Array (String × Option String))
+    (saved : registry.bindings intent.origin = some ⟨intent.ordinal, intent.evidence, call.key⟩)
+    (changed : intent.evidence ≠ other) :
+    let crossed := {intent with evidence := other}
+    let display := fun item : SelectedIntent => ({item with evidence := WorkEvidence.encode drv outputs}, call.key)
+    display intent = display crossed ∧
+      registry.ensure upper intent = (.registered call.key, registry) ∧
+      registry.ensure upper crossed = (.conflict, registry) :=
+  ⟨rfl, registry.ensure_replay _ _ _ saved, registry.ensure_conflict _ _ _ saved (fun h => changed h.2)⟩
+
 /-- A sealed observation of a roster run or protected fixed journal follows the lookup sequence,
 then calls the report reader for that grant and pulls from its sole route. -/
 theorem protected_sealed
@@ -269,20 +433,15 @@ theorem protected_sealed
       rows run grant.authority grant.operation grant.assignment v = .ok found w ∧
       session.receipt = run ∧ session.source = run.binding.producer.reportSource ∧
       Served session routes grant.authority run marker w t reconstructionBytes := by
-  unfold RemoteEvaluator.inspect NamedQueue.readAssignment at ok
-  obtain ⟨_, _, choice, seen⟩ := EST.bind_ok.mp ok
+  obtain ⟨w, choice, pulled⟩ := assigned_seal eligible ok
+  unfold NamedQueue.readAssignment at choice
   obtain ⟨opt, _, picked, read⟩ := EST.bind_ok.mp choice
   rcases opt with _ | ⟨a, op, n⟩
-  · cases read; cases seen
+  · cases read
   obtain ⟨_, _, reports, done⟩ := EST.bind_ok.mp read
   cases done
-  obtain ⟨_, _, observed, done⟩ := EST.bind_ok.mp seen
-  cases done
-  obtain ⟨_, _, opened, rest⟩ := EST.bind_ok.mp (lifted observed)
-  obtain ⟨_, _, checked, done⟩ := EST.bind_ok.mp rest
-  cases done
   obtain ⟨answers, scanned, selection⟩ := (winner_iff registered).mp picked
-  exact ⟨answers, _, _, scanned, selection, reports, served eligible opened checked⟩
+  exact ⟨answers, _, _, scanned, selection, reports, pulled⟩
 
 /-- A sealed observation of a roster run follows the lookup sequence,
 then calls the report reader for that grant and pulls from its sole route. -/

@@ -976,6 +976,20 @@ With open roster authority, a seal implies one positive scan entry, successful c
 Given compatible profile, binding and token and authentic positive lookups, the winning charge names the observed journal, attempt, token and source at its ledger observation. No simultaneous snapshot or continuing rights follow. Registry, ledger, callback and reader histories, delivery and complete accounting require independent evidence.
 :::
 
+:::theorem "scheduled-assignment-composition" (parent := "jobset-web-implementation") (uses := "scheduled-journal-observation, postgres-scheduled-history-observation, realization-registration-replay") (lean := "Hydra.Web.Jobsets.ScheduledRead.inspect_substitution, Hydra.Web.Jobsets.ScheduledRead.assigned, Hydra.Web.Jobsets.ScheduledRead.assigned_seal, Hydra.Web.Jobsets.ScheduledRead.firstAssignment, Hydra.Web.Jobsets.ScheduledRead.first_child, Hydra.Web.Jobsets.ScheduledRead.crossed_citation")
+Fix the receipt, routes and reconstruction bound. Two assignment readers that return the same result and I/O state on this call give the same inspection. Whenever inspection returns a grant and selected rows, the reader returned exactly that grant and those rows in order, even if the journal is open or its pull failed. For an open roster or valid granted journal identity, a seal also identifies the sole matching route. Its connection starts where the assignment read ended.
+
+The SQLite queue uses the ordered receipt scan. For a single managed child, require the installed callback to implement `firstAssignment` with the original trigger lookup and protected inspection. A returned row then requires the scope and token lookup, checks on attempt, request, launch binding and history epoch presence, and a successful citation check. The inspection receives the full registration. Its child key accompanies the displayed derivation and outputs.
+
+Fix the child call, derivation and outputs. Replacing the citation bytes leaves that display projection unchanged. Registration replays the original key and rejects the changed citation at the same origin and ordinal.
+:::
+
+:::proof "scheduled-assignment-composition"
+Apply the {bpref "postgres-scheduled-history-observation"}[managed inspection] to the exact registration between lookup and callback return. This recovers the full intent before projection. When the evaluator seals, the callback return also fixes the start of the journal connection. The `NamedAdmission.lean` transfer fixture changes the evaluator registration origin while preserving the raw report and child call. The two intents differ and the destination refuses the crossed replay.
+
+The lookup and later reads by key must retain the original registration and ledger authorities. Matching display data cannot establish that premise or current output availability.
+:::
+
 ### Which output path can the gateway display?
 
 :::theorem "scheduled-report-path" (parent := "jobset-web-implementation") (uses := "web-named-queue") (lean := "Hydra.Jobset.Build.scheduled, Hydra.Jobset.Build.scheduled_path")
