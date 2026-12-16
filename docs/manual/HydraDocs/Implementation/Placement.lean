@@ -845,10 +845,22 @@ In `ManagedEvalJobs.lean`, the metered command exits while the manager withholds
 A wrapper can substitute a report without changing the count. Using that substituted row itself as the expected bytes would miss the substitution. Protect the producer stream and the retained history separately.
 :::
 
-:::theorem "managed-evaluation-phase-attachment" (parent := "forecast-implementation") (uses := "managed-evaluation-phase-replay, managed-report-sample") (tags := "open-obligation")
+:::theorem "managed-sample-origins" (parent := "forecast-implementation") (uses := "managed-report-sample, linux-phase-meter") (lean := "Hydra.Evaluator.ManagedIets.ExitClaim.auditAttachment, Hydra.Evaluator.ManagedIets.ExitClaim.auditAttachment_iff, Hydra.Evaluator.ManagedIets.ExitClaim.audited_sample, Hydra.Evaluator.ManagedIets.ExitClaim.omitted_replacement")
+After a successful report lookup, audit that exact segment and its returned readings. Supply the admitted physical launch, historical meter attachment, expected epoch and possible producer histories independently. Each history identifies the producer of the start marker and of each retained reading, or reports missing provenance.
+
+The optional audit succeeds exactly when the unit matches the joined command, the invocation and scope match the sample, the expected epoch is present and equal, and a nonempty list of histories unanimously identifies the admitted launch at the marker and every retained endpoint. Alternatives may disagree elsewhere. Missing provenance fails the audit. A known producer can still supply an unavailable CPU counter. A missing or decreasing counter prevents a CPU total.
+:::
+
+:::proof "managed-sample-origins"
+The journal fixes the command nonce. Replay recovers the checked meter scope and a nonempty series of consecutive intervals. For each observation separately, require some listed history to agree with the actual producer observation there. Unanimity transfers to the actual marker and every endpoint even if different histories supply the witnesses.
+
+Two histories can agree on the marker and all recorded values while attributing every reading to different launches. Removing the replacement history changes rejection to acceptance. Repeated labels, even the same boot, device and inode, cannot exclude that alternative. Supplying a replacement’s own scope, times, epoch and a fabricated constant history can also pass. The audit neither authenticates these inputs nor requires a service to be running during historical replay.
+:::
+
+:::theorem "managed-evaluation-phase-attachment" (parent := "forecast-implementation") (uses := "managed-evaluation-phase-replay, managed-report-sample, managed-sample-origins") (tags := "open-obligation")
 *Open obligation.* Establish the physical premises of {bpref "managed-evaluation-phase-replay"}[checked interval replay] across restarts. A journal begin can precede spawn failure. An earlier producer can survive evaluator restart. In `ManagedEvalJobs.lean` a replacement directory presents the same invocation and path with CPU increasing from 71 to 106. The pinned handles alone still read 71. The additional directory check stops the original reader. The replacement reader sees 106 under a different scope. Neither its scope nor a path-only scope reopens the original interval. Historical replay under the original scope still works without consulting the current service.
 
-Keep an independent record of the original scope. Checks can miss replacement before attachment, a swap reversed between observations or reuse of an inode on the same device and boot. A matching directory alone cannot establish who opened or used it.
+Keep an independent record of the original scope, epoch and admission. Justify coverage of the actual producers for the {bpref "managed-sample-origins"}[optional audit]. Checks can miss replacement before attachment, a swap reversed between observations or reuse of an inode on the same device and boot. A matching directory alone cannot establish who opened or used it.
 
 Protect the marker and recording and establish manager identity, cgroup membership and clock and counter semantics. Linux reads CPU, memory and the timestamp sequentially. Work delegated outside the service, including Nix daemon builds, needs separate accounting.
 :::
