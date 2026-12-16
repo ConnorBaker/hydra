@@ -2,6 +2,8 @@ module
 
 public import HydraDelivery.NamedDelivery.Publication.Subscriber
 public import HydraDeliverySQLite.NamedDelivery.Worker
+import all HydraDelivery.Store.NamedReceipt.Receiver
+import all HydraDeliveryLaws.NamedReceipt.Receiver
 import all HydraExecutionLaws.JobPublication
 public import HydraDeliveryLaws.NamedDelivery.Publication
 import all HydraDelivery.NamedDelivery.Publication.Subscriber
@@ -277,3 +279,142 @@ public theorem published
       winner.symm, dest.symm.trans receiver⟩
 
 end Hydra.Controller.NamedDelivery.Publication.Subscriber
+
+namespace Hydra.Store.NamedReceipt.Receiver
+
+open Lean Retention Controller.NamedDelivery PublicationRefinement.Joint
+local notation "World" => ST.Internal.Void IO.RealWorld
+
+variable {row : FamilyRow} {item : Publication.Entry × FamilyMember} {s t : World}
+
+/-- Under the sender lock the protected issuance and first ACK agree.
+The local receiver separately recorded a checked confirmation of this
+order with that exact reference. The deployment supplies the original
+worker read and keeps both files stable through family retention. -/
+public def ScheduledMember (row : FamilyRow) (item : Publication.Entry × FamilyMember) : Prop :=
+  ∃ a b order reference claim,
+    Publication.ReadAck row.ack item.1 a b ∧
+    Publication.bindEntry row.query item.1 = some (order, reference) ∧
+    (order == row.authorized) = true ∧ order.check = .ok claim ∧
+    ReadMarker order claim row.registry (some reference) ∧
+    row.registry.directory.toString = order.directory ∧
+    row.registry.destination = claim.destination ∧
+    item.2.registry = row.registry ∧ item.2.root = claim.root ∧
+    item.2.handle.key = claim.key ∧ item.2.handle.reference = reference.toUTF8 ∧
+    row.query.workerPath = some item.2.root.path ∧
+    (Publication.Subscriber.Issued row.query item.1 →
+      Publication.Subscriber.DispatchRead row.query item.2.root.path)
+
+private theorem scheduled_member (ok : readRow row s = .ok item t) : ScheduledMember row item := by
+  unfold readRow at ok
+  obtain ⟨event, u, loaded, ok⟩ := EST.bind_ok.mp ok
+  cases event
+  · cases ok
+  rename_i event
+  dsimp only at ok
+  cases bound : Publication.bindEntry row.query event
+  · rw [bound] at ok; cases ok
+  rename_i pair
+  obtain ⟨order, reference⟩ := pair
+  rw [bound] at ok
+  obtain ⟨claim, _, checked, ok⟩ := EST.bind_ok.mp ok
+  obtain ⟨handle, _, _, ok⟩ := EST.bind_ok.mp ok
+  split at ok
+  case isFalse => cases ok
+  rename_i valid
+  obtain ⟨saved, _, locked, ok⟩ := EST.bind_ok.mp ok
+  split at ok
+  case isFalse => cases ok
+  rename_i agreed
+  cases ok
+  obtain ⟨_, _, _, _, prior, returned⟩ := withOrder_action locked
+  cases returned
+  subst saved
+  obtain ⟨original, picked, dir, dest, key, exactRef⟩ := valid
+  exact ⟨s, u, order, reference, claim, Publication.loadAck_read loaded,
+    bound, original, except_ok checked, prior, dir, dest, rfl, rfl, key, exactRef, picked,
+    fun issued => issued.dispatch bound picked⟩
+
+private theorem scheduled_rows {rows : List FamilyRow}
+    {result : List (Publication.Entry × FamilyMember)}
+    (ok : readRows rows s = .ok result t) : List.Forall₂ ScheduledMember rows result := by
+  induction rows generalizing result s with
+  | nil => rw [readRows] at ok; cases ok; exact .nil
+  | cons row rows ih =>
+    rw [readRows] at ok
+    obtain ⟨_, _, checked, ok⟩ := EST.bind_ok.mp ok
+    obtain ⟨_, _, tail, done⟩ := EST.bind_ok.mp ok
+    cases done
+    exact .cons (scheduled_member checked) (ih tail)
+
+/-- A successful scheduled retention checks the caller's exact selection
+and both protected histories before the family lock. Its durable evidence
+contains the ordered publication entries, even when two occurrences
+export the same orders. -/
+public theorem retainScheduled_read {registry : Registry} {key tag : String}
+    {family : FamilySelection} {rows : List FamilyRow} {pin : Retained} {source : FamilySource}
+    (ok : retainScheduled registry key family rows tag s = .ok (some (pin, source)) t) :
+    (family.registration == .null) = false ∧ registry.destination = family.receiver ∧
+    rows.map (·.query.selection.output) = family.first.output :: family.remaining ∧
+    (family.first.output :: family.remaining).Nodup ∧
+    (∀ r ∈ rows, family.matchesRow r = true) ∧
+    ∃ checked u,
+      List.Forall₂ ScheduledMember rows checked ∧
+      let members := (checked.map Prod.snd).toArray
+      let evidence := some (toJson (checked.map Prod.fst)).compress
+      registry.retainFamily key members tag evidence u = .ok (some (pin, source)) t ∧
+      pin.observation.roots = members.map (·.root) ∧
+      FamilyCheck registry key members tag evidence pin source ∧
+      ∃ b, VerifiedRead registry tag pin b := by
+  unfold retainScheduled at ok
+  dsimp only at ok
+  split at ok
+  case isFalse => cases ok
+  rename_i valid
+  obtain ⟨_, _, _, rest⟩ := EST.bind_ok.mp ok
+  obtain ⟨checked, u, read, retained⟩ := EST.bind_ok.mp rest
+  obtain ⟨_, _, _, _, _, roots, proof⟩ := retainFamily_read retained
+  obtain ⟨nonempty, site, order, unique, allRows⟩ := valid
+  exact ⟨nonempty, site, order, unique, List.all_eq_true.mp allRows, checked, u,
+    scheduled_rows read, retained, roots, proof⟩
+
+open PublicationEvidence JobPublication in
+/-- Pin the observation to an independently authorized output order and
+the exact artifacts returned at capture. With provenance for each original
+worker read, recover its dispatch. At the interpreted receiving view the
+remaining publication test is one interpretation covering all outputs. -/
+public theorem retainScheduled_direct {registry : Registry} {key tag : String}
+    {family : FamilySelection} {rows : List FamilyRow} {pin : Retained} {source : FamilySource}
+    (ok : retainScheduled registry key family rows tag s = .ok (some (pin, source)) t)
+    (authorized : ∀ row ∈ rows, ∀ event a b, Publication.ReadAck row.ack event a b →
+      Publication.Subscriber.Issued row.query event)
+    {Fact : Type*} (allowed : Demand Fact (Hydra.Realization.Interpretation String String Artifact))
+    (facts : Set Fact) (names : Set String) (answer : names → Artifact)
+    (order : Array names) (covered : ∀ i, i ∈ order)
+    (selected : (order.map Subtype.val).toList = family.first.output :: family.remaining)
+    (aligned : pin.observation.roots = order.map answer) :
+    rows.map (·.query.selection.output) = (order.map Subtype.val).toList ∧
+    (∀ row ∈ rows, ∃ path, row.query.workerPath = some path ∧
+      Publication.Subscriber.DispatchRead row.query path) ∧
+    ∃ b, VerifiedRead registry tag pin b ∧
+      ∀ receiver, Interprets registry tag pin b receiver →
+        (answer ∈ directResults allowed (fun _ => none) family.derivation [] names receiver facts ↔
+          ∃ interpretation ∈ allowed facts, ∀ i,
+            interpretation.output family.derivation i.val = some (answer i)) := by
+  obtain ⟨_, _, namesEq, _, _, checked, _, related, actual, roots, _⟩ := retainScheduled_read ok
+  refine ⟨namesEq.trans selected.symm, ?_, retainFamily_direct actual allowed facts
+    family.derivation names answer order covered (roots.symm.trans aligned)⟩
+  intro row member
+  have found : ∃ item, ScheduledMember row item := by
+    clear * - member related
+    induction related with
+    | nil => cases member
+    | cons head _ ih =>
+      rcases List.mem_cons.mp member with rfl | tail
+      · exact ⟨_, head⟩
+      · exact ih tail
+  obtain ⟨item, evidence⟩ := found
+  obtain ⟨_, _, _, _, _, loaded, _, _, _, _, _, _, _, _, _, _, path, dispatch⟩ := evidence
+  exact ⟨_, path, dispatch (authorized row member _ _ _ loaded)⟩
+
+end Hydra.Store.NamedReceipt.Receiver

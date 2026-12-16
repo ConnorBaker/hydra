@@ -242,6 +242,15 @@ private partial def retireLink (path : System.FilePath) : IO Unit := do
     | _ => throw (IO.userError "unexpected file at the managed GC root")
   unless ← createReservation path do retireLink path
 
+-- Ordinary records, including legacy bindings, omit the family field.
+-- An explicit null must never downgrade a family to an ordinary binding.
+private def Binding.validFamily (binding : Binding) (json : Json) : Bool :=
+  match json.getObjVal? "family", binding.family? with
+  | .error _, none => true
+  | .ok _, some refs => !refs.isEmpty && refs.size == binding.rootPaths.size &&
+      refs.all fun ref => (Handle.decodeReference ref.toUTF8).toOption.isSome
+  | _, _ => false
+
 private def readBinding (registry : Registry) (key : String) : IO (Option Binding) := do
   let some raw ← absentOr (IO.FS.readFile (registry.bindingPath key)) | return none
   let json ← IO.ofExcept (Json.parse raw)
@@ -251,7 +260,7 @@ private def readBinding (registry : Registry) (key : String) : IO (Option Bindin
   unless binding.key == key && binding.destination == registry.destination &&
       binding.selector == registry.client.store && binding.directory == registry.directory.toString &&
       binding.storeDir == registry.storeDir.toString && validIdentity binding.identity &&
-      rows binding.table == binding.entries do
+      rows binding.table == binding.entries && binding.validFamily json do
     throw (IO.userError "retention binding conflicts with the configured registry")
   return some binding
 
@@ -463,39 +472,43 @@ private def sources (members : Array FamilyMember) :=
   members.map fun m => m.handle.canonical
 
 private def installFamily (registry : Registry) (key : String)
-    (members : Array FamilyMember) (tag : String) : IO (Option (Retained × FamilySource)) := do
+    (members : Array FamilyMember) (tag : String) (attachment : Option String) :
+    IO (Option (Retained × FamilySource)) := do
   let some (roots, _, table) ← selectedBindings (members.map fun m => (m.registry, m.handle))
     | return none
   unless roots = members.map (·.root) do return none
   let binding : Binding := ⟨key, registry.destination, registry.directory.toString,
     registry.client.store, registry.storeDir.toString, "", roots.map Artifact.path, rows table,
-    none, some (sources members)⟩
+    attachment, some (sources members)⟩
   let retained ← prepareLocked registry key binding table tag fun durable before =>
     finish registry durable.handle durable before
   return some (retained, .members)
 
 private def familyLocked (registry : Registry) (key : String)
-    (members : Array FamilyMember) (tag : String) : IO (Option (Retained × FamilySource)) := do
+    (members : Array FamilyMember) (tag : String) (attachment : Option String) :
+    IO (Option (Retained × FamilySource)) := do
   if ← released registry key then return none
   if let some old ← readBinding registry key then
-    unless old.family? == some (sources members) do return none
+    unless old.family? == some (sources members) && old.attachment? == attachment do return none
     unless (← old.roots) = members.map (·.root) do return none
     if ← rootsRegistered registry old then
       let current ← capture registry old tag
       return some (← receipt old.handle old current, .existing)
-  installFamily registry key members tag
+  installFamily registry key members tag attachment
 
 /-- Retain a nonempty selection of colocated singleton bindings under
 one independent key. Hold the shared directory lock from inspection
 through capture and registration. A lost reply can be retried with
-the same ordered handles. After a member retires, only an independently
-registered and reverified family can supply a result. -/
+the same ordered handles and optional caller evidence. After a member
+retires, only an independently registered and reverified family can
+supply a result. -/
 public def Registry.retainFamily (registry : Registry) (key : String)
-    (members : Array FamilyMember) (tag : String) : IO (Option (Retained × FamilySource)) := do
+    (members : Array FamilyMember) (tag : String) (attachment : Option String := none) :
+    IO (Option (Retained × FamilySource)) := do
   requireKey key
   if members.isEmpty then return none
   unless members.all (·.colocated registry) do return none
-  let some (pin, source) ← registry.withLock (familyLocked registry key members tag) | return none
+  let some (pin, source) ← registry.withLock (familyLocked registry key members tag attachment) | return none
   unless pin.handle.key = key ∧ pin.handle.directory = registry.directory.toString ∧
       pin.handle.destination = registry.destination ∧ pin.observation.roots = members.map (·.root) do
     throw (IO.userError "retained family differs from its requested selection")

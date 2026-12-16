@@ -1,15 +1,99 @@
 import HydraStore.ArtifactTransfer
 import HydraStore.NamedReceipt
+import HydraDelivery.Store.NamedReceipt.Receiver
+import HydraDelivery.NamedDelivery.Command
+import HydraCompletionApi.ResourceReservation.Json
 
 /- Exercise the production worker receipt and receiver against isolated local
 stores. The driver controls the cache and daemon sockets and authenticates the fixture input. -/
 
 open Hydra.Store
 
+open Hydra.Controller.NamedDelivery NamedReceipt.Receiver Lean
+
+-- Issuance uses fixture registration and dispatch readers. The worker reports,
+-- receiver orders, sender ACKs and local Nix registrations are real.
+private def scheduled (nix : System.FilePath) (client : Nix.Client) (dir : System.FilePath)
+    (mode source token : String) : IO Unit := do
+  let json ← IO.ofExcept (Json.parse (← (← IO.getStdin).readToEnd))
+  let #[left, right] ← IO.ofExcept json.getArr? | throw (IO.userError "expected worker reports")
+  let history := String.ofList (List.replicate 64 '0')
+  let scope := String.ofList (List.replicate 64 '1')
+  let drv := "/nix/store/00000000000000000000000000000000-example.drv"
+  let launch := toJson "fixture registration"
+  let receiver := "scheduled"
+  let (registry, release) ← Retention.openLocal nix client dir receiver "/nix/store"
+  let prepare := fun (id : UInt64) (name ref : String) (worker : Json) => do
+    let claim ← IO.ofExcept (NamedReceipt.decode worker ref)
+    let (member, endUse) ← Retention.openLocal nix client dir claim.destination "/nix/store"
+    let descriptor ← IO.ofExcept (Hydra.Agent.LaunchDescriptor.encode
+      ⟨"worker", drv, name, some claim.root.path, some "/nix/store", some "local", some "local"⟩)
+    let outer ← IO.ofExcept (Hydra.Completion.ResourceReservation.Binding.encode ⟨descriptor, #[]⟩)
+    let offer : Issue.Offer := ⟨4, 7, outer⟩
+    let winner : Issue.Winner := ⟨history, scope, id, 0, 2, offer, drv, name, claim.root.path, worker⟩
+    let trigger := if mode == "family-forged" then "copied" else "trigger"
+    let selection : Issuance.Selection := ⟨"/registrations", "demo", "pkg", trigger, "1", ["job"], name⟩
+    let citation : Issue.Citation := ⟨history, scope, id, 0, selection.job, name, drv,
+      some claim.root.path, #[offer]⟩
+    let request : Issuance.Request := ⟨receiver, dir.toString, ref, history, scope, selection⟩
+    let query : Publication.Query := ⟨selection, 0, citation, toJson "evidence",
+      Publication.handle winner, receiver, some claim.root.path, some launch⟩
+    let authorized ← IO.ofExcept (Issue.assemble selection.job name citation winner
+      ⟨receiver, dir.toString⟩ ref worker)
+    let row : FamilyRow := ⟨query, authorized, dir / (name ++ ".ack"), member⟩
+    if mode == "family-issue" then
+      let path := dir / (name ++ ".order")
+      Issuance.run path (some (request, worker)) fun _ _ => pure
+        ⟨pure (citation, query.evidence, launch), fun _ => pure winner⟩
+      let order : Order ← Command.readExact path
+      let peer ← openCallWith order member (fun _ _ _ => pure ())
+      let sender : Command.Sender := ⟨"localhost", 7101, 65536, 1000,
+        receiver, claim.source.directory, some "/pre-staged", none⟩
+      Command.save (dir / "sender") sender
+      discard <| Command.runSender (dir / "sender") path row.ack false
+        (fun _ => peer) (fun _ _ => pure ())
+    return (row, claim, endUse)
+  let (a, first, endA) ← prepare 1 "out" source left
+  let (b, second, endB) ← prepare 2 "dev" token right
+  let family : FamilySelection := ⟨a.query.selection, ["dev"], launch, drv, history, scope, receiver⟩
+  let key := "scheduled-pair"
+  if mode == "family-issue" then return
+  if mode == "family-wrong" then
+    discard <| retainScheduled registry key family [a, {b with authorized := a.authorized}] mode
+    throw (IO.userError "wrong authorized command accepted")
+  if mode == "family-retain" then
+    unless (← retainScheduled registry key family [b, a] mode).isNone do
+      throw (IO.userError "reversed output order")
+    let some (pin, .members) ← retainScheduled registry key family [a, b] mode |
+      throw (IO.userError "missing first capture")
+    unless pin.observation.roots == #[first.root, second.root] && pin.original.size == 3 do
+      throw (IO.userError "wrong family closure")
+    IO.FS.writeBinFile (dir / "retained") pin.handle.reference
+    for (row, claim, retire) in [(a, first, endA), (b, second, endB)] do
+      let some event ← Publication.loadAck row.ack | throw (IO.userError "missing ACK")
+      let ref ← IO.ofExcept (event.issued.order.checkReport event.first)
+      let handle ← IO.ofExcept (Retention.Handle.decodeReference ref.toUTF8)
+      unless handle.key == claim.key && (← retire.release handle) do
+        throw (IO.userError "missing member at retirement")
+    return
+  if mode == "family-forged" then
+    for row in [a, b] do
+      let some e ← Publication.loadAck row.ack | throw (IO.userError "missing copied entry")
+      unless (Publication.bindEntry row.query e).isSome do throw (IO.userError "bad test copy")
+    unless (← retainScheduled registry key family [a, b] mode).isNone do
+      throw (IO.userError "copied ACKs changed the retained occurrence")
+    return
+  let some (pin, .existing) ← retainScheduled registry key family [a, b] mode |
+    throw (IO.userError "missing family replay")
+  unless pin.handle.reference == (← IO.FS.readBinFile (dir / "retained")) &&
+      pin.observation.scope.observation == mode do throw (IO.userError "stale replay")
+  unless ← release.release pin.handle do throw (IO.userError "missing group at release")
+
 def main (args : List String) : IO Unit := do
   let nix :: store :: localStore :: directory :: mode :: source :: token :: extra := args
     | throw (IO.userError "expected NIX NIX-STORE STORE REGISTRY ACTION SOURCE TOKEN")
   let client : Nix.Client := ⟨store, localStore⟩
+  if mode.startsWith "family-" then return ← scheduled nix client directory mode source token
   if mode == "joint" then
     let json ← IO.ofExcept (Lean.Json.parse (← (← IO.getStdin).readToEnd))
     let #[a, b] ← IO.ofExcept json.getArr? | throw (IO.userError "expected two claims")

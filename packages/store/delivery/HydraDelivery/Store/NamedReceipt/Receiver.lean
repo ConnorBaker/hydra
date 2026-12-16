@@ -1,6 +1,7 @@
 module
 
 public import HydraDelivery.NamedDelivery
+public import HydraDelivery.NamedDelivery.Acknowledgement
 public import HydraStore.NamedReceipt.Probe
 import all HydraStore.NamedReceipt
 import all HydraStore.Retention
@@ -84,5 +85,79 @@ public def openCallWith (order : Order) (registry : Registry) (transfer : Transf
 /-- Serve one order using the configured Nix cache. -/
 public def openCall (order : Order) (registry : Registry) (origin : Nix.Client) : IO Call :=
   openCallWith order registry (cacheTransfer registry.nix origin registry.client)
+
+/-- One approved scheduled selection. The first output and the remaining
+names specify the complete order independently of any sender files. -/
+public structure FamilySelection where
+  /-- Registered occurrence, job and first selected output. -/
+  first : Issuance.Selection
+  /-- Other outputs in the authorized order. -/
+  remaining : List String
+  /-- Launch document shared by this occurrence. -/
+  registration : Json
+  /-- Terminal derivation shared by the selected outputs. -/
+  derivation : String
+  /-- Authority history of the winning dispatches. -/
+  history : String
+  /-- Launch scope in that history. -/
+  scope : String
+  /-- Logical destination of the whole family. -/
+  receiver : String
+
+/-- Provision the local ACK file and receiving registry independently
+of its contents. The query comes from the appointed successful dispatch. -/
+public structure FamilyRow where
+  /-- Citation and successful dispatch for this output. -/
+  query : Publication.Query
+  /-- Original delivery order supplied by the issuing authority. -/
+  authorized : Order
+  /-- Provisioned sender state for this occurrence and output. -/
+  ack : System.FilePath
+  /-- Receiving registry for the source-specific destination. -/
+  registry : Registry
+
+/-- Compare the current query with the independently approved selection. -/
+public def FamilySelection.matchesRow (family : FamilySelection) (row : FamilyRow) : Bool :=
+  let q := row.query
+  decide (q.selection = {family.first with output := q.selection.output}) &&
+    q.receiver == family.receiver && q.registration == some family.registration &&
+    q.citation.derivation == family.derivation && q.citation.history == family.history &&
+    q.citation.scope == family.scope
+
+private def readRow (row : FamilyRow) : IO (Publication.Entry × FamilyMember) := do
+  let some event ← Publication.loadAck row.ack | throw (IO.userError "missing confirmed publication")
+  let some (order, reference) := Publication.bindEntry row.query event
+    | throw (IO.userError "conflicting scheduled publication")
+  let claim ← IO.ofExcept order.check
+  let handle ← IO.ofExcept (Handle.decodeReference reference.toUTF8)
+  unless (order == row.authorized) = true ∧ row.query.workerPath = some claim.root.path ∧
+      row.registry.directory.toString = order.directory ∧
+      row.registry.destination = claim.destination ∧ handle.key = claim.key ∧
+      handle.reference = reference.toUTF8 do
+    throw (IO.userError "unexpected scheduled receiving reference")
+  let saved ← withOrder order claim row.registry false fun _ known => pure known
+  unless saved = some reference do throw (IO.userError "missing matching receiver confirmation")
+  return (event, ⟨row.registry, handle, claim.root⟩)
+
+private def readRows : List FamilyRow → IO (List (Publication.Entry × FamilyMember))
+  | [] => pure []
+  | row :: rest => do
+    let first ← readRow row
+    return first :: (← readRows rest)
+
+/-- A local retention capability, separate from the wire Observe operation.
+Check the immutable sender and receiver histories before taking the common
+registry lock. Keep those associations stable across the lock boundaries.
+The exact ordered entries accompany the independent family binding. -/
+public def retainScheduled (registry : Registry) (key : String) (family : FamilySelection)
+    (rows : List FamilyRow) (tag : String) : IO (Option (Retained × FamilySource)) := do
+  let outputs := family.first.output :: family.remaining
+  unless (family.registration == .null) = false ∧ registry.destination = family.receiver ∧
+      rows.map (·.query.selection.output) = outputs ∧ outputs.Nodup ∧
+      rows.all family.matchesRow = true do return none
+  Command.checkAckPaths (rows.map (·.ack.toString)).toArray
+  let checked ← readRows rows
+  let attachment := (toJson (checked.map Prod.fst)).compress
+  registry.retainFamily key (checked.map Prod.snd).toArray tag (some attachment)
 
 end Hydra.Store.NamedReceipt.Receiver

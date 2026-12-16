@@ -356,30 +356,33 @@ public theorem wrong_store
 
 open Retention (FamilyMember FamilySource Retained)
 
-variable {key : String} {members : Array FamilyMember} {source : FamilySource}
+variable {key : String} {members : Array FamilyMember} {source : FamilySource} {attachment : Option String}
 
 /-- The check made inside the common registry lock. Installation uses the
 selected members in request order. A retry can instead find the ordered
 references and all independent registrations of the existing family. -/
 public def FamilyCheck (registry : Retention.Registry) (key : String)
-    (members : Array FamilyMember) (tag : String) (pin : Retained) (source : FamilySource) : Prop :=
+    (members : Array FamilyMember) (tag : String) (attachment : Option String)
+    (pin : Retained) (source : FamilySource) : Prop :=
   match source with
   | .members => ∃ x y z attachments table, ∃ binding : Retention.Binding,
       Retention.selectedBindings (members.map fun m => (m.registry, m.handle)) x =
         .ok (some (members.map (·.root), attachments, table)) y ∧
+      binding.attachment? = attachment ∧
       binding.family?.map (·.map String.toUTF8) = some (members.map fun m => m.handle.reference) ∧
       Retention.prepareLocked registry key binding table tag
         (fun b before => Retention.finish registry b.handle b before) y = .ok pin z
   | .existing => ∃ x y z w old,
       Retention.readBinding registry key x = .ok (some old) y ∧
       old.handle = pin.handle ∧
+      old.attachment? = attachment ∧
       old.family?.map (·.map String.toUTF8) = some (members.map fun m => m.handle.reference) ∧
       old.roots y = .ok (members.map (·.root)) z ∧
       Retention.rootsRegistered registry old z = .ok true w
 
 private theorem installed
-    (ok : Retention.installFamily registry key members tag s = .ok (some (pin, source)) t) :
-    FamilyCheck registry key members tag pin source ∧ ∃ b, VerifiedRead registry tag pin b := by
+    (ok : Retention.installFamily registry key members tag attachment s = .ok (some (pin, source)) t) :
+    FamilyCheck registry key members tag attachment pin source ∧ ∃ b, VerifiedRead registry tag pin b := by
   unfold Retention.installFamily at ok
   obtain ⟨chosen, u, selected, ok⟩ := EST.bind_ok.mp ok
   cases chosen
@@ -393,12 +396,12 @@ private theorem installed
   obtain ⟨_, _, ran, done⟩ := EST.bind_ok.mp ok
   cases done
   obtain ⟨_, _, captured⟩ := NamedReceipt.Handoff.prepared_capture ran
-  refine ⟨⟨s, u, _, attachments, table, _, by rwa [← eq], ?_, ran⟩, _, retained_read captured⟩
+  refine ⟨⟨s, u, _, attachments, table, _, by rwa [← eq], rfl, ?_, ran⟩, _, retained_read captured⟩
   simp [Retention.sources, Retention.Handle.reference, Function.comp_def]
 
 private theorem checked_family
-    (ok : Retention.familyLocked registry key members tag s = .ok (some (pin, source)) t) :
-    FamilyCheck registry key members tag pin source ∧ ∃ b, VerifiedRead registry tag pin b := by
+    (ok : Retention.familyLocked registry key members tag attachment s = .ok (some (pin, source)) t) :
+    FamilyCheck registry key members tag attachment pin source ∧ ∃ b, VerifiedRead registry tag pin b := by
   unfold Retention.familyLocked at ok
   obtain ⟨retired, x, _, ok⟩ := EST.bind_ok.mp ok
   cases retired
@@ -411,6 +414,7 @@ private theorem checked_family
   split at ok
   case isFalse => cases ok
   rename_i same
+  simp only [Bool.and_eq_true, beq_iff_eq] at same
   obtain ⟨_, z, roots, ok⟩ := EST.bind_ok.mp ok
   split at ok
   case isFalse => cases ok
@@ -426,20 +430,20 @@ private theorem checked_family
   case isFalse => cases result
   cases result
   obtain ⟨_, _, captured⟩ := NamedReceipt.Handoff.capture_scope fresh
-  refine ⟨⟨x, y, z, w, old, read, rfl, ?_, by rwa [← order], registered⟩,
+  refine ⟨⟨x, y, z, w, old, read, rfl, same.2, ?_, by rwa [← order], registered⟩,
     _, retained_read captured⟩
-  rw [beq_iff_eq.mp same]
+  rw [same.1]
   simp [Retention.sources, Retention.Handle.reference, Function.comp_def]
 
 /-- Successful retention uses the supplied registry and exact output
 order. The capture is fresh even when all original bindings have retired
 and only the independently registered family remains. -/
 public theorem retainFamily_read
-    (ok : registry.retainFamily key members tag s = .ok (some (pin, source)) t) :
+    (ok : registry.retainFamily key members tag attachment s = .ok (some (pin, source)) t) :
     members.isEmpty = false ∧ (∀ m ∈ members, m.colocated registry = true) ∧
     pin.handle.key = key ∧ pin.handle.directory = registry.directory.toString ∧
     pin.handle.destination = registry.destination ∧ pin.observation.roots = members.map (·.root) ∧
-    FamilyCheck registry key members tag pin source ∧
+    FamilyCheck registry key members tag attachment pin source ∧
     ∃ b, VerifiedRead registry tag pin b := by
   unfold Retention.Registry.retainFamily at ok
   obtain ⟨_, _, _, ok⟩ := EST.bind_ok.mp ok
@@ -466,7 +470,7 @@ public theorem retainFamily_read
 /-- Given the authenticated order of all requested names and the meaning
 of this one verification, only a common allowed realization remains. -/
 public theorem retainFamily_direct {Fact : Type*}
-    (ok : registry.retainFamily key members tag s = .ok (some (pin, source)) t)
+    (ok : registry.retainFamily key members tag attachment s = .ok (some (pin, source)) t)
     (allowed : Demand Fact (Hydra.Realization.Interpretation String String Artifact))
     (facts : Set Fact) (drv : String) (names : Set String) (answer : names → Artifact)
     (order : Array names) (covered : ∀ i, i ∈ order)
