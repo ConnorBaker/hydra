@@ -61,6 +61,59 @@ public theorem children_exact {rows : Array Ledger.Obligation}
       subst row
       rfl
 
+/-- A fixed partition starts with just its waiting peers. The manifest
+root describes the request and contributes no additional obligation. -/
+public def peerFrontier (scopes : Array Ledger.Obligation) : Frontier :=
+  ⟨fun id => (children scopes id).map Obligation.waiting, (children scopes).keys, ∅, ∅, fun _ => none⟩
+
+/-- Replay has the same starting frontier under a permutation of peers. -/
+public theorem peer_permutation {left right : Array Ledger.Obligation}
+    (distinct : (right.toList.map Ledger.Obligation.id).Nodup)
+    (same : left.toList.Perm right.toList) :
+    peerFrontier left = peerFrontier right := by
+  have unique := (same.map Ledger.Obligation.id).nodup_iff.mpr distinct
+  have equal : children left = children right := by
+    funext id
+    apply Option.ext
+    intro scope
+    rw [children_exact unique, children_exact distinct]
+    exact same.mem_iff
+  unfold peerFrontier
+  rw [equal]
+
+/-- Each peer's denotation routes to its own identifier. This excludes
+overlap, without any requirement that every requested name occurs. -/
+public theorem peer_valid {scopes : Array Ledger.Obligation}
+    (distinct : (scopes.toList.map Ledger.Obligation.id).Nodup)
+    (owner : List String → String)
+    (routes : ∀ peer ∈ scopes, ∀ name ∈ c.policy.denote peer.scope, owner name = peer.id) :
+    Valid c (peerFrontier scopes) := by
+  constructor
+  · apply (scopes.toList.map Ledger.Obligation.id).finite_toSet.subset
+    rintro i ⟨scope, hit⟩
+    exact List.mem_map_of_mem (f := Ledger.Obligation.id) ((children_exact distinct i scope).mp hit)
+  · intro i r found
+    obtain ⟨scope, hit, _⟩ := Option.map_eq_some_iff.mp found
+    exact ⟨scope, hit⟩
+  · intro i r found
+    obtain ⟨scope, _, rfl⟩ := Option.map_eq_some_iff.mp found
+    simp [Obligation.waiting]
+  · intro i a found j b other
+    obtain ⟨x, left, rfl⟩ := Option.map_eq_some_iff.mp found
+    obtain ⟨y, right, rfl⟩ := Option.map_eq_some_iff.mp other
+    intro name hx hy
+    have route {k z} (hit : children scopes k = some z) (inside : name ∈ c.policy.denote z) :
+        owner name = k :=
+      routes ⟨k, z⟩ (Array.mem_toList_iff.mp ((children_exact distinct k z).mp hit)) name inside
+    exact (route left hx).symm.trans (route right hy)
+
+/-- The conserved initial domain is the union of peer meanings. -/
+public theorem peer_accounted (c : Config) (scopes : Array Ledger.Obligation) :
+    (peerFrontier scopes).accounted c.policy.denote = (children scopes).names c.policy.denote := by
+  ext name
+  simp [State.accounted, State.failedNames, State.pendingNames, peerFrontier, Successors.names,
+    Option.map_eq_some_iff, Obligation.waiting]
+
 /-- Translate provider commands without changing scope or epoch. -/
 public def action : Ledger.Command → Action
   | .claim i epoch worker => .claim i epoch worker
@@ -84,8 +137,13 @@ public noncomputable def advance (c : Config) (s : Pair) : Row → Pair
     if reply = .refused then refused s op cmd else ((s.1.perform c.policy op (action cmd)).2, s.2)
   | .report report _ => (c.perform s report).2
 
+/-- Replay from the supplied initial obligations with no published reports. -/
+public noncomputable def restoreFrom (c : Config) (base : Frontier) (log : List Row) : Pair :=
+  log.foldl (advance c) (base, ShardReportIdentity.State.empty)
+
+/-- Specialize replay to the dynamic root. -/
 public noncomputable def restore (c : Config) (log : List Row) : Pair :=
-  log.foldl (advance c) (initial c)
+  restoreFrom c (initial c).1 log
 
 /-- Semantic conditions on a successful command in addition to a matching
 model result. A finite scope provider can use checked_partition. -/
@@ -113,12 +171,48 @@ public def Checked (pin : Ledger.Roster) (c : Config) (log : List Row) : Prop :=
 
 variable {policy : String}
 
-private theorem progress (bound : Bound policy pin c) (valid : Valid c s.1)
-    {event : Row} (ok : Compared pin c s event) : Progress c s (advance c s event) := by
+variable {base : Frontier}
+
+/-- Check the effect of one receipt. Only a successful command needs
+permission. A refused claim can name a worker outside the permitted set. -/
+public def Effect (c : Config) (s : Pair) : Row → Prop
+  | .command op cmd reply =>
+    s.1.records op = none ∧
+      (reply ≠ .refused → Allowed c (action cmd) ∧ ScopeCheck c cmd ∧
+        (s.1.perform c.policy op (action cmd)).1 = .recorded (result reply))
+  | .report submitted first =>
+    s.2.receipts (cite submitted).address = none ∧
+      (c.perform s submitted).1 = .accepted (cite first)
+
+/-- The comparison starts from the actual parent inventory. -/
+public structure CheckedFrom (c : Config) (base : Frontier) (log : List Row) : Prop where
+  /-- Live scopes start disjoint with eligible assignments. -/
+  valid : Valid c base
+  /-- Each comparison uses precisely the preceding receipts. -/
+  atCut : ∀ before row after, log = before ++ row :: after →
+    Effect c (restoreFrom c base before) row
+
+private theorem Checked.fromRoot (checked : Checked pin c log) (bound : Bound policy pin c) :
+    CheckedFrom c (initial c).1 log := by
+  refine ⟨start c, ?_⟩
+  intro before row after place
+  have compared := checked _ _ _ place
+  cases row with
+  | report => exact compared
+  | command op cmd reply =>
+    obtain ⟨fresh, member, accepted⟩ := compared
+    refine ⟨fresh, fun positive => ⟨?_, accepted positive⟩⟩
+    cases cmd with
+    | claim id epoch worker => simpa [Ledger.Roster.admits, bound.workers, action, Allowed] using member
+    | settle => exact (accepted positive).1.2
+    | abandon => trivial
+
+private theorem progress (valid : Valid c s.1)
+    {event : Row} (ok : Effect c s event) : Progress c s (advance c s event) := by
   cases event with
   | report report canonical => exact one valid (.report report)
   | command op cmd reply =>
-    obtain ⟨fresh, member, accepted⟩ := ok
+    obtain ⟨fresh, accepted⟩ := ok
     simp only [advance]
     split
     · refine ⟨(with_records (unchanged valid) _).1, (with_records (unchanged valid) _).2, rfl, ?_, .refl⟩
@@ -126,26 +220,43 @@ private theorem progress (bound : Bound policy pin c) (valid : Valid c s.1)
       have ne : other ≠ op := by rintro rfl; simp [fresh] at found
       simpa only [refused, Function.update_of_ne ne] using found
     · rename_i positive
-      have allowed : Allowed c (action cmd) := by
-        cases cmd with
-        | claim id epoch worker => simpa [Ledger.Roster.admits, bound.workers, action, Allowed] using member
-        | settle => exact (accepted positive).1.2
-        | abandon => trivial
-      exact one valid (.command op _ allowed)
+      exact one valid (.command op _ (accepted positive).1)
 
-private theorem Checked.earlier (checked : Checked pin c log) (part : prior <+: log) :
-    Checked pin c prior := by
+private theorem CheckedFrom.earlier (checked : CheckedFrom c base log) (part : prior <+: log) :
+    CheckedFrom c base prior := by
   obtain ⟨tail, rfl⟩ := part
-  exact fun before event after split => checked before event (after ++ tail) (by simp [split])
+  exact ⟨checked.valid, fun before event after split =>
+    checked.atCut before event (after ++ tail) (by simp [split])⟩
 
-private theorem Checked.full (checked : Checked pin c log) (bound : Bound policy pin c) :
-    Progress c (initial c) (restore c log) := by
+private theorem CheckedFrom.full (checked : CheckedFrom c base log) :
+    Progress c (base, ShardReportIdentity.State.empty) (restoreFrom c base log) := by
   induction log using List.reverseRecOn with
-  | nil => exact many (s := initial c) (start c) []
+  | nil => exact many (s := (base, ShardReportIdentity.State.empty)) checked.valid []
   | append_singleton rest event ih =>
     have pre := ih (checked.earlier (List.prefix_append _ _))
-    have last := progress bound pre.valid (checked rest event [] rfl)
-    simpa only [restore, List.foldl_append, List.foldl_cons, List.foldl_nil] using pre.trans last
+    have last := progress pre.valid (checked.atCut rest event [] rfl)
+    simpa only [restoreFrom, List.foldl_append, List.foldl_cons, List.foldl_nil] using pre.trans last
+
+/-- At every cut, the suffix preserves prior receipts and accounts for
+exactly the domains of the starting frontier. -/
+public theorem CheckedFrom.recovery (checked : CheckedFrom c base log) (part : prior <+: log) :
+    Progress c (restoreFrom c base prior) (restoreFrom c base log) ∧
+    (restoreFrom c base log).1.accounted c.policy.denote = base.accounted c.policy.denote ∧
+    (restoreFrom c base log).2.Valid := by
+  have full := checked.full
+  refine ⟨?_, full.accounted,
+    ShardReportIdentity.State.valid_of_steps full.reports ShardReportIdentity.State.valid_empty⟩
+  obtain ⟨tail, rfl⟩ := part
+  induction tail using List.reverseRecOn with
+  | nil =>
+    rw [List.append_nil] at full ⊢
+    exact many (s := restoreFrom c base prior) full.valid []
+  | append_singleton rest event ih =>
+    rw [← List.append_assoc] at checked ⊢
+    have smaller := checked.earlier (List.prefix_append _ _)
+    have pre := ih smaller smaller.full
+    have last := progress pre.valid (checked.atCut _ event [] rfl)
+    simpa only [restoreFrom, List.foldl_append, List.foldl_cons, List.foldl_nil] using pre.trans last
 
 /-- Any earlier cut recovers its entire typed prefix. The later state
 preserves old operation receipts, physical and logical citations, fences
@@ -155,20 +266,8 @@ public theorem Checked.recovery (checked : Checked pin c log) (bound : Bound pol
     Progress c (restore c prior) (restore c log) ∧
     (restore c log).1.accounted c.policy.denote = c.policy.denote c.parent.root.scope ∧
     (restore c log).2.Valid := by
-  have full := checked.full bound
-  refine ⟨?_, full.accounted.trans (State.initial_accounted _ _ _),
-    ShardReportIdentity.State.valid_of_steps full.reports ShardReportIdentity.State.valid_empty⟩
-  obtain ⟨tail, rfl⟩ := part
-  induction tail using List.reverseRecOn with
-  | nil =>
-    rw [List.append_nil] at full ⊢
-    exact many (s := restore c prior) full.valid []
-  | append_singleton rest event ih =>
-    rw [← List.append_assoc] at checked ⊢
-    have smaller := checked.earlier (List.prefix_append _ _)
-    have pre := ih smaller (smaller.full bound)
-    have last := progress bound pre.valid (checked _ event [] rfl)
-    simpa only [restore, List.foldl_append, List.foldl_cons, List.foldl_nil] using pre.trans last
+  obtain ⟨steps, accounted, valid⟩ := (checked.fromRoot bound).recovery part
+  exact ⟨steps, accounted.trans (State.initial_accounted _ _ _), valid⟩
 
 /-- A replacement serving after promotion covers the protected joint
 history. Unprotected suffixes and forks are outside this premise. -/
@@ -182,9 +281,13 @@ public theorem protected_recovery {before after : Hydra.AuthorityPromotion.State
   have kept := covered.trans (Hydra.AuthorityPromotion.State.served_prefix_of_steps steps served)
   exact ⟨kept, checked.recovery bound kept⟩
 
+private theorem snoc_from (c : Config) (base : Frontier) (xs : List Row) (event : Row) :
+    restoreFrom c base (xs ++ [event]) = advance c (restoreFrom c base xs) event := by
+  simp [restoreFrom, List.foldl_append]
+
 private theorem snoc (c : Config) (xs : List Row) (event : Row) :
     restore c (xs ++ [event]) = advance c (restore c xs) event := by
-  simp [restore, List.foldl_append]
+  exact snoc_from c (initial c).1 xs event
 
 /-- A successful command changes authority only on its own shard. A settlement
 may introduce successors, but each such identifier must have been fresh. -/
@@ -275,14 +378,14 @@ public theorem report_effect {r first : Ledger.Report}
 
 /-- Restoring a prefix cannot install a record for a command ID that
 does not occur there, even if another operation was refused. -/
-public theorem command_unused {op : String}
+public theorem command_unused_from (empty : ∀ id, base.records id = none) {op : String}
     (absent : ∀ cmd reply, Ledger.Committed.command op cmd reply ∉ log) :
-    (restore c log).1.records op = none := by
+    (restoreFrom c base log).1.records op = none := by
   induction log using List.reverseRecOn with
-  | nil => rfl
+  | nil => exact empty op
   | append_singleton xs row ih =>
     have prior := ih (fun cmd reply mem => absent cmd reply (List.mem_append_left _ mem))
-    rw [snoc]
+    rw [snoc_from]
     cases row with
     | report => exact prior
     | command id cmd reply =>
@@ -297,15 +400,15 @@ public theorem command_unused {op : String}
 
 /-- Restoring a prefix can only install receipts at the submitted
 producer's address, independently of the returned canonical citation. -/
-public theorem report_unused {r : Ledger.Report}
+public theorem report_unused_from {r : Ledger.Report}
     (absent : ∀ submitted first, Ledger.Committed.report submitted first ∈ log →
       (cite r).address ≠ (cite submitted).address) :
-    (restore c log).2.receipts (cite r).address = none := by
+    (restoreFrom c base log).2.receipts (cite r).address = none := by
   induction log using List.reverseRecOn with
   | nil => rfl
   | append_singleton xs row ih =>
     have prior := ih (fun submitted first mem => absent submitted first (List.mem_append_left _ mem))
-    rw [snoc]
+    rw [snoc_from]
     cases row with
     | command => simp only [advance]; split <;> exact prior
     | report submitted first =>
@@ -319,32 +422,93 @@ public theorem report_unused {r : Ledger.Report}
         · simp [ne, prior]
       · exact prior
 
+/-- Restoring a prefix cannot install a record for a command ID that
+does not occur there, even if another operation was refused. -/
+public theorem command_unused {op : String}
+    (absent : ∀ cmd reply, Ledger.Committed.command op cmd reply ∉ log) :
+    (restore c log).1.records op = none := by
+  exact command_unused_from (base := (initial c).1) (fun _ => rfl) absent
+
+/-- Restoring a prefix can only install receipts at the submitted
+producer's address, independently of the returned canonical citation. -/
+public theorem report_unused {r : Ledger.Report}
+    (absent : ∀ submitted first, Ledger.Committed.report submitted first ∈ log →
+      (cite r).address ≠ (cite submitted).address) :
+    (restore c log).2.receipts (cite r).address = none := by
+  exact report_unused_from (base := (initial c).1) absent
+
 /-- Every entry for an operation recovers its submitted response in the
 later state. This includes failed partition checks. The concrete provider
 also retains the normalized successor array for exact retry comparison. -/
-public theorem Checked.command (checked : Checked pin c log) (bound : Bound policy pin c)
+public theorem CheckedFrom.command (checked : CheckedFrom c base log)
     {op : String} {cmd : Ledger.Command} {reply : Ledger.Receipt}
     (present : .command op cmd reply ∈ log) :
-    (restore c log).1.records op = some ⟨action cmd, result reply⟩ ∧
-    (restore c log).1.perform c.policy op (action cmd) =
-      (.recorded (result reply), (restore c log).1) := by
+    (restoreFrom c base log).1.records op = some ⟨action cmd, result reply⟩ ∧
+    (restoreFrom c base log).1.perform c.policy op (action cmd) =
+      (.recorded (result reply), (restoreFrom c base log).1) := by
   obtain ⟨front, tail, place⟩ := List.append_of_mem present
   have part : front ++ [Ledger.Committed.command op cmd reply] <+: log :=
     ⟨tail, by simp [place]⟩
-  suffices (restore c log).1.records op = some ⟨action cmd, result reply⟩ from
+  suffices (restoreFrom c base log).1.records op = some ⟨action cmd, result reply⟩ from
     ⟨this, State.perform_replay _ _ _ _ _ this⟩
-  apply (checked.recovery bound part).1.saved
-  rw [snoc]
-  obtain ⟨fresh, _, agrees⟩ := checked _ _ _ place
+  apply (checked.recovery part).1.saved
+  rw [snoc_from]
+  obtain ⟨fresh, agrees⟩ := checked.atCut _ _ _ place
   simp only [advance]
   split
   · rename_i no
     subst reply
     simp [refused, result]
   · rename_i yes
-    obtain ⟨r, got, kept⟩ := (restore c front).1.perform_remembers c.policy op (action cmd) fresh
-    cases got.symm.trans (agrees yes).2
+    obtain ⟨r, got, kept⟩ := (restoreFrom c base front).1.perform_remembers c.policy op (action cmd) fresh
+    cases got.symm.trans (agrees yes).2.2
     exact kept
+
+/-- Dynamic root specialization of the command retry law. -/
+public theorem Checked.command (checked : Checked pin c log) (bound : Bound policy pin c)
+    {op : String} {cmd : Ledger.Command} {reply : Ledger.Receipt}
+    (present : .command op cmd reply ∈ log) :
+    (restore c log).1.records op = some ⟨action cmd, result reply⟩ ∧
+    (restore c log).1.perform c.policy op (action cmd) =
+      (.recorded (result reply), (restore c log).1) :=
+  (checked.fromRoot bound).command present
+
+/-- Each physical report was authorized at submission. Exact retries of
+the submission and its first citation both recover the same answer, even
+after the producer loses the assignment. -/
+public theorem CheckedFrom.report (checked : CheckedFrom c base log)
+    {submitted canonical : Ledger.Report} {tail : List Row}
+    (place : log = prior ++ .report submitted canonical :: tail) :
+    (submitted.shard, submitted.assignment.worker) ∈ c.roster ∧
+    ShardReportAuthority.Authorized (restoreFrom c base prior).1 c.policy.denote c.parent c.boundInput (cite submitted) ∧
+    (restoreFrom c base log).2.canonical (cite submitted).logicalKey = some (cite canonical) ∧
+    (restoreFrom c base log).2.receipts (cite submitted).address = some ⟨cite submitted, cite canonical⟩ ∧
+    (restoreFrom c base log).2.receipts (cite canonical).address = some ⟨cite canonical, cite canonical⟩ ∧
+    c.perform (restoreFrom c base log) submitted = (.accepted (cite canonical), restoreFrom c base log) ∧
+    c.perform (restoreFrom c base log) canonical = (.accepted (cite canonical), restoreFrom c base log) := by
+  have earlier := (checked.earlier (show prior <+: log from ⟨_, place.symm⟩)).full
+  obtain ⟨fresh, accepted⟩ := checked.atCut _ _ _ place
+  have member := (earlier.valid.producer (s := restoreFrom c base prior) submitted _ fresh accepted).1
+  have authorized := ShardReportAuthority.fresh_accepted_authorized (restoreFrom c base prior).1 c.policy.denote
+    c.parent c.boundInput (restoreFrom c base prior).2 (cite submitted) (cite canonical) fresh accepted
+  have valid := ShardReportIdentity.State.valid_of_steps earlier.reports ShardReportIdentity.State.valid_empty
+  have part : prior ++ [Ledger.Committed.report submitted canonical] <+: log :=
+    ⟨tail, by simp [place]⟩
+  have more := (checked.recovery part).1.reports
+  have parent := authorized.1
+  rw [snoc_from] at more
+  simp only [advance, ReportRefinement.Contract.perform, ShardReportAuthority.admit, parent,
+    ↓reduceIte] at more accepted
+  obtain ⟨sameKey, _, known, physical, original⟩ := (restoreFrom c base prior).2.accepted_cites _ _ _ valid accepted
+  have kept := ShardReportIdentity.State.extends_of_steps more
+  have receipt := kept.2 _ _ physical
+  have first := kept.2 _ _ original
+  have sameParent : (cite canonical).parent = c.parent := (congrArg Prod.fst sameKey).trans parent
+  have replay := ShardReportAuthority.replay_receipt (restoreFrom c base log).1 c.policy.denote c.parent
+    c.boundInput (restoreFrom c base log).2
+  refine ⟨member, authorized, kept.1 _ _ known, receipt, first, ?_, ?_⟩
+  · simp [ReportRefinement.Contract.perform, replay _ _ parent receipt]
+  · simp [ReportRefinement.Contract.perform, replay _ _ sameParent first]
 
 /-- A committed physical publication came from the named roster and
 passed the scope and input checks at the instant of its effect. A later
@@ -358,27 +522,8 @@ public theorem Checked.report (checked : Checked pin c log) (bound : Bound polic
     (restore c log).2.receipts (cite submitted).address = some ⟨cite submitted, cite canonical⟩ ∧
     (restore c log).2.receipts (cite canonical).address = some ⟨cite canonical, cite canonical⟩ ∧
     c.perform (restore c log) submitted = (.accepted (cite canonical), restore c log) := by
-  have earlier := (checked.earlier (show prior <+: log from ⟨_, place.symm⟩)).full bound
-  obtain ⟨fresh, accepted⟩ := checked _ _ _ place
-  have member := (earlier.valid.producer (s := restore c prior) submitted _ fresh accepted).1
-  have authorized := ShardReportAuthority.fresh_accepted_authorized (restore c prior).1 c.policy.denote
-    c.parent c.boundInput (restore c prior).2 (cite submitted) (cite canonical) fresh accepted
-  have valid := ShardReportIdentity.State.valid_of_steps earlier.reports ShardReportIdentity.State.valid_empty
-  have part : prior ++ [Ledger.Committed.report submitted canonical] <+: log :=
-    ⟨tail, by simp [place]⟩
-  have more := (checked.recovery bound part).1.reports
-  have parent := authorized.1
-  rw [snoc] at more
-  simp only [advance, ReportRefinement.Contract.perform, ShardReportAuthority.admit, parent,
-    ↓reduceIte] at more accepted
-  obtain ⟨_, _, known, physical, original⟩ := (restore c prior).2.accepted_cites _ _ _ valid accepted
-  have kept := ShardReportIdentity.State.extends_of_steps more
-  have receipt := kept.2 _ _ physical
-  refine ⟨bound.workers.symm ▸ member, authorized, kept.1 _ _ known, receipt,
-    kept.2 _ _ original, ?_⟩
-  have replay := ShardReportAuthority.replay_receipt (restore c log).1 c.policy.denote c.parent
-    c.boundInput (restore c log).2 (cite submitted) (cite canonical) parent receipt
-  simp [ReportRefinement.Contract.perform, replay]
+  obtain ⟨member, auth, known, physical, first, replay, _⟩ := (checked.fromRoot bound).report place
+  exact ⟨bound.workers.symm ▸ member, auth, known, physical, first, replay⟩
 
 /-- At the settlement cut, the current assignment's certificate accounts
 for its exact scope with the uncovered successors. Every one of those
