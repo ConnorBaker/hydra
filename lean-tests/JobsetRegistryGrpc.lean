@@ -450,7 +450,86 @@ private def attachmentProbe (sqlite directory : System.FilePath) : IO Unit := do
   require (recovered.attempt == original.attempt && recovered.binding == original.binding)
     "the failed operation modified the original registry"
 
+open Hydra.Controller.JobsetRunRegistry (InvocationRange ScopeOwner ScopeOwners AdmissionPolicy Allocation Assignment)
+
+private def withPostgresOwner (seed : Bool) (tool listener directory : System.FilePath)
+    (owner : String) (check : RPC → IO Unit) : IO Unit := do
+  let ranges : Array InvocationRange := #[⟨"east", 101, 102⟩, ⟨"west", 201, 202⟩]
+  let allocation ← IO.ofExcept (Allocation.reserve owner ranges)
+  let owners : Array ScopeOwner := #[⟨"app", "jobs", "east"⟩, ⟨"tools", "jobs", "west"⟩]
+  let plan ← IO.ofExcept (ScopeOwners.check owner ranges (toJson owners))
+  let quota := Json.mkObj [("pool", toJson "shared"), ("authority", toJson "worker"), ("slots", toJson 1)]
+  let policy : AdmissionPolicy := ⟨String.ofList (List.replicate 64 'a'), ScopeOwners.bind (some plan) quota⟩
+  let pin ← IO.ofExcept (Assignment.qualified allocation policy)
+  let config := directory / s!"{owner}.json"
+  let settings := Json.mkObj [("authority", toJson owner), ("backend", toJson "postgres"),
+    ("executable", toJson tool), ("invocationRanges", toJson ranges), ("admissionPolicy", toJson policy),
+    ("postgres", Json.mkObj [("service", toJson owner), ("serviceFile", toJson (directory / "service.conf"))])]
+  let port ← freePort
+  let args := #[config.toString, s!"127.0.0.1:{port}"]
+  if !seed && owner == "east" then
+    -- The local scopes are identical. Only the other owner's scope changed.
+    let changed := owners.set! 1 ⟨"tools", "other", "west"⟩
+    let drift := { policy with quota := quota.setObjVal! "scopeOwners" (toJson changed) }
+    IO.FS.writeFile config (settings.setObjVal! "admissionPolicy" (toJson drift)).compress
+    let rejected ← IO.Process.output { cmd := listener.toString, args }
+    require (rejected.exitCode != 0 && rejected.stderr.contains "Jobset registry invocation assignment differs")
+      s!"PostgreSQL failed to reject changed peer ownership: {rejected.stderr}"
+  IO.FS.writeFile config settings.compress
+  if seed then
+    discard (IO.Process.run { cmd := listener.toString, args := #["--initialize", config.toString] })
+  let child ← IO.Process.spawn { cmd := listener.toString, args }
+  try
+    let client := JobsetRunRegistry.Grpc.client pin.binding (pure ⟨"127.0.0.1", port, 5000⟩)
+    waitFor s!"opening the {owner} registry" ((·.isNone) <$> client.lookup plan.scopes[0]! freshTrigger)
+    check client
+  finally
+    stop child
+
+private def crossed (action : IO α) : IO Unit := do
+  let .error cause ← action.toBaseIO | throw (IO.userError "listener answered for another owner's scope")
+  require (cause.toString.contains "trigger registry operation could not be confirmed")
+    s!"unexpected crossed scope failure: {cause}"
+
+private def postgresOwners (phase : String) (tool listener directory : System.FilePath) : IO Unit := do
+  require (phase == "seed" || phase == "recover") "expected seed or recover"
+  let seed := phase == "seed"
+  let serve := withPostgresOwner seed tool listener directory
+  serve "east" fun east => serve "west" fun west => do
+    let app := (toJson ("app", "jobs")).compress.toUTF8
+    let tools := (toJson ("tools", "jobs")).compress.toUTF8
+    let routes : List (RPC × ByteArray × ByteArray × Receipt) := [
+      (east, app, tools, ⟨submission, binding, ⟨101, 0⟩⟩),
+      (west, tools, app, ⟨submission, candidate, ⟨201, 0⟩⟩)]
+    -- After PostgreSQL restart, observe both registrations before any retry.
+    for (client, localScope, _, expected) in routes do
+      if seed then
+        let .accepted actual ← client.ensure localScope trigger submission expected.binding
+          | throw (IO.userError "PostgreSQL refused a local registration")
+        require (sameRun actual expected) "wrong original scoped receipt"
+      let some retained ← client.lookup localScope trigger | throw (IO.userError "missing scoped registration")
+      require (sameRun retained expected) "PostgreSQL lookup changed the original receipt"
+    for (client, localScope, foreign, expected) in routes do
+      crossed (client.lookup foreign trigger)
+      crossed (client.ensure foreign trigger submission binding)
+      let .replayed original ← client.ensure localScope trigger submission ByteArray.empty
+        | throw (IO.userError "local scoped retry failed")
+      require (sameRun original expected) "local scoped retry changed attribution"
+      let .conflict ← client.ensure localScope trigger freshSubmission candidate
+        | throw (IO.userError "changed submission replaced the original")
+      if !seed then
+        let .accepted next ← client.ensure localScope freshTrigger freshSubmission candidate
+          | throw (IO.userError "crossed registration consumed a local invocation")
+        let #[(a, first), (b, last)] ← client.page localScope 0 2
+          | throw (IO.userError "missing local registrations")
+        require (a == trigger && b == freshTrigger && sameRun first expected && sameRun last next &&
+          sameRun next ⟨freshSubmission, candidate, ⟨expected.attempt.invocation + 1, 0⟩⟩)
+          "wrong retained or fresh receipt after PostgreSQL restart"
+  IO.println s!"{phase}: two PostgreSQL listeners retained scoped registrations and refused crossed routes"
+
 def main : List String → IO Unit
+  | ["postgres-owners", phase, tool, executable, directory] =>
+    postgresOwners phase ⟨tool⟩ ⟨executable⟩ ⟨directory⟩
   | ["cut", backend, executable, locator, marker, port] => do
     let some parsed := port.toNat? | throw (IO.userError "expected numeric fixture port")
     serveCut backend ⟨executable⟩ ⟨locator⟩ ⟨marker⟩ parsed.toUInt16
