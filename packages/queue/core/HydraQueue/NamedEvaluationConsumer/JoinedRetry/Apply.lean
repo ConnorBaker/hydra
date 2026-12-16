@@ -6,6 +6,24 @@ namespace Hydra.Controller.NamedEvaluationConsumer.JoinedRetry
 
 open Hydra.Completion Hydra.Controller.RemoteEvaluationWork Hydra.Evaluator
 
+/-- The grant operation belongs to one request generation. Attempt and
+producer token belong to the protected journal. Use the same disjunction
+in the executable predicate and the adapter's comparison. -/
+@[expose] public def collision {α : Type} (both either : α → α → α)
+    (sameGrant sameJournal sameAttempt sameToken : α) : α :=
+  either sameGrant (both sameJournal (either sameAttempt sameToken))
+
+/-- Check every decoded evaluator reservation at comparison, including
+released successful grants and proposals awaiting a receipt. A missing
+journal entry gives no information about this collection. -/
+@[expose] public def available (owners : List (GrantCall × Descriptor)) (next : GrantCall)
+    (work : Descriptor) : Bool :=
+  owners.all fun (other, prior) =>
+    !collision (· && ·) (· || ·)
+      (decide ((other.key, other.operation) = (next.key, next.operation)))
+      (decide (prior.authority = work.authority)) (decide (prior.attempt = work.attempt))
+      (decide (prior.operation = work.operation))
+
 /-- The provider authenticates the ledger, checks the exact charged pending
 winner and installs the successor while retiring only this assignment.
 A negative comparison makes no change. An ambiguous reply needs replay. -/

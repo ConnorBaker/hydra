@@ -36,14 +36,14 @@ private def setupQueue (sqlite dir : System.FilePath) (id : JournalAuthority.Id)
   discard <| SQLiteJobsetRunRegistry.openRegistry sqlite registrations
   discard <| SQLiteRealizationRegistration.openRegistration sqlite registrations
     DurableQueue.firstRealization DurableQueue.lastRealization
-  DurableQueue.Capacity.Mode.bind (.named #[⟨"cpu", 2⟩]) sqlite ledger
+  DurableQueue.Capacity.Mode.bind (.named #[⟨"cpu", 4⟩]) sqlite ledger
   discard <| SQLiteGrantProposalJournal.openJournal sqlite ledger "retry"
   DurableQueue.SQLiteIdentity.bind sqlite registrations ledger true
   let route := Json.mkObj [("authority", toJson id.val), ("claimant", toJson "17"),
     ("host", toJson "127.0.0.1"), ("port", toJson 1), ("enablePrelaunch", toJson true)]
   IO.FS.writeFile (dir / "queue.json") (Json.mkObj [("sqlite", toJson sqlite), ("ledger", toJson ledger),
     ("registrations", toJson registrations), ("pool", toJson "retry"), ("evaluators", toJson #[route]),
-    ("resourceLimits", toJson #[Json.mkObj [("name", toJson "cpu"), ("maximum", toJson 2)]])]).compress
+    ("resourceLimits", toJson #[Json.mkObj [("name", toJson "cpu"), ("maximum", toJson 4)]])]).compress
 
 -- Exercise competing operations at the comparison point in isolated
 -- ledger histories. No Start consumes these synthetic grants.
@@ -118,6 +118,52 @@ private def liveRetry (scheduler evaluator : String) (sqlite dir : System.FilePa
     discard child.wait
 
 
+-- None of the competing issuers has called Start. The protected reader
+-- therefore sees an unknown target even when another writer owns it.
+private def reservations {id : JournalAuthority.Id} (sqlite dir : System.FilePath)
+    (store : ResourceReservation.Store) (route : Protected Unit id) (call : GrantCall)
+    (work : Descriptor) (submit : UInt64 → UInt8 → IO Result) : IO Key := do
+  let claim := fun (key : Key) (authority : String) (attempt : Journal.Attempt) (op : UInt8) => do
+    let prior ← IO.ofExcept (Descriptor.create attempt authority work.profile work.profileBinding.toUTF8
+      (token op) (requiresAuthority := true))
+    let charged ← IO.ofExcept (ResourceReservation.Binding.encode ⟨prior.encode, #[⟨"cpu", 2⟩]⟩)
+    return (⟨key, 42, ⟨18, none, charged⟩⟩ : GrantCall)
+  let issue := fun (rival : GrantCall) => do
+    store.authority.reserve rival.key
+    let .grant (.recorded (.granted 0)) ← store.authority.grant rival.key rival.operation rival.request
+      | throw (IO.userError "rival could not acquire its reservation")
+  let denied := fun (number : UInt64) (op : UInt8) => do
+    let intent : Intent := ⟨call, 0, number, 42, token op⟩
+    let .proposed _ proposed ← inspect IetsInventoryProfile.executionDecoder store route
+        (·.quiescent false) intent (fun _ _ => true) | throw (IO.userError "expected unknown target")
+    let held ← store.authority.held
+    let .refused ← submit number op | throw (IO.userError "competing reservation lost its target")
+    check ((← store.authority.held) == held &&
+      (← store.authority.lookupGrantReceipt call.key 42 proposed.request).isNone)
+      "collision changed the ledger"
+  let reserved ← claim ⟨91, 1⟩ id.val ⟨91, 4⟩ 15
+  issue reserved
+  denied 4 16
+  check (← store.authority.release reserved.key 0) "release rival"
+  denied 4 16
+  denied 5 15
+  let prepared ← SQLiteGrantProposalJournal.openJournal sqlite (dir / "ledger.sqlite") "other-scope"
+  let .pending ← prepared.prepare (← claim ⟨91, 2⟩ id.val ⟨91, 18446744073709551615⟩ 17)
+    | throw (IO.userError "rival proposal")
+  denied 18446744073709551615 18
+  denied 7 17
+  -- Equal numbers on a different journal, opaque unrelated proposals
+  -- and equal attempt numbers in another invocation do not collide.
+  let foreign ← JournalAuthority.fresh
+  let .pending ← prepared.prepare (← claim ⟨91, 3⟩ foreign.val work.attempt 12)
+    | throw (IO.userError "foreign proposal")
+  let .pending ← prepared.prepare ⟨⟨94, 0⟩, 42, ⟨19, none, "opaque"⟩⟩
+    | throw (IO.userError "opaque proposal")
+  let unrelated ← claim ⟨95, 0⟩ id.val ⟨95, 2⟩ 20
+  issue unrelated
+  return unrelated.key
+
+
 /-- Script the producer Start. Use the installed file reader,
 pinned transfer and normal held sweep on a saturated headless ledger. -/
 private def command {id : JournalAuthority.Id} (scheduler evaluator : String) (sqlite dir : System.FilePath)
@@ -133,24 +179,32 @@ private def command {id : JournalAuthority.Id} (scheduler evaluator : String) (s
   let request := dir / "intent.json"
   let invoke := NamedEvaluationConsumer.retryFile IetsInventoryProfile.executionDecoder
     config request DurableQueue.lastEvaluation (fun _ => .ok (.bound route))
-  let write := fun (identity service diagnostic : String) =>
+  let write := fun (identity service diagnostic : String) (payload : Json) =>
     IO.FS.writeFile request (Json.mkObj [("ledgerIdentity", toJson identity), ("unit", toJson service),
       ("reportCount", toJson 0), ("exitCode", toJson 1), ("stderr", toJson diagnostic),
-      ("replacement", replacement)]).compress
-  write (String.ofList (List.replicate 64 '0')) unit "diagnostic"
+      ("replacement", payload)]).compress
+  write (String.ofList (List.replicate 64 '0')) unit "diagnostic" replacement
   let .error _ ← invoke.toBaseIO | throw (IO.userError "wrong ledger")
-  write pin.identity "another.service" "diagnostic"
+  write pin.identity "another.service" "diagnostic" replacement
   let .refused ← invoke | throw (IO.userError "wrong service")
-  write pin.identity unit "another"
+  write pin.identity unit "another" replacement
   let .refused ← invoke | throw (IO.userError "wrong diagnostic")
-  write pin.identity unit "diagnostic"
+  let unrelated ← reservations sqlite dir store route call work fun number op => do
+    let payload := (replacement.setObjVal! "nextAttempt" (toJson number.toNat)).setObjVal!
+      "nextToken" (toJson (Array.replicate 32 op.toNat))
+    write pin.identity unit "diagnostic" payload
+    invoke
+  write pin.identity unit "diagnostic" replacement
   -- Discard the first reply and reconstruct the caller from its exact file.
   liveRetry scheduler evaluator sqlite dir id
   let .recorded 1 ← invoke | throw (IO.userError "lost committed transfer")
   let .stale ← store.authority.resolve call.key 17 0 .failed | throw (IO.userError "stale settlement")
+  let #[full] ← store.capacity | throw (IO.userError "missing capacity")
+  check (full.held == 4) "transfer lost a competing hold"
+  check (← store.authority.release unrelated 0) "release unrelated hold"
   check ((← store.authority.held) == #[(call.key, 1)]) "wrong charge after stale settlement"
   let #[load] ← store.capacity | throw (IO.userError "missing capacity")
-  check (load.held == 2) "transfer lost the saturated charge"
+  check (load.held == 2) "transfer lost its charge"
   let journal := (← SQLiteJournal.openProtected sqlite (dir / "journal.sqlite") id).store
   let start := fun (req : Profiles.Request) (binding op : ByteArray) => do
     check (req.attempt == work.attempt && req.profile == work.profile &&
@@ -182,7 +236,7 @@ private def exercise (scheduler evaluator : String) (sqlite dir : System.FilePat
     start := fun _ _ _ => throw (IO.userError "unexpected Start")
     reader := ← SQLiteJournal.openReader sqlite database id
     prelaunch := fun _ => throw (IO.userError "unexpected prelaunch") }
-  let store ← ResourceReservedSQLite.openStore sqlite (dir / "ledger.sqlite") "retry" #[⟨"cpu", 2⟩]
+  let store ← ResourceReservedSQLite.openStore sqlite (dir / "ledger.sqlite") "retry" #[⟨"cpu", 4⟩]
   if applyRetry then setupQueue sqlite dir id
   let profile : Profiles.Profile := ⟨"managed", "fixture", #[], some ManagedIets.profileDescriptor⟩
   let old ← IO.ofExcept (Descriptor.create ⟨91, 1⟩ id.val profile.key (profile.binding "/never-run")

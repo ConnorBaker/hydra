@@ -7,6 +7,7 @@ public import HydraQueueSQLite.NamedEvaluationMaterialization
 import HydraCompletionSQLite.ResourceReserved
 import HydraCompletionSQLite.ResourceReserved.Turnover
 import HydraCompletionSQLite.History
+import HydraCompletionSql.Codec
 import HydraSqlSQLite.Client
 import HydraQueueSQLite.DurableQueue.HeldRound
 import HydraAdmission.RemoteEvaluationWork.Quiescence
@@ -286,6 +287,38 @@ private def Retry.matchesSeal (command : Retry) (evidence : Seal) : Bool :=
       code.toNat == command.exitCode && diagnostic == command.stderr
   | _, _ => false
 
+-- The ledger retains grants after release. A proposal can own an attempt
+-- before either grant or journal begin. Read both inventories in the
+-- turnover transaction across all keys, claimants and proposal scopes.
+-- Work descriptors for other roles need not be JSON. Canonical evaluator
+-- descriptors encode UInt64 fields as decimal strings and tokens as arrays.
+private def exclusiveRetry (next : GrantCall) (work : Descriptor) : String :=
+  let authority := Sql.encodeBlob work.authority.toUTF8
+  let token := (Lean.toJson (work.operation.data.map UInt8.toNat)).compress
+  let conflict := JoinedRetry.collision
+    (fun a b => s!"({a} AND {b})") (fun a b => s!"({a} OR {b})")
+    s!"({SQLiteHistory.keyCondition next.key} AND operation = '{next.operation}')"
+    s!"json_extract(body, '$.authority') = CAST(X'{authority}' AS TEXT)"
+    s!"(json_extract(body, '$.invocation') = '{work.attempt.invocation}' AND
+        json_extract(body, '$.attempt') = '{work.attempt.number}')"
+    s!"json_extract(body, '$.operation') = '{token}'"
+  s!"NOT EXISTS (
+    WITH reservations AS (
+      SELECT request_id, generation, operation, descriptor
+      FROM hydra_resource_reserved_grants WHERE assignment IS NOT NULL
+      UNION ALL
+      SELECT request_id, generation, operation, descriptor
+      FROM hydra_grant_proposals WHERE receipt IS NULL
+    ), bindings AS (
+      SELECT request_id, generation, operation,
+        CASE WHEN json_valid(CAST(descriptor AS TEXT)) THEN
+          json_extract(CAST(descriptor AS TEXT), '$.work') END AS payload FROM reservations
+    ), claims AS (
+      SELECT request_id, generation, operation,
+        CASE WHEN json_valid(payload) THEN payload END AS body FROM bindings
+    )
+    SELECT 1 FROM claims WHERE {conflict})"
+
 /-- Execute one explicit operator instruction on an initialized headless
 queue. The protected journal must retain this exact failed managed command
 and whole-unit join. The trusted caller authorizes abstention for that
@@ -316,6 +349,8 @@ public def retryFile (decode : ExecutionDecoder) (file request : System.FilePath
   JoinedRetry.run decode store remote (·.quiescent false) intent (fun _ => command.matchesSeal)
     (fun previous assignment next => do
       checkHeadless config sqlite previous.key (some lineage)
-      ResourceReservedSQLite.turnover sqlite config.ledger lineage previous assignment next)
+      let work ← IO.ofExcept (NamedCapacity.interpret next.request.descriptor)
+      ResourceReservedSQLite.turnoverWhen sqlite config.ledger lineage previous assignment next
+        (exclusiveRetry next work))
 
 end Hydra.Controller.NamedEvaluationConsumer
