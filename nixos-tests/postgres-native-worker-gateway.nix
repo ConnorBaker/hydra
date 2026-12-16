@@ -5,6 +5,7 @@
   iets,
   routed ? false,
   evidenced ? false,
+  namedChild ? false,
   headless ? false,
   planned ? false,
   beforeDetachedRead ? false,
@@ -32,6 +33,7 @@ assert browserServer == null || (externalRoute && !evidenced);
 assert !evidenced || (!beforeDetachedRead && (!headless || planned));
 assert !planned || headless;
 assert !headless || !routed || (browserServer != null && !planned && !redundantBrowser);
+assert !namedChild || (evidenced && !routed && !headless && !planned);
 assert !beforeDetachedRead || routed;
 assert !externalRoute || (routed && !beforeDetachedRead);
 let
@@ -104,6 +106,8 @@ let
       "hydra-postgres-external-evidenced-worker-gateway"
     else if evidenced && routed then
       "hydra-postgres-routed-evidenced-worker-gateway"
+    else if namedChild then
+      "hydra-postgres-named-child"
     else if evidenced then
       "hydra-postgres-evidenced-worker-gateway"
     else if planned then
@@ -251,6 +255,70 @@ let
       python -m grpc_tools.protoc --proto_path=. --python_out="$out" --grpc_python_out="$out" control.proto
     '';
   plannerOracle = import ./planner-gate.nix { inherit pkgs; };
+  childDatabases = [
+    "named_admission"
+    "named_other"
+    "named_source"
+    "named_child"
+  ];
+  childService = pkgs.writeText "named-child.conf" ''
+    [child]
+    host=/run/postgresql
+    dbname=named_child
+    user=${database}
+  '';
+  # Keep the producer open until the controller has retained the child.
+  childProducer = pkgs.writeShellScript "named-child-producer" ''
+    set -eu
+    drv=$(<${state}/drv)
+    printf '{"attrPath":["early"],"drvPath":"%s","outputs":{"out":null}}\n' "$drv"
+    for arg in "$@"; do
+      case "$arg" in
+        */release.nix)
+          for ((i=0; i<1200; i++)); do
+            if test -f "$arg"; then exit 0; fi
+            ${pkgs.coreutils}/bin/sleep 0.1
+          done
+          ;;
+      esac
+    done
+    exit 1
+  '';
+  childRun = pkgs.writeShellScript "named-child" ''
+    set -euo pipefail
+    if [[ "$1" == seed ]]; then
+      for db in ${lib.concatStringsSep " " childDatabases}; do
+        ${pkgs.util-linux}/bin/runuser -u postgres -- ${postgres}/bin/createdb --owner=${database} "$db"
+      done
+      ${pkgs.nix}/bin/nix-instantiate --store local --expr '
+        derivation {
+          name = "named-child";
+          system = "${system}";
+          builder = builtins.storePath "${pkgs.bash}" + "/bin/bash";
+          args = [ "-c" "printf named-child-result > $out" ];
+        }' > ${state}/drv
+      output=$(${pkgs.nix}/bin/nix-store --store local --query --outputs "$(<${state}/drv)")
+      test ! -e "$output"
+    fi
+    export TMPDIR=${state} PGHOST=/run/postgresql PGDATABASE=named_admission PGUSER=${database}
+    exec ${lib.getExe leanPrograms.hydra-lean} -DwarningAsError=true --run ${../lean-tests/NamedAdmission.lean} \
+      "$1" ${postgres}/bin/psql named_source named_other ${pkgs.sqlite.bin}/bin/sqlite3 \
+      ${state}/producer ${lib.getExe leanPrograms.hydra-lean-evaluator} ${childProducer} \
+      ${childService} ${lib.getExe leanPrograms.hydra-worker} ${pkgs.coreutils}/bin/false ${system} \
+      execute ${pkgs.nix}/bin/nix ${pkgs.nix}/bin/nix-store ${pkgs.systemd}/bin/systemd-run
+  '';
+  childScript = ''
+    from datetime import timedelta
+    machine.start()
+    machine.wait_for_unit("postgresql-setup.service")
+    machine.wait_for_unit("systemd-tmpfiles-setup.service")
+    machine.wait_for_unit("nix-daemon.socket")
+    machine.succeed("${childRun} seed", timeout=timedelta(seconds=180))
+    machine.succeed("systemctl restart postgresql.service")
+    machine.wait_for_unit("postgresql.service")
+    result = machine.succeed("${childRun} recover", timeout=timedelta(seconds=300))
+    assert "Named child realized, drained and settled after both lost source replies" in result, result
+  '';
   provisionDatabase = {
     ensureDatabases = [ database ];
     ensureUsers = [
@@ -291,8 +359,10 @@ let
     services.postgresql.settings.recovery_target_timeline = "current";
     systemd.targets.postgresql.wantedBy = lib.mkForce [ ];
   };
+  test = (import (nixpkgs + "/nixos/lib/testing-python.nix") { inherit system; }).simpleTest;
+  runTest = spec: test (spec // lib.optionalAttrs namedChild { testScript = childScript; });
 in
-(import (nixpkgs + "/nixos/lib/testing-python.nix") { inherit system; }).simpleTest {
+runTest {
   inherit name;
 
   nodes = {
@@ -319,7 +389,7 @@ in
           enableTCPIP = peerController;
           package = postgres;
           authentication = lib.mkForce ''
-            local ${database} ${database} trust
+            local ${if namedChild then lib.concatStringsSep "," childDatabases else database} ${database} trust
             local all all peer
             ${lib.optionalString peerController "host ${database} ${database} samenet trust"}
           '';

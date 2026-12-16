@@ -105,9 +105,8 @@ public def project (t : Target) (call : Call) : Except String Call := do
 public def decision (source writer : Tx) (c : Config) (t : Target) (call : Call) : IO Decision.View :=
   Decision.read (guarded writer (PostgresAdmission.Identity.scope source writer c) t) c.pin c.pool c.limits call
 
-/-- Require the original retained selection, its current registration,
-and the exact charged winner from one ordinary decision snapshot. -/
-public def check (source writer : Tx) (c : Config) (t : Target)
+/-- Compare a retained placement with the protected registration even after settlement. -/
+public def enrollment (source writer : Tx) (c : Config) (t : Target)
     (call : Call) (item : PostgresAdmission.Expected) : IO Unit := do
   let s := PostgresAdmission.Identity.scope source writer c
   unless item.worker = t.worker ∧ (← PostgresAdmission.Identity.recover source writer c call) = some item do
@@ -116,6 +115,12 @@ public def check (source writer : Tx) (c : Config) (t : Target)
   unless ← PostgresEnrollment.check (PostgresAdmission.atKey (PostgresAdmission.Identity.read source c) call)
       s.binding c.limits item.entry item.id t.worker call do
     throw (IO.userError "unconfirmed worker or selection")
+
+/-- Require the original retained selection, its current registration,
+and the exact charged winner from one ordinary decision snapshot. -/
+public def check (source writer : Tx) (c : Config) (t : Target)
+    (call : Call) (item : PostgresAdmission.Expected) : IO Unit := do
+  enrollment source writer c t call item
   let view ← decision source writer c t call
   unless view.entry = .pending (some 0) ∧ view.receipt = some (.recorded (.granted 0)) ∧
       view.charged = some true do throw (IO.userError "missing named charge")
@@ -209,7 +214,9 @@ public theorem checked (ok : check source writer c t call item a = .ok () b) :
       view.entry = .pending (some 0) ∧ view.receipt = some (.recorded (.granted 0)) ∧
       view.charged = some true := by
   unfold check at ok
-  obtain ⟨held, _, saved, ok⟩ := EST.bind_ok.mp ok
+  obtain ⟨⟨⟩, _, enrolled, result⟩ := EST.bind_ok.mp ok
+  unfold enrollment at enrolled
+  obtain ⟨held, _, saved, ok⟩ := EST.bind_ok.mp enrolled
   split at ok
   case isFalse => contradiction
   rename_i h
@@ -221,7 +228,8 @@ public theorem checked (ok : check source writer c t call item a = .ok () b) :
     obtain ⟨yes, _, tested, ok⟩ := EST.bind_ok.mp ok
     cases yes
     · contradiction
-    obtain ⟨view, _, read, ok⟩ := EST.bind_ok.mp ok
+    cases ok
+    obtain ⟨view, _, read, ok⟩ := EST.bind_ok.mp result
     split at ok
     · cases ok
       exact ⟨intent, _, _, _, rfl, h.1, saved, tested, read, by assumption⟩

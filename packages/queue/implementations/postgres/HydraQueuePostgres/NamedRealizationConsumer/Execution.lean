@@ -1,0 +1,343 @@
+module
+
+public import HydraQueuePostgres.NamedRealizationConsumer
+import all HydraQueuePostgres.NamedRealizationConsumer
+import all HydraCompletionPostgres.Evidence.Activation
+import all HydraQueue.NamedRealizationConsumer
+import HydraFoundation.EST
+import all Init.System.IO
+import all Init.System.ST
+
+/-! Drive an already bound first grant through the installed managed
+worker. Preserve both charges through uncertain effects. Only the worker
+releases the managed slot. The named ledger records success separately. -/
+
+namespace Hydra.Controller.NamedRealizationConsumer.Postgres.Execution
+
+open Hydra.Completion Hydra.Agent DurableQueue ResourceReservedPostgres
+open Hydra.Completion.Postgres.Evidence (ManagedPool Input)
+
+local notation "Call" => Hydra.GrantProposal.Call UInt64 UInt64 String
+
+/-- One fixed registration, ordinary issuer and independently activated slot. -/
+public structure Job where
+  /-- Protected registration reader. -/
+  source : Hydra.Sql.Postgres.Transaction
+  /-- Named ledger transaction port. -/
+  writer : Hydra.Sql.Postgres.Transaction
+  /-- Original queue policy and pins. -/
+  config : PostgresAdmission.Identity.Config
+  /-- Designated worker activation. -/
+  target : Target
+  /-- Destination slot and launch authority. -/
+  pool : ManagedPool
+  /-- Original named proposal. -/
+  call : Call
+  /-- Retained registration and placement. -/
+  item : PostgresAdmission.Expected
+
+/-- The executor's provisioned environment checks the derivation before
+Start and decodes historical success for the exact destination dispatch. -/
+public structure Policy where
+  /-- Inspect this exact launch before requesting execution. -/
+  prepare : Control.DispatchHandle → IO Unit
+  /-- Decode historical bytes for the supplied handle. -/
+  accepts : Control.DispatchHandle → ByteArray → Bool
+
+private def Job.scope (j : Job) := PostgresAdmission.Identity.scope j.source j.writer j.config
+
+/-- Open only the destination call pinned to the source enrollment. -/
+public def Job.openInput (j : Job) (dst : Call) :=
+  (j.target.activation j.scope).reopen j.pool dst (input j.scope j.call j.item)
+
+/-- One exact first slot, including after resolution and release. -/
+public def recover (j : Job) (dst : Call) (i : Input dst) : IO WorkerDispatch.Grant := do
+  unless (project j.target j.call).toOption = some dst do throw (IO.userError "wrong slot input")
+  let .granted grant ← WorkerDispatch.recover i.store dst
+    | throw (IO.userError "missing managed receipt")
+  unless grant.handle.dispatch.assignment = 0 do throw (IO.userError "replacement assignment")
+  return grant
+
+/-- Confirm the original source at a pending or successful cut. Even
+historical recovery requires the original selection and managed route. -/
+public def original (j : Job) : IO Decision.View := do
+  enrollment j.source j.writer j.config j.target j.call j.item
+  let v ← decision j.source j.writer j.config j.target j.call
+  unless v.receipt = some (.recorded (.granted 0)) ∧
+      ((v.entry = .pending (some 0) ∧ v.charged = some true) ∨
+        (v.entry = .terminal 0 .succeeded ∧ v.charged.isSome)) do
+    throw (IO.userError "unexpected original grant or decision")
+  return v
+
+/-- A durable terminal success still needs positive drain evidence for
+the same managed occurrence, and confirmation of actual slot release. -/
+public def drained (j : Job) (h : Control.DispatchHandle) : IO Recovery.Quiescence := do
+  let journal := j.pool.journal
+  let .retiredClaimed ← journal.read h.key h.dispatch
+    | throw (IO.userError "missing managed retirement")
+  let some managed := journal.managed | throw (IO.userError "missing managed journal")
+  let some claim ← managed.read h.key h.dispatch | throw (IO.userError "missing managed occurrence")
+  let some quiet := claim.quiescence | throw (IO.userError "unconfirmed execution drain")
+  return ⟨claim.identity, quiet⟩
+
+/-- Recover a checked success for the actual historical grant. No
+dispatch observation or local worker cache value can substitute for it. -/
+private def completed (policy : Policy) {dst : Call} (i : Input dst)
+    (h : Control.DispatchHandle) : IO ByteArray := do
+  let .terminal 0 .succeeded ← i.authority | throw (IO.userError "missing managed success")
+  let .terminal (.succeeded bytes) ← i.read | throw (IO.userError "missing managed receipt bytes")
+  unless policy.accepts h bytes do throw (IO.userError "wrong managed result")
+  return bytes
+
+/-- A success observed after worker settlement. -/
+public structure Closed where
+  /-- Original managed slot. -/
+  handle : Control.DispatchHandle
+  /-- Accepted success reference. -/
+  receipt : ByteArray
+  /-- Retained occurrence and its positive drain evidence. -/
+  quiet : Recovery.Quiescence
+
+/-- Reopen the exact protected input. This path works after the active
+dispatch and slot have disappeared. -/
+public def closed (j : Job) (policy : Policy) : IO Closed := do
+  let dst ← IO.ofExcept (project j.target j.call)
+  let i ← j.openInput dst
+  let grant ← recover j dst i
+  let receipt ← completed policy i grant.handle
+  let quiet ← drained j grant.handle
+  if ← i.held 0 then throw (IO.userError "worker slot remains charged")
+  return ⟨grant.handle, receipt, quiet⟩
+
+private def Job.store (j : Job) : IO ResourceReservation.Store :=
+  ResourceReservedPostgres.openWith (guarded j.writer j.scope j.target) j.config.pool j.config.limits
+
+/-- Transfer only the historical outcome to the named ledger. Retain
+the result bytes in the managed authority. Retry across either lost
+reply by reading back both authorities before changing any hold. -/
+public def settle (j : Job) (policy : Policy) : IO Closed := do
+  let result ← closed j policy
+  let _ ← original j
+  let store ← j.store
+  let answer ← store.authority.resolve j.call.key j.target.claimant 0 .succeeded
+  unless answer = .committed ∨ answer = .alreadyCommitted do
+    throw (IO.userError "source success refused")
+  let before ← original j
+  unless before.entry = .terminal 0 .succeeded do throw (IO.userError "source success not retained")
+  let _ ← store.authority.release j.call.key 0
+  let after ← original j
+  unless after.entry = .terminal 0 .succeeded ∧ after.charged = some false do
+    throw (IO.userError "source remains unsettled")
+  return result
+
+private def active (j : Job) (grant : WorkerDispatch.Grant) :=
+  recheck j.source j.writer j.config j.target j.pool j.call j.item grant
+
+private def worker (j : Job) (grant : WorkerDispatch.Grant)
+    (transport : WorkerDispatch.ScopedTransport) : WorkerDispatch.Client where
+  send h command := do
+    match command with
+    | .start | .complete _ =>
+      if let .error e ← (active j grant).toBaseIO then return .error (.unobserved e)
+    | _ => pure ()
+    transport.send j.target.token h command
+
+private def advance (j : Job) (policy : Policy) (client : WorkerDispatch.Client)
+    (grant : WorkerDispatch.Grant) : IO Unit := do
+  let (_, work) ← IO.ofExcept (LaunchDescriptor.NamedCapacity.interpret j.call.request.descriptor)
+  active j grant
+  policy.prepare grant.handle
+  active j grant
+  let .ok (.observed ..) ← client.advance grant (fun evidence => do
+    unless agrees work evidence do return false
+    active j grant
+    return true) | throw (IO.userError "unconfirmed managed command")
+
+/-- Drive only the worker. A positive answer permits checking for
+settlement independently of a concurrent worker-side reconciliation. -/
+public def drive (j : Job) (policy : Policy) (transport : WorkerDispatch.ScopedTransport) :
+    IO Bool := do
+  let dst ← IO.ofExcept (project j.target j.call)
+  let i ← j.openInput dst
+  let grant ← recover j dst i
+  let client := worker j grant transport
+  match ← i.authority with
+  | .pending (some 0) =>
+    advance j policy client grant
+    return false
+  | .terminal 0 .succeeded =>
+    if ← i.held 0 then
+      discard <| completed policy i grant.handle
+      check j.source j.writer j.config j.target j.call j.item
+      discard <| client.retire grant
+      return false
+    return true
+  | _ => throw (IO.userError "managed grant unavailable or unsuccessful")
+
+
+/-- One bounded visit. A missing reply or pending visit never justifies
+settlement. A historical success must pass the same checks on replay.
+The deployment keeps routes fixed through each authenticated operation. -/
+public def visit (j : Job) (policy : Policy) (transport : WorkerDispatch.ScopedTransport) :
+    IO (Option Closed) := do
+  if ← drive j policy transport then some <$> settle j policy else return none
+
+variable {a b : ST.Internal.Void IO.RealWorld} {j : Job} {policy : Policy} {result : Closed}
+
+/-- Recovery yields an exact winning comparison at assignment zero. -/
+public theorem recovered {dst : Call} {i : Input dst} {grant}
+    (ok : recover j dst i a = .ok grant b) :
+    i.receipt a = .ok (some (.recorded (.granted 0))) b ∧
+      grant.handle = ⟨dst.key, ⟨dst.operation, dst.request.claimant, 0, dst.request.descriptor⟩⟩ := by
+  unfold recover at ok
+  split at ok
+  case isFalse => contradiction
+  obtain ⟨_, _, saved, ok⟩ := EST.bind_ok.mp ok
+  split at ok
+  case h_2 => contradiction
+  split at ok
+  case isFalse => contradiction
+  rename_i original
+  cases ok
+  obtain ⟨n, receipt, handle⟩ := (WorkerDispatch.recover_iff i.store dst grant).mp saved
+  rw [handle] at original
+  change n = 0 at original
+  subst n
+  exact ⟨receipt, handle⟩
+
+/-- The managed authority identifies the occurrence and the positive
+drain observation for this retired claim. -/
+public theorem quiet {h evidence}
+    (ok : drained j h a = .ok evidence b) :
+    ∃ u managed claim,
+      j.pool.journal.read h.key h.dispatch a = .ok .retiredClaimed u ∧
+      j.pool.journal.managed = some managed ∧
+      managed.read h.key h.dispatch u = .ok (some claim) b ∧
+      claim.identity = evidence.identity ∧ claim.quiescence = some evidence.evidence := by
+  unfold drained at ok
+  obtain ⟨_, _, retired, ok⟩ := EST.bind_ok.mp ok
+  split at ok
+  case h_2 => contradiction
+  cases configured : j.pool.journal.managed with
+  | none => rw [configured] at ok; contradiction
+  | some m =>
+    rw [configured] at ok
+    obtain ⟨_, _, seen, ok⟩ := EST.bind_ok.mp ok
+    split at ok
+    case h_2 => contradiction
+    rename_i claim
+    cases yes : claim.quiescence with
+    | none => rw [yes] at ok; contradiction
+    | some quiet =>
+      rw [yes] at ok
+      cases ok
+      exact ⟨_, _, _, retired, rfl, seen, rfl, yes⟩
+
+private theorem accepted {dst : Call} {i : Input dst} {h bytes}
+    (ok : completed policy i h a = .ok bytes b) :
+    ∃ u, i.authority a = .ok (.terminal 0 .succeeded) u ∧
+      i.read u = .ok (.terminal (.succeeded bytes)) b ∧ policy.accepts h bytes := by
+  unfold completed at ok
+  obtain ⟨_, _, win, ok⟩ := EST.bind_ok.mp ok
+  split at ok
+  case h_2 => contradiction
+  obtain ⟨_, _, seen, ok⟩ := EST.bind_ok.mp ok
+  split at ok
+  case h_2 => contradiction
+  split at ok
+  case isFalse => contradiction
+  cases ok
+  exact ⟨_, win, seen, by assumption⟩
+
+/-- One chain of destination observations suffices even after a crash
+has destroyed all local worker state. The actual receipt validator and
+the managed provider's quiescence evidence remain explicit. -/
+public theorem closure (ok : closed j policy a = .ok result b) :
+    ∃ dst, ∃ i : Input dst, ∃ u grant v w x y,
+      project j.target j.call = .ok dst ∧ j.openInput dst a = .ok i u ∧
+      recover j dst i u = .ok grant v ∧ result.handle = grant.handle ∧
+      i.authority v = .ok (.terminal 0 .succeeded) w ∧
+      i.read w = .ok (.terminal (.succeeded result.receipt)) x ∧
+      policy.accepts result.handle result.receipt ∧
+      drained j result.handle x = .ok result.quiet y ∧ i.held 0 y = .ok false b := by
+  unfold closed at ok
+  obtain ⟨dst, _, mapped, ok⟩ := EST.bind_ok.mp ok
+  obtain ⟨projected, rfl⟩ := PostgresCursor.ofExcept_ok.mp mapped
+  obtain ⟨_, _, opened, ok⟩ := EST.bind_ok.mp ok
+  obtain ⟨_, _, recovered, ok⟩ := EST.bind_ok.mp ok
+  obtain ⟨_, _, success, ok⟩ := EST.bind_ok.mp ok
+  obtain ⟨_, decided, seen, accepted⟩ := accepted success
+  obtain ⟨_, _, retired, ok⟩ := EST.bind_ok.mp ok
+  obtain ⟨held, _, released, ok⟩ := EST.bind_ok.mp ok
+  cases held
+  · cases ok
+    exact ⟨_, _, _, _, _, _, _, _, projected, opened, recovered, rfl,
+      decided, seen, accepted, retired, released⟩
+  · contradiction
+
+/-- Successful guarded reopening of the original named store. -/
+public def Opened (j : Job) (store : ResourceReservation.Store) (a b : ST.Internal.Void IO.RealWorld) : Prop :=
+  j.store a = .ok store b
+
+/-- The destination receipt, quiescence and release precede the
+original decision. A second terminal read precedes source release,
+and the final read confirms both success and absence of the charge. -/
+public theorem settled (ok : settle j policy a = .ok result b) :
+    ∃ u before v, ∃ store : ResourceReservation.Store, ∃ w answer x terminal y released z after,
+      closed j policy a = .ok result u ∧ original j u = .ok before v ∧ Opened j store v w ∧
+      store.authority.resolve j.call.key j.target.claimant 0 .succeeded w = .ok answer x ∧
+      (answer = .committed ∨ answer = .alreadyCommitted) ∧
+      original j x = .ok terminal y ∧ terminal.entry = .terminal 0 .succeeded ∧
+      store.authority.release j.call.key 0 y = .ok released z ∧ original j z = .ok after b ∧
+      after.entry = .terminal 0 .succeeded ∧ after.charged = some false := by
+  unfold settle at ok
+  obtain ⟨_, _, done, ok⟩ := EST.bind_ok.mp ok
+  obtain ⟨_, _, source, ok⟩ := EST.bind_ok.mp ok
+  obtain ⟨_, _, opened, ok⟩ := EST.bind_ok.mp ok
+  obtain ⟨_, _, marked, ok⟩ := EST.bind_ok.mp ok
+  split at ok
+  case isFalse => contradiction
+  rename_i reply
+  obtain ⟨_, _, seen, ok⟩ := EST.bind_ok.mp ok
+  split at ok
+  case isFalse => contradiction
+  rename_i terminal
+  obtain ⟨_, _, released, ok⟩ := EST.bind_ok.mp ok
+  obtain ⟨_, _, final, ok⟩ := EST.bind_ok.mp ok
+  split at ok
+  case isFalse => contradiction
+  cases ok
+  exact ⟨_, _, _, _, _, _, _, _, _, _, _, _, done, source, opened, marked, reply,
+    seen, terminal, released, final, by assumption⟩
+
+
+/-- The controller's exact Start exchange at the last local check. -/
+public def Started (j : Job) (grant : WorkerDispatch.Grant) (tr : WorkerDispatch.ScopedTransport)
+    (reply : Control.Reply) (a b : ST.Internal.Void IO.RealWorld) : Prop :=
+  ((worker j grant tr).send grant.handle .start).toIO a = .ok (.ok reply) b
+
+/-- An observed successful Start reply requires a fresh verification on
+the command path, after Bind and Observe, before the scoped transport. -/
+public theorem started {grant tr reply} (ok : Started j grant tr reply a b) :
+    ∃ u, recheck j.source j.writer j.config j.target j.pool j.call j.item grant a = .ok () u ∧
+      (tr.send j.target.token grant.handle .start).toIO u = .ok (.ok reply) b := by
+  unfold Started worker at ok
+  let f : Except IO.Error Unit → BaseIO (Except Control.Failure Control.Reply) := fun x => match x with
+    | .error e => pure (.error (.unobserved e))
+    | _ => tr.send j.target.token grant.handle .start
+  change BaseIO.toIO (ST.bind (active j grant).toBaseIO f) a = _ at ok
+  have toIo {α} (x : BaseIO α) (u : ST.Internal.Void IO.RealWorld) :
+      x.toIO u = .ok (x u).val (x u).state := rfl
+  erw [toIo] at ok
+  unfold ST.bind EIO.toBaseIO active at ok
+  cases checked : recheck j.source j.writer j.config j.target j.pool j.call j.item grant a with
+  | error e u =>
+    erw [checked] at ok
+    change EST.Out.ok (.error (.unobserved e) : Except Control.Failure Control.Reply) u = _ at ok
+    cases ok
+  | ok checkedUnit u =>
+    cases checkedUnit
+    erw [checked] at ok
+    exact ⟨u, rfl, ok⟩
+
+end Hydra.Controller.NamedRealizationConsumer.Postgres.Execution

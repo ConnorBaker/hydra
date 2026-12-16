@@ -1,3 +1,6 @@
+import HydraQueuePostgres.NamedRealizationConsumer.Execution
+import HydraNixExecution.LaunchScope
+import HydraNixExecution.NativeResult
 import HydraQueuePostgres.NamedRealizationConsumer
 import HydraWorkerRecoveryPostgres.Evidence
 import HydraWorkerRpc.WorkerDispatch.Grpc
@@ -23,7 +26,7 @@ import HydraRegistryPostgres.RealizationRegistration
 
 /- A fixed PostgreSQL writer holds the caller journal and reservation pool.
 Two separate registration histories deliberately allocate the same keys.
-A protected evaluator reports one job before sealing. An independent managed worker binds its child without launching. -/
+A protected evaluator reports one job before sealing. The optional guest also executes the child. -/
 
 open Hydra.Completion Hydra.Controller Hydra.Controller.DurableQueue
 open Hydra.Completion.ResourceReservation (Binding Limit)
@@ -736,14 +739,84 @@ private def publish (source ledger : Postgres.Transaction) (c : Config) (id : Jo
   discard <| verifyOpen
   return (item, call)
 
+private structure Tools where
+  nix : String
+  nixStore : String
+  runner : String
+  system : String
+
+private def policy (tools : Tools) : NamedRealizationConsumer.Postgres.Execution.Policy where
+  prepare h := do
+    let scope : Hydra.Agent.LaunchScope.Scope :=
+      ⟨"ci", ⟨tools.nixStore, "local"⟩, ⟨tools.nixStore, "local"⟩, "/nix/store", #[tools.system]⟩
+    let ⟨_, launch⟩ ← IO.ofExcept (Hydra.Agent.LaunchScope.resolve scope h.dispatch.descriptor)
+    discard <| launch.prepare tools.nix
+  accepts h bytes := (Hydra.Agent.NativeResult.read h bytes).isSome
+
+open NamedRealizationConsumer.Postgres.Execution in
+private def executeChild (tools : Tools) (j : Job) (rpc : WorkerDispatch.ScopedTransport)
+    (handle : Hydra.Agent.Control.DispatchHandle) : IO Unit := do
+  let valid := policy tools
+  let charged := do
+    let view ← original j
+    check (view.entry == .pending (some 0) && view.charged == some true)
+      "source lost its charge before worker settlement"
+  rejectPage (settle j valid)
+  rejectPage (visit j (policy {tools with system := "wrong-system"}) rpc)
+  let .unrecorded ← j.pool.journal.read j.call.key handle.dispatch
+    | throw (IO.userError "failed preparation still claimed a launch")
+  let mut complete := false
+  for _ in [:120] do
+    charged
+    if ← drive j valid rpc then
+      complete := true
+      break
+    IO.sleep 200
+  check complete "worker did not finish"
+  charged
+  let result ← closed j valid
+  check (decide (result.handle = handle)) "changed worker handle"
+  let some receipt := Hydra.Agent.NativeResult.read handle result.receipt
+    | throw (IO.userError "wrong native receipt")
+  check ((← IO.FS.readFile receipt.result.path) == "named-child-result")
+    "wrong actual Nix output"
+  check (Hydra.Agent.NativeResult.read {handle with dispatch.operation := 82} result.receipt).isNone
+    "receipt accepted another operation"
+  rejectPage (settle j {valid with accepts := fun _ _ => false})
+  charged
+  let lose := fun (needle : String) => do
+    let cut ← IO.mkRef false
+    let interrupt : Postgres.Transaction := fun sql ro => do
+      let answer ← j.writer sql ro
+      if sql.contains needle then
+        cut.set true
+        throw (IO.userError "lost settlement response")
+      return answer
+    rejectPage (settle {j with writer := interrupt} valid)
+    check (← cut.get) "settlement interrupted at wrong transaction"
+  lose "SELECT hydra_resource_reserved.resolve_recoverable_request("
+  let view ← original j
+  check (view.entry == .terminal 0 .succeeded && view.charged == some true)
+    "missing committed success before release"
+  lose "WITH settled AS ("
+  let offline : WorkerDispatch.ScopedTransport :=
+    ⟨fun _ _ _ => pure (.error (.unobserved (IO.userError "offline")))⟩
+  let some replay ← visit j valid offline | throw (IO.userError "lost historical child result")
+  let final ← original j
+  check (final.entry == .terminal 0 .succeeded && final.charged == some false &&
+      result.receipt == replay.receipt && decide (result.quiet = replay.quiet))
+    "changed outcome, occurrence or release on retry"
+  IO.println "Named child realized, drained and settled after both lost source replies"
+
 private structure Slot where
+  tools : Option Tools
   target : NamedRealizationConsumer.Postgres.Target
   pool : Postgres.Evidence.ManagedPool
   config : System.FilePath
   worker : String
 
 private def slot (source writer : Postgres.Transaction) (c : Config) (seed : Bool)
-    (directory : System.FilePath) (psql service worker disabled system : String) : IO Slot := do
+    (directory : System.FilePath) (psql service worker disabled system : String) (tools : Option Tools) : IO Slot := do
   let pool ← Hydra.Agent.RecoveryPostgres.openEvidenceService ⟨psql, service, "child"⟩ "child" 1
   let some pin := pool.pool.store.lineage | throw (IO.userError "missing managed lineage")
   let config := directory / "worker.json"
@@ -758,11 +831,11 @@ private def slot (source writer : Postgres.Transaction) (c : Config) (seed : Boo
       ("postgres", Json.mkObj [("service", toJson "child"), ("serviceFile", toJson service)]),
       ("durableLaunches", toJson true), ("evidencedResults", toJson true),
       ("pool", toJson "child"), ("slots", toJson 1)]
-    let managed := Json.mkObj [("directory", toJson boundary), ("systemdRun", toJson disabled)]
+    let managed := Json.mkObj [("directory", toJson boundary), ("systemdRun", toJson (tools.map (·.runner) |>.getD disabled))]
     let policy := Json.mkObj [("key", toJson "ci"), ("originStore", toJson "local"),
       ("targetStore", toJson "local"), ("storeDir", toJson "/nix/store"), ("systems", toJson #[system])]
     IO.FS.writeFile config (Json.mkObj [("ledger", account), ("managedNix", managed),
-      ("nix", toJson disabled), ("nixStore", toJson disabled), ("launchScopes", toJson #[policy])]).compress
+      ("nix", toJson (tools.map (·.nix) |>.getD disabled)), ("nixStore", toJson (tools.map (·.nixStore) |>.getD disabled)), ("launchScopes", toJson #[policy])]).compress
   let [history, token] := (← IO.FS.readFile file).splitOn ":" | throw (IO.userError "missing route")
   check (pin.identity == history) "changed destination ledger"
   let t : NamedRealizationConsumer.Postgres.Target := ⟨history, token, "builder", 19⟩
@@ -776,7 +849,31 @@ private def slot (source writer : Postgres.Transaction) (c : Config) (seed : Boo
     activate t pool
   rejectPage (activate t pool)
   check ((← pool.readActivation) == token) "missing original worker activation"
-  return ⟨t, pool, config, worker⟩
+  return ⟨tools, t, pool, config, worker⟩
+
+-- Withdraw the origin from this controller after a real pending
+-- observation. Refuse Start even if the listener remains reachable.
+open NamedRealizationConsumer.Postgres.Execution in
+private def withdrawal (j : Job) (rpc : WorkerDispatch.ScopedTransport)
+    (prepare : Hydra.Agent.Control.DispatchHandle → IO Unit) : IO Unit := do
+  let withdrew ← IO.mkRef false
+  let checked ← IO.mkRef false
+  let sent ← IO.mkRef false
+  let wire : WorkerDispatch.ScopedTransport := ⟨fun token h cmd => do
+    if let .start := cmd then
+      sent.set true
+      return .error .launchRejected
+    let answer ← rpc.send token h cmd
+    if let .ok (.observation (some snapshot)) := answer then
+      if snapshot.phase == .pending then withdrew.set true
+    return answer⟩
+  let writer : Postgres.Transaction := fun sql ro => do
+    if ← withdrew.get then
+      checked.set true
+      throw (IO.userError "named writer withdrawn")
+    j.writer sql ro
+  rejectPage (visit {j with writer} ⟨prepare, fun _ _ => false⟩ wire)
+  check ((← withdrew.get) && (← checked.get) && !(← sent.get)) "Start escaped withdrawn origin"
 
 private def bindSlot (source writer : Postgres.Transaction) (c : Config) (slot : Slot)
     (child : RealizationHandoff.SelectedIntent × Call) : IO Unit := do
@@ -839,6 +936,12 @@ private def bindSlot (source writer : Postgres.Transaction) (c : Config) (slot :
       let .unrecorded ← slot.pool.journal.read handle.key handle.dispatch
         | throw (IO.userError "unexpected launch claim")
       if pass == 1 then
+        let job : NamedRealizationConsumer.Postgres.Execution.Job :=
+          ⟨source, writer, c, t, slot.pool, call, original⟩
+        withdrawal job rpc (fun h => do
+          check (decide (h = handle)) "changed prepared work"
+          if let some settings := slot.tools then (policy settings).prepare h)
+        if let some settings := slot.tools then return ← executeChild settings job rpc handle
         -- Pending can still appear in the worker cache after cancellation.
         let stale ← IO.mkRef false
         rejectPage (bindSlot ⟨fun token h cmd => do
@@ -944,8 +1047,12 @@ def exercise (slot : Slot) (source ledger : Postgres.Transaction) (c : Config) (
 end Delivery
 
 def main (args : List String) : IO Unit := do
-  let [phase, psql, original, other, sqlite, directory, evaluator, exe, service, worker, disabled, system] := args
+  let [phase, psql, original, other, sqlite, directory, evaluator, exe, service, worker, disabled, system] := args.take 12
     | throw (IO.userError "expected phase, PostgreSQL clients, sources, SQLite, evaluator and worker settings")
+  let tools ← match args.drop 12 with
+    | [] => pure none
+    | ["execute", nix, nixStore, runner] => pure (some (Delivery.Tools.mk nix nixStore runner system))
+    | _ => throw (IO.userError "expected optional execute, nix, nix-store and systemd-run")
   let seed := phase == "seed"
   check (seed || phase == "recover") "expected seed or recover"
   let client := fun db => Postgres.transactionOn {cmd := psql, args := #["-d", db]}
@@ -963,7 +1070,7 @@ def main (args : List String) : IO Unit := do
   let journal ← PostgresGrantProposalJournal.openWith execute "fixed caller"
   let first ← call true
   let second ← call false
-  let slot ← Delivery.slot (client other) (client original) pinned seed directory psql service worker disabled system
+  let slot ← Delivery.slot (client other) (client original) pinned seed directory psql service worker disabled system tools
   Delivery.exercise slot (client other) (client original) pinned seed sqlite directory evaluator exe
   fixedTurn (client other) (client original) seed pinned first
   pointReads (client original) (client other) first
