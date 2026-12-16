@@ -126,7 +126,7 @@ theorem Calls.retained {result : BytesResult}
   rw [exactOutcome, ← count]
   exact ⟨possible, digest⟩
 
-open private readRecord from HydraEvaluationRpc.Grpc.Client
+open private readRecord readRanges from HydraEvaluationRpc.Grpc.Client
 
 variable {p : Pull}
 
@@ -236,5 +236,83 @@ theorem Pull.applied_page {refused : _root_.Grpc.Status} {tag : Option String} {
         seals ⟨pair, seen⟩ admitted (Prod.ext rfl ((sealed marker mark).1.trans digest.symm))
       rw [← (Prod.mk.inj sameOutcome).2]
       exact seen
+
+open Remote.PageHistory
+
+/-- At one protection cut the selected ordinal and any visible seal
+belong to the same snapshot of the requested attempt. -/
+def Pull.Protected (p : Pull) (state : Hydra.AuthorityPromotion.State Entry)
+    (pair : Pair) (visible : Option Seal) : Prop :=
+  ∃ snap, Covered state p.attempt snap ∧ snap.source = pair.1 ∧
+    snap.rows[p.ordinal]? = some pair.2 ∧
+    snap.terminal = visible.map (fun m => ⟨m.1, m.2⟩)
+
+variable {state : Hydra.AuthorityPromotion.State Entry}
+
+private theorem at_cut {snap : Snapshot} {n : Nat} {entry : Entry}
+    (covered : Covered state p.attempt snap) (atSnap : (log p.attempt snap)[n]? = some entry) :
+    state.protectedLog[n]? = some entry := by
+  obtain ⟨inside, rfl⟩ := List.getElem?_eq_some_iff.mp atSnap
+  exact List.prefix_iff_getElem?.mp covered n inside
+
+private theorem Pull.Protected.record {pair : Pair} {visible : Option Seal}
+    (seen : p.Protected state pair visible) :
+    state.protectedLog[0]? = some (.bind p.attempt pair.1) ∧
+    state.protectedLog[p.ordinal + 1]? = some (.report pair.2) := by
+  obtain ⟨snap, covered, binding, row, _⟩ := seen
+  refine ⟨at_cut covered (by simp [log, binding]), at_cut covered ?_⟩
+  obtain ⟨inside, _⟩ := List.getElem?_eq_some_iff.mp row
+  simp only [log, List.getElem?_cons_succ,
+    List.getElem?_append_left (show p.ordinal < (snap.rows.map Entry.report).length by simpa using inside),
+    List.getElem?_map, row, Option.map_some]
+
+private theorem Pull.Protected.marker {pair : Pair} {m : Seal}
+    (seen : p.Protected state pair (some m)) :
+    state.protectedLog[m.1 + 1]? = some (.seal ⟨m.1, m.2⟩) := by
+  obtain ⟨snap, covered, _, _, terminal⟩ := seen
+  obtain ⟨_, _, same⟩ := Option.map_eq_some_iff.mp terminal
+  have count := (Journal.Terminal.mk.inj same).1
+  refine at_cut covered ?_
+  simp [log, terminal, count]
+
+/-- A successful component fallback supplies the storage premise of
+`Reads.step` for the installed qualified reader. All callbacks must be
+explained at the same cut as the resumed observations. The first
+source callback determines whether this page exposes a seal. -/
+theorem Pull.covered_page
+    {s t u : World} {limit : Nat} {status : _root_.Grpc.Status}
+    {tag : Option String} {result : BytesResult}
+    (valid : 0 < limit ∧ limit ≤ maxPageReports)
+    (budget : Returns (liftM p.endpoint.deadline : IO Nat) s p.deadline t)
+    (trace : Fallback.Exhausted p.endpoint p.deadline (some p.id) p.attempt p.ordinal limit t u)
+    (refused : Returns (readRanges p.endpoint p.deadline p.attempt p.ordinal (some p.id) p.clientBudget)
+      u (.error (0, .status status)) a)
+    (code : status.code == .resourceExhausted)
+    (ok : Returns (readRecord p.endpoint p.deadline p.attempt p.ordinal (some p.id) p.clientBudget status)
+      a (.ok (tag, result)) b)
+    (matched : p.matched)
+    (recordId : Pair → ByteArray) (outcomeId : ByteArray → ByteArray)
+    (capture : ∀ c, p.Callback c → Captured (p.Protected state) recordId outcomeId c) :
+    (readerAtAuthority p.endpoint p.id p.clientBudget).reader.readPage p.attempt p.ordinal limit s =
+      .ok result b ∧ ∃ page, result = .page page ∧ CoveredPage state page := by
+  have pairs : Set.InjOn recordId {pair | ∃ t, p.Protected state pair t} := by
+    rintro x ⟨_, hx⟩ y ⟨_, hy⟩ _
+    exact Prod.ext (Entry.bind.inj (Option.some.inj (hx.record.1.symm.trans hy.record.1))).2
+      (Entry.report.inj (Option.some.inj (hx.record.2.symm.trans hy.record.2)))
+  have seals : Set.InjOn (fun x : Seal => (x.1, outcomeId x.2))
+      {t | ∃ pair, p.Protected state pair (some t)} := by
+    rintro ⟨n, x⟩ ⟨_, hx⟩ ⟨m, y⟩ ⟨_, hy⟩ same
+    obtain ⟨rfl, _⟩ := Prod.mk.inj same
+    exact Prod.ext rfl (Journal.Terminal.mk.inj (Entry.seal.inj
+      (Option.some.inj (hx.marker.symm.trans hy.marker)))).2
+  obtain ⟨rfl, first, pair, outcome, _, _, _, _, ⟨snap, covered, binding, row, terminal⟩, page⟩ :=
+    p.applied_page ok matched _ _ _ pairs seals capture
+  refine ⟨Fallback.record_linked valid budget trace refused code ok, ?_⟩
+  rw [page]
+  refine ⟨_, rfl, snap, covered, binding, ?_, fun _ => ?_⟩
+  · obtain ⟨inside, same⟩ := List.getElem?_eq_some_iff.mp row
+    rw [List.drop_eq_getElem_cons inside, same]
+    exact List.prefix_append _ _
+  · cases h : first.terminal <;> simp [h] at terminal ⊢ <;> exact terminal
 
 end Hydra.Evaluator.Grpc.RecordRange

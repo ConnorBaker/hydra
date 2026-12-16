@@ -80,6 +80,56 @@ private def checkFork (sqlite : String) : IO Unit := IO.FS.withTempDir fun dir =
       require (q.cursor.received == #[x, y] && q.cursor.outcome == some marker.outcome)
         "expected a completed cursor mixing the two journal copies"
 
+-- A guarded record fallback can complete an earlier ordinary page.
+-- Force both refusals at ordinal one, then use the actual SQLite slices.
+private def checkRecordResume (sqlite : String) : IO Unit := IO.FS.withTempDir fun dir => do
+  let left := dir / "left.sqlite"
+  let right := dir / "right.sqlite"
+  let id ← JournalAuthority.SQLite.provision sqlite left
+  let original := (← SQLiteJournal.openProtected sqlite left id).store
+  let first := "first".toUTF8
+  let next := "next".toUTF8
+  let fork := "fork".toUTF8
+  require ((← original.begin attempt source) == .created &&
+    (← original.append attempt 0 first) == .appended) "missing common prefix"
+  discard <| IO.Process.run {
+    cmd := sqlite, cwd := some dir
+    args := #["left.sqlite", "VACUUM INTO 'right.sqlite';"] }
+  let copy := (← SQLiteJournal.openProtected sqlite right id).store
+  require ((← original.append attempt 1 next) == .appended &&
+    (← original.seal attempt marker) == .sealed &&
+    (← copy.append attempt 1 fork) == .appended) "missing divergent suffix"
+  let fields ← IO.mkRef (#[] : Array Journal.RecordField)
+  let server := fun db =>
+    let pages := Grpc.registerBounded _root_.Grpc.Server.empty (fun budget key n limit =>
+      if n == 0 then SQLiteJournal.readBounded sqlite db (some id) budget key n limit else pure none) (some id)
+    let ranges := Grpc.registerChunks pages (fun _ _ _ _ _ => pure .metadataTooLarge) (some id)
+    Grpc.registerRecordChunks ranges (fun key n field off limit budget => do
+      require (key == attempt && n == 1 && off == 0) "record did not resume at ordinal one"
+      fields.modify (·.push field)
+      SQLiteJournal.recordChunks sqlite db (some id) key n field off limit budget) (some id)
+  withPeer (server left) fun a => do
+    let reader := (Grpc.readerAtAuthority a id).reader
+    let .ok p ← Remote.poll reader (.initial attempt source) 1
+      | throw (IO.userError "missing opening page")
+    require (p.cursor.received == #[first] && p.cursor.terminal == some marker &&
+      p.cursor.outcome.isNone && (← fields.get).isEmpty) "wrong opening observation"
+    let .ok q ← Remote.poll reader p.cursor 1 | throw (IO.userError "lost authentic record")
+    require (q.cursor.received == #[first, next] && q.cursor.outcome == some marker.outcome &&
+      (← fields.get) == #[.source, .report, .outcome]) "wrong authentic completion"
+    withPeer (server right) fun b => do
+      let rival := (Grpc.readerAtAuthority b id).reader
+      fields.set #[]
+      let .ok crossed ← Remote.poll rival p.cursor 1 | throw (IO.userError "open copy rejected")
+      require (crossed.cursor.received == #[first, fork] && crossed.cursor.outcome == some marker.outcome &&
+        (← fields.get) == #[.source, .report]) "missing retained outcome on the open copy"
+      let other := { marker with outcome := "rival outcome".toUTF8 }
+      require ((← copy.seal attempt other) == .sealed) "missing rival seal"
+      fields.set #[]
+      let .error .conflictingTerminal ← Remote.poll rival p.cursor 1
+        | throw (IO.userError "accepted conflicting record seal")
+      require ((← fields.get) == #[.source, .report, .outcome]) "missing rival outcome read"
+
 private def largeReport : ByteArray := Id.run do
   let mut body := "{\"attrPath\":[\"fixture\",\"large\"],\"fatal\":false,\"error\":\"".toUTF8
   for letter in #[97, 98, 99, 100] do
@@ -892,6 +942,7 @@ def main (args : List String) : IO Unit := do
   checkLargeDiagnostic sqlite ⟨database ++ ".diagnostic"⟩ producer
   checkSQLite sqlite ⟨database⟩
   checkFork sqlite
+  checkRecordResume sqlite
   checkProgress
   checkFinalByte
   checkRetry
