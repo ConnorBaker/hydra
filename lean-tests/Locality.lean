@@ -8,9 +8,10 @@ open Lean (Json toJson)
 
 private inductive Case where
   | inline | missing | expired | wrongCall | wrongKind | duplicate | conflict | hardLimit | highs | failed
+  | unpricedThird | wrongMachine | origin | reversed | deadline
   deriving BEq, Repr
 
--- Two offers with distinct grant inputs. To avoid relying on HiGHS tie
+-- Offers with distinct grant inputs. To avoid relying on HiGHS tie
 -- behaviour, the test reporter makes the winner of the first solve cold.
 private def check (sqlite dir : System.FilePath) (solver : Highs.Config) (test : Case) : IO Unit := do
   let source := dir / "registrations"
@@ -28,7 +29,10 @@ private def check (sqlite dir : System.FilePath) (solver : Highs.Config) (test :
     ("descriptor", toJson worker), ("demand", toJson (#[⟨"cpu", cpu⟩] : Array ResourceReservation.Charge))]
   let a := offer "a" "A" "10" "11" 1
   let b := offer "b" "B" "20" "21" units
-  let binding := (Json.mkObj [("placements", toJson #[a, b])]).compress.toUTF8
+  -- An unpriced third offer invalidates the comparison even though both
+  -- the incumbent and the proposed cheaper alternative have prices.
+  let placements := if test == .unpricedThird then #[a, b, offer "c" "C" "30" "31" 1] else #[a, b]
+  let binding := (Json.mkObj [("placements", toJson placements)]).compress.toUTF8
   let .registered key ← jobs.ensure ⟨⟨⟨1, 0⟩, ["ci"], "out"⟩, 0, binding⟩
     | throw (IO.userError "could not enroll job")
   let row (entry : Json) (bytes : Nat) : IO Json := do
@@ -45,6 +49,7 @@ private def check (sqlite dir : System.FilePath) (solver : Highs.Config) (test :
     let rows := match test with
       | .missing => #[left]
       | .wrongCall => #[left, right.setObjVal! "operation" (toJson "99")]
+      | .wrongMachine => #[left, right.setObjVal! "machine" (toJson "A")]
       | .wrongKind => #[left, right.setObjVal! "kind" (toJson "evaluation")]
       | .duplicate => #[left, right, right]
       | _ => #[left, right]
@@ -82,10 +87,24 @@ private def check (sqlite dir : System.FilePath) (solver : Highs.Config) (test :
       | throw (IO.userError "two comparison feeds were accepted")
     unless (← store.authority.held).isEmpty do throw (IO.userError "conflict caused a grant")
     return
-  discard <| DurableQueue.run (← IO.ofExcept (Lean.fromJson? config)) true (some planner)
+  let queue : DurableQueue.Config ← IO.ofExcept (Lean.fromJson? config)
+  if test == .origin || test == .reversed || test == .deadline then
+    -- Use the installed file reader with a deterministic clock on each
+    -- side of the second solve. The upper bound alone is exclusive.
+    let times ← IO.mkRef (if test == .reversed then [2, 1] else if test == .deadline then
+      [0, 4102444800000] else [0, 0] : List Nat)
+    let clock := do
+      let now :: rest ← times.get | throw (IO.userError "extra forecast clock sample")
+      times.set rest
+      pure now
+    let live := Planning.LocalityFile.refineWithInput (some DurableQueue.evaluationInputCost) clock estimates
+    discard <| DurableQueue.run { queue with localityForecast := none } true (some planner) (some live)
+    unless (← times.get).isEmpty do throw (IO.userError "second forecast sample missing")
+  else
+    discard <| DurableQueue.run queue true (some planner)
   let some chosen ← store.authority.dispatch key | throw (IO.userError "missing grant")
   let original := (← primary.get).getD "A"
-  let expectB := (original == "B") != (test == .inline || test == .highs)
+  let expectB := (original == "B") != (test == .inline || test == .highs || test == .origin)
   let expected ← IO.ofExcept (DurableQueue.Capacity.Mode.descriptor (.named limits) (if expectB then b else a))
   unless chosen.operation == (if expectB then 20 else 10) && chosen.claimant == (if expectB then 21 else 11) &&
       chosen.descriptor == expected && (← store.capacity) == #[⟨"cpu", 2, if expectB then 2 else 1⟩] &&
@@ -95,6 +114,7 @@ private def check (sqlite dir : System.FilePath) (solver : Highs.Config) (test :
 
 def main (args : List String) : IO Unit := do
   let [sqlite, solver, timeout] := args | throw (IO.userError "expected SQLite, HiGHS and timeout")
-  for test in [Case.inline, .missing, .wrongCall, .wrongKind, .conflict, .expired, .duplicate, .hardLimit, .highs, .failed] do
+  for test in [Case.inline, .missing, .unpricedThird, .wrongCall, .wrongKind, .wrongMachine, .conflict,
+      .expired, .origin, .reversed, .deadline, .duplicate, .hardLimit, .highs, .failed] do
     IO.FS.withTempDir fun dir => check sqlite dir ⟨solver, timeout, 3000⟩ test
   IO.println "Transfer estimates changed placements only for admissible offers with complete, scoped estimates"

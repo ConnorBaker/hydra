@@ -14,10 +14,8 @@ public import HydraQueueNix.Planning.WorkerLocality.Grouped
 public import HydraForecast.ForecastGuard
 public import HydraForecast.PhaseAdvice
 public import HydraPlanning.Planning.LocalityFile
+public import HydraAdmission.RemoteEvaluationWork.NamedCapacity.InputQuote
 import HydraPlanning.Planning.RecordingFile
-import HydraAdmission.RemoteEvaluationWork.Descriptor
-import HydraCompletionApi.ResourceReservation.Json
-import HydraEvaluationApi.InputQuote
 import HydraAdmission.SweepWake
 import HydraMetering.PhaseProfile
 import HydraWorkerRecoverySQLite.Recovery
@@ -148,14 +146,8 @@ private def clockMs : IO Nat := do
 
 /-- Match a protected input quote to the journal and launch bytes in a
 canonical named evaluation grant. The manifest binds the machine and call. -/
-public def evaluationInputCost : Planning.LocalityFile.InputReader := fun encoded json => do
-  let named ← Hydra.Completion.ResourceReservation.Binding.decode encoded
-  let work ← RemoteEvaluationWork.Descriptor.decode named.work
-  let observed : Hydra.Evaluator.InputQuote ← fromJson? json
-  unless work.requiresAuthority && observed.authority == work.authority &&
-      observed.profile == work.profile && observed.profileBinding == work.profileBinding do
-    throw "evaluation input does not match the named call"
-  return ⟨observed.startedMs, observed.finishedMs, observed.transferBytes⟩
+public abbrev evaluationInputCost : Planning.LocalityFile.InputReader :=
+  RemoteEvaluationWork.NamedCapacity.inputCost
 
 /-- Compare placements for a checked, nonempty incumbent. Only explicit
 expiry requires a wall clock. An origin alone retains offline semantics. -/

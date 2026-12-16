@@ -37,6 +37,7 @@ import HydraPlanning.Planning.RecordingFile
 import HydraPlanning.Planning.Scope
 import HydraQueueNix.Planning.WorkerLocality
 import HydraQueueLaws.Planning.WorkerLocality.Alignment
+import HydraQueueLaws.Planning.WorkerLocality.Manifest
 import HydraQueueNix.Planning.WorkerLocality.Grouped
 import HydraQueueLaws.Planning.WorkerLocality.Grouped.Cost
 import HydraPlacementLaws.Locality.Grouped.Minimum
@@ -1325,7 +1326,7 @@ Count missing bytes. A large builder and a small data file each add one path.
 Comparison preserves validated feasibility and ordered requests. A change requires complete estimates for both plans and a strictly lower sum.
 :::
 
-:::definition "queue-locality-forecast" (parent := "worker-locality-implementation") (uses := "placement-transfer-estimate, queue-recording-forecast, phase-forecast-guard") (lean := "Hydra.Controller.Planning.LocalityFile.refine, Hydra.Controller.Planning.LocalityFile.refineWithInput, Hydra.Controller.DurableQueue.evaluationInputCost, Hydra.Evaluator.InputQuote.measure")
+:::definition "queue-locality-forecast" (parent := "worker-locality-implementation") (uses := "placement-transfer-estimate, queue-recording-forecast, phase-forecast-guard") (lean := "Hydra.Controller.Planning.LocalityFile.refine, Hydra.Controller.Planning.LocalityFile.refineWithInput, Hydra.Controller.DurableQueue.evaluationInputCost, Hydra.Controller.RemoteEvaluationWork.NamedCapacity.inputCost, Hydra.Evaluator.InputQuote.measure")
 Protected `localityForecast` JSON pins `domain`, `ledger`, `pool`, parent `snapshotId` and calls as for a {bpref "queue-recording-forecast"}[recording]. Lineage and time checks bracket comparison within `originMs ≤ now < validUntilMs` (Unix milliseconds). Each `offers` row binds a distinct `request`, `alternative` pair to exact `operation`, `claimant`, `descriptor`, `machine`, `kind` (`evaluation` or `realization`) and either natural `transferBytes` or an `evaluationInput` observation. All listed calls must match. Every alternative of selected work requires matching machine and kind.
 
 For a named SQLite queue, run `hydra-evaluator-worker --estimate-input CONFIG PROFILE` in each evaluator’s staging environment. Use its serving configuration with a provisioned `prelaunchAuthority`. The command checks that journal read-only before and after the estimate. It prints one object containing `authority`, `profile`, `profileBinding`, `startedMs`, `finishedMs` and `transferBytes`. On failure omit the observation. Keep the output private because the binding includes evaluator arguments.
@@ -1336,6 +1337,16 @@ The same planner gets a `transferBytes` limit one below the original sum. Unknow
 :::
 
 Operators supply comparable estimates. The evaluator counts missing logical NAR bytes. Account separately for verification and import traffic, even for warm stores. Pin worker instance and store history through expiry because IDs can recur. Shared inputs may count twice. No minimum or network saving follows. {bpref "queue-worker-locality"}[Live probes] measure staging separately.
+
+:::theorem "queue-locality-manifest-trace" (parent := "worker-locality-implementation") (uses := "queue-locality-forecast, placement-transfer-estimate, phase-forecast-guard") (lean := "Hydra.Controller.Planning.LocalityFile.Price, Hydra.Controller.Planning.LocalityFile.evaluation_quote, Hydra.Controller.Planning.LocalityFile.Price.named, Hydra.Controller.Planning.LocalityFile.Listed, Hydra.Controller.Planning.LocalityFile.Compared, Hydra.Controller.Planning.LocalityFile.changed_manifest")
+If the protected file comparison changes a validated plan, one file read supplies matching scope, snapshot and prices. Every alternative of each selected request has a price. Each price used for comparison matches the local first-grant call, machine and work kind. Requests outside that batch need no row. The actual second solve returns a valid projected plan between two clock samples in the half-open window. The restored result preserves hard feasibility and ordered work and strictly lowers the sum of listed prices.
+
+For the named reader, an `evaluationInput` field requires evaluation work and excludes an explicit price on that row. Decoding recovers the logical authority, profile, launch binding, interval and amount. The measurement starts at or after the file origin and ends by the first planner clock sample. An explicit price on either kind of work has no such measurement evidence.
+
+*Counterexample.* Copy an evaluator journal and profile while replacing a warm store with a cold one. A matching zero quote in the same window passes the file checks. Neither the logical authority nor a matching profile establishes that the evaluator measured this store. Even {bpref "store-retention-versus-closure"}[continued availability] can hide a changed dependency.
+
+The `Locality.lean` fixture gives prices to A and a cheaper B but omits an unused third alternative. A stays selected. With complete prices the same reader can switch to B at the origin. Reversing the clock or finishing exactly at expiry preserves A.
+:::
 
 ## Comparing individual offers
 
@@ -1571,6 +1582,6 @@ In `StagedInput.lean`, both private daemons initially lack a source and its refe
 This exercises the file comparison and the evaluator’s staging adapter separately. The scheduler has no live evaluator footprint RPC. No estimate authorizes a launch or measures compressed traffic.
 :::
 
-:::theorem "worker-locality-correspondence" (parent := "worker-locality-implementation") (uses := "worker-locality-grouped-cost, worker-locality-roster-execution, worker-locality-accounting, worker-footprint-staging, worker-footprint-registration-balance, worker-footprint-retries, worker-footprint-retained-inputs, evaluation-input-locality, named-realization-eligibility-correspondence, nix-store-refinement") (tags := "open-obligation")
+:::theorem "worker-locality-correspondence" (parent := "worker-locality-implementation") (uses := "queue-locality-manifest-trace, worker-locality-grouped-cost, worker-locality-roster-execution, worker-locality-accounting, worker-footprint-staging, worker-footprint-registration-balance, worker-footprint-retries, worker-footprint-retained-inputs, evaluation-input-locality, named-realization-eligibility-correspondence, nix-store-refinement") (tags := "open-obligation")
 *Open obligation.* Establish a common observation for independently changing stores. Bind observations to actual stores and consistent derivations across origins. Restores can preserve obsolete labels. Establish distinct stores per claimant, faithful counts and stable metadata and registrations, accounting for changes through admission and launch. Measure verification, compression, shared imports, retries and substitutions on winning grants. The {ref "warm-transfer-checks"}[paired test] counts completed response bodies. Metadata can outweigh archive savings. Neither count measures total traffic.
 :::
