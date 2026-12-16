@@ -355,6 +355,26 @@ A separate issuer on the builder checked the original worker’s identity and wr
 
 At `3857dc1c2`, `kubernetes-managed-warm-advertised` passed with managed Iets, the stock Nix worker and the receiver on separate guests and stores. The worker staged inputs during Start. Three scheduler passes failed in turn with the derivation advertisement hidden, the derivation archive missing and the already copied input’s advertisement removed. After each failure the evaluator and the same pending realization assignment retained their charges. There was no launch claim, local handoff or executor or build unit start. After restoration the worker completed the original assignment once. The signed cache served one successful archive body each for the derivation and generated input across all attempts. A replacement gateway showed the same result before evaluation sealed. Garbage collection ran on the builder after issuance and on both builder and receiver after delivery. Both output closures and the receiving reference survived. This run used one PostgreSQL writer and did not exercise collection during staging. The script took 157.85 seconds and cleanup finished at 158.80 seconds. The result was `/nix/store/pp67clg0clzf4fqcjjayajginlg882cd-vm-test-run-hydra-kubernetes-managed-warm-advertised`.
 
+## Remove the managed gateway that acknowledged a trigger
+%%%
+tag := "check-helm-managed-gateways"
+%%%
+
+```
+nix build -L --no-link .#hydraJobs.nixosTests.kubernetes-managed-warm-gateways.x86_64-linux
+```
+
+The six-guest test passed at `807924190` on x86-64 Linux. Helm placed two Ready gateway Pods on `kube2` and `kube5` behind one Service. Both used the same Secret, source registry, evaluator ledger and managed destination. CloudNativePG kept the same writer. Managed Iets ran on the separate origin guest, the stock Nix worker on `kube1` and the receiving store on `kube2`.
+
+1. The first POST through the Service returned HTTP 202 for run 1. A test trigger recorded the registry insert’s token, invocation and database client address in the same transaction. That address matched the Pod on `kube5`. Only its proxy trace contained the token and HTTP 202.
+2. After settlement, delivery and garbage collection on both stores, the driver stopped the delivery channels. Each Pod separately replayed the same trigger and confirmed the original publication through the sender archive and receiver. Neither Pod mounted the sender’s files.
+3. The driver scaled `hydra-managed-warm-gateway-1` to zero and waited for its Pod to disappear. Only the original `kube2` Pod remained Ready. The Service kept its UID and ClusterIP. By 6.42 seconds the driver had recovered the original receipt and publication with the same registration, execution and released grants. A changed force choice returned HTTP 409. Stopping the archive hid publication while the build stayed successful. Restarting it restored publication.
+4. A new trigger selected a different derivation, input and output for run 2. All three were absent on the builder and receiver before dispatch. The worker fetched both new archives, built the new output and retired a distinct execution. By 41.55 seconds the driver had verified both replays, two grants per ledger, two launches and the original receiving closure. Run 2 had no publication.
+
+Both times start before the removal sequence’s initial checks. The driver removed a gateway after acknowledgement and settlement. It kept the hosts running and retried requests sequentially. Lost replies, simultaneous duplicate submissions and combined writer loss require separate evidence.
+
+The script took 593.88 seconds and cleanup finished at 596.26 seconds. The result was `/nix/store/nny80293q3a4r9jn798i3k1r491q2mxs-vm-test-run-hydra-kubernetes-managed-warm-gateways`.
+
 # Warming a standby before the next grant
 %%%
 tag := "warm-pressure-checks"
