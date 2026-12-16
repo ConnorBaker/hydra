@@ -2,6 +2,7 @@
 
 
 def recover_queue(token, output):
+    global queue_host
     boot_id = "cat /proc/sys/kernel/random/boot_id"
     paths = [queue_file, pool_file, "/run/gateway.json", "/run/authority-0.json", "/run/authority-1.json"]
 
@@ -9,13 +10,13 @@ def recover_queue(token, output):
         # A missing file must not become an empty history through SQLite open.
         def dump(path):
             command = [tools["sqlite"], "-batch", "-bail", "-ifexists", "-cmd", ".timeout 5000", path]
-            assert kube2.succeed(shlex.join([*command, "PRAGMA integrity_check"])).strip() == "ok"
-            return kube2.succeed(shlex.join([*command, ".dump"]))
+            assert queue_host.succeed(shlex.join([*command, "PRAGMA integrity_check"])).strip() == "ok"
+            return queue_host.succeed(shlex.join([*command, ".dump"]))
 
         return dump(registrations), dump(ledger)
 
     def external_work():
-        # Query the agents directly even while the sole K3s server is down.
+        # Query both worker hosts directly while the queue host is down.
         operators = [guest.succeed(boot_id + " && systemctl is-active scheduled-evaluator && "
                                    "systemctl show -p InvocationID --value scheduled-evaluator") for guest in hosts]
         assert primary.succeed(f"cat {gates}/started") == "job\n"
@@ -34,38 +35,42 @@ def recover_queue(token, output):
         retained = databases()
         running = external_work()
         # Only the transient configuration comes back from the driver.
-        settings = {path: json.loads(kube2.succeed("cat " + path)) for path in paths}
-        old_boot = kube2.succeed(boot_id).strip()
-        assert old_boot and kube2.booted
-        kube2.crash()
-        assert not kube2.booted
+        settings = {path: json.loads(queue_host.succeed("cat " + path)) for path in paths}
+        old_boot = queue_host.succeed(boot_id).strip()
+        assert old_boot and queue_host.booted
+        queue_host.crash()
+        assert not queue_host.booted
         assert external_work() == running
 
     with subtest("Check the retained queue and registration disk before restarting Hydra"):
-        kube2.start()
-        kube2.wait_for_unit("multi-user.target", timeout=timeout)
-        current = kube2.succeed(boot_id).strip()
+        if relocate_queue is None:
+            queue_host.start()
+        else:
+            queue_host = relocate_queue(queue_host)
+        queue_host.wait_for_unit("multi-user.target", timeout=timeout)
+        current = queue_host.succeed(boot_id).strip()
         assert current and current != old_boot
         for path in paths:
-            kube2.succeed("test ! -e " + path)
+            queue_host.succeed("test ! -e " + path)
         assert databases() == retained
         assert external_work() == running
-        kube2.wait_for_unit("k3s.service", timeout=timeout)
-        kube2.wait_until_succeeds(
-            f"k3s kubectl wait --for=jsonpath={{.status.nodeInfo.bootID}}={current} node/kube2 --timeout=5s",
+        queue_host.wait_for_unit("k3s.service", timeout=timeout)
+        queue_host.wait_until_succeeds(
+            f"k3s kubectl wait --for=jsonpath={{.status.nodeInfo.bootID}}={current} node/{queue_host.name} --timeout=5s",
             timeout=timeout,
         )
-        kube2.wait_until_succeeds("k3s kubectl wait --for=condition=Ready nodes --all --timeout=5s", timeout=timeout)
+        live_nodes = " ".join("node/" + guest.name for guest in (*hosts, queue_host))
+        queue_host.wait_until_succeeds(f"k3s kubectl wait --for=condition=Ready {live_nodes} --timeout=5s", timeout=timeout)
         assert [get("service/" + name)["spec"]["clusterIP"] for name in names] == services
         for path, settings_for_role in settings.items():
             config(path, settings_for_role)
-        assert json.loads(kube2.succeed(shlex.join([tools["scheduler"], "named-pins", queue_file]))) == pins
+        assert json.loads(queue_host.succeed(shlex.join([tools["scheduler"], "named-pins", queue_file]))) == pins
         for i in range(2):
             number = tools["authorityPort"] + i
-            kube2.succeed(shlex.join(["systemd-run", f"--unit=restored-authority-{i}", "--service-type=exec",
+            queue_host.succeed(shlex.join(["systemd-run", f"--unit=restored-authority-{i}", "--service-type=exec",
                                       tools["authority"], "--serve-named-authority", f"/run/authority-{i}.json",
                                       f"0.0.0.0:{number}"]))
-            kube2.wait_for_open_port(number, timeout=timeout)
+            queue_host.wait_for_open_port(number, timeout=timeout)
 
         def rebound():
             slices = get("endpointslices", "-l", "kubernetes.io/service-name=" + names[0])
@@ -75,9 +80,9 @@ def recover_queue(token, output):
 
         until(rebound)
         check_routes()
-        kube2.wait_for_open_port(port, addr=services[0], timeout=timeout)
-        kube2.succeed("systemctl start scheduled-web")
-        kube2.wait_until_succeeds(curl("first", "-H", "Accept: application/json"), timeout=timeout)
+        queue_host.wait_for_open_port(port, addr=services[0], timeout=timeout)
+        queue_host.succeed("systemctl start scheduled-web")
+        queue_host.wait_until_succeeds(curl("first", "-H", "Accept: application/json"), timeout=timeout)
 
     with subtest("Replay the original browser token through a fresh gateway and reconciler"):
         submit("first", token)

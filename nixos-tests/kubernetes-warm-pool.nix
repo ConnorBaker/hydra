@@ -8,6 +8,7 @@
   directory ? false,
   writerLoss ? false,
   queueReboot ? false,
+  queueRelocation ? false,
   jobset ? null,
   transfer ? false,
   locality ? transfer,
@@ -17,7 +18,8 @@ assert !directory || (!pressure && jobset == null);
 assert !pressure || jobset == null;
 assert !transfer || jobset != null;
 assert !locality || transfer;
-assert !queueReboot || (jobset != null && !transfer && !writerLoss);
+assert !queueRelocation || !queueReboot;
+assert !(queueRelocation || queueReboot) || (jobset != null && !transfer && !writerLoss);
 assert !writerLoss || (jobset != null && !transfer);
 
 let
@@ -30,6 +32,8 @@ let
   name =
     if transfer then
       "hydra-kubernetes-warm-transfer"
+    else if queueRelocation then
+      "hydra-kubernetes-warm-jobset-queue-relocation"
     else if queueReboot then
       "hydra-kubernetes-warm-jobset-queue-reboot"
     else if writerLoss then
@@ -119,17 +123,21 @@ let
       "kube4"
     ];
   };
-  cluster = import ./kubernetes/cluster.nix {
+  clusterOptions = {
     inherit pkgs;
-    servers = [
-      "kube2"
-    ]
-    ++ lib.optionals writerLoss [
-      "kube1"
-      "kube3"
-    ];
+    servers =
+      lib.optional queueRelocation "kube1"
+      ++ [
+        "kube2"
+      ]
+      ++ lib.optionals writerLoss [
+        "kube1"
+        "kube3"
+      ];
     agents =
-      if writerLoss then
+      if queueRelocation then
+        [ "kube3" ]
+      else if writerLoss then
         [ "kube4" ]
       else
         [
@@ -139,6 +147,33 @@ let
     images = [ (if transfer then checkedImage else image) ] ++ lib.optionals writerLoss postgres.images;
     imageRefs = [ imageRef ] ++ lib.optionals writerLoss postgres.imageRefs;
     imageImportSeconds = if writerLoss then 360 else 180;
+  };
+  cluster = import ./kubernetes/cluster.nix clusterOptions;
+  # Give the cold replacement the same seed and token without including
+  # it in start_kubernetes(). Its root disk is independent of kube2.
+  replacement = import ./kubernetes/cluster.nix (
+    clusterOptions
+    // {
+      servers = [
+        "kube1"
+        "kube4"
+      ];
+    }
+  );
+  queueOwner = {
+    # The independent K3s seed on kube1 keeps etcd throughout the transfer.
+    services.k3s.extraFlags = [ "--disable-etcd" ];
+    environment.systemPackages = [
+      pkgs.e2fsprogs
+      pkgs.util-linux
+      pkgs.iproute2
+    ];
+    virtualisation.emptyDiskImages = [
+      {
+        size = 512;
+        driveConfig.deviceExtraOpts.serial = "warm-queue";
+      }
+    ];
   };
   common = {
     virtualisation.diskSize = lib.mkForce 20480;
@@ -154,7 +189,7 @@ let
     imports = [ common ];
     virtualisation = {
       memorySize = lib.mkForce (
-        if writerLoss then
+        if writerLoss || queueRelocation then
           4096
         else if browser then
           3072
@@ -238,6 +273,7 @@ in
         common
       ]
       ++ lib.optional browser controller
+      ++ lib.optional queueRelocation queueOwner
       ++ lib.optionals directory [
         (import ../nixos-modules/worker-observer.nix {
           scheduler = leanPrograms.hydra-scheduler;
@@ -272,6 +308,20 @@ in
       cluster.nodes.kube4
       agent
     ];
+  }
+  // lib.optionalAttrs queueRelocation {
+    kube4 = {
+      imports = [
+        replacement.nodes.kube4
+        controller
+        common
+        queueOwner
+      ];
+      networking.firewall.allowedTCPPorts = [
+        authorityPort
+        (authorityPort + 1)
+      ];
+    };
   };
   testScript =
     { nodes, ... }:
@@ -286,7 +336,7 @@ in
         jobs = toString jobs;
         scheduler = pkgs.lib.getExe leanPrograms.hydra-scheduler;
         authority = lib.getExe worker;
-        server = nodes.kube2.networking.primaryIPAddress;
+        server = if queueRelocation then "192.168.1.240" else nodes.kube2.networking.primaryIPAddress;
         k3s = "${nodes.kube2.services.k3s.package}/bin/k3s";
         nixStore = "${pkgs.nix}/bin/nix-store";
         sqlite = lib.getExe pkgs.sqlite;
@@ -373,12 +423,22 @@ in
           enroll_directory = lose_writer = enroll_standby = None
         ''
     )
+    + ''
+      queue_host = kube2
+      queue_root = "/var/lib"
+    ''
+    + (
+      if queueRelocation then
+        builtins.readFile ./kubernetes-warm-queue-relocation.py
+      else
+        "relocate_queue = None\n"
+    )
     + builtins.readFile ./kubernetes-warm-pool.py
     + (
       if browser then
         builtins.readFile ./kubernetes-warm-browser.py
         + (
-          if queueReboot then
+          if queueReboot || queueRelocation then
             builtins.readFile ./kubernetes-warm-queue-reboot.py
           else
             "recover_queue = None\n"
@@ -396,5 +456,8 @@ in
           else
             ./kubernetes-warm-demand.py
         )
-    );
+    )
+    + lib.optionalString queueRelocation ''
+      assert queue_host is kube4 and not kube2.booted
+    '';
 }

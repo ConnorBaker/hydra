@@ -422,6 +422,7 @@ Run one at a time and allow room for images and the host in addition to guest me
 | `kubernetes-warm-pressure` | CPU pressure prepares a standby before its grant | 8 GiB |
 | [`kubernetes-warm-jobset`](../../../nixos-tests/kubernetes-warm-jobset.py) | Two host evaluators instantiate the same derivation. Replace the standby before claim, then crash the scaler during its build. Check that the busy Pod survives idle grace and contracts after settlement. Submit a third jobset on the baseline worker. | 10 GiB |
 | [`kubernetes-warm-jobset-queue-reboot`](../../../nixos-tests/kubernetes-warm-queue-reboot.py) | Crash the sole queue host while A builds. Reboot with its disk intact, compare both SQLite histories, replay the held work and run the standby and fresh job checks. | 10 GiB |
+| [`kubernetes-warm-jobset-queue-relocation`](../../../nixos-tests/kubernetes-warm-queue-relocation.py) | After the queue VM exits, attach the retained data disk to a cold host. Replay the original grant while A still builds, replace the scaler and accept fresh work. | 12 GiB peak |
 | [`kubernetes-warm-jobset-writer-loss`](../../../nixos-tests/kubernetes-warm-postgres.py) | Lose the synchronous PostgreSQL executor directory writer while A is building. Compare the promoted routes and the held grant. Require B to remain ineligible until explicit enrollment, then run the standby replacement and fresh job checks above. | 16 GiB |
 | [`kubernetes-warm-transfer`](../../../nixos-tests/kubernetes-warm-transfer.py) | Stage inputs from a signed cache and compare placement with `kubernetes-warm-transfer-reference`. | 10 GiB per run |
 
@@ -437,8 +438,22 @@ the directory writer loss.
 The queue reboot test instead stops the entire `kube2` VM. The driver
 waits for it to exit before restarting it on the same disk. It restores
 only the transient configuration and starts the authorities and site again.
-The queue is unavailable during the outage. Recovery on another host or
-after disk loss requires separate fencing and storage evidence.
+The queue is unavailable during the outage.
+
+The relocation variant keeps K3s cluster state on `kube1`. Four guests
+have 4 GiB RAM and 20 GiB root disks each. Only three run at once.
+After `kube2` exits, the driver moves its 512 MiB data disk to `kube4`,
+which boots with a fresh root. The two SQLite histories travel together.
+The driver checks the disk identity, reassigns the authority address
+`192.168.1.240` on the private test network and compares both complete
+histories before reopening the authorities. The same worker Pod must
+keep its original claim and builder through browser replay.
+
+These drills depend on excluding the old writer and retaining the
+original disk. The history and scope pins alone cannot fence another
+writer. The chart supplies neither automatic relocation nor replicated
+queue storage. PostgreSQL directory promotion cannot recover a lost
+warm launch gate or grant ledger.
 
 Choose a test from the table and set `scenario` to its name.
 

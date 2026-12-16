@@ -4,8 +4,8 @@ from time import monotonic, sleep
 
 timeout = timedelta(seconds=180)
 gates = tools["gates"]
-ledger = "/var/lib/queue.sqlite"
-registrations = "/var/lib/registrations.sqlite"
+ledger = f"{queue_root}/queue.sqlite"
+registrations = f"{queue_root}/registrations.sqlite"
 queue_file = "/run/queue.json"
 pool_file = "/run/pool.json"
 browser = "evaluator" in tools
@@ -25,27 +25,27 @@ queue = capacity | {"sqlite": tools["sqlite"], "ledger": ledger, "registrations"
 # derivations through the read-only physical store at the second mount.
 daemon = "daemon?real=/host/nix/store"
 assert (setup_cache is not None) == ("cache" in tools)
-trusted = setup_cache(kube2, hosts) if setup_cache is not None else None
+trusted = setup_cache(queue_host, hosts) if setup_cache is not None else None
 selector = {"originStore": daemon, "targetStore": daemon, "storeDir": "/nix/store"}
 
 
 def config(path, value):
-    kube2.succeed(shlex.join(["printf", "%s", json.dumps(value)]) + " > " + path)
+    queue_host.succeed(shlex.join(["printf", "%s", json.dumps(value)]) + " > " + path)
 
 
 def sql(query, db=ledger):
-    return kube2.succeed(shlex.join([tools["sqlite"], "-batch", "-bail", "-cmd", ".timeout 5000",
+    return queue_host.succeed(shlex.join([tools["sqlite"], "-batch", "-bail", "-cmd", ".timeout 5000",
                                      db, query])).strip()
 
 
 def get(*objects):
-    return json.loads(kube2.succeed(shlex.join([
+    return json.loads(queue_host.succeed(shlex.join([
         "k3s", "kubectl", "-n", "hydra", "get", *objects, "-o", "json",
     ]), timeout=timeout))
 
 
 def once(role="reconcile"):
-    return kube2.succeed(shlex.join([tools["scheduler"], role, queue_file, "--once"]), timeout=timeout)
+    return queue_host.succeed(shlex.join([tools["scheduler"], role, queue_file, "--once"]), timeout=timeout)
 
 
 def until(check):
@@ -54,7 +54,7 @@ def until(check):
         if check():
             return
         sleep(1)
-    kube2.execute("journalctl --no-pager -u scaler -u scaler-replacement -n 40; k3s kubectl -n hydra get pods -o wide")
+    queue_host.execute("journalctl --no-pager -u scaler -u scaler-replacement -n 40; k3s kubectl -n hydra get pods -o wide")
     raise AssertionError("warm pool did not reach the expected state")
 
 
@@ -130,7 +130,7 @@ def cold():
 with subtest("Install a baseline worker and an elastic worker at zero on the same named ledger"):
     config(queue_file, queue)
     once()
-    pins = json.loads(kube2.succeed(shlex.join([tools["scheduler"], "named-pins", queue_file]), timeout=timeout))
+    pins = json.loads(queue_host.succeed(shlex.join([tools["scheduler"], "named-pins", queue_file]), timeout=timeout))
     assert set(pins) == {"history", "scope"}
     workers = []
     expected = []
@@ -142,9 +142,9 @@ with subtest("Install a baseline worker and an elastic worker at zero on the sam
             "backend": "named-sqlite", "database": ledger, "executable": tools["sqlite"],
             "claimant": claimant, "durableLaunches": True,
         }})
-        kube2.succeed(shlex.join(["systemd-run", f"--unit=authority-{i}", tools["authority"],
+        queue_host.succeed(shlex.join(["systemd-run", f"--unit=authority-{i}", tools["authority"],
                                   "--serve-named-authority", path, f"0.0.0.0:{authority_port}"]))
-        kube2.wait_for_open_port(authority_port, timeout=timeout)
+        queue_host.wait_for_open_port(authority_port, timeout=timeout)
         scope = selector | {"key": "builder", "systems": [tools["system"]]}
         if trusted is not None:
             scope["derivationCache"] = tools["cache"]
@@ -161,7 +161,7 @@ with subtest("Install a baseline worker and an elastic worker at zero on the sam
         if trusted is not None:
             workers[-1]["trustedPublicKeys"] = trusted[i]
         expected.extend([f"{kind}/{name}" for kind in ("service", "deployment", "configmap")])
-    install_hydra(kube2, "hydra-workers", {"workers": workers}, timeout, expected)
+    install_hydra(queue_host, "hydra-workers", {"workers": workers}, timeout, expected)
     for name, worker in zip(names, workers, strict=True):
         data = get("configmap/" + name)["data"]
         assert json.loads(data["worker.json"]) == worker["config"]
@@ -182,7 +182,7 @@ with subtest("Install a baseline worker and an elastic worker at zero on the sam
                     for i, name in enumerate(names)],
     })
     scaler = [tools["scheduler"], "warm-pool", pool_file]
-    kube2.succeed("k3s kubectl -n hydra rollout status deployment/" + names[0] + " --timeout=120s")
+    queue_host.succeed("k3s kubectl -n hydra rollout status deployment/" + names[0] + " --timeout=120s")
 
     if grant_only:
         # Enrollment requests one replica even for an already ready baseline.
@@ -190,7 +190,7 @@ with subtest("Install a baseline worker and an elastic worker at zero on the sam
         initial_deployment = get("deployment/" + names[0])
 
     def initialized():
-        kube2.wait_until_succeeds(shlex.join([*scaler, "--once"]), timeout=timeout)
+        queue_host.wait_until_succeeds(shlex.join([*scaler, "--once"]), timeout=timeout)
         return ready(0)
 
     until(initialized)
@@ -235,7 +235,7 @@ def expect(job, status):
 
 def launch(job):
     i = expected_worker(job)
-    kube2.wait_for_open_port(port, addr=services[i], timeout=timeout)
+    queue_host.wait_for_open_port(port, addr=services[i], timeout=timeout)
     once("execute-realizations")
     hosts[i].wait_until_succeeds(f"grep -Fx {labels[job]} {gates}/started", timeout=timeout)
     expect(job, "pending|1|claimed")

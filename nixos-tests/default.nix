@@ -373,6 +373,9 @@ in
   kubernetes-warm-jobset-queue-reboot.x86_64-linux = kubernetesWarm (
     warmJobset // { queueReboot = true; }
   );
+  kubernetes-warm-jobset-queue-relocation.x86_64-linux = kubernetesWarm (
+    warmJobset // { queueRelocation = true; }
+  );
   kubernetes-warm-jobset-writer-loss.x86_64-linux = kubernetesWarm (
     warmJobset // { writerLoss = true; }
   );
