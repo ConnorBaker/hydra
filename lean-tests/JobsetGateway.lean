@@ -8,6 +8,26 @@ import HydraWebLocal.Http
 
 open Lean
 
+-- An ordinary lookup permits a root. A restart receipt also fixes the
+-- exact parent of its child, even when replaying an earlier acceptance.
+open Hydra.Protocol.JobsetGateway in
+#guard Id.run do
+  let root : Hydra.Jobset.RunDetail := {
+    project := "p", name := "n", epoch := "456", selections := #[]
+    run := { id := 9, source := "revision" } }
+  let .observed (some _) := checkedRun true "p" "n" "456" 9 (some root) | return false
+  let child := { root with parent := some ⟨some "123", 7⟩ }
+  for replayed in [false, true] do
+    let some a := restartAcceptance? "p" "n" "token" ⟨"123", 7, false⟩ (.registered 9 "456" replayed)
+      | return false
+    let .ok (some (_, true)) := a.readChild true (some child) | return false
+    let .ok none := a.readChild true none | return false
+    for bad in [root, { child with project := "q" }, { child with name := "m" },
+        { child with epoch := "457" }, { child with run.id := 10 },
+        { child with parent := some ⟨some "124", 7⟩ }, { child with parent := some ⟨some "123", 6⟩ }] do
+      let .error _ := a.readChild true (some bad) | return false
+  return true
+
 private def sendHistory (socket : Std.Async.TCP.Socket.Client) (key : String) : IO Unit := do
   let path := s!"/api/v1/jobsets/%66ixture/pub%6Cication/runs/{key}"
   (socket.send s!"GET {path} HTTP/1.1\r\nHost: localhost\r\n\r\n".toUTF8).block

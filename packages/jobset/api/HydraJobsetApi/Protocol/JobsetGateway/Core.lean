@@ -156,6 +156,48 @@ public def checkedRestart (project name token : String) (request : Restart)
     else .unavailable
   | other => .observed other
 
+/-- A registration checked at the original restart command. A replay
+selects the same kind of follow-up as a fresh acceptance. -/
+public structure RestartAcceptance (p n token : String) (parent : Restart) (answer : RestartResult) where
+  /-- Run number of the registered child. -/
+  id : Nat
+  /-- History epoch of the registered child. -/
+  epoch : String
+  /-- Whether this reply recovered a prior registration. -/
+  replayed : Bool
+  /-- The gateway checked the answer at this parent and occurrence. -/
+  accepted : checkedRestart p n token parent answer = .observed (.registered id epoch replayed)
+
+/-- Only a successful registration supplies a child to follow. -/
+public def restartAcceptance? (p n token : String) (parent : Restart) (answer : RestartResult) :
+    Option (RestartAcceptance p n token parent answer) :=
+  match h : checkedRestart p n token parent answer with
+  | .observed (.registered id epoch replayed) => some ⟨id, epoch, replayed, h⟩
+  | _ => none
+
+namespace RestartAcceptance
+
+variable {p n token : String} {parent : Restart} {answer : RestartResult}
+
+/-- A run at the registered child key carrying the original parent link. -/
+public abbrev Child (a : RestartAcceptance p n token parent answer) :=
+  { d : RunDetail // d.project = p ∧ d.name = n ∧ d.epoch = a.epoch ∧ d.run.id = a.id ∧
+    d.parent = some ⟨some parent.epoch, parent.runId⟩ }
+
+/-- Check a subsequent run answer against the accepted restart. Preserve
+absence and log availability. A mismatched key or link fails the read. -/
+public def readChild (a : RestartAcceptance p n token parent answer) (logsEnabled : Bool)
+    (detail : Option RunDetail) : Except Unit (Option (a.Child × Bool)) :=
+  match checkedRun logsEnabled p n a.epoch a.id detail with
+  | .unavailable => .error ()
+  | .observed none => .ok none
+  | .observed (some (⟨d, hp, hn, he, hi, _⟩, logs)) =>
+    if h : d.parent = some ⟨some parent.epoch, parent.runId⟩ then
+      .ok (some (⟨d, hp, hn, he, hi, h⟩, logs))
+    else .error ()
+
+end RestartAcceptance
+
 /-- Interpret one service response at the original decoded command. -/
 public def checkReply (capabilities : DetailCapabilities) :
     (request : Command) → ServiceReply request → Result request
