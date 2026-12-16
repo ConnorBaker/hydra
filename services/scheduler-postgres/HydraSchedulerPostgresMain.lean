@@ -182,7 +182,13 @@ private def runWarm (c : WarmConfig) (psql nixStore : System.FilePath)
         for event in events do
           if let some cause := event.unavailable then throw cause)
     | throw (IO.userError "interrupted managed warm admission")
-  ManagedWarm.runPage owner c.realizationBatch
+  -- A cold pass can find a grant made by a different scheduler. Recheck
+  -- the original placement and current route before opening the client
+  -- and again before each command. The standalone visitor has no registry.
+  let port := target.port source tx roster config.admissionBatch
+  ManagedWarm.runPage {owner with verify := fun row => do
+    unless ← port.check row.call do
+      throw (IO.userError "unconfirmed managed warm placement or route")} c.realizationBatch
 
 -- One serial driver per independently supervised history. Reopen on
 -- every pass. Neither a slow pass nor its failures enqueue timer ticks.
