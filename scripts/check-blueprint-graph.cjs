@@ -137,10 +137,18 @@ function checkObligationIndex() {
   if (obligationIndexes.length !== 1) throw Error("Expected one rendered open obligation index");
   const [{ tag, body, base }] = obligationIndexes;
   const expected = new Map();
-  for (const key of primary.values()) {
-    const preview = previews.get(key);
+  for (const { primaryKey, assessment } of manifest.nodes) {
+    const preview = previews.get(primaryKey);
     if (preview?.tags.includes("open-obligation")) {
       expected.set(preview.authoredLabel, new URL(preview.href, site).href);
+    } else if (preview?.kind === "theorem") {
+      const theorems = preview.codeData?.externalDecls?.filter(declaration => declaration.kind === "theorem") ?? [];
+      const checks = new Map(preview.codeData?.externalChecks);
+      const proved = theorems.length > 0 && theorems.every(declaration =>
+        declaration.present === true && checks.get(declaration.canonical) === "proved");
+      if (assessment?.requiredComplete !== true || assessment.proofRoleComplete !== true || !proved) {
+        throw Error(`Theorem ${preview.authoredLabel} needs checked Lean evidence or an open-obligation tag`);
+      }
     }
   }
   if (expected.size === 0) {
