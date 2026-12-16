@@ -41,6 +41,10 @@ public structure Config where
   /-- Nonempty set of distinct workers provisioned together. -/
   claimants : Array UInt64
 
+/-- Select the route from the fixed wire history, deployment scope and claimant. -/
+public def Config.route (c : Config) (claimant : UInt64) : Agent.NamedAuthority.Route :=
+  ⟨c.wireHistory, c.scope, claimant⟩
+
 private structure Fleet where
   roster : String
   wireHistory : String

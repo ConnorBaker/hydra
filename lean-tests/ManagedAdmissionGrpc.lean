@@ -75,11 +75,27 @@ private def config : Config :=
   ⟨"", String.ofList (List.replicate 64 'c'), "fleet", #[⟨"cpu", 2⟩],
     String.ofList (List.replicate 64 'a'), #[19]⟩
 
+-- The mount itself must reject a port opened at any other route.
+example (port : ManagedAdmission.At (config.route 19)) : Grpc.Server := by
+  fail_if_success
+    exact register Grpc.Server.empty (route := {config.route 19 with history := config.scope}) port
+  fail_if_success
+    exact register Grpc.Server.empty (route := {config.route 19 with scope := config.wireHistory}) port
+  fail_if_success
+    exact register Grpc.Server.empty (route := config.route 20) port
+  exact register Grpc.Server.empty port
+
+example (port : ManagedAdmission.At (config.route 19)) (command : RoutedCommand (config.route 19))
+    (_crossed : RoutedCommand {config.route 19 with history := config.scope}) : IO (Response command.val) := by
+  fail_if_success
+    let _ := dispatch port _crossed
+  exact dispatch port command
+
 private def checkCodec (route : Route) (command : Command) : IO Unit := do
   let nonce := ByteArray.mk (Array.replicate 32 42)
   let request := encodeRequest nonce route command
-  let (_, decoded) ← IO.ofExcept (decodeRequest route request)
-  require (decoded == command) "changed canonical admission command"
+  let (_, decoded) ← IO.ofExcept (decodeAt route request)
+  require (decoded.val == command) "changed canonical admission command"
   let changed := {command.occurrence with occurrence := "wrong-occurrence"}
   let crossed := hydra_authority_v1.ManagedAdmissionReply.encode
     ⟨request, 5, changed.boundary, changed.occurrence⟩
@@ -97,7 +113,7 @@ private def exercise (tx : Transaction) : IO Unit := do
   let c ← Managed.provision tx config
   let pool ← Managed.reopen tx c 19
   let ledger ← Managed.openLedger tx c
-  let route : Route := ⟨c.wireHistory, c.scope, 19⟩
+  let route := c.route 19
   let actor ← IO.ofExcept (WorkerInstance.parse "current")
   let other ← IO.ofExcept (WorkerInstance.parse "other")
   let descriptor ← IO.ofExcept (ResourceReservation.Binding.encode ⟨"exact work", #[⟨"cpu", 1⟩]⟩)
@@ -108,18 +124,18 @@ private def exercise (tx : Transaction) : IO Unit := do
   let .grant (.recorded (.granted 0)) ← pool.store.grant handle.key 7 ⟨route.claimant, none, descriptor⟩
     | throw (IO.userError "missing held grant")
   let invocations ← IO.mkRef (#[] : Array Command)
-  let port := pool.admission
-  let counted : ManagedAdmission := {
-    claimAt := fun r a h i => do
-      invocations.modify (·.push ⟨.claim, a, h, i⟩)
-      port.claimAt r a h i
-    readLaunchableAt := fun r a h i => do
-      invocations.modify (·.push ⟨.readLaunchable, a, h, i⟩)
-      port.readLaunchableAt r a h i
+  let port ← Managed.reopenAdmission tx c 19
+  let counted : ManagedAdmission.At route := {
+    claim := fun a h i => do
+      invocations.modify (·.push ⟨.claim, a, h.val, i⟩)
+      port.claim a h i
+    readLaunchable := fun a h i => do
+      invocations.modify (·.push ⟨.readLaunchable, a, h.val, i⟩)
+      port.readLaunchable a h i
   }
   let cut ← IO.mkRef ReplyCut.deliver
   let saved ← IO.mkRef (none : Option H2.StreamResponse)
-  serve (cutResponse (register _root_.Grpc.Server.empty route counted) cut saved) fun listenPort => do
+  serve (cutResponse (register _root_.Grpc.Server.empty counted) cut saved) fun listenPort => do
     let endpoint : Hydra.Transport.Grpc.Endpoint := ⟨"127.0.0.1", listenPort, 3000⟩
     let remote := client endpoint
     let claim := fun worker => remote.claimAt route worker handle occurrence

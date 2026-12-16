@@ -24,6 +24,11 @@ structure Command where
   occurrence : ExecutionIdentity
   deriving DecidableEq
 
+/-- The decoder checks the route and exposes the command's claimant match. -/
+structure RoutedCommand (route : Route) where
+  val : Command
+  assigned : val.handle.dispatch.claimant = route.claimant
+
 /-- A claim carries a comparison receipt. A positive read carries the
 exact occurrence, indexed by the submitted command. -/
 def Response (command : Command) : Type :=
@@ -52,9 +57,7 @@ def encodeRequest (nonce : ByteArray) (route : Route) (command : Command) : Byte
     occurrence := command.occurrence.occurrence
   }
 
-def decodeRequest (route : Route) (bytes : ByteArray) : Except String (ByteArray × Command) := do
-  unless bytes.size ≤ maxRequest && ReservationScope.valid route.history && ReservationScope.valid route.scope do
-    throw "invalid managed admission request or route"
+private def parseCommand (bytes : ByteArray) : Except String (ByteArray × Command) := do
   let wire ← ManagedAdmissionRequest.decode bytes
   let operation ← match wire.kind with
     | 1 => pure Operation.claim
@@ -63,11 +66,35 @@ def decodeRequest (route : Route) (bytes : ByteArray) : Except String (ByteArray
   let worker ← WorkerInstance.parse wire.worker_instance
   let handle ← Hydra.Agent.Grpc.decodeHandle wire.dispatch
   let occurrence : ExecutionIdentity := ⟨← identityPart wire.boundary, ← identityPart wire.occurrence⟩
-  let command := ⟨operation, worker, handle, occurrence⟩
-  unless handle.dispatch.claimant == route.claimant && wire.invocation.size == 32 &&
-      bytes == encodeRequest wire.invocation route command do
-    throw "noncanonical managed admission request or wrong route"
-  return (wire.invocation, command)
+  return (wire.invocation, ⟨operation, worker, handle, occurrence⟩)
+
+def decodeAt (route : Route) (bytes : ByteArray) : Except String (ByteArray × RoutedCommand route) :=
+  if bytes.size ≤ maxRequest && ReservationScope.valid route.history && ReservationScope.valid route.scope then
+    match parseCommand bytes with
+    | .error cause => .error cause
+    | .ok (nonce, command) =>
+      if assigned : command.handle.dispatch.claimant = route.claimant then
+        if nonce.size = 32 ∧ bytes = encodeRequest nonce route command then
+          .ok (nonce, ⟨command, assigned⟩)
+        else .error "noncanonical managed admission request"
+      else .error "unexpected managed admission claimant"
+  else .error "invalid managed admission request or route"
+
+/-- A decoded command carries the claimant match and the original request
+encodes this exact route, invocation and command. -/
+theorem decodeAt_exact {route bytes nonce command}
+    (decoded : decodeAt route bytes = .ok (nonce, command)) :
+    nonce.size = 32 ∧ bytes = encodeRequest nonce route command.val := by
+  unfold decodeAt at decoded
+  split at decoded <;> try contradiction
+  split at decoded <;> try contradiction
+  split at decoded <;> try contradiction
+  split at decoded <;> try contradiction
+  cases decoded
+  assumption
+
+def decodeRequest (route : Route) (bytes : ByteArray) : Except String (ByteArray × Command) :=
+  (decodeAt route bytes).map fun (nonce, command) => (nonce, command.val)
 
 def encodeReply (request : ByteArray) : (command : Command) → Response command → ByteArray
   | ⟨.claim, _, _, _⟩, receipt =>

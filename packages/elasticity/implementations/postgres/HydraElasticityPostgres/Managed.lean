@@ -141,7 +141,7 @@ public def reopen (tx : Transaction) (c : Config) (claimant : UInt64) : IO Pool 
   let managed := journal.managed.map fun methods =>
     {methods with claim := fun _ _ _ => pure .refused}
   let checkRoute := fun (submitted : Agent.NamedAuthority.Route) (d : Contract) => do
-    unless submitted == ⟨c.wireHistory, c.scope, claimant⟩ && d.claimant == claimant do
+    unless submitted == c.route claimant && d.claimant == claimant do
       throw (IO.userError "unexpected managed warm route")
   return {
     store := {store with grant := fun key op request => do
@@ -170,6 +170,18 @@ public def reopen (tx : Transaction) (c : Config) (claimant : UInt64) : IO Pool 
           WHERE w.claimant = {claimant} AND w.instance = {instanceId})" | return none
       if exact : observed.identity = id then return some ⟨observed.identity, exact⟩
       throw (IO.userError "managed entry observation changed the execution occurrence")
+  }
+
+/-- Open just the admission port on the same route as the checked writer.
+The retained native PostgreSQL history is checked by `reopen`. -/
+public def reopenAdmission (tx : Transaction) (c : Config) (claimant : UInt64) :
+    IO (Agent.NamedAuthority.ManagedAdmission.At (c.route claimant)) := do
+  let pool ← reopen tx c claimant
+  let route := c.route claimant
+  return {
+    claim := fun actor handle occurrence => pool.admission.claimAt route actor handle.val occurrence
+    readLaunchable := fun actor handle occurrence =>
+      pool.admission.readLaunchableAt route actor handle.val occurrence
   }
 
 end Hydra.Controller.WarmPool.Postgres.Managed

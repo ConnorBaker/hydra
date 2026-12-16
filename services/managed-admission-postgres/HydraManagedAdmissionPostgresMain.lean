@@ -7,7 +7,6 @@ import HydraWorkerRpc.NamedAuthority.ManagedAdmission
 /-! Standalone managed admission for one claimant in a protected warm pool. -/
 
 open Lean (FromJson Json)
-open Hydra.Agent.NamedAuthority (Route)
 open Hydra.Completion.ResourceReservation (Limit)
 
 private structure Config where
@@ -48,10 +47,8 @@ private def serve (psql path : System.FilePath) : IO Unit := do
   unless (Hydra.Transport.Grpc.bindAddress? config.host port).isSome do
     throw (IO.userError "expected a numeric managed admission bind address")
   let tx := (config.postgres.connection psql).transaction
-  let pool ← Hydra.Controller.WarmPool.Postgres.Managed.reopen tx config.fleet config.claimant
-  let route : Route := ⟨config.wireHistory, config.scope, config.claimant⟩
-  let listener := Hydra.Agent.NamedAuthority.ManagedAdmission.Grpc.register Grpc.Server.empty
-    route pool.admission
+  let admission ← Hydra.Controller.WarmPool.Postgres.Managed.reopenAdmission tx config.fleet config.claimant
+  let listener := Hydra.Agent.NamedAuthority.ManagedAdmission.Grpc.register Grpc.Server.empty admission
   Hydra.Transport.Grpc.listenH2c { host := config.host, port } listener.handlerFor
 
 private def usage : String :=
