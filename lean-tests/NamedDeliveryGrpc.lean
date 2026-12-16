@@ -156,6 +156,18 @@ private def direct : IO Unit := do
     let .error (.userError "order path belongs to a direct submission") ← scheduled.toBaseIO
       | throw (IO.userError "scheduled issuer ignored a direct binding")
     let changed := {request with token := "other"}
+    -- Synthetic registration histories can export identical orders for
+    -- different tokens. Only the original history justifies attribution.
+    let sibling := dir / "sibling"
+    let second := {q with identity := {q.identity with token := changed.token}}
+    let alternate := {readers with registration := fun _ => pure (second, #[offer], toJson "frozen")}
+    Direct.run sibling changed o.receipt alternate
+    let original ← IO.FS.readBinFile (file.toString ++ ".direct")
+    unless (← IO.FS.readFile sibling) == exported &&
+        (← IO.FS.readBinFile (sibling.toString ++ ".direct")) != original do
+      throw (IO.userError "expected identical exports with different direct bindings")
+    let .error _ ← (Direct.run file changed o.receipt alternate).toBaseIO
+      | throw (IO.userError "second registration replaced the direct binding")
     let .error _ ← (Direct.run file changed o.receipt readers).toBaseIO
       | throw (IO.userError "changed token recovered a direct order")
     let .error _ ← (run {readers with registration := fun _ => pure (q, #[offer], toJson "changed")}).toBaseIO
@@ -166,6 +178,28 @@ private def direct : IO Unit := do
     if ← Command.regular file then throw (IO.userError "invalid direct retry exported an order")
     run {readers with worker := fun _ => pure {winner with retained := report source "retry"}}
     unless (← IO.FS.readFile file) == exported do throw (IO.userError "wrong restored direct export")
+    let cfg := dir / "sender"
+    let sender : Command.Sender := ⟨"localhost", 7101, 65536, 1000, o.receiver, "/work", some "/push", none⟩
+    Command.save cfg sender
+    let actions ← IO.mkRef (#[] : Array Action)
+    let peer : Call := fun req => do
+      actions.modify (·.push req.action)
+      let tag := if req.action == .probe then "first" else "fresh"
+      return ⟨req, .confirmed (report (received 'b') tag)⟩
+    let send := fun order ack => Command.runSender cfg order ack false (fun _ => wire 65536 peer)
+      (fun _ _ => throw (IO.userError "unexpected direct upload"))
+    let ack := dir / "ack"
+    let otherAck := dir / "other-ack"
+    let first ← send file ack
+    let bytes ← IO.FS.readBinFile ack
+    unless first == report (received 'b') "first" && (← send sibling otherAck) == first &&
+        (← IO.FS.readBinFile otherAck) == bytes &&
+        (← send file ack) == report (received 'b') "fresh" && (← IO.FS.readBinFile ack) == bytes &&
+        (← IO.FS.readBinFile (file.toString ++ ".direct")) == original &&
+        !(← Command.regular (file.toString ++ ".issuance")) &&
+        !(← Command.regular (ack.toString ++ ".publication")) &&
+        (← actions.get) == #[.probe, .probe, .observe (received 'b')] do
+      throw (IO.userError "wrong direct sender confirmation or attribution")
     let other := dir / "scheduled"
     Command.save (other.toString ++ ".issuance") Json.null
     let .error (.userError "order path belongs to a scheduled submission") ←
