@@ -2,6 +2,7 @@
 
 import json
 from pathlib import Path
+from urllib.request import Request, urlopen
 
 import PostgresSharedCapacity as capacity
 from PostgresNativeWorkerGateway import (
@@ -10,6 +11,32 @@ from PostgresNativeWorkerGateway import (
 )
 from Replacement import added_execution, snapshot
 from RoutedBrowser import Form
+
+
+def completed(form, invocation, source, profile):
+    # A passive gateway may still be accounting for the sealed reports after
+    # both grants settle. Retry only that observation on the original ingress.
+    def accounted():
+        try:
+            with urlopen(Request(form.url, headers={"Accept": "application/json"}), timeout=10) as response:
+                assert response.url == form.url
+                run = json.load(response)["latest"]
+        except OSError as error:
+            raise AssertionError(f"lost ingress for {form.url}") from error
+        assert run["id"] == invocation and run["source"] == str(source), run
+        assert run["evaluation"]["status"] == "succeeded", run
+        build, = run["builds"]
+        assert build["selection"] == {"name": ["job"], "output": "out"}, build
+        assert build["status"] == "succeeded" and build["worker"] == "managed", build
+        assert build["derivationPath"] == profile["derivationPath"], build
+        assert build["outputPath"] == profile["outputPath"], build
+        if run["status"] == "succeeded":
+            return True
+        assert run["status"] == "pending" and run["message"] == "Checking the retained evaluator reports", run
+        return False
+
+    until(accounted, f"report accounting for run {invocation} at {form.url}")
+    form.completed(invocation, profile)
 
 
 def exercise(routed, controller, locate_build, ports, processes, browser, form, profiles, held, pid, marker):
@@ -100,8 +127,8 @@ def exercise(routed, controller, locate_build, ports, processes, browser, form, 
     def check_results():
         assert replay(JOBSET, form, invocation) == original
         assert replay("other", other, next_run) == second
-        form.completed(invocation, profiles[0])
-        other.completed(next_run, profiles[1])
+        completed(form, invocation, work / "jobs.nix", profiles[0])
+        completed(other, next_run, work / "other.nix", profiles[1])
         for path in outputs[:2]:
             assert path.read_text() == "managed build after gateway loss\n"
 
@@ -121,7 +148,7 @@ def exercise(routed, controller, locate_build, ports, processes, browser, form, 
           "the post-recovery launch to retire")
     delta = added_execution(query, saved, third)
     check_execution(delta[:6], third, profiles[2], fresh.trigger, settled=True)
-    fresh.completed(third, profiles[2])
+    completed(fresh, third, work / "fresh.nix", profiles[2])
     assert outputs[2].read_text() == "built after replacement\n"
     assert replay("fresh", fresh, third) == fresh_receipt
     check_results()
