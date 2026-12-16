@@ -1166,6 +1166,8 @@ Run `nix run .#hydra-web -- --audit-shard-inventory CONFIG PROJECT JOBSET TRIGGE
 
 The retained launch, operation and chunk determine the expected journal binding. Replay each assigned journal from zero through its terminal within the configured limits. Match the finite receipt’s child citations and physical positives. Require every first positive, even from a superseded assignment, to occur with the same normalized fact. Then check the whole partition. Success prints `runId` and `reports` containing `chunks`, `jobs` and `diagnostics`. Failure exits nonzero without an answer. Neither result changes web membership or the existing seal.
 
+At `b9612c291` the x86-64 Linux guest ran the packaged `hydra-web-gateway --audit-shard-inventory` against two protected evaluator journals. The left job had already built while the right producer waited. The audit withheld an answer until settlement. With the serving gateway stopped, it reported two chunks, two jobs and one diagnostic. The early realization request and citation survived every audit. See the {ref "check-open-producer"}[guest checks].
+
 This is a fresh observation. Protect the registry, routes, source and journal histories against replacement. A copied identity with the same count and positive facts can conceal changed diagnostics or inventories. A skipped child leaves coverage unavailable. A diagnostic does not certify missing jobs below it. The collector does not recover aggregate constituents.
 :::
 
