@@ -670,6 +670,14 @@ The six-guest Patroni registry test passed at `3bd9c0df` on x86-64 Linux in 202.
 nix build -L --no-link .#checks.x86_64-linux.nixos-ha-patroni
 ```
 
+The six-guest Patroni jobset test passed at `5e9500f9f` on x86-64 Linux in 247.02 s (247.94 s including cleanup). The browser discarded the redirect after registration committed. Once the first build settled and both standbys applied its publication, the driver powered off `db2`. An open transaction lost its connection. Patroni promoted the synchronous standby `db1`, whose WAL timeline forked at `0/5180098`, beyond the protected position `0/514E000`.
+
+Measured from writer loss, the original form recovered run 1 at the same browser address after 32.76 s. A second jobset went through remote evaluation and a cold build. By 57.63 s the receiver had verified run 34’s output. Both closures survived receiver garbage collection under their original roots. The former writer rejoined read-only with both histories and rejected a write (`25006`). The application hosts and services stayed up. This test leaves partition fencing and application failover open.
+
+```
+nix build -L --no-link .#checks.x86_64-linux.nixos-ha-patroni-retained
+```
+
 The separate six-guest test at `acff0ce4` cut only the writer’s access to etcd’s client endpoints. Both standbys had applied the protected registration. The old host stayed up. Its existing transaction failed and a direct write returned SQLSTATE `25006` before a surviving voter confirmed the original leader key and lease. Demotion checks finished 12.96 s into the scenario. After automatic promotion, exact replay and conflict checks finished at 32.05 s. The old host caught up read-only with both registrations. The script took 176.53 s (177.27 s including cleanup). This run assumes a responsive host and a working etcd majority.
 
 ```
