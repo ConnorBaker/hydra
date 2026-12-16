@@ -137,8 +137,15 @@ def before_launch():
     assert not machine.succeed(f"find {managed} -name '*.started.json'; ls -A {recordings}")
 
 
-def producer(capture_unit, wrapper, child):
+def source_hex(record):
+    values = record["source"]
+    assert isinstance(values, list) and values and all(type(x) is int and 0 <= x <= 255 for x in values)
+    return bytes(values).hex().upper()
+
+
+def producer(capture_unit, wrapper, child, issued_source):
     marker = json.loads(machine.succeed(f"cat {managed}/*.started.json"))
+    assert source_hex(marker) == issued_source
     command = marker["nonce"]
     unit = f"hydra-iets-{command}.service"
     assert capture_unit != f"hydra-iets-capture-{command}.service"
@@ -357,6 +364,10 @@ with subtest("Stream actual Iets and wait for its detached process before releas
     before_launch()
     assert machine.succeed(grant).splitlines() == held
     assert not machine.succeed(outcome(reports, 1)).strip()
+    # Pin the only committed Begin before the launcher or its marker exists.
+    begin = query(reports, "SELECT invocation || '/' || number, hex(source) FROM hydra_eval_attempts")
+    attempt, issued_source = machine.succeed(begin).strip().split("|")
+    assert attempt.startswith("1/")
     nonce = capture_unit.removeprefix("hydra-iets-capture-").removesuffix(".service")
     machine.succeed(f"mkdir {state}/whole-cgroup-authority/{nonce}.begin.json")
     replace_evaluator("submitted-evaluator", "observed-begin-evaluator")
@@ -379,7 +390,7 @@ with subtest("Stream actual Iets and wait for its detached process before releas
     child = int(machine.succeed(f"cat {state}/iets"))
     wrapper = int(machine.succeed(f"cat {state}/launcher"))
     machine.wait_until_succeeds(f"test $(wc -l < {meter}) -ge 3", timeout=timeout)
-    marker, group = producer(capture_unit, wrapper, child)
+    marker, group = producer(capture_unit, wrapper, child, issued_source)
     unit = f"hydra-iets-{marker['nonce']}.service"
     helper = service_process(unit)
     assert helper > 0
@@ -389,7 +400,7 @@ with subtest("Stream actual Iets and wait for its detached process before releas
     replace_evaluator("observed-begin-evaluator", "observed-report-evaluator")
     retried = trigger("gated")
     assert retried["replayed"] and retried["runId"] == original["runId"], retried
-    assert producer(capture_unit, wrapper, child) == (marker, group)
+    assert producer(capture_unit, wrapper, child, issued_source) == (marker, group)
     assert machine.succeed(grant).splitlines() == held
     assert not machine.succeed(f"ls -A {recordings}")
 
@@ -402,12 +413,12 @@ with subtest("Stream actual Iets and wait for its detached process before releas
     command = marker["nonce"]
     machine.wait_until_succeeds(f"test -s {recordings}/{command}.json", timeout=timeout)
     raw = recording(command)
-    attempt = machine.succeed(query(reports, "SELECT invocation || '/' || number FROM hydra_eval_attempts")).strip()
+    assert machine.succeed(begin).strip() == f"{attempt}|{issued_source}"
     check_profile(raw, marker, group, journal_id, attempt, machine.succeed(f"cat {meter}"), burst_cpu)
     with subtest("Project only supported slots from the still-open Iets producer"):
         forecast(json.loads(raw), command)
         assert recording(command) == raw
-    assert producer(capture_unit, wrapper, child) == (marker, group)
+    assert producer(capture_unit, wrapper, child, issued_source) == (marker, group)
     assert machine.succeed(grant).splitlines() == held
     assert service_process(capture_unit) == owner
     machine.succeed(f"test -e /proc/{child} && test -e /proc/{wrapper}")
@@ -487,9 +498,9 @@ with subtest("Stream actual Iets and wait for its detached process before releas
         assert sealed["managedIets"] == 1 and sealed["invocation"] == str(invocation), sealed
         if invocation == 1:
             assert sealed["unit"] == unit and sealed["attempt"] == marker["attempt"], sealed
-            assert sealed["source"] == receipt["command"]["source"], sealed
+            assert source_hex(sealed) == source_hex(receipt["command"]) == issued_source
         source = query(reports, f"SELECT hex(source) FROM hydra_eval_attempts WHERE invocation='{invocation}'")
-        assert bytes(sealed["source"]).hex().upper() == machine.succeed(source).strip()
+        assert source_hex(sealed) == machine.succeed(source).strip()
     machine.wait_until_succeeds(f"{holds(registry)} | grep -x 0", timeout=timeout)
     assert machine.succeed(f"cat {state}/producer-launches").splitlines() == [str(child)]
     assert held[0] in machine.succeed(query(registry, grants + " WHERE slot_held=0")).splitlines()
