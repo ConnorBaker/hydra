@@ -1,0 +1,117 @@
+import HydraDeliveryLaws.NamedDelivery.Grpc
+import HydraDeliveryLaws.NamedDelivery.Publication.Subscriber
+import HydraDelivery.NamedDelivery.Command
+import HydraStore.PublicationEvidence
+import HydraExecutionLaws.JobPublication
+import HydraFoundation.EST
+import Init.System.ST
+
+namespace Hydra.Controller.NamedDelivery
+open Store.NamedReceipt Store.PublicationRefinement.Joint Issue
+local notation "World" => ST.Internal.Void IO.RealWorld
+
+/-- Client constructed from the worker sender configuration. -/
+def configured (cfg : Command.Sender) : Call :=
+  Grpc.client ⟨cfg.host, cfg.port.toUInt16, cfg.deadlineMs⟩ cfg.maxBytes
+
+variable {file orderFile state : System.FilePath} {stage : Command.Sender → Publish}
+  {s t : World} {report : Lean.Json}
+
+private theorem loaded (done : Command.runSender file orderFile state true configured stage s =
+    .ok report t) :
+    ∃ a b cfg o x y route u, Command.sender a b x = .ok (cfg, o) y ∧
+      Command.run o state true (configured cfg) (stage cfg) route u = .ok report t := by
+  unfold Command.runSender at done
+  obtain ⟨a, _, _, ha⟩ := EST.bind_ok.mp done
+  obtain ⟨b, _, _, hb⟩ := EST.bind_ok.mp ha
+  obtain ⟨_, _, _, hc⟩ := EST.bind_ok.mp hb
+  split at hc
+  case isFalse => obtain ⟨_, _, err, _⟩ := EST.bind_ok.mp hc; cases err
+  obtain ⟨⟨cfg, o⟩, _, picked, he⟩ := EST.bind_ok.mp hc
+  obtain ⟨route, _, _, hf⟩ := EST.bind_ok.mp he
+  simp only [↓reduceIte] at hf
+  exact ⟨a, b, cfg, o, _, _, route, _, picked, hf⟩
+
+open Store.PublicationEvidence
+
+private theorem singleton {claim : Claim} (result : Confirmed claim)
+    (view : JobPublication.DestinationObservation Artifact String)
+    (coherent : Coherent result.retained.observation.table view.references view.resolve view.accepted)
+    {Fact : Type*} (allowed : Demand Fact (Realization.Interpretation String String Artifact))
+    (facts : Set Fact) (classify : Artifact → Option String) (drv output : String) :
+    (fun _ => claim.root) ∈ JobPublication.directResults allowed classify drv []
+        {output} view facts ↔
+      ∃ i ∈ allowed facts, i.output drv output = some claim.root := by
+  have usable := checkClosure_sound result.retained.observation.checked coherent
+  rw [result.roots] at usable
+  have roots : Set.range (fun _ : ↥({output} : Set String) => claim.root) =
+      {root | root ∈ #[claim.root]} := by
+    ext
+    simp
+  rw [JobPublication.mem_directResults_iff, roots, ← AddressedClosure.usable_iff_exists_closed_subset]
+  rw [and_iff_left usable]
+  simp [Realization.Interpretation.resolveChain_nil]
+
+/-- Supply a protected issuance matching the loaded order. The saved ACK must
+belong to this event. The peer implication requires the paired payload and
+the view must interpret the receiving capture made by that handler. -/
+theorem checked_sender {Fact : Type*}
+    (allowed : Demand Fact (Realization.Interpretation String String Artifact))
+    (facts : Set Fact) (classify : Artifact → Option String)
+    (done : Command.runSender file orderFile state true configured stage s = .ok report t) :
+    ∃ a b cfg o x y route u, Command.sender a b x = .ok (cfg, o) y ∧
+      Command.run o state true (configured cfg) (stage cfg) route u = .ok report t ∧
+      ∀ (q : Publication.Query) (e : Publication.Entry) (reference : String),
+        Publication.Subscriber.Issued q e →
+        Publication.bindEntry q e = some (o, reference) →
+        ∃ prior ref i j nonce k, let req : Request := ⟨o, nonce, .observe ref⟩
+          ReadConfirmation o route state prior i j ∧ o.checkReport prior = .ok ref ∧
+          configured cfg req k = .ok ⟨req, .confirmed report⟩ t ∧
+          o.checkReport report = .ok ref ∧ (prior = e.first → ref = reference) ∧
+          ∀ {registry : Store.Retention.Registry} {transfer : Transfer}
+              {peer : Call} {l m r z : World},
+            Receiver.openCallWith o registry transfer l = .ok peer m →
+            Grpc.decodeRequest cfg.maxBytes (Grpc.encodeRequest req) = some req →
+            Grpc.handle cfg.maxBytes peer (Grpc.encodeRequest req) r =
+              .ok (Grpc.encodeReply ⟨req, .confirmed report⟩, .ok) z →
+            ∃ (claim : Claim) (result : Confirmed claim) (f g h : World),
+              o.check = .ok claim ∧ claim.root.path = e.winner.path ∧
+              registry.directory.toString = e.issued.request.directory ∧
+              registry.destination = claim.destination ∧
+              observe claim registry ref f = .ok result g ∧
+              VerifiedRead registry (Handoff.answer result).tag result.retained h ∧
+              ∀ view : JobPublication.DestinationObservation Artifact String,
+                Coherent result.retained.observation.table view.references view.resolve view.accepted →
+                ((fun _ => claim.root) ∈ JobPublication.directResults allowed classify
+                    q.citation.derivation [] {q.selection.output} view facts ↔
+                  ∃ i ∈ allowed facts, i.output q.citation.derivation q.selection.output =
+                    some claim.root) := by
+  obtain ⟨a, b, cfg, o, x, y, route, u, picked, run⟩ := loaded done
+  refine ⟨a, b, cfg, o, x, y, route, u, picked, run, ?_⟩
+  intro q e reference issued matched
+  obtain ⟨_, _, _, _, _, same, _, _, _, _, assembled, _, first⟩ :=
+    Publication.bindEntry_iff.mp matched
+  obtain ⟨_, _, _, _, _, _, _, _, _, _, winner⟩ := issued
+  obtain ⟨_, _, _, _, request, generation, _⟩ := attributed assembled
+  have key : q.winner.key = ⟨q.citation.request, q.citation.generation⟩ := by
+    rw [same]
+    simp [Publication.handle, request, generation]
+  rw [key] at winner
+  obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _,
+    _, _, _, _, held, prior, ref, i, j, nonce, k, _, _, _, _, _, _, path, read, checked,
+    accepted, _, rest⟩ := Grpc.restart_reads winner assembled run
+  obtain ⟨reply, _, handler⟩ := rest
+  refine ⟨prior, ref, i, j, nonce, k, read, checked, reply, accepted, ?_, ?_⟩
+  · intro saved
+    rw [saved, first] at checked
+    cases checked
+    rfl
+  intro registry transfer peer l m r z opened decoded paired
+  obtain ⟨_, claim, _, _, checked, _, directory, destination, result, f, g, h, observed, _, _, roots, _, verified⟩ :=
+    handler opened decoded paired
+  have eq : claim.root = held.root := by simpa using result.roots.symm.trans roots
+  refine ⟨claim, result, f, g, h, checked, by rw [eq, path], directory, destination,
+    observed, verified, ?_⟩
+  exact fun view coherent => singleton result view coherent allowed facts classify _ _
+
+end Hydra.Controller.NamedDelivery
