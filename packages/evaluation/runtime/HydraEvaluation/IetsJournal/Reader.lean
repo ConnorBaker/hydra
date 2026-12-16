@@ -1,10 +1,10 @@
 module
 
-public import HydraEvaluation.IetsJournal.Terminal
+public import HydraEvaluationApi.Terminal
 public import HydraNix.Iets.Report
-public import HydraEvaluation.Remote
-import all HydraEvaluation.ExecutionEvidence
-import all HydraEvaluation.IetsJournal.Terminal
+public import HydraIngestion.Remote
+import all HydraEvaluationApi.ExecutionEvidence
+import all HydraEvaluationApi.Terminal
 import all HydraStoreApi.Evaluation
 import all HydraIngestion.EvaluationIngestion
 import all HydraIngestion.ReportStream

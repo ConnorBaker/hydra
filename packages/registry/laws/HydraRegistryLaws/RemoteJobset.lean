@@ -1,7 +1,7 @@
 module
 
 public import HydraQueue.ReportMaterialization
-public import HydraEvaluation.Profiles.Binding
+public import HydraEvaluationApi.Profiles.Binding
 public import HydraEvaluation.IetsJournal.Reader
 
 /-! Start an already registered remote evaluation and materialize its reports

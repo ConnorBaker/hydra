@@ -1,7 +1,7 @@
 import HydraEvaluationRpc.Grpc.Endpoint
 import HydraEvaluationRpc.Grpc.StartWire
-import HydraEvaluation.Prelaunch
-import HydraEvaluation.Profiles.Binding
+import HydraEvaluationApi.Prelaunch
+import HydraEvaluationApi.Profiles.Binding
 import HydraEvaluation.JournalAuthority.Wire
 
 /-! Native unary calls to an evaluator. The client and serving callbacks

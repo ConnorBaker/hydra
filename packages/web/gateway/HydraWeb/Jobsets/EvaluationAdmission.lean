@@ -7,7 +7,8 @@ import HydraCompletionSql.Codec
 import HydraAdmissionRpc.RemoteEvaluationWork.Grpc
 import HydraAdmission.RemoteEvaluationWork.Quiescence
 import HydraEvaluation.IetsInventoryProfile
-import HydraEvaluation.JournalAuthority
+import HydraEvaluation.ManagedIets.Descriptor
+import HydraEvaluationApi.JournalAuthority
 import HydraWeb.Jobsets.Durable
 
 /-! One durable pool for direct producers at the configured evaluators. The

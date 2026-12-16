@@ -282,7 +282,7 @@ theorem paired {page : Journal.Page ByteArray ByteArray ByteArray}
   exact ⟨same, done, raw, n, got, valid, shape⟩
 
 open private readOrThrow from HydraEvaluationRpc.Grpc.Client
-open private JournalAuthority.Box.get_wrap JournalAuthority.readerBox from HydraEvaluation.JournalAuthority
+open private JournalAuthority.Box.get_wrap JournalAuthority.readerBox from HydraEvaluationApi.JournalAuthority
 
 private theorem received {page : Journal.Page ByteArray ByteArray ByteArray}
     (got : (readerAtAuthority endpoint id budget).reader.readPage attempt start 1 s =

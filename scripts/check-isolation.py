@@ -168,6 +168,23 @@ def module_path(graph, name):
     return paths[0]
 
 
+def check_core_requirements(base, libraries):
+    # An unused sibling module can bring a provider into the whole Lake package.
+    # Check local require edges as well as the selected modules below.
+    for core in ("hydra-lib-admission", "hydra-lib-queue"):
+        pending, seen = [core], set()
+        while pending:
+            name = pending.pop()
+            if name in seen:
+                continue
+            seen.add(name)
+            directory = libraries[name]
+            if "implementations" in directory.parts or name == "hydra-lib-evaluation":
+                raise SystemExit(f"{core}: unexpected Lake dependency on {name}")
+            config = tomllib.loads((base / directory / "lakefile.toml").read_text())
+            pending.extend(req["name"] for req in config.get("require", []) if "path" in req)
+
+
 def check_component_imports(graph, roots, libraries):
     completion_providers = (
         "hydra-lib-completion-postgres", "hydra-lib-completion-sqlite", "hydra-lib-completion-routing",
@@ -735,7 +752,7 @@ def check_direct(state, graph, root, opts):
     expected = closure(graph, [root])
     forbidden = {
         "HydraWeb.Jobsets.Remote", "HydraWeb.Jobsets.NativeWorker", "HydraWeb.Jobsets.Durable",
-        "HydraWeb.Jobsets.PostgresMode", "HydraWeb.Jobsets.SQLiteMode", "HydraEvaluation.Remote",
+        "HydraWeb.Jobsets.PostgresMode", "HydraWeb.Jobsets.SQLiteMode", "HydraIngestion.Remote",
         "HydraEvaluationApi.Remote", "HydraEvaluationApi.Capture",
         "HydraPlacementRpc.Grpc", "HydraPlacementHighs.Highs", "HydraNixExecution.Agent", "HydraStore.DerivationReplica",
         "HydraStore.PublicationEvidence", "HydraJobsetLaws.Protocol.JobsetGateway", "HydraCompletionApi.Capacity",
@@ -790,6 +807,7 @@ def check(base):
         raise SystemExit(f"Choose a fresh Mathlib import to replace {mathlib}")
     roots = targets["roots"]
     libraries = {name: Path(path) for name, path in targets["libraries"].items()}
+    check_core_requirements(base, libraries)
     check_component_imports(graph, roots, libraries)
     programs = {name for name, path in roots.items() if path.startswith("services/")}
     verifiers = {name for name, path in roots.items() if path.startswith("nixos-tests/")}

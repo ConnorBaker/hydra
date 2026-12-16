@@ -6,7 +6,7 @@ public import HydraQueue.DurableQueue.PinnedRoutes
 public import HydraQueueSQLite.DurableQueue.Pins
 import HydraQueue.NamedEvaluationConsumer.Route
 import HydraQueue.NamedRealizationConsumer.Route
-import HydraEvaluation.JournalAuthority
+import HydraEvaluationApi.JournalAuthority
 import Std.Net.Addr
 
 /-! Admission uses the consumers' configured destinations. Changing a

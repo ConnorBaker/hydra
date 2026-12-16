@@ -1,9 +1,9 @@
 module
 
 public import HydraEvaluationApi.Journal
-public import HydraEvaluation.JournalAuthority
-public import HydraEvaluation.Prelaunch
-import all HydraEvaluation.JournalAuthority
+public import HydraEvaluationApi.JournalAuthority
+public import HydraEvaluationApi.Prelaunch
+import all HydraEvaluationApi.JournalAuthority
 import HydraEvaluationSQLite.JournalAuthority
 
 /-! Store attributed evaluator reports and the terminal marker in a local

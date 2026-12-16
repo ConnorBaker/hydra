@@ -1,7 +1,7 @@
 module
 
-public import HydraEvaluation.JournalAuthority
-import all HydraEvaluation.JournalAuthority
+public import HydraEvaluationApi.JournalAuthority
+import all HydraEvaluationApi.JournalAuthority
 
 /-! Trusted transport adapters only. The caller obtains the echoed identity
 and reply together from a trusted journal endpoint. These functions

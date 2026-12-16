@@ -30,6 +30,10 @@ name = "hydra-lib-nix"
 path = "../../nix/implementations/cli"
 
 [[require]]
+name = "hydra-lib-nix-report-api"
+path = "../../nix/report-api"
+
+[[require]]
 name = "hydra-lib-store"
 path = "../../store/implementations/nix"
 

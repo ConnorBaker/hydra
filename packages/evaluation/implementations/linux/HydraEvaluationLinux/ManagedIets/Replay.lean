@@ -7,7 +7,7 @@ import all HydraEvaluationLinux.ManagedIets
 import all HydraEvaluationApi.Capture
 import all HydraEvaluation.DerivationPublication
 import all HydraEvaluationSQLite.Journal
-import all HydraEvaluation.JournalAuthority
+import all HydraEvaluationApi.JournalAuthority
 import HydraFoundation.EST
 import all Init.System.ST
 import all Init.System.IO

@@ -5,7 +5,7 @@ public import HydraRegistryLaws.ReportMaterialization.Inventory
 import all HydraQueueLaws.ReportMaterialization.Streaming.Pass
 import all HydraRegistryLaws.ReportMaterialization.Interrupted
 import all HydraRegistryLaws.PositiveDiscovery
-import all HydraEvaluation.Remote
+import all HydraIngestion.Remote
 import all HydraExecutionLaws.RealizationRegistration
 import all HydraEvaluationLaws.Protocol.ReportMaterialization
 

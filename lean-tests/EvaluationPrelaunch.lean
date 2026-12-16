@@ -3,7 +3,7 @@ import HydraEvaluation.JournalAuthority.Wire
 import HydraCompletionSQLite.ResourceReserved
 import HydraAdmissionRpc.RemoteEvaluationWork.Grpc
 import HydraAdmission.RemoteEvaluationWork.NamedCapacity
-import HydraEvaluation.Prelaunch
+import HydraEvaluationApi.Prelaunch
 import HydraEvaluationSQLite.Journal
 
 /-! Delay an authorized Start across replacement and evaluator restart. -/

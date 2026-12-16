@@ -3,7 +3,7 @@ module
 public import HydraAdmission.RemoteEvaluationWork.NamedCapacity.Binding
 import all HydraCompletionApi.GrantRecovery
 import all HydraAdmission.RemoteEvaluationWork.Descriptor
-import all HydraEvaluation.JournalAuthority
+import all HydraEvaluationApi.JournalAuthority
 import all Batteries.Data.Except
 
 /-! Evaluation placement can change the journal while preserving registered

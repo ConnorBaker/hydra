@@ -10,6 +10,10 @@ name = "mathlib"
 rev  = "31ce06eaadf4a200c0e1407c5f10953cf606b8f8"
 
 [[require]]
+name = "hydra-lib-evaluation-api"
+path = "../api"
+
+[[require]]
 name = "hydra-lib-store-api"
 path = "../../store/api"
 

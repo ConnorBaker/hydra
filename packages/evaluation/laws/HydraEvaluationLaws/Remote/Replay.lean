@@ -1,7 +1,7 @@
 module
 
 public import HydraEvaluationLaws.Remote.Poll
-import all HydraEvaluation.Remote
+import all HydraIngestion.Remote
 import all HydraEvaluationApi.Journal
 import all HydraEvaluationApi.Remote
 import all Init.System.IO

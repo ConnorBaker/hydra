@@ -1,7 +1,7 @@
 module
 
 public import HydraAdmission.RemoteEvaluationWork.NamedCapacity.Binding
-public import HydraEvaluation.JournalAuthority
+public import HydraEvaluationApi.JournalAuthority
 public import HydraAuthority.Protocol.ReservationGrant
 public import HydraEvaluationLaws.Protocol.AsyncEvaluationStart
 import all HydraAuthority.Protocol.ReservationGrant

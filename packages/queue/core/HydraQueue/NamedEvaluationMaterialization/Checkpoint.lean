@@ -1,9 +1,9 @@
 module
 
 public import HydraAdmission.RemoteEvaluationWork.NamedCapacity.Binding
-public import HydraEvaluation.ExecutionEvidence
+public import HydraEvaluationApi.ExecutionEvidence
 public import HydraNixReportApi.Report
-import HydraEvaluation.IetsInventoryProfile.Binding
+import HydraNixReportApi.Partition
 
 /-! One materialization checkpoint records a consecutive producer range.
 Reading it back can confirm the range without identifying the writer or
@@ -61,7 +61,7 @@ public def Position.valid (p : Position) : Bool :=
 as a producer attempt. Only an original successful comparison is eligible. -/
 public def Grant.work (g : Grant) : Except String Descriptor := do
   let work ← NamedCapacity.interpret g.call.request.descriptor
-  unless (← IetsInventoryProfile.ofBinding work.profileBinding).isNone do throw "expected ordinary Iets reports"
+  unless (← IetsInventoryProfile.boundAuthority work.profileBinding).isNone do throw "expected ordinary Iets reports"
   unless g.call.request.expected.isNone && g.assignment == 0 && work.authority == g.authority do
     throw "expected the original named evaluator grant"
   return work
@@ -77,7 +77,7 @@ public theorem Grant.original {g : Grant} {w : Descriptor} (ok : g.work = .ok w)
   | ok work =>
     rw [parsed] at ok
     simp only [Bind.bind, Except.bind] at ok
-    cases mode : IetsInventoryProfile.ofBinding work.profileBinding with
+    cases mode : IetsInventoryProfile.boundAuthority work.profileBinding with
     | error => rw [mode] at ok; cases ok
     | ok mode' =>
       rw [mode] at ok

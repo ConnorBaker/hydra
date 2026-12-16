@@ -1,7 +1,7 @@
 module
 
 public import HydraAdmission.RemoteEvaluationWork
-import HydraEvaluation.ManagedIets.Descriptor
+import HydraNixReportApi.ExecutionPolicy
 
 namespace Hydra.Controller.RemoteEvaluationWork
 
@@ -14,7 +14,7 @@ A managed producer must join its entire execution for either command outcome.
 Only an explicitly trusted direct producer can settle on success alone. -/
 public def Seal.quiescent (evidence : Seal) (trustDirectSuccess : Bool) : IO Bool := do
   let profile ← IO.ofExcept (Lean.Json.parse evidence.descriptor.profileBinding)
-  let managed ← IO.ofExcept (ManagedIets.enabled (profile.getObjVal? "bindingDescriptor").toOption)
+  let managed ← IO.ofExcept (ExecutionPolicy.requiresJoin (profile.getObjVal? "bindingDescriptor").toOption)
   return match evidence.terminal.outcome with
   | .prelaunchRejected _ => true
   | .completed => if managed then evidence.joined.isSome else trustDirectSuccess

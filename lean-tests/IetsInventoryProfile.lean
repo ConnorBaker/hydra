@@ -1,6 +1,7 @@
 import HydraEvaluation.IetsInventoryProfile
 import HydraCompletionSQLite.Reserved
 import HydraAdmission.RemoteEvaluationWork
+import HydraAdmission.RemoteEvaluationWork.Quiescence
 import HydraEvaluation.Profiles
 import HydraEvaluationSQLite.Journal
 
@@ -52,6 +53,22 @@ def main (args : List String) : IO Unit := do
   let work ← IO.ofExcept (Descriptor.create attempt authority profile.key binding token)
   check (!(Descriptor.create attempt "wrong namespace" profile.key binding token).isOk)
     "the grant relabelled the bound inventory authority"
+  check (!(Descriptor.forRoster attempt profile.key binding token).isOk)
+    "a journal-bound partition became a roster alternative"
+  for (key, value) in #[("chunk", toJson (1 : Nat)), ("count", toJson (0 : Nat)),
+      ("depth", toJson UInt32.size), ("context", toJson #[(256 : Nat)]),
+      ("branchInventory", Json.null), ("managedExecution", toJson "unknown")] do
+    let invalid := { profile with bindingDescriptor := some ((Json.mkObj descriptorFields).setObjVal! key value) }
+    check (!(Descriptor.create attempt authority profile.key (invalid.binding iets) token).isOk &&
+        !(IetsInventoryProfile.ofDescriptor invalid.bindingDescriptor).isOk)
+      s!"admission or the producer ignored a malformed inventory field: {key}"
+  -- A managed marker on an ordinary profile is checked at settlement.
+  let unknown := { profile with bindingDescriptor := some (Json.mkObj [("managedExecution", toJson "unknown")]) }
+  let invalid ← IO.ofExcept (Descriptor.create attempt authority profile.key (unknown.binding iets) token)
+  let invalidCall : GrantCall := ⟨⟨attempt.invocation, 0⟩, 0, ⟨claimant, none, invalid.encode⟩⟩
+  let evidence : Seal := ⟨invalidCall, 0, invalid, ⟨0, .completed⟩, none⟩
+  check (!(← (evidence.quiescent true).toBaseIO).isOk)
+    "an unknown managed marker was treated as trusted direct success"
   let some mode ← IO.ofExcept (IetsInventoryProfile.ofBinding work.profileBinding)
     | throw (IO.userError "the attributed profile lost its collector mode")
   let invocation := mode.invocation attempt work.source

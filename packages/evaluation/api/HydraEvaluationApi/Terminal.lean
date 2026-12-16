@@ -1,6 +1,6 @@
 module
 
-public import HydraEvaluation.ExecutionEvidence
+public import HydraEvaluationApi.ExecutionEvidence
 public import Lean.Data.Json
 
 /-! The existing journal's terminal JSON encoding, independent of report

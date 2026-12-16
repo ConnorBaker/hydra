@@ -2,7 +2,7 @@ module
 
 public import HydraEvaluation.DerivationPublication
 public import HydraEvaluation.Profiles.LaunchBinding
-public import HydraEvaluation.JournalAuthority
+public import HydraEvaluationApi.JournalAuthority
 import HydraFoundation.Hex
 
 /-!

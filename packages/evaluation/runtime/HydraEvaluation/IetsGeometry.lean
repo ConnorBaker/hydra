@@ -1,35 +1,10 @@
 module
 
-/-! The pinned Iets CLI uses unsigned 32-bit parameters. Each named report
-belongs to its boundary prefix or to the whole path above the boundary. -/
+public import HydraNixReportApi.Partition
+
+/-! Command-line options and path ownership for the pinned Iets producer. -/
 
 namespace Hydra.Evaluator.ShardPlanner
-
-/-- Immutable arguments to the pinned Iets attribute-path partition. -/
-public structure Geometry where
-  private mk ::
-  /-- The number of buckets in this partition. -/
-  count : Nat
-  /-- Evidence that the partition has at least one bucket. -/
-  positive : 0 < count
-  /-- Evidence that the bucket count fits the pinned CLI parameter. -/
-  fitsUInt32 : count < UInt32.size
-  /-- The path prefix length used to choose an owner. -/
-  depth : UInt32
-  deriving DecidableEq
-
-/-- Respect a deployment's requested fan-out limit before creating an inventory. -/
-public def geometry (maxShards count : Nat) (depth : UInt32) : Except String Geometry :=
-  if positive : 0 < count then
-    if fits : count < UInt32.size then
-      if count ≤ maxShards then .ok ⟨count, positive, fits, depth⟩
-      else .error "shard count exceeds the configured fan-out limit"
-    else .error "shard count does not fit the Iets CLI"
-  else .error "shard count must be positive"
-
-/-- The finite inventory, including shards that may report no jobs. -/
-public def Geometry.chunks (geometry : Geometry) : Array (Fin geometry.count) :=
-  Array.ofFn id
 
 /-- Compile one shard's partition arguments. Use these with one immutable
 invocation and exclude independent `--constituents` resolution. -/

@@ -21,8 +21,8 @@ name = "hydra-lib-elasticity-scheduler"
 path = "../../../elasticity/implementations/scheduler"
 
 [[require]]
-name = "hydra-lib-evaluation"
-path = "../../../evaluation/runtime"
+name = "hydra-lib-evaluation-api"
+path = "../../../evaluation/api"
 
 [[require]]
 name = "hydra-lib-queue"

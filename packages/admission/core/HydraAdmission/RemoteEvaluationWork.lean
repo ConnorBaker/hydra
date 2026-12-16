@@ -3,8 +3,8 @@ module
 public import HydraRegistry.EvaluationWork
 public import HydraCompletionApi.Reserved
 public import HydraAdmission.RemoteEvaluationWork.Descriptor
-public import HydraEvaluation.Prelaunch
-public import HydraEvaluation.ExecutionEvidence
+public import HydraEvaluationApi.Prelaunch
+public import HydraEvaluationApi.ExecutionEvidence
 
 /-!
 An evaluator placement carries the original attempt and journal binding into

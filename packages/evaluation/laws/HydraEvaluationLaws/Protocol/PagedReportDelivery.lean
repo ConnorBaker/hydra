@@ -2,9 +2,9 @@ module
 
 public import Cslib.Foundations.Semantics.LTS.MapHom
 public import Cslib.Foundations.Semantics.LTS.Simulation
-public import HydraEvaluation.Remote
+public import HydraIngestion.Remote
 public import HydraEvaluationLaws.Protocol.EvaluationPages
-import all HydraEvaluation.Remote
+import all HydraIngestion.Remote
 import all HydraIngestion.ReportDelivery
 
 /-!

@@ -5,7 +5,7 @@ public import HydraEvaluationLaws.Remote.Poll
 public import HydraEvaluation.IetsJournal.Reader
 import all Init.System.IO
 import all HydraEvaluation.IetsJournal.Reader
-import all HydraEvaluation.Remote
+import all HydraIngestion.Remote
 import all HydraEvaluationApi.Remote
 import all HydraEvaluationLaws.Protocol.EvaluationPages
 import HydraFoundation.EST

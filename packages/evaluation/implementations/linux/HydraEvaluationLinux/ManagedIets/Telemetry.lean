@@ -1,6 +1,6 @@
 module
 
-public import HydraEvaluation.JournalAuthority
+public import HydraEvaluationApi.JournalAuthority
 public import HydraEvaluation.PhaseTelemetry
 import HydraMetering.PhaseRecording
 public import HydraMeteringLinux.SystemdTelemetry

@@ -13,7 +13,7 @@ import HydraQueueSQLite.DurableQueue.HeldRound
 import HydraAdmission.RemoteEvaluationWork.Quiescence
 import HydraQueueSQLite.DurableQueue.Identity
 import HydraRegistrySQLite.JobsetRunRegistry
-import HydraEvaluation.JournalAuthority
+import HydraEvaluationApi.JournalAuthority
 import HydraEvaluationSQLite.Journal
 import Lean.Data.Json
 

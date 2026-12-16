@@ -4,7 +4,7 @@ public import HydraEvaluationShardSQLite.Registry
 public import HydraEvaluationShards.ShardAuthority.JournalBinding
 public import HydraEvaluationShardSQLite.ReplayCheckpoint
 public import HydraStoreApi.Evaluation
-public import HydraEvaluation.Remote
+public import HydraIngestion.Remote
 import HydraSqlSQLite.Client
 
 /-!

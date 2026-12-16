@@ -1,7 +1,7 @@
 module
 
 public import HydraAuthority.Prelaunch
-public import HydraEvaluation.Prelaunch
+public import HydraEvaluationApi.Prelaunch
 public import HydraSessions.AuthorityCall
 import all HydraSessions.AuthorityCall
 import all Init.System.IO

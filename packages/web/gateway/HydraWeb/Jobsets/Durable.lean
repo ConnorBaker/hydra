@@ -4,7 +4,7 @@ public import HydraWebLocal.Jobsets.Definition
 public import HydraWeb.Jobsets.Scope
 public import HydraWeb.Jobsets.ShardConfig
 public import HydraRegistryApi.JobsetRunRegistry
-public import HydraEvaluation.Profiles.Binding
+public import HydraEvaluationApi.Profiles.Binding
 
 /-! Registration of an exact jobset trigger and observation of its evaluator
 journal. A registration identifies an obligation that a scheduler can recover.
