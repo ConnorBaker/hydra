@@ -7,6 +7,7 @@ import HydraCompletionApi.ManagedRetention
 import HydraCompletionApi.Reserved
 import HydraCompletionApi.ReservedEvidence
 import HydraCompletionApi.Store
+import HydraCompletionPostgresLaws.RoutedDispatch
 import HydraRegistryLaws.DecisionRecovery
 import HydraRegistryLaws.DecisionRecovery.Guarded
 import HydraAdmission.GrantProposalJournal
@@ -967,6 +968,20 @@ Reduce each engine’s transaction order to the sequential step. Only the termin
 The two opens for each provider in `lean-tests/RecoverableResolution.lean` connect the {bpref "basic-sql-callbacks"}[installed queries] to the retry law given faithful transaction answers. The fixture reopens SQLite and restarts the same PostgreSQL writer. A third generation shows why the ordering premise matters. After an unsent proposal a peer commits the identical decision. The cold observations then match the hidden commit even though a different call won.
 :::
 
+:::theorem "routed-dispatch-retry" (parent := "backend-correctness") (uses := "postgres-dispatch-after-close, guarded-resolution-retry, authority-handoff-history") (lean := "Hydra.Agent.RecoveryPostgres.resolutionTransaction, Hydra.Agent.RecoveryPostgres.dispatch_retry_after_close, Hydra.Agent.RecoveryPostgres.crossed_dispatch_retry")
+A guarded resolution of a pending generation enters the protected prefix before the writer closes. The first reply may be lost. Two clients open the same routed PostgreSQL launch pool. One asks for dispatch and the other retries resolution. Their transactions may be admitted in either order, with further commands or handoffs between them.
+
+Each route must serve its own admitted cut of that history. Assume the dispatch query reports absence for a nonpending row and the resolution query reports the comparison of the locked row and winning grant. Both installed callbacks then agree with the protected decision. Dispatch returns nothing. An exact retry reports prior commitment, a changed decision conflicts and a different claimant or assignment is stale. The winning grant still replays in the recovered history. No slot release follows from these replies.
+
+A dispatch taken before the commit can still show the winner while a later retry reports prior commitment. The protected prefix must cover the write at both cuts. Delivery order alone cannot establish this.
+:::
+
+:::proof "routed-dispatch-retry"
+Order the two admitted snapshots by prefix. Both extend the deciding command. Apply the guarded retry law to each extension, then reduce the installed callbacks to the selected transactions and decoders.
+
+In `lean-tests/PostgresGate.lean` the old writer commits after the base backup and the fixture discards its reply. After promotion, one client starts a retry task and another asks for dispatch. The fixture checks both answers, changed proposals, grant replay at full capacity and the retained hold. The live old writer must reject both calls even when its local rows would give the same answers.
+:::
+
 :::theorem "scoped-completion-substitution" (parent := "backend-correctness") (uses := "finite-backend-substitution, recoverable-completion-store") (lean := "Hydra.BackendSubstitution.querySnapshot_observations_eq_iff, Hydra.Completion.ScopedObservations.lookup_agrees_of_record, Hydra.Completion.ScopedObservations.replace")
 At one authoritative cut, scope each entry or first-receipt query by generation. Two snapshots have identical finite query languages exactly when their available queries and answers agree. Scoped equality preserves every connected read client’s finite traces. A first receipt fixes exact replay and classification of changed claimants or parameters. An absent record differs from an unavailable query.
 
@@ -1007,6 +1022,6 @@ A finite history may interleave grants on those generations with releases of ind
 This result does not compare dispatch indexes or queries on other generations. The caller must establish that each release is safe. Deployed adapters must still justify their histories.
 :::
 
-:::theorem "backend-substitution" (parent := "backend-correctness") (uses := "backend-refinement, backend-response, two-port-substitution, backend-contract, observation-key-soundness, completion-context-substitution, routed-completion-substitution, basic-restart-substitution, scoped-completion-substitution, release-then-grant, scoped-grant-histories, publication-read-substitution, destination-substitution") (tags := "open-obligation")
-*Open obligation.* Establish trace refinement for deployed adapters and their asynchronous composition under covered faults. Basic completion omits grants, guards and evidence receipts. A {bpref "destination-substitution"}[comparison of output replies] leaves later access open. Fixed snapshots exclude subsequent writes. Justify each operation’s histories and fault coverage. Prove promised progress on admissible maximal executions under the same environmental assumptions.
+:::theorem "backend-substitution" (parent := "backend-correctness") (uses := "backend-refinement, backend-response, two-port-substitution, backend-contract, observation-key-soundness, completion-context-substitution, routed-completion-substitution, basic-restart-substitution, routed-dispatch-retry, scoped-completion-substitution, release-then-grant, scoped-grant-histories, publication-read-substitution, destination-substitution") (tags := "open-obligation")
+*Open obligation.* Establish trace refinement for deployed adapters and their asynchronous composition under covered faults. The {bpref "routed-dispatch-retry"}[two routed calls] assume admitted snapshots and faithful SQL fields. Establish these premises across actual writer changes and cover errors, outstanding calls and evidence receipts. A {bpref "destination-substitution"}[comparison of output replies] leaves later access open. Fixed snapshots exclude subsequent writes. Justify each operation’s histories and fault coverage. Prove promised progress on admissible maximal executions under the same environmental assumptions.
 :::
