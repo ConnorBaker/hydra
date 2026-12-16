@@ -120,8 +120,8 @@ let
       '';
 in
 pkgs.stdenv.mkDerivation (finalAttrs: {
+  nativeBuildInputs = compiler.nativeBuildInputs ++ [ pkgs.jq ];
   inherit (compiler)
-    nativeBuildInputs
     buildInputs
     LEAN_CC
     strictDeps

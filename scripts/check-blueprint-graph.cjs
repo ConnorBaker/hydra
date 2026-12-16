@@ -1,4 +1,5 @@
 // Run after vbp check, which validates graph serialization and preview keys.
+const { execFileSync } = require("node:child_process");
 const fs = require("node:fs");
 const path = require("node:path");
 
@@ -22,7 +23,21 @@ if (fields.length !== 2 || !/^d3\s*:\s*(["'])graph-libs\/d3\.min\.js\1$/.test(fi
 }
 
 const site = new URL("https://manual.invalid/site/");
-const manifest = JSON.parse(fs.readFileSync(path.join(directory, "-verso-data/blueprint-manifest.json")));
+// Code previews can push the full manifest beyond V8's single-string limit.
+// Project the checked fields before decoding them in Node. VBP checks the full manifest.
+const projection = `{
+  nodes: [.nodes[] | {label, primaryKey, assessment: (.assessment | {requiredComplete, proofRoleComplete})}],
+  previews: [.previews[] | {key, label, href, tags, authoredLabel, kind, codeData: {
+    externalDecls: [.codeData.externalDecls[]? | {kind, present, canonical}],
+    externalChecks: (.codeData.externalChecks // [])
+  }}],
+  graphs: [.graphs[] | {
+    nodes: [.nodes[] | {label, href, previewKey, warnings: (.warnings | {unknownRef})}],
+    edges: [.edges[] | {source, target}]
+  }]
+}`;
+const manifest = JSON.parse(execFileSync("jq", ["-c", projection,
+  path.join(directory, "-verso-data/blueprint-manifest.json")], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 }));
 const previews = new Map(manifest.previews.map(p => [p.key, p]));
 const primary = new Map(manifest.nodes.map(n => [n.label, n.primaryKey]));
 const pages = new Map();
