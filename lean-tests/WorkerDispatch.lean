@@ -88,10 +88,11 @@ private def withClient (port : UInt16) (exercise : Client → IO α) : IO α :=
   withChannel port fun channel => exercise (.onChannel channel)
 
 private def cutAfter (client : Client) (operation : Command)
-    (delivered : Reply → Bool) : Client where
+    (delivered : Reply → Bool) (onDrop : BaseIO Unit := pure ()) : Client where
   send handle command := do
     let result ← client.send handle command
     if command == operation && result.toOption.any delivered then
+      onDrop
       return .error (.unobserved (IO.userError "fixture discarded the exact native reply"))
     return result
 
@@ -467,17 +468,36 @@ private def replayCompletion (sqlite database : System.FilePath) : IO Unit := do
   withServer installed fun port => do
     withChannel port fun channel => do
       let client := Client.viaGrpc channel.call scope
+      let dropped ← IO.mkRef false
       let .error (.command .start (.unobserved _)) ←
-          (cutAfter client .start (· == .start .started)).advance grant (fun _ => pure false)
+          (cutAfter client .start (· == .start .started) (dropped.set true)).advance grant (fun _ => pure false)
         | throw (IO.userError "lost Start reply was not exposed")
+      require (← dropped.get) "missing checked Start emission"
     let replacement ← ReservedSQLite.openEvidenceStore sqlite database "replay" 1
     let .granted retry ← recover replacement job | throw (IO.userError "lost the winning receipt")
     require (retry.handle == h) "replacement selected another dispatch"
     let .refused _ ← recover replacement { job with request.descriptor := "other" }
       | throw (IO.userError "changed work recovered the original grant")
     withChannel port fun channel => do
-      let client := Client.viaGrpc channel.call scope
+      let probes ← IO.mkRef (#[] : Array ByteArray)
+      let client := Client.viaGrpc (fun service method body => do
+        probes.modify (·.push body)
+        channel.call service method body) scope
+      -- Lose one active observation after the listener has answered it.
+      let dropped ← IO.mkRef false
+      let cut := cutAfter client .observe (fun
+        | .observation (some ⟨.active, _⟩) => true
+        | _ => false) (dropped.set true)
+      let .error (.command .observe (.unobserved _)) ← cut.advance retry (fun _ => pure false)
+        | throw (IO.userError "lost intermediate observation was not exposed")
+      require (← dropped.get) "missing checked Observe emission"
       waitingReport client retry
+      let attempts ← probes.get
+      require (attempts.size >= 4 && attempts.size % 2 == 0) "missing repeated probes"
+      for i in [:attempts.size] do
+        let cmd : Hydra.Agent.Control.Command := if i % 2 == 0 then .bind else .observe
+        require (attempts[i]! == Hydra.Agent.Grpc.encodeRequest ⟨h, cmd⟩ scope)
+          "unexpected invocation between launch and replacement replay"
       -- Seed a terminal success at this cut, independently of the process cache.
       let .committed ← store.resolve h.key h.dispatch.claimant h.dispatch.assignment (.succeeded receipt.encode)
         | throw (IO.userError "missing first commit")
