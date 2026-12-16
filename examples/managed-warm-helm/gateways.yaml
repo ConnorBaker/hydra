@@ -1,0 +1,7 @@
+managedWarmGateway:
+  hostnames: [kube2, kube5]
+  image: hydra-scheduled-gateway:operator
+  executable: /bin/hydra-web-gateway
+  curl: /bin/curl
+  socat: /bin/socat
+  secret: scheduled-gateway

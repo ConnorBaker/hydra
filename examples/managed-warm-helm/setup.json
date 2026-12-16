@@ -1,0 +1,24 @@
+{
+  "source": {"service": "source", "serviceFile": "/run/hydra/operator.conf"},
+  "ledger": {"service": "ledger", "serviceFile": "/run/hydra/operator.conf"},
+  "managed": {"service": "managed", "serviceFile": "/run/hydra/operator.conf"},
+  "project": "demo",
+  "jobset": "scheduled",
+  "host": "192.0.2.10",
+  "port": 20060,
+  "evaluationPlacement": {
+    "worker": "eval", "operation": "3", "claimant": "4", "demand": [{"name": "cpu", "units": 1}]
+  },
+  "rule": {
+    "authority": "REPLACE_WITH_PROVISIONED_AUTHORITY",
+    "profile": "consumer",
+    "name": ["ci", "job"],
+    "output": "out",
+    "originStore": "local",
+    "storeDir": "/nix/store",
+    "placements": [{
+      "id": "early", "worker": "builder", "operation": "81", "claimant": "19",
+      "profile": "ci", "targetStore": "local", "demand": [{"name": "cpu", "units": 1}]
+    }]
+  }
+}

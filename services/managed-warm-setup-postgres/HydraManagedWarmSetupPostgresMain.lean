@@ -1,0 +1,148 @@
+import HydraDirectoryPostgres.ExecutorDirectory
+import HydraQueuePostgres.NamedRealizationConsumer.ManagedWarm
+import HydraSqlPostgres.Service
+import HydraQueuePostgres.RegistrationAdmission.Identity
+import HydraQueuePostgres.NamedEvaluationConsumer
+import HydraQueuePostgres.NamedEvaluationMaterialization.ManagedWarm
+import HydraElasticityPostgres.Managed.Intake
+import HydraAdmissionRpc.RemoteEvaluationWork.Grpc
+import HydraQueuePostgres.HeldRound.Cursor
+import HydraCompletionPostgres.ResourceReserved
+import HydraQueue.DurableQueue.RequestRange
+import HydraRegistryPostgres.JobsetRunRegistry
+import HydraRegistryPostgres.RealizationRegistration
+import HydraAdmission.EvaluationEnrollment
+
+import HydraTransport.Grpc
+import HydraJobsetApi.Service.Types
+import HydraQueueNix.NamedPlacement.Offer
+import HydraQueuePostgres.NamedEvaluationMaterialization.ScheduledObservation
+
+/-! One installation under exclusive custody of three fresh databases on
+the same protected writer. Each database transaction commits separately.
+An interruption requires inspection of all three before operator recovery. -/
+
+open Lean (Json toJson)
+open Hydra.Controller Hydra.Controller.DurableQueue Hydra.Completion
+open PostgresAdmission.Identity RemoteEvaluationWork
+open Hydra.Sql.Postgres (ServiceTarget)
+
+private abbrev Tx := Hydra.Sql.Postgres.Transaction
+
+private structure Setup where
+  source : ServiceTarget
+  ledger : ServiceTarget
+  managed : ServiceTarget
+  project : String
+  jobset : String
+  host : String
+  port : Nat
+  evaluationPlacement : EvaluationEnrollment.Placement
+  rule : NamedEvaluationMaterialization.Rule
+  deriving Lean.FromJson
+
+private def limits : Array ResourceReservation.Limit := #[⟨"cpu", 1⟩]
+
+private def validate (c : Setup) : IO NamedPlacement := do
+  let #[offer] := c.rule.placements | throw (IO.userError "expected one managed placement")
+  let one : Array ResourceReservation.Charge := #[⟨"cpu", 1⟩]
+  let component := fun (name : String) =>
+    !name.trimAscii.isEmpty && name != "." && name != ".." && !name.contains '/'
+  unless component c.project && component c.jobset &&
+      Hydra.Jobset.validJob c.rule.name && Hydra.Jobset.validOutput c.rule.output &&
+      c.rule.originStore == "local" && offer.targetStore == "local" && c.rule.storeDir == "/nix/store" &&
+      Hydra.Evaluator.Profiles.validKey c.rule.profile &&
+      (Hydra.Transport.Grpc.ipv4Address? c.host).isSome && 0 < c.port && c.port < UInt16.size &&
+      c.evaluationPlacement.demand == one && offer.demand == one do
+    throw (IO.userError "expected one named job, evaluator route, local Nix stores and one CPU per role")
+  IO.ofExcept (EvaluationEnrollment.Schedule.validate (.single c.evaluationPlacement))
+  IO.ofExcept (NamedPlacement.validate limits c.rule.storeDir c.rule.originStore c.rule.output c.rule.placements)
+  return offer
+
+-- Inspect the actual targets, including aliases in different service files.
+private def inspect (tx : Tx) : IO (String × Bool) := do
+  let result ← tx "SELECT json_build_array(current_database(),
+    EXISTS (SELECT FROM pg_namespace WHERE starts_with(nspname,'hydra_')))
+    WHERE NOT pg_is_in_recovery() AND current_setting('default_transaction_read_only') = 'off'" true
+  IO.ofExcept ((Json.parse result).bind Lean.fromJson?)
+
+private def report (role : String) (tx : Tx) : IO Unit := do
+  try
+    let (name, present) ← inspect tx
+    let status := if present then "Hydra schemas present" else "no Hydra schemas observed"
+    IO.eprintln s!"{role} {toJson name}: {status}"
+  catch _ =>
+    IO.eprintln s!"{role}: unknown database state"
+
+private def history (c : Config) : Json :=
+  Json.mkObj [("evaluationOrigin", toJson c.origin.evaluation),
+    ("realizationOrigin", toJson c.origin.realization), ("ledgerHistory", toJson c.pin.identity),
+    ("pool", toJson c.pool), ("resourceLimits", toJson c.limits)]
+
+private def installHistory (source writer : Tx) (c : Config)
+    (mode : ResourceReservedPostgres.Mode) : IO Unit := do
+  discard <| PostgresJobsetRunRegistry.openWith source
+  discard <| PostgresRealizationRegistration.openWith source firstRealization lastRealization
+  provisionSource source c
+  provisionLedger source writer c mode
+  provisionCaller source writer c mode
+  provisionEnrollment source writer c mode
+
+private def install (c : Setup) (source ledger managed : Tx) : IO Json := do
+  let offer ← validate c
+  let id ← IO.ofExcept (Hydra.Evaluator.JournalAuthority.parse c.rule.authority)
+  let endpoint := Protected.grpc id c.evaluationPlacement.claimant ⟨c.host, c.port.toUInt16, 10000⟩
+  let routes := #[Endpoint.bound endpoint]
+  let databases ← [source, ledger, managed].mapM inspect
+  unless (databases.map Prod.fst).eraseDups.length == 3 && databases.all (!·.2) do
+    throw (IO.userError "expected three distinct fresh databases without Hydra schemas")
+  let evaluator ← ResourceReservedPostgres.openWith ledger "evaluation" limits
+  let some pin := evaluator.authority.lineage | throw (IO.userError "missing evaluator pin")
+  let scope := (toJson (c.project, c.jobset)).compress
+  let e : Config := ⟨pin, ← freshOrigin, "evaluation", limits, #[scope]⟩
+  installHistory source ledger e .ordinary
+  let who := offer.claimant
+  let fleet ← WarmPool.Postgres.Managed.Intake.provision managed
+    ⟨"", Hydra.Sql.encodeBlob (← IO.getRandomBytes 32), "warm", limits,
+      Hydra.Sql.encodeBlob (← IO.getRandomBytes 32), #[who]⟩
+  let pool ← WarmPool.Postgres.Managed.reopen managed fleet who
+  let some destination := pool.store.lineage | throw (IO.userError "missing destination pin")
+  let d : Config := ⟨destination, ← freshOrigin, "warm", limits, #[]⟩
+  installHistory managed managed d .managedWarm
+  let link : NamedEvaluationMaterialization.Postgres.ManagedWarm.Link :=
+    ⟨⟨source, ledger, e⟩, ⟨managed, managed, d⟩, fleet.route who, c.rule⟩
+  NamedEvaluationMaterialization.Postgres.ManagedWarm.install link
+  NamedEvaluationConsumer.Postgres.provision source ledger e routes
+  let role := NamedRealizationConsumer.Postgres.ManagedWarm.role who
+  HeldRound.Postgres.Cursor.provision managed d.pin fleet.pool limits #[role] .managedWarm
+  let directoryId : ExecutorDirectory.Identity := ⟨"hydra_resource_reserved", fleet.wireHistory, fleet.scope⟩
+  ExecutorDirectory.Postgres.provision managed directoryId
+  NamedEvaluationMaterialization.Postgres.ScheduledObservation.verifyTransfer link
+  discard <| HeldRound.Postgres.Cursor.openSource ledger
+    ⟨NamedEvaluationConsumer.Postgres.role routes, e.pin, e.pool, limits, .ordinary⟩ 1
+  discard <| HeldRound.Postgres.Cursor.openSource managed ⟨role, d.pin, d.pool, limits, .managedWarm⟩ 1
+  let directory ← ExecutorDirectory.Postgres.openWith managed directoryId
+  let view ← directory.read
+  let owner ← WarmPool.Postgres.Managed.Intake.acquire managed fleet
+  let demand ← owner.ledger.observe who
+  unless view.revision (.realization who) == 0 && (view.lookup (.realization who)).isNone &&
+      !demand.charged && !demand.openForLaunch && (← owner.read who) == ⟨0, none⟩ do
+    throw (IO.userError "expected a closed, suspended and unregistered worker")
+  return Json.mkObj [("evaluator", history e), ("destination", history d),
+    ("wireHistory", toJson fleet.wireHistory), ("scope", toJson fleet.scope),
+    ("evaluationPlacement", toJson c.evaluationPlacement), ("rule", toJson c.rule)]
+
+def main (args : List String) : IO Unit := do
+  let [psql, path] := args | throw (IO.userError "usage: hydra-managed-warm-setup-postgres CONFIG")
+  let raw ← IO.ofExcept (Json.parse (← IO.FS.readFile path))
+  let c : Setup ← IO.ofExcept (Lean.fromJson? raw)
+  let tx := fun (target : ServiceTarget) => (target.connection psql).transaction
+  let pins ← try
+    install c (tx c.source) (tx c.ledger) (tx c.managed)
+  catch error =>
+    report "source" (tx c.source)
+    report "ledger" (tx c.ledger)
+    report "managed" (tx c.managed)
+    throw (IO.userError s!"Installation unconfirmed. Inspect all three databases before recovery. {error}")
+  IO.println (Json.mkObj [("project", toJson c.project), ("jobset", toJson c.jobset),
+    ("host", toJson c.host), ("port", toJson c.port), ("managedWarmQueue", pins)]).compress

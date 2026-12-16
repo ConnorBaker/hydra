@@ -556,6 +556,10 @@ name = "hydra-evaluation-reconciler-postgres"
 path = "services/evaluation-reconciler-postgres"
 
 [[require]]
+name = "hydra-managed-warm-setup-postgres"
+path = "services/managed-warm-setup-postgres"
+
+[[require]]
 name = "hydra-managed-warm-issuer-postgres"
 path = "services/managed-warm-issuer-postgres"
 

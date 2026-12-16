@@ -1,0 +1,58 @@
+defaultTargets = [ "hydra-managed-warm-setup-postgres" ]
+name           = "hydra-managed-warm-setup-postgres"
+
+[leanOptions]
+warningAsError = true
+
+[[require]]
+name = "hydra-lib-admission"
+path = "../../packages/admission/core"
+
+[[require]]
+name = "hydra-lib-admission-rpc"
+path = "../../packages/admission/implementations/grpc"
+
+[[require]]
+name = "hydra-lib-completion-postgres"
+path = "../../packages/completion/implementations/postgres"
+
+[[require]]
+name = "hydra-lib-directory-postgres"
+path = "../../packages/directory/implementations/postgres"
+
+[[require]]
+name = "hydra-lib-elasticity-postgres"
+path = "../../packages/elasticity/implementations/postgres"
+
+[[require]]
+name = "hydra-lib-jobset-api"
+path = "../../packages/jobset/api"
+
+[[require]]
+name = "hydra-lib-queue"
+path = "../../packages/queue/core"
+
+[[require]]
+name = "hydra-lib-queue-nix"
+path = "../../packages/queue/implementations/nix"
+
+[[require]]
+name = "hydra-lib-queue-postgres"
+path = "../../packages/queue/implementations/postgres"
+
+[[require]]
+name = "hydra-lib-registry-postgres"
+path = "../../packages/registry/implementations/storage/postgres"
+
+[[require]]
+name = "hydra-lib-sql-postgres"
+path = "../../packages/sql/implementations/postgres"
+
+[[require]]
+name = "hydra-lib-transport"
+path = "../../packages/protocol/implementations/grpc"
+
+[[lean_exe]]
+moreLinkArgs = [ "-lssl", "-lcrypto", "-lleanshared", "-lLake_shared" ]
+name         = "hydra-managed-warm-setup-postgres"
+root         = "HydraManagedWarmSetupPostgresMain"

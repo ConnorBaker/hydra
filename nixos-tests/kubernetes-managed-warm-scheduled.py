@@ -95,7 +95,10 @@ with subtest("Install the host worker Service and pin three empty PostgreSQL dat
     evaluation_host.succeed("systemctl start scheduled-evaluator")
     kube1.succeed("systemctl start " + tools["prepareUnit"])
     kube2.wait_for_open_port(20060, addr=evaluation_ip, timeout=timeout)
-    pins = json.loads(bootstrap("install" if lifecycle is None else "install-controlled", authority, evaluation_ip))
+    if lifecycle is None:
+        pins = json.loads(bootstrap("install", authority, evaluation_ip))
+    else:
+        pins = lifecycle.provision()
     evaluator, destination = pins["evaluator"], pins["destination"]
     assert evaluator["ledgerHistory"] != destination["ledgerHistory"]
     assert pins["rule"]["authority"] == authority
@@ -120,6 +123,8 @@ with subtest("Check the host supervisor through the Service before admitting its
     address = {"host": route, "port": 20070, "claimant": "19", "timeoutMs": 10000}
     if transfer is not None:
         transfer.configure_worker(worker, address)
+    if lifecycle is not None:
+        worker = lifecycle.role("worker", worker)
     write(kube1, tools["directory"] + "/worker.json", worker)
     probe = settings + "/probe.json"
     write(kube2, probe, address | {"history": fleet["wireHistory"], "scope": fleet["scope"]})
@@ -135,7 +140,8 @@ with subtest("Check the host supervisor through the Service before admitting its
         bootstrap("admit", fleet["history"], fleet["wireHistory"], fleet["scope"], actor, route)
     else:
         config_fields["controlledIntake"] = True
-        actor = lifecycle.install(config_fields)
+        config_fields = lifecycle.role("scheduler", config_fields)
+        actor = lifecycle.install()
     assert owner() == actor
     write(kube2, schedule, config_fields)
 
@@ -178,7 +184,10 @@ with subtest("Install the gateway independently of the evaluator and realization
               "managedWarmQueue": history(True)}
     if replicas is not None:
         remote["namedPublication"] = replicas.archive_route()
-    write(kube2, settings + "/gateway.json", {"jobsets": [job], "remote": remote})
+    web_config = {"jobsets": [job], "remote": remote}
+    if lifecycle is not None:
+        web_config = lifecycle.role("gateway", web_config)
+    write(kube2, settings + "/gateway.json", web_config)
     write(kube2, settings + "/web.conf", pg_profile("source", "source_ro", "ledger_ro", "managed_ro"))
     kubectl("create", "secret", "generic", tools["web"]["secret"], "--from-file=" + settings + "/gateway.json",
             "--from-file=pg_service.conf=" + settings + "/web.conf")
@@ -192,6 +201,8 @@ with subtest("Install the gateway independently of the evaluator and realization
     url = f"http://{web_ip}:8080/api/v1/jobsets/demo/scheduled"
     reconcile_file = settings + "/reconcile.json"
     config = evaluator_route | {"project": "demo", "jobset": "scheduled", "managedWarmQueue": history(False)}
+    if lifecycle is not None:
+        config = lifecycle.role("reconciler", config)
     write(kube2, reconcile_file, config)
     # This single-request supervisor and the submitter share the saved intent.
     # No scan, latest-run lookup or inferred token drives reconciliation.

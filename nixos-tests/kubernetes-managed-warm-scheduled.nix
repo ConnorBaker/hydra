@@ -151,6 +151,7 @@ let
     }
   '';
   lean = lib.getExe (leanRuntime.interpreterFor [ "nixos-tests/KubernetesManagedWarm.lean" ]);
+  setup = pkgs.callPackage leanRuntime.programs.hydra-managed-warm-setup-postgres.wrap { };
   scheduler = pkgs.callPackage leanRuntime.programs.hydra-scheduler-postgres.wrap { };
   reconciler = pkgs.callPackage leanRuntime.programs.hydra-evaluation-reconciler-postgres.wrap { };
   issuer = pkgs.callPackage leanRuntime.programs.hydra-managed-warm-issuer-postgres.wrap { };
@@ -335,7 +336,7 @@ in
         worker = lib.getExe detachedWorker;
         scheduler = lib.getExe scheduler;
         reconciler = lib.getExe reconciler;
-        install = [
+        install = lib.optionals (!gateways) [
           lean
           "-DwarningAsError=true"
           "--run"
@@ -372,6 +373,10 @@ in
       // lib.optionalAttrs gateways {
         inherit (host.settings) systemctl locateFIFO;
         hostProbe = probe;
+        setup = lib.getExe setup;
+        setupTemplate = builtins.fromJSON (builtins.readFile ../examples/managed-warm-helm/setup.json);
+        renderer = ../examples/managed-warm-helm/render.jq;
+        jq = lib.getExe pkgs.jq;
       }
       // lib.optionalAttrs replicated {
         inherit (db) operatorManifest resources;

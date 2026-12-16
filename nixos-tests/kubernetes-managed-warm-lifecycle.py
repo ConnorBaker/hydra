@@ -2,6 +2,37 @@
 class ManagedHost:
     """One production reconciler turn per observation under exclusive operator custody."""
 
+    def provision(self):
+        staging = transfer
+        assert isinstance(staging, AdvertisedTransfer)
+        plan = tools["setupTemplate"]
+        plan["host"] = evaluation_ip
+        plan["rule"]["authority"] = authority
+        for name in dbs:
+            plan[name] = service(name)
+        setup_file = settings + "/setup.json"
+        pins_file = state + "/installed.json"
+        site_file = settings + "/site.json"
+        write(kube2, setup_file, plan)
+        command = shlex.join([tools["setup"], setup_file])
+        installed = json.loads(kube2.succeed(command, timeout=timeout))
+        write(kube2, pins_file, installed)
+        assert "expected three distinct fresh" in kube2.fail(command + " 2>&1", timeout=timeout)
+        self.nonce = secrets.token_hex(32)
+        site = {"source": source, "cache": staging.cache, "builderService": route, "system": tools["system"],
+                "execution": tools["directory"] + "/execution", "unit": unit, "journal": state + "/journal",
+                "installation": self.nonce, "systemctl": tools["systemctl"], "ss": tools["hostProbe"],
+                "psql": tools["psql"], "iets": tools["iets"], "namedPublication": replicas.archive_route(),
+                "profiles": dict.fromkeys(["gateway", "scheduler", "worker", "reconciler", "host"], tools["profile"])}
+        write(kube2, site_file, site)
+        render = [tools["jq"], "-esf", tools["renderer"], setup_file, pins_file, site_file]
+        self.roles = json.loads(kube2.succeed(shlex.join(render)))
+        return installed["managedWarmQueue"]
+
+    def role(self, key, expected):
+        assert self.roles[key] == expected, key
+        return self.roles[key]
+
     def command(self, *args):
         return kube1.succeed(shlex.join([tools["scheduler"], *args]), timeout=timeout).strip()
 
@@ -45,15 +76,17 @@ class ManagedHost:
         self.check(live, revision, live, False)
         return live
 
-    def install(self, fields):
+    def install(self):
         obj = get("service/" + endpoint["name"])
         self.service = obj["metadata"]["uid"], route
         self.config = settings + "/host.json"
         path = state + "/journal"
         self.desired = path + ".desired"
-        actuator = {"unit": unit, "systemctl": tools["systemctl"], "installation": secrets.token_hex(32),
+        actuator = {"unit": unit, "systemctl": tools["systemctl"], "installation": self.nonce,
                     "claimant": "19", "journal": path}
-        write(kube1, self.config, fields | {"actuator": actuator, "ss": tools["hostProbe"]})
+        expected = fleet | {"route": address, "profile": "ci", "realizationBatch": 2,
+                            "actuator": actuator, "ss": tools["hostProbe"]}
+        write(kube1, self.config, self.role("host", expected))
         kube1.succeed(f"umask 077 && touch {path}.lock")
         self.command("install-managed-host", self.config)
         return self.start(1)

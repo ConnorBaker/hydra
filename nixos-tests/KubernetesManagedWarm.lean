@@ -4,7 +4,7 @@ import HydraSqlPostgres.Service
 import HydraQueuePostgres.RegistrationAdmission.Identity
 import HydraQueuePostgres.NamedEvaluationConsumer
 import HydraQueuePostgres.NamedEvaluationMaterialization.ManagedWarm
-import HydraElasticityPostgres.Managed.Intake
+import HydraElasticityPostgres.Managed
 import HydraAdmissionRpc.RemoteEvaluationWork.Grpc
 import HydraQueuePostgres.HeldRound.Cursor
 import HydraCompletionPostgres.ResourceReserved
@@ -14,7 +14,7 @@ import HydraRegistryPostgres.RealizationRegistration
 import HydraAdmission.EvaluationEnrollment
 
 /-! Install a dedicated scheduled evaluation and managed destination on fresh
-fixture databases. The uncontrolled variant admits a checked listener separately.
+fixture databases. A second invocation admits the checked systemd listener.
 Neither operation enrolls a request, consumes a grant or drives execution. -/
 
 open Hydra.Controller Hydra.Controller.DurableQueue Hydra.Completion
@@ -39,16 +39,14 @@ private def installHistory (source writer : Tx) (c : Config)
   provisionCaller source writer c mode
   provisionEnrollment source writer c mode
 
-private def install (source ledger managed : Tx) (authority host : String) (controlled := false) : IO Unit := do
+private def install (source ledger managed : Tx) (authority host : String) : IO Unit := do
   let id ← IO.ofExcept (Hydra.Evaluator.JournalAuthority.parse authority)
   let endpoint := Protected.grpc id 4 ⟨host, 20060, 10000⟩
   let evaluator ← ResourceReservedPostgres.openWith ledger "evaluation" limits
   let some pin := evaluator.authority.lineage | throw (IO.userError "missing evaluator pin")
   let e : Config := ⟨pin, ← freshOrigin, "evaluation", limits, #[(toJson ("demo", "scheduled")).compress]⟩
   installHistory source ledger e .ordinary
-  let provision := if controlled then WarmPool.Postgres.Managed.Intake.provision
-    else WarmPool.Postgres.Managed.provision
-  let fleet ← provision managed
+  let fleet ← WarmPool.Postgres.Managed.provision managed
     ⟨"", Hydra.Sql.encodeBlob (← IO.getRandomBytes 32), "warm", limits,
       Hydra.Sql.encodeBlob (← IO.getRandomBytes 32), #[19]⟩
   let pool ← WarmPool.Postgres.Managed.reopen managed fleet 19
@@ -87,6 +85,5 @@ def main (args : List String) : IO Unit := do
   let tx := fun name => ((⟨name, file⟩ : Hydra.Sql.Postgres.ServiceTarget).connection psql).transaction
   match rest with
   | ["install", authority, host] => install (tx "source") (tx "ledger") (tx "managed") authority host
-  | ["install-controlled", authority, host] => install (tx "source") (tx "ledger") (tx "managed") authority host true
   | ["admit", pin, wire, scope, actor, address] => admit (tx "managed") pin wire scope actor address
   | _ => throw (IO.userError "expected fixture installation or admission")

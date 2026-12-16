@@ -230,6 +230,11 @@ and gate changes and does not exercise the browser or automatic scaling.
 
 ## Serve a scheduled managed warm jobset
 
+For two gateway replicas and a fixed external systemd worker, use the
+[managed host example](../../../examples/managed-warm-helm/README.md).
+It provisions fresh histories on an existing protected writer and renders
+matching role files. Its controller follows explicit operator intent.
+
 The [two-guest K3s fixture](../../../nixos-tests/kubernetes-managed-warm-scheduled.py)
 assembles one scheduled jobset. Its evaluator and stock worker run as separate
 processes on the same guest and share its Nix store. The other guest hosts

@@ -1,0 +1,84 @@
+# Two Helm gateways and one managed host
+
+These steps connect two gateway Pods to an existing protected CloudNativePG writer, a managed evaluator and one external systemd worker. The host actuator reconciles explicit operator intent. For demand-driven Pod scaling see the [separate Helm worker profile](../../deploy/helm/hydra/README.md#install-and-bind-the-workers).
+
+## Prepare the endpoints
+
+Use Linux with systemd, cgroup v2 and a local writable Nix store on the builder. Import `(import ./worker.nix { inherit hydra; })` in the builder’s NixOS configuration, with `hydra` bound to this flake. Keep the unit disabled at boot. Give only the host controller authority to change it. Restrict access to the builder’s TCP port 20070 and the evaluator endpoint to trusted callers. Both the controller on the builder and the separate scheduler need to reach the builder’s Service.
+
+From the repository root, copy the example files to a protected working directory and set `work` to its absolute path. Edit the builder hostname and address in `backend.yaml`, both gateway hostname labels in `gateways.yaml`, and the evaluator IPv4 endpoint in `setup.json`. Use a fresh namespace. Preload the image on both selected gateway nodes.
+
+```sh
+set -eu
+umask 077
+example=examples/managed-warm-helm
+chart=deploy/helm/hydra
+image=$(nix build --no-link --print-out-paths --impure --expr '
+  let hydra = builtins.getFlake ("git+file://" + toString ./.);
+  in import ./examples/managed-warm-helm/gateway-image.nix { inherit hydra; }')
+# On each selected K3s node, import the copied image with k3s ctr images import.
+helm install hydra-backend "$chart" --create-namespace -n hydra -f "$work/backend.yaml"
+kubectl -n hydra get service scheduled-builder -o jsonpath='{.spec.clusterIP}'
+```
+
+Set `site.json`’s `builderService` to the returned IP and `installation` to a new retained nonce from `openssl rand -hex 32`. Set the exact source, evaluation arguments, Iets path, worker system and signed cache endpoint. Supply the cache public key to the builder. Use a dedicated, already provisioned managed Iets evaluator with the same source, arguments, profile, selection and cache publication policy. Copy its journal authority into the rule. The sample selects `ci.job` output `out`. Keep all operation and claimant IDs as decimal strings. The installer supports one CPU per role and local stores at `/nix/store`.
+
+## Install once under exclusive custody
+
+Provide three distinct fresh databases on the same fenced writer. The setup process needs schema creation rights. Use protected libpq service files with authenticated transport, the writer endpoint and role-specific credentials. Keep credentials out of Nix. Grant access separately for the services in each file.
+
+| File | Required services |
+| --- | --- |
+| Operator | source, ledger, managed |
+| Gateway | source for trigger registration, source_ro, ledger_ro, managed_ro for reads |
+| Reconciler | source_ro, ledger, managed |
+| Scheduler, host controller and worker | managed, with each role’s own permissions |
+
+Fence all other writers during installation. Never reuse a partial installation. The command checks actual database names and existing Hydra schemas before writing. Transactions commit independently. A failure can leave durable state, even if the reply was lost. Keep all three histories offline and inspect the reported schemas and protected backups before recovery. An unavailable target is unknown. Successful setup verifies the linked transfer, held cursors, closed gate, suspended intake and empty worker route.
+
+```sh
+set -C
+nix run .#hydra-managed-warm-setup-postgres -- "$work/setup.json" > "$work/pins.json"
+jq -esf "$example/render.jq" "$work/setup.json" "$work/pins.json" "$work/site.json" > "$work/roles.json"
+for role in gateway worker scheduler host reconciler; do
+  jq -e --arg key "$role" '.[$key]' "$work/roles.json" > "$work/$role.json"
+done
+kubectl -n hydra create secret generic scheduled-gateway \
+  --from-file="$work/gateway.json" --from-file=pg_service.conf="$work/gateway.conf"
+helm install scheduled "$chart" -n hydra -f "$work/gateways.yaml"
+```
+
+Keep the original pins, site settings, policies and role files protected against replacement and rollback. The renderer compares the supplied policy and pin shapes offline. Only the services can verify live database bindings. Install the individual JSON files in `/run/hydra` on their respective hosts, including the configured libpq files. The chart mounts only `gateway.json` and `pg_service.conf` from the Secret. Include any public server CA in the image and set `sslrootcert` accordingly. Keep private keys out of the image. Client certificate authentication needs an additional protected mount. These commands assume the working shell exits on failure.
+
+## Run and retire the worker
+
+As the sole operator on a fresh builder, initialize the execution boundary and journal once. Keep both directories, the lock inode and the unit identity across controller replacement.
+
+```sh
+set -euC
+host=/run/hydra/host.json
+state=/var/lib/hydra-managed-host
+install -d -m 0700 "$state" /var/lib/hydra-managed-worker
+hydra-realization-worker --init-managed-nix /var/lib/hydra-managed-worker/execution
+umask 077
+: > "$state/journal.lock"
+echo running > "$state/journal.desired"
+hydra-scheduler-postgres install-managed-host "$host"
+reconcile_host() {
+  version=$(hydra-scheduler-postgres inspect-managed-host "$host")
+  hydra-scheduler-postgres reconcile-managed-host "$host" "$version" --once
+}
+reconcile_host
+reconcile_host
+```
+
+Repeat finite turns on `pending` until `running`. Each turn advances the controller epoch. Give the scheduler a chance to finish admission between turns. Submit a saved trigger to `hydra-managed-warm-gateway:8080/api/v1/jobsets/demo/scheduled/trigger` over the protected route. Retain the token and exact body across retries. Set `token` to that saved trigger ID. Run repeated evaluator visits on the reconciler host and the scheduler separately on its host.
+
+```sh
+nix run .#hydra-evaluation-reconciler-postgres -- /run/hydra/reconciler.json "$token"
+nix run .#hydra-scheduler-postgres -- schedule-managed-warm /run/hydra/scheduler.json
+```
+
+To retire, fence concurrent host controllers, atomically replace `journal.desired` with a protected file containing `stopped` and repeat `reconcile_host`. Suspension bars new grants. Pending turns continue existing assignments through joined settlement. Only an idle turn can withdraw and stop the worker. A lost manager result blocks further effects until an operator resolves it. This protocol covers controller process interruption on a retained host. It assumes no reboot, storage rollback, competing unit management or detached manager jobs. Reuse the existing installation to request `running` again.
+
+The [six-guest test](../../nixos-tests/kubernetes-managed-warm-lifecycle.py) consumes these same role configurations with its own routes and optional publication endpoints. To exercise just installation and rendering, run `bash examples/managed-warm-helm/check.sh "$(nix build --no-link --print-out-paths .#hydra-managed-warm-setup-postgres)/bin/hydra-managed-warm-setup-postgres"` as an unprivileged user with PostgreSQL tools, jq and a short private TMPDIR.

@@ -1,0 +1,21 @@
+{
+  "source": {"source": "/srv/hydra/jobs.nix", "evaluationArgs": ["--workers", "1", "--force-recurse", "--eval-store", "daemon"]},
+  "cache": "http://192.0.2.10:50061",
+  "builderService": "10.43.0.11",
+  "system": "x86_64-linux",
+  "execution": "/var/lib/hydra-managed-worker/execution",
+  "unit": "hydra-managed-worker.service",
+  "journal": "/var/lib/hydra-managed-host/journal",
+  "installation": "REPLACE_WITH_FRESH_NONCE",
+  "systemctl": "/run/current-system/sw/bin/systemctl",
+  "ss": "/run/current-system/sw/bin/ss",
+  "psql": "/bin/psql",
+  "iets": "/run/current-system/sw/bin/iets",
+  "profiles": {
+    "gateway": "/run/hydra/pg_service.conf",
+    "reconciler": "/run/hydra/reconciler.conf",
+    "scheduler": "/run/hydra/scheduler.conf",
+    "worker": "/run/hydra/worker.conf",
+    "host": "/run/hydra/host.conf"
+  }
+}
