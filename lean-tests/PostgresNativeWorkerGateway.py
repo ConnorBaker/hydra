@@ -171,7 +171,12 @@ class DetachedReadGate:
             f'  exec {shlex.quote(sqlite)} "$@"\n'
             "fi\n"
             f'result=$({shlex.quote(sqlite)} "$@")\n'
-            f"printf '%s\\n' \"$result\" >> {shlex.quote(str(self.read_log))}\n"
+            # Log one route row per SQLite batch. Keep the client framing intact on stdout.
+            "row=${result%$'\\nhydra-batch-finished'}\n"
+            "if [[ -z \"$row\" || \"$row\" == \"$result\" || \"$row\" == *$'\\n'* ]]; then\n"
+            "  printf -v row 'invalid-batch:%q' \"$result\"\n"
+            "fi\n"
+            f"printf '%s\\n' \"$row\" >> {shlex.quote(str(self.read_log))}\n"
             "printf '%s\\n' \"$result\"\n"
         )
         for executable in (start, self.manager, self.sqlite):
