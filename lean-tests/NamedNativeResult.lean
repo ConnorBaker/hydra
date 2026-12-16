@@ -1,7 +1,10 @@
+import Grpc.Health
 import HydraCompletionSQLite.Reserved
 import HydraNixExecution.ExecutionAuthority
 import HydraNixExecution.LaunchDescriptor
 import HydraNixExecution.NativeResult
+import HydraWorkerRecoverySQLite.ReservationScope
+import HydraWorkerRpc.WorkerDispatch.Grpc
 import HydraWorkerServer.Grpc
 
 /-! A named reservation preserves its full demand descriptor when the native
@@ -31,14 +34,15 @@ private def withListener (server : _root_.Grpc.Server) (run : UInt16 → IO Unit
   finally
     listener.close
 
-private def withClient (server : _root_.Grpc.Server) (handle : DispatchHandle)
+private def withClient (scope : String) (server : _root_.Grpc.Server) (handle : DispatchHandle)
     (run : (Command → IO Reply) → IO Unit) : IO Unit :=
   withListener server fun port => do
     let channel ← _root_.Grpc.Channel.connectH2c "127.0.0.1" port
     try
       let client : Hydra.Transport.Grpc.UnaryChannel := ⟨← channel.get, channel.host⟩
+      let typed := Hydra.Controller.WorkerDispatch.Client.viaGrpc client.call scope
       run fun command => do
-        let .ok reply ← Hydra.Agent.Grpc.callVia client.call ⟨handle, command⟩
+        let .ok reply ← typed.send handle command
           | throw (IO.userError "test worker did not return a checked reply")
         return reply
     finally
@@ -69,7 +73,15 @@ private def exercise (sqlite nix nixStore directory : System.FilePath) : IO Unit
   let demand ← IO.ofExcept (ResourceReservation.Binding.encode ⟨work, #[⟨"cpu", 1⟩]⟩)
   let changedDemand ← IO.ofExcept (ResourceReservation.Binding.encode ⟨work, #[⟨"cpu", 2⟩]⟩)
   let key : Key := ⟨40, 2⟩
-  let store ← ReservedSQLite.openEvidenceStore sqlite (directory / "result.sqlite") "named-mode" 1
+  let database := directory / "result.sqlite"
+  let store ← ReservedSQLite.openEvidenceStore sqlite database "named-mode" 1
+  let some pin := store.lineage | throw (IO.userError "missing reservation history")
+  ReservationScope.prepareSQLite sqlite database .evidenced pin
+  discard <| SQLiteHistory.query sqlite database
+    "INSERT INTO hydra_native_worker_evidenced_scope VALUES (1, randomblob(32));"
+  let route : Hydra.Agent.Grpc.RouteAuthority :=
+    ⟨ReservationScope.observeSQLite sqlite database .evidenced, 9⟩
+  let (_, some scope) ← route.read | throw (IO.userError "missing activation")
   store.reserve key
   let .grant (.recorded (.granted assignment)) ← store.grant key 7 ⟨9, none, demand⟩
     | throw (IO.userError "missing held attempt for named work")
@@ -82,15 +94,16 @@ private def exercise (sqlite nix nixStore directory : System.FilePath) : IO Unit
       | throw (IO.userError "reservation selected another derivation")
     return selected) (fun _ => pure false)
   let server := fun executor mode =>
-    Hydra.Agent.Grpc.registerEvidenced _root_.Grpc.Server.empty executor store.read nix (fun _ => true) (mode := mode)
-  withClient (server worker .exact) handle fun call => do
+    Hydra.Agent.Grpc.registerEvidenced (_root_.Grpc.Health.register _root_.Grpc.Server.empty)
+      executor store.read nix (fun _ => true) (some route) mode
+  withClient scope (server worker .exact) handle fun call => do
     require ((← call .bind) == .binding .bound) "the original binding was refused"
     require ((← call .start) == .start .started) "the selected Nix derivation did not start"
     let echo ← awaitEvidence call
     require ((← call (.complete echo)) == .completion .abstained) "the exact mode accepted an outer demand"
     let .pending ← store.read key | throw (IO.userError "an incompatible descriptor changed the ledger")
   let observed ← IO.mkRef (none : Option Evidence)
-  withClient (server worker .named) handle fun call => do
+  withClient scope (server worker .named) handle fun call => do
     let echo ← awaitEvidence call
     observed.set (some echo)
     require ((← call (.complete echo)) == .completion (.decided .committed))
@@ -111,12 +124,15 @@ private def exercise (sqlite nix nixStore directory : System.FilePath) : IO Unit
     "a terminal receipt crossed descriptor modes"
   let cold ← openWorker store (fun _ => throw (IO.userError "historical read attempted to launch"))
     (fun _ => pure false)
-  withClient (server cold .named) handle fun call => do
+  withClient scope (server cold .named) handle fun call => do
     require ((← call (.complete echo)) == .completion (.decided .alreadyCommitted))
       "the empty worker cache could not replay the named result"
     require ((← call (.complete {echo with outputName := "elsewhere"})) == .completion (.decided .conflict))
       "a different output received the historical success"
-  withClient (server cold .exact) handle fun call => do
+  withClient scope (server cold .named) crossed fun call => do
+    require ((← call (.complete echo)) == .completion .unknown)
+      "a different demand replayed the original receipt"
+  withClient scope (server cold .exact) handle fun call => do
     require ((← call (.complete echo)) == .completion .unknown) "exact mode accepted the historical named result"
   IO.println "Named completion retained the exact demand and replayed the checked Nix artifact"
 

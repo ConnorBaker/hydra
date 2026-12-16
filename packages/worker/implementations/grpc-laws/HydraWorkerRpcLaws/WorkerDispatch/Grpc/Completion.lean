@@ -55,17 +55,23 @@ structure Listener where
   batch : Array String → IO (Option Nat)
 
 /-- Look up Control in the installed method table and invoke it with one request. -/
-def Listener.run (l : Listener) (bytes : ByteArray) : IO (ByteArray × _root_.Grpc.Status) :=
+def Listener.runIn (l : Listener) (mode : NativeResult.DescriptorMode) (bytes : ByteArray) :
+    IO (ByteArray × _root_.Grpc.Status) :=
   let base := Agent.Grpc.Routes.base l.probes l.probeClaimant l.probeScope l.scalar l.batch
-  let server := Agent.Grpc.registerEvidenced base l.worker l.read l.nix l.allowed (some l.route)
+  let server := Agent.Grpc.registerEvidenced base l.worker l.read l.nix l.allowed (some l.route) mode
   match Transport.Grpc.Routes.lookup server "/hydra.worker.v1.RealizationWorker/Control" with
   | some (.clientStream f) => f #[bytes]
   | _ => throw (IO.userError "Control callback missing")
 
+/-- The default listener uses the exact launch descriptor. -/
+abbrev Listener.run (l : Listener) (bytes : ByteArray) := l.runIn .exact bytes
+
+variable {mode : NativeResult.DescriptorMode}
+
 private theorem installed (l : Listener) (bytes : ByteArray) :
-    l.run bytes = Refusal.serve l.worker.ledgerIdentity l.allowed (some l.route)
-      (interpret l.worker (completeEvidenced l.worker l.read l.nix)) bytes := by
-  unfold Listener.run Agent.Grpc.Routes.base
+    l.runIn mode bytes = Refusal.serve l.worker.ledgerIdentity l.allowed (some l.route)
+      (interpret l.worker fun h e => completeEvidenced l.worker l.read l.nix h e mode) bytes := by
+  unfold Listener.runIn Agent.Grpc.Routes.base
   cases l.probes <;> rfl
 
 variable {l : Listener} {scope : String} {q : Request} {s t : Token}
@@ -79,10 +85,10 @@ def Permitted (l : Listener) (scope : String) (h : DispatchHandle) (s u : Token)
 /-- An OK handler emission on a nonempty scope reaches the pinned interpreter. -/
 theorem invoked (nonempty : scope.isEmpty = false)
     (codec : Refusal.RoundTrip q scope)
-    (ran : l.run (encodeRequest q scope) s = .ok (body, status) t)
+    (ran : l.runIn mode (encodeRequest q scope) s = .ok (body, status) t)
     (ok : status.code = .ok) :
     ∃ u reply, Permitted l scope q.handle s u ∧
-      Agent.Grpc.InterpretedCommand l.worker l.read l.nix q.handle q.command reply u t ∧
+      Agent.Grpc.InterpretedCommand l.worker l.read l.nix q.handle q.command reply u t mode ∧
       checkedReply q reply scope = .ok body := by
   rw [installed] at ran
   unfold Refusal.RoundTrip at codec
@@ -150,9 +156,9 @@ theorem Emitted.source (served : Emitted l h e scope result s t)
 invocation. The handler receives the exact request and returns the same
 payload and status code. Matching bytes alone cannot establish delivery. -/
 def Paired (l : Listener) (call : Call) (q : Request) (scope : String)
-    (a b s t : Token) : Prop :=
+    (a b s t : Token) (mode : NativeResult.DescriptorMode := .exact) : Prop :=
   ∀ response, call serviceName methodName (encodeRequest q scope) a = .ok response b →
-    ∃ status, l.run (encodeRequest q scope) s = .ok (response.message, status) t ∧
+    ∃ status, l.runIn mode (encodeRequest q scope) s = .ok (response.message, status) t ∧
       status.code = response.status.code
 
 variable {call : Call} {a b : Token}
@@ -161,11 +167,11 @@ variable {call : Call} {a b : Token}
 the authorized interpreter invocation. The pair selects the invocation.
 Repeated bytes alone cannot select a worker or an attempt. -/
 theorem Paired.interpreted {reply : Reply}
-    (paired : Paired l call q scope a b s t)
+    (paired : Paired l call q scope a b s t mode)
     (received : (viaGrpc call scope).send q.handle q.command a = ⟨.ok reply, b⟩)
     (nonempty : scope.isEmpty = false) :
     ∃ u, Permitted l scope q.handle s u ∧
-      Agent.Grpc.InterpretedCommand l.worker l.read l.nix q.handle q.command reply u t := by
+      Agent.Grpc.InterpretedCommand l.worker l.read l.nix q.handle q.command reply u t mode := by
   have codec : Refusal.RoundTrip q scope := viaGrpc_request received
   obtain ⟨response, called, good, checked, _⟩ := viaGrpc_answered received
   obtain ⟨status, ran, same⟩ := paired response called
@@ -179,7 +185,7 @@ theorem Paired.interpreted {reply : Reply}
 the configured endpoint for Control. The paired listener supplied this
 reply under its checked route and descriptor policy. -/
 theorem Paired.scheduler {endpoint : Transport.Grpc.Endpoint} {reply : Reply}
-    (paired : Paired l (ScopedTransport.endpointCall endpoint) q scope a b s t)
+    (paired : Paired l (ScopedTransport.endpointCall endpoint) q scope a b s t mode)
     (received : (ScopedTransport.viaGrpc (ScopedTransport.endpointCall endpoint)).send
       scope q.handle q.command a = ⟨.ok reply, b⟩)
     (nonempty : scope.isEmpty = false) :
@@ -188,13 +194,13 @@ theorem Paired.scheduler {endpoint : Transport.Grpc.Endpoint} {reply : Reply}
       endpoint.callBefore deadline serviceName methodName (encodeRequest q scope)
         Transport.Grpc.systemResolve mid =
         .ok response b ∧
-      l.run (encodeRequest q scope) s = .ok (response.message, status) t ∧
+      l.runIn mode (encodeRequest q scope) s = .ok (response.message, status) t ∧
       status.code = .ok ∧ response.status.code = .ok ∧
       Accepts scope reply q response.message ∧
       (∀ old : Value Request ByteArray,
         Answered (Accepts scope reply) q old [response.message] response.message) ∧
       Permitted l scope q.handle s u ∧
-      Agent.Grpc.InterpretedCommand l.worker l.read l.nix q.handle q.command reply u t := by
+      Agent.Grpc.InterpretedCommand l.worker l.read l.nix q.handle q.command reply u t mode := by
   obtain ⟨u, allowed, interpreted⟩ := paired.interpreted received nonempty
   obtain ⟨response, called, good, checked, _⟩ :=
     viaGrpc_answered (call := ScopedTransport.endpointCall endpoint) (scope := scope)
@@ -350,8 +356,9 @@ theorem historical {retry : Listener} {x y : Token}
 
 /-- Interpret a retained successful decision for one exact dispatch and
 submitted evidence. An unrecognised receipt has no attributable result. -/
-def terminalReply (h : DispatchHandle) (e : Evidence) (bytes : ByteArray) : CompletionReply :=
-  match NativeResult.read h bytes with
+def terminalReply (h : DispatchHandle) (e : Evidence) (bytes : ByteArray)
+    (mode : NativeResult.DescriptorMode := .exact) : CompletionReply :=
+  match NativeResult.read h bytes mode with
   | none => .unknown
   | some receipt =>
     .decided (if receipt.result.evidence = e then .alreadyCommitted else .conflict)
@@ -361,23 +368,23 @@ state. None of the fresh observation, capture or proposal runs, even when
 the final reply is a conflict or the receipt is unrecognised. -/
 theorem interpreted_terminal {u v : Token} {bytes : ByteArray} {reply : Reply}
     (read : l.read h.key u = .ok (.terminal (.succeeded bytes)) v) :
-    Agent.Grpc.InterpretedCommand l.worker l.read l.nix h (.complete e) reply u t ↔
-      reply = .completion (terminalReply h e bytes) ∧ t = v := by
+    Agent.Grpc.InterpretedCommand l.worker l.read l.nix h (.complete e) reply u t mode ↔
+      reply = .completion (terminalReply h e bytes mode) ∧ t = v := by
   unfold Agent.Grpc.InterpretedCommand interpret completeEvidenced terminalReply
   change ((l.read h.key >>= _) >>= fun r => pure (.completion r : Reply)) u =
     .ok reply t ↔ _
   erw [EST.bind_apply, EST.bind_apply, read]
-  cases decoded : NativeResult.read h bytes <;> simp only [decoded] <;>
+  cases decoded : NativeResult.read h bytes mode <;> simp only [decoded] <;>
     exact ⟨fun eq => let p := EST.Out.ok.inj eq; ⟨p.1.symm, p.2.symm⟩,
       fun pair => by rw [pair.1, pair.2]; rfl⟩
 
 /-- Historical replay identifies a valid receipt for this exact handle
 and the same submitted evidence, in both directions. -/
 theorem terminal_replay_iff {bytes : ByteArray} :
-    terminalReply h e bytes = .decided .alreadyCommitted ↔
-      ∃ receipt, NativeResult.read h bytes = some receipt ∧ receipt.result.evidence = e := by
+    terminalReply h e bytes mode = .decided .alreadyCommitted ↔
+      ∃ receipt, NativeResult.read h bytes mode = some receipt ∧ receipt.result.evidence = e := by
   unfold terminalReply
-  cases decoded : NativeResult.read h bytes with
+  cases decoded : NativeResult.read h bytes mode with
   | none => simp
   | some receipt =>
     by_cases sameEvidence : receipt.result.evidence = e <;> simp [sameEvidence]
@@ -385,10 +392,10 @@ theorem terminal_replay_iff {bytes : ByteArray} :
 /-- A receipt checked for one exact handle cannot support a completed
 historical read at any other handle, even if its artifact still matches. -/
 theorem terminal_other_dispatch {other : DispatchHandle} {bytes : ByteArray}
-    {receipt : NativeResult.Receipt h} (decoded : NativeResult.read h bytes = some receipt)
-    (different : h ≠ other) : terminalReply other e bytes = .unknown := by
+    {receipt : NativeResult.Receipt h mode} (decoded : NativeResult.read h bytes mode = some receipt)
+    (different : h ≠ other) : terminalReply other e bytes mode = .unknown := by
   unfold terminalReply
-  cases checked : NativeResult.read other bytes with
+  cases checked : NativeResult.read other bytes mode with
   | none => rfl
   | some _ => exact (different (Agent.Grpc.Completion.read_unique decoded checked).1).elim
 
@@ -397,7 +404,7 @@ finish one request and one classified reply. The read and its resulting
 reply determine the whole modeled local exchange independently of cache
 contents. Relating the read to a particular protected history is separate. -/
 theorem Paired.terminal_projection {bytes : ByteArray} {reply : Reply}
-    (paired : Paired l call ⟨h, .complete e⟩ scope a b s t)
+    (paired : Paired l call ⟨h, .complete e⟩ scope a b s t mode)
     (received : (viaGrpc call scope).send h (.complete e) a = ⟨.ok reply, b⟩)
     (nonempty : scope.isEmpty = false)
     (terminal : ∀ u, Permitted l scope h s u →
@@ -405,7 +412,7 @@ theorem Paired.terminal_projection {bytes : ByteArray} {reply : Reply}
     (∃ u, Permitted l scope h s u ∧ l.read h.key u = .ok (.terminal (.succeeded bytes)) t) ∧
     ∀ old : Value Request Reply,
       Answered (fun request response =>
-        request = ⟨h, .complete e⟩ ∧ response = .completion (terminalReply h e bytes))
+        request = ⟨h, .complete e⟩ ∧ response = .completion (terminalReply h e bytes mode))
         ⟨h, .complete e⟩ old [reply] reply := by
   obtain ⟨u, permitted, run⟩ := paired.interpreted received nonempty
   obtain ⟨v, read⟩ := terminal u permitted

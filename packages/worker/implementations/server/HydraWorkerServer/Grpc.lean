@@ -204,8 +204,8 @@ local notation "Native" => Worker UInt64 UInt64 String Store.Realization.Bundle
 `registerEvidenced`. Route checks and delivery happen outside this call. -/
 def InterpretedCommand (worker : Native) (read : Key → IO (Evidenced.Observation ByteArray))
     (nix : System.FilePath) (handle : DispatchHandle) (command : Command) (reply : Reply)
-    (s t : Token) : Prop :=
-  interpret worker (completeEvidenced worker read nix) ⟨handle, command⟩ s = .ok reply t
+    (s t : Token) (mode : NativeResult.DescriptorMode := .exact) : Prop :=
+  interpret worker (fun h e => completeEvidenced worker read nix h e mode) ⟨handle, command⟩ s = .ok reply t
 
 section
 variable {worker : Native} {read : Key → IO (Evidenced.Observation ByteArray)}
