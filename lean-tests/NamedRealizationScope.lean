@@ -1,3 +1,5 @@
+import HydraNixExecution.NativeResult
+import HydraQueueSQLite.BuildIngress
 import Std.Sync.Mutex
 import HydraQueueSQLite.DurableQueue
 import HydraRegistrySQLite.JobsetRunRegistry
@@ -123,6 +125,121 @@ private def scopedCancellation (sql dir : System.FilePath) (inner outer : String
   expect (!again && (← authority.read stale) == .terminal .cancelled &&
     (← authority.dispatch live) == some d && (← authority.held) == #[(live, 0)] &&
     (← store.capacity).map (·.held) == #[1]) "unused settlement or local failure crossed keys"
+
+-- Two approved policy labels authorize the same placement. A replacement
+-- removes both approvals. The registry remembers which label was selected,
+-- while the named consumer only compares the retained output restriction.
+private def policyReplay (sql dir : System.FilePath) (known : Bool) : IO Unit := do
+  IO.FS.createDirAll dir
+  let source := dir / "registrations"
+  let db := dir / "ledger"
+  let config := dir / "queue.json"
+  let route := Json.mkObj [("claimant", toJson "4"), ("host", toJson "127.0.0.1"), ("port", toJson 1)]
+  let queue := Json.mkObj [("sqlite", toJson sql), ("registrations", toJson source),
+    ("ledger", toJson db), ("pool", toJson "fixture"), ("resourceLimits", toJson limits),
+    ("evaluationScopes", .arr #[]), ("realizationWorkers", toJson #[route])]
+  IO.FS.writeFile config queue.compress
+  discard <| SQLiteJobsetRunRegistry.openRegistry sql source
+  discard <| SQLiteRealizationRegistration.openRegistration sql source
+    DurableQueue.firstRealization DurableQueue.lastRealization
+  discard <| DurableQueue.runFile config true
+  let (history, some scope) ← ReservationScope.observeSQLite sql db .named
+    | throw (IO.userError "missing caller scope")
+  let digest := String.ofList (List.replicate 64 'a')
+  let basePath := "/nix/store/" ++ String.ofList (List.replicate 32 '0')
+  let output := basePath ++ "-demo"
+  let normal : BuildIngress.Build := ⟨"source", digest, "/nix/store", output ++ ".drv", "out",
+    if known then some output else none, "normal", none⟩
+  let alternate := {normal with policy := "alternate"}
+  let first : BuildIngress.Identity := ⟨⟨"ci", history, scope⟩, "first"⟩
+  let second := {first with token := "second"}
+  let target := fun (build : BuildIngress.Build) =>
+    let offer := Json.mkObj [("id", toJson "one"), ("worker", toJson "builder"),
+      ("operation", toJson "8"), ("claimant", toJson "4"), ("profile", toJson "profile"),
+      ("targetStore", toJson "local"),
+      ("demand", toJson (#[⟨"cpu", 1⟩] : Array ResourceReservation.Charge))]
+    let spec := Json.mkObj [("source", toJson build.source), ("inputManifestSha256", toJson digest),
+      ("storeDir", toJson build.storeDir), ("derivationPath", toJson build.derivationPath),
+      ("outputName", toJson build.outputName), ("policy", toJson build.policy)]
+    let spec := build.expectedPath.elim spec fun path => spec.setObjVal! "expectedPath" (toJson path)
+    Json.mkObj [("build", spec), ("originStore", toJson "local"), ("placements", toJson #[offer])]
+  let openAt := fun (allowed : Array Json) => BuildIngress.SQLite.openService <| Json.mkObj [
+    ("authority", toJson "ci"), ("history", toJson history), ("scope", toJson scope),
+    ("queue", queue), ("targets", toJson allowed)]
+  let (_, service) ← openAt #[target normal, target alternate]
+  let .registered a ← service.submit first normal | throw (IO.userError "first policy refused")
+  let .registered b ← service.submit second alternate | throw (IO.userError "second policy refused")
+  expect (a != b) "distinct requests aliased"
+  let (_, retry) ← openAt #[]
+  expect ((← retry.submit first normal) == .registered a && (← retry.submit second alternate) == .registered b &&
+    (← retry.submit first alternate) == .conflict && (← retry.submit second normal) == .conflict &&
+    (← retry.submit {first with token := "fresh"} normal) == .rejected)
+    "policy changed or missing target was admitted"
+  discard <| DurableQueue.runFile config true
+  let store ← ResourceReservedSQLite.openStore sql db "fixture" limits
+  let some dispatch ← store.authority.dispatch a | throw (IO.userError "missing grant")
+  expect ((← store.authority.dispatch b) == some dispatch) "policy altered the launch descriptor"
+  let (_, selected) ← IO.ofExcept (LaunchDescriptor.NamedCapacity.interpret dispatch.descriptor)
+  expect (selected.derivationPath == normal.derivationPath && selected.outputName == normal.outputName &&
+    selected.outputPath == normal.expectedPath) "grant changed the selected work"
+  let check := do
+    for (id, key, build) in [(first, a, normal), (second, b, alternate)] do
+      let .registered found saved .pending (some grant) ← retry.observe id (some key)
+        | throw (IO.userError "missing original pending work")
+      expect (found == key && saved == build && grant.operation == dispatch.operation &&
+        grant.assignment == dispatch.assignment && grant.chargeHeld) "changed policy, grant or charge"
+  check
+  let test := fun (localReply : Option (Except Unit Control.Evidence)) (proposed : Option Control.Evidence) => do
+    let commands ← Std.Mutex.new (#[] : Array (Control.DispatchHandle × Control.Command))
+    let worker : WorkerDispatch.ScopedTransport := ⟨fun pin handle command => do
+      unless pin == scope && handle.dispatch == dispatch && (handle.key == a || handle.key == b) do
+        return .error .scopeRejected
+      commands.atomically (modify (·.push (handle, command)))
+      match command with
+      | .bind => return .ok (.binding .bound)
+      | .observe => return .ok (.observation (some ⟨.active, localReply⟩))
+      | .complete _ => return .ok (.completion .abstained)
+      | _ => return .error .scopeRejected⟩
+    let result ← (runFile config DurableQueue.firstRealization DurableQueue.lastRealization true
+      (fun _ => worker)).toBaseIO
+    match result with
+    | .ok _ => expect localReply.isNone "nonterminal local reply reported as settled"
+    | .error err =>
+      expect (localReply.isSome && err.toString.contains "unavailable observations")
+        s!"unexpected named sweep failure: {err}"
+    let sent ← commands.atomically get
+    for key in [a, b] do
+      let expected : Array Control.Command := #[.bind, .observe] ++
+        (proposed.map fun e => #[(.complete e : Control.Command)]).getD #[]
+      expect ((sent.filter (·.1.key == key)).map Prod.snd == expected)
+        "wrong completion command, evidence or replayed start"
+    check
+  -- Parse synthetic native reports separately from the scripted route.
+  -- A deferred declaration still requires a reported binding for out.
+  let some base := (System.FilePath.mk normal.derivationPath).fileName
+    | throw (IO.userError "missing derivation name")
+  let doc : Hydra.Evaluator.DerivationJson.Document :=
+    ⟨#[(base, ⟨"x86_64-linux", #[("out", .deferred), ("dev", .deferred)], #[], #[]⟩)]⟩
+  let parse := fun (name path : String) => Hydra.Store.Realization.observeBuild
+    ⟨"nix-store", "local"⟩ normal.storeDir doc normal.derivationPath
+    (Json.arr #[Json.mkObj [("drvPath", toJson normal.derivationPath),
+      ("outputs", Json.mkObj [(name, toJson path)])]]).compress
+  let .error _ := parse "undeclared" output | throw (IO.userError "accepted an undeclared output")
+  let sibling ← IO.ofExcept (parse "dev" output)
+  expect (sibling.selectOutput? "out").isNone "missing output was treated as deferred"
+  let read := fun (path : String) => do
+    let reported ← IO.ofExcept (parse "out" path)
+    let some (_, chosen) := reported.selectOutput? "out" | throw (IO.userError "missing selection")
+    let some evidence := NativeResult.evidenceOf chosen | throw (IO.userError "missing native evidence")
+    return evidence
+  let e ← read output
+  let other ← read (output ++ "-other")
+  test none none
+  test (some (.error ())) none
+  test (some (.ok {e with outputName := "dev"})) none
+  test (some (.ok {e with derivationPath := basePath ++ "-other.drv"})) none
+  test (some (.ok other)) (if known then none else some other)
+  test (some (.ok e)) (some e)
 
 -- Add a new accepted trigger and its realization during every round.
 -- The transport answers every other pass, including on the stuck cursor.
@@ -373,6 +490,8 @@ def main (args : List String) : IO Unit := do
   retirement sql dir outer false
   retirement sql dir outer true
   scopedCancellation sql dir inner outer
+  policyReplay sql (dir / "fixed") true
+  policyReplay sql (dir / "floating") false
   passage sql (dir / "moving") inner outer false
   passage sql (dir / "stuck") inner outer true
   let call : Call := ⟨⟨1, 1⟩, 8, ⟨4, none, outer⟩⟩
