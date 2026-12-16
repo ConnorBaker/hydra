@@ -431,6 +431,10 @@ With flake inputs cached, run `python3 scripts/check-isolation.py` in the same s
 
 At `582701e4`, the Linux isolation check passed for 29 Lean executables and their consumers across 69 variants. The standalone scheduler reads a retained quote through the evaluation interface. The managed warm worker executable uses launch preparation, while footprint measurement stays with the evaluator and regular worker that expose it. The managed warm wrapper passes the regular worker’s executable path for detached execution. The check tracks that package dependency separately from the managed executable’s imports.
 
+At `d5e69b2f`, the Linux isolation check passed for 30 Lean executables and their consumers across 70 variants. The {bpref "managed-warm-worker-service"}[PostgreSQL supervisor] wrapper now passes the path to the {bpref "managed-warm-named-executor"}[dedicated executor]. Neither executable imports Hydra’s SQLite recovery adapter.
+
+The x86-64 Linux packages at `2950dd58` measured 595,354,136 uncompressed NAR bytes for the supervisor’s closure and 325,305,840 for the executor’s. The supervisor closure includes the executor and, through Nix, the SQLite library. The executor closure excludes SQLite. Neither closure contains the regular worker or the `sqlite3` command.
+
 At `c0e8a9a0`, the import check validated 116 library roots and 712 direct local requirements. The Linux isolation check covered 26 executables and their consumers across 66 variants. All nine API leaves and nine core leaves excluded implementation packages from their transitive imports. Six sampled Nix outputs matched the exact filtered source sets and bytes.
 
 For each x86-64 Linux output, the Hydra libraries in `ldd -r`, `nix-store -qR` and the Lean imports agreed. Closure sizes count uncompressed NAR bytes. The {ref "interface-client-check"}[combined interface client] ran with 28 local modules and refused imports of the worker entry point, gRPC delivery and SQLite notifications.
