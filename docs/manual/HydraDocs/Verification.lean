@@ -55,6 +55,32 @@ The {ref "library-reuse-survey"}[library reuse survey] records checked matches a
 
 The packaged {ref "verification-focused"}[`lean-laws` suite] elaborates Lean examples and runs finite observations, including `#eval` and `--run` with injected dependencies or real service processes in a Nix build sandbox. NixOS fixtures add guest environments for deployment and distributed failure scenarios. A passing fixture establishes the observations it asserts for that execution. Correspondence with the abstract models remains an obligation wherever the Blueprint leaves the adapter proof open.
 
+# Protocol coverage
+%%%
+tag := "check-protocol-coverage"
+%%%
+
+Sequence diagrams show a particular exchange or execution. Local session states also include refusals, uncertainty and retries where those are observable.
+
+:::table +header
+* * Installed responsibility
+  * Checked boundary and remaining premise
+* * Browser and trigger registry
+  * Confirm the restarted child's exact scoped parent. Recover the original binding on exact submission replay. Page recovery across writers requires the applied prefix to cover the saved upper cursor. {bpref "jobset-command-http-body"}[Command], {bpref "jobset-restart-child"}[Restart] and {bpref "native-registry-owner-reads"}[Page]
+* * Evaluator
+  * Use the same journal authority for protected Start and subsequent reads. The range caller checks that authority, the source and the requested report ordinal. Reassembly needs the actual invocation and coherent retained data. {bpref "qualified-range-serving"}[Range serving]
+* * Planner and grant authority
+  * Validate the reply against the original snapshot. Retry an uncertain grant with the same proposal and authority handle. Even an empty plan can validate, so admission and service need independent evidence. {bpref "snapshot-placement-service"}[Planning] and {bpref "reserved-grant-runtime-trace"}[Grant]
+* * Worker control
+  * Pair a successful scoped Observe with the ordinary named worker. Check its route and independently pinned history identifier in the same ledger domain. Physical quiescence needs separate evidence. {bpref "named-worker-ordinary-observation"}[Observation] and {bpref "worker-retirement-calls"}[Retirement]
+* * Executor directory and warm pool
+  * Check directory identity and revision on each edit. Require a successful idle gate closure before scaling down. Reopening checks a changed provider version and the instance from the second eligible observation. {bpref "executor-registration-effect"}[Directory], {bpref "warm-pool-zero-commit"}[Scale down] and {bpref "warm-pool-charged-rebind"}[Reopen]
+* * Notification and artifact delivery
+  * An inbox receipt can survive while sender acknowledgement stays pending. The artifact sender orders its own calls. A valid Install on a local miss can start the receiver's transfer without a Probe. {bpref "notification-acknowledgement-error"}[Inbox], {bpref "named-delivery-session"}[Sender] and {bpref "named-receiver-verified-transfer"}[Receiver]
+:::
+
+The scheduler and evaluator RPCs enforce framing and transfer budgets at the adapter. The browser adapter encodes commands and answers over HTTP. The neutral operations specify their own inputs, outputs and conditions.
+
 # Reproduce the checks
 %%%
 tag := "verification-commands"
