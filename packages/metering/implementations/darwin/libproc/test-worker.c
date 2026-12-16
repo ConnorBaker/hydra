@@ -1,5 +1,6 @@
 #include <inttypes.h>
 #include <libproc.h>
+#include <mach/mach_time.h>
 #include <stdio.h>
 #include <sys/resource.h>
 #include <sys/wait.h>
@@ -48,7 +49,9 @@ int main(void) {
     alarm(30);
     struct rusage_info_v0 usage = {0};
     if (proc_pid_rusage(getpid(), RUSAGE_INFO_V0, (rusage_info_t *)&usage) != 0) return 1;
-    printf("%" PRIu64 "\n", usage.ri_proc_start_abstime);
+    mach_timebase_info_data_t base;
+    if (mach_timebase_info(&base) != KERN_SUCCESS) return 1;
+    printf("%" PRIu64 " %u %u\n", usage.ri_proc_start_abstime, base.numer, base.denom);
     if (fflush(stdout) || getchar() != 'g') return 1;
     burn();
     puts("done");
