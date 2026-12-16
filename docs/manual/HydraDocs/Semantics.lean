@@ -716,8 +716,10 @@ A prior disjointness check suffices if live reasons only shrink before the effec
 *Open obligation.* Relate retirement, admission and physical release at collection time. Establish who may end each promise and how use ends. Readiness requires drained holds and exclusion of new ones. Cover all histories naming the same reference, pending guarded commits, live promises and independent holders. Justify stable bindings and registered protection at every affected route. Check the whole affected closure at the effect or fence conflicting new reasons.
 :::
 
-:::proof "retention-release-authority-refinement" (uses := "retention-lock-calls, retained-closure-loss, named-output-handover-calls, native-retained-publication, named-delivery-source-handoff, retention-release-replay")
+:::proof "retention-release-authority-refinement" (uses := "managed-release-delay, retention-lock-calls, retained-closure-loss, named-output-handover-calls, native-retained-publication, named-delivery-source-handoff, retention-release-replay")
 The {bpref "named-output-handover-calls"}[worker handover] concerns a provisional root. The {bpref "native-retained-publication"}[native gateway] has no operation to release the retained publication. Reclamation requires separate authority.
+
+The {bpref "managed-release-delay"}[delay law] preserves drain after retirement in each covered history. Show that every history able to admit a use or commit the reference participates in that fence, including across recovery.
 
 To apply the {bpref "retained-closure-loss"}[closure criterion], identify every active binding at collection time and supply one coherent observation for them all.
 

@@ -324,9 +324,32 @@ private def live (sqlite nix nixStore directory : System.FilePath) : IO Unit := 
     throw (IO.userError "peer lost its pin across collection")
   require ((← reclaim peer peerBackend pin) = .consumersActive) "peer lost its hold"
   require (← peer.endUse pin holder) "peer hold did not end"
+  -- Negative control. A second history shares the very same binding and
+  -- owner. A third prepares a guarded commit while the root is still live.
+  let (rival, shared, rivalBackend) ← install "rival.sqlite" 11
+  require (shared = pin) "expected the same physical reference"
+  let pending ← SQLiteManagedRetention.openStore sqlite (directory / "pending.sqlite")
+  pending.completion.reserve key
+  require ((← pending.completion.grant key 1 ⟨8, none, "fixture"⟩) = .recorded (.granted 0))
+    "pending grant failed"
+  let some work ← pending.completion.dispatch key | throw (IO.userError "missing pending dispatch")
+  require ((← pending.stage key work pin) = .staged) "pending stage failed"
+  let .retained _ ← replacement.observeReference pin "before-confirmation" |
+    throw (IO.userError "missing pin before confirmation")
+  require (← pending.confirm pin) "pending confirmation failed"
+  require ((← reclaim pending peerBackend pin) = .completionPending) "lost pending commitment"
+  require ((← reclaim rival rivalBackend shared) = .consumersActive) "lost rival hold"
   require ((← reclaim peer peerBackend pin) = .ready ⟨key, 1⟩) "peer release failed"
   let _ ← gc
   require ((← invalid).splitOn "\n" |>.contains path) "GC kept the released replacement"
+  let .released ← replacement.observeReference shared "after-uncoordinated-release" |
+    throw (IO.userError "expected the shared binding to have been released")
+  require ((← rival.acquire shared holder) = .held) "rival lost its durable hold"
+  require ((← pending.completion.resolve key 8 0 (.succeeded pin)) = .committed)
+    "expected independent history to accept stale confirmation"
+  let .terminal (.succeeded accepted) ← pending.completion.read key |
+    throw (IO.userError "stale commitment was not terminal")
+  require (accepted = pin) "stale commitment changed the reference"
 
 def main (args : List String) : IO Unit := do
   match args with

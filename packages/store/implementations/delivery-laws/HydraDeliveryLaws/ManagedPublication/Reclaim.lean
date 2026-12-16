@@ -1,6 +1,7 @@
 module
 
 public import HydraDelivery.ManagedPublication
+public import HydraExecutionLaws.RetentionRelease.History
 public import HydraStoreLaws.NamedReceipt.Guard
 public import HydraStoreLaws.PublicationRefinement.Joint.Retention
 import all HydraCompletionApi.ManagedRetention
@@ -37,6 +38,30 @@ public theorem reclaim_ready_iff :
     exact ⟨u, reply, released⟩
   · rintro ⟨u, reply, released⟩
     exact Hydra.EST.bind_ok.mpr ⟨_, u, reply, Hydra.EST.bind_ok.mpr ⟨(), t, released, rfl⟩⟩
+
+/-- The selected history supplies its decision through actual reclamation.
+Account separately for every other history capable of using this binding.
+The suffix in each history ends at the backend effect, even if delayed. -/
+public theorem reclaim_at_effect {History : Type*} {selected : History}
+    {cut effect : History → Ledger} {owners : History → Owner Op} {u : Token}
+    (reply : authority.retire ref s =
+      .ok ((cut selected).retire (owners selected)).1 u)
+    (others : ∀ h, h ≠ selected → ((cut h).retire (owners h)).1 = .ready (owners h))
+    (steps : ∀ h, Relation.ReflTransGen Ledger.Step
+      ((cut h).retire (owners h)).2 (effect h))
+    (done : reclaim authority backend ref s = .ok (.ready (owners selected)) t) :
+    backend.release (owners selected) ref u = .ok () t ∧
+      ∀ h, (effect h).closed ∧ ¬(effect h).pending ∧
+        (effect h).accepted = (cut h).accepted ∧ (effect h).active = ∅ := by
+  obtain ⟨w, ready, released⟩ := reclaim_ready_iff.mp done
+  have eq := EST.Out.ok.inj (reply.symm.trans ready)
+  cases eq.2
+  refine ⟨released, Ledger.ready_at_effect ?_ steps⟩
+  intro h
+  by_cases same : h = selected
+  · subst h
+    exact eq.1
+  · exact others h same
 
 /-- At one immutable reference, hold names reflect drain at every pair of
 admission and end cuts precisely when they distinguish the roster's uses.
