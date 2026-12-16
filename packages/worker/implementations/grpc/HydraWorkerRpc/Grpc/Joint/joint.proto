@@ -1,0 +1,29 @@
+syntax = "proto3";
+
+package hydra.joint.v2;
+
+// Dispatch uses the canonical HeldDispatch codec. The descriptor must
+// authorize the complete set of requested output names.
+message JointRequest {
+  bytes invocation = 1;
+  string history = 2;
+  string scope = 3;
+  string boundary = 4;
+  bytes dispatch = 5;
+  // advance, commit, read, retain or settle
+  string command = 6;
+  bytes expected = 7;
+}
+
+message JointReply {
+  bytes request = 1;
+  // waiting, ready, accepted, historical, retained, unknown, busy,
+  // released, already-settled or refused
+  string outcome = 2;
+  bytes selection = 3;
+  bytes successor = 4;
+}
+
+service JointWorker {
+  rpc Control(JointRequest) returns (JointReply);
+}

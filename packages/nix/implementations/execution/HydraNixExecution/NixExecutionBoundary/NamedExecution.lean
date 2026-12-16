@@ -117,11 +117,11 @@ public def Session.retained (session : Session) (h : DispatchHandle) : IO (Optio
 
 /-- Read the original named root identities again. Any changed root aborts
 before proposing a completion. The proposal carries the original rows. -/
-public def Session.classify (session : Session) (h : DispatchHandle) (reply : Except IO.Error String) :
+public def Session.classify (session : Session) (h : DispatchHandle) (expected : ByteArray) (reply : Except IO.Error String) :
     IO (Option (Evidenced.Decision ByteArray)) := do
   let .ok text := reply | return none
   let some terminal ← session.retained h | return none
-  unless text = (toJson terminal).compress do return none
+  unless text = (toJson terminal).compress ∧ expected = terminal.reference do return none
   let id := session.directory.identity (binding h)
   let fresh ← PublicationEvidence.capture session.target.config.nix session.target.client
     (scope id "completion") terminal.roots
@@ -138,8 +138,8 @@ public def Session.committed (session : Session) (h : DispatchHandle) : IO (Opti
   return some terminal
 
 /-- A guard response alone does not establish that these exact bytes won. -/
-public def Session.complete (session : Session) (h : DispatchHandle) : IO (Option Terminal) := do
-  let .proposed (.succeeded bytes) (.ok result) ← session.worker.complete h (session.classify h)
+public def Session.complete (session : Session) (h : DispatchHandle) (expected : ByteArray) : IO (Option Terminal) := do
+  let .proposed (.succeeded bytes) (.ok result) ← session.worker.complete h (session.classify h expected)
     | return none
   unless result = .committed ∨ result = .alreadyCommitted do return none
   let some terminal ← session.committed h | return none

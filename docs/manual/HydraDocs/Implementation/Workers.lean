@@ -1,3 +1,5 @@
+import HydraWorkerServer.Grpc.Joint
+import HydraStoreLaws.NamedReceipt.Guard
 import HydraNixExecution.Agent
 import HydraNixExecution.ActivityCache
 import HydraWorkerRpcLaws.Grpc.Activities.Exchange
@@ -966,6 +968,24 @@ If it stayed pending forever, require arbitrarily late {bpref "sqlite-held-pairs
 
 :::group "worker-control-implementation"
 Live worker authority and transport
+:::
+
+## Serving a static named selection
+
+:::theorem "joint-worker-command" (parent := "worker-control-implementation") (uses := "nix-static-terminal, nix-retention-registry") (lean := "Hydra.Protocol.WorkerControl.Joint.Command, Hydra.Protocol.WorkerControl.Joint.Port.call, Hydra.Protocol.WorkerControl.Joint.accepted_iff, Hydra.Agent.Grpc.Joint.check_exact, Hydra.Agent.Grpc.Joint.policy, Hydra.Agent.Grpc.Joint.client, Hydra.Agent.Grpc.Joint.register, Hydra.Agent.Grpc.Joint.Installed.perform, Hydra.Agent.Grpc.Joint.Installed.accepted, Hydra.Store.Retention.Registry.withAttached_guarded")
+The projected exchange accepts a commitment only for the claimant, expected selection and successful validation of that command. A checked wire reply echoes the full invocation. A successful installed commit also checks the configured route and allowed descriptor, executes the activation check, reads the exact protected reference, binds the dispatch and completes the same occurrence with those expected bytes.
+
+A successful guarded retention handoff checks the ordered artifacts, active binding and exact ordinary attachment before invoking its continuation under the registry lock.
+:::
+
+:::proof "joint-worker-command"
+Invert the accepted projection, canonical response check and installed commitment separately. Apply the {bpref "nix-static-terminal"}[completion result] to the installed session. For the handoff, invert the retained guard and the second binding read within its protected interval.
+
+The v2 listener runs no inventory sweep. A fresh retention request requires the committed selection and all provisional registrations. If one link is missing, recovery can remove remaining links only with an active successor. Settlement checks the same successor and absence of provisional links before asking for quiescence and releasing capacity. Historical reads require no live roots.
+
+The managed evidence fixture changes the scope, claimant, assignment, sibling selection, path constraint and terminal length. It exercises restart, settlement before retention, partial handoff with and without a successor, a wrong attachment and historical replay after release.
+
+*Open obligation.* Pair each delivery to the actual authenticated execution and justify the immutable authority, writer exclusion, coherent store and lock behavior through process recovery. A refused or lost response can follow a prior effect. The lock ends before subsequent use. Supply protection over the whole required interval and justify release separately. Automated scheduling, generated chains and remote publication remain outside this listener.
 :::
 
 ## Checking a named worker route

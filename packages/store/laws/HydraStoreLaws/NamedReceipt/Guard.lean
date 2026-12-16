@@ -106,6 +106,36 @@ public theorem Registry.withRetained_guarded
       validHandle, opened, enter, original, identity, checked, by rwa [← beq_iff_eq.mp same],
       table, live, by assumption, leave⟩
 
+public def Attached (registry : Registry) (retained : Retained) (attachment : String)
+    (handoff : IO Unit) (z a : World) : Prop :=
+  ∃ binding b,
+      readBinding registry retained.handle.key z = .ok (some binding) b ∧
+      binding.handle = retained.handle ∧ binding.attachment? = some attachment ∧
+      binding.family? = none ∧ handoff b = .ok () a
+
+/-- The same protected interval checks the ordered roots, the exact
+ordinary attachment and the full reference before invoking the handoff. -/
+public theorem Registry.withAttached_guarded {expected attachment}
+    (ok : registry.withAttached key retained expected attachment handoff s = .ok () t) :
+    retained.handle.key = key ∧ retained.observation.roots = expected ∧
+    GuardedBy registry key retained (Attached registry retained attachment handoff) s t := by
+  unfold Registry.withAttached at ok
+  split at ok
+  case isFalse => cases ok
+  rename_i exactRoots
+  obtain ⟨same, lock, start, u, v, w, x, y, z, a, binding, valid, opened, enter, read,
+    identity, checked, roots, table, live, body, leave⟩ := Registry.withRetained_guarded ok
+  obtain ⟨_ | current, b, found, body⟩ := EST.bind_ok.mp body
+  · cases body
+  dsimp only at body
+  split at body
+  case isFalse => cases body
+  rename_i matchesAttachment
+  obtain ⟨original, sameHandle⟩ := exact_binding found
+  exact ⟨same, exactRoots, lock, start, u, v, w, x, y, z, a, binding, valid, opened, enter,
+    read, identity, checked, roots, table, live,
+    ⟨current, b, original, sameHandle, matchesAttachment.1, matchesAttachment.2, body⟩, leave⟩
+
 /-- The release capability belongs to the registry provisioned with the
 given client and namespace. This says nothing about physical identity. -/
 public def ReleaseAuthority.Provisioned (authority : ReleaseAuthority) (registry : Registry)
