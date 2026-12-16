@@ -250,10 +250,15 @@ local notation "Image" => ExecutionAuthority.Worker.CacheImage Store.Realization
 dispatch and activation. Positions distinguish identical attempts. The
 delivery bit is a transport observation, separate from the handler return. -/
 structure Invocation where
+  /-- Operation submitted for this dispatch. -/
   command : Command
+  /-- Checked response emitted by the listener. -/
   reply : Reply
+  /-- Listener state at entry to the handler. -/
   input : Token
+  /-- Listener state when the handler returns. -/
   output : Token
+  /-- Whether the controller received this response. -/
   delivered : Bool
 
 /-- Only responses heard by a controller. An unanswered invocation remains
