@@ -1,15 +1,16 @@
 module
 
-public import HydraElasticity.WarmPool.Kubernetes
-import HydraElasticity.WarmPool.SQLite
-import HydraElasticity.WarmPool.SQLite.Inspection
+public import HydraElasticityScheduler.WarmPool.Config
+import all HydraElasticityScheduler.WarmPool.Config
+import HydraElasticitySQLite.WarmPool
+import HydraElasticitySQLite.WarmPool.Inspection
 import HydraElasticity.WarmPool.Inspection
 public import HydraElasticity.WarmPool.Fleet
 public import HydraPlanning.Planning.Baseline.Json
-import Std.Data.HashMap.Basic
+public import HydraElasticityFiles.WarmPool.Pressure
+public import HydraElasticity.WarmPool.Pressure.Observe
+import all HydraElasticity.WarmPool.Pressure.Observe
 import Std.Sync.Mutex
-import Std.Time
-import HydraWorker.ReservationScope.Core
 import HydraCompletionSQLite.History
 
 /-! The opt-in scheduler command for a single trusted warm pool operator. -/
@@ -17,95 +18,6 @@ import HydraCompletionSQLite.History
 namespace Hydra.Controller.WarmPool
 
 open Lean
-
-/-- The operator assigns a sample file to each standby independently of the lane layout. -/
-public structure Pressure.FileRule where
-  /-- Claimant whose held work and meter supply the pressure evidence. -/
-  source : UInt64
-  /-- Claimant to warm when the rule accepts that evidence. -/
-  standby : UInt64
-  /-- The expected meter, timing bounds and file selection for the rule. -/
-  meter : Planning.Baseline.FilePolicy
-  /-- Minimum duration of the measured interval in microseconds. -/
-  minIntervalUsec : Nat
-  /-- Minimum rounded-up CPU rate in milli-threads. -/
-  cpuMilli : Nat
-  deriving FromJson
-
-private structure Config where
-  sqlite : Option System.FilePath := none
-  ledger : System.FilePath
-  history : String
-  scope : String
-  parallelism : Nat
-  intervalMs : Nat
-  graceMs : Nat
-  kubernetes : Kubernetes.Config
-  workers : Array Kubernetes.Target
-  pressure : Option (Array Pressure.FileRule) := none
-  deriving FromJson
-
-private def onlyFields (json : Json) (allowed : List String) : Except String Unit := do
-  for (key, _) in ← json.getObj? do
-    unless allowed.contains key do throw s!"unexpected warm pool field {key}"
-
-private def validateRule (workers : List Kubernetes.Target) (rule : Pressure.FileRule) : Except String Unit := do
-  let some source := workers.find? (·.claimant == rule.source)
-    | throw "unknown pressure source"
-  let some standby := workers.find? (·.claimant == rule.standby)
-    | throw "unknown pressure standby"
-  unless source.claimant != standby.claimant && !standby.baseline do
-    throw "pressure requires a distinct standby outside the warm baseline"
-  let meter := rule.meter
-  let expected := meter.expected
-  unless meter.sample.isAbsolute && !meter.sample.toString.contains '\x00' &&
-      expected.worker == source.name && Pressure.identified expected do
-    throw "pressure requires an absolute sample path and the source worker's meter"
-  unless 0 < rule.cpuMilli && 0 < rule.minIntervalUsec &&
-      rule.minIntervalUsec ≤ meter.maxAgeUsec && 0 < meter.persistUsec do
-    throw "expected positive pressure threshold and windows covering the minimum interval"
-
-private def parseConfig (json : Json) : Except String Config := do
-  onlyFields json ["sqlite", "ledger", "history", "scope", "parallelism", "intervalMs", "graceMs",
-    "kubernetes", "workers", "pressure"]
-  onlyFields (← json.getObjVal? "kubernetes") ["k3s", "kubectl", "kubeconfig", "namespace"]
-  for worker in ← json.getObjValAs? (Array Json) "workers" do
-    onlyFields worker ["name", "uid", "claimant", "baseline"]
-  if let some raw := (← json.getObj?).get? "pressure" then
-    for rule in ← raw.getArr? do
-      onlyFields rule ["source", "standby", "meter", "cpuMilli", "minIntervalUsec"]
-      let meter ← rule.getObjVal? "meter"
-      onlyFields meter ["sample", "expected", "maxAgeUsec", "persistUsec"]
-      let expected ← meter.getObjVal? "expected"
-      onlyFields expected ["worker", "scope", "clockId", "incarnation"]
-      onlyFields (← expected.getObjVal? "scope") ["provider", "identity", "domain", "memoryBasis"]
-  let config : Config ← fromJson? <|
-    if (← json.getObj?).contains "parallelism" then json else json.setObjVal! "parallelism" (toJson 1)
-  unless Agent.ReservationScope.valid config.history && Agent.ReservationScope.valid config.scope do
-    throw "expected retained warm pool history and scope"
-  unless 0 < config.intervalMs && config.intervalMs < UInt32.size && 0 < config.graceMs do
-    throw "expected a positive uint32 intervalMs and positive graceMs"
-  unless 0 < config.parallelism do throw "expected positive warm pool parallelism"
-  let workers := config.workers.toList
-  unless !workers.isEmpty && (workers.map (·.claimant)).Nodup &&
-      (workers.map (·.name)).Nodup && (workers.map (·.uid)).Nodup do
-    throw "expected a nonempty warm pool with distinct claimants, names and UIDs"
-  let rules := config.pressure.getD #[]
-  unless (rules.toList.map (·.standby)).Nodup do
-    throw "configure at most one pressure rule per standby"
-  for rule in rules do validateRule workers rule
-  return config
-
-/-- Select one pinned Kubernetes target for an independent observer.
-Parsing the scaler configuration acquires no epoch and opens no gates. -/
-public def readTarget (file ledger : System.FilePath) (history scope : String) (claimant : UInt64) :
-    IO (Kubernetes.Config × Kubernetes.Target) := do
-  let config ← IO.ofExcept ((Json.parse (← IO.FS.readFile file)).bind parseConfig)
-  unless config.ledger == ledger && config.history == history && config.scope == scope do
-    throw (IO.userError "warm pool does not match the named queue")
-  let some target := config.workers.find? (·.claimant == claimant)
-    | throw (IO.userError "expected a configured warm pool claimant")
-  return (config.kubernetes, target)
 
 private def actionName : Action → String
   | .warming => "warming"
@@ -115,48 +27,6 @@ private def actionName : Action → String
   | .raced => "raced"
   | .scaledDown => "scaledDown"
   | .cold => "cold"
-
-private def utcMs : IO (Option Nat) := do
-  let .ok stamp ← Std.Time.Timestamp.now.toBaseIO | return none
-  let .ofNat ms := stamp.toMillisecondsSinceUnixEpoch.val | return none
-  return some ms
-
-/-- The operator publishes a complete pair by atomic replacement in a
-protected directory. A meter outage must not interrupt hard demand. -/
-public def Pressure.readFile (path : System.FilePath) : IO (Option Planning.Baseline.Pair) := do
-  unless (← path.metadata).type == .file do return none
-  IO.FS.withFile path .read fun file => do
-    let bytes ← file.read 65536
-    unless (← file.read 1).isEmpty do return none
-    let some text := String.fromUTF8? bytes | return none
-    return ((Json.parse text).bind fromJson?).toOption
-
-/-- Bind a policy and its reader to the same standby. Two standbys may
-measure the same source through different files. The command validates
-standby uniqueness before creating the index. -/
-public def Pressure.fileSources (rules : Array Pressure.FileRule) :
-    UInt64 → Option (Pressure.Rule × IO (Option Planning.Baseline.Pair)) :=
-  let sources := rules.foldl (fun index file =>
-    let rule : Pressure.Rule := ⟨file.source, file.standby, file.meter.toPolicy, file.minIntervalUsec, file.cpuMilli⟩
-    index.insert file.standby (rule, Pressure.readFile file.meter.sample))
-    (∅ : Std.HashMap UInt64 (Pressure.Rule × IO (Option Planning.Baseline.Pair)))
-  fun standby => sources[standby]?
-
-/-- Read one optional reason to prewarm. Only readings newer than the
-controller startup time are eligible. Keep the previous elapsed watermark
-when the sample, source observation or clock is unavailable. -/
-public def checkPressure (ledger : Ledger) (read : IO (Option Planning.Baseline.Pair))
-    (rule : Pressure.Rule) (worker : Worker)
-    (started : Option Nat) (seen : Nat) : IO (Nat × Option Nat) := do
-  let noneAvailable : Nat × Option Nat := (seen, none)
-  let some start := started | return noneAvailable
-  let acquire : IO (Nat × Option Nat) := do
-    let some pair ← read | return noneAvailable
-    unless pair.lastAtMs > start do return noneAvailable
-    let source ← ledger.observe rule.source
-    let some cut ← utcMs | return noneAvailable
-    return Pressure.evaluate rule worker source pair cut seen
-  try acquire catch _ => pure noneAvailable
 
 private def report (state : Fleet.State) (signal : Option Nat) (action : Action) : String :=
   let descriptor := state.descriptor

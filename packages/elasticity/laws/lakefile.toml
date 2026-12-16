@@ -37,6 +37,18 @@ name = "hydra-lib-elasticity"
 path = "../core"
 
 [[require]]
+name = "hydra-lib-elasticity-files"
+path = "../implementations/files"
+
+[[require]]
+name = "hydra-lib-elasticity-kubernetes"
+path = "../implementations/kubernetes"
+
+[[require]]
+name = "hydra-lib-elasticity-scheduler"
+path = "../implementations/scheduler"
+
+[[require]]
 name = "hydra-lib-foundation"
 path = "../../foundation"
 

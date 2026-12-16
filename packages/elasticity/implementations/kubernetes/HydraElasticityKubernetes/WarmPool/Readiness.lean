@@ -1,6 +1,6 @@
 module
-public import HydraElasticity.WarmPool.Kubernetes
-import all HydraElasticity.WarmPool.Kubernetes
+public import HydraElasticityKubernetes.WarmPool
+import all HydraElasticityKubernetes.WarmPool
 public import HydraElasticity.Protocol.WarmPool
 import all Init.System.IO
 import all Init.System.ST

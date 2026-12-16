@@ -116,6 +116,19 @@ These packages support checking Lean clients and interpreting Lean code. Native 
 
 Run `nix build --no-link .#checks.x86_64-linux.hydra-lean-interface-client` to compile and run the example in `packaging/InterfaceClient.lean`. The proof shows that `Build.scheduled` leaves the realized path absent. The example checks that the evaluator’s reported path remains visible.
 
+### Warm pool adapter imports
+
+The warm pool model and caller contracts retain their `HydraElasticity` imports. For a client that selects an adapter, use its current module name in both `lib.mkLeanInterface` and Lean imports. Declaration names and command options are unchanged.
+
+* `HydraElasticity.WarmPool.SQLite` moved to `HydraElasticitySQLite.WarmPool`.
+* `HydraElasticity.WarmPool.SQLite.Inspection` moved to `HydraElasticitySQLite.WarmPool.Inspection`.
+* `HydraElasticity.WarmPool.Kubernetes` moved to `HydraElasticityKubernetes.WarmPool`.
+* `HydraElasticity.WarmPool.Kubernetes.Readiness` moved to `HydraElasticityKubernetes.WarmPool.Readiness`.
+* `HydraElasticity.Planning.Baseline.Relay.File` moved to `HydraElasticityFiles.Planning.Baseline.Relay`.
+* `HydraElasticity.WarmPool.Command` moved to `HydraElasticityScheduler.WarmPool.Command`.
+
+For example, select `[ "HydraElasticityScheduler.WarmPool.Config" ]` to read the pinned target with `Hydra.Controller.WarmPool.readTarget` without importing SQLite. The directory command also reads the queue and can bring in its storage adapter. The scaler command combines the SQLite ledger, Kubernetes provider and optional file samples. A client supplying its own readings can import `HydraElasticity.WarmPool.Pressure.Observe` for `checkPressure`.
+
 ## Service packages
 %%%
 tag := "service-packages"

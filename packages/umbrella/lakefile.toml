@@ -93,8 +93,24 @@ name = "hydra-lib-elasticity"
 path = "../elasticity/core"
 
 [[require]]
+name = "hydra-lib-elasticity-files"
+path = "../elasticity/implementations/files"
+
+[[require]]
+name = "hydra-lib-elasticity-kubernetes"
+path = "../elasticity/implementations/kubernetes"
+
+[[require]]
 name = "hydra-lib-elasticity-laws"
 path = "../elasticity/laws"
+
+[[require]]
+name = "hydra-lib-elasticity-scheduler"
+path = "../elasticity/implementations/scheduler"
+
+[[require]]
+name = "hydra-lib-elasticity-sqlite"
+path = "../elasticity/implementations/sqlite"
 
 [[require]]
 name = "hydra-lib-evaluation"

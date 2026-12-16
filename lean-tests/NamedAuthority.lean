@@ -1,5 +1,5 @@
 import HydraWorker.NamedAuthority.Worker
-import HydraElasticity.WarmPool.SQLite
+import HydraElasticitySQLite.WarmPool
 import HydraWorkerRecoverySQLite.Recovery
 import HydraWorkerRecoverySQLite.ReservationScope
 import HydraCompletionSQLite.ResourceReserved

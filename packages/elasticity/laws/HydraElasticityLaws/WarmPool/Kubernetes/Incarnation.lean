@@ -1,7 +1,7 @@
 module
 
 public import HydraElasticityLaws.WarmPool.Incarnation
-public import HydraElasticity.WarmPool.Kubernetes
+public import HydraElasticityKubernetes.WarmPool
 import Std.Data.String.ToNat
 
 /-! Marker turnover for the actual template update. The deployment UID

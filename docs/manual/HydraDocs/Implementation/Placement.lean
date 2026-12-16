@@ -50,7 +50,7 @@ import HydraQueueLaws.Planning.WorkerLocality.Grpc.Exchange
 import HydraQueueLaws.Planning.WorkerLocality.Grpc.Group
 import HydraStoreLaws.DerivationFootprint
 import HydraQueueLaws.Planning.WorkerLocality.Trace
-import HydraElasticity.WarmPool.Command
+import HydraElasticityScheduler.WarmPool.Config
 import HydraEvaluationLinux.ManagedIets
 import HydraEvaluation.ManagedIets.Descriptor
 import HydraEvaluationLinux.ManagedIets.Detached

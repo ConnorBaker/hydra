@@ -1,0 +1,37 @@
+defaultTargets = [ "HydraElasticityScheduler" ]
+name           = "hydra-lib-elasticity-scheduler"
+
+[leanOptions]
+warningAsError = true
+
+[[require]]
+name = "hydra-lib-completion-sqlite"
+path = "../../../completion/implementations/sqlite"
+
+[[require]]
+name = "hydra-lib-elasticity"
+path = "../../core"
+
+[[require]]
+name = "hydra-lib-elasticity-files"
+path = "../files"
+
+[[require]]
+name = "hydra-lib-elasticity-kubernetes"
+path = "../kubernetes"
+
+[[require]]
+name = "hydra-lib-elasticity-sqlite"
+path = "../sqlite"
+
+[[require]]
+name = "hydra-lib-planning"
+path = "../../../planning/measurement"
+
+[[require]]
+name = "hydra-lib-worker"
+path = "../../../worker/core"
+
+[[lean_lib]]
+globs = [ "HydraElasticityScheduler.+" ]
+name  = "HydraElasticityScheduler"

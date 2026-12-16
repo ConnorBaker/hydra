@@ -3,7 +3,8 @@ module
 public import HydraElasticityLaws.Planning.Baseline.Relay.Publication
 public import HydraElasticityLaws.WarmPool.PressureTrace
 import all HydraElasticityLaws.WarmPool.PressureTrace
-import all HydraElasticity.WarmPool.Command
+public import HydraElasticityFiles.WarmPool.Pressure
+import all HydraElasticity.WarmPool.Pressure.Observe
 import HydraFoundation.EST
 import all Init.System.IO
 import all Init.System.ST

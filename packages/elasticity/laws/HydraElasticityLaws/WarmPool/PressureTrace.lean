@@ -1,9 +1,9 @@
 module
 
-public import HydraElasticity.WarmPool.Command
+public import HydraElasticity.WarmPool.Pressure.Observe
 public import HydraElasticityLaws.WarmPool.Pressure.Verified
 public import HydraElasticity.Protocol.WarmPool
-import all HydraElasticity.WarmPool.Command
+import all HydraElasticity.WarmPool.Pressure.Observe
 import all HydraElasticity.WarmPool
 import all Init.System.IO
 import all Init.System.ST

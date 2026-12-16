@@ -9,8 +9,8 @@ name = "hydra-lib-directory-api"
 path = "../../api"
 
 [[require]]
-name = "hydra-lib-elasticity"
-path = "../../../elasticity/core"
+name = "hydra-lib-elasticity-kubernetes"
+path = "../../../elasticity/implementations/kubernetes"
 
 [[require]]
 name = "hydra-lib-worker"

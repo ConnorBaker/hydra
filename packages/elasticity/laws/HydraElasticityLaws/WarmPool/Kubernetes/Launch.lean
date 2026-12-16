@@ -1,6 +1,6 @@
 module
 
-public import HydraElasticity.WarmPool.Kubernetes.Readiness
+public import HydraElasticityKubernetes.WarmPool.Readiness
 public import HydraWorkerLaws.Protocol.NamedAuthority
 import all Init.System.IO
 import all Init.System.ST

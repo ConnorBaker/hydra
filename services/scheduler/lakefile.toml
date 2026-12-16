@@ -13,8 +13,8 @@ name = "hydra-lib-directory-scheduler"
 path = "../../packages/directory/implementations/scheduler"
 
 [[require]]
-name = "hydra-lib-elasticity"
-path = "../../packages/elasticity/core"
+name = "hydra-lib-elasticity-scheduler"
+path = "../../packages/elasticity/implementations/scheduler"
 
 [[require]]
 name = "hydra-lib-placement-rpc"

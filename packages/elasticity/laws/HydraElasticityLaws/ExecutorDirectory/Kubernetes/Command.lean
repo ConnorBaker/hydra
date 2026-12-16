@@ -5,7 +5,7 @@ public import HydraDirectoryNamed.ExecutorDirectory
 public import HydraDirectoryKubernetes.ExecutorDirectory
 public import HydraDirectoryScheduler.ExecutorDirectory.Admission
 public import HydraDirectoryScheduler.ExecutorDirectory.Command
-public import HydraElasticity.WarmPool.Command
+public import HydraElasticityScheduler.WarmPool.Config
 public import HydraElasticityLaws.ExecutorDirectory.Registration
 public import HydraDirectorySession.Protocol.ExecutorRegistration
 import HydraFoundation.EST
@@ -13,7 +13,7 @@ import all HydraDirectoryScheduler.ExecutorDirectory.Kubernetes.Command
 import all HydraDirectoryKubernetes.ExecutorDirectory
 import all HydraDirectoryPostgres.ExecutorDirectory
 import all HydraDirectoryNamed.ExecutorDirectory
-import all HydraElasticity.WarmPool.Command
+import all HydraElasticityScheduler.WarmPool.Config
 import all HydraElasticityLaws.ExecutorDirectory.Registration
 import all HydraDirectorySession.Protocol.ExecutorRegistration
 import all Init.System.IO

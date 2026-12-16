@@ -17,8 +17,8 @@ name = "hydra-lib-directory-postgres"
 path = "../postgres"
 
 [[require]]
-name = "hydra-lib-elasticity"
-path = "../../../elasticity/core"
+name = "hydra-lib-elasticity-scheduler"
+path = "../../../elasticity/implementations/scheduler"
 
 [[require]]
 name = "hydra-lib-evaluation"

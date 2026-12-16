@@ -10,8 +10,8 @@ name = "lean-grpc"
 rev  = "2e7712ae2f43a26a03790b573e2d788616cef655"
 
 [[require]]
-name = "hydra-lib-elasticity"
-path = "../../core"
+name = "hydra-lib-elasticity-files"
+path = "../files"
 
 [[require]]
 name = "hydra-lib-planning"

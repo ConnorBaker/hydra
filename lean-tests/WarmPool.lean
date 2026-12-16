@@ -5,7 +5,7 @@ import HydraWorkerRecoverySQLite.ReservationScope
 import HydraCompletionSQLite.ResourceReserved
 import HydraDirectoryKubernetes.ExecutorDirectory
 import HydraDirectoryMemory.ExecutorDirectory.Memory
-import HydraElasticity.WarmPool.SQLite
+import HydraElasticitySQLite.WarmPool
 
 /-! Real direct permissions, charges and idle gate with a simulated
 replica provider. The fixture claims permissions but starts no processes. -/

@@ -5,7 +5,7 @@ import HydraWorker.LaunchDescriptor.NamedCapacity
 import HydraWorkerRpc.WorkerDispatch.Grpc
 import HydraWorkerServer.Grpc
 import HydraWorker.NamedAuthority.Worker
-import HydraElasticity.WarmPool.SQLite
+import HydraElasticitySQLite.WarmPool
 import HydraNixExecution.Agent
 import HydraNixExecution.LaunchScope.Preparation
 import HydraNix.Iets.Report

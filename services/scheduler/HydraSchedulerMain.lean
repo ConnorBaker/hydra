@@ -6,7 +6,7 @@ import HydraDirectoryScheduler.ExecutorDirectory.Admission
 import HydraDirectoryScheduler.ExecutorDirectory.Command
 import HydraDirectoryScheduler.ExecutorDirectory.Kubernetes.Command
 import HydraQueueRpc.Planning.WorkerLocality
-import HydraElasticity.WarmPool.Command
+import HydraElasticityScheduler.WarmPool.Command
 import HydraQueueSQLite.NamedEvaluationConsumer
 import HydraQueueSQLite.NamedRealizationConsumer
 import HydraWorkerRpc.WorkerDispatch.Grpc

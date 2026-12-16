@@ -1,8 +1,8 @@
 module
 
-public import HydraElasticity.Planning.Baseline.Relay.File
+public import HydraElasticityFiles.Planning.Baseline.Relay
 public import HydraPlanning.Planning.Baseline.Json
-import all HydraElasticity.Planning.Baseline.Relay.File
+import all HydraElasticityFiles.Planning.Baseline.Relay
 import HydraFoundation.EST
 import HydraFoundation.Hex
 import Std.Time
