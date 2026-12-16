@@ -10,7 +10,7 @@ import HydraEvaluationRpc.Grpc.Start
 open Hydra.Evaluator Std.Async Std.Net
 open hydra_evaluator_v1 (StartRequest StartReply)
 
-private def withListener (action : TCP.Socket.Server → UInt16 → IO Unit) : IO Unit := do
+private def withListener {α : Type} (action : TCP.Socket.Server → UInt16 → IO α) : IO α := do
   let server ← TCP.Socket.Server.mk
   try
     server.bind (.v4 ⟨IPv4Addr.ofParts 127 0 0 1, 0⟩)
@@ -266,6 +266,46 @@ private def checkRange (id : JournalAuthority.Id) (journal rival : SQLiteJournal
   if splice && (line == rangeLine " " "third" || line == rangeLine "\t" "rival") then
     throw (IO.userError "the hybrid should differ from both stored lines")
 
+-- The same unavailable response can precede a begin or hide its commit.
+-- Resolve by replay on a reopened journal, then vary only the operation.
+private def checkManagedStatuses (sqlite : System.FilePath) : IO Unit := IO.FS.withTempDir fun dir => do
+  let db := dir / "journal.sqlite"
+  let id ← JournalAuthority.SQLite.provision sqlite db
+  let profile : Profiles.Profile := ⟨request.profile, "/fixture.nix", #[], some ManagedIets.profileDescriptor⟩
+  let expected := profile.binding "/bin/iets"
+  let changed := operation.set! 31 255
+  let bytes := Grpc.Start.Legacy.encode request (some expected) (some operation)
+  unless Grpc.Start.Legacy.checkAttributed request expected operation bytes &&
+      !Grpc.Start.Legacy.checkAttributed request expected changed bytes &&
+      !Grpc.Start.Legacy.checkAttributed request binding operation bytes do
+    throw (IO.userError "local Start check ignored a changed field")
+  for committed in [false, true] do
+    let req := { request with attempt.number := if committed then 9 else 8 }
+    let submit := fun (token : ByteArray) (cut : Bool) => withListener fun listener port => do
+      let journal ← SQLiteJournal.openProtected sqlite db id
+      let service ← Profiles.openService journal.store "/bin/iets" #[profile]
+        (managedIets := some fun key p exe op => do
+          if cut && !committed then throw (IO.userError "before begin")
+          let result ← journal.store.begin key (Profiles.journalBinding (p.binding exe) (some op))
+          if cut then throw (IO.userError "after begin")
+          return result)
+      let server := Grpc.Start.register _root_.Grpc.Server.empty service (some (id, journal.prelaunch))
+      let peer ← IO.asTask (prio := .dedicated) (serve listener server)
+      let answer ← Grpc.Start.startAtAuthorityOn ⟨"127.0.0.1", port, 5000⟩ id req expected token
+      IO.ofExcept (← IO.wait peer)
+      return answer
+    let .error (.status unavailable) ← submit operation true
+      | throw (IO.userError "managed IO error lost its status")
+    unless unavailable.code == .unavailable do throw (IO.userError "expected unavailable")
+    let .ok retry ← submit operation false | throw (IO.userError "retry failed")
+    unless retry.value = (if committed then .existing else .admitted) do
+      throw (IO.userError "retry did not reflect durable begin")
+    let .error (.status conflict) ← submit changed false
+      | throw (IO.userError "accepted a conflicting begin")
+    unless conflict.code == .failedPrecondition do throw (IO.userError "expected a retained conflict")
+    let .ok last ← submit operation false | throw (IO.userError "lost original binding")
+    unless last.value = .existing do throw (IO.userError "conflict replaced the winner")
+
 -- A managed callback here records three positives and leaves the journal open.
 -- No operating system process or execution boundary is assumed.
 private def checkManagedRetry (sqlite : System.FilePath) : IO Unit := IO.FS.withTempDir fun dir => do
@@ -444,6 +484,7 @@ private def checkQualifiedPage : IO Unit := withListener fun listener port => do
 def main (args : List String) : IO Unit := do
   let [sqlite] := args | throw (IO.userError "expected SQLITE")
   checkQualifiedPage
+  checkManagedStatuses sqlite
   checkManagedRetry sqlite
   checkSilentHandshake
   checkLateStart

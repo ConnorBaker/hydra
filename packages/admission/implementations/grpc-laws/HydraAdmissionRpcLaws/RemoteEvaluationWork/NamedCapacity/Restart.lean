@@ -40,8 +40,6 @@ profile, token and invocation. -/
 theorem paired {store call endpoint s t} {id server : JournalAuthority.Id}
     {work : Descriptor} {i : Invocation} (claimant : UInt64)
     (delivered : Delivered store call work endpoint server id i s t)
-    (codec : Authority.decodeRequest (Authority.encode id (Authority.identity (submission work))) =
-      .ok (id.val, Authority.identity (submission work)))
     (managed : i.service.managedAt work.profile)
     (owner : ∀ start, i.service.Managed work.profile start →
       ∀ (profile : Profiles.Profile) (exe : String) result,
@@ -54,7 +52,7 @@ theorem paired {store call endpoint s t} {id server : JournalAuthority.Id}
   rintro n receipt ⟨_, _, u, v, grant, dispatch, run⟩
   have paired := delivered n u v grant dispatch
   have applied := (Authority.attributed (q := submission work) (i := invoked i) (server := server)
-    (endpoint := endpoint) (id := id) run) paired codec
+    (endpoint := endpoint) (id := id) run) paired
   exact ⟨managed, applied.2, owner⟩
 
 /-- External evidence that this failed receive lost a successful handler
@@ -83,8 +81,6 @@ theorem lost {store call endpoint s t cause} {id server : JournalAuthority.Id}
     (stable : ∀ n u, store.authority.lookupGrantReceipt call.key call.operation call.request s =
       .ok (some (.recorded (.granted n))) u → n = assignment)
     (paired : LostReply store call work endpoint server id i cause s t)
-    (codec : Authority.decodeRequest (Authority.encode id (Authority.identity (submission work))) =
-      .ok (id.val, Authority.identity (submission work)))
     (managed : i.service.managedAt work.profile)
     (owner : ∀ start, i.service.Managed work.profile start →
       ∀ (profile : Profiles.Profile) (exe : String) result,
@@ -106,6 +102,9 @@ theorem lost {store call endpoint s t cause} {id server : JournalAuthority.Id}
     obtain ⟨deadline, w, clock, cut⟩ := Authority.attributed (i := invoked i) (q := submission work)
       (server := server) (endpoint := endpoint) (id := id) (answer := .error (.transport cause)) run
     obtain ⟨bytes, handled⟩ := paired n u v deadline w grant dispatch clock cut
+    have codec := (Authority.submission_codec (q := submission work) (id := id)
+      (endpoint := endpoint) (result := .error (.transport cause)) run).resolve_right
+      (by rintro ⟨_, h⟩; cases h)
     obtain ⟨matched, hidden, applied, _⟩ := Authority.issued (i := invoked i) (server := server) codec handled
     exact ⟨matched, hidden, stable n u grant ▸ sent, managed, applied, owner⟩
 
@@ -187,8 +186,6 @@ theorem resumed_producer {old current : Store} {call : GrantCall} {work : Descri
         .ok (some (.recorded (.granted m))) b → n = m)
     (hidden : LostReply old call work before original id first cause s t)
     (heard : Delivered current call work after server id last u v)
-    (codec : Authority.decodeRequest (Authority.encode id (Authority.identity (submission work))) =
-      .ok (id.val, Authority.identity (submission work)))
     (initial : Owner first work) (fresh : first.prior = none)
     (again : Owner last work)
     (kept : Hydra.Evaluation.Prelaunch.Extends (first.after work) last.prior)
@@ -226,10 +223,10 @@ theorem resumed_producer {old current : Store} {call : GrantCall} {work : Descri
                     fun observed => ⟨snap.rows.length, observed.outcome⟩⟩) y) := by
   obtain ⟨n, receipt, sent, visible, confirmed, _, exchange⟩ := accepted
     (client := ⟨current, Protected.grpc id claimant after, u, v⟩) decoded retry
-    (paired claimant heard codec again.1 again.2)
+    (paired claimant heard again.1 again.2)
   obtain ⟨a, _, grant, _⟩ := sent.2.2
   obtain ⟨_, reply, sentBefore, applied⟩ := lost (claimant := claimant) (assignment := n) decoded cut
-    (fun m b grant' => stable m b n a grant' grant) hidden codec initial.1 initial.2
+    (fun m b grant' => stable m b n a grant' grant) hidden initial.1 initial.2
   have admitted : reply = .admitted := by
     have decision := applied.decision.2.2
     rw [fresh] at decision
@@ -271,8 +268,6 @@ theorem resumed_report {old current : Store} {call : GrantCall} {work : Descript
         .ok (some (.recorded (.granted m))) b → n = m)
     (hidden : LostReply old call work before original id first cause s t)
     (heard : Delivered current call work after server id last u v)
-    (codec : Authority.decodeRequest (Authority.encode id (Authority.identity (submission work))) =
-      .ok (id.val, Authority.identity (submission work)))
     (initial : Owner first work) (fresh : first.prior = none)
     (again : Owner last work)
     (kept : Hydra.Evaluation.Prelaunch.Extends (first.after work) last.prior)
@@ -298,7 +293,7 @@ theorem resumed_report {old current : Store} {call : GrantCall} {work : Descript
       ∃ snap, Remote.PageHistory.Served state work.attempt snap ∧ snap.rows[ordinal]? = some value ∧
         page.terminal = snap.terminal := by
   obtain ⟨authority, both, admitted, written, existing, exchange, _⟩ :=
-    resumed_producer decoded cut retry stable hidden heard codec initial fresh again kept produced
+    resumed_producer decoded cut retry stable hidden heard initial fresh again kept produced
   obtain ⟨outcome, b, writes⟩ := written
   exact ⟨authority, both, admitted, ⟨outcome, b, writes⟩, existing, exchange,
     Hydra.Evaluator.Grpc.Page.acknowledged writes stored selected read⟩

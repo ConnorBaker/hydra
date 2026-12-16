@@ -101,12 +101,9 @@ from the 512-byte decoded payload. -/
 def Legacy.receive (endpoint : Endpoint) (deadline : Nat) (bytes : ByteArray) :=
   endpoint.responseBefore deadline Wire.serviceName Wire.methodName bytes (2 * maxRequestBytes)
 
-private def call (endpoint : Endpoint) (request : Request)
-    (expectedBinding operation : Option ByteArray) :
+private def send (endpoint : Endpoint) (request : Request)
+    (bytes : ByteArray) (operation : Option ByteArray) :
     IO (Except Error Admission) := do
-  unless Profiles.validKey request.profile do return .error (.invalidRequest "invalid evaluation profile key")
-  let bytes := Legacy.encode request expectedBinding operation
-  if bytes.size > maxRequestBytes then return .error (.invalidRequest "evaluation start request exceeds its size limit")
   let deadline ← endpoint.deadline
   match ← (Legacy.receive endpoint deadline bytes).toBaseIO with
   | .error cause => return .error (.transport cause)
@@ -117,18 +114,33 @@ private def call (endpoint : Endpoint) (request : Request)
     | .error cause => return .error (.invalidReply cause.toString)
     | .ok message => return (Legacy.decodeReply request operation message).mapError .invalidReply
 
+private def call (endpoint : Endpoint) (request : Request) (binding : Option ByteArray) :
+    IO (Except Error Admission) := do
+  unless Profiles.validKey request.profile do return .error (.invalidRequest "invalid evaluation profile key")
+  let bytes := Legacy.encode request binding none
+  if bytes.size > maxRequestBytes then return .error (.invalidRequest "evaluation start request exceeds its size limit")
+  send endpoint request bytes none
+
 /-- Request evaluation using the worker's current configured profile.
 Successful replies match the profile and attempt and include explicit successful
 gRPC trailers. The payload must contain exactly one complete reply. -/
 def startOn (endpoint : Endpoint) (request : Request) : IO (Except Error Admission) :=
-  call endpoint request none none
+  call endpoint request none
 
 /-- Request an evaluation for an originally retained binding. Retry an
 unconfirmed call with the same profile, attempt, and binding. -/
 def startBoundOn (endpoint : Endpoint) (request : Request) (expectedBinding : ByteArray) :
     IO (Except Error Admission) := do
   if expectedBinding.isEmpty then return .error (.invalidRequest "expected evaluation binding is empty")
-  call endpoint request (some expectedBinding) none
+  call endpoint request (some expectedBinding)
+
+/-- Check the actual outbound bytes and both possible legacy echoes.
+The reply omits the binding, so delivery must still identify the call. -/
+def Legacy.checkAttributed (request : Request) (binding operation bytes : ByteArray) : Bool :=
+  decide ((decodeRequest bytes).toOption = some (request, some binding, some operation)) &&
+    [Admission.admitted, .existing].all fun answer =>
+      decide ((decodeReply request (some operation) (encodeReply request answer (some operation))).toOption =
+        some answer)
 
 /-- Request the exact attempt retained by a durable registration. A successful
 reply must echo its operation token. The worker separately verifies the
@@ -137,7 +149,12 @@ def startAttributedOn (endpoint : Endpoint) (request : Request)
     (expectedBinding operation : ByteArray) : IO (Except Error Admission) := do
   unless !expectedBinding.isEmpty && Profiles.validOperation operation do
     return .error (.invalidRequest "attributed start requires the retained profile binding and operation token")
-  call endpoint request (some expectedBinding) (some operation)
+  unless Profiles.validKey request.profile do return .error (.invalidRequest "invalid evaluation profile key")
+  let bytes := Legacy.encode request (some expectedBinding) (some operation)
+  if bytes.size > maxRequestBytes then return .error (.invalidRequest "evaluation start request exceeds its size limit")
+  unless Legacy.checkAttributed request expectedBinding operation bytes do
+    return .error (.invalidRequest "evaluation start fields failed the local wire check")
+  send endpoint request bytes (some operation)
 
 def Wire.prelaunchMethod := "Prelaunch"
 def Wire.authorityMethod := "StartAtAuthority"
@@ -234,7 +251,12 @@ and authority in the receipt. A missing method never triggers legacy Start. -/
 def startAtAuthorityOn (endpoint : Endpoint) (authority : JournalAuthority.Id) (request : Request)
     (expectedBinding operation : ByteArray) : IO (Except Error (JournalAuthority.Receipt authority Admission)) :=
   let identity : Prelaunch.Request := ⟨request.attempt, request.profile, expectedBinding, operation⟩
-  callMutation endpoint authority Wire.authorityMethod identity (Authority.encode authority identity) Authority.decodeReply
+  let bytes := Authority.encode authority identity
+  if bytes.size > Wire.maxAuthorityRequestBytes then
+    pure (.error (.invalidRequest "oversized evaluator request"))
+  else if (Authority.decodeRequest bytes).toOption = some (authority.val, identity) then
+    callMutation endpoint authority Wire.authorityMethod identity bytes Authority.decodeReply
+  else pure (.error (.invalidRequest "authority start fields failed the local wire check"))
 
 /-- Ask the provisioned Start journal to bind and seal this unused attempt.
 Only the dedicated created and replayed receipts identify that decision.

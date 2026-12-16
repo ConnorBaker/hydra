@@ -65,6 +65,52 @@ public theorem managed_admission
     · obtain ⟨a, v, call, returned⟩ := EST.bind_ok.mp submit
       cases a <;> cases returned <;> exact call
 
+/-- Once the prechecked profile and token select a managed callback, a
+conflict comes from its decision and a service error from its IO action.
+Neither observation certifies a physical journal state. -/
+public theorem managed_failure
+    (configured : service.Managed request.profile start)
+    (selected : service.profileBinding? request.profile = .ok (some binding))
+    (valid : validOperation operation) :
+    ∃ (profile : Profile) (executable : String), profile.binding executable = binding ∧
+      (service.start request (some binding) (some operation) s = .ok (.error .bindingConflict) t →
+        start request.attempt profile executable operation s = .ok .conflict t) ∧
+      (∀ cause, service.start request (some binding) (some operation) s = .error cause t →
+        start request.attempt profile executable operation s = .error cause t) := by
+  unfold Managed at configured
+  unfold Service.profileBinding? at selected
+  cases chosen : service.profiles[request.profile]? with
+  | none => simp [chosen] at selected; cases selected
+  | some profile =>
+    cases launch : profile.launchBinding service.executable with
+    | error => simp [chosen, launch] at selected
+    | ok result =>
+      obtain ⟨alternate, actual⟩ := result
+      simp [chosen, launch] at selected
+      subst actual
+      refine ⟨profile, alternate.getD service.executable, ?_, ?_⟩
+      · unfold Profile.launchBinding at launch
+        simp only [bind, Except.bind] at launch
+        repeat split at launch <;> try contradiction
+        all_goals cases launch; rfl
+      · simp [Service.start, chosen, configured, launch, valid, IO.ofExcept]
+        constructor
+        · intro failed
+          obtain ⟨_, _, loaded, rest⟩ := EST.bind_ok.mp failed
+          cases loaded
+          simp only [↓reduceIte] at rest
+          obtain ⟨result, _, call, done⟩ := EST.bind_ok.mp rest
+          cases result <;> cases done
+          exact call
+        · intro cause failed
+          rcases EST.bind_error.mp failed with early | ⟨_, _, loaded, rest⟩
+          · cases early
+          cases loaded
+          simp only [↓reduceIte] at rest
+          rcases EST.bind_error.mp rest with call | ⟨result, _, _, done⟩
+          · exact call
+          cases result <;> cases done
+
 /-- Inspect whether the service selected a managed profile, without
 exposing the raw callback as a launch capability. -/
 public def managedAt (service : Service) (key : String) : Bool :=

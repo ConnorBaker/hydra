@@ -47,7 +47,7 @@ theorem Calls.attributed_first_page (input : Input) {geometry : ShardPlanner.Geo
     (ordinary : origin.authority.startsWith JournalAuthority.marker = false)
     {i : Invocation} {prior : Entry} {a : Profiles.Admission} {s t u v : Token}
     {limit : Nat} {progress : Remote.Progress ByteArray Row IetsJournal.TerminalOutcome}
-    (paired : Delivered i q endpoint s t) (codec : q.Codec) (faithful : i.Faithful q prior) :
+    (paired : Delivered i q endpoint s t) (faithful : i.Faithful q prior) :
     let calls := Calls.attributed (.grpc origin.authority claimant endpoint) q.operation
     let initial : Cursor := Remote.Cursor.initial origin.attempt origin.binding
     calls.openJournal q.request q.binding s = .ok (.ok (.admission a)) t →
@@ -62,7 +62,7 @@ theorem Calls.attributed_first_page (input : Input) {geometry : ShardPlanner.Geo
   simp only [calls, RemoteEvaluationWork.Endpoint.grpc, ordinary, Bool.false_eq_true, ↓reduceIte] at start poll
   obtain ⟨reply, _, sent, returned⟩ := EST.bind_ok.mp start
   cases reply <;> cases returned
-  have accepted := Grpc.Start.Legacy.accepted sent paired codec faithful
+  have accepted := Grpc.Start.Legacy.accepted sent paired faithful
   exact ⟨accepted.2.2.2, first_page input chunk origin q operation attempt profile (Grpc.reader endpoint) poll⟩
 
 open Grpc.Start
@@ -88,8 +88,6 @@ variable {id server : JournalAuthority.Id} {endpoint : Grpc.Endpoint}
 through StartAtAuthority, with no legacy or read-only success branch. -/
 theorem Calls.protected_admission (claimant : UInt64)
     (paired : Authority.Delivered i server id q endpoint s t)
-    (codec : Authority.decodeRequest (Authority.encode id (Authority.identity q)) =
-      .ok (id.val, Authority.identity q))
     (faithful : i.Faithful q prior)
     (start : (Calls.attributed (.grpcProtected id claimant endpoint) q.operation).openJournal
       q.request q.binding s = .ok (.ok (.admission a)) t) :
@@ -102,7 +100,7 @@ theorem Calls.protected_admission (claimant : UInt64)
   | ok receipt =>
     cases done
     have valid := Authority.accepted_input (q := q) (endpoint := endpoint) (id := id) call
-    obtain ⟨same, effect, _, _, exchange⟩ := Authority.accepted call paired codec faithful
+    obtain ⟨same, effect, _, _, exchange⟩ := Authority.accepted call paired faithful
     exact ⟨same, ⟨receipt, call, rfl⟩, valid.1, effect, faithful _ effect, exchange⟩
 
 /-- An existing journal may be the prelaunch winner. Neither answer
@@ -147,8 +145,6 @@ theorem Calls.protected_first_page (input : Input) {geometry : ShardPlanner.Geom
     (authority : origin.authority = id.val) (claimant : UInt64)
     {u v : Token} {limit : Nat} {progress : Remote.Progress ByteArray Row IetsJournal.TerminalOutcome}
     (paired : Authority.Delivered i server id q endpoint s t)
-    (codec : Authority.decodeRequest (Authority.encode id (Authority.identity q)) =
-      .ok (id.val, Authority.identity q))
     (faithful : i.Faithful q prior) :
     let calls := Calls.attributed (.grpcProtected id claimant endpoint) q.operation
     let initial : Cursor := Remote.Cursor.initial origin.attempt origin.binding
@@ -161,7 +157,7 @@ theorem Calls.protected_first_page (input : Input) {geometry : ShardPlanner.Geom
         ∃ reply : EvaluationPages.Message Row (.awaiting (Remote.Poll.position initial) limit)
             (Remote.Poll.phase progress.cursor), reply.response = some (.page page) := by
   intro calls initial start poll
-  obtain ⟨rfl, accepted⟩ := Calls.protected_admission claimant paired codec faithful start
+  obtain ⟨rfl, accepted⟩ := Calls.protected_admission claimant paired faithful start
   exact ⟨authority.symm, accepted, first_page input chunk origin q operation attempt profile
     (Grpc.readerAtAuthority endpoint _).reader poll⟩
 
