@@ -350,12 +350,34 @@ sub gateway_step_number :Chained('gateway_build_key') :PathPart('step') :Capture
 }
 
 
+sub _gatewayAttemptBindings {
+    my ($self, $c, $step, $number) = @_;
+    return unless $step->{kind} eq 'build' && $step->{subject} =~ /\S/ && $c->req->method eq 'GET';
+    # Follow the REST serializer's first supported type and HTML fallback.
+    my ($type) = grep { $self->{map}{$_} } @{$c->req->accepted_content_types}, $self->{default};
+    return unless $type eq 'text/html';
+
+    # A separate archive failure must leave the observed step readable.
+    my $stash = $c->stash;
+    $stash->{gatewayAttemptBindings} = eval {
+        my $gateway = Hydra::Helper::JobsetGateway::for_config($c->config);
+        $gateway->attempt_log_bindings(@{$stash->{gatewayJobsetName}}, @{$stash->{gatewayBuildKey}},
+            {ordinal => $number - 1, subject => $step->{subject}});
+    };
+    if ($@) {
+        $c->log->warn("Attempt discovery failed: $@");
+        $stash->{gatewayAttemptsUnavailable} = 1;
+    }
+}
+
+
 sub gateway_step :Chained('gateway_step_number') :PathPart('') :Args(0) {
     my ($self, $c) = @_;
     my $build = $self->_gatewayBuild($c);
     my $number = $c->stash->{gatewayStepNumber};
     notFound($c, 'This step is unavailable.') unless $build->{activities} && $number <= @{$build->{activities}};
     my $step = $build->{activities}->[$number - 1];
+    $self->_gatewayAttemptBindings($c, $step, $number);
     $c->stash->{gatewayStep} = $step;
     $c->stash->{template} = 'jobset-gateway-step.tt';
     $self->status_ok($c, entity => $step);
