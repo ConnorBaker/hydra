@@ -200,6 +200,7 @@ public import HydraElasticityKubernetes.WarmPool.Readiness
 public import HydraElasticity.WarmPool.Pressure
 public import HydraElasticityLaws.WarmPool.Pressure.Verified
 public import HydraElasticityLaws.WarmPool.PressureTrace
+public import HydraElasticityPostgres.Managed
 public import HydraElasticityPostgres.WarmPool
 public import HydraElasticitySQLite.WarmPool
 public import HydraElasticitySQLite.WarmPool.Inspection

@@ -1,3 +1,5 @@
+import HydraSql.Batch
+import HydraElasticityPostgres.Managed
 import HydraElasticityPostgres.WarmPool
 import HydraCompletionApi.ResourceReservation.Json
 
@@ -79,6 +81,7 @@ def seed (tx peer : Transaction) (file : System.FilePath) : IO Unit := do
   let pool ← ResourceReservedPostgres.openWith tx base.pool base.limits
   let some pin := pool.authority.lineage | throw (IO.userError "missing named history")
   let c := config pin.identity
+  reject (Managed.provision tx base) "adopted an ordinary pool"
   IO.FS.writeFile file c.history
   let key : Key := ⟨1, 0⟩
   pool.authority.reserve key
@@ -220,9 +223,134 @@ def recover (tx : Transaction) (file : System.FilePath) : IO Unit := do
   reject (active.observe 19) "accepted incomplete roster"
   reject (openLedger tx c) "silently recreated missing gate"
 
+private def waitWriter (tx : Transaction) (table : String) : IO Unit := do
+  discard <| tx (waitFor s!"relation = 'hydra_resource_reserved.{table}'::regclass
+    AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
+    AND granted AND mode = 'RowExclusiveLock'") true
+
+private def key : Key := ⟨41, 0⟩
+
+private def assignment : IO (GrantRecovery.Dispatch UInt64 UInt64 String) := do
+  let descriptor ← IO.ofExcept (ResourceReservation.Binding.encode ⟨"work", #[⟨"gpu", 0⟩]⟩)
+  return ⟨1, 19, 0, descriptor⟩
+
+private def transactionGuard (op : IO α) : IO Unit := do
+  let .error e ← op.toBaseIO | throw (IO.userError "released a live permission")
+  unless e.toString.contains "slot settlement requires exact launch closure" do throw e
+
+private def occurrence : Hydra.Agent.Recovery.ExecutionIdentity := ⟨"boundary", "1"⟩
+
+def managedSeed (tx generic : Transaction) (file : System.FilePath) : IO Unit := do
+  let base := config ""
+  let c ← Managed.provision tx base
+  IO.FS.writeFile file c.history
+  reject (Managed.provision tx base) "reinstalled the fleet"
+  reject (ResourceReservedPostgres.openWith tx c.pool c.limits) "installed ordinary mode"
+  reject (ResourceReservedPostgres.Launch.openWith tx c.pool c.limits) "installed generic managed mode"
+  reject (ResourceReservedPostgres.reopen tx c.pool c.limits c.history) "ordinary settlement bypass"
+  reject (openLedger tx c) "ordinary scaler enrolled"
+  let legacy ← ResourceReservedPostgres.Launch.openWith generic c.pool c.limits
+  reject (Managed.provision generic base) "adopted an existing managed pool"
+  let d ← assignment
+  let request : GrantRecovery.Request UInt64 String := ⟨19, none, d.descriptor⟩
+  legacy.store.reserve key
+  discard <| legacy.store.grant key 1 request
+  let some control := legacy.journal.managed | throw (IO.userError "missing generic managed journal")
+  check ((← control.claim key d occurrence) == .acquired) "generic claim regression"
+  check ((← tx "SELECT count(*) FROM pg_proc WHERE pronamespace = 'hydra_resource_reserved'::regnamespace
+    AND proname = 'claim_launch'" true) == "0") "ungated claim function installed"
+  let a ← IO.ofExcept (WorkerInstance.parse "actor-A")
+  let b ← IO.ofExcept (WorkerInstance.parse "actor-B")
+  let pool ← Managed.reopen tx c 19
+  let some journal := pool.journal.managed | throw (IO.userError "missing managed journal")
+  let pause ← IO.mkRef false
+  let writer := pauseWriter tx pause
+  let ledger ← Managed.openLedger writer c
+  pool.store.reserve key
+  reject (pool.store.grant key 1 {request with claimant := 99}) "unrostered grant"
+  discard <| pool.store.grant key 1 request
+  let claim := fun uid => pool.claimAt (route c) uid key d occurrence
+  check ((← claim a) == .refused) "closed gate granted permission"
+  ledger.reopen 19 a
+  check ((← journal.claim key d occurrence) == .refused) "generic managed claim bypass"
+  check ((← pool.journal.claim key d) == .refused) "direct claim bypass"
+  reject (pool.claimAt {route c with claimant := 20} a key d occurrence) "crossed worker route"
+  reject (pool.claimAt (route c) a key {d with claimant := 20} occurrence) "crossed dispatch"
+  reject (Managed.reopen tx {c with wireHistory := c.scope} 19) "crossed worker history"
+  check ((← pool.claimAt (route c) a key {d with descriptor := "wrong"} occurrence) == .refused)
+    "crossed descriptor"
+  -- Replacement first. The waiting comparison must see B, not A.
+  pause.set true
+  let moving ← IO.asTask (prio := .dedicated) (ledger.reopen 19 b)
+  waitWriter tx "warm_workers"
+  let stale ← (claim a).toBaseIO
+  IO.ofExcept (← IO.wait moving)
+  pause.set false
+  check ((← IO.ofExcept stale) == .refused && (← pool.journal.read key d) == .unrecorded)
+    "stale executor consumed permission"
+  -- Claim first. A waiting replacement cannot transfer that permission.
+  let lose : Transaction := fun sql ro => do
+    let result ← writer sql ro
+    if result == Hydra.Sql.encodeBlob b.text.toUTF8 then throw (IO.userError "lost actor-B insertion reply")
+    return result
+  let claiming ← Managed.reopen lose c 19
+  let other ← Managed.openLedger tx c
+  pause.set true
+  let taking ← IO.asTask (prio := .dedicated) (claiming.claimAt (route c) b key d occurrence)
+  waitWriter tx "launches"
+  let replaced ← (other.reopen 19 a).toBaseIO
+  let .error lost ← IO.wait taking | throw (IO.userError "claim reply reached caller")
+  check (lost.toString.contains "lost actor-B insertion reply") "wrong insertion result"
+  IO.ofExcept replaced
+  check ((← claim a) == .alreadyClaimed) "gave replacement a second launch"
+  check ((← claim b) == .alreadyClaimed) "gave original worker a second launch"
+  demand other true (some a) 1
+  transactionGuard (pool.store.release key 0)
+  transactionGuard (tx "UPDATE hydra_resource_reserved.slot_grants SET held = false" false)
+  check (!(← other.closeIdle 19 1)) "closed on a claimed zero-unit grant"
+
+def managedRecover (tx : Transaction) (file : System.FilePath) : IO Unit := do
+  let c := config (← IO.FS.readFile file)
+  let pool ← Managed.reopen tx c 19
+  let some journal := pool.journal.managed | throw (IO.userError "missing journal")
+  let ledger ← Managed.openLedger tx c
+  let a ← IO.ofExcept (WorkerInstance.parse "actor-A")
+  let d ← assignment
+  demand ledger true (some a) 1
+  let b ← IO.ofExcept (WorkerInstance.parse "actor-B")
+  check ((← pool.readInstance key d occurrence) == some b) "claimant lifetime changed on replacement"
+  check (← pool.readInstance key d ⟨"boundary", "2"⟩).isNone "crossed occurrence"
+  let some retained ← journal.read key d | throw (IO.userError "lost permission")
+  check (retained.identity == occurrence && retained.quiescence.isNone) "lost execution identity"
+  let successor := {d with operation := 2, assignment := 1}
+  discard <| pool.store.grant key 2 ⟨19, some 0, d.descriptor⟩
+  check ((← pool.journal.retire key successor) == .unused) "lost unused tombstone"
+  check ((← pool.claimAt (route c) a key successor ⟨"boundary", "2"⟩) == .refused)
+    "claimed after unused retirement"
+  check (← pool.store.release key 1) "unused release failed"
+  check ((← pool.journal.retire key d) == .claimed) "lost prior claim at retirement"
+  transactionGuard (pool.store.release key 0)
+  check (!(← journal.recordQuiet key d ⟨⟨"boundary", "2"⟩, "drain"⟩)) "wrong drain accepted"
+  check (!(← ledger.closeIdle 19 2)) "closed on superseded charge"
+  check (← journal.recordQuiet key d ⟨occurrence, "drain"⟩) "missing exact drain"
+  check (← pool.store.release key 0) "claimed settlement failed"
+  check (!(← pool.store.release key 0)) "released twice"
+  check (← ledger.closeIdle 19 2) "drained fleet remained charged"
+  ledger.reopen 19 a
+  let fresh : Key := ⟨42, 0⟩
+  pool.store.reserve fresh
+  discard <| pool.store.grant fresh 1 ⟨19, none, d.descriptor⟩
+  check ((← pool.claimAt (route c) a fresh d ⟨"boundary", "3"⟩) == .acquired) "fresh claim refused"
+  discard <| tx "DELETE FROM hydra_resource_reserved.warm_workers WHERE claimant = 20" false
+  reject (pool.store.reserve ⟨43, 0⟩) "live handle accepted incomplete fleet"
+  reject (Managed.provision tx (config "")) "repaired incomplete fleet"
+
 end WarmTest
 
 def main : List String → IO Unit
+  | ["managed-seed", psql, path, peer] => WarmTest.managedSeed (transactionOn {cmd := psql})
+      (transactionOn {cmd := psql, args := #["-d", peer]}) path
+  | ["managed-recover", psql, path] => WarmTest.managedRecover (transactionOn {cmd := psql}) path
   | ["seed", psql, path, peer] => WarmTest.seed (transactionOn {cmd := psql})
       (transactionOn {cmd := psql, args := #["-d", peer]}) path
   | ["recover", psql, path] => WarmTest.recover (transactionOn {cmd := psql}) path

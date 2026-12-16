@@ -179,10 +179,13 @@ public inductive Mode where
   | ordinary
   /-- Evidence-bearing decisions with managed launch and settlement. -/
   | managed
+  /-- Managed settlement with instance-bound permission on a dedicated warm fleet. -/
+  | managedWarm
   deriving DecidableEq
 
 -- Preserve the original byte representation for ordinary pools.
 private def poolBinding (pool : String) (limits : Array Limit) : Mode → String
+  | .managedWarm => (Lean.toJson ("managed-warm", pool, limits)).compress
   | .managed => (Lean.toJson ("managed", pool, limits)).compress
   | .ordinary => (Lean.toJson (pool, limits)).compress
 

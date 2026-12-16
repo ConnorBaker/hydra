@@ -130,6 +130,8 @@ import HydraElasticityKubernetes.WarmPool.Readiness
 import HydraElasticity.WarmPool.Pressure
 import HydraElasticityLaws.WarmPool.Pressure.Verified
 import HydraElasticityPostgres.WarmPool
+import HydraElasticityPostgres.Managed
+import HydraWorkerRecovery.Recovery.Admission
 import HydraElasticitySQLite.WarmPool
 import HydraElasticitySQLite.WarmPool.Inspection
 import HydraElasticity.WarmPool.Verified
@@ -1545,6 +1547,18 @@ The worker protocol uses 32 bytes of history alongside the 16-byte native databa
 The two-database fixture crosses histories while keeping the scope, limits and roster unchanged. A read waiting behind gate closure must return no instance. The read supplies neither caller authentication nor launch permission.
 
 The scaler alone cannot authorize launch or safe contraction. Every launch writer must atomically check the admitted instance, scope and exact held dispatch when consuming permission. Outstanding permissions and executing attempts must stay charged through retirement and drain. Contraction also requires ordered, versioned replica writes. Worker enforcement and promotion across writers remain open.
+:::
+
+:::theorem "warm-managed-admission" (parent := "warm-pool-implementation") (uses := "warm-pool-idle") (lean := "Hydra.Agent.Recovery.Admission, Hydra.Agent.Recovery.Admission.decideClaim, Hydra.Agent.Recovery.Admission.acquired_iff, Hydra.Agent.Recovery.maySettle, Hydra.Agent.Recovery.consumed_settlement")
+Classify one exact dispatch. Only a fresh insertion receipt naming the caller’s instance yields permission. A retry or a later read cannot supply this receipt. For a consumed permission, settlement requires retirement and authenticated drain evidence for its original execution occurrence. These are rules for interpreting receipts. The adapter must establish their origin.
+:::
+
+:::definition "postgres-warm-managed-launch" (parent := "warm-pool-implementation") (uses := "warm-managed-admission, postgres-warm-pool-ledger, postgres-managed-named-launch") (lean := "Hydra.Controller.WarmPool.Postgres.Managed.provision, Hydra.Controller.WarmPool.Postgres.Managed.openLedger, Hydra.Controller.WarmPool.Postgres.Managed.reopen, Hydra.Controller.WarmPool.Postgres.Managed.Pool, Hydra.Controller.WarmPool.Postgres.Managed.Pool.claimAt, Hydra.Controller.WarmPool.Postgres.Managed.Pool.readInstance")
+Provision a fresh, dedicated PostgreSQL named pool with closed gates and managed settlement. Existing ordinary and generic managed pools keep their modes. The warm schema omits the generic claim function. On one protected writer, each transaction locks the pool and checks the retained fleet. A claim also locks the request generation and slot. A fresh statement inserts the admitted instance and execution identity only for the exact held pending winner. The insertion returns the instance. Replacement changes future eligibility while preserving consumed permissions.
+
+In `WarmLedgerPostgres.lean` on PostgreSQL 17.12 and 18.7, replacement committed ahead of a blocked old claim. The old worker received no permission. In reverse order a committed claim lost its reply and replacement waited. Neither worker could reacquire. The original instance and occurrence survived immediate restart. After supersession, both the release method and the database settlement guard protected the charge until retirement and matching drain. An unused retirement permanently refused a delayed claim.
+
+Trust the schema and deny workers direct database access. Authenticate the worker, route and globally unique execution occurrence. The supervisor must validate irrevocable closure and whole-attempt drain for the original instance before recording evidence. The SQL comparisons and trigger require correspondence with the receipt rules. Physical entry still needs independent arbitration against replacement and drain. No deployed controller, promotion or worker transport uses this mode here.
 :::
 
 :::definition "kubernetes-warm-worker-scaling" (parent := "warm-pool-implementation") (uses := "warm-worker-launch-gate, warm-pool-idle") (lean := "Hydra.Controller.WarmPool.Kubernetes.activationRevision, Hydra.Controller.WarmPool.Kubernetes.nextActivation, Hydra.Controller.WarmPool.Kubernetes.selectedPod, Hydra.Controller.WarmPool.Kubernetes.readyCondition, Hydra.Controller.WarmPool.Kubernetes.decode, Hydra.Controller.WarmPool.Kubernetes.provider, Hydra.Controller.WarmPool.runFile")

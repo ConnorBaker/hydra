@@ -95,7 +95,7 @@ private def LaunchHistory.table : LaunchHistory → String
   | .evidenced => Postgres.RecoverableNamespace.reservedEvidence.sqlName
   | .named => Postgres.RecoverableNamespace.resourceLaunch.sqlName
 
-private def schema (history : LaunchHistory) := s!"
+private def settlementSchema (history : LaunchHistory) := s!"
 CREATE TABLE IF NOT EXISTS {history.table}.launches (
   request_id numeric(20, 0) NOT NULL,
   generation numeric(20, 0) NOT NULL,
@@ -139,7 +139,10 @@ BEGIN
   END IF;
 END;
 $activate_launches$;
+"
 
+-- The managed warm adapter supplies its own instance-bound insertion.
+private def schema (history : LaunchHistory) := settlementSchema history ++ s!"
 CREATE OR REPLACE FUNCTION {history.table}.claim_launch(
   wanted_request numeric, wanted_generation numeric, wanted_operation numeric,
   wanted_claimant numeric, wanted_assignment text, wanted_descriptor bytea,
