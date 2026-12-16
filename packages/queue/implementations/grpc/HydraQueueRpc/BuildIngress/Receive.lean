@@ -1,6 +1,7 @@
 import Grpc.Client
 import HydraFoundation.Hex
 import HydraQueueRpc.BuildIngress.Wire
+import HydraTransport.Grpc
 import HydraTransport.Grpc.Varint
 
 /-! Exact Submit and Observe replies for the retained request bytes. -/
@@ -161,5 +162,53 @@ theorem acceptExpectation_iff {limit : Nat} {id : Identity} {key : Key} {saved :
   · simp_all
 
 end Observe
+
+/-- A stream number can be reused on a different connection. Give each
+connection a fresh incarnation, including after a listener replacement. -/
+structure Handle where
+  /-- Fresh connection incarnation assigned by the transport. -/
+  connection : Nat
+  /-- HTTP/2 stream number within the connection. -/
+  stream : UInt32
+  deriving DecidableEq
+
+/-- The response type is fixed by the pending request. -/
+inductive Method where
+  | submit
+  | observe
+  deriving DecidableEq
+
+def Method.Reply : Method → Type
+  | .submit => Result
+  | .observe => Observation
+
+def Method.decode (limit : Nat) (input payload : ByteArray) : (m : Method) → Option m.Reply
+  | .submit => decodeReceipt input payload
+  | .observe => Observe.decodeAnswer limit input payload
+
+/-- Retain the actual sent bytes with the owner of a live stream. -/
+structure Pending where
+  /-- Owner of the outstanding request. -/
+  handle : Handle
+  /-- Unary method selected by the caller. -/
+  method : Method
+  /-- Exact retained protobuf bytes. -/
+  input : ByteArray
+
+/-- Finish a loopback call using the stream selected by H2 and the result
+of unaryResult on its response. This profile requests identity encoding.
+The connection owner supplies the handle independently of the message. -/
+def Pending.accept (call : Pending) (source : Handle) (limit : Nat)
+    (response : H2.Response) (reply : Grpc.CallResult) : Option call.method.Reply :=
+  if source = call.handle ∧ response.data = Grpc.Message.encodeId reply.message ∧
+      reply.status.code == .ok then
+    call.method.decode limit call.input reply.message
+  else none
+
+/-- Run the complete unary decoder on this exact response before
+interpreting it as a Submit receipt or Observe answer. -/
+def Pending.receive (call : Pending) (source : Handle) (limit : Nat)
+    (response : H2.Response) : IO (Option call.method.Reply) := do
+  return call.accept source limit response (← unaryResult limit response)
 
 end Hydra.Controller.BuildIngress.Native

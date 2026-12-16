@@ -168,6 +168,32 @@ os.execv({tools.sqlite!r}, [{tools.sqlite!r}, *args])
         held = client.Observe(query, timeout=10)
         assert held == wire.ObserveReply(query=query, registered=registration), held
 
+    # Corrupt just the winner's claimant in the returned page. The indexed
+    # receipt for the unmodified request still matches the same assignment.
+    altered = Path.cwd() / "alter-winner"
+    altered.write_text(f"""#!{sys.executable}
+import subprocess
+import sys
+
+result = subprocess.run([{tools.sqlite!r}, *sys.argv[1:]], stdout=subprocess.PIPE)
+old = b"42:19:{receipt['assignment']}:1"
+changed = b"42:20:{receipt['assignment']}:1"
+sys.stdout.buffer.write(result.stdout.replace(old, changed))
+sys.exit(result.returncode)
+""")
+    altered.chmod(0o700)
+    with start(revised, str(altered)) as client:
+        try:
+            client.Observe(query, timeout=10)
+        except grpc.RpcError as error:
+            assert error.code() == grpc.StatusCode.UNAVAILABLE, error
+        else:
+            raise AssertionError("accepted a mismatched winner claimant")
+    with start(revised) as client:
+        assert client.Observe(query, timeout=10) == held
+        assert client.Submit(request, timeout=10) == replay
+        assert registrations() == saved
+
     # Finish without the ingress. Removing targets cannot erase an earlier registration.
     headless.execute(tools, job)
     with start([]) as client:

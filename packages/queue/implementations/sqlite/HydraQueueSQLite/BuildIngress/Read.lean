@@ -113,13 +113,18 @@ private def lookup (db : Backend) (id : Identity) : IO (Option (Build × Key × 
   unless (← IO.ofExcept (evidence db.limits target)) == intent.evidence do throw invalid
   return some (target.build, key, json)
 
-private def winner (_ : Key) (entry : Authorized.Entry) (row : String) :
+private def winner (offers : Array (LiveAdmission.Placement UInt64 UInt64 String))
+    (_ : Key) (entry : Authorized.Entry) (row : String) :
     IO (Option Grant) := do
   if row == "-" && entry.assignment.isNone then return none
-  let [op, _, assignment, held] := row.splitOn ":" | throw invalid
+  let [op, who, assignment, held] := row.splitOn ":" | throw invalid
   let some current := entry.assignment | throw invalid
   unless assignment == toString current && (held == "0" || held == "1") do throw invalid
-  return some ⟨← RegistrationSql.decodeUInt64 op, current, held == "1"⟩
+  let operation ← RegistrationSql.decodeUInt64 op
+  -- The indexed receipt below must also match this operation, assignment
+  -- and the complete request. Do not discard the winner's claimant.
+  unless offers.all (fun p => p.operation != operation || who == toString p.claimant) do throw invalid
+  return some ⟨operation, current, held == "1"⟩
 
 private def observe (db : Backend) (id : Identity) (expected : Option Key) :
     IO BuildIngress.Observation := do
@@ -133,7 +138,7 @@ private def observe (db : Backend) (id : Identity) (expected : Option Key) :
   let lineage := SQLiteHistory.atIdentity "hydra_resource_reserved" id.history db.sqlite db.queue.ledger
   let [evaluation, realization, _] := db.source.splitOn ":" | throw invalid
   let [(_, entry, some grant, reads)] ← ResourceReservedSQLite.decisionPage db.sqlite db.queue.ledger
-      lineage id.scope (evaluation ++ ":" ++ realization) #[(key, requests)] (some winner) | throw invalid
+      lineage id.scope (evaluation ++ ":" ++ realization) #[(key, requests)] (some (winner offers)) | throw invalid
   if let some g := grant then
     unless reads.any (fun (_, op, result) =>
         op == g.operation && result == some (.recorded (.granted g.assignment))) do throw invalid

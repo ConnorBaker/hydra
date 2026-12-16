@@ -3,7 +3,9 @@ module
 public import HydraQueueLaws.BuildIngress.SQLite
 public import HydraRegistryLaws.RealizationInventory
 public import HydraRegistryLaws.ReportMaterialization.Inventory
+import all HydraRegistryLaws.ReportMaterialization.Inventory
 public import HydraQueue.DurableQueue.RequestRange
+public import HydraEvaluationLaws.Protocol.ReportMaterialization
 import all HydraEvaluationLaws.Protocol.ReportMaterialization
 import all HydraRegistryLaws.ReportMaterialization.History
 import all HydraRegistrySQLite.RealizationRegistration
@@ -52,7 +54,8 @@ public def SubmittedBy (config : Json) (scope : Scope) (service : Service)
     (id : Identity) (build : Build) (key : Key) (bytes : ByteArray) (a b : World) : Prop :=
   ∃ db targets, Configured config scope service db targets ∧
     (Indexed db id build key bytes a b ∨
-    ∃ mid attempted, SQLite.lookup db id a = .ok none mid ∧ (build, attempted) ∈ targets ∧
+    ∃ mid attempted, SQLite.lookup db id a = .ok none mid ∧
+      targets.find? (·.1 == build) = some (build, attempted) ∧
       ((bytes = attempted ∧ Ensured db id attempted (.registered key) mid b) ∨
        ∃ cut, Ensured db id attempted .conflict mid cut ∧ Indexed db id build key bytes cut b))
 
@@ -187,7 +190,7 @@ public theorem submit_origin
       | registered =>
         cases finish
         exact ⟨bytes, db, targets, opened, .inr ⟨mid, bytes, looked,
-          Array.mem_of_find?_eq_some picked, .inl ⟨rfl, issued⟩⟩⟩
+          picked, .inl ⟨rfl, issued⟩⟩⟩
       | conflict =>
         obtain ⟨saved, last, read, endCall⟩ := Hydra.EST.bind_ok.mp finish
         cases saved with
@@ -199,7 +202,7 @@ public theorem submit_origin
           obtain ⟨rfl, rfl⟩ := (replay_registered_iff ..).mp matchesResult
           obtain ⟨frozen, stored⟩ := stored_lookup read
           exact ⟨frozen, db, targets, opened, .inr ⟨mid, bytes, looked,
-            Array.mem_of_find?_eq_some picked, .inr ⟨cut, issued, json, read, stored⟩⟩⟩
+            picked, .inr ⟨cut, issued, json, read, stored⟩⟩⟩
 
 /-- A registered read honors the expected key and returns the indexed
 binding. The saved build need not still appear among the approved targets. -/
@@ -272,4 +275,147 @@ public theorem confirmation (id : Identity) (bytes : ByteArray) (key : Key) :
   unfold Hydra.Protocol.ReportMaterialization.recorded at first second
   have eq := first.symm.trans second
   simpa [directIntent] using eq
+
+/-- One complete ordered image at a SQLite transaction boundary. The
+inventory checker replays allocations in the configured unsigned range. -/
+public structure Snapshot where
+  /-- All registration rows in allocation order. -/
+  rows : Array Row
+  /-- Reference registry at this cut. -/
+  model : Model
+  /-- Replay the rows inside the named realization range. -/
+  checked : Inventory.check firstRealization lastRealization rows = some model
+
+/-- The original approval used at first allocation. The deployment supplies
+the principal and policy applicable to this key and scoped token. An
+unseen commit needs no successful application reply. -/
+public def Approved (allows : Key → Identity → Json → Prop) (id : Identity)
+    (bytes : ByteArray) (key : Key) : Prop :=
+  ∃ config service db targets u v work,
+    allows key id config ∧ SQLite.openService config u = .ok (id.toScope, service) v ∧
+    Configured config id.toScope service db targets ∧
+    targets.find? (·.1 == work) = some (work, bytes)
+
+/-- Trust only an append-only inventory whose direct rows have an original
+policy witness. A fresh policy on a replacement need not allow a replay. -/
+@[expose] public def Protected (allows : Key → Identity → Json → Prop) (cut : Snapshot) : Prop :=
+  ∀ id bytes key, (directIntent id bytes, key) ∈ cut.rows → Approved allows id bytes key
+
+@[expose] public def Snapshot.Extends (earlier later : Snapshot) : Prop :=
+  Inventory.continues firstRealization lastRealization earlier.rows later.rows = true
+
+open Hydra.Protocol.ReportMaterialization (recorded)
+
+public theorem Snapshot.Extends.trans {early mid late : Snapshot}
+    (left : early.Extends mid) (right : mid.Extends late) : early.Extends late := by
+  simp only [Snapshot.Extends, Inventory.continues, Bool.and_eq_true, decide_eq_true_eq]
+    at left right ⊢
+  exact ⟨⟨left.1.1, right.1.2⟩, left.2.trans right.2⟩
+
+public theorem Snapshot.Extends.keeps {early late : Snapshot} (later : early.Extends late)
+    {bytes : ByteArray} (seen : recorded early.model (directIntent id bytes) key) :
+    recorded late.model (directIntent id bytes) key := by
+  obtain ⟨_, _, _, left, right, _, suffix⟩ := Inventory.continues_history later
+  cases Option.some.inj (early.checked.symm.trans left)
+  cases Option.some.inj (late.checked.symm.trans right)
+  rw [← suffix]
+  exact Runtime.history_keeps _ _ _ _ seen
+
+/-- Map the local transaction boundaries of this application call to
+images on one protected history. The SQL contract concerns individual
+indexed reads and writes. The write can race other clients before and
+after its own linearization point. -/
+public def Transactions (config : Json) (scope : Scope) (service : Service)
+    (id : Identity) (cut : World → Snapshot) : Prop :=
+  ∀ db targets, Configured config scope service db targets →
+    (∀ a b, SQLite.lookup db id a = .ok none b →
+      (cut a).Extends (cut b) ∧
+        (cut b).model.bindings (directIntent id ByteArray.empty).origin = none) ∧
+    (∀ build key bytes a b, Indexed db id build key bytes a b →
+      (cut a).Extends (cut b) ∧ (directIntent id bytes, key) ∈ (cut b).rows) ∧
+    (∀ work bytes result a b, targets.find? (·.1 == work) = some (work, bytes) →
+      Ensured db id bytes result a b →
+      ∃ before after : Snapshot, (cut a).Extends before ∧
+        before.model.ensure (lastRealization.toNat + 1) (directIntent id bytes) =
+          (result, after.model) ∧ before.Extends after ∧ after.Extends (cut b))
+
+/-- The first hit, the successful write and the second hit after a racing
+conflict all establish the same binding at callback return. -/
+public theorem SubmittedBy.retained {bytes : ByteArray} {cut : World → Snapshot}
+    (submitted : SubmittedBy config scope service id build key bytes a b)
+    (sql : Transactions config scope service id cut) :
+    (cut a).Extends (cut b) ∧ recorded (cut b).model (directIntent id bytes) key := by
+  obtain ⟨db, targets, configured, trace⟩ := submitted
+  obtain ⟨miss, read, write⟩ := sql db targets configured
+  rcases trace with hit | ⟨mid, attempted, absent, allowed, issued | conflict⟩
+  · obtain ⟨later, present⟩ := read _ _ _ _ _ hit
+    exact ⟨later, (Inventory.check_exact (cut b).checked _ _).mpr present⟩
+  · obtain ⟨rfl, called⟩ := issued
+    obtain ⟨before, after, prior, committed, step, later⟩ := write _ _ _ _ _ allowed called
+    have kept := (Runtime.hidden_receipt (initial := before.model) [] committed []).2
+    exact ⟨(miss _ _ absent).1.trans (prior.trans (step.trans later)), later.keeps kept⟩
+  · obtain ⟨_, raced, hit⟩ := conflict
+    obtain ⟨_, _, prior, _, step, later⟩ := write _ _ _ _ _ allowed raced
+    obtain ⟨last, present⟩ := read _ _ _ _ _ hit
+    exact ⟨(miss _ _ absent).1.trans (prior.trans (step.trans (later.trans last))),
+      (Inventory.check_exact (cut b).checked _ _).mpr present⟩
+
+/-- An indexed winner may have been admitted on a different listener.
+A miss followed by a successful ensure uses exactly this listener's
+approved build and placement bytes. The scope must be authorized at write
+time. An ensure can itself replay a concurrently installed binding. -/
+public def RegistrationSource (allows : Key → Identity → Json → Prop) (config : Json)
+    (scope : Scope) (service : Service) (id : Identity) (build : Build) (key : Key)
+    (bytes : ByteArray) (a b : World) : Prop :=
+  ∃ db targets, Configured config scope service db targets ∧
+    ((∃ s, Indexed db id build key bytes s b) ∨
+      (allows key id config ∧ targets.find? (·.1 == build) = some (build, bytes) ∧
+        ∃ mid, SQLite.lookup db id a = .ok none mid ∧
+          Ensured db id bytes (.registered key) mid b))
+
+/-- External permission for the actual allocator transaction. Reads and
+conflicts need no new allocation authority. -/
+public def MayRegister (allows : Key → Identity → Json → Prop) (config : Json)
+    (scope : Scope) (service : Service) (id : Identity) (a b : World) : Prop :=
+  ∀ db targets mid bytes key, Configured config scope service db targets →
+    SQLite.lookup db id a = .ok none mid → Ensured db id bytes (.registered key) mid b →
+    allows key id config
+
+public theorem SubmittedBy.source {bytes : ByteArray} {allows : Key → Identity → Json → Prop}
+    (submitted : SubmittedBy config scope service id build key bytes a b)
+    (permit : MayRegister allows config scope service id a b) :
+    RegistrationSource allows config scope service id build key bytes a b := by
+  obtain ⟨db, targets, opened, trace⟩ := submitted
+  refine ⟨db, targets, opened, ?_⟩
+  rcases trace with hit | ⟨mid, attempted, absent, selected, issued | conflict⟩
+  · exact .inl ⟨a, hit⟩
+  · obtain ⟨rfl, called⟩ := issued
+    exact .inr ⟨permit _ _ _ _ _ opened absent called, selected, mid, absent, called⟩
+  · obtain ⟨_, _, read⟩ := conflict
+    exact .inl ⟨_, read⟩
+
+/-- The successful read starts with its own indexed lookup. -/
+public theorem ObservedBy.retained {bytes : ByteArray} {cut : World → Snapshot}
+    (observed : ObservedBy config scope service id build key bytes a)
+    (sql : Transactions config scope service id cut) :
+    ∃ mid, (cut a).Extends (cut mid) ∧
+      recorded (cut mid).model (directIntent id bytes) key := by
+  obtain ⟨db, targets, mid, configured, hit⟩ := observed
+  obtain ⟨later, found⟩ := (sql db targets configured).2.1 _ _ _ _ _ hit
+  exact ⟨mid, later, (Inventory.check_exact (cut mid).checked _ _).mpr found⟩
+
+/-- After a hidden commit, replacements must continue the same checked
+prefix. This gives both key uniqueness and replay independent of capacity. -/
+public theorem Snapshot.confirmed {allows : Key → Identity → Json → Prop}
+    {early late : Snapshot} {bytes : ByteArray}
+    (protectedRows : Protected allows late)
+    (earlier : recorded early.model (directIntent id bytes) key)
+    (later : early.Extends late) :
+    late.model.Valid ∧ Approved allows id bytes key ∧
+      ∀ upper, late.model.ensure upper (directIntent id bytes) = (.registered key, late.model) := by
+  have kept := later.keeps earlier
+  exact ⟨(Inventory.check_valid late.checked).2.1,
+    protectedRows _ _ _ ((Inventory.check_exact late.checked _ _).mp kept),
+    fun upper => late.model.ensure_replay upper _ _ kept⟩
+
 end Hydra.Controller.BuildIngress.Session
