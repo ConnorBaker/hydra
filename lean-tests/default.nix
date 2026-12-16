@@ -315,6 +315,11 @@ pkgs.runCommand "hydra-lean-laws" { passthru = { inherit tests; }; } ''
       ${pkgs.python3}/bin/python3 ${./PostgresPromotion.py} route-authority \
       ${leanLibrary}/bin/hydra-lean ${./PromotionRouteComposition.lean} \
       ${leanLibrary}/bin/hydra-postgres-promote ${pkgs.postgresql_17}/bin ${pkgs.sqlite.bin}/bin/sqlite3
+    echo "Checking routed registration across restart with a retained destination policy"
+    ${pkgs.coreutils}/bin/timeout --kill-after=5s 150s \
+      ${pkgs.python3}/bin/python3 ${./PostgresPromotion.py} routed-publication \
+      ${leanLibrary}/bin/hydra-lean ${./JobsetGateway.lean} \
+      ${leanLibrary}/bin/hydra-postgres-promote ${pkgs.postgresql_17}/bin ${pkgs.sqlite.bin}/bin/sqlite3 ${pkgs.nix}/bin
     echo "Checking promotion through independent fencing after PostgreSQL endpoint loss"
     ${pkgs.coreutils}/bin/timeout --kill-after=5s 90s \
       ${pkgs.python3}/bin/python3 ${./PostgresPartition.py} ${./PostgresPromotion.py} \
