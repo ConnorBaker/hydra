@@ -376,14 +376,13 @@ private def realizeGenerated (client : Client) (nix : String) (directory : Syste
   let build := fun installable =>
     runNix #["build", "--no-link", "--json", "--option", "substitute", "false", installable]
   let producer := job.drvPath
-  let producerDocument ← decodeDerivationDocument (← runNix #["derivation", "show", producer])
-  let producerBuild ← build s!"{producer}^out"
-  let producerBundle ← IO.ofExcept <|
-    (Hydra.Store.Realization.observeBuild client storeDir producerDocument producer producerBuild)
-      |>.mapError IO.userError
+  let result ← Hydra.Store.Realization.realizeGenerated nix client client storeDir job "out" "out"
+  let producerBundle := result.producer
+  let generatedReport := result.report
+  let generatedDocument := generatedReport.document
+  let observed := result.chain
   let some generatedPath := producerBundle.output? "out"
     | throw (IO.userError "expected the producer to report out")
-  let generatedDocument ← decodeDerivationDocument (← runNix #["derivation", "show", generatedPath])
   unless producerBundle.generatedDerivation? "out" generatedDocument == some generatedPath do
     throw (IO.userError "expected the producer output to designate the generated derivation")
   let some generatedName := (System.FilePath.mk generatedPath).fileName
@@ -401,14 +400,18 @@ private def realizeGenerated (client : Client) (nix : String) (directory : Syste
   let directBundle ← IO.ofExcept <|
     (Hydra.Store.Realization.observeBuild client storeDir generatedDocument generatedPath directBuild)
       |>.mapError IO.userError
-  let chainBuild ← build s!"{producer}^out^out"
-  let generatedReport : Hydra.Store.Realization.GeneratedReport := ⟨"out", generatedDocument, chainBuild⟩
-  let observed ← IO.ofExcept <|
-    (Hydra.Store.Realization.observeGeneratedChain producerBundle [generatedReport]).mapError IO.userError
+  let chainBuild := generatedReport.report
   let chainBundle := observed.terminal
   let paths := observed.observed
-  let some artifact := chainBundle.output? "out"
-    | throw (IO.userError "expected the Nix chain build to report out")
+  let artifact := result.path
+  let json ← IO.ofExcept (Lean.Json.parse chainBuild)
+  let #[row] ← IO.ofExcept json.getArr? | throw (IO.userError "expected one nested build report")
+  let source ← IO.ofExcept (row.getObjVal? "drvPath")
+  let crossed := row.setObjVal! "drvPath" (source.setObjVal! "output" (.str "dev"))
+  for rows in [#[crossed], #[row, row]] do
+    let changed := { generatedReport with report := (Lean.Json.arr rows).compress }
+    if (Hydra.Store.Realization.observeGeneratedChain producerBundle [changed]).isOk then
+      throw (IO.userError "accepted a crossed producer name or repeated terminal report")
   discard <| IO.ofExcept <| (paths.accept directBundle).mapError IO.userError
   unless paths.interpretation.resolveOutput paths.asDerivation producer ["out"] "out" == some artifact do
     throw (IO.userError "the Nix chain build differs from following the observed named outputs")
