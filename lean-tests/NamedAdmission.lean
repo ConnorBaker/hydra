@@ -1,3 +1,4 @@
+import HydraQueuePostgres.NamedRealizationConsumer.Round
 import HydraQueuePostgres.NamedRealizationConsumer.Execution
 import HydraNixExecution.LaunchScope
 import HydraNixExecution.NativeResult
@@ -875,6 +876,67 @@ private def withdrawal (j : Job) (rpc : WorkerDispatch.ScopedTransport)
   rejectPage (visit {j with writer} ⟨prepare, fun _ _ => false⟩ wire)
   check ((← withdrew.get) && (← checked.get) && !(← sent.get)) "Start escaped withdrawn origin"
 
+private def heldVisits (source writer : Postgres.Transaction) (c : Config) (slot : Slot)
+    (call : Call) : IO (Option Hydra.Agent.Control.DispatchHandle) := do
+  let t := slot.target
+  let store := slot.pool.pool.store
+  -- Recover the child from the held page alone, without giving the
+  -- consumer its call or intent. Stop after acquiring the exact slot.
+  let prepared ← IO.mkRef (none : Option Hydra.Agent.Control.DispatchHandle)
+  let sent ← IO.mkRef false
+  let round : NamedRealizationConsumer.Postgres.Round :=
+    ⟨source, writer, c, t, slot.pool,
+      ⟨fun h => do
+        prepared.set (some h)
+        throw (IO.userError "preparation unavailable"), fun _ _ => false⟩,
+      ⟨fun _ _ _ => do
+        sent.set true
+        return .error .launchRejected⟩⟩
+  rejectPage ({round with source := writer}.runOnce 1)
+  rejectPage ({round with target.worker := "changed"}.runOnce 1)
+  rejectPage (round.visit ⟨call, 1⟩)
+  rejectPage (round.visit ⟨{call with request.claimant := 18}, 0⟩)
+  check ((← store.held).isEmpty && (← prepared.get).isNone) "crossed wake reserved a slot"
+  -- Another held registration has the same claimant and an unrelated
+  -- descriptor. Its refusal must leave the next wake reachable.
+  let observe := do (← round.openSource 1).observe
+  let initial ← observe
+  let lost ← IO.mkRef false
+  let drop : Postgres.Transaction := fun sql ro => do
+    let answer ← writer sql ro
+    if answer == "advanced" && sql.contains "held_cursor" then
+      lost.set true
+      throw (IO.userError "lost cursor reply")
+    return answer
+  rejectPage ({round with writer := drop}.runOnce 1)
+  let some marker := (← observe).after | throw (IO.userError "lost durable predecessor")
+  check ((← lost.get) && initial.after.isNone && !(← initial.advance marker) &&
+    (← prepared.get).isNone && !(← sent.get)) "unrelated worker or stale advance accepted"
+  -- A failure in the common post-visit check prevents this marker move.
+  -- The slot comparison has committed and the next visit must recover it.
+  let failed ← IO.mkRef false
+  let interrupted : Postgres.Transaction := fun sql ro => do
+    if (← prepared.get).isSome then
+      failed.set true
+      throw (IO.userError "registration authority unavailable after prepare")
+    source sql ro
+  rejectPage ({round with source := interrupted}.runOnce 1)
+  let some handle ← prepared.get | throw (IO.userError "did not reach the exact child")
+  check ((← failed.get) && (← observe).after == some marker && !(← sent.get))
+    "advanced without successful endpoint check"
+  prepared.set none
+  rejectPage (round.runOnce 1)
+  check (decide ((← prepared.get) = some handle) && !(← sent.get) &&
+    (← observe).after != some marker) "lost the original slot or marker"
+  prepared.set none
+  rejectPage (round.runOnce 1)
+  check ((← prepared.get).isNone && (← observe).after == some marker)
+    "empty suffix did not wrap to the first refusal"
+  rejectPage (round.runOnce 1)
+  check (decide ((← prepared.get) = some handle) && !(← sent.get))
+    "changed the prepared slot on a subsequent sweep"
+  return ← prepared.get
+
 private def bindSlot (source writer : Postgres.Transaction) (c : Config) (slot : Slot)
     (child : RealizationHandoff.SelectedIntent × Call) : IO Unit := do
   let (intent, call) := child
@@ -888,8 +950,12 @@ private def bindSlot (source writer : Postgres.Transaction) (c : Config) (slot :
   rejectPage (reserve source {t with worker := "other"} slot.pool call original)
   let store := slot.pool.pool.store
   check ((← store.held).isEmpty) "invalid route reserved a slot"
-  discard <| reserve source t slot.pool call original
+  let observed ← if slot.tools.isNone then heldVisits source writer c slot call
+    else do
+      discard <| reserve source t slot.pool call original
+      pure none
   let handle := (← reserve source t slot.pool call original).handle
+  if slot.tools.isNone then check (decide (observed = some handle)) "held visit changed the child dispatch"
   let (inner, _) ← IO.ofExcept (Hydra.Agent.LaunchDescriptor.NamedCapacity.interpret call.request.descriptor)
   check (decide (handle.key = call.key ∧ handle.dispatch = ⟨81, 0, 0, inner⟩))
     "translated the wrong work or grant"
@@ -954,6 +1020,17 @@ private def bindSlot (source writer : Postgres.Transaction) (c : Config) (slot :
         check ((← stale.get) && (← store.dispatch handle.key).isNone &&
           (← store.held).contains (call.key, 0) && (← origin.authority.held).contains (call.key, 0))
           "stale worker observation or cancellation lost the protected holds"
+        -- A retained receipt for a cancelled slot is never a new permission.
+        let called ← IO.mkRef false
+        let stopped : NamedRealizationConsumer.Postgres.Round :=
+          ⟨source, writer, c, t, slot.pool,
+            ⟨fun _ => called.set true, fun _ _ => false⟩,
+            ⟨fun _ _ _ => do
+              called.set true
+              return .error .launchRejected⟩⟩
+        rejectPage (stopped.visit ⟨call, 0⟩)
+        check (!(← called.get) && (← origin.authority.held).contains (call.key, 0))
+          "cancelled slot authorized execution or released the source"
     finally
       if (← server.tryWait).isNone then server.kill
       discard server.wait
@@ -979,6 +1056,7 @@ def exercise (slot : Slot) (source ledger : Postgres.Transaction) (c : Config) (
       let offer ← enrolledCall source ledger c id profile exe
       let routes := #[Endpoint.bound endpoint]
       NamedEvaluationConsumer.Postgres.provision source ledger c routes
+        (if slot.tools.isNone then #[NamedRealizationConsumer.Postgres.Round.role slot.target] else #[])
       let crossed := {offer with key.request := 3}
       let accessed ← IO.mkRef false
       let unavailable : Postgres.Transaction := fun _ _ => do
