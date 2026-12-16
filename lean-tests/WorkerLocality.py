@@ -399,6 +399,11 @@ os.execv({nix!r}, [{nix!r}, *args])
             # Send the actual winning proposals again, separately from planning.
             # Check each target and the accepted grant before attributing bytes.
             assert json.loads(tool(scheduler, "named-pins", config)) == pins
+
+            def quote(policy, calls):
+                return [lean, "-DwarningAsError=true", "--run", probe, "--winner", str(policy["port"]),
+                        policy["footprintScope"], policy["claimant"], json.dumps(calls)]
+
             estimates, gaps = [], []
             for j, policy in enumerate(queue["realizationEligibility"]["workers"] if advice else []):
                 indices = [i for i, offer in enumerate(winners) if offer["claimant"] == policy["claimant"]]
@@ -419,8 +424,7 @@ os.execv({nix!r}, [{nix!r}, *args])
                     assert launch["targetStore"] == launch["originStore"] == targets[j]
                 gap = set.union(*(closures[i] if pair else set(inputs) for i in indices)) - before[j].keys()
                 gaps.append(gap)
-                winner_command = [lean, "-DwarningAsError=true", "--run", probe, "--winner", str(policy["port"]),
-                                  policy["footprintScope"], policy["claimant"], json.dumps(calls)]
+                winner_command = quote(policy, calls)
                 estimate = int(tool(*winner_command))
                 assert estimate == sum(source[path][0] for path in gap)
                 estimates.append(estimate)
@@ -438,13 +442,16 @@ os.execv({nix!r}, [{nix!r}, *args])
 
         # Move the cached builder after the grant. The first worker now lacks
         # only the derivation, while the selected second worker lacks every input.
+        moved_http = name == "http-moved-builder"
+        if moved_http:
+            original = check_proposal(ledger, "0")
         at_dispatch = before
         if name in ("moved-builder", "http-moved-builder"):
             tool(nix, "copy", "--from", origin, "--to", targets[0], "--", builder)
             tool(nix_store, "--store", targets[1], "--delete", "--", builder)
             at_dispatch = [{path: inputs[path] for path in (payload, builder)}, {}]
 
-        # Keep the committed placement without consulting locality again.
+        # Reconcile the committed placement with the comparison disabled.
         queue.pop("workerLocality", None)
         if delayed:
             assert receipt["journalSettlement"] == "uncertain", receipt
@@ -468,6 +475,35 @@ os.execv({nix!r}, [{nix!r}, *args])
 
         if http:
             assert [read_cache(server) for server in servers] == probes
+
+        if moved_http:
+            # Re-read the held proposal after eviction and the advice-free sweep.
+            # The same unary probe now prices the more expensive second store.
+            held = check_proposal(ledger, "0")
+            assert held == original and expected == 1 and held[4] is None
+            worker_policy = queue["realizationEligibility"]["workers"][expected]
+            assert worker_policy["claimant"] == held[3]
+            recheck = quote(worker_policy, [(*held[:3], held[5].decode())])
+            assert recheck == winner_command
+            fresh_gap = inputs.keys() - at_dispatch[expected].keys()
+            assert fresh_gap == gaps[expected] | {builder} == inputs.keys()
+            assert inputs.keys() - at_dispatch[0].keys() == {drv}
+            fresh = int(tool(*recheck))
+            assert fresh == estimates[expected] + inputs[builder][0] == sum(inputs[p][0] for p in fresh_gap)
+            assert check_proposal(ledger, "0") == original
+            assert check_grants(ledger, winners) == [("pending", 1, None)]
+            assert [inventory(nix, target) for target in targets] == at_dispatch
+
+            refreshed = [read_cache(server) for server in servers]
+            assert refreshed[0] == probes[0]
+            prior = probes[expected]
+            assert refreshed[expected][:len(prior)] == prior
+            # Nix may reuse metadata without contacting the cache.
+            rows = refreshed[expected][len(prior):]
+            assert all(row["url"] in metadata or row["url"] == "nix-cache-info" for row in rows)
+            accounting_bytes.update(dispatchMissingNarBytes=fresh,
+                                    dispatchProbeMetadataBodyBytes=sum(row["bytes"] for row in rows))
+            probes = refreshed
 
         if name == "http-locality":
             # Both workers are live. Cross the consumer ports after planning.
@@ -604,6 +640,9 @@ os.execv({nix!r}, [{nix!r}, *args])
         assert (root / offer["worker"] / output.lstrip("/")).read_bytes() == b"same job"
         delta = inputs.keys() - at_dispatch[expected].keys()
         size = sum(received[path][0] for path in delta)
+        if moved_http:
+            assert delta == fresh_gap and size == fresh
+            assert check_proposal(ledger, "0") == original
         if http:
             # Count complete response bodies. NAR sizes above are uncompressed inventory deltas.
             assert responses[1 - expected] == probes[1 - expected]

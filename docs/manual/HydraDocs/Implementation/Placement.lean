@@ -1409,7 +1409,9 @@ Both jobs need the same three-byte path. With distinct pins the comparison moves
 :::
 
 :::definition "worker-locality-accounting" (parent := "worker-locality-implementation") (uses := "worker-locality-grouped") (lean := "Hydra.Controller.DurableQueue.WorkerComparison, Hydra.Controller.DurableQueue.Accounting, Hydra.Controller.DurableQueue.run, Hydra.Controller.DurableQueue.runFile, Hydra.Controller.Planning.WorkerLocality.Grouped.validate")
-Named queue locality defaults to `perOffer`. `perStore` requires distinct pins and the scheduler’s group observer. It can veto changes independently of eligibility and admission. See {ref "worker-locality-deployment"}[configuration and upgrades].
+The named queue can opt into one comparison per configuration. The {bpref "queue-recording-forecast"}[recording] and {bpref "queue-locality-forecast"}[locality] files can cover evaluation and realization offers. With `workerLocality`, the scheduler instead queries realization workers over gRPC. If the incumbent selects even one evaluation, that comparison is unavailable and the incumbent stands.
+
+Worker locality defaults to `perOffer`. `perStore` requires distinct pins and the scheduler’s group observer. It can veto changes independently of eligibility and admission. See {ref "worker-locality-deployment"}[configuration and upgrades].
 :::
 
 ## Relating an estimate to staging
@@ -1421,6 +1423,10 @@ For a measured direct profile, dispatch the proposal’s key, operation, claiman
 Changing profiles can redirect identical descriptors. Eligibility can use independent metadata. Bind selectors to intended stores and authenticate authority. The two observations establish no ordering, common Pod, stable registration, grant, availability or transfer size.
 
 The {ref "worker-locality-checks"}[private-store comparison] remeasures winning grants before dispatch and after an interrupted staging attempt. It compares missing NAR bytes with verified input registrations and counts completed HTTP archive bodies for each destination, including replay. Losing a copied derivation can increase that count without changing the final inventory. The direct workers use fixed private stores. Managed preflight can fetch bodies even for registered inputs.
+
+In one `WorkerLocality.py` run with default accounting, the second worker quoted 840 missing NAR bytes after admission. The fixture moved the builder to the first store and reconciled with the comparison disabled. The first store then lacked only the derivation. Before dispatch, the fixture reread the same held operation, claimant, assignment and descriptor and queried the second worker again. Its new quote of 1,324,008 bytes matched the three newly registered inputs verified after execution. The grant stayed on the second worker. Neither diagnostic query supplied advice to the scheduler.
+
+Planning cost 1,692 HTTP metadata body bytes per worker in this run. Both later probes returned counts without fetching metadata or archive bodies. Execution served three compressed archive bodies totaling 600,412 bytes at the winner’s endpoint. These counts exclude headers and transport overhead. Neither quote recovers the planner’s original sample or guarantees that the store will remain unchanged until the copy.
 
 :::theorem "worker-footprint-registration-balance" (parent := "worker-locality-implementation") (uses := "worker-footprint-staging, worker-footprint-missing-paths") (lean := "Hydra.Controller.Planning.WorkerLocality.registered, Hydra.Controller.Planning.WorkerLocality.registration_balance, Hydra.Controller.Planning.WorkerLocality.Target.Inventory, Hydra.Controller.Planning.WorkerLocality.Target.Measured.staged_inventory")
 For the same assigned direct Start, supply two successful footprint observations of the selected offer. Recover both queries and the staging sequence through the instance claim and handoff. The source check omits contents. The receiver checks contents after the copy request, including registrations already present.
