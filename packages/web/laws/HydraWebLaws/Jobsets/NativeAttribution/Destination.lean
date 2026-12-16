@@ -2,7 +2,6 @@ import Batteries.Tactic.OpenPrivate
 import HydraWebLaws.Jobsets.NativeAttribution.Open
 import HydraWebLaws.Jobsets.NativeAttribution.Display
 import HydraStoreLaws.PublicationRefinement.Joint.Retention
-import HydraExecutionLaws.JobPublication.Reads
 import HydraStoreLaws.PublicationRefinement.Joint.Interval
 
 /-! One selected positive report, one native result and one receiving
@@ -264,28 +263,16 @@ theorem Acknowledged.at_capture {journal target result current registry tag s b 
     Present current.retained.observation view ∧
     required current.retained.observation ⊆ view.accepted := by
   obtain ⟨_, _, _, _, accepted, _⟩ := ack
-  obtain ⟨_, _, _, _, _, _, captured, _⟩ := accepted.2.2.2
-  obtain ⟨_, _, _, _, _, _, _, _, _, _, _, verify, last, same⟩ := capture_calls captured
-  obtain ⟨rows, trusted⟩ := meaning _ _ _ _ verify last
-  exact present_of_coherent (verified_rows same rows trusted)
+  exact present_of_coherent (accepted.1.2.2.1.coherent meaning)
 
-/-- Carry the recorded roots to one receiving view through zero or more
-changes of protection. The caller identifies these views with actual
-observations. This relation alone does not date them or promise acceptance
-between them. -/
-def ProtectedUntil (receipt : PublicationEvidence.Receipt) : View → View → Prop :=
-  Relation.ReflTransGen fun before after =>
-    ∃ active, Protected {a | a ∈ receipt.roots} active before after
+/-- Follow the protected steps of the native receipt to the receiving observation. -/
+abbrev ProtectedUntil := Hydra.Store.PublicationRefinement.Joint.ProtectedUntil
 
-/-- Each handoff preserves the registered closure, including its direct references. -/
+/-- The native handoff uses the shared registration preservation law. -/
 theorem ProtectedUntil.present {receipt first last}
     (steps : ProtectedUntil receipt first last) (initial : Present receipt first) :
-    Present receipt last := by
-  induction steps with
-  | refl => exact initial
-  | tail _ step ih =>
-    obtain ⟨_, protectedStep⟩ := step
-    exact ih.next protectedStep
+    Present receipt last :=
+  Hydra.Store.PublicationRefinement.Joint.ProtectedUntil.present steps initial
 
 /-- A prior acknowledgement cannot supply protection to a later observation
 missing even one dependency. Another root can still be live there. -/
@@ -339,31 +326,14 @@ theorem acknowledged_shared_cut_iff {Fact : Type*} {evidence : LinkEvidence}
       interpretation.output (result i).receipt.result.derivationPath
         (result i).receipt.result.outputName = some (result i).receipt.result.artifact) ∧
     ∀ i, required (current i).retained.observation ⊆ view.accepted := by
-  let answer := fun i => (result i).receipt.result.artifact
-  change (answer ∈ Hydra.Realization.admissibleResults allowed (fun _ => none) drv [] names facts ∧
-    AddressedClosure.usable view.references view.resolve view.accepted (Set.range answer)) ↔ _
-  rw [Hydra.Realization.mem_admissibleResults_iff, usable_range_iff]
-  apply and_congr
-  · simp only [Hydra.Realization.Interpretation.resolveChain_nil, Option.some.injEq,
-      exists_eq_left', fun i => (selection i).1, fun i => (selection i).2, answer]
-  · apply forall_congr'
-    intro i
-    obtain ⟨_, _, _, _, _, _, _, ack, interpreted, protectedView⟩ := reads i
-    have present := protectedView.present (ack.at_capture interpreted).1
-    have roots : {a | a ∈ (current i).retained.observation.roots} = ({answer i} : Set Artifact) := by
-      ext a
-      simp [(current i).exactRoot, answer]
-    rw [← roots]
-    constructor
-    · intro usable
-      have resolved := ((AddressedClosure.usable_iff_resolved_usable_and_total
-        _ _ _ _ view.resolved.refersTo (fun _ _ => Iff.rfl)).mp usable).1
-      have closure : referenceClosure view.resolved.refersTo
-          {a | a ∈ (current i).retained.observation.roots} = required (current i).retained.observation :=
-        present.transfer.exact.2.1
-      rw [Availability.usable_iff, closure] at resolved
-      exact resolved
-    · exact fun accepted => (present.transfer_iff.mpr accepted).exact.1
+  have family := protected_direct_iff allowed facts drv names
+    (fun i => (result i).receipt.result.artifact) (fun i => (current i).retained.observation)
+    view (by
+      intro i
+      obtain ⟨_, _, _, _, _, _, _, ack, interpreted, steps⟩ := reads i
+      exact ⟨(current i).exactRoot, _, (ack.at_capture interpreted).1, steps⟩)
+  simpa only [Set.iUnion_subset_iff, fun i => (selection i).1, fun i => (selection i).2] using family
+
 
 /-- Each capture already describes the common receiving view or reaches it
 in one protected step. -/

@@ -2,6 +2,8 @@ module
 
 public import HydraStoreLaws.PublicationRefinement.Joint.Retention
 public import HydraExecutionLaws.PublicationRetention
+import HydraExecutionLaws.JobPublication.Reads
+import HydraExecutionLaws.PublicationCompletion
 import all HydraStoreLaws.PublicationTransfer
 import all HydraStore.PublicationEvidence
 import all HydraExecutionLaws.StoreObservation
@@ -158,6 +160,60 @@ public theorem kept_iff (views : String → Nat → View) (last : Nat) (active :
     induction i with
     | zero => exact accepted ha
     | succ i ih => exact trust i h a ha (ih (Nat.le_of_succ_le h))
+
+/-- Carry the recorded roots to one receiving view through zero or more
+changes of protection. The caller identifies these views with actual
+observations. This relation alone does not date them or promise acceptance
+between them. -/
+@[expose] public def ProtectedUntil (receipt : Receipt) : View → View → Prop :=
+  Relation.ReflTransGen fun before after =>
+    ∃ active, Protected {a | a ∈ receipt.roots} active before after
+
+/-- Each handoff preserves the registered closure, including its direct references. -/
+public theorem ProtectedUntil.present {receipt first last}
+    (steps : ProtectedUntil receipt first last) (initial : Present receipt first) :
+    Present receipt last := by
+  induction steps with
+  | refl => exact initial
+  | tail _ step ih =>
+    obtain ⟨_, protectedStep⟩ := step
+    exact ih.next protectedStep
+
+/-- The caller identifies all endpoint views with the same physical
+receiving observation. One interpretation must explain all names.
+Acceptance is needed exactly on the union of reachable closures. -/
+public theorem protected_direct_iff {Fact : Type*}
+    (allowed : Demand Fact (Hydra.Realization.Interpretation String String Artifact))
+    (facts : Set Fact) (drv : String) (names : Set String)
+    (answer : names → Artifact) (receipts : names → Receipt) (view : View)
+    (reads : ∀ i, (receipts i).roots = #[answer i] ∧
+      ∃ first, Present (receipts i) first ∧ ProtectedUntil (receipts i) first view) :
+    answer ∈ directResults allowed (fun _ => none) drv [] names view facts ↔
+    (∃ interpretation ∈ allowed facts, ∀ i, interpretation.output drv i.val = some (answer i)) ∧
+      (⋃ i, required (receipts i)) ⊆ view.accepted := by
+  rw [mem_directResults_iff, ← AddressedClosure.usable_iff_exists_closed_subset,
+    usable_range_iff, Set.iUnion_subset_iff]
+  apply and_congr
+  · simp only [Hydra.Realization.Interpretation.resolveChain_nil, Option.some.injEq,
+      exists_eq_left']
+  · apply forall_congr'
+    intro i
+    obtain ⟨one, _, initial, steps⟩ := reads i
+    have present := steps.present initial
+    have roots : {a | a ∈ (receipts i).roots} = ({answer i} : Set Artifact) := by
+      ext a
+      simp [one]
+    rw [← roots]
+    constructor
+    · intro usable
+      have resolved := ((AddressedClosure.usable_iff_resolved_usable_and_total
+        _ _ _ _ view.resolved.refersTo (fun _ _ => Iff.rfl)).mp usable).1
+      have closure : referenceClosure view.resolved.refersTo
+          {a | a ∈ (receipts i).roots} = required (receipts i) :=
+        present.transfer.exact.2.1
+      rw [Availability.usable_iff, closure] at resolved
+      exact resolved
+    · exact fun accepted => (present.transfer_iff.mpr accepted).exact.1
 
 local notation "World" => ST.Internal.Void IO.RealWorld
 
