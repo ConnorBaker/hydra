@@ -364,6 +364,8 @@ Use {bpref "joined-evaluation-retry-command"}[explicit retry] only when authoriz
 
 Save a protected `retry.json` on the linked headless SQLite queue. Set `ledgerIdentity` to the original `history` from `named-pins`. In `replacement` nest the complete replacement object above with `nextAttempt` on the same journal. Copy `unit`, `reportCount`, `exitCode` and `stderr` from the joined command seal to the top level. Keep counts and codes numeric. Reserve the higher attempt, new operation and fresh token exclusively before submitting.
 
+An empty journal slot can already have an owner. The {bpref "joined-evaluation-retry-owners"}[comparison] checks committed grants and pending proposals on this ledger, including other claimants. Coordinate identities with every other writer before and after transfer. Release preserves the historical claim on the attempt and token.
+
 ```
 nix run .#hydra-scheduler -- retry-evaluation ./queue.json ./retry.json
 ```

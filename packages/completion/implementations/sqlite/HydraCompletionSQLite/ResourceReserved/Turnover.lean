@@ -20,10 +20,11 @@ verified charges preserves every pool total even at a saturated limit.
 
 A competing comparison or settlement may win first. A missed comparison
 leaves no new receipt. Recover an ambiguous reply by reading the original
-operation and exact request on the same history. -/
-public def turnover (sqlite ledger : System.FilePath) (lineage : LedgerLineage)
+operation and exact request on the same history. The adapter supplies
+a trusted SQL condition evaluated under the pinned writer lock. -/
+public def turnoverWhen (sqlite ledger : System.FilePath) (lineage : LedgerLineage)
     (old : Hydra.GrantProposal.Call UInt64 UInt64 String) (assignment : Authorized.Assignment)
-    (next : Hydra.GrantProposal.Call UInt64 UInt64 String) : IO Bool := do
+    (next : Hydra.GrantProposal.Call UInt64 UInt64 String) (condition : String) : IO Bool := do
   unless lineage.domain == tablePrefix && old.key == next.key && old.operation != next.operation &&
       old.request.claimant == next.request.claimant && next.request.expected == some assignment do
     return false
@@ -44,7 +45,7 @@ public def turnover (sqlite ledger : System.FilePath) (lineage : LedgerLineage)
     s!"CREATE TEMP TABLE turnover_source AS
        SELECT 1 {current} AND g.operation = '{old.operation}'
          AND ({prior}) = '{assignment}' AND {exactCharges old.request.descriptor}
-         AND {ReservedSQLite.unrecordedGrant tablePrefix next.key next.operation};",
+         AND {ReservedSQLite.unrecordedGrant tablePrefix next.key next.operation} AND ({condition});",
     s!"UPDATE {tablePrefix}_grants SET slot_held = 0 WHERE {original} AND {eligible};",
     s!"INSERT INTO {tablePrefix}_grants
          (request_id, generation, operation, claimant, expected, descriptor, assignment, slot_held)
@@ -67,5 +68,12 @@ public def turnover (sqlite ledger : System.FilePath) (lineage : LedgerLineage)
   | "1" => return true
   | "0" => return false
   | _ => throw (IO.userError "unexpected named assignment turnover result")
+
+/-- Turn over the same demand without additional adapter conditions.
+The caller must separately authorize exclusive successor identities. -/
+public def turnover (sqlite ledger : System.FilePath) (lineage : LedgerLineage)
+    (old : Hydra.GrantProposal.Call UInt64 UInt64 String) (assignment : Authorized.Assignment)
+    (next : Hydra.GrantProposal.Call UInt64 UInt64 String) : IO Bool :=
+  turnoverWhen sqlite ledger lineage old assignment next "1"
 
 end Hydra.Completion.ResourceReservedSQLite
