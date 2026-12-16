@@ -2,6 +2,7 @@ import HydraQueueLaws.NamedEvaluationConsumer.Service
 import Batteries.Tactic.OpenPrivate
 import HydraWebLaws.Jobsets.NativeAttribution.History
 import HydraWebLaws.Jobsets.ScheduledRead
+import HydraRegistryLaws.Protocol.JobsetRegistration.AllocationHistory
 import HydraRegistryLaws.RemoteEvaluationWork.NamedCapacity.StartObservation
 import HydraFoundation.EST
 
@@ -337,5 +338,107 @@ theorem Assigned.issued {e : Type} {id : JournalAuthority.Id} {x : Target e id}
   obtain ⟨_, _, _, u, _, _, start⟩ := sent
   rw [routed, profile, bytes, original] at start
   exact ⟨u, v, answer, start, done⟩
+
+open Hydra.Protocol.JobsetRegistration
+open private receipt from HydraWeb.Jobsets.Durable
+
+local notation "Command" => Hydra.Protocol.JobsetRegistration.Service.Command
+  (ByteArray × ByteArray) ByteArray ByteArray
+local notation "Response" => JobsetRunRegistry.Registration ByteArray ByteArray
+local notation "Event" => Hydra.ConcurrentGrants.Invocation Command Response
+
+/-- Compare a successful first registration with the actual Ensure occurrence
+after its empty lookup. A racing caller may already see a replay. Retaining
+that order across promotion suffices to replay the full receipt directly
+on the replacement, even if it has a different resolver. -/
+theorem protected_first {initial replacement : DurableService} {old : Port}
+    {scope : Scope} {trigger : String} {force replayed : Bool}
+    {a : JobsetRunRegistry.Allocation} {calls : List Event} {log view : List Command}
+    {before after : Hydra.AuthorityPromotion.State Command} {epoch : Nat} {x y z : World}
+    (valid : ¬ trigger.trimAscii.isEmpty = true)
+    (uses : initial.Uses old)
+    (miss : old.lookup (scopeBytes scope) trigger.toUTF8 s = .ok none z)
+    (first : initial.register scope trigger force s = .ok (.accepted run replayed) t)
+    (compared : ∀ candidate u reply, initial.Candidate scope candidate z u →
+      old.ensure (scopeBytes scope) trigger.toUTF8 (forceBytes force) candidate u = .ok reply t →
+      ∃ i ∈ calls, i.call = ⟨⟨(scopeBytes scope, trigger.toUTF8), forceBytes force⟩, candidate⟩ ∧
+        ∃ n, i.reply = some (n, reply))
+    (explained : Hydra.InvocationHistory.Explains (AllocationHistory.register a)
+      (AllocationHistory.empty a) calls log)
+    (protectedCalls : log <+: before.protectedLog)
+    (steps : Relation.ReflTransGen Hydra.AuthorityPromotion.State.Step before after)
+    (served : after.CanServe epoch view)
+    (opened : replacement.Uses registry)
+    (lookup : registry.lookup (scopeBytes scope) trigger.toUTF8 x =
+      .ok ((AllocationHistory.recover a view).history (scopeBytes scope, trigger.toUTF8)) y) :
+    ∃ raw, Decodes scope trigger raw run ∧ run.scope = scope ∧ run.triggerId = trigger ∧
+      (AllocationHistory.recover a log).history (scopeBytes scope, trigger.toUTF8) = some raw ∧
+      (∃ i ∈ calls, i.call = ⟨⟨(scopeBytes scope, trigger.toUTF8), raw.request⟩, raw.binding⟩) ∧
+      registry.lookup (scopeBytes scope) trigger.toUTF8 x = .ok (some raw) y ∧
+      replacement.register scope trigger force x = .ok (.accepted run true) y := by
+  obtain ⟨raw, ⟨request, recorded⟩, decoded⟩ := register_recorded uses first
+  rcases recorded with ⟨hit, _⟩ | ⟨_, _, candidate, missing, built, ensured, _⟩
+  · cases miss.symm.trans hit
+  cases miss.symm.trans missing
+  obtain ⟨i, mem, call, _, reply⟩ := compared _ _ _ built ensured
+  have stored := (AllocationHistory.returned_run (run := raw) explained mem reply
+    (by cases replayed <;> simp)).1
+  rw [call] at stored
+  have retained := (AllocationHistory.protected_retry stored protectedCalls steps served candidate).1
+  rw [retained] at lookup
+  have address : run.scope = scope ∧ run.triggerId = trigger := by
+    have observed := decoded.2 y
+    unfold receipt at observed
+    obtain ⟨_, _, _, rest⟩ := Hydra.EST.bind_ok.mp observed
+    obtain ⟨_, _, _, done⟩ := Hydra.EST.bind_ok.mp rest
+    cases done
+    exact ⟨rfl, rfl⟩
+  refine ⟨raw, decoded, address.1, address.2, stored, AllocationHistory.originating_call explained stored, lookup,
+    register_retained valid ?_⟩
+  cases opened
+  exact ⟨raw, y, lookup, request, decoded.2 y⟩
+
+/-- One sealed inspection fixes the request and selected journal for every
+typed Begin on this attempt and grant operation that compares to the same
+ledger history. Different callers may supply different routes and see
+different replies. A Start error does not imply an unused attempt. -/
+theorem sealed_starts {routes : Array RemoteEvaluator} {budget : Nat}
+    {session : DurableEvaluator.Session ByteArray} {marker : Journal.Terminal EvaluationOutcome}
+    {scope : Scope} {trigger : String} {token : ByteArray} {cut : Ledger} {u : World}
+    (decoded : Decodes scope trigger raw run)
+    (operation : run.binding.producer.operation = some token)
+    (compatible : ∀ roster, NamedQueue.decodeOffers cfg raw.binding run.attempt = .ok roster →
+      ∀ row ∈ roster.toList, Compatible run.attempt run.binding.producer.profile
+        run.binding.producer.journalSource token row)
+    (eligible : run.binding.producer.authority = none ∨ JournalAuthority.valid grant.authority)
+    (hit : registry.lookup (scopeBytes run.scope) run.triggerId.toUTF8 s = .ok (some raw) u)
+    (ok : RemoteEvaluator.inspect routes (NamedQueue.readAssignment registry cfg store reports) run budget s =
+      .ok (some (grant, selected, .ok (session, .ok (.sealed marker)))) t)
+    (historical : Faithful store (attemptKey run)
+      (fun state => Relation.ReflTransGen GrantRecovery.State.Step state cut)) :
+    ∃ w request, Served session routes grant.authority run marker w t budget ∧
+      session.receipt = run ∧ session.source = run.binding.producer.reportSource ∧
+      cut.records (attemptKey run, grant.operation) = some ⟨request, .granted grant.assignment⟩ ∧
+      ∀ {e : Type} {id : JournalAuthority.Id} (route : Protected e id)
+        (writer : ResourceReservation.Store) proposed (a b : World) (result : Except e Profiles.Admission),
+        Faithful writer.authority (attemptKey run)
+          (fun state => Relation.ReflTransGen GrantRecovery.State.Step state cut) →
+        NamedCapacity.begin writer (.bound route) ⟨attemptKey run, grant.operation, proposed⟩ a =
+          .ok (result.mapError Error.start) b →
+        proposed = request ∧ grant.authority = id.val ∧
+        ∃ v answer, route.start ⟨raw.attempt, run.binding.producer.profile⟩
+          run.binding.producer.journalSource token v = .ok answer b ∧
+          answer.map JournalAuthority.Receipt.value = result := by
+  obtain ⟨w, chosen, receipt, source, served⟩ := sealed_assignment eligible hit ok
+  obtain ⟨_, request, _, _, stored⟩ := chosen.recorded historical
+  refine ⟨w, request, served, receipt, source, stored, ?_⟩
+  intro e id route writer proposed a b result faithful began
+  obtain ⟨roster, _, answer, decode, offered, held, _, _, response, authority, _, start⟩ :=
+    chosen.begin historical faithful began
+  obtain ⟨_, v, sent⟩ := start token operation (compatible roster decode _ offered)
+  rw [decoded.attempt] at sent
+  have eq := Option.some.inj (held.symm.trans stored)
+  injection eq with same
+  exact ⟨same, authority, v, answer, sent, response⟩
 
 end Hydra.Web.Jobsets.NamedPublication

@@ -216,24 +216,43 @@ private def checkLaunch (sqlite directory service : System.FilePath) (exe : Stri
   require (status.code == .failedPrecondition) "unexpected Start refusal for changed operation"
 
 open Hydra.Completion RemoteEvaluationWork in
-private def checkScheduled (sqlite directory _service : System.FilePath) (exe : String)
+private def checkScheduled (other : JournalAuthority.Id) (stale : Hydra.Evaluator.Grpc.Endpoint)
+    (sqlite directory _service : System.FilePath) (exe : String)
     (id : JournalAuthority.Id) (ep : Hydra.Evaluator.Grpc.Endpoint) : IO Unit := do
   let plan : Array InvocationRange := #[⟨"scheduler", 301, 301⟩]
   let allocation ← IO.ofExcept (Allocation.reserve "scheduler" plan)
   let openRegistry := SQLiteJobsetRunRegistry.openWithRange sqlite (directory / "scheduled.sqlite") allocation
   let registry ← openRegistry
-  let other ← JournalAuthority.fresh
+  require (other.val != id.val) "the evaluators share a journal identity"
   let alternative := fun authority worker op =>
     (⟨⟨worker, op, 7, #[⟨"cpu", 1⟩]⟩, authority⟩ : EvaluationEnrollment.Alternative)
   let config : NamedQueue.Config := {
     ledger := directory / "ledger.sqlite", pool := "queue", resourceLimits := #[⟨"cpu", 1⟩]
     evaluation := .alternatives (alternative other.val "first" 11) #[alternative id.val "second" 17] }
-  let producer : ProducerBinding := {
-    profile := profile.key, journalSource := profile.binding exe, operation := some ⟨Array.replicate 32 42⟩ }
+  let candidate := fun (n : UInt8) => ({
+    profile := profile.key, journalSource := profile.binding exe,
+    operation := some ⟨Array.replicate 32 n⟩ } : ProducerBinding)
   let job : Jobset := ⟨"project", "scheduled", true, profile.source, #[], #[⟨["job"], "out"⟩]⟩
-  let service := NamedQueue.enroll config (← openDurable #[job] registry fun _ => pure producer)
-  let .accepted run false ← service.register ("project", "scheduled") "build" false
-    | throw (IO.userError "expected a scheduled registration")
+  -- Both lookups must miss before either candidate can reach Ensure.
+  let left ← IO.Promise.new (α := Unit)
+  let right ← IO.Promise.new (α := Unit)
+  let race := fun handle (here peer : IO.Promise Unit) token => IO.asTask (prio := .dedicated) do
+    try
+      let service := NamedQueue.enroll config (← openDurable #[job] handle fun _ => do
+        here.resolve ()
+        IO.wait peer.result!
+        pure (candidate token))
+      service.register ("project", "scheduled") "build" false
+    finally
+      here.resolve ()
+  let second ← openRegistry
+  let a ← race registry left right 42
+  let b ← race second right left 43
+  let .ok (.accepted run x) ← IO.wait a | throw (IO.userError "first scheduled trigger failed")
+  let .ok (.accepted peer y) ← IO.wait b | throw (IO.userError "second scheduled trigger failed")
+  let producer := candidate (if x then 43 else 42)
+  require (x != y && run == peer && run.binding.producer == producer)
+    "racing caller lost the winner's operation"
   let #[_, (authority, op, request)] ← NamedQueue.registeredOffers registry config run
     | throw (IO.userError "missing registered alternatives")
   require (authority == id.val && op == 17 && run.attempt == ⟨301, 0⟩) "wrong scheduled offer"
@@ -246,6 +265,14 @@ private def checkScheduled (sqlite directory _service : System.FilePath) (exe : 
     | throw (IO.userError "missing named grant")
   let .error .wrongEndpoint ← NamedCapacity.begin store (Endpoint.grpcProtected other 7 ep) call
     | throw (IO.userError "an unselected journal could start the scheduled attempt")
+  let .error (.start (.status status)) ← NamedCapacity.begin store (Endpoint.grpcProtected id 7 stale) call
+    | throw (IO.userError "stale evaluator address accepted the selected grant")
+  require (status.code == .failedPrecondition && status.message == "wrong evaluator authority")
+    "Start failed for a different reason"
+  for (journal, endpoint) in [(other, stale), (id, ep)] do
+    let .ok page ← Hydra.Evaluator.Grpc.readPageAtAuthority endpoint journal run.attempt 0 1
+      | throw (IO.userError "failed to inspect a journal after refusal")
+    let .unknown := page.value | throw (IO.userError "refused Start consumed an attempt")
   let route := Endpoint.grpcProtected id 7 ep
   NamedEvaluationConsumer.advance Hydra.Evaluator.IetsInventoryProfile.executionDecoder
     store route call 0 (fun _ => pure false)
@@ -301,8 +328,10 @@ def main (args : List String) : IO Unit := do
   IO.FS.createDirAll directory
   let directory ← IO.FS.realPath directory
   checkManifest
-  checkEvaluator checkLaunch sqlite (directory / "launch") service evaluator exe
-  checkEvaluator checkScheduled sqlite (directory / "scheduled") service evaluator exe
+  checkEvaluator (fun sql dir registry path other stale => do
+    checkLaunch sql dir registry path other stale
+    checkEvaluator (checkScheduled other stale) sqlite (directory / "scheduled") service evaluator exe)
+    sqlite (directory / "launch") service evaluator exe
   IO.println "scoped grants, protected evaluator replay and copied writer alias checked"
   checkPin sqlite directory
   let journal ← Hydra.Evaluator.SQLiteJournal.openJournal sqlite (directory / "shared.sqlite")
