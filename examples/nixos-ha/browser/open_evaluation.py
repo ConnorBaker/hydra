@@ -17,14 +17,14 @@ def survivors():
 
 
 def query(sql, database="ledger", mode="-quote"):
-    return controller.succeed(shlex.join([
+    return shlex.join([
         sqlite, "-readonly", mode, "-cmd", ".timeout 5000", f"{state}/{database}.sqlite", sql,
-    ])).splitlines()
+    ])
 
 
 def snapshot():
     # SQLite quote mode retains every field, including assignment and descriptor blobs.
-    return {table: query(f"SELECT * FROM hydra_{table} ORDER BY rowid", db) for db, tables in (
+    return {table: controller.succeed(query(f"SELECT * FROM hydra_{table} ORDER BY rowid", db)).splitlines() for db, tables in (
         ("registry", ["jobset_runs", "realization_intents"]),
         ("ledger", ["resource_reserved_requests", "resource_reserved_grants", "resource_reserved_charges",
                     "resource_worker_launches", "queue_report_rows", "queue_report_cursor"]),
@@ -32,16 +32,20 @@ def snapshot():
 
 
 def check_open(count):
-    assert query("""
+    # Settlement and report consumption may follow the first successful read.
+    grants = query("""
         SELECT operation,slot_held,CAST(resource AS TEXT),units
         FROM hydra_resource_reserved_grants
         LEFT JOIN hydra_resource_reserved_charges USING(request_id,generation,operation)
         ORDER BY operation,slot_held DESC
-    """, mode="-list") == (
-        ["17|1|eval|1"] + ["17|0|eval|1"] * (count - 1) + ["29|0|build|1"] * count
-    )
-    assert query("SELECT next_ordinal,report_count IS NULL FROM hydra_queue_report_cursor "
-                 "ORDER BY request_id", mode="-list") == ["1|1"] + ["1|0"] * (count - 1)
+    """, mode="-list")
+    cursor = query("SELECT next_ordinal,report_count IS NULL FROM hydra_queue_report_cursor "
+                   "ORDER BY request_id", mode="-list")
+    expected = ["17|1|eval|1"] + ["17|0|eval|1"] * (count - 1) + ["29|0|build|1"] * count
+    for command, rows in ((grants, expected), (cursor, ["1|1"] + ["1|0"] * (count - 1))):
+        answer = shlex.quote("\n".join(rows))
+        controller.wait_until_succeeds(f'test "$({command})" = {answer}', timeout=timeout)
+        assert controller.succeed(command).splitlines() == rows
 
 
 def open_build():
