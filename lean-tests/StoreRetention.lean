@@ -180,6 +180,40 @@ private def compareQueries (directory : System.FilePath) (registry : Registry)
     (capture registry.nix registry.client receipt.scope receipt.roots (some shortened)).toBaseIO
     | throw (IO.userError "expected capture to reject a missing redundant edge")
 
+-- Reopen with the same selector and a replacement holding just the
+-- nested input. An audit of that one root cannot stand in for the set.
+private def auditJoint (directory : System.FilePath) (registry : Registry)
+    (receipt : Receipt) (dependency : Artifact) (dev : String) : IO Unit := do
+  let client := registry.client
+  let audit := receipt.auditSelection client
+  audit
+  let selected ← requisitesFor client receipt.table [dependency]
+  require (!exactCoverage receipt.table selected) "omitting dev still covered the selection"
+  let some row := receipt.table[dependency.path]? | throw (IO.userError "missing input row")
+  let extra := dependency.path ++ "-disconnected"
+  let larger := receipt.table.insert extra {row with references := #[extra]}
+  require (checkClosure larger receipt.roots && !exactCoverage larger receipt.table.keys)
+    "a closed disconnected component passed the exact coverage check"
+  let partialStore := directory / "input-only"
+  let saved := directory / "original-store"
+  require ((← artifact registry.nix partialStore rootExpression) == dependency.path)
+    "replacement input identity changed"
+  IO.FS.rename (directory / "store") saved
+  try
+    IO.FS.rename (partialStore / "store") (directory / "store")
+    try
+      let single ← receipt.auditQueries client dependency
+      require (paths single == paths selected.toArray) "replacement input closure changed"
+      let .error (.userError failure) ← audit.toBaseIO
+        | throw (IO.userError "a replacement without dev passed the joint audit")
+      require (failure.startsWith s!"nix-store --requisites for {dev} exited with code ")
+        s!"expected the dev query to fail: {failure}"
+    finally
+      IO.FS.rename (directory / "store") (partialStore / "store")
+  finally
+    IO.FS.rename saved (directory / "store")
+  audit
+
 -- A second retained output depends on the first. Its recursive query sees
 -- the first root as a dependency, including both of its outgoing edges.
 private def joint (nix : System.FilePath) (directory : System.FilePath)
@@ -202,13 +236,19 @@ private def joint (nix : System.FilePath) (directory : System.FilePath)
   let other ← registry.ensure "second" second (some "dev")
   let some leaf := row.references.find? (·.endsWith "-b") | throw (IO.userError "missing nested leaf")
   auditRetained directory registry other leaf
-  let handles := #[first.handle, other.handle]
+  let aliasPin ← registry.ensure "alias" first.observation (some "alias")
+  let handles := #[first.handle, other.handle, aliasPin.handle]
   let some (receipt, attachments) ← registry.observeSelectedWithAttachments handles "joint" |
-    throw (IO.userError "expected a joint capture from two live bindings")
-  require (receipt.roots == first.observation.roots ++ second.roots &&
-    attachments == #[none, some "dev"] && sameObservation receipt.table second.table &&
+    throw (IO.userError "expected a joint capture from three live bindings")
+  require (receipt.roots == first.observation.roots ++ second.roots ++ #[dependency] &&
+    attachments == #[none, some "dev", some "alias"] && sameObservation receipt.table second.table &&
     receipt.table[dependency.path]? == first.original[dependency.path]? &&
     !sameMetadata receipt.table second.table) "joint capture lost selection order or historical rows"
+  auditJoint directory registry receipt dependency path
+  require (← authority.release aliasPin.handle) "could not release the alias"
+  require (← registry.observeSelected handles "lost-alias").isNone
+    "one live address supplied a retired alias"
+  let handles := #[first.handle, other.handle]
   require (← authority.release other.handle) "could not release the second binding"
   require (← registry.observeSelected handles "retired").isNone "a retired selection still passed"
 

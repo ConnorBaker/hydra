@@ -907,6 +907,20 @@ Bound expansion from the root by the answer length. Every newly reached address 
 In `StoreRetention.lean`, retain the four-path graph and run private Nix collection. Under the registry lock, move one transitive leaf file aside without changing its registration. The same selector passes the audit before collection, after collection and with the file missing. A fresh capture fails at `nix store verify`. Restoring the file restores verified observation of the same binding. Equal query answers do not establish continuous usability.
 :::
 
+:::theorem "nix-audited-selection" (parent := "nix-store-backend") (uses := "nix-audited-requisites, retained-selection-transfer") (lean := "Hydra.Store.PublicationEvidence.requisitesFor, Hydra.Store.PublicationEvidence.exactCoverage, Hydra.Store.PublicationEvidence.exactCoverage_sound, Hydra.Store.PublicationEvidence.Receipt.auditSelection, Hydra.Store.Nix.RequisiteCalls, Hydra.Store.Nix.auditSelection_calls, Hydra.Store.Nix.auditSelection_closure")
+For one joint receipt, the optional selection audit checks a recursive answer for every root in order, including repeated paths. The recorded addresses must equal the union of these closures. Every recorded address then has one direct query, even when several roots share it. An extra closed component fails this stronger check.
+
+On canonical paths, interpret all direct answers faithfully at one common receiving cut. The recorded addresses are then precisely the paths reachable from the selected roots at that cut. The {bpref "retained-selection-transfer"}[selection check] still has to match the selected artifact set. The caller must separately authenticate any ordered association of output names, attachments and roots. Neither the queries nor their common selector establish physical identity, trust or availability between observations.
+:::
+
+:::proof "nix-audited-selection"
+Follow the calls in order. Apply the single-root closure check to each answer and distribute reachability over union. Compare the sorted unique addresses with the table keys. Interpret the direct calls at those keys and apply the closure law on the resulting reachable set.
+
+In `StoreRetention.lean`, two handles select the same input and a third selects an output that depends on it. Omitting the output leaves an incomplete union. Substituting a store with just the input closure under the same selector preserves that input’s audit but fails the output query. Restoring the original store restores the joint audit. Retiring the alias prevents another registry read of all three handles, although the remaining input handle still protects the same address.
+
+For two independent outputs sharing a leaf, alternating between stores that each contain one output and the leaf could answer every query. Neither store needs to contain both outputs. This is why the direct answers need one common interpretation.
+:::
+
 :::theorem "nix-store-replay" (parent := "nix-store-backend") (uses := "managed-retained-read, named-receipt-active-retry, retained-selection-transfer, retained-closure-loss") (lean := "Hydra.Store.PublicationRefinement.Joint.Interprets, Hydra.Store.PublicationRefinement.Joint.VerifiedRead.closure, Hydra.Store.PublicationRefinement.Joint.VerifiedRead.replay, Hydra.Store.PublicationRefinement.Joint.named_replay, Hydra.Store.PublicationRefinement.Joint.wrong_store")
 A joint registry read cannot answer a request with a different destination, store directory or selector, even for identical metadata. Two successful named observations of one claim with the same reference at one registry decode the same handle and capture with that registry’s selector. Each supplies a verification trace. Neither needs a live worker.
 
@@ -935,8 +949,8 @@ In `ManagedNixHandover.lean`, give a selected output and its input separate bind
 
 ## Store assumptions still to establish
 
-:::theorem "nix-store-refinement" (parent := "nix-store-backend") (uses := "nix-store-query-closure, nix-audited-requisites, nix-path-info-rows, reference-closure, nix-store-interval, nix-publication-capture, nix-cited-publication-bridge, retained-selection-transfer, managed-retained-read, named-cache-installation") (tags := "open-obligation")
-*Open obligation.* Establish complete direct references at the intended store. For successful {bpref "nix-audited-requisites"}[audits], this suffices for the recursive answer on canonical paths. Ordinary queries and captures do not run the audit.
+:::theorem "nix-store-refinement" (parent := "nix-store-backend") (uses := "nix-store-query-closure, nix-audited-selection, nix-path-info-rows, reference-closure, nix-store-interval, nix-publication-capture, nix-cited-publication-bridge, retained-selection-transfer, managed-retained-read, named-cache-installation") (tags := "open-obligation")
+*Open obligation.* Establish complete direct references at the intended store. For successful {bpref "nix-audited-requisites"}[audits], this suffices for the recursive answer on canonical paths. For a {bpref "nix-audited-selection"}[selection audit], establish one receiving cut for all direct calls. Ordinary queries and captures do not run either audit.
 Establish the {bpref "nix-store-query-closure"}[query premises] and {bpref "nix-store-replay"}[replay premises] for the deployed Nix process and its trust policy. Bind each selector and registry history to the intended physical store. A restored registry and matching bytes at a replacement store can preserve all the observed labels.
 
 Relate paths and all outgoing references to one store observation. The {bpref "nix-cited-publication-bridge"}[bridge] derives usability under coherence. The {bpref "managed-retained-read"}[managed read] and {bpref "named-cache-installation"}[cache installation] still need one interpretation of each receiving verification and its final registrations. Combine separate reads only under a store guarantee, such as a retained root preserving its accessible closure. Interval claims require usability throughout. Establish the {bpref "nix-store-interval"}[per-transition coverage] from real registrations and collector behavior through handoff, interruption, release and replacement. Preserve trust at every promised cut.

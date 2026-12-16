@@ -384,4 +384,82 @@ public theorem auditQueries_replay {later : Array String} {u v : World}
     {x | x ∈ paths} = {x | x ∈ later} :=
   (auditQueries_calls first).2.2.1.trans (auditQueries_calls second).2.2.1.symm
 
+/-- One checked recursive answer per selected position, in order. -/
+public def RequisiteCalls (client : Client) (table : Table) : List Artifact → World → World → Prop
+  | [], s, t => s = t
+  | root :: rest, s, t => ∃ u answer,
+    Query client "--requisites" root.path answer s u ∧
+    {x | x ∈ answer} =
+      referenceClosure (fun x y => y ∈ referencesAt table x) {root.path} ∧
+    RequisiteCalls client table rest u t
+
+private theorem requisitesFor_calls {roots : List Artifact} {xs : List String}
+    (ok : requisitesFor client table roots s = .ok xs t) :
+    RequisiteCalls client table roots s t ∧
+    {x | x ∈ xs} = referenceClosure (fun x y => y ∈ referencesAt table x)
+      {x | x ∈ roots.map Artifact.path} := by
+  induction roots generalizing s xs with
+  | nil =>
+    rw [requisitesFor] at ok
+    cases ok
+    refine ⟨rfl, ?_⟩
+    ext x
+    simp [mem_referenceClosure]
+  | cons root rest ih =>
+    rw [requisitesFor] at ok
+    obtain ⟨answer, u, query, ok⟩ := EST.bind_ok.mp ok
+    split at ok
+    case isFalse => cases ok
+    rename_i checked
+    obtain ⟨tail, _, later, returned⟩ := EST.bind_ok.mp ok
+    cases returned
+    obtain ⟨calls, exactTail⟩ := ih later
+    have exactHead := checkRequisites_sound checked
+    refine ⟨⟨u, answer, requisites_iff.mp query, exactHead, calls⟩, ?_⟩
+    have union : {x | x ∈ (root :: rest).map Artifact.path} =
+        {root.path} ∪ {x | x ∈ rest.map Artifact.path} := by ext; simp
+    rw [union, referenceClosure_union, ← exactHead, ← exactTail]
+    ext
+    simp
+
+/-- The complete table is precisely the union of the checked closures.
+The direct calls follow its unique keys, irrespective of sharing. -/
+public theorem auditSelection_calls
+    (ok : receipt.auditSelection client s = .ok () t) :
+    receipt.selector = client.store ∧ receipt.table.keys.Nodup ∧
+    {x | x ∈ receipt.table.keys} = referenceClosure (fun x y => y ∈ referencesAt receipt.table x)
+      {x | x ∈ receipt.roots.toList.map Artifact.path} ∧
+    ∃ u during, RequisiteCalls client receipt.table receipt.roots.toList s u ∧
+      DirectCalls client receipt.table receipt.table.keys u t during := by
+  unfold Receipt.auditSelection at ok
+  split at ok
+  case isFalse => cases ok
+  rename_i same
+  obtain ⟨xs, u, queried, ok⟩ := EST.bind_ok.mp ok
+  split at ok
+  case isFalse => cases ok
+  rename_i covered
+  obtain ⟨calls, closure⟩ := requisitesFor_calls queried
+  obtain ⟨during, direct⟩ := checked_direct ok
+  obtain ⟨unique, keys⟩ := exactCoverage_sound covered
+  exact ⟨beq_iff_eq.mp same, unique, keys.trans closure, u, during, calls, direct⟩
+
+/-- Interpret the direct calls at one common cut. No assumptions on
+recursive discovery or rows outside this selection are needed. -/
+public theorem auditSelection_closure
+    (ok : receipt.auditSelection client s = .ok () t)
+    (canonical : ∀ x ∈ receipt.table.keys, (pathName? receipt.scope.storeDir x).isSome) :
+    ∃ u during, RequisiteCalls client receipt.table receipt.roots.toList s u ∧
+      DirectCalls client receipt.table receipt.table.keys u t during ∧
+      ∀ actual, DirectObservation client receipt.scope.storeDir actual during →
+        {x | x ∈ receipt.table.keys} = referenceClosure actual
+          {x | x ∈ receipt.roots.toList.map Artifact.path} := by
+  obtain ⟨_, _, exactRows, u, during, recursive, direct⟩ := auditSelection_calls ok
+  refine ⟨u, during, recursive, direct, ?_⟩
+  intro actual faithful
+  rw [exactRows]
+  apply closure_of_rows
+  rw [← exactRows]
+  exact direct.references faithful canonical
+
 end Hydra.Store.Nix
