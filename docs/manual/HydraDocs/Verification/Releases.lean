@@ -413,6 +413,17 @@ Each sweep found zero of 87,761 pages resident per tree. Every pair agreed on 83
 
 In the first pair, `nix-eval-jobs` launched the selected build at 26.599–26.722 seconds compared with 30.987–31.118 seconds for Iets. In reverse order the bounds were 37.941–38.102 and 38.658–38.836 seconds respectively, rounded outwards. Iets completed evaluation sooner in both pairs. This example distinguishes time to the first selected build from total evaluation time even with measured source residency.
 
+The matching `hydraJobs.nixosTests.release-cache-earlier-4-warm.x86_64-linux` check at `93062f1f` passed the same day. All four invocations measured all 87,761 pages resident in each tree. The archive and digest were
+
+```
+/nix/store/f7aixkws06wyd5gk30q3d8bdqh7msiqv-vm-test-run-release-cache-earlier-4-warm/evidence.tar.gz
+e7fa7bd26cfc53b8d56074a0d7240447991f5e388ce8c25bc11f6fb85540b4c5
+```
+
+Replaying the eight cold and warm streams by segmented name gave identical systems, derivations and named output maps for 79,331 jobs and identical nonfatal status for 4,408 diagnostics. The 16 pairs across providers differed on all diagnostic texts and on warning fields for 24, 25 or 30 names. The 12 pairs within a provider agreed on all diagnostic texts and differed on warning fields for zero, one, seven or eight names. Agreement on report identity and status therefore coexists with visible message differences.
+
+In the two warm pairs, `nix-eval-jobs` launched at 25.775–25.940 and 28.372–28.515 seconds. Iets launched at 33.547–33.702 and 35.487–35.645 seconds. Bounds round outwards. Across both treatments and both orders Iets reached the first comparable job sooner, finished sooner and used less evaluator CPU. The selected `hello` report and physical build came earlier with `nix-eval-jobs` in all four pairs. All eight builds delivered identical five-path closures and compressed NAR counts. Both meters were available for all eight runs. The guests ran at different times on a shared host, so differences between trials cannot be attributed to cache treatment alone.
+
 ### Physical build start with two capacity settings
 
 A native x86-64 Linux trial at `70dde5a9` ran Iets, `nix-eval-jobs`, `nix-eval-jobs`, Iets under each of two capacity settings. Each run used one evaluator worker, a fresh six-path store with the same Bash closure and selected derivation, an absent output and no substitutes. The unselected sibling forced eight million SHA-256 iterations without a gate. The scheduler copied all 16 reports byte for byte.
