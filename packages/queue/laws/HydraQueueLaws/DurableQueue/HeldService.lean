@@ -89,7 +89,7 @@ def Keeps (eligible hit : Nat → Prop) (start budget : Nat) : Prop :=
 private theorem Keeps.first {eligible hit : Nat → Prop} {start budget : Nat}
     (keep : Keeps eligible hit start budget)
     (seen : ∃ d ≤ budget, hit (start+d)) :
-    ∃ i ≥ start, eligible i ∧ hit i := by
+    ∃ i ≥ start, i ≤ start + budget ∧ eligible i ∧ hit i := by
   classical
   obtain ⟨d, bound, found⟩ := seen
   have existsHit : ∃ k, hit (start+k) := ⟨d, found⟩
@@ -100,7 +100,7 @@ private theorem Keeps.first {eligible hit : Nat → Prop} {start budget : Nat}
     | zero => exact keep.1
     | succ k ih =>
       exact keep.2 k (by omega) (ih (by omega)) (Nat.find_min existsHit le)
-  exact ⟨_, Nat.le_add_right _ _, held _ le_rfl, Nat.find_spec existsHit⟩
+  exact ⟨_, Nat.le_add_right _ _, Nat.add_le_add_left first _, held _ le_rfl, Nat.find_spec existsHit⟩
 
 /-- The next local revision counts winning held pages. Interleaved calls
 and failed attempts may leave it unchanged. Service consumes one revision. -/
@@ -184,7 +184,7 @@ theorem Watch.Fair.visit (fair : w.Fair hit ts states labels)
   · have full : ∀ n, Reached ts states labels n := fun _ i _ => infinite i
     have pending := fun n => waiting n (full n)
     obtain ⟨start, later, budget, keep, seen⟩ := window infinite pending
-    obtain ⟨page, le, ready, found⟩ := keep.first seen
+    obtain ⟨page, le, _, ready, found⟩ := keep.first seen
     obtain ⟨i, atPage, advance⟩ := crossing (clock := fun j => w.next (states j))
       (fun i => fair.advances i (full _) (pending i)) (fair.recurring infinite pending) page (later.trans le)
     exact missed ⟨i, full _, pending i, advance, atPage.symm ▸ ready, atPage.symm ▸ found⟩
@@ -324,6 +324,126 @@ theorem held_submission (target : Grant role pin)
   exact ⟨i, reached, visit, (wins i reached visit.1 visit.2.1).submitted seen,
     (faithful _ target seen).2, legal.trans (extendsLedger _),
     GrantRecovery.State.replay _ _ _ _ _ (recorded _)⟩
+
+/-- A reader can observe an older revision than the writer finds
+when locking the cursor for the marker comparison. -/
+structure Comparison where
+  /-- Revision captured before reading the page. -/
+  observed : Nat
+  /-- Revision under the lock before the comparison. -/
+  locked : Nat
+  /-- Whether this invocation advanced the cursor. -/
+  won : Bool
+
+/-- Only the winner consumes another revision under the lock. -/
+def Comparison.after (c : Comparison) : Nat := if c.won then c.locked + 1 else c.locked
+
+/-- An absent cursor, changed marker at equal revision or uncertain
+acknowledgment supplies neither of these witnesses. -/
+def Comparison.Valid (c : Comparison) : Prop :=
+  if c.won then c.locked = c.observed else c.observed < c.locked
+
+/-- Index acknowledged comparisons from zero through the last attempt.
+Each new observation follows the preceding comparison in one history. -/
+def Comparison.Serial (c : Nat → Comparison) (last : Nat) : Prop :=
+  (∀ i ≤ last, (c i).Valid) ∧ ∀ i < last, (c i).after ≤ (c (i+1)).observed
+
+/-- Even if every comparison loses, one fresh observation per attempt
+forces a distinct shared advance for each. -/
+theorem Comparison.Serial.covered {c : Nat → Comparison} {last : Nat}
+    (serial : Serial c last) : (c 0).observed + last < (c last).after := by
+  have step (i) (le : i ≤ last) : (c i).observed < (c i).after := by
+    have valid := serial.1 i le
+    cases h : (c i).won <;> simp [Valid, after, h] at valid ⊢ <;> omega
+  have bound (i) (le : i ≤ last) : (c 0).observed + i < (c i).after := by
+    induction i with
+    | zero => exact step 0 le
+    | succ i ih =>
+      have prior := ih (by omega)
+      have read := serial.2 i le
+      have advance := step (i + 1) le
+      omega
+  exact bound last le_rfl
+
+/-- A single competitor can defeat arbitrarily many readers of the
+same revision. Counting the lost replies would invent progress. -/
+theorem Comparison.overlap (n : Nat) :
+    let c := fun _ : Nat => (⟨0, 1, false⟩ : Comparison)
+    (∀ i ≤ n+1, (c i).Valid) ∧ ¬ Serial c (n+1) ∧ (c (n+1)).after = 1 := by
+  intro c
+  refine ⟨fun _ _ => Nat.zero_lt_one, fun h => ?_, rfl⟩
+  exact Nat.not_succ_le_zero 0 (h.2 0 (Nat.zero_lt_succ n))
+
+/-- One opportunity spans enough winning pages to drain the old suffix
+and reach the watched key after wrap. The rank need only fit this block.
+The key projection and the actual charged rows are checked separately. -/
+def Opportunity (target : Grant role pin) (pages : Nat → Array (Grant role pin))
+    (anchor : Key × UInt64 → K) (eligible : Nat → Prop) (lo hi : Nat) : Prop :=
+  ∃ old fresh : Sweep K,
+    let key := anchor (target.call.key, target.call.operation)
+    lo + budget key old fresh < hi ∧ fresh.cursor 0 < key ∧
+    (∀ m, fresh.cursor m < key → key ∈ fresh.visible m) ∧
+    (∀ n, (∀ i < n, old.rows i ≠ []) → old.rows n ≠ [] →
+      (pages (lo + n)).toList.map (fun g => anchor (g.call.key, g.call.operation)) = old.rows n) ∧
+    (∀ n, old.rows n = [] → (∀ i < n, old.rows i ≠ []) →
+      ∀ m, (∀ i < m, fresh.rows i ≠ []) → fresh.rows m ≠ [] →
+        n + m ≤ budget key old fresh →
+        (pages (lo + (n + m))).toList.map (fun g => anchor (g.call.key, g.call.operation)) =
+          fresh.rows m) ∧
+    Keeps eligible (fun j => target ∈ pages j) lo (budget key old fresh)
+
+/-- Extract strictly ordered submissions for one role and pin across a
+finite series of disjoint opportunities. The winning rounds can belong
+to other schedulers. The caller must identify those actual rounds and
+their authentic rows in the same history, including intervening wins.
+A submitted visit can fail, skip a row or find a superseded grant. -/
+theorem serial_submissions (target : Grant role pin)
+    (round : Nat → Round role pin) (pages : Nat → Array (Grant role pin))
+    (ledger : Nat → Ledger) (held : Nat → Set (Key × Authorized.Assignment))
+    (anchor : Key × UInt64 → K) (unique : Function.Injective anchor)
+    (eligible : Nat → Prop) (c : Nat → Comparison) (last : Nat) (serial : Comparison.Serial c last)
+    (wins : ∀ j, (c 0).observed ≤ j → j < (c last).after →
+      (round j).Won (pages j) ∧
+      (ledger j).records (target.call.key, target.call.operation) =
+        some ⟨target.call.request, .granted target.assignment⟩ ∧
+      ∀ g ∈ pages j, (ledger j).records (g.call.key, g.call.operation) =
+        some ⟨g.call.request, .granted g.assignment⟩ ∧ (g.call.key, g.assignment) ∈ held j)
+    (cut : Nat → Nat) (count : Nat)
+    (ordered : Monotone cut) (start : (c 0).observed ≤ cut 0)
+    (room : cut count ≤ (c 0).observed + last + 1)
+    (windows : ∀ i < count, Opportunity target pages anchor eligible (cut i) (cut (i+1))) :
+    ∃ revision : Fin count → Nat, StrictMono revision ∧
+      ∀ i, let j := revision i
+        cut i.val ≤ j ∧ j < cut (i.val+1) ∧ j < (c last).after ∧ eligible j ∧
+        (round j).Submits (pages j) target ∧ (target.call.key, target.assignment) ∈ held j ∧
+        (ledger j).grant target.call.key target.call.operation target.call.request =
+          (.recorded (.granted target.assignment), ledger j) := by
+  have finish := serial.covered
+  have get (i : Fin count) : ∃ j, cut i.val ≤ j ∧ j < cut (i.val+1) ∧ j < (c last).after ∧
+      eligible j ∧ (round j).Submits (pages j) target ∧ (target.call.key, target.assignment) ∈ held j ∧
+        (ledger j).grant target.call.key target.call.operation target.call.request =
+          (.recorded (.granted target.assignment), ledger j) := by
+    obtain ⟨old, fresh, fits, low, visible, _, returned, keep⟩ := windows i i.isLt
+    obtain ⟨n, m, empty, prior, prefixPages, found, bound⟩ := held_revisit old fresh _ low visible
+    have rows := returned n empty prior m prefixPages (List.ne_nil_of_mem found) bound
+    rw [← rows] at found
+    obtain ⟨other, mem, eq⟩ := List.mem_map.mp found
+    have member := Array.mem_toList_iff.mp mem
+    have left := start.trans (ordered (Nat.zero_le i.val))
+    have right : cut (i.val + 1) ≤ (c last).after :=
+      (ordered i.isLt).trans (room.trans finish)
+    have covered := fits.trans_le right
+    have rank := (Nat.add_le_add_left bound (cut i.val)).trans_lt covered
+    obtain ⟨_, recorded, faithful⟩ := wins _ (left.trans (Nat.le_add_right _ (n+m))) rank
+    have same := exact_grant recorded (faithful other member).1 (unique eq)
+    obtain ⟨j, lo, hi, ready, seen⟩ := keep.first ⟨n + m, bound, same ▸ member⟩
+    obtain ⟨won, receipt, authentic⟩ := wins j (left.trans lo) (by omega)
+    exact ⟨j, lo, hi.trans_lt fits, by omega, ready, won.submitted seen, (authentic _ seen).2,
+      GrantRecovery.State.replay _ _ _ _ _ receipt⟩
+  choose revision h using get
+  refine ⟨revision, ?_, h⟩
+  intro i k lt
+  exact (h i).2.1.trans_le ((ordered lt).trans (h k).1)
 
 /-- A legal held comparison can be superseded before a visit. Replaying
 its successful grant through the same history never restores permission

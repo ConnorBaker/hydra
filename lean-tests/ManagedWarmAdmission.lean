@@ -169,12 +169,16 @@ private def exercise (tx : Hydra.Sql.Postgres.Transaction) : IO Unit := do
   check (first.call == call 0 && second.call == winner)
     "winner changed original proposal"
   let visits ← IO.mkRef #[]
+  let challenges ← IO.mkRef 0
+  let sends ← IO.mkRef 0
   let owner : Owner := {
     writer := tx, pool := fleet.pool, limits := fleet.limits, store := pool.store
     claimant := 19, supports := target.supports, scope := fleet.scope
     verify := fun row => visits.modify (·.push row.call.key)
-    challenge := pure false
-    transport := ⟨fun _ _ _ => pure (.error (.unobserved (IO.userError "unexpected send")))⟩
+    challenge := do challenges.modify (· + 1); return false
+    transport := ⟨fun _ _ _ => do
+      sends.modify (· + 1)
+      return .error (.unobserved (IO.userError "unexpected send"))⟩
     accept := fun _ _ => false }
   for route in crossed do
     let .error err ← (NamedRealizationConsumer.Postgres.ManagedWarm.runOnce
@@ -191,6 +195,37 @@ private def exercise (tx : Hydra.Sql.Postgres.Transaction) : IO Unit := do
     check (cursor.position == row.position && !(← stale.advance marker)) "lost durable position"
   check ((← visits.get) == #[first.call.key, second.call.key, first.call.key] &&
     (← pool.store.held).size == 2) "changed held order or charges on failed challenge"
+  -- Run the next scheduler after this one observed its marker and
+  -- submitted its visit, but before this one can compare. Every reader
+  -- sees the same page until the innermost scheduler wins.
+  let replies ← IO.mkRef #[]
+  let traced : Hydra.Sql.Postgres.Transaction := fun sql read => do
+    let reply ← tx sql read
+    if !read && (reply == "advanced" || reply == "lost") then replies.modify (·.push reply)
+    return reply
+  let compareAfter := fun (other : IO Unit) => do
+    let verify := fun row => owner.verify row *> other
+    let .error cause ← (runPage { owner with writer := traced, verify } 1).toBaseIO
+      | throw (IO.userError "failed route accepted")
+    check (cause.toString.contains "unavailable observations") "cursor comparison did not finish"
+  let rec contend : Nat → IO Unit
+    | 0 => compareAfter (pure ())
+    | depth + 1 => compareAfter (contend depth)
+  let revision := tx "SELECT revision::text FROM hydra_resource_reserved.held_cursor" true
+  visits.set #[]
+  contend 3
+  check ((← replies.get) == #["advanced", "lost", "lost", "lost"] && (← revision) == "4" &&
+    (← visits.get) == Array.replicate 4 second.call.key) "overlapping readers counted as fresh advances"
+  for (row, next) in [(first, "5"), (second, "6"), (first, "7"), (second, "8")] do
+    visits.set #[]
+    replies.set #[]
+    contend 1
+    check ((← replies.get) == #["advanced", "lost"] && (← revision) == next &&
+      (← visits.get) == #[row.call.key, row.call.key]) "fresh comparison missed competing winner"
+  let (final, _) ← ResourceReservedPostgres.HeldPage.read tx pin fleet.pool fleet.limits
+    firstRealization lastRealization none 3 .managedWarm
+  check ((← challenges.get) == 15 && (← sends.get) == 0 && final == rows)
+    "failed challenges sent commands or changed the held grants"
   IO.println "managed admission: one final slot, durable held suffix and wrap"
 
 def main : List String → IO Unit
