@@ -155,6 +155,71 @@ public def ObservedBy (config : Json) (scope : Scope) (service : Service)
     (id : Identity) (build : Build) (key : Key) (bytes : ByteArray) (a : World) : Prop :=
   ∃ db targets mid, Configured config scope service db targets ∧ Indexed db id build key bytes a mid
 
+private theorem Indexed.frozen {bytes : ByteArray}
+    (hit : Indexed db id build key bytes a b) :
+    SQLite.frozenBuild? bytes = some build := by
+  obtain ⟨json, _, target, rfl, parsed, _, text, utf, read⟩ := hit
+  simp [SQLite.frozenBuild?, utf, read, Except.toOption, parsed]
+
+private theorem mapped_member {α β : Type} {xs : Array α} {ys : Array β}
+    {f : α → Except String β} {y : β}
+    (ok : xs.mapM f = .ok ys) (mem : y ∈ ys) : ∃ x, f x = .ok y := by
+  rw [Array.mapM_eq_mapM_toList] at ok
+  cases done : xs.toList.mapM f with
+  | error e => rw [done] at ok; cases ok
+  | ok values =>
+    rw [done] at ok
+    cases ok
+    rw [List.mem_toArray] at mem
+    have pairs := List.mapM_eq_ok_iff_forall₂.mp done
+    clear done
+    generalize xs.toList = l at pairs
+    induction pairs with
+    | nil => cases mem
+    | cons first _ ih =>
+      rcases List.mem_cons.mp mem with rfl | rest
+      · exact ⟨_, first⟩
+      · exact ih rest
+
+private theorem Configured.frozen {bytes : ByteArray}
+    (opened : Configured config scope service db targets)
+    (selected : targets.find? (·.1 == build) = some (build, bytes)) :
+    SQLite.frozenBuild? bytes = some build := by
+  have decoded := opened.2.2
+  cases h : config.getObjValAs? (Array Json) "targets" with
+  | error e => rw [h] at decoded; cases decoded
+  | ok items =>
+    rw [h] at decoded
+    obtain ⟨item, accepted⟩ := mapped_member
+      (show items.mapM (SQLite.readTarget db.limits) = .ok targets from decoded)
+      (Array.mem_of_find?_eq_some selected)
+    unfold SQLite.readTarget at accepted
+    cases p : SQLite.prepareTarget db.limits item with
+    | error e => rw [p] at accepted; cases accepted
+    | ok pair =>
+      rw [p] at accepted
+      dsimp only [Bind.bind, Except.bind] at accepted
+      split at accepted
+      · cases accepted; assumption
+      · cases accepted
+
+/-- Shared evidence identifies the exact submitted build, even for an initial
+miss, a replay or a second lookup after another writer won the race. -/
+public theorem SubmittedBy.same_build {bytes : ByteArray} {next : Json}
+    {scope' : Scope} {other : Service} {found : Build} {c : World}
+    (submitted : SubmittedBy config scope service id build key bytes a b)
+    (observed : ObservedBy next scope' other id found key bytes c) :
+    found = build := by
+  obtain ⟨_, _, _, _, read⟩ := observed
+  apply Option.some.inj
+  rw [← read.frozen]
+  obtain ⟨_, _, opened, trace⟩ := submitted
+  rcases trace with hit | ⟨_, _, _, selected, issued | conflict⟩
+  · exact hit.frozen
+  · obtain ⟨rfl, _⟩ := issued
+    exact opened.frozen selected
+  · exact conflict.choose_spec.2.frozen
+
 /-- A registered Submit comes from precisely the requested build. A
 successful ensure need not have allocated a fresh identifier. -/
 public theorem submit_origin

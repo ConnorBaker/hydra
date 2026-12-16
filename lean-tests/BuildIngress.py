@@ -244,9 +244,15 @@ sys.exit(result.returncode)
         assert registrations() == saved
 
     # The same authorized build under a fresh token has its own binding.
+    # A distinct approved build has the same derivation and output but a
+    # different policy. Neither fresh registration inherits the old grant.
+    third = wire.SubmitRequest(identity=wire.Identity(**scope, token="run-3/out"), build=changed.build)
+    assert third.build.expected_path == build.expected_path and third.build.policy != build.policy
     with start(targets) as client:
         created = client.Submit(second, timeout=10)
         assert created.HasField("registered") and created.registered != key, created
+        alternative = client.Submit(third, timeout=10)
+        assert alternative.HasField("registered") and alternative.registered not in (key, created.registered)
     with start([]) as client:
         check_scope(client.Observe, lambda other: wire.ObserveRequest(identity=other, expected_key=key))
         for who, crossed in ((identity, created.registered), (sibling, key)):
@@ -255,6 +261,9 @@ sys.exit(result.returncode)
         pending = wire.ObserveRequest(identity=sibling, expected_key=created.registered)
         unassigned = wire.Registration(key=created.registered, build=build, decision=wire.Registration.UNKNOWN)
         assert client.Observe(pending, timeout=10) == wire.ObserveReply(query=pending, registered=unassigned)
+        different = wire.ObserveRequest(identity=third.identity, expected_key=alternative.registered)
+        distinct = wire.Registration(key=alternative.registered, build=third.build, decision=wire.Registration.UNKNOWN)
+        assert client.Observe(different, timeout=10) == wire.ObserveReply(query=different, registered=distinct)
         assert client.Observe(query, timeout=10) == terminal
         print(f"Recovered request {key.request} and verified assignment {receipt['assignment']} after restart.")
 
