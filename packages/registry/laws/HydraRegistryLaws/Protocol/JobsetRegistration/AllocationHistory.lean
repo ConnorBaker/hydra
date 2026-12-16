@@ -318,6 +318,46 @@ public theorem same_invocation {ranges : Array InvocationRange} {owner other : S
   exact ⟨rfl, (lineage rfl).elim (fun h => unique (persists h one) two)
     (fun h => unique one (persists h two))⟩
 
+/-- Across any two protected cuts, even a lost reply leaves one possible
+origin for each invocation reaching a journal. The routes may use different
+attempt numbers. Only equal owners need a common promotion history. -/
+public theorem protected_origin {ranges : Array InvocationRange} {owner other : String}
+    {b : Allocation} {later : List Input} {key : Scope × Trigger} {r : Run Request Binding}
+    {before after : AuthorityPromotion.State Input} {x y : Attempt}
+    {calls : List (Invocation Input Reply)}
+    (left : Allocation.reserve owner ranges = .ok a)
+    (right : Allocation.reserve other ranges = .ok b)
+    (explained : InvocationHistory.Explains (register a) (empty a) calls log)
+    (one : (recover a log).history address = some run)
+    (two : (recover b later).history key = some r)
+    (first : log <+: before.protectedLog)
+    (second : later <+: after.protectedLog)
+    (ordered : owner = other → Relation.ReflTransGen AuthorityPromotion.State.Step before after)
+    (route : x.invocation = run.attempt.invocation)
+    (route' : y.invocation = r.attempt.invocation)
+    (same : x.invocation = y.invocation) :
+    owner = other ∧ a = b ∧ address = key ∧ run = r ∧
+      ∃ i ∈ calls, i.call = ⟨⟨key, r.request⟩, r.binding⟩ := by
+  obtain ⟨sameOwner, rfl, rfl⟩ := same_invocation left right
+    (fun eq => .inl (AuthorityPromotion.State.preserves_of_steps (ordered eq)).2)
+    (persists first one) (persists second two) (route.symm.trans (same.trans route'))
+  subst other
+  exact ⟨rfl, Except.ok.inj (left.symm.trans right), rfl, rfl, originating_call explained one⟩
+
+/-- Even an authorized promotion to a later epoch can reuse an exposed key
+if the first writer failed to protect the registration before launch. -/
+public theorem unprotected_promotion (a : Allocation) (single : a.first = a.last) :
+    let cmd : Bool → Service.Command (Bool × Unit) Unit Unit := fun b => ⟨⟨(b, ()), ()⟩, ()⟩
+    let initial : AuthorityPromotion.State _ := ⟨⟨0, [cmd false]⟩, [], List.nil_prefix⟩
+    let fresh : Hydra.Fencing.State _ := ⟨1, []⟩
+    let run : Run Unit Unit := ⟨(), (), ⟨a.first.toUInt64, 0⟩⟩
+    initial.CanPromote fresh ∧
+      (recover a initial.writer.observation).history (false, ()) = some run ∧
+      (register a (recover a fresh.observation) (cmd true)).1 = .accepted run := by
+  intro cmd initial fresh run
+  exact ⟨⟨Nat.zero_lt_one, List.prefix_rfl⟩,
+    (scoped_view_reuses_invocation a single).2.1, (scoped_view_reuses_invocation a single).2.2.1⟩
+
 /-- Recover a protected run without consulting the allocator again, even
 if all later numbers were used or the caller now supplies a new candidate.
 The replacement must interpret the retained calls under the same allocation. -/

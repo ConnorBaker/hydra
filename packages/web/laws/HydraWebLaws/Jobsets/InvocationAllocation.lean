@@ -1,3 +1,5 @@
+import HydraRegistryLaws.RemoteEvaluationWork.NamedCapacity.StartObservation
+import HydraAdmission.EvaluationEnrollment.Selection
 import Batteries.Tactic.OpenPrivate
 import HydraWeb.Jobsets.EvaluationAdmission
 import HydraFoundation.EST
@@ -151,5 +153,88 @@ theorem recover_request
       authority = authority' ∧ p.grant = q.grant := by
   refine ⟨Sharded.recover_registration valid uses accepted stored protectedCalls steps served attached lookup, ?_⟩
   exact fun _ _ _ _ _ _ _ retry => same_request prepared retry rfl rfl
+
+open Hydra.Evaluator
+open Hydra.Controller.RemoteEvaluationWork (Protected)
+open private Producer.endpoint Producer.store Pool.store from HydraWeb.Jobsets.EvaluationAdmission
+
+/-- Preparation with a provisioned identity has no ordinary endpoint branch. -/
+private theorem protected_route {pool : Pool} {id : JournalAuthority.Id} {endpoint run budget}
+    {p : Producer} {s t : Token}
+    (prepared : pool.forRun id.val endpoint run budget s = .ok p t) :
+    Producer.endpoint p = .bound (Protected.grpc id 0 endpoint budget) ∧ Producer.store p = Pool.store pool := by
+  simp only [Pool.forRun] at prepared
+  split at prepared
+  case isFalse => cases prepared
+  cases op : run.binding.producer.operation with
+  | none => rw [op] at prepared; cases prepared
+  | some operation =>
+    rw [op] at prepared
+    simp only [Pool.producer] at prepared
+    split at prepared
+    case isFalse => cases prepared
+    obtain ⟨_, _, _, next⟩ := Hydra.EST.bind_ok.mp prepared
+    obtain ⟨_, _, found, done⟩ := Hydra.EST.bind_ok.mp next
+    have valid := id.property
+    have marker : id.val.startsWith JournalAuthority.marker = true := by
+      simp only [JournalAuthority.valid, Bool.and_eq_true] at valid
+      exact valid.1.1
+    simp only [endpointFor, marker, ↓reduceIte, JournalAuthority.parse, valid, ↓reduceDIte] at found
+    cases found
+    cases done
+    exact ⟨rfl, rfl⟩
+
+/-- Terminal replay is distinct from the Begin branch. A returned admission
+or a Start error both identify the Begin call and its exact grant. -/
+private theorem opened {p : Producer} {s t : Token} {result : Except Grpc.Start.Error Profiles.Admission}
+    (ran : p.openJournal s = .ok (result.map Profiles.Opening.admission) t) :
+    ∃ u, Hydra.Controller.RemoteEvaluationWork.begin (Producer.store p) (Producer.endpoint p) p.grant u =
+      .ok (result.mapError Hydra.Controller.RemoteEvaluationWork.Error.start) t := by
+  unfold Producer.openJournal at ran
+  obtain ⟨_, _, _, rest⟩ := Hydra.EST.bind_ok.mp ran
+  obtain ⟨granted, _, _, rest⟩ := Hydra.EST.bind_ok.mp rest
+  split at rest <;> try cases rest
+  obtain ⟨terminal, u, _, rest⟩ := Hydra.EST.bind_ok.mp rest
+  split at rest
+  · cases result <;> cases rest
+  obtain ⟨reply, _, began, done⟩ := Hydra.EST.bind_ok.mp rest
+  split at done
+  · cases result <;> cases done
+    exact ⟨u, began⟩
+  · cases result <;> cases done
+    exact ⟨u, began⟩
+  · obtain ⟨_, _, _, after⟩ := Hydra.EST.bind_ok.mp done
+    split at after <;> cases result <;> cases after
+  · cases done
+
+/-- The Start client uses the registered arguments after exact
+grant and dispatch checks, including when the Start answer is lost. -/
+theorem protected_start {pool : Pool} {id : JournalAuthority.Id} {endpoint run budget}
+    {p : Producer} {s t i j : Token} {result : Except Grpc.Start.Error Profiles.Admission}
+    (prepared : pool.forRun id.val endpoint run budget s = .ok p t)
+    (codec : ∀ token d, run.binding.producer.operation = some token →
+      Descriptor.create run.attempt id.val run.binding.producer.profile
+        run.binding.producer.journalSource token = .ok d → Descriptor.decode d.encode = .ok d)
+    (ran : p.openJournal i = .ok (result.map Profiles.Opening.admission) j) :
+    run.binding.producer.authority = some id.val ∧
+    p.grant.key = ⟨run.attempt.invocation, run.attempt.number⟩ ∧
+    ∃ token work assignment answer u v,
+      run.binding.producer.operation = some token ∧
+      Hydra.Controller.RemoteEvaluationWork.Sent (Pool.store pool) (Protected.grpc id 0 endpoint budget)
+        p.grant work assignment answer u j ∧
+      Grpc.Start.startAtAuthorityOn endpoint id ⟨run.attempt, run.binding.producer.profile⟩
+        run.binding.producer.journalSource token v = .ok answer j ∧
+      answer.map JournalAuthority.Receipt.value = result := by
+  obtain ⟨auth, token, d, op, created, grant⟩ := forRun_exact prepared
+  obtain ⟨route, store⟩ := protected_route prepared
+  obtain ⟨u, began⟩ := opened ran
+  rw [route, store] at began
+  have decoded : Descriptor.decode p.grant.request.descriptor = .ok d := by rw [grant]; exact codec token d op created
+  obtain ⟨n, answer, sent, mapped⟩ :=
+    Hydra.Controller.RemoteEvaluationWork.begin_sent (result := result) decoded began
+  obtain ⟨attempt, _, profile, binding, operation, _⟩ := Hydra.Controller.EvaluationEnrollment.created created
+  obtain ⟨_, v, _, _, start⟩ := sent.2.2
+  rw [attempt, profile, binding, operation] at start
+  exact ⟨auth, by rw [grant], token, d, n, answer, u, v, op, sent, start, mapped⟩
 
 end Hydra.Web.Jobsets.EvaluationAdmission

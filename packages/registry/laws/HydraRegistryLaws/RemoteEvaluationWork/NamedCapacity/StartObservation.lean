@@ -10,7 +10,7 @@ import all Init.System.ST
 /-! Identify the protected Start call made after rechecking the
 original grant and dispatch, including when its answer is uncertain. -/
 
-namespace Hydra.Controller.RemoteEvaluationWork.NamedCapacity
+namespace Hydra.Controller.RemoteEvaluationWork
 
 open Hydra.Evaluator
 open Hydra.Completion.ResourceReservation (Store)
@@ -18,29 +18,29 @@ open Hydra.Completion.Authorized (Assignment)
 local notation "Token" => ST.Internal.Void IO.RealWorld
 
 variable {e : Type} {id : JournalAuthority.Id} {route : Protected e id}
-  {call : GrantCall} {work : Descriptor} {store : Store} {s t : Token}
+  {call : GrantCall} {work : Descriptor} {store : Hydra.Completion.ReservedStore} {s t : Token}
 
 /-- The submitted work is indexed by the same identity as the protected reply.
 The receipt lookup and dispatch check are successive observations. -/
-@[expose] public def Sent (store : Store) (route : Protected e id) (call : GrantCall)
+@[expose] public def Sent (store : Hydra.Completion.ReservedStore) (route : Protected e id) (call : GrantCall)
     (work : Descriptor) (assignment : Assignment)
     (answer : Except e (JournalAuthority.Receipt id Profiles.Admission)) (s t : Token) : Prop :=
   work.authority = id.val ∧ call.request.claimant = route.claimant ∧
-  ∃ u v, store.authority.lookupGrantReceipt call.key call.operation call.request s =
+  ∃ u v, store.lookupGrantReceipt call.key call.operation call.request s =
       .ok (some (.recorded (.granted assignment))) u ∧
-    store.authority.dispatch call.key u =
+    store.dispatch call.key u =
       .ok (some ⟨call.operation, call.request.claimant, assignment, call.request.descriptor⟩) v ∧
     route.start ⟨work.attempt, work.profile⟩ work.profileBinding.toUTF8 work.operation v =
       .ok answer t
 
-/-- The actual named-capacity Begin checked its exact charged descriptor
+/-- Both Begin variants check the interpreted descriptor
 and current dispatch even when the protected Start returned an error. -/
-public theorem begin_sent {result : Except e Profiles.Admission}
+private theorem beginUsing_sent {interpret : DescriptorInterpreter} {result : Except e Profiles.Admission}
     (decoded : interpret call.request.descriptor = .ok work)
-    (ran : begin store (.bound route) call s = .ok (result.mapError Error.start) t) :
+    (ran : beginUsing interpret store (.bound route) call s = .ok (result.mapError Error.start) t) :
     ∃ n answer, Sent store route call work n answer s t ∧
       answer.map JournalAuthority.Receipt.value = result := by
-  unfold begin beginUsing checkedUsing at ran
+  unfold beginUsing checkedUsing at ran
   simp only [decoded, Endpoint.check, Endpoint.claimant] at ran
   obtain ⟨checked, u, check, body⟩ := EST.bind_ok.mp ran
   obtain ⟨_, _, first, rest⟩ := EST.bind_ok.mp check
@@ -79,4 +79,29 @@ public theorem begin_sent {result : Except e Profiles.Admission}
   refine ⟨_, raw, ⟨authority, claimant, _, w, lookup, ?_, protectedCall⟩, mapped⟩
   rwa [claimant]
 
-end Hydra.Controller.RemoteEvaluationWork.NamedCapacity
+/-- A direct protected Start follows an exact grant lookup and dispatch. -/
+public theorem begin_sent {result : Except e Profiles.Admission}
+    (decoded : Descriptor.decode call.request.descriptor = .ok work)
+    (ran : begin store (.bound route) call s = .ok (result.mapError Error.start) t) :
+    ∃ n answer, Sent store route call work n answer s t ∧
+      answer.map JournalAuthority.Receipt.value = result :=
+  beginUsing_sent decoded ran
+
+namespace NamedCapacity
+
+/-- The same observations on the named pool's underlying grant authority. -/
+public abbrev Sent (pool : Store) (route : Protected e id) (call : GrantCall)
+    (work : Descriptor) (assignment : Assignment)
+    (answer : Except e (JournalAuthority.Receipt id Profiles.Admission)) (s t : Token) :=
+  RemoteEvaluationWork.Sent pool.authority route call work assignment answer s t
+
+/-- Named capacity interprets the charged wrapper before checking dispatch. -/
+public theorem begin_sent {pool : Store} {result : Except e Profiles.Admission}
+    (decoded : interpret call.request.descriptor = .ok work)
+    (ran : begin pool (.bound route) call s = .ok (result.mapError Error.start) t) :
+    ∃ n answer, Sent pool route call work n answer s t ∧
+      answer.map JournalAuthority.Receipt.value = result :=
+  beginUsing_sent decoded ran
+
+end NamedCapacity
+end Hydra.Controller.RemoteEvaluationWork

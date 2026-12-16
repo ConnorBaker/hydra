@@ -706,11 +706,21 @@ Successful preparation of a direct evaluator grant uses the registered attempt, 
 Protect the registration and read it faithfully after promotion. Retrying the same scoped submission returns the original receipt. Successful preparation from that receipt reproduces the same request even if the pool handle or endpoint changes. Grant issuance, worker launch and continuity of the admission ledger and evaluator journal need separate evidence.
 :::
 
-:::theorem "durable-journal-invocation-allocation" (parent := "jobset-web-implementation") (uses := "journal-invocation-namespace, remote-jobset-registration-recovery, durable-evaluation-operation-attribution, reserved-registration-reconstruction, registration-order-fork, native-registration-transfer, web-shard-allocation-recovery, direct-evaluation-grant-recovery") (tags := "open-obligation")
-*Open obligation.* Distinguish all accepted triggers reaching one journal. Bind admission, launch and retries to the original allocator, key and authority. Serialize shared allocation. Recover lost replies by allocator and trigger identity.
+:::theorem "protected-evaluator-start" (parent := "jobset-web-implementation") (uses := "direct-evaluation-grant-recovery, durable-evaluation-operation-attribution") (lean := "Hydra.Controller.RemoteEvaluationWork.Sent, Hydra.Controller.RemoteEvaluationWork.begin_sent, Hydra.Web.Jobsets.EvaluationAdmission.protected_start")
+Prepare a pooled direct producer for a provisioned journal. Assume its descriptor decodes faithfully. If `openJournal` returns an admission or a Start error, the pool looked up the exact grant and then observed a matching dispatch. The Start client was called with the stored journal authority, attempt, profile, source bytes and operation. The grant key carries that same attempt.
 
-Fixed writers share a sequence across jobsets. Separate registries need separate journals or disjoint ranges enforced on every route through failover. Key order across ranges need not reflect commit order.
+Terminal replay can return `.observed` without Start. The two reads need no common snapshot. A client call alone cannot establish delivery or physical execution.
 :::
+
+:::theorem "durable-journal-invocation-allocation" (parent := "jobset-web-implementation") (uses := "journal-invocation-namespace, remote-jobset-registration-recovery, reserved-registration-reconstruction, registration-order-fork, native-registration-transfer, web-shard-allocation-recovery, numbered-iets-attempt-injectivity, protected-evaluator-start") (lean := "Hydra.Protocol.JobsetRegistration.AllocationHistory.protected_origin, Hydra.Protocol.JobsetRegistration.AllocationHistory.unprotected_promotion, Hydra.Protocol.JobsetRegistration.AllocationHistory.protected_retry")
+For one journal, serialize all scopes at one owner or give independent owners disjoint ranges under one checked assignment. Protect each registration before exposing its key. Cuts for the same owner must follow one promotion history. Every route must retain the registered invocation.
+
+Under these conditions equal invocations identify the owner, allocation, encoded scope, trigger and entire run, even across different attempt numbers. A serial explanation at the first cut identifies an originating call even when its reply was lost. Retry the exact submission at that owner after promotion to recover the original run despite candidate changes or exhaustion. Independent ranges imply no global commit order.
+
+The {bpref "protected-evaluator-start"}[pooled direct call] uses the recovered grant request. Shard attempts preserve the invocation and require a fixed partition to distinguish chunk and epoch. Scheduled routes require the {bpref "scheduled-publication-enrollment"}[enrollment and grant correspondence]. Each adapter must establish its route, codec, writer exclusivity and storage continuity.
+:::
+
+A higher epoch alone permits promotion from an empty protected prefix. The replacement can then assign another scope the key already exposed by the old writer. In `InvocationRanges.lean`, two SQLite owners sharing one protected evaluator recover their own terminals after restart. A writable copy made before the first registration aliases that terminal for a third scope with identical producer inputs.
 
 ## Reading a scheduled evaluation and its builds
 
