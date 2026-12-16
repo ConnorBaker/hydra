@@ -5,6 +5,14 @@ name           = "hydra-direct-gateway"
 warningAsError = true
 
 [[require]]
+name = "hydra-lib-jobset-api"
+path = "../../packages/jobset/api"
+
+[[require]]
+name = "hydra-lib-jobset-sqlite"
+path = "../../packages/jobset/implementations/sqlite"
+
+[[require]]
 name = "hydra-lib-web-local"
 path = "../../packages/web/local"
 

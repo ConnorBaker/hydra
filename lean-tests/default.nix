@@ -348,6 +348,10 @@ pkgs.runCommand "hydra-lean-laws" { passthru = { inherit tests; }; } ''
   echo "Checking jobset registration and evaluator journal recovery across processes"
   check_lean --run ${./ControllerLifecycle.lean}
   check_lean --run ${./JobsetGateway.lean} ${pkgs.lib.getExe pkgs.curl}
+  (
+    root=$(mktemp -d "$TMPDIR/jobset-attempts.XXXXXX")
+    check_lean --run ${./JobsetGateway.lean} --attempt-logs ${pkgs.sqlite.bin}/bin/sqlite3 "$root/archive.db"
+  )
   check_lean --run ${./JobsetGateway.lean} --client ${gatewayPerl}/bin/perl \
     ${../subprojects/hydra/lib} ${./JobsetGateway.pl}
   (

@@ -1,3 +1,5 @@
+import HydraJobsetApi.AttemptLogs
+import HydraJobsetSQLite.AttemptLogs
 import HydraNix.Nix.Log
 import HydraWebLocal.Jobsets
 import HydraWeb.Jobsets.NamedQueue
@@ -1429,11 +1431,54 @@ private def checkRoutedPublication (phase file : String) : IO Unit := do
       throw (IO.userError "routed registration and history disagree")
     IO.println id
 
+open Hydra.Jobset Hydra.Jobset.AttemptLogs in
+private def checkAttemptLogs (sqlite database : System.FilePath) : IO Unit := do
+  let c ← SQLite.AttemptLogs.provision sqlite database
+  let store ← SQLite.AttemptLogs.sink c
+  let key : LogKey := ⟨"p", "n", "71", 9, ⟨["a.b"], "out"⟩, some ⟨1, "/step.drv"⟩⟩
+  let a : LogBinding := ⟨key, "/step.drv", ⟨c.authority, "first", "9007199254740993"⟩⟩
+  let b := { a with identity := { a.identity with attempt := "second" } }
+  let bytes := "  α\x00\nsecond line\n"
+  store.append a 1 .unconfirmed bytes
+  store.append b 0 .succeeded "later\n"
+  store.append a 1 .unconfirmed bytes
+  for conflict in [store.append a 1 .unconfirmed "changed\n", store.append a 0 .unconfirmed bytes,
+      store.append a 1 .succeeded bytes, store.append { a with key := { key with id := 10 } } 1 .unconfirmed bytes] do
+    if let .ok _ ← conflict.toBaseIO then throw (IO.userError "changed a retained attempt")
+  let reader ← SQLite.AttemptLogs.reader c
+  let bindings ← reader.bindings key
+  unless bindings.size == 2 && bindings.any (· = a) && bindings.any (· = b) do
+    throw (IO.userError "lost an attempt during discovery")
+  for (binding, expected) in [(a, bytes), (b, "later\n")] do
+    let request ← IO.ofExcept (parseBinding (bindingJson binding))
+    let some reply ← reader.readAttemptLog request | throw (IO.userError "missing attempt")
+    unless reply.log.text == expected && !reply.log.truncated && reply.logScope = .attempt binding.identity &&
+        (checked a b reply).isNone && (checked binding binding { reply with logScope := .derivation }).isNone do
+      throw (IO.userError "wrong attempt bytes or attribution")
+  for other in [{ key with epoch := "72" }, { key with id := 10 }, { key with step := none },
+      { key with step := some ⟨0, "/step.drv"⟩ }, { key with selection := ⟨["a", "b"], "out"⟩ },
+      { key with selection := ⟨["a.b"], "dev"⟩ }] do
+    unless (← reader.bindings other).isEmpty && (← reader.readAttemptLog { a with key := other }).isNone do
+      throw (IO.userError "crossed historical key")
+  for other in [{ a.identity with stream := "9007199254740992" }, { a.identity with attempt := "third" },
+      { a.identity with authority := "other" }] do
+    unless (← reader.readAttemptLog { a with identity := other }).isNone do
+      throw (IO.userError "crossed attempt identity")
+  let old := database.withExtension "old"
+  IO.FS.rename database old
+  discard <| SQLite.AttemptLogs.provision sqlite database
+  if let .ok _ ← (store.append a 1 .unconfirmed bytes).toBaseIO then
+    throw (IO.userError "wrote to a replacement archive")
+  unless (← reader.readAttemptLog a).isNone do throw (IO.userError "read another archive")
+  if let .ok _ ← (SQLite.AttemptLogs.reader c).toBaseIO then
+    throw (IO.userError "reopened a replacement archive")
+
 def main : List String → IO Unit
   | ["--routed-publication", phase, file] => checkRoutedPublication phase file
   | ["--client", perl, library, script] => checkClient perl library script
   | [curl] =>
     checkPersistentHistory *> checkOverlappingRetry curl *> checkCommands curl *> checkInputs *> checkOperations *> checkDirect *> checkLocal *> checkActivities *> checkDurable *> checkEnrollment
+  | ["--attempt-logs", sqlite, database] => checkAttemptLogs sqlite database
   | ["--logs", nixStore, root] => checkLogs nixStore root
   | _ => throw (IO.userError
-    "expected CURL, --client PERL LIB SCRIPT, --logs NIX-STORE ROOT or --routed-publication PHASE CONFIG")
+    "expected CURL, --client PERL LIB SCRIPT, --attempt-logs SQLITE DB, --logs NIX-STORE ROOT or --routed-publication PHASE CONFIG")
