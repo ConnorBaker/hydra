@@ -567,6 +567,16 @@ private def readOpenSource (endpoint : Endpoint) (deadline : Nat) (attempt : Att
         session := next
   return .error (.invalidReply "open source range budget exhausted")
 
+/-- Only a complete terminal payload yields a page. Split the combined bytes
+at the source boundary checked throughout this pull. -/
+def terminalPage? (attempt : Attempt) (count : Nat) (last : Journal.TerminalChunk)
+    (combined : ByteArray) : Option BytesResult :=
+  let total := last.sourceSize + last.outcomeSize
+  if combined.size == total then
+    let marker : Journal.Terminal ByteArray := ⟨count, combined.extract last.sourceSize total⟩
+    some (.page ⟨attempt, combined.extract 0 last.sourceSize, count, #[], some marker⟩)
+  else none
+
 /-- Recover only the empty sealed page at the requested ordinal. The session
 pins the snapshot identifier and total length while the split pins both
 component lengths. A peer without this method retains its original refusal. -/
@@ -596,9 +606,8 @@ private def readTerminal (endpoint : Endpoint) (deadline : Nat) (attempt : Attem
         let some next := session.accept ⟨echo, ⟨c.attempt, c.reportCount, c.offset, total,
             c.snapshot, none, c.bytes⟩⟩
           | return .error (.invalidReply "inconsistent terminal ranges")
-        if next.bytes.size == total then
-          let marker : Journal.Terminal ByteArray := ⟨start, next.bytes.extract c.sourceSize total⟩
-          return .ok (echo, .page ⟨attempt, next.bytes.extract 0 c.sourceSize, start, #[], some marker⟩)
+        if let some page := terminalPage? attempt start c next.bytes then
+          return .ok (echo, page)
         session := next
   return .error (.invalidReply "terminal range budget exhausted")
 
