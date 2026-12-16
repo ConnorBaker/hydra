@@ -487,7 +487,7 @@ theorem log_exchange_iff (service : Service) (s : Token) (old : Value)
   simp only [operation, invoke, Service.log]
   cases service.logReader with
   | none =>
-    have disabled : (pure none : IO (Option Jobset.BuildLog)) s = .ok none s := rfl
+    have disabled : (pure none : IO (Option Jobset.LogObservation)) s = .ok none s := rfl
     simp [disabled, checkReply]
   | some reader =>
     cases result : reader key s with

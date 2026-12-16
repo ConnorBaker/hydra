@@ -530,7 +530,12 @@ sub read_build_log {
     $path .= '/' . uri_escape($json->encode($step)) if defined $step;
     my $response = $self->_request('GET', $path);
     return undef if $response->code == 404 && (_json_object($response)->{code} // '') eq 'unknown_log';
-    my $log = _json_reply($response)->{log};
+    my $reply = _json_reply($response);
+    # Older gateways returned only the current derivation log. This route
+    # has no retained attempt identity against which to verify a stronger claim.
+    die "Jobset gateway returned an unsupported log scope\n"
+        if exists $reply->{logScope} && !(_string($reply->{logScope}) && $reply->{logScope} eq 'derivation');
+    my $log = $reply->{log};
     die "Jobset gateway returned an invalid log\n"
         unless ref $log eq 'HASH' && keys %$log == 5
         && _string($log->{source}) && $log->{source} =~ /[^\t\n\r ]/

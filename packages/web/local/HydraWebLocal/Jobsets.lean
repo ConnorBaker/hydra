@@ -528,11 +528,11 @@ private def LocalService.trigger (service : LocalService) (project name : String
 public abbrev LogReader := String → IO (Option Store.Realization.Log)
 
 private def LocalService.log (service : LocalService) (reader : LogReader) (key : LogKey) :
-    IO (Option BuildLog) := do
+    IO (Option LogObservation) := do
   let some detail ← service.run key.project key.name key.epoch key.id | return none
   let some path := key.resolve detail | return none
   return (← reader path).map fun result =>
-    ⟨key, path, result.text, result.truncated, "local-store"⟩
+    ⟨⟨key, path, result.text, result.truncated, "local-store"⟩, .derivation⟩
 
 private def Config.logReader (config : Config) : IO (Option LogReader) := do
   unless config.localBuildLogs do return none

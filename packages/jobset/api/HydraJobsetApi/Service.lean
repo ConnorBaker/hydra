@@ -79,6 +79,14 @@ deriving instance ToJson for LogKey
 
 deriving instance ToJson for BuildLog
 
+deriving instance ToJson for LogAttempt
+
+instance : ToJson LogScope := ⟨fun
+  | .derivation => .str "derivation"
+  | .attempt id => Json.mkObj [("attempt", toJson id)]⟩
+
+deriving instance ToJson for LogObservation
+
 instance : ToJson OperationMode := ⟨fun mode => toJson (match mode with
   | .local => "local"
   | .remote => "remote"
