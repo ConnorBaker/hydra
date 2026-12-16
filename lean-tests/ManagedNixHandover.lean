@@ -1,6 +1,7 @@
 import HydraNixExecution.NixExecutionBoundary
 import HydraNixExecution.NixExecutionBoundary.OutputRoot
 import HydraStore.Retention
+import HydraStoreLaws.RealizationRefinement
 
 open Lean Hydra.Agent Hydra.Agent.ExecutionBoundary Hydra.Agent.NixExecutionBoundary
 open Hydra.Store Hydra.Store.PublicationEvidence
@@ -180,6 +181,56 @@ private def direct (nix : System.FilePath) (client : Nix.Client) (dir : System.F
   require (failed.contains "Nix build exited with code 19") "expected nonzero build"
   require ((← observed.get) == first && (← retained.get).size == 1) "failed call published diagnostics"
 
+-- The same selector can be rebound to another registry. Use an
+-- intentionally impure builder to make that change observable at both
+-- floating names. Each report below comes from a real Nix command.
+private def separateCalls (nix nixStore root : System.FilePath) (bash system : String) : IO Unit := do
+  IO.FS.createDirAll root
+  let dir := root / "store"
+  let state := root / "state"
+  let seed := root / "seed"
+  let target : Nix.Client := ⟨nixStore, s!"local?store={dir}&state={state}&log={root / "log"}"⟩
+  let origin := { target with store := s!"local?root={root / "origin"}&store={dir}" }
+  let expr := r#"let job = derivation {
+    name = "paired"; builder = "BASH"; system = "SYSTEM";
+    outputs = [ "out" "dev" ]; __contentAddressed = true;
+    args = [ "-ec" ''read -r a b < SEED; echo "$a" > "$dev"; echo "$b" > "$out"'' ];
+  }; in job.drvPath"#
+  let drv ← checked nix origin.store #["eval", "--eval-store", origin.store, "--raw", "--expr",
+    ((expr.replace "BASH" bash).replace "SYSTEM" system).replace "SEED" seed.toString]
+  let job : Hydra.Evaluator.Iets.Job := ⟨drv, #[("out", none), ("dev", none)]⟩
+  let observe := fun (values : String) => do
+    IO.FS.writeFile seed (values ++ "\n")
+    let dev ← realizeFrom nix origin target dir job "dev"
+    let out ← realizeFrom nix origin target dir job "out"
+    let json ← checked nix target.store #["derivation", "show", "--", drv]
+    let doc ← IO.ofExcept ((Hydra.Evaluator.DerivationJson.parse json).mapError reprStr)
+    let report ← checked nix target.store #["build", "--eval-store", origin.store, "--no-link",
+      "--json", "--", drv ++ "^*"]
+    let both ← IO.ofExcept (Realization.observeBuild target dir doc drv report)
+    require (both.checkDemand ["dev", "out"] [out, dev, dev]) "lost a matching selection"
+    require (!(both.checkDemand ["dev", "out"] [dev]) && !(both.checkDemand ["out"] [out, dev]))
+      "accepted a missing or extra selection"
+    return (dev, out, both)
+  let (firstDev, firstOut, first) ← observe "old-dev old-out"
+  IO.FS.rename state (root / "first-state")
+  IO.FS.rename dir (root / "first-store")
+  let (_, secondOut, second) ← observe "new-dev new-out"
+  let table ← IO.ofExcept ((Realization.Observations.empty target dir).accept firstDev)
+  let mixed ← IO.ofExcept (table.accept secondOut)
+  require (!(mixed.accept first).isOk && !(mixed.accept second).isOk)
+    "the mixed path table agreed with a complete build"
+  let crossed := [firstDev, secondOut]
+  require (!(first.checkDemand ["dev", "out"] crossed) && !(second.checkDemand ["dev", "out"] crossed))
+    "disjoint selections from different builds passed a joint check"
+  IO.FS.rename state (root / "second-state")
+  IO.FS.rename dir (root / "second-store")
+  let (_, _, third) ← observe "old-dev new-out"
+  let some (_, projected) := third.selectOutput? "dev" | throw (IO.userError "missing third dev")
+  require (first.checkDemand ["dev"] [projected] && first.checkDemand ["out"] [firstOut] &&
+    !(first.checkDemand ["dev", "out"] [projected, firstOut]))
+    "ignored a contradictory sibling or required an undemanded one"
+
 def main (args : List String) : IO Unit := do
   let [nixPath, nixStore, bash, system, directory] := args
     | throw (IO.userError "expected NIX NIX-STORE BASH SYSTEM PRIVATE-DIRECTORY")
@@ -194,6 +245,7 @@ def main (args : List String) : IO Unit := do
   let store := s!"local?store={storeDir}&state={root / "state"}&log={root / "log"}"
   let client : Nix.Client := ⟨nixStore, store⟩
   direct nix client storeDir root bash system
+  separateCalls nix ⟨nixStore⟩ (root / "calls") bash system
   let tool ← launcher root nixPath bash store
   let baseline ← build nix tool store bash system none
   require (← System.FilePath.pathExists baseline) "control build did not produce dev"

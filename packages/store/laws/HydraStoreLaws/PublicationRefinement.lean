@@ -122,4 +122,29 @@ public theorem Selected.cited_publication
 
 end
 
+/-- The union of worker selections supplies precisely the named paths
+of this single joint selection. The origin supplies artifact identity,
+which the individual path reports cannot establish. -/
+public theorem Selected.coordinated {request : Request String String}
+    {transcript : Realization.ChainObservation} {origin : Receipt}
+    (selected : Selected request transcript origin)
+    {calls : List Realization.Bundle} {names : List String}
+    (demand : ∀ name, name ∈ names ↔ name ∈ request.names)
+    (checked : transcript.terminal.checkDemand names calls = true) :
+    ∀ name : request.names, ∀ path,
+      (∃ worker ∈ calls, (name.val, path) ∈ worker.outputs) ↔
+        path = (selected.result.output name).path := by
+  obtain ⟨agree, covered⟩ := Realization.Bundle.checkDemand_iff.mp checked
+  intro name path
+  have exactPath := selected.terminalOutputs name
+  constructor
+  · rintro ⟨worker, included, seen⟩
+    exact Option.some.inj (((agree worker included).2.2.2.1 _ _ seen).2.symm.trans exactPath)
+  · rintro rfl
+    obtain ⟨worker, included, found⟩ := covered _ ((demand _).mpr name.property)
+    obtain ⟨reported, read⟩ := Option.isSome_iff_exists.mp found
+    have seen := Realization.Bundle.output_mem read
+    have same := Option.some.inj (((agree worker included).2.2.2.1 _ _ seen).2.symm.trans exactPath)
+    exact ⟨worker, included, same ▸ seen⟩
+
 end Hydra.Store.PublicationRefinement

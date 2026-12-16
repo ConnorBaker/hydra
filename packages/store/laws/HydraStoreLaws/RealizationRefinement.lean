@@ -11,6 +11,51 @@ namespace Hydra.Store.Realization
 open Hydra.Evaluator.DerivationJson
 open Hydra.Realization (Interpretation)
 
+/-- Executable contract for a caller combining separate worker selections
+against a single terminal report. Current jobset reads observe a receiving
+capture and optional origin attachments without this joint build input.
+Every demanded name must be selected, and every selected name demanded.
+A demanded sibling reported alongside a selection must also agree.
+This check grants no authority to use the unselected outputs. -/
+public def Bundle.checkDemand (terminal : Bundle) (names : List String) (calls : List Bundle) : Bool :=
+  (calls.all fun worker =>
+    worker.client.executable == terminal.client.executable && worker.client.store == terminal.client.store &&
+    worker.storeDir == terminal.storeDir && worker.derivationPath == terminal.derivationPath &&
+    worker.outputs.all (fun pair => names.contains pair.1 && terminal.output? pair.1 == some pair.2) &&
+    worker.reportedOutputs.all (fun pair => !names.contains pair.1 || terminal.output? pair.1 == some pair.2)) &&
+  names.all fun name => calls.any fun worker => (worker.output? name).isSome
+
+/-- The checker requires complete coverage and compares paths by name,
+independently of worker order, repeated selections or shared output paths. -/
+public theorem Bundle.checkDemand_iff {terminal : Bundle} {names : List String} {calls : List Bundle} :
+    terminal.checkDemand names calls = true ↔
+      (∀ worker ∈ calls, worker.client = terminal.client ∧ worker.storeDir = terminal.storeDir ∧
+        worker.derivationPath = terminal.derivationPath ∧
+        (∀ name path, (name, path) ∈ worker.outputs →
+          name ∈ names ∧ terminal.output? name = some path) ∧
+        (∀ name path, (name, path) ∈ worker.reportedOutputs →
+          name ∈ names → terminal.output? name = some path)) ∧
+      ∀ name ∈ names, ∃ worker ∈ calls, (worker.output? name).isSome := by
+  simp only [checkDemand, Bool.and_eq_true, List.all_eq_true, List.any_eq_true,
+    Array.all_eq_true_iff_forall_mem, Prod.forall, List.contains_iff_mem,
+    Bool.or_eq_true, Bool.not_eq_true', Bool.eq_false_iff, beq_iff_eq, and_assoc]
+  constructor
+  · rintro ⟨checks, covered⟩
+    refine ⟨?_, covered⟩
+    intro worker included
+    obtain ⟨exe, store, dir, drv, selected, siblings⟩ := checks worker included
+    exact ⟨congrArg₂ Nix.Client.mk exe store, dir, drv, selected,
+      fun name path seen asked => (siblings name path seen).resolve_left (not_not.mpr (List.contains_iff_mem.mpr asked))⟩
+  · rintro ⟨checks, covered⟩
+    refine ⟨?_, covered⟩
+    intro worker included
+    obtain ⟨client, dir, drv, selected, siblings⟩ := checks worker included
+    refine ⟨congrArg Nix.Client.executable client, congrArg Nix.Client.store client, dir, drv, selected, ?_⟩
+    intro name path seen
+    by_cases asked : name ∈ names
+    · exact .inr (siblings name path seen asked)
+    · exact .inl (fun present => asked (List.contains_iff_mem.mp present))
+
 private theorem addPath_lookup
     {derivation : String} {paths next : PathTable} {named : String × String}
     (added : addPath derivation paths named = .ok next)

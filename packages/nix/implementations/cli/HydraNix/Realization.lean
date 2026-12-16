@@ -110,6 +110,27 @@ public theorem observeBuild_scope {client : Nix.Client} {storeDir : System.FileP
           (by simpa [observeBuild, read, identified, same, Bind.bind, Except.bind] using observed)
       · simp [observeBuild, read, identified, same, Bind.bind, Except.bind, throw] at observed
 
+/-- Before projecting a worker selection the usable paths are all
+the named paths in the checked build report. -/
+public theorem observeBuild_outputs {client : Nix.Client} {storeDir : System.FilePath}
+    {document : Document} {derivationPath json : String} {bundle : Bundle}
+    (observed : observeBuild client storeDir document derivationPath json = .ok bundle) :
+    bundle.reportedOutputs = bundle.outputs := by
+  unfold observeBuild at observed
+  cases read : readSingleReport json <;> rw [read] at observed
+  · cases observed
+  rename_i report
+  simp only [Bind.bind, Except.bind] at observed
+  cases identified : report.getObjValAs? String "drvPath" <;> rw [identified] at observed
+  · cases observed
+  simp only at observed
+  split at observed
+  · simp only [observeOutputs] at observed
+    cases paths : readOutputPaths storeDir document derivationPath report <;>
+      rw [paths] at observed <;> cases observed
+    rfl
+  · cases observed
+
 /-- Look up an output supplied by this build report. -/
 public def Bundle.output? (bundle : Bundle) (name : String) : Option String :=
   (bundle.outputs.find? fun entry => entry.1 == name).map Prod.snd
