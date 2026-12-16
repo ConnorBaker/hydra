@@ -184,6 +184,28 @@ With the sample hostnames, public port and project, open
 `http://first.hydra.test:30082/jobset/cluster/first` and
 `http://second.hydra.test:30082/jobset/cluster/second`.
 
+### Register a host worker for a named queue
+
+The [host directory fixture](../../../nixos-tests/kubernetes-host-directory.py)
+uses one managed systemd worker and a local named SQLite queue. PostgreSQL
+retains executor registrations. A `builders` entry advertises the host
+address, for example `192.168.1.1:20070`. Configure the queue’s
+`realizationWorkers` with the assigned Service IP and port instead, for
+example `10.43.8.9:20070`. Use the actual addresses in your cluster.
+
+Check the named route through that Service and verify the listening PID
+against the unit’s `MainPID` on the trusted host. Register its current
+`InvocationID` with the directory using the saved role revision. Drain
+before stopping the worker. The static EndpointSlice still declares
+readiness while the listener is down. After restart, preserve the local
+execution directory and check the new invocation before registering it
+against the drained revision.
+
+The route challenge checks the queue history, scope and claimant. It
+cannot authenticate the host invocation or grant launch permission.
+The fixture checks that an ungranted dispatch remains unavailable.
+It leaves managed warm execution and replica scaling disabled.
+
 ## Scale reusable realization workers
 
 Start with [workers.yaml](examples/workers.yaml). Each direct worker gets
@@ -410,6 +432,7 @@ Run one at a time and allow room for images and the host in addition to guest me
 
 | Test | What to check | Guest memory |
 | --- | --- | --- |
+| [`kubernetes-host-directory`](../../../nixos-tests/kubernetes-host-directory.py) | Replace a systemd supervisor while keeping one Service and execution directory. Check explicit re-enrollment and refusal of ungranted work. | 8 GiB |
 | [`kubernetes-managed-builders`](../../../nixos-tests/kubernetes-managed-builders.py) | The backend advertises two host builders without an evaluator or web release. Check separate grants and outputs. | 8 GiB |
 | [`kubernetes-hydra`](../../../nixos-tests/kubernetes-hydra-writer-loss.py) | Promote a writer, settle the held work, then rebuild and replay both submissions. | 16 GiB |
 | [`kubernetes-hydra-evaluator-loss`](../../../nixos-tests/kubernetes-hydra-evaluator-loss.py) | Reboot the evaluator on its retained disk. The sealed evaluation survives and the open one stays pending. | 16 GiB |
