@@ -234,7 +234,21 @@ In `IetsInventoryJournal.lean`, two pinned collector runs emit the same named re
 
 The caller must establish which aggregate edges and transitive members the input requires. This single-journal check neither reconstructs that relation nor verifies selected outputs.
 
-:::theorem "iets-discovery-refinement" (parent := "evaluator-backend") (uses := "iets-report-stream, iets-positive-discovery-refinement, absence-requires-coverage, iets-required-job-paths, iets-controlled-inventory-launch") (tags := "open-obligation")
+:::theorem "iets-transitive-members" (parent := "evaluator-backend") (uses := "iets-required-job-paths, iets-live-inventory-capture") (lean := "Hydra.Evaluator.IetsInventoryJournal.Sealed.requireClosure, Hydra.Evaluator.IetsInventoryJournal.Sealed.requireClosure_cited")
+Supply a root and a finite table of direct members for one producer and slice. Give each target one row, including an empty row for each leaf. The check requires the root and every listed member to have a row. It checks {bpref "iets-required-job-paths"}[positive reports] for the whole table. If each row includes every actual direct dependency of its target, every job reachable from the root has a positive citation in that same replay.
+:::
+
+:::proof "iets-transitive-members"
+The root has a row. Each step follows an edge accounted for by that row to a member with its own row. Induction over finite paths covers cycles without recursively expanding the table.
+
+In `IetsInventoryLive.lean`, stock Nix reads literal constituent lists from the same self-contained expression passed to the pinned mixed collector. Both run with pure evaluation and import from derivation disabled. The fixture uses top-level lowercase names, a single declared `out` and one unpartitioned traversal. It rejects a glob and a nested attribute set. It compares the derivation and output paths at every declared name.
+
+In both runs, `top` names `mid` and all three named jobs agree. Changing only the member of `mid` from `leaf` to `absent` leaves the direct check successful. The transitive check rejects the missing member. SQLite replay still returns the exact bytes and ordinal of the `leaf` report read before sealing. Substituting the other expression’s command binding also fails.
+
+Falsely declaring `mid` a leaf passes. The caller must authenticate the table, the expression, the collector and the effective evaluation context. The fixture establishes no general interpretation of aggregate syntax or cross-slice agreement.
+:::
+
+:::theorem "iets-discovery-refinement" (parent := "evaluator-backend") (uses := "iets-report-stream, iets-positive-discovery-refinement, absence-requires-coverage, iets-required-job-paths, iets-transitive-members, iets-controlled-inventory-launch") (tags := "open-obligation")
 *Open obligation.* Establish discovery coverage for the actual snapshot and context despite traversal errors, late failure or aggregate-only reporting. A journal prefix and terminal count alone cannot establish coverage.
 :::
 
