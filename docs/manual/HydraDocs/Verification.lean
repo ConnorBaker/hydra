@@ -483,6 +483,14 @@ At `04c4aebc` on x86-64 Linux, `lean-laws` and `lean-imports` passed. Nix built 
 
 On Linux, run `python3 nixos-tests/test-lease-gate.py "$TMPDIR"` in the pinned development environment. The temporary filesystem must support file leases and `/proc/sys/fs/lease-break-time` must exceed 15 seconds. The helper's six cases cover both import orders, a lost or replaced reader, a lost lease owner and a timeout.
 
+## Check a joint Nix result across processes
+
+At `fbacc9c0f755427a3b9c8c292278b3829ab79250`, run `nix build -L --no-link --print-out-paths .#checks.x86_64-linux.managed-nix-evidence`. The x86-64 Linux VM passed in 16.09 seconds of test script time and 16.11 seconds through cleanup. The result was `/nix/store/gbl3bm4hybx4ryjdsza41wydi2gp2q47-vm-test-run-hydra-managed-nix-evidence`.
+
+The [guest driver](https://github.com/ConnorBaker/hydra/blob/fbacc9c0f755427a3b9c8c292278b3829ab79250/nixos-tests/managed-nix-evidence-script.nix) ran separate `hydra-check-managed-nix-evidence --joint` processes for the build, completion and replay. The [compiled fixture](https://github.com/ConnorBaker/hydra/blob/fbacc9c0f755427a3b9c8c292278b3829ab79250/nixos-tests/ManagedNixEvidence.lean) called the {bpref "nix-static-terminal"}[local worker session] directly with SQLite. The systemd service ran `hydra-managed-build --run-managed-nix-rooted-build` with Nix 2.35.6. The resulting report covered exactly `dev` and `out` from a derivation that also declared `extra`. The next process recovered the protected record, checked both NAR identities, committed the original reference containing the dispatch identity and ordered rows and released the slot after confirming quiescence. Replay returned the same record.
+
+Before completing a second independent request, the driver removed both provisional roots in each history, deleted all three outputs and rebuilt the input-addressed derivation. Both paths stayed the same. The NAR for `dev` kept its size and changed its hash. The worker refused completion, left the decision pending and kept the slot charged. The first history still replayed its original result. The guest exercised gRPC for the scalar worker only. A joint worker endpoint requires separate verification.
+
 ## Check local launcher profiles
 %%%
 tag := "check-launcher-profiles"
