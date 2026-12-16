@@ -547,13 +547,20 @@ def check_component_imports(graph, roots, libraries):
         ),
         "hydra-lib-elasticity": (
             "hydra-lib-elasticity-files", "hydra-lib-elasticity-kubernetes", "hydra-lib-elasticity-scheduler",
-            "hydra-lib-elasticity-sqlite", "hydra-lib-elasticity-rpc", "hydra-lib-transport", *sql,
+            "hydra-lib-elasticity-postgres", "hydra-lib-elasticity-sqlite", "hydra-lib-elasticity-rpc",
+            "hydra-lib-transport", *sql,
         ),
         "hydra-lib-elasticity-files": (
             "hydra-lib-elasticity-kubernetes", "hydra-lib-elasticity-rpc", "hydra-lib-transport", *sql,
         ),
         "hydra-lib-elasticity-kubernetes": ("hydra-lib-elasticity-files", *sql),
-        "hydra-lib-elasticity-sqlite": ("hydra-lib-elasticity-files", "hydra-lib-elasticity-kubernetes"),
+        "hydra-lib-elasticity-postgres": (
+            "hydra-lib-elasticity-files", "hydra-lib-elasticity-kubernetes", "hydra-lib-elasticity-sqlite",
+            "hydra-lib-sql-sqlite",
+        ),
+        "hydra-lib-elasticity-sqlite": (
+            "hydra-lib-elasticity-files", "hydra-lib-elasticity-kubernetes", "hydra-lib-elasticity-postgres",
+        ),
         "HydraElasticityScheduler.WarmPool.Config": ("hydra-lib-elasticity-sqlite", *sql),
         "hydra-lib-elasticity-laws": ("hydra-lib-elasticity-rpc", "hydra-lib-transport"),
         "hydra-lib-placement-session": ("hydra-lib-forecast", "hydra-lib-placement-rpc", "hydra-lib-transport"),

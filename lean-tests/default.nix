@@ -451,6 +451,8 @@ pkgs.runCommand "hydra-lean-laws" { passthru = { inherit tests; }; } ''
     "$pg_bin/createdb" resource_peer
     "$pg_bin/createdb" resource_large
     PGDATABASE=resource_pool check_lean --run ${./ResourceReservation.lean} seed "$pg_bin/psql" resource_large resource_peer
+    "$pg_bin/createdb" warm_ledger
+    PGDATABASE=warm_ledger check_lean --run ${./WarmLedgerPostgres.lean} seed "$pg_bin/psql" "$TMPDIR/warm-ledger-history"
     "$pg_bin/createdb" named_launch
     "$pg_bin/createdb" named_ordinary
     PGDATABASE=named_launch check_lean --run ${./NamedLaunchPostgres.lean} seed "$pg_bin/psql" named_ordinary
@@ -523,6 +525,7 @@ pkgs.runCommand "hydra-lean-laws" { passthru = { inherit tests; }; } ''
     PGDATABASE=named_reports check_lean --run ${./NamedReports.lean} recover "$pg_bin/psql" \
       ${pkgs.sqlite.bin}/bin/sqlite3 "$TMPDIR/named-reports.sqlite"
     PGDATABASE=resource_pool check_lean --run ${./ResourceReservation.lean} recover "$pg_bin/psql"
+    PGDATABASE=warm_ledger check_lean --run ${./WarmLedgerPostgres.lean} recover "$pg_bin/psql" "$TMPDIR/warm-ledger-history"
     PGDATABASE=named_launch check_lean --run ${./NamedLaunchPostgres.lean} recover "$pg_bin/psql" named_ordinary
     PGDATABASE=named_decision check_lean --run ${./NamedDecision.lean} recover "$pg_bin/psql"
     PGDATABASE=held_page check_lean --run ${./HeldPage.lean} recover "$pg_bin/psql" \

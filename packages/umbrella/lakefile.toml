@@ -105,6 +105,10 @@ name = "hydra-lib-elasticity-laws"
 path = "../elasticity/laws"
 
 [[require]]
+name = "hydra-lib-elasticity-postgres"
+path = "../elasticity/implementations/postgres"
+
+[[require]]
 name = "hydra-lib-elasticity-scheduler"
 path = "../elasticity/implementations/scheduler"
 
