@@ -139,13 +139,14 @@ private def sameRun (a b : Receipt) : Bool :=
 
 private def race (first second : RPC) : IO Receipt := do
   let left ← IO.asTask (prio := .dedicated) (first.ensure scope trigger submission binding)
-  let right ← IO.asTask (prio := .dedicated) (second.ensure scope trigger submission binding)
+  let right ← IO.asTask (prio := .dedicated) (second.ensure scope trigger submission candidate)
   let a ← IO.ofExcept (← IO.wait left)
   let b ← IO.ofExcept (← IO.wait right)
-  let (accepted, replayed) ← match a, b with
-    | .accepted a, .replayed b | .replayed b, .accepted a => pure (a, b)
+  let (accepted, replayed, winner) ← match a, b with
+    | .accepted a, .replayed b => pure (a, b, binding)
+    | .replayed b, .accepted a => pure (a, b, candidate)
     | _, _ => throw (IO.userError "two physical replicas did not accept only one scoped trigger")
-  require (sameRun accepted replayed && accepted.binding == binding && accepted.request == submission)
+  require (sameRun accepted replayed && accepted.binding == winner && accepted.request == submission)
     "cross-process exact replay changed the run"
   return accepted
 
@@ -185,7 +186,7 @@ private def independentHistory (tool executable directory : System.FilePath)
   try
     let client := openAt port
     waitFor "opening an independent registry" ((·.isNone) <$> client.lookup scope trigger)
-    let .accepted first ← client.ensure scope trigger submission binding
+    let .accepted first ← client.ensure scope trigger submission initial.binding
       | throw (IO.userError "independent registry did not start empty")
     require (sameRun first initial) "independent history did not reproduce the first cursor"
     let .accepted other ← client.ensure scope cutTrigger submission candidate
@@ -242,6 +243,16 @@ private def exercise (backend : String) (tool locator executable interpreter fix
       waitFor "waiting for the backend to commit before its reply" marker.pathExists
       let some durable ← second.lookup scope cutTrigger
         | throw (IO.userError "concurrent replica could not see the committed trigger")
+      let some (last, high) ← second.latest scope
+        | throw (IO.userError "latest missed the pending registration")
+      let #[(key, next)] ← second.page scope initial.attempt.invocation 1
+        | throw (IO.userError "page missed the pending registration")
+      let inventory ← second.inventory scope
+      require (last == cutTrigger && key == last && sameRun high durable && sameRun next high &&
+        inventory.size == 2 &&
+        (inventory.any fun (k, r) => k == trigger && sameRun r initial) &&
+        (inventory.any fun (k, r) => k == key && sameRun r durable))
+        "replica reads disagreed during the reply gap"
       stop faulted
       require ((← IO.wait unconfirmed) matches .error _) "lost reply supplied a registration result"
       -- The caller retries explicitly. A refused TCP connection can now

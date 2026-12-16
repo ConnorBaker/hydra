@@ -26,6 +26,8 @@ import HydraRegistryColocated.JobsetRunRegistry.ColocatedSQLite
 import HydraRegistryRpc.JobsetRunRegistry.Grpc
 import HydraRegistryRpcLaws.JobsetRunRegistry.Observation
 import HydraRegistryRpcLaws.JobsetRunRegistry.Inventory
+import HydraRegistryRpcLaws.JobsetRunRegistry.Latest
+import HydraRegistryRpcLaws.JobsetRunRegistry.History
 import HydraRegistryRpcLaws.JobsetRunRegistry.Lookup
 import HydraRegistryRpcLaws.JobsetRunRegistry.Page
 import HydraDelivery.NativePublication
@@ -60,6 +62,7 @@ import HydraJobsetApi.ActivityObservation
 import HydraJobsetApi.Service
 import HydraRegistryLaws.Protocol.JobsetRegistration.AllocationHistory
 import HydraRegistryLaws.Protocol.JobsetRegistration.Realization
+import HydraRegistryLaws.Protocol.JobsetRegistration.Traversal
 import HydraDirect.Scheduler
 import HydraStore.Retention
 import HydraStore.VerifiedTransfer
@@ -626,8 +629,20 @@ After protection, a model-consistent replacement writer must replay the original
 The client preserves a decoded replay matching trigger and submission. IO failure propagates without a receipt.
 :::
 
-:::theorem "native-trigger-registry-refinement" (parent := "jobset-web-implementation") (uses := "native-trigger-registry, native-registration-transfer, native-registry-protected-transfer, native-registry-distinct, native-registry-page, native-registry-page-invocation, native-registry-inventory-invocation, native-registry-lookup-invocation, invoked-registration-history, registration-order-fork, jobset-recovery-no-skip") (tags := "open-obligation")
-*Open obligation.* Relate the {bpref "native-registration-handler"}[handler], {bpref "native-registry-distinct"}[checked reads] and {bpref "native-registry-page-invocation"}[paired page read] to one committed history per scope. Match each {bpref "native-registration-transfer"}[received registration] to its handler and each append to a preceding invocation and backend attempt despite reply loss. For {bpref "reserved-registration-history"}[reserved ranges], establish a common assignment and one committed allocation order per owner across scopes. {bpref "registration-order-fork"}[Independent explanations] can disagree. Justify serialization, fencing, protection before launch and the applied prefix behind each routed read. Match each consumed response body to that read at the serving replica. Scopes may use different snapshots. Delayed replies, outages and oversized responses must yield no conflicting observation or false empty page.
+:::theorem "native-registry-owner-traversal" (parent := "jobset-web-implementation") (uses := "native-registration-transfer, independent-registration-retry, reserved-registration-history, invoked-registration-history, registration-order-fork") (lean := "Hydra.Protocol.JobsetRegistration.AllocationHistory.rows, Hydra.Protocol.JobsetRegistration.AllocationHistory.rows_append, Hydra.Protocol.JobsetRegistration.AllocationHistory.rows_prefix, Hydra.Protocol.JobsetRegistration.AllocationHistory.mem_rows, Hydra.Protocol.JobsetRegistration.AllocationHistory.snapshot, Hydra.Protocol.JobsetRegistration.AllocationHistory.point, Hydra.Protocol.JobsetRegistration.AllocationHistory.accepting_occurrence, Hydra.Controller.JobsetRunRegistry.GrpcObservation.Site, Hydra.Controller.JobsetRunRegistry.GrpcObservation.History, Hydra.Controller.JobsetRunRegistry.GrpcObservation.History.explains, Hydra.Controller.JobsetRunRegistry.GrpcObservation.History.policy, Hydra.Controller.JobsetRunRegistry.GrpcObservation.History.delivered, Hydra.Controller.JobsetRunRegistry.GrpcObservation.History.Origin, Hydra.Controller.JobsetRunRegistry.GrpcObservation.History.origin, Hydra.Controller.JobsetRunRegistry.GrpcObservation.History.returned")
+Fix one checked allocation, an authority and an order of Register occurrences across scopes. The order respects observed precedence and includes every answered call and the selected unanswered calls. The supplied handler inputs decode to those commands. Each successful backend comparison agrees with the state immediately before its occurrence. Each delivered receipt has a paired handler and client exchange.
+
+Under these hypotheses every delivered answer agrees with the backend at that occurrence and the common order. Admission of the same command bytes under two qualified bindings for this allocation forces equal policy bytes even without a reply. Only fresh acceptance adds a row. Filtering by scope gives increasing invocations with exactly the recovered bindings. Each row identifies an accepting occurrence with the original submission and winning candidate, including when a competing candidate receives a replay. Its backend attempt either returned that acceptance or reported an IO error. The selected commit order supplies the effect in the error case.
+:::
+
+:::theorem "native-registry-owner-reads" (parent := "jobset-web-implementation") (uses := "native-registry-owner-traversal, native-registry-protected-transfer, native-registry-page-invocation, native-registry-inventory-invocation, native-registry-lookup-invocation, jobset-recovery-no-skip") (lean := "Hydra.Controller.JobsetRunRegistry.GrpcObservation.Latest.installed, Hydra.Controller.JobsetRunRegistry.GrpcObservation.Latest.invoked, Hydra.Controller.JobsetRunRegistry.GrpcObservation.Latest.Exchange, Hydra.Controller.JobsetRunRegistry.GrpcObservation.Latest.Exchange.client, Hydra.Controller.JobsetRunRegistry.GrpcObservation.History.Cut, Hydra.Controller.JobsetRunRegistry.GrpcObservation.History.Cut.view, Hydra.Controller.JobsetRunRegistry.GrpcObservation.History.Cut.lookup, Hydra.Controller.JobsetRunRegistry.GrpcObservation.History.Cut.latest, Hydra.Controller.JobsetRunRegistry.GrpcObservation.History.Cut.inventory, Hydra.Controller.JobsetRunRegistry.GrpcObservation.History.Cut.page, Hydra.Controller.JobsetRunRegistry.GrpcObservation.History.Cut.retained")
+Give each paired read its applied prefix of the same owner order. Assume the provider reads at that prefix and the exchange meets its codec conditions. Lookup resolves the recovered trigger. Latest selects the last scoped row. Inventory contains exactly those scoped rows up to permutation. A successful Page has exactly the capped exclusive slice. An empty page requires zero width or no later row in that scope. Every returned row has an accepting occurrence in the applied prefix.
+
+Concurrent reads may use different cuts. Register precedence alone does not order reads. If the earlier Latest cut is protected, restricting a later authoritative page to that high cursor recovers the earlier page through modeled promotion.
+:::
+
+:::theorem "native-trigger-registry-refinement" (parent := "jobset-web-implementation") (uses := "native-registry-owner-traversal, native-registry-owner-reads, registration-order-fork") (tags := "open-obligation")
+*Open obligation.* Supply the actual {bpref "native-registry-owner-traversal"}[owner order] and {bpref "native-registry-owner-reads"}[read cuts] for each deployment. Establish common assignment, scope routing, serialization, fencing, protection before launch or exposure, and the applied prefix at each serving replica. Justify backend comparisons and commit selection across failures. An IO error alone leaves commitment uncertain. Match each consumed response to the actual invocation, listener and authority, including retries and delayed replies. Equal bytes can arise from different replay candidates or empty reads at different cursors. Show that outages and oversized responses cannot yield conflicting observations or false empty pages.
 :::
 
 :::definition "web-native-trigger-registration" (parent := "jobset-web-implementation") (uses := "native-trigger-registry, remote-jobset-registration-recovery") (lean := "Hydra.Controller.SQLiteJobsetRunRegistry.openAttachedRegistry, Hydra.Controller.JobsetRunRegistry.ColocatedSQLite.Route.open, Hydra.Web.Jobsets.withRemoteService")

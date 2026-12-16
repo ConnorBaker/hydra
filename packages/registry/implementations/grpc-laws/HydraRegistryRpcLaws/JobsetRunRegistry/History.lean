@@ -1,0 +1,295 @@
+import HydraRegistryRpcLaws.JobsetRunRegistry.Latest
+import HydraRegistryRpcLaws.JobsetRunRegistry.Lookup
+import HydraRegistryRpcLaws.JobsetRunRegistry.Page
+import HydraRegistryLaws.Protocol.JobsetRegistration.Traversal
+
+/-! One committed order per registry owner. Every registration occurrence
+names the listener invocation and the corresponding caller. Each completed
+read can use a different applied prefix of that same order. The deployment
+must supply occurrence pairing, the actual commit order and the applied
+read positions. Equal request or response bytes do not establish causality. -/
+
+namespace Hydra.Controller.JobsetRunRegistry.GrpcObservation
+
+open Hydra.Protocol.JobsetRegistration
+open Hydra.Protocol.JobsetRegistration.AllocationHistory
+open Hydra.Protocol.JobsetRegistryRead (observe invocation)
+open Hydra.Controller.JobsetRunRegistry.Grpc (ByteRegistry)
+open Hydra.Transport.Grpc (AddressResolver)
+
+local notation "Token" => ST.Internal.Void IO.RealWorld
+local notation "Input" => Service.Command (ByteArray × ByteArray) ByteArray ByteArray
+local notation "Receipt" => Registration ByteArray ByteArray
+local notation "Event" => Hydra.ConcurrentGrants.Invocation Input Receipt
+local notation "Entry" => ByteArray × Run ByteArray ByteArray
+
+/-- Invocation positions distinguish overlapping retries. The client and
+the handler need not run on the same process or with the same IO state. -/
+structure Site where
+  /-- Handler associated to this occurrence by the transport. -/
+  handler : Invocation
+  /-- Client's endpoint selection action for this occurrence. -/
+  endpoint : IO Grpc.Endpoint
+  /-- Address resolution for the selected endpoint. -/
+  resolve : AddressResolver
+  /-- Start of the client call. -/
+  start : Token
+  /-- End of the client call if a response was observed. -/
+  finish : Token
+
+/-- The complete owner-wide order, including selected unanswered calls.
+The port comparison is at the cut immediately preceding this occurrence.
+It does not impose a reply on a port that failed after committing. -/
+structure History (authority : ByteArray) (a : Allocation) where
+  /-- The supplied Register occurrences. -/
+  calls : List Event
+  /-- Committed occurrences across all jobsets of this owner. -/
+  order : List Event
+  /-- One order respecting observed response precedence. -/
+  schedule : Hydra.ConcurrentGrants.Schedule calls order
+  /-- Per-occurrence transport evidence, keyed by the unique start position. -/
+  site : Nat → Site
+  /-- The supplied handler input decodes to the original command. -/
+  admitted : ∀ e ∈ order, Grpc.Admitted authority (site e.start).handler.bytes
+    e.call.call.address.1 e.call.call.address.2 e.call.call.submission e.call.candidate
+  /-- The provider compares against the preceding committed owner state. -/
+  compared : ∀ prior e tail, order = prior ++ e :: tail →
+    Corresponds (site e.start).handler.registry (site e.start).handler.start
+      (registry a (recover a (prior.map (·.call)))) e.call
+  /-- Only observed responses need a paired successful exchange. -/
+  received : ∀ e ∈ calls, ∀ r ∈ e.reply,
+    let p := site e.start
+    RegisterExchange authority e.call p.handler p.endpoint p.resolve p.start p.finish ∧
+    (Grpc.client authority p.endpoint p.resolve).ensure e.call.call.address.1 e.call.call.address.2
+      e.call.call.submission e.call.candidate p.start = .ok r.2 p.finish
+
+namespace History
+
+variable {authority : ByteArray} {a : Allocation} (h : History authority a)
+
+/-- All delivered receipts agree with one order at the owner, even across
+scopes. Its command log counts each selected pending occurrence once. -/
+theorem explains :
+    Hydra.InvocationHistory.Explains (register a) (empty a) h.calls (h.order.map (·.call)) := by
+  refine ⟨h.order, h.schedule, ?_, rfl⟩
+  suffices ∀ (prior rest : List Event), h.order = prior ++ rest →
+      Hydra.ConcurrentGrants.Agrees (register a) (recover a (prior.map (·.call))) rest from
+    this [] h.order rfl
+  intro prior rest
+  induction rest generalizing prior with
+  | nil => intro; trivial
+  | cons e tail ih =>
+    intro parts
+    constructor
+    · intro r heard
+      have member : e ∈ h.calls := h.schedule.occurrences.1 (by rw [parts]; simp)
+      obtain ⟨paired, returned⟩ := h.received e member r heard
+      exact (EST.Out.ok.inj ((paired.client (h.compared prior e tail parts)).symm.trans returned)).1
+    · have next := ih (prior ++ [e]) (by simp [parts])
+      simpa [recover, List.foldl_append] using next
+
+/-- Each observed reply agrees with the exact position of that call
+and the result of the paired backend invocation, including refusals. -/
+theorem delivered {e : Event} {n : Nat} {answer : Receipt}
+    (called : e ∈ h.calls) (heard : e.reply = some (n, answer)) :
+    ∃ prior tail, h.order = prior ++ e :: tail ∧
+      (register a (recover a (prior.map (·.call))) e.call).1 = answer ∧
+      let i := (h.site e.start).handler
+      ∃ finish, i.registry.ensure e.call.call.address.1 e.call.call.address.2
+        e.call.call.submission e.call.candidate i.start = .ok answer finish := by
+  obtain ⟨prior, tail, place⟩ := List.append_of_mem
+    (h.schedule.occurrences.2.2 e called (by simp [heard]))
+  obtain ⟨paired, visible⟩ := h.received e called (n, answer) (by rw [heard]; rfl)
+  have adapter := h.compared prior e tail place
+  have same := (EST.Out.ok.inj ((paired.client adapter).symm.trans visible)).1
+  refine ⟨prior, tail, place, same, ?_⟩
+  let i := (h.site e.start).handler
+  obtain ⟨body, finish, sent, _⟩ := paired.transferred
+  obtain ⟨result, last, port, response⟩ := invoked (i := i) paired.admitted
+  unfold EIO.toBaseIO at port
+  cases action : i.registry.ensure e.call.call.address.1 e.call.call.address.2
+      e.call.call.submission e.call.candidate i.start with
+  | error err t =>
+    rw [action] at port
+    cases port
+    rw [response] at sent
+    cases sent
+  | ok r t =>
+    have eq : answer = r := same.symm.trans (adapter r t action)
+    exact ⟨t, eq.symm ▸ action⟩
+
+/-- The accepting occurrence at its actual position in the chosen order,
+with its decoded arguments, backend effect and installed handler output. -/
+def Origin (cut : List Event) (scope trigger : ByteArray) (run : Run ByteArray ByteArray) : Prop :=
+    ∃ prior e tail, cut = prior ++ e :: tail ∧ e ∈ h.calls ∧
+      e.call = ⟨⟨(scope, trigger), run.request⟩, run.binding⟩ ∧
+      (register a (recover a (prior.map (·.call))) e.call).1 = .accepted run ∧
+      let i := (h.site e.start).handler
+      Grpc.Admitted authority i.bytes scope trigger run.request run.binding ∧
+      ∃ (answer : Except IO.Error Receipt) (finish : Token),
+        (i.registry.ensure scope trigger run.request run.binding).toBaseIO i.start = ⟨answer, finish⟩ ∧
+        (answer = .ok (.accepted run) ∨ ∃ error, answer = .error error) ∧
+        Grpc.registerHandler authority i.registry i.bytes i.start =
+          .ok (Grpc.registrationResponse authority scope trigger answer) finish
+
+/-- Each row in an applied prefix identifies a fresh occurrence in that
+prefix. Its handler ran the exact backend attempt, which either accepted
+the row or left the outcome uncertain. The caller can still be pending. -/
+theorem origin {cut : List Event} {scope trigger : ByteArray} {run : Run ByteArray ByteArray}
+    (applied : cut <+: h.order) (member : (trigger, run) ∈ rows a (cut.map (·.call)) scope) :
+    h.Origin cut scope trigger run := by
+  obtain ⟨prior, e, tail, split, cmd, fresh⟩ := accepting_occurrence (fun e : Event => e.call) member
+  have selected : e ∈ h.order := applied.subset (by rw [split]; simp)
+  have request := h.admitted e selected
+  obtain ⟨suffix, part⟩ := applied
+  have place : h.order = prior ++ e :: (tail ++ suffix) := by rw [← part, split]; simp
+  have compare := h.compared prior e (tail ++ suffix) place
+  refine ⟨prior, e, tail, split, h.schedule.occurrences.1 selected, cmd, fresh, ?_⟩
+  rw [cmd] at request compare fresh
+  let i := (h.site e.start).handler
+  obtain ⟨answer, finish, port, response⟩ := invoked (i := i) request
+  refine ⟨request, answer, finish, port, ?_, response⟩
+  unfold EIO.toBaseIO at port
+  cases action : i.registry.ensure scope trigger run.request run.binding i.start with
+  | error cause t =>
+    rw [action] at port
+    cases port
+    exact .inr ⟨cause, rfl⟩
+  | ok reply t =>
+    rw [action] at port
+    cases port
+    exact .inl (congrArg Except.ok ((compare reply _ action).symm.trans fresh))
+
+/-- A delivered acceptance or replay identifies the retained run and its
+original accepting occurrence. Only a fresh acceptance fixes this call's candidate. -/
+theorem returned {e : Event} {n : Nat} {answer : Receipt} {run : Run ByteArray ByteArray}
+    (called : e ∈ h.calls) (heard : e.reply = some (n, answer))
+    (ok : answer = .accepted run ∨ answer = .replayed run) :
+    run.request = e.call.call.submission ∧
+    (answer = .accepted run → run.binding = e.call.candidate) ∧
+    h.Origin h.order e.call.call.address.1 e.call.call.address.2 run := by
+  obtain ⟨stored, request, candidate⟩ := returned_run h.explains called heard ok
+  exact ⟨request, candidate, h.origin List.prefix_rfl (mem_rows.mpr stored)⟩
+
+/-- Serving positions in this history. Replicas may read at different
+cuts, but none may substitute an independent explanation of the same calls. -/
+structure Cut (h : History authority a) where
+  /-- The registrations applied before this read. -/
+  events : List Event
+  /-- This cut was applied in the owner's common order. -/
+  applied : events <+: h.order
+
+namespace Cut
+
+variable {h : History authority a} (cut : h.Cut)
+  {scope trigger : ByteArray} {port : ByteRegistry} {endpoint : IO Grpc.Endpoint}
+  {resolve : AddressResolver} {s t u v : Token}
+
+/-- The order seen through the service's scoped cursor. -/
+def view := snapshot a (cut.events.map (·.call))
+
+private theorem source {row : Entry} (found : row ∈ cut.view.rows scope) :
+    h.Origin cut.events scope row.1 row.2 :=
+  h.origin cut.applied found
+
+/-- The empty and positive cases refer to this exact trigger and cut. -/
+theorem lookup
+    (exchange : Lookup.Exchange authority scope trigger port endpoint resolve u v s t)
+    (applied : ∀ answer, port.lookup scope trigger u = .ok answer v →
+      answer = (recover a (cut.events.map (·.call))).history (scope, trigger)) :
+    let query := (Grpc.client authority endpoint resolve).lookup scope trigger s
+    query = .ok (observe cut.view (.lookup scope trigger)) t ∧
+      ∀ run, query = .ok (some run) t → h.Origin cut.events scope trigger run := by
+  obtain ⟨result, called, visible⟩ := exchange.client
+  have exactRead : result = observe cut.view (.lookup scope trigger) :=
+    (applied result called).trans (point ..).symm
+  refine ⟨by rw [← exactRead]; exact visible, fun run hit => ?_⟩
+  exact h.origin cut.applied (mem_rows.mpr ((applied result called).symm.trans
+    (EST.Out.ok.inj (visible.symm.trans hit)).1))
+
+/-- Latest selects the last fresh registration in this scope alone. -/
+theorem latest
+    (exchange : Latest.Exchange authority scope port endpoint resolve u v s t)
+    (applied : ∀ answer, port.latest scope u = .ok answer v →
+      answer = (cut.view.rows scope).getLast?) :
+    let query := (Grpc.client authority endpoint resolve).latest scope s
+    query = .ok (cut.view.rows scope).getLast? t ∧
+      ∀ row, query = .ok (some row) t → h.Origin cut.events scope row.1 row.2 := by
+  obtain ⟨result, called, visible⟩ := exchange.client
+  have exactRead := visible.trans (congrArg (fun x => EST.Out.ok x t) (applied result called))
+  exact ⟨exactRead, fun row hit => cut.source
+    (List.mem_of_getLast? (EST.Out.ok.inj (exactRead.symm.trans hit)).1)⟩
+
+/-- Every presented row identifies its accepting occurrence regardless
+of inventory order. This includes the original binding of a raced replay. -/
+theorem inventory
+    (exchange : Inventory.Exchange authority scope port endpoint resolve u v s t)
+    (complete : Inventory.Complete port scope u v cut.view) :
+    ∃ found, (Grpc.client authority endpoint resolve).inventory scope s = .ok found t ∧
+      found.toList.Perm (cut.view.rows scope) ∧
+      ∀ row ∈ found, h.Origin cut.events scope row.1 row.2 := by
+  obtain ⟨found, _, visible, perm⟩ := exchange.client complete
+  exact ⟨found, visible, perm, fun row member =>
+    cut.source (perm.subset (by simpa using member))⟩
+
+/-- A successful page has exactly the capped contents at its applied cut.
+No row can be skipped, and even a lost Register response leaves a source. -/
+theorem page {after : UInt64} {limit : Nat} {found : Array Entry}
+    (exchange : Page.Exchange authority scope after limit port endpoint resolve u v s)
+    (visible : (Grpc.client authority endpoint resolve).page scope after limit s = .ok found t)
+    (applied : ∀ result, port.page scope after (min limit Grpc.maxPageSize) u = .ok result v →
+      result = observe cut.view (.page scope after (min limit Grpc.maxPageSize))) :
+    found = observe cut.view (.page scope after (min limit Grpc.maxPageSize)) ∧
+    (found = #[] ↔ limit = 0 ∨ ∀ row ∈ cut.view.rows scope, invocation row ≤ after.toNat) ∧
+    ∀ row ∈ found, h.Origin cut.events scope row.1 row.2 := by
+  have same := applied found (exchange.provider visible)
+  refine ⟨same, ?_⟩
+  rw [same, observe, Recovery.page]
+  have width : min limit Grpc.maxPageSize = 0 ↔ limit = 0 := by
+    unfold Grpc.maxPageSize
+    omega
+  constructor
+  · simp [← Array.toList_inj, List.take_eq_nil_iff, width, Recovery.pending, List.filter_eq_nil_iff]
+  · intro row member
+    have selected := List.mem_of_mem_take (by simpa only [List.mem_toArray] using member)
+    exact cut.source (List.mem_filter.mp selected).1
+
+/-- Once a Latest cut is protected, a later authoritative Page restricted
+to its cursor recovers the exact page at that cut despite intervening calls. -/
+theorem retained (later : h.Cut) {before after : Hydra.AuthorityPromotion.State Event}
+    {epoch : Nat} (covered : cut.events <+: before.protectedLog)
+    (steps : Relation.ReflTransGen Hydra.AuthorityPromotion.State.Step before after)
+    (served : after.CanServe epoch later.events)
+    {reader : ByteRegistry} {route : IO Grpc.Endpoint} {resolver : AddressResolver}
+    {w x y z : Token} {top : Entry}
+    (first : Latest.Exchange authority scope reader route resolver w x y z)
+    (last : ∀ answer, reader.latest scope w = .ok answer x →
+      answer = (cut.view.rows scope).getLast?)
+    (heard : (Grpc.client authority route resolver).latest scope y = .ok (some top) z)
+    {cursor : UInt64} {limit : Nat} {found : Array Entry}
+    (next : Page.Exchange authority scope cursor limit port endpoint resolve u v s)
+    (visible : (Grpc.client authority endpoint resolve).page scope cursor limit s = .ok found t)
+    (applied : ∀ result, port.page scope cursor (min limit Grpc.maxPageSize) u = .ok result v →
+      result = observe later.view (.page scope cursor (min limit Grpc.maxPageSize))) :
+    found.toList.takeWhile (fun row => decide (invocation row ≤ invocation top)) =
+      (observe cut.view (.page scope cursor (min limit Grpc.maxPageSize))).toList := by
+  have extension := covered.trans (Hydra.AuthorityPromotion.State.served_prefix_of_steps steps served)
+  have high := (EST.Out.ok.inj ((cut.latest first last).1.symm.trans heard)).1
+  rw [(later.page next visible applied).1]
+  exact Hydra.Protocol.JobsetRegistryRead.page_at_cut _ _ _ _ _ top high
+    (rows_prefix a (extension.map (fun e : Event => e.call)) scope)
+
+end Cut
+
+/-- A selected occurrence sent with a checked policy cannot pass a
+different listener pin, even if its response never arrives. -/
+theorem policy {gateway listener : ByteArray}
+    (history : History (Assignment.mk a (some listener)).binding a) {e : Event}
+    (selected : e ∈ history.order)
+    (requested : Grpc.Admitted (Assignment.mk a (some gateway)).binding
+      (history.site e.start).handler.bytes e.call.call.address.1 e.call.call.address.2
+        e.call.call.submission e.call.candidate) : gateway = listener :=
+  admitted_policy requested (history.admitted e selected)
+
+end History
+end Hydra.Controller.JobsetRunRegistry.GrpcObservation
