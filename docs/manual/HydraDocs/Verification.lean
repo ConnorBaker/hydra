@@ -614,6 +614,12 @@ The six-guest Patroni registry test passed at `3bd9c0df` on x86-64 Linux in 202.
 nix build -L --no-link .#checks.x86_64-linux.nixos-ha-patroni
 ```
 
+The separate six-guest test at `acff0ce4` cut only the writer’s access to etcd’s client endpoints. Both standbys had applied the protected registration. The old host stayed up. Its existing transaction failed and a direct write returned SQLSTATE `25006` before a surviving voter confirmed the original leader key and lease. Demotion checks finished 12.96 s into the scenario. After automatic promotion, exact replay and conflict checks finished at 32.05 s. The old host caught up read-only with both registrations. The script took 176.53 s (177.27 s including cleanup). This run assumes a responsive host and a working etcd majority.
+
+```
+nix build -L --no-link .#checks.x86_64-linux.nixos-ha-patroni-dcs-loss
+```
+
 The {ref "bare-metal-nixos-ha"}[routed bare-metal fixtures] passed at `5bd69b60` on x86-64 Linux. The independent builder and evaluator tests took 127.5 s and 130.4 s respectively. Each uses eleven guests, with at most seven running at once. After settled host loss the unaffected role stays live and the original browser address recovers the saved receipts and admits fresh work. The builder test also keeps a detached execution charged across a listener restart.
 
 ```

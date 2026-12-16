@@ -102,6 +102,15 @@ access, then requires it to catch up with both rows. This exercises a
 responsive Patroni process losing its coordination service. Host stalls,
 loss of a voting majority and general partition fencing remain open.
 
+At `acff0ce4` the script passed in 176.53 s (177.27 s including cleanup).
+The old writer `db2` rejected the direct write and its existing transaction
+failed. A subsequent read on `db3` still showed the original leader key at
+revision 12 with the same lease. The demotion checks finished 12.96 s into
+the fault scenario. Both standbys had applied WAL through `0/5019340`
+before the cut. Patroni promoted `db1` with a timeline fork at `0/5019468`.
+Exact replay and conflict checks finished at 32.05 s. After a fresh
+registration and restored contact, `db2` caught up read-only on the same boot.
+
 ## Limits
 
 In the power-loss case, stopping the VM excludes the old writer.
