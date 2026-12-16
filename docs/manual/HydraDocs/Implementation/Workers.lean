@@ -1000,6 +1000,18 @@ Place a positive retirement read and a delayed handoff in one protected history.
 Admission needs a hard link to publish its decision. The delayed attempt reaches refusal or error before entering the action. Another binding is covered when it resolves to a protected target. Earlier and delegated work still require drain evidence.
 :::
 
+:::theorem "managed-nix-before-admission" (parent := "worker-control-implementation") (uses := "managed-nix-decision-fence, scoped-worker-recovery-sweep") (lean := "Hydra.Agent.NixExecutionBoundary.unconfirmed, Hydra.Agent.NixExecutionBoundary.confirmed_active")
+A replacement can observe an active binding with a consumed permission and no recorded quiescence. If retirement reports a claim and the boundary returns no evidence, confirmation returns active. If confirmation returns quiescent through the managed Nix adapter, the worker retired the claim, obtained a matching receipt for the exact dispatch and recorded it. Under the {bpref "managed-nix-decision-fence"}[protected decision assumptions], the delayed original handoff cannot enter. A prior admission still requires a truthful whole-action join.
+:::
+
+:::proof "managed-nix-before-admission"
+Follow the active read through the journal lookup. The missing receipt forces a fresh observation. Project its winning decision and apply exclusive publication to the delayed executor.
+
+In `ExecutionBoundary.lean`, pause the worker after Start consumes permission. The default sweep preserves the current claim. After guarded cancellation, return no evidence from the boundary and then refuse the journal write for prevention. Each time SQLite refuses a competing grant. Reopen the worker and journal, recover the same prevention decision and release once. Grant the competing request before resuming the original action. Its handoff fails before entry.
+
+A boundary that never replies can stall the sweep. Neither elapsed time nor worker loss authorizes release. Recovery of this cancelled dispatch leaves {bpref "recoverable-dispatch-refinement"}[eventual dispatch] open.
+:::
+
 :::theorem "managed-nix-claim-entry" (parent := "worker-control-implementation") (uses := "managed-nix-service-report, managed-nix-decision-fence") (lean := "Hydra.Agent.NixExecutionBoundary.ClaimRead, Hydra.Agent.NixExecutionBoundary.ClaimRead.sqlite, Hydra.Agent.NixExecutionBoundary.ClaimRead.remote, Hydra.Agent.NixExecutionBoundary.completed_admission_with_reader, Hydra.Agent.NixExecutionBoundary.ClaimedJoin, Hydra.Agent.NixExecutionBoundary.ClaimedJoin.entry, Hydra.Agent.NixExecutionBoundary.completed_admission")
 For the remote named adapter a completed invocation requires protection, matching history and claimant, and an observation of the exact dispatch from the supplied reader at the configured route. This implication assumes no specific network implementation.
 

@@ -262,6 +262,91 @@ private def Fixture.cancelledHandoff (fixture : Fixture) : IO Unit := do
     "missing exact join on cancelled occurrence"
   let .terminal .cancelled ← store.read key | throw (IO.userError "late success replaced cancellation")
 
+-- Suspend the actual start callback after the worker consumed its permission.
+-- A replacement has no local task or handle inventory.
+private def Fixture.beforeAdmission (fixture : Fixture) : IO Unit := do
+  let db := fixture.root / "before-admission.sqlite"
+  let directory := fixture.root / "before-admission"
+  let store ← ReservedSQLite.openStore fixture.sqlite db "held" 1
+  let journal ← openSQLite fixture.sqlite db
+  let some managed := journal.managed | throw (IO.userError "missing managed journal")
+  let boundary ← Boundary.openNew directory
+  let key : Key := ⟨1, 0⟩
+  store.reserve key
+  let .grant (.recorded (.granted assignment)) ← store.grant key 1 ⟨7, none, "action"⟩
+    | throw (IO.userError "missing grant before admission")
+  let h : Handle UInt64 UInt64 String := ⟨key, ⟨1, 7, assignment, "action"⟩⟩
+  let entered ← IO.mkRef false
+  let gate := boundary.managed fun _ => entered.set true
+  let paused ← IO.Promise.new (α := Unit)
+  let resume ← IO.Promise.new (α := Unit)
+  let finished ← IO.Promise.new (α := Except IO.Error Unit)
+  let first ← openManagedWorker store journal { gate with execute := fun id handle => do
+    paused.resolve ()
+    IO.wait resume.result!
+    let reply ← (gate.execute id handle).toBaseIO
+    finished.resolve reply
+    IO.ofExcept reply }
+  let .bound ← first.bind h | throw (IO.userError "missing first binding")
+  let .started ← first.start h | throw (IO.userError "missing first launch")
+  try
+    IO.wait paused.result!
+    let unused := fixture.root / "unused"
+    let reopen := NixExecutionBoundary.openExecution
+      ⟨directory, unused, unused, unused, .sqlite fixture.sqlite db⟩
+      (fun _ => throw (IO.userError "unexpected resolution"))
+    let worker ← openManagedWorker store journal (← reopen)
+    let #[(current, .ok .busy)] ← worker.recoverUnsettled
+      | throw (IO.userError "unrequested retirement of current permission")
+    let .claimed ← journal.read key h.dispatch | throw (IO.userError "premature retirement")
+    require (current == h) "wrong current occurrence"
+    let .committed ← store.resolve key 7 assignment .cancelled
+      | throw (IO.userError "missing guarded cancellation")
+    let other : Key := ⟨2, 0⟩
+    store.reserve other
+    let compete := store.grant other 2 ⟨7, none, "other"⟩
+    let checkHeld := do
+      let .reservationRefused ← compete | throw (IO.userError "unconfirmed slot reused")
+      let some p ← managed.read key h.dispatch | throw (IO.userError "missing consumed permission")
+      require (p.identity == gate.identity h && p.quiescence.isNone &&
+        (← store.held) == #[(key, assignment)]) "unconfirmed permission lost its charge"
+    let offline ← openManagedWorker store journal { (← reopen) with quiesce := fun _ _ => pure none }
+    let #[(waiting, .ok .busy)] ← offline.recoverUnsettled
+      | throw (IO.userError "unresponsive boundary authorized release")
+    require (waiting == h) "wrong waiting dispatch"
+    let .unavailable ← offline.start h | throw (IO.userError "replacement relaunched")
+    checkHeld
+    let .retiredClaimed ← journal.read key h.dispatch | throw (IO.userError "missing retirement")
+    let attempted ← IO.mkRef false
+    let blocked := { managed with recordQuiet := fun k d q => do
+      require (k == key && d == h.dispatch && q.identity == gate.identity h &&
+        q.evidence == "prevented-before-launch") "wrong pre-admission receipt"
+      attempted.set true
+      return false }
+    let interrupted ← openManagedWorker store { journal with managed := some blocked } (← reopen)
+    let #[(pending, .ok .busy)] ← interrupted.recoverUnsettled
+      | throw (IO.userError "failed journal write authorized release")
+    require (pending == h && (← attempted.get)) "missing write for exact occurrence"
+    checkHeld
+    let file := directory / ((gate.identity h).occurrence ++ ".decision")
+    let prevented ← IO.FS.readBinFile file
+    let cold ← openManagedWorker (← ReservedSQLite.openStore fixture.sqlite db "held" 1)
+      (← openSQLite fixture.sqlite db) (← reopen)
+    let #[(found, .ok (.settled true))] ← cold.recoverUnsettled
+      | throw (IO.userError "could not recover the stranded charge")
+    let some saved ← managed.read key h.dispatch | throw (IO.userError "missing settled occurrence")
+    require (found == h && saved.identity == gate.identity h && saved.quiescence == some "prevented-before-launch" &&
+      (← IO.FS.readBinFile file) == prevented &&
+      (← store.held).isEmpty && (← cold.recoverUnsettled).isEmpty) "wrong settlement or repeated release"
+    let .grant (.recorded (.granted _)) ← compete
+      | throw (IO.userError "recovered slot was not reusable")
+  finally
+    resume.resolve ()
+  let .error (.userError "the execution handoff was already reserved or retired") ← IO.wait finished.result!
+    | throw (IO.userError "original launch escaped prevention")
+  require (!(← entered.get)) "delayed action entered after settlement"
+  let .terminal .cancelled ← store.read key | throw (IO.userError "recovery changed cancellation")
+
 private def Fixture.exercise (fixture : Fixture) : IO Unit := do
   let store ← fixture.store
   let journal ← fixture.journal
@@ -542,6 +627,7 @@ private def Fixture.exercise (fixture : Fixture) : IO Unit := do
   for cut in [HandoffCase.shared, .copied, .moved] do
     fixture.delayedHandoff cut true
   fixture.cancelledHandoff
+  fixture.beforeAdmission
 
 def main : List String → IO Unit
   | [mode, lean, file, sqlite, root] =>

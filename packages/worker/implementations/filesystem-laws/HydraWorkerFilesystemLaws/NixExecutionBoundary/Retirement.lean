@@ -5,6 +5,7 @@ public import HydraWorkerLaws.ExecutionAuthority.Retirement
 public import HydraNixExecution.NixExecutionBoundary
 public import HydraWorkerLaws.RemoteExecution
 import HydraFoundation.EST
+import all HydraWorkerLaws.ExecutionAuthority.Retirement
 import all HydraWorker.ExecutionAuthority.Core
 import all HydraWorkerFilesystem.ExecutionBoundary
 import all HydraNixExecution.NixExecutionBoundary
@@ -357,5 +358,72 @@ public theorem Observed.fences_retry {later : Boundary} {Output : Type}
     let result := later.runRetaining ⟨h.key, h.dispatch⟩ action s
     (∃ e t, result = .error e t) ∨ ∃ t, result = .ok none t :=
   (seen.fences fence action).outcome
+
+/-- Retiring a consumed permission cannot turn a missing physical observation
+into confirmation. The exact response and final state come directly from the
+boundary, before any journal write or local phase change. -/
+public theorem unconfirmed {a b c : Token}
+    (route : worker.RetirementRoute launches journal adapter)
+    (active : worker.ConfirmationRead h s v .active)
+    (claim : journal.read h.key h.dispatch v = .ok (some ⟨adapter.identity h, none⟩) a)
+    (retired : launches.retire h.key h.dispatch a = .ok .claimed b)
+    (silent : adapter.quiesce (adapter.identity h) h b = .ok none c) :
+    worker.confirmQuiescence h s = .ok (some .active) c := by
+  obtain ⟨u, row, checked, observed, phase⟩ := active
+  unfold Worker.confirmQuiescence
+  refine Hydra.EST.bind_ok.mpr ⟨_, _, checked, ?_⟩
+  refine Hydra.EST.bind_ok.mpr ⟨some row, v, ?_, ?_⟩
+  · change EST.Out.ok (worker.observeLocal h u).val (worker.observeLocal h u).state = _
+    rw [observed]
+  simp only [route.2, phase, Worker.confirmManaged, route.1, reduceCtorEq]
+  refine Hydra.EST.bind_ok.mpr ⟨some ⟨adapter.identity h, none⟩, a, ?_, ?_⟩
+  · unfold Worker.managedPermission
+    refine Hydra.EST.bind_ok.mpr ⟨_, _, claim, ?_⟩
+    simp only [Option.filter_some, decide_true, ↓reduceIte]
+    rfl
+  simp only [Option.isNone_none, ↓reduceIte]
+  refine Hydra.EST.bind_ok.mpr ⟨_, _, retired, ?_⟩
+  simp only [↓reduceIte]
+  exact Hydra.EST.bind_ok.mpr ⟨_, _, silent, rfl⟩
+
+/-- From an active replacement with no retained receipt, confirmation
+requires a fresh observation of this grant and a successful journal write.
+The protected decision excludes an original executor still waiting to enter.
+The earlier work of an admitted executor requires a truthful join. -/
+public theorem confirmed_active {config : Configuration} {resolve : String → IO NixSelection}
+    {protect : Bool} {a b u : Token}
+    (opened : openExecution config resolve protect a = .ok adapter b)
+    (route : worker.RetirementRoute launches journal adapter)
+    (active : worker.ConfirmationRead h s v .active)
+    (claim : journal.read h.key h.dispatch v = .ok (some ⟨adapter.identity h, none⟩) u)
+    (ok : worker.confirmQuiescence h s = .ok (some .quiescent) t) :
+    ∃ x q y z dir,
+      launches.retire h.key h.dispatch u = .ok .claimed x ∧
+      adapter.quiesce (adapter.identity h) h x = .ok (some q) y ∧
+      q.identity = adapter.identity h ∧ journal.recordQuiet h.key h.dispatch q y = .ok true z ∧
+      Observed dir h q ∧
+      ∀ (later : Boundary) (w : Token) occupied i j,
+        DecisionFence dir h q later ⟨h.key, h.dispatch⟩ w occupied i j →
+        ∀ {Output : Type} (action : IO (Output × Option String)),
+          Refused later ⟨h.key, h.dispatch⟩ w (later.runRetaining ⟨h.key, h.dispatch⟩ action w) := by
+  obtain ⟨w, phase, read, quiet⟩ := route.confirmed ok
+  obtain ⟨a, row, verified, sample, state⟩ := active
+  obtain ⟨b, other, checked, observed, value⟩ := read
+  rw [verified] at checked
+  cases checked
+  rw [sample] at observed
+  cases observed
+  subst phase
+  rw [state] at quiet
+  obtain ⟨p, r, got, _, saved | ⟨_, x, q, y, z, retired, callback, same, recorded⟩⟩ :=
+    quiet.resolve_left (by decide)
+  · rw [claim] at got
+    cases got
+    cases saved
+  rw [claim] at got
+  cases got
+  obtain ⟨dir, _, _, _, _, seen⟩ := observed_of_open opened callback
+  exact ⟨x, q, y, z, dir, retired, callback, same, recorded, seen,
+    fun _ _ _ _ _ fence _ action => seen.fences fence action⟩
 
 end Hydra.Agent.NixExecutionBoundary
