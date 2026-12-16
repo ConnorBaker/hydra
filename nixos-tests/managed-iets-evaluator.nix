@@ -2,12 +2,14 @@
   system,
   nixpkgs,
   iets,
-  leanPrograms,
+  leanRuntime,
   webServer,
 }:
 
 let
   pkgs = nixpkgs.legacyPackages.${system};
+  leanPrograms = leanRuntime.programs;
+  startInterpreter = leanRuntime.interpreterFor [ "nixos-tests/ManagedIetsStart.lean" ];
   name = "hydra-managed-iets";
   state = "/var/lib/${name}";
   sqlite = "${pkgs.sqlite}/bin/sqlite3";
@@ -170,7 +172,7 @@ let
     fastSource = toString fastSource;
     reportSource = toString reportSource;
     largeSource = toString largeSource;
-    driver = pkgs.lib.getExe leanPrograms.hydra-lean;
+    driver = pkgs.lib.getExe startInterpreter;
     largeDriver = "${./ManagedIetsStart.lean}";
     loseManagerReply = toString loseManagerReply;
     truncateManagedStream = toString truncateManagedStream;

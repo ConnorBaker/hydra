@@ -806,7 +806,7 @@ in
       inherit system nixpkgs;
       webServer = webServerFor system;
       iets = ietsFor system;
-      leanPrograms = leanProgramsFor system;
+      leanRuntime = leanRuntimeFor system;
     }
   );
 
