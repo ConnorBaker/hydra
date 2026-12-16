@@ -529,19 +529,20 @@ if ! grep -Fq 'Darwin process profile {' .lake/telemetry.log; then
 fi
 grep -Fq 'Darwin process profile {' .lake/telemetry.log
 grep -Fq 'Darwin departed fixture {' .lake/telemetry.log
+nix run --no-update-lock-file --builders '' --max-jobs 1 \
+  .#checks.aarch64-darwin.hydra-darwin-process-telemetry.replay -- --log .lake/telemetry.log
 ```
 
 The scheduler should accept the supervised process’s CPU and physical footprint and reject missing runnable demand, charged memory and a request for the whole population. The worker reports its grandchild’s identity before sampling and reaps it between readings. Positive terminal CPU from `wait4` witnesses work but supplies no live interval.
 
-Replay the successful build log in a prepared `nix develop .#lean` shell at the same revision. The replay can run on Linux. Preserve the original log and use a single run.
+The workflow runs the pinned population replay after acquisition. Preserve the unmodified log from one run with its Git revision. Replay requires exactly one busy profile and one fork fixture from the same supervised process. It rejects mismatched process identities and checks that reusing the parent’s recording cannot supply the missing member. On Linux, replay that log in a prepared `nix develop .#lean` shell at the recorded revision.
 
 ```
 set -e
 mkdir -p .lake/tmp
-sed -n 's/^.*Darwin departed fixture \({.*}\).*$/\1/p' .lake/telemetry.log > .lake/tmp/roster.json
-test "$(wc -l < .lake/tmp/roster.json)" -eq 1
+export TMPDIR="$PWD/.lake/tmp"
 lake build HydraMetering.PhaseCharges
-lake env lean -DwarningAsError=true --run lean-tests/DarwinPopulation.lean .lake/tmp/roster.json
+lake env lean -DwarningAsError=true --run lean-tests/DarwinPopulation.lean --log .lake/telemetry.log
 ```
 
 The {bpref "meter-population-cpu"}[CPU comparison] accepts the parent alone and requires the two-member total to remain unavailable. A measured zero counts as a reading. Each provider must establish its own roster, common event and disjoint coverage. The {bpref "macos-realization-telemetry"}[open obligation] includes binding a launch to the admitted execution and retiring the meter across retries. The fixture establishes neither delegated coverage nor permission to release capacity.

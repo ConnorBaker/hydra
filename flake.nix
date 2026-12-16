@@ -502,6 +502,7 @@
             pkgs.callPackage ./packages/metering/implementations/darwin/libproc/package.nix
               {
                 inherit (leanFor.${system}) leanToolchain;
+                population = leanFor.${system}.interface.fromModules [ "HydraMetering.PhaseCharges" ];
               };
         }
         // nixpkgs.lib.optionalAttrs (builtins.elem system linuxSystems) (

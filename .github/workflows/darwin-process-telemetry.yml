@@ -24,7 +24,8 @@ jobs:
       run: |
         test "$(uname -sm)" = "Darwin arm64"
         sw_vers
-        git rev-parse HEAD
+        test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+        echo "$GITHUB_SHA"
         mkdir -p .lake/tmp
         echo "TMPDIR=$PWD/.lake/tmp" >> "$GITHUB_ENV"
     - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
@@ -33,6 +34,7 @@ jobs:
     - name: Check one child and refuse population charges after a grandchild exits
       shell: bash
       run: |
+        set -euo pipefail
         test "$(nix eval --impure --raw --expr builtins.currentSystem)" = aarch64-darwin
         check=(nix build -L --no-update-lock-file --no-link --builders '' --max-jobs 1
                .#checks.aarch64-darwin.hydra-darwin-process-telemetry)
@@ -43,4 +45,11 @@ jobs:
           grep -Fq 'Darwin process profile {' .lake/telemetry.log
         fi
         grep -Fq 'Darwin departed fixture {' .lake/telemetry.log
+    - name: Replay this run against the enrolled population
+      shell: bash
+      run: |
+        set -euo pipefail
+        test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+        nix run --no-update-lock-file --builders '' --max-jobs 1 \
+          .#checks.aarch64-darwin.hydra-darwin-process-telemetry.replay -- --log .lake/telemetry.log
         echo 'The live meter covers one child. Delegated work and descendant totals remain unavailable.'
