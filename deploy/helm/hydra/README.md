@@ -289,6 +289,37 @@ through the original run URL while evaluation remains open. Successful
 direct evaluation still holds capacity until the operator explicitly trusts
 that producer's exit as quiescence with `trustDirectSuccess`.
 
+### Observe managed publication
+
+Set `managedWarmGateway.acknowledgementClaim` to the name of an existing
+volume claim in the release namespace. Only the gateway container mounts
+it, read-only at `/run/hydra-acknowledgements`. Omit the setting for the
+original gateway without publication files.
+
+Give the sender write access to the same directory. Keep each confirmed
+file, its `.publication` association and its `.lock` file together. Reserve
+the staging names too. Protect the directory against replacement, rollback
+and aliases. The reader opens the original regular lock file and takes a
+shared lock. An independent file copy or a symlink from a Secret projection
+cannot provide this coordination. Test shared and exclusive locking and
+same-directory atomic rename across all participating mounts.
+
+Add `remote.namedPublication` to the gateway Secret. Set `receiver`, the
+trusted observation endpoint’s `host` and `port`, `maxBytes`, `deadlineMs`
+and `acknowledgements`. Each entry uses `project`, `jobset`, a decimal
+`invocation` string, the `job` path as an array, `output` and an absolute
+`path` such as `/run/hydra-acknowledgements/ack`. Keep the original
+registration, worker and receiving store identities pinned. The gateway
+checks the exact retained artifact again when reading the historical run.
+
+The `kubernetes-managed-warm-publication` test issues the order on the
+original worker after retirement and before source garbage collection.
+It uses the ordinary sender with signed Nix copy through mutually
+authenticated channels to the other guest. Its local persistent volume
+pins the replacement gateway to the sender node. This supports pod
+replacement on that node only. Cross-node gateway recovery would require
+a shared volume with verified locking and protected histories.
+
 ## Scale reusable realization workers
 
 Start with [workers.yaml](examples/workers.yaml). Each direct worker gets
