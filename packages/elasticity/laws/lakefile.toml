@@ -9,6 +9,10 @@ name = "hydra-lib-authority"
 path = "../../execution/authority"
 
 [[require]]
+name = "hydra-lib-completion-sqlite"
+path = "../../completion/implementations/sqlite"
+
+[[require]]
 name = "hydra-lib-directory-kubernetes"
 path = "../../directory/implementations/kubernetes"
 
@@ -49,6 +53,10 @@ name = "hydra-lib-elasticity-scheduler"
 path = "../implementations/scheduler"
 
 [[require]]
+name = "hydra-lib-elasticity-sqlite"
+path = "../implementations/sqlite"
+
+[[require]]
 name = "hydra-lib-foundation"
 path = "../../foundation"
 
@@ -67,6 +75,10 @@ path = "../../worker/laws"
 [[require]]
 name = "hydra-lib-worker-recovery"
 path = "../../worker/recovery/core"
+
+[[require]]
+name = "hydra-lib-worker-recovery-sqlite"
+path = "../../worker/implementations/recovery/sqlite"
 
 [[lean_lib]]
 globs = [ "HydraElasticityLaws.+" ]
