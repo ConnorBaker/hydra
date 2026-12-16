@@ -1,3 +1,4 @@
+import HydraWorkerRpc.NamedAuthority.Grpc
 import HydraWorker.NamedAuthority.Worker
 import HydraElasticitySQLite.WarmPool
 import HydraWorkerRecoverySQLite.Recovery
@@ -19,6 +20,66 @@ private def require (ok : Bool) (why : String) : IO Unit := do
 
 private def uncertain (action : IO α) : IO Unit := do
   let .error _ ← action.toBaseIO | throw (IO.userError "unexpected successful call")
+
+-- The first callback checks a real claim but substitutes a store that
+-- reports a commit without making the transition.
+open Std.Async Std.Net in
+private def checkNative (route : NamedAuthority.Route) (inspect : IO (String × Option String))
+    (ledger peer : ReservedStore) (direct : Recovery.DirectJournal) (h : DispatchHandle) : IO Unit := do
+  let reports ← IO.mkRef (#[] : Array (Outcome × Authorized.ResolveResult))
+  let omitted := { ledger with resolve := fun _ _ _ _ => pure .committed }
+  let callback : NamedAuthority.Call := fun pin command => do
+    let store := if command == .resolve h .failed && (← reports.get).isEmpty then omitted else ledger
+    let reply ← NamedAuthority.serve route inspect store direct pin command
+    if let .resolve handle decision := command then
+      let .resolve result := reply | throw (IO.userError "wrong receipt constructor")
+      require (handle == h && pin == route) "crossed dispatch or pin"
+      reports.modify (·.push (decision, result))
+    return reply
+  let server := NamedAuthority.Grpc.register { _root_.Grpc.Server.empty with maxMsgSize := 32768 } callback
+  let listener ← TCP.Socket.Server.mk
+  try
+    listener.bind (.v4 ⟨IPv4Addr.ofParts 127 0 0 1, 0⟩)
+    listener.listen 4
+    let .v4 addr ← listener.getSockName | throw (IO.userError "missing listener address")
+    let service ← IO.asTask (prio := .dedicated) do
+      repeat
+        if ← IO.checkCanceled then return
+        let socket ← listener.accept.block
+        try
+          (H2.serveTransportAsync (H2.tcpTransportAsync socket) server.handlerFor).block
+        finally
+          socket.close
+    try
+      let call := NamedAuthority.Grpc.client ⟨"127.0.0.1", addr.port, 5000⟩
+      let worker ← NamedAuthority.openWorker route call (fun handle =>
+        require (handle == h) "changed native launch") true
+      let .bound ← worker.bind h | throw (IO.userError "native binding")
+      let .started ← worker.start h | throw (IO.userError "native launch")
+      for _ in [:200] do
+        if let some ⟨_, some (.ok ())⟩ ← worker.observe h then break
+        IO.sleep 5
+      let propose := fun d => worker.complete h (fun reply => pure (if reply.isOk then some d else none))
+      let .proposed .failed (.ok .committed) ← propose .failed
+        | throw (IO.userError "missing substituted receipt")
+      let .pending ← peer.read h.key | throw (IO.userError "substituted store changed SQLite")
+      let .proposed .succeeded (.ok .committed) ← propose .succeeded
+        | throw (IO.userError "fresh native resolution")
+      let .proposed .succeeded (.ok .alreadyCommitted) ← propose .succeeded
+        | throw (IO.userError "agreeing native retry")
+      let .proposed .failed (.ok .conflict) ← propose .failed
+        | throw (IO.userError "conflicting native retry")
+      require ((← reports.get) == #[(.failed, .committed), (.succeeded, .committed),
+        (.succeeded, .alreadyCommitted), (.failed, .conflict)]) "different callback results"
+      let some (.recorded (.granted 0)) ← peer.lookupGrantReceipt h.key h.dispatch.operation
+          ⟨h.dispatch.claimant, none, h.dispatch.descriptor⟩ | throw (IO.userError "lost original grant")
+      let .terminal .succeeded ← peer.read h.key | throw (IO.userError "wrong retained decision")
+      let some .quiescent ← worker.confirmQuiescence h | throw (IO.userError "native quiescence")
+      let .settled true ← worker.settle h | throw (IO.userError "native settlement")
+    finally
+      IO.cancel service
+  finally
+    listener.close
 
 private def exercise (sqlite db : System.FilePath) : IO Unit := do
   let store ← ResourceReservedSQLite.openStore sqlite db "pool" #[⟨"cpu", 4⟩]
@@ -181,6 +242,9 @@ private def exercise (sqlite db : System.FilePath) : IO Unit := do
     let some .quiescent ← w.confirmQuiescence handle | throw (IO.userError "missing quiescence")
     let .settled true ← w.settle handle | throw (IO.userError "missing settlement")
   require ((← ledger.held) == held) "replacement changed unrelated holds"
+
+  checkNative route inspect ledger peerLedger direct (← grant 6)
+  require ((← ledger.held) == held) "native settlement changed unrelated holds"
 
   -- Two workers cache the same dispatch. Rebinding fences fresh starts
   -- but does not invalidate a worker's earlier launch receipt.
