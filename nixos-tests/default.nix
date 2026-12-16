@@ -273,6 +273,13 @@ in
     }
   );
 
+  kubernetes-host-directory.x86_64-linux = import ./kubernetes-host-directory.nix {
+    inherit nixpkgs;
+    system = "x86_64-linux";
+    worker = realizationWorkerFor "x86_64-linux";
+    scheduler = (leanProgramsFor "x86_64-linux").hydra-scheduler;
+  };
+
   kubernetes-managed-builders = forEachSystem (
     system:
     import ./kubernetes-managed-builders.nix {
