@@ -170,4 +170,55 @@ public theorem Executor.decision_iff (executor : Executor Evidence) (attempt : A
         executor.accept attempt evidence = some decision := by
   simp [Executor.decision, guard, Option.bind_eq_some_iff]
 
+/-- A closed scope authorizes the initial dispatch only. -/
+@[expose] public def Scope.attempt (scope : Scope) : Attempt :=
+  ⟨scope.history, scope.call.key, ⟨scope.call.operation, scope.call.request.claimant, 0,
+    scope.call.request.descriptor⟩⟩
+
+/-- Narrow existing withdrawal authority to one attempt. Actual occupancy
+must be checked by the provider during the edit. -/
+@[expose] public def authorizeHeld (requested : Scope) (credential : Credential)
+    (key : Key) (attempt : Attempt) : Option String :=
+  if attempt = scope.attempt then authorize policy scope ⟨requested, credential, .withdraw key⟩
+  else none
+
+public theorem authorizeHeld_iff (requested : Scope) (credential : Credential)
+    (key : Key) (attempt : Attempt) (principal : String) :
+    authorizeHeld policy scope requested credential key attempt = some principal ↔
+      attempt = scope.attempt ∧ requested = scope ∧
+      policy.authenticate ⟨requested, credential, .withdraw key⟩ = some principal ∧
+      ∃ member ∈ scope.members, member.key = key ∧ member.owner = principal := by
+  unfold authorizeHeld
+  split <;> simp_all [withdraw_iff]
+
+/-- Removal preserves the original grant call and exactly the ordered
+list of reasons for the other generations, including on retries. -/
+public theorem held_reasons {requested : Scope} {credential : Credential}
+    {key : Key} {attempt : Attempt} {principal : String}
+    (authorized : authorizeHeld policy scope requested credential key attempt = some principal)
+    (ledger : Ledger String String UInt64 UInt64 String) (paid : List (Key × String))
+    (roster : ledger.members = scope.members) :
+    (ledger.withdraw key principal).execution = ledger.execution ∧
+    (ledger.withdraw key principal).reasons paid =
+      (ledger.reasons paid).filter fun r => decide (r.1 ≠ key) := by
+  obtain ⟨_, _, _, member, mem, ownerKey, owner⟩ := (authorizeHeld_iff ..).mp authorized
+  have own : (ledger.members.any fun m => decide (m.key = key ∧ m.owner = principal)) = true :=
+    List.any_eq_true.mpr ⟨member, by rw [roster]; exact mem, by simp [ownerKey, owner]⟩
+  unfold Ledger.withdraw
+  split
+  · refine ⟨rfl, ?_⟩
+    simp only [Ledger.reasons, List.filter_filter]
+    congr 1
+    funext r
+    apply Bool.eq_iff_iff.mpr
+    simp [and_assoc]
+  · rename_i gone
+    have removed : key ∈ ledger.withdrawn := by
+      by_contra h
+      exact gone ⟨h, own⟩
+    refine ⟨rfl, Eq.symm (List.filter_eq_self.mpr ?_)⟩
+    intro r live
+    simp only [Ledger.reasons, List.mem_filter, decide_eq_true_eq] at live
+    exact decide_eq_true fun eq => live.2.1 (eq.symm ▸ removed)
+
 end Hydra.Controller.SharedSubscribers

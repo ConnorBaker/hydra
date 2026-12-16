@@ -25,6 +25,14 @@ name = "hydra-lib-completion-sqlite"
 path = "../../../completion/implementations/sqlite"
 
 [[require]]
+name = "hydra-lib-foundation"
+path = "../../../foundation"
+
+[[require]]
+name = "hydra-lib-sessions"
+path = "../../../protocol/sessions"
+
+[[require]]
 name = "hydra-lib-sql"
 path = "../../../sql/core"
 

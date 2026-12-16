@@ -1,6 +1,7 @@
 import HydraDeliveryLaws.NamedDelivery.Publication.Subscriber
 import HydraAdmission.SharedSubscribers
 import HydraAdmissionSQLite.Subscribers
+import HydraAdmissionSQLite.SubscriberController
 import HydraRegistry.JobsetRunRegistry.Allocation
 import HydraEvaluationShards.ShardAuthority.Registry
 import HydraEvaluationShardLaws.ShardAuthority.Delegation
@@ -1048,7 +1049,15 @@ The SQLite adapter for the direct evidenced pool compares the complete subscribe
 
 The direct controller assumes one fenced history, exclusive use of the adapter, faithful authentication and evidence providers, and complete compatible one-shot terms. Quiescence must rule out delayed starts. If issuance commits and the executor never observes the call, progress needs independent evidence. The typed controller supplies no public gateway route for these commands.
 
-:::theorem "shared-work-cancellation" (parent := "standing-policies") (uses := "shared-subscriber-commands, shared-revocation-and-capacity, shared-withdrawal-replay, shared-gateway-lease-withdrawals, shared-work-recovery, shared-work-recovery-suffixes, shared-work-stop-window, managed-use-drain") (tags := "open-obligation")
+:::theorem "held-subscriber-withdrawal" (parent := "standing-policies") (uses := "shared-subscriber-commands, shared-gateway-lease-withdrawals") (lean := "Hydra.Controller.SharedSubscribers.authorizeHeld_iff, Hydra.Controller.SharedSubscribers.held_reasons, Hydra.Controller.SharedSubscribers.Service.HeldEdit, Hydra.Controller.SharedSubscribers.Service.withdrawHeld_success, Hydra.Controller.SharedSubscribers.Service.withdrawHeld_projected")
+A supervisor can condition a withdrawal on the exact issued dispatch with `Service.withdrawHeld`. A successful reply requires the authenticated owner of this subscriber generation, the complete registered scope and its initial dispatch. The caller sees the ordered reasons from the accepted edit with exactly this generation removed. Repeating the withdrawal preserves the other generations, including ones with the same occurrence. The edit preserves issuance and independent receipts. A miss carries no observation. After a lost reply, read the subscriber journal before deciding whether to retry.
+
+The proof follows the read and guarded write calls. Under the pinned SQLite transaction semantics, the update compares the entire snapshot, fixed terms, pending winning operation, claimant, assignment, descriptor, launch claim and slot hold together. A conflicting edit can cause a miss. The update only writes subscriber demand. A charged dispatch can still be waiting to start or have finished without settlement.
+
+In `SharedRealization.lean`, one controller withdraws a reason while the Nix builder waits. A suppressed write and a crossed dispatch cannot acknowledge withdrawal. In a separate run, two generations of one request withdraw after an uncertain start. Even with no reasons left, the replacement still observes a pending result and a charged slot. Neither withdrawal authorizes stopping a worker or releasing that slot.
+:::
+
+:::theorem "shared-work-cancellation" (parent := "standing-policies") (uses := "held-subscriber-withdrawal, shared-subscriber-commands, shared-revocation-and-capacity, shared-withdrawal-replay, shared-gateway-lease-withdrawals, shared-work-recovery, shared-work-recovery-suffixes, shared-work-stop-window, managed-use-drain") (tags := "open-obligation")
 *Open obligation.* Verify owner authentication, immutable terms, complete sharing and rechecks at the effect. Before revoking because subscribers withdrew, match the exact execution, check permission and establish that no live reason remains. A worker can finish naturally while demand remains. Settlement still requires evidence of quiescence. The {bpref "shared-gateway-lease-withdrawals"}[acquired lease comparison] requires a protected subscriber history and an independent phase observation. A {bpref "exact-prepared-proposal-retirement"}[retired grant proposal] alone cannot establish that all subscriber claims have lapsed. Recovery must preserve grant attribution on late reports, subscriber retry keys, accepted evidence, acknowledgments and all live reasons. An authenticated withdrawal still needs separate evidence of stopped use before ending a {bpref "managed-use-drain"}[consumer hold]. Justify interruption, publication removal, window freshness, continuous retention and eventual delivery separately.
 :::
 

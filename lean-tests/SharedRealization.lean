@@ -240,6 +240,7 @@ private def Fixture.subscriberStep (fixture : Fixture) (mode : String) : IO Unit
       (← service.subscribers) == (unpaid, [])) "withdrawal or unknown receipt paid a sibling"
     return
   let .terminal (.succeeded raw) ← service.result | throw (IO.userError "lost build evidence")
+  expect (← service.withdrawHeld scope .right third scope.attempt).isNone "terminal dispatch still withdrew"
   let some path := String.fromUTF8? raw | throw (IO.userError "invalid output receipt")
   expect ((← IO.FS.readFile path) == "shared") "lost result"
   service.advance
@@ -261,17 +262,59 @@ private def Fixture.subscriberStep (fixture : Fixture) (mode : String) : IO Unit
 private def Fixture.activeWithdrawal (fixture : Fixture) : IO Unit := do
   try
     fixture.waitFor "started" 3000
-    fixture.subscriberStep "withdraw"
     let scope ← fixture.terms
-    let replacement ← fixture.openService scope offline
-    replacement.advance
+    let service ← fixture.openService scope offline
+    let call := scope.attempt
+    let left := service.withdrawHeld scope .left second
     let db := fixture.directory / "group.sqlite"
+    let before ← service.subscribers
+    for stale in [{call with history := "other"}, {call with key := first},
+        {call with dispatch := {call.dispatch with claimant := 1}},
+        {call with dispatch := {call.dispatch with operation := 1}},
+        {call with dispatch := {call.dispatch with assignment := 1}},
+        {call with dispatch := {call.dispatch with descriptor := "different"}}] do
+      expect (← left stale).isNone "crossed held attempt"
+    expect ((← service.withdrawHeld scope .right second call).isNone &&
+      (← service.withdrawHeld scope .left ⟨second.request, 1⟩ call).isNone &&
+      (← service.withdrawHeld {scope with members := scope.members.reverse} .left second call).isNone)
+      "crossed owner, subscriber generation or terms"
+    discard <| SQLiteHistory.query fixture.sqlite db "
+      CREATE TRIGGER skip_held BEFORE UPDATE ON hydra_shared_groups BEGIN SELECT RAISE(IGNORE); END;"
+    expect ((← left call).isNone && (← service.subscribers) == before)
+      "acknowledged a suppressed or rejected withdrawal"
+    discard <| SQLiteHistory.query fixture.sqlite db "DROP TRIGGER skip_held;"
+    let sibling := [(third, "out")]
+    expect ((← left call) == some sibling) "held withdrawal lost the sibling"
+    let replacement ← fixture.openService scope offline
+    expect ((← replacement.withdrawHeld scope .left second call) == some sibling)
+      "held withdrawal replay changed remaining demand"
+    replacement.advance
     let authority ← ReservedSQLite.openEvidenceStore fixture.sqlite db "closed" 1
     expect ((← replacement.result) == .pending && (← authority.held) == #[(latest, 0)] &&
       (← replacement.subscribers) == ([(third, "out")], []))
       "withdrawal lost the active sibling, settled early or released its hold"
   finally
     IO.FS.writeFile (fixture.directory / "continue") "continue"
+
+-- A missing executor response keeps the hold even when the last reason
+-- has gone. Both generations here share a request and occurrence.
+private def Fixture.lastHeld (fixture : Fixture) : IO Unit := do
+  let db := fixture.directory / "group.sqlite"
+  IO.FS.writeFile (fixture.directory / "history") (← historySQLite fixture.sqlite db "closed" 1)
+  let later := {second with generation := 1}
+  let scope := { (← fixture.terms) with members := [⟨second, "Alice", "out"⟩, ⟨later, "Bob", "out"⟩] }
+  let service ← fixture.openService scope offline
+  let call := scope.attempt
+  expect (← service.withdrawHeld scope .left second call).isNone "withdrew against an unissued call"
+  let .error (.userError "offline controller launched work") ← service.advance.toBaseIO
+    | throw (IO.userError "expected an unconfirmed start")
+  expect ((← service.withdrawHeld scope .left second call) == some [(later, "out")] &&
+    (← service.withdrawHeld scope .right later call) == some []) "lost the final withdrawal"
+  let replacement ← fixture.openService scope offline
+  replacement.advance
+  let authority ← ReservedSQLite.openEvidenceStore fixture.sqlite db "closed" 1
+  expect ((← replacement.subscribers) == ([], []) && (← replacement.result) == .pending &&
+    (← authority.held) == #[(latest, 0)]) "last withdrawal settled an uncertain start"
 
 -- Supply two possible closed groups for one real lease. The pool knows
 -- the execution grant, but cannot identify the subscriber's owner.
@@ -471,6 +514,9 @@ def main (args : List String) : IO Unit := do
     fixture.exercise
     fixture.cancelBuild
     fixture.sharedBuild false
+    let last := {fixture with directory := fixture.directory / "last"}
+    IO.FS.createDir last.directory
+    last.lastHeld
     let active := {fixture with directory := fixture.directory / "active"}
     IO.FS.createDir active.directory
     return ← active.sharedBuild true
