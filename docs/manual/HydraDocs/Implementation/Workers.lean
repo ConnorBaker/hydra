@@ -821,6 +821,8 @@ Run `nix run .#hydra-managed-admission-postgres -- CONFIG` to serve this port fo
 
 The `managed-admission-service` check starts the packaged listener against an empty writer and verifies that startup fails without creating the authority schema. With a provisioned two-claimant fleet it checks startup and request scope, claims and reads back the configured claimant's exact occurrence, and verifies that a second roster member cannot claim through that listener.
 
+The PostgreSQL 17 Nix smoke at `9f29db33` passed with the installed `b614330e` listener, whose registration takes the route as a separate argument.
+
 Pair deployment responses with their invocations and authenticate the instance and route. The port supports admission and readback. Completion and physical entry have separate contracts.
 :::
 
