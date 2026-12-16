@@ -1,6 +1,7 @@
 import Batteries.Tactic.OpenPrivate
 import HydraFoundation.EST
 import HydraEvaluationRpc.Grpc.Client
+import HydraEvaluationRpcLaws.ReportRanges.Fallback
 import HydraEvaluationRpcLaws.ReportRanges.OpenSource
 import HydraEvaluationRpcLaws.ReportRanges.Serving
 
@@ -11,7 +12,7 @@ namespace Hydra.Evaluator.Grpc.TerminalRange
 
 open ReportRanges (Session World Returns)
 open PageWire
-open private readTerminal decodeTerminalChunk from HydraEvaluationRpc.Grpc.Client
+open private readRanges readTerminal decodeTerminalChunk from HydraEvaluationRpc.Grpc.Client
 
 variable {endpoint : Endpoint} {deadline count budget serverBudget : Nat}
   {attempt : Journal.Attempt} {id server : JournalAuthority.Id} {s t : World}
@@ -160,5 +161,42 @@ theorem reassembled {p : Journal.Page ByteArray ByteArray ByteArray}
           simp
         · rfl
       · contradiction
+
+/-- The public authority reader returns the retained terminal under the
+original limit and deadline. A NOT_FOUND observation at report byte zero
+selects this pull. Its successful echo follows from reconstruction. -/
+theorem readPage {limit : Nat} {u w v : World} {p : Journal.Page ByteArray ByteArray ByteArray}
+    (valid : 0 < limit ∧ limit ≤ maxPageReports)
+    (started : Returns (liftM endpoint.deadline : IO Nat) s deadline t)
+    (exhausted : Fallback.Exhausted endpoint deadline (some id) attempt count limit t u)
+    (missing : Returns (readRanges endpoint deadline attempt count (some id) budget)
+      u (.error (0, .status absent)) w)
+    (code : absent.code = .notFound)
+    (paired : Paired endpoint deadline id attempt count budget base reader server serverBudget)
+    (stored : Slices reader attempt count serverBudget source outcome)
+    (terminal : Returns (readTerminal endpoint deadline attempt count (some id) budget absent)
+      w (.ok (echo, .page p)) v)
+    (closed : p.terminal.isSome) :
+    server = id ∧ source.size + outcome.size ≤ budget ∧ source.size + outcome.size ≤ serverBudget ∧
+      (readerAtAuthority endpoint id budget).reader.readPage attempt count limit s =
+        .ok (.page ⟨attempt, source, count, #[], some ⟨count, outcome⟩⟩) v := by
+  obtain ⟨same, label, cf, sf, recovered⟩ := reassembled paired stored terminal closed
+  rw [label, recovered] at terminal
+  exact ⟨same, cf, sf, Fallback.terminal_linked valid started exhausted missing code terminal⟩
+
+/-- A failed positive-offset terminal call ends the public read, including
+when the suffix returns NOT_FOUND after earlier accepted data. -/
+theorem readPage_interrupted {limit n : Nat} {u w v : World} {failure : ReadError}
+    (valid : 0 < limit ∧ limit ≤ maxPageReports)
+    (started : Returns (liftM endpoint.deadline : IO Nat) s deadline t)
+    (exhausted : Fallback.Exhausted endpoint deadline (some id) attempt count limit t u)
+    (missing : Returns (readRanges endpoint deadline attempt count (some id) budget)
+      u (.error (0, .status absent)) w)
+    (code : absent.code = .notFound)
+    (calls : Interrupted endpoint deadline id attempt count budget failure v (.start _) none w n)
+    (within : n ≤ rangeFuel budget) :
+    (readerAtAuthority endpoint id budget).reader.readPage attempt count limit s =
+      .error (Fallback.readerError failure) v :=
+  Fallback.terminal_failed valid started exhausted missing code (interrupted calls within)
 
 end Hydra.Evaluator.Grpc.TerminalRange
