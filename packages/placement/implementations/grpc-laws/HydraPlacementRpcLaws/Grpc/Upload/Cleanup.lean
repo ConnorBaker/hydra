@@ -89,6 +89,120 @@ theorem Computed.removed {reply : ByteArray} {status : _root_.Grpc.Status}
     obtain ⟨rfl, _⟩ := ok
     exact ⟨encoded, next, now, stamp, sweepEq ▸ found, applied, gone⟩
 
+open hydra_scheduler_v1 (UploadPosition)
+open Hydra.Transport.Grpc (oneRequest)
+open private State State.mk finish read release registerMethod in register
+open private close edit in finish
+open private handleMethod in registerMethod
+open private refused position_routes from HydraPlacementRpcLaws.Grpc.Upload.FinishReceipt
+
+variable {next : Entries} {events : List Observation} {attempt : World} {input : ByteArray}
+
+private theorem Removed.absent_after_sweep (removed : Removed host token snapshot rows a b next)
+    (later : History host.policy token next events (beforeEdit host.table attempt)) :
+    (afterSweep host.table host.policy attempt)[token]? = none := by
+  obtain ⟨_, _, _, _, gone⟩ := removed
+  simp [afterSweep, Lifetime.lookup_sweep, (later.absent gone).1]
+
+/-- A Finish on this generation stops at the first unlock. The handler
+looks up the handle before parsing the position or calling the planner. -/
+theorem Removed.finish_missing {extent : String}
+    (removed : Removed host token snapshot rows a b next)
+    (later : History host.policy token next events (beforeEdit host.table attempt))
+    (fits : input.size ≤ host.limits.requestBytes)
+    (decoded : (checkFields input #[text, text] *> UploadPosition.decode input) =
+      .ok ⟨token, extent⟩) :
+    Routes.Ran host.server "/hydra.scheduler.v1.SnapshotUpload/Finish" #[input] ByteArray.empty
+      ⟨.notFound, "unknown or expired placement upload", none⟩ attempt
+      (afterRefusal host.table host.policy attempt) := by
+  obtain ⟨_, _, registered, allocated⟩ := host.installed
+  let state := State.mk host.policy host.table host.planner
+  let wire : UploadPosition := ⟨token, extent⟩
+  let missing : _root_.Grpc.Status := ⟨.notFound, "unknown or expired placement upload", none⟩
+  have closed : (close state wire).run attempt =
+      .ok (.error missing) (afterRefusal host.table host.policy attempt) := by
+    apply refused (op := .close wire)
+    intro now
+    simp [Edit.run, wire, entry, removed.absent_after_sweep later, bind, Except.bind]
+    rfl
+  have rejected : (finish state wire).run attempt =
+      .ok (.error missing) (afterRefusal host.table host.policy attempt) := by
+    unfold finish
+    change ((close state wire).run >>= ExceptT.bindCont _) attempt = _
+    exact EST.bind_ok.mpr ⟨_, _, closed, rfl⟩
+  refine ⟨_, (position_routes registered allocated).1, ?_⟩
+  rw [Hydra.Transport.Grpc.oneRequest_singleton]
+  unfold handleMethod
+  simp only [ite_eq_right (Nat.not_lt.mpr fits), decoded]
+  exact EST.bind_ok.mpr ⟨_, _, rejected, rfl⟩
+
+/-- A later Read cannot copy a page. A response copied before Release
+may still be delivered independently of this refusal. -/
+theorem Removed.read_missing {offset : String}
+    (removed : Removed host token snapshot rows a b next)
+    (later : History host.policy token next events (beforeEdit host.table attempt))
+    (fits : input.size ≤ host.limits.requestBytes)
+    (decoded : (checkFields input #[text, text] *> UploadPosition.decode input) =
+      .ok ⟨token, offset⟩) :
+    Routes.Ran host.server "/hydra.scheduler.v1.SnapshotUpload/Read" #[input] ByteArray.empty
+      ⟨.notFound, "unknown or expired placement upload", none⟩ attempt
+      (afterRefusal host.table host.policy attempt) := by
+  obtain ⟨_, _, registered, allocated⟩ := host.installed
+  let state := State.mk host.policy host.table host.planner
+  let wire : UploadPosition := ⟨token, offset⟩
+  let missing : _root_.Grpc.Status := ⟨.notFound, "unknown or expired placement upload", none⟩
+  have failed : (edit state (.read wire)).run attempt =
+      .ok (.error missing) (afterRefusal host.table host.policy attempt) := by
+    apply refused (op := .read wire)
+    intro now
+    simp [Edit.run, lookup, wire, entry, removed.absent_after_sweep later, bind, Except.bind]
+    rfl
+  have rejected : (read state host.limits wire).run attempt =
+      .ok (.error missing) (afterRefusal host.table host.policy attempt) := by
+    change ((edit state (.read wire)).run >>= ExceptT.bindCont _) attempt = _
+    exact EST.bind_ok.mpr ⟨_, _, failed, rfl⟩
+  refine ⟨_, (position_routes registered allocated).2, ?_⟩
+  rw [Hydra.Transport.Grpc.oneRequest_singleton]
+  unfold handleMethod
+  simp only [ite_eq_right (Nat.not_lt.mpr fits), decoded]
+  exact EST.bind_ok.mpr ⟨_, _, rejected, rfl⟩
+
+/-- Release cannot replay the earlier acknowledgement. Its only table
+effect is the idle sweep, which may remove other handles. -/
+theorem Removed.release_missing
+    (removed : Removed host token snapshot rows a b next)
+    (later : History host.policy token next events (beforeEdit host.table attempt))
+    (fits : input.size ≤ host.limits.requestBytes)
+    (decoded : (checkFields input #[text] *> UploadId.decode input) = .ok ⟨token⟩) :
+    Routes.Ran host.server "/hydra.scheduler.v1.SnapshotUpload/Release" #[input] ByteArray.empty
+      ⟨.notFound, "unknown or expired placement upload", none⟩ attempt
+      (afterRefusal host.table host.policy attempt) := by
+  obtain ⟨_, _, registered, allocated⟩ := host.installed
+  let state := State.mk host.policy host.table host.planner
+  let missing : _root_.Grpc.Status := ⟨.notFound, "unknown or expired placement upload", none⟩
+  have rejected : (release state ⟨token⟩).run attempt =
+      .ok (.error missing) (afterRefusal host.table host.policy attempt) := by
+    apply refused (op := .release token)
+    intro now
+    simp [Edit.run, entry, removed.absent_after_sweep later, bind, Except.bind]
+    rfl
+  generalize host.server = server at registered ⊢
+  unfold register at registered
+  dsimp only at registered
+  split at registered
+  · obtain ⟨_, _, created, rest⟩ := EST.bind_ok.mp registered
+    rw [allocated] at created
+    cases created
+    cases rest
+    refine ⟨oneRequest (handleMethod host.limits #[text] UploadId.decode
+      (fun request _ => release state request) UploadAck.encode), rfl, ?_⟩
+    rw [Hydra.Transport.Grpc.oneRequest_singleton]
+    unfold handleMethod
+    simp only [ite_eq_right (Nat.not_lt.mpr fits), decoded]
+    exact EST.bind_ok.mpr ⟨_, _, rejected, rfl⟩
+  · obtain ⟨_, _, thrown, _⟩ := EST.bind_ok.mp registered
+    cases thrown
+
 end Server
 
 namespace Client
