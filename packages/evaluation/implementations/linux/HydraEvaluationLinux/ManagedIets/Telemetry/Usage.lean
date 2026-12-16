@@ -5,6 +5,7 @@ public import HydraMetering.UsageEndpoints
 import all HydraEvaluationLinux.ManagedIets.Telemetry
 import all HydraMetering.UsageEndpoints
 import all HydraMetering.UsageCommit
+import all HydraMetering.PhaseAccounting
 import HydraFoundation.EST
 import all Init.System.IO
 import all Init.System.ST
@@ -189,6 +190,201 @@ public theorem Segment.cpuWithin_launch {Launch : Type} {provider : PhaseTelemet
   obtain ⟨total, start, a, z, lo, hi, _, lo', hi'⟩ := (cpuWithin_iff verified chain).mp accepted
   exact ⟨launch, first, tail, last, start, started, owns, unique, measured, rfl, mem, chain, total,
     ((chain.cpu_exact n).mp total).2.1, left, right, a, z, by omega, by omega⟩
+
+/-- Two independent observations bracketing one retained reading.
+Time uses the sampler's monotonic clock. CPU uses cumulative usage_usec.
+The provider must authenticate the samples and their order at the meter. -/
+public structure CpuBand where
+  /-- Monotonic microseconds before the retained reading. -/
+  beforeUsec : Nat
+  /-- Monotonic microseconds after the retained reading. -/
+  afterUsec : Nat
+  /-- Earlier cumulative CPU in microseconds. -/
+  low : Nat
+  /-- Later cumulative CPU in microseconds. -/
+  high : Nat
+
+/-- An independently retained series for the exact command-side pin.
+That pin names the start marker, profile, worker, unit and meter epoch. -/
+public structure CpuTrace where
+  /-- Original canonical text of the meter binding. -/
+  pin : String
+  /-- One band per retained reading, in acquisition order. -/
+  bands : List CpuBand
+
+/-- A missing counter supplies no upper or lower bound. -/
+public def CpuBand.Contains (b : CpuBand) (r : PhaseSampler.Reading) : Prop :=
+  b.beforeUsec ≤ r.clockUsec ∧ r.clockUsec ≤ b.afterUsec ∧
+    r.cpuUsec.isSome ∧ b.low ≤ r.cpuUsec.getD 0 ∧ r.cpuUsec.getD 0 ≤ b.high
+
+/-- The inner bounds must also be in chronological and counter order. -/
+public def CpuBand.Before (a b : CpuBand) : Prop :=
+  a.afterUsec ≤ b.beforeUsec ∧ a.high ≤ b.low
+
+/-- The possible CPU charge and duration between two adjacent observations. -/
+public def CpuBand.Bounds (pair : CpuBand × CpuBand) (p : PhaseProfile.Point) : Prop :=
+  pair.2.beforeUsec - pair.1.afterUsec ≤ p.runningUsec ∧
+  p.runningUsec ≤ pair.2.afterUsec - pair.1.beforeUsec ∧
+  ∃ used, p.cpuUsec = some used ∧ pair.2.low - pair.1.high ≤ used ∧
+    used ≤ pair.2.high - pair.1.low
+
+/-- Every adjacent pair constrains exactly one retained point. This
+compares all samples even when the same total admits other histories. -/
+public theorem CpuBand.intervals {first tail points last bands}
+    (chain : PhaseAccounting.Chain first tail points last)
+    (aligned : List.Forall₂ Contains bands (first :: tail))
+    (ordered : bands.IsChain Before) :
+    List.Forall₂ Bounds (bands.zip bands.tail) points := by
+  induction chain generalizing bands with
+  | nil =>
+    cases aligned with
+    | cons _ rest => cases rest; exact .nil
+  | @cons first next last tail point points step _ ih =>
+    cases aligned with
+    | @cons a _ bs _ head rest =>
+      cases rest with
+      | @cons b _ cs _ second suffix =>
+        obtain ⟨prior, later⟩ := List.isChain_cons_cons.mp ordered
+        refine .cons ?_ (ih (.cons second suffix) later)
+        obtain ⟨_, _, dur, charge⟩ := PhaseAccounting.checked step
+        unfold Contains at head second
+        unfold Before at prior
+        cases x : first.cpuUsec <;> simp [x] at head
+        cases y : next.cpuUsec <;> simp [y] at second
+        rename_i l r
+        have eq := (charge (r - l)).mpr ⟨l, x, by rw [y]; congr; omega⟩
+        simp only [Bounds]
+        exact ⟨by omega, by omega, _, eq, by omega, by omega⟩
+
+/-- Identify the authorized source bytes and its exact meter contract.
+Path-only attachment is insufficient for this stronger audit. -/
+public def CpuTrace.Bound (trace : CpuTrace) (seg : Segment) (snap : Snapshot)
+    (attachment : Attachment) (meter : SystemdTelemetry.Attachment) (source : ByteArray) : Prop :=
+  let target := seg.target
+  let config := attachment.config
+  attachment.authority.val = target.execution.authority ∧
+  config.stat.isSome ∧ meter.epoch.isSome ∧ config.worker = target.worker ∧
+  config.workKey = target.workKey ∧ meter.unit = commandUnit target.execution.id ∧
+  meter.invocation = target.incarnation ∧ meter.scope = target.scope ∧
+  matchesSource snap.marker source ∧ acceptsBinding trace.pin snap.marker config meter
+
+private instance (trace : CpuTrace) (seg : Segment) (snap : Snapshot)
+    (attachment : Attachment) (meter : SystemdTelemetry.Attachment) (source : ByteArray) :
+    Decidable (trace.Bound seg snap attachment meter source) := by
+  unfold CpuTrace.Bound
+  dsimp only
+  infer_instance
+
+private instance (a b : CpuBand) : Decidable (a.Before b) := by
+  unfold CpuBand.Before
+  infer_instance
+
+private instance (b : CpuBand) (r : PhaseSampler.Reading) : Decidable (b.Contains r) := by
+  unfold CpuBand.Contains
+  infer_instance
+
+/-- Verify a retained snapshot against the entire independently supplied
+series. This optional check returns only the CPU inside the sampled prefix. -/
+public def Segment.auditCpu (seg : Segment) (snap : Snapshot) (attachment : Attachment)
+    (meter : SystemdTelemetry.Attachment) (source : ByteArray) (trace : CpuTrace) : Option Nat := do
+  guard (trace.Bound seg snap attachment meter source)
+  let (r, rs) ← seg.verify snap
+  guard (List.Forall₂ CpuBand.Contains trace.bands rs ∧ trace.bands.IsChain CpuBand.Before)
+  PhaseAccounting.cpuTotal r.profile.points.toList
+
+/-- Read the marker and recording, followed by the original meter pin.
+As with segment replay these are separate reads. A valid nonce is checked
+before any file name derived from it is used. -/
+public def Segment.reopenCpu (seg : Segment) (commands : System.FilePath) (snap : Snapshot)
+    (attachment : Attachment) (meter : SystemdTelemetry.Attachment) (source : ByteArray)
+    (trace : CpuTrace) : IO (Option Nat) := do
+  let some _ ← seg.reopen commands attachment.config.directory snap | return none
+  let pin ← IO.FS.readFile (commands / s!"{seg.target.execution.id}.meter.json")
+  if pin = trace.pin then return seg.auditCpu snap attachment meter source trace
+  return none
+
+variable {trace : CpuTrace} {attachment : Attachment} {meter : SystemdTelemetry.Attachment}
+    {source : ByteArray}
+
+/-- A successful audit preserves the complete chain and the meter
+contract. Its measured CPU is the difference of the original absolute
+counters, and the same bands constrain each duration and increment. -/
+public theorem Segment.audited
+    (accepted : seg.auditCpu snap attachment meter source trace = some n) :
+    trace.Bound seg snap attachment meter source ∧
+    ∃ r first tail last start, seg.verify snap = some (r, first :: tail) ∧
+      PhaseAccounting.Chain first tail r.profile.points.toList last ∧
+      first.clockUsec = seg.firstUsec ∧ last.clockUsec = seg.lastUsec ∧
+      first.cpuUsec = some start ∧ last.cpuUsec = some (start + n) ∧
+      (first :: tail).IsChain PhaseAccounting.Advances ∧
+      List.Forall₂ CpuBand.Contains trace.bands (first :: tail) ∧
+      trace.bands.IsChain CpuBand.Before ∧
+      List.Forall₂ CpuBand.Bounds (trace.bands.zip trace.bands.tail) r.profile.points.toList := by
+  unfold auditCpu at accepted
+  simp only [Option.bind_eq_some_iff, Bind.bind] at accepted
+  obtain ⟨_, bound, ⟨r, rs⟩, checked, _, valid, total⟩ := accepted
+  simp [guard] at bound valid
+  obtain ⟨_, first, tail, last, rfl, _, chain, start, stop⟩ := Segment.verified checked
+  obtain ⟨_, ordered, initial, left, right⟩ := (chain.cpu_exact n).mp total
+  exact ⟨bound, r, first, tail, last, initial, checked, chain, start, stop, left, right,
+    ordered, valid.1, valid.2, CpuBand.intervals chain valid.1 valid.2⟩
+
+/-- The audited result used the three specified file contents, in order.
+The indexed snapshot, neighboring observations and continuity of the
+underlying meter still require independent authentication. -/
+public theorem Segment.reopenedCpu
+    (opened : seg.reopenCpu commands snap attachment meter source trace s = .ok (some n) t) :
+    ∃ u v,
+      IO.FS.readFile (commands / s!"{seg.target.execution.id}.started.json") s =
+        .ok snap.marker u ∧
+      IO.FS.readFile (attachment.config.directory / s!"{seg.target.execution.id}.json") u =
+        .ok snap.recording v ∧
+      IO.FS.readFile (commands / s!"{seg.target.execution.id}.meter.json") v =
+        .ok trace.pin t ∧
+      seg.auditCpu snap attachment meter source trace = some n := by
+  unfold reopenCpu at opened
+  obtain ⟨answer, v, replay, rest⟩ := Hydra.EST.bind_ok.mp opened
+  cases answer <;> try cases rest
+  obtain ⟨u, first, second, _⟩ := Segment.reopened replay
+  obtain ⟨pin, _, read, ok⟩ := Hydra.EST.bind_ok.mp rest
+  split at ok <;> try cases ok
+  obtain ⟨accepted, rfl⟩ := EST.Out.ok.inj ok
+  subst pin
+  exact ⟨u, v, first, second, read, accepted⟩
+
+/-- Both bounds refer to observations by the indicated provider. Use the
+original full reading so CPU and clock cannot come from different samples. -/
+public def CpuTrace.Observed (trace : CpuTrace) (incarnation : String)
+    (measured : PhaseSampler.Reading → Prop) : Prop :=
+  ∀ b ∈ trace.bands, ∀ pair ∈ [(b.beforeUsec, b.low), (b.afterUsec, b.high)],
+    ∃ r, measured r ∧ r.incarnation = incarnation ∧
+      r.clockUsec = pair.1 ∧ r.cpuUsec = some pair.2
+
+/-- Authenticate both observers independently. They need not initially
+identify the same physical launch. The provider must preserve ownership
+throughout the epoch, including across gaps between observations. -/
+public theorem Segment.audited_launch {Launch : Type} {provider : PhaseTelemetry.Provider Launch}
+    (accepted : seg.auditCpu snap attachment meter source trace = some n)
+    (verified : seg.verify snap = some (record, rows))
+    (recorded : provider.evidence seg.target rows)
+    (brackets : trace.Observed seg.target.incarnation fun r =>
+      ∃ y, provider.measured y r ∧ provider.owns y seg.target.worker seg.target.scope r.incarnation) :
+    ∃ x, provider.started x seg.target.execution seg.target.startedUsec ∧
+      provider.owns x seg.target.worker seg.target.scope seg.target.incarnation ∧
+      (∀ r ∈ rows, provider.measured x r) ∧
+      trace.Observed seg.target.incarnation (provider.measured x) ∧
+      List.Forall₂ CpuBand.Bounds (trace.bands.zip trace.bands.tail) record.profile.points.toList := by
+  obtain ⟨⟨_, _, check⟩, _⟩ := Segment.verified verified
+  obtain ⟨_, _, _, valid⟩ := checked_binding check
+  obtain ⟨x, started, owns, measured, unique⟩ := PhaseTelemetry.Provider.attached valid recorded
+  obtain ⟨_, _, _, _, _, _, same, _, _, _, _, _, _, _, _, bounded⟩ := Segment.audited accepted
+  rw [verified] at same
+  cases same
+  refine ⟨x, started, owns, measured, ?_, bounded⟩
+  intro b mem pair member
+  obtain ⟨r, ⟨y, observed, owner⟩, incarnation, values⟩ := brackets b mem pair member
+  rw [incarnation] at owner
+  exact ⟨r, unique y owner ▸ observed, incarnation, values⟩
 
 variable {Key Owner : Type}
 

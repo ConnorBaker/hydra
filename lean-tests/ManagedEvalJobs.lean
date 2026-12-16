@@ -312,6 +312,76 @@ echo "InvocationID=$id"
 echo "ControlGroup=/${!#}"
 "#
 
+-- The manager and cpu.stat contents are simulated. Two pinned readers
+-- use distinct handles to the same directory on the same monotonic clock.
+open Hydra.Usage ManagedIets.Telemetry in
+private def checkSeries (root : System.FilePath) (attachment : ManagedIets.Telemetry.Attachment)
+    (target : PhaseTelemetry.Target) (meter replacement legacy : SystemdTelemetry.Attachment)
+    (wire pin : String) (source other : ByteArray) : IO Unit := do
+  let cfg := attachment.config
+  let some side ← SystemdTelemetry.attachPinned cfg.systemctl root meter.unit target.incarnation cfg.stat
+    | throw (IO.userError "missing independent reader")
+  expect (acceptsBinding pin wire cfg side) "independent meter changed"
+  let samples ← IO.mkRef (#[] : Array PhaseSampler.Reading)
+  let bands ← IO.mkRef (#[] : Array CpuBand)
+  let read := do
+    let some cpu := [71, 73, 76][(← samples.get).size]? | return none
+    IO.FS.writeFile (root / meter.cgroup / "cpu.stat") s!"usage_usec {cpu}\n"
+    let some before ← side.read | return none
+    let some sample ← meter.read | return none
+    let some after ← side.read | return none
+    let (some low, some high) := (before.cpuUsec, after.cpuUsec) | return none
+    bands.modify (·.push ⟨before.clockUsec, after.clockUsec, low, high⟩)
+    samples.modify (·.push sample)
+    return some sample
+  let reader := PhaseTelemetry.source target.execution meter.invocation cfg.worker cfg.workKey
+    meter.scope .elapsed read
+  let some r ← PhaseRecording.collectFrom reader .postSpawn target.startedUsec 2 (pure ())
+    | throw (IO.userError "missing measured series")
+  let #[first, mid, last] ← samples.get | throw (IO.userError "incomplete sample series")
+  let #[a, b, c] ← bands.get | throw (IO.userError "incomplete bracket series")
+  let trace : CpuTrace := ⟨pin, [a, b, c]⟩
+  let seg : Segment := ⟨target, first.clockUsec, last.clockUsec, 7⟩
+  let encode := fun (x : PhaseSampler.Reading) => Json.mkObj [
+    ("incarnation", toJson x.incarnation), ("clockUsec", toJson x.clockUsec),
+    ("cpuUsec", toJson x.cpuUsec), ("memoryBytes", toJson x.memoryBytes),
+    ("runnableMilli", toJson x.runnableMilli)]
+  let snapshot := fun (middle : PhaseSampler.Reading) (p : PhaseProfile.RetainedProfile) =>
+    let json := (toJson { r with profile := p }).setObjVal! "unit" (toJson meter.unit)
+    (⟨wire, (json.setObjVal! "readings" (toJson (#[first, middle, last].map encode))).compress⟩ : Snapshot)
+  let snap := snapshot mid r.profile
+  IO.FS.createDir cfg.directory
+  IO.FS.writeFile (cfg.directory / s!"{target.execution.id}.json") snap.recording
+  let audit := seg.auditCpu snap attachment meter source
+  expect (audit trace == some 5 && (← seg.reopenCpu root snap attachment meter source trace) == some 5)
+    "lost the two measured CPU increments"
+  for changed in [[a, c], [a, b, b, c], [a, c, b], [a, { b with high := 77 }, c],
+      [a, { b with beforeUsec := mid.clockUsec + 1 }, c]] do
+    expect (audit ⟨pin, changed⟩ == none) "accepted missing, crossed or unordered brackets"
+  for wrong in [legacy, replacement] do
+    expect (seg.auditCpu snap attachment wrong source trace == none) "reused the pin at another epoch"
+  let altered := { attachment with config.profile := "different" }
+  let crossed := ((← IO.ofExcept (Json.parse pin)).setObjVal! "profile" (toJson altered.config.profile)).compress
+  expect (acceptsBinding crossed wire altered.config meter && audit ⟨crossed, trace.bands⟩ == none &&
+    seg.auditCpu snap { attachment with config.stat := none } meter source trace == none &&
+    seg.auditCpu snap altered meter source trace == none &&
+    seg.auditCpu snap attachment meter other trace == none &&
+    audit { trace with pin := pin ++ "\n" } == none) "accepted a crossed source, profile or binding"
+  for value in [some 75, none] do
+    let changed := { mid with cpuUsec := value }
+    let some p := PhaseSampler.interval first changed | throw (IO.userError "first interval")
+    let some q := PhaseSampler.interval changed last | throw (IO.userError "last interval")
+    let moved := snapshot changed { r.profile with points := #[p, q] }
+    expect ((seg.verify moved).isSome &&
+      seg.cpuWithin moved ⟨71, 71, 76, 76⟩ == value.map (fun _ => 5) &&
+      seg.auditCpu moved attachment meter source trace == none)
+      "overlooked a moved or missing interior counter"
+  let path := root / s!"{target.execution.id}.meter.json"
+  IO.FS.writeFile path crossed
+  expect ((← seg.reopen root cfg.directory snap).isSome &&
+    (← seg.reopenCpu root snap attachment meter source trace).isNone) "ignored a rewritten meter file"
+  IO.FS.writeFile path pin
+
 private def checkMarker (root stat : System.FilePath) (worker sqlite manager job ctl : String) : IO Unit := do
   let cfg : ManagedIets.Configuration := ⟨root, manager, worker⟩
   cfg.validate
@@ -508,6 +578,8 @@ private def checkMarker (root stat : System.FilePath) (worker sqlite manager job
   let again ← IO.ofExcept (Json.parse (← IO.FS.readFile (resumed / entry.fileName)))
   expect ((verify again).isSome && (← IO.FS.readFile pin) == saved)
     "the original binding failed to resume into a fresh recording directory"
+  checkSeries root (attachment (root / "series") id) target original current legacy
+    wire saved source (attributed 8)
   let other ← JournalAuthority.fresh
   for (label, authority, key) in [("wrong-owner", other, attempt), ("wrong-run", id, ⟨73, 9⟩),
       ("wrong-number", id, ⟨72, 10⟩), ("replaced", id, attempt)] do
