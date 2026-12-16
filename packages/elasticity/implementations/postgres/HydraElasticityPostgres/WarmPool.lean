@@ -26,13 +26,13 @@ open Hydra.Completion.ResourceReservedPostgres
 open Hydra.Sql.Postgres (Transaction)
 
 /-- The ledger UUID, worker protocol history and deployment scope are immutable.
-The roster is fixed at installation. Only ordinary reservations are supported. -/
+The roster and reservation mode are fixed at installation. -/
 public structure Config where
   /-- Original PostgreSQL pool UUID in 32 lowercase hexadecimal digits. -/
   history : String
   /-- Independently provisioned worker history in 64 lowercase hexadecimal digits. -/
   wireHistory : String
-  /-- Name of the ordinary reservation pool. -/
+  /-- Name of the reservation pool. -/
   pool : String
   /-- Resource limits compared in canonical name order. -/
   limits : Array Hydra.Completion.ResourceReservation.Limit
@@ -41,35 +41,43 @@ public structure Config where
   /-- Nonempty set of distinct workers provisioned together. -/
   claimants : Array UInt64
 
-private structure Binding where
-  lock : String
+private structure Fleet where
   roster : String
   wireHistory : String
   scope : String
 
--- As in grant and release, take the pool lock before the statement
--- reading grants. A statement that waited for the lock can have an old snapshot.
-private def bind (c : Config) : IO Binding := do
-  unless c.history.length == 32 && (Sql.decodeBlob c.history).isSome &&
-      Agent.ReservationScope.valid c.wireHistory && Agent.ReservationScope.valid c.scope &&
+private structure Binding extends Fleet where
+  lock : String
+
+private def fleet (c : Config) : IO Fleet := do
+  unless Agent.ReservationScope.valid c.wireHistory && Agent.ReservationScope.valid c.scope &&
       !c.claimants.isEmpty &&
       c.claimants.toList.eraseDups.length == c.claimants.size do
     throw (IO.userError "invalid PostgreSQL warm pool identity, scope or roster")
-  let w : HeldPage.Window :=
-    ⟨c.history, c.pool, c.limits.qsort (fun a b => a.name < b.name), 0, 0, .ordinary⟩
   let roster := String.intercalate "," ((c.claimants.qsort (· < ·)).toList.map toString)
   return {
     roster := s!"ARRAY[{roster}]::numeric[]"
     wireHistory := s!"decode('{c.wireHistory}', 'hex')"
     scope := s!"decode('{c.scope}', 'hex')"
+  }
+
+-- As in grant and release, take the pool lock before the statement
+-- reading grants. A statement that waited for the lock can have an old snapshot.
+private def bind (c : Config) (mode : Mode := .ordinary) : IO Binding := do
+  unless c.history.length == 32 && (Sql.decodeBlob c.history).isSome do
+    throw (IO.userError "invalid PostgreSQL warm pool history")
+  let w : HeldPage.Window :=
+    ⟨c.history, c.pool, c.limits.qsort (fun a b => a.name < b.name), 0, 0, mode⟩
+  return {
+    toFleet := ← fleet c
     lock := s!"
       DO $lock$ BEGIN
         PERFORM 1 FROM hydra_resource_reserved.pool
           WHERE singleton AND uuid_send(lineage) = decode('{c.history}', 'hex')
             AND binding = decode('{Sql.encodeBlob w.binding}', 'hex')
-            AND to_regclass('hydra_resource_reserved.launches') IS NULL
+            AND (to_regclass('hydra_resource_reserved.launches') IS NOT NULL) = {if mode == .ordinary then "false" else "true"}
           FOR UPDATE;
-        IF NOT FOUND THEN RAISE EXCEPTION 'missing or changed ordinary named pool'; END IF;
+        IF NOT FOUND THEN RAISE EXCEPTION 'missing or changed named pool'; END IF;
       END $lock$;"
   }
 
@@ -83,11 +91,7 @@ private def assignments := "
 private def held (claimant : String) :=
   s!"EXISTS (SELECT 1 {assignments} AND s.held AND g.claimant = {claimant})"
 
-/-- Install closed gates once, separately from runtime access. Never adopt
-an active claimant or rebuild missing rows on a scaler restart. -/
-public def provision (tx : Transaction) (c : Config) : IO Unit := do
-  let b ← bind c
-  let answer ← tx s!"{b.lock}
+private def install (b : Fleet) := s!"
     CREATE TABLE hydra_resource_reserved.warm_fleet (
       singleton boolean PRIMARY KEY CHECK (singleton),
       lineage uuid NOT NULL, binding bytea NOT NULL,
@@ -104,6 +108,13 @@ public def provision (tx : Transaction) (c : Config) : IO Unit := do
       SELECT singleton, lineage, binding, {b.wireHistory}, {b.scope}, {b.roster}, 0
       FROM hydra_resource_reserved.pool;
     INSERT INTO hydra_resource_reserved.warm_workers (claimant) SELECT unnest({b.roster});
+"
+
+/-- Install closed gates once, separately from runtime access. Never adopt
+an active claimant or rebuild missing rows on a scaler restart. -/
+public def provision (tx : Transaction) (c : Config) : IO Unit := do
+  let b ← bind c
+  let answer ← tx s!"{b.lock}{install b.toFleet}
     SELECT 'installed'" false
   unless answer == "installed" do throw (IO.userError "unconfirmed warm pool installation")
 
@@ -153,10 +164,7 @@ private def decode (value : String) : IO Demand := do
   let admitted ← decodeInstance uid
   return ⟨charge == "true", admitted, generation⟩
 
-/-- Acquire the next epoch without resetting any admitted instance.
-An enrollment delayed past another successful acquisition fails. -/
-public def openLedger (tx : Transaction) (c : Config) : IO Ledger := do
-  let b ← bind c
+private def enroll (tx : Transaction) (c : Config) (b : Binding) : IO Ledger := do
   let read := "SELECT epoch FROM hydra_resource_reserved.warm_fleet"
   let some prior := (← tx (guardFleet b none ++ read) false).toNat?
     | throw (IO.userError "missing warm scaler epoch")
@@ -190,5 +198,11 @@ public def openLedger (tx : Transaction) (c : Config) : IO Ledger := do
         WHERE claimant = {who} RETURNING 1"
       unless result == "1" do throw (IO.userError "unconfirmed warm gate activation")
   }
+
+/-- Acquire the next epoch without resetting any admitted instance.
+An enrollment delayed past another successful acquisition fails. -/
+public def openLedger (tx : Transaction) (c : Config) : IO Ledger := do
+  let b ← bind c
+  enroll tx c b
 
 end Hydra.Controller.WarmPool.Postgres
