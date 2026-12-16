@@ -319,8 +319,8 @@ private def exercise (backend : String) (tool locator executable interpreter fix
   finally
     stop faulted
 
-private def volumeRows (count : Nat) : Array (ByteArray × Run ByteArray ByteArray) :=
-  let payload := ByteArray.mk (Array.replicate (60 * 1024) 171)
+private def volumeRows (count : Nat) (kib : Nat := 60) : Array (ByteArray × Run ByteArray ByteArray) :=
+  let payload := ByteArray.mk (Array.replicate (kib * 1024) 171)
   (List.range count).toArray.map fun index =>
     ⟨(toString index).toUTF8, ⟨submission, payload, ⟨(index + 1).toUInt64, 0⟩⟩⟩
 
@@ -332,6 +332,8 @@ private def observedRows (key : ByteArray) : Array (ByteArray × Run ByteArray B
   if key == "repeat-trigger".toUTF8 then #[a, b, row ByteArray.empty 3]
   else if key == "repeat-invocation".toUTF8 then #[a, b, row cutTrigger 1 1]
   else if key == "unordered".toUTF8 then #[b, a]
+  -- Pre-existing provider rows can exceed the RPC Register input limit.
+  else if key == "large-page".toUTF8 then volumeRows 256 70
   else volumeRows (if key == otherScope then 300 else 256)
 
 private def serveVolume (port : UInt16) (multiframe := false) : IO Unit := do
@@ -341,13 +343,21 @@ private def serveVolume (port : UInt16) (multiframe := false) : IO Unit := do
     latest := fun _ => pure none
     inventory := fun scope => pure (observedRows scope)
     page := fun scope after count => do
+      if scope == "outage".toUTF8 then throw (IO.userError "registry offline")
       let start := after.toNat
       return (observedRows scope).extract start
         (start + count) }
-  let server := if multiframe then
+  let normal := JobsetRunRegistry.Grpc.register Grpc.Server.empty authority.toUTF8 database
+  let server ← if multiframe then do
       let payload := Proto.Wire.encodeUInt32 (envelope scope) 3 1
-      Grpc.Server.empty.registerServerStream service "Latest" (fun _ => pure (#[payload, payload], .ok))
-    else JobsetRunRegistry.Grpc.register Grpc.Server.empty authority.toUTF8 database
+      let peer := Grpc.Server.empty.registerServerStream service "Latest" (fun _ => pure (#[payload, payload], .ok))
+      -- Break request pairing deliberately. Return a real empty reply
+      -- for cursor 256 even when this client requests cursor zero.
+      let some ⟨_, _, .clientStream page⟩ := normal.methods.find? (fun m => m.service == service && m.method == "Page")
+        | throw (IO.userError "missing registry Page listener")
+      let tail := Proto.Wire.encodeUInt32 (Proto.Wire.encodeUInt32 (envelope scope) 6 256) 7 1
+      pure (Hydra.Transport.Grpc.registerUnary peer service "Page" (fun _ => page #[tail]))
+    else pure normal
   -- Require identity encoding for Inventory. Otherwise the repeated bytes
   -- compress to a few reads and never exercise the 200-receive cutoff.
   let inventory := Grpc.Metadata.path service "Inventory"
@@ -413,6 +423,20 @@ private def volumeProbe (interpreter fixture : System.FilePath) : IO Unit := do
     require (inventory.size == 256 && inventory.back?.any (fun entry => entry.2.attempt.invocation == 256) &&
         inventory.foldl (fun n entry => n + entry.2.binding.size) 0 == 15 * 1024 * 1024)
       "a snapshot requiring more than 200 receives lost entries"
+    let buffered := openAt normal inventoryTimeoutMs
+    let large := "large-page".toUTF8
+    let .error tooLarge ← (buffered.page large 0 256).toBaseIO
+      | throw (IO.userError "oversized Page supplied an observation")
+    require (tooLarge.toString.contains "observation unconfirmed: 8" &&
+      tooLarge.toString.contains "reply exceeds its size limit") "wrong oversized Page refusal"
+    let .error unavailable ← (client.page "outage".toUTF8 0 1).toBaseIO
+      | throw (IO.userError "unavailable Page supplied an observation")
+    require (unavailable.toString.contains "observation unconfirmed: 14") "wrong Page outage status"
+    let retry ← buffered.page large 0 2
+    require (retry.map (·.2.attempt.invocation) == #[1, 2] &&
+      (← buffered.page large 256 1).isEmpty) "lost rows or invented a tail after refusal"
+    require ((← client.page scope 0 1).map (·.2.attempt.invocation) == #[1] &&
+      (← client.page scope 256 1).isEmpty) "wrong cursor controls"
     let .error oversized ← (client.inventory otherScope).toBaseIO
       | throw (IO.userError "oversized inventory supplied an observation")
     require (oversized.toString.contains "reply exceeds its size limit")
@@ -431,6 +455,10 @@ private def volumeProbe (interpreter fixture : System.FilePath) : IO Unit := do
     waitFor "opening the multiframe peer" do
       let .error cause ← (client.latest scope).toBaseIO | return false
       return cause.toString.contains "requires one unary reply"
+    require ((← client.page scope 0 1).isEmpty) "unpaired empty reply was distinguishable by cursor"
+    let .error crossed ← (client.page otherScope 0 1).toBaseIO
+      | throw (IO.userError "accepted an empty reply for a different scope")
+    require (crossed.toString.contains "different authority or scope") "wrong crossed scope refusal"
   finally
     stop peer
   IO.println "Native registry reads a 15 MiB inventory and rejects oversized or multiframe observations"
