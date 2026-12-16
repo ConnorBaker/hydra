@@ -269,33 +269,51 @@ private def passage (sql dir : System.FilePath) (inner outer : String) (stuck : 
 -- are deliberate. The consumer rereads dispatch after completion, but a
 -- positive retirement answer alone cannot establish the physical release.
 private inductive Response where
-  | falseCommit | active | absent | falseSettlement | release
+  | lostStart | lostComplete | falseCommit | active | absent | falseSettlement | release
   deriving BEq, Repr
 
-private def retirement (sql dir : System.FilePath) (outer : String) : IO Unit := do
-  let db := dir / "retirement"
+private def retirement (sql dir : System.FilePath) (outer : String) (interrupted : Bool) : IO Unit := do
+  let db := dir / (if interrupted then "interrupted" else "retirement")
   let cfg := dir / "retirement.json"
   let call : Call := ⟨⟨1, 1⟩, 8, ⟨4, none, outer⟩⟩
-  let (store, journal, id) ← prepare sql db call
-  let some grant ← WorkerDispatch.current store.authority call.key | throw (IO.userError "missing dispatch")
-  let .acquired ← journal.claim call.key grant.handle.dispatch | throw (IO.userError "missing claim")
+  let (_, _, id) ← prepare sql db call
+  let handle : Control.DispatchHandle := ⟨call.key, ⟨8, 4, 0, outer⟩⟩
   IO.FS.writeFile cfg (Json.mkObj [("sqlite", toJson sql.toString), ("ledger", toJson db.toString),
     ("pool", toJson "fixture"), ("resourceLimits", toJson limits),
     ("realizationWorkers", toJson #[Json.mkObj [("claimant", toJson "4"),
       ("host", toJson "127.0.0.1"), ("port", toJson 1)]])]).compress
   let evidence : Control.Evidence := ⟨"/nix/store/demo.drv", "out", "/nix/store/demo"⟩
   let check := fun (mode : Response) (expected : Array Control.Command) => do
+    let store ← ResourceReservedSQLite.openStore sql db "fixture" limits
+    let journal ← Recovery.openNamedSQLite sql db store.authority.lineage (some id.scope)
+    let some (.recorded (.granted 0)) ← store.authority.lookupGrantReceipt call.key call.operation call.request
+      | throw (IO.userError "lost historical grant")
+    if mode != .lostStart then
+      let .grant (.recorded (.granted 0)) ← store.authority.grant call.key call.operation call.request
+        | throw (IO.userError "changed grant on replay")
+    expect (origin store.authority.lineage == some (id.domain, id.history) &&
+      (← store.capacity).map (·.held) == #[1]) "grant replay changed reservation"
+    if mode == .falseCommit then
+      let .acquired ← journal.claim call.key handle.dispatch | throw (IO.userError "missing claim")
     let seen ← Std.Mutex.new (#[] : Array Control.Command)
     let worker : WorkerDispatch.ScopedTransport := ⟨fun scope h cmd => do
-      unless scope == id.scope && h == grant.handle do return .error .scopeRejected
+      unless scope == id.scope && h == handle do return .error .scopeRejected
       seen.atomically (modify (·.push cmd))
       match cmd with
       | .bind => return .ok (.binding .bound)
-      | .observe => return .ok (.observation (some ⟨.active, some (.ok evidence)⟩))
+      | .observe =>
+        match ← (journal.read h.key h.dispatch).toBaseIO with
+        | .ok .unrecorded => return .ok (.observation (some ⟨.pending, none⟩))
+        | .ok .claimed => return .ok (.observation (some ⟨.active, some (.ok evidence)⟩))
+        | _ => return .error .scopeRejected
+      | .start =>
+        let .ok .acquired ← (journal.claim h.key h.dispatch).toBaseIO | return .error .scopeRejected
+        return .error (.unobserved (IO.userError "lost Start reply"))
       | .complete _ =>
         unless mode == .falseCommit do
           let .ok .committed ← (store.authority.resolve h.key 4 0 .succeeded).toBaseIO
             | return .error .scopeRejected
+        if mode == .lostComplete then return .error (.unobserved (IO.userError "lost Complete reply"))
         return .ok (.completion (.decided .committed))
       | .revoke => return .ok (.phase (some .active))
       | .confirmQuiescence => return .ok (.phase (match mode with
@@ -305,20 +323,39 @@ private def retirement (sql dir : System.FilePath) (outer : String) : IO Unit :=
         let .ok .claimed ← (journal.retire h.key h.dispatch).toBaseIO | return .error .scopeRejected
         let .ok true ← (store.authority.release h.key h.dispatch.assignment).toBaseIO
           | return .error .scopeRejected
-        return .ok (.settlement (.settled true))
-      | _ => return .error .scopeRejected⟩
+        return .ok (.settlement (.settled true))⟩
     let outcome ← (runFile cfg 0 100 true (fun _ => worker)).toBaseIO
-    expect (outcome.isOk == (mode != .absent && mode != .falseCommit) &&
+    let pending := mode == .falseCommit || mode == .lostStart
+    expect (outcome.isOk == (!pending && mode != .absent && mode != .lostComplete) &&
       (← seen.atomically get) == expected &&
-      (← store.authority.dispatch call.key).isSome == (mode == .falseCommit) &&
-      (← store.authority.read call.key) == (if mode == .falseCommit then .pending else .terminal .succeeded) &&
-      (← journal.read call.key grant.handle.dispatch) == (if mode == .release then .retiredClaimed else .claimed) &&
+      (← store.authority.dispatch call.key) == (if pending then some handle.dispatch else none) &&
+      (← store.authority.read call.key) == (if pending then .pending else .terminal .succeeded) &&
+      (← journal.read call.key handle.dispatch) == (if mode == .release then .retiredClaimed else .claimed) &&
       (← store.authority.held) == (if mode == .release then #[] else #[(call.key, 0)]))
       s!"unexpected retirement observation for {repr mode}"
+    if mode == .lostStart then
+      let .alreadyClaimed ← journal.claim handle.key handle.dispatch
+        | throw (IO.userError "second Start claim did not observe the original claim")
+    if mode == .lostComplete then
+      let .alreadyCommitted ← store.authority.resolve handle.key 4 0 .succeeded
+        | throw (IO.userError "repeated resolution did not recover success")
   let complete : Array Control.Command := #[.bind, .observe, .complete evidence]
   let retire : Array Control.Command := #[.bind, .revoke, .confirmQuiescence]
-  check .falseCommit complete
-  check .active (complete ++ retire)
+  if interrupted then
+    -- A slot bit alone cannot justify dispatch after charge corruption.
+    discard <| SQLiteHistory.query sql db "UPDATE hydra_resource_reserved_charges SET units = 2;"
+    let seen ← Std.Mutex.new false
+    refuse (runFile cfg 0 100 true fun _ => ⟨fun _ _ _ => do
+      seen.atomically (set true)
+      return .error .scopeRejected⟩)
+    expect (!(← seen.atomically get)) "a mismatched charge reached Bind"
+    discard <| SQLiteHistory.query sql db "UPDATE hydra_resource_reserved_charges SET units = 1;"
+    check .lostStart #[.bind, .observe, .start]
+    check .lostComplete complete
+    check .active retire
+  else
+    check .falseCommit complete
+    check .active (complete ++ retire)
   check .absent retire
   check .falseSettlement (retire.push .settle)
   check .release (retire.push .settle)
@@ -333,7 +370,8 @@ def main (args : List String) : IO Unit := do
   let inner ← IO.ofExcept (LaunchDescriptor.encode
     ⟨"test", "/nix/store/demo.drv", "out", some "/nix/store/demo", some "/nix/store", some "local", some "local"⟩)
   let outer ← IO.ofExcept (ResourceReservation.Binding.encode ⟨inner, #[⟨"cpu", 1⟩]⟩)
-  retirement sql dir outer
+  retirement sql dir outer false
+  retirement sql dir outer true
   scopedCancellation sql dir inner outer
   passage sql (dir / "moving") inner outer false
   passage sql (dir / "stuck") inner outer true

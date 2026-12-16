@@ -1,3 +1,4 @@
+import HydraQueueLaws.NamedRealizationConsumer.Dispatch
 import HydraCompletionPostgres.Store
 import HydraCompletionPostgres.Promotion
 import HydraExecutionLaws.JobPublication.Fencing
@@ -361,8 +362,32 @@ Scheduled or serverless processes can accept requests, reconcile and process res
 
 {bpref "selection-registration-interface"}[Registered intents] survive before first grant. Each {bpref "bounded-dispatch-reconciliation"}[Lean sweep] reads one granted inventory, rechecks each dispatch and limits its own concurrency. Two sweeps can start the same assignment despite one {bpref "unit-reserved-completion-store"}[hold per grant]. Ensure one launch or adoption per hold or charge each distinct start. Policy integration and eventual service across controller loss remain open.
 
-:::theorem "recoverable-dispatch-refinement" (parent := "deployment-refinement") (uses := "recoverable-dispatch, replay-unacknowledged-delivery, authority-and-capacity, named-held-retirement") (tags := "open-obligation")
+:::theorem "named-grant-before-send" (parent := "deployment-refinement") (uses := "atomic-reservation-and-grant, sqlite-held-first-page, current-dispatch-recovery") (lean := "Hydra.Controller.NamedRealizationConsumer.Dispatch.handle, Hydra.Controller.NamedRealizationConsumer.Dispatch.placement, Hydra.Controller.NamedRealizationConsumer.Dispatch.journal, Hydra.Controller.NamedRealizationConsumer.Dispatch.Issued, Hydra.Controller.NamedRealizationConsumer.Dispatch.reserved, Hydra.Controller.NamedRealizationConsumer.Dispatch.Issued.recover, Hydra.Controller.NamedRealizationConsumer.Dispatch.Issued.first")
+A fresh successful reservation for a named realization adds the key and assignment to the held set. Project the policy claim to its original descriptor. The exact dispatch is already pending at commit, before any send. An immediate retry leaves the joint state unchanged. Through later grant, reserve and resolve operations the original receipt remains recoverable without restoring old authority.
+
+With no saved cursor, take a stable SQLite scan of all in-range grant records whose assignments remain held. If the assignment is still charged and in range, the exact record first appears on page `k / size` for its zero-based position `k`. This includes obsolete holds that require retirement.
+:::
+
+:::theorem "named-dispatch-retry" (parent := "deployment-refinement") (uses := "named-grant-before-send, sqlite-held-service, named-worker-selected-client, named-held-retirement") (lean := "Hydra.Controller.NamedRealizationConsumer.Dispatch.Ready, Hydra.Controller.NamedRealizationConsumer.Dispatch.Ready.task, Hydra.Controller.NamedRealizationConsumer.Dispatch.Ready.Dispatched, Hydra.Controller.NamedRealizationConsumer.Dispatch.Issued.dispatch, Hydra.Controller.NamedRealizationConsumer.Dispatch.Ready.Available, Hydra.Controller.NamedRealizationConsumer.Dispatch.Ready.Accepted, Hydra.Controller.NamedRealizationConsumer.Dispatch.Ready.accepted, Hydra.Controller.NamedRealizationConsumer.Dispatch.Issued.eventually, Hydra.Controller.NamedRealizationConsumer.Dispatch.Issued.hidden")
+Follow a named SQLite task from its receipt lookup through the charged winner, current dispatch, Bind and a pending Observe. Require successful verification through the check before Start. The configured claimant selects the route. Start uses the checked activation and the original key, operation, claimant, assignment and descriptor. A transport error fails the task at the returned state, even if permission was consumed.
+
+For an unstarted assignment, count winning reads on one pinned history with faithful rows. Preserve current dispatch until service. If it stays current, require a complete revisit window with available service whenever the row appears. This includes scheduling the task, the preceding checks, an answered Start reporting a start or adoption, an active observation without output and an unchanged dispatch read. Some such task returns successfully at that read.
+
+Separately, applying the exact resolution at a pending cut fixes its decision even if the reply disappears. Later samples have no pending dispatch. Repeating the same resolution returns `alreadyCommitted`. The terminal read retains the decision and repeating the grant recovers its historical assignment.
+:::
+
+:::proof "named-dispatch-retry"
+The {bpref "sqlite-held-service"}[window bound] supplies the exact row. Reduce the actual task on the selected transport through the last pin check. For the hidden resolution, follow the winning record and terminal authority through every later step.
+
+In `NamedRealizationScope.lean`, reopen after grant without resubmitting. Corrupting one charge stops the sweep before Bind. Restore the charge, lose Start after the SQLite launch claim, then lose Complete after resolution. Retrying the claim and the decision finds both effects. The scripted worker reports an active output after the claim. The next sweep after resolution goes directly to retirement. Neither lost reply frees capacity.
+
+A hidden successful Start may never yield another pending observation. Apply {bpref "worker-start-replay"}[worker replay] and {bpref "named-held-completion"}[active recovery] separately in that case. The script exercises the ledger and controller without launching a build.
+:::
+
+:::theorem "recoverable-dispatch-refinement" (parent := "deployment-refinement") (uses := "recoverable-dispatch, replay-unacknowledged-delivery, authority-and-capacity, named-held-retirement, named-dispatch-retry, named-start-grant-interval") (tags := "open-obligation")
 *Open obligation.* Interpret each successful claim as one authoritative transition incurring a dispatch obligation. Recover it from durable state even before first send. Preserve authorized scope, promised reservation and effect through retries, including success before acknowledgement. Establish eventual dispatch under explicit authority availability, worker readiness and fair retry assumptions.
+
+For the {bpref "named-dispatch-retry"}[named route], show the SQL transaction commits the grant, slot and full charge vector together. Justify the ordered scan and service assumptions across replacement. Pair each command with its authenticated receiver and guard the activation through the effect. A route can change after the last client check. Establish the {bpref "named-start-grant-interval"}[charge interval], one durable permission history and physical adoption or quiescence after reply loss.
 :::
 
 ### Fence stale publication attempts
