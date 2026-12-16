@@ -431,6 +431,17 @@ The six-worker cold check on the earlier revision also passed at `93062f1f`. Its
 dd1408d61ba6d5d513f7de28c3a20832ebfb4178bd5935cc09cd1a03682d075d
 ```
 
+The corresponding six-worker warm check passed at `93062f1f`. Both trees showed all 87,761 pages resident before each launch. In the first pair Iets launched at 30.089–30.260 seconds and `nix-eval-jobs` at 21.119–21.249 seconds. In reverse order `nix-eval-jobs` launched at 19.585–19.700 seconds and Iets at 19.360–19.500 seconds. These intervals round outwards.
+
+```
+/nix/store/xp301vhggs65qw00yp95r8gczv06xw38-vm-test-run-release-cache-earlier-6-warm/evidence.tar.gz
+971cccbaf2f8c2b6fbcc9db07f865081e06d7a001e9f2fa7d675e0eb1d87df91
+```
+
+Across all 16 earlier-revision streams, replay matched 79,331 jobs on segmented name, system, derivation and output map, and 4,408 diagnostics on name, system and severity. The 64 cross-provider pairs differed on every diagnostic text and on warning fields for 24–30 names. The 56 same-provider pairs agreed on every diagnostic text and differed on warning fields for zero to nine names.
+
+In all eight ordered pairs Iets reached the first x86-64 Linux job with a concrete `out` sooner, finished sooner and used less evaluator CPU. The selected build launched earlier twice with Iets and six times with `nix-eval-jobs`. All 16 launches preceded evaluator exit and all signed transfers reproduced the same five-path closure. All CPU and peak memory readings were available. Evaluator peaks ranged from 4,890 to 7,718 MiB for Iets and 4,949 to 7,893 MiB for `nix-eval-jobs`, rounding outwards. Wire traffic remains unmeasured.
+
 ### Physical build start with two capacity settings
 
 A native x86-64 Linux trial at `70dde5a9` ran Iets, `nix-eval-jobs`, `nix-eval-jobs`, Iets under each of two capacity settings. Each run used one evaluator worker, a fresh six-path store with the same Bash closure and selected derivation, an absent output and no substitutes. The unselected sibling forced eight million SHA-256 iterations without a gate. The scheduler copied all 16 reports byte for byte.
