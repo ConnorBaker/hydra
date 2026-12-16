@@ -427,4 +427,16 @@ public def captureAt (nix : System.FilePath) (client : Nix.Client) (scope : Scop
     | throw (IO.userError "Nix publication observation has no registration for the selected address")
   return (root, ← verifyCaptured nix client scope #[root] before)
 
+/-- Learn every selected identity in order from one metadata table. Paths
+shared between names retain all positions. The deployment supplies store
+coherence across the command, the metadata reads and verification. -/
+public def capturePaths (nix : System.FilePath) (client : Nix.Client) (scope : Scope)
+    (paths : Array String) : IO Receipt := do
+  let before ← readCapture nix client scope paths
+  let roots ← paths.mapM fun path => do
+    let some root := resolve before path
+      | throw (IO.userError "missing selected Nix output registration")
+    return root
+  verifyCaptured nix client scope roots before
+
 end Hydra.Store.PublicationEvidence

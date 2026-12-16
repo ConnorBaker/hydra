@@ -1,3 +1,4 @@
+import HydraNixExecution.NixExecutionBoundary.NamedExecution
 import HydraWorkerRecoverySQLite.Recovery
 import HydraWorkerRpc.Grpc
 import HydraCompletionSQLite.Reserved
@@ -72,7 +73,89 @@ private def awaitEvidence (send : Command → IO Reply) (expected : Evidence) : 
     | other => throw (IO.userError s!"unexpected observation: {repr other}")
   throw (IO.userError "the managed execution did not return its checked result")
 
+namespace Joint
+export Hydra.Agent.NixExecutionBoundary.NamedDemand (Work Local encode readReference openSession subject confirm)
+end Joint
+
+private def joint (mode : String) (sqlite state : System.FilePath) (drv : String)
+    (nix nixStore manager helper : System.FilePath) : IO Unit := do
+  let directory := state / "boundary"
+  let database := state / "history.sqlite"
+  let work : Joint.Work := ⟨drv, [("dev", none), ("out", none)]⟩
+  let descriptor ← IO.ofExcept (Joint.encode work)
+  unless (LaunchDescriptor.decode descriptor).toOption.isNone &&
+      [[], ["dev", "dev"], ["out", "dev"], ["out,dev"], ["*"]].all (fun names =>
+        (Joint.encode ⟨drv, names.map (·, none)⟩).toOption.isNone) do
+    throw (IO.userError "joint descriptor crossed versions or accepted malformed selection")
+  let h : DispatchHandle := ⟨key, ⟨0, 0, 0, descriptor⟩⟩
+  let target : Joint.Local := ⟨⟨directory, nix, manager, helper, ()⟩, nixStore⟩
+  let ledger ← ReservedSQLite.openEvidenceStore sqlite database "joint" 1
+  let launches ← Recovery.openEvidenceSQLite sqlite database ledger.lineage
+  if mode == "build" then
+    discard <| ExecutionBoundary.Boundary.openNew directory
+    expect "joint grant" (← grant ledger key descriptor) (.grant (.recorded (.granted 0)))
+  let session ← Joint.openSession target ledger launches
+  if mode == "replay" then
+    let some answer ← session.committed h | throw (IO.userError "missing historical joint receipt")
+    IO.println (Lean.toJson answer).compress
+    return
+  expect "joint bind" (← session.worker.bind h) .bound
+  if mode == "build" then
+    expect "joint start" (← session.worker.start h) .started
+    for _ in [:600] do
+      if let some ⟨_, some result⟩ ← session.worker.observe h then
+        let text ← IO.ofExcept result
+        IO.println text
+        return
+      IO.sleep 50
+    throw (IO.userError "joint build did not return")
+  let some original ← session.retained h | throw (IO.userError "missing independent protected terminal")
+  let other := { h with dispatch := { h.dispatch with operation := 1 } }
+  unless (← session.retained other).isNone &&
+      (Joint.readReference (Joint.subject session.origin session.directory.name other)
+        original.reference).isNone do
+    throw (IO.userError "wrong operation recovered the same occurrence")
+  if mode == "changed" then
+    let .error cause ← (session.complete h).toBaseIO | throw (IO.userError "expected changed root rejection")
+    unless cause.toString.contains "missing references or changed root identities" do throw cause
+    expect "changed NAR leaves decision pending" (← ledger.readStatus key) .pending
+    held ledger key
+    return
+  unless mode == "complete" do throw (IO.userError "unknown joint test mode")
+  let captured ← Store.PublicationEvidence.capture nix target.client
+    ⟨session.directory.name, "test", "/nix/store"⟩ original.roots
+  let [dev, output] := original.rows | throw (IO.userError "wrong named row count")
+  let some base := (System.FilePath.mk drv).fileName | throw (IO.userError "missing drv basename")
+  let doc ← IO.ofExcept (Lean.Json.parse original.derivation)
+  let declarations ← IO.ofExcept do
+    let entry ← (← doc.getObjVal? "derivations").getObjVal? base
+    let sibling ← (← entry.getObjVal? "outputs").getObjVal? "extra"
+    sibling.getObjValAs? String "path"
+  let #[report] ← IO.ofExcept ((Lean.Json.parse original.report).bind Lean.Json.getArr?)
+    | throw (IO.userError "expected one terminal report")
+  let inspect := fun paths =>
+    let changed := Lean.Json.arr #[report.setObjVal! "outputs" (Lean.Json.mkObj paths)]
+    work.interpret target.client original.derivation changed.compress
+  let selected := [("dev", Lean.toJson dev.path), ("out", Lean.toJson output.path)]
+  unless (inspect selected).isOk && (inspect selected.tail).toOption.isNone &&
+      (inspect (("extra", Lean.toJson ("/nix/store/" ++ declarations)) :: selected)).toOption.isNone do
+    throw (IO.userError "terminal report accepted incomplete or extra names")
+  let check := fun rows => (Joint.confirm original.owner { original with rows } target.client captured).isSome
+  unless check original.rows && !check [dev] && !check [dev, output, output] &&
+      !check [{ dev with narHash := "wrong" }, output] &&
+      !check [{ dev with narSize := dev.narSize + 1 }, output] &&
+      !check [{ output with name := dev.name }, { dev with name := output.name }] &&
+      !check [{ dev with name := "extra" }, output] do
+    throw (IO.userError "joint terminal evidence accepted a changed selection")
+  let some committed ← session.complete h | throw (IO.userError "no committed joint receipt")
+  expect "guarded joint bytes" committed.reference.data original.reference.data
+  let some .quiescent ← session.worker.confirmQuiescence h | throw (IO.userError "missing joint quiescence")
+  expect "joint settlement" (← session.worker.settle h) (.settled true)
+  IO.println (Lean.toJson committed).compress
+
 def main (args : List String) : IO Unit := do
+  if let ["--joint", mode, sqlite, state, drv, nix, nixStore, manager, helper] := args then
+    return ← joint mode sqlite state drv nix nixStore manager helper
   let [mode, port, sqlite, db, pool, drv, output, artifactFile, system, nix, nixStore] := args
     | throw (IO.userError "expected MODE PORT SQLITE DB POOL DRV OUTPUT RECEIPT SYSTEM NIX NIX-STORE")
   let some port := port.toNat? | throw (IO.userError "expected a worker TCP port")

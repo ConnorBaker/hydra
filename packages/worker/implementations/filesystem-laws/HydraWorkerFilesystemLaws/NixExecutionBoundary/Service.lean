@@ -146,14 +146,14 @@ public theorem ManagerReply.child {config : ExecutionConfig Ledger} {unit instal
   obtain ⟨child, call, result⟩ := (buildCommand_child returned).2.2
   exact ⟨a, b, child, paired, call, result⟩
 
-private theorem manager_reply {handoff : Handoff Ledger} {installable : String} {mode : BuildMode}
+public theorem manager_reply {config : ExecutionConfig Ledger} {identity : Recovery.ExecutionIdentity} {installable : String} {mode : BuildMode}
     {link : Option System.FilePath} {observed : CommandExit} {s t : Token}
-    (ok : handoff.joinBuild installable mode link s = .ok observed t) :
-    ManagerReply handoff.configuration (buildUnitName handoff.identity) installable mode link
+    (ok : config.joinBuild identity installable mode link s = .ok observed t) :
+    ManagerReply config (buildUnitName identity) installable mode link
       observed s t := by
-  unfold Handoff.joinBuild at ok
+  unfold ExecutionConfig.joinBuild at ok
   obtain ⟨text, u, run, rest⟩ := Hydra.EST.bind_ok.mp ok
-  unfold Handoff.runService at run
+  unfold ExecutionConfig.runService at run
   obtain ⟨output, v, command, success⟩ := Hydra.EST.bind_ok.mp run
   split at success
   · rename_i zero

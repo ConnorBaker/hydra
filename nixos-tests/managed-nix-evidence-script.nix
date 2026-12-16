@@ -15,6 +15,23 @@
   leanPrograms,
 }:
 
+let
+  jointJob = pkgs.writeText "managed-nix-joint-job.nix" ''
+    derivation {
+      name = "managed-joint";
+      system = "${system}";
+      outputs = [ "out" "dev" "extra" ];
+      builder = builtins.storePath "${pkgs.bash}" + "/bin/bash";
+      coreutils = builtins.storePath "${pkgs.coreutils}";
+      allowSubstitutes = false;
+      args = [ "-ec" ${builtins.toJSON ''
+        "$coreutils/bin/head" -c 64 /dev/urandom > "$dev"
+        printf 'selected\n' > "$out"
+        printf 'unselected\n' > "$extra"
+      ''} ];
+    }
+  '';
+in
 ''
   import json
   import shlex
@@ -117,4 +134,49 @@
       replace_worker(replacement)
       control("replay", output)
       assert len(machine.succeed(f"cat {state}/build-invocations").splitlines()) == 1
+
+  def joint(stage, action):
+      root = f"{state}/joint-{stage}"
+      machine.succeed(f"install -d -m 0700 {root}")
+      result = machine.succeed(shlex.join([
+          "${pkgs.lib.getExe leanPrograms.hydra-check-managed-nix-evidence}", "--joint",
+          action, "${sqlite}", root, joint_drv, "${nix}", "${pkgs.nix}/bin/nix-store",
+          "${systemdRun}", "${workerBin}",
+      ]), timeout=timeout)
+      if action != "changed":
+          return json.loads(result)
+
+  with subtest("One admitted output set retains its exact joint result across restart"):
+      joint_drv = machine.succeed("${pkgs.nix}/bin/nix-instantiate --store local ${jointJob}").strip()
+      original = joint("success", "build")
+      assert [row["name"] for row in original["rows"]] == ["dev", "out"]
+      report, = json.loads(original["report"])
+      assert report["drvPath"] == joint_drv
+      assert report["outputs"] == {row["name"]: row["path"] for row in original["rows"]}
+      assert joint("success", "complete") == original
+      assert joint("success", "replay") == original
+
+  with subtest("Identical input-addressed paths cannot substitute a later NAR for the protected result"):
+      before = joint("changed", "build")
+      assert before["rows"] == original["rows"]
+      # Simulate a violation of the assumed continuity across commands.
+      # Only remove this fixture's own indirect roots, then rebuild the same inputs.
+      for stage in ("success", "changed"):
+          links = f"{state}/joint-{stage}/boundary/output-11-0-0/result"
+          machine.succeed(f"unlink {links} && unlink {links}-dev")
+      outputs = machine.succeed(shlex.join([
+          "${pkgs.nix}/bin/nix-store", "--store", "local", "--query", "--outputs", joint_drv,
+      ])).splitlines()
+      machine.succeed(shlex.join(["${nix}", "--store", "local", "store", "delete", "--", *outputs]))
+      rebuilt, = json.loads(machine.succeed(shlex.join([
+          "${nix}", "--store", "local", "build", "--no-link", "--json", "--", joint_drv + "^dev,out",
+      ])))
+      assert rebuilt["outputs"] == report["outputs"]
+      dev = before["rows"][0]
+      after = json.loads(machine.succeed(shlex.join([
+          "${nix}", "--store", "local", "path-info", "--json", "--", dev["path"],
+      ])))[dev["path"]]
+      assert after["narSize"] == dev["narSize"] and after["narHash"] != dev["narHash"]
+      joint("changed", "changed")
+      assert joint("success", "replay") == original
 ''

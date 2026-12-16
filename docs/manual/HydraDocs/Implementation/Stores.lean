@@ -56,6 +56,7 @@ import HydraStoreLaws.RealizationRefinement
 import HydraStoreLaws.RealizationRefinement.Invocation
 import HydraStoreLaws.RealizationRefinement.GeneratedInvocation
 import HydraWorkerLaws.Protocol.NamedAuthority.Staging
+import HydraWorkerFilesystemLaws.NixExecutionBoundary.NamedDemand
 import HydraStore.Retention
 import HydraStore.ArtifactTransfer
 import HydraStoreLaws.ArtifactTransfer
@@ -204,10 +205,24 @@ In `IetsReports.lean`, both floating paths pass the original and swapped selecti
 This optional check requires the trace keys to name the producer and generated derivation directly. Nix can instead report a resolved key after building dependencies. Such keys fail this check. A store can retain matching traces after collection or import them from a different builder. A later trace establishes neither the source of an earlier command nor current availability. Even identical path reports from rebuilt input-addressed outputs can describe different bytes.
 :::
 
-:::theorem "nix-realization-refinement" (parent := "nix-realization-backend") (uses := "nix-generated-trace, nix-generated-build-identity, realization-witness, nix-realization-acceptance, nix-coordinated-demand, nix-exact-publication-selection") (tags := "open-obligation")
+:::theorem "nix-static-terminal" (parent := "nix-realization-backend") (uses := "nix-exact-publication-selection, nix-coordinated-demand") (lean := "Hydra.Agent.NixExecutionBoundary.NamedDemand.Work.request, Hydra.Agent.NixExecutionBoundary.NamedDemand.encode, Hydra.Agent.NixExecutionBoundary.NamedDemand.decode, Hydra.Agent.NixExecutionBoundary.NamedDemand.Work.interpret, Hydra.Agent.NixExecutionBoundary.NamedDemand.Confirmed, Hydra.Agent.NixExecutionBoundary.NamedDemand.confirm, Hydra.Store.PublicationEvidence.capturePaths, Hydra.Agent.NixExecutionBoundary.NamedDemand.openSession, Hydra.Agent.NixExecutionBoundary.NamedDemand.opened, Hydra.Agent.NixExecutionBoundary.NamedDemand.Built, Hydra.Agent.NixExecutionBoundary.NamedDemand.built, Hydra.Agent.NixExecutionBoundary.NamedDemand.Joined, Hydra.Agent.NixExecutionBoundary.NamedDemand.retained_joined, Hydra.Agent.NixExecutionBoundary.NamedDemand.Session.complete, Hydra.Agent.NixExecutionBoundary.NamedDemand.completed")
+The opt-in local worker takes a version-two descriptor for a prepared derivation and a sorted, nonempty set of distinct names with optional path constraints. Both stores are local in the standard namespace. One managed build requests those names together. On successful return its terminal rows come from one zero-status manager report and one joint NAR capture.
+
+The worker uses the same ledger for the guard and the terminal read. Successful completion reads the protected admission and managed claim for the original dispatch and occurrence. It checks an independent capture of the same named paths, NAR hashes and lengths, submits the original rows through the worker guard and reads back those exact bytes from the ledger. The guard must report a commit or an existing decision. Historical replay consults the protected record and ledger independently of current availability.
+:::
+
+:::proof "nix-static-terminal"
+Check each name against the same derivation document, require exactly the submitted names in the terminal report and verify every selected indirect root. Resolve the names in order against one captured table. On recovery compare the ledger, boundary and full dispatch before accepting the retained rows. Invert the worker proposal and compare both decodings of the guarded reference. Equal root sets alone would miss an exchange of names.
+
+The `ManagedNixEvidence.lean` fixture requests `dev,out` from a three-output derivation. It checks omissions, duplicates, another operation at the same numeric occurrence, swaps and changes to an individual hash or length. A second case removes the fixture’s roots and rebuilds the input-addressed derivation. A changed NAR with the same path and size leaves the request pending.
+
+This adapter leaves the scalar service and its original wire format unchanged. The deployment must authenticate the journal writer, connect the manager response to the command and supply a coherent store from the build through capture. The roots cover ordinary garbage collection. Nix can reuse existing artifacts. The completion retains terminal identities only. Production routing, generated chains and handoff of these roots to durable retention remain separate work.
+:::
+
+:::theorem "nix-realization-refinement" (parent := "nix-realization-backend") (uses := "nix-static-terminal, nix-generated-trace, nix-generated-build-identity, realization-witness, nix-realization-acceptance, nix-coordinated-demand, nix-exact-publication-selection") (tags := "open-obligation")
 *Open obligation.* Establish provenance and admissibility of each build bundle. For the {bpref "nix-generated-trace"}[audited step], justify the provider’s classification of the generated NAR and agreement on the named trace rows at one origin observation. More general chains and resolved keys still require a provider interpretation. Establish agreement across calls for one demand where paths remain unknown, or check them together and reject conflicts. The {bpref "nix-exact-publication-selection"}[selector] checks the chain and uses one terminal report for all requested outputs.
 
-Pair returned actions with their actual submissions. Justify the demanded origin and target throughout staging, query and build. Show that callers combining separate outputs actually apply the {bpref "nix-coordinated-demand"}[joint comparison] or provide equivalent evidence. Bind the complete demand and its terminal report to the same authorized input and store history.
+For the {bpref "nix-static-terminal"}[local named demand], connect the writer’s manager response and joint capture to the protected record across restarts. Pair returned actions with their actual submissions. Justify the demanded origin and target throughout staging, query and build. Show that callers combining separate outputs actually apply the {bpref "nix-coordinated-demand"}[joint comparison] or provide equivalent evidence. Bind the complete demand and its terminal report to the same authorized input and store history.
 :::
 
 # Nix artifact store adapter
