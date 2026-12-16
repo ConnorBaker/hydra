@@ -2,7 +2,6 @@
 import fcntl
 import json
 import os
-from pathlib import Path
 import secrets
 import select
 import signal
@@ -10,6 +9,7 @@ import socket
 import sqlite3
 import subprocess
 import sys
+from pathlib import Path
 from time import monotonic, monotonic_ns, sleep
 
 arbiter = "fixture-arbiter.service"
@@ -46,6 +46,61 @@ def listening(port):
             return True
     except OSError:
         return False
+
+
+class Meter:
+    """Provision once from the managed build, independently of collector output."""
+
+    def __init__(self, cfg, job):
+        self.job = job
+        self.group = job.path.stat()
+        self.file = job.db.parent / "meter.json"
+        self.command = [cfg["collector"], "--baseline", str(self.file)]
+        boot = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+        group = job.path.relative_to("/sys/fs/cgroup")
+        self.identity = f"{group}/@{boot}:{self.group.st_dev}:{self.group.st_ino}"
+        self.expected = {
+            "worker": job.label, "clockId": boot, "incarnation": job.invocation,
+            "scope": {"provider": "linux-cgroup-v2", "identity": self.identity,
+                      "domain": "resourceGroup", "memoryBasis": "charged"},
+        }
+        self.config = {
+            "worker": job.label, "unit": job.unit, "intervalMs": 50,
+            "systemctl": cfg["systemctl"], "pin": {"stat": cfg["stat"], "expected": self.expected},
+        }
+        self.file.write_text(json.dumps(self.config))
+        self.last_cpu = 0
+
+    def sample(self, phase):
+        assert os.path.samestat(self.group, self.job.path.stat())
+        before = self.job.cpu()
+        start = monotonic_ns() // 1000
+        pair = json.loads(run(*self.command))
+        end = monotonic_ns() // 1000
+        after = self.job.cpu()
+        assert os.path.samestat(self.group, self.job.path.stat())
+        assert pair["meter"] == self.expected
+        a, b = pair["first"], pair["last"]
+        assert a["incarnation"] == b["incarnation"] == self.job.invocation
+        assert start <= a["clockUsec"] < b["clockUsec"] <= end
+        assert self.last_cpu <= before <= a["cpuUsec"] <= b["cpuUsec"] <= after
+        assert a["memoryBytes"] > 0 and b["memoryBytes"] > 0
+        self.last_cpu = b["cpuUsec"]
+        print("HYDRA_CPU_METER", phase, json.dumps(pair), flush=True)
+
+    def reject_prior(self, prior):
+        # Keep the fresh worker, invocation and boot. Then vary only the inode.
+        assert self.group.st_ino != prior.group.st_ino
+        crossed = self.identity.rsplit(":", 1)[0] + ":" + str(prior.group.st_ino)
+        for identity in (prior.identity, crossed):
+            config = json.loads(self.file.read_text())
+            config["pin"]["expected"]["scope"]["identity"] = identity
+            self.file.write_text(json.dumps(config))
+            result = subprocess.run(self.command, capture_output=True, text=True, timeout=45, check=False)
+            assert result.returncode != 0 and not result.stdout
+            assert "pinned cgroup epoch changed" in result.stderr, result.stderr
+            print("HYDRA_CPU_REFUSED", identity, flush=True)
+        self.file.write_text(json.dumps(self.config))
 
 
 class Job:
@@ -186,6 +241,7 @@ class Job:
         self.check_spinner()
 
     def check_spinner(self):
+        assert self.spinner_fd is not None
         assert os.path.samestat(self.group_stat, self.path.stat())
         assert self.spinner in self.children.read_text().split()
         assert self.spinner in (self.path / "cgroup.procs").read_text().split()
@@ -200,6 +256,7 @@ class Job:
         return int(fields[11]) + int(fields[12])
 
     def check_spent(self):
+        assert self.registration is not None
         # Pin the original open file across worker and controller replacement.
         assert os.path.samestat(os.fstat(self.registration.fileno()), self.marker.stat())
         try:
@@ -369,7 +426,7 @@ def expiry(pidfd, identity, first, second, ordinary):
             "spinnerCpuTicks": deltas, "noRearmWindowSeconds": 8, "proposalAgeMs": age}
 
 
-def exercise(pidfd, first, second, ordinary, identity=None):
+def exercise(pidfd, first, second, ordinary, meter, identity=None):
     jobs = (first, second, ordinary)
     assert first.start_time < second.start_time < ordinary.start_time
     first.spin()
@@ -388,6 +445,8 @@ def exercise(pidfd, first, second, ordinary, identity=None):
     assert not first.frozen() and not ordinary.frozen()
     second.challenge()
     before = [job.cpu() for job in jobs]
+    assert os.path.samestat(meter.group, second.path.stat())
+    assert meter.last_cpu < before[1]
     window = monotonic_ns()
     second.check_hold()
     assert int((second.path / "memory.current").read_text()) > 0
@@ -415,31 +474,41 @@ def exercise(pidfd, first, second, ordinary, identity=None):
     until(lambda: second.cpu() > after, 5, "payload stopped after thaw")
     if identity is None:
         assert props(arbiter)["MainPID"] == "0"
+    meter.sample("thawed")
+    assert meter.last_cpu > before[1]
     for job in jobs:
         job.unchanged()
     print("HYDRA_CPU_PAUSE" if identity is None else "HYDRA_CPU_EXPIRY", json.dumps({
         "unit": second.unit, "invocation": second.invocation,
         "afterSeconds": paused - started, "frozenUsec": frozen_us,
-        "cpuDeltasUsec": delta, "answeredByGuestPid": second.spinner, **timing,
+        "frozenCpuUsec": before[1], "cpuDeltasUsec": delta, "answeredByGuestPid": second.spinner, **timing,
     }), flush=True)
 
 
-def scenario(cfg, prefix):
+def scenario(cfg, prefix, prior=None):
     labels = [prefix + role for role in ("first", "second", "ordinary")]
     jobs = [Job(cfg, label, cfg["roles"][label]) for label in labels]
     assert len({job.boundary for job in jobs}) == 3
     assert len({job.out for job in jobs}) == 3
     for job in jobs:
         job.start()
+    # Keep all collector processes outside the watchdog intervention window.
+    second = jobs[1]
+    meter = Meter(cfg, second)
+    meter.sample("waiting")
+    if prior is not None:
+        meter.reject_prior(prior)
+        meter.sample("restored")
     run("systemctl", "start", arbiter)
     identity = props(arbiter)
     assert identity["ActiveState"] == "active" and int(identity["MainPID"]) > 1
     pidfd = os.pidfd_open(int(identity["MainPID"]))
     try:
         check_controller(identity, pidfd)
-        exercise(pidfd, *jobs, identity=identity if prefix else None)
+        exercise(pidfd, *jobs, meter=meter, identity=identity if prefix else None)
         if not prefix:
             replace_services(identity, *jobs)
+            meter.sample("listener-replaced")
         jobs[1].check_spinner()
         jobs[1].check_spent()
         jobs[1].check_hold()
@@ -447,7 +516,7 @@ def scenario(cfg, prefix):
             (job.gate / "release").touch(exist_ok=False)
         for job in jobs:
             job.finish()
-            until(lambda: not job.marker.exists(), 10, "registration remained after exit")
+            until(lambda job=job: not job.marker.exists(), 10, "registration remained after exit")
             run("systemctl", "stop", "fixture-" + job.label)
     finally:
         os.close(pidfd)
@@ -456,13 +525,13 @@ def scenario(cfg, prefix):
         if jobs[1].registration is not None:
             jobs[1].registration.close()
     print("All three original grants settled with verified outputs.")
-    return jobs
+    return jobs, meter
 
 
 def main(cfg):
     assert socket.gethostname() == "machine" and os.cpu_count() == 2
-    original = scenario(cfg, "")
-    fresh = scenario(cfg, "expiry-")
+    original, prior = scenario(cfg, "")
+    fresh, _ = scenario(cfg, "expiry-", prior)
     assert len({job.boundary for job in original + fresh}) == 6
     assert len({job.out for job in original + fresh}) == 6
     run("systemctl", "stop", arbiter)

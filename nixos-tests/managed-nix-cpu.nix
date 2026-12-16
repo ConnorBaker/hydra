@@ -67,6 +67,9 @@ let
       nixbin = "${pkgs.nix}/bin";
       driver = pkgs.lib.getExe leanPrograms.hydra-check-kubernetes-builder;
       sqlite = "${pkgs.sqlite}/bin/sqlite3";
+      collector = lib.getExe leanPrograms.hydra-phase-collect;
+      systemctl = "${pkgs.systemd}/bin/systemctl";
+      stat = "${pkgs.coreutils}/bin/stat";
       systemdRun = "${pkgs.systemd}/bin/systemd-run";
       managedRun = "${arbiter}/bin/hydra-cpu-systemd-run";
     }
