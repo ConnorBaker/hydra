@@ -810,6 +810,18 @@ Split on the comparison read for the registered proposal. For a replacement, fol
 
 In `managed-successor` an accepted row remains hidden through interruptions after registration and enrollment. After delivery the child survives loss of the reply and the original evaluator route cannot serve its journal. The fixture changes each producer field separately and hides the child or enrollment. It also supplies a separate release after the failed command exits and reads the child again without changing the predecessor hold.
 
+:::theorem "managed-group-successor-observation" (parent := "jobset-web-implementation") (uses := "managed-group-successor-selection, managed-warm-successor-observation, postgres-placement-set-observation") (lean := "Hydra.Controller.NamedEvaluationMaterialization.Postgres.Successor.Observation.inspectGroup, Hydra.Controller.NamedEvaluationMaterialization.Postgres.Successor.Observation.GroupAssociated, Hydra.Controller.NamedEvaluationMaterialization.Postgres.Successor.Observation.inspectedGroup")
+The read-only PostgreSQL observer requires assignment one and a pinned replacement authority. It checks the original trigger, placement, grant and enrollment before reading the transfer and canonical ticket. A missing ticket gives no producer. An accepted ticket without delivery reveals the producer alone. A returned child requires the matching delivery receipt, original logical registration, empty successor inventory and a checked observation of every alternative in the installed order.
+
+The association records the actual replacement authority, operation, attempt and source. The child keeps the original trigger attempt. Failure never selects a predecessor result. These successive reads rely on protected histories remaining continuous across calls. They establish neither a simultaneous snapshot nor permission to dispatch or settle work.
+:::
+
+:::proof "managed-group-successor-observation"
+Recover the unchanged rule and destination from group verification. Follow the exact trigger lookup and grant decision through ticket reconstruction. Substitute the delivery key from inventory and apply the complete placement observation theorem at that key.
+:::
+
+After restarting PostgreSQL without either evaluator, `ManagedEvaluationCapacity.lean` reads the delivered child under a role denied ledger updates. It rejects a changed authority, reordered or reduced policy, a hidden transfer, ticket, report row or second enrollment. Hiding only the delivery withholds the child.
+
 :::theorem "managed-warm-successor-polling" (parent := "jobset-web-implementation") (uses := "managed-warm-trigger-roster, managed-warm-successor-discovery, managed-warm-successor-selection, managed-warm-successor-service") (lean := "Hydra.Controller.NamedEvaluationMaterialization.Postgres.Successor.Poll, Hydra.Controller.NamedEvaluationMaterialization.Postgres.Successor.poll, Hydra.Controller.NamedEvaluationMaterialization.Postgres.Successor.Routed, Hydra.Controller.NamedEvaluationMaterialization.Postgres.Successor.routed")
 Both `--visit-roster` and `--poll-roster` can use one shared trigger traversal to recover recorded replacements. Before installing the roster, add `managedSuccessorPolling` beside the protected `managedSuccessor` route. Set it to `visit` or `visit-and-repair`. Each turn visits one token. The per-process `maxConcurrent` setting applies only to explicit request lists. The installed cursor pins the replacement journal authority and repair permission. A reader with a different mode or authority cannot advance that cursor. The original configuration without this field preserves the original cursor encoding. No command upgrades a live cursor. Explicit trigger visits keep their existing behavior.
 

@@ -1,6 +1,7 @@
 import HydraQueueNix.NamedPlacement.Offer
 import HydraQueuePostgres.NamedEvaluationMaterialization.Successor.Selection
 import HydraQueuePostgres.NamedEvaluationMaterialization.Successor.Discovery
+import HydraQueuePostgres.NamedEvaluationMaterialization.Successor.GroupObservation
 import HydraAdmissionRpc.RemoteEvaluationWork.Grpc
 import HydraWeb.Jobsets.Durable
 import HydraQueuePostgres.NamedEvaluationMaterialization.ScheduledConfig
@@ -93,6 +94,26 @@ private def selectChild (link : ManagedWarm.GroupLink) (placement : EvaluationEn
   check ((← select) == "accepted\n") "ticket replay failed"
   check ((← tickets) == "1") "expected one accepted successor selection"
 
+-- Exercise the observer with every SQL connection restricted to reads.
+private def readGroup (link : ManagedWarm.GroupLink) (placement : EvaluationEnrollment.Placement)
+    (id : JournalAuthority.Id) (hide : Option String := none) := do
+  let read := fun (tx : Sql.Postgres.Transaction) => fun (sql : String) (ro : Bool) => do
+    unless ro do throw (IO.userError "write attempted by grouped observer")
+    let query := match hide with
+      | none => sql
+      | some name =>
+        let table := "hydra_resource_reserved." ++ name
+        sql.replace table s!"(SELECT * FROM {table} WHERE false)"
+    tx ("SET LOCAL ROLE successor_reader; " ++ query) true
+  let e := link.evaluator
+  let dest := link.destination
+  let pinned := {link with
+    evaluator := {e with source := read e.source, writer := read e.writer}
+    destination := {dest with source := read dest.source, writer := read dest.writer}}
+  let old ← IO.ofExcept (JournalAuthority.parse link.rule.authority)
+  Successor.Observation.inspectGroup pinned (NamedPlacement.encodeOffer dest.config.limits)
+    scope "ready".toUTF8 placement old id
+
 -- Run without a listener on either authority. The second pass reopens
 -- every provider after PostgreSQL itself has restarted.
 private def repairChild (psql exe : String) (dir : System.FilePath) (restart : Bool) : IO Unit := do
@@ -134,17 +155,53 @@ private def repairChild (psql exe : String) (dir : System.FilePath) (restart : B
     let child ← delivered
     check (!child.isEmpty && result == s!"repaired {child} 0\n") "command missed interrupted delivery"
   else
+    discard <| e "DO $r$ BEGIN
+      IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname='successor_reader') THEN
+        CREATE ROLE successor_reader NOLOGIN;
+      END IF;
+      END $r$" false
+    for (tx, schemas) in [(link.evaluator.source, "hydra_jobset_run_registry, hydra_realization_registration"),
+        (e, "hydra_resource_reserved, hydra_grant_proposals"),
+        (dest, "hydra_resource_reserved, hydra_grant_proposals, hydra_realization_registration,
+          hydra_jobset_run_registry")] do
+      discard <| tx s!"GRANT USAGE ON SCHEMA {schemas} TO successor_reader;
+        GRANT SELECT ON ALL TABLES IN SCHEMA {schemas} TO successor_reader" false
+    let denied ← (e "SET LOCAL ROLE successor_reader;
+      UPDATE hydra_resource_reserved.pool SET singleton=singleton WHERE false" false).toBaseIO
+    check denied.toOption.isNone "successor reader could write the evaluator ledger"
+    for bad in [readGroup link c.evaluationPlacement (← JournalAuthority.fresh),
+        readGroup {link with rule.placements := link.rule.placements.reverse} c.evaluationPlacement id,
+        readGroup {link with rule.placements := link.rule.placements.take 1} c.evaluationPlacement id] do
+      check (← bad.toBaseIO).toOption.isNone "crossed grouped observation"
+    for (table, reason) in [("report_successors", "missing grouped successor transfer"),
+        ("successor_selection", "invalid grouped successor ticket"),
+        ("report_rows", "missing or changed successor ticket")] do
+      let .error (.userError why) ← (readGroup link c.evaluationPlacement id (some table)).toBaseIO
+        | throw (IO.userError s!"incomplete history accepted without {table}")
+      check (why == reason) s!"unexpected failure hiding {table}: {why}"
+    let some (p, none) ← readGroup link c.evaluationPlacement id (some "successor_delivery")
+      | throw (IO.userError "child visible without a delivery")
+    check (p.assignment == 1 && p.authority == id.val) "reverted to predecessor after lost delivery"
     -- Leave the actual immutable enrollment intact. Present a missing
     -- second alternative in this isolated PostgreSQL fixture only.
     discard <| dest "ALTER TABLE hydra_resource_reserved.proposal_enrollment RENAME TO saved;
       CREATE VIEW hydra_resource_reserved.proposal_enrollment AS
-        SELECT * FROM hydra_resource_reserved.saved WHERE operation <> 82" false
+        SELECT * FROM hydra_resource_reserved.saved WHERE operation <> 82;
+      GRANT SELECT ON hydra_resource_reserved.proposal_enrollment TO successor_reader" false
     try
+      check (← (readGroup link c.evaluationPlacement id).toBaseIO).toOption.isNone
+        "observer collapsed a partial group"
       check (← (repair checked id).toBaseIO).toOption.isNone "delivery masked a missing alternative"
     finally
       discard <| dest "DROP VIEW hydra_resource_reserved.proposal_enrollment;
         ALTER TABLE hydra_resource_reserved.saved RENAME TO proposal_enrollment" false
   let (item, key) ← repair (if restart then checked else link) id
+  if restart then
+    let some (p, some (observed, child)) ← readGroup link c.evaluationPlacement id
+      | throw (IO.userError "missing observed grouped child")
+    check (p.assignment == 1 && p.authority == id.val && p.operation == d.receipt.successor.operation &&
+      p.attempt == d.producer.attempt && p.source == d.producer.source &&
+      decide (observed = item) && decide (child = key)) "changed grouped producer or logical child"
   let text ← e "SELECT encode(ticket,'hex') FROM hydra_resource_reserved.successor_selection" true
   let some bytes := Sql.decodeBlob text | throw (IO.userError "missing ticket")
   let saved ← IO.ofExcept (Successor.Selection.decode link render d.intent.trigger d.receipt.original bytes)

@@ -52,11 +52,12 @@ private def ticket (r : Reader) (g : Grant) : IO (Option ByteArray) := do
 
 -- Recheck exact bytes and the frozen prefix at the delivery receipt.
 -- The writer's enrollment locks are not available on the read-only connection.
-private def delivered (r : Reader) (d : Selection.Decoded) (bytes : ByteArray) :
+private def deliveredUsing (tx : Sql.Postgres.Transaction) (link : ManagedWarm.Transfer grouped)
+    (d : Selection.Decoded) (bytes : ByteArray) :
     IO (Option UInt64) := do
-  let guard ← IO.ofExcept (Selection.bound r.link d.intent d.receipt)
+  let guard ← IO.ofExcept (Selection.bound link d.intent d.receipt)
   let key := d.receipt.original.call.key
-  let answer ← r.tx s!"SELECT coalesce((SELECT child::text
+  let answer ← tx s!"SELECT coalesce((SELECT child::text
     FROM hydra_resource_reserved.successor_delivery
     WHERE request_id = {key.request} AND generation = {key.generation}), 'pending')
     FROM hydra_resource_reserved.successor_selection
@@ -66,6 +67,9 @@ private def delivered (r : Reader) (d : Selection.Decoded) (bytes : ByteArray) :
   let some id := answer.toNat? | throw (IO.userError "missing or changed successor ticket")
   unless toString id.toUInt64 == answer do throw (IO.userError "invalid delivered child")
   return some id.toUInt64
+
+private def delivered (r : Reader) (d : Selection.Decoded) (bytes : ByteArray) :=
+  deliveredUsing r.tx r.link d bytes
 
 private def fromTicket (r : Reader) (trigger : Scheduled.Trigger) (g : Grant)
     (winner : Call) : IO Result := do
