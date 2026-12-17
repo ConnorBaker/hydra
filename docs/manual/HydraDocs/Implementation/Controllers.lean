@@ -19,6 +19,7 @@ import HydraCompletionSQLite.Evidence
 import HydraDirect.Controller
 import HydraQueue.NamedEvaluationMaterialization.PlacementSet
 import HydraQueuePostgres.RegistrationAdmission.PlacementSet
+import HydraQueuePostgres.NamedRealizationConsumer.ManagedObservation.PlacementSet
 import HydraQueueSQLite.DurableQueue
 import HydraQueueSQLite.DurableQueue.Capacity
 import HydraQueueSQLite.DurableQueue.Identity
@@ -522,6 +523,16 @@ The guarantee depends on a protected read-committed writer, immutable installati
 
 :::proof "postgres-selected-placement-set"
 Decompose the successful lookup, substitute the exact saved intent and follow the {bpref "selected-placement-set"}[checked inputs] through SQL construction to the accepted reply. The proof treats the transaction as an interface. In `PlacementSetPostgres.lean`, two PostgreSQL clients race to enroll the same child. A trigger silently skips the second insert and the final comparison rolls back the first. Other cases cover a lost reply, replay after unused settlement, a changed binding and partial, crossed or excess enrollments.
+:::
+
+:::theorem "postgres-placement-set-observation" (parent := "jobset-web-implementation") (uses := "postgres-selected-placement-set, postgres-named-grant-decision") (lean := "Hydra.Controller.NamedRealizationConsumer.Postgres.ManagedObservation.observe, Hydra.Controller.NamedRealizationConsumer.Postgres.ManagedObservation.Observed, Hydra.Controller.NamedRealizationConsumer.Postgres.ManagedObservation.observedGroup, Hydra.Controller.NamedRealizationConsumer.Postgres.ManagedObservation.Observation.unique, Hydra.Controller.NamedRealizationConsumer.Postgres.ManagedObservation.Observation.waiting")
+The caller independently authenticates the full selected intent and supplies the destination pins and key. A successful read checks that registration and classifies one grouped response in rule order. A winner names exactly one enrolled operation at assignment zero and retains its charge status after release. Without a winner the request is unknown or pending without an assignment. An operation can already have a durable refusal in either case.
+:::
+
+:::proof "postgres-placement-set-observation"
+Follow the lookup and discovery checks to the grouped read. Distinct operation identifiers give the unique index. When the assignment is absent, case analysis excludes terminal and assigned entries. This reasoning assumes a protected reader of the co-located histories. The final SELECT rechecks the registration, fleet and entire enrollment alongside every decision in one snapshot. SQL correspondence remains open.
+
+`PlacementSetObservationPostgres.lean` uses a read-only role, races two alternatives, changes a decision between lookup and grouped read, and checks corrupt charges, extra operations and changed pins. A synthetic terminal reply tests retention across release. Observation alone authorizes no dispatch and verifies no realized output. The deployed gateway still uses its existing single-placement path.
 :::
 
 :::definition "managed-warm-scheduled-gateway" (parent := "jobset-web-implementation") (uses := "postgres-scheduled-history-observation, managed-warm-historical-observation") (lean := "Hydra.Web.Jobsets.openScheduledGateway, Hydra.Controller.NamedEvaluationMaterialization.Postgres.ScheduledObservation.Reader.verifyPolicy, Hydra.Controller.NamedEvaluationMaterialization.Postgres.ScheduledObservation.Reader.heldCounts")

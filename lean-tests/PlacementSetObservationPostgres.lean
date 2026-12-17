@@ -1,0 +1,164 @@
+import HydraElasticityPostgres.Managed
+import HydraQueueNix.NamedPlacement.Offer
+import HydraQueue.NamedEvaluationMaterialization.Codec
+import HydraQueuePostgres.NamedRealizationConsumer.ManagedObservation.PlacementSet
+import HydraRegistryPostgres.JobsetRunRegistry
+import HydraRegistryPostgres.RealizationRegistration
+
+open Hydra Hydra.Completion Hydra.Controller Hydra.Controller.DurableQueue
+open NamedEvaluationMaterialization RealizationHandoff PostgresAdmission PostgresAdmission.Identity
+open WarmPool.Postgres
+
+private def limits : Array ResourceReservation.Limit := #[⟨"a", 1⟩, ⟨"b", 1⟩]
+
+private def rule : Rule := {
+  authority := "journal", profile := "consumer", name := ["ci", "release"], output := "out"
+  originStore := "local", placements := #[
+    ⟨"left", "builder-a", 81, 19, "ci", "local", #[⟨"a", 1⟩]⟩,
+    ⟨"right", "builder-b", 82, 20, "ci", "local", #[⟨"b", 1⟩]⟩] }
+
+private def selected (n : UInt64) : IO SelectedIntent := do
+  let report : ReportMaterialization.AcceptedReport RemoteEvaluationWork.GrantCall ByteArray String :=
+    ⟨⟨n, 0⟩, ⟨⟨⟨n, 0⟩, 3, ⟨4, none, "producer"⟩⟩, "input".toUTF8, rule.authority⟩,
+      2, rule.name, ⟨"/nix/store/early.drv", #[(rule.output, some "/nix/store/result")]⟩⟩
+  let bytes ← IO.ofExcept (renderEvidence (NamedPlacement.encodeOffer limits) #[rule] 3 0 report rule.output)
+  return report.intent (fun _ _ => bytes) rule.output
+
+private def reject (op : IO α) : IO Unit := do
+  let .error _ ← op.toBaseIO | throw (IO.userError "accepted inconsistent decision")
+
+private def check (ok : Bool) (reason : String) : IO Unit :=
+  unless ok do throw (IO.userError reason)
+
+def main (args : List String) : IO Unit := do
+  let [psql] := args | throw (IO.userError "expected psql")
+  let tx := Sql.Postgres.transactionOn {cmd := psql}
+  let fleet ← Managed.provision tx ⟨"", String.ofList (List.replicate 64 'c'), "warm",
+    limits, String.ofList (List.replicate 64 'a'), #[20, 19]⟩
+  let pool ← Managed.reopen tx fleet 19
+  let some pin := pool.store.lineage | throw (IO.userError "missing ledger")
+  let c : Identity.Config := ⟨pin, ← freshOrigin, fleet.pool, limits, #[], none⟩
+  discard <| PostgresJobsetRunRegistry.openWith tx
+  let registry ← PostgresRealizationRegistration.openWith tx firstRealization lastRealization
+  provisionSource tx c
+  provisionLedger tx tx c .managedWarm
+  provisionCaller tx tx c .managedWarm
+  provisionEnrollment tx tx c .managedWarm
+  let schemas := "hydra_jobset_run_registry, hydra_realization_registration, hydra_resource_reserved,
+    hydra_grant_proposals"
+  discard <| tx s!"CREATE ROLE placement_observer NOLOGIN;
+    GRANT USAGE ON SCHEMA {schemas} TO placement_observer;
+    GRANT SELECT ON ALL TABLES IN SCHEMA {schemas} TO placement_observer" false
+  let read := fun sql => tx ("SET LOCAL ROLE placement_observer; " ++ sql) true
+  let observe := NamedRealizationConsumer.Postgres.ManagedObservation.observe read
+  let seen := observe c fleet.wireHistory fleet.scope rule
+  let register : UInt64 → IO (SelectedIntent × Key) := fun n => do
+    let item ← selected n
+    let .registered key ← registry.ensure item | throw (IO.userError "missing child key")
+    reject (seen item key)
+    discard <| Enrollment.retainRegistered tx c rule item key
+    return (item, key)
+  let (item, key) ← register 1
+  let inspect := seen item key
+  let fresh ← inspect
+  let a := (fresh.inputs ⟨0, by decide⟩).call
+  let b := (fresh.inputs ⟨1, by decide⟩).call
+  let submit := fun (call : ResourceReservedPostgres.Decision.Call) =>
+    pool.store.grant call.key call.operation call.request
+  check (fresh.winner.isNone && decide (fresh.entry = .unknown) &&
+    (Array.ofFn fresh.views).all (·.receipt.isNone)) "fabricated initial comparison"
+  let .grant (.recorded .rejected) ← submit a | throw (IO.userError "missing early refusal")
+  let early ← inspect
+  check (early.winner.isNone && decide (early.entry = .unknown) &&
+    (early.views ⟨0, by decide⟩).receipt == some (.recorded .rejected)) "lost early refusal"
+  pool.store.reserve key
+  let pending ← inspect
+  check (pending.winner.isNone && decide (pending.entry = .pending none)) "invented winner"
+  let .grant (.recorded (.granted 0)) ← submit b | throw (IO.userError "missing second grant")
+  let live ← inspect
+  let some (i, g) := live.winner | throw (IO.userError "missing winner")
+  check (i.val == 1 && g.held && g.row.call == b && decide (live.entry = .pending (some 0)))
+    "wrong assigned alternative"
+  let .committed ← pool.store.resolve key b.request.claimant 0 (.succeeded "test".toUTF8)
+    | throw (IO.userError "missing terminal decision")
+  let decided ← inspect
+  check (decide (decided.entry = .terminal 0 .succeeded) && decided.winner.any (·.2.held))
+    "terminal decision lost charge"
+  let retire := fun (call : ResourceReservedPostgres.Decision.Call) => do
+    let dispatch : GrantRecovery.Dispatch UInt64 UInt64 String :=
+      ⟨call.operation, call.request.claimant, 0, call.request.descriptor⟩
+    check ((← pool.journal.retire call.key dispatch) == .unused && (← pool.store.release call.key 0))
+      "missing unused settlement"
+  retire b
+  let historical ← inspect
+  let some (j, old) := historical.winner | throw (IO.userError "lost historical winner")
+  check (j == i && !old.held && old.row.call == b && decide (historical.entry = decided.entry))
+    "settlement changed attribution"
+  reject (observe c fleet.scope fleet.wireHistory rule item key)
+  reject (observe {c with origin := ← freshOrigin} fleet.wireHistory fleet.scope rule item key)
+  reject (seen {item with ordinal := 8} key)
+  reject (seen item ⟨key.request, 1⟩)
+  let (other, next) ← register 2
+  reject (seen other key)
+  reject (seen item next)
+  pool.store.reserve next
+  let left := {a with key := next}
+  let right := {b with key := next}
+  let peer ← IO.asTask (prio := .dedicated) (submit right)
+  let first ← submit left
+  let second ← IO.ofExcept (← IO.wait peer)
+  let winner ← match first, second with
+    | .grant (.recorded (.granted 0)), .grant (.recorded .rejected) => pure left
+    | .grant (.recorded .rejected), .grant (.recorded (.granted 0)) => pure right
+    | _, _ => throw (IO.userError "expected one comparison to win")
+  let .committed ← pool.store.resolve next winner.request.claimant 0 .failed
+    | throw (IO.userError "missing failed assignment")
+  let failed ← seen other next
+  check (decide (failed.entry = .terminal 0 .failed) &&
+    failed.winner.any (fun pair => pair.2.row.call == winner)) "changed racing winner"
+  retire winner
+  let .grant (.recorded .rejected) ← submit {winner with operation := 99}
+    | throw (IO.userError "missing unrostered refusal")
+  reject (seen other next)
+  -- Interpose a new winner between lookup and the final decision read.
+  let (moving, child) ← register 3
+  pool.store.reserve child
+  let switched ← IO.mkRef false
+  let right := {b with key := child}
+  let interpose := fun sql => do
+    let result ← read sql
+    unless ← switched.get do
+      switched.set true
+      let .grant (.recorded (.granted 0)) ← submit right
+        | throw (IO.userError "grant during lookup failed")
+    return result
+  let cut ← NamedRealizationConsumer.Postgres.ManagedObservation.observe interpose c
+    fleet.wireHistory fleet.scope rule moving child
+  check (cut.winner.any (fun pair => pair.1.val == 1 && pair.2.row.call == right))
+    "decision did not use the final statement"
+  let .grant (.recorded (.granted 1)) ← pool.store.grant child 99 {a.request with expected := some 0}
+    | throw (IO.userError "missing superseding grant")
+  reject (seen moving child)
+
+  -- Damage each independent source outside the protected writer protocol.
+  let slots := "hydra_resource_reserved.slot_grants"
+  let whereKey := s!"WHERE request_id = {key.request} AND generation = 0"
+  let patch := fun change => discard (tx change false)
+  patch s!"UPDATE {slots} SET charges = ARRAY[0,NULL]::bigint[] {whereKey} AND operation = 81"
+  reject inspect
+  patch s!"UPDATE {slots} SET charges = ARRAY[1,NULL]::bigint[] {whereKey} AND operation = 81"
+  discard inspect
+  patch s!"UPDATE {slots} SET charges = ARRAY[1,1]::bigint[] {whereKey} AND operation = 82"
+  reject inspect
+  patch s!"UPDATE {slots} SET charges = ARRAY[NULL,1]::bigint[] {whereKey} AND operation = 82"
+  discard inspect
+  let grants := "hydra_resource_reserved.recoverable_grants"
+  patch s!"UPDATE {grants} SET claimant = 20 {whereKey} AND operation = 81"
+  reject inspect
+  patch s!"UPDATE {grants} SET claimant = 19 {whereKey} AND operation = 81"
+  discard inspect
+  let enrolled := "hydra_resource_reserved.proposal_enrollment"
+  patch s!"INSERT INTO {enrolled} SELECT scope, request_id, generation, 99, evidence
+    FROM {enrolled} {whereKey} AND operation = 81"
+  reject inspect
+  IO.println "checked read-only grouped placement decisions"

@@ -734,6 +734,8 @@ pkgs.runCommand "hydra-lean-laws" { passthru = { inherit tests; }; } ''
       ${leanLibrary}/bin/hydra-lean-evaluator ${earlyReportProducer}
     "$pg_bin/createdb" placement_set
     PGDATABASE=placement_set check_lean --run ${./PlacementSetPostgres.lean} "$pg_bin/psql"
+    "$pg_bin/createdb" placement_observation
+    PGDATABASE=placement_observation check_lean --run ${./PlacementSetObservationPostgres.lean} "$pg_bin/psql"
     "$pg_bin/createdb" managed_prefix
     "$pg_bin/createdb" managed_prefix_source
     "$pg_bin/createdb" managed_prefix_ledger

@@ -41,18 +41,23 @@ private def locks (s : Scope) := s!"{locked s}
     IF NOT FOUND THEN RAISE EXCEPTION 'missing realization allocator'; END IF;
   END $locks$;"
 
-private def registered (item : SelectedIntent) (key : Key) : String :=
+private def parent (item : SelectedIntent) : String :=
   let a := item.origin.attempt
-  let parent := s!"invocation = {a.invocation} AND attempt = {a.number}"
+  s!"invocation = {a.invocation} AND attempt = {a.number}"
+
+private def child (item : SelectedIntent) (key : Key) : String :=
   let name := Sql.encodeBlob (Lean.toJson item.origin.name).compress.toUTF8
   let selection := Sql.encodeBlob item.origin.selection.toUTF8
+  s!"request_id = {key.request} AND {parent item} AND name = decode('{name}', 'hex')
+      AND selection = decode('{selection}', 'hex') AND ordinal = '{item.ordinal}'
+      AND evidence = decode('{Sql.encodeBlob item.evidence}', 'hex')"
+
+private def registered (item : SelectedIntent) (key : Key) : String :=
   s!"DO $child$ BEGIN
     PERFORM FROM hydra_realization_registration.bindings
-      WHERE request_id = {key.request} AND {parent} AND name = decode('{name}', 'hex')
-      AND selection = decode('{selection}', 'hex') AND ordinal = '{item.ordinal}'
-      AND evidence = decode('{Sql.encodeBlob item.evidence}', 'hex') FOR SHARE;
+      WHERE {child item key} FOR SHARE;
     IF NOT FOUND OR (SELECT count(*) FROM hydra_realization_registration.bindings
-        WHERE {parent}) <> 1 THEN RAISE EXCEPTION 'missing or ambiguous selected child'; END IF;
+        WHERE {parent item}) <> 1 THEN RAISE EXCEPTION 'missing or ambiguous selected child'; END IF;
   END $child$;"
 
 private def groupStatement (s : Scope) (r : Rule) (item : SelectedIntent) (key : Key)
