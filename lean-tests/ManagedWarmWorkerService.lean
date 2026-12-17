@@ -511,7 +511,20 @@ private def exercise (psql service profile directory : System.FilePath)
         (← pool.store.held) == #[(handle.key, handle.dispatch.assignment)] && !(← entered.pathExists))
         "crossed directory actor spent the original hold"
       register 2 actor
-      invoke origin true "managed warm admission and held visit finished"
+      let finished := "managed warm admission and held visit finished"
+      if highs.isSome then
+        -- The initial adviser has exited. This pass must start the retained
+        -- grant even though its new planner name supplies no usable address.
+        let durable := tx "SELECT row_to_json(g)::text FROM hydra_resource_reserved.recoverable_grants g" true
+        let granted ← durable
+        let missing := (remote 50080).setObjVal! "host" "adviser.example.invalid"
+        usingPlanner (some missing) origin true finished
+        require (!granted.isEmpty && (← durable) == granted &&
+          (← pool.store.dispatch handle.key) == some handle.dispatch &&
+          (← pool.store.held) == #[(handle.key, handle.dispatch.assignment)] &&
+          (← pool.capacity) == #[⟨"cpu", 2, 1⟩])
+          "planner replacement changed the committed grant, dispatch or charge"
+      else invoke origin true finished
     else
       require ((← call .bind) == .binding .bound) "current worker did not bind"
       require ((← call .start) == .start .started) "current worker did not claim and start"
