@@ -1,8 +1,11 @@
 import HydraDirectoryNamed.ExecutorDirectory
 import HydraDirectoryPostgres.ExecutorDirectory
 import HydraElasticityPostgres.Managed
+import HydraEvaluation.IetsJournal.Reader
 import HydraNixExecution.LaunchScope
+import HydraQueue.NamedEvaluationMaterialization.Successor.Selection
 import HydraQueueNix.DurableQueue.RealizationEligibility
+import HydraQueueNix.NamedPlacement.Offer
 import HydraQueuePostgres.NamedRealizationConsumer.ManagedWarm
 import HydraQueuePostgres.RegistrationAdmission.ManagedWarm
 import HydraRegistryPostgres.JobsetRunRegistry
@@ -42,6 +45,47 @@ private structure Metadata where
   second : String := "second"
   phase : Option System.FilePath := none
 
+-- Keep the original registration attempt while the replacement supplies
+-- the first selected answer and its charged evaluator descriptor.
+open Hydra.Evaluator NamedEvaluationMaterialization Checkpoint RemoteEvaluationWork in
+private def successor (metadata : Metadata) : IO RealizationHandoff.SelectedIntent := do
+  let profile : Profiles.Profile := {key := "consumer", source := "release.nix"}
+  let producer := fun (number : UInt64) (journal : Char) (token : UInt8) =>
+    IO.ofExcept (Descriptor.create ⟨7, number⟩
+      (JournalAuthority.marker ++ String.ofList (List.replicate 64 journal))
+      profile.key (profile.binding "iets") ⟨Array.replicate 32 token⟩ true)
+  let old ← producer 0 'a' 1
+  let next ← producer 1 'b' 2
+  let charged := fun (work : Descriptor) =>
+    IO.ofExcept (ResourceReservation.Binding.encode ⟨work.encode, #[⟨"cpu", 1⟩]⟩)
+  let original : Checkpoint.Grant := ⟨⟨⟨7, 0⟩, 3, ⟨4, none, ← charged old⟩⟩, 0, old.authority⟩
+  let replacement : GrantCall := ⟨⟨7, 0⟩, 11, ⟨4, some 0, ← charged next⟩⟩
+  let rule : Rule := {
+    authority := old.authority, profile := old.profile, name := ["selected"], output := "out"
+    originStore := "local", placements := #[{
+      id := "local", worker := "worker", operation := 3, claimant := 19, profile := "fixture",
+      targetStore := "local", demand := #[⟨"cpu", 1⟩] }] }
+  let line := fun (text : String) => IO.ofExcept (IetsJournal.decodeReport text.toUTF8)
+  let prior ← line r#"{"attrPath":["prior"],"fatal":false,"error":"skipped"}"#
+  let answer ← line (Json.mkObj [("attrPath", toJson rule.name), ("drvPath", toJson metadata.drv),
+    ("outputs", Json.mkObj [("out", toJson metadata.output)])]).compress
+  let retained : Page := ⟨old.attempt, old.source, 0, #[⟨0, prior⟩], none⟩
+  let compared := {retained with attempt := next.attempt, source := next.source}
+  let suffix : Page := ⟨next.attempt, next.source, 1, #[⟨1, answer⟩], none⟩
+  let result ← IO.ofExcept (SuccessorSelection.propose IetsJournal.decodeReport
+    (NamedPlacement.encodeOffer #[⟨"cpu", 2⟩]) "scope".toUTF8 rule original replacement retained compared suffix)
+  let item := result.registered
+  let some text := String.fromUTF8? item.evidence | throw (IO.userError "invalid citation")
+  let json ← IO.ofExcept (Json.parse text)
+  let reference ← IO.ofExcept (json.getObjVal? "headlessReport")
+  check (item.origin.attempt == old.attempt && result.producer.origin.attempt == next.attempt &&
+    (← IO.ofExcept (reference.getObjValAs? String "attempt")) == "1" &&
+    (← IO.ofExcept (reference.getObjValAs? String "operation")) == toString replacement.operation &&
+    (← IO.ofExcept (json.getObjVal? "firstEvaluation")) ==
+      toJson (replacement.request.claimant, replacement.request.descriptor, answer.2))
+    "missing replacement producer under the original parent"
+  return item
+
 private def exercise (tx : Hydra.Sql.Postgres.Transaction) (nix nixStore : System.FilePath)
     (strict : Bool) (metadata : Metadata := {}) : IO Unit := do
   let fleet ← Managed.provision tx ⟨"", String.ofList (List.replicate 64 'c'), "warm",
@@ -76,10 +120,16 @@ private def exercise (tx : Hydra.Sql.Postgres.Transaction) (nix nixStore : Syste
     ("id", "local"), ("worker", "worker"), ("claimant", "19"), ("operation", "3"),
     ("descriptor", toJson work), ("demand", toJson demand)]])]).compress.toUTF8
   let call (i : UInt64) : Call := ⟨⟨firstRealization + i, 0⟩, 3, ⟨19, none, descriptor⟩⟩
+  let plain (i : Nat) : RealizationHandoff.SelectedIntent :=
+    ⟨⟨⟨1, 0⟩, [toString i], "out"⟩, i, evidence⟩
+  -- The real cache case replays a cited successor, then tries the same
+  -- derivation under a plain registration during the outage.
+  let firstIntent ← if metadata.phase.isSome then successor metadata else pure (plain 0)
   let enroll := fun (i : Nat) => do
-    let intent : RealizationHandoff.SelectedIntent :=
-      ⟨⟨⟨1, 0⟩, [toString i], "out"⟩, i, evidence⟩
+    let intent := if i == 0 then firstIntent else plain i
     let .registered key ← registry.ensure intent | throw (IO.userError "missing registration")
+    let saved ← PostgresRealizationRegistration.byKeyUsing (tx · true) key
+    check (decide (saved = some intent)) "retained registration changed"
     let proposal := call i.toUInt64
     check (key == proposal.key) "registration allocation changed"
     let item : PostgresAdmission.Expected := ⟨.realization intent, "local", "worker"⟩
@@ -187,6 +237,8 @@ private def exercise (tx : Hydra.Sql.Postgres.Transaction) (nix nixStore : Syste
       (← durable) == original && (← pool.capacity) == #[⟨"cpu", 2, 1⟩])
       "metadata change affected historical grant"
     if let some phase := metadata.phase then
+      let saved ← PostgresRealizationRegistration.byKeyUsing (tx · true) (call 0).key
+      check (decide (saved = some firstIntent)) "recovery changed the successor citation"
       -- A new intent for the same derivation needs its own authorization.
       IO.FS.writeFile phase "withheld"
       enroll 1
