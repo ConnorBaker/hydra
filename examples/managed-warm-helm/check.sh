@@ -36,6 +36,15 @@ jq -esf "$example/render.jq" plan pins site >roles
 jq -e '.scheduler.controlledIntake and .scheduler.history == .worker.history and
   .scheduler.route == .host.route and .gateway.remote.managedWarmQueue.destination.ledger.service == "managed_ro"
   and .worker.claimant == "19"' roles
+jq '.builderService = "scheduled-builder.hydra.svc.cluster.local."' site >dns-site
+jq -esf "$example/render.jq" plan pins dns-site >dns-roles
+jq -e --slurpfile baseline roles --slurpfile site dns-site '
+  . == ($baseline[0] | (.scheduler.route.host, .host.route.host) = $site[0].builderService)
+' dns-roles
+for name in 'scheduled-builder..hydra' 'hydra.0x' '127.1' 'https://builder' 'builder:20070'; do
+  jq --arg name "$name" '.builderService = $name' site >invalid-site
+  if jq -esf "$example/render.jq" plan pins invalid-site; then exit 1; fi
+done
 jq '.reserveWhileCold=true' plan >cold_plan
 jq '.reserveWhileCold=true' pins >cold_pins
 if jq -esf "$example/render.jq" cold_plan pins site; then exit 1; fi
@@ -49,11 +58,13 @@ for name in leased_source leased_ledger leased_managed; do
   createdb "$name"
   printf '[%s]\nhost=%s\nuser=postgres\ndbname=%s\n' "$name" "$PGHOST" "$name" >>services.conf
 done
-jq '(.source,.ledger,.managed).service |= "leased_"+. |
+jq '(.source,.ledger,.managed).service |= "leased_"+. | .host="retained-evaluator.hydra.svc" |
   .issue={installation:("b"*64),holder:("d"*64)}' plan >leased
 "$setup" leased >issued
 jq -esf "$example/render.jq" leased issued site >initial
-jq -e '.host.controllerTerm == .scheduler.controllerTerm and .host.controllerTerm.number == "0"
+jq -e '.reconciler.host == "retained-evaluator.hydra.svc" and
+       .gateway.remote.evaluator.host == .reconciler.host and
+       .host.controllerTerm == .scheduler.controllerTerm and .host.controllerTerm.number == "0"
        and ([.. | objects | .controllerTerm? // empty] | length == 2)' initial
 jq '.controllerTerm + {number:"9007199254740993", holder:("e"*64)}' issued >receipt
 successor() {

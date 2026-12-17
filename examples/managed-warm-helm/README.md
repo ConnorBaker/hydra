@@ -6,7 +6,7 @@ These steps connect two gateway Pods to an existing protected CloudNativePG writ
 
 Use Linux with systemd, cgroup v2 and a local writable Nix store on the builder. Import `(import ./worker.nix { inherit hydra; })` in the builder’s NixOS configuration, with `hydra` bound to this flake. Keep the unit disabled at boot. Give only the host controller authority to change it. Restrict access to the builder’s TCP port 20070 and the evaluator endpoint to trusted callers. Both the controller on the builder and the separate scheduler need to reach the builder’s Service.
 
-From the repository root, copy the example files to a protected working directory and set `work` to its absolute path. Edit the builder hostname and address in `backend.yaml`, both gateway hostname labels in `gateways.yaml`, and the evaluator IPv4 endpoint in `setup.json`. Use a fresh namespace. Preload the image on both selected gateway nodes.
+From the repository root, copy the example files to a protected working directory and set `work` to its absolute path. Edit the builder hostname and address in `backend.yaml`, both gateway hostname labels in `gateways.yaml`, and the evaluator IPv4 address or DNS name in `setup.json`. Use a fresh namespace. Preload the image on both selected gateway nodes.
 
 ```sh
 set -eu
@@ -21,7 +21,7 @@ helm install hydra-backend "$chart" --create-namespace -n hydra -f "$work/backen
 kubectl -n hydra get service scheduled-builder -o jsonpath='{.spec.clusterIP}'
 ```
 
-Set `site.json`’s `builderService` to the returned IP and `installation` to a new retained nonce from `openssl rand -hex 32`. Set the exact source, evaluation arguments, Iets path, worker system and signed cache endpoint. Supply the cache public key to the builder. Use a dedicated, already provisioned managed Iets evaluator with the same source, arguments, profile, selection and cache publication policy. Copy its journal authority into the rule. The sample selects `ci.job` output `out`. Keep all operation and claimant IDs as decimal strings. The installer supports one CPU per role and local stores at `/nix/store`.
+Set `site.json`’s `builderService` to the returned IP or a DNS name usable from both the controller and scheduler. Keep the same configured name across reconciliation if its address changes. Each call resolves that name and still checks the admitted worker. Set `installation` to a new retained nonce from `openssl rand -hex 32`. Set the exact source, evaluation arguments, Iets path, worker system and signed cache endpoint. Supply the cache public key to the builder. Use a dedicated, already provisioned managed Iets evaluator with the same source, arguments, profile, selection and cache publication policy. Copy its journal authority into the rule. The sample selects `ci.job` output `out`. Keep all operation and claimant IDs as decimal strings. The installer supports one CPU per role and local stores at `/nix/store`.
 
 ## Install once under exclusive custody
 

@@ -373,7 +373,7 @@ and verify its protected history separately.
 
 Helm cannot check the contents of the Secrets or connect the two roles
 automatically. Configure both coordinators with the evaluator Service's
-IPv4 address, port and provisioned journal authority. Match the gateway
+IPv4 address or DNS name, port and provisioned journal authority. Match the gateway
 profile to the evaluator. The PostgreSQL Pod example uses direct evaluation.
 Only set `trustDirectSuccess` in the roster configuration if successful
 exit proves that all work has stopped. A managed Iets profile requires

@@ -2,6 +2,13 @@
 def require($p; $why): if $p then . else error($why) end;
 def ipv4:
   type == "string" and (split(".") | length == 4 and all(.[]; test("\\A(0|[1-9][0-9]{0,2})\\z") and tonumber <= 255));
+def client_host:
+  ipv4 or (
+    type == "string" and length <= 255 and
+    (rtrimstr(".") | split(".") |
+      all(.[]; length <= 63 and test("\\A[A-Za-z0-9_](?:[A-Za-z0-9_-]*[A-Za-z0-9_])?\\z"))
+      and (last | test("\\A(?:[0-9]+|0[xX][0-9A-Fa-f]*)\\z") | not))
+  );
 def absolute: type == "string" and startswith("/");
 def hex($n): type == "string" and length == $n and test("\\A[0-9a-f]+\\z");
 
@@ -23,7 +30,7 @@ require(($q.scope | hex(64)) and ($q.wireHistory | hex(64))
         and all($q.evaluator, $q.destination; (.ledgerHistory | hex(32))
           and (.evaluationOrigin | hex(64)) and (.realizationOrigin | hex(64))
           and .evaluationOrigin != .realizationOrigin); "invalid or crossed histories") |
-require(($site.installation | hex(64)) and ($site.builderService | ipv4)
+require(($site.installation | hex(64)) and ($site.builderService | client_host)
         and ($site.source.evaluationArgs | type == "array" and all(.[]; type == "string"))
         and ($site.cache | type == "string" and length > 0)
         and ($site.unit | type == "string" and endswith(".service"))
