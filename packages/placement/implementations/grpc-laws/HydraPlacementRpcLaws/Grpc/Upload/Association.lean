@@ -416,3 +416,273 @@ theorem associated {registration extent : Nat} {connection : String → ByteArra
 
 end CallLog
 end Hydra.Scheduler.Grpc.Upload.Server
+
+namespace Hydra.Scheduler.Grpc.Upload.Server.CallLog
+
+open Lifetime (Entries)
+open Read (World)
+open Relation (ReflTransGen)
+open hydra_scheduler_v1 (UploadInputPage UploadPosition)
+open private text nested in register
+
+/-- One owned exchange per input page. Record the observed origin independently
+of the selected connection. Gaps may include other edits of this generation.
+The next gap starts at the output table even when an edit could fail. -/
+inductive Pages (log : CallLog) (host : Listener) (registration : Nat)
+    (call : Read.Call) (token : String) (snapshot : Snapshot) :
+    Nat → World → List (List Snapshot.Request) → Entries → Entries → List CallKey → Prop where
+  /-- After the final page, carry the same generation up to Finish. -/
+  | nil {offset sent initial final}
+      (gap : ReflTransGen (Edit.Change host.policy token) initial final) :
+      Pages log host registration call token snapshot offset sent [] initial final []
+  /-- Account for one nonempty page at this offset and follow its table edit. -/
+  | cons {offset sent middle rows rest initial final connection origin payload a b keys}
+      (positive : 0 < rows.length)
+      (codec : let wire := batch token snapshot offset rows
+        (checkFields wire.encode #[text, text, nested] *> UploadInputPage.decode wire.encode) = .ok wire)
+      (caller : call "Append" (batch token snapshot offset rows).encode sent = .ok (.ok payload) middle)
+      (completed : log.Completed host
+        ⟨"/hydra.scheduler.v1.SnapshotUpload/Append", (batch token snapshot offset rows).encode, payload, a, b⟩
+        ⟨registration, connection⟩ ⟨origin, payload, sent, middle⟩)
+      (gap : ReflTransGen (Edit.Change host.policy token) initial (beforeEdit host.table a))
+      (more : let wire := batch token snapshot offset rows
+        Pages log host registration call token snapshot (offset + rows.length) middle rest
+          ((Edit.append wire wire.encode.size).commit host.policy
+            (IO.monoMsNow (host.table.mutex.lock a).state).val (beforeEdit host.table a)).2 final keys) :
+      Pages log host registration call token snapshot offset sent (rows :: rest) initial final
+        (⟨registration, connection⟩ :: keys)
+
+variable {log : CallLog} {host : Listener} {registration offset : Nat}
+  {call : Read.Call} {token : String} {snapshot : Snapshot} {sent : World}
+  {inputs : List (List Snapshot.Request)} {initial final : Entries} {keys : List CallKey}
+
+/-- Erasing connection identities gives the handler and table evidence for assembly. -/
+theorem Pages.delivery
+    (pages : log.Pages host registration call token snapshot offset sent inputs initial final keys) :
+    AppendDelivery host.server host.table host.policy call token snapshot offset sent inputs initial final := by
+  induction pages with
+  | nil gap => exact gap
+  | cons _ codec caller completed gap _ ih =>
+    refine ⟨codec, ?_⟩
+    intro payload middle received
+    cases caller.symm.trans received
+    obtain ⟨_, _, _, _, _, status, ran, ok⟩ := completed_iff.mp completed
+    exact ⟨status, _, _, ran, ok, gap, ih⟩
+
+/-- Every page has a caller receipt and a decoded offset in the corresponding
+dispatch. Offsets advance, so even identical page contents require fresh keys. -/
+theorem Pages.recorded
+    (pages : log.Pages host registration call token snapshot offset sent inputs initial final keys) :
+    keys.Nodup ∧ keys.length = inputs.length ∧
+    ∀ key ∈ keys, key.registration = registration ∧
+      ∃ pos rows payload a b start stop, offset ≤ pos ∧
+        let wire := batch token snapshot pos rows
+        log.dispatch key = some ⟨"/hydra.scheduler.v1.SnapshotUpload/Append", wire.encode, payload, a, b⟩ ∧
+        (checkFields wire.encode #[text, text, nested] *> UploadInputPage.decode wire.encode) = .ok wire ∧
+        log.returned key = some ⟨key, payload, start, stop⟩ := by
+  induction pages with
+  | nil => simp
+  | @cons i sent middle rows rest initial final connection origin payload a b keys positive codec _ completed _ _ ih =>
+    obtain ⟨distinct, size, later⟩ := ih
+    obtain ⟨_, ran, heard, chosen, _⟩ := completed_iff.mp completed
+    dsimp only at chosen heard ran
+    rw [chosen] at heard
+    refine ⟨List.nodup_cons.mpr ⟨?_, distinct⟩, congrArg Nat.succ size, ?_⟩
+    · intro duplicated
+      obtain ⟨_, j, other, _, _, _, _, _, lower, same, decoded, _⟩ := later _ duplicated
+      have eq := congrArg Invocation.request (Option.some.inj (ran.symm.trans same))
+      dsimp only at eq codec decoded
+      rw [← eq] at decoded
+      have positions := congrArg UploadInputPage.offset (Except.ok.inj (codec.symm.trans decoded))
+      have : i = j := Nat.repr_injective positions
+      omega
+    · intro key mem
+      rcases List.mem_cons.mp mem with rfl | tail
+      · exact ⟨rfl, i, rows, payload, a, b, sent, middle, le_rfl, ran, codec, heard⟩
+      · obtain ⟨reg, j, other, p, u, v, x, y, lower, proof⟩ := later key tail
+        exact ⟨reg, j, other, p, u, v, x, y, by omega, proof⟩
+
+/-- Each key has its own delivered receipt on this registration. -/
+def Owned (log : CallLog) (registration : Nat) (keys : List CallKey) : Prop :=
+  keys.Nodup ∧ ∀ k ∈ keys, k.registration = registration ∧
+    ∃ r, log.returned k = some r ∧ r.origin = k
+
+/-- A crossed receipt anywhere in the trace excludes this ownership
+claim. No comparison of the two payloads is necessary. -/
+theorem Owned.reject {key : CallKey} {reply : Receipt}
+    (member : key ∈ keys) (observed : log.returned key = some reply)
+    (wrong : reply.origin.registration ≠ registration) :
+    ¬ log.Owned registration keys := by
+  intro owned
+  obtain ⟨same, actual, returned, chosen⟩ := owned.2 key member
+  cases observed.symm.trans returned
+  exact wrong ((congrArg CallKey.registration chosen).trans same)
+
+/-- Even identical IDs, handles, connection numbers and returned bytes cannot
+identify a receipt in both histories when the listeners are independent. -/
+theorem Owned.disjoint {other : Nat} {more : List CallKey}
+    (left : log.Owned registration keys) (right : log.Owned other more)
+    (separate : registration ≠ other) : keys.Disjoint more := by
+  intro key first second
+  exact separate ((left.2 key first).1.symm.trans (right.2 key second).1)
+
+/-- A successful Begin followed by the observed page exchanges. The first
+gap must start at the table produced by this Begin. -/
+def Input (log : CallLog) (host : Listener) (registration : Nat)
+    (pick : String → ByteArray → Nat) (call : Read.Call) (token : String)
+    (snapshot : Snapshot) (inputs : List (List Snapshot.Request))
+    (before opened : World) (final : Entries) (keys : List CallKey) : Prop :=
+  let wire := (Client.header snapshot).encode
+  host.limits.replyBytes ≤ Envelope.nativeMaxBytes ∧
+  ∃ payload a b ready,
+    call "Begin" wire before = .ok (.ok payload) opened ∧ BeginCodec snapshot payload ∧
+    log.link host registration pick "Begin" wire payload before opened a b ∧
+    (∀ raw middle now actual,
+      issue host.table a = .ok (.ok raw) middle → Drawn token raw →
+      (Edit.begin token (common snapshot) wire.size).Applied host.table host.policy
+        (ack token (common snapshot) 0 snapshot.requests.size) middle b now actual → actual = ready) ∧
+    log.Pages host registration call token snapshot 0 opened inputs ready final keys
+
+variable {before opened sealed received a : World} {pick : String → ByteArray → Nat}
+  {extent : Nat} {payload : ByteArray}
+
+/-- The keyed input trace supplies the input-delivery premise of the
+registered upload and first-fit session theorems. -/
+theorem Input.delivery
+    (history : log.Input host registration pick call token snapshot inputs before opened final keys) :
+    InputDelivery host (log.link host registration pick) call token snapshot inputs before opened final := by
+  obtain ⟨fits, payload, a, b, ready, returned, codec, linked, align, pages⟩ := history
+  refine ⟨fits, ?_⟩
+  intro other result
+  cases returned.symm.trans result
+  obtain ⟨origin, done⟩ := linked
+  obtain ⟨_, _, _, _, _, status, ran, good⟩ := completed_iff.mp done
+  refine ⟨codec, a, b, status, ⟨origin, done⟩, ran, good, ?_⟩
+  intro raw middle now actual issued drawn applied
+  rw [align raw middle now actual issued drawn applied]
+  exact pages.delivery
+
+/-- Account for every owned call from Begin through the delivered Finish.
+A transport interruption may separate the last Append from that Finish.
+The joined table history supplies the computation on the entire input. -/
+theorem Input.throughFinish
+    (history : log.Input host registration pick call token snapshot inputs before opened
+      (beforeEdit host.table a) keys)
+    (began : Client.Acknowledged call "Begin" (Client.header snapshot).encode before
+      ⟨token, snapshot.id, toString 0, toString snapshot.requests.size⟩ opened)
+    (appends : Client.Appends call token snapshot 0 opened inputs sealed)
+    (following : Following host (log.link host registration pick) call token snapshot
+      sent received payload extent a)
+    (order : inputs.flatten = snapshot.requests.toList)
+    (codec : ∀ part ∈ inputs, Grpc.decodeRequestBatch snapshot.resources
+      (Client.encode snapshot part) = .ok part.toArray) :
+    let firstKey : CallKey := ⟨registration, pick "Begin" (Client.header snapshot).encode⟩
+    let position := UploadPosition.mk token (toString snapshot.requests.size)
+    let lastKey : CallKey := ⟨registration, pick "Finish" position.encode⟩
+    log.Owned registration (firstKey :: keys ++ [lastKey]) ∧ keys.length = inputs.length ∧
+    ∃ first last rows,
+      Computed host (log.link host registration pick) token snapshot sent received payload
+        first last rows := by
+  intro firstKey position lastKey
+  have origin := history.delivery.origin began appends
+  obtain ⟨_, different, openedAt, first, last, rows, computed, closedAt⟩ :=
+    associated origin following order codec
+  obtain ⟨_, _, _, _, _, _, _, _, _, pages⟩ := history
+  obtain ⟨distinct, count, recorded⟩ := pages.recorded
+  obtain ⟨_, _, _, _, _, _, _, _, ⟨_, beginVisit⟩, _⟩ := origin
+  have ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, ⟨_, finishVisit⟩, _⟩ := computed
+  have beginDispatch := (completed_iff.mp beginVisit).2.1
+  have finishDispatch := (completed_iff.mp finishVisit).2.1
+  have notBegin : firstKey ∉ keys := by
+    intro mem
+    obtain ⟨_, _, _, _, _, _, _, _, _, same, _⟩ := recorded firstKey mem
+    exact (by decide : "/hydra.scheduler.v1.SnapshotUpload/" ++ "Begin" ≠
+      "/hydra.scheduler.v1.SnapshotUpload/Append")
+      (congrArg Invocation.path (Option.some.inj (beginDispatch.symm.trans same)))
+  have notFinish : lastKey ∉ keys := by
+    intro mem
+    obtain ⟨_, _, _, _, _, _, _, _, _, same, _⟩ := recorded lastKey mem
+    exact (by decide : "/hydra.scheduler.v1.SnapshotUpload/" ++ "Finish" ≠
+      "/hydra.scheduler.v1.SnapshotUpload/Append")
+      (congrArg Invocation.path (Option.some.inj (finishDispatch.symm.trans same)))
+  refine ⟨⟨?_, ?_⟩, count, first, last, rows, computed⟩
+  · change (firstKey :: (keys ++ [lastKey])).Nodup
+    simp [List.nodup_append, distinct, notBegin, show firstKey ≠ lastKey from different]
+    rintro _ mem rfl
+    exact notFinish mem
+  · intro k mem
+    change k ∈ firstKey :: (keys ++ [lastKey]) at mem
+    simp only [List.mem_cons, List.mem_append, List.not_mem_nil, or_false] at mem
+    rcases mem with rfl | middle | rfl
+    · exact ⟨rfl, _, openedAt, rfl⟩
+    · obtain ⟨reg, _, _, _, _, _, _, _, _, _, _, returned⟩ := recorded k middle
+      exact ⟨reg, _, returned, rfl⟩
+    · exact ⟨rfl, _, closedAt, rfl⟩
+
+end Hydra.Scheduler.Grpc.Upload.Server.CallLog
+
+namespace Hydra.Scheduler.Grpc.Upload.Client
+
+open Hydra.Protocol
+open Hydra.Protocol.Placement.Upload
+open Read (World)
+open private callNativeBefore in unaryPayloadBefore
+
+/-- A native success retains its actual transport gap before the delivered
+Finish. The owned input keys and the complete service exchange refer to the
+same partition, registered computation and returned plan. -/
+theorem planWithFinishRetryBefore_logged {name : String} {address : Std.Net.SocketAddressV4}
+    {deadline : Nat} {limits : Envelope.Limits} {snapshot : Snapshot}
+    {plan : Snapshot.Plan} {before after : World}
+    (ok : planWithFinishRetryBefore name address deadline snapshot limits before = .ok (.ok plan) after) :
+    let peer : Endpoint := fun d => Grpc.unaryPayloadBefore name address d limits service
+    let call := peer deadline
+    ∃ token inputs outputs opened sealed sent startRead lastRead reply,
+      let position := hydra_scheduler_v1.UploadPosition.mk token (toString snapshot.requests.size)
+      Acknowledged call "Begin" (header snapshot).encode before
+        ⟨token, snapshot.id, toString 0, toString snapshot.requests.size⟩ opened ∧
+      Appends call token snapshot 0 opened inputs sealed ∧
+      inputs.flatten = snapshot.requests.toList ∧ FinishGap call position.encode sealed sent ∧
+      callNativeBefore name address deadline limits service "Finish" position.encode sent =
+        .ok (.ok reply) startRead ∧
+      Read.Trace call token snapshot 0 startRead outputs lastRead ∧
+      Cleanup peer deadline token lastRead after ∧
+      let events := Session.history snapshot token plan.selected.size inputs (outputs.map (·.rows.toList)) plan
+      (Session.caller snapshot).MTr .ready events (.done plan) ∧
+      ∀ (log : Server.CallLog) host registration pick keys a,
+        let link := log.link host registration pick
+        host.planner = firstFitPlanner →
+        log.Input host registration pick call token snapshot inputs before opened
+          (Server.beforeEdit host.table a) keys →
+        Server.Following host link call token snapshot sent startRead reply.message plan.selected.size a →
+        (∀ part ∈ inputs, Grpc.decodeRequestBatch snapshot.resources
+          (encode snapshot part) = .ok part.toArray) →
+        (∀ first last rows,
+          Server.Computed host link token snapshot sent startRead reply.message first last rows →
+          let response := Server.ack token (Server.common snapshot) 0 rows.size
+          decodeAck response.encode = .ok response) →
+        (0 < plan.selected.size → ∀ first last candidate,
+          host.planner snapshot first = .ok (.ok candidate) last →
+          snapshot.Valid candidate → Delivery.Codec snapshot candidate) →
+        log.Owned registration
+          (⟨registration, pick "Begin" (header snapshot).encode⟩ :: keys ++
+            [⟨registration, pick "Finish" position.encode⟩]) ∧
+        keys.length = inputs.length ∧
+        Placement.Service.Delivered Placement.Service.firstFit snapshot plan ∧
+        ∃ first last,
+          Server.Computed host link token snapshot sent startRead reply.message first last
+            (Delivery.encodeRows plan) ∧
+          host.planner snapshot first = .ok (.ok plan) last ∧
+          (Global.service (fun s p => host.planner s first = .ok (.ok p) last) snapshot plan).MTr .ready
+            events (.done plan) ∧ Global.Projects snapshot events := by
+  obtain ⟨token, inputs, outputs, opened, sealed, sent, startRead, lastRead, reply, began, appended,
+    order, gap, ran, trace, _, _, _, cleanup, caller, matched⟩ :=
+    (planWithFinishRetryBefore_registered ok).first_fit
+  refine ⟨token, inputs, outputs, opened, sealed, sent, startRead, lastRead, reply,
+    began, appended, order, gap, ran, trace, cleanup, caller, ?_⟩
+  intro log host registration pick keys a link reference history following inputCodec responseCodec selectionCodec
+  obtain ⟨owned, count, _⟩ := history.throughFinish began appended following order inputCodec
+  exact ⟨owned, count, (matched host link a reference history.delivery following
+    inputCodec responseCodec selectionCodec).2⟩
+
+end Hydra.Scheduler.Grpc.Upload.Client

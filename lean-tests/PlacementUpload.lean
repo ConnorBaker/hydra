@@ -1478,7 +1478,73 @@ private def checkAppendBudget : IO Unit := do
           (← methods.get) == prefixCalls ++ #["Append", "Finish", "Read", "Release"])
           "exact offset 10 budget changed the plan or method order"
 
+-- Two registrations receive the same header and first row. Stop each
+-- first Finish before the registered method, after both Appends. The
+-- transport closes that connection without delivering a response.
+open Hydra.Scheduler.Grpc in
+private def checkPageConnections : IO Unit := do
+  let a : Snapshot.Alternative := ⟨"a", "A", #[1]⟩
+  let b : Snapshot.Alternative := ⟨"b", "B", #[1]⟩
+  let first : Snapshot.Request := ⟨"first", .evaluation, #[a]⟩
+  let make := fun options => (⟨"shared", #[⟨"cpu", 2, 0⟩],
+    #[first, ⟨"second", .realization, options⟩]⟩ : Snapshot)
+  let left := make #[a, b]
+  let right := make #[b, a]
+  let second := fun (s : Snapshot) => encodeRequestEntry s.resources (s.requests[1]?.getD first)
+  let header := (Upload.Client.header left).encode
+  let bytes := encodeRequestEntry left.resources first
+  let token := String.ofList (List.replicate Upload.Client.tokenBytes 'a')
+  let budget := (UploadInputPage.encode ⟨token, "1", second left⟩).size
+  let limits ← IO.ofExcept (Hydra.Scheduler.Envelope.Limits.checked budget 2048)
+  expect (header == (Upload.Client.header right).encode && second left != second right &&
+    @decide _ (acceptedOutsideFirstFit left (← IO.ofExcept right.plan)))
+    "expected interchangeable headers and a feasible but different second plan"
+  let listen := fun (input : Snapshot) (use : SocketAddressV4 → IO Unit → IO Unit) => do
+    let cut ← IO.mkRef false
+    let sockets ← IO.mkRef (#[] : Array (SocketAddress × SocketAddress))
+    let attempts ← IO.mkRef (#[] : Array (Nat × String × ByteArray))
+    let streams ← IO.mkRef (#[] : Array UInt32)
+    let issued ← IO.mkRef (none : Option String)
+    let accepted := fun (socket : TCP.Socket.Client) => do
+      let pair := (← socket.getSockName, ← socket.getPeerName)
+      sockets.modify (·.push pair)
+    let wrap := fun (method : _root_.Grpc.ServiceMethod) => Id.run do
+      let .clientStream handle := method.handler | return method
+      return { method with handler := .clientStream fun messages => do
+        let #[raw] := messages | throw (IO.userError "expected one page message")
+        let index := (← sockets.get).size
+        attempts.modify (·.push (index, method.method, raw))
+        if index == 4 && method.method == "Finish" then
+          cut.set true
+          return (ByteArray.empty, .ok)
+        let reply ← handle messages
+        expect (reply.2.code == .ok) "registered upload method failed"
+        if method.method == "Begin" then
+          issued.set (some (← IO.ofExcept (UploadAck.decode reply.1)).upload_id)
+        return reply }
+    withServer input (accepted := accepted) (cut := some cut)
+        (observe := fun stream => streams.modify (·.push stream))
+        (decorate := fun s => { s with methods := s.methods.map wrap }) fun address solves => use address do
+      let result ← Upload.planWithFinishRetryBefore "127.0.0.1" address ((← IO.monoMsNow) + 15000) input limits
+      let .ok plan := result | throw (IO.userError "failed to reconnect after the second page")
+      let some id ← issued.get | throw (IO.userError "missing registered Begin")
+      let finish := UploadPosition.encode ⟨id, "2"⟩
+      let history ← attempts.get
+      expect (history == #[(1, "Begin", header), (2, "Append", UploadInputPage.encode ⟨id, "0", bytes⟩),
+        (3, "Append", UploadInputPage.encode ⟨id, "1", second input⟩), (4, "Finish", finish),
+        (5, "Finish", finish), (6, "Read", UploadPosition.encode ⟨id, "0"⟩),
+        (7, "Release", UploadId.encode ⟨id⟩)]) "crossed page or Finish request"
+      let peers ← sockets.get
+      expect (peers.size == 7 && peers.all (·.1 == .v4 address) &&
+        (← streams.get) == Array.replicate 7 1 && (← solves.get) == 1 &&
+        plan == (← IO.ofExcept input.plan)) "wrong listener history, plan or solve count"
+  listen left fun addr submit => listen right fun other next => do
+    expect (addr != other) "expected independent listeners"
+    submit
+    next
+
 def main : IO Unit := do
+  checkPageConnections
   checkRefusal
   checkAppendBudget
   checkWindow
