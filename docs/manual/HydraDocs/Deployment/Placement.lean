@@ -26,7 +26,7 @@ For {bpref "remote-queue-placement"}[external placement], add `"remotePlanner": 
 
 Each fresh unary call resolves the configured name within its connection and reply deadline. The local queue shares one deadline across the calls in a sweep. The client can try another resolved address if the TCP connection fails. Once connected, a handshake or request failure ends that call. Replaying a committed grant uses the retained authority and assignment. A changed resolution can direct later calls to a different adviser.
 
-`SchedulerPlannerResolution.lean` runs two HiGHS listeners behind one configured name. It replaces the resolver's answer while both listeners remain live and checks that a refused or interrupted exchange does not reach the second listener. The fixture supplies resolver outcomes directly. The {ref "completion-checklist"}[deployment checklist] covers replay across a planner address change through an actual scheduler and ledger.
+`SchedulerPlannerResolution.lean` runs two HiGHS listeners behind one configured name. It replaces the resolver's answer while both listeners remain live and checks that a refused or interrupted exchange does not reach the second listener. The fixture supplies resolver outcomes directly. It passed in `checks.x86_64-linux.scheduler-highs` at `a3597ed78`. The {ref "completion-checklist"}[deployment checklist] covers replay across a planner address change through an actual scheduler and ledger.
 
 :::table +header
 * * Limit
