@@ -3,6 +3,7 @@ import HydraWorkerLaws.ExecutionAuthority.Caches
 import HydraWorkerLaws.ExecutionAuthority.CompletionExchange
 import HydraWorkerLaws.ExecutionAuthority.CompletionHandoff
 import HydraWorkerLaws.ExecutionAuthority.CompletionSession
+import HydraElasticityLaws.WarmPool.Postgres.Completion
 import HydraWorkerLaws.WorkerDispatch.RecoveredReport
 import HydraWorkerLaws.ExecutionAuthority.Report
 import HydraWorkerRpcLaws.Grpc.RouteCheck
@@ -1392,7 +1393,19 @@ Invert the original callback. A historical read cannot emit a fresh commit. Foll
 The named SQLite fixture first interrupts before submission and checks that the dispatch remains pending. It then records the HTTP/2 response, raises the same error and checks the recorded commit. Reopening the ledger recovers the grant with no runnable dispatch. A cold worker confirms, conflicts on a changed echo and refuses to recognize another demand. In the negative control an independent ledger has the same handle and activation. Its cold worker returns unknown. Substituting the completed ledger’s reader yields confirmation while the independent grant stays pending. The adapter must authenticate both invocations, preserve the order of attempts and bind the reader to the protected history.
 :::
 
-:::theorem "completion-session-refinement" (parent := "protocols") (uses := "worker-recovered-commit-retry, failed-worker-proposal, named-worker-completion-exchange, completion-read-trace, worker-completion-paths, worker-report-replay, evidenced-worker-session, recovered-evidenced-session, guarded-outcome-refinement, assignment-grant-recovery, worker-report-authority-cut, recover-committed-completion, reconciliation-winner") (tags := "open-obligation")
+:::theorem "postgres-unanswered-completion" (parent := "protocols") (uses := "postgres-managed-supervisor-effects, evidenced-worker-session") (lean := "Hydra.Controller.WarmPool.Postgres.Managed.InstalledGuard, Hydra.Controller.WarmPool.Postgres.Managed.Interrupted, Hydra.Controller.WarmPool.Postgres.Managed.BeforeResolve, Hydra.Controller.WarmPool.Postgres.Managed.Effects.freshDispatch, Hydra.Controller.WarmPool.Postgres.Managed.Effects.unanswered, Hydra.Controller.WarmPool.Postgres.Managed.CommittedCut, Hydra.Controller.WarmPool.Postgres.Managed.Effects.committed_unanswered, Hydra.Controller.WarmPool.Postgres.Managed.recovered_at_cut")
+A fresh Start through the {bpref "postgres-managed-supervisor-effects"}[managed PostgreSQL supervisor] reads the exact dispatch before preflight. If Complete later proposes success for that handle but returns a guard error, either the permission read failed or found nothing, or the store resolution returned that error immediately after reading a permission.
+
+In the resolution case, assume the writer places the observed dispatch, this unanswered resolution and the replacement supervisor’s read in order in one protected history, and establishes that this resolution committed. The replacement reads the exact success bytes. The terminal session carries the full original dispatch. At this cut an identical resolution replays and any different success conflicts, both without mutation. A replacement reading the retained grant receipt for the original request at this cut recovers that grant, including its operation and descriptor.
+:::
+
+:::proof "postgres-unanswered-completion"
+Follow the classifier’s final state into the installed guard. A permission read alone cannot establish a commit. Apply the {bpref "evidenced-worker-session"}[ordered history result] to the actual store call and invert the terminal projection to identify the retained request.
+
+The `managed-interrupted` case of `WarmLedgerPostgres.lean` raises the same error before submitting the resolution and after PostgreSQL returns `committed`. Independent readers recover the grant at both points, reject a changed descriptor and observe pending then terminal. Only the first dispatch is still runnable. The charge and original instance persist. Appending one byte to the success reference conflicts and exact retry confirms. A replacement actor reads the original bytes and settles the joined occurrence. This fixture supplies the action and drops a transaction result inside the adapter. Wire pairing, process loss and writer promotion remain separate obligations.
+:::
+
+:::theorem "completion-session-refinement" (parent := "protocols") (uses := "postgres-unanswered-completion, worker-recovered-commit-retry, failed-worker-proposal, named-worker-completion-exchange, completion-read-trace, worker-completion-paths, worker-report-replay, evidenced-worker-session, recovered-evidenced-session, guarded-outcome-refinement, assignment-grant-recovery, worker-report-authority-cut, recover-committed-completion, reconciliation-winner") (tags := "open-obligation")
 *Open obligation.* Establish authenticated pairing and one protected grant and result history for the deployed completion routes. Show that each replacement preserves the grant lookup, installed guard and read order, including unanswered effects and competing proposals. Establish dispatch readiness and response progress under the actual retry and service guarantees.
 :::
 

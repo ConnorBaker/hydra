@@ -93,6 +93,16 @@ private theorem installed {lineage execution release launches}
   cases ret
   exact ⟨rfl, rfl, rfl, rfl, rfl⟩
 
+/-- The full-handle execution guard with its underlying journal read,
+including the path that returns an exception instead of a receipt. -/
+public def InstalledGuard (route : Route) (pool : Pool) (h : DispatchHandle)
+    (authority : Execution UInt64 UInt64 String Decision) : Prop :=
+  ∃ original, ∃ managed : Recovery.ManagedJournal UInt64 UInt64 String, pool.journal.managed = some original ∧
+    managed.read = (fun key dispatch => do
+      requireClaimant route dispatch
+      original.read key dispatch) ∧
+    authority = executionFor route pool managed h
+
 /-- Concrete callbacks of the installed worker, including its optional
 preflight wrapper. The two ledger observations need no process-local cache. -/
 public structure Effects (opened : ScopedPool route) (actor : WorkerInstance)
@@ -119,6 +129,10 @@ public structure Effects (opened : ScopedPool route) (actor : WorkerInstance)
        (h.dispatch.claimant = route.claimant ∧
         ∃ original p u, pool.journal.managed = some original ∧
           original.read h.key h.dispatch v = .ok (some p) u ∧ p.identity = boundary.identity h))
+  /-- Identify the execution authority even for an unanswered attempt. -/
+  installedGuard : ∀ check h, ∃ authority,
+    (supervisor.worker.withLaunchCheck check).UsesExecutionAt h authority ∧
+    InstalledGuard route pool h authority
   /-- A successful guard reads some permission before resolving. -/
   guarded : ∀ check h d r u v, (supervisor.worker.withLaunchCheck check).Guard h d r u v →
     h.dispatch.claimant = route.claimant ∧ ∃ p, Resolved pool h d r p u v
@@ -150,7 +164,7 @@ public theorem ScopedPool.worker_opened
       obtain ⟨worker, _, started, done⟩ := Hydra.EST.bind_ok.mp ok
       cases done
       refine ⟨opened.supervisorPool actor, _, _, _, _, started, rfl, rfl,
-        ⟨native, trace, rfl⟩, ?_, ?_, ?_, ?_, ?_, ?_⟩
+        ⟨native, trace, rfl⟩, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
       · obtain ⟨line, _⟩ := installed started rfl
         exact congrArg (Option.map LedgerLineage.identity) line
       · intro check h a b start
@@ -170,6 +184,9 @@ public theorem ScopedPool.worker_opened
         obtain ⟨_, _, checked, read⟩ := Hydra.EST.bind_ok.mp read
         obtain ⟨assigned, rfl⟩ := validated checked
         exact ⟨v, phase, seen, .inr ⟨assigned, original, p, u, journal, read, same⟩⟩
+      · intro check h
+        exact ⟨_, (Worker.managed_uses_execution_at started h).withLaunchCheck check,
+          original, _, journal, rfl, rfl⟩
       · intro check h d r u v guard
         have uses := (Worker.managed_uses_execution_at started h).withLaunchCheck check
         exact guarded_call journal rfl (guard.call_at uses)

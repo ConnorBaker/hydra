@@ -1,3 +1,4 @@
+import HydraWorker.WorkerDispatch.Grant
 import HydraDirectoryPostgres.ExecutorDirectory
 import HydraSql.Batch
 import HydraElasticityPostgres.Managed
@@ -875,14 +876,27 @@ def managedRecover (tx : Transaction) (file : System.FilePath) : IO Unit := do
   reject (pool.store.reserve ⟨43, 0⟩) "live handle accepted incomplete fleet"
   reject (Managed.provision tx (config "")) "repaired incomplete fleet"
 
-def managedSupervisor (tx : Transaction) (directory : System.FilePath) : IO Unit := do
+def managedSupervisor (tx : Transaction) (directory : System.FilePath) (interrupt : Bool) : IO Unit := do
   let c ← Managed.provision tx (config "")
   let gateFirst ← IO.mkRef false
   let maintenanceFirst ← IO.mkRef false
   let beforeRetirement ← IO.Promise.new (α := Unit)
   let allowRetirement ← IO.Promise.new (α := Unit)
   let pauseRetirement ← IO.mkRef false
+  let cut ← IO.mkRef (0 : Nat)
   let delayed : Transaction := fun sql readOnly => do
+    -- Same worker-visible failure on both sides of the writer boundary.
+    if interrupt && !readOnly && sql.contains ".resolve_recoverable_request(101, 0, 19," then
+      match ← cut.get with
+      | 0 =>
+        cut.set 1
+        throw (IO.userError "unanswered supervisor proposal")
+      | 1 =>
+        let result ← tx sql false
+        check (result == "committed") s!"expected first commit, got {result}"
+        cut.set 2
+        throw (IO.userError "unanswered supervisor proposal")
+      | _ => pure ()
     -- Cut after route verification and before the SQL retirement.
     if sql.contains "SELECT g.request_id, g.generation, g.assignment, 'retired-unused'" then
       if ← pauseRetirement.get then
@@ -938,18 +952,61 @@ def managedSupervisor (tx : Transaction) (directory : System.FilePath) : IO Unit
     reject (scaler.reopen 19 other) "replaced the active executing instance"
   finally
     resume.resolve ()
-  let mut committed := false
-  for _ in [:200] do
-    match ← supervisor.worker.complete handle (fun report => pure (report.toOption.map .succeeded)) with
-    | .proposed (.succeeded returned) (.ok .committed) =>
-      check (returned == evidence) "completion changed the joined result"
-      committed := true
-      break
-    | .noReply => IO.sleep 10
-    | _ => throw (IO.userError "unexpected managed supervisor completion")
-  check committed "managed supervisor did not observe the completed action"
-  check ((← supervisor.read handle.key) == .terminal (.succeeded evidence))
-    "worker and readback did not share completion history"
+  if interrupt then
+    let classify := fun (report : Except IO.Error ByteArray) => pure (report.toOption.map
+      (Evidenced.Decision.succeeded (Reference := ByteArray)))
+    for expected in [1, 2] do
+      let mut interrupted := false
+      for _ in [:200] do
+        match ← supervisor.worker.complete handle classify with
+        | .proposed (.succeeded returned) (.error cause) =>
+          check (returned == evidence && cause.toString.contains "unanswered supervisor proposal" &&
+            (← cut.get) == expected) s!"wrong completion cut: {cause}"
+          interrupted := true
+          break
+        | .noReply => IO.sleep 10
+        | _ => throw (IO.userError "expected unanswered supervisor proposal")
+      check interrupted "managed supervisor did not observe the completed action"
+      -- Reopen through a separate, unmodified transaction before any retry.
+      let fresh ← Managed.reopenScoped tx c 19
+      let observer ← fresh.openWorker workerInstance scope
+      let independent ← Managed.reopen tx c 19
+      let .granted recovered ← Hydra.Controller.WorkerDispatch.recover independent.store
+          ⟨handle.key, d.operation, ⟨d.claimant, none, d.descriptor⟩⟩
+        | throw (IO.userError "read-only recovery lost the grant")
+      check (recovered.handle == handle &&
+        (← independent.store.dispatch handle.key) == (if expected == 1 then some d else none))
+        "recovered another dispatch or confused the receipt with live work"
+      let .refused _ ← Hydra.Controller.WorkerDispatch.recover independent.store
+          ⟨handle.key, d.operation, ⟨d.claimant, none, d.descriptor ++ "!"⟩⟩
+        | throw (IO.userError "recovery accepted a different descriptor")
+      let answer ← observer.read recovered.handle.key
+      check (answer == (if expected == 1 then .pending else .terminal (.succeeded evidence)))
+        "unanswered operation did not match the independent retained observation"
+      check ((← controller.journal.read handle.key d) == .claimed &&
+        (← controller.store.held).contains (handle.key, d.assignment) &&
+        (← controller.readInstance handle.key d (scope.identity handle)) == some workerInstance)
+        "completion cut altered the charge or original occurrence"
+    let .proposed (.succeeded _) (.ok .conflict) ← supervisor.worker.complete handle
+        (fun _ => pure (some (.succeeded (evidence.push 0))))
+      | throw (IO.userError "different completion bytes did not conflict")
+    let .proposed (.succeeded replay) (.ok .alreadyCommitted) ← supervisor.worker.complete handle classify
+      | throw (IO.userError "unanswered commit did not replay")
+    check (replay == evidence && (← supervisor.read handle.key) == .terminal (.succeeded evidence))
+      "replay or conflict changed the original success"
+  else
+    let mut committed := false
+    for _ in [:200] do
+      match ← supervisor.worker.complete handle (fun report => pure (report.toOption.map .succeeded)) with
+      | .proposed (.succeeded returned) (.ok .committed) =>
+        check (returned == evidence) "completion changed the joined result"
+        committed := true
+        break
+      | .noReply => IO.sleep 10
+      | _ => throw (IO.userError "unexpected managed supervisor completion")
+    check committed "managed supervisor did not observe the completed action"
+    check ((← supervisor.read handle.key) == .terminal (.succeeded evidence))
+      "worker and readback did not share completion history"
   transactionGuard (controller.store.release handle.key d.assignment)
   check ((← supervisor.worker.confirmQuiescence handle) == some .quiescent) "join could not retire exact claim"
 
@@ -982,6 +1039,8 @@ def managedSupervisor (tx : Transaction) (directory : System.FilePath) : IO Unit
   check (staleRelease.toString.contains "managed supervisor instance is not admitted")
     "unexpected obsolete settlement refusal"
   let replacement ← supervisorPool.openWorker other scope
+  check ((← replacement.read handle.key) == .terminal (.succeeded evidence))
+    "replacement actor lost the original completion bytes"
   check ((← replacement.worker.bind handle) == .bound) "replacement could not attach the retired claim"
   let .settled true ← replacement.worker.settle handle
     | throw (IO.userError "replacement did not release the original joined charge")
@@ -1056,7 +1115,8 @@ def main : List String → IO Unit
   | ["managed-seed", psql, path, peer] => WarmTest.managedSeed (transactionOn {cmd := psql})
       (transactionOn {cmd := psql, args := #["-d", peer]}) path
   | ["managed-recover", psql, path] => WarmTest.managedRecover (transactionOn {cmd := psql}) path
-  | ["managed-supervisor", psql, dir] => WarmTest.managedSupervisor (transactionOn {cmd := psql}) dir
+  | ["managed-supervisor", psql, dir] => WarmTest.managedSupervisor (transactionOn {cmd := psql}) dir false
+  | ["managed-interrupted", psql, dir] => WarmTest.managedSupervisor (transactionOn {cmd := psql}) dir true
   | ["seed", psql, path, peer] => WarmTest.seed (transactionOn {cmd := psql})
       (transactionOn {cmd := psql, args := #["-d", peer]}) path
   | ["recover", psql, path] => WarmTest.recover (transactionOn {cmd := psql}) path
