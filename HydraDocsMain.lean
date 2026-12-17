@@ -60,8 +60,8 @@ private def publishFind : Informal.PreviewManifest.BlueprintExtraStep := fun pre
   if let .multi := prepared.mode then
     liftM <| compactFind (prepared.config.destination / "html-multi")
 
--- Capture the imported registry once with a budget scoped to that declaration.
-set_option maxHeartbeats 1000000 in
+-- The registry capture checks the full Blueprint graph during elaboration.
+set_option maxHeartbeats 2500000 in
 private def renderModel : Informal.RenderModel := blueprint_render_model%
 
 def main (args : List String) : IO UInt32 := do
