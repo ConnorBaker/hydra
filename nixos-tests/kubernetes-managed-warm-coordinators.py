@@ -58,6 +58,15 @@ def controller_pods():
     return get("pods", "-l", "app=" + coordinator)["items"]
 
 
+def secret_pin():
+    # Kubernetes forbids mutation of immutable Secret data. Check this object
+    # without returning its PostgreSQL credentials to the test driver.
+    pin = kubectl("get", "secret/" + coordinator_secret, "-o", "jsonpath={.metadata.uid}:{.immutable}")
+    uid, immutable = pin.split(":")
+    assert uid and immutable == "true"
+    return uid
+
+
 def controllers():
     # A dead kubelet can leave its Pod marked Running until eviction.
     # Ignore only the exact failed Pod, and only while its VM is off.
@@ -76,6 +85,17 @@ def controllers():
             continue
         volume, = spec["volumes"]
         assert volume["secret"]["secretName"] == coordinator_secret and spec["automountServiceAccountToken"] is False
+        assert {item["key"]: item["path"] for item in volume["secret"]["items"]} == {
+            key: key for key in ("schedule.json", "reconcile.json", "pg_service.conf")}
+        commands = {"scheduler": [tools["scheduler"], "schedule-managed-warm", schedule],
+                    "reconciler": [tools["reconciler"], "--poll-roster", reconcile_file]}
+        assert not spec.get("initContainers") and not spec.get("nodeSelector")
+        assert set(spec["affinity"]) == {"podAntiAffinity"}
+        for container in spec["containers"]:
+            assert container["command"] == commands[container["name"]] and not container.get("args")
+            assert container["securityContext"]["readOnlyRootFilesystem"]
+            mount, = container["volumeMounts"]
+            assert mount["name"] == volume["name"] and mount["mountPath"] == settings and mount["readOnly"]
         current = status["containerStatuses"]
         assert len(current) == 2 and all(c["ready"] and c["restartCount"] == 0 for c in current)
         processes = {c["name"]: c["containerID"] for c in current}
@@ -108,7 +128,7 @@ def coordinator_environment(*, charged):
     return (lifecycle.check(successor, 4, successor, charged), active_id(kube1, unit),
             active_id(origin, "scheduled-evaluator"), primary["metadata"]["uid"],
             admin("postgres", "SELECT pg_postmaster_start_time()"),
-            get("secret/" + coordinator_secret)["metadata"]["uid"],
+            secret_pin(),
             get(deployment)["metadata"]["generation"],
             get("service/hydra-db-rw")["metadata"]["uid"])
 
@@ -145,7 +165,8 @@ def execution_for(occurrence):
     return ["hydra-" + role + "-" + suffix for role in ("executor", "build")]
 
 
-def finish_coordinated(submission, grant, count):
+def finish_coordinated(submission, grant, count, members):
+    releasing_ip, = members
     run, request, answer, registration, text = submission
     occurrence, _, _ = grant
     identity = boundary_scope.encode().hex() + "|" + occurrence.encode().hex()
@@ -169,7 +190,7 @@ def finish_coordinated(submission, grant, count):
     run_on(kube1, nix_store, "--store", "daemon", "--verify-path", result)
     origin.succeed(f"""printf '%s\\n' '"release"' > {state}/release.nix""", timeout=timeout)
     retry(lambda _: journal(attempt + where) == f"{run}|0|1|0", timeout=timeout)
-    retry(lambda _: controller_peers("ledger", "slot_grants", f"= {run}") == [remaining_ip], timeout=timeout)
+    retry(lambda _: controller_peers("ledger", "slot_grants", f"= {run}") == [releasing_ip], timeout=timeout)
     for db in ("ledger", "managed"):
         assert grants(db) == str(count)
         assert admin(db, "SELECT count(*) FROM hydra_resource_reserved.slot_grants WHERE held") == "0"
@@ -182,7 +203,7 @@ def finish_coordinated(submission, grant, count):
     assert http("/trigger", request, 202) == answer | {"replayed": True}
     http("/trigger", request | {"force": False}, 409)
     assert trigger_row(run) == registration and child(run) == final
-    assert controllers() == remaining
+    assert controllers() == members
     return final
 
 
@@ -197,6 +218,7 @@ with subtest("Install one trigger roster and observe committed cursor advances f
     kubectl("create", "secret", "generic", coordinator_secret, "--from-file=" + schedule,
             "--from-file=" + reconcile_file, "--from-file=pg_service.conf=" + settings + "/controller.conf")
     kubectl("patch", "secret", coordinator_secret, "--type=merge", "-p", '{"immutable":true}')
+    installed_secret = secret_pin()
     hosts = set(coordinator_agents) or set(tools["web"]["hostnames"])
     excluded = sorted({f"kube{i}" for i in range(1, 6)} - hosts)
     kubectl("cordon", *excluded)
@@ -210,7 +232,7 @@ with subtest("Install one trigger roster and observe committed cursor advances f
     pair = controllers()
     assert len(pair) == 2 and {pod[2] for pod in pair.values()} == hosts
     retry(lambda _: active_controllers(start_revisions, set(pair)), timeout=timeout)
-    assert controllers() == pair
+    assert controllers() == pair and secret_pin() == installed_secret
 
 
 fault = "Power off the VM of" if coordinator_agents else "Delete the Pod of"
@@ -262,7 +284,7 @@ with subtest(f"{fault} the coordinator that granted a running stock build"):
     assert identities == [active_id(kube1, u) for u in (unit, executor, build_unit)]
     assert kube1.succeed(locate).strip() == fifo
     write(kube1, fifo, "release\n")
-    third_receipt = finish_coordinated(interrupted, current_grant, 3)
+    third_receipt = finish_coordinated(interrupted, current_grant, 3, remaining)
 
 
 with subtest("The unchanged peer admits a fresh run alone before any replacement"):
@@ -271,7 +293,7 @@ with subtest("The unchanged peer admits a fresh run alone before any replacement
     fourth_grant = assignment_for(fourth)
     assert fourth > third and fourth_grant[0] != occurrence and fourth_grant[1] == remaining_ip
     assert controller_peers("ledger", "recoverable_grants", f"= {fourth}") == [remaining_ip]
-    fourth_receipt = finish_coordinated(alone, fourth_grant, 4)
+    fourth_receipt = finish_coordinated(alone, fourth_grant, 4, remaining)
     if coordinator_agents:
         assert controllers() == remaining and agent_down(lost_node, node_id)
         assert coordinator_environment(charged=False) == protected
@@ -286,8 +308,7 @@ with subtest("The unchanged peer admits a fresh run alone before any replacement
         assert restored[replacement][1:3] == (waiting["metadata"]["uid"], spare)
         restarted = revisions()
         retry(lambda _: active_controllers(restarted, set(restored)), timeout=timeout)
-        kubectl("uncordon", lost_node, *excluded[:-1])
-        assert controllers() == restored
+        assert controllers() == restored and secret_pin() == installed_secret
     assert trigger_row(invocation) == original and trigger_row(fresh_id) == new_record
     assert child(invocation) == receipt and child(fresh_id) == settled
     assert child(third) == third_receipt and child(fourth) == fourth_receipt
@@ -297,3 +318,78 @@ with subtest("The unchanged peer admits a fresh run alone before any replacement
     replication.check_evaluator()
     assert journal(attempt + " ORDER BY invocation") == "\n".join(
         f"{run}|0|1|0" for run in (invocation, fresh_id, third, fourth))
+
+
+def audited_grants(db):
+    return admin(db, """
+        SELECT row_id, host(peer) FROM public.controller_writes WHERE action='recoverable_grants'
+    """).splitlines()
+
+
+def check_new_grant(previous, current, request, peer):
+    # An ambiguous, additional or missing peer cannot witness this grant.
+    assert sorted(current) == sorted([*previous, f"{request}|{peer}"]), (previous, current, request, peer)
+
+
+def single_replacement(pending_uid):
+    assert controllers() == replacement_only
+    assert {p["metadata"]["uid"] for p in controller_pods()} == {waiting_uid, pending_uid}
+    nodes = get("nodes")["items"]
+    assert {n["metadata"]["name"] for n in nodes} == hosts | set(excluded)
+    assert {n["metadata"]["name"] for n in nodes if not n["spec"].get("unschedulable")} == {spare}
+    assert coordinator_environment(charged=False) == stable
+
+
+if not coordinator_agents:
+    with subtest("Only the new Pod on the spare node admits and releases a fifth run"):
+        survivor_name, survivor_uid, survivor_node, _ = remaining[remaining_ip]
+        replacement_only = {replacement: restored[replacement]}
+        waiting_uid = waiting["metadata"]["uid"]
+        assert replacement not in pair and waiting_uid not in {p[1] for p in pair.values()}
+        assert not (set(restored[replacement][3].values()) &
+                    {cid for p in pair.values() for cid in p[3].values()})
+        stable = coordinator_environment(charged=False)
+        kubectl("cordon", survivor_node)
+        kubectl("delete", "pod/" + survivor_name, "--timeout=100s")
+        retry(lambda _: len(controller_pods()) == 2 and all(
+            p["metadata"]["uid"] != survivor_uid for p in controller_pods()), timeout=timeout)
+        pending, = [p for p in controller_pods() if "nodeName" not in p["spec"]]
+        pending_uid = pending["metadata"]["uid"]
+        assert pending_uid not in {lost_uid, survivor_uid, waiting_uid}
+        retry(lambda _: admin("postgres", f"""
+            SELECT NOT EXISTS (SELECT FROM pg_stat_activity
+              WHERE client_addr IN ('{granting_ip}'::inet, '{remaining_ip}'::inet))
+        """) == "t", timeout=timeout)
+        single_replacement(pending_uid)
+        solo_cut = revisions()
+        retry(lambda _: active_controllers(solo_cut, {replacement}), timeout=timeout)
+        previous = {db: audited_grants(db) for db in ("ledger", "managed")}
+        assert all(len(rows) == 2 for rows in previous.values())
+        prior_inserts = replicas.inserts()
+        on_spare = coordinator_submit("coordinator replacement")
+        fifth = on_spare[0]
+        fifth_grant = assignment_for(fifth)
+        assert fifth > fourth and fifth_grant[0] not in (occurrence, fourth_grant[0])
+        assert fifth_grant[1] == replacement
+        fifth_receipt = finish_coordinated(on_spare, fifth_grant, 5, replacement_only)
+        check_new_grant(previous["ledger"], audited_grants("ledger"), fifth, replacement)
+        check_new_grant(previous["managed"], audited_grants("managed"), fifth_grant[2].split("|")[0], replacement)
+        assert active_controllers(solo_cut, {replacement})
+        assert assignment_for(third) == current_grant and assignment_for(fourth) == fourth_grant
+        assert controller_peers("ledger", "recoverable_grants", f"= {fourth}") == [remaining_ip]
+
+        for run_id, body, answer, registration, evidence in [
+            (invocation, intent, response, original, receipt),
+            (fresh_id, fresh_intent, fresh, new_record, settled),
+            (*interrupted[:4], third_receipt),
+            (*alone[:4], fourth_receipt),
+            (*on_spare[:4], fifth_receipt),
+        ]:
+            assert http("/trigger", body, 202) == answer | {"replayed": True}
+            assert trigger_row(run_id) == registration and child(run_id) == evidence
+        assert replicas.inserts() == [*prior_inserts, [fifth, on_spare[1]["triggerId"], survivor["ip"]]]
+        assert grants("ledger") == grants("managed") == "5"
+        assert journal(attempt + " ORDER BY invocation") == "\n".join(
+            f"{run}|0|1|0" for run in (invocation, fresh_id, third, fourth, fifth))
+        single_replacement(pending_uid)
+        kubectl("uncordon", lost_node, survivor_node, *excluded[:-1])
