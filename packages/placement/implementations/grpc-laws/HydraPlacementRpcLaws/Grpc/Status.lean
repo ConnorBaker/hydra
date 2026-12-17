@@ -9,6 +9,7 @@ namespace Hydra.Scheduler.Grpc.Unary
 open Envelope (Limits)
 open Upload.Server (Planner)
 open _root_.Grpc (Server Status)
+open Hydra.Transport.Grpc (AddressResolver)
 open private encodeReply in handlePlan
 
 local notation "World" => ST.Internal.Void IO.RealWorld
@@ -103,38 +104,36 @@ theorem status_refusal
   obtain ⟨rfl, why⟩ := handler_refused valid codec handled (by rw [same]; exact bad)
   exact ⟨issued, same, ran, why⟩
 
-private theorem configured_call {remote : RemotePlanner}
+private theorem configured_call {remote : RemotePlanner} {resolve : AddressResolver}
     {advice : Snapshot → IO (Except String Snapshot.Plan)} {result : Except String Snapshot.Plan}
-    {x y : World} (opened : configuredPlanner remote x = .ok advice y)
+    {x y : World} (opened : configuredPlanner remote resolve x = .ok advice y)
     (returned : advice s before = .ok result after) :
-    ∃ address tick mid outcome,
-      remote.address = .ok address ∧ x = y ∧
-      (liftM IO.monoMsNow : IO Nat) before = .ok tick mid ∧
-      planRemoteBefore remote.host address (tick + remote.timeoutMs) s remote.limits mid =
-        .ok outcome after ∧
+    ∃ endpoint deadline mid outcome,
+      plannerEndpoint remote = .ok endpoint ∧ x = y ∧
+      (liftM endpoint.deadline : IO Nat) before = .ok deadline mid ∧
+      planEndpointBefore endpoint deadline s remote.limits resolve mid = .ok outcome after ∧
       result = outcome.mapError (fun cause => s!"remote planner: {cause.message}") := by
   unfold configuredPlanner at opened
-  obtain ⟨address, z, resolved, ret⟩ := EST.bind_ok.mp opened
-  cases resolution : remote.address <;> rw [resolution] at resolved <;> cases resolved
+  obtain ⟨endpoint, _, checked, ret⟩ := EST.bind_ok.mp opened
+  cases validation : plannerEndpoint remote <;> rw [validation] at checked <;> cases checked
   cases ret
-  obtain ⟨outcome, last, remoteCall, rendered⟩ := EST.bind_ok.mp returned
-  unfold planRemote at remoteCall
-  obtain ⟨tick, mid, clock, called⟩ := EST.bind_ok.mp remoteCall
+  obtain ⟨deadline, mid, clock, attempt⟩ := EST.bind_ok.mp returned
+  obtain ⟨outcome, _, called, rendered⟩ := EST.bind_ok.mp attempt
   cases rendered
-  exact ⟨_, tick, mid, outcome, rfl, rfl, clock, called, rfl⟩
+  exact ⟨_, deadline, mid, outcome, rfl, rfl, clock, called, rfl⟩
 
 open Hydra.Protocol in
-/-- A successful configured call fixes the endpoint, clock read and reply for
-the checked snapshot. Only the invocation paired to that reply needs a route
-witness. Validation alone supplies the caller trace. -/
-theorem configured_success {remote : RemotePlanner}
+/-- A successful configured call yields its logical endpoint, deadline calculation
+and reply for the checked snapshot. Pairing to the actual planner still needs a
+route witness. Validation alone supplies the caller trace. -/
+theorem configured_success {remote : RemotePlanner} {resolve : AddressResolver}
     {advice : Snapshot → IO (Except String Snapshot.Plan)} {p : Snapshot.Plan} {x y : World}
-    (opened : configuredPlanner remote x = .ok advice y)
+    (opened : configuredPlanner remote resolve x = .ok advice y)
     (returned : advice s before = .ok (.ok p) after) :
-    ∃ address tick mid reply,
-      remote.address = .ok address ∧ x = y ∧
-      (liftM IO.monoMsNow : IO Nat) before = .ok tick mid ∧
-      let call := attempt remote.host address (tick + remote.timeoutMs) remote.limits
+    ∃ endpoint deadline mid reply,
+      plannerEndpoint remote = .ok endpoint ∧ x = y ∧
+      (liftM endpoint.deadline : IO Nat) before = .ok deadline mid ∧
+      let call := endpointAttempt endpoint deadline remote.limits resolve
       Accepted remote.limits call s p mid after ∧
       call (encodeRequest s) mid = .ok (.ok reply) after ∧
       (Placement.caller s).MTr .ready [.request s, .response p] (.accepted p) ∧
@@ -147,34 +146,33 @@ theorem configured_success {remote : RemotePlanner}
         status.code = .ok → Faithful planner s →
         messages = #[encodeRequest s] ∧ planner s u = .ok (.ok p) v ∧
         Placement.Service.Delivered (fun input answer => planner input u = .ok (.ok answer) v) s p := by
-  obtain ⟨address, tick, mid, outcome, resolved, same, clock, called, eq⟩ := configured_call opened returned
+  obtain ⟨endpoint, deadline, mid, outcome, checked, same, clock, called, eq⟩ := configured_call opened returned
   cases outcome <;> cases eq
-  have accepted := remote_success_iff.mp called
+  have accepted := endpoint_success_iff.mp called
   obtain ⟨reply, received, _⟩ := accepted.2.2
-  refine ⟨address, tick, mid, reply, resolved, same, clock, accepted, received, accepted.caller_trace, ?_⟩
+  refine ⟨endpoint, deadline, mid, reply, checked, same, clock, accepted, received, accepted.caller_trace, ?_⟩
   intro server planner serverLimits messages status u v registered sent ran good codec
   exact Routes.delivered registered called received sent ran good codec
 
 /-- Recover the actual configured endpoint, fresh deadline and failure
 variant before interpreting the rendered diagnostic. The status theorem
 applies only when this witness has the status constructor. -/
-theorem configured_failure {remote : RemotePlanner}
+theorem configured_failure {remote : RemotePlanner} {resolve : AddressResolver}
     {advice : Snapshot → IO (Except String Snapshot.Plan)} {message : String} {x y : World}
-    (opened : configuredPlanner remote x = .ok advice y)
+    (opened : configuredPlanner remote resolve x = .ok advice y)
     (failed : advice s before = .ok (.error message) after) :
-    ∃ address tick mid err,
-      remote.address = .ok address ∧ x = y ∧
-      (liftM IO.monoMsNow : IO Nat) before = .ok tick mid ∧
-      let deadline := tick + remote.timeoutMs
-      planRemoteBefore remote.host address deadline s remote.limits mid = .ok (.error err) after ∧
+    ∃ endpoint deadline mid err,
+      plannerEndpoint remote = .ok endpoint ∧ x = y ∧
+      (liftM endpoint.deadline : IO Nat) before = .ok deadline mid ∧
+      planEndpointBefore endpoint deadline s remote.limits resolve mid = .ok (.error err) after ∧
       message = s!"remote planner: {err.message}" ∧
-      Failed remote.limits (attempt remote.host address deadline remote.limits) s err mid after := by
-  obtain ⟨address, tick, mid, outcome, resolved, same, clock, called, eq⟩ := configured_call opened failed
+      Failed remote.limits (endpointAttempt endpoint deadline remote.limits resolve) s err mid after := by
+  obtain ⟨endpoint, deadline, mid, outcome, checked, same, clock, called, eq⟩ := configured_call opened failed
   cases outcome with
   | ok => cases eq
   | error err =>
     cases eq
-    exact ⟨address, tick, mid, err, resolved, same, clock, called, rfl, failure called⟩
+    exact ⟨endpoint, deadline, mid, err, checked, same, clock, called, rfl, failure called⟩
 
 /-- The configured diagnostic for an oversized request can also come
 from a planner refusal after admission. A status cannot replace the

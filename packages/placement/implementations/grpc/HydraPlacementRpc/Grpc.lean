@@ -15,6 +15,7 @@ namespace Hydra.Scheduler.Grpc
 open hydra_scheduler_v1 (PlanReply PlanRequest PlanningRequest)
 open Proto.Wire (WireType)
 open Hydra.Scheduler.Envelope (Limits)
+open Hydra.Transport.Grpc (AddressResolver Endpoint systemResolve)
 
 private def service := "hydra.scheduler.v1.Scheduler"
 private def method := "Plan"
@@ -346,15 +347,29 @@ private def unaryResponse (limit : Nat) (response : H2.Response) :
   | .error cause => return .error cause.toString
   | .ok result => return .ok ⟨result.val, response, result.property⟩
 
+private def checkedUnary (limits : Limits) (service method authority : String) (request : ByteArray)
+    (connection : H2.ClientConn) : Std.Async.Async (Except String
+      { result : _root_.Grpc.CallResult // Framed limits.replyBytes result }) := do
+  let response ← Hydra.Transport.Grpc.boundedUnaryResponse connection limits.receiveWireBytes
+    service method authority request
+  unaryResponse limits.replyBytes response
+
 private def callNativeBefore (host : String) (address : Std.Net.SocketAddressV4)
     (deadline : Nat) (limits : Limits) (service method : String) (request : ByteArray) :
     IO (Except String _root_.Grpc.CallResult) := do
   let checked ← Hydra.Transport.Grpc.withConnectionBefore address deadline
-    (fun connection => do
-      let response ← Hydra.Transport.Grpc.boundedUnaryResponse connection limits.receiveWireBytes
-        service method host request
-      unaryResponse limits.replyBytes response)
+    (checkedUnary limits service method host request)
     (some limits.receiveWireBytes)
+  return checked.map Subtype.val
+
+private def callEndpointBefore (endpoint : Endpoint) (deadline : Nat) (limits : Limits)
+    (resolve : AddressResolver) (request : ByteArray) : IO (Except String _root_.Grpc.CallResult) := do
+  -- Keep the established IPv4 meaning of `localhost` and the host-only HTTP authority.
+  let resolvePlanner : AddressResolver := fun host port =>
+    if host == "localhost" then pure #[.v4 ⟨Std.Net.IPv4Addr.ofParts 127 0 0 1, port⟩]
+    else resolve host port
+  let checked ← endpoint.withConnectionBefore deadline
+    (checkedUnary limits service method endpoint.host request) (some limits.receiveWireBytes) resolvePlanner
   return checked.map Subtype.val
 
 /-- Send a bounded unary protobuf payload across one owned native connection.
@@ -378,6 +393,13 @@ def planRemote (host : String) (address : Std.Net.SocketAddressV4) (timeoutMs : 
   let deadline := (← IO.monoMsNow) + timeoutMs
   planRemoteBefore host address deadline snapshot limits
 
+/-- Validate the snapshot before resolving a fresh Plan call. The same
+deadline covers resolution, connection, handshake and the complete reply. -/
+def planEndpointBefore (endpoint : Endpoint) (deadline : Nat) (snapshot : Snapshot)
+    (limits : Limits := .default) (resolve : AddressResolver := systemResolve) :
+    IO (Except PlanError Snapshot.Plan) :=
+  planWith limits (callEndpointBefore endpoint deadline limits resolve) snapshot
+
 /-- Provide the diagnostic associated with unavailable or rejected advice. -/
 def PlanError.message : PlanError → String
   | .transport cause => cause.toString
@@ -386,19 +408,30 @@ def PlanError.message : PlanError → String
 
 /-- Plan one queue window, restoring the parent's correlation identity.
 An empty window needs no connection. -/
-def planWindowBefore (host : String) (address : Std.Net.SocketAddressV4) (deadline : Nat)
-    (limits : Limits) (parentId : String) (window : Snapshot) : IO (Except String Snapshot.Plan) := do
+def planWindowWith (plan : Snapshot → IO (Except PlanError Snapshot.Plan))
+    (parentId : String) (window : Snapshot) : IO (Except String Snapshot.Plan) := do
   if window.requests.isEmpty then return .ok ⟨parentId, #[]⟩
-  let result ← planRemoteBefore host address deadline window limits
+  let result ← plan window
   return (result.map fun advice => { advice with snapshotId := parentId }).mapError
     fun cause => s!"remote planner: {cause.message}"
 
-/-- Configure a bounded native planner for one snapshot at a time. -/
-def configuredPlanner (remote : RemotePlanner) :
+/-- Plan one window with an already selected address. -/
+def planWindowBefore (host : String) (address : Std.Net.SocketAddressV4) (deadline : Nat)
+    (limits : Limits) (parentId : String) (window : Snapshot) : IO (Except String Snapshot.Plan) :=
+  planWindowWith (fun snapshot => planRemoteBefore host address deadline snapshot limits) parentId window
+
+/-- Validate the target without consulting the resolver. -/
+def plannerEndpoint (remote : RemotePlanner) : Except String Endpoint := do
+  return ⟨remote.host, ← remote.checkedPort, remote.timeoutMs⟩
+
+/-- Configure a bounded native planner. Each invocation can observe new
+addresses for the configured host. Retained grants require no fresh plan. -/
+def configuredPlanner (remote : RemotePlanner) (resolve : AddressResolver := systemResolve) :
     IO (Snapshot → IO (Except String Snapshot.Plan)) := do
-  let address ← IO.ofExcept remote.address
+  let endpoint ← IO.ofExcept (plannerEndpoint remote)
   return fun observation => do
-    let advice ← planRemote remote.host address remote.timeoutMs observation remote.limits
+    let deadline ← endpoint.deadline
+    let advice ← planEndpointBefore endpoint deadline observation remote.limits resolve
     return advice.mapError fun cause => s!"remote planner: {cause.message}"
 
 end Hydra.Scheduler.Grpc
@@ -413,9 +446,11 @@ local notation "Result" => _root_.Grpc.CallResult
 variable {limits : Limits} {before after : World} {s : Snapshot} {p : Snapshot.Plan}
   {call : ByteArray → IO (Except String Result)}
 
-private theorem framed {host serviceName methodName : String} {address : Std.Net.SocketAddressV4}
-    {deadline : Nat} {bytes : ByteArray} {result : Result}
-    (ok : callNativeBefore host address deadline limits serviceName methodName bytes before =
+private theorem mappedFrame {action : IO (Except String {r : Result // Framed limits.replyBytes r})}
+    {result : Result}
+    (ok : (do
+      let checked ← action
+      return checked.map Subtype.val : IO (Except String Result)) before =
       .ok (.ok result) after) : Framed limits.replyBytes result := by
   obtain ⟨checked, _, _, returned⟩ := EST.bind_ok.mp ok
   cases checked with
@@ -423,6 +458,12 @@ private theorem framed {host serviceName methodName : String} {address : Std.Net
   | ok checked =>
     cases returned
     exact checked.property
+
+private theorem framed {host serviceName methodName : String} {address : Std.Net.SocketAddressV4}
+    {deadline : Nat} {bytes : ByteArray} {result : Result}
+    (ok : callNativeBefore host address deadline limits serviceName methodName bytes before =
+      .ok (.ok result) after) : Framed limits.replyBytes result :=
+  mappedFrame ok
 
 private theorem decode_valid {bytes : ByteArray} (ok : decodeReply s bytes = .ok p) :
     s.validate p = .ok () := by
@@ -489,6 +530,25 @@ private theorem received {action : IO (Except String Result)} {bytes : ByteArray
 does not establish whether any bytes reached the planner. -/
 def attempt (host : String) (address : Std.Net.SocketAddressV4) (deadline : Nat) (limits : Limits) :=
   callNativeBefore host address deadline limits service method
+
+/-- A fresh Plan attempt with the original host and resolver. A transport
+error alone does not establish whether the request reached a planner. -/
+def endpointAttempt (endpoint : Hydra.Transport.Grpc.Endpoint) (deadline : Nat) (limits : Limits)
+    (resolve : Hydra.Transport.Grpc.AddressResolver) :=
+  callEndpointBefore endpoint deadline limits resolve
+
+/-- A non-transport result includes the same checked response witness after
+per-call resolution. This supplies no proof of the responding peer's identity. -/
+theorem endpointAttempt_frame {endpoint : Hydra.Transport.Grpc.Endpoint} {deadline : Nat}
+    {resolve : Hydra.Transport.Grpc.AddressResolver}
+    {bytes : ByteArray} {result : Result}
+    (ok : endpointAttempt endpoint deadline limits resolve bytes before = .ok (.ok result) after) :
+    ∃ response u v,
+      Hydra.Transport.Grpc.unaryResult limits.replyBytes response u = .ok result v ∧
+      ((result.status.code = .ok ∧ Hydra.Transport.Grpc.Decoded limits.replyBytes response result.message u v) ∨
+        (result.status.code ≠ .ok ∧ response.data.isEmpty = true ∧ result.message = ByteArray.empty)) := by
+  obtain ⟨response, u, v, checked⟩ := mappedFrame ok
+  exact ⟨response, u, v, checked, Hydra.Transport.Grpc.unaryResult_session checked⟩
 
 /-- A result of the owned Plan attempt has passed the shared unary decoder.
 Only a success can contain a message. Decoder worlds belong to the callback
@@ -632,6 +692,14 @@ variable {host : String} {address : Std.Net.SocketAddressV4} {deadline : Nat}
 theorem remote_success_iff :
     planRemoteBefore host address deadline s limits before = .ok (.ok p) after ↔
       Accepted limits (attempt host address deadline limits) s p before after :=
+  success_iff
+
+/-- Endpoint resolution changes which connection supplies the advice. The
+accepted reply still belongs to this attempt and passes the same checks. -/
+theorem endpoint_success_iff {endpoint : Hydra.Transport.Grpc.Endpoint}
+    {resolve : Hydra.Transport.Grpc.AddressResolver} :
+    planEndpointBefore endpoint deadline s limits resolve before = .ok (.ok p) after ↔
+      Accepted limits (endpointAttempt endpoint deadline limits resolve) s p before after :=
   success_iff
 
 /-- The same checks apply after the supplied channel's unary operation. -/

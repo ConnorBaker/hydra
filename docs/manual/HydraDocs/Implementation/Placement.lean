@@ -422,7 +422,7 @@ Preflight rejects an invalid snapshot or oversized request before the call. Afte
 Success gives a caller trace. A projected service exchange additionally requires production for that snapshot. A constant transport can replay any successful answer. If first fit chooses differently, that answer cannot represent the first-fit exchange.
 :::
 
-:::theorem "placement-owned-reply" (parent := "planner-rpc-implementation") (uses := "unary-placement-client, unary-reply-observation") (lean := "Hydra.Scheduler.Grpc.Unary.attempt_frame, Hydra.Scheduler.Grpc.Unary.unaryPayloadBefore_frame, Hydra.Scheduler.Grpc.Unary.unaryPayloadBefore_refusal")
+:::theorem "placement-owned-reply" (parent := "planner-rpc-implementation") (uses := "unary-placement-client, unary-reply-observation") (lean := "Hydra.Scheduler.Grpc.Unary.attempt_frame, Hydra.Scheduler.Grpc.Unary.endpointAttempt_frame, Hydra.Scheduler.Grpc.Unary.unaryPayloadBefore_frame, Hydra.Scheduler.Grpc.Unary.unaryPayloadBefore_refusal")
 Plan and the upload methods now use the same {bpref "unary-reply-observation"}[unary decoder] on each owned connection. A returned Plan result has a decoder witness at the configured reply limit. Success carries one complete message and a refusal carries no data. For upload calls, success also bounds the request and payload, and a returned status requires the same data-free failure observation. Envelopes rejected by the unary decoder become invalid replies. A connection error or receive budget failure before decoding remains a transport failure.
 
 In `lean-tests/PlacementUpload.lean`, both clients preserve a resource exhaustion status in ordinary trailers or a Trailers-Only response. They reject a failure with data, missing, duplicate or padded status fields and an HTTP/2 reset. The pinned client synthesizes cancellation trailers for that reset. Those trailers alone cannot establish service refusal.
@@ -430,12 +430,12 @@ In `lean-tests/PlacementUpload.lean`, both clients preserve a resource exhaustio
 The transport awaits the stream returned by the send on the owned connection. The deadline race discards the losing result and closes the socket on exit. This gives no evidence of remote cancellation. The decoder witness identifies neither a stream nor a registration. {bpref "placement-call-origin"}[Invocation attribution] still requires separate evidence.
 :::
 
-:::theorem "queue-window-caller" (parent := "planner-rpc-implementation") (uses := "unary-placement-client, snapshot-restricted-placements, remote-queue-placement") (lean := "Hydra.Scheduler.Grpc.selectWindow, Hydra.Scheduler.Grpc.planWindowBefore, Hydra.Scheduler.Grpc.Unary.selected_filter, Hydra.Scheduler.Grpc.Unary.window_success, Hydra.Scheduler.Grpc.Unary.window_failure")
+:::theorem "queue-window-caller" (parent := "planner-rpc-implementation") (uses := "unary-placement-client, snapshot-restricted-placements, remote-queue-placement") (lean := "Hydra.Scheduler.Grpc.selectWindow, Hydra.Scheduler.Grpc.planWindowWith, Hydra.Scheduler.Grpc.planEndpointBefore, Hydra.Scheduler.Grpc.Unary.selected_filter, Hydra.Scheduler.Grpc.Unary.window_success, Hydra.Scheduler.Grpc.Unary.window_failure")
 The queue adapter filters the parent’s request array by selected IDs. It preserves order, complete offers, limits and holds. On a retry it applies the retained IDs to the current parent. Assume that parent is well formed.
 
-A successful result admits a caller trace for the whole parent. An empty window returns empty advice locally. Otherwise the client checked the plan for the window and restored only the parent ID. Pairing the planner invocation concerns that window. The result can differ from first fit on the whole parent.
+With the unary Plan client, a successful result admits a caller trace for the whole parent. An empty window returns empty advice locally. Otherwise the client checked the plan for the window and restored only the parent ID. Pairing the planner invocation concerns that window. The result can differ from first fit on the whole parent.
 
-A failure from `planWindowBefore` requires a nonempty window. Its diagnostic comes from a typed error. The caller trace for that window distinguishes a local request refusal, a cut, a rejected request and an invalid reply. The diagnostic alone does not identify a server invocation.
+A failure from `planWindowWith` requires a nonempty window. With the unary Plan client, its diagnostic comes from a typed error. The caller trace for that window distinguishes a local request refusal, a cut, a rejected request and an invalid reply. The diagnostic alone does not identify a server invocation.
 
 In `lean-tests/PlacementUpload.lean` the window after request `a` contains only `b`. Either request fits alone. The restored plan selects `b` while first fit on the parent selects `a`. Increasing the hold exhausts capacity and invalidates the same plan.
 :::
@@ -460,6 +460,8 @@ The pinned client reads the stream counter again during allocation and advances 
 
 :::theorem "paired-placement-refusal" (parent := "planner-rpc-implementation") (uses := "unary-placement-client, native-placement-routes, unary-request-cardinality") (lean := "Hydra.Scheduler.Grpc.Unary.status_refusal, Hydra.Scheduler.Grpc.Unary.configured_failure, Hydra.Scheduler.Grpc.Unary.request_collision")
 Pair the client status with one native Plan invocation on its exact singleton input and assume faithful decoding. Refusal then identifies a request rejected for size before planning or a planner outcome followed by its server checks. The latter covers planner error, an error carrying OK, invalid advice, and oversized valid advice.
+
+The configured call supplies the logical endpoint, the fresh deadline and the actual failure variant. If resolution fails, the caller observes a transport cut before sending Plan.
 
 Identical diagnostics can arise with zero or one planner call. The diagnostic alone cannot identify the handler or classifier branch.
 :::
@@ -551,10 +553,12 @@ Match acknowledged submissions to successful solves on the original snapshot and
 
 Reused handles after expiry can yield identical acknowledgements for different results. Headers cannot identify a computation.
 
-:::theorem "native-placement-routes" (parent := "planner-rpc-implementation") (uses := "paired-unary-placement, placement-upload-handler") (lean := "Hydra.Scheduler.Grpc.nativeServer, Hydra.Scheduler.Grpc.Routes.Ran, Hydra.Scheduler.Grpc.Routes.plan_route, Hydra.Scheduler.Grpc.Routes.delivered, Hydra.Scheduler.Grpc.configuredPlanner, Hydra.Scheduler.Grpc.Unary.configured_success, Hydra.Scheduler.Grpc.Routes.finish_route")
+:::theorem "native-placement-routes" (parent := "planner-rpc-implementation") (uses := "paired-unary-placement, placement-upload-handler, native-grpc-endpoints") (lean := "Hydra.Scheduler.Grpc.nativeServer, Hydra.Scheduler.Grpc.Routes.Ran, Hydra.Scheduler.Grpc.Routes.plan_route, Hydra.Scheduler.Grpc.Routes.delivered, Hydra.Scheduler.Grpc.plannerEndpoint, Hydra.Scheduler.Grpc.configuredPlanner, Hydra.Scheduler.Grpc.Unary.endpoint_success_iff, Hydra.Scheduler.Grpc.Unary.configured_success, Hydra.Scheduler.Grpc.Routes.finish_route")
 The native listener registers Plan after the health service. The pinned server selects the same Plan handler by path with or without uploads. For one accepted call, match the first decoded message to the submitted bytes and the successful handler output to the received payload. With the {bpref "paired-unary-placement"}[codec assumptions], that batch contains just one request and the planner produced the accepted plan.
 
-A successful call through the web gateway’s `configuredPlanner` identifies the configured address, the clock read that sets the deadline and the reply to the encoded snapshot. The caller trace uses the full snapshot and returned plan. Matching this reply to one Plan invocation as above gives the projected service exchange for that planner and its IO states. No reservation or eventual dispatch follows.
+A successful configured call identifies its logical endpoint, deadline calculation and reply to the encoded snapshot. For a new Plan call, the client resolves the host within that deadline and sends the configured host as the HTTP authority. It tries another address only after a TCP connect failure, before the HTTP/2 handshake. The `localhost` alias still selects IPv4 loopback.
+
+The caller trace uses the full snapshot and returned plan. Matching the reply to one Plan invocation gives the projected service exchange for that planner and its IO states. Resolution supplies candidate addresses. Attribution requires evidence tying the response to the actual handler, and reservation belongs to the admission authority.
 
 The loopback test in `lean-tests/JobsetPlacement.lean` compares the full snapshot and plan on both sides of that call before checking the observed worker.
 
