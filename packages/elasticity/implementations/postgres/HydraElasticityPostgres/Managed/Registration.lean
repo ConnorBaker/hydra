@@ -38,7 +38,8 @@ public def refresh (tx : Transaction) (c : Config) (claimant : UInt64) (expected
 /-- Refuse independent directory publication on a controlled installation. -/
 public def plainGuard : String := "
     DO $plain$ BEGIN
-      IF to_regclass('hydra_resource_reserved.warm_intake') IS NOT NULL THEN
+      IF to_regclass('hydra_resource_reserved.warm_intake') IS NOT NULL OR
+          to_regclass('hydra_resource_reserved.warm_lease') IS NOT NULL THEN
         RAISE EXCEPTION 'managed refresh requires the intake owner';
       END IF;
     END $plain$;"
@@ -84,5 +85,57 @@ public theorem refreshedPlain {tx c claimant expected worker address s t}
         claimant expected worker address u = .ok sql v ∧
       tx (guard ++ plainGuard ++ sql) false v = .ok "t" t := by
   exact refreshedWith ok
+
+private def needsAdvertisement (snapshot : ExecutorDirectory.Snapshot ExecutorDirectory.Address)
+    (role : ExecutorDirectory.Role) (actor : WorkerInstance) (address : ExecutorDirectory.Address) : Bool :=
+  match snapshot.lookup role with
+  | none => snapshot.revision role == 0
+  | some entry => !entry.draining && entry.route == address && entry.worker != actor
+
+/-- One independent observation of a fixed plain-fleet endpoint. Sample
+the role before the challenge and recheck both revision and admitted
+instance on the protected writer afterwards. Do not retain a failed
+comparison or attempt to reactivate a disabled role. -/
+public def advertise (tx : Transaction) (c : Config) (claimant : UInt64)
+    (address : ExecutorDirectory.Address) (check : WorkerInstance → IO Bool) :
+    IO (Option WorkerInstance) := do
+  let id : ExecutorDirectory.Identity := ⟨"hydra_resource_reserved", c.wireHistory, c.scope⟩
+  let directory ← ExecutorDirectory.Postgres.openWith tx id
+  let snapshot ← directory.read
+  let role := ExecutorDirectory.Role.realization claimant
+  let revision := snapshot.revision role
+  let some actor ← admitted tx c claimant | return none
+  unless needsAdvertisement snapshot role actor address do return none
+  unless ← check actor do throw (IO.userError "unconfirmed managed worker instance")
+  unless ← refreshPlain tx c claimant revision actor address do
+    throw (IO.userError "managed directory comparison failed")
+  return some actor
+
+/-- Every advertised actor came from the admission read, passed the
+instance check and reached a confirmed locked comparison without changing
+the observed revision argument. -/
+public theorem advertised {tx c claimant address check actor s t}
+    (ok : advertise tx c claimant address check s = .ok (some actor) t) :
+    ∃ directory snapshot a b u v,
+      ExecutorDirectory.Postgres.openWith tx ⟨"hydra_resource_reserved", c.wireHistory, c.scope⟩
+        s = .ok directory a ∧
+      directory.read a = .ok snapshot b ∧
+      admitted tx c claimant b = .ok (some actor) u ∧
+      check actor u = .ok true v ∧
+      refreshPlain tx c claimant (snapshot.revision (.realization claimant)) actor address v = .ok true t := by
+  unfold advertise at ok
+  obtain ⟨directory, _, opened, ok⟩ := Hydra.EST.bind_ok.mp ok
+  obtain ⟨snapshot, _, observed, ok⟩ := Hydra.EST.bind_ok.mp ok
+  obtain ⟨_ | worker, _, gate, ok⟩ := Hydra.EST.bind_ok.mp ok
+  · cases ok
+  dsimp only at ok
+  split at ok
+  case isFalse => cases ok
+  · obtain ⟨_ | _, _, checked, ok⟩ := Hydra.EST.bind_ok.mp ok
+    · contradiction
+    obtain ⟨_ | _, _, saved, ok⟩ := Hydra.EST.bind_ok.mp ok
+    · contradiction
+    cases ok
+    exact ⟨directory, snapshot, _, _, _, _, opened, observed, gate, checked, saved⟩
 
 end Hydra.Controller.WarmPool.Postgres.Managed

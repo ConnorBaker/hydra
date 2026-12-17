@@ -58,3 +58,16 @@ def main : IO Unit := do
   for changed in [(pin 'c', some route.scope), (route.history, some (pin 'c')), (route.history, none)] do
     reject (some route.history) { authority with read := pure changed }
   reject (some route.history) { authority with read := throw (IO.userError "unavailable") }
+  let actor ← IO.ofExcept (WorkerInstance.parse (pin 'x' ++ pin 'y'))
+  let other ← IO.ofExcept (WorkerInstance.parse "old")
+  let extended := instanceRequest (token 1) route actor
+  let answer := handleInstance (some route.history) authority actor
+  for challenge in [request, extended] do
+    let (body, status) ← answer challenge
+    unless status.code == .ok && body == receipt challenge do
+      throw (IO.userError "instance listener dropped a valid challenge")
+  let before ← reads.get
+  for bad in [instanceRequest (token 1) route other, extended ++ extended, claim] do
+    let (body, status) ← answer bad
+    unless status.code == .invalidArgument && body.isEmpty && (← reads.get) == before do
+      throw (IO.userError "invalid instance check reached the authority")

@@ -629,18 +629,10 @@ private theorem hostTurn_stopped {c : HostConfig} {psql nixStore expected s t}
     rw [stop, live] at applied
     exact ⟨stop, applied.stopped (live := actor) rfl⟩
 
--- One serial driver per independently supervised history. Reopen on
--- every pass. Neither a slow pass nor its failures enqueue timer ticks.
+-- Serial passes never accumulate timer ticks. Stop during the pause or
+-- after the in-flight pass has finished.
 open Std.Async in
-private def pollWarm (c : WarmConfig) (config : AdmissionConfig) (psql nixStore : System.FilePath)
-    (interval : Nat) : IO Unit := do
-  c.validate
-  unless 0 < interval && interval < UInt32.size && 0 < c.realizationBatch &&
-      c.realizationBatch ≤ 1024 && 0 < config.admissionBatch && config.admissionBatch ≤ 256 &&
-      !config.worker.trimAscii.isEmpty do
-    throw (IO.userError "invalid managed warm worker, page bounds or positive uint32 poll interval")
-  (c.postgres.connection psql).validate
-  (config.registry.connection psql).validate
+private def poll (label : String) (interval : Nat) (pass : IO Unit) : IO Unit := do
   let terminate ← Signal.Waiter.mk .sigterm false
   let interrupt ← Signal.Waiter.mk .sigint false
   let stop : Array (Selectable Bool) := #[
@@ -651,17 +643,55 @@ private def pollWarm (c : WarmConfig) (config : AdmissionConfig) (psql nixStore 
     discard interrupt.wait
     repeat
       if (← IO.checkCanceled) || (← (Selectable.tryOne stop).block).isSome then return
-      try runWarm c psql nixStore (some config)
-      catch cause => IO.eprintln s!"hydra-scheduler-postgres: managed warm pass: {cause}"
+      try pass
+      catch cause => IO.eprintln s!"hydra-scheduler-postgres: {label}: {cause}"
       let delay ← (Selector.sleep (.ofNat interval)).block
       if ← (Selectable.one (stop.push (.case delay fun () => pure false))).block then return
   finally
     terminate.stop
     interrupt.stop
 
+-- One serial driver per independently supervised history. Reopen on
+-- every pass. Neither a slow pass nor its failures enqueue timer ticks.
+private def pollWarm (c : WarmConfig) (config : AdmissionConfig) (psql nixStore : System.FilePath)
+    (interval : Nat) : IO Unit := do
+  c.validate
+  unless 0 < interval && interval < UInt32.size && 0 < c.realizationBatch &&
+      c.realizationBatch ≤ 1024 && 0 < config.admissionBatch && config.admissionBatch ≤ 256 &&
+      !config.worker.trimAscii.isEmpty do
+    throw (IO.userError "invalid managed warm worker, page bounds or positive uint32 poll interval")
+  (c.postgres.connection psql).validate
+  (config.registry.connection psql).validate
+  poll "managed warm pass" interval (runWarm c psql nixStore (some config))
+
+-- The instance comes from the protected gate. The serving listener must
+-- confirm that particular instance before the directory can change.
+private def advertiseWarm (psql file : System.FilePath) (once : Bool) : IO Unit := do
+  let json ← IO.ofExcept (Json.parse (← IO.FS.readFile file))
+  let c : WarmConfig ← IO.ofExcept (fromJson? json)
+  c.validate
+  let fields ← IO.ofExcept json.getObj?
+  let controlled : Option Bool ← IO.ofExcept ((fields.get? "controlledIntake").mapM fromJson?)
+  if c.controllerTerm.isSome || controlled.getD false then
+    throw (IO.userError "managed refresh requires the intake owner")
+  let interval : Nat ← IO.ofExcept (fromJson? (fields.getD "interval" (Lean.toJson 1000)))
+  unless 0 < interval && interval < UInt32.size do throw (IO.userError "invalid advertisement interval")
+  let r := c.route
+  let fleet : WarmPool.Postgres.Config :=
+    ⟨c.history, c.wireHistory, c.pool, c.resourceLimits, c.scope, c.claimants⟩
+  let service := c.postgres.connection psql
+  service.validate
+  let endpoint : Hydra.Transport.Grpc.Endpoint := ⟨r.host, r.port.toUInt16, r.timeoutMs.getD 5000⟩
+  let pass : IO Unit := do
+    let changed ← WarmPool.Postgres.Managed.advertise service.transaction fleet r.claimant ⟨r.host, r.port⟩
+      (Hydra.Agent.Grpc.RouteCheck.clientInstance endpoint (fleet.route r.claimant))
+    if changed.isSome then IO.println "advertised"
+    else if once then IO.println "unchanged"
+  if once then pass else poll "managed warm advertisement" interval pass
+
 private def usage :=
   "usage: hydra-scheduler-postgres (reconcile | execute-realizations | visit-managed-warm) CONFIG --once | schedule-managed-warm CONFIG [--once] | " ++
-  "refresh-managed-warm CONFIG REVISION INSTANCE | " ++
+  "refresh-managed-warm CONFIG REVISION INSTANCE | advertise-managed-warm CONFIG [--once] | " ++
   "(install-managed-host | inspect-managed-host) CONFIG | reconcile-managed-host CONFIG VERSION --once | " ++
   "(transfer-managed-host | confirm-managed-host) CONFIG VERSION NEXT_HOLDER"
 
@@ -682,6 +712,8 @@ def main : List String → IO UInt32
   | [psql, _, nixStore, "reconcile-managed-host", file, expected, "--once"] => do
     IO.println (← hostTurn (← HostConfig.read file) psql nixStore expected)
     return 0
+  | [psql, _, _, "advertise-managed-warm", file] => advertiseWarm psql file false *> pure 0
+  | [psql, _, _, "advertise-managed-warm", file, "--once"] => advertiseWarm psql file true *> pure 0
   | [psql, _, _, "refresh-managed-warm", file, revision, actor] => do
     refreshWarm psql (← IO.ofExcept (Json.parse (← IO.FS.readFile file))) revision actor
     IO.println "confirmed"

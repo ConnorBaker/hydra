@@ -37,7 +37,7 @@ message AuthorityRequest {
   Operation operation = 5;
   hydra.worker.v1.HeldDispatch dispatch = 6; // absent only on VERIFY
   Decision decision = 7; // RESOLVE only
-  string instance = 8; // required exactly on CLAIM_AT
+  string instance = 8; // Invoke: CLAIM_AT only. WorkerRoute.Check: optional exact listener identity.
 }
 
 enum Result {

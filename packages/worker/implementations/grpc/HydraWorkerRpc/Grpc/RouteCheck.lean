@@ -73,4 +73,74 @@ def client (endpoint : Hydra.Transport.Grpc.Endpoint) (route : NamedAuthority.Ro
     return (← IO.monoMsNow) < deadline
   catch _ => return false
 
+open hydra_authority_v1 (AuthorityRequest)
+
+-- A 128-byte actor, ordinary challenge and echoed envelope.
+private def instanceLimit := 400
+
+/-- An opt-in VERIFY at WorkerRoute.Check. NamedAuthority.Invoke never
+accepts this form. Bind the actor to the same fresh invocation and route. -/
+def instanceRequest (nonce : ByteArray) (route : NamedAuthority.Route) (actor : WorkerInstance) :
+    ByteArray :=
+  AuthorityRequest.encode {
+    invocation := nonce, history := route.history, scope := route.scope,
+    claimant := toString route.claimant, operation := 1, «instance» := actor.text }
+
+/-- Check canonical bytes against the listener's own immutable identity
+before handing the ordinary verification to its route authority. -/
+def instanceCheck (actor : WorkerInstance) (request : ByteArray) : Option ByteArray := do
+  guard (request.size ≤ instanceLimit)
+  let wire ← (AuthorityRequest.decode request).toOption
+  guard (wire.instance = actor.text ∧ AuthorityRequest.encode wire = request)
+  let plain := AuthorityRequest.encode {wire with «instance» := ""}
+  guard (validCheck plain)
+  return plain
+
+theorem instanceCheck_bound {actor request plain}
+    (ok : instanceCheck actor request = some plain) :
+    ∃ wire, AuthorityRequest.decode request = .ok wire ∧ wire.instance = actor.text ∧
+      AuthorityRequest.encode wire = request ∧
+      plain = AuthorityRequest.encode {wire with «instance» := ""} ∧ validCheck plain = true := by
+  unfold instanceCheck at ok
+  simp only [Bind.bind, Option.bind_eq_some_iff] at ok
+  obtain ⟨_, _, w, decoded, _, same, _, checked, eq⟩ := ok
+  cases h : AuthorityRequest.decode request <;> simp [h, Except.toOption] at decoded
+  subst w
+  simp [guard] at same checked
+  cases eq
+  exact ⟨_, rfl, same.1, same.2, rfl, checked⟩
+
+/-- Keep ordinary Check unchanged. A positive actor-specific reply must
+echo the entire extended request, never just the ordinary verification. -/
+def handleInstance (pinned : Option String) (authority : RouteAuthority)
+    (actor : WorkerInstance) (request : ByteArray) : IO (ByteArray × _root_.Grpc.Status) := do
+  if request.size ≤ maxMessage && validCheck request then return ← handle pinned authority request
+  let some plain := instanceCheck actor request
+    | return (ByteArray.empty, .invalidArgument "expected a check for this worker instance")
+  let (_, status) ← handle pinned authority plain
+  return (if status.code == .ok then receipt request else ByteArray.empty, status)
+
+def registerInstance (server : _root_.Grpc.Server) (pinned : Option String)
+    (authority : RouteAuthority) (actor : WorkerInstance) : _root_.Grpc.Server :=
+  Hydra.Transport.Grpc.registerUnary server service method (handleInstance pinned authority actor)
+
+/-- Require the actor-aware receipt. An ordinary listener, unsupported
+method or late response supplies no evidence for automatic advertisement. -/
+def clientInstance (endpoint : Hydra.Transport.Grpc.Endpoint) (route : NamedAuthority.Route)
+    (actor : WorkerInstance) : IO Bool := do
+  try
+    let deadline ← endpoint.deadline
+    let nonce ← IO.getRandomBytes 32
+    let request := instanceRequest nonce route actor
+    let plain := NamedAuthority.Grpc.encodeRequest nonce route .verify
+    unless validCheck request = false ∧ instanceCheck actor request = some plain ∧
+        NamedAuthority.Grpc.decodeRequest plain = .ok (route, .verify) do return false
+    let bytes ← endpoint.withConnectionBefore deadline (maxReceivedWireBytes := some maxReceived)
+        fun connection => do
+      let response ← Hydra.Transport.Grpc.boundedUnaryResponse connection maxReceived
+        service method endpoint.authority request
+      Hydra.Transport.Grpc.unaryBody "worker instance" instanceLimit response
+    return bytes == receipt request && (← IO.monoMsNow) < deadline
+  catch _ => return false
+
 end Hydra.Agent.Grpc.RouteCheck

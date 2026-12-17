@@ -152,7 +152,7 @@ private def serve (tools : Tools) (file : System.FilePath) : IO Unit := do
       let base := _root_.Grpc.Health.register _root_.Grpc.Server.empty
       let server := Grpc.registerEvidenced base worker supervisor.read tools.nix
         (fun descriptor => (select descriptor).isSome) (some authority) (mode := .named)
-      let server := Grpc.RouteCheck.register server worker.ledgerIdentity authority
+      let server := Grpc.RouteCheck.registerInstance server worker.ledgerIdentity authority actor
       let readback := {pool.admission with claim := fun _ _ _ => pure .refused}
       let server := NamedAuthority.ManagedAdmission.Grpc.register server readback
       let upkeep ← IO.asTask (reconcile worker) (prio := .dedicated)

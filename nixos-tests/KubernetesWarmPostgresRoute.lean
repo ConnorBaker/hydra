@@ -11,6 +11,6 @@ def main (args : List String) : IO Unit := do
   let some pod ← IO.getEnv "HYDRA_WORKER_INSTANCE" | throw (IO.userError "missing fixture Pod UID")
   let instanceId ← IO.ofExcept (WorkerInstance.parse pod)
   let authority : Grpc.RouteAuthority := ⟨pure (history, some scope), 19⟩
-  let server := Grpc.RouteCheck.register _root_.Grpc.Server.empty (some history) authority
+  let server := Grpc.RouteCheck.registerInstance _root_.Grpc.Server.empty (some history) authority instanceId
   IO.println instanceId.text
   Hydra.Transport.Grpc.listenH2c { host := "0.0.0.0", port := 20070 } server.handlerFor

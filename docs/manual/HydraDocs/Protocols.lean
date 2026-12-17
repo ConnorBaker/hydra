@@ -1459,6 +1459,14 @@ Replay the identical request and receipt. The local check still passes when a wo
 
 Each retry needs a fresh challenge that changes the request bytes. Codec fidelity, attribution to this invocation and timely delivery remain deployment obligations. The read grants no permission to launch and supplies no guarantee about the next call.
 
+:::theorem "worker-instance-check-exchange" (parent := "worker-control-protocol") (uses := "worker-route-check-exchange") (lean := "Hydra.Agent.Grpc.RouteCheck.instanceRequest, Hydra.Agent.Grpc.RouteCheck.instanceCheck, Hydra.Agent.Grpc.RouteCheck.instanceCheck_bound, Hydra.Agent.Grpc.RouteCheck.handleInstance, Hydra.Agent.Grpc.RouteCheck.registerInstance, Hydra.Agent.Grpc.RouteCheck.clientInstance, Hydra.Agent.Grpc.RouteCheck.InstanceAnswers, Hydra.Agent.Grpc.RouteCheck.instance_trace, Hydra.Agent.Grpc.RouteCheck.instance_observed")
+An instance-aware listener also accepts the ordinary {bpref "worker-route-check-exchange"}[route check]. For the extended form of `WorkerRoute.Check`, the caller includes the expected instance in the verification request. A positive result supplies the exact extended echo before the deadline and a canonical request whose ordinary part decodes to the requested route. An older listener cannot supply this success.
+
+Pair the caller’s events with the successful service projection of the instance-aware handler. The handler’s bound instance equals the requested instance and its route authority read the requested history and active scope under the matching cache pin and claimant. The listener checks the complete encoding before removing the instance field. `WorkerRouteCheck.lean` exercises the 128-byte instance and maximum claimant together, then rejects a different instance before the authority read.
+
+An untrusted peer could simply echo the challenge. Protect the channel, authenticate the listener and bind its identity to the actual provider instance for its lifetime. The observation concerns this call only.
+:::
+
 ## Exchanging commands with one worker
 
 :::theorem "worker-control-exchange" (parent := "worker-control-protocol") (uses := "mech-syntax, worker-scoped-session") (lean := "Hydra.Protocol.WorkerControl.Exchange.Value, Hydra.Protocol.WorkerControl.Exchange.exchange, Hydra.Protocol.WorkerControl.Exchange.project, Hydra.Protocol.WorkerControl.Exchange.endpoints, Hydra.Protocol.WorkerControl.Exchange.endpoint_projection, Hydra.Protocol.WorkerControl.Exchange.network, Hydra.Protocol.WorkerControl.Exchange.labels, Hydra.Protocol.WorkerControl.Exchange.reports, Hydra.Protocol.WorkerControl.Exchange.completed, Hydra.Protocol.WorkerControl.Exchange.initial, Hydra.Protocol.WorkerControl.Exchange.realizes, Hydra.Protocol.WorkerControl.Exchange.sound, Hydra.Protocol.WorkerControl.Exchange.last_observation")

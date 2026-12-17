@@ -201,4 +201,75 @@ theorem changed_challenge (different : other ≠ q)
   exact different (accepted_unique (RequestReply.accepted_trace retry).2
     (RequestReply.accepted_trace caller).2)
 
+/-- The registered instance-aware service, including the original route-only requests. -/
+def InstanceAnswers (pinned : Option String) (authority : RouteAuthority)
+    (actor : WorkerInstance) (s t : Token) (request reply : ByteArray) : Prop :=
+  ∃ status, handleInstance pinned authority actor request s = .ok (reply, status) t ∧ status.code = .ok
+
+/-- Only the paired worker projection identifies the actor on an extended check. -/
+theorem instance_observed {expected actor : WorkerInstance} {plain : ByteArray}
+    (extended : validCheck q = false)
+    (sent : instanceCheck expected q = some plain)
+    (decoded : NamedAuthority.Grpc.decodeRequest plain = .ok (route, .verify))
+    (service : Projected (InstanceAnswers pinned authority actor s t) q old events) :
+    expected = actor ∧ pinned = some route.history ∧ authority.claimant = route.claimant ∧
+      authority.read s = .ok (route.history, some route.scope) t := by
+  obtain ⟨_, trace⟩ := AuthorityCall.projected_iff.mp service
+  obtain ⟨status, handled, ok⟩ := (RequestReply.accepted_trace trace).2
+  unfold handleInstance at handled
+  simp only [extended, Bool.and_false, Bool.false_eq_true, ↓reduceIte] at handled
+  cases got : instanceCheck actor q <;> rw [got] at handled
+  · cases handled; cases ok
+  obtain ⟨w, hw, want, _⟩ := instanceCheck_bound sent
+  obtain ⟨a, ha, actual, _⟩ := instanceCheck_bound got
+  rw [hw] at ha
+  cases ha
+  have eq : expected = actor := by
+    have same := want.symm.trans actual
+    cases expected
+    cases actor
+    congr
+  subst actor
+  rw [sent] at got
+  cases got
+  dsimp only at handled
+  obtain ⟨⟨bytes, status'⟩, _, original, step⟩ := Hydra.EST.bind_ok.mp handled
+  cases step
+  obtain ⟨_, pin, claimant, read, _⟩ := observed decoded ⟨_, original, ok⟩
+  exact ⟨rfl, pin, claimant, read⟩
+
+/-- The positive caller projection supplies the exact extended request
+checked by the paired service law. -/
+theorem instance_trace {endpoint : Transport.Grpc.Endpoint} {expected : WorkerInstance}
+    (ok : clientInstance endpoint route expected s = .ok true t) :
+    ∃ deadline u nonce v bytes w now,
+      let request := instanceRequest nonce route expected
+      let plain := NamedAuthority.Grpc.encodeRequest nonce route .verify
+      (liftM endpoint.deadline : IO Nat) s = .ok deadline u ∧
+      IO.getRandomBytes 32 u = .ok nonce v ∧
+      validCheck request = false ∧ instanceCheck expected request = some plain ∧
+      NamedAuthority.Grpc.decodeRequest plain = .ok (route, .verify) ∧
+      (endpoint.withConnectionBefore deadline (maxReceivedWireBytes := some 32768)
+        fun connection => do
+          let response ← Transport.Grpc.boundedUnaryResponse connection 32768
+            service method endpoint.authority request
+          Transport.Grpc.unaryBody "worker instance" 400 response) v = .ok bytes w ∧
+      (liftM IO.monoMsNow : IO Nat) w = .ok now t ∧ now < deadline ∧
+      (RequestReply.caller request (fun q b => b = receipt q)).MTr
+        .ready [.request request, .response bytes] (.accepted bytes) := by
+  unfold clientInstance at ok
+  obtain ⟨value, run, out⟩ := caught ok
+  obtain ⟨deadline, u, start, run⟩ := Hydra.EST.bind_ok.mp run
+  obtain ⟨nonce, v, draw, run⟩ := Hydra.EST.bind_ok.mp run
+  split at run
+  case isFalse => cases run; cases out
+  rename_i checked
+  obtain ⟨bytes, w, sent, run⟩ := Hydra.EST.bind_ok.mp run
+  obtain ⟨now, _, clock, run⟩ := Hydra.EST.bind_ok.mp run
+  cases run
+  change (_ == _) && decide (now < deadline) = true at out
+  obtain ⟨echo, timely⟩ := Bool.and_eq_true _ _ |>.mp out
+  exact ⟨_, _, _, _, _, _, _, start, draw, checked.1, checked.2.1, checked.2.2,
+    sent, clock, of_decide_eq_true timely, RequestReply.response_trace (eq_of_beq echo)⟩
+
 end Hydra.Agent.Grpc.RouteCheck

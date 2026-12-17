@@ -93,28 +93,19 @@ def service_target(port):
     kube1.succeed(shlex.join(args), timeout=timeout)
 
 
-def refresh(uid, revision, *, refusal=None, invalid_endpoint=False):
-    # The producer supplies an observed actor and the revision it compared.
-    # A listener challenge checks the route, not the Pod UID.
-    host, port = ("127.0.0.1", 1) if invalid_endpoint else (worker_service, route_port)
-    path = state + "/refresh.json"
+def observer_config(path, host, port):
     write(path, pins | {"postgres": config["postgres"], "claimants": ["19"], "profile": "fixture",
                         "realizationBatch": 2, "route": {"claimant": "19", "host": host, "port": port}})
+
+
+def refresh(uid, revision, *, refusal, invalid_endpoint=False):
+    # Exercise the existing explicit comparison independently of the observer.
+    host, port = ("127.0.0.1", 1) if invalid_endpoint else (worker_service, route_port)
+    path = state + "/refresh.json"
+    observer_config(path, host, port)
     args = [tools["scheduler"], "refresh-managed-warm", path, str(revision), uid]
-
-    # EndpointSlice publication can precede Service dataplane convergence.
-    # Retry only a failed listener probe that reached no directory write.
-    def compare(last):
-        code, output = kube1.execute(shlex.join(args) + " 2>&1", timeout=timeout)
-        if refusal is not None:
-            assert code != 0 and refusal in output, (code, output)
-        elif code and "unconfirmed managed worker route" in output and not last:
-            return False
-        else:
-            assert code == 0 and output.strip() == "confirmed", (code, output)
-        return True
-
-    retry(compare, timeout=timeout)
+    code, output = kube1.execute(shlex.join(args) + " 2>&1", timeout=timeout)
+    assert code != 0 and refusal in output, (code, output)
 
 
 def scaler_owner():
@@ -249,8 +240,14 @@ with subtest("A held grant activates exactly one Pod and prevents contraction be
     retry(lambda _: serving(first), timeout=timeout)
     refresh(first, 0, invalid_endpoint=True, refusal="unconfirmed managed worker route")
     assert directory(kube1) == []
-    refresh(first, 0)
-    refresh(first, 1)
+    observer = "warm-observer.service"
+    observer_file = state + "/observer.json"
+    observer_config(observer_file, worker_service, route_port)
+    kube1.succeed(shlex.join(["systemd-run", "--unit", observer, "--property=Type=exec",
+                              tools["scheduler"], "advertise-managed-warm", observer_file]), timeout=timeout)
+    watcher = invocation(observer)
+    assert re.fullmatch(r"[0-9a-f]{32}", watcher)
+    retry(lambda _: directory(kube1) == route_record(first, 1), timeout=timeout)
     assert directory(kube1) == route_record(first, 1)
     before = assignment(kube1, 101)
     assert (before["request"], before["generation"], before["operation"], before["claimant"], before["assignment"]) == (
@@ -304,8 +301,7 @@ with subtest("Preserve the Pod and hold across a fenced PostgreSQL writer handof
     snapshot = inspect()
     assert snapshot["admitted"] == first and snapshot["charged"] and snapshot["epoch"] == fleet["epoch"]
     assert serving(first) and directory(replica) == route_record(first, 1)
-    refresh(first, 1)
-    assert directory(replica) == route_record(first, 1)
+    assert invocation(observer) == watcher
     bootstrap("replay", pins["history"], "101")
     assert assignment(replica, 101) == before and active(replica)
     assert admin(replica, "SELECT count(*) FROM hydra_resource_reserved.recoverable_grants") == "1"
@@ -340,14 +336,16 @@ with subtest("Refresh the retained Service after the replacement receives admiss
     unconsumed = assignment(replica, 102)
     assert unconsumed["held"] and unconsumed["launch"] is None
     retry(lambda _: serving(replacement, 1), timeout=timeout)
+    prior_refusals = log_count(observer, "unconfirmed managed worker instance")
     refresh(replacement, 1, refusal="unconfirmed managed worker route")
+    assert directory(replica) == route_record(first, 1)
+    refresh(first, 1, refusal="managed worker is not admitted")
+    retry(lambda _: log_count(observer, "unconfirmed managed worker instance") > prior_refusals, timeout=timeout)
     assert directory(replica) == route_record(first, 1)
     service_target("grpc")
     retry(lambda _: serving(replacement), timeout=timeout)
-    refresh(first, 1, refusal="managed worker is not admitted")
-    assert directory(replica) == route_record(first, 1)
-    refresh(replacement, 1)
-    refresh(replacement, 2)
+    retry(lambda _: directory(replica) == route_record(replacement, 2), timeout=timeout)
+    assert invocation(observer) == watcher
     assert directory(replica) == route_record(replacement, 2)
     bootstrap("reject-stale-pod", pins["history"], "102", first)
     assert assignment(replica, 102) == unconsumed
