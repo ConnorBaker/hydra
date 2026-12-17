@@ -30,10 +30,6 @@ name = "hydra-lib-nix-execution"
 path = "../../nix/implementations/execution"
 
 [[require]]
-name = "hydra-lib-placement-laws"
-path = "../../placement/laws"
-
-[[require]]
 name = "hydra-lib-sessions"
 path = "../../protocol/sessions"
 

@@ -109,7 +109,7 @@ import HydraForecast.HeldLoad
 import HydraPlacementLaws.HeldLoad
 import HydraPlacementLaws.PhaseCollection
 import HydraPlacementLaws.PhaseCollection.Recording
-import HydraWorkerLaws.RealizationTelemetry
+import HydraWorkerFilesystemLaws.RealizationTelemetry
 import HydraPlacementHighs.Highs
 import HydraForecast.Locality
 import HydraPlacementLaws.Locality.Coverage

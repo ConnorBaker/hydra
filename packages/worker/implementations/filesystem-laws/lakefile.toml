@@ -30,6 +30,10 @@ name = "hydra-lib-nix-execution-recovery"
 path = "../../../nix/implementations/execution-recovery"
 
 [[require]]
+name = "hydra-lib-placement-laws"
+path = "../../../placement/laws"
+
+[[require]]
 name = "hydra-lib-worker"
 path = "../../core"
 
