@@ -471,6 +471,8 @@ Nix evaluation on both Linux targets selected `systemd-run` for the worker and e
 
 At `fd3689103`, BuildIngress reads route configuration without importing the planning, forecast or placement implementations. The managed setup command imports registration policy without the Nix execution package. The component import check passed after integration. Offline Nix dependency evaluation and the BuildIngress replay fixture passed during review of `d5af5960f`. The service entry points at that revision rejected a mismatched worker endpoint and provisioned PostgreSQL with the expected registration policy.
 
+At `0871956e4`, the full Linux isolation check passed for 35 executables and their consumers across 76 variants. The joint build verifier depends on the packaged managed build helper. The release journal verifier depends on the SQLite registration and recovery adapters used by its fixture.
+
 Run the packaged journal, recovery, allocation and publication checks with this command. It uses pinned Lean and service executables and requires no KVM guest.
 
 ```
