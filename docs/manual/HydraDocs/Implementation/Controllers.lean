@@ -18,6 +18,7 @@ import HydraCompletionSQLite.ResourceReserved
 import HydraCompletionSQLite.Evidence
 import HydraDirect.Controller
 import HydraQueue.NamedEvaluationMaterialization.PlacementSet
+import HydraQueuePostgres.RegistrationAdmission.PlacementSet
 import HydraQueueSQLite.DurableQueue
 import HydraQueueSQLite.DurableQueue.Capacity
 import HydraQueueSQLite.DurableQueue.Identity
@@ -509,6 +510,18 @@ The caller still authenticates the report and binds the allocated key to the int
 
 :::proof "selected-placement-set"
 Use length equality to recover a rule index for every decoded offer. At that index, unpack the launch check and apply the {bpref "named-realization-citation-check"}[exact offer criterion] to the first proposal. Distinct indices select separate identities by the roster invariant. `PlacementSet.lean` exercises the existing renderer and enrollment decoder on one and two alternatives, including changed evidence, omitted or reordered offers and a changed charge.
+:::
+
+:::theorem "postgres-selected-placement-set" (parent := "jobset-web-implementation") (uses := "selected-placement-set, postgres-registration-enrollment-recovery, postgres-registration-source-identity") (lean := "Hydra.Controller.DurableQueue.PostgresAdmission.Enrollment.retainRegistered, Hydra.Controller.DurableQueue.PostgresAdmission.Enrollment.RetainedGroup, Hydra.Controller.DurableQueue.PostgresAdmission.Enrollment.retainedGroup")
+Given an independently authenticated realization intent and rule, successful group enrollment requires an exact registration lookup by key, the complete checked placement set and a confirming reply to the guarded enrollment transaction.
+
+The PostgreSQL adapter requires a dedicated managed destination with its registry and ledger in the same database. Its writer locks the caller scope, resource pool, allocator and selected binding. It compares the original parent, name, output, ordinal and evidence again. The child must be alone for that parent, and its claimants must cover the installed fleet. A fresh group requires no prior preparation or reservation for that key. An existing group must match every operation and its encoded expectation, with no additions. The transaction raises an error on any discrepancy before commit.
+
+The guarantee depends on a protected read-committed writer, immutable installation and all writers respecting the registration, proposal and decision locks. The earlier registration and evaluator checkpoint are separate commits. Authorization of that registration, scheduling and worker activation remain outside this library check. The managed command still uses the single-placement path.
+:::
+
+:::proof "postgres-selected-placement-set"
+Decompose the successful lookup, substitute the exact saved intent and follow the {bpref "selected-placement-set"}[checked inputs] through SQL construction to the accepted reply. The proof treats the transaction as an interface. In `PlacementSetPostgres.lean`, two PostgreSQL clients race to enroll the same child. A trigger silently skips the second insert and the final comparison rolls back the first. Other cases cover a lost reply, replay after unused settlement, a changed binding and partial, crossed or excess enrollments.
 :::
 
 :::definition "managed-warm-scheduled-gateway" (parent := "jobset-web-implementation") (uses := "postgres-scheduled-history-observation, managed-warm-historical-observation") (lean := "Hydra.Web.Jobsets.openScheduledGateway, Hydra.Controller.NamedEvaluationMaterialization.Postgres.ScheduledObservation.Reader.verifyPolicy, Hydra.Controller.NamedEvaluationMaterialization.Postgres.ScheduledObservation.Reader.heldCounts")
