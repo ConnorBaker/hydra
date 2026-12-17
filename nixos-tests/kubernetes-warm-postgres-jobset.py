@@ -7,7 +7,10 @@ state = tools["state"]
 project, jobset = "demo", "scheduled"
 worker = "scheduled-builder"
 worker_port = 20070
-evaluator_route = {"host": "127.0.0.1", "port": tools["evaluatorPort"]}
+staging = hooks.get("staging")
+evaluation_guest = staging.guest if staging is not None else kube1
+evaluator_route = {"host": staging.host if staging is not None else "127.0.0.1",
+                   "port": tools["evaluatorPort"]}
 planner_route = {"host": "127.0.0.1", "port": tools["plannerPort"], "timeoutMs": 10000}
 kube = [tools["k3s"], "kubectl", "-n", "hydra"]
 labels = {"hydra.io/worker": worker, "hydra.io/claimant": "19", "hydra.io/autoscale": "true"}
@@ -16,6 +19,10 @@ url = f"http://127.0.0.1:{tools['gatewayPort']}/api/v1/jobsets/{project}/{jobset
 
 def run(*args):
     return kube1.succeed(shlex.join(args), timeout=timeout)
+
+
+def evaluate(*args):
+    return evaluation_guest.succeed(shlex.join(args), timeout=timeout)
 
 
 def kubectl(*args):
@@ -30,10 +37,10 @@ def pod_exec(pod, *args):
     return kubectl("exec", pod, "--", *args)
 
 
-def write(name, text):
+def write(name, text, machine=kube1):
     path = state + "/" + name
     data = text if isinstance(text, str) else json.dumps(text)
-    kube1.succeed("umask 077 && " + shlex.join(["printf", "%s", data]) + " > " + quote(path))
+    machine.succeed("umask 077 && " + shlex.join(["printf", "%s", data]) + " > " + quote(path))
     return path
 
 
@@ -50,7 +57,8 @@ def sql(database, query):
         return hooks["managed_sql"](query)
     args = [tools["runuser"], "-u", "postgres", "--", tools["psql"], "-XqAtw",
             "-v", "ON_ERROR_STOP=1", "-d", database, "-c", query]
-    return kube1.succeed("cd / && " + shlex.join(args), timeout=timeout).strip()
+    machine = evaluation_guest if database == "evaluator" else kube1
+    return machine.succeed("cd / && " + shlex.join(args), timeout=timeout).strip()
 
 
 def http(suffix, body=None, expected=200):
@@ -186,15 +194,17 @@ with subtest("Provision PostgreSQL capture, queue histories and an empty worker 
         hooks["publication"].prepare()
     source = {"source": tools["jobs"],
               "evaluationArgs": ["--impure", "--workers", "1", "--force-recurse", "--eval-store", "daemon"]}
-    run("mkfifo", "-m", "0600", state + "/release.nix")
     producer = {"postgresJournal": service("evaluator") | {"epoch": 0}, "psql": tools["psql"],
                 "iets": tools["iets"], "profiles": [source | {"key": "consumer"}]}
-    evaluator_config = write("evaluator.json", producer)
-    authority = run(tools["evaluator"], "--provision-journal", evaluator_config).strip()
+    if staging is not None:
+        staging.prepare(producer)
+    evaluate("mkfifo", "-m", "0600", state + "/release.nix")
+    evaluator_config = write("evaluator.json", producer, evaluation_guest)
+    authority = evaluate(tools["evaluator"], "--provision-journal", evaluator_config).strip()
     assert authority.startswith("hydra-journal-v1:") and len(authority.split(":")[1]) == 64, authority
-    write("evaluator.json", producer | {"prelaunchAuthority": authority})
-    run("systemctl", "start", "warm-jobset-evaluator.service")
-    kube1.wait_for_open_port(tools["evaluatorPort"], addr="127.0.0.1", timeout=timeout)
+    write("evaluator.json", producer | {"prelaunchAuthority": authority}, evaluation_guest)
+    evaluate("systemctl", "start", "warm-jobset-evaluator.service")
+    kube1.wait_for_open_port(tools["evaluatorPort"], addr=evaluator_route["host"], timeout=timeout)
 
     setup = tools["setupTemplate"] | evaluator_route
     if grouped:
@@ -226,6 +236,8 @@ with subtest("Provision PostgreSQL capture, queue histories and an empty worker 
     config = binding | {"claimants": claimants, "claimant": "19", "host": "0.0.0.0", "port": worker_port,
                         "directory": "/execution", "launchScopes": [{"key": "ci", "systems": [tools["system"]]}],
                         "postgres": {"service": "managed", "serviceFile": "/config/pg_service.conf"}}
+    if staging is not None:
+        staging.configure_worker(config)
     worker_config = write("worker.json", config)
     primary = "target_session_attrs=primary\n" if tools["promotion"] else ""
     worker_pg = write("pg_service.conf", f"[managed]\nhost={tools['database']}\ndbname=managed\n"
@@ -251,6 +263,8 @@ with subtest("Provision PostgreSQL capture, queue histories and an empty worker 
     workload = {"containers": [container], "automountServiceAccountToken": False,
                 "volumes": [{"name": "config", "secret": {"secretName": worker}},
                             {"name": "execution", "emptyDir": {}}]}
+    if staging is not None:
+        staging.mount_credentials(container, workload)
     if tools["elected"]:
         workload["nodeSelector"] = {"kubernetes.io/hostname": "kube1"}
     install({"apiVersion": "apps/v1", "kind": "Deployment",
@@ -269,6 +283,8 @@ with subtest("Provision PostgreSQL capture, queue histories and an empty worker 
                                                       "kubeconfig": "/etc/rancher/k3s/k3s.yaml"},
                                        "workers": [{"name": worker, "claimant": "19", "uid": deployment, "baseline": False}]})
     worker_route = {"host": address, "port": worker_port, "claimant": "19"}
+    if staging is not None:
+        worker_route["timeoutMs"] = 60000
     visitor = binding | {"postgres": service("managed"), "claimants": claimants, "profile": "ci",
                          "realizationBatch": 2, "route": worker_route}
     visitor_config = write("visitor.json", visitor)
@@ -319,7 +335,7 @@ with subtest("Register a saved HTTP trigger and transfer an open Iets report"):
     report = json.loads(sql("evaluator", "SELECT convert_from(report,'UTF8') FROM hydra_evaluation_journal.reports"))
     assert report["attrPath"] == ["ci", "job"], report
     drv, out = report["drvPath"], report["outputs"]["out"]
-    run("test", "-f", drv)
+    evaluate("test", "-f", drv)
     kube1.fail("test -e " + quote(out))
     pending, = read_run()["builds"]
     assert pending["status"] == "pending" and managed_grant() is None
@@ -348,6 +364,8 @@ def release_sandbox(pod, fifo, out):
     if "publication" in hooks:
         content, dependency = contents.splitlines()
         assert content + "\n" == tools["contents"] and dependency.startswith("/nix/store/"), contents
+    elif staging is not None:
+        assert contents == tools["contents"] + staging.input_contents
     else:
         assert contents == tools["contents"]
     info = json.loads(pod_exec(pod, tools["nix"] + "/nix", "--store", "local", "path-info", "--json", out))

@@ -54,12 +54,15 @@ with subtest("The held visitor starts exactly the Pod admitted by the retained g
     pod, actor = live["metadata"]["name"], live["metadata"]["uid"]
     assert live["spec"]["nodeName"] == "kube1" and live["status"]["containerStatuses"][0]["restartCount"] == 0
     assert pod_exec(pod, "/bin/printenv", "HYDRA_WORKER_INSTANCE").strip() == actor
-    assert pod_exec(pod, tools["nix"] + "/nix-store", "--store", "local", "--query", "--outputs", drv).strip() == out
+    if staging is None:
+        assert pod_exec(pod, tools["nix"] + "/nix-store", "--store", "local", "--query", "--outputs", drv).strip() == out
     pod_exec(pod, "/bin/test", "!", "-e", out)
 
     confirm_route(actor, 0)
     assert managed_grant() == grant
     visit = [tools["scheduler"], "visit-managed-warm", visitor_config, "--once"]
+    if staging is not None:
+        staging.interrupt_staging()
     run(*visit)
     fifo = wait_sandbox(pod)
     active = managed_grant()
@@ -67,6 +70,8 @@ with subtest("The held visitor starts exactly the Pod admitted by the retained g
     assert_one_grant("managed")
     assert journal_state() == open_attempt and evaluation_held() == "t" and fleet()["charged"]
     assert solver_reports() == [planner_report]
+    if staging is not None:
+        staging.check_attachment()
     if tools["elected"] or tools["promotion"]:
         hooks["during_build"]()
         assert serving(None) and managed_grant() == active and wait_sandbox(pod) == fifo
@@ -87,6 +92,8 @@ with subtest("Complete the exact NAR receipt before the evaluator seals"):
     assert solver_reports() == [planner_report]
     if "publication" in hooks:
         hooks["publication"].recover(pod, actor, config, terminal, receipt)
+    if staging is not None:
+        staging.check_cleanup()
     retry(cold, timeout=timeout)
 
 
@@ -107,12 +114,16 @@ with subtest("Replay trigger and result with the worker absent"):
     assert observed["evaluation"]["status"] == "pending" and cold(None)
     assert managed_grant() == terminal and journal_state() == open_attempt
 
-    kube1.succeed(f"printf '%s\\n' '\"release\"' > {quote(state + '/release.nix')}", timeout=timeout)
+    evaluation_guest.succeed(f"printf '%s\\n' '\"release\"' > {quote(state + '/release.nix')}", timeout=timeout)
     retry(lambda _: journal_state() == f"{invocation}|0|1|f|f", timeout=timeout)
     # This dedicated direct evaluator accepts a successful exit as proof of its own quiescence.
-    assert reconcile(reconcile_config) and evaluation_held() == "t"
-    trusted = write("reconcile-success.json", reconcile_fields | {"trustDirectSuccess": True})
-    retry(lambda _: reconcile(trusted) and evaluation_held() == "f", timeout=timeout)
+    if staging is None:
+        assert reconcile(reconcile_config) and evaluation_held() == "t"
+        trusted = write("reconcile-success.json", reconcile_fields | {"trustDirectSuccess": True})
+        retry(lambda _: reconcile(trusted) and evaluation_held() == "f", timeout=timeout)
+    else:
+        staging.check_evaluator_join()
+        retry(lambda _: reconcile(reconcile_config) and evaluation_held() == "f", timeout=timeout)
     retry(lambda _: read_run()["status"] == "succeeded", timeout=timeout)
     check_build(read_run(), receipt)
     replay_trigger()

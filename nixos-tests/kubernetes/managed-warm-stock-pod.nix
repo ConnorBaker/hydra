@@ -4,6 +4,7 @@
   detachedWorker,
   fresh ? false,
   publicationClosure ? false,
+  liveInputDirectory ? null,
   extraContents ? [ ],
 }:
 let
@@ -34,7 +35,10 @@ let
           system = "${system}";
           builder = builtins.storePath "${pkgs.bash}" + "/bin/bash";
           coreutils = builtins.storePath "${pkgs.coreutils}";
-          allowSubstitutes = false;${lib.optionalString publicationClosure "\n  inherit dependency;"}
+          allowSubstitutes = false;${lib.optionalString publicationClosure "\n  inherit dependency;"}${
+            lib.optionalString (liveInputDirectory != null)
+              "\n  fixtureInput = builtins.toFile \"hydra-live-evaluation-input\" (builtins.readFile \"${liveInputDirectory}/input\");"
+          }
           args = [ "-ec" ${builtins.toJSON ''
             "$coreutils/bin/mkfifo" "$PWD/release"
             exec 4<> "$PWD/release"
@@ -43,7 +47,12 @@ let
             printf '%s' ${lib.escapeShellArg contents} > "$out"${lib.optionalString publicationClosure ''
 
               printf '%s\n' "$dependency" >> "$out"
-            ''}
+            ''}${
+              lib.optionalString (liveInputDirectory != null) ''
+
+                "$coreutils/bin/cat" "$fixtureInput" >> "$out"
+              ''
+            }
           ''} ];
         }
       ''
@@ -53,8 +62,10 @@ let
   stage = pkgs.writeShellScriptBin "managed-warm-pod-entry" ''
     set -eu
     ${pkgs.coreutils}/bin/chmod 0700 /execution
-    ${pkgs.nix}/bin/nix-instantiate --store local ${job}${lib.optionalString fresh "; ${pkgs.nix}/bin/nix-instantiate --store local ${freshJob}"}
-    exec ${lib.getExe worker} /config/worker.json
+    ${
+      lib.optionalString (liveInputDirectory == null)
+        "${pkgs.nix}/bin/nix-instantiate --store local ${job}${lib.optionalString fresh "; ${pkgs.nix}/bin/nix-instantiate --store local ${freshJob}"}\n"
+    }exec ${lib.getExe worker} /config/worker.json
   '';
   # Resolve the FIFO only in a live non-root sandbox in this Pod.
   gate = pkgs.writeShellScriptBin "managed-warm-pod-sandbox" ''
@@ -74,7 +85,13 @@ let
   # The worker has a private local store in its writable container layer.
   workerImage = pkgs.dockerTools.buildLayeredImage {
     name = "hydra-managed-warm-stock-pod";
-    tag = if publicationClosure then "publication" else "fixture";
+    tag =
+      if liveInputDirectory != null then
+        "live-staging"
+      else if publicationClosure then
+        "publication"
+      else
+        "fixture";
     contents = [
       pkgs.busybox
       stage
