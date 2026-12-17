@@ -317,7 +317,9 @@ tag := "check-postgres-cold-jobset-promotion"
 nix build -L --no-link .#hydraJobs.nixosTests.kubernetes-warm-postgres-jobset-promotion.x86_64-linux
 ```
 
-The three-guest run is pending. A separate two-guest fixture passed at `53814227c`. After fencing the old writer, the same Pod and libpq profile reached the promoted writer and the exact occurrence settled once. Fresh work completed through the same ingress after a gateway restart. [Writer promotion evidence](https://github.com/ConnorBaker/hydra/blob/c877bf76afa41b94d30fb43bb9991a6b49da5fb0/docs/manual/HydraDocs/Verification/Completion.lean#L297-L299)
+At `41b3f3ae4`, the three-guest run stopped at the initial connection profile check before issuing a build. The check expected only the primary’s IPv4 address. Its assertion omitted the returned row. A local PostgreSQL check reproduced the mismatch with IPv6 and verified that the corrected check accepts either declared address of the expected primary while matching the exact role and read-only mode. The corrected guest run is pending.
+
+A separate two-guest fixture passed at `53814227c`. After fencing the old writer, the same Pod and libpq profile reached the promoted writer and the exact occurrence settled once. Fresh work completed through the same ingress after a gateway restart. [Writer promotion evidence](https://github.com/ConnorBaker/hydra/blob/c877bf76afa41b94d30fb43bb9991a6b49da5fb0/docs/manual/HydraDocs/Verification/Completion.lean#L297-L299)
 
 Keep the {ref "check-postgres-cold-jobset"}[cold jobset] gateway, evaluator, scaler and stock worker on the K3s guest. Put only the managed database on a dedicated PostgreSQL writer with a synchronous standby. Route the gateway reader to the primary while keeping its transactions read-only.
 
