@@ -279,6 +279,9 @@ nix build -L --no-link .#hydraJobs.nixosTests.kubernetes-warm-postgres-jobset.x8
 The guest uses prepositioned build inputs, a guarded operator route refresh and one database writer. The passing revision predates the instance-aware listener. Rerun the check with that listener to verify the composed deployment. Replay establishes the historical result. Remote input staging, retained publication and failover need separate evidence.
 
 ### Replace an elected scaler while a stock Pod is building
+%%%
+tag := "check-postgres-cold-jobset-election"
+%%%
 
 ```
 nix build -L --no-link .#hydraJobs.nixosTests.kubernetes-warm-postgres-jobset-election.x86_64-linux
@@ -471,7 +474,7 @@ The six-guest run is pending. Five K3s guests use 4 GiB each and the evaluator u
 2. Delete the Pod that did not acknowledge the trigger. Require a new UID in the same Deployment and replay directly through it. With input metadata still missing, another scheduler visit must leave the existing grant held without a launch.
 3. Restore the signed metadata. Kill the host coordinator during the charged stock Nix build. Run a new coordinator turn, reject the stale turn and preserve the live worker through settlement. After publication, remove the answering Pod. Only the new Pod may serve the original Service. Require publication replay, idle withdrawal, a fresh worker identity and a distinct cold build.
 
-The driver tests sequential faults with an operator-controlled host worker. Pod autoscaling, partition fencing and loss of the evaluator journal remain separate checks.
+The driver tests sequential faults with an operator-controlled host worker. It interrupts the actuator process while its host stays up. Pod autoscaling, partition fencing and loss of the evaluator journal remain separate checks.
 
 ## Replace the coordinator that granted a running build
 %%%
@@ -488,7 +491,7 @@ The six-guest VM run is pending. This variant extends the writer-loss and gatewa
 2. Block a fresh stock build. Attribute the winning grant by a transaction-local audit of its receipt. The launch and cursor comparisons can have different winners. Cordon the grant writer’s host and delete that Pod. Keep its replacement pending. Require the survivor’s original Pod and container identities, newer cursor writes including the held grant scan, the same charged occurrence and the same running worker, executor and build.
 3. Release the build and verify joined settlement by the worker, evaluator release by the survivor and one start per execution unit. Require the same surviving pair of processes to admit another revision and recover both receipts. Allow scheduling on a third host and require the pending Pod to join without another install. Check progress from both current Pods and replay the earlier histories.
 
-This injection exercises Pod deletion under a scheduling constraint. Physical node loss, partition fencing and automatic detection of stalled processes remain open. The host actuator, evaluator journal, publication archive and receiver keep their original custody.
+This injection exercises Pod deletion under a scheduling constraint. The host actuator, local SQLite evaluator journal, publication archive and receiver keep their original custody. Physical node loss, partition fencing and automatic detection of stalled processes remain open.
 
 # Warming a standby before the next grant
 %%%
