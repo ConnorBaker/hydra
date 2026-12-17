@@ -175,7 +175,8 @@ example {execute : Hydra.Sql.Postgres.Transaction} {port : ByteRegistry} {pin : 
   exact ⟨result.1, result.2.2⟩
 end
 
-open private encodeCommand encodeReply Grpc.Result.observed Grpc.Command.register from HydraRegistryRpc.JobsetRunRegistry.Grpc
+open private encodeCommand encodeReply Grpc.Result.observed Grpc.Command.register
+  from HydraRegistryRpc.JobsetRunRegistry.Grpc
 
 private def registerBody (authority : ByteArray) (cmd : Command) :=
   encodeCommand authority cmd.call.address.1
@@ -280,25 +281,33 @@ private def checkAssignedPage (execute : Hydra.Sql.Postgres.Transaction) (pin : 
   let read := fun job after limit =>
     page #[GrpcObservation.Page.request pin.binding job after limit]
   let cursor := pin.allocation.first.toUInt64
-  let query := PostgresJobsetRunRegistry.Transfer.pageQuery pin scope cursor Grpc.maxPageSize
+  let query := PostgresJobsetRunRegistry.Transfer.pageQuery pin scope
   let encode := fun rows => IO.ofExcept (encodeReply pin.binding scope Grpc.Result.observed rows)
   let second : Receipt := ⟨request, binding.push 2, ⟨cursor + 2, 0⟩⟩
   let last : Receipt := ⟨request, binding.push 3, ⟨cursor + 3, 0⟩⟩
-  let expected := #[(trigger.push 0, second)]
-  let expected := if seed then expected else expected.push (trigger.push 1, last)
-  let (body, status) ← read scope cursor 900
-  require (status.code == .ok && body == (← encode expected) && (← calls.get) == #[(query, true)])
-    "assigned page changed the policy, scope, cursor, read mode or effective cap"
-  calls.set #[]
+  let prefixRows := #[(trigger.push 0, second)]
+  let suffixRows := if seed then #[] else #[(trigger.push 1, last)]
+  let check := fun after width expected => do
+    let (body, status) ← read scope after width
+    require ((← calls.get) == #[(query after (min width Grpc.maxPageSize), true)])
+      "assigned page changed the policy, scope, cursor, read mode or effective cap"
+    require (status.code == .ok && body == (← encode expected))
+      "assigned page omitted or changed a row in the ordered slice"
+    calls.set #[]
+  check cursor 900 (prefixRows ++ suffixRows)
+  check cursor 1 prefixRows
+  -- The same cursor observes the empty suffix and then its extension.
+  check (cursor + 2) 1 suffixRows
   failRead.set true
   for (after, width) in [(cursor, 0), (maximum.toUInt64, 1), ((maximum + 1).toUInt64, 900)] do
     let (blank, status) ← read scope after width
     require (status.code == .ok && blank == (← encode #[])) "wrong static empty page"
-  let (foreign, status) ← read (scope.push 0) cursor 900
-  require (foreign.isEmpty && status.code == .unavailable && (← calls.get).isEmpty)
-    "a foreign or statically empty read queried the backend"
+  for width in [0, 900] do
+    let (foreign, status) ← read (scope.push 0) cursor width
+    require (foreign.isEmpty && status.code == .unavailable) "foreign page bypassed the scope guard"
+  require (← calls.get).isEmpty "a foreign or statically empty read queried the backend"
   let (lost, status) ← read scope cursor 900
-  require (lost.isEmpty && status.code == .unavailable && (← calls.get) == #[(query, true)])
+  require (lost.isEmpty && status.code == .unavailable && (← calls.get) == #[(query cursor Grpc.maxPageSize, true)])
     "an aborted page looked like an exhausted cursor"
 
 private def alternatives (seed : Bool) (psql sqlite database : String) : IO Unit := do
