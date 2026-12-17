@@ -71,7 +71,6 @@ pkgs.runCommand "${name}-oci.tar"
     nativeBuildInputs = [ pkgs.skopeo ];
     passthru = {
       inherit (dockerArchive) imageName imageTag;
-      inherit imageContents;
     };
     meta = {
       description = "Stock Linux Hydra PostgreSQL worker OCI image";

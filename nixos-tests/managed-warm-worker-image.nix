@@ -5,7 +5,13 @@
 }:
 let
   inherit (pkgs) lib;
-  expected = pkgs.closureInfo { rootPaths = image.imageContents; };
+  stockRoots = [
+    worker
+    pkgs.busybox
+    pkgs.cacert
+    pkgs.nix
+  ];
+  expected = pkgs.closureInfo { rootPaths = stockRoots; };
 in
 pkgs.runCommand "hydra-managed-warm-worker-image-check"
   {
@@ -71,7 +77,7 @@ pkgs.runCommand "hydra-managed-warm-worker-image-check"
     sort ${expected}/store-paths > "$out/store-paths"
     find "$imageRoot/nix/store" -mindepth 1 -maxdepth 1 -name '*-*' -printf '/nix/store/%f\n' | sort > "$TMPDIR/layer-paths"
     cmp "$out/store-paths" "$TMPDIR/layer-paths"
-    nix-store --store "local?root=$imageRoot" --query --requisites ${lib.escapeShellArgs image.imageContents} \
+    nix-store --store "local?root=$imageRoot" --query --requisites ${lib.escapeShellArgs stockRoots} \
       | sort -u > "$TMPDIR/registered-paths"
     cmp "$out/store-paths" "$TMPDIR/registered-paths"
   ''
