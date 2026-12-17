@@ -278,19 +278,20 @@ pkgs.runCommand "hydra-managed-warm-worker-service" { } ''
     ${lean} -DwarningAsError=true --run ${./ScheduledRoster.lean} \
       "$pg/psql" "$TMPDIR/roster.conf" ${pkgs.lib.getExe reconciler} "$TMPDIR/roster" \
       ${pkgs.sqlite.bin}/bin/sqlite3 ${pkgs.lib.getExe leanRuntime.programs.hydra-lean-evaluator} ${producer}
-  mkdir "$TMPDIR/scoped"
+  scopedGateway="$TMPDIR/scoped-gateway"
+  mkdir "$scopedGateway"
   for project in alpha beta; do
     for role in evaluation destination; do
       db="scoped_$project-$role"
       "$pg/createdb" "$db"
       printf '[%s]\nhost=%s\nport=%s\nuser=%s\ndbname=%s\n' \
-        "$role" "$PGHOST" "$PGPORT" "$PGUSER" "$db" >> "$TMPDIR/scoped/$project.conf"
+        "$role" "$PGHOST" "$PGPORT" "$PGUSER" "$db" >> "$scopedGateway/$project.conf"
     done
   done
   ${timeout} --kill-after=5s 120s \
     ${lean} -DwarningAsError=true --run ${./ScopedManagedGateway.lean} \
       "$pg/psql" ${pkgs.sqlite.bin}/bin/sqlite3 ${pkgs.lib.getExe leanRuntime.programs.hydra-web-gateway} \
-      ${pkgs.lib.getExe pkgs.curl} "$TMPDIR/scoped"
+      ${pkgs.lib.getExe pkgs.curl} "$scopedGateway"
   "$pg/psql" -c 'CREATE ROLE web_reader LOGIN; ALTER ROLE web_reader SET default_transaction_read_only=on'
   for name in source ledger managed; do
     "$pg/createdb" "$name"
