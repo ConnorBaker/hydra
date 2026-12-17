@@ -321,6 +321,32 @@ public theorem staging_failed {Decision : Type} {x y : Token} {error : IO.Error}
   dsimp only
   exact EST.bind_error.mpr (.inl (EST.bind_error.mpr (.inl failed)))
 
+/-- A transfer failure in the retaining launch check ends Start at that same
+IO state, before the registry is opened or the managed claim is attempted. -/
+public theorem retained_staging_failed {Decision : Type} {owner : InputRetention} {error : IO.Error}
+    {initial : ExecutionAuthority.Worker UInt64 UInt64 String Store.Realization.Bundle Decision}
+    {expected : LaunchDescriptor.Expected} {launch : Launch scope expected}
+    (selected : ((·.1) <$> LaunchDescriptor.NamedCapacity.interpret h.dispatch.descriptor) =
+      .ok descriptor)
+    (dynamic : scopeFor scopes descriptor = some ⟨scope, .direct cache⟩)
+    (resolved : resolve scope descriptor = .ok ⟨expected, launch⟩)
+    (probe : initial.Probed h s a b)
+    (failed : Store.DerivationReplica.stageAdvertised nix (endpoints scope cache h).1
+      (endpoints scope cache h).2 launch.request b = .error error t) :
+    (initial.withLaunchCheck (owner.preflight nix scopes)).start h s = .error error t := by
+  apply probe.failed
+  unfold InputRetention.preflight InputRetention.work
+  refine EST.bind_error.mpr (.inr ⟨descriptor, b, ?_, ?_⟩)
+  · simp only [selected]
+    rfl
+  rw [dynamic]
+  dsimp only
+  refine EST.bind_error.mpr (.inr ⟨⟨expected, launch⟩, b, ?_, ?_⟩)
+  · rw [resolved]
+    rfl
+  dsimp only
+  exact EST.bind_error.mpr (.inl failed)
+
 open Hydra.Store.DerivationReplica
 open Hydra.Store.PublicationEvidence (Coherent)
 
