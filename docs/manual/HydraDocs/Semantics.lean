@@ -63,6 +63,7 @@ import HydraPlacementLaws.Admission.FramedPolling
 import HydraQueueLaws.DurableQueue.HeldDecision.Persistence
 import HydraQueueLaws.DurableQueue.HeldService
 import HydraQueueLaws.DurableQueue.HeldService.Admission
+import HydraQueueLaws.DurableQueue.HeldService.Survivor
 import HydraQueueLaws.NamedRealizationConsumer.Replay
 import HydraPlacement.Placement
 import HydraPlacement.Placement.Validation
@@ -2012,6 +2013,20 @@ An eligible page submitted a task for the original grant. Its comparison either 
 The ordered suffix and wrap reach the target position. Preserved receipts identify the complete grant behind that position. The joined tasks include its submission before verification and the comparison. The same callback cannot return both an error and a win.
 
 In `ManagedWarmAdmission.lean`, the managed page runner sees the same error before a PostgreSQL write and after commit. Reopening after the first interruption repeats the first row at revision eight. After the second it resumes at the next row from revision nine. Revision ten repeats the marker from eight but refuses the old comparison. Both grants stay charged and failed route challenges prevent any worker command.
+:::
+
+:::theorem "survivor-held-submission" (parent := "planning-and-progress") (uses := "reopened-held-submission, contended-held-submissions") (lean := "Hydra.Controller.HeldService.survivor_submission, Hydra.Controller.HeldService.Comparison.lost_reader")
+Fix one protected held cursor and a fault revision. No coordinator outside the surviving set observed a newer revision. A comparison started before host loss may still advance the cursor once. Require fresh serial comparisons starting at or above the fault revision and a protected readback covering their effects. Each acknowledged comparison guarantees at least one distinct shared advance, even when another reader wins. Set aside the first advance for an outstanding write. Require enough comparisons to cover the remaining span through any positive number of consecutive eligible traversal windows.
+
+Supply the recorded grant at the fault cut, one extending history and authentic charged pages. For every intervening revision, independently attribute the exact committing invocation to its coordinator, observed revision and joined round. Its markers must connect the adjacent cuts. This attribution must cover lost replies. Equal markers or matching round data alone cannot establish it.
+
+Each window contains a winning round in which a survivor submitted a task for the exact grant. The grant was charged and eligible at that page’s cut. The selected revisions strictly increase. The grant receipt replays at the final readback. The comparison can lose its reply and the task can fail. This orders cursor effects and leaves task timing, worker contact, settlement and continued service open.
+:::
+
+:::proof "survivor-held-submission"
+Serial coverage places the windows inside the protected history. Preserve the grant up to each window and apply the reopened submission bound. Each selected writer observed a revision strictly above the fault cut, which excludes every failed reader.
+
+At revision eight, three coordinators observe the same cursor. Reader two loses at revision nine whether the outstanding write from failed coordinator zero wins or survivor one wins. The same losing comparison and final revision therefore allow a history with no surviving winner. A losing reader may still have submitted its own tasks.
 :::
 
 :::theorem "pending-retry-after-release" (parent := "planning-and-progress") (uses := "release-then-grant, ambiguous-grant-retry") (lean := "Hydra.GrantAuthorization.ReleaseProbe.blocked, Hydra.GrantAuthorization.ReleaseProbe.retry")
