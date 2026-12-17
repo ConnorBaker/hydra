@@ -535,6 +535,26 @@ public def Sealed.requireClosure (sealed : Sealed geometry) (expected : Invocati
     sealed.requireJobs table
   else none
 
+/-- Every reachable job has a row of its own in the supplied table.
+Membership alone does not identify a collector report. -/
+public theorem Sealed.requireClosure_listed {expected : Invocation geometry}
+    {root : List String} {table : List JobRequirement}
+    (checked : sealed.requireClosure expected root table = some projection)
+    (edge : List String → List String → Prop)
+    (complete : ∀ row ∈ table, ∀ child, edge row.target child → child ∈ row.members) :
+    ∀ path, Relation.ReflTransGen edge root path → path ∈ table.map JobRequirement.target := by
+  simp only [requireClosure] at checked
+  split at checked
+  · rename_i h
+    obtain ⟨_, _, _, initial, closed⟩ := h
+    intro path walk
+    induction walk with
+    | refl => exact initial
+    | tail _ step ih =>
+      obtain ⟨row, member, rfl⟩ := List.mem_map.mp ih
+      exact closed row member (complete row member _ step)
+  · cases checked
+
 /-- Supply the actual direct dependencies independently. If every listed
 row covers its outgoing edges, every job reachable from the requested root
 has a positive citation in this replay. Cycles need no special traversal. -/
@@ -548,20 +568,15 @@ public theorem Sealed.requireClosure_cited {expected : Invocation geometry}
     ∀ path, Relation.ReflTransGen edge root path →
       ∃ job row, projection.answer path = some (.ok job) ∧
         sealed.Cites row ∧ row.event = .report ⟨path, .ok job⟩ := by
+  have listed := requireClosure_listed checked edge complete
   simp only [requireClosure] at checked
   split at checked
   · rename_i h
-    obtain ⟨producer, chunk, _, initial, closed⟩ := h
+    obtain ⟨producer, chunk, _, _, _⟩ := h
     obtain ⟨projected, cited⟩ := requireJobs_cited checked
     refine ⟨producer, chunk, projected, ?_⟩
     intro path walk
-    have listed : path ∈ table.map JobRequirement.target := by
-      induction walk with
-      | refl => exact initial
-      | tail _ step ih =>
-        obtain ⟨row, member, rfl⟩ := List.mem_map.mp ih
-        exact closed row member (complete row member _ step)
-    obtain ⟨row, member, eq⟩ := List.mem_map.mp listed
+    obtain ⟨row, member, eq⟩ := List.mem_map.mp (listed path walk)
     exact cited path (mem_requiredPaths.mpr ⟨row, member, .inl eq.symm⟩)
   · cases checked
 

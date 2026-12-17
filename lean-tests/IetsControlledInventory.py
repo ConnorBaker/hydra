@@ -38,10 +38,10 @@ def compare(iets, sqlite, nix_store, work, manifest_only=None):
             scratch.mkdir()
             expression = scratch / "aggregate.nix"
             expression.write_text("""
-              let d = derivation { name = "literal"; outputs = [ "out" ];
+              let job = name: derivation { inherit name; outputs = [ "out" ];
                                    system = "x86_64-linux"; builder = "/bin/sh"; };
-                  agg = name: d // { _hydraAggregate = true; constituents = [ name ]; };
-              in { top = agg "mid"; mid = agg "%s"; leaf = d; }
+                  agg = name: job "literal" // { _hydraAggregate = true; constituents = [ name ]; };
+              in { top = agg "mid"; mid = agg "%s"; leaf = job "distinct"; }
             """ % member)
             stored = store("--add", expression)
             subprocess.run([lean, "-j1", "-DwarningAsError=true", "--run", fixture,

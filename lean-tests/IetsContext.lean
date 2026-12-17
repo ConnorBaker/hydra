@@ -237,6 +237,11 @@ private def runManifest (sqlite scratch nixStore executable source sourceNarHash
     (dir / "unavailable").toString "top" request.attempt token).toBaseIO
     | throw (IO.userError "unavailable stock evaluator supplied evidence")
   let pin ← create
+  let some declared := IetsInventoryProfile.Manifest.entries pin
+    | throw (IO.userError "missing earlier declarations")
+  let member := if mode == "present" then "leaf" else "absent"
+  check (declared.map (fun r => (r.name, r.members)) ==
+    [("leaf", []), ("mid", [member]), ("top", ["mid"])]) "stock dependency table changed"
   let .error _ ← create.toBaseIO | throw (IO.userError "replaced a prior manifest")
   let .unknown ← store.reader.readPage request.attempt 0 1
     | throw (IO.userError "producer existed before manifest")
@@ -255,16 +260,34 @@ private def runManifest (sqlite scratch nixStore executable source sourceNarHash
   let some root := tree.reportAt ["top"] | throw (IO.userError "no aggregate positive")
   let wire ← IO.FS.readBinFile path
   let verify := fun pin wire => IetsInventoryProfile.Manifest.check invocation stock "top" pin wire sealed
-  let entries := fun (bytes : ByteArray) => do
-    let some text := String.fromUTF8? bytes | throw (IO.userError "missing manifest")
-    IO.ofExcept (Json.parse text >>= fun json =>
-      json.getObjValAs? (List IetsInventoryProfile.Manifest.Declared) "jobs")
+  let projected ← IO.ofExcept (sealed.project.mapError reprStr)
+  for entry in declared do
+    let some physical := projected.reportAt [entry.name] | throw (IO.userError "missing declared job")
+    let .report ⟨name, .ok job⟩ := physical.event | throw (IO.userError "missing member positive")
+    check (name == [entry.name] && job.drvPath == entry.drv &&
+      job.outputs == #[("out", some entry.output)]) "stock and collector disagree"
+    let .page page ← reopened.reader.readPage request.attempt physical.ordinal 1
+      | throw (IO.userError "member ordinal missing from SQLite")
+    let #[report] := page.reports | throw (IO.userError "missing member report")
+    check (report.ordinal == physical.ordinal && report.report == physical.raw)
+      "member citation differs from physical journal"
   match mode with
   | "present" =>
     let some cited := verify pin wire | throw (IO.userError "missing covered aggregate")
     check (cited.ordinal == root.ordinal && cited.raw == root.raw) "lost physical ordinal"
     check ((verify pin (wire ++ " ".toUTF8)).isNone && (verify pin ByteArray.empty).isNone) "ignored changed manifest"
-    let altered := (← entries pin).map fun r => if r.name == "leaf" then
+    check ((IetsInventoryProfile.Manifest.check invocation (stock ++ "-other") "top" pin wire sealed).isNone)
+      "changed stock executable"
+    let some mid := declared.find? (·.name == "mid") | throw (IO.userError "missing mid")
+    let some leaf := declared.find? (·.name == "leaf") | throw (IO.userError "missing leaf")
+    check (mid.drv != leaf.drv && mid.output != leaf.output) "identical member paths"
+    let swapped := declared.map fun r =>
+      if r.name == "mid" then { r with drv := leaf.drv, output := leaf.output }
+      else if r.name == "leaf" then { r with drv := mid.drv, output := mid.output }
+      else r
+    let crossed := IetsInventoryProfile.Manifest.encode stock "top" invocation swapped
+    check ((verify crossed crossed).isNone) "accepted another member's paths"
+    let altered := declared.map fun r => if r.name == "leaf" then
       { r with output := r.output ++ "-other" } else r
     let changed := IetsInventoryProfile.Manifest.encode stock "top" invocation altered
     check ((verify changed changed).isNone) "ignored a member output mismatch"
@@ -275,11 +298,18 @@ private def runManifest (sqlite scratch nixStore executable source sourceNarHash
   | "missing" =>
     let some parent := dir.parent | throw (IO.userError "missing control directory")
     let other ← IO.FS.readBinFile (parent / "present" / "manifest.json")
+    let some prior := IetsInventoryProfile.Manifest.entries other
+      | throw (IO.userError "missing comparison declarations")
     let outputs := fun entries => List.map (fun (r : IetsInventoryProfile.Manifest.Declared) =>
       (r.name, r.drv, r.output)) entries
-    check (outputs (← entries other) == outputs (← entries pin)) "aggregate change altered visible declarations"
+    check (outputs prior == outputs declared) "aggregate change altered visible declarations"
     check ((verify pin wire).isNone && (verify other other).isNone &&
       (sealed.requireJobs [⟨["top"], [["mid"]]⟩]).isSome) "missing edge or crossed input"
+    -- Only substituting a new pin can hide the absent edge. This isolates
+    -- the binding check from the comparison of reported derivations.
+    let forged := IetsInventoryProfile.Manifest.encode stock "top" invocation prior
+    check ((verify pin forged).isNone && (verify forged forged).isSome)
+      "lost independent pin counterexample"
   | _ => throw (IO.userError "unknown manifest case")
   let .ok .existing ← worker.start request (some expected) bound.operation
     | throw (IO.userError "controlled aggregate did not replay")

@@ -271,12 +271,26 @@ The fixture creates a fresh file, pins its bytes and checks that the journal is 
 The caller serializes preparation and Start, preserves the original pin and authenticates the stock tool and its agreement with the collector on these inputs. File creation and flushing do not establish survival of power loss. This opt-in comparison supplies no default managed or sharded policy.
 :::
 
-:::theorem "iets-discovery-refinement" (parent := "evaluator-backend") (uses := "iets-report-stream, iets-positive-discovery-refinement, absence-requires-coverage, iets-required-job-paths, iets-transitive-members, iets-controlled-members, iets-controlled-inventory-launch") (tags := "open-obligation")
+:::theorem "iets-controlled-discovery" (parent := "evaluator-backend") (uses := "iets-controlled-members, iets-cited-discovery, iets-transitive-members") (lean := "Hydra.Evaluator.IetsInventoryJournal.Sealed.requireClosure_listed, Hydra.Evaluator.IetsInventoryProfile.Manifest.entries, Hydra.Evaluator.IetsInventoryProfile.Manifest.Declared.job, Hydra.Evaluator.IetsInventoryProfile.Manifest.check_members, Hydra.Evaluator.IetsInventoryProfile.Manifest.check_discovery")
+For a single controlled partition, choose a root, a finite request and the actual direct dependency relation independently of the collector. Each requested path must be reachable from the root, possibly in zero steps. Decode the stock declarations from the protected pre-Start pin. Assume they include every direct dependency of each listed job and give the actual derivation and single `out` path at requested names for this input.
+
+A successful manifest check gives one completed projection of the reopened journal. Every declared name has a positive at its indexed physical ordinal with the stock derivation and output. The same projection covers the request and agrees with the actual job tree there. Each requested job has both a stock declaration and a citation to the producer, ordinal and original bytes that decode to that job.
+:::
+
+:::proof "iets-controlled-discovery"
+Decode the earlier pin and use the byte comparison to identify the checked declarations. Induct on dependency paths to find a declaration for every requested name. The member check identifies its exact report. The two fields compared with stock Nix determine the entire job observation. This gives pointwise agreement and hence {bpref "iets-cited-discovery"}[finite coverage].
+
+`IetsContext.lean` checks the expected direct edges before Start. After reopening SQLite it reads every declared positive at the collector’s ordinal and compares the bytes. Swapping the distinct derivation and output pairs of `mid` and `leaf` fails even with a matching replacement pin. Changing the source to name `absent` preserves all three reported jobs. Both authentic manifests fail on this replay. Rebinding the first table to the second invocation succeeds if the caller also replaces the pin. The caller must therefore preserve the independently established table.
+
+The comparison relies on authenticated tools, the same effective input for both traversals and the original journal authority. A failed terminal prevents projection. A diagnostic at a required name or a missing required report prevents success even when its parent was reported.
+:::
+
+:::theorem "iets-discovery-refinement" (parent := "evaluator-backend") (uses := "iets-report-stream, iets-positive-discovery-refinement, absence-requires-coverage, iets-required-job-paths, iets-transitive-members, iets-controlled-members, iets-controlled-inventory-launch, iets-controlled-discovery") (tags := "open-obligation")
 *Open obligation.* Establish discovery coverage for the actual snapshot and context despite traversal errors, late failure or aggregate-only reporting. A journal prefix and terminal count alone cannot establish coverage.
 :::
 
 :::proof "iets-discovery-refinement" (uses := "report-table-refinement, accepted-report-preservation")
-*Proof plan.* Map stream events to table offers and termination. For mixed journals, establish that the physical collector and replay supply the common input and faithful slices required by {bpref "iets-cited-discovery"}[finite agreement]. Justify which names the caller needs, including any aggregate members, independently of which names appeared.
+*Proof plan.* Map stream events to table offers and termination. Beyond the {bpref "iets-controlled-discovery"}[controlled finite request], establish that the physical collector and replay supply the common input and faithful slices required by {bpref "iets-cited-discovery"}[finite agreement]. Justify which names the caller needs, including any aggregate members, independently of which names appeared.
 :::
 
 :::definition "derivation-json-observations" (parent := "evaluator-backend") (lean := "Hydra.Evaluator.DerivationJson.decode, Hydra.Evaluator.DerivationJson.parse, Hydra.Evaluator.DerivationJson.Document.find?, Hydra.Evaluator.DerivationJson.Output.path?")
