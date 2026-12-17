@@ -493,6 +493,7 @@ def check(chart, directory, fixture):
         resources = render_pair()
         assert render("coordinators", test_web, "-f", shared) == resources | render("shared", shared)
         assert render_pair(advertisePlainRoute=False) == resources
+        assert render_pair(groupedManaged=False) == resources
         replica = check_replicas(resources, prefix, changes)
         assert not resources
         assert replica["volumes"] == [{"name": "settings", "secret": {
@@ -511,7 +512,17 @@ def check(chart, directory, fixture):
         observer = scheduler | {"name": "observer", "command": [
             controllers["scheduler"], "advertise-managed-warm", "/run/hydra/schedule.json"]}
         assert not advertised and enabled == replica | {"containers": [scheduler, reconciler, observer]}
+
+        grouped = render_pair(groupedManaged=True)
+        group = check_replicas(grouped, prefix, changes)
+        group_scheduler = scheduler | {"command": [
+            controllers["scheduler"], "schedule-managed-warm-group", "/run/hydra/schedule.json"]}
+        assert not grouped and group == replica | {"containers": [group_scheduler, reconciler]}
+    crossed = {"managedWarmCoordinators": controllers | {"groupedManaged": True, "advertisePlainRoute": True}}
+    reject(package, crossed, "advertisePlainRoute")
+    reject(package, crossed, "advertisePlainRoute requires a single managed worker", "--skip-schema-validation")
     for bad in ({"advertisePlainRoute": "true"}, {"advertisePlainRoute": 1},
+                {"groupedManaged": "true"}, {"groupedManaged": 1},
                 {"hostnames": hosts}, {"replicas": 1}, {"password": "x"},
                 {"scheduler": "relative"}, {"reconciler": ""}, {"imagePullPolicy": "sometimes"}):
         reject(package, {"managedWarmCoordinators": controllers | bad}, next(iter(bad)))

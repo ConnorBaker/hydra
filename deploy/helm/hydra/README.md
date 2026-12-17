@@ -438,6 +438,16 @@ Helm cannot inspect the existing Secret. At startup the observer rejects
 Secret omits the mode, the writer rejects a plain update on a controlled
 installation. Pod readiness does not establish route registration.
 
+For one managed jobset with multiple eligible workers, provision a grouped
+PostgreSQL policy and set `managedWarmCoordinators.groupedManaged: true`.
+Use `groupedManaged: true` in both JSON configurations in the Secret.
+Install the grouped evaluator roster once before starting the replicas.
+Each scheduler runs `schedule-managed-warm-group` with the complete ordered
+worker roster and one protected registration cursor. Reconciliation still
+polls the protected roster. Keep workers admitted and provide their verified
+routes through the managed directory. This profile schedules live workers.
+The single-worker route observer option is unavailable in grouped mode.
+
 ### Run elected PostgreSQL scaler replicas
 
 Use a separate release in the worker namespace. Start with a fresh
