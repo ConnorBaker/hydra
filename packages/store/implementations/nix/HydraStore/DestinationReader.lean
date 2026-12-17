@@ -72,21 +72,22 @@ private def certificate (receipt : Receipt) (destination : String)
 
 /-- Observe all handles before comparing the exact root set. A released
 alias prevents success even if another handle protects the same artifact.
-I/O errors propagate to the caller, which can distinguish interruption
-from a completed read without a joint binding. -/
+Keep cooperating mutations excluded through the direct queries. I/O
+errors propagate, distinct from a completed read without a joint binding. -/
 public def destinationReader :
     DestinationReader ReadContext String Receipt Artifact String ReadFailure where
   read context destination roots := do
     unless context.registry.destination = destination do
       return .error (.refused .wrongDestination)
-    let some (receipt, _) ← context.registry.observeSelectedWithAttachments
-        context.handles context.observation | return .error (.uncertain .noJointBinding)
-    if same : receipt.roots.toList.toFinset = roots then
-      unless receipt.table.keys.all (fun p => (Nix.pathName? receipt.scope.storeDir p).isSome) do
-        return .error (.uncertain .invalidAddress)
-      receipt.auditSelection context.registry.client
-      return .ok (certificate receipt destination roots same)
-    else
-      return .error (.uncertain .differentRoots)
+    let result ← context.registry.withSelectedObservation context.handles context.observation
+      fun receipt _ => do
+        if same : receipt.roots.toList.toFinset = roots then
+          unless receipt.table.keys.all (fun p => (Nix.pathName? receipt.scope.storeDir p).isSome) do
+            return .error (.uncertain .invalidAddress)
+          receipt.auditSelection context.registry.client
+          return .ok (certificate receipt destination roots same)
+        else
+          return .error (.uncertain .differentRoots)
+    return result.getD (.error (.uncertain .noJointBinding))
 
 end Hydra.Store.Retention

@@ -217,9 +217,66 @@ private def auditJoint (directory : System.FilePath) (registry : Registry)
     IO.FS.rename saved (directory / "store")
   audit
 
+-- Pause a stock direct-reference query after capture. The alias can retire
+-- without collecting its bytes, since another handle retains the same root.
+private def auditDuringRelease (bash directory : System.FilePath)
+    (context : ReadContext) (authority : ReleaseAuthority) (aliasPin : Retained)
+    (requested : Finset Artifact) : IO Unit := do
+  let #[target] := aliasPin.observation.roots
+    | throw (IO.userError "expected one retained alias root")
+  let registry := context.registry
+  let gate := directory / "pause-direct-audit"
+  IO.FS.createDir gate
+  let entered := gate / "entered"
+  let resumed := gate / "resume"
+  let failed := gate / "fail"
+  let tool := gate / "nix-store-wrapper"
+  IO.FS.writeFile (gate / "nix-store") registry.client.executable.toString
+  IO.FS.writeFile tool <| s!"#!{bash}\n" ++ r#"
+set -eu
+gate=${0%/*}
+if [[ "$3" == --query && "$4" == --references && ! -e "$gate/entered" ]]; then
+  : > "$gate/entered"
+  for ((i=0; i<1000; i++)); do
+    [[ ! -e "$gate/resume" ]] || break
+    sleep 0.02
+  done
+  [[ -e "$gate/resume" ]] || exit 43
+  [[ ! -e "$gate/fail" ]] || exit 42
+fi
+exec "$(<"$gate/nix-store")" "$@"
+"#
+  IO.setAccessRights tool { user := { read := true, write := true, execution := true } }
+  let (pausedRegistry, _) ← openLocal registry.nix { registry.client with executable := tool }
+    registry.directory registry.destination registry.storeDir
+  let call := destinationReader.read { context with registry := pausedRegistry }
+    registry.destination requested
+  for failing in [true, false] do
+    if failing then IO.FS.writeFile failed "" else IO.FS.removeFile failed
+    let task ← IO.asTask (prio := .dedicated) call
+    try
+      for _ in [:1000] do
+        if ← entered.pathExists then break
+        IO.sleep 10
+      require (← entered.pathExists) "direct query did not pause"
+      let .busy ← authority.tryReleaseAttached aliasPin.handle.key "alias"
+        | throw (IO.userError "the selected alias retired during its direct audit")
+      discard <| checked registry.client.executable directory #["--gc"]
+      require ((← info registry.nix directory target.path).exitCode == 0)
+        "collection lost the selected root during audit"
+    finally
+      IO.FS.writeFile resumed ""
+    match failing, ← IO.wait task with
+    | true, .error (.userError message) =>
+      require (message.contains "exited with code 42") "audit failed outside the paused query"
+    | false, .ok (.ok _) => pure ()
+    | _, _ => throw (IO.userError "unexpected paused audit result")
+    IO.FS.removeFile entered
+    IO.FS.removeFile resumed
+
 -- A second retained output depends on the first. Its recursive query sees
 -- the first root as a dependency, including both of its outgoing edges.
-private def joint (nix : System.FilePath) (directory : System.FilePath)
+private def joint (nix bash : System.FilePath) (directory : System.FilePath)
     (registry : Registry) (authority : ReleaseAuthority) (first : Retained) : IO Unit := do
   let path ← artifact nix directory
     ("let root = (" ++ rootExpression ++ r#"); a = builtins.toFile "a" "a";
@@ -269,7 +326,10 @@ private def joint (nix : System.FilePath) (directory : System.FilePath)
   auditJoint directory registry receipt dependency path do
     let .ok _ ← read | throw (IO.userError "joint read refused")
   check
+  auditDuringRelease bash directory context authority aliasPin requested
   require (← authority.release aliasPin.handle) "could not release the alias"
+  require ((← info registry.nix directory dependency.path).exitCode == 0)
+    "retiring the alias should leave the independently retained bytes"
   let .error (.uncertain .noJointBinding) ← read |
     throw (IO.userError "a retired alias supplied a joint destination certificate")
   require (← registry.observeSelected handles "lost-alias").isNone
@@ -540,7 +600,7 @@ private def recover (nix nixStore bash : System.FilePath) (directory : System.Fi
   require (again.handle.reference == reference) "retry changed the durable reference"
   missingAtRename bash directory registry got
   publication directory registry authority got
-  joint nix directory registry authority got
+  joint nix bash directory registry authority got
   family nix nixStore directory registry authority
   let unrelated ← artifact nix directory "builtins.toFile \"unrelated-retention-fixture\" \"no root\""
   rejects (registry.ensure operation (← evidence nix directory unrelated "conflict"))

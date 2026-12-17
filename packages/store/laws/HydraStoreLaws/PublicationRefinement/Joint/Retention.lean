@@ -3,6 +3,7 @@ module
 public import HydraStoreLaws.PublicationRefinement.Joint
 public import HydraStore.Retention
 import all HydraStoreLaws.NamedReceipt.Recovery
+import all HydraStoreLaws.NamedReceipt.Guard
 import all HydraStore.Retention
 import all HydraStore.PublicationEvidence
 import all Init.System.IO
@@ -28,6 +29,41 @@ local notation "World" => ST.Internal.Void IO.RealWorld
 variable {registry : Retention.Registry} {handles : Array Retention.Handle}
   {tag : String} {s t : World} {receiving : Receipt} {attachments : Array (Option String)}
 
+/-- The ordered handles supplied the roots, attachments and merged metadata
+checked by the registry. -/
+public def SelectedBindings (registry : Retention.Registry) (handles : Array Retention.Handle)
+    (roots : Array Artifact) (attachments : Array (Option String)) (table : Table) (s t : World) : Prop :=
+  Retention.selectedBindings (handles.map fun handle => (registry, handle)) s =
+    .ok (some (roots, attachments, table)) t
+
+/-- The same registry lock encloses the capture and synchronous consumer. -/
+public theorem selected_observation {act : Receipt → Array (Option String) → IO α} {answer : α}
+    (observed : registry.withSelectedObservation handles tag act s = .ok (some answer) t) :
+    handles.isEmpty = false ∧
+      ∃ lock opened held before received used expected receipt attachments,
+        IO.FS.Handle.mk (registry.directory / ".lock") .append s = .ok lock opened ∧
+        lock.lock true opened = .ok () held ∧
+        SelectedBindings registry handles receipt.roots attachments expected held before ∧
+        capture registry.nix registry.client ⟨registry.destination, tag, registry.storeDir⟩
+          receipt.roots (some expected) before = .ok receipt received ∧
+        act receipt attachments received = .ok answer used ∧
+        lock.unlock used = .ok () t := by
+  unfold Retention.Registry.withSelectedObservation at observed
+  split at observed
+  · cases observed
+  rename_i nonempty
+  obtain ⟨_, _, _, _, opened, enter, ran, leave⟩ := Retention.lock_ok observed
+  obtain ⟨bounds, _, selected, rest⟩ := EST.bind_ok.mp ran
+  rcases bounds with _ | ⟨roots, extra, expected⟩
+  · cases rest
+  obtain ⟨receipt, _, ok, next⟩ := EST.bind_ok.mp rest
+  obtain ⟨value, _, consumed, out⟩ := EST.bind_ok.mp next
+  cases out
+  obtain ⟨_, _, same⟩ := capture_result ok
+  exact ⟨by simpa using nonempty, _, _, _, _, _, _, expected, receipt, extra,
+    opened, enter, by unfold SelectedBindings; rw [same]; exact selected,
+    by rw [same]; exact ok, consumed, leave⟩
+
 /-- Recover the one receiving capture used by the registry, including the
 actual scope and the expected merged metadata. -/
 public theorem selected_capture
@@ -37,18 +73,11 @@ public theorem selected_capture
       ∃ expected a b, capture registry.nix registry.client
         ⟨registry.destination, tag, registry.storeDir⟩ receiving.roots (some expected) a =
           .ok receiving b := by
-  unfold Retention.Registry.observeSelectedWithAttachments at observed
-  split at observed
-  · cases observed
-  rename_i nonempty
-  obtain ⟨_, _, ran⟩ := NamedReceipt.Handoff.locked_inv observed
-  obtain ⟨bounds, _, _, rest⟩ := EST.bind_ok.mp ran
-  rcases bounds with _ | ⟨roots, extra, expected⟩
-  · cases rest
-  obtain ⟨receipt, _, ok, out⟩ := EST.bind_ok.mp rest
+  obtain ⟨nonempty, _, _, _, _, _, _, expected, receipt, extra, _, _, _, captured, out, _⟩ :=
+    selected_observation observed
+  change EST.Out.ok (receipt, extra) _ = EST.Out.ok (receiving, attachments) _ at out
   cases out
-  obtain ⟨_, _, same⟩ := capture_result ok
-  exact ⟨by simpa using nonempty, expected, _, _, by rw [same]; exact ok⟩
+  exact ⟨nonempty, expected, _, _, captured⟩
 
 /-- A row of the retained table has a live counterpart with the same exact
 artifact and reference set. Order and repeated references may differ. -/

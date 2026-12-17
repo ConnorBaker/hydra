@@ -543,20 +543,26 @@ public def Registry.retainFamily (registry : Registry) (key : String)
     throw (IO.userError "retained family differs from its requested selection")
   return some (pin, source)
 
-/-- Check the single-output bindings in request order under one registry
-lock. Equal roots can belong to different handles. Each closure must be
-complete on its own and agree on shared dependencies. A successful result
-is one capture of all selected roots, subject to the same store coherence
-premise as a single capture. The lock excludes cooperating releases only
-until this operation returns. -/
-public def Registry.observeSelectedWithAttachments (registry : Registry) (handles : Array Handle)
-    (observation : String) : IO (Option (PublicationEvidence.Receipt × Array (Option String))) := do
+/-- Check ordered singleton bindings and run a synchronous consumer under
+the same registry lock as the receiving capture. Equal roots can belong to
+different handles. The consumer must finish before returning and must not
+reenter the registry or wait for a cooperating releaser. -/
+public def Registry.withSelectedObservation (registry : Registry) (handles : Array Handle)
+    (observation : String) (act : PublicationEvidence.Receipt → Array (Option String) → IO α) :
+    IO (Option α) := do
   if handles.isEmpty then return none
   registry.withLock do
     let some (roots, attachments, expected) ←
         selectedBindings (handles.map fun h => (registry, h)) | return none
     let scope : Scope := ⟨registry.destination, observation, registry.storeDir⟩
-    return some (← PublicationEvidence.capture registry.nix registry.client scope roots (some expected), attachments)
+    let observed ← PublicationEvidence.capture registry.nix registry.client scope roots (some expected)
+    return some (← act observed attachments)
+
+/-- Return one capture of the selected closures and attachments in request
+order. Physical protection after returning requires a separate hold. -/
+public def Registry.observeSelectedWithAttachments (registry : Registry) (handles : Array Handle)
+    (observation : String) : IO (Option (PublicationEvidence.Receipt × Array (Option String))) :=
+  registry.withSelectedObservation handles observation fun receipt attachments => pure (receipt, attachments)
 
 /-- Observe the selected closures without interpreting caller evidence. -/
 public def Registry.observeSelected (registry : Registry) (handles : Array Handle)
