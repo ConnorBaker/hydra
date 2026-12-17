@@ -1,4 +1,5 @@
 import HydraJobsetLaws.Protocol.JobsetGateway.Occurrence
+import HydraWebLaws.Http.AttemptLogs
 import HydraWebLaws.Http.Historical
 
 /-! Serial GET observations on one HTTP/1 connection. Replay uses the installed
@@ -9,7 +10,8 @@ namespace Hydra.Web.Http.Observation.Serial
 
 open Lean Std Async Std.Http Std.Http.Protocol Std.Http.Server
 open Hydra.Protocol.JobsetGateway
-open private Gateway Gateway.mk instHandlerGateway maxRequestBytes in withServer
+open private Gateway Gateway.mk Gateway.withAttempts instHandlerGateway maxRequestBytes in withServer
+open private catchOk from HydraWebLaws.Http.Historical
 open private Std.Http.Body.Full.data from Std.Http.Data.Body.Full
 open private Connection.processH1Events Connection.dispatchPendingRequest
   Connection.ConnectionState Connection.HandlerState.running from Std.Http.Server.Connection
@@ -59,12 +61,14 @@ The post-step state supplies the stream and the response channel. -/
 theorem schedule (got : receive m chunks = some (before, head))
     (service : Jobset.Service) (config : Std.Http.Config) (extensions : Extensions)
     (ctx : CancellationContext) (state : Connection.ConnectionState Body.Full)
-    (advanced : Connection.ConnectionState.machine state = before.step.1) (s : Token) :
-    ∃ pending t, Connection.processH1Events (Gateway.mk service) config ctx
+    (advanced : Connection.ConnectionState.machine state = before.step.1) (s : Token)
+    (attempts : Option Jobset.AttemptLogs.Reader := none) :
+    let gateway := attempts.elim (Gateway.mk service) (Gateway.withAttempts service)
+    ∃ pending t, Connection.processH1Events gateway config ctx
         before.step.2.events state s = ⟨.pure (.ok pending), t⟩ ∧
       Connection.ConnectionState.machine pending = before.step.1 ∧
-      Connection.dispatchPendingRequest (Gateway.mk service) extensions ctx pending = (do
-        let task ← (handleRequest service
+      Connection.dispatchPendingRequest gateway extensions ctx pending = (do
+        let task ← (Server.Handler.onRequest gateway
           { line := head, body := Connection.ConnectionState.requestStream state, extensions } ctx).asTask
         BaseIO.chainTask task (discard ∘ (Connection.ConnectionState.response state).send)
         return Connection.ConnectionState.mk
@@ -73,16 +77,19 @@ theorem schedule (got : receive m chunks = some (before, head))
           (Connection.ConnectionState.respStream pending) (Connection.ConnectionState.inputWanted pending)
           (Connection.HandlerState.running task) none (Connection.ConnectionState.dateSecond pending)
           (Connection.ConnectionState.requestEnded pending)) := by
+  dsimp only
   rw [(received got).2]
   obtain ⟨pending, t, done, found, stream, channel⟩ :=
-    Ingress.pending_event service config ctx state head s
+    Ingress.pending_event (attempts.elim (Gateway.mk service) (Gateway.withAttempts service))
+      config ctx state head s
   refine ⟨pending, t, done, ?_, ?_⟩
   · unfold Connection.processH1Events at done
     rw [← Array.forIn_toList] at done
     simp only [List.forIn_cons, List.forIn_nil] at done
     cases size : H1.Message.Head.getSize (dir := .receiving) head true <;>
       rw [size] at done <;> cases done <;> exact advanced
-  rw [Ingress.dispatch_pending service extensions ctx pending head found, stream, channel]
+  rw [Ingress.dispatch_pending (attempts.elim (Gateway.mk service) (Gateway.withAttempts service))
+    extensions ctx pending head found, stream, channel]
 
 /-- One nonempty full JSON body, with the date at head generation supplied
 by the connection. The response must still have been fresh at the drain. -/
@@ -214,5 +221,73 @@ theorem invalidRun (ok : check m index #["api", "v1", "jobsets", p, n, "runs", e
   obtain ⟨reason, rejected⟩ := rejected
   cases rejected.symm.trans read
   exact ⟨_, rejected, code, body⟩
+
+section AttemptBindings
+
+open Hydra.Jobset.AttemptLogs Hydra.Protocol.AuthorityCall
+
+private theorem discoveryReturns (reader : Option Reader) (key : Discovery.StepKey) (s : Token) :
+    ∃ answer t, Discovery.observe reader key s = .ok answer t := by
+  cases reader with
+  | none => exact ⟨.unsupported, s, rfl⟩
+  | some port =>
+    simp only [Discovery.observe]
+    erw [Hydra.EST.bind_apply]
+    have h : (liftM (port.bindings key.val).toBaseIO : IO _) s =
+        .ok ((port.bindings key.val).toBaseIO s).val ((port.bindings key.val).toBaseIO s).state := rfl
+    erw [h]
+    cases call : port.bindings key.val s with
+    | error err t =>
+      simp only [EIO.toBaseIO, call]
+      exact ⟨.unavailable, t, rfl⟩
+    | ok rows t =>
+      simp only [EIO.toBaseIO, call]
+      by_cases checked : Discovery.valid key rows
+      · exact ⟨.found ⟨rows, checked⟩, t, by simp only [dite_eq_left checked]; rfl⟩
+      · exact ⟨.unavailable, t, by simp only [dite_eq_right checked]; rfl⟩
+
+/-- Replay and the mounted callback agree on the observation at the exact
+step. The position is recorded and the callback's evaluation is a premise. -/
+theorem attemptBindings {reader : Option Reader} {id selection step : String}
+    {key : Discovery.StepKey}
+    (ok : check m index #["api", "v2", "jobsets", p, n, "attempt-logs", epoch, id, selection, step] c =
+      some next)
+    (line : req.line = c.line)
+    (decoded : Attempt.stepKey? p n epoch id selection step = some key)
+    (done : Server.Handler.onRequest
+      (reader.elim (Gateway.mk service) (Gateway.withAttempts service)) req ctx s =
+        ⟨.pure (.ok c.prepared), u⟩)
+    (old : Value Discovery.StepKey (Discovery.Result key)) :
+    c.position = index ∧ ∃ answer t,
+      Discovery.observe reader key s = .ok answer t ∧
+      c.prepared.line.status = (Attempt.bindingsReply answer).1 ∧
+      Std.Http.Body.Full.data c.prepared.body = (Attempt.bindingsReply answer).2.compress.toUTF8 ∧
+      join c.written = join c.observed ∧
+      (c.prepared.line.status = .ok → ∃ rows port, reader = some port ∧ answer = .found rows ∧
+        port.bindings key.val s = .ok rows.val t) ∧
+      (caller key (Attempt.Bindings.answers reader key)).MTr .ready
+        [.call key, .response key answer] (.answered answer) ∧
+      ∃ final, (serviceLts (Attempt.Bindings.answers reader)).MTr
+        (Hydra.Protocol.AuthorityCall.initial key old)
+        [.com .client .service (.request key), .com .service .client (.response key answer)] final ∧
+        final.store .client () = .response key answer ∧ ∀ role, final.net role = .nil := by
+  obtain ⟨position, _, _, _, _, routed, _, wire⟩ := checked ok
+  rw [← line] at routed
+  obtain ⟨_, uri, method, parts⟩ := selected routed
+  rw [Attempt.Bindings.routed service reader uri method parts decoded] at done
+  obtain ⟨answer, t, seen⟩ := discoveryReturns reader key s
+  obtain ⟨⟨response, v, returned, code, body⟩, localTrace, globalTrace⟩ :=
+    Attempt.Bindings.exchange ctx old seen
+  cases done.symm.trans (catchOk returned _)
+  refine ⟨position, answer, t, seen, code, body, wire, ?_, localTrace, globalTrace⟩
+  intro successful
+  cases answer with
+  | unsupported => rw [code] at successful; cases successful
+  | unavailable => rw [code] at successful; cases successful
+  | found rows =>
+    obtain ⟨port, mounted, read⟩ := Attempt.Bindings.found seen
+    exact ⟨rows, port, mounted, rfl, read⟩
+
+end AttemptBindings
 
 end Hydra.Web.Http.Observation.Serial

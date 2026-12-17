@@ -91,7 +91,8 @@ private def expectHistory (socket : Std.Async.TCP.Socket.Client) (key : String)
 namespace Persistent
 
 open Std Async Std.Http Hydra.Web.Http Hydra.Web.Http.Observation.Serial
-open private Gateway Gateway.mk instHandlerGateway maxRequestBytes in withServer
+open Hydra.Jobset Hydra.Jobset.AttemptLogs
+open private Gateway Gateway.mk Gateway.withAttempts instHandlerGateway maxRequestBytes in withServer
 
 -- Keep the socket's selector race. Record only successful reads, before
 -- forwarding the winning value to the connection loop.
@@ -131,6 +132,7 @@ private instance : Transport Recording where
 
 private structure Logged where
   service : Hydra.Jobset.Service
+  attempts : Option Reader
   recording : Recording
   count : IO.Ref Nat
 
@@ -139,7 +141,8 @@ private instance : Server.Handler Logged where
   onRequest h req := do
     let pos ← h.count.modifyGet fun i => (i, i+1)
     let reads ← h.recording.reads.swap #[]
-    let response ← Server.Handler.onRequest (Gateway.mk h.service) req
+    let gateway := h.attempts.elim (Gateway.mk h.service) (Gateway.withAttempts h.service)
+    let response ← Server.Handler.onRequest gateway req
     unless (← h.recording.callbacks.get).size == pos do
       throw (IO.userError "overlapping callbacks on a serial connection")
     h.recording.callbacks.modify (·.push (pos, req.line, response, reads))
@@ -156,7 +159,7 @@ private def completed (r : Recording) (size : Nat) : IO (List ByteArray) := do
 private def observe (r : Recording) (client : TCP.Socket.Client) (path : String)
     (status : Nat) (payload : Json) : IO Capture := do
   let index := (← r.callbacks.get).size
-  (client.send "GET /api/v1/jobsets/".toUTF8).block
+  (client.send "GET /api/".toUTF8).block
   (client.send s!"{path} HTTP/1.1\r\nHost: localhost\r\n\r\n".toUTF8).block
   let observed ← readResponse client path status payload
   let some (position, line, prepared, reads) := (← r.callbacks.get)[index]?
@@ -170,8 +173,19 @@ private def observe (r : Recording) (client : TCP.Socket.Client) (path : String)
     position, reads := reads.toList, line, prepared, date := some date
     written := ← completed r observed.size, observed := [observed] }
 
-def checkConnection : IO Unit := do
+def checkConnection (attemptLogs : Bool) : IO Unit := do
   let calls ← IO.mkRef (#[] : Array String)
+  let discoveries ← IO.mkRef (#[] : Array LogKey)
+  let key : LogKey := ⟨"p", "n", "71", 7, ⟨["a.b"], "out"⟩, some ⟨1, "/repeat.drv"⟩⟩
+  let emptyKey := { key with step := some ⟨0, "/repeat.drv"⟩ }
+  let bindings : Array LogBinding :=
+    #[⟨key, "/repeat.drv", ⟨"worker", "second", "build"⟩⟩,
+      ⟨key, "/repeat.drv", ⟨"worker", "first", "build"⟩⟩]
+  let reader : Reader := {
+    bindings := fun wanted => do
+      discoveries.modify (·.push wanted)
+      return if wanted == key then bindings else #[]
+    lookup := fun _ => throw (IO.userError "discovery must not read a stream") }
   let detail : Hydra.Jobset.Detail := ⟨"r", "n", true, "révision", #[], none, none⟩
   let service : Hydra.Jobset.Service := {
     list := pure #[]
@@ -187,33 +201,66 @@ def checkConnection : IO Unit := do
     listener.listen 1
     (client.connect (← listener.getSockName)).block
     let r : Recording := ⟨← listener.accept.block, ← IO.mkRef #[], ← IO.mkRef #[], ← IO.mkRef #[]⟩
-    let h := Logged.mk service r (← IO.mkRef 0)
+    let h := Logged.mk service (if attemptLogs then some reader else none) r (← IO.mkRef 0)
     let task ← (Server.serveConnection r h { maxBodySize := maxRequestBytes }).run.toIO
     try
       let unknown := Json.mkObj [("code", toJson "unknown_jobset"), ("error", toJson "unknown jobset")]
       let bad := Json.mkObj [("code", toJson "invalid_run"),
         ("error", toJson "expected a nonblank epoch and canonical run ID")]
       let parts := #["api", "v1", "jobsets"]
-      let a ← observe r client "%70/n" 404 unknown
+      let a ← observe r client "v1/jobsets/%70/n" 404 unknown
       let some m := check start 0 (parts ++ #["p", "n"]) a
         | throw (IO.userError "failed first request replay")
-      let b ← observe r client "p/n/runs/71/07" 400 bad
+      let b ← observe r client "v1/jobsets/p/n/runs/71/07" 400 bad
       let some m' := check m 1 (parts ++ #["p", "n", "runs", "71", "07"]) b
         | throw (IO.userError "failed malformed request replay")
-      let c ← observe r client "q/n" 404 unknown
+      let c ← observe r client "v1/jobsets/q/n" 404 unknown
       let target := parts ++ #["q", "n"]
       let some last := check m' 2 target c
         | throw (IO.userError "failed second absence replay")
-      let d ← observe r client "r/n" 200 (Json.mkObj [("jobset", toJson detail)])
-      unless (check last 3 (parts ++ #["r", "n"]) d).isSome &&
-          (← calls.get) == #["p/n", "q/n", "r/n"] do
-        throw (IO.userError "failed last replay or dispatched malformed request")
+      let d ← observe r client "v1/jobsets/r/n" 200 (Json.mkObj [("jobset", toJson detail)])
+      let some ready := check last 3 (parts ++ #["r", "n"]) d
+        | throw (IO.userError "failed successful detail replay")
+      unless (← calls.get) == #["p/n", "q/n", "r/n"] do
+        throw (IO.userError "dispatched a malformed historical request")
       -- Identical absence bodies do not identify the caller. Lose a batch,
       -- truncate the received frame or cross the callback position.
       for wrong in [a, { c with position := a.position }, { c with line := a.line },
           { c with written := [] }, { c with observed := [(join c.observed).extract 0 8] }] do
         if (check m' 2 target wrong).isSome then
           throw (IO.userError "accepted crossed or incomplete exchange")
+      unless attemptLogs do return
+      let selection := "{\"name\":[\"a.b\"],\"output\":\"out\"}"
+      let selected := "%7B%22name%22%3A%5B%22a.b%22%5D%2C%22output%22%3A%22out%22%7D"
+      let step := fun ordinal : Nat => (toJson (LogStep.mk ordinal "/repeat.drv")).compress
+      let encoded := fun ordinal : Nat =>
+        s!"%7B%22ordinal%22%3A{ordinal}%2C%22subject%22%3A%22%2Frepeat.drv%22%7D"
+      let address := fun epoch ordinal =>
+        s!"v2/jobsets/p/n/attempt-logs/{epoch}/7/{selected}/{encoded ordinal}"
+      let target := fun epoch ordinal =>
+        #["api", "v2", "jobsets", "p", "n", "attempt-logs", epoch, "7", selection, step ordinal]
+      let payload := fun (wanted : LogKey) (rows : Array LogBinding) =>
+        Json.mkObj [("attemptBindings", Json.mkObj [("key", toJson wanted),
+          ("bindings", .arr (rows.map bindingJson))])]
+      let first ← observe r client (address "%37%31" 0) 200 (payload emptyKey #[])
+      let some ready := check ready 4 (target "71" 0) first
+        | throw (IO.userError "failed empty archive replay")
+      let listed ← observe r client (address "71" 1) 200 (payload key bindings)
+      let some ready := check ready 5 (target "71" 1) listed
+        | throw (IO.userError "failed ordered archive replay")
+      let second ← observe r client (address "71" 0) 200 (payload emptyKey #[])
+      let some next := check ready 6 (target "71" 0) second
+        | throw (IO.userError "failed repeated archive replay")
+      for wrong in [first, { second with position := first.position }, { second with line := listed.line },
+          { second with reads := listed.reads }, { second with prepared := listed.prepared }] do
+        if (check ready 6 (target "71" 0) wrong).isSome then
+          throw (IO.userError "accepted displaced or crossed-step archive response")
+      let nextEpoch := { key with epoch := "72" }
+      let changed ← observe r client (address "72" 1) 200 (payload nextEpoch #[])
+      unless (check next 7 (target "72" 1) changed).isSome &&
+          (← discoveries.get) == #[emptyKey, key, emptyKey, nextEpoch] &&
+          (← calls.get) == #["p/n", "q/n", "r/n"] do
+        throw (IO.userError "archive discovery crossed the selected occurrence or step")
     finally
       client.close
       task.block
@@ -1741,7 +1788,9 @@ def main : List String → IO Unit
   | ["--routed-publication", phase, file] => checkRoutedPublication phase file
   | ["--client", perl, library, script] => checkClient perl library script
   | [curl] =>
-    Persistent.checkConnection *> checkPersistentHistory *> checkOverlappingRetry curl *> checkAttemptEndpoint curl *> checkCommands curl *> checkInputs *> checkOperations *> checkDirect *> checkLocal *> checkActivities *> checkDurable *> checkEnrollment
+    Persistent.checkConnection false *> Persistent.checkConnection true *> checkPersistentHistory *>
+      checkOverlappingRetry curl *> checkAttemptEndpoint curl *> checkCommands curl *> checkInputs *>
+      checkOperations *> checkDirect *> checkLocal *> checkActivities *> checkDurable *> checkEnrollment
   | ["--attempt-logs", sqlite, database] => checkAttemptLogs sqlite database
   | ["--logs", nixStore, root] => checkLogs nixStore root
   | _ => throw (IO.userError
