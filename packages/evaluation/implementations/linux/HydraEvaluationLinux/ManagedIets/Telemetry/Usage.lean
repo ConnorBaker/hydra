@@ -74,6 +74,23 @@ public theorem observe_refused {attachment directory attempt nonce source wire} 
   simp only [crossed, Bool.false_eq_true, ↓reduceIte]
   rfl
 
+/-- With the original source and start marker, a refused attachment
+ends the observer at that IO state, before any meter binding or recording. -/
+public theorem observe_unattached {attachment directory attempt nonce source wire invocation stamp}
+    {s t u : Token}
+    (read : readStart attachment directory attempt nonce s = .ok (some wire) t)
+    (attributed : matchesSource wire source)
+    (marked : readMarker ⟨attachment.authority.val, attempt, nonce⟩ wire = some (invocation, stamp))
+    (refused : SystemdTelemetry.attachPinned attachment.config.systemctl
+      attachment.config.cgroupRoot (commandUnit nonce) invocation attachment.config.stat t =
+        .ok none u) :
+    observe attachment directory attempt nonce source s = .ok () u := by
+  unfold observe
+  erw [Hydra.EST.bind_of_ok _ read]
+  simp only [attributed, marked, ↓reduceIte]
+  erw [Hydra.EST.bind_of_ok _ refused]
+  rfl
+
 variable {seg : Segment} {snap : Snapshot} {commands recordings : System.FilePath}
   {s t : Token} {record : PhaseRecording.Recording} {rows : List PhaseSampler.Reading}
 

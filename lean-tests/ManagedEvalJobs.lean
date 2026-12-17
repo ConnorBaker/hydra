@@ -304,12 +304,23 @@ root=${0%/*}
 echo called >> "$root/queries"
 if [[ -f $root/lose-meter ]]; then
   mapfile -t calls < "$root/queries"
-  if (( ${#calls[@]} > 5 )); then exit 1; fi
+  if (( ${#calls[@]} > 6 )); then exit 1; fi
 fi
 id=11111111111111111111111111111111
 if [[ -d $root/replaced ]]; then id=22222222222222222222222222222222; fi
+group=/${!#}
+if [[ -f $root/attach-race ]]; then
+  mapfile -t calls < "$root/queries"
+  if (( ${#calls[@]} == 2 )); then
+    case $(<"$root/attach-race") in
+      invocation) id=22222222222222222222222222222222 ;;
+      group) group=/other.slice/${!#} ;;
+      unavailable) exit 1 ;;
+    esac
+  fi
+fi
 echo "InvocationID=$id"
-echo "ControlGroup=/${!#}"
+echo "ControlGroup=$group"
 "#
 
 -- The manager and cpu.stat contents are simulated. Two pinned readers
@@ -525,13 +536,26 @@ private def checkMarker (root stat : System.FilePath) (worker sqlite manager job
   expect (ManagedIets.Telemetry.checked target legacy.compress raw).isSome
     "legacy interval replay unexpectedly required a report attribution"
   IO.FS.writeFile startFile wire
-  -- Leave three successful queries for attachment and the first read brackets.
+  -- The attachment opens its counters between two manager observations.
+  -- A crossed second answer must not consume the first binding, even
+  -- though the original manager labels return on any later query.
+  let race := root / "attach-race"
+  for tool in [some stat, none] do
+    for mode in ["invocation", "group", "unavailable"] do
+      IO.FS.writeFile race mode
+      IO.FS.writeFile (root / "queries") ""
+      ManagedIets.Telemetry.observe { retry with config.stat := tool } commands attempt nonce source
+      expect (!(← pin.pathExists) && (← dest.readDir).isEmpty &&
+        (← IO.FS.readFile (root / "queries")) == "called\ncalled\n")
+        s!"bound a meter after {mode} during attachment"
+  IO.FS.removeFile race
+  -- Leave four successful queries for attachment and the first read brackets.
   IO.FS.writeFile (root / "queries") "called\ncalled\n"
   let observe := fun cfg => ManagedIets.Telemetry.observe cfg commands attempt nonce source
   observe retry
   let saved ← IO.FS.readFile pin
   expect ((← dest.readDir).isEmpty &&
-      (← IO.FS.readFile (root / "queries")) == String.join (List.replicate 6 "called\n") &&
+      (← IO.FS.readFile (root / "queries")) == String.join (List.replicate 7 "called\n") &&
       ManagedIets.Telemetry.acceptsBinding saved wire retry.config original &&
       saved == (← IO.FS.readFile (root / s!"{nonce}.meter.json")))
     "first observation failed to retain its meter before a complete interval"
@@ -562,7 +586,7 @@ private def checkMarker (root stat : System.FilePath) (worker sqlite manager job
     IO.FS.writeFile (root / "queries") ""
     observe cfg
     expect ((← dest.readDir).isEmpty && (← IO.FS.readFile pin) == saved &&
-        (← IO.FS.readFile (root / "queries")) == "called\n")
+        (← IO.FS.readFile (root / "queries")) == "called\ncalled\n")
       "observer retry sampled a changed binding or replaced its pin"
   refuse retry
   IO.FS.rename (root / unit) (root / "replacement")
