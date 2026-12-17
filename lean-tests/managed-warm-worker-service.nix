@@ -162,6 +162,7 @@ let
   };
   sender = pkgs.callPackage leanRuntime.programs.hydra-worker.wrap { nix = sourceTools; };
   setup = pkgs.callPackage leanRuntime.programs.hydra-managed-warm-setup-postgres.wrap { };
+  scaler = pkgs.callPackage leanRuntime.programs.hydra-managed-warm-scaler-postgres.wrap { };
   adviser = pkgs.callPackage leanRuntime.programs.hydra-scheduler-highs.wrap { };
   reconciler = pkgs.callPackage leanRuntime.programs.hydra-evaluation-reconciler-postgres.wrap { };
   scheduler = pkgs.callPackage leanRuntime.programs.hydra-scheduler-postgres.wrap { };
@@ -190,6 +191,8 @@ pkgs.runCommand "hydra-managed-warm-worker-service" { } ''
   PATH=${pkgs.gzip}/bin ${timeout} --kill-after=5s 90s \
     ${lean} -DwarningAsError=true --run ${./ManagedWarmRefresh.lean} \
       ${postgres}/bin/psql ${pkgs.lib.getExe scheduler} "$TMPDIR/refresh.conf"
+  ${pkgs.python3}/bin/python3 ${./ManagedWarmScaler.py} \
+    ${pkgs.lib.getExe scaler} "$TMPDIR/refresh.conf"
   printf '[fixture]\nhost=%s\nport=%s\nuser=%s\ndbname=%s\n' \
     "$PGHOST" "$PGPORT" "$PGUSER" "$PGDATABASE" > "$TMPDIR/service.conf"
   if ! PATH=${pkgs.gzip}/bin ${timeout} --kill-after=5s 75s \

@@ -42,7 +42,7 @@ after = {
     "former-reader": "forecast-remove",
 }
 mathlib = "Mathlib.Data.Nat.Prime.Basic"
-shared_mathlib = "Mathlib.Data.List.SplitLengths"
+shared_mathlib = "Mathlib.Data.Finset.Lattice.Fold"
 additions = {
     "imports": "HydraCompletionSession",
     "forecast-local": "HydraStore.DerivationFootprint",
@@ -441,6 +441,10 @@ def check_component_imports(graph, roots, libraries):
             "HydraDelivery.NamedDelivery.Command", "hydra-lib-delivery-postgres",
             "hydra-lib-delivery-sqlite", "hydra-lib-worker-server", "hydra-lib-worker-rpc",
             "hydra-lib-nix-execution", *sql,
+        ),
+        "hydra-managed-warm-scaler-postgres": (
+            "hydra-lib-elasticity-sqlite", "hydra-lib-elasticity-systemd", "hydra-lib-sql-sqlite",
+            "hydra-lib-worker-rpc", "hydra-lib-transport", "hydra-lib-nix-execution",
         ),
         "hydra-managed-warm-setup-postgres": (
             "hydra-lib-queue-sqlite", "hydra-lib-registry-sqlite", "hydra-lib-worker-server",

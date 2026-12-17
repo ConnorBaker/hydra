@@ -1,0 +1,29 @@
+defaultTargets = [ "hydra-managed-warm-scaler-postgres" ]
+name           = "hydra-managed-warm-scaler-postgres"
+
+[leanOptions]
+warningAsError = true
+
+[[require]]
+name = "hydra-lib-completion-api"
+path = "../../packages/completion/api"
+
+[[require]]
+name = "hydra-lib-elasticity-kubernetes"
+path = "../../packages/elasticity/implementations/kubernetes"
+
+[[require]]
+name = "hydra-lib-elasticity-postgres"
+path = "../../packages/elasticity/implementations/postgres"
+
+[[require]]
+name = "hydra-lib-elasticity-scheduler"
+path = "../../packages/elasticity/implementations/scheduler"
+
+[[require]]
+name = "hydra-lib-sql-postgres"
+path = "../../packages/sql/implementations/postgres"
+
+[[lean_exe]]
+name = "hydra-managed-warm-scaler-postgres"
+root = "HydraManagedWarmScalerPostgresMain"

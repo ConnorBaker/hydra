@@ -585,6 +585,9 @@
           hydra-evaluation-reconciler-postgres =
             pkgs.callPackage programs.hydra-evaluation-reconciler-postgres.wrap
               { };
+          hydra-managed-warm-scaler-postgres =
+            pkgs.callPackage programs.hydra-managed-warm-scaler-postgres.wrap
+              { };
           hydra-managed-warm-setup-postgres =
             pkgs.callPackage programs.hydra-managed-warm-setup-postgres.wrap
               { };
@@ -748,6 +751,11 @@
             type = "app";
             program = pkgs.lib.getExe packages.${system}.hydra-evaluation-reconciler-postgres;
             meta.description = "Reconcile one scheduled evaluation and its first managed realization";
+          };
+          hydra-managed-warm-scaler-postgres = {
+            type = "app";
+            program = pkgs.lib.getExe packages.${system}.hydra-managed-warm-scaler-postgres;
+            meta.description = "Scale a managed Kubernetes worker fleet against PostgreSQL";
           };
           hydra-managed-warm-setup-postgres = {
             type = "app";

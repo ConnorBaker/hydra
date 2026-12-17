@@ -13,6 +13,7 @@ let
     "hydra-scheduler-highs"
     "hydra-evaluation-reconciler-postgres"
     "hydra-publication-archive"
+    "hydra-managed-warm-scaler-postgres"
     "hydra-managed-warm-setup-postgres"
     "hydra-managed-warm-issuer-postgres"
     "hydra-scheduler-postgres"
