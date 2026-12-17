@@ -805,7 +805,7 @@ For attempt zero, supply the original protected issue, an independently authenti
 
 A loaded reservation matches the occurrence, receiver, directory, dispatch, path and checked root. The citation, evidence, registration and recorded winner pass their executable comparisons. A newly confirmed retry read a pending reservation, delivered its order and completed the conditional write and readback for the returned report. Another sender may have committed first. With faithful transactions on one fenced history, the first report remains fixed and a competing write must agree on its receiving reference. Protect the issuer, writers, database schema and history against substitution and rollback.
 
-Pass the journal lookup to the {bpref "named-publication-read"}[publication reader] for a fresh observation. A historical skip makes no receiving call. The file sender and archive still use their own protected paths. Journal recovery is opt-in. Gateway integration, peer authentication and signed cache deployment remain open.
+Pass the journal lookup to the {bpref "named-publication-read"}[publication reader] for a fresh observation. A historical skip makes no receiving call. The file sender and archive still use their own protected paths. A managed gateway can opt into a read-only journal lookup. Peer authentication and signed cache deployment remain open.
 :::
 
 `NamedPublicationJournal.lean` interleaves PostgreSQL clients with a synthetic receiver. It loses an installation reply and a commit reply, accepts a later tag for the first reference and rejects a different reference. A canonical local ACK cannot resolve another selection. After deleting sender files, the reader recovers the first report, challenges its receiver and honors a fresh refusal.

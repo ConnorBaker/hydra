@@ -2010,7 +2010,24 @@ private def managedHttp (tools : ManagedTools) (directory : System.FilePath)
     let receiver : IO.Process.SpawnArgs := {cmd := tools.lean.toString, args := #["-DwarningAsError=true",
       "--run", tools.fixture.toString, "managed-receiver", directory.toString,
       tools.nix.toString, tools.nixStore.toString, toString receiverPort]}
-    withProcess receiver do
+    let shared := Json.mkObj [("postgres", tools.service "managed_ro"),
+      ("identity", toJson provision.stdout.trimAscii.toString), ("directory", toJson (directory / "receiver-pins"))]
+    let journalReader := fun (p : UInt16) spec (action : IO Unit) => do
+      let file := directory / s!"journal-reader-{p}.json"
+      let remote := replacement.setObjVal! "namedPublication" (receiverConfig.setObjVal! "journal" spec)
+      IO.FS.writeFile file (Json.mkObj [("jobsets", .arr #[job]), ("remote", remote)]).compress
+      withProcess {gateway with args := #[file.toString, toString p]} do
+        eventually (do return (← requestAt p "" none "managed-web").exitCode == 0)
+          "journal reader did not listen"
+        action
+    let chooseShared : IO UInt16 := do
+      for _ in [:16] do
+        let p ← freePort
+        if p != receiverPort then return p
+      throw (IO.userError "could not separate journal reader and receiver")
+    let sharedPort ← chooseShared
+    let sharedRead := successfulAt sharedPort runPath epoch true
+    let live := withProcess receiver do
       eventually (do
         let socket ← TCP.Socket.Client.mk
         try
@@ -2093,6 +2110,8 @@ private def managedHttp (tools : ManagedTools) (directory : System.FilePath)
       for name in ["order", "order.issuance", "sender", "ack", "ack.publication", "worker.json", "issuer.json"] do
         IO.FS.removeFile (directory / name)
       let prior ← calls
+      check ((← sharedRead false) && (← calls) == prior)
+        "pending journal entry reached the receiver"
       IO.FS.writeFile profile (policy.setObjVal! "identity" "other-history").compress
       let crossed ← resume
       check (crossed.exitCode != 0 && crossed.stderr.contains "wrong named publication history" &&
@@ -2109,11 +2128,22 @@ private def managedHttp (tools : ManagedTools) (directory : System.FilePath)
         ("narSize", toJson root.narSize)]).compress
       check (fresh.exitCode == 0 && fresh.stdout.trimAscii.toString == expected &&
         (← calls) == prior ++ probe ++ observe) s!"missing journal observation: {fresh.stderr}"
+      let beforeHTTP ← calls
+      check ((← sharedRead true) && (← calls) == beforeHTTP ++ observe)
+        "gateway did not observe the journal's exact first reference"
+      let afterHTTP ← calls
+      let wrongPort ← freePort
+      journalReader wrongPort (shared.setObjVal! "identity" "wrong-history") do
+        check ((← successfulAt wrongPort runPath epoch true false) && (← calls) == afterHTTP)
+          "a different publication history reached the receiver"
       -- Restore the file reader's history so its independent outage check
       -- cannot pass just because the local ACK was missing.
       IO.FS.writeBinFile ack legacyAck
       NamedDelivery.Command.save file saved
       check (← NamedDelivery.Publication.loadAck ack).isSome "lost legacy publication"
+    journalReader sharedPort shared do
+      live
+      check (← sharedRead false) "gateway treated historical journal confirmation as current"
     let stale ← current
     check (stale.exitCode != 0 && stale.stderr.contains "no current receiving observation")
       "journal confirmation became current during receiver outage"

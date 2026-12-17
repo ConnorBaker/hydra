@@ -17,6 +17,10 @@ name = "hydra-lib-delivery"
 path = "../../packages/store/delivery"
 
 [[require]]
+name = "hydra-lib-delivery-postgres"
+path = "../../packages/store/implementations/delivery-postgres"
+
+[[require]]
 name = "hydra-lib-delivery-rpc"
 path = "../../packages/store/implementations/delivery-grpc"
 
