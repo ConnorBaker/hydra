@@ -1,4 +1,5 @@
 import HydraDirectoryApi.ExecutorDirectory
+import HydraElasticity.HostCapacity
 import HydraWorker.NamedAuthority
 import HydraAuthority.Discovery
 import HydraCompletionApi.Evidence
@@ -442,6 +443,29 @@ Across accepted changes in one history, each role keeps its revision and entire 
 :::
 
 In `lean-tests/ExecutorDirectory.lean`, a second provider reuses the history identifier and revision with a different worker at the same address. The address still passes the roster, while a policy requiring the original worker rejects it. The reset provider then accepts an old drain. Providers must preserve the history behind each comparison.
+
+## Host capacity
+%%%
+tag := "host-capacity-interface"
+%%%
+
+:::group "host-capacity-contracts"
+Host capacity
+:::
+
+:::definition "host-capacity-intent" (parent := "host-capacity-contracts") (lean := "Hydra.Controller.HostCapacity.Intent, Hydra.Controller.HostCapacity.Status, Hydra.Controller.HostCapacity.State, Hydra.Controller.HostCapacity.State.initial, Hydra.Controller.HostCapacity.State.replace, Hydra.Controller.HostCapacity.State.acknowledge, Hydra.Controller.HostCapacity.Member, Hydra.Controller.HostCapacity.State.verify")
+A capacity intent binds a pool history, target and revision. Resetting that history requires a fresh pool key. An independently verified receipt confirms provider acceptance. Membership separately attests one host incarnation for the current intent. A registration adapter must compare that intent at commit. Executor readiness, launch permission and work retirement have their own authorities.
+:::
+
+:::theorem "superseded-host-capacity" (parent := "host-capacity-contracts") (uses := "host-capacity-intent") (lean := "Hydra.Controller.HostCapacity.State.Step, Hydra.Controller.HostCapacity.State.history, Hydra.Controller.HostCapacity.State.verify_exact, Hydra.Controller.HostCapacity.State.verify_zero, Hydra.Controller.HostCapacity.State.recheck, Hydra.Controller.HostCapacity.State.verify_outstanding, Hydra.Controller.HostCapacity.State.verify_current, Hydra.Controller.HostCapacity.State.superseded")
+Verification requires an acknowledged positive target and returns the exact host observation with its matching intent. Across any finite history the acknowledged snapshot either stays unchanged or advances to a revision that rejects that observation. Updating a target consumes the old intent even when the desired count repeats. Every subsequent state in the retained history refuses old acknowledgments and old membership attestations. A known host can qualify again with fresh authorization for an acknowledged positive intent. The provider supplies the attestation and guards external effects separately.
+:::
+
+:::proof "superseded-host-capacity"
+Induct on successful replacements and acknowledgments. Each replacement advances the revision. A repeated acknowledgment preserves the acknowledged snapshot. An old authorization cannot match a greater revision.
+:::
+
+Two distinct hosts can both pass this comparison for a target of one. The comparison checks each authorization independently. A hard admission limit requires coordinated accounting. Reusing the same pool key and revision after losing the history would also admit an old authorization for the same target.
 
 ## Realization registration
 %%%

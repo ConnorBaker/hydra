@@ -140,6 +140,7 @@ import HydraElasticityLaws.WarmPool.Contraction
 import HydraElasticityLaws.WarmPool.Incarnation
 import HydraElasticity.WarmPool.Host
 import HydraElasticity.WarmPool.Lifecycle
+import HydraElasticityLaws.WarmPool.Lifecycle
 import HydraElasticitySystemd.WarmPool
 import HydraElasticity.WarmPool.Inspection
 import HydraElasticityKubernetes.WarmPool
@@ -2218,6 +2219,14 @@ Reserving a provider effect requires a stable version that matches the installat
 Split on the provider state and unfold each comparison. Handoff advances the owner and acknowledgment advances the revision. In either case equality with the earlier value would contradict strict increase. The acknowledgment lemma concerns the result of validating an observation. The actuator is responsible for associating it with the pending request.
 :::
 
+:::theorem "warm-pool-actuator-owner-history" (parent := "warm-pool-implementation") (uses := "warm-pool-actuator-version") (lean := "Hydra.Controller.WarmPool.Lifecycle.Step, Hydra.Controller.WarmPool.Lifecycle.stale_after_handoff, Hydra.Controller.WarmPool.Lifecycle.stale_after_successor_write")
+After handoff, the actuator refuses to reserve a request bearing an earlier owner number through any finite sequence of successful reservations, acknowledgments or later handoffs. Immediately after a successor's acknowledgment, the successor can recover its exact receipt and the predecessor's write is still refused. The actuator must separately account for requests already submitted to the provider and keep receipts promised beyond that observation.
+:::
+
+:::proof "warm-pool-actuator-owner-history"
+Project each stable and pending state to its owner epoch. Reservations and acknowledgments preserve it. A handoff installs the next epoch. Monotonicity of the resulting fencing history excludes the equality required by a new reservation under the old owner.
+:::
+
 :::definition "warm-pool-systemd-actuator" (parent := "warm-pool-implementation") (uses := "warm-pool-actuator-version, warm-pool-zero-commit") (lean := "Hydra.Controller.WarmPool.Systemd.Config, Hydra.Controller.WarmPool.Systemd.install, Hydra.Controller.WarmPool.Systemd.acquire, Hydra.Controller.WarmPool.Systemd.inspect, Hydra.Controller.WarmPool.Systemd.provider, Hydra.Controller.WarmPool.Systemd.acknowledged")
 One host owns a fixed systemd unit, a fresh installation identity, a protected journal and a permanent lock file. Every actuator process holds that lock through comparison, authorization, recording the pending request, synchronous manager effects, checking the resulting occurrence and publishing the acknowledgment. The caller supplies readiness and authorization. Assume one manager, no outstanding jobs at installation, unique invocation identities, no automatic activation or restart and no independent writer. Process replacement preserves the files. Power loss, storage rollback and host replacement are outside this contract.
 
@@ -2314,8 +2323,10 @@ Follow the SQLite adapter through the absolute database path, gate checks, epoch
 The {ref "warm-worker-checks"}[K3s directory test] delays the old client’s command. A fresh grant alone leaves its dry run valid. After readmission Kubernetes rejects the same patch while the build holds capacity. The counterexample permits a grant behind the closed gate while the earlier version still matches. This leaves the physical effects of {bpref "warm-pool-delayed-deletion"}[an already accepted deletion] open.
 :::
 
-:::theorem "warm-pool-correspondence" (parent := "warm-pool-implementation") (uses := "postgres-warm-pool-ledger, warm-pool-readmission, warm-pool-zero-fence, warm-pool-charged-rebind, warm-pool-zero-commit, warm-pool-inspection, warm-pool-inspection-match, warm-pool-fleet-turn, kubernetes-activation-readiness, activated-worker-claim, baseline-published-poll, warm-pool-delayed-deletion, named-replacement-bind, named-staged-start, worker-execution-refinement, managed-warm-host-stop, managed-warm-holder-trace, managed-warm-host-transfer, managed-warm-scheduler-polling") (tags := "open-obligation")
+:::theorem "warm-pool-correspondence" (parent := "warm-pool-implementation") (uses := "postgres-warm-pool-ledger, warm-pool-readmission, warm-pool-zero-fence, warm-pool-charged-rebind, warm-pool-zero-commit, warm-pool-inspection, warm-pool-inspection-match, warm-pool-fleet-turn, kubernetes-activation-readiness, activated-worker-claim, baseline-published-poll, warm-pool-delayed-deletion, named-replacement-bind, named-staged-start, worker-execution-refinement, managed-warm-host-stop, managed-warm-holder-trace, managed-warm-host-transfer, managed-warm-scheduler-polling, warm-pool-actuator-owner-history, superseded-host-capacity") (tags := "open-obligation")
 *Open obligation.* Identify inspected histories and prove read-only observation. Derive ordered histories from {bpref "warm-pool-projection"}[projected turns], SQLite enrollments, claims and provider writes across uncertainty and restart. Charge all pending permissions and attempts. Justify version, readiness and template transitions. Restrict deletion to intended old instances. Bind permission issue through use to the current worker and SQL history. Establish the {bpref "activated-worker-claim"}[retained gate and matching claim] at handoff. Cover delayed calls reaching old listeners and competing claims between {bpref "named-replacement-bind"}[replacement] permission and dispatch reads. Attribute and preserve imported or reused inputs. Account for repeated staging by superseded Pods and daemon work surviving worker loss.
+
+For elastic host capacity, authenticate the caller, provider receipt and host incarnation. Recheck the retained intent when committing membership. Delay a previously submitted scaling call across takeover. Checking the owner before sending the call still permits late effects. Fence or reconcile outstanding provider writes before the successor can act.
 
 The {bpref "warm-pool-charged-rebind"}[charged turn] covers a charge already observed. A new grant after an idle close can still precede a delayed zero write before the {bpref "warm-pool-zero-fence"}[version fence]. Excluding even a desired zero during that new hold requires ordering grants against provider commits or fencing the pending write. Another demand read alone leaves a gap.
 
