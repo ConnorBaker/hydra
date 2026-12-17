@@ -30,14 +30,13 @@ structure Route where
 def Route.call (route : Route) (remaining : Nat) : Call :=
   Grpc.client ⟨route.host, route.port, remaining⟩ route.limit
 
-/-- Physical pairing and request decoding at the provisioned receiver.
+/-- Pair the local exchange with a handler at the provisioned receiver.
 No confirmation or successful capture is assumed. -/
 def Route.Paired (route : Route) (registry : Retention.Registry)
     (order : Order) (reference : String) : Prop :=
   ∀ remaining nonce bytes,
     let q : Request := ⟨order, nonce, .observe reference⟩
     Grpc.Received ⟨route.host, route.port, remaining⟩ route.limit q bytes →
-    Grpc.decodeRequest route.limit (Grpc.encodeRequest q) = some q ∧
     ∃ transfer peer a b x y, Receiver.openCallWith order registry transfer a = .ok peer b ∧
       Grpc.handle route.limit peer (Grpc.encodeRequest q) x = .ok (bytes, .ok) y
 
@@ -63,9 +62,10 @@ private theorem Route.Paired.capture {remaining : Nat} {nonce : String} {echo : 
   obtain ⟨same, received, accepted⟩ := Grpc.client_received returned
   change echo = _ at same
   subst echo
-  obtain ⟨decoded, _, peer, _, _, _, _, opened, ok⟩ := paired remaining nonce _ received
+  obtain ⟨_, decoded, _, _, _, action⟩ := Grpc.client_decoded returned
+  obtain ⟨_, peer, _, _, _, _, opened, ok⟩ := paired remaining nonce _ received
   obtain ⟨_, _, _, _, _, claim, _, _, _, checked, destination, directory, result,
-    x, y, z, live, _, roots, rows, trace⟩ := Grpc.handle_observe opened decoded rfl ok accepted
+    x, y, z, live, _, roots, rows, trace⟩ := Grpc.handle_observe opened decoded action ok accepted
   exact ⟨claim, checked, claim, checked, rfl, destination, directory, result,
     x, y, z, live, roots, rows, trace⟩
 

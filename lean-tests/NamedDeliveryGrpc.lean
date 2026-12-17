@@ -73,6 +73,21 @@ private def checks (q : Request) : IO Unit := do
       !accepts (.confirmed (report (received 'c') "live")) &&
       !accepts (.confirmed (report (received 'b') "live" 4)) do
     throw (IO.userError "pinned observation accepted changed evidence or requested upload")
+  -- The handler sees the decoded order, including the rebuilt JSON tree.
+  let invoked ← IO.mkRef (none : Option Request)
+  let observer : Call := fun request => do
+    invoked.set (some request)
+    return ⟨request, .confirmed good⟩
+  let (answer, status) ← handle limit observer (encodeRequest obs)
+  let some actual ← invoked.get | throw (IO.userError "missing Observe callback")
+  unless status.code == .ok && actual.order == obs.order &&
+      objectRoot actual.order.receipt != objectRoot obs.order.receipt &&
+      actual.nonce == obs.nonce && actual.action == obs.action &&
+      encodeRequest actual == encodeRequest obs &&
+      decodeReply limit obs answer == some ⟨obs, .confirmed good⟩ &&
+      (decodeReply limit {obs with nonce := ident '1'} answer).isNone &&
+      (decodeReply limit {obs with action := .observe (received 'c')} answer).isNone do
+    throw (IO.userError "Observe reply lost its challenge or pinned reference")
   let bytes := encodeRequest q
   let some seen := decodeRequest limit bytes | throw (IO.userError "request refused")
   unless seen == q && encodeRequest seen == bytes &&

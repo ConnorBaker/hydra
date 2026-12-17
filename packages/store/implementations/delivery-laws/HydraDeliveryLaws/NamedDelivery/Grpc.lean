@@ -78,17 +78,17 @@ theorem handled {requested : Request}
 
 open Store.PublicationRefinement.Joint in
 /-- A pinned request decoded at the provisioned handler and a confirmation
-accepted for the same request recover a verified observation. The response
+accepted by the client recover a verified observation. The response
 bytes encode the actual callback report. JSON comparison need not be
 propositional equality. The caller must authenticate and pair the exchange. -/
-theorem handle_observe {order : Order} {registry : Store.Retention.Registry}
+theorem handle_observe {requested : Request} {order : Order} {registry : Store.Retention.Registry}
     {transfer : Transfer} {a b : World} {reference : String}
     (opened : Receiver.openCallWith order registry transfer a = .ok call b)
     (decoded : decodeRequest limit input = some q)
     (action : q.action = .observe reference)
     (ok : handle limit call input s = .ok (output, .ok) t)
-    (accepted : decodeReply limit q output = some ⟨q, .confirmed report⟩) :
-    input = encodeRequest q ∧ output = encodeReply ⟨q, .confirmed report⟩ ∧
+    (accepted : decodeReply limit requested output = some ⟨requested, .confirmed report⟩) :
+    input = encodeRequest q ∧ output = encodeReply ⟨requested, .confirmed report⟩ ∧
     (q.order == order) = true ∧ q.check.isOk = true ∧
     ∃ actual claim, call q s = .ok ⟨q, .confirmed actual⟩ t ∧
       output = encodeReply ⟨q, .confirmed actual⟩ ∧ (report == actual) = true ∧
@@ -226,8 +226,9 @@ private theorem observe_call {order : Order} {reference : String} {publish : Pub
 
 open Store.PublicationRefinement.Joint Issue in
 /-- The issued assignment, saved reference and actual client call agree.
-For that call, pairing the bytes with a provisioned handler that decoded the
-same request yields a receiving read matching the worker's verified read.
+The client's preflight identifies the request decoded by a paired
+handler at the same payload limit. The pinned reference survives decoding
+and the receiving read matches the worker's verified read.
 Endpoint identity, pairing and history provenance remain external. -/
 theorem restart_reads {id : NamedRealizationConsumer.Identity}
     {job : List String} {output source : String} {c : Citation} {w : Winner}
@@ -272,9 +273,9 @@ theorem restart_reads {id : NamedRealizationConsumer.Identity}
         ∀ {registry : Store.Retention.Registry} {transfer : Transfer}
           {peer : Call} {l m r z : World},
           Receiver.openCallWith o registry transfer l = .ok peer m →
-          decodeRequest limit (encodeRequest req) = some req →
           handle limit peer (encodeRequest req) r = .ok (bytes, .ok) z →
-          ∃ actual claim, peer req r = .ok ⟨req, .confirmed actual⟩ z ∧
+          ∃ request actual claim, Decoded limit req request ∧
+            peer request r = .ok ⟨request, .confirmed actual⟩ z ∧
             (report == actual) = true ∧ o.check = .ok claim ∧
             claim.source.reference = source.toUTF8 ∧
             registry.directory.toString = target.directory ∧
@@ -304,13 +305,15 @@ theorem restart_reads {id : NamedRealizationConsumer.Identity}
     held, prior, ref, a, b, nonce, k, canonical, key, ?_, retained_read first, encoded,
     observed, by rw [root, path], saved, pinned, check, delivered, returned, received, ?_⟩
   · rw [won]; exact roots
-  intro registry transfer peer l m r z opened decoded paired
+  intro registry transfer peer l m r z opened paired
+  obtain ⟨request, decoded, wire, comparedOrder, challenge, action⟩ := client_decoded returned
   obtain ⟨_, _, _, _, actual, claim, invoked, _, compared, selected, dest, dir, result,
     f, g, y, read, bytes, roots, entries, verified⟩ :=
-    handle_observe opened decoded rfl paired accepted
+    handle_observe opened decoded action paired accepted
   have eq := Except.ok.inj (selected.symm.trans checked)
   subst claim
-  exact ⟨actual, original, invoked, compared, checked,
+  exact ⟨request, actual, original, ⟨decoded, wire, comparedOrder, challenge, action⟩,
+    invoked, compared, checked,
     original.canonical.trans (congrArg String.toUTF8 cited), by rw [dir, order], dest, result,
     f, g, y, read, (Handoff.observe_returns read).2, bytes, by rw [roots, root],
     fun address => (rows address).symm.trans (entries address), verified⟩

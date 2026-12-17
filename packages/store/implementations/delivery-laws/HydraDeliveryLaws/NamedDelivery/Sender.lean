@@ -71,7 +71,6 @@ theorem checked_sender {Fact : Type*}
           ∀ {registry : Store.Retention.Registry} {transfer : Transfer}
               {peer : Call} {l m r z : World},
             Receiver.openCallWith o registry transfer l = .ok peer m →
-            Grpc.decodeRequest cfg.maxBytes (Grpc.encodeRequest req) = some req →
             Grpc.handle cfg.maxBytes peer (Grpc.encodeRequest req) r =
               .ok (Grpc.encodeReply ⟨req, .confirmed report⟩, .ok) z →
             ∃ (claim : Claim) (result : Confirmed claim) (f g h : World),
@@ -106,9 +105,9 @@ theorem checked_sender {Fact : Type*}
     rw [saved, first] at checked
     cases checked
     rfl
-  intro registry transfer peer l m r z opened decoded paired
-  obtain ⟨_, claim, _, _, checked, _, directory, destination, result, f, g, h, observed, _, _, roots, _, verified⟩ :=
-    handler opened decoded paired
+  intro registry transfer peer l m r z opened paired
+  obtain ⟨_, _, claim, _, _, _, checked, _, directory, destination, result, f, g, h, observed, _, _, roots, _, verified⟩ :=
+    handler opened paired
   have eq : claim.root = held.root := by simpa using result.roots.symm.trans roots
   refine ⟨claim, result, f, g, h, checked, by rw [eq, path], directory, destination,
     observed, verified, ?_⟩
