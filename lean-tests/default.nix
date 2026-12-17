@@ -24,6 +24,26 @@ let
     fi
     exec ${pkgs.postgresql_17}/bin/psql "$@" <<< "$sql"
   '';
+  # Stop just the first worker's inbox INSERT before dispatch or after
+  # SQLite exits successfully. Keep its caller blocked during peer recovery.
+  interruptInbox = pkgs.writeShellScript "interrupt-notification-inbox" ''
+    set -eu
+    case "$*" in
+      *"INSERT INTO hydra_notifications (scope, id, destination, payload)"*)
+        if [[ -e "$notificationGate.commit" ]]; then
+          answer=$(${pkgs.sqlite.bin}/bin/sqlite3 "$@")
+          [[ "$answer" == recorded ]] || exit 71
+        fi
+        : > "$notificationGate.ready"
+        for ((i=0; i<500; i++)); do
+          if [[ -e "$notificationGate.resume" ]]; then exit 75; fi
+          ${pkgs.coreutils}/bin/sleep 0.02
+        done
+        exit 72
+        ;;
+    esac
+    exec ${pkgs.sqlite.bin}/bin/sqlite3 "$@"
+  '';
   openSourceProducer = pkgs.writeShellScript "open-source-producer" ''
     for ((i=0; i<10; i++)); do
       printf '{"attrPath":["x%d"],"fatal":false,"error":"fixture"}\n' "$i"
@@ -495,8 +515,9 @@ pkgs.runCommand "hydra-lean-laws" { passthru = { inherit tests; }; } ''
       printf '[%s]\nhost=%s\nport=%s\nuser=%s\ndbname=%s\n' \
         "$name" "$PGHOST" "$PGPORT" "$PGUSER" "$name" >> "$TMPDIR/notifications/service.conf"
     done
-    check_lean --run ${./NotificationProviders.lean} seed "$pg_bin/psql" \
-      ${pkgs.sqlite.bin}/bin/sqlite3 "$TMPDIR/notifications"
+    notificationGate="$TMPDIR/notifications/interrupted" \
+      check_lean --run ${./NotificationProviders.lean} seed "$pg_bin/psql" \
+        ${pkgs.sqlite.bin}/bin/sqlite3 "$TMPDIR/notifications" ${interruptInbox}
     HYDRA_WEB_PSQL="$pg_bin/psql" check_lean --run ${./BuildNotificationJournals.lean} \
       ${pkgs.sqlite.bin}/bin/sqlite3 "$TMPDIR/notifications"
     echo "Comparing ordinary gateway build notifications with SQLite and PostgreSQL inboxes"
@@ -687,7 +708,7 @@ pkgs.runCommand "hydra-lean-laws" { passthru = { inherit tests; }; } ''
     ${pkgs.coreutils}/bin/timeout --kill-after=5s 30s "$pg_bin/pg_ctl" \
       -w -m immediate -l "$TMPDIR/postgres.log" restart
     check_lean --run ${./NotificationProviders.lean} recover "$pg_bin/psql" \
-      ${pkgs.sqlite.bin}/bin/sqlite3 "$TMPDIR/notifications"
+      ${pkgs.sqlite.bin}/bin/sqlite3 "$TMPDIR/notifications" ${interruptInbox}
     HYDRA_WEB_SQLITE=${pkgs.sqlite.bin}/bin/sqlite3 check_lean --run ${./BuildNotificationSource.lean} \
       recover "$pg_bin/psql" ${pkgs.sqlite.bin}/bin/sqlite3 "$TMPDIR/notifications"
     PGDATABASE=named_admission check_lean --run ${./NamedAdmission.lean} recover "$pg_bin/psql" named_source named_other \

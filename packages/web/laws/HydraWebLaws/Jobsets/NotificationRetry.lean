@@ -7,6 +7,8 @@ import all HydraWebLaws.Jobsets.NotificationRecovery
 import all HydraWebLaws.Jobsets.NotificationService
 import all HydraWebLaws.Jobsets.NotificationWriter
 import all HydraNotifications.Notifications
+import all HydraNotifications.Notifications.Inbox
+import HydraFoundation.EST
 import all HydraNotifications.Notifications.BuildDecisions
 import all HydraNotifications.Notifications.Subscribers
 import all HydraNotifications.Notifications.Runtime
@@ -197,8 +199,8 @@ public theorem contact (fmt : Format) (retry : Round row restart)
 variable {observed : Snapshot} {u v : Token}
 
 /-- The first sweep and a separate protected observation at its exact
-post-call cut. The environment supplies the order, with no intervening
-effects at either table during the attempt and observation. -/
+post-effect cut. The environment supplies the order, with no intervening
+writes before this read. The caller may learn of the error later. -/
 public structure Failure (run : Round row initial) (before observed : Snapshot)
     (cause : IO.Error) (committed : Bool) (u v : Token) : Prop where
   /-- Earlier rows of the sweep can have changed the journals. -/
@@ -310,6 +312,79 @@ public theorem cold (fmt : Format) (run : Round row initial) (retry : Round row 
   · obtain ⟨_, stored⟩ := replay yes
     simp [stored] at empty
   · exact eq
+
+/-- A peer completes the same delivery after the independent observation.
+The first effect determines the peer's deposit status. The replacement
+sweep omits the settled key, while a direct replay returns the original
+occurrence and preserves the consumer's separate receipt. The supplied
+order concerns effects and does not order the two sweep returns. -/
+public theorem peer_settled (fmt : Format) (run : Round row initial)
+    (peer : Round row observed) (reopened : Round row restart)
+    (target : row.binding.destination = row.id.2)
+    (failure : Failure run before observed cause committed u v)
+    (ready : ∀ start, Position peer.visit start → Contact peer observed last start)
+    {processed : Snapshot} {receipt : Row}
+    (work : Between last.tables processed.tables)
+    (consumer : processed.cut.inbox row.id = some ⟨row.binding, some receipt⟩)
+    (gap : Between processed.tables restart.tables)
+    {recipient : Client}
+    (again : Record recipient inboxScope restart.tables.inbox after restart.cut.inbox row s a) :
+    let deposit := if committed then WriteResult.replayed else .recorded
+    (row.id, .error cause) ∈ run.results ∧
+    (row.id, .ok (.acknowledgement .recorded)) ∈ peer.results ∧
+    (∃ start finish, Position peer.visit start ∧ Confirmed peer deposit start finish) ∧
+    Trace (clients peer) observed
+      [(⟨0, .deposit, row⟩, deposit), (⟨0, .submit, row⟩, .recorded)] last ∧
+    last.cut = ⟨(before.cut.sender.acknowledge row row).2, (before.cut.inbox.record row).2⟩ ∧
+    Path initial.cut restart.cut ∧ reopened.visit.Settled ∧
+    restart.cut.inbox row.id = some ⟨row.binding, some receipt⟩ ∧
+    restart.cut.inbox.record row = (.replayed, restart.cut.inbox) ∧
+    (recipient.store inboxScope).record row s = .ok .replayed a ∧
+    (BuildDecisions.receiver row.id.1.history row.id.2 (recipient.store inboxScope)).deliver row s =
+      .ok (some row) a ∧ after = restart.tables.inbox := by
+  obtain ⟨_, _, same, owed, _⟩ := distinguish fmt run target failure
+  have empty (no : committed = false) : observed.cut.inbox row.id = none := by
+    rw [same, no]
+    exact failure.fresh
+  obtain ⟨error, answer, path, settled, _, _, start, finish, reply, pos, confirmed, status, forced, trace⟩ :=
+    cold fmt run peer target failure .refl .refl owed (fun no => .inl (empty no)) ready
+  have result : reply = if committed then WriteResult.replayed else .recorded := by
+    cases eq : committed with
+    | true => exact forced eq
+    | false =>
+      rcases status with ⟨_, fresh⟩ | ⟨⟨_, present⟩, _⟩
+      · exact fresh
+      · rw [empty eq] at present
+        contradiction
+  subst reply
+  have journals : last.cut = ⟨(before.cut.sender.acknowledge row row).2, (before.cut.inbox.record row).2⟩ := by
+    rw [← show _ = last.cut from congrArg Prod.snd (trace.refines fmt).1]
+    change Cut.mk (observed.cut.sender.acknowledge row row).2 (observed.cut.inbox.record row).2 = _
+    rw [same]
+    cases committed
+    · rfl
+    · simp [post, State.record, failure.fresh]
+  have first := interval fmt last.model work
+  have second := interval fmt processed.model gap
+  have suffix := first.trans second
+  have kept := Runtime.retained (projections second).2 consumer
+  have known := Runtime.retained (Writer.updates (projections suffix).1) settled
+  have replay : restart.cut.inbox.record row = (.replayed, restart.cut.inbox) := by
+    simp [State.record, kept]
+  have returned : (recipient.store inboxScope).record row s = .ok .replayed a := by
+    simpa only [replay] using again.answer
+  obtain ⟨_, _, read, full, unique⟩ := reopened.visit.inventory
+  refine ⟨error, answer, ⟨start, finish, pos, confirmed⟩, trace, journals, path.trans suffix,
+    ⟨known, fun hit => by cases (reopened.pass.retry_iff row known read full unique).2.1.mp hit⟩,
+    kept, replay, returned, ?_, ?_⟩
+  · simp only [BuildDecisions.receiver, Subscribers.receiver, beq_self_eq_true,
+      Bool.and_self, ite_true, target, Inbox.receiver]
+    exact EST.bind_ok.mpr ⟨_, _, returned, rfl⟩
+  · rw [again.effect]
+    have raw := (restart.model.recipient.record fmt.key fmt.destination fmt.payload row).1
+    rw [replay] at raw
+    unfold State.record at raw ⊢
+    split at raw <;> first | contradiction | rfl
 
 /-- Even a reader of both complete later journals cannot decide which
 attempt first deposited the row. After no effect a peer can fill the

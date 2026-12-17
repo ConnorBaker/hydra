@@ -589,7 +589,73 @@ private def journal (mode dir psql sqlite name : String) (remote : Bool) : IO Jo
     let resumed ← SQLite.resume sqlite database pin
     return fun scope => resumed.publisher scope⟩
 
-def run (mode dir psql sqlite : String) : IO Unit := do
+-- Withhold the real SQLite command response until another worker has
+-- settled the row. Its deposit status and the earlier read distinguish
+-- an unsent admission from a successful commit with a hidden response.
+private def interrupted (mode history gate : String) (sender inbox blocked : JournalAccess)
+    (committed : Bool) : IO Unit := do
+  let sub : Subscriber := ⟨"audit", if committed then 11 else 10⟩
+  let row := decision history sub 0
+  let processed := {row with binding := {row.binding with
+    payload := {row.binding.payload with decision := "processed"}}}
+  let outbox := (← sender.resume sender.pin.identity) (outboxScope history sub)
+  let target := (← inbox.resume inbox.pin.identity) inboxScope
+  let calls ← IO.mkRef #[]
+  let watched := decorate inbox fun ledger => {ledger with record := fun item => do
+    let answer ← ledger.record item
+    calls.modify (·.push (item, answer))
+    return answer}
+  let route : Subscription := ⟨sub, watched⟩
+  if mode == "seed" then
+    require ((← outbox.record row) == .recorded && (← target.lookup row.id).isNone)
+      "expected one fresh obligation"
+    let ready : System.FilePath := gate ++ ".ready"
+    let resume := gate ++ ".resume"
+    let commit := gate ++ ".commit"
+    if committed then IO.FS.writeFile commit ""
+    let witness := (← blocked.resume blocked.pin.identity) inboxScope
+    let first : Subscription := ⟨sub, blocked⟩
+    let task ← IO.asTask (prio := .dedicated) (first.sweep sender history)
+    let peer ← (do
+      try
+        for _ in [:500] do
+          if ← ready.pathExists then break
+          IO.sleep 20
+        require (← ready.pathExists) "SQLite worker did not reach the admission cut"
+        let expected := if committed then some (Entry.mk row.binding (none : Option BuildDecisions.Row)) else none
+        require ((← witness.lookup row.id) == expected && (← target.lookup row.id) == expected &&
+          (← target.pending).contains row == committed && (← outbox.pending) == [row])
+          "wrong first effect or sender already settled"
+        let [(key, .ok (.acknowledgement .recorded))] ← route.sweep sender history
+          | throw (IO.userError "peer did not settle the pending sender")
+        let reply := if committed then WriteResult.replayed else .recorded
+        require (key == row.id && (← calls.get) == #[(row, reply)] && (← outbox.pending).isEmpty)
+          "peer changed the admission order"
+        require (!(← IO.hasFinished task)) "first sweep returned before peer settlement"
+      finally IO.FS.writeFile resume "" : IO Unit).toBaseIO
+    let result ← IO.wait task
+    IO.ofExcept peer
+    let [(key, .error cause)] ← IO.ofExcept result
+      | throw (IO.userError "missing interrupted inbox reply")
+    require (key == row.id && cause.toString.contains "exited with status 75")
+      s!"unexpected interrupted inbox result {cause}"
+    IO.FS.removeFile ready
+    IO.FS.removeFile resume
+    if committed then IO.FS.removeFile commit
+    require ((← target.acknowledge row processed) == .recorded) "consumer could not retain its own receipt"
+  let receiver ← route.receiver history
+  if mode == "recover" then
+    let [] ← route.sweep sender history | throw (IO.userError "settled row reached the retry sweep")
+    require ((← calls.get).isEmpty && (← receiver.deliver row) == some row &&
+      (← calls.get) == #[(row, .replayed)]) "direct replay lost the original admission"
+    require ((← receiver.deliver processed).isNone &&
+      (← calls.get) == #[(row, .replayed), (processed, .conflict)])
+      "the consumer receipt was accepted as a replacement payload"
+  require ((← outbox.pending).isEmpty && (← outbox.lookup row.id) == some ⟨row.binding, some row⟩ &&
+    !(← target.pending).contains row && (← target.lookup row.id) == some ⟨row.binding, some processed⟩ &&
+    (← BuildDecisions.retained outbox receiver row)) "interruption lost or exchanged receipts"
+
+def run (mode dir psql sqlite interrupt : String) : IO Unit := do
   let mut previous : Array (JournalAccess × JournalAccess) := #[]
   for (name, pgSender, pgInbox) in [("ss", false, false), ("sp", false, true),
       ("ps", true, false), ("pp", true, true)] do
@@ -602,6 +668,10 @@ def run (mode dir psql sqlite : String) : IO Unit := do
     recheck mode "publisher" sender inbox
     occupied mode "publisher" sender inbox
     overlap mode "publisher" sender inbox
+    unless pgInbox do
+      let blocked ← journal "recover" dir psql interrupt (name ++ "_inbox") false
+      for committed in [false, true] do
+        interrupted mode "publisher" (dir ++ "/interrupted") sender inbox blocked committed
     delayed mode "publisher" sender inbox
       (journal "recover" dir psql sqlite (if pgInbox then "ps_sender" else "ss_sender") pgInbox)
     -- Equal decision observations do not make the histories interchangeable
@@ -619,7 +689,8 @@ def run (mode dir psql sqlite : String) : IO Unit := do
 end Gateway
 
 def main (args : List String) : IO Unit := do
-  let [mode, psql, sqlite, dir] := args | throw (IO.userError "expected mode psql sqlite directory")
+  let [mode, psql, sqlite, dir, interrupt] := args
+    | throw (IO.userError "expected mode psql sqlite directory interrupted-sqlite")
   let service : Hydra.Sql.Postgres.Service := ⟨psql, dir ++ "/service.conf", "notifications"⟩
   let database := dir ++ "/notifications.sqlite"
   let pgFile := dir ++ "/postgres.identity"
@@ -632,14 +703,14 @@ def main (args : List String) : IO Unit := do
     let localDB ← SQLite.provision sqlite database
     IO.FS.writeFile pgFile pg.identity
     IO.FS.writeFile localFile localDB.identity
-    Gateway.run mode dir psql sqlite
+    Gateway.run mode dir psql sqlite interrupt
     seed (pg.publisher outbox) (localDB.store inbox)
     seed (localDB.publisher outbox) (pg.store inbox)
   | "recover" =>
     let identity ← IO.FS.readFile pgFile
     let pg ← Postgres.resume service identity
     let localDB ← SQLite.resume sqlite database (← IO.FS.readFile localFile)
-    Gateway.run mode dir psql sqlite
+    Gateway.run mode dir psql sqlite interrupt
     let recipient : InboxStore := pg.store inbox
     recover (pg.publisher outbox) (localDB.store inbox)
     recover (localDB.publisher outbox) recipient
