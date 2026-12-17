@@ -248,6 +248,30 @@ public theorem page_of_least (key : Row → Key) (after least : Key) (retained n
     have lt := (List.pairwise_cons.mp sorted).1 row skipped
     exact False.elim (not_lt_of_ge (same ▸ minimum first found (of_decide_eq_true later)) lt)
 
+/-- Rank attempts using the selected row and a faithful minimum instead
+of assuming a complete page. Count comparisons in authority order, including
+committed updates whose replies never reached the caller. -/
+public theorem attempted_of_least (key : Row → Key) (cut : Key) (retained : List Row)
+    (newer : Nat → List Row) (cursor : Nat → Key) (win : Nat → Option Row)
+    (attempted : Nat → Row → Prop)
+    (ordered : retained.Pairwise (fun a b => key a < key b))
+    (below : ∀ row ∈ retained, key row ≤ cut)
+    (above : ∀ n, ∀ row ∈ newer n, cut < key row)
+    (visit : ∀ n row, win n = some row → attempted n row ∧
+      row ∈ retained ++ newer n ∧ cursor n < key row ∧ key row ≤ cut ∧
+      ∀ r ∈ retained, cursor n < key r → key row ≤ key r)
+    (step : ∀ n, cursor (n + 1) = advance key (cursor n) (win n).toList)
+    (eventual : ∀ n, pending key (cursor n) retained ≠ [] → ∃ i ≥ n, win i ≠ none) :
+    ∃ n, winsBefore win n = pending key (cursor 0) retained ∧
+      ∀ k row, (pending key (cursor 0) retained)[k]? = some row →
+        ∃ i < n, (winsBefore win i).length = k ∧ win i = some row ∧ attempted i row := by
+  refine attempted_at_cut key cut retained newer cursor win attempted ordered below above ?_ step eventual
+  intro n row won
+  obtain ⟨tried, member, ahead, bound, least⟩ := visit n row won
+  have kept := (List.mem_append.mp member).resolve_right fun late =>
+    not_lt_of_ge bound (above n row late)
+  exact ⟨tried, bound, by rw [page_of_least key _ _ _ _ ordered row kept ahead rfl least]; simp⟩
+
 /-- Both endpoints and the width can be valid while an earlier invocation
 is omitted. A point lookup of the later row cannot repair this gap. -/
 public theorem skipped_least :

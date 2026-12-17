@@ -265,3 +265,36 @@ def main (args : List String) : IO Unit := do
   check ((← calls.get) == #["late", "unavailable",
     "unavailable", "ready", "late"].map String.toUTF8) "trigger skipped or duplicated"
   IO.println "Scheduled visits wrapped, retried a refusal, lost a stale comparison and found a late trigger"
+  -- Give the caller the same error on either side of one comparison.
+  -- Both visitors fail. Only the second comparison changes the revision.
+  calls.set #[]
+  let interrupted := fun (commit : Bool) => do
+    let hidden : Sql.Postgres.Transaction := fun sql ro => do
+      if !ro && sql.contains "moved AS (" then
+        if commit then
+          check ((← tx sql ro) == "advanced") "comparison did not commit"
+        throw (IO.userError "unavailable cursor reply")
+      tx sql ro
+    let .error cause ← (Roster.runOnce {c with link.evaluator.writer := hidden} visit).toBaseIO
+      | throw (IO.userError "unexpected caller acknowledgement")
+    check (cause.toString == "unavailable cursor reply") s!"unexpected roster failure {cause}"
+  interrupted false
+  let some unchanged ← Roster.next c | throw (IO.userError "missing retry after interruption")
+  check (unchanged.saved.after == current.saved.after && unchanged.trigger.run.attempt.invocation == first)
+    "an unsent comparison advanced the cursor"
+  interrupted true
+  check (!(← unchanged.saved.advance (Roster.marker c (first, late)))) "lost reply allowed a stale revision"
+  let appended ← add "appended"
+  let some resumed ← Roster.next c | throw (IO.userError "missing unfinished traversal")
+  check (resumed.saved.after == some (Roster.marker c (first, late)) && resumed.through == late &&
+    resumed.trigger.run.attempt.invocation == second) "lost comparison reply changed the traversal cut"
+  let .error middle ← (Roster.runOnce {c with link.evaluator.source := skipFirst} visit).toBaseIO
+    | throw (IO.userError "omitted middle row advanced the cursor")
+  check (middle.toString.contains "skipped scheduled registration") "middle omission failed for another reason"
+  one second (some true)
+  one late (some false)
+  let some wrapped ← Roster.next c | throw (IO.userError "missing next traversal")
+  check (wrapped.through == appended && wrapped.trigger.run.attempt.invocation == first)
+    "append did not enter the next traversal"
+  check ((← calls.get) == #["unavailable", "unavailable", "ready", "late"].map String.toUTF8)
+    "wrong visits after interrupted cursor comparisons"

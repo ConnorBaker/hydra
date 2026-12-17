@@ -129,6 +129,7 @@ import HydraWeb.Jobsets.Recovery
 import HydraWeb.Jobsets.Remote
 import HydraQueuePostgres.NamedEvaluationMaterialization.Reconcile
 import HydraQueuePostgres.NamedEvaluationMaterialization.Roster
+import HydraQueuePostgres.NamedEvaluationMaterialization.Roster.Comparison
 import HydraQueuePostgres.NamedEvaluationMaterialization.ScheduledObservation
 import HydraWeb.Jobsets.SQLiteMode
 import HydraWebLaws.Jobsets.ScheduledRead
@@ -543,6 +544,20 @@ Concurrent callers can attempt the same registration. A failed visit still repor
 
 :::proof "managed-warm-trigger-roster" (uses := "registration-attempt-rank")
 Fix the retained prefix through the cut in strictly increasing invocation order, with later registrations appended. For an authentic candidate from that prefix, the interval checks place its key after the cursor and within the cut. If the reported minimum is faithful, equality with that minimum makes the key a lower bound for all remaining keys in the interval. This gives the exact width-one page required by the {bpref "registration-attempt-rank"}[rank argument].
+:::
+
+:::theorem "managed-warm-trigger-recovery" (parent := "jobset-web-implementation") (uses := "managed-warm-trigger-roster, registration-attempt-rank") (lean := "Hydra.Controller.NamedEvaluationMaterialization.Postgres.Roster.interval_initial, Hydra.Controller.NamedEvaluationMaterialization.Postgres.Roster.interval_saved, Hydra.Controller.NamedEvaluationMaterialization.Postgres.Roster.Visited, Hydra.Controller.NamedEvaluationMaterialization.Postgres.Roster.comparison")
+A new roster starts at zero. A saved unfinished traversal keeps both decoded bounds without consulting the latest registration. A completed traversal starts again at zero with a cut at least as high as the previous one. These statements concern successful interval reads.
+
+For a selected turn, require the first point check, the policy check after the callback and the second point check. The comparison uses the observed revision and marker and proposes the selected invocation with the same cut. The callback on the selected token can return or raise an error. An `advanced` reply produces a winning `runOnce` result with that outcome. An error from the comparison transaction propagates to the caller even when the database committed.
+
+`ScheduledRoster.lean` gives the same error before sending the comparison and after hiding its successful reply. Both visits to invocation 7 fail. Only the committed comparison moves the cursor. A later registration leaves the recovered cut unchanged. Omitting invocation 42 from the middle of that traversal fails before the callback. The next passes visit 42 and the old final row before a new traversal includes the append.
+:::
+
+:::proof "managed-warm-trigger-recovery" (uses := "registration-attempt-rank")
+Order the protected cursor's comparisons by effect, pairing each committed revision with its actual turn, request and transaction, including commits with lost replies. A caller error alone cannot supply this pairing. Require enough revisions, stable policy and histories, and faithful decoding of the saved position. Use the invocation as a natural number and the full token and registration as the row. For each winner, identify the observed interval with the current position and fixed cut. Require the returned row to belong to the authentic history and the reported minimum to bound every eligible retained invocation from below.
+
+The comparison supplies the attempted visit, row membership in the reply, strict lower bound and inclusive upper bound. Apply the {bpref "registration-attempt-rank"}[rank result] with later appends above the cut. Keep the position unchanged on losses and idle slots. If each nonempty suffix eventually gets another winner, the winning attempts cover the initial suffix in order. Starting at zero covers all positive keys through the cut. Further visits may repeat work and no bound follows on time, transfer or release.
 :::
 
 :::theorem "managed-warm-direct-wait" (parent := "jobset-web-implementation") (uses := "managed-warm-scheduled-evaluator") (lean := "Hydra.Controller.NamedEvaluationConsumer.direct_waits")
