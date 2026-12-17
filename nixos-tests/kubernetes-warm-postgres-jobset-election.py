@@ -1,4 +1,6 @@
 # Loaded before the shared jobset driver. Only the scaler Pods compete.
+import base64
+
 scaler_deployment = "hydra-managed-warm-scaler"
 scale_owner = "hydra.io/scaler-owner"
 scale_revision = "hydra.io/scale-revision"
@@ -68,6 +70,24 @@ def zero_probe(meta):
                          "labels": {scale_revision: "stale-probe"}}, "spec": {"replicas": 0}}
 
 
+def park_pulse(owner, epoch):
+    # The armed client publishes its exact stdin and argument vector together,
+    # then sleeps outside PostgreSQL until the Pod is removed.
+    pod_exec(owner, tools["pulse"], "arm")
+    capture = shlex.join([*kube, "exec", owner, "--", tools["pulse"], "export"])
+    encoded = kube1.wait_until_succeeds(capture, timeout=timeout).strip()
+    *args, statement = base64.b64decode(encoded, validate=True).decode().split("\0")
+    assert args == ["/run/hydra/pg_service.conf", "5", "--dbname", "service=managed",
+                    "--no-psqlrc", "--no-password", "--quiet", "--no-align", "--tuples-only",
+                    "--set", "ON_ERROR_STOP=1", "--file", "-"], args
+    parked_epoch, pulse = scaler_progress()
+    assert parked_epoch == epoch and f"WHERE f.epoch = {epoch} AND" in statement
+    assert "UPDATE hydra_resource_reserved.warm_fleet SET pulse = pulse + 1" in statement
+    assert statement.endswith(f"WHERE pulse = {pulse} RETURNING pulse;\nCOMMIT;\n")
+    assert pod_identity(scaler_pods()[owner]) == pair[owner]
+    return pulse, write("parked-pulse", encoded)
+
+
 def during_build():
     global survivor, returning, pending_uid, progress_after_cut
     retry(lambda _: any(running_turn in kubectl("logs", name) for name in pair), timeout=timeout)
@@ -90,10 +110,12 @@ def during_build():
     old = json.dumps(zero_probe(prior))
     assert json.loads(kubectl(*request, old))["spec"]["replicas"] == 0
     assert get(target) == original
+    parked, delivery = park_pulse(owner, initial_epoch)
+    assert parked >= pulse and get(target) == original and managed_grant() == active
     kubectl("delete", "pod", owner, "--wait=true", "--timeout=60s")
     retry(lambda _: running_turn in kubectl("logs", survivor), timeout=timeout)
     new_epoch, observed = scaler_progress()
-    assert new_epoch == 2 and observed > pulse
+    assert new_epoch == 2 and observed > parked
     retry(lambda _: scaler_progress()[1] > observed, timeout=timeout)
     assert scaler_progress()[0] == new_epoch
     retry(lambda _: len(scaler_pods()) == 2, timeout=timeout)
@@ -107,6 +129,11 @@ def during_build():
     assert updated["spec"] == original["spec"] and meta["generation"] == prior["generation"]
     assert meta["uid"] == deployment and meta["labels"] == prior["labels"] | {scale_owner: "2"}
     assert meta["resourceVersion"] != prior["resourceVersion"]
+    # Reissue the unedited old request through the same immutable Secret.
+    command = shlex.join([*kube, "exec", "-i", survivor, "--", tools["pulse"], "replay"])
+    code, error = kube1.execute(command + " < " + quote(delivery) + " 2>&1", timeout=timeout)
+    assert code == 3 and "ERROR:  missing, changed or superseded warm fleet" in error, (code, error)
+    assert scaler_progress()[0] == new_epoch and pod_identity(scaler_pods()[survivor]) == pair[survivor]
     refusal = kube1.fail(shlex.join([*kube, *request, old]) + " 2>&1")
     assert "Error from server (Conflict)" in refusal and worker in refusal, refusal
     assert json.loads(kubectl(*request, json.dumps(zero_probe(meta))))["spec"]["replicas"] == 0

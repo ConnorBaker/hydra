@@ -29,7 +29,11 @@ let
   };
   fresh = elected || promotion;
   promotionSetup = import ./kubernetes-warm-postgres-jobset-promotion.nix { inherit pkgs; };
-  scalerImage = import ./kubernetes/managed-warm-scaler-image.nix { inherit pkgs leanRuntime; };
+  pulse = import ./kubernetes/managed-warm-scaler-pulse.nix { inherit pkgs; };
+  scalerImage = import ./kubernetes/managed-warm-scaler-image.nix {
+    inherit pkgs leanRuntime;
+    psql = pulse;
+  };
   scalerRef = "${scalerImage.imageName}:${scalerImage.imageTag}";
   pod = import ./kubernetes/managed-warm-stock-pod.nix {
     inherit
@@ -189,7 +193,10 @@ in
           iets = lib.getExe iets;
           setupTemplate = builtins.fromJSON (builtins.readFile ../examples/managed-warm-helm/setup.json);
         }
-        // lib.optionalAttrs elected { inherit scalerRef; }
+        // lib.optionalAttrs elected {
+          inherit scalerRef;
+          pulse = lib.getExe pulse;
+        }
         // lib.optionalAttrs promotion (promotionSetup.tools nodes);
     in
     cluster.setup
