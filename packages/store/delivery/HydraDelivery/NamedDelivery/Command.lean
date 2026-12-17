@@ -104,10 +104,17 @@ public def Listener.transfer (config : Listener) (nix : System.FilePath) (client
   | none, some true => return fun _ _ _ => pure ()
   | _, _ => throw (IO.userError "expected exactly one receiving cache or pre-staged input")
 
+/-- The cache process can finish without confirming the push. -/
+public inductive PublicationExit where
+  /-- The guarded direct copy returned successfully. -/
+  | direct
+  /-- The guarded cache publisher returned this process status. -/
+  | cache (code : UInt32)
+
 /-- Resolve the exact source before publication. The worker chooses its
 local store independently of the sender configuration and delivery order. -/
-public def publishFrom (config : Sender) (nix : System.FilePath) (client : Nix.Client)
-    (order : Order) : IO Unit := do
+public def publishAttempt (config : Sender) (nix : System.FilePath) (client : Nix.Client)
+    (order : Order) : IO PublicationExit := do
   let claim ← localClaim order
   let directory := System.FilePath.mk config.directory
   unless directory.isAbsolute && !config.directory.contains '\x00' &&
@@ -123,18 +130,26 @@ public def publishFrom (config : Sender) (nix : System.FilePath) (client : Nix.C
   if let some socket := config.directSocket? then
     unless config.publisher?.isNone && validSocket socket do
       throw (IO.userError "invalid named delivery socket")
-    return ← registry.withRetained claim.source.key current do
+    registry.withRetained claim.source.key current do
       client.copyTo nix ⟨client.executable, "unix://" ++ socket⟩ claim.root.path
+    return .direct
   let some publisher := config.publisher? | throw (IO.userError "missing named delivery publisher")
   unless (System.FilePath.mk publisher).isAbsolute && !publisher.contains '\x00' do
     throw (IO.userError "invalid named delivery publisher")
   -- The worker wrapper clears PATH. niks3 runs the local nix by name.
   let some bin := nix.parent | throw (IO.userError "missing Nix executable directory")
-  registry.withUse claim.source.key current do
-    let pushed ← IO.Process.output {
-      cmd := publisher, args := #["push", claim.root.path]
-      env := #[("NIX_REMOTE", some client.store), ("PATH", some bin.toString)] }
-    unless pushed.exitCode == 0 do throw (IO.userError "named delivery cache publication failed")
+  let pushed ← registry.withUse claim.source.key current <| IO.Process.output {
+    cmd := publisher, args := #["push", claim.root.path]
+    env := #[("NIX_REMOTE", some client.store), ("PATH", some bin.toString)] }
+  return .cache pushed.exitCode
+
+/-- Accept a completed direct copy or a zero exit from the cache publisher. -/
+public def publishFrom (config : Sender) (nix : System.FilePath) (client : Nix.Client)
+    (order : Order) : IO Unit := do
+  match ← publishAttempt config nix client order with
+  | .direct => pure ()
+  | .cache code =>
+    unless code == 0 do throw (IO.userError "named delivery cache publication failed")
 
 /-- The production worker uses its local source store on both routes. -/
 public def publish (config : Sender) (nix nixStore : System.FilePath) (order : Order) : IO Unit :=

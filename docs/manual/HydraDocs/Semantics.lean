@@ -773,7 +773,7 @@ A prior disjointness check suffices if live reasons only shrink before the effec
 For {bpref "sqlite-retention-reopen"}[SQLite recovery], the reopened commands share the executor checked against the saved identity. The {bpref "sqlite-retention-release-plan"}[release plan] reopens every listed history in order before retirement. Preserve the plan and physical release capability across retries. Establish that the roster covers every authority and that each identity still names one writable history through release. A writable copy can preserve the identity.
 :::
 
-:::proof "retention-release-authority-refinement" (uses := "managed-release-roster, managed-release-peer-guard, managed-nix-use, retention-lock-calls, retained-closure-loss, named-output-handover-calls, native-retained-publication, named-delivery-source-handoff, retention-release-replay, managed-warm-input-retention")
+:::proof "retention-release-authority-refinement" (uses := "managed-release-roster, managed-release-peer-guard, managed-nix-use, retention-lock-calls, retained-closure-loss, named-output-handover-calls, native-retained-publication, named-delivery-push, named-delivery-source-handoff, retention-release-replay, managed-warm-input-retention")
 The {bpref "named-output-handover-calls"}[worker handover] concerns a provisional root. The {bpref "native-retained-publication"}[native gateway] has no operation to release the retained publication. Reclamation requires separate authority.
 
 For {bpref "managed-warm-input-retention"}[advertised worker inputs], match the protected attachment to the exact execution occurrence. A busy registry can leave the input root in place after the worker confirms quiescence. To retry cleanup, preserve the original binding and prove that no further use can start. Returning capacity alone cannot justify removing the root.
@@ -785,6 +785,8 @@ The {bpref "managed-release-roster"}[coordinated call] checks retirement in each
 The {bpref "managed-release-peer-guard"}[surviving pin] supplies a fresh registration report for one guarded output after another namespace releases its pin. Establish that this registration protects the closure through collection.
 
 To apply the {bpref "retained-closure-loss"}[closure criterion], identify every active binding at collection time and supply one coherent observation for them all.
+
+The {bpref "named-delivery-push"}[cache publisher] uses the worker’s key lock through synchronous process completion, including a nonzero exit. A competing release can succeed after the lock drops even when the sender has no confirmation. Establish who protects the source through retries and who may end that protection.
 
 The {bpref "named-delivery-source-handoff"}[handoff after sender restart] rechecks the saved receiving reference and guards its registered root while releasing the issued worker handle. The worker binding must match the provisioned store selector. The caller still needs permission to end that hold and evidence that the selector continues to name the same physical store.
 

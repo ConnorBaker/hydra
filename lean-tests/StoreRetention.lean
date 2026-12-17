@@ -620,7 +620,7 @@ private def handoffs (nix nixStore : System.FilePath) (directory : System.FilePa
     source.withUse held.handle.key held busy
     busy
   let entered ← IO.mkRef false
-  rejects (source.withUse held.handle.key held do
+  rejects (source.withUse (α := Unit) held.handle.key held do
     entered.set true
     throw (IO.userError "failed publisher")) "publisher failure was swallowed"
   require (← entered.get) "failed to enter publisher"

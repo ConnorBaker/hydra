@@ -10,6 +10,7 @@ public import HydraStoreLaws.NamedReceipt.Guard
 public import HydraDeliveryProtocolLaws.Protocol.NamedDelivery
 import all HydraDelivery.NamedDelivery.Acknowledgement
 import all HydraDelivery.NamedDelivery.Command
+import all HydraDelivery.NamedDelivery.Core
 import all HydraDelivery.NamedDelivery.Direct
 import all HydraDelivery.NamedDelivery.Direct.Command
 import all HydraDelivery.NamedDelivery.Files
@@ -640,7 +641,8 @@ local notation "Token" => ST.Internal.Void IO.RealWorld
 /-- The local source check and process result for one selected order.
 A direct copy runs under the registry lock. A cache publisher holds
 only the exact source key after a lock-protected handoff. -/
-public def Pushed (config : Sender) (nix nixStore : System.FilePath) (order : Order)
+public def Attempted (config : Sender) (nix : System.FilePath) (client : Nix.Client)
+    (order : Order) (exit : PublicationExit)
     (s t : Token) : Prop :=
   ∃ claim name work registry authority current u v,
     order.check = .ok claim ∧
@@ -650,30 +652,32 @@ public def Pushed (config : Sender) (nix nixStore : System.FilePath) (order : Or
     order.receiver = config.receiver ∧
     (System.FilePath.mk config.directory).isAbsolute = true ∧
     config.directory.contains '\x00' = false ∧
-    Retention.openLocal nix ⟨nixStore, "local"⟩ ⟨config.directory⟩ "local" "/nix/store" s =
+    Retention.openLocal nix client ⟨config.directory⟩ "local" "/nix/store" s =
       .ok (registry, authority) u ∧
     registry.observeReference order.source.toUTF8 "publish" u = .ok (.retained current) v ∧
     current.handle.reference = order.source.toUTF8 ∧
     current.observation.roots = #[claim.root] ∧
     (∀ path : String, current.observation.table[path]? = claim.table[path]?) ∧
-    ((∃ socket, config.directSocket? = some socket ∧ config.publisher? = none ∧
+    (∃ y, PublicationRefinement.Joint.VerifiedRead registry "publish" current y) ∧
+    ((∃ socket, exit = .direct ∧ config.directSocket? = some socket ∧ config.publisher? = none ∧
       validSocket socket = true ∧ current.handle.key = claim.source.key ∧
       Retention.Guarded registry claim.source.key current
-        (Nix.Client.copyTo ⟨nixStore, "local"⟩ nix ⟨nixStore, "unix://" ++ socket⟩ claim.root.path) v t) ∨
+        (Nix.Client.copyTo client nix ⟨client.executable, "unix://" ++ socket⟩ claim.root.path) v t) ∨
     (∃ publisher bin, config.directSocket? = none ∧ config.publisher? = some publisher ∧
     (System.FilePath.mk publisher).isAbsolute = true ∧ publisher.contains '\x00' = false ∧
     nix.parent = some bin ∧ current.handle.key = claim.source.key ∧
     Retention.UsedBy registry claim.source.key current (fun a b => ∃ pushed,
     (IO.Process.output {
       cmd := publisher, args := #["push", claim.root.path]
-      env := #[("NIX_REMOTE", some "local"), ("PATH", some bin.toString)] } : IO IO.Process.Output)
-        a = .ok pushed b ∧ pushed.exitCode = 0) v t))
+      env := #[("NIX_REMOTE", some client.store), ("PATH", some bin.toString)] } : IO IO.Process.Output)
+        a = .ok pushed b ∧ exit = .cache pushed.exitCode) v t))
 
 variable {config : Sender} {nix nixStore : System.FilePath} {order : Order} {s t : Token}
 
-public theorem publish_checked (ok : publish config nix nixStore order s = .ok () t) :
-    Pushed config nix nixStore order s t := by
-  unfold publish publishFrom at ok
+public theorem publishAttempt_checked {client : Nix.Client} {exit : PublicationExit}
+    (ok : publishAttempt config nix client order s = .ok exit t) :
+    Attempted config nix client order exit s t := by
+  unfold publishAttempt at ok
   obtain ⟨claim, start, localOk, rest⟩ := EST.bind_ok.mp ok
   unfold localClaim at localOk
   obtain ⟨selected, _, decoded, localOk⟩ := EST.bind_ok.mp localOk
@@ -706,9 +710,11 @@ public theorem publish_checked (ok : publish config nix nixStore order s = .ok (
     case isFalse => cases rest
     rename_i matched
     simp only [Bool.and_eq_true, beq_iff_eq, Bool.not_eq_true'] at valid matched
+    obtain ⟨_, _, y, capture⟩ := NamedReceipt.Handoff.active_capture observed
     refine ⟨_, _, _, _, _, _, u, v, checked, interpreted, localStore.1,
       localStore.2, valid.1.2, valid.2, valid.1.1.1, valid.1.1.2, opened, observed,
-      matched.1.1, matched.1.2, fun _ => PublicationEvidence.sameMetadata_lookup matched.2, ?_⟩
+      matched.1.1, matched.1.2, fun _ => PublicationEvidence.sameMetadata_lookup matched.2,
+      ⟨y, PublicationRefinement.Joint.retained_read capture⟩, ?_⟩
     cases socket : config.directSocket? with
     | some path =>
       rw [socket] at rest
@@ -717,7 +723,9 @@ public theorem publish_checked (ok : publish config nix nixStore order s = .ok (
       case isFalse => cases rest
       rename_i direct
       simp only [Bool.and_eq_true, Option.isNone_iff_eq_none] at direct
-      exact .inl ⟨path, rfl, direct.1, direct.2, Retention.Registry.withRetained_guarded rest⟩
+      obtain ⟨_, _, guarded, done⟩ := EST.bind_ok.mp rest
+      cases done
+      exact .inl ⟨path, rfl, rfl, direct.1, direct.2, Retention.Registry.withRetained_guarded guarded⟩
     | none =>
       rw [socket] at rest
       cases tool : config.publisher? with
@@ -732,16 +740,78 @@ public theorem publish_checked (ok : publish config nix nixStore order s = .ok (
         | none => rw [parent] at rest; cases rest
         | some bin =>
           rw [parent] at rest
-          obtain ⟨key, used⟩ := Retention.Registry.withUse_checked rest
+          obtain ⟨pushed, _, guarded, done⟩ := EST.bind_ok.mp rest
+          cases done
+          obtain ⟨key, used⟩ := Retention.Registry.withUse_checked guarded
           simp only [Bool.and_eq_true, Bool.not_eq_true'] at executable
           refine .inr ⟨publisher, bin, rfl, rfl, executable.1, executable.2, rfl, key, used.map ?_⟩
-          intro a b act
-          obtain ⟨pushed, _, ran, rest⟩ := EST.bind_ok.mp act
-          split at rest
-          case isFalse => cases rest
-          rename_i exited
-          cases rest
-          exact ⟨pushed, ran, beq_iff_eq.mp exited⟩
+          exact fun _ _ act => ⟨pushed, act, rfl⟩
+
+/-- A nonzero child status still records the protected use. It fails
+the sender stage even if the child happened to copy every path. -/
+public theorem cache_failure {client : Nix.Client} {code : UInt32}
+    (ran : publishAttempt config nix client order s = .ok (.cache code) t)
+    (failed : code ≠ 0) :
+    Attempted config nix client order (.cache code) s t ∧
+    publishFrom config nix client order s =
+      .error (IO.userError "named delivery cache publication failed") t := by
+  refine ⟨publishAttempt_checked ran, ?_⟩
+  unfold publishFrom
+  conv => lhs; whnf
+  rw [ran]
+  simp only [beq_iff_eq, failed, ↓reduceIte]
+  rfl
+
+/-- Successful publication in the production worker's local store. -/
+public def Pushed (config : Sender) (nix nixStore : System.FilePath) (order : Order)
+    (s t : Token) : Prop :=
+  ∃ exit, Attempted config nix ⟨nixStore, "local"⟩ order exit s t ∧
+    (exit = .direct ∨ exit = .cache 0)
+
+public theorem publish_checked (ok : publish config nix nixStore order s = .ok () t) :
+    Pushed config nix nixStore order s t := by
+  unfold publish publishFrom at ok
+  obtain ⟨exit, _, ran, done⟩ := EST.bind_ok.mp ok
+  cases exit with
+  | direct =>
+    cases done
+    exact ⟨_, publishAttempt_checked ran, .inl rfl⟩
+  | cache code =>
+    dsimp only at done
+    split at done
+    case isFalse => cases done
+    rename_i zero
+    cases done
+    exact ⟨_, publishAttempt_checked ran, .inr (congrArg _ (beq_iff_eq.mp zero))⟩
+
+/-- A cold probe followed by a nonzero cache exit ends the delivery at
+the publisher's return state, before the installation branch. -/
+public theorem delivery_cache_failure {call : Call} {session : Session}
+    {getNix getStore : IO System.FilePath} {u a b : Token} {code : UInt32}
+    (ready : prepare order none = .ok session)
+    (need : session.send call .probe s = .ok .need u)
+    (first : getNix u = .ok nix a) (second : getStore a = .ok nixStore b)
+    (ran : publishAttempt config nix ⟨nixStore, "local"⟩ order b = .ok (.cache code) t)
+    (failed : code ≠ 0) :
+    deliver order none call (fun selected => do
+        let nix ← getNix
+        let nixStore ← getStore
+        publish config nix nixStore selected) s =
+      .error (IO.userError "named delivery cache publication failed") t := by
+  have shape : session.order = order ∧ session.expected = none := by
+    unfold prepare at ready
+    split at ready <;> cases ready
+    exact ⟨rfl, rfl⟩
+  unfold deliver
+  rw [ready]
+  refine EST.bind_error.mpr (.inr ⟨session, s, rfl, EST.bind_error.mpr (.inl ?_)⟩)
+  unfold Session.run
+  rw [shape.1, shape.2]
+  simp only [perform, Option.isSome_none, Bool.false_eq_true, ↓reduceIte]
+  refine EST.bind_error.mpr (.inr ⟨_, u, need, ?_⟩)
+  refine EST.bind_error.mpr (.inl ?_)
+  exact EST.bind_error.mpr (.inr ⟨_, a, first,
+    EST.bind_error.mpr (.inr ⟨_, b, second, (cache_failure ran failed).2⟩)⟩)
 
 open Protocol.NamedDelivery in
 /-- With no saved reference, the worker resolves the tool paths and

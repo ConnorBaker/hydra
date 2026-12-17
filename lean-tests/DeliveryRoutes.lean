@@ -133,7 +133,11 @@ def main (args : List String) : IO Unit := do
   let report ← IO.ofExcept (Lean.Json.parse (← (← IO.getStdin).readToEnd))
   let token ← IO.ofExcept (report.getObjValAs? String "reference")
   let claim ← IO.ofExcept (NamedReceipt.decode report token)
-  let (origin, _) ← Retention.openLocal nix ⟨store, worker⟩ claim.source.directory "local" "/nix/store"
+  let (origin, release) ← Retention.openLocal nix ⟨store, worker⟩ claim.source.directory "local" "/nix/store"
+  if mode == "busy" then
+    let .error (.userError "retention key is in use") ← (release.release claim.source).toBaseIO |
+      throw (IO.userError "publisher did not exclude worker release")
+    return
   if mode == "released" then
     let .released ← origin.observeReference claim.source.reference "observe" |
       throw (IO.userError "expected released worker observation")
@@ -180,6 +184,21 @@ def main (args : List String) : IO Unit := do
   let config := System.FilePath.mk (directory ++ ".config")
   let send := fun (input ack : System.FilePath) (route : Call) (stage : Publish) =>
     Command.runSender config input ack false (fun _ => route) (fun _ => stage)
+  if mode == "push-cut" then
+    let calls ← IO.mkRef #[]
+    let probe : Call := fun q => do
+      calls.modify (·.push q.action)
+      return ⟨q, .need⟩
+    let result ← (Command.runSender config file state false (fun _ => probe)
+      (fun sender => Command.publishFrom sender nix ⟨store, worker⟩)).toBaseIO
+    let .error (.userError "named delivery cache publication failed") := result |
+      throw (IO.userError "expected a failed cache push")
+    unless (← calls.get) == #[.probe] && (← Publication.loadAck state).isNone do
+      throw (IO.userError "failed push authorized installation or confirmation")
+    let .retained _ ← origin.observe claim.source "retry" |
+      throw (IO.userError "worker source retired during push")
+    unless ← release.release claim.source do throw (IO.userError "missing source after failed push")
+    return
   if mode == "preflight" then
     let [input, ack] := prior | throw (IO.userError "expected order and state")
     discard <| send input ack (fun _ => throw (IO.userError "unexpected preflight call"))

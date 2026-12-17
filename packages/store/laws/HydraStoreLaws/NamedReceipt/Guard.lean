@@ -118,10 +118,10 @@ public def UsedBy (registry : Registry) (key : String) (retained : Retained)
 
 /-- Invert successful use through the two ordered locks. Physical exclusion
 requires cooperating releasers and stable files for both locks. -/
-public theorem Registry.withUse_checked
-    (ok : registry.withUse key retained handoff s = .ok () t) :
+public theorem Registry.withUse_checked {α : Type} {action : IO α} {result : α}
+    (ok : registry.withUse key retained action s = .ok result t) :
     retained.handle.key = key ∧
-    UsedBy registry key retained (fun a b => handoff a = .ok () b) s t := by
+    UsedBy registry key retained (fun a b => action a = .ok result b) s t := by
   unfold withUse IO.FS.withFile at ok
   obtain ⟨_, u, valid, ok⟩ := EST.bind_ok.mp ok
   obtain ⟨lock, v, opened, ok⟩ := EST.bind_ok.mp ok

@@ -62,6 +62,51 @@ def check_missing(selector, address):
 
 
 check_queries(source)
+
+
+def failed_push():
+    # An independent worker leaves later signed cache and direct trials cold.
+    isolated = f"local?root={root}/isolated"
+    directory = root / "push-cut"
+    retained = root / "push-pins"
+    publisher = root / "publisher"
+    cache = (root / "pushed").as_uri()
+    assert run(nix, "--store", isolated, "eval", "--eval-store", isolated, "--raw", "--expr", expr) == path
+    evidence = run(lean, "-DwarningAsError=true", "--run", worker, nix, store, isolated,
+                   retained, "worker", path, "1")
+    sender = [str(x) for x in (lean, "-DwarningAsError=true", "--run", receiver, nix, store,
+                              target, directory, cache, isolated)]
+    # The child races the actual release API in another process. GC precedes
+    # the copy, so the Nix copy cannot itself be protecting its source yet.
+    publisher.write_text(f"""#!{sys.executable}
+import os, subprocess, sys
+assert sys.argv[1:] == ["push", {path!r}]
+assert os.environ["NIX_REMOTE"] == {isolated!r}
+assert os.environ["PATH"] == {str(nix.parent)!r}
+subprocess.run({sender!r} + ["busy"], input={evidence!r}, text=True, check=True)
+subprocess.run([{str(store)!r}, "--gc"], check=True)
+subprocess.run(["nix", "copy", "--to", {cache!r}, sys.argv[2]], check=True)
+sys.exit(42)
+""")
+    publisher.chmod(0o700)
+    directory.with_suffix(".config").write_text(json.dumps({
+        "host": "localhost", "port": 7101, "maxBytes": 65536, "receiver": "receiver",
+        "deadlineMs": 1000, "directory": str(retained), "publisher": str(publisher),
+    }))
+    run(*sender, "push-cut", data=evidence)
+    run(store, "--store", isolated, "--gc")
+    missing = run(store, "--store", isolated, "--check-validity", "--print-invalid", path, dep)
+    assert set(missing.split()) == set(closure)
+    # A mere nonzero exit could hide an earlier failed assertion. Import
+    # the entire cache into a fresh store after losing the source.
+    recovered = f"local?root={root}/recovered"
+    run(nix, "copy", "--from", cache, "--to", recovered, "--no-check-sigs", path)
+    check_queries(recovered)
+
+
+if comparison == "local":
+    failed_push()
+
 # An unselected ancestor distinguishes transitive discovery from adding
 # the root to just the first set of outgoing edges.
 outer = run(nix, "--store", source, "eval", "--eval-store", source, "--raw", "--expr",

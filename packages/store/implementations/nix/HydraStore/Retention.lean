@@ -313,8 +313,8 @@ protection for just that key before unlocking. Release the shared lock
 on both success and failure. The action must finish using the source
 before it returns. Detached work and crash recovery need independent
 protection. Every releasing process must honor the same use locks. -/
-public def Registry.withUse (registry : Registry) (key : String) (retained : Retained)
-    (act : IO Unit) : IO Unit := do
+public def Registry.withUse {α : Type} (registry : Registry) (key : String) (retained : Retained)
+    (act : IO α) : IO α := do
   requireKey key
   IO.FS.withFile (registry.usePath key) .append fun lock => do
     try
