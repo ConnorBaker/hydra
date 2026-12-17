@@ -2012,9 +2012,10 @@ private def managedHttp (tools : ManagedTools) (directory : System.FilePath)
       tools.nix.toString, tools.nixStore.toString, toString receiverPort]}
     let shared := Json.mkObj [("postgres", tools.service "managed_ro"),
       ("identity", toJson provision.stdout.trimAscii.toString), ("directory", toJson (directory / "receiver-pins"))]
-    let journalReader := fun (p : UInt16) spec (action : IO Unit) => do
+    let journalReader := fun (p : UInt16) spec (budget : Nat) (action : IO Unit) => do
       let file := directory / s!"journal-reader-{p}.json"
-      let remote := replacement.setObjVal! "namedPublication" (receiverConfig.setObjVal! "journal" spec)
+      let receiver := receiverConfig.setObjVal! "deadlineMs" (toJson budget)
+      let remote := replacement.setObjVal! "namedPublication" (receiver.setObjVal! "journal" spec)
       IO.FS.writeFile file (Json.mkObj [("jobsets", .arr #[job]), ("remote", remote)]).compress
       withProcess {gateway with args := #[file.toString, toString p]} do
         eventually (do return (← requestAt p "" none "managed-web").exitCode == 0)
@@ -2133,15 +2134,52 @@ private def managedHttp (tools : ManagedTools) (directory : System.FilePath)
         "gateway did not observe the journal's exact first reference"
       let afterHTTP ← calls
       let wrongPort ← freePort
-      journalReader wrongPort (shared.setObjVal! "identity" "wrong-history") do
+      journalReader wrongPort (shared.setObjVal! "identity" "wrong-history") 10000 do
         check ((← successfulAt wrongPort runPath epoch true false) && (← calls) == afterHTTP)
           "a different publication history reached the receiver"
+      -- Withhold the server handshake. statement_timeout cannot run until
+      -- after startup, and libpq alone could wait longer than the HTTP client.
+      let stalled ← TCP.Socket.Server.mk
+      try
+        stalled.bind (.v4 ⟨IPv4Addr.ofParts 127 0 0 1, 0⟩)
+        stalled.listen 1
+        let port := (← stalled.getSockName).port
+        let accepted ← stalled.accept.asTask
+        let serviceFile := directory / "stalled-journal.conf"
+        IO.FS.writeFile serviceFile s!"[stalled]\nhost=127.0.0.1\nport={port}\nuser=reader\ndbname=journal\nsslmode=disable\ngssencmode=disable\nconnect_timeout=30\n"
+        let route := toJson (⟨"stalled", serviceFile⟩ : Hydra.Sql.Postgres.ServiceTarget)
+        let slowPort ← freePort
+        journalReader slowPort (shared.setObjVal! "postgres" route) 3000 do
+          let started ← IO.monoMsNow
+          let historical ← successfulAt slowPort runPath epoch true false
+          let elapsed := (← IO.monoMsNow) - started
+          check (historical && elapsed < 12000 && (← IO.hasFinished accepted))
+            s!"stalled journal lost the historical run or exceeded the HTTP budget ({elapsed} ms)"
+          let client ← IO.ofExcept (← IO.wait accepted)
+          try
+            let drained ← IO.asTask (prio := .dedicated) do
+              let mut sent := false
+              repeat
+                let some bytes ← (client.recv? 4096).block | break
+                if bytes.isEmpty then break
+                sent := true
+              return sent
+            while !(← IO.hasFinished drained) && (← IO.monoMsNow) - started < 15000 do
+              IO.sleep 20
+            let closed := (← IO.monoMsNow) - started
+            check ((← IO.hasFinished drained) && closed < 15000)
+              "publication client survived the timeout"
+            IO.println s!"Stalled journal GET returned after {elapsed} ms and closed by {closed} ms"
+            check ((← IO.ofExcept (← IO.wait drained)) && (← calls) == afterHTTP)
+              "stalled lookup skipped startup or reached the receiver"
+          finally client.close
+      finally stalled.close
       -- Restore the file reader's history so its independent outage check
       -- cannot pass just because the local ACK was missing.
       IO.FS.writeBinFile ack legacyAck
       NamedDelivery.Command.save file saved
       check (← NamedDelivery.Publication.loadAck ack).isSome "lost legacy publication"
-    journalReader sharedPort shared do
+    journalReader sharedPort shared 10000 do
       live
       check (← sharedRead false) "gateway treated historical journal confirmation as current"
     let stale ← current
