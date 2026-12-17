@@ -15,12 +15,12 @@ answer Start or supply the comparison. Neither allocation is settled here. -/
 namespace Hydra.Controller.NamedEvaluationMaterialization.Postgres.Successor
 
 open Hydra.Evaluator Hydra.Completion DurableQueue RemoteEvaluationWork
-open ManagedWarm (Link)
+open ManagedWarm (Transfer)
 
 local notation "Token" => ST.Internal.Void IO.RealWorld
 
 /-- The original single-route roster continues to own the held page. -/
-public abbrev Row (l : Link) (i : Intent) (claimant : UInt64) :=
+public abbrev Row (l : Transfer grouped) (i : Intent) (claimant : UInt64) :=
   HeldRound.Grant (.evaluation lastEvaluation #[(i.original.val, toString claimant)]) l.evaluator.config.pin
 
 /-- Return the two observations separately. A matching prefix does not
@@ -79,15 +79,14 @@ public theorem dispatched {store : ResourceReservation.Store} {call key d} {s t 
 
 -- Never call reserve here. A held row is a hint and cannot authorize
 -- allocating an absent transfer or consuming a different journal.
-private def recover (l : Link) (i : Intent) {id : JournalAuthority.Id} (route : Protected ε id)
+private def recover (l : Transfer grouped) (i : Intent) {id : JournalAuthority.Id} (route : Protected ε id)
     (row : Row l i route.claimant) : IO (Option (Receipt × Descriptor)) := do
   if row.assignment ≠ 1 then return none
-  l.verify
-  ScheduledObservation.verifyTransfer l
+  let bound ← verified l
   let g ← Reconcile.originalGrant l i.trigger i.original route.claimant
   let (work, call) ← IO.ofExcept (candidate i g id)
   if row.call ≠ call then return none
-  let receipt := Receipt.mk g (← retainedPage l i g) call
+  let receipt := Receipt.mk g (← retainedPage l bound i g) call
   unless ← recorded l i receipt do return none
   let decoded ← IO.ofExcept (NamedCapacity.interpret call.request.descriptor)
   unless decoded = work do throw (IO.userError "changed successor descriptor")
@@ -97,7 +96,7 @@ private def recover (l : Link) (i : Intent) {id : JournalAuthority.Id} (route : 
 the grant receipt again and requires a pending, charged dispatch. A Start
 reply can be lost and the dispatch can change after that observation.
 Recheck after polling before returning the matched observations. -/
-public def visit (l : Link) (i : Intent) {id : JournalAuthority.Id} (route : Protected ε id)
+public def visit (l : Transfer grouped) (i : Intent) {id : JournalAuthority.Id} (route : Protected ε id)
     (row : Row l i route.claimant) : IO Visit := do
   let some (r, work) ← recover l i route row | return .skipped
   let c := l.evaluator.config
@@ -117,7 +116,7 @@ public def visit (l : Link) (i : Intent) {id : JournalAuthority.Id} (route : Pro
 
 /-- The same held inventory includes the predecessor. It cannot reach
 a journal or a reservation operation through this visitor. -/
-public theorem skipped_assignment {l : Link} {i : Intent} {id : JournalAuthority.Id}
+public theorem skipped_assignment {l : Transfer grouped} {i : Intent} {id : JournalAuthority.Id}
     {route : Protected ε id} {row : Row l i route.claimant} (other : row.assignment ≠ 1) (s : Token) :
     visit l i route row s = .ok .skipped s := by
   unfold visit
@@ -128,16 +127,16 @@ public theorem skipped_assignment {l : Link} {i : Intent} {id : JournalAuthority
 
 /-- Point reads behind a successor visit. They neither allocate a
 replacement nor use the historical receipt as a dispatch permission. -/
-public def Recovered (l : Link) (i : Intent) {id : JournalAuthority.Id}
+public def Recovered (l : Transfer grouped) (i : Intent) {id : JournalAuthority.Id}
     (route : Protected ε id) (r : Receipt) (work : Descriptor) (s t : Token) : Prop :=
-  ∃ a b d e,
-    l.verify s = .ok () a ∧ ScheduledObservation.verifyTransfer l a = .ok () b ∧
+  ∃ bound b d e,
+    verified l s = .ok bound b ∧
     Reconcile.originalGrant l i.trigger i.original route.claimant b = .ok r.original d ∧
     candidate i r.original id = .ok (work, r.successor) ∧
-    retainedPage l i r.original d = .ok r.retained e ∧
+    retainedPage l bound i r.original d = .ok r.retained e ∧
     recorded l i r e = .ok true t ∧ NamedCapacity.interpret r.successor.request.descriptor = .ok work
 
-private theorem recovered {l : Link} {i : Intent} {id : JournalAuthority.Id}
+private theorem recovered {l : Transfer grouped} {i : Intent} {id : JournalAuthority.Id}
     {route : Protected ε id} {row : Row l i route.claimant} {r work} {s t : Token}
     (ok : recover l i route row s = .ok (some (r, work)) t) :
     row.assignment = 1 ∧ row.call = r.successor ∧ Recovered l i route r work s t := by
@@ -145,8 +144,7 @@ private theorem recovered {l : Link} {i : Intent} {id : JournalAuthority.Id}
   split at ok
   case isTrue => cases ok
   rename_i assignment
-  obtain ⟨_, _, verified, ok⟩ := Hydra.EST.bind_ok.mp ok
-  obtain ⟨_, _, policy, ok⟩ := Hydra.EST.bind_ok.mp ok
+  obtain ⟨bound, _, policy, ok⟩ := Hydra.EST.bind_ok.mp ok
   obtain ⟨_, _, original, ok⟩ := Hydra.EST.bind_ok.mp ok
   obtain ⟨⟨_, _⟩, _, proposed, ok⟩ := Hydra.EST.bind_ok.mp ok
   obtain ⟨proposal, rfl⟩ := PostgresCursor.ofExcept_ok.mp proposed
@@ -164,13 +162,13 @@ private theorem recovered {l : Link} {i : Intent} {id : JournalAuthority.Id}
   case isFalse => cases ok
   rename_i same
   cases ok
-  exact ⟨by simpa using assignment, by simpa using exactCall, _, _, _, _, verified, policy,
+  exact ⟨by simpa using assignment, by simpa using exactCall, _, _, _, _, policy,
     original, proposal, retained, receipt, by rw [same] at parsed; exact parsed⟩
 
 /-- A match follows one recorded transfer, a successful protected Begin,
 the comparison on that journal and a final exact dispatch observation.
 Even this last read cannot authorize a later registration. -/
-public theorem matched {l : Link} {i : Intent} {id : JournalAuthority.Id}
+public theorem matched {l : Transfer grouped} {i : Intent} {id : JournalAuthority.Id}
     {route : Protected ε id} {row : Row l i route.claimant} {result} {s t : Token}
     (ok : visit l i route row s = .ok (.matched result) t) :
     let e := l.evaluator

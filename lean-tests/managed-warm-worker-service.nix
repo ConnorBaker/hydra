@@ -285,7 +285,7 @@ pkgs.runCommand "hydra-managed-warm-worker-service" { } ''
   pg=${postgres}/bin
   capacity="$TMPDIR/evaluation-capacity"
   mkdir -p "$capacity"
-  for policy in single overlap; do
+  for policy in single overlap grouped; do
     for name in source ledger managed original successor; do
       "$pg/createdb" "capacity-$policy-$name"
       printf '[%s]\nhost=%s\nport=%s\nuser=%s\ndbname=capacity-%s-%s\n' \

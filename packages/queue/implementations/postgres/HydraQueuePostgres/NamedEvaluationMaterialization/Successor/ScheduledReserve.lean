@@ -2,7 +2,6 @@ module
 
 public import HydraQueuePostgres.NamedEvaluationMaterialization.Successor.ScheduledVisit
 import all HydraQueuePostgres.NamedEvaluationMaterialization.Successor.ScheduledVisit
-import all HydraQueuePostgres.NamedEvaluationMaterialization.Reconcile
 import HydraFoundation.EST
 import all Init.System.IO
 import all Init.System.ST
@@ -14,17 +13,17 @@ separate visit, even when the original producer is unavailable. -/
 namespace Hydra.Controller.NamedEvaluationMaterialization.Postgres.Successor
 
 open Hydra.Evaluator Hydra.Completion RemoteEvaluationWork
-open ManagedWarm (Link)
+open ManagedWarm (Transfer)
 
 local notation "Token" => ST.Internal.Void IO.RealWorld
 
 /-- Compare the submitted invocation and placement before entering the
 reservation writer. Require the returned historical receipt to cite the
 same original call. -/
-public def reserveScheduled (l : Link) (scope : String) (placement : EvaluationEnrollment.Placement)
+public def reserveScheduled (l : Transfer grouped) (scope : String) (placement : EvaluationEnrollment.Placement)
     (original : JournalAuthority.Id) {id : JournalAuthority.Id} (route : Protected ε id)
     (r : Request) : IO Receipt := do
-  let trigger ← Reconcile.checkedTrigger l scope r.trigger placement
+  let trigger ← checkedTrigger l scope r.trigger placement
   let (call, _) ← Scheduled.proposalAt l trigger original route.claimant
   unless call.key.request = r.request ∧ call.key.generation = r.generation ∧
       call.operation = r.operation do throw (IO.userError "changed scheduled reservation")
@@ -36,7 +35,7 @@ public def reserveScheduled (l : Link) (scope : String) (placement : EvaluationE
 trigger, original key and operation. The replacement carries the submitted
 operation. The observations include the exact reservation call, so the
 replacement and retained-prefix theorems apply even to a historical retry. -/
-public theorem scheduled_reserved {l : Link} {scope placement original} {id : JournalAuthority.Id}
+public theorem scheduled_reserved {l : Transfer grouped} {scope placement original} {id : JournalAuthority.Id}
     {route : Protected ε id} {r result} {s t : Token}
     (ok : reserveScheduled l scope placement original route r s = .ok result t) :
     ∃ trigger prior a b,

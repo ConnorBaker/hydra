@@ -17,7 +17,7 @@ The recovered attempt is a historical identity, never a dispatch permit. -/
 namespace Hydra.Controller.NamedEvaluationMaterialization.Postgres.Successor
 
 open Hydra.Evaluator Hydra.Completion RemoteEvaluationWork
-open ManagedWarm (Link)
+open ManagedWarm (Transfer)
 
 local notation "Token" => ST.Internal.Void IO.RealWorld
 
@@ -44,7 +44,7 @@ public def Discovery.active (d : Discovery) : Bool :=
 
 -- Anchor the query even before the first grant. An assignment-one grant
 -- without a transfer, or a transfer with a missing dependency, is an error.
-private def hint (l : Link) (call : GrantCall) : IO (Option (Nat × UInt64 × String)) := do
+private def hint (l : Transfer grouped) (call : GrantCall) : IO (Option (Nat × UInt64 × String)) := do
   let response ← l.tx s!"SELECT CASE
       WHEN s.request_id IS NULL AND g.request_id IS NULL
         AND (r.winning_operation IS NULL OR r.winning_operation = {call.operation}) THEN 'ordinary'
@@ -68,9 +68,9 @@ private def hint (l : Link) (call : GrantCall) : IO (Option (Nat × UInt64 × St
 /-- Look up this registered parent only. Recompute the exact proposal and
 transfer bytes from the protected histories. A child may already exist,
 so this read can also identify an interrupted delivery after cancellation. -/
-public def discover (l : Link) (scope : String) (placement : EvaluationEnrollment.Placement)
+public def discover (l : Transfer grouped) (scope : String) (placement : EvaluationEnrollment.Placement)
     (original target : JournalAuthority.Id) (token : ByteArray) : IO (Option Discovery) := do
-  let trigger ← Reconcile.checkedTrigger l scope token placement
+  let trigger ← checkedTrigger l scope token placement
   let (call, _) ← Scheduled.proposalAt l trigger original placement.claimant
   let some (frontier, operation, descriptor) ← hint l call | return none
   let work ← IO.ofExcept (NamedCapacity.interpret descriptor)
@@ -90,7 +90,7 @@ public def discover (l : Link) (scope : String) (placement : EvaluationEnrollmen
 /-- Point discovery certifies the original registered parent, immutable
 transfer and comparison. The retained page carries its own producer and
 the observed replacement is the one from the stored grant descriptor. -/
-public def Identified (l : Link) (scope : String) (placement : EvaluationEnrollment.Placement)
+public def Identified (l : Transfer grouped) (scope : String) (placement : EvaluationEnrollment.Placement)
     (original target : JournalAuthority.Id) (token : ByteArray) (d : Discovery) (s t : Token) : Prop :=
   let i := d.intent
   let r := d.receipt
@@ -110,7 +110,7 @@ public def Identified (l : Link) (scope : String) (placement : EvaluationEnrollm
 
 /-- Every successful discovery of a transfer witnesses the ordered reads.
 A hint alone cannot supply a new intent. -/
-public theorem identified {l scope placement original target token d s t}
+public theorem identified {l : Transfer grouped} {scope placement original target token d s t}
     (ok : discover l scope placement original target token s = .ok (some d) t) :
     Identified l scope placement original target token d s t := by
   unfold discover at ok
@@ -152,7 +152,7 @@ public theorem identified {l scope placement original target token d s t}
 /-- The reconstructed visit request names the original registered key.
 Rebinding that request to the same registration recovers the precise
 intent, including the producer token allocated before the interruption. -/
-public theorem requested {l scope placement original target token d s t}
+public theorem requested {l : Transfer grouped} {scope placement original target token d s t}
     (ok : discover l scope placement original target token s = .ok (some d) t) :
     d.request.trigger = token ∧
     d.request.request = d.intent.trigger.run.attempt.invocation ∧
@@ -169,7 +169,7 @@ public theorem requested {l scope placement original target token d s t}
 
 /-- An active discovery observed the exact pending, held assignment one.
 This observation cannot exclude later cancellation or replacement. -/
-public theorem active_winner {l scope placement original target token d s t}
+public theorem active_winner {l : Transfer grouped} {scope placement original target token d s t}
     (ok : discover l scope placement original target token s = .ok (some d) t)
     (active : d.active) :
     d.decision.entry = .pending (some 1) ∧
@@ -185,5 +185,32 @@ public theorem active_winner {l scope placement original target token d s t}
   rcases comparison with ⟨same, _, charge⟩ | ⟨_, later, _⟩
   · exact ⟨active.1, winner, seen, same, one.symm, Option.some.inj (charge.symm.trans active.2)⟩
   · exact False.elim ((Nat.ne_of_lt later) one)
+
+/-- Resume one authorized group transfer from its original registration alone.
+Absence returns none. A historical but inactive transfer cannot authorize Start. -/
+public def resumeGroup (l : ManagedWarm.GroupLink) (scope : String)
+    (placement : EvaluationEnrollment.Placement) (original : JournalAuthority.Id)
+    {id : JournalAuthority.Id} (route : Protected ε id) (token : ByteArray) : IO (Option Visit) := do
+  let some d ← discover l scope placement original id token | return none
+  unless d.active do return some .skipped
+  return some (← visitScheduled l scope placement original route d.request)
+
+/-- Only a discovered active assignment and a fresh scheduled visit can
+confirm a replacement prefix for the exact group. -/
+public theorem resumed_group {l : ManagedWarm.GroupLink} {scope placement original}
+    {id : JournalAuthority.Id} {route : Protected ε id} {token result} {s t : Token}
+    (ok : resumeGroup l scope placement original route token s = .ok (some (.matched result)) t) :
+    ∃ d a, Identified l scope placement original id token d s a ∧ d.active ∧
+      visitScheduled l scope placement original route d.request a = .ok (.matched result) t := by
+  unfold resumeGroup at ok
+  obtain ⟨_ | d, a, found, ok⟩ := Hydra.EST.bind_ok.mp ok
+  · cases ok
+  dsimp only at ok
+  split at ok
+  case isFalse => cases ok
+  rename_i active
+  obtain ⟨_, _, seen, ok⟩ := Hydra.EST.bind_ok.mp ok
+  cases ok
+  exact ⟨d, a, identified found, active, seen⟩
 
 end Hydra.Controller.NamedEvaluationMaterialization.Postgres.Successor

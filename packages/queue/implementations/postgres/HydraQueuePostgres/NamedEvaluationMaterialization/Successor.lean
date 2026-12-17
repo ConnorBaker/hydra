@@ -1,6 +1,7 @@
 module
 
-public import HydraQueuePostgres.NamedEvaluationMaterialization.Reconcile
+public import HydraQueuePostgres.NamedEvaluationMaterialization.Group
+import all HydraQueuePostgres.NamedEvaluationMaterialization.Group
 import all HydraQueue.NamedEvaluationMaterialization.Checkpoint
 import all HydraQueuePostgres.NamedEvaluationMaterialization
 import all HydraQueuePostgres.NamedEvaluationMaterialization.ManagedWarm
@@ -18,7 +19,7 @@ A replacement must begin at its own zero. -/
 namespace Hydra.Controller.NamedEvaluationMaterialization.Postgres.Successor
 
 open Hydra.Evaluator Hydra.Completion RemoteEvaluationWork Checkpoint
-open ManagedWarm (Link)
+open ManagedWarm (Transfer)
 
 local notation "Tx" => Hydra.Sql.Postgres.Transaction
 local notation "Token" => ST.Internal.Void IO.RealWorld
@@ -49,11 +50,20 @@ public structure Receipt where
   /-- Conditional grant for the new protected journal. -/
   successor : GrantCall
 
+-- For a group the verified destination reads through the managed writer
+-- and repeats the fleet guard on every inventory transaction.
+private def verified (l : Transfer grouped) : IO (Transfer grouped) :=
+  match grouped, l with
+  | false, link => do
+    link.verify
+    ScheduledObservation.verifyTransfer link
+    return link
+  | true, link => verifiedGroup link
+
 /-- Install on the protected evaluator ledger before allowing explicit
 replacement. No historical reservation is upgraded by this migration. -/
-public def install (l : Link) : IO Unit := do
-  l.verify
-  ScheduledObservation.verifyTransfer l
+public def install (l : Transfer grouped) : IO Unit := do
+  discard <| verified l
   let reply ← l.tx "
     CREATE TABLE hydra_resource_reserved.report_successors (
       request_id numeric(20,0), generation numeric(20,0), predecessor numeric(20,0) NOT NULL,
@@ -84,11 +94,11 @@ private def candidate (i : Intent) (g : Grant) (target : JournalAuthority.Id) :
   return (next, ⟨g.call.key, i.operation, ⟨g.call.request.claimant, some 0, descriptor⟩⟩)
 
 /-- Exact provisioned checkpoint scope of this managed pair. -/
-public def checkpoint (l : Link) : Scope := l.policy
+public def checkpoint (l : Transfer grouped) : Scope := l.policy
 
 -- A repair can follow a committed child registration. Only new reservations
 -- and visits require the additional empty parent inventory below.
-private def frozenPage (l : Link) (i : Intent) (g : Grant) : IO Page := do
+private def frozenPage (l : Transfer grouped) (i : Intent) (g : Grant) : IO Page := do
   unless 0 < i.frontier && i.frontier ≤ 256 do throw (IO.userError "expected one nonempty prefix page")
   let work ← IO.ofExcept g.work
   let sql ← IO.ofExcept (statement (checkpoint l) g 0 i.frontier)
@@ -104,13 +114,13 @@ private def frozenPage (l : Link) (i : Intent) (g : Grant) : IO Page := do
     throw (IO.userError "expected unrelated predecessor reports")
   return r.page
 
-private def retainedPage (l : Link) (i : Intent) (g : Grant) : IO Page := do
+private def retainedPage (l bound : Transfer grouped) (i : Intent) (g : Grant) : IO Page := do
   let page ← frozenPage l i g
   let work ← IO.ofExcept g.work
-  unless (← ManagedWarm.inventory l work).isEmpty do throw (IO.userError "existing predecessor child")
+  unless (← ManagedWarm.inventory bound work).isEmpty do throw (IO.userError "existing predecessor child")
   return page
 
-private def evidence (l : Link) (i : Intent) (r : Receipt) :=
+private def evidence (l : Transfer grouped) (i : Intent) (r : Receipt) :=
   let t := i.trigger
   let launch := (t.scope, Sql.encodeBlob t.token, Sql.encodeBlob t.run.request, Sql.encodeBlob t.run.binding)
   let grants := (r.original.call.request.descriptor, r.successor.request.descriptor)
@@ -120,7 +130,7 @@ private def evidence (l : Link) (i : Intent) (r : Receipt) :=
 private def parent (r : Receipt) :=
   s!"request_id = {r.original.call.key.request} AND generation = {r.original.call.key.generation}"
 
-private def recorded (l : Link) (i : Intent) (r : Receipt) : IO Bool := do
+private def recorded (l : Transfer grouped) (i : Intent) (r : Receipt) : IO Bool := do
   let answer ← l.tx s!"SELECT EXISTS (SELECT FROM hydra_resource_reserved.report_successors
     WHERE {parent r} AND predecessor = {r.original.call.operation}
       AND successor = {r.successor.operation} AND evidence = {evidence l i r})" true
@@ -132,7 +142,7 @@ private def recorded (l : Link) (i : Intent) (r : Receipt) : IO Bool := do
 -- A separate read-committed statement after each lock sees any acceptance,
 -- checkpoint or settlement that won while we waited. No pending selection
 -- can finish between the final comparison and publication of the new winner.
-private def guarded (l : Link) (i : Intent) (r : Receipt) (guard : String)
+private def guarded (l : Transfer grouped) (i : Intent) (r : Receipt) (guard : String)
     (inventory : ResourceReservedPostgres.TurnoverGuard) : Tx := fun sql ro => do
   let g := r.original
   let address := parent r
@@ -174,10 +184,10 @@ private def guarded (l : Link) (i : Intent) (r : Receipt) (guard : String)
     END $receipt$" ro
 
 open NamedEvaluationConsumer.Postgres.Retry in
-private def ensure (l : Link) (i : Intent) (r : Receipt) (work : Descriptor)
+private def ensure (l bound : Transfer grouped) (i : Intent) (r : Receipt) (work : Descriptor)
     {id : JournalAuthority.Id} (route : Protected ε id) : IO Unit := do
   if ← recorded l i r then return
-  unless (← ManagedWarm.inventory l work).isEmpty do throw (IO.userError "existing successor child")
+  unless (← ManagedWarm.inventory bound work).isEmpty do throw (IO.userError "existing successor child")
   let .unknown ← route.reader.reader.readPage work.attempt 0 1
     | throw (IO.userError "successor attempt already used")
   let guard ← IO.ofExcept (exact l.policy r.original)
@@ -194,14 +204,13 @@ private def ensure (l : Link) (i : Intent) (r : Receipt) (work : Descriptor)
 /-- Reserve or recover the first successor without contacting the lost
 producer. The protected destination checks freshness on first use. Exact
 retry recovers historical evidence even after dispatch has changed. -/
-public def reserve (l : Link) (i : Intent) {id : JournalAuthority.Id}
+public def reserve (l : Transfer grouped) (i : Intent) {id : JournalAuthority.Id}
     (route : Protected ε id) : IO Receipt := do
-  l.verify
-  ScheduledObservation.verifyTransfer l
+  let bound ← verified l
   let g ← Reconcile.originalGrant l i.trigger i.original route.claimant
   let (work, call) ← IO.ofExcept (candidate i g id)
-  let r := Receipt.mk g (← retainedPage l i g) call
-  ensure l i r work route
+  let r := Receipt.mk g (← retainedPage l bound i g) call
+  ensure l bound i r work route
   unless ← recorded l i r do throw (IO.userError "missing successor receipt")
   let c := l.evaluator.config
   let view ← ResourceReservedPostgres.Decision.read l.tx c.pin c.pool c.limits call
@@ -211,15 +220,15 @@ public def reserve (l : Link) (i : Intent) {id : JournalAuthority.Id}
 
 /-- Registration, original-grant and reservation checks in order, ending
 with the comparison read on the protected named ledger. -/
-public def Qualified (l : Link) (i : Intent) {id : JournalAuthority.Id}
+public def Qualified (l : Transfer grouped) (i : Intent) {id : JournalAuthority.Id}
     (route : Protected ε id) (r : Receipt) (s t : Token) : Prop :=
     let c := l.evaluator.config
-    ∃ a b d e f h work view winner,
-      l.verify s = .ok () a ∧ ScheduledObservation.verifyTransfer l a = .ok () b ∧
+    ∃ bound b d e f h work view winner,
+      verified l s = .ok bound b ∧
       Reconcile.originalGrant l i.trigger i.original route.claimant b = .ok r.original d ∧
       candidate i r.original id = .ok (work, r.successor) ∧
-      retainedPage l i r.original d = .ok r.retained e ∧
-      ensure l i r work route e = .ok () f ∧ recorded l i r f = .ok true h ∧
+      retainedPage l bound i r.original d = .ok r.retained e ∧
+      ensure l bound i r work route e = .ok () f ∧ recorded l i r f = .ok true h ∧
       ResourceReservedPostgres.Decision.read l.tx c.pin c.pool c.limits r.successor .ordinary h = .ok view t ∧
       view.receipt = some (.recorded (.granted 1)) ∧ view.winner = some winner ∧
       ((winner.row.call = r.successor ∧ winner.row.assignment = 1) ∨
@@ -229,13 +238,12 @@ public def Qualified (l : Link) (i : Intent) {id : JournalAuthority.Id}
 replacement proposal and the retained range. After inspecting the transfer
 record, the named comparison is either still the winner or strictly older.
 The SQL writer must enforce the guards and preserve both histories. -/
-public theorem reserved {l : Link} {i : Intent} {id : JournalAuthority.Id}
+public theorem reserved {l : Transfer grouped} {i : Intent} {id : JournalAuthority.Id}
     {route : Protected ε id} {r : Receipt} {s t : Token}
     (ok : reserve l i route s = .ok r t) :
     Qualified l i route r s t := by
   unfold reserve at ok
-  obtain ⟨_, _, verified, ok⟩ := Hydra.EST.bind_ok.mp ok
-  obtain ⟨_, _, policy, ok⟩ := Hydra.EST.bind_ok.mp ok
+  obtain ⟨bound, _, policy, ok⟩ := Hydra.EST.bind_ok.mp ok
   obtain ⟨_, _, original, ok⟩ := Hydra.EST.bind_ok.mp ok
   obtain ⟨⟨_, _⟩, _, proposed, ok⟩ := Hydra.EST.bind_ok.mp ok
   obtain ⟨proposal, rfl⟩ := DurableQueue.PostgresCursor.ofExcept_ok.mp proposed
@@ -251,14 +259,14 @@ public theorem reserved {l : Link} {i : Intent} {id : JournalAuthority.Id}
   cases ok
   obtain ⟨_, winner, _, state⟩ := ResourceReservedPostgres.Decision.granted
     (ResourceReservedPostgres.Decision.read_consistent read) granted
-  refine ⟨_, _, _, _, _, _, _, _, _, verified, policy, original, proposal, retained,
+  refine ⟨_, _, _, _, _, _, _, _, _, policy, original, proposal, retained,
     ensured, receipt, read, granted, winner, ?_⟩
   exact state.imp (fun h => ⟨h.1, h.2.1.symm⟩) (fun h => ⟨h.1, h.2.1⟩)
 
 /-- The conditional request moves to a distinct protected journal without
 changing the generation, registered claimant, inputs or resource demand.
 This check is local. Global freshness still requires exclusive allocation. -/
-public theorem replacement {l : Link} {i : Intent} {id : JournalAuthority.Id}
+public theorem replacement {l : Transfer grouped} {i : Intent} {id : JournalAuthority.Id}
     {route : Protected ε id} {r : Receipt} {s t : Token}
     (ok : reserve l i route s = .ok r t) :
     ∃ old next binding, r.original.work = .ok old ∧
@@ -270,7 +278,7 @@ public theorem replacement {l : Link} {i : Intent} {id : JournalAuthority.Id}
       r.successor.request.claimant = route.claimant ∧ r.successor.request.expected = some 0 ∧
       ResourceReservation.Binding.encode {binding with work := next.encode} =
         .ok r.successor.request.descriptor := by
-  obtain ⟨_, _, _, _, _, _, next, _, _, _, _, first, proposed, _⟩ := reserved ok
+  obtain ⟨_, _, _, _, _, _, next, _, _, _, first, proposed, _⟩ := reserved ok
   obtain ⟨_, _, _, _, _, _, _, checked, _⟩ := Reconcile.original_granted first
   have claimant := (Scheduled.proposedAt checked).1.1
   unfold candidate at proposed
@@ -300,7 +308,7 @@ public theorem replacement {l : Link} {i : Intent} {id : JournalAuthority.Id}
 
 /-- Every retained ordinal is from the original open range. The range
 contains neither the selected name nor a gap, and preserves raw lines. -/
-public theorem retained {l : Link} {i : Intent} {id : JournalAuthority.Id}
+public theorem retained {l : Transfer grouped} {i : Intent} {id : JournalAuthority.Id}
     {route : Protected ε id} {r : Receipt} {s t : Token}
     (ok : reserve l i route s = .ok r t) :
     let e := l.evaluator
@@ -314,7 +322,7 @@ public theorem retained {l : Link} {i : Intent} {id : JournalAuthority.Id}
       r.retained.reports.toList.map (·.ordinal) = List.range' 0 i.frontier ∧
       (∀ row ∈ r.retained.reports, row.report.1.name ≠ l.rule.name) ∧
       (⟨⟨0, none⟩, r.retained⟩ : Range).rows = saved.rows := by
-  obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, found, _⟩ := reserved ok
+  obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, found, _⟩ := reserved ok
   unfold retainedPage at found
   obtain ⟨_, _, found, gate⟩ := Hydra.EST.bind_ok.mp found
   obtain ⟨_, _, _, gate⟩ := Hydra.EST.bind_ok.mp gate
