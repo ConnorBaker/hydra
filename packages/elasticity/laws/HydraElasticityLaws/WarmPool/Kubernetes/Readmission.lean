@@ -44,6 +44,11 @@ public theorem guarded_reopen {who : UInt64} {uid : WorkerInstance}
     (openedGate : ledger.reopen who uid call = .ok () done) :
     ∃ prior, GuardedReopen sqlite database lineage scope roster who uid start opened call done prior := by
   unfold SQLite.openLedger at installed
+  change (SQLite.openScaler sqlite database lineage scope roster >>= fun scaler =>
+    pure scaler.ledger : IO Ledger) start = .ok ledger opened at installed
+  obtain ⟨scaler, _, installed, projected⟩ := EST.bind_ok.mp installed
+  cases projected
+  unfold SQLite.openScaler at installed
   split at installed
   · obtain ⟨path, a, absolute, h⟩ := EST.bind_ok.mp installed
     obtain ⟨⟨⟩, b, gates, h⟩ := EST.bind_ok.mp h
