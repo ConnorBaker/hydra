@@ -205,7 +205,26 @@ private def capture (id : JournalAuthority.Id) (sqlite database executable invoc
   let stock ← stockInventory policy input.source
   require (decide (stock.Perm offered)) "stock release inventory mismatch"
   let db : System.FilePath := database
-  let runs ← SQLiteJobsetRunRegistry.openWithRange sqlite (db.addExtension "runs") (← IO.ofExcept allocation)
+  let journal := (← SQLiteJournal.openProtected sqlite database id).store
+  let .unknown ← journal.reader.readPage attempt 0 1
+    | throw (IO.userError "release attempt already exists")
+  -- The fixture serializes captures and retains both files. Allocation uses
+  -- the greatest invocation across all scopes, even for a new trigger.
+  let ledger := db.addExtension "runs"
+  let runs ← SQLiteJobsetRunRegistry.recoverAssigned sqlite ledger ⟨← IO.ofExcept allocation, none⟩
+  require (← SQLiteJobsetRunRegistry.byInvocation sqlite ledger 2).isNone "release range exhausted"
+  if invocation == "1" then
+    require (← SQLiteJobsetRunRegistry.byInvocation sqlite ledger 1).isNone "release range already used"
+  else
+    let some first ← runs.lookup id.val.toUTF8 "1".toUTF8
+      | throw (IO.userError "missing first release trigger")
+    require (first.attempt == ⟨1, 0⟩ &&
+      first.binding == (toJson (← policy.expected "1")).compress.toUTF8) "changed first release trigger"
+    let .ok tail ← Remote.pollFresh journal.reader first.attempt first.binding selected.size none 1
+      | throw (IO.userError "missing first release tail")
+    require (tail.reports.isEmpty &&
+      tail.terminal == some ⟨selected.size, IetsJournal.encodeTerminal .completed⟩)
+      "missing first release completion"
   let token := invocation.toUTF8
   let pinned : StandingEvaluation.ResolvedInput String String String String :=
     ⟨⟨invocation, input.source, binding⟩, executable⟩
@@ -215,7 +234,6 @@ private def capture (id : JournalAuthority.Id) (sqlite database executable invoc
     ⟨[(token, request)], []⟩ permits token request pinned (fun x => x.source.provenance.toUTF8)
     | throw (IO.userError "missing new release trigger")
   require (run.attempt == attempt) "release trigger allocated the wrong invocation"
-  let journal := (← SQLiteJournal.openProtected sqlite database id).store
   match ← IetsJournal.capture journal run.attempt run.binding executable args.toArray with
   | .ok (.sealed count (.ok ())) =>
     require (count == selected.size)

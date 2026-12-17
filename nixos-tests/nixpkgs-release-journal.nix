@@ -311,7 +311,7 @@ in
         for path in (unused, unused + ".runs", run["roots"]):
             evaluator.fail(shlex.join(["test", "-e", path]))
 
-    def evaluate(run, expect_package_reuse=False):
+    def preview_release(run):
         def preview(*command):
             raw = evaluator.succeed(shlex.join([
                 *evaluation_env, *command, "--no-instantiate", *run["args"],
@@ -329,6 +329,9 @@ in
                 for name, (drv, outputs) in alternate.items()
             ],
         }
+        return expected
+
+    def evaluate(run, expected, expect_package_reuse=False):
         tarball = expected[("tarball",)][0]
         assert tarball.endswith("." + run["source"]["shortRev"] + ".drv"), tarball
         paths = [drv for drv, _ in expected.values()]
@@ -383,11 +386,34 @@ in
         ]:
             refuse_capture(changed, binding_for(changed), iets, [], "release input differs from installed pin")
 
+    def histories():
+        return [evaluator.succeed(shlex.join(["${sqlite}", "-readonly", path, ".dump"]), timeout=rpc_timeout)
+                for path in ("${database}", ledger)]
+
+    with subtest("Wrong authority and out-of-order capture preserve both provisioned histories"):
+        earlier_jobs = preview_release(earlier)
+        later_jobs = preview_release(later)
+        initial = histories()
+        wrong = authority[:-1] + ("1" if authority[-1] == "0" else "0")
+        for run, identity, reason in [
+            (later, authority, "missing first release trigger"),
+            (earlier, wrong, "journal_authority_mismatch"),
+        ]:
+            assert isinstance(run["invocation"], str) and isinstance(run["roots"], str)
+            status, message = evaluator.execute(shlex.join([
+                *evaluation_env, verifier[0], identity, "capture", "${sqlite}", "${database}", iets,
+                run["invocation"], binding_for(run), json.dumps(offers[run["invocation"]]["jobs"]),
+                "--", *capture_args(run),
+            ]) + " 2>&1", timeout=timeout)
+            assert status != 0 and reason in message, message
+            assert histories() == initial
+            evaluator.fail(shlex.join(["test", "-e", run["roots"]]))
+
     with subtest("Capture real Linux package and tarball jobs from the first-parent revision"):
-        first = evaluate(earlier)
+        first = evaluate(earlier, earlier_jobs)
 
     with subtest("Capture the next pinned revision through the same evaluator service"):
-        second = evaluate(later, expect_package_reuse=True)
+        second = evaluate(later, later_jobs, expect_package_reuse=True)
         assert first["source"]["rev"] != second["source"]["rev"]
         before, after = [
             {tuple(job["name"]): job["drvPath"] for job in receipt["jobs"]}
@@ -408,7 +434,6 @@ in
     with subtest("A fresh remote reader recovers both original bindings after service restart"):
         evaluator.succeed(f"systemctl restart {rpc}", timeout=rpc_timeout)
         wait_for_journal()
-        wrong = authority[:-1] + ("1" if authority[-1] == "0" else "0")
         status, reason = controller.execute(shlex.join([verifier[0], wrong, "ready", endpoint]) + " 2>&1",
                                              timeout=rpc_timeout)
         assert status != 0 and "wrong evaluator authority" in reason, reason
