@@ -620,7 +620,8 @@ private def reportReadback (sqlite ledger registrations : System.FilePath) (line
 -- Only the evaluator endpoint is scripted. Reopen the scheduler’s
 -- one-page sweep on every visit, including after a lost checkpoint.
 open Hydra.Evaluator NamedEvaluationMaterialization RemoteEvaluationWork in
-private def openPages (sqlite dir : System.FilePath) (rollback := false) (replace := false) : IO Unit := do
+private def openPages (sqlite dir : System.FilePath) (rollback := false) (replace := false)
+    (early := false) : IO Unit := do
   IO.FS.createDirAll dir
   let registrations := dir / "runs.sqlite"
   let ledger := dir / "ledger.sqlite"
@@ -661,12 +662,14 @@ private def openPages (sqlite dir : System.FilePath) (rollback := false) (replac
   let pull := fun (offset width : Nat) (reply : Option (Journal.Page ByteArray ByteArray ByteArray))
       (failure : Bool) => do
     let journal ← reopen
-    let cached := (← journal.pending grant (← journal.position grant)).isSome
+    let pending ← journal.pending grant (← journal.position grant)
+    let cached := pending.isSome
     let called ← IO.mkRef false
     let endpoint : Endpoint Unit := .legacy ⟨"producer", 9, fun _ _ _ =>
       throw (IO.userError "unexpected evaluator Start"), ⟨fun requested next limit => do
         expect (requested == attempt && next == offset && limit == width) "foreign page request"
         called.set true
+        if cached then throw (IO.userError "producer unavailable during replay")
         let some response := reply | throw (IO.userError "evaluator unavailable")
         return .page response⟩⟩
     let round ← openRounds sqlite ledger registrations "pages" store limits maxEval 1 ⟨rules, some width⟩
@@ -675,7 +678,8 @@ private def openPages (sqlite dir : System.FilePath) (rollback := false) (replac
     expect ((← called.get) == !cached && failed == failure) s!"unexpected sweep at {offset}"
     let pos ← (← reopen).position grant
     expect (pos.next == (if failure then offset else offset + (reply.map (·.reports.size)).getD 0) &&
-      (if failure || (reply.bind (·.terminal)).isNone then pos.terminal.isNone else pos.terminal.isSome))
+      (if failure then pos.terminal.isNone else if cached then decide (pos.terminal = pending.bind Prod.snd)
+        else pos.terminal.isSome == (reply.bind (·.terminal)).isSome))
       "wrong durable cursor"
   let visit := fun offset reply => pull offset 1 (some reply)
   let sql := fun stmt => do
@@ -728,7 +732,10 @@ private def openPages (sqlite dir : System.FilePath) (rollback := false) (replac
     BEGIN SELECT RAISE(ABORT, 'interrupted first checkpoint'); END;"
   -- The registry commits all three selections before the first checkpoint fails.
   let repeated := x ++ " ".toUTF8
-  let wide := { page 0 x with reports := #[⟨0, x⟩, ⟨1, repeated⟩, ⟨2, y⟩] }
+  let acceptedMarker : SQLite.Seal := if early then some ⟨4, .completed⟩ else none
+  let wide := { page 0 x with
+    reports := #[⟨0, x⟩, ⟨1, repeated⟩, ⟨2, y⟩]
+    terminal := acceptedMarker.map (fun m => ⟨m.reportCount, IetsJournal.encodeTerminal m.outcome⟩) }
   let rows : SQLite.Rows ← wide.reports.mapM fun row => do
     return ⟨row.ordinal, ← IO.ofExcept (IetsJournal.decodeReport row.report)⟩
   pull 0 3 (some wide) true
@@ -753,17 +760,40 @@ private def openPages (sqlite dir : System.FilePath) (rollback := false) (replac
     let .grant (.recorded (.granted 1)) ← store.authority.grant grant.call.key 5
         {grant.call.request with expected := some 0}
       | throw (IO.userError "missing replacement grant")
+  let checkSuffix := fun (n : Nat) => do
+    let journal ← reopen
+    let pos ← journal.position grant
+    expect (pos.next == n && decide (pos.terminal = (if n == 0 then none else acceptedMarker)))
+      "wrong marker at a partial checkpoint"
+    let some (pending, marker) ← journal.pending grant pos
+      | throw (IO.userError "missing accepted suffix")
+    expect (decide (marker = acceptedMarker) && decide (pending.toList.map (fun r => (r.ordinal, r.report)) =
+      (rows.extract n).toList.map (fun r => (r.ordinal, r.report)))) "changed accepted suffix"
+  if early then
+    -- A one-row retry must preserve the marker of the entire accepted page.
+    let journal ← reopen
+    let receipts : Array SQLite.Receipt := (initial.take 2).map fun (item, key) =>
+      ⟨item.origin.name, item.origin.selection, item.ordinal, Hydra.Sql.encodeBlob item.evidence,
+        key.request, key.generation⟩
+    for wrong in [none, some ⟨3, .completed⟩] do
+      let .error err ← (journal.append grant ⟨0, none⟩ (rows.take 1) wrong
+          ⟨.ok receipts, pure receipts⟩).toBaseIO
+        | throw (IO.userError "changed the accepted marker")
+      expect (err.toString.contains "changed pending evaluator page") "failed before marker comparison"
+  checkSuffix 0
   visit 0 (page 0 x) false
   checkReceipts 2
+  checkSuffix 1
   let .error _ ← (SQLite.openJournal sqlite ledger ⟨lineage, (toJson rules.reverse).compress.toUTF8⟩
       maxEval).toBaseIO | throw (IO.userError "reopened under a reordered selection policy")
   let retained ← IO.FS.readBinFile registrations
   visit 1 (page 1 repeated) false
   checkReceipts 2
+  checkSuffix 2
   -- Both x rows are now durable. The outstanding y has a key and
   -- an accepted row even while the checkpoint still excludes it.
   let partialJournal ← reopen
-  let some ⟨2, none⟩ ← partialJournal.readback grant ⟨0, none⟩ (rows.take 2) none
+  let some ⟨2, _⟩ ← partialJournal.readback grant ⟨0, none⟩ (rows.take 2) acceptedMarker
     | throw (IO.userError "checkpoint lost or reordered the distinct x records")
   let #[xRow, _, yRow] := rows | throw (IO.userError "expected three decoded reports")
   let #[first] ← partialJournal.prior grant #[xRow, yRow]
@@ -773,7 +803,7 @@ private def openPages (sqlite dir : System.FilePath) (rollback := false) (replac
   expect ((← (← attach).observe) == initial) "unavailable suffix changed the original registrations"
   visit 2 (page 2 y) false
   checkReceipts 3
-  let some ⟨3, none⟩ ← (← reopen).readback grant ⟨0, none⟩ rows none
+  let some ⟨3, _⟩ ← (← reopen).readback grant ⟨0, none⟩ rows acceptedMarker
     | throw (IO.userError "narrow retries did not restore the exact original page")
   expect ((← (← attach).observe) == initial && later.origin.attempt == attempt)
     "lost selected answer across open pages"
@@ -782,6 +812,15 @@ private def openPages (sqlite dir : System.FilePath) (rollback := false) (replac
     let journal ← reopen
     let pos ← journal.position grant
     expect (← journal.pending grant pos).isNone "retained an already consumed page"
+    expect (!(← journal.resume grant)) "resumed a superseded grant after consuming its page"
+    if early then
+      -- A retained count of four supplies no authority for the missing fourth row.
+      let ⟨3, some ⟨4, .completed⟩⟩ := pos | throw (IO.userError "lost the early marker")
+      let .error err ← (journal.accept grant pos #[⟨3, yRow.report⟩] acceptedMarker).toBaseIO
+        | throw (IO.userError "accepted an unseen predecessor row under the earlier seal")
+      expect (err.toString.contains "superseded evaluator" && (← journal.pending grant pos).isNone)
+        "failed before the winner comparison or recorded stale work"
+      return
     let .error _ ← (journal.accept grant pos #[] (some ⟨3, .completed⟩)).toBaseIO
       | throw (IO.userError "accepted a fresh predecessor seal")
     let .error _ ← (journal.accept grant pos #[⟨3, yRow.report⟩] none).toBaseIO
@@ -1182,6 +1221,7 @@ def main (args : List String) : IO Unit := do
   reportRounds sqlite (dir / "reports")
   openPages sqlite (dir / "open-pages")
   openPages sqlite (dir / "replaced") false true
+  openPages sqlite (dir / "early-marker") false true true
   jointPages sqlite (dir / "joint")
   jointPages sqlite (dir / "joint-missing") true
   openPages sqlite (dir / "rollback") true

@@ -1,6 +1,7 @@
 module
 
 public import HydraQueueLaws.NamedEvaluationMaterialization.Recovery
+public import HydraQueueLaws.NamedEvaluationMaterialization.ReceiptOrigin
 public import HydraQueueLaws.ReportMaterialization.Streaming
 import all HydraQueueLaws.NamedEvaluationMaterialization.Visit
 import all HydraQueueLaws.NamedEvaluationMaterialization.History
@@ -148,6 +149,105 @@ public theorem required_admission {page : Batch} {limit : Nat} {terminal : SQLit
         cases Except.ok.inj (observed.symm.trans valid)
         exact .inr ⟨x, y, z, pending, live, checked, accepted⟩
     | _ => cases read
+
+/-- The raw reader reply and its normalized marker, with the actual
+admission calls. A pending answer may be wider than this visit. Its
+provenance across transactions requires protected storage history. -/
+public def PollAdmission {ε : Type} (endpoint : Endpoint ε) (journal : SQLite.Journal)
+    (grant : RecordedGrant) (work : Descriptor) (before : SQLite.Position)
+    (limit : Nat) (s t : Token) (raw page : Batch) : Prop :=
+  Remote.pollFresh (admittedReader journal grant work before endpoint.reader) work.attempt work.source
+    before.next before.terminal limit s = .ok (.ok page) t ∧
+  (admittedReader journal grant work before endpoint.reader).readPage work.attempt before.next limit s =
+    .ok (.page raw) t ∧
+  raw.start = before.next ∧ page = {raw with terminal := page.terminal} ∧
+  Remote.validatePage work.attempt work.source before.next before.terminal raw limit =
+    .ok page.terminal ∧
+  ((∃ rows, journal.pending grant before s = .ok (some (rows, raw.terminal)) t ∧
+      page.reports = rows.take limit ∧
+      rows = page.reports ++ rows.extract page.reports.size) ∨
+    (∃ x y z, journal.pending grant before s = .ok none x ∧
+      (IetsJournal.reader endpoint.reader).readPage work.attempt before.next limit x = .ok (.page raw) y ∧
+      CheckedPage journal grant work before page.reports y z ∧
+      journal.accept grant before page.reports page.terminal z = .ok () t))
+
+/-- Unpack the successful poll without confusing a retained marker with
+a marker supplied by the producer on this read. -/
+public theorem poll_admission {page input : Batch} {limit : Nat}
+    (polled : Remote.pollFresh (admittedReader journal grant work before endpoint.reader)
+      work.attempt work.source before.next before.terminal limit s = .ok (.ok page) t)
+    (read : (admittedReader journal grant work before endpoint.reader).readPage
+      work.attempt before.next limit s = .ok (.page input) t)
+    (active : (page.reports.isEmpty && page.terminal.isNone) = false) :
+    PollAdmission endpoint journal grant work before limit s t input page := by
+  refine ⟨polled, read, ?_⟩
+  unfold Remote.pollFresh at polled
+  split at polled
+  · cases polled
+  erw [EST.bind_of_ok _ read] at polled
+  dsimp only at polled
+  split at polled
+  · cases polled
+  rename_i start
+  have exactStart : input.start = before.next := by simpa using start
+  generalize valid : Remote.validatePage work.attempt work.source before.next before.terminal
+    input limit = answer at polled
+  cases answer with
+  | error => cases polled
+  | ok marker =>
+    have normalized : page = {input with terminal := marker} := by
+      cases marker with
+      | none => cases polled; rfl
+      | some m =>
+        simp only [bind, Except.bind] at polled
+        split at polled <;> cases polled
+        rfl
+    subst page
+    refine ⟨exactStart, rfl, rfl, ?_⟩
+    rcases required_admission (endpoint := endpoint) read exactStart valid active with
+      ⟨rows, pending, prefixRows⟩ | live
+    · refine .inl ⟨rows, pending, prefixRows, ?_⟩
+      dsimp only
+      rw [prefixRows]
+      simp
+      by_cases h : limit ≤ rows.size
+      · rw [Nat.min_eq_left h, Array.extract_append_extract]
+        simp [Nat.max_eq_right h]
+      · have le : rows.size ≤ limit := by omega
+        simp [Nat.min_eq_right le]
+        apply Array.toList_inj.mp
+        simp [List.take_of_length_le (show rows.toList.length ≤ limit by simpa)]
+    · exact .inr live
+
+/-- Even a key learned through a hidden effect has a specific admission
+path at its first answer. The same poll ends where the registration pass
+begins. This does not authenticate a pending answer independently. -/
+public theorem History.admitted_origin {scope : SQLite.Scope} {stream : List Row}
+    {outcome : IetsJournal.TerminalOutcome} {pos : SQLite.Position} {state : Model}
+    {all saved : Pairs} {intent : RealizationHandoff.SelectedIntent} {key : Key}
+    (history : History sqlite ledger scope limits rules grant work stream outcome xs pos state all saved)
+    (positive : (intent, key) ∈ all) :
+    ∃ (ε : Type) (endpoint : Endpoint ε) (journal : SQLite.Journal) (before : SQLite.Position)
+      (limit : Nat) (s t : Token) (page input : Batch) (row : Row) (index : Nat),
+      Opened sqlite ledger journal ∧ journal.scope = scope ∧
+      PollAdmission endpoint journal grant work before limit s t input page ∧
+      CitedPass journal limits rules grant work page.reports t intent key ∧
+      input.reports.toList[index]? = some row ∧
+      stream[intent.ordinal]? = some row ∧ intent.ordinal = before.next + index ∧
+      (∃ earlier later, stream = earlier ++ row :: later ∧ earlier.length = intent.ordinal ∧
+        intent.origin.name ∉ earlier.map (·.report.1.name)) ∧
+      SuppliesIntent limits rules grant work row intent := by
+  obtain ⟨ε, endpoint, journal, before, limit, s, t, page, input, row, index, poll, read,
+    atInput, atStream, ordinal, _, first, opened, pinned, calls, supplied⟩ := history.polled_origin positive
+  have active : (page.reports.isEmpty && page.terminal.isNone) = false := by
+    obtain ⟨_, other, observed, _, same⟩ := Remote.Poll.fresh
+      (before := ⟨work.attempt, work.source, before.next, before.terminal⟩) poll
+    rw [read] at observed
+    cases observed
+    have bound := (List.getElem?_eq_some_iff.mp atInput).choose
+    simp [same, Array.isEmpty, show input.reports.size ≠ 0 by simp at bound; omega]
+  exact ⟨ε, endpoint, journal, before, limit, s, t, page, input, row, index, opened, pinned,
+    poll_admission (endpoint := endpoint) poll read active, calls, atInput, atStream, ordinal, first, supplied⟩
 
 /-- The relay can occur during this visit or before an interruption. The
 second case uses the exact saved report without another producer read. -/

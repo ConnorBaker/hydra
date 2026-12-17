@@ -175,6 +175,16 @@ variable {sqlite ledger : System.FilePath} {scope : SQLite.Scope} {stream xs : L
     {outcome : IetsJournal.TerminalOutcome} {pos : SQLite.Position} {state : Model} {all saved : Pairs}
     {intent : SelectedIntent} {key : Key}
 
+/-- Tie a registration to the prior read immediately following its poll.
+A lost reply needs a separately supplied registry effect. -/
+public def CitedPass (journal : SQLite.Journal) (limits : Array Limit) (rules : Array Rule)
+    (grant : RecordedGrant) (work : Descriptor) (rows : SQLite.Rows) (t : Token)
+    (intent : SelectedIntent) (key : Key) : Prop :=
+  ∃ (registry : Writer), ∃ prior s u complete pairs lost hidden,
+    journal.prior grant rows t = .ok prior s ∧
+    Pass registry limits rules grant work prior rows s u complete pairs lost ∧
+    Hidden lost hidden ∧ (intent, key) ∈ pairs ++ hidden
+
 /-- Trace an actual positive transition, including an unanswered call whose
 registry effect is known, to a poll in the history. The poll may precede an
 interrupted registration loop or a failed checkpoint. -/
@@ -191,11 +201,13 @@ public theorem History.polled_origin
       row.report.1.name = intent.origin.name ∧
       (∃ earlier later, stream = earlier ++ row :: later ∧ earlier.length = intent.ordinal ∧
         intent.origin.name ∉ earlier.map (·.report.1.name)) ∧
+      Opened sqlite ledger journal ∧ journal.scope = scope ∧
+      CitedPass journal limits rules grant work page.reports t intent key ∧
       SuppliesIntent limits rules grant work row intent := by
   induction history with
   | start => contradiction
   | @visit xs pos state final all saved pairs hidden journal registry prior page complete commit
-      lost ε endpoint a b c s t limit previous opened _ _ polled source _ _ lookup read bounds
+      lost ε endpoint a b c s t limit previous opened pinned _ polled source _ _ lookup read bounds
       pass effect _ _ ih =>
     rcases List.mem_append.mp positive with old | current
     · exact ih old
@@ -211,9 +223,11 @@ public theorem History.polled_origin
       rw [result] at got
       cases got
       simpa [corrected] using source
-    obtain ⟨raw, row, index, info⟩ := origin.at_poll polled previous.recovered.frontier
-      (fun _ _ => Iff.rfl) authenticated
-    exact ⟨ε, endpoint, journal, pos, limit, b, c, page, raw, row, index, polled, info⟩
+    obtain ⟨raw, row, index, readPage, atRaw, atStream, ordinal, name, first, supplies⟩ :=
+      origin.at_poll polled previous.recovered.frontier (fun _ _ => Iff.rfl) authenticated
+    exact ⟨ε, endpoint, journal, pos, limit, b, c, page, raw, row, index, polled,
+      readPage, atRaw, atStream, ordinal, name, first, opened, pinned,
+      ⟨registry, prior, s, t, complete, pairs, lost, hidden, read, pass, effect, current⟩, supplies⟩
 
 /-- The current checkpoint accounts for this exact registration iff it
 has passed the original row. The registry already replays the same key
