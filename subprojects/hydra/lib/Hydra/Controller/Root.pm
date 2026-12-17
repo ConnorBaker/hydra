@@ -160,15 +160,16 @@ sub begin :Private {
         return if _gatewayBookmark($c);
         my $path = $c->req->path;
         my $jobset = $path =~ m{\Ajobset/[^/]+/[^/]+\z};
+        my $attempt = $path =~ m{\Ajobset/[^/]+/[^/]+/build/[0-9]+/[0-9]+/[A-Za-z0-9_-]+/step/[1-9][0-9]*/attempt-log/[0-9a-f]{64}\z};
         notFound($c, 'This page is unavailable in jobset gateway mode.')
-            unless $path eq '' || $jobset
+            unless $path eq '' || $jobset || $attempt
             || $path =~ m{\A(?:search|status|steps|machines|queue-runner-status|project/[^/]+|static/.+)\z}
             || $path =~ m{\Ajob/[^/]+/[^/]+/[A-Za-z0-9_-]+\z}
             || $path =~ m{\Ajobset/[^/]+/[^/]+/(?:runs|run/[0-9]+/[0-9]+)\z}
             || $path =~ m{\Ajobset/[^/]+/[^/]+/build/[0-9]+/[0-9]+/[A-Za-z0-9_-]+(?:/log|/step/[1-9][0-9]*(?:/log/[A-Za-z0-9_-]+)?)?\z};
         checkPostOrigin($c);
-        if (!$jobset && $c->req->method ne 'GET' && $c->req->method ne 'HEAD') {
-            $c->response->header('Allow', 'GET, HEAD');
+        if (!$jobset && $c->req->method ne 'GET' && ($attempt || $c->req->method ne 'HEAD')) {
+            $c->response->header('Allow', $attempt ? 'GET' : 'GET, HEAD');
             error($c, 'This page is read-only.', 405);
         }
         return;

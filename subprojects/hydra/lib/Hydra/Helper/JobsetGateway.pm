@@ -3,6 +3,7 @@ package Hydra::Helper::JobsetGateway;
 use strict;
 use warnings;
 use Encode qw(encode_utf8);
+use Digest::SHA qw(sha256_hex);
 use HTTP::Request;
 use JSON::MaybeXS qw(encode_json is_bool);
 use JSON::PP ();
@@ -559,6 +560,50 @@ sub attempt_log_bindings {
     return $result->{bindings};
 }
 
+# Select one previously advertised binding without putting the names of
+# private streams in URLs. The v2 listener accepts at most 4096 body bytes.
+sub attempt_selector {
+    my ($binding) = @_;
+    my $bytes = JSON::MaybeXS->new(utf8 => 1, canonical => 1)->encode($binding);
+    return length($bytes) <= 4096 ? sha256_hex($bytes) : undef;
+}
+
+sub _checked_log {
+    my ($reply) = @_;
+    my $log = $reply->{log};
+    die "Jobset gateway returned an invalid log\n"
+        unless ref $log eq 'HASH' && keys %$log == 5
+        && _string($log->{source}) && $log->{source} =~ /[^\t\n\r ]/
+        && _string($log->{derivationPath}) && length $log->{derivationPath}
+        && _string($log->{text}) && length(encode_utf8($log->{text})) <= 65536
+        && is_bool($log->{truncated});
+    return $log;
+}
+
+sub read_attempt_log {
+    my ($self, $selector, @request) = @_;
+    # Always rediscover at the visible step. A URL is never a provider request.
+    my $rows = $self->attempt_log_bindings(@request) // return undef;
+    my @matches = grep {
+        my $digest = attempt_selector($_);
+        defined $digest && $digest eq $selector;
+    } @$rows;
+    return undef unless @matches == 1;
+    my ($binding) = @matches;
+    my $response = $self->_request('POST', '/api/v2/jobsets/attempt-logs', $binding);
+    return undef if $response->code == 404 && (_json_object($response)->{code} // '') eq 'unknown_attempt_log';
+    return undef if $response->code == 501 && (_json_object($response)->{code} // '') eq 'unsupported_attempt_logs';
+    my $reply = _json_reply($response);
+    my $log = _checked_log($reply);
+    my $json = JSON::MaybeXS->new(utf8 => 1, canonical => 1);
+    die "Jobset gateway returned a different attempt log\n"
+        unless _record($reply, qw(log logScope)) && _record($reply->{logScope}, 'attempt')
+        && $json->encode($reply->{logScope}{attempt}) eq $json->encode($binding->{identity})
+        && $json->encode($log->{key}) eq $json->encode($binding->{key})
+        && $log->{derivationPath} eq $binding->{derivationPath};
+    return $reply;
+}
+
 sub read_build_log {
     my ($self, $project, $name, $epoch, $id, $selection, $step) = @_;
     die "Invalid jobset log request\n"
@@ -578,13 +623,7 @@ sub read_build_log {
     # has no retained attempt identity against which to verify a stronger claim.
     die "Jobset gateway returned an unsupported log scope\n"
         if exists $reply->{logScope} && !(_string($reply->{logScope}) && $reply->{logScope} eq 'derivation');
-    my $log = $reply->{log};
-    die "Jobset gateway returned an invalid log\n"
-        unless ref $log eq 'HASH' && keys %$log == 5
-        && _string($log->{source}) && $log->{source} =~ /[^\t\n\r ]/
-        && _string($log->{derivationPath}) && length $log->{derivationPath}
-        && _string($log->{text}) && length(encode_utf8($log->{text})) <= 65536
-        && is_bool($log->{truncated});
+    my $log = _checked_log($reply);
     die "Jobset gateway returned a different log key\n"
         unless _same_log_key($log->{key}, $project, $name, $epoch, $id, $token, $step, $json)
         && (!defined $step || $log->{derivationPath} eq $step->{subject});

@@ -248,8 +248,8 @@ In the {ref "local-hydra-deployment"}[local example], open *Projects*, then *loc
   * Currently selected outputs and {bpref "jobset-job-page-exchange"}[selections by run], with reported builds when available
   * All evaluated jobs, aggregate constituents and charts
 * * Inspect build steps
-  * Optional {bpref "jobset-local-progress"}[live local steps], numbered activity pages on linked builds and optional {bpref "jobset-log-exchange"}[local derivation logs]
-  * Live progress from remote workers, ordering and step comparisons across builds, and attempt-specific logs
+  * Optional {bpref "jobset-local-progress"}[live local steps], numbered activity pages on linked builds, {bpref "jobset-log-exchange"}[local derivation logs] and opt-in {bpref "jobset-attempt-discovery"}[direct attempt logs]
+  * Live progress and attempt logs from remote workers, ordering and step comparisons across builds
 * * Check status
   * Latest counts, {bpref "jobset-catalog-exchange"}[work across runs], configured executors, {bpref "scheduled-roster-projection"}[scheduler routes], {bpref "scheduled-route-observation"}[named worker replies], {bpref "scheduled-proposal-view"}[proposal order], {bpref "scheduled-route-holds"}[held grants per route] and shared queue capacity
   * Global queue order, continuous worker liveness and actual machine load
@@ -690,7 +690,11 @@ The installed opt-in reader accepts `GET /api/v2/jobsets/{project}/{name}/attemp
 
 The reply carries the exact key and an ordered list of stream bindings in `attemptBindings`. Each binding belongs to that step and agrees with its subject. It identifies one authority, attempt and stream. The projected caller consumes one reply at the original typed key. An empty list means the reader supplied no bindings. An unmounted reader returns 501. An invalid key returns 400. A failing reader, duplicate stream or reply for another step returns 500. Discovery returns metadata only. Use an explicit binding with `POST /api/v2/jobsets/attempt-logs` to observe its bytes.
 
-The Perl gateway client checks both the reply key and each binding before exposing the list. The HTML build-step page lists the authority, attempt and stream in reply order for the exact selection, ordinal and subject. An empty list or disabled reader adds nothing. A failed or mismatched reply leaves the step visible with an availability notice. The page fetches no log bytes. Its separate derivation log can belong to another attempt.
+The Perl gateway client checks both the reply key and each binding before exposing the list. The HTML build-step page lists the authority, attempt and stream in reply order for the exact selection, ordinal and subject. An empty list or disabled reader adds nothing. A failed or mismatched reply leaves the step visible with an availability notice. The step page fetches no log bytes. Its separate derivation log can belong to another attempt.
+
+To publish archived bytes, mount the {bpref "direct-attempt-logs"}[direct reader] and set `HYDRA_JOBSET_ATTEMPT_LOGS=1` on the Perl web process. This setting defaults to off and is independent of `localBuildLogs`. Enable it only when every web reader is trusted with builder output. Choose *View attempt log* beside a stream. Bindings larger than the 4096-byte request limit have no link.
+
+The link selects a SHA-256 digest of the complete binding encoded as canonical JSON. It grants no access by itself. On each GET the web client reads the visible build step and repeats discovery. It submits the single matching binding to the v2 reader and checks the reply’s key, derivation path and attempt identity before showing up to 64 KiB of UTF-8 text. A pruned stream returns 404. An empty log is a successful read. Neither a missing stream nor a failed read falls back to the derivation log. The web link requires the original run and step to remain readable even if the archive survives longer.
 
 The archive can retain a binding after the stream is pruned. Neither discovery nor its correlated session establishes freshness, completeness or that the bytes remain available. A native fixture checks the exact URL and reply against two same-step attempts, a large run ID and crossed keys. The SQLite fixture checks pinned archive lookup separately.
 :::

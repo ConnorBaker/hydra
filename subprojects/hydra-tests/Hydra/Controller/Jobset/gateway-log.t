@@ -3,6 +3,7 @@ use strict;
 use warnings;
 use File::Temp qw(tempdir);
 use Test::More;
+use Digest::SHA qw(sha256_hex);
 use HTTP::Request::Common qw(GET HEAD POST);
 use HTTP::Response;
 use JSON::MaybeXS qw(encode_json decode_json);
@@ -11,6 +12,7 @@ BEGIN {
     $ENV{HYDRA_DATA} = tempdir(CLEANUP => 1);
     mkdir "$ENV{HYDRA_DATA}/www" or die $!;
     delete $ENV{HYDRA_WEB_PUBLIC_ORIGIN};
+    delete $ENV{HYDRA_JOBSET_ATTEMPT_LOGS};
     $ENV{HYDRA_JOBSET_GATEWAY_ONLY} = 1;
     $ENV{HYDRA_JOBSET_GATEWAY_ENDPOINT} = 'http://localhost';
 }
@@ -32,11 +34,16 @@ my $log = {key => $key, derivationPath => $build->{derivationPath}, text => '', 
            truncated => JSON::MaybeXS::false};
 my $archive = HTTP::Response->new(501, '', [], '{"code":"unsupported_attempt_logs"}');
 my @reads;
+my ($lookup, $posted);
 my %scope;
 no warnings 'redefine';
 local *Hydra::Helper::JobsetGateway::_request = sub {
     my ($self, $method, $path) = @_;
     push @reads, "$method $path";
+    if ($path eq '/api/v2/jobsets/attempt-logs') {
+        $posted = $_[3];
+        return $lookup;
+    }
     return $archive if $path =~ m{/attempt-logs/};
     my $body = $path =~ m{/runs/} ? $detail : $log ? {log => $log, %scope} : undef;
     return $body ? HTTP::Response->new(200, '', [], encode_json($body))
@@ -87,6 +94,69 @@ is_deeply(\@reads, [$runRead, $discovery . uri_escape($json->encode($second->{st
 like($attempts, qr{Archived attempt streams.*&lt;host&gt;.*one&amp;two.*&lt;out&gt;.*one&amp;two.*>err<.*>0<.*&lt;out&gt;}s,
     'two streams and a second attempt in archive order with escaped identities');
 unlike($attempts, qr{View log|<host>|<out>}, 'independent from derivation log access');
+my $selector = sha256_hex($json->encode($first));
+my $pathFirst = "/step/2/attempt-log/$selector";
+unlike($attempts, qr/attempt-log\//, 'discovery alone does not publish stream contents');
+is(page($pathFirst)->code, 404, 'attempt log publication defaults off');
+is_deeply(\@reads, [], 'no reader call when disabled');
+{
+    local $ENV{HYDRA_JOBSET_ATTEMPT_LOGS} = 1;
+    my $pathLast = '/step/2/attempt-log/' . sha256_hex($json->encode($last));
+    my $links = page('/step/2')->decoded_content;
+    like($links, qr{\Q$url$pathFirst\E".*\Q$url$pathLast\E"}s, 'distinct attempt links in archive order');
+    my @visible = ($runRead, $discovery . uri_escape($json->encode($second->{step})));
+    is_deeply(\@reads, \@visible, 'enabled listing fetches no bytes');
+    is(page("$pathFirst?path=/other")->code, 400, 'reject query overrides');
+    is(request(HEAD "$url$pathFirst")->code, 405, 'no log request for HEAD');
+    my $post = request(POST "$url$pathFirst", Referer => 'http://localhost/');
+    is($post->code, 405, 'GET only');
+    is($post->header('Allow'), 'GET', 'do not advertise HEAD');
+    is_deeply(\@reads, [], 'invalid requests stay local');
+
+    my $bytes = {%$log, key => $second, derivationPath => $child, source => 'archive<0>',
+                 text => "<script>&", truncated => JSON::MaybeXS::true};
+    my $answer = {log => $bytes, logScope => {attempt => $first->{identity}}};
+    $lookup = HTTP::Response->new(200, '', [], encode_json($answer));
+    $archive = bindings($second, $last, $first);
+    my $stream = page($pathFirst);
+    is($stream->code, 200, 'archived stream even with derivation logs disabled');
+    is($stream->header('Cache-Control'), 'no-store', 'archive page not cached');
+    is_deeply(\@reads, [@visible, 'POST /api/v2/jobsets/attempt-logs'], 'resolve visible step, rediscover, then fetch');
+    is_deeply($posted, $first, 'exact rediscovered binding despite reordering');
+    like($stream->decoded_content, qr{archive&lt;0&gt;.*&lt;host&gt;.*one&amp;two.*&lt;out&gt;.*Earlier text was omitted.*&lt;script&gt;&amp;}s,
+        'escaped source, attempt and log bytes');
+    unlike($stream->decoded_content, qr{another attempt|<script>&}, 'no derivation log warning or raw content');
+    my $empty = {log => {%$bytes, text => '', truncated => JSON::MaybeXS::false}, logScope => {attempt => $last->{identity}}};
+    $lookup = HTTP::Response->new(200, '', [], encode_json($empty));
+    like(page($pathLast)->decoded_content, qr{attempt <code>0</code>.*archive returned an empty log}s, 'empty stream on attempt zero');
+    is_deeply($posted, $last, 'second attempt selected independently');
+    is_deeply(decode_json(request(GET "$url$pathLast", Accept => 'application/json')->content), $empty, 'JSON retains scope');
+
+    for my $bad ({%$answer, logScope => 'derivation'}, $empty, {%$answer, logScope => {attempt => $other->{identity}}},
+                 {%$answer, log => {%$bytes, key => $third}}, {%$answer, log => {%$bytes, derivationPath => '/other'}},
+                 {%$answer, log => {%$bytes, text => "\x{2603}" x 21846}}) {
+        $lookup = HTTP::Response->new(200, '', [], encode_json($bad));
+        my $denied = page($pathFirst);
+        is($denied->code, 502, 'reject crossed identity, step, path or oversized bytes');
+        unlike($denied->decoded_content, qr{&lt;script&gt;&amp;|<script>&}, 'failed validation hides provider text');
+    }
+    $lookup = HTTP::Response->new(404, '', [], '{"code":"unknown_attempt_log"}');
+    is(page($pathFirst)->code, 404, 'expired stream distinct from empty');
+    is_deeply(\@reads, [@visible, 'POST /api/v2/jobsets/attempt-logs'], 'no fallback after expiration');
+    $archive = bindings($second, $last);
+    is(page($pathFirst)->code, 404, 'removed binding');
+    is_deeply(\@reads, \@visible, 'no bytes after binding disappears');
+    $archive = bindings($third, {%$first, key => $third});
+    is(page("/step/3/attempt-log/$selector")->code, 404, 'same subject and identity at another ordinal');
+    is_deeply(\@reads, [$runRead, $discovery . uri_escape($json->encode($third->{step}))], 'full binding selector');
+    is(page("/step/1/attempt-log/$selector")->code, 404, 'copy step cannot select a stream');
+    is_deeply(\@reads, [$runRead], 'wrong activity kind stops before discovery');
+    my $large = {%$first, identity => {%{$first->{identity}}, authority => 'x' x 4096}};
+    $archive = bindings($second, $large);
+    unlike(page('/step/2')->decoded_content, qr{attempt-log/}, 'no oversized binding link');
+    is(page('/step/2/attempt-log/' . sha256_hex($json->encode($large)))->code, 404, 'no oversized binding POST');
+    is_deeply(\@reads, \@visible, 'no lookup for oversized binding');
+}
 $archive = bindings($third);
 unlike(page('/step/3')->decoded_content, qr{Archived attempt}, 'empty archive for repeated subject');
 is_deeply(\@reads, [$runRead, $discovery . uri_escape($json->encode($third->{step}))],

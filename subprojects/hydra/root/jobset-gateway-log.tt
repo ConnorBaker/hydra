@@ -13,14 +13,19 @@
     </p>
     <p class="text-break">Log for <code>[% HTML.escape(log.derivationPath) %]</code>
       from [% IF log.source == 'local-store' %]the local store[% ELSE %][% HTML.escape(log.source) %][% END %].
-      The store may return a log from another attempt. This log does not establish the outcome of this run.</p>
+      [% IF gatewayAttempt %]
+        Authority <code>[% HTML.escape(gatewayAttempt.authority) %]</code>,
+        attempt <code>[% HTML.escape(gatewayAttempt.attempt) %]</code>,
+        stream <code>[% HTML.escape(gatewayAttempt.stream) %]</code>.
+      [% ELSE %]The store may return a log from another attempt.[% END %]
+      This log does not establish the outcome of this run.</p>
     [% IF log.truncated %]
       <p class="alert alert-warning">Only the end of the log is shown. Earlier text was omitted.</p>
     [% END %]
     [% IF log.text.length %]
       <pre id="build-log"><code>[% HTML.escape(log.text) %]</code></pre>
     [% ELSE %]
-      <p>The store returned an empty log.</p>
+      <p>The [% IF gatewayAttempt %]archive[% ELSE %]store[% END %] returned an empty log.</p>
     [% END %]
   </div>
 [% END %]

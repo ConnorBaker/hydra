@@ -45,7 +45,7 @@ sub gatewayJobName {
 sub jobsetChain :Chained('/') :PathPart('jobset') :CaptureArgs(2) {
     my ($self, $c, $projectName, $jobsetName) = @_;
 
-    my $detail = $c->action->name =~ /\Agateway_(?:runs?|build|step|log|step_log)\z/;
+    my $detail = $c->action->name =~ /\Agateway_(?:runs?|build|step|log|step_log|attempt_log)\z/;
     if ($c->stash->{jobsetGatewayOnly}) {
         notFound($c, "This jobset page is unavailable.") unless $detail || $c->action->name eq 'jobset';
         my $method = $c->request->method;
@@ -357,6 +357,8 @@ sub _gatewayAttemptBindings {
     my ($type) = grep { $self->{map}{$_} } @{$c->req->accepted_content_types}, $self->{default};
     return unless $type eq 'text/html';
 
+    $c->stash->{gatewayAttemptLogsEnabled} = _attemptLogsEnabled();
+    $c->stash->{gatewayAttemptSelector} = \&Hydra::Helper::JobsetGateway::attempt_selector;
     # A separate archive failure must leave the observed step readable.
     my $stash = $c->stash;
     $stash->{gatewayAttemptBindings} = eval {
@@ -371,16 +373,47 @@ sub _gatewayAttemptBindings {
 }
 
 
-sub gateway_step :Chained('gateway_step_number') :PathPart('') :Args(0) {
+sub _gatewayStep {
     my ($self, $c) = @_;
     my $build = $self->_gatewayBuild($c);
     my $number = $c->stash->{gatewayStepNumber};
     notFound($c, 'This step is unavailable.') unless $build->{activities} && $number <= @{$build->{activities}};
-    my $step = $build->{activities}->[$number - 1];
-    $self->_gatewayAttemptBindings($c, $step, $number);
+    return $build->{activities}->[$number - 1];
+}
+
+
+sub gateway_step :Chained('gateway_step_number') :PathPart('') :Args(0) {
+    my ($self, $c) = @_;
+    my $step = $self->_gatewayStep($c);
+    $self->_gatewayAttemptBindings($c, $step, $c->stash->{gatewayStepNumber});
     $c->stash->{gatewayStep} = $step;
     $c->stash->{template} = 'jobset-gateway-step.tt';
     $self->status_ok($c, entity => $step);
+}
+
+
+sub _attemptLogsEnabled {
+    return ($ENV{HYDRA_JOBSET_ATTEMPT_LOGS} // '') eq '1';
+}
+
+
+sub gateway_attempt_log :Chained('gateway_step_number') :PathPart('attempt-log') :Args(1) {
+    my ($self, $c, $selector) = @_;
+    my $missing = 'This archived attempt log is unavailable.';
+    notFound($c, $missing) unless _attemptLogsEnabled() && $selector =~ /\A[0-9a-f]{64}\z/;
+    badRequest($c, 'A log link takes no query parameters.') if keys %{$c->req->query_parameters};
+    my $step = $self->_gatewayStep($c);
+    notFound($c, $missing) unless $step->{kind} eq 'build' && $step->{subject} =~ /\S/;
+    my $stash = $c->stash;
+    my $reply = $self->gatewayRequest($c, sub {
+        $_[0]->read_attempt_log($selector, @{$stash->{gatewayJobsetName}}, @{$stash->{gatewayBuildKey}},
+            {ordinal => $stash->{gatewayStepNumber} - 1, subject => $step->{subject}})
+    });
+    notFound($c, $missing) unless defined $reply;
+    $stash->{gatewayAttempt} = $reply->{logScope}{attempt};
+    $stash->{gatewayLog} = $reply->{log};
+    $stash->{template} = 'jobset-gateway-log.tt';
+    $self->status_ok($c, entity => $reply);
 }
 
 
