@@ -147,9 +147,35 @@ example {execute : Hydra.Sql.Postgres.Transaction} {port : ByteRegistry} {pin : 
     (Grpc.client pin.binding endpoint resolve).lookup scope trigger x =
       .ok (Hydra.Protocol.JobsetRegistryRead.observe cut.view (.lookup scope trigger)) y :=
   (cut.lookup exchange (applied opened provider)).1
+
+-- A successful exchange on the checked scope has the cut's exact slice.
+-- The provider assumption concerns raw SQL fields, not a decoded page.
+example {execute : Hydra.Sql.Postgres.Transaction} {port : ByteRegistry} {pin : Assignment}
+    {s t u v x y : Token} {h : History pin.binding pin.allocation} {cut : h.Cut}
+    {scope : ByteArray} {plan : ScopeOwners} {after : UInt64} {limit : Nat}
+    {endpoint resolve found}
+    (localScope : plan.allows scope)
+    (opened : PostgresJobsetRunRegistry.recoverAssigned execute pin s = .ok port t)
+    (provider : 0 < min limit Grpc.maxPageSize → after < 9223372036854775807 →
+      ∀ answer w, execute (pageQuery pin scope after (min limit Grpc.maxPageSize)) true u = .ok answer w →
+        PageFields pin (cut.events.map (·.call)) scope after (min limit Grpc.maxPageSize) answer)
+    (exchange : Page.Exchange pin.binding scope after limit
+      (Grpc.restrictScopes plan.allows port) endpoint resolve u v x)
+    (visible : (Grpc.client pin.binding endpoint resolve).page scope after limit x = .ok found y) :
+    found = Hydra.Protocol.JobsetRegistryRead.observe cut.view (.page scope after (min limit Grpc.maxPageSize)) ∧
+      ∀ row ∈ found, h.Origin cut.events scope row.1 row.2 := by
+  have result := cut.page exchange visible (by
+    rw [(Scoped.delegated localScope port).2.2.2.2.1]
+    intro rows ok
+    have same := page_applied opened provider rows ok
+    have cap : min (min limit Grpc.maxPageSize) JobsetRunRegistrySql.maxPageSize =
+        min limit Grpc.maxPageSize := Nat.min_eq_left (Nat.min_le_right _ _)
+    rw [cap] at same
+    exact same)
+  exact ⟨result.1, result.2.2⟩
 end
 
-open private encodeCommand Grpc.Command.register from HydraRegistryRpc.JobsetRunRegistry.Grpc
+open private encodeCommand encodeReply Grpc.Result.observed Grpc.Command.register from HydraRegistryRpc.JobsetRunRegistry.Grpc
 
 private def registerBody (authority : ByteArray) (cmd : Command) :=
   encodeCommand authority cmd.call.address.1
@@ -240,6 +266,41 @@ private def compareHistory (registry : ByteRegistry) (authority : ByteArray) (al
     | throw (IO.userError "fresh trigger did not extend the resumed page")
   require (k == next && same second a && l == fresh && same last b) "wrong exclusive suffix"
 
+-- Exercise the assigned callback against an actual SQL read. An interrupted
+-- transaction and a foreign scope must not masquerade as empty pages.
+private def checkAssignedPage (execute : Hydra.Sql.Postgres.Transaction) (pin : Assignment)
+    (seed : Bool) : IO Unit := do
+  let calls ← IO.mkRef (#[] : Array (String × Bool))
+  let failRead ← IO.mkRef false
+  let registry ← PostgresJobsetRunRegistry.recoverAssigned (fun sql ro => do
+    calls.modify (·.push (sql, ro))
+    execute (if ← failRead.get then sql ++ "SELECT 1/0;" else sql) ro) pin
+  calls.set #[]
+  let page := GrpcObservation.Page.callback pin.binding (Grpc.restrictScopes (· == scope) registry)
+  let read := fun job after limit =>
+    page #[GrpcObservation.Page.request pin.binding job after limit]
+  let cursor := pin.allocation.first.toUInt64
+  let query := PostgresJobsetRunRegistry.Transfer.pageQuery pin scope cursor Grpc.maxPageSize
+  let encode := fun rows => IO.ofExcept (encodeReply pin.binding scope Grpc.Result.observed rows)
+  let second : Receipt := ⟨request, binding.push 2, ⟨cursor + 2, 0⟩⟩
+  let last : Receipt := ⟨request, binding.push 3, ⟨cursor + 3, 0⟩⟩
+  let expected := #[(trigger.push 0, second)]
+  let expected := if seed then expected else expected.push (trigger.push 1, last)
+  let (body, status) ← read scope cursor 900
+  require (status.code == .ok && body == (← encode expected) && (← calls.get) == #[(query, true)])
+    "assigned page changed the policy, scope, cursor, read mode or effective cap"
+  calls.set #[]
+  failRead.set true
+  for (after, width) in [(cursor, 0), (maximum.toUInt64, 1), ((maximum + 1).toUInt64, 900)] do
+    let (blank, status) ← read scope after width
+    require (status.code == .ok && blank == (← encode #[])) "wrong static empty page"
+  let (foreign, status) ← read (scope.push 0) cursor 900
+  require (foreign.isEmpty && status.code == .unavailable && (← calls.get).isEmpty)
+    "a foreign or statically empty read queried the backend"
+  let (lost, status) ← read scope cursor 900
+  require (lost.isEmpty && status.code == .unavailable && (← calls.get) == #[(query, true)])
+    "an aborted page looked like an exhausted cursor"
+
 private def alternatives (seed : Bool) (psql sqlite database : String) : IO Unit := do
   let allocation ← assigned "test" #[⟨"test", maximum - 3, maximum⟩]
   let execute := Hydra.Completion.Postgres.transactionOn {
@@ -264,6 +325,7 @@ private def alternatives (seed : Bool) (psql sqlite database : String) : IO Unit
   let p := database ++ ".pg-cursor"
   let s := database ++ ".sqlite-cursor"
   compareHistory pg assigned.binding allocation seed p s
+  checkAssignedPage execute assigned seed
   compareHistory localDb assigned.binding allocation seed s p
   refused (PostgresJobsetRunRegistry.openAssigned execute changed) "PostgreSQL changed quota on active work"
   refused (SQLiteJobsetRunRegistry.openAssigned sqlite db changed) "SQLite changed quota on active work"

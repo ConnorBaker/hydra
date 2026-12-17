@@ -64,7 +64,8 @@ public def recover (a : Allocation) (log : List Input) : State :=
 variable {a : Allocation} {s : Cursor Scope Trigger Request Binding}
   {log : List (Service.Command (Scope × Trigger) Request Binding)}
 
-private theorem fits (a : Allocation) : a.last < 2^64 := by
+/-- The checked range ends within the signed 64-bit SQL namespace. -/
+public theorem signed_ceiling (a : Allocation) : a.last ≤ 9223372036854775807 := by
   obtain ⟨owner, ranges, ok⟩ := a.checked
   unfold Hydra.Controller.JobsetRunRegistry.checkedFields at ok
   split at ok
@@ -80,6 +81,10 @@ private theorem fits (a : Allocation) : a.last < 2^64 := by
   have bounds := checked i h
   have eq := Except.ok.inj ok
   simp only [Prod.mk.injEq] at eq
+  omega
+
+private theorem fits (a : Allocation) : a.last < 2^64 := by
+  have := signed_ceiling a
   omega
 
 private structure Valid (a : Allocation) (log : List Input) (s : State) : Prop where
