@@ -93,7 +93,7 @@ The script finished at 23.64 seconds and cleanup at 24.03 seconds. At `0e43c4b34
 tag := "managed-iets-postgres-check"
 %%%
 
-`checks.x86_64-linux.managed-iets-postgres` exercises the {bpref "postgres-protected-evaluation-journal"}[protected PostgreSQL journal] with packaged Iets and systemd. The fixture stops the first listener while its producer is still running, then starts a replacement with an empty local directory. It checks exact open and sealed replay, refusal of crossed identities, no repeated launch, and a fresh derivation through the replacement. The original join record belongs to the original capture.
+`hydraJobs.nixosTests.managed-iets-postgres.x86_64-linux` exercises the {bpref "postgres-protected-evaluation-journal"}[protected PostgreSQL journal] with packaged Iets and systemd. The fixture stops the first listener while its producer is still running, then starts a replacement with an empty local directory. It checks exact open and sealed replay, refusal of crossed identities, no repeated launch, and a fresh derivation through the replacement. The original join record belongs to the original capture.
 
 The generated driver and Lean probes have passed static checks. The one-guest run remains pending. Host loss and PostgreSQL writer promotion require separate tests.
 
