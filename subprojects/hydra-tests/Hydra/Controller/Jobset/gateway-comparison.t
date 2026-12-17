@@ -48,6 +48,7 @@ local *Hydra::Helper::JobsetGateway::_request = sub {
     if ($reply->{run} && $reply->{run}{id} == 0) {
         push @{$reply->{selections}}, {name => ['a', 'b'], output => 'out'}, {name => ['a.b'], output => 'dev'};
         $reply->{run}{builds}[0]{status} = 'pending';
+        $reply->{run}{builds}[0]{message} = "Awaiting <grant> & worker\nline 2";
     }
     if ($reply->{run} && $reply->{run}{id} == 1) {
         $reply->{run}{message} = 'Waiting <job>';
@@ -63,13 +64,14 @@ local *Hydra::Helper::JobsetGateway::_request = sub {
         push @{$reply->{selections}}, $nested;
         my $build = $run->{builds}[0];
         $build->{status} = 'succeeded';
+        $build->{message} = '0' if $run->{id} == 1;
         $build->{publication} = $run->{id} == 1
             ? {destination => 'cache<1>', retained => JSON::MaybeXS::true}
             : {destination => 'cache&2', retained => JSON::MaybeXS::false, message => 'lost <reference>'};
         $build->{outputPath} = '/store/path<1>' if $run->{id} == 1;
         $build->{reportedPath} = '/reported-only';
         unshift @{$run->{builds}}, {selection => $nested, status => 'succeeded', derivationPath => '/other.drv',
-            ($run->{id} == 1 ? () : (publication => {destination => 'nested', retained => JSON::MaybeXS::true},
+            ($run->{id} == 1 ? () : (message => 'other <worker>', publication => {destination => 'nested', retained => JSON::MaybeXS::true},
                                       outputPath => '/store/second'))};
     }
     return HTTP::Response->new(200, '', [], encode_json($reply));
@@ -142,6 +144,16 @@ is(get_page("$path&base=20-2")->code, 400, 'reject repeated base');
 is(get_page('runs?base=10-0&target=10-0')->code, 400, 'choose two distinct runs');
 is(get_page('runs?base=20-0&target=20-2')->code, 404, 'reject stale epoch');
 
+my $pending = 'runs?base=10-0&target=20-2';
+@reads = ();
+my @pendingCells = get_page($pending)->decoded_content =~ m{<td data-field="(?:Base|Target)">(.*?)</td>}gs;
+is_deeply(\@reads, ['/10/0', '/20/2'], 'build diagnostics use only the two original observations');
+is(scalar @pendingCells, 6, 'literal job, nested job and another output');
+like($pendingCells[0], qr{pending.*Build diagnostic</div><pre>Awaiting &lt;grant&gt; &amp; worker\nline 2</pre>}s,
+    'preserve the original pending diagnostic and escape its text');
+unlike(join('', @pendingCells[1..5]), qr/Build diagnostic|Awaiting/, 'no transfer across runs, segments or outputs');
+unlike(get_page($pending, 'application/json')->content, qr/Awaiting|message/, 'keep diagnostics out of comparison JSON');
+
 $publications = 1;
 @reads = ();
 my $published = get_page($path)->decoded_content;
@@ -153,6 +165,9 @@ like($cells[0], qr{cache&lt;1&gt;.*Current retention verified for this read.*?/s
 like($cells[1], qr{cache&amp;2.*Current retention is unconfirmed.*lost &lt;reference&gt;}s,
     'target preserves an independent retention verdict and diagnostic');
 unlike($cells[1], qr{/store/|reported-only|retention verified}, 'no fallback path on an unconfirmed observation');
+like($cells[0], qr{Build diagnostic</div><pre>0</pre>}, 'preserve a zero diagnostic beside publication');
+unlike($cells[1] . $cells[2], qr/Build diagnostic/, 'absent diagnostics stay absent');
+like($cells[3], qr{Build diagnostic</div><pre>other &lt;worker&gt;</pre>}, 'reordered nested build on target only');
 like($cells[2], qr/No publication observation/, 'success can lack a publication observation');
 like($cells[3], qr{nested.*?/store/second}s, 'nested job has its own publication');
 unlike(get_page($path, 'application/json')->content, qr/publication|destination|outputPath/, 'comparison JSON stays unchanged');

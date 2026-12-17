@@ -52,9 +52,13 @@
                     &middot; [% HTML.escape(build.status) %]
                     [% INCLUDE "jobset-gateway-timing.tt" timing=build.timing %]
                     [% IF build.derivationPath.length %]<div><code>[% HTML.escape(build.derivationPath) %]</code></div>[% END %]
-                    [% IF gatewayComparedRuns.$side.publications.$token %]
-                      [% INCLUDE "jobset-gateway-path.tt" build=gatewayComparedRuns.$side.publications.$token %]
-                    [% ELSIF gatewayComparedRuns.base.publications.$token || gatewayComparedRuns.target.publications.$token %]
+                    [% observed = gatewayComparedRuns.$side.builds.$token %]
+                    [% IF observed.message.length %]
+                      <div>Build diagnostic</div><pre>[% HTML.escape(observed.message) %]</pre>
+                    [% END %]
+                    [% IF observed.publication %]
+                      [% INCLUDE "jobset-gateway-path.tt" build=observed %]
+                    [% ELSIF gatewayComparedRuns.base.builds.$token.publication || gatewayComparedRuns.target.builds.$token.publication %]
                       <div>No publication observation</div>
                     [% END %]
                   [% ELSIF build.state == 'unreported' %]

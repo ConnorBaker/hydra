@@ -1079,7 +1079,15 @@ private def scheduledBuild (scheduled : NamedQueue.Gateway) (observer : Option N
     return { finish := fun _ => pure (Build.scheduled selection
       (directStatus (.terminal outcome) false) evidence.derivationPath evidence.outputs none) }
   | .unknown | .pending _ =>
-    return { finish := fun _ => pure (Build.scheduled selection .pending evidence.derivationPath evidence.outputs message) }
+    -- An assignment describes the scheduler's decision, independently of
+    -- physical execution. Prefer any more specific provider observation.
+    let diagnostic := message.getD (if entry == .unknown then
+        "No scheduler entry was observed for this realization."
+      else if entry.assignment.isNone then
+        "The scheduler reports a pending realization without an assignment."
+      else "The scheduler reports an assignment. Execution is unconfirmed.")
+    return { finish := fun _ => pure (Build.scheduled selection .pending evidence.derivationPath
+      evidence.outputs (some diagnostic)) }
 
 private def RemoteService.readBuild (service : RemoteService) (observed : Option RunObservation) (started : Nat)
     (intent : SelectedIntent) (key : Key) (context : Option (DurableReceipt × NamedQueue.EvaluationGrant)) :

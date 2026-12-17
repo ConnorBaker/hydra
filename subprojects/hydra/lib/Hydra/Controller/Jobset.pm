@@ -171,15 +171,14 @@ sub _gatewayCompare {
     }
     my $comparison = compare_runs(@details);
     $c->stash->{gatewayComparison} = $comparison;
-    # Keep each publication with its historical read. Two runs can realize
-    # the same path and still have different destinations or retention.
+    # Match diagnostics and publications within each historical read.
+    # The same path can have different outcomes in the two runs.
     my %runs = (base => $details[0]{run}, target => $details[1]{run});
     for my $side (keys %runs) {
         my $run = $runs{$side};
         $c->stash->{gatewayComparedRuns}{$side} = {
             message => $run->{message}, evaluation => $run->{evaluation},
-            publications => {map { _selectionToken($_->{selection}) => $_ }
-                             grep { defined $_->{publication} } @{$run->{builds}}},
+            builds => {map { _selectionToken($_->{selection}) => $_ } @{$run->{builds}}},
         };
     }
     $c->stash->{gatewaySelectionToken} = \&_selectionToken;

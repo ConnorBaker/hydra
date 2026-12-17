@@ -1911,7 +1911,8 @@ private def managedHttp (tools : ManagedTools) (directory : System.FilePath)
     let #[build] ← IO.ofExcept (pending.getObjValAs? (Array Json) "builds")
       | throw (IO.userError "registered selection missing from GET")
     check ((build.getObjValAs? String "status").toOption == some "pending" &&
-      (← pool.store.authority call.key) == .unknown) "GET granted a pending selection"
+      (build.getObjValAs? String "message").toOption == some "No scheduler entry was observed for this realization." &&
+      (← pool.store.authority call.key) == .unknown) "GET lost or changed the unknown scheduling decision"
     -- The evaluator still holds its grant. Only the managed destination counts.
     expectHolds true (some 0)
     discard <| d.writer "UPDATE hydra_resource_reserved.warm_fleet SET scope = wire_history" false
@@ -1919,7 +1920,18 @@ private def managedHttp (tools : ManagedTools) (directory : System.FilePath)
     finally
       discard <| d.writer s!"UPDATE hydra_resource_reserved.warm_fleet SET scope = decode('{fleet.scope}', 'hex')" false
     expectHolds true (some 0)
-    withManagedWork tools directory fleet link (expectHolds true (some 1)) do
+    -- The fixture worker has entered the build. The decision alone
+    -- establishes the assignment but cannot report execution progress.
+    let assigned := do
+      expectHolds true (some 1)
+      let row ← shown runPath epoch
+      let #[active] ← IO.ofExcept (row.getObjValAs? (Array Json) "builds")
+        | throw (IO.userError "assigned selection missing from GET")
+      check ((active.getObjValAs? String "status").toOption == some "pending" &&
+        (active.getObjValAs? String "message").toOption ==
+          some "The scheduler reports an assignment. Execution is unconfirmed." &&
+        (← pool.store.authority call.key) == .pending (some 0)) "GET misreported the assigned selection"
+    withManagedWork tools directory fleet link assigned do
       eventually (successful runPath epoch false false) "GET missed pre-seal worker result"
       eventually (do return (← pool.store.held).isEmpty) "managed worker remained charged"
       expectHolds true (some 0)

@@ -335,8 +335,12 @@ A refusal or a prepared decision yields confirmation only after the original lea
 In `WebRetainedPublication.lean`, a claimed attempt remains eligible for inspection while its preparation is missing. A reopened gateway confirms the exact preparation when it becomes available and acknowledges the same terminal afterward.
 :::
 
-:::theorem "realization-decision-status" (parent := "jobset-web-implementation") (uses := "direct-worker-refusal") (lean := "Hydra.Web.Jobsets.DecisionStatus.direct, Hydra.Web.Jobsets.DecisionStatus.ordinary, Hydra.Web.Jobsets.DecisionStatus.scheduled, Hydra.Web.Jobsets.DecisionStatus.cancelled_iff")
+:::theorem "realization-decision-status" (parent := "jobset-web-implementation") (uses := "direct-worker-refusal") (lean := "Hydra.Web.Jobsets.DecisionStatus.direct, Hydra.Web.Jobsets.DecisionStatus.ordinary, Hydra.Web.Jobsets.DecisionStatus.scheduled, Hydra.Web.Jobsets.DecisionStatus.scheduledPending, Hydra.Web.Jobsets.DecisionStatus.cancelled_iff")
 A direct completion read reports failure exactly for a recorded failure, and cancellation exactly for a recorded cancellation. In ordinary mode a cached success supplies neither path nor worker without a successful decision. A scheduled failure or cancellation bypasses the result probe and publication read, preserving the selected job, output and derivation. A dispatch interrupted without a decision remains uncertain. It cannot supply either negative decision.
+
+For a scheduled realization, a successful progress read can report no scheduler entry, a pending request without an assignment or a pending request with an assignment. All three keep the build pending and skip result and publication reads. The gateway preserves the provider’s diagnostic when supplied. Otherwise it describes the observed case. An assignment alone cannot establish whether execution has started or explain a delay.
+
+The run comparison shows each build diagnostic beside its own status, matching the original segmented name and output separately on each side. A selected output without a reported build supplies no such diagnostic. The comparison JSON stays unchanged.
 
 The durable run reports cancellation exactly when accounting is complete, evaluation succeeded, the builds match the selected names and outputs including multiplicity, at least one build was cancelled and every other build succeeded or was cancelled. A pending sibling keeps the run open. An independently failed sibling in a complete terminal inventory still defeats the run.
 

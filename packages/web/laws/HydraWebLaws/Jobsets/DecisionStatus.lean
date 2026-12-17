@@ -62,6 +62,26 @@ theorem scheduled {gateway started context winner outcome message evidence}
   refine Hydra.EST.bind_ok.mpr ⟨_, _, decoded, ?_⟩
   cases outcome <;> first | contradiction | rfl
 
+/-- The same keyed authority read supplies the pending diagnostic. Neither
+a missing entry nor an assignment probes a result or publication. -/
+theorem scheduledPending {gateway started context entry message evidence}
+    (configured : RemoteService.scheduled service = some gateway)
+    (progress : gateway.progress key s = .ok (entry, message) u)
+    (decoded : WorkEvidence.decode intent u = .ok evidence t)
+    (openDecision : entry.observe = .unknown ∨ entry.observe = .pending) :
+    let diagnostic := match entry with
+      | .unknown => "No scheduler entry was observed for this realization."
+      | .pending none => "The scheduler reports a pending realization without an assignment."
+      | .pending (some _) => "The scheduler reports an assignment. Execution is unconfirmed."
+      | .terminal .. => ""
+    RemoteService.readBuild service observed started intent key context s =
+      .ok { finish := fun _ => pure (Build.scheduled ⟨intent.origin.name, intent.origin.selection⟩
+        .pending evidence.derivationPath evidence.outputs (some (message.getD diagnostic))) } t := by
+  simp only [RemoteService.readBuild, configured]
+  refine Hydra.EST.bind_ok.mpr ⟨_, _, progress, ?_⟩
+  refine Hydra.EST.bind_ok.mpr ⟨_, _, decoded, ?_⟩
+  rcases entry with _ | (_ | _) | _ <;> first | rfl | simp [Authorized.Entry.observe] at openDecision
+
 /-- Only a complete accounted inventory with a successful evaluation
 can report an aggregate cancellation. The other rows must all have a
 successful or cancelled decision. -/
