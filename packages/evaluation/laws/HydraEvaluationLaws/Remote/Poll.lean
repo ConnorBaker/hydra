@@ -1,6 +1,8 @@
 module
 
 public import HydraEvaluationLaws.Protocol.PagedReportDelivery
+public import HydraEvaluationApi.JournalAuthority
+import all HydraEvaluationApi.JournalAuthority
 import all HydraEvaluationLaws.Protocol.PagedReportDelivery
 import all HydraEvaluationLaws.Protocol.EvaluationPages
 import all HydraIngestion.Remote
@@ -392,5 +394,121 @@ public theorem retry [DecidableEq S] [DecidableEq O] [DecidableEq R]
   exact ⟨path, .tail (.single ⟨.retryPull _ _ pos⟩) ⟨reply⟩⟩
 
 end Progress
+
+section Verification
+
+variable {authority : JournalAuthority.Id} {handle : JournalAuthority.Reader authority}
+  {α : Type} {identify : ByteArray → α} {expected : Page α α α}
+  {attempt : Attempt} {start limit : Nat} {s t : Token}
+
+/-- The exact byte check needs no fingerprint assumption. -/
+public theorem evidence_id (page : Page ByteArray ByteArray ByteArray) :
+    page.evidence id = page := by
+  cases page
+  simp [Page.evidence]
+
+/-- One encoded component of this observation. -/
+public def Payload (page : Page ByteArray ByteArray ByteArray) (bytes : ByteArray) : Prop :=
+  page.source = bytes ∨ (∃ row ∈ page.reports, row.report = bytes) ∨
+    ∃ marker, page.terminal = some marker ∧ marker.outcome = bytes
+
+/-- Separation is required only between components of the two observations.
+An arbitrary fingerprint, including a constant one, need not satisfy it. -/
+public theorem evidence_exact {seen trusted : Page ByteArray ByteArray ByteArray}
+    (same : seen.evidence identify = trusted.evidence identify)
+    (separates : ∀ x y, Payload seen x → Payload trusted y → identify x = identify y → x = y) :
+    seen = trusted := by
+  obtain ⟨a, x, n, xs, s⟩ := seen
+  obtain ⟨b, y, m, ys, t⟩ := trusted
+  simp only [Page.evidence, Page.mk.injEq] at same
+  obtain ⟨rfl, source, rfl, rows, marker⟩ := same
+  refine Page.mk.injEq .. |>.mpr ⟨rfl, separates _ _ (.inl rfl) (.inl rfl) source, rfl, ?_, ?_⟩
+  · apply Array.ext
+    · simpa using congrArg Array.size rows
+    intro i hi hj
+    have row := congrArg (·[i]?) rows
+    simp only [Array.getElem?_map, Array.getElem?_eq_getElem hi, Array.getElem?_eq_getElem hj,
+      Option.map_some, Option.some.injEq, ReportAt.mk.injEq] at row
+    have eq := separates _ _ (.inr (.inl ⟨xs[i], Array.getElem_mem hi, rfl⟩))
+      (.inr (.inl ⟨ys[i], Array.getElem_mem hj, rfl⟩)) row.2
+    exact congrArg₂ ReportAt.mk row.1 eq
+  · cases s <;> cases t <;> simp only [Option.map_some, Option.map_none, Option.some.injEq,
+      Terminal.mk.injEq] at marker ⊢ <;> try contradiction
+    rename_i left right
+    have eq := separates _ _ (.inr (.inr ⟨left, rfl, rfl⟩)) (.inr (.inr ⟨right, rfl, rfl⟩)) marker.2
+    exact congrArg₂ Terminal.mk marker.1 eq
+
+variable [DecidableEq α]
+
+/-- Success is the original qualified read at exactly the same states,
+with all components compared before the cursor can merge any marker. -/
+public theorem verified_page {page : Page ByteArray ByteArray ByteArray} :
+    (handle.verifyPage identify expected).reader.readPage attempt start limit s = .ok (.page page) t ↔
+      handle.reader.readPage attempt start limit s = .ok (.page page) t ∧
+      page.evidence identify = expected := by
+  unfold JournalAuthority.Reader.verifyPage
+  rw [JournalAuthority.Reader.reader_checkPages]
+  unfold JournalAuthority.checkPages
+  constructor
+  · intro run
+    obtain ⟨answer, u, read, rest⟩ := EST.bind_ok.mp run
+    cases answer <;> try cases rest
+    obtain ⟨_, _, accepted, done⟩ := EST.bind_ok.mp rest
+    cases done
+    dsimp only at accepted
+    split at accepted <;> cases accepted
+    exact ⟨read, by assumption⟩
+  · rintro ⟨read, same⟩
+    refine EST.bind_ok.mpr ⟨_, _, read, ?_⟩
+    simp only [same, ↓reduceIte]
+    rfl
+
+/-- A mismatch fails after the original read, before polling can consume
+the page. There is no extra read or replacement observation. -/
+public theorem verified_rejection {page : Page ByteArray ByteArray ByteArray}
+    (read : handle.reader.readPage attempt start limit s = .ok (.page page) t)
+    (different : page.evidence identify ≠ expected) :
+    (handle.verifyPage identify expected).reader.readPage attempt start limit s =
+      .error (IO.userError "journal page differs from independent evidence") t := by
+  unfold JournalAuthority.Reader.verifyPage
+  rw [JournalAuthority.Reader.reader_checkPages]
+  refine EST.bind_error.mpr (.inr ⟨_, _, read, ?_⟩)
+  simp only [different, ↓reduceIte]
+  rfl
+
+/-- Observations without a page keep the original status. -/
+public theorem verified_status {result : ReadResult ByteArray ByteArray ByteArray}
+    (read : handle.reader.readPage attempt start limit s = .ok result t)
+    (status : ∀ page, result ≠ .page page) :
+    (handle.verifyPage identify expected).reader.readPage attempt start limit s = .ok result t := by
+  unfold JournalAuthority.Reader.verifyPage
+  rw [JournalAuthority.Reader.reader_checkPages]
+  refine EST.bind_ok.mpr ⟨_, _, read, ?_⟩
+  cases result <;> try rfl
+  exact (status _ rfl).elim
+
+/-- Transport exceptions are returned unchanged, with no check or retry. -/
+public theorem verified_failure {cause : IO.Error}
+    (failed : handle.reader.readPage attempt start limit s = .error cause t) :
+    (handle.verifyPage identify expected).reader.readPage attempt start limit s = .error cause t := by
+  unfold JournalAuthority.Reader.verifyPage
+  rw [JournalAuthority.Reader.reader_checkPages]
+  exact EST.bind_error.mpr (.inl failed)
+
+/-- Only an active poll performs a read. Its fresh rows and next position
+come from the actual checked page, independently of its transport route. -/
+public theorem verified {cursor : Cursor ByteArray ByteArray ByteArray}
+    {progress : Progress ByteArray ByteArray ByteArray}
+    (active : cursor.outcome = none)
+    (run : poll (handle.verifyPage identify expected).reader cursor limit s = .ok (.ok progress) t) :
+    ∃ page, handle.reader.readPage cursor.attempt cursor.next limit s = .ok (.page page) t ∧
+      page.evidence identify = expected ∧ progress.reports = page.reports ∧
+      progress.cursor.received = cursor.received ++ page.reports.map (·.report) ∧
+      position progress.cursor = (position cursor).advance page := by
+  obtain ⟨_, page, read, _, rows, received, next⟩ := observed active run
+  obtain ⟨original, same⟩ := verified_page.mp read
+  exact ⟨page, original, same, rows, received, next⟩
+
+end Verification
 
 end Hydra.Evaluator.Remote.Poll

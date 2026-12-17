@@ -21,7 +21,7 @@ public structure Attempt where
 public structure ReportAt (Report : Type) where
   ordinal : Nat
   report : Report
-  deriving Repr
+  deriving DecidableEq, Repr
 
 /-- The producer's terminal observation and exclusive bound on report ordinals.
 The marker certifies how many reports were committed. Coverage of job names
@@ -39,7 +39,15 @@ public structure Page (Source Report Outcome : Type) where
   start : Nat
   reports : Array (ReportAt Report)
   terminal : Option (Terminal Outcome)
-  deriving Repr
+  deriving DecidableEq, Repr
+
+/-- Keep the page structure while comparing each encoded component
+independently. No concatenation or interpretation of wire labels is needed. -/
+@[expose] public def Page.evidence {α : Type} (page : Page ByteArray ByteArray ByteArray)
+    (identify : ByteArray → α) : Page α α α :=
+  ⟨page.attempt, identify page.source, page.start,
+    page.reports.map (fun row => ⟨row.ordinal, identify row.report⟩),
+    page.terminal.map (fun marker => ⟨marker.reportCount, identify marker.outcome⟩)⟩
 
 /-- The observation of one page request. -/
 public inductive ReadResult (Source Report Outcome : Type) where

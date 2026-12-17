@@ -132,13 +132,16 @@ private def checkRecordResume (sqlite : String) : IO Unit := IO.FS.withTempDir f
       | throw (IO.userError "accepted a rival outcome with the same record fingerprint")
     require ((← fields.get) == #[.source, .report, .outcome]) "missed the outcome boundary"
   fields.set #[]
+  let trusted : Journal.Page ByteArray ByteArray ByteArray :=
+    ⟨attempt, source, 1, #[⟨1, next⟩], some marker⟩
   withPeer (server left left) fun a => do
     let reader := (Grpc.readerAtAuthority a id).reader
     let .ok p ← Remote.poll reader (.initial attempt source) 1
       | throw (IO.userError "missing opening page")
     require (p.cursor.received == #[first] && p.cursor.terminal == some marker &&
       p.cursor.outcome.isNone && (← fields.get).isEmpty) "wrong opening observation"
-    let .ok q ← Remote.poll reader p.cursor 1 | throw (IO.userError "lost authentic record")
+    let checked := (Grpc.readerAtAuthority a id).verifyPage _root_.id trusted
+    let .ok q ← Remote.poll checked.reader p.cursor 1 | throw (IO.userError "lost authentic record")
     require (q.cursor.received == #[first, next] && q.cursor.outcome == some marker.outcome &&
       (← fields.get) == #[.source, .report, .outcome]) "wrong authentic completion"
     withPeer (server right right) fun b => do
@@ -147,6 +150,32 @@ private def checkRecordResume (sqlite : String) : IO Unit := IO.FS.withTempDir f
       let .ok crossed ← Remote.poll rival p.cursor 1 | throw (IO.userError "open copy rejected")
       require (crossed.cursor.received == #[first, fork] && crossed.cursor.outcome == some marker.outcome &&
         (← fields.get) == #[.source, .report]) "missing retained outcome on the open copy"
+      -- The old marker in p.cursor must not mask the absence of a seal
+      -- on the received page. Check both the seal and the report independently.
+      let openFork : Journal.Page ByteArray ByteArray ByteArray :=
+        ⟨attempt, source, 1, #[⟨1, fork⟩], none⟩
+      for expected in [{ trusted with terminal := none }, { openFork with terminal := some marker }] do
+        fields.set #[]
+        let guarded := (Grpc.readerAtAuthority b id).verifyPage _root_.id expected
+        let .error (.userError "journal page differs from independent evidence") ←
+            (Remote.poll guarded.reader p.cursor 1).toBaseIO
+          | throw (IO.userError "unverified report or missing seal advanced the resumed cursor")
+        require ((← fields.get) == #[.source, .report]) "rejected poll repeated a read"
+      let admitted := (Grpc.readerAtAuthority b id).verifyPage _root_.id openFork
+      let .ok replay ← Remote.poll admitted.reader p.cursor 1
+        | throw (IO.userError "matching open evidence failed")
+      require (replay.cursor.outcome == some marker.outcome) "open evidence changed the earlier marker"
+      let .ok retry ← Remote.poll checked.reader p.cursor 1
+        | throw (IO.userError "verified retry failed at the original cursor")
+      require (retry.cursor.received == #[first, next] && retry.cursor.outcome == some marker.outcome)
+        "verification error leaked the rival report into a retry"
+      for changed in [{ trusted with source := source.push 0 },
+          { trusted with reports := #[⟨0, next⟩] },
+          { trusted with terminal := some { marker with reportCount := 3 } }] do
+        let guarded := (Grpc.readerAtAuthority a id).verifyPage _root_.id changed
+        let .error (.userError "journal page differs from independent evidence") ←
+            (Remote.poll guarded.reader p.cursor 1).toBaseIO
+          | throw (IO.userError "wrong source, ordinal or seal count passed verification")
       require ((← copy.seal attempt other) == .sealed) "missing rival seal"
       fields.set #[]
       let .error .conflictingTerminal ← Remote.poll rival p.cursor 1
@@ -695,6 +724,20 @@ private def checkTerminal (sqlite : String) (db : System.FilePath) : IO Unit := 
           p.terminal == some ⟨1, altered⟩ && p.terminal != some marker) "wrong altered terminal"
         require ((← offsets.get) == (List.range 5).toArray.map (· * Grpc.maxChunkBytes))
           "skipped a terminal range"
+        -- Compare the assembled bytes with an independent expectation at
+        -- the original cursor, leaving the provider's token uninterpreted.
+        let cursor : Remote.Cursor ByteArray ByteArray ByteArray := .initial attempt binding
+        let .ok prior := cursor.acceptPage ⟨attempt, binding, 0, #[⟨0, source⟩], none⟩ 1
+          | throw (IO.userError "invalid terminal prefix")
+        let trusted : Journal.Page ByteArray ByteArray ByteArray := ⟨attempt, binding, 1, #[], some marker⟩
+        offsets.set #[]
+        let verified := (Grpc.readerAtAuthority { ep with timeoutMs := 120000 } id budget).verifyPage
+          _root_.id trusted
+        let .error (.userError "journal page differs from independent evidence") ←
+            (Remote.poll verified.reader prior.cursor 1).toBaseIO
+          | throw (IO.userError "same-label substituted suffix advanced the cursor")
+        require ((← offsets.get) == (List.range 5).toArray.map (· * Grpc.maxChunkBytes))
+          "verified terminal read missed or retried a range"
     require (!(← opened.get)) "switched from a terminal suffix to an open page"
 
   -- The protected reader can also restart from ordinal zero after sealing.

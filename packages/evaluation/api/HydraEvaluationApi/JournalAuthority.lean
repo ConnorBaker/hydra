@@ -70,6 +70,17 @@ public def Reader.checkPages {id : Id} (handle : Reader id)
     (check : Journal.Page ByteArray ByteArray ByteArray → IO Unit) : Reader id :=
   Reader.mk (JournalAuthority.checkPages handle.reader check)
 
+/-- Restrict one qualified read to an independently expected page. Use
+`id` for the exact bytes or supply a component fingerprint from the same
+scheme as the evidence. The expected shape includes any terminal at this
+observation, before the cursor combines it with an earlier marker. Other
+statuses and transport errors pass through the original reader unchanged. -/
+public def Reader.verifyPage {id : Id} (handle : Reader id) {α : Type} [DecidableEq α]
+    (identify : ByteArray → α) (expected : Journal.Page α α α) : Reader id :=
+  handle.checkPages fun page => do
+    unless page.evidence identify = expected do
+      throw (IO.userError "journal page differs from independent evidence")
+
 /-- The restricted reader is exactly the original read followed by the
 additional check, even when a read or the check itself fails. -/
 public theorem Reader.reader_checkPages {id : Id} (handle : Reader id)
