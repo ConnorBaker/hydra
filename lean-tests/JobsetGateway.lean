@@ -521,6 +521,9 @@ private def checkAttemptEndpoint (curl : System.FilePath) : IO Unit := do
   let rows ← IO.mkRef (some (a, answer))
   let calls ← IO.mkRef (#[] : Array LogBinding)
   let offered ← IO.mkRef (some #[a, b])
+  let assessment : CommandResult := ⟨a, 0, .unconfirmed⟩
+  let retained ← IO.mkRef (some assessment)
+  let queries ← IO.mkRef (#[] : Array LogBinding)
   let discoveries ← IO.mkRef (#[] : Array LogKey)
   let port : Reader := {
     bindings := fun wanted => do
@@ -529,7 +532,10 @@ private def checkAttemptEndpoint (curl : System.FilePath) : IO Unit := do
       return bindings
     lookup := fun wanted => do
       calls.modify (·.push wanted)
-      rows.get }
+      rows.get
+    result? := some fun wanted => do
+      queries.modify (·.push wanted)
+      retained.get }
   for active in [false, true] do
     Hydra.Web.Http.withServer service 0 (attempts := if active then some port else none) fun server => do
       let some (.v4 address) := server.localAddr | throw (IO.userError "missing HTTP address")
@@ -551,6 +557,25 @@ private def checkAttemptEndpoint (curl : System.FilePath) : IO Unit := do
       let failure := Json.mkObj [("error", toJson "gateway request failed")]
       let unsupported := Json.mkObj [("error", toJson "attempt logs unavailable here"),
         ("code", toJson "unsupported_attempt_logs")]
+      let endpoint := request "v2/jobsets/attempt-result"
+      let result := fun b => endpoint #["--json", (bindingJson b).compress]
+      endpoint #[] 405 (Json.mkObj [("error", toJson "expected POST")])
+      endpoint #["--data", "{}"] 415 (Json.mkObj [("error", toJson "expected an application/json body")])
+      result { a with key := { key with step := none } } 400 (Json.mkObj [
+        ("error", toJson "invalid attempt binding"), ("code", toJson "invalid_attempt_binding")])
+      if active then
+        result a 200 (Json.mkObj [("binding", bindingJson a), ("exitCode", toJson 0),
+          ("status", toJson "unconfirmed")])
+        result b 500 failure
+        for status in [Status.running, .pending] do
+          retained.set (some { assessment with status })
+          result a 500 failure
+        retained.set none
+        result a 404 (Json.mkObj [("error", toJson "unknown attempt result"),
+          ("code", toJson "unknown_attempt_result")])
+      else
+        result a 501 (Json.mkObj [("error", toJson "attempt results unavailable here"),
+          ("code", toJson "unsupported_attempt_result")])
       v2 #[] 200 (Json.mkObj [("enabled", toJson active)])
       request s!"v1/jobsets/p/n/logs/71/{key.id}/{selection}/{step}" #[] 200 (toJson current)
       v2 #["--data", "{}"] 415 (Json.mkObj [("error", toJson "expected an application/json body")])
@@ -593,6 +618,7 @@ private def checkAttemptEndpoint (curl : System.FilePath) : IO Unit := do
         read a 404 (Json.mkObj [("error", toJson "unknown attempt log"), ("code", toJson "unknown_attempt_log")])
         rows.set (some (b, other))
         read b 200 (toJson other)
+  unless (← queries.get) = #[a, b, a, a, a] do throw (IO.userError "unexpected result lookup sequence")
   unless (← calls.get) = #[a, b, a, a, a, b] do throw (IO.userError "unexpected attempt lookup sequence")
   unless (← discoveries.get) = #[key, { key with epoch := "72" }] ++ Array.replicate 7 key do
     throw (IO.userError "unexpected attempt discovery sequence")
@@ -1725,6 +1751,15 @@ private def checkAttemptLogs (sqlite database : System.FilePath) : IO Unit := do
       store.append a 1 .succeeded bytes, store.append { a with key := { key with id := 10 } } 1 .unconfirmed bytes] do
     if let .ok _ ← conflict.toBaseIO then throw (IO.userError "changed a retained attempt")
   let reader ← SQLite.AttemptLogs.reader c
+  let some lookup := reader.result? | throw (IO.userError "missing result reader")
+  let result := readResult lookup
+  let pair := do
+    let some left ← result a | throw (IO.userError "missing first result")
+    let some right ← result b | throw (IO.userError "missing second result")
+    unless left.binding = a && left.exitCode == 1 && left.status == .unconfirmed &&
+        right.binding = b && right.exitCode == 0 && right.status == .succeeded do
+      throw (IO.userError "crossed result or inferred a verdict from the exit code")
+  pair
   let bindings ← reader.bindings key
   unless bindings.size == 2 && bindings.any (· = a) && bindings.any (· = b) do
     throw (IO.userError "lost an attempt during discovery")
@@ -1751,9 +1786,14 @@ private def checkAttemptLogs (sqlite database : System.FilePath) : IO Unit := do
       throw (IO.userError "crossed historical key")
   for other in [{ a.identity with stream := "9007199254740992" }, { a.identity with attempt := "third" },
       { a.identity with authority := "other" }] do
-    unless (← reader.readAttemptLog { a with identity := other }).isNone do
+    unless (← reader.readAttemptLog { a with identity := other }).isNone &&
+        (← result { a with identity := other }).isNone do
       throw (IO.userError "crossed attempt identity")
+  for other in [{ key with epoch := "72" }, { key with step := some ⟨0, "/step.drv"⟩ },
+      { key with selection := ⟨["a", "b"], "out"⟩ }] do
+    unless (← result { a with key := other }).isNone do throw (IO.userError "crossed result key")
   let unavailable : IO Unit := do
+    if let .ok _ ← (result b).toBaseIO then throw (IO.userError "result from an unknown archive")
     if let .ok _ ← (reader.bindings key).toBaseIO then
       throw (IO.userError "reported discovery from an unknown archive")
     let .unavailable ← Discovery.observe (some reader) stepKey
@@ -1781,6 +1821,11 @@ private def checkAttemptLogs (sqlite database : System.FilePath) : IO Unit := do
   unless (← reader.bindings key) = bindings do throw (IO.userError "lost retained bindings")
   let .found other ← observe (some reader) b | throw (IO.userError "lost other stream")
   unless other.log.text == "later\n" do throw (IO.userError "changed other stream")
+  pair
+  for change in ["exit_code = -1", "exit_code = 4294967296",
+      "exit_code = 0, outcome = CAST('\"running\"' AS BLOB)"] do
+    discard <| mutate s!"UPDATE attempt_bindings SET {change} WHERE attempt=CAST('first' AS BLOB);"
+    if let .ok _ ← (result a).toBaseIO then throw (IO.userError "invalid archived assessment")
   discard <| mutate "DELETE FROM attempt_history;"
   unavailable
 

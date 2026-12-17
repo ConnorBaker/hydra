@@ -30,12 +30,55 @@ public def parseBinding (value : Json) : Except String LogBinding := do
   unless bindingJson b == value do throw "invalid log binding"
   return b
 
+/-- Require a complete identity at the recorded step for an attempt read. -/
+public def validBinding (b : LogBinding) : Bool :=
+  !b.key.epoch.trimAscii.isEmpty && !b.derivationPath.trimAscii.isEmpty &&
+    b.key.step.any (·.subject == b.derivationPath) &&
+    !b.identity.authority.trimAscii.isEmpty && !b.identity.attempt.trimAscii.isEmpty &&
+    !b.identity.stream.trimAscii.isEmpty
+
+/-- The command exit and the realization assessment retained for one stream. -/
+public structure CommandResult where
+  /-- Independently retained key, derivation and physical stream identity. -/
+  binding : LogBinding
+  /-- Exit code of the command that emitted the activity. -/
+  exitCode : UInt32
+  /-- Assessment recorded by the caller when it archived the activity. -/
+  status : Status
+
+/-- A result contains no stream bytes. -/
+public def CommandResult.json (r : CommandResult) : Json :=
+  Json.mkObj [("binding", bindingJson r.binding), ("exitCode", toJson r.exitCode.toNat),
+    ("status", toJson r.status)]
+
 /-- Discovery returns every retained binding for the exact key. Reading
 requires the caller to select one and the provider to supply the independently
 retained evidence again. -/
 public structure Reader where
   bindings : LogKey → IO (Array LogBinding)
   lookup : LogBinding → IO (Option (LogBinding × LogObservation))
+  /-- Optional result lookup, independent of stream retention. -/
+  result? : Option (LogBinding → IO (Option CommandResult)) := none
+
+/-- Require the same stream, with a recorded assessment after observation ended. -/
+public def CommandResult.matches (result : CommandResult) (requested : LogBinding) : Bool :=
+  decide (result.binding = requested) && result.status != .pending && result.status != .running
+
+/-- Matching an archived result excludes open assessments but permits
+an unconfirmed realization independently of the exit code. -/
+public theorem CommandResult.matches_iff {result : CommandResult} {requested : LogBinding} :
+    result.matches requested = true ↔ result.binding = requested ∧
+      result.status ≠ .pending ∧ result.status ≠ .running := by
+  simp [CommandResult.matches, and_assoc]
+
+/-- Look up a retained assessment without reading a log. An absent row
+is a miss. A crossed reply or an in-progress status fails the read. -/
+public def readResult (lookup : LogBinding → IO (Option CommandResult)) (requested : LogBinding) :
+    IO (Option CommandResult) := do
+  unless validBinding requested do throw (IO.userError "invalid attempt binding")
+  let some result ← lookup requested | return none
+  unless result.matches requested do throw (IO.userError "invalid attempt result")
+  return some result
 
 namespace Discovery
 

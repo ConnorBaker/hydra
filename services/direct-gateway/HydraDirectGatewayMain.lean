@@ -26,6 +26,7 @@ private def usage := String.intercalate "\n" [
   "       hydra-direct-gateway --serve-attempt-logs ARCHIVE.json CONFIG [PORT]",
   "Only --serve-attempt-logs exposes archived logs to loopback HTTP clients.",
   "       hydra-direct-gateway --attempt-bindings ARCHIVE.json STEP.json",
+  "       hydra-direct-gateway --attempt-result ARCHIVE.json BINDING.json",
   "       hydra-direct-gateway --read-attempt-log ARCHIVE.json BINDING.json",
   "Keep archive files private. Log bytes can contain secrets.",
   "Runs jobsets in this process. For remote jobsets or external planners,",
@@ -49,6 +50,12 @@ def main : List String → IO Unit
     let key ← IO.ofExcept (AttemptLogs.parseStepKey (← Archive.json file))
     let reader ← SQLite.AttemptLogs.reader (← Archive.config archive)
     IO.println (Json.arr ((← reader.bindings key).map AttemptLogs.bindingJson)).compress
+  | ["--attempt-result", archive, file] => do
+    let binding ← IO.ofExcept (AttemptLogs.parseBinding (← Archive.json file))
+    let reader ← SQLite.AttemptLogs.reader (← Archive.config archive)
+    let some lookup := reader.result? | throw (IO.userError "attempt results unavailable")
+    let result ← AttemptLogs.readResult lookup binding
+    IO.println (toJson (result.map AttemptLogs.CommandResult.json)).compress
   | ["--read-attempt-log", archive, file] => do
     let binding ← IO.ofExcept (AttemptLogs.parseBinding (← Archive.json file))
     let reader ← SQLite.AttemptLogs.reader (← Archive.config archive)

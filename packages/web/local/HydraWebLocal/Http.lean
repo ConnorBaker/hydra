@@ -294,10 +294,7 @@ open Jobset.AttemptLogs
 def decode (bytes : ByteArray) : Option Jobset.LogBinding := do
   let value ← (Json.parse (← String.fromUTF8? bytes)).toOption
   let binding ← (parseBinding value).toOption
-  guard (!binding.derivationPath.trimAscii.isEmpty &&
-    binding.key.step.any (·.subject == binding.derivationPath) &&
-    !binding.identity.authority.trimAscii.isEmpty &&
-    !binding.identity.attempt.trimAscii.isEmpty && !binding.identity.stream.trimAscii.isEmpty)
+  guard (validBinding binding)
   return binding
 
 def reply : Observation → Status × Json
@@ -321,6 +318,22 @@ def request (reader : Option Reader) (req : Request Body.Stream) : ContextAsync 
   unless hasJsonBody req do
     return ← errorResponse .unsupportedMediaType "expected an application/json body"
   respond reader (← req.body.readAll (α := ByteArray))
+
+/-- Read the retained command result independently of any stream bytes. -/
+def resultRequest (reader : Option Reader) (req : Request Body.Stream) :
+    ContextAsync (Response Body.Full) := do
+  unless hasJsonBody req do
+    return ← errorResponse .unsupportedMediaType "expected an application/json body"
+  let some binding := decode (← req.body.readAll (α := ByteArray))
+    | return ← errorResponse .badRequest "invalid attempt binding" (code := some "invalid_attempt_binding")
+  let some lookup := reader.bind (·.result?)
+    | return ← errorResponse .notImplemented "attempt results unavailable here"
+        (code := some "unsupported_attempt_result")
+  let fetch : IO (Except IO.Error (Option CommandResult)) := (readResult lookup binding).toBaseIO
+  let .ok result ← EAsync.lift fetch | return ← unavailable
+  let some found := result
+    | return ← errorResponse .notFound "unknown attempt result" (code := some "unknown_attempt_result")
+  jsonResponse .ok found.json
 
 /-- Use precisely the historical run and explicit step from the path. -/
 def stepKey? (project name epoch id selection step : String) : Option Discovery.StepKey := do
@@ -405,6 +418,9 @@ private def route (service : Jobset.Service) (request : Request Body.Stream)
     Attempt.bindingsRequest attempts p n epoch id selection step
   | #["api", "v2", "jobsets", _, _, "attempt-logs", _, _, _, _], _ =>
     errorResponse .methodNotAllowed "expected GET" (some "GET")
+  | #["api", "v2", "jobsets", "attempt-result"], .post => Attempt.resultRequest attempts request
+  | #["api", "v2", "jobsets", "attempt-result"], _ =>
+    errorResponse .methodNotAllowed "expected POST" (some "POST")
   | #["api", "v1", "catalog", "page", width, "first"], .get =>
     catalog service width none
   | #["api", "v1", "catalog", "page", width, before, scope], .get =>

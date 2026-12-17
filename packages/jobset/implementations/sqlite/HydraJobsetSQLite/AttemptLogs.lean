@@ -121,9 +121,28 @@ private def lookup (c : Config) (requested : LogBinding) : IO (Option (LogBindin
   let text ← decode bytes
   return some (b, ⟨⟨b.key, b.derivationPath, text, false, "direct-nix-activity"⟩, .attempt b.identity⟩)
 
+-- Read the assessment and the full retained binding at one pinned cut.
+-- A pruned stream leaves this evidence intact.
+private def result (c : Config) (requested : LogBinding) : IO (Option CommandResult) := do
+  let rows ← readPinned c s!"
+    SELECT attempt, lower(hex(binding)) || '|' || exit_code || '|' || lower(hex(outcome)) AS result
+    FROM attempt_bindings WHERE lookup={blob (toJson requested.key).compress}
+      AND attempt={blob requested.identity.attempt} AND binding={blob (bindingJson requested).compress}"
+  if rows.isEmpty then return none
+  let #[row] := rows | throw (IO.userError "ambiguous attempt result")
+  let [receipt, code, status] := row.splitOn "|" | throw (IO.userError "invalid attempt result")
+  let b ← checkedBinding c requested.key receipt
+  let some n := code.toNat? | throw (IO.userError "invalid command exit")
+  unless n < UInt32.size do throw (IO.userError "invalid command exit")
+  let encoded ← decode status
+  let some assessment := [Status.succeeded, .failed, .cancelled, .unconfirmed].find?
+      (fun value => (toJson value).compress == encoded)
+    | throw (IO.userError "invalid recorded assessment")
+  return some ⟨b, n.toUInt32, assessment⟩
+
 public def reader (c : Config) : IO Reader := do
   validate c
-  return ⟨bindings c, lookup c⟩
+  return ⟨bindings c, lookup c, some (result c)⟩
 
 public def sink (c : Config) : IO Sink := do
   validate c

@@ -255,7 +255,7 @@ In the {ref "local-hydra-deployment"}[local example], open *Projects*, then *loc
   * Currently selected outputs and {bpref "jobset-job-page-exchange"}[selections by run], with reported builds when available
   * All evaluated jobs, aggregate constituents and charts
 * * Inspect build steps
-  * Optional {bpref "jobset-local-progress"}[live local steps], numbered activity pages on linked builds, {bpref "jobset-log-exchange"}[local derivation logs] and opt-in {bpref "jobset-attempt-discovery"}[direct attempt logs]
+  * Optional {bpref "jobset-local-progress"}[live local steps], numbered activity pages on linked builds, {bpref "jobset-log-exchange"}[local derivation logs], opt-in {bpref "jobset-attempt-discovery"}[direct attempt logs] and {bpref "jobset-attempt-result"}[archived command results via API or CLI]
   * Live progress and attempt logs from remote workers, ordering and step comparisons across builds
 * * Check status
   * Latest counts, {bpref "jobset-catalog-exchange"}[work across runs], configured executors, {bpref "scheduled-roster-projection"}[scheduler routes], {bpref "scheduled-route-observation"}[named worker replies], {bpref "scheduled-proposal-view"}[proposal order], {bpref "scheduled-route-holds"}[held grants per route], {bpref "scheduled-route-load"}[measured populations] and shared queue capacity
@@ -829,6 +829,14 @@ For a direct local or daemon store without a worker pool, use `hydra-direct-gate
 
 SQLite commits the binding and bytes together under the configured history. Discovery and lookup check that history in the same snapshot as their results. An empty list or a missing stream is a valid answer only from the configured history. If its identity is missing or changed, both reads fail and the enabled v2 operation returns HTTP 500. Reads still work after the process-local run history disappears. Retention requires the original protected database. A copy inherits its identity. `--record-attempt-logs` records without mounting the HTTP reader. Use `--serve-attempt-logs ARCHIVE.json CONFIG` to mount it explicitly on the loopback listener.
 :::
+
+:::theorem "jobset-attempt-result" (parent := "jobset-web-implementation") (uses := "direct-attempt-logs") (lean := "Hydra.Jobset.AttemptLogs.CommandResult, Hydra.Jobset.AttemptLogs.CommandResult.matches_iff, Hydra.Jobset.AttemptLogs.readResult, Hydra.Web.Http.Attempt.result_exact")
+A successful result read preserves the provider’s command exit code and realization assessment for exactly the requested binding. The recorded assessment can be `unconfirmed` even when the command has exited. A pending or running assessment fails the check. The reader assumes the provider retained these observations faithfully.
+:::
+
+Use `hydra-direct-gateway --attempt-result ARCHIVE.json BINDING.json` with a binding from {bpref "direct-attempt-logs"}[attempt discovery]. The JSON reply contains `binding`, `exitCode` and `status`, or `null` for a miss. The exit code belongs to the Nix client command. The status records how its caller assessed realization at archival time. Neither supplies a current build verdict.
+
+With `--serve-attempt-logs`, POST the same binding as JSON to `/api/v2/jobsets/attempt-result` on loopback. A missing binding returns 404, an unsupported reader returns 501 and a failed or inconsistent observation returns 500. The SQLite reader checks the history and binding together without fetching stream bytes. The result can remain available after stream pruning. `JobsetGateway.lean` tests two attempts at the same step, pruned bytes, changed history and crossed replies.
 
 :::theorem "jobset-attempt-discovery" (parent := "jobset-web-implementation") (uses := "jobset-log-scope, direct-attempt-logs, jobset-gateway-endpoint, authority-call-exchange, authority-call-retry") (lean := "Hydra.Jobset.AttemptLogs.Discovery.StepKey, Hydra.Jobset.AttemptLogs.Discovery.Result, Hydra.Jobset.AttemptLogs.Discovery.exactKey, Hydra.Web.Http.Attempt.Bindings.routed, Hydra.Web.Http.Attempt.Bindings.found, Hydra.Web.Http.Attempt.Bindings.exchange")
 The installed opt-in reader accepts `GET /api/v2/jobsets/{project}/{name}/attempt-logs/{epoch}/{id}/{selection}/{step}`. The last two segments are percent-encoded JSON. Supply the retained epoch and canonical decimal run number, the segmented build selection and a step with its original zero-based ordinal and nonblank subject.

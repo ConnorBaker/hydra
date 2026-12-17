@@ -120,6 +120,24 @@ theorem success {body : Json} (decoded : decode bytes = some binding)
         obtain ⟨rfl, rfl, scope, key, path⟩ := checked_exact checked
         exact ⟨port, _, rfl, call, rfl, scope, key, path⟩
 
+/-- The checked read returns the provider's own assessment and exit code
+under the exact requested binding, even if the log has been pruned. -/
+theorem result_exact {lookup : LogBinding → IO (Option CommandResult)} {result : CommandResult}
+    (ok : readResult lookup binding s = .ok (some result) t) :
+    validBinding binding = true ∧ lookup binding s = .ok (some result) t ∧
+      result.binding = binding ∧ result.status ≠ .pending ∧ result.status ≠ .running := by
+  unfold readResult at ok
+  cases valid : validBinding binding <;> simp only [valid, Bool.false_eq_true, ↓reduceIte] at ok
+  · cases ok
+  obtain ⟨row, u, found, done⟩ := Hydra.EST.bind_ok.mp ok
+  cases row with
+  | none => cases done
+  | some value =>
+    dsimp only at done
+    cases accepted : value.matches binding <;>
+      simp only [accepted, Bool.false_eq_true, ↓reduceIte] at done <;> cases done
+    exact ⟨rfl, found, CommandResult.matches_iff.mp accepted⟩
+
 open Hydra.Protocol.AuthorityCall
 
 /-- A permitted response is an outcome of this particular observation port. -/
