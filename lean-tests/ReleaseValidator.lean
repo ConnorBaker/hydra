@@ -438,6 +438,40 @@ private def recorded (sqlite db : System.FilePath) : IO Unit := do
   check (← replay "producer" 42 handle 3 4).isNone "open journal supplied a release"
   for journal in [store, otherStore, forkStore] do
     let .sealed ← journal.seal attempt ⟨10, success⟩ | throw (IO.userError "seal")
+  let discovery := ["tarball"]
+  let tar : Iets.Job := ⟨"first.drv", #[("out", some "archive")]⟩
+  let full : Release.Replay.Inventory Iets.Job :=
+    ⟨[x, y, discovery], (discovery, tar) :: preview.jobs, [x, discovery, y]⟩
+  check (← Release.Replay.readFull full single preview decode direct success encodeSource run
+    "producer" 42 handle 3 4).isNone "accepted repeated unselected diagnostics"
+  -- Keep the direct declarations fixed while changing only the third
+  -- job. A selected-only seal deliberately forgets this distinction.
+  let completeDb := db.addExtension "complete"
+  let completeId ← JournalAuthority.SQLite.provision sqlite completeDb
+  let completeStore := (← SQLiteJournal.openProtected sqlite completeDb completeId).store
+  let .created ← completeStore.begin attempt binding | throw (IO.userError "complete begin")
+  let lines := [
+    r#"{"attrPath":["a.b"],"drvPath":"one.drv","outputs":{"dev":"library"}}"#,
+    r#"{"attrPath":["tarball"],"drvPath":"first.drv","outputs":{"out":"archive"}}"#,
+    r#"{"attrPath":["a","b"],"drvPath":"two.drv","outputs":{"out":"application"}}"#]
+  for (line, i) in lines.zipIdx do
+    let .appended ← completeStore.append attempt i line.toUTF8 | throw (IO.userError "complete append")
+  let .sealed ← completeStore.seal attempt ⟨3, success⟩ | throw (IO.userError "complete seal")
+  let completeHandle ← SQLiteJournal.openReader sqlite completeDb completeId
+  let directPreview := { preview with cut := (completeId.val, 42) }
+  let replayFull := fun extra => Release.Replay.readFull extra single directPreview decode direct
+    success encodeSource run "producer" 42 completeHandle 1 3
+  let some allRows ← replayFull { full with jobs := full.jobs.reverse }
+    | throw (IO.userError "preview order changed discovery")
+  check (allRows.reports == [some (x, "one.drv", "dev", "library"), none,
+    some (y, "two.drv", "out", "application")]) "discovery altered selected ordinals"
+  for changed in [
+      { full with jobs := (discovery, { tar with drvPath := "other.drv" }) :: preview.jobs },
+      { full with jobs := preview.jobs },
+      { full with jobs := (discovery, tar) :: full.jobs },
+      { full with order := [x, ["unknown"], y] },
+      { full with required := [x, y] }] do
+    check (← replayFull changed).isNone "accepted a different discovery with the same selected jobs"
   let reader := IetsJournal.reader handle.reader
   let mut cursor := initial
   for _ in [:4] do

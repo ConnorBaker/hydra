@@ -376,8 +376,10 @@ private def Queue.dispatch (queue : Queue) (entry : Entry) (key : Hydra.Completi
     discard <| queue.pool.advanceGranted key entry.report entry.job.output
   throw (IO.userError "release worker did not complete")
 
-private def decode (bytes : ByteArray) : Option (Path × Option Iets.Job) := do
-  let (r, _) ← (IetsJournal.decodeReport bytes).toOption
+private def decode (system : String) (bytes : ByteArray) : Option (Path × Option Iets.Job) := do
+  let (r, raw) ← (IetsJournal.decodeReport bytes).toOption
+  let observed ← (Json.parse raw >>= (·.getObjValAs? String "system")).toOption
+  guard (observed == system)
   return (r.name, r.result.toOption)
 
 /-- The offer was frozen before evaluation. Its order was separately
@@ -407,13 +409,20 @@ private def collect (id : JournalAuthority.Id) (sqlite db : System.FilePath)
       | throw (IO.userError "missing original trigger")
     require (run.attempt == (← attempt source.1) && run.request == source.2.1.toUTF8 &&
       run.binding == source.2.2.toUTF8 && offer.binding == source.2.2) "release trigger mismatch"
+    let effective ← IO.ofExcept (Json.parse source.2.1)
+    let required ← selectedJobs effective
+    let system ← IO.ofExcept (effective.getObjValAs? String "system")
+    require (system == policy.system && required.toList == names m ++ [["tarball"]])
+      "changed discovery roster"
     let offered ← offer.jobs.mapM fun row => do
       releaseRow policy.system row (← IO.ofExcept (Iets.decodeReport row))
     let jobs := offered.filter fun row => (names m).contains row.1
     let preview : Release.Preview ByteArray Iets.Job := ⟨(id.val, 1), a, source, run.binding, jobs⟩
-    let some retained ← Release.Replay.readSeal m preview decode declared (IetsJournal.encodeTerminal .completed)
+    let full : Release.Replay.Inventory Iets.Job := ⟨required.toList, offered, offer.order⟩
+    let some retained ← Release.Replay.readFull full m preview (decode system) declared
+      (IetsJournal.encodeTerminal .completed)
       (fun s => s.2.2.toUTF8) run policy.producer 1 reader 1 3
-      | throw (IO.userError "missing protected release seal")
+      | throw (IO.userError "missing protected release seal or inventory mismatch")
     require (retained.count == 3 && offer.order.length == 3) "wrong release inventory size"
     seals := retained :: seals
     for (name, output) in selection do

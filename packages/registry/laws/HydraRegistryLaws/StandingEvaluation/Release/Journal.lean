@@ -143,10 +143,7 @@ private def pull {id : JournalAuthority.Id} (handle : JournalAuthority.Reader id
 
 variable {Submission : Type} {id : JournalAuthority.Id}
 
-/-- Reopen the registered attempt at zero on the expected journal.
-Page exhaustion cannot qualify a partial cursor. The producer name and
-epoch must come from the route independently of the supplied preview. -/
-public def readSeal (m : Manifest) (p : Preview ByteArray J)
+private def readWith (check : List ByteArray → Bool) (m : Manifest) (p : Preview ByteArray J)
     (decode : ByteArray → Option (Path × Option J)) (direct : J → String → Option (String × String))
     (success : ByteArray) (encode : Source → ByteArray) (run : JobsetRunRegistry.Run Submission ByteArray)
     (producer : String) (epoch : Nat) (handle : JournalAuthority.Reader id)
@@ -155,7 +152,44 @@ public def readSeal (m : Manifest) (p : Preview ByteArray J)
       encode p.source = run.binding do return none
   let some raw ← pull handle limit (.initial run.attempt run.binding) fuel | return none
   unless raw.received.all (fun bytes => (decode bytes).isSome) do return none
+  unless check raw.received.toList do return none
   return project m p (fun bytes => (decode bytes).getD ([], none)) direct success raw
+
+/-- Reopen the registered attempt at zero on the expected journal.
+Page exhaustion cannot qualify a partial cursor. The producer name and
+epoch must come from the route independently of the supplied preview. -/
+public def readSeal (m : Manifest) (p : Preview ByteArray J)
+    (decode : ByteArray → Option (Path × Option J)) (direct : J → String → Option (String × String))
+    (success : ByteArray) (encode : Source → ByteArray) (run : JobsetRunRegistry.Run Submission ByteArray)
+    (producer : String) (epoch : Nat) (handle : JournalAuthority.Reader id)
+    (limit fuel : Nat) : IO (Option Seal) :=
+  readWith (fun _ => true) m p decode direct success encode run producer epoch handle limit fuel
+
+/-- The caller fixes the required discovery names independently of direct
+publication, freezes the entire positive preview before capture, then records
+the physical order separately. Preview order is immaterial. -/
+public structure Inventory (J : Type) where
+  /-- Every name requested for discovery, including unselected jobs. -/
+  required : List Path
+  /-- One positive declaration per requested name, in any order. -/
+  jobs : List (Path × J)
+  /-- Segmented names retained in physical report order. -/
+  order : List Path
+
+private def Inventory.agrees (full : Inventory J) (decode : ByteArray → Option (Path × Option J))
+    (rows : List ByteArray) : Bool :=
+  let observed := rows.map fun b => (decode b).getD ([], none)
+  matchesInventory full.order (observed.map Prod.fst) full.required
+    (full.jobs.map fun (n, j) => (n, some j)) observed
+
+/-- Check the full discovery against the very cursor used to extract
+selected citations. Unselected positions remain empty in the seal. -/
+public def readFull (full : Inventory J) (m : Manifest) (p : Preview ByteArray J)
+    (decode : ByteArray → Option (Path × Option J)) (direct : J → String → Option (String × String))
+    (success : ByteArray) (encode : Source → ByteArray) (run : JobsetRunRegistry.Run Submission ByteArray)
+    (producer : String) (epoch : Nat) (handle : JournalAuthority.Reader id)
+    (limit fuel : Nat) : IO (Option Seal) :=
+  readWith (full.agrees decode) m p decode direct success encode run producer epoch handle limit fuel
 
 variable {run : JobsetRunRegistry.Run Submission ByteArray} {handle : JournalAuthority.Reader id}
     {state : State} {limit fuel : Nat} {s t : Token}
@@ -213,6 +247,70 @@ private theorem firstBinding {raw : Raw} {success : ByteArray}
       rw [good.sameAttempt] at covered
       exact ⟨⟨snap, covered, binding.trans good.sameSource, List.nil_prefix⟩, by simp⟩
 
+private theorem checked (check : List ByteArray → Bool) {p : Preview ByteArray J}
+    {decode : ByteArray → Option (Path × Option J)}
+    {success : ByteArray} {encode : Source → ByteArray} {producer : String} {epoch : Nat}
+    {snap : Remote.PageHistory.Snapshot} {answer : Seal}
+    (storage : ∀ offset u v page, handle.reader.readPage run.attempt offset limit u =
+      .ok (.page page) v → CoveredPage state page)
+    (served : state.CanServe epoch (Remote.PageHistory.log run.attempt snap))
+    (read : readWith check m p decode direct success encode run producer epoch handle limit fuel s =
+      .ok (some answer) t) :
+    check snap.rows ∧
+    answer.cut = (id.val, epoch) ∧ epoch = state.writer.epoch ∧
+    answer.attempt = (producer, run.attempt.invocation.toNat, run.attempt.number.toNat) ∧
+    (m.candidates.lookup answer.attempt).map Prod.fst = some answer.source ∧
+    encode answer.source = run.binding ∧ p.binding = run.binding ∧ snap.source = run.binding ∧
+    snap.outcome = some success ∧ answer.count = snap.rows.length ∧
+    (∀ row ∈ snap.rows, (decode row).isSome) ∧
+    matchesInventory p.binding snap.source (names m) (p.jobs.map fun (n, j) => (n, some j))
+      (inventory m (fun bytes => (decode bytes).getD ([], none)) snap.rows) ∧
+    answer.reports = snap.rows.map (citation m (fun bytes => (decode bytes).getD ([], none)) direct) := by
+  unfold readWith at read
+  split at read
+  case isFalse => cases read
+  rename_i route
+  obtain ⟨cut, owner, pin⟩ := route
+  obtain ⟨result, u, poll, accept⟩ := EST.bind_ok.mp read
+  cases result
+  · cases accept
+  rename_i raw
+  dsimp only at accept
+  split at accept
+  case isFalse => cases accept
+  rename_i valid
+  split at accept
+  case isFalse => cases accept
+  rename_i exactRows
+  change EST.Out.ok _ _ = _ at accept
+  obtain ⟨projected, rfl⟩ := EST.Out.ok.inj accept
+  obtain ⟨done, key, candidate, binding, distinct, preview, members, unique, jobs, acut, attempt, source, count, reports⟩ :=
+    project_checked m p _ direct success raw projected
+  obtain ⟨rows, calls⟩ := pulled storage .start rfl poll
+  obtain ⟨trace, identity, original, protectedRows, marker⟩ :=
+    calls.replay (firstBinding storage poll done)
+      (by simp [CoveredMarker, Remote.Cursor.initial])
+  have applied : Served state run.attempt snap := ⟨state, epoch, .refl, served⟩
+  have seen : raw.terminal.isSome := by
+    cases eq : raw.terminal <;>
+      simp [Remote.Cursor.outcome, Remote.Cursor.completedMarker, eq] at done ⊢
+  obtain ⟨allRows, terminal⟩ := replay_complete trace protectedRows done (marker seen) applied
+  change raw.attempt = run.attempt at identity
+  rw [identity] at key
+  rw [attempt, source, count, reports, allRows]
+  refine ⟨allRows ▸ exactRows, acut.trans cut, served.1, Prod.ext owner key.symm, candidate, pin,
+    binding.symm.trans original, (replay_prefix trace protectedRows applied).1, terminal, ?_, ?_, ?_, rfl⟩
+  · rw [← allRows]; simp
+  · rw [← allRows]
+    intro row mem
+    obtain ⟨i, inside, rfl⟩ := Array.mem_iff_getElem.mp (Array.mem_toList_iff.mp mem)
+    exact Array.all_eq_true.mp valid i inside
+  · rw [← allRows, matchesInventory_iff]
+    refine ⟨(replay_prefix trace protectedRows applied).1.trans (binding.symm.trans original).symm,
+      distinct, ?_, unique, ?_, jobs⟩
+    · simpa [Function.comp_def] using preview
+    · simpa [Function.comp_def] using members
+
 /-- Successful bounded replay preserves the registered attempt and the
 whole order of a served journal at the independently assigned epoch.
 The protected prefix contains at least the original begin. The actual
@@ -234,47 +332,68 @@ public theorem complete {p : Preview ByteArray J} {decode : ByteArray → Option
     matchesInventory p.binding snap.source (names m) (p.jobs.map fun (n, j) => (n, some j))
       (inventory m (fun bytes => (decode bytes).getD ([], none)) snap.rows) ∧
     answer.reports = snap.rows.map (citation m (fun bytes => (decode bytes).getD ([], none)) direct) := by
-  unfold readSeal at read
-  split at read
-  case isFalse => cases read
-  rename_i route
-  obtain ⟨cut, owner, pin⟩ := route
-  obtain ⟨result, u, poll, accept⟩ := EST.bind_ok.mp read
-  cases result
-  · cases accept
-  rename_i raw
-  dsimp only at accept
-  split at accept
-  case isFalse => cases accept
-  rename_i valid
-  change EST.Out.ok _ _ = _ at accept
-  obtain ⟨projected, rfl⟩ := EST.Out.ok.inj accept
-  obtain ⟨done, key, candidate, binding, distinct, preview, members, unique, jobs, acut, attempt, source, count, reports⟩ :=
-    project_checked m p _ direct success raw projected
-  obtain ⟨rows, calls⟩ := pulled storage .start rfl poll
-  obtain ⟨trace, identity, original, protectedRows, marker⟩ :=
-    calls.replay (firstBinding storage poll done)
-      (by simp [CoveredMarker, Remote.Cursor.initial])
-  have applied : Served state run.attempt snap := ⟨state, epoch, .refl, served⟩
-  have seen : raw.terminal.isSome := by
-    cases eq : raw.terminal <;>
-      simp [Remote.Cursor.outcome, Remote.Cursor.completedMarker, eq] at done ⊢
-  obtain ⟨allRows, terminal⟩ := replay_complete trace protectedRows done (marker seen) applied
-  change raw.attempt = run.attempt at identity
-  rw [identity] at key
-  rw [attempt, source, count, reports, allRows]
-  refine ⟨acut.trans cut, served.1, Prod.ext owner key.symm, candidate, pin,
-    binding.symm.trans original, (replay_prefix trace protectedRows applied).1, terminal, ?_, ?_, ?_, rfl⟩
-  · rw [← allRows]; simp
-  · rw [← allRows]
-    intro row mem
-    obtain ⟨i, inside, rfl⟩ := Array.mem_iff_getElem.mp (Array.mem_toList_iff.mp mem)
-    exact Array.all_eq_true.mp valid i inside
-  · rw [← allRows, matchesInventory_iff]
-    refine ⟨(replay_prefix trace protectedRows applied).1.trans (binding.symm.trans original).symm,
-      distinct, ?_, unique, ?_, jobs⟩
-    · simpa [Function.comp_def] using preview
-    · simpa [Function.comp_def] using members
+  exact (checked m direct (fun _ => true) storage served read).2
+
+/-- A complete discovery read is also a selected-only read with the same
+effect trace. The independently supplied order lists every required name
+once. Every declared job is recovered together with the physical position
+and bytes at that name, including jobs with no direct receipt. -/
+public theorem full_inventory {full : Inventory J} {p : Preview ByteArray J}
+    {decode : ByteArray → Option (Path × Option J)} {success : ByteArray}
+    {encode : Source → ByteArray} {producer : String} {epoch : Nat}
+    {snap : Remote.PageHistory.Snapshot} {answer : Seal}
+    (storage : ∀ offset u v page, handle.reader.readPage run.attempt offset limit u =
+      .ok (.page page) v → CoveredPage state page)
+    (served : state.CanServe epoch (Remote.PageHistory.log run.attempt snap))
+    (read : readFull full m p decode direct success encode run producer epoch handle limit fuel s =
+      .ok (some answer) t) :
+    readSeal m p decode direct success encode run producer epoch handle limit fuel s =
+      .ok (some answer) t ∧
+    full.order.Nodup ∧ full.order.Perm full.required ∧ full.order.Perm (full.jobs.map Prod.fst) ∧
+    (∀ (i : Nat) bytes n j, snap.rows[i]? = some bytes → decode bytes = some (n, some j) →
+      full.order[i]? = some n) ∧
+    ∀ n j, (n, j) ∈ full.jobs ↔ ∃ (i : Nat) (bytes : ByteArray), full.order[i]? = some n ∧
+      snap.rows[i]? = some bytes ∧ decode bytes = some (n, some j) := by
+  have agree := (checked m direct (full.agrees decode) storage served read).1
+  refine ⟨?_, ?_⟩
+  · unfold readFull readWith at read
+    unfold readSeal readWith
+    split at read
+    case isFalse => cases read
+    rename_i route
+    rw [ite_eq_left route]
+    obtain ⟨result, u, poll, rest⟩ := EST.bind_ok.mp read
+    erw [EST.bind_of_ok _ poll]
+    cases result
+    · cases rest
+    dsimp only at rest ⊢
+    split at rest
+    case isFalse => cases rest
+    rename_i valid
+    split at rest
+    case isFalse => cases rest
+    simpa only [valid, ↓reduceIte] using rest
+  · unfold Inventory.agrees matchesInventory at agree
+    obtain ⟨order, unique, names, jobs⟩ := of_decide_eq_true agree
+    rw [← order]
+    refine ⟨names.symm.nodup unique, names, ?_, ?_, ?_⟩
+    · simpa [Function.comp_def] using jobs.map Prod.fst
+    · intro i bytes n j pos parsed
+      simp [List.getElem?_map, pos, parsed]
+    intro n j
+    have mem := jobs.mem_iff (a := (n, some j))
+    simp only [List.mem_map, Prod.mk.injEq, Option.some.injEq] at mem
+    constructor
+    · intro member
+      obtain ⟨bytes, inside, eq⟩ := mem.mpr ⟨(n, j), member, rfl, rfl⟩
+      obtain ⟨i, pos⟩ := List.mem_iff_getElem?.mp inside
+      refine ⟨i, bytes, ?_, pos, ?_⟩
+      · simp [List.getElem?_map, pos, eq]
+      · cases h : decode bytes <;> simp_all
+    · rintro ⟨i, bytes, _, pos, parsed⟩
+      obtain ⟨⟨a, b⟩, inside, rfl, rfl⟩ :=
+        mem.mp ⟨bytes, List.mem_of_getElem? pos, by simp [parsed]⟩
+      exact inside
 
 /-- Link the winning receipt list to the actual bounded read that supplied
 its lookup. Recover the registered source and the original raw report at
@@ -331,6 +450,35 @@ public theorem winner {p : Preview ByteArray J} {decode : ByteArray → Option (
           simp [parsed, found, supplied] at result
           obtain ⟨rfl, rfl, rfl, rfl⟩ := result
           exact ⟨bytes, j, atRow, parsed, found, supplied⟩
+
+/-- Each selected winning receipt is a member of the complete preview
+at the very position checked against the registered journal. -/
+public theorem full_winner {full : Inventory J} {p : Preview ByteArray J} {decode : ByteArray → Option (Path × Option J)}
+    {success : ByteArray} {encode : Source → ByteArray} {producer : String} {epoch : Nat}
+    {snap : Remote.PageHistory.Snapshot} {o : Observations} {check : Joint.Check}
+    {cut revision : String × Nat} {input : Assembly} {lookup : Read}
+    {entries : List (Attempt × List (Path × Receipt))} {a : Attempt} {rows : List (Path × Receipt)}
+    (storage : ∀ offset u v page, handle.reader.readPage run.attempt offset limit u =
+      .ok (.page page) v → CoveredPage state page)
+    (served : state.CanServe epoch (Remote.PageHistory.log run.attempt snap))
+    (read : readFull full m p decode direct success encode run producer epoch handle limit fuel s =
+      .ok (lookup a) t)
+    (built : Assembly.validate m o check cut lookup revision input = some entries)
+    (selected : (a, rows) ∈ entries) :
+    ∀ row ∈ rows, ∃ bytes job,
+      snap.rows[row.2.job.ordinal]? = some bytes ∧ decode bytes = some (row.1, some job) ∧
+      full.order[row.2.job.ordinal]? = some row.1 ∧ (row.1, job) ∈ full.jobs ∧
+      m.selection.lookup row.1 = some row.2.job.output ∧
+      direct job row.2.job.output = some (row.2.job.derivation, row.2.artifact) := by
+  obtain ⟨_, _, _, _, ⟨answer, got, _⟩, _⟩ := (Assembly.winners built a rows).mp selected
+  rw [got] at read
+  obtain ⟨base, _, _, _, position, allJobs⟩ := full_inventory m direct storage served read
+  rw [← got] at base
+  obtain ⟨_, _, _, _, _, _, cited⟩ := winner m direct storage served base built selected
+  intro row member
+  obtain ⟨bytes, job, pos, parsed, picked⟩ := cited row member
+  have name := position _ _ _ _ pos parsed
+  exact ⟨bytes, job, pos, parsed, name, (allJobs _ _).mpr ⟨_, bytes, name, pos, parsed⟩, picked⟩
 
 end Replay
 

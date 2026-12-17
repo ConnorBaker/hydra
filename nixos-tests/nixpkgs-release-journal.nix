@@ -300,7 +300,7 @@ in
         offers[run["invocation"]] = {
             "binding": binding_for(run),
             "jobs": [
-                {"attrPath": name, "system": run["source"]["system"], "drvPath": drv, "outputs": outputs}
+                {"attrPath": list(name), "system": run["source"]["system"], "drvPath": drv, "outputs": outputs}
                 for name, (drv, outputs) in alternate.items()
             ],
         }
@@ -457,12 +457,30 @@ in
         else:
             controller.succeed(command, timeout=rpc_timeout)
 
-    def family_command(action, database="${database}"):
+    def family_command(action, database="${database}", *, last=None):
         return [*verifier, action, "${sqlite}", database, json.dumps(policy),
-                json.dumps([offers[earlier_invocation], offers[later_invocation]])]
+                json.dumps([offers[earlier_invocation], offers[later_invocation] if last is None else last])]
+
+    with subtest("Keep discovery-only tarball evidence in the family replay"):
+        previous = offers[earlier_invocation]
+        current = offers[later_invocation]
+        tar = ["tarball"]
+        (old_tar,) = [row for row in previous["jobs"] if row["attrPath"] == tar]
+        (new_tar,) = [row for row in current["jobs"] if row["attrPath"] == tar]
+        assert old_tar["drvPath"] != new_tar["drvPath"]
+        for crossed_preview in [
+            dict(current, jobs=[old_tar if row == new_tar else row for row in current["jobs"]]),
+            dict(current, order=[["unknown"] if name == tar else name for name in current["order"]]),
+        ]:
+            command = shlex.join(family_command("enroll", last=crossed_preview))
+            status, reason = evaluator.execute(command + " 2>&1", timeout=timeout)
+            assert status != 0 and "missing protected release seal or inventory mismatch" in reason, reason
 
     with subtest("Register four selected intents against the reopened triggers and protected journal"):
-        assignments = json.loads(evaluator.succeed(shlex.join(family_command("enroll")), timeout=timeout))
+        # Enroll requires an empty registry. Reversing only the preview rows
+        # must leave every later dispatch and release descriptor unchanged.
+        enrollment = family_command("enroll", last=dict(current, jobs=current["jobs"][::-1]))
+        assignments = json.loads(evaluator.succeed(shlex.join(enrollment), timeout=timeout))
         assert [(a["name"], a["request"], a["generation"]) for a in assignments] == [
             ([name, "${system}"], i + 1, 0)
             for i, name in enumerate(["hello", "coreutils", "hello", "coreutils"])
