@@ -813,7 +813,7 @@ private def StockConfig.buildGate (config : StockConfig) (build : String) : IO S
     let result ← IO.Process.output {cmd := config.locateFIFO.toString, args := #[build]}
     if result.exitCode == 0 then return ⟨result.stdout.trimAscii.toString⟩
     IO.sleep 100
-  throw (IO.userError "no sandbox FIFO in the exact managed build cgroup")
+  throw (IO.userError "no sandbox FIFO for the exact managed build")
 
 -- The journal records the exact units across the cold read. The transient
 -- units are collected, so their later ControlGroup is immaterial.
@@ -893,10 +893,17 @@ private def installation (psql setup scheduler profile template directory : Syst
       "installed destination did not reserve the cold request without a launch"
   IO.println "Fresh elastic setup supported a cold grant and both host modes retained suspended intake"
 
-private def stock (file : System.FilePath) : IO Unit := do
+private inductive StockManager where
+  | systemd
+  | scoped
+
+private def stock (file : System.FilePath) (manager : StockManager := .systemd) : IO Unit := do
   let config : StockConfig ← IO.ofExcept ((Json.parse (← IO.FS.readFile file)).bind Lean.fromJson?)
   unless 0 < config.port && config.port < UInt16.size do
     throw (IO.userError "expected a stock worker port in 1 through 65535")
+  if let .scoped := manager then
+    unless config.promotion.isNone && config.registration.isNone do
+      throw (IO.userError "the local stock fixture does not manage external routes or promotion")
   let port := config.port.toUInt16
   let dir := config.directory / "execution"
   let boundary ← Boundary.reopen dir
@@ -942,9 +949,10 @@ private def stock (file : System.FilePath) : IO Unit := do
     else
       require ((← call .start) == .start .started) "stock worker did not claim and start"
     let gate ← config.buildGate build
-    let statuses ← config.systemd #["is-active", executor, build]
-    require (statuses.trimAscii.toString.splitOn "\n" == ["active", "active"])
-      "the exact build and executor units were not both active"
+    if let .systemd := manager then
+      let statuses ← config.systemd #["is-active", executor, build]
+      require (statuses.trimAscii.toString.splitOn "\n" == ["active", "active"])
+        "the exact build and executor units were not both active"
     let some running ← journal.read handle.key handle.dispatch
       | throw (IO.userError "the stock worker started without a protected occurrence")
     require (running.identity == identity && running.quiescence.isNone &&
@@ -986,7 +994,12 @@ private def stock (file : System.FilePath) : IO Unit := do
     return (actor, original)
 
   let observed ← config.unitJournal executor build
-  require (!observed.1.isEmpty && !observed.2.isEmpty) "the journal did not record both original managed units"
+  match manager with
+  | .systemd =>
+    require (!observed.1.isEmpty && !observed.2.isEmpty) "the journal did not record both original managed units"
+  | .scoped =>
+    require (observed.1.isEmpty && observed.2.isEmpty) "the local execution started a transient unit"
+  let some joined ← boundary.recoverResult binding | throw (IO.userError "missing original joined result")
   config.withWorker fun successor => do
     require (successor != actor) "systemd did not supply a new supervisor instance"
     ready
@@ -1000,7 +1013,10 @@ private def stock (file : System.FilePath) : IO Unit := do
     replay pool handle call echo original
   require ((← config.unitJournal executor build) == observed)
     "the cold completion visit added activity to the original managed units"
-  IO.println "Stock Nix and systemd completed one managed warm occurrence and replayed it after replacement"
+  require ((← boundary.recoverResult binding) == some joined) "replacement changed the joined result"
+  match manager with
+  | .systemd => IO.println "Stock Nix and systemd completed one managed warm occurrence and replayed it after replacement"
+  | .scoped => IO.println "Stock Nix completed a scoped local build and replayed the joined result after replacement"
 
 -- Keep both controllers fenced, including while an orphaned psql may
 -- still commit. Only the exact positive comparison permits a new mount.
@@ -1258,6 +1274,7 @@ def main : List String → IO Unit
   | ["leased-native", file, scheduler] => lifecycle file scheduler .nativeLease
   | ["leased", file, scheduler] => lifecycle file scheduler .leased
   | ["lifecycle", file, scheduler] => lifecycle file scheduler .stock
+  | ["stock-local", file] => stock file .scoped
   | ["stock", file] => stock file
   | ["cold", psql, service, profile, directory, scheduler] =>
     cold psql service profile directory scheduler false
