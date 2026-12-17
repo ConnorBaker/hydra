@@ -1,3 +1,6 @@
+import HydraDelivery.Store.NamedReceipt.Receiver
+import HydraDeliveryPostgres.NamedDelivery.Journal
+import HydraDeliveryRpc.NamedDelivery.Grpc
 import HydraDeliveryPostgres.NamedDelivery.Managed.GroupIssue
 import HydraDelivery.NamedDelivery.Files
 import HydraQueueNix.NamedPlacement.Offer
@@ -1291,6 +1294,104 @@ private def lifecycle (file scheduler : System.FilePath) (mode : LifecycleMode) 
   else
     IO.println "Managed host settled one stock occurrence and replayed it after withdrawal and reactivation"
 
+open Controller.NamedDelivery Store in
+-- The replacement has no worker configuration, order file or upload route.
+-- A real receiving registry answers each separate invocation over gRPC.
+private def groupedPublication (issuer directory nixStore : System.FilePath)
+    (queue : Json) (server : Sql.Postgres.ServiceTarget) (tx : Sql.Postgres.Transaction)
+    (event : Issuance.Stored) : IO Unit := do
+  let file := directory / "publication.json"
+  let order := directory / "order"
+  let saved := directory / "order.issuance"
+  let identity ← Postgres.Journal.provision tx
+  let listener ← TCP.Socket.Server.mk
+  try
+    listener.bind (.v4 ⟨IPv4Addr.ofParts 127 0 0 1, 0⟩)
+    let .v4 addr ← listener.getSockName | throw (IO.userError "missing publication listener")
+    listener.listen 1
+    let profile := Json.mkObj [("postgres", toJson server), ("identity", identity),
+      ("project", "demo"), ("jobset", "ci"), ("groupedManaged", true), ("managedWarmQueue", queue),
+      ("receiver", event.order.receiver), ("directory", event.order.directory),
+      ("host", "127.0.0.1"), ("port", toJson addr.port.toNat), ("maxBytes", 1048576), ("deadlineMs", 15000)]
+    let invoke := fun (cfg : Json) (action : String) => do
+      IO.FS.writeFile file cfg.compress
+      let args := #[s!"--{action}-publication", file.toString, "ready"]
+      IO.Process.output {
+        cmd := issuer.toString
+        args := if action == "reserve" then args.push order.toString else args}
+    let reject := fun cfg action (reason : String) => do
+      let result ← invoke cfg action
+      require (result.exitCode != 0 && result.stderr.contains reason) s!"expected {reason}: {result.stderr}"
+    let original ← IO.FS.readBinFile saved
+    try
+      IO.FS.writeFile saved (toJson {event with registration? := some (Json.mkObj [])}).compress
+      reject profile "reserve" "wrong named publication issue"
+    finally IO.FS.writeBinFile saved original
+    reject (profile.setObjVal! "archive" .null) "reserve" "unsupported grouped issuer field"
+    reject (profile.setObjVal! "groupedManaged" false) "reserve" "expected one managed offer"
+    require ((← tx "SELECT count(*) FROM hydra_named_publication.issues" true) == "0")
+      "accepted a crossed grouped registration"
+    for _ in [:2] do
+      let reserved ← invoke profile "reserve"
+      require (reserved.exitCode == 0) s!"missing grouped reservation: {reserved.stderr}"
+    let claim ← IO.ofExcept event.order.check
+    let some bin := nixStore.parent | throw (IO.userError "missing Nix binary directory")
+    let nix := bin / "nix"
+    let receiver := s!"local?root={directory}/receiver-store"
+    let (registry, _) ← Retention.openLocal nix ⟨nixStore, receiver⟩ (directory / "pins")
+      claim.destination "/nix/store"
+    let receive ← NamedReceipt.Receiver.openCallWith event.order registry (fun _ _ _ => pure ())
+    let actions ← IO.mkRef (#[] : Array Action)
+    let dropped ← IO.mkRef (none : Option String)
+    let exchange := fun action (lose : Bool) => do
+      let accepted ← listener.accept.asTask
+      let handler := Controller.NamedDelivery.Grpc.handler 1048576 fun request => do
+        actions.modify (·.push request.action)
+        let reply ← receive request
+        if lose then
+          let .confirmed report := reply.outcome | throw (IO.userError "missing probe confirmation")
+          dropped.set (some (← IO.ofExcept (event.order.checkReport report)))
+          throw (IO.userError "lost grouped confirmation")
+        return reply
+      let peer ← IO.asTask (prio := .dedicated) do
+        let socket ← accepted.block
+        try (H2.serveTransportAsync (H2.tcpTransportAsync socket) handler).block
+        finally socket.close
+      try invoke profile action
+      finally IO.cancel peer
+    IO.FS.rename order (directory / "offline")
+    IO.FS.rename saved (directory / "offline.issuance")
+    try
+      reject (profile.setObjVal! "directory" (toJson directory)) "resume" "wrong named publication issue"
+      reject (profile.setObjVal! "identity" "other") "resume" "wrong named publication history"
+      let need ← exchange "resume" false
+      require (need.exitCode != 0 && need.stderr.contains "publication requires original uploader")
+        s!"unresolved grouped upload: {need.stderr}"
+      discard <| IO.Process.run {cmd := nix.toString, args := #["copy", "--from",
+        s!"local?root={directory}/source-store", "--to", receiver, claim.root.path]}
+      let installed ← receive ⟨event.order, String.ofList (List.replicate 64 'a'), .install⟩
+      let .confirmed report := installed.outcome | throw (IO.userError "grouped installation failed")
+      let reference ← IO.ofExcept (event.order.checkReport report)
+      IO.FS.writeFile (directory / "reference") reference
+      let lost ← exchange "resume" true
+      require (lost.exitCode != 0 && (← dropped.get) == some reference &&
+        (← actions.get) == #[.probe, .probe] &&
+        (← tx "SELECT count(*) FROM hydra_named_publication.confirmations" true) == "0")
+        "lost grouped probe became a confirmation"
+      let confirmed ← exchange "resume" false
+      require (confirmed.exitCode == 0 && confirmed.stdout.trimAscii == "confirmed")
+        s!"missing grouped confirmation: {confirmed.stderr}"
+      let skipped ← invoke profile "resume"
+      require (skipped.exitCode == 0 && skipped.stdout.trimAscii == "skipped") "grouped replay contacted receiver"
+      let observed ← exchange "observe" false
+      require (observed.exitCode == 0 && (← actions.get) == #[.probe, .probe, .probe, .observe reference])
+        s!"missing grouped receiver observation: {observed.stderr}"
+    finally
+      IO.FS.rename (directory / "offline") order
+      IO.FS.rename (directory / "offline.issuance") saved
+  finally listener.close
+  IO.println "Grouped publication confirmed after a lost receiver reply and rechecked the original reference"
+
 open Controller Controller.NamedEvaluationMaterialization.Postgres
   Controller.NamedRealizationConsumer.Postgres.ManagedObservation in
 -- Continue a real grouped setup, after the evaluator has stopped. Only the
@@ -1407,6 +1508,7 @@ private def groupedIssue (psql service issuer input directory nixStore : System.
   issue policy none
   require ((← IO.FS.readBinFile stored) == original && (← NamedDelivery.Command.readExact order) == accepted.order)
     "grouped replay changed the issuance"
+  groupedPublication issuer directory nixStore queue server tx accepted
   IO.println "Grouped issuer retained the original second placement across replacement, GC and replay"
 
 def main : List String → IO Unit

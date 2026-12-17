@@ -1841,7 +1841,7 @@ private def cacheRecovery (tools : ManagedTools) (directory : System.FilePath)
       for profile in [localOnly, cfg.setObjVal! "privateS3Cache" options,
           cfg.setObjVal! "privateS3Cache" .null, (privateCache options).setObjVal! "cache" .null] do
         reject profile "expected exactly one receiver cache policy"
-      reject ((privateCache options).setObjVal! "groupedManaged" true) "expected a single placement journal"
+      reject ((privateCache options).setObjVal! "groupedManaged" true) "expected a grouped placement journal"
       reject (privateCache (options.setObjVal! "profile" "other")) "unexpected private S3 cache field"
       reject (privateCache (options.setObjVal! "bucket" "a..b")) "invalid provisioned S3 bucket"
       reject (privateCache (options.setObjVal! "region" "garage&scheme=http")) "invalid provisioned S3 region"

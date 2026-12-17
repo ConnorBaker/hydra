@@ -1,3 +1,7 @@
+import HydraDelivery.Store.NamedReceipt.Receiver
+import HydraDelivery.NamedDelivery.Files
+import HydraDelivery.NamedDelivery.Issuance
+import HydraDeliveryRpc.NamedDelivery.Grpc
 import HydraElasticityPostgres.Managed
 import HydraNixExecution.NativeResult
 import HydraQueueNix.NamedPlacement.Offer
@@ -9,7 +13,8 @@ import Std.Async
 
 /-! Read the fresh installation in ManagedGroupInstallation.lean through
 a separate role without writer privileges. The fixture writer supplies
-a synthetic native result. No live store is required. -/
+a synthetic native result in the default mode. Two additional arguments
+select a live receiving store after the grouped issuer fixture. -/
 
 open Lean Hydra Hydra.Controller Hydra.Completion Std.Async Std.Net
 open NamedEvaluationMaterialization.Postgres NamedRealizationConsumer.Postgres.ManagedObservation
@@ -32,8 +37,85 @@ private def payload (h : Agent.Control.DispatchHandle) : IO ByteArray := do
   check (Agent.NativeResult.read h bytes .named).isSome "invalid synthetic native result"
   return bytes
 
+-- Reopen the actual receiver provisioned by grouped-issue. Only the
+-- test harness can change the journal view or inspect the local order.
+open NamedDelivery Store in
+private def publication (work nixStore file : System.FilePath) (config remote service : Json)
+    (command : IO.Process.SpawnArgs) (ready : IO Unit) (build : IO Json)
+    (tx : Sql.Postgres.Transaction) : IO Unit := do
+  let profile ← IO.ofExcept (Json.parse (← IO.FS.readFile (work / "publication.json")))
+  let event : Issuance.Stored ← Command.readExact (work / "order.issuance")
+  let order := event.order
+  let claim ← IO.ofExcept order.check
+  let reference ← IO.FS.readFile (work / "reference")
+  let some bin := nixStore.parent | throw (IO.userError "missing Nix directory")
+  let (registry, _) ← Retention.openLocal (bin / "nix") ⟨nixStore, s!"local?root={work}/receiver-store"⟩
+    (work / "pins") claim.destination "/nix/store"
+  let receive ← NamedReceipt.Receiver.openCallWith order registry (fun _ _ _ => pure ())
+  let listener ← TCP.Socket.Server.mk
+  listener.bind (.v4 ⟨IPv4Addr.ofParts 127 0 0 1, 0⟩)
+  let port := (← listener.getSockName).port
+  listener.listen 1
+  let journal := Json.mkObj [("postgres", service), ("identity", ← IO.ofExcept (profile.getObjVal? "identity")),
+    ("directory", order.directory)]
+  let endpoint := Json.mkObj [("receiver", order.receiver), ("host", "127.0.0.1"), ("port", toJson port.toNat),
+    ("deadlineMs", 5000), ("maxBytes", 1048576), ("journal", journal)]
+  let write := fun p => IO.FS.writeFile file
+    (config.setObjVal! "remote" (remote.setObjVal! "namedPublication" p)).compress
+  write (endpoint.setObjVal! "acknowledgements" (.arr #[]))
+  let mixed ← IO.Process.output command
+  check (mixed.exitCode != 0 && mixed.stderr.contains "choose exactly one") "accepted mixed publication sources"
+  write endpoint
+  let proc ← IO.Process.spawn command
+  try
+    ready
+    let actions ← IO.mkRef (#[] : Array Action)
+    let handler := NamedDelivery.Grpc.handler 1048576 fun request => do
+      actions.modify (·.push request.action)
+      return ← receive request
+    let accepted ← listener.accept.asTask
+    let peer ← IO.asTask (prio := .dedicated) do
+      let socket ← accepted.block
+      try (H2.serveTransportAsync (H2.tcpTransportAsync socket) handler).block
+      finally socket.close
+    let checkBuild := fun (confirmed : Bool) => do
+      let row ← build
+      let expected := if confirmed then Json.mkObj [("destination", order.receiver),
+        ("retained", true), ("message", .null)] else Json.null
+      check ((row.getObjValAs? String "status").toOption == some "succeeded" &&
+        (row.getObjValAs? String "worker").toOption == some "claimant 20" &&
+        (row.getObjValAs? String "outputPath").toOption == some claim.root.path &&
+        (row.getObjVal? "publication").toOption == some expected) s!"wrong grouped publication: {row}"
+    try
+      -- Substitute relations on this disposable database. Keep both
+      -- original append-only tables intact, including the confirmation.
+      let hide := fun (table columns : String) => do
+        let name := "hydra_named_publication." ++ table
+        discard <| tx s!"ALTER TABLE {name} RENAME TO saved;
+          CREATE VIEW {name} AS SELECT {columns} FROM hydra_named_publication.saved" false
+        try
+          checkBuild false
+          check (← actions.get).isEmpty "contacted receiver for an unconfirmed or crossed issue"
+        finally
+          discard <| tx s!"DROP VIEW {name}; ALTER TABLE hydra_named_publication.saved RENAME TO {table}" false
+      hide "confirmations" "slot, NULL::bytea AS report"
+      let #[a, b] := event.citation.offers | throw (IO.userError "missing grouped citation")
+      let crossed := {event with citation := {event.citation with offers := #[{a with operation := 999}, b]}}
+      let bytes := Sql.encodeBlob (toJson crossed).compress.toUTF8
+      hide "issues" s!"slot, decode('{bytes}', 'hex') AS event"
+      checkBuild true
+      check ((← actions.get) == #[.observe reference]) "wrong receiver action or reference"
+    finally
+      listener.close
+      IO.cancel peer
+    checkBuild false
+    IO.println "Grouped publication required the complete journal citation and fresh receiving evidence"
+  finally
+    if (← proc.tryWait).isNone then proc.kill
+    discard proc.wait
+
 def main (args : List String) : IO Unit := do
-  let [psql, gateway, curl, dir, services, producer] := args
+  let psql :: gateway :: curl :: dir :: services :: producer :: more := args
     | throw (IO.userError "expected psql gateway curl directory read-services producer")
   let directory := System.FilePath.mk dir
   let receipt ← IO.ofExcept (Json.parse (← IO.FS.readFile (directory / "receipt.json")))
@@ -98,11 +180,23 @@ def main (args : List String) : IO Unit := do
     check (code == status) s!"unexpected HTTP {code}: {body}"
     IO.ofExcept (Json.parse body)
   let invocation := trigger.run.attempt.invocation
-  let showBuild := fun (status : String) (message : Option String) => do
+  let ready : IO Unit := do
+    for _ in [:200] do
+      if (← request (invocation + 1)).exitCode == 0 then break
+      IO.sleep 50
+    discard <| http (invocation + 1) "404"
+  let buildRow : IO Json := do
     let page ← http invocation "200"
     let run ← IO.ofExcept (page.getObjVal? "run")
     let #[build] ← IO.ofExcept (run.getObjValAs? (Array Json) "builds")
       | throw (IO.userError "missing grouped build")
+    return build
+  let tx := (c.destination.ledger.connection psql).transaction
+  if let [work, nixStore] := more then
+    return ← publication work nixStore file config remote (ro "managed") command ready buildRow tx
+  check more.isEmpty "expected optional issuer directory and nix-store"
+  let showBuild := fun (status : String) (message : Option String) => do
+    let build ← buildRow
     let success := status == "succeeded"
     check ((build.getObjValAs? String "status").toOption == some status &&
       (build.getObjVal? "outputPath").toOption == some (if success then toJson output else .null) &&
@@ -111,15 +205,11 @@ def main (args : List String) : IO Unit := do
       message.all (fun part => (build.getObjValAs? String "message").toOption.any (fun (s : String) => s.contains part)))
       s!"changed grouped observation: {build.compress}"
     return build
-  let tx := (c.destination.ledger.connection psql).transaction
   let fleet : WarmPool.Postgres.Config := ⟨c.destination.ledgerHistory, c.wireHistory, c.destination.pool,
     c.destination.resourceLimits, c.scope, #[19, 20]⟩
   let proc ← IO.Process.spawn command
   try
-    for _ in [:200] do
-      if (← request (invocation + 1)).exitCode == 0 then break
-      IO.sleep 50
-    discard <| http (invocation + 1) "404"
+    ready
     let pending := fun text => discard <| showBuild "pending" (some text)
     pending "No scheduler entry"
     let pool ← Managed.reopen tx fleet 20

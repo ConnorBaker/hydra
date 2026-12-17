@@ -301,12 +301,12 @@ pkgs.runCommand "hydra-managed-warm-worker-service" { } ''
     local suite=$1
     for name in source ledger managed journal; do
       "$pg/createdb" "$suite-$name"
-      if test "$suite" = group && test "$name" != journal; then
+      if test "$name" != journal; then
         "$pg/psql" -d "$suite-$name" -c '
           ALTER DEFAULT PRIVILEGES GRANT USAGE ON SCHEMAS TO group_reader;
           ALTER DEFAULT PRIVILEGES GRANT SELECT ON TABLES TO group_reader'
         printf '[%s]\nhost=%s\nport=%s\nuser=group_reader\ndbname=%s-%s\n' \
-          "$name" "$PGHOST" "$PGPORT" "$suite" "$name" >> "$TMPDIR/group-reader.conf"
+          "$name" "$PGHOST" "$PGPORT" "$suite" "$name" >> "$TMPDIR/$suite-reader.conf"
       fi
       printf '[%s]\nhost=%s\nport=%s\nuser=%s\ndbname=%s-%s\n' \
         "$name" "$PGHOST" "$PGPORT" "$PGUSER" "$suite" "$name" >> "$TMPDIR/$suite.conf"
@@ -402,9 +402,14 @@ pkgs.runCommand "hydra-managed-warm-worker-service" { } ''
       --expr 'let dep = builtins.toFile "managed-input" "shared"; in builtins.toFile "managed-output" ("input " + dep)')
     printf '%s\n' "$selected" > "$HYDRA_ISSUE_WORK/selected"
     "$nix" --store "$sourceStore" path-info --recursive --json --json-format 2 "$selected" > "$HYDRA_ISSUE_WORK/info"
-    PATH=${pkgs.gzip}/bin ${timeout} --kill-after=5s 150s \
+    PATH=${pkgs.gzip}/bin ${timeout} --kill-after=5s 240s \
       ${lean} -DwarningAsError=true --run ${./ManagedWarmWorkerService.lean} grouped-issue \
         "$pg/psql" ${pkgs.lib.getExe worker} ${pkgs.lib.getExe issuer} "$TMPDIR/group-issuer/receipt.json" \
+        "$HYDRA_ISSUE_WORK" ${pkgs.nix}/bin/nix-store
+    PATH=${pkgs.gzip}/bin ${timeout} --kill-after=5s 120s \
+      ${lean} -DwarningAsError=true --run ${./ManagedGroupGateway.lean} \
+        "$pg/psql" ${pkgs.lib.getExe leanRuntime.programs.hydra-web-gateway} ${pkgs.lib.getExe pkgs.curl} \
+        "$TMPDIR/group-issuer" "$TMPDIR/group-issuer-reader.conf" ${producer} \
         "$HYDRA_ISSUE_WORK" ${pkgs.nix}/bin/nix-store
   )
   touch "$out"

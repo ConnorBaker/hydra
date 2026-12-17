@@ -1557,9 +1557,9 @@ The reader may retain evidence across the evaluation and result checks for
 this call. The next historical read opens its own observations. -/
 def openScheduledGatewayFor (jobsets : Array Jobset) (remote : RemoteConfig)
     (registry : JobsetRunRegistry.Registry ByteArray ByteArray ByteArray ByteArray)
-    (enroll : DurableService → DurableService) (forRun : DurableReceipt → IO NamedQueue.Gateway)
+    (enroll : DurableService → DurableService)
+    (forRun : DurableReceipt → IO (NamedQueue.Gateway × Option NamedPublication.Observer))
     (resources : IO (Option (Array PoolResource)) := pure none)
-    (publication : Option NamedPublication.Observer := none)
     (holdReader : Option (UInt64 × IO (Array (UInt64 × Nat))) := none) : IO Hydra.Jobset.Service := do
   let route ← validateScheduledGateway jobsets remote
   let resolve := fun job => do
@@ -1574,8 +1574,9 @@ def openScheduledGatewayFor (jobsets : Array Jobset) (remote : RemoteConfig)
   let list := listRegistrations durable jobsets
   let recovery ← Recovery.create
   let accounts ← Std.Mutex.new ({} : Std.HashMap Scope AccountingCache)
-  let readRun (observer : Option NamedPublication.Observer) : (r : DurableReceipt) → IO (DurableService.Displayed r) := fun r => do
-    let scheduled ← forRun r
+  let readRun (historical : Bool) : (r : DurableReceipt) → IO (DurableService.Displayed r) := fun r => do
+    let (scheduled, mounted) ← forRun r
+    let observer := if historical then mounted else none
     let some (grant, rows, result) ← RemoteEvaluator.inspect #[route] scheduled.evaluation r remote.reconstructionBytes
       | return displayRun r ⟨.pending, some "Awaiting an evaluator grant"⟩ #[] (.pending none) none
     let (evaluation, marker) := classifyEvaluation result
@@ -1594,13 +1595,13 @@ def openScheduledGatewayFor (jobsets : Array Jobset) (remote : RemoteConfig)
     let some (claimant, read) := holdReader | return none
     let counts ← read.toBaseIO
     return counts.toOption.bind (NamedQueue.checkedHolds #[claimant])
-  let gateway := durable.gateway list (durable.readDetail jobsets (readRun none)) (fun _ => pure false)
+  let gateway := durable.gateway list (durable.readDetail jobsets (readRun false)) (fun _ => pure false)
   return { gateway with
     steps := do return (← list).map Summary.registrationSteps
     history := durable.history jobsets
     historyPage := durable.historyPage jobsets
     jobPage := durable.jobPage jobsets
-    run := durable.readHistory jobsets (readRun publication)
+    run := durable.readHistory jobsets (readRun true)
     operations := do return {
       mode := .scheduled, topology := some ⟨.scheduled, .scheduled, .scheduled⟩
       machines := remote.evaluationMachines jobsets, jobsets := ← list
@@ -1616,8 +1617,8 @@ def openScheduledGateway (jobsets : Array Jobset) (remote : RemoteConfig)
     (registry : JobsetRunRegistry.Registry ByteArray ByteArray ByteArray ByteArray)
     (scheduled : NamedQueue.Gateway) (publication : Option NamedPublication.Observer := none)
     (holdReader : Option (UInt64 × IO (Array (UInt64 × Nat))) := none) : IO Hydra.Jobset.Service :=
-  openScheduledGatewayFor jobsets remote registry scheduled.enroll (fun _ => pure scheduled)
-    scheduled.resources publication holdReader
+  openScheduledGatewayFor jobsets remote registry scheduled.enroll (fun _ => pure (scheduled, publication))
+    scheduled.resources holdReader
 
 /-- A scheduled gateway observes work through its queue. Its only executable
 binding for evaluation is the path on the producer host. -/

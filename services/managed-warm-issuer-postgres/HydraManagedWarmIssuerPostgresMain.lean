@@ -2,6 +2,7 @@ import HydraAdmission.EvaluationEnrollment
 import HydraCompletionApi.ResourceReservation.Json
 import HydraDelivery.Store.NamedReceipt.Receiver
 import HydraDeliveryPostgres.NamedDelivery.Journal
+import HydraDeliveryPostgres.NamedDelivery.Journal.Group
 import HydraDeliveryPostgres.NamedDelivery.Managed.GroupIssue
 import HydraDeliveryRpc.NamedDelivery.Grpc
 import HydraElasticityPostgres.Managed
@@ -128,6 +129,19 @@ private def onlyFields (json : Json) (allowed : List String) : Except String Uni
   for (key, _) in (← json.getObj?).toList do
     unless allowed.contains key do throw s!"unsupported grouped issuer field: {key}"
 
+private def checkGroupQueue (json : Json) (c : ScheduledConfig.Config) : Except String Unit := do
+  let queue ← json.getObjVal? "managedWarmQueue"
+  onlyFields queue ["evaluator", "destination", "scope", "wireHistory", "evaluationPlacement", "rule"]
+  for key in ["evaluator", "destination"] do
+    let history ← queue.getObjVal? key
+    onlyFields history ["registry", "ledger", "evaluationOrigin", "realizationOrigin", "ledgerHistory",
+      "pool", "resourceLimits"]
+    for role in ["registry", "ledger"] do
+      onlyFields (← history.getObjVal? role) ["service", "serviceFile"]
+  unless (← queue.getObjVal? "rule") == toJson c.rule &&
+      (← queue.getObjVal? "evaluationPlacement") == toJson c.evaluationPlacement do
+    throw "expected canonical grouped issuer placement"
+
 private def grouped (json : Json) (policy : Policy) : Except String Bool := do
   let fields ← json.getObj?
   let some value := fields.get? "groupedManaged" | return false
@@ -140,22 +154,14 @@ private def grouped (json : Json) (policy : Policy) : Except String Bool := do
       if (← fromJson? (α := Bool) v) && key != "scalerElection" then
         throw s!"incompatible grouped issuer field: {key}"
     | _ => throw s!"unsupported grouped issuer field: {key}"
-  let queue ← json.getObjVal? "managedWarmQueue"
-  onlyFields queue ["evaluator", "destination", "scope", "wireHistory", "evaluationPlacement", "rule"]
-  for key in ["evaluator", "destination"] do
-    let history ← queue.getObjVal? key
-    onlyFields history ["registry", "ledger", "evaluationOrigin", "realizationOrigin", "ledgerHistory",
-      "pool", "resourceLimits"]
-    for role in ["registry", "ledger"] do
-      onlyFields (← history.getObjVal? role) ["service", "serviceFile"]
-  unless (← queue.getObjVal? "rule") == toJson policy.managedWarmQueue.rule &&
-      (← queue.getObjVal? "evaluationPlacement") == toJson policy.managedWarmQueue.evaluationPlacement &&
-      (← json.getObjVal? "destination") == toJson policy.destination do
+  checkGroupQueue json policy.managedWarmQueue
+  unless (← json.getObjVal? "destination") == toJson policy.destination do
     throw "expected canonical grouped issuer placement and receiver"
   return true
 
-private def openReader (psql : System.FilePath) (c : ScheduledConfig.Config)
-    (project jobset : String) (claimant : UInt64) : IO ScheduledObservation.Reader := do
+private def openHistories (psql : System.FilePath) (c : ScheduledConfig.Config)
+    (project jobset : String) : IO (Evaluator.JournalAuthority.Id × ScheduledObservation.History ×
+      ScheduledObservation.History) := do
   let authority ← IO.ofExcept (Evaluator.JournalAuthority.parse c.rule.authority)
   IO.ofExcept (EvaluationEnrollment.Schedule.validate (.single c.evaluationPlacement))
   IO.ofExcept (NamedPlacement.validate c.destination.resourceLimits c.rule.storeDir c.rule.originStore
@@ -163,6 +169,11 @@ private def openReader (psql : System.FilePath) (c : ScheduledConfig.Config)
   let scope := (toJson (project, jobset)).compress
   let e ← c.evaluator.open psql #[scope] .ordinary
   let d ← c.destination.open psql #[] .managedWarm
+  return (authority, e, d)
+
+private def openReader (psql : System.FilePath) (c : ScheduledConfig.Config)
+    (project jobset : String) (claimant : UInt64) : IO ScheduledObservation.Reader := do
+  let (authority, e, d) ← openHistories psql c project jobset
   return ⟨e, d, authority, c.evaluationPlacement.claimant,
     ⟨c.wireHistory, c.scope, claimant⟩, c.rule, NamedPlacement.encodeOffer d.config.limits⟩
 
@@ -182,9 +193,8 @@ private def cacheReceiver (nix nixStore : System.FilePath) (directory cache : St
 
 private def shared (psql file : System.FilePath) (token : String) (action : Action) : IO Unit := do
   let json ← IO.ofExcept (Json.parse (← IO.FS.readFile file))
-  if let .ok flag := json.getObjVal? "groupedManaged" then
-    if ← IO.ofExcept (fromJson? (α := Bool) flag) then
-      throw (IO.userError "expected a single placement journal")
+  let fields ← IO.ofExcept json.getObj?
+  let grouped ← IO.ofExcept (fromJson? (α := Bool) (fields.getD "groupedManaged" (toJson false)))
   let p : Shared ← IO.ofExcept (fromJson? json)
   let c := p.managedWarmQueue
   unless !token.isEmpty && !p.project.isEmpty && !p.jobset.isEmpty &&
@@ -192,6 +202,17 @@ private def shared (psql file : System.FilePath) (token : String) (action : Acti
       ReservationScope.valid c.wireHistory && ReservationScope.valid c.scope &&
       c.evaluator.ledgerHistory != c.destination.ledgerHistory do
     throw (IO.userError "invalid shared publication policy")
+  if grouped then
+    unless c.rule.placements.size > 1 && toJson c.destination.registry == toJson c.destination.ledger do
+      throw (IO.userError "expected a grouped placement journal")
+    let route := match action with
+      | .recover .. => ["cache", "privateS3Cache"]
+      | _ => ["host", "port", "maxBytes", "deadlineMs"]
+    IO.ofExcept do
+      onlyFields json (["groupedManaged", "postgres", "identity", "project", "jobset",
+        "managedWarmQueue", "receiver", "directory"] ++ route)
+      onlyFields (← json.getObjVal? "postgres") ["service", "serviceFile"]
+      checkGroupQueue json c
   let call ← match action with
     | .recover nix nixStore => do
       let cache ← IO.ofExcept (receivingCache json)
@@ -203,11 +224,22 @@ private def shared (psql file : System.FilePath) (token : String) (action : Acti
           endpoint.maxBytes < UInt32.size && endpoint.deadlineMs > 0 do
         throw (IO.userError "invalid shared publication endpoint")
       pure (NamedDelivery.Grpc.client ⟨endpoint.host, endpoint.port.toUInt16, endpoint.deadlineMs⟩ endpoint.maxBytes)
-  let #[offer] := c.rule.placements | throw (IO.userError "expected one managed offer")
-  let reader ← openReader psql c p.project p.jobset offer.claimant
+  let target : NamedDelivery.Issue.Target := ⟨p.receiver, p.directory⟩
+  let selected ← if grouped then do
+    let (authority, e, d) ← openHistories psql c p.project p.jobset
+    let readOnly := fun (read : String → IO String) (sql : String) (ro : Bool) => do
+      unless ro do throw (IO.userError "write during grouped publication observation")
+      read sql
+    let link : ManagedWarm.GroupLink :=
+      ⟨⟨readOnly e.source, readOnly e.ledger, e.config⟩, ⟨readOnly d.ledger, readOnly d.ledger, d.config⟩,
+        ⟨c.wireHistory, c.scope⟩, c.rule⟩
+    NamedDelivery.Postgres.Journal.scheduledGroup link (NamedPlacement.encodeOffer d.config.limits)
+      p.project p.jobset token c.evaluationPlacement authority target
+  else do
+    let #[offer] := c.rule.placements | throw (IO.userError "expected one managed offer")
+    let reader ← openReader psql c p.project p.jobset offer.claimant
+    NamedDelivery.Postgres.Journal.scheduled reader p.project p.jobset token c.evaluationPlacement target
   let j : NamedDelivery.Postgres.Journal := ⟨(p.postgres.connection psql).transaction, p.identity⟩
-  let selected ← NamedDelivery.Postgres.Journal.scheduled reader p.project p.jobset token
-    c.evaluationPlacement ⟨p.receiver, p.directory⟩
   match action with
   | .reserve order => j.reserveFile selected order
   | .resume | .recover .. =>
@@ -244,13 +276,7 @@ private def issueGroup (psql nix : System.FilePath) (client : Store.Nix.Client)
       w.claimants.contains w.claimant && w.directory.isAbsolute &&
       toJson c.destination.registry == toJson c.destination.ledger && c.destination.admissionPolicy.isNone do
     throw (IO.userError "invalid grouped issuer roster")
-  let authority ← IO.ofExcept (Evaluator.JournalAuthority.parse c.rule.authority)
-  IO.ofExcept (EvaluationEnrollment.Schedule.validate (.single c.evaluationPlacement))
-  IO.ofExcept (NamedPlacement.validate c.destination.resourceLimits c.rule.storeDir c.rule.originStore
-    c.rule.output c.rule.placements)
-  let scope := (toJson (policy.project, policy.jobset)).compress
-  let e ← c.evaluator.open psql #[scope] .ordinary
-  let d ← c.destination.open psql #[] .managedWarm
+  let (authority, e, d) ← openHistories psql c policy.project policy.jobset
   let tx := (w.postgres.connection psql).transaction
   let link : ManagedWarm.GroupLink :=
     ⟨⟨fun sql _ => e.source sql, fun sql _ => e.ledger sql, e.config⟩,
