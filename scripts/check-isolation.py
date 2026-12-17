@@ -866,9 +866,10 @@ def check(base):
     programs = {name for name, path in roots.items() if path.startswith("services/")}
     verifiers = {name for name, path in roots.items() if path.startswith("nixos-tests/")}
     cases = {name: (path, {name}) for name, path in roots.items()}
-    # Each executable uses the absolute packaged build helper.
+    # The evidence verifier starts a joint build through the same packaged helper.
     cases["hydra-managed-build"][1].update({
-        "hydra-worker", "hydra-managed-warm-executor", "hydra-managed-warm-worker-postgres",
+        "hydra-check-managed-nix-evidence", "hydra-worker",
+        "hydra-managed-warm-executor", "hydra-managed-warm-worker-postgres",
     })
     forecast = "hydra-phase-forecast"
     direct = "hydra-direct-gateway"
@@ -902,12 +903,13 @@ def check(base):
                                {"hydra-worker"}),
         "worker-recovery-sqlite": (
             module_path(graph, "HydraWorkerRecoverySQLite.Recovery.WarmSQLite"),
-            {"hydra-check-managed-nix-evidence", "hydra-headless-register",
-             "hydra-scheduler", "hydra-web-gateway", "hydra-worker"},
+            {"hydra-check-managed-nix-evidence", "hydra-check-nixpkgs-release-journal",
+             "hydra-headless-register", "hydra-scheduler", "hydra-web-gateway", "hydra-worker"},
         ),
         "registry-sqlite": (
             module_path(graph, "HydraRegistrySQLite.JobsetRunRegistry"),
-            {"hydra-check-managed-nix-evidence", "hydra-headless-register", "hydra-scheduler",
+            {"hydra-check-managed-nix-evidence", "hydra-check-nixpkgs-release-journal",
+             "hydra-headless-register", "hydra-scheduler",
              "hydra-trigger-registry", "hydra-web-gateway", "hydra-worker"},
         ),
         "registry-postgres": (
