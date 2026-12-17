@@ -208,6 +208,7 @@ public import HydraElasticity.WarmPool.Pressure
 public import HydraElasticityLaws.WarmPool.Pressure.Verified
 public import HydraElasticityLaws.WarmPool.PressureTrace
 public import HydraElasticityPostgres.Managed
+public import HydraElasticityPostgres.Managed.Election
 public import HydraElasticityPostgres.Managed.Intake
 public import HydraElasticityPostgres.Managed.Intake.Lease
 public import HydraElasticityPostgres.Managed.Worker

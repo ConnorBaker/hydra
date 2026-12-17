@@ -153,6 +153,7 @@ import HydraElasticity.WarmPool.Pressure
 import HydraElasticityLaws.WarmPool.Pressure.Verified
 import HydraElasticityPostgres.WarmPool
 import HydraElasticityPostgres.Managed
+import HydraElasticityPostgres.Managed.Election
 import HydraElasticityPostgres.Managed.Intake
 import HydraElasticityPostgres.Managed.Intake.Lease
 import HydraElasticityPostgres.Managed.Worker
@@ -1873,6 +1874,14 @@ Stop earlier writers and automatic retries before migration. Each mutating invoc
 A local PostgreSQL 17.12 continuity check kept the same interpreted scaler process across physical standby promotion with a simulated Kubernetes client. It resumed polling after promotion. While the primary was stopped, the scaler required a writable session and skipped the read-only standby. The epoch, gate version, admitted worker and charge stayed fixed, and grant replay recovered the same receipt.
 
 The separate `kubernetes-warm-postgres-scaler` VM fixture exercises a planned promotion during steady observation. It requires replay through the primary’s recorded WAL position, blocks restart of the stopped writer and checks the same scaler invocation, epoch, Deployment owner, Pod UID, admitted gate version, charged assignment and directory revision after promotion. It then rejects an older scaler, retires unused work and tests route refresh through the original Service after Pod replacement. The previous UID must fail both refresh and launch claim. The Pod answers only the route challenge. This fixture does not exercise a build, automatic writer selection under partition or recovery from an uncertain gate mutation. The integrated VM run remains pending.
+:::
+
+:::definition "postgres-warm-scaler-election" (parent := "warm-pool-implementation") (uses := "postgres-warm-scaler, warm-pool-deployment-install") (lean := "Hydra.Controller.WarmPool.Postgres.Managed.Election.provision, Hydra.Controller.WarmPool.Postgres.Managed.Election.acquire, Hydra.Controller.WarmPool.Scaler.completed, Hydra.Controller.WarmPool.Prepared.run")
+On a fresh election fleet the protected writer retains the epoch and a progress counter. A candidate samples both, waits locally and can advance both together only if neither has changed under the fleet lock. This blocks two candidates from winning the same comparison and rejects the ordinary epoch-only update. A lost acquisition reply supplies no handle. The new owner must install the complete pinned Deployment roster before reconciling. Requests already sent to a Deployment can still commit until that Deployment accepts the new owner.
+
+Each claimant must complete a successful reconciliation in the current epoch before the counter advances again. Repeated success for one claimant, inspection and pressure sampling cannot substitute for another claimant’s turn. A lost progress reply disables that handle. Discard the old lanes, observe afresh and wait again before another attempt. The interval detects silence, which includes slow or failing workers. Eventual stable ownership needs a protected writer without rollback and a quiet interval longer than healthy installation and full roster progress. A completed round need not have launched work.
+
+`ManagedWarmScalerTakeover.lean` and `ManagedWarmScalerTakeover.py` exercise the adapter with two independent processes, PostgreSQL and a simulated Kubernetes API. The waiting process must preserve the exact unlaunched grant and admitted actor when the active process dies. An empty replacement can wait in turn. This composition is confined to the fixture. The installed single-controller command still requires explicit acquisition and cannot enroll an election fleet.
 :::
 
 :::definition "postgres-warm-supervisor" (parent := "warm-pool-implementation") (uses := "postgres-warm-managed-launch, managed-admission-rpc, managed-warm-detached-entry") (lean := "Hydra.Controller.WarmPool.Postgres.Managed.ScopedPool, Hydra.Controller.WarmPool.Postgres.Managed.reopenScoped, Hydra.Controller.WarmPool.Postgres.Managed.ScopedPool.admission, Hydra.Controller.WarmPool.Postgres.Managed.Supervisor, Hydra.Controller.WarmPool.Postgres.Managed.ScopedPool.openWorker, Hydra.Agent.ExecutionAuthority.openManagedWorkerAt")

@@ -179,14 +179,10 @@ private def grantCount := s!"(SELECT count(*) {assignments} AND g.claimant = w.c
 private def demandColumns :=
   s!"{held "w.claimant"}::text || ':' || {instanceBytes} || ':' || {grantCount}"
 
-private def enrollWithEpoch (tx : Transaction) (c : Config) (b : Binding)
-    (activationGuard : UInt64 → Agent.WorkerInstance → String := fun _ _ => "") : IO Scaler := do
-  let read := "SELECT epoch FROM hydra_resource_reserved.warm_fleet"
-  let some prior := (← tx (guardFleet b none ++ read) false).toNat?
-    | throw (IO.userError "missing warm scaler epoch")
-  let answer ← tx (guardFleet b (some prior) ++
-    "UPDATE hydra_resource_reserved.warm_fleet SET epoch = epoch + 1 RETURNING epoch") false
-  unless answer.toNat? == some (prior + 1) do throw (IO.userError "unconfirmed warm scaler epoch")
+-- Construct a local handle only after the writer confirms the exact epoch.
+private def scalerAt (tx : Transaction) (c : Config) (b : Binding) (epoch : Nat)
+    (activationGuard : UInt64 → Agent.WorkerInstance → String)
+    (onTurn : Option (UInt64 → IO Unit) := none) : IO Scaler := do
   -- Hold the lock through reply validation. A waiting lane must see a
   -- disabled ledger before it can submit another command in this epoch.
   let usable ← Std.Mutex.new true
@@ -194,7 +190,7 @@ private def enrollWithEpoch (tx : Transaction) (c : Config) (b : Binding)
     unless ← get do throw (IO.userError "uncertain warm gate write, replace the scaler")
     unless c.claimants.contains who do throw (IO.userError "worker outside configured fleet")
     if mutating then set false
-    let result ← tx (guardFleet b (some (prior + 1)) ++ sql) false
+    let result ← tx (guardFleet b (some epoch) ++ sql) false
     if mutating then
       unless result == "0" || result == "1" do throw (IO.userError "invalid warm gate update count")
       set true
@@ -223,7 +219,25 @@ private def enrollWithEpoch (tx : Transaction) (c : Config) (b : Binding)
   }
   let checkUsable : IO Unit := usable.atomically do
     unless ← get do throw (IO.userError "uncertain warm gate write, replace the scaler")
-  return ⟨prior + 1, ledger, checkUsable⟩
+  let completed : UInt64 → IO Unit := match onTurn with
+    | none => fun _ => pure ()
+    | some record => fun who => usable.atomically do
+      unless ← get do throw (IO.userError "disabled warm scaler")
+      unless c.claimants.contains who do throw (IO.userError "worker outside configured fleet")
+      set false
+      record who
+      set true
+  return ⟨epoch, ledger, checkUsable, completed⟩
+
+private def enrollWithEpoch (tx : Transaction) (c : Config) (b : Binding)
+    (activationGuard : UInt64 → Agent.WorkerInstance → String := fun _ _ => "") : IO Scaler := do
+  let read := "SELECT epoch FROM hydra_resource_reserved.warm_fleet"
+  let some prior := (← tx (guardFleet b none ++ read) false).toNat?
+    | throw (IO.userError "missing warm scaler epoch")
+  let answer ← tx (guardFleet b (some prior) ++
+    "UPDATE hydra_resource_reserved.warm_fleet SET epoch = epoch + 1 RETURNING epoch") false
+  unless answer.toNat? == some (prior + 1) do throw (IO.userError "unconfirmed warm scaler epoch")
+  scalerAt tx c b (prior + 1) activationGuard
 
 private def enroll (tx : Transaction) (c : Config) (b : Binding)
     (activationGuard : UInt64 → Agent.WorkerInstance → String := fun _ _ => "") : IO Ledger :=

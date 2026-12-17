@@ -18,6 +18,9 @@ public structure Scaler where
   ledger : Ledger
   /-- Raise an error when a fresh enrollment is required. -/
   checkUsable : IO Unit := pure ()
+  /-- Report one successful reconciliation for this claimant. Inspection,
+  pressure sampling and ownership installation never report a turn. -/
+  completed : UInt64 → IO Unit := fun _ => pure ()
 
 /-- Connect one configured fleet to its reservation and launch-gate history.
 Only opening a ledger acquires scaler ownership. A replacement must retain

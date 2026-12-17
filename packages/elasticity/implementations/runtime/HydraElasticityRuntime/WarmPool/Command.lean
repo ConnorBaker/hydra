@@ -67,7 +67,9 @@ private def runLane (program : String) (scaler : Scaler) (graceMs intervalMs : N
         write true s!"{program}: warm-pool {state.descriptor.name}: {error}"
         scaler.checkUsable
         failed := true
-      | .ok action => write false (report updated signal action)
+      | .ok action =>
+        scaler.completed state.descriptor.worker.claimant
+        write false (report updated signal action)
       next := next.push updated
     if once then return if failed then 1 else 0
     progress := next
