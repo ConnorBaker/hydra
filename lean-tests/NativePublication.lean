@@ -172,6 +172,53 @@ private def seed (sqlite nix nixStore directory : System.FilePath) : IO Unit := 
     -- Retain a copy with the same identity and grant but without the receipt.
     IO.FS.writeBinFile (directory / "pending.sqlite") (← IO.FS.readBinFile (directory / "ledger.sqlite"))
 
+-- Keep the grant and output NAR fixed. In a separate ledger copy, record
+-- a worker view in which only the manifest NAR hash differs from the source.
+private def changedDependency (sqlite nix nixStore directory : System.FilePath)
+    (completed : Completed) : IO (Completed × Journal) := do
+  let config := settings directory
+  let root := completed.receipt.result.artifact
+  let captured ← PublicationEvidence.capture nix ⟨nixStore, config.sourceStore⟩
+    ⟨config.sourceStore, "restart", "/nix/store"⟩ #[root]
+  let table := captured.table
+  let some (child, row) := table.toList.find? fun (path, _) => path != root.path
+    | throw (IO.userError "missing dependency")
+  let digest := PublicationEvidence.closureSha256 table
+  require (completed.receipt.closureSha256? == some digest) "worker did not commit the full closure"
+  let extra := table.insert child { row with references := #[child, root.path] }
+  let reordered := table.insert child { row with references := #[root.path, child, root.path] }
+  require (PublicationEvidence.closureSha256 extra == PublicationEvidence.closureSha256 reordered &&
+    PublicationEvidence.closureSha256 extra != digest) "digest failed to compare direct reference sets"
+  let alternate := table.insert child { row with narHash := root.narHash }
+  let changed := PublicationEvidence.closureSha256 alternate
+  require (changed != digest) "changing a dependency did not change the digest"
+  let raw ← IO.ofExcept (Json.parse (← IO.FS.readFile (directory / "original-receipt")))
+  let bytes := (raw.setObjVal! "closureSha256" (toJson changed)).compress.toUTF8
+  let large := (List.range 160).foldl (fun t i => t.insert (child ++ toString i) row) table
+  let largeBytes := (raw.setObjVal! "closureSha256" (toJson (PublicationEvidence.closureSha256 large))).compress.toUTF8
+  require ((toJson large.toList).compress.utf8ByteSize > SQLiteHistory.referenceLimit &&
+    largeBytes.size == bytes.size && largeBytes.size ≤ SQLiteHistory.referenceLimit)
+    "closure growth exceeded the fixed receipt budget"
+  let legacy := Json.mkObj [("version", toJson 1), ("binding", ← IO.ofExcept (raw.getObjVal? "binding")),
+    ("result", toJson completed.receipt.result)]
+  let some v1 := NativeResult.read completed.handle legacy.compress.toUTF8
+    | throw (IO.userError "version 1 receipt no longer decodes")
+  require (v1.closureSha256?.isNone && v1.encode == legacy.compress.toUTF8)
+    "version 1 replay changed evidence or bytes"
+  for invalid in [legacy.setObjVal! "version" (toJson 2), raw.setObjVal! "version" (toJson 1),
+      raw.setObjVal! "closureSha256" (toJson "short"), raw.setObjVal! "version" (toJson 3)] do
+    require (NativeResult.read completed.handle invalid.compress.toUTF8).isNone "invalid receipt version or digest"
+  let fork := directory / "different-dependency.sqlite"
+  IO.FS.writeBinFile fork (← IO.FS.readBinFile (directory / "ledger.sqlite"))
+  discard <| SQLiteHistory.query sqlite fork s!"UPDATE hydra_reserved_evidenced_requests
+    SET success_reference = X'{Sql.encodeBlob bytes}' WHERE state = 'succeeded';"
+  let store ← ReservedSQLite.openEvidenceStore sqlite fork "native" 1
+  let (_, some other) ← readCompleted store (← proposal directory)
+    | throw (IO.userError "could not reopen alternate receipt")
+  require (other.receipt.encode == bytes && other.receipt.result.artifact == root)
+    "reopening changed the worker evidence"
+  return (other, ← NativePublication.SQLite.openJournal sqlite fork)
+
 private def prepare (sqlite nix nixStore directory : System.FilePath) : IO Unit := do
   let (completed, journal, destination) ← openFixture sqlite nix nixStore directory
   require (← (·.isNone) <$> observe journal destination completed)
@@ -187,6 +234,13 @@ private def prepare (sqlite nix nixStore directory : System.FilePath) : IO Unit 
   rejectForeignRead unrelated destination completed
   require (!(← (directory / "receiver").pathExists) && (← (directory / "roots").readDir).isEmpty)
     "retention started before terminal receipt and ledger checks"
+  let (otherResult, otherJournal) ← changedDependency sqlite nix nixStore directory completed
+  let .error (.userError "source closure differs from the worker receipt") ←
+      (publish otherJournal destination otherResult).toBaseIO
+    | throw (IO.userError "a changed dependency passed the pre-copy check")
+  require (!(← (directory / "receiver").pathExists) &&
+      (← (directory / "roots").readDir).all (·.fileName == ".lock"))
+    "a rejected closure reached the receiver"
   let (_, _, missing) ← openFixture sqlite nix nixStore directory false
   let .error _ ← (publish journal missing completed).toBaseIO
     | throw (IO.userError "the unavailable source yielded a publication")
@@ -198,6 +252,9 @@ private def prepare (sqlite nix nixStore directory : System.FilePath) : IO Unit 
     | throw (IO.userError "the fixture did not stop between retention and publication")
   require (error.toString.contains "interrupted publication") "publication failed before commit"
   discard <| sql "DROP TRIGGER interrupt;"
+  let .error (.userError "prepared closure differs from the native result") ←
+      (publish otherJournal destination otherResult).toBaseIO
+    | throw (IO.userError "prepared recovery ignored a changed dependency")
   require (← (·.isNone) <$> observe journal destination completed) "an uncommitted preparation was exposed"
   -- In a fork of the database, manufacture the missing row using the
   -- genuine prepared reference. Replay checks the row and binding, but
@@ -326,13 +383,7 @@ private def verify (sqlite nix nixStore directory : System.FilePath) : IO Unit :
     try
       IO.FS.writeFile binding.path (original.setObjVal! "entries" (Json.arr changed)).compress
       rejected (Option.isSome <$> observe journal destination completed) "a changed same-path NAR"
-      -- Replay compares the original selected root. It cannot certify the
-      -- rest of the saved table against the live receiving store.
-      if (← IO.ofExcept (row.getObjValAs? String "path")) == root.path then
-        rejected (publish journal destination completed) "a changed historical root identity"
-      else
-        require (← publish journal destination completed)
-          "a changed dependency prevented replay of the original root reference"
+      rejected (publish journal destination completed) "changed historical closure metadata"
     finally
       IO.FS.writeFile binding.path text
   let some restored ← observe journal destination completed

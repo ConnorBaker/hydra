@@ -55,13 +55,16 @@ private def transferCaptured (root : Artifact) (nix : System.FilePath)
 
 /-- Copy an independently attested exact artifact. The supplied source may
 be a gateway-accessible route to the worker store. Capture its current
-closure before copying and verify the same closure at the destination. -/
+closure against any supplied worker evidence before copying. Require the
+same closure at the destination. -/
 public def copyArtifact (nix : System.FilePath) (origin : Nix.Client) (originScope : Scope)
-    (destination : Nix.Client) (destinationScope : Scope) (root : Artifact) :
-    IO (ArtifactReceipt root) := do
+    (destination : Nix.Client) (destinationScope : Scope) (root : Artifact)
+    (expectedSha256 : Option String := none) : IO (ArtifactReceipt root) := do
   unless originScope.storeDir == destinationScope.storeDir do
     throw (IO.userError "verified transfer requires a shared Nix store namespace")
   let captured ← PublicationEvidence.capture nix origin originScope #[root]
+  unless expectedSha256.all (· == closureSha256 captured.table) do
+    throw (IO.userError "source closure differs from the worker receipt")
   transferCaptured root nix captured destination destinationScope (origin.copyTo nix destination root.path)
 
 end Hydra.Store.VerifiedTransfer

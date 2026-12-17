@@ -1,5 +1,6 @@
 """Assertions for fixed and routed PostgreSQL managed evidence workers in the NixOS guest."""
 
+import hashlib
 import json
 from pathlib import Path
 import sqlite3
@@ -173,7 +174,7 @@ def check_settlement(held, completed, publication, output, work, receiver, nix, 
         launch | {"state": "retired-claimed", "quiet_evidence": "\\x" + b"whole-action-joined".hex()},
     ]
     receipt = json.loads(bytes.fromhex(reference[2:]))
-    assert receipt["version"] == 1 and receipt["binding"] == grant_binding(grant)
+    assert receipt["binding"] == grant_binding(grant)
 
     def closure(store):
         paths = json.loads(checked([nix, "--store", store, "path-info", "--recursive", "--json",
@@ -181,6 +182,10 @@ def check_settlement(held, completed, publication, output, work, receiver, nix, 
         return {path: (data["narHash"], data["narSize"], data["references"]) for path, data in paths.items()}
 
     source = closure("local")
+    rows = [[path, {"narHash": digest, "narSize": size, "references": sorted(set(refs))}]
+            for path, (digest, size, refs) in sorted(source.items())]
+    encoded = json.dumps(rows, sort_keys=True, separators=(",", ":")).encode()
+    assert receipt["version"] == 2 and receipt["closureSha256"] == hashlib.sha256(encoded).hexdigest()
     assert set(source) == {output, Path(output).read_text().splitlines()[-1]}
     result = receipt["result"]
     assert result["path"] == output and result["outputName"] == "out" and result["targetStore"] == "local"

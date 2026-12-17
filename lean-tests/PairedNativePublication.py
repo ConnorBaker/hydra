@@ -2,6 +2,7 @@
 
 from base64 import urlsafe_b64encode
 from contextlib import ExitStack, closing, nullcontext
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -412,6 +413,10 @@ def run(settings, backend, cleanup):
         return {path: [entry["narHash"], entry["narSize"], entry["references"]] for path, entry in result.items()}
 
     original = closure("local")
+    rows = [[path, {"narHash": digest, "narSize": size, "references": sorted(set(refs))}]
+            for path, (digest, size, refs) in sorted(original.items())]
+    encoded = json.dumps(rows, sort_keys=True, separators=(",", ":")).encode()
+    assert receipt["version"] == 2 and receipt["closureSha256"] == hashlib.sha256(encoded).hexdigest()
     assert len(original) == 2 and original == closure(receiver)
     assert original[output][:2] == [receipt["result"]["narHash"], receipt["result"]["narSize"]]
     for path in original:

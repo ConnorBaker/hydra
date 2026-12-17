@@ -6,6 +6,7 @@ import Lean.Data.Json.FromToJson.Basic
 import Lean.Data.Json.Parser
 import Std.Data.TreeMap.Lemmas
 import Std.Data.TreeSet
+import Vir.Hash
 
 /-!
 A finite certificate for the selected roots of one publication observation.
@@ -92,6 +93,21 @@ public theorem Metadata.normalized_eq_iff (a b : Metadata) :
 use a different presentation of the direct references. -/
 public def sameObservation (first second : Table) : Bool :=
   sameMetadata (first.map fun _ row => row.normalized) (second.map fun _ row => row.normalized)
+
+/-- Version 2 native receipts commit to the compact UTF-8 JSON array of
+path/metadata pairs in path order with sorted, duplicate-free references.
+The SQL reference limit is independent of the number of rows. -/
+public def closureSha256 (table : Table) : String :=
+  let rows := (table.map fun _ row => row.normalized).toList
+  Vir.sha256 (Lean.toJson rows).compress.toUTF8
+
+/-- Changing only the order or repetition of edges preserves the digest.
+The converse needs collision freedom on the two encoded observations. -/
+public theorem closureSha256_eq {first second : Table} (same : sameObservation first second = true) :
+    closureSha256 first = closureSha256 second := by
+  unfold sameObservation sameMetadata at same
+  unfold closureSha256
+  rw [of_decide_eq_true same]
 
 /-- This comparison checks every address, including absence on either side. -/
 public theorem sameObservation_iff (first second : Table) :

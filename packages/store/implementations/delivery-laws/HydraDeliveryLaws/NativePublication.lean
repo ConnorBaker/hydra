@@ -143,7 +143,7 @@ private theorem observed {current : Current destination result}
     rfl
   simp only [Current.retained, Box.get_wrap]
   rw [same, Bool.and_eq_true, beq_iff_eq, beq_iff_eq] at checked
-  rw [← root]
+  rw [← root.1]
   exact ⟨checked.1, checked.2, tag, u, observed, capture⟩
 
 /-- Read-only identification of the configured receiving registry and
@@ -259,7 +259,7 @@ public theorem publish_exact (h : publish journal destination result s = .ok tru
     ∃ registry key ref v, destination.targets result registry key ∧
       result.receipt.result.storeDir = registry.storeDir.toString ∧
       ((journal.read result s = .ok (some ref) v ∧
-        registry.matchesReference key ref #[result.receipt.result.artifact] v = .ok true t) ∨
+        registry.matchesReferenceWithClosure key ref #[result.receipt.result.artifact] result.receipt.closureSha256? v = .ok true t) ∨
        (journal.read result s = .ok none v ∧
         ∃ (current : Current destination result) (tag : String) (x y : Token),
           current.retained.handle.reference = ref ∧ current.retained.handle.key = key ∧

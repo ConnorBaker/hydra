@@ -38,10 +38,11 @@ public theorem read_encode {bytes : ByteArray} {mode : NativeResult.DescriptorMo
   · split at accepted
     · rename_i checks _
       simp only [Bool.and_eq_true, beq_iff_eq] at checks
-      rcases encoded with ⟨version, binding, result⟩
-      rcases checks with ⟨⟨rfl, rfl⟩, repr⟩
+      rcases encoded with ⟨version, binding, result, digest⟩
+      dsimp only at checks
+      rcases checks with ⟨⟨⟨_, rfl⟩, rfl⟩, repr⟩
       cases accepted
-      unfold NativeResult.Receipt.encode
+      dsimp only [NativeResult.Receipt.encode]
       rw [repr]
       unfold String.fromUTF8? at utf
       split at utf <;> cases utf
@@ -134,6 +135,23 @@ public theorem capture_echo {bundle : Store.Realization.Bundle}
     (checked : NativeResult.capture nix handle echo bundle s = .ok (some receipt) t) :
     NativeResult.evidenceOf bundle = some echo ∧ receipt.result.evidence = echo :=
   capture_in_echo checked
+
+/-- A fresh exact receipt commits to the metadata of the same store
+observation that supplied the output identity. This never upgrades a
+historical version 1 receipt. -/
+public theorem capture_closure {bundle : Store.Realization.Bundle}
+    {receipt : NativeResult.Receipt handle}
+    (checked : NativeResult.capture nix handle echo bundle s = .ok (some receipt) t) :
+    ∃ scope captured, Store.PublicationEvidence.captureAt nix bundle.client scope echo.outputPath s =
+        .ok (receipt.result.artifact, captured) t ∧
+      receipt.closureSha256? = some (Store.PublicationEvidence.closureSha256 captured.table) := by
+  unfold NativeResult.capture NativeResult.captureIn at checked
+  split at checked
+  case isFalse => cases checked
+  obtain ⟨⟨root, proof⟩, _, captured, rest⟩ := EST.bind_ok.mp checked
+  simp only at rest
+  split at rest <;> cases rest
+  exact ⟨_, proof, captured, rfl⟩
 
 /-- The precise observation, capture and guarded proposal in the fresh
 branch. The observed success may itself be recovered by the worker.

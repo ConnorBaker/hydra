@@ -134,6 +134,8 @@ private def observation : IO String := do
 private structure Checked (destination : Destination) (result : Completed) where
   retained : Retention.Retained
   exactRoot : retained.observation.roots = #[result.receipt.result.artifact]
+  exactClosure : result.receipt.closureSha256?.all
+    (· == PublicationEvidence.closureSha256 retained.observation.table) = true
 
 /-- A live retained observation for this destination and completed result.
 Another dispatch may have produced the same artifact without retaining it. -/
@@ -151,6 +153,16 @@ public theorem Current.exactRoot {destination : Destination} {result : Completed
     current.retained.observation.roots = #[result.receipt.result.artifact] :=
   ((box (Checked destination result)).get current).exactRoot
 
+/-- For a version 2 worker receipt the live observation has the committed
+closure digest. Identifying tables requires collision freedom on this pair. -/
+public theorem Current.closure_digest {destination : Destination} {result : Completed}
+    (current : Current destination result) {digest : String}
+    (recorded : result.receipt.closureSha256? = some digest) :
+    digest = PublicationEvidence.closureSha256 current.retained.observation.table := by
+  have matched := ((box (Checked destination result)).get current).exactClosure
+  rw [recorded, Option.all_some, beq_iff_eq] at matched
+  exact matched
+
 private def Destination.checkNamespace (destination : Destination) (result : Completed) : IO Unit := do
   unless result.receipt.result.storeDir == destination.data.registry.storeDir.toString do
     throw (IO.userError "native result uses a different store directory")
@@ -161,8 +173,9 @@ private def Destination.observeReference (destination : Destination) (result : C
   unless handle.reference == reference && handle.key == destination.operationKey result do
     throw (IO.userError "publication reference belongs to a different native dispatch")
   let .retained retained ← destination.data.registry.observe handle (← observation) | return none
-  if exactRoot : retained.observation.roots = #[result.receipt.result.artifact] then
-    return some ((box (Checked destination result)).wrap ⟨retained, exactRoot⟩)
+  if checked : retained.observation.roots = #[result.receipt.result.artifact] ∧
+      result.receipt.closureSha256?.all (· == PublicationEvidence.closureSha256 retained.observation.table) = true then
+    return some ((box (Checked destination result)).wrap ⟨retained, checked.1, checked.2⟩)
   throw (IO.userError "retained closure differs from the native result")
 
 private def Destination.transfer (destination : Destination) (result : Completed) : IO PublicationEvidence.Receipt := do
@@ -172,7 +185,8 @@ private def Destination.transfer (destination : Destination) (result : Completed
   let origin : PublicationEvidence.Scope := ⟨historical.targetStore, tag, registry.storeDir⟩
   let receiving : PublicationEvidence.Scope := ⟨destination.name, tag, registry.storeDir⟩
   let copied ← VerifiedTransfer.copyArtifact registry.nix
-    ⟨registry.client.executable, destination.data.config.sourceStore⟩ origin registry.client receiving historical.artifact
+    ⟨registry.client.executable, destination.data.config.sourceStore⟩ origin registry.client receiving
+    historical.artifact result.receipt.closureSha256?
   return copied.destination
 
 private def Destination.proposal (destination : Destination) (result : Completed) :
@@ -182,6 +196,9 @@ private def Destination.proposal (destination : Destination) (result : Completed
       PublicationEvidence.Receipt ByteArray (Current destination result) := {
     prepared := fun _ _ => do
       let some reference ← destination.data.registry.lookupReference key | return none
+      unless ← destination.data.registry.matchesReferenceWithClosure key reference
+          #[result.receipt.result.artifact] result.receipt.closureSha256? do
+        throw (IO.userError "prepared closure differs from the native result")
       let _ ← destination.data.registry.resumeReference reference (← observation) (some #[result.receipt.result.artifact])
       return some reference
     prepare := fun _ _ publication => do
@@ -199,7 +216,8 @@ public def publish (journal : Journal) (destination : Destination) (result : Com
   destination.checkNamespace result
   let key := destination.operationKey result
   if let some committed ← journal.read result then
-    unless ← destination.data.registry.matchesReference key committed #[result.receipt.result.artifact] do
+    unless ← destination.data.registry.matchesReferenceWithClosure key committed
+        #[result.receipt.result.artifact] result.receipt.closureSha256? do
       throw (IO.userError "native publication differs from the historical retention binding")
     return true
   let some (.succeeded reference) ← destination.proposal result

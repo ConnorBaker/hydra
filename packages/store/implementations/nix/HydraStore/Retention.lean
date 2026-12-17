@@ -424,12 +424,18 @@ public def Registry.lookupReference (registry : Registry) (key : String) : IO (O
 /-- Compare a committed reference to the canonical bytes and original
 roots in this registry, including the receiving selector and store namespace.
 No live root is required or installed. A released binding remains history. -/
-public def Registry.matchesReference (registry : Registry) (key : String) (reference : ByteArray)
-    (roots : Array Artifact) : IO Bool := do
+public def Registry.matchesReferenceWithClosure (registry : Registry) (key : String) (reference : ByteArray)
+    (roots : Array Artifact) (expectedSha256 : Option String) : IO Bool := do
   requireKey key
   registry.withLock do
     let some binding ← readBinding registry key | return false
-    return binding.handle.reference == reference && (← binding.roots) == roots
+    return binding.handle.reference == reference && (← binding.roots) == roots &&
+      expectedSha256.all (· == closureSha256 binding.table)
+
+/-- Match the reference and roots without a separately attested closure. -/
+public def Registry.matchesReference (registry : Registry) (key : String) (reference : ByteArray)
+    (roots : Array Artifact) : IO Bool :=
+  registry.matchesReferenceWithClosure key reference roots none
 
 /-- Observe an existing root and verify its exact closure. Never creates a
 root or infers a live guarantee from a historical binding alone. -/

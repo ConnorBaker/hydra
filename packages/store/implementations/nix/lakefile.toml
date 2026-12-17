@@ -5,6 +5,11 @@ name           = "hydra-lib-store"
 warningAsError = true
 
 [[require]]
+git  = "https://github.com/ejgallego/lean-vir"
+name = "lean_vir"
+rev  = "1a7ce9a1110dcb79f175d9405fc102534d855c8f"
+
+[[require]]
 name = "hydra-lib-authority"
 path = "../../../execution/authority"
 

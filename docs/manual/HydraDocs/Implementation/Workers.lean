@@ -1084,14 +1084,16 @@ Before Bind or claim, ordinary and managed workers check the configured profile 
 Successful exact resolution returns the alias’s configured work with matching derivation, output name and every specified store selector, directory and output path.
 :::
 
-:::theorem "native-evidenced-result" (parent := "worker-control-implementation") (uses := "exact-worker-launch-descriptor, nix-realization-observations, reserved-evidence-store, sqlite-reserved-evidence") (lean := "Hydra.Agent.NativeResult.capture, Hydra.Agent.NativeResult.read, Hydra.Agent.NativeResult.Receipt.known_output, Hydra.Agent.Grpc.registerEvidenced")
+:::theorem "native-evidenced-result" (parent := "worker-control-implementation") (uses := "exact-worker-launch-descriptor, nix-realization-observations, reserved-evidence-store, sqlite-reserved-evidence") (lean := "Hydra.Agent.NativeResult.capture, Hydra.Agent.NativeResult.read, Hydra.Agent.NativeResult.Receipt.known_output, Hydra.Agent.Grpc.Completion.capture_closure, Hydra.Agent.Grpc.registerEvidenced")
 Native completion checks echoed derivation, name and learned path against the held launch result. It verifies the target NAR and closure under a coherent store view. Receipts bind grant, target, path, NAR hash and size. Lean checks derivation, name and any known descriptor path.
+
+A fresh exact launch writes version 2. The same observation supplies both root identity and a SHA-256 digest of the complete recursive metadata table. The digest occupies 64 lowercase hexadecimal characters regardless of closure size. Provision descriptors and result fields so the entire receipt fits the 16,384-byte SQL limit. Oversize receipts have no version 1 fallback. Deploy version 2 readers before enabling new writers.
 
 The ledger commits the first accepted receipt with success. Exact replay returns it. Changed results conflict. Other grants fail binding. A historical observation leaves destination retention open.
 :::
 
 :::theorem "named-native-evidenced-result" (parent := "worker-control-implementation") (uses := "native-evidenced-result, worker-native-completion") (lean := "Hydra.Agent.NativeResult.DescriptorMode, Hydra.Agent.NativeResult.captureIn, Hydra.Agent.NativeResult.Receipt.named_output, Hydra.Agent.Grpc.Completion.read_unique, Hydra.Agent.Grpc.interpreted_completion")
-The worker's named reservation mode checks the exact launch selected inside the demand descriptor. Its receipt binds the full dispatch, including the demand. Successful interpretation in this mode either reads the original checked receipt for the echoed evidence or submits newly captured evidence to the completion guard. The same artifact may satisfy another demand's work selection. Its receipt remains specific to the original demand.
+Named reservation mode keeps the version 1 root receipt. The worker checks the exact launch selected inside the demand descriptor. Its receipt binds the full dispatch, including the demand. Successful interpretation in this mode either reads the original checked receipt for the echoed evidence or submits newly captured evidence to the completion guard. The same artifact may satisfy another demand's work selection. Its receipt remains specific to the original demand.
 :::
 
 :::proof "named-native-evidenced-result"

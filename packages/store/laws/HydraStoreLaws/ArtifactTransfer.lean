@@ -20,13 +20,14 @@ local notation "Token" => ST.Internal.Void IO.RealWorld
 
 variable {nix : System.FilePath} {origin destination : Nix.Client}
     {originScope destinationScope : Scope} {root : Artifact}
-    {receipt : ArtifactReceipt root} {s t : Token}
+    {expected : Option String} {receipt : ArtifactReceipt root} {s t : Token}
 
 /-- Both captures returned the observations in the receipt. The receiver
 checked the table from the same origin capture that preceded the copy. -/
 public theorem copyArtifact_trace
-    (ok : copyArtifact nix origin originScope destination destinationScope root s = .ok receipt t) :
+    (ok : copyArtifact nix origin originScope destination destinationScope root expected s = .ok receipt t) :
     originScope.storeDir = destinationScope.storeDir ∧
+    expected.all (· == closureSha256 receipt.origin.table) = true ∧
     ∃ a b, capture nix origin originScope #[root] none s = .ok receipt.origin a ∧
       origin.copyTo nix destination root.path a = .ok () b ∧
       capture nix destination destinationScope #[root] (some receipt.origin.table) b =
@@ -36,16 +37,19 @@ public theorem copyArtifact_trace
   case isFalse => cases ok
   rename_i same
   obtain ⟨_, a, first, rest⟩ := EST.bind_ok.mp ok
+  split at rest
+  case isFalse => cases rest
+  rename_i matched
   unfold transferCaptured at rest
   obtain ⟨_, b, copy, rest⟩ := EST.bind_ok.mp rest
   obtain ⟨_, _, last, done⟩ := EST.bind_ok.mp rest
   split at done <;> cases done
-  exact ⟨eq_of_beq same, a, b, first, copy, last⟩
+  exact ⟨eq_of_beq same, matched, a, b, first, copy, last⟩
 
 /-- The receipt records caller-supplied scopes and the store selectors used
 by the clients. A successful copy command need not move any bytes. -/
 public theorem copyArtifact_checks
-    (ok : copyArtifact nix origin originScope destination destinationScope root s = .ok receipt t) :
+    (ok : copyArtifact nix origin originScope destination destinationScope root expected s = .ok receipt t) :
     receipt.origin.scope = originScope ∧ receipt.origin.selector = origin.store ∧
     receipt.destination.scope = destinationScope ∧ receipt.destination.selector = destination.store ∧
     receipt.destination.table.toList = receipt.origin.table.toList ∧
@@ -57,7 +61,7 @@ public theorem copyArtifact_checks
       } none a = .ok result b ∧ result.exitCode = 0 ∧
       capture nix destination destinationScope #[root] (some receipt.origin.table) b =
         .ok receipt.destination t := by
-  obtain ⟨_, a, b, first, copy, last⟩ := copyArtifact_trace ok
+  obtain ⟨_, _, a, b, first, copy, last⟩ := copyArtifact_trace ok
   obtain ⟨source, fromStore, _⟩ := capture_result first
   obtain ⟨target, toStore, _, same, _⟩ := capture_calls last
   unfold Nix.Client.copyTo Nix.Client.copy at copy
@@ -69,16 +73,33 @@ public theorem copyArtifact_checks
     exact ⟨source, fromStore, target, toStore, same _ rfl, a, b, result, first, run,
       by simpa using success, last⟩
 
+/-- A different dependency can leave the root unchanged. A digest mismatch
+returns immediately in the source capture's final state, before copying. -/
+public theorem copyArtifact_changed_closure {captured : PublicationEvidence.Receipt}
+    {digest : String} (same : originScope.storeDir = destinationScope.storeDir)
+    (first : capture nix origin originScope #[root] none s = .ok captured t)
+    (changed : digest ≠ closureSha256 captured.table) :
+    copyArtifact nix origin originScope destination destinationScope root (some digest) s =
+      .error (IO.userError "source closure differs from the worker receipt") t := by
+  unfold copyArtifact
+  split
+  · refine EST.bind_error.mpr (.inr ⟨captured, t, first, ?_⟩)
+    simp only [Option.all_some, beq_iff_eq, changed, ↓reduceIte]
+    exact EST.bind_error.mpr (.inl rfl)
+  · simp_all
+
 /-- Even if the recipient already has the closure, a failed copy ends the
 operation with the same error and state. This gives no rollback guarantee. -/
 public theorem copyArtifact_copy_error {captured : PublicationEvidence.Receipt} {a : Token}
     {error : IO.Error} (same : originScope.storeDir = destinationScope.storeDir)
     (first : capture nix origin originScope #[root] none s = .ok captured a)
+    (matched : expected.all (· == closureSha256 captured.table) = true)
     (failed : origin.copyTo nix destination root.path a = .error error t) :
-    copyArtifact nix origin originScope destination destinationScope root s = .error error t := by
+    copyArtifact nix origin originScope destination destinationScope root expected s = .error error t := by
   unfold copyArtifact
   split
   · refine EST.bind_error.mpr (.inr ⟨captured, a, first, ?_⟩)
+    simp only [matched, ↓reduceIte]
     unfold transferCaptured
     exact EST.bind_error.mpr (.inl failed)
   · simp_all
