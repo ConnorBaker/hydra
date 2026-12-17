@@ -105,6 +105,49 @@ private def withPeer (server : _root_.Grpc.Server) (run : Grpc.Endpoint → IO �
   finally
     listener.close
 
+-- A read-only snapshot can finish before promotion. The live listener
+-- must recheck the epoch on its next request, even for an immutable seal.
+private def terminalReplay {id : JournalAuthority.Id} (psql : System.FilePath)
+    (config : PostgresJournal.Config) (old : PostgresJournal.Protected id) : IO Unit := do
+  let attempt : Attempt := ⟨6, 1⟩
+  let m := Grpc.maxChunkBytes
+  let source := ByteArray.mk (Array.replicate m 253) |>.push 0
+  let outcome := ByteArray.mk (Array.replicate m 255 ++ Array.replicate m 1 ++ Array.replicate m 2)
+  let marker : Terminal ByteArray := ⟨0, outcome⟩
+  require ((← old.store.begin attempt source) == .created &&
+    (← old.store.«seal» attempt marker) == .sealed) "could not seed a terminal-only page"
+  let .none ← old.readBounded Grpc.maxPageBytes attempt 0 1
+    | throw (IO.userError "terminal page unexpectedly fit")
+  let seen ← IO.mkRef (#[] : Array Nat)
+  let epoch ← IO.mkRef config.epoch
+  let serve := fun (h : PostgresJournal.Protected id) (promote : Bool) =>
+    let pages := Grpc.registerBounded _root_.Grpc.Server.empty h.readBounded (some id)
+    let ranges := Grpc.registerChunks pages h.reportChunks (some id)
+    Grpc.registerTerminalChunks ranges (fun key count offset limit budget => do
+      seen.modify (·.push offset)
+      let result ← h.terminalChunks key count offset limit budget
+      if promote && offset == 0 then
+        epoch.set (← PostgresJournal.advance psql config id (some Grpc.maxReportBytes))
+      return result) (some id)
+  let expected : Page ByteArray ByteArray ByteArray := ⟨attempt, source, 0, #[], some marker⟩
+  let poll := fun ep => Remote.poll
+    ((Grpc.readerAtAuthority ep id).verifyPage _root_.id expected).reader (.initial attempt source) 1
+  withPeer (serve old true) fun ep => do
+    let .error failure ← (poll ep).toBaseIO
+      | throw (IO.userError "old listener completed a terminal read after promotion")
+    require (failure.toString.contains s!"gRPC status {_root_.Grpc.StatusCode.unavailable.toUInt32}:" &&
+      (← seen.get) == #[0, m] && (← epoch.get) != config.epoch) "wrong terminal interruption"
+  let .error _ ← (old.terminalChunks attempt 0 m m Grpc.maxReportBytes).toBaseIO
+    | throw (IO.userError "stale terminal handle served a suffix")
+  let next ← PostgresJournal.openProtected psql { config with epoch := ← epoch.get } id
+    Grpc.maxReportBytes (some Grpc.maxReportBytes)
+  seen.set #[]
+  withPeer (serve next false) fun ep => do
+    let .ok done ← poll ep | throw (IO.userError "missing terminal replay")
+    require (done.cursor.received.isEmpty && done.cursor.outcome == some outcome &&
+      (← seen.get) == #[0, m, 2*m, 3*m, 4*m]) "wrong terminal replay or split"
+  IO.println "PostgreSQL fenced a live terminal suffix and replayed the sealed page from byte zero"
+
 private def replay {id : JournalAuthority.Id} (psql : System.FilePath) (config : PostgresJournal.Config)
     (writer : PostgresJournal.Protected id) : IO Unit := do
   let attempt : Attempt := ⟨5, 1⟩
@@ -164,6 +207,7 @@ private def replay {id : JournalAuthority.Id} (psql : System.FilePath) (config :
   let .error _ ← (next.reportChunks small 1 0 1 7).toBaseIO
     | throw (IO.userError "committed row disappeared as a normal absence")
   IO.println "PostgreSQL interrupted record replay passed across two listeners and writer epochs"
+  terminalReplay psql { config with epoch } next
 
 private def setup (psql sqlite dir : System.FilePath) : IO Unit := do
   let some host ← IO.getEnv "PGHOST" | throw (IO.userError "missing socket")

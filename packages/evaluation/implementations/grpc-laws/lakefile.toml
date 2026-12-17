@@ -22,6 +22,10 @@ name = "hydra-lib-evaluation-laws"
 path = "../../laws"
 
 [[require]]
+name = "hydra-lib-evaluation-postgres"
+path = "../postgres"
+
+[[require]]
 name = "hydra-lib-evaluation-rpc"
 path = "../grpc"
 
