@@ -53,7 +53,7 @@ open Hydra.Completion
 
 /-- Reconstruct only assignment zero. A newer winner is compatible
 with this receipt but confers no authority to consume further reports. -/
-public def originalGrant (l : ManagedWarm.Link) (trigger : Scheduled.Trigger)
+public def originalGrant (l : ManagedWarm.Transfer grouped) (trigger : Scheduled.Trigger)
     (id : JournalAuthority.Id) (claimant : UInt64) : IO Grant := do
   let (call, original) ← Scheduled.proposalAt l trigger id claimant
   let e := l.evaluator
@@ -67,7 +67,7 @@ public def originalGrant (l : ManagedWarm.Link) (trigger : Scheduled.Trigger)
 /-- Successful recovery of the original grant checks the trigger proposal,
 its independent enrollment and a receipt that is either current or strictly
 older than the winner. Neither grant needs to remain held. -/
-public theorem original_granted {trigger claimant grant}
+public theorem original_granted {l : ManagedWarm.Transfer grouped} {trigger claimant grant}
     (ok : originalGrant l trigger id claimant s = .ok grant t) :
     let e := l.evaluator
     let c := e.config
@@ -93,7 +93,8 @@ public theorem original_granted {trigger claimant grant}
   refine ⟨rfl, rfl, _, _, _, _, _, proposed, seen, enrolled, same.1, winner, ?_⟩
   exact state.imp (fun h => ⟨h.1, h.2.1.symm⟩) (fun h => ⟨h.1, h.2.1⟩)
 
-private def restore (l : ManagedWarm.Link) (render : Render) (g : Grant) : IO Unit := do
+private def restoreWith (l : ManagedWarm.Transfer grouped) (render : Render) (g : Grant)
+    (validate : SelectedIntent → IO α) : IO (SelectedIntent × Key × α) := do
   let work ← IO.ofExcept g.work
   let d := l.destination
   let pending ← pendingSelection l.tx l.policy g
@@ -104,7 +105,7 @@ private def restore (l : ManagedWarm.Link) (render : Render) (g : Grant) : IO Un
       let snapshot ← IO.ofExcept (parse (← l.tx sql true))
       IO.ofExcept (ManagedWarm.lastPage work snapshot)
   let item ← IO.ofExcept (ManagedWarm.classify l render g page)
-  let offer ← Early.validateOffer d.config l.rule item
+  let offer ← validate item
   let before ← ManagedWarm.appendFrom l g item page
   let existing ← match (← ManagedWarm.inventory l work).toList with
     | [] => pure none
@@ -128,6 +129,11 @@ private def restore (l : ManagedWarm.Link) (render : Render) (g : Grant) : IO Un
       pure key
   unless (← readback l.tx l.policy g ⟨⟨page.start, none⟩, page⟩).isSome do
     throw (IO.userError "missing recovered report")
+  return (item, key, offer)
+
+private def restore (l : ManagedWarm.Link) (render : Render) (g : Grant) : IO Unit := do
+  let d := l.destination
+  let (item, key, offer) ← restoreWith l render g (Early.validateOffer d.config l.rule)
   let child := ManagedWarm.proposal key offer
   PostgresAdmission.Identity.retainUsing .managedWarm d.source d.writer d.config child
     (ManagedWarm.expected item offer)

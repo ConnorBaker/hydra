@@ -29,31 +29,52 @@ public structure Ledger where
   /-- Independently retained lineage and roster. -/
   config : PostgresAdmission.Identity.Config
 
-/-- A single configured transfer from an ordinary evaluator to a managed worker. -/
-public structure Link where
+/-- One shared wire history and execution scope. A worker is chosen only by the ledger. -/
+public structure Fleet where
+  history : String
+  scope : String
+
+/-- A single worker and a whole fleet are disjoint audiences. -/
+public abbrev Audience : Bool → Type
+  | false => Hydra.Agent.NamedAuthority.Route
+  | true => Fleet
+
+/-- A configured transfer from an ordinary evaluator to a managed destination. -/
+public structure Transfer (grouped : Bool) where
   /-- Owner of the original grant and report checkpoint. -/
   evaluator : Ledger
   /-- Sole owner of the realization registration and proposal. -/
   destination : Ledger
-  /-- Wire history, reservation scope and claimant for eventual Start. -/
-  route : Hydra.Agent.NamedAuthority.Route
-  /-- Selected name, output and single charged placement. -/
+  /-- Audience bound to the report policy before the first registration. -/
+  route : Audience grouped
+  /-- Selected name, output and complete ordered placement policy. -/
   rule : Rule
 
-private def Link.tx (l : Link) :=
+/-- Existing single-worker policy and wire encoding. -/
+public abbrev Link := Transfer false
+
+/-- Ordered alternatives in a dedicated managed pool. -/
+public abbrev GroupLink := Transfer true
+
+private def Transfer.tx (l : Transfer grouped) :=
   Early.ledger l.evaluator.source l.evaluator.writer l.evaluator.config
 
-private def Link.target (l : Link) :=
+private def Transfer.target (l : Transfer grouped) :=
   PostgresAdmission.Identity.scope l.destination.source l.destination.writer l.destination.config .managedWarm
 
-private def Link.policy (l : Link) : Scope :=
+private def Transfer.policy (l : Transfer grouped) : Scope :=
   let e := l.evaluator
   let fromKey := (PostgresAdmission.Identity.scope e.source e.writer e.config).identity
-  let target := (l.target.identity, l.route.history, l.route.scope, l.route.claimant)
-  ⟨e.config.pin, e.config.pool, e.config.limits, .ordinary,
-    (toJson ("managed-first-report-v1", fromKey, target, l.rule)).compress.toUTF8⟩
+  let bytes := match grouped, l with
+    | false, link =>
+      let target := (link.target.identity, link.route.history, link.route.scope, link.route.claimant)
+      toJson ("managed-first-report-v1", fromKey, target, link.rule)
+    | true, link =>
+      let target := (link.target.identity, link.route.history, link.route.scope)
+      toJson ("managed-first-report-group-v2", fromKey, target, link.rule)
+  ⟨e.config.pin, e.config.pool, e.config.limits, .ordinary, bytes.compress.toUTF8⟩
 
-private def Link.verify (l : Link) : IO Unit := do
+private def Transfer.verify (l : Link) : IO Unit := do
   let #[offer] := l.rule.placements | throw (IO.userError "expected one warm placement")
   unless JournalAuthority.valid l.rule.authority && Profiles.validKey l.rule.profile &&
       l.destination.config.scopes.isEmpty && l.route.claimant == offer.claimant &&
@@ -74,7 +95,7 @@ public def install (l : Link) : IO Unit := do
 rosters, the Start audience and the original parent request and generation.
 The ordinary citation already includes the operation and assignment, and
 its firstEvaluation field contains the claimant and charged descriptor. -/
-public def classify (l : Link) (render : Render) (g : Grant) (page : Page) :
+public def classify (l : Transfer grouped) (render : Render) (g : Grant) (page : Page) :
     Except String SelectedIntent := do
   let item ← Early.classifyAt page.start g l.rule render page
   let some text := String.fromUTF8? item.evidence | throw "invalid warm citation"
@@ -186,14 +207,14 @@ public theorem recovered {l : Link} {render g} {id : JournalAuthority.Id} {route
   exact ⟨rfl, fresh, work, _, _, _, _, _, _, _, _, _, _, ready, formed, ran, parsed, page, selected,
     checked, rfl, saved, found, _, _, offers, exactOffer, _, _, observed, permitted, authorized⟩
 
-private def inventory (l : Link) (work : Descriptor) :=
+private def inventory (l : Transfer grouped) (work : Descriptor) :=
   let d := l.destination
   PostgresRealizationRegistration.byAttemptUsing (PostgresAdmission.Identity.read d.source d.config)
     work.attempt
 
 /-- Recheck the first occurrence by raw bytes and ordinal, including a
 second point read independent of the name index. -/
-private def prior (l : Link) (g : Grant) (work : Descriptor) (p : Position) (name : List String) :
+private def prior (l : Transfer grouped) (g : Grant) (work : Descriptor) (p : Position) (name : List String) :
     IO (Option (Journal.ReportAt (Iets.Report × String))) := do
   let sql ← IO.ofExcept (priorStatement l.policy g name)
   let snapshot ← IO.ofExcept (parse (← l.tx sql true))
@@ -223,7 +244,7 @@ private def compatible (g : Grant) (work : Descriptor)
 
 /-- The last retained selection is replayed in place. An unselected
 prefix continues at its exclusive frontier. -/
-public def resume (l : Link) (work : Descriptor) (snapshot : Snapshot) : Except String Nat := do
+public def resume (l : Transfer grouped) (work : Descriptor) (snapshot : Snapshot) : Except String Nat := do
   if snapshot.position.next == 0 then
     unless snapshot.rows.isEmpty do throw "unexpected initial report"
     return 0
@@ -233,7 +254,7 @@ public def resume (l : Link) (work : Descriptor) (snapshot : Snapshot) : Except 
 
 /-- Confirm one unrelated row without granting permission to pass a
 previously selected child, including after a lost registration reply. -/
-private def advance (l : Link) (g : Grant) (work : Descriptor) (before : Position)
+private def advance (l : Transfer grouped) (g : Grant) (work : Descriptor) (before : Position)
     (page : Page) : IO Unit := do
   let [row] := page.reports.toList | throw (IO.userError "expected one report")
   unless row.report.1.name != l.rule.name && page.start == before.next &&
@@ -245,7 +266,7 @@ private def advance (l : Link) (g : Grant) (work : Descriptor) (before : Positio
   unless (← readback l.tx l.policy g ⟨before, page⟩).isSome do
     throw (IO.userError "unconfirmed managed prefix")
 
-private def nextPage (l : Link) (work : Descriptor) (g : Grant) {id : JournalAuthority.Id}
+private def nextPage (l : Transfer grouped) (work : Descriptor) (g : Grant) {id : JournalAuthority.Id}
     (route : Protected ε id) : IO (Option Page) := do
   let sql ← IO.ofExcept (latestStatement l.policy g)
   let snapshot ← IO.ofExcept (parse (← l.tx sql true))
@@ -261,14 +282,14 @@ private def nextPage (l : Link) (work : Descriptor) (g : Grant) {id : JournalAut
   return some page
 
 /-- Keep ordinal-zero recovery independent of the later name index. -/
-private def earlier (l : Link) (g : Grant) (work : Descriptor) (p : Position) :=
+private def earlier (l : Transfer grouped) (g : Grant) (work : Descriptor) (p : Position) :=
   if p.next == 0 then pure none else prior l g work p l.rule.name
 
 /-- Use the exact checkpoint predecessor for a new selection. A completed
 producer may have emitted more reports. Only the prefix through this
 positive answer is needed for build admission. Replay always requires
 the original destination registration, even after a lost reply. -/
-public def appendFrom (l : Link) (g : Grant) (item : SelectedIntent) (page : Page) :
+public def appendFrom (l : Transfer grouped) (g : Grant) (item : SelectedIntent) (page : Page) :
     IO (Option Position) := do
   let work ← IO.ofExcept g.work
   let p ← position l.tx l.policy g

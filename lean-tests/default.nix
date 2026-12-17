@@ -737,6 +737,12 @@ pkgs.runCommand "hydra-lean-laws" { passthru = { inherit tests; }; } ''
     PGDATABASE=placement_set check_lean --run ${./PlacementSetPostgres.lean} "$pg_bin/psql"
     "$pg_bin/createdb" placement_observation
     PGDATABASE=placement_observation check_lean --run ${./PlacementSetObservationPostgres.lean} "$pg_bin/psql"
+    "$pg_bin/createdb" managed_group
+    "$pg_bin/createdb" managed_group_source
+    "$pg_bin/createdb" managed_group_ledger
+    PGDATABASE=managed_group check_lean --run ${./NamedAdmission.lean} seed managed-group "$pg_bin/psql" \
+      managed_group_source managed_group_ledger ${pkgs.sqlite.bin}/bin/sqlite3 "$TMPDIR/managed-group" \
+      ${leanLibrary}/bin/hydra-lean-evaluator ${earlyReportProducer}
     "$pg_bin/createdb" managed_prefix
     "$pg_bin/createdb" managed_prefix_source
     "$pg_bin/createdb" managed_prefix_ledger

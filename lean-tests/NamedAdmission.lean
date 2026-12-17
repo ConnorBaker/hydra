@@ -17,6 +17,7 @@ import HydraWorkerRpc.WorkerDispatch.Grpc
 import HydraQueuePostgres.RegistrationAdmission.Identity
 import HydraQueuePostgres.NamedEvaluationConsumer
 import HydraQueuePostgres.NamedEvaluationMaterialization.Scheduled
+import HydraQueuePostgres.NamedEvaluationMaterialization.Group
 import HydraQueuePostgres.NamedEvaluationMaterialization.Roster
 import HydraQueuePostgres.NamedEvaluationMaterialization.Successor.Discovery
 import HydraQueuePostgres.NamedEvaluationMaterialization.Successor.Observation
@@ -2974,20 +2975,80 @@ private def visitSuccessor (tools : SuccessorTools) (link : Link) (trigger : Sch
       "historical observation changed a hold or producer"
     IO.println "Recovered one early child after lost successor replies and a failed evaluator"
 
+open NamedEvaluationMaterialization.Postgres NamedEvaluationMaterialization.Postgres.ManagedWarm in
+private def transferGroup (link : GroupLink) (trigger : Scheduled.Trigger)
+    (placement : EvaluationEnrollment.Placement) {id : JournalAuthority.Id}
+    (endpoint : Protected Hydra.Evaluator.Grpc.Start.Error id) : IO Unit := do
+  let render := NamedPlacement.encodeOffer link.destination.config.limits
+  let inspect := fun l => ScheduledObservation.inspectGroup l render trigger.scope trigger.token placement id
+  let repair := fun l => Reconcile.recoverGroup l render trigger.scope trigger.token placement id
+  let wrong := {link with rule.placements := link.rule.placements.reverse}
+  let crossed := {link with route.scope := link.route.history}
+  let run := fun l => Reconcile.visitGroup l render trigger.scope trigger.token placement endpoint
+    IetsInventoryProfile.executionDecoder (fun _ => pure false)
+  let lose (tx : Postgres.Transaction) (fragment : String) : Postgres.Transaction := fun sql ro => do
+    let answer ← tx sql ro
+    if sql.contains fragment then throw (IO.userError "lost grouped reply")
+    return answer
+  let interrupted := fun (action : IO Unit) => do
+    let .error (.userError "lost grouped reply") ← action.toBaseIO
+      | throw (IO.userError "missed group interruption")
+  let d := link.destination.writer
+  let e := link.evaluator.writer
+  let count := fun expected => do
+    let n ← d "SELECT count(*) FROM hydra_resource_reserved.proposal_enrollment" true
+    check (n == expected) "unexpected placement group size"
+  rejectPage (run wrong)
+  rejectPage (run crossed)
+  rejectPage (Reconcile.groupTrigger link "other" trigger.token placement)
+  rejectPage (Reconcile.groupTrigger link trigger.scope trigger.token {placement with operation := 101})
+  check (← inspect link).isNone "unexpected evaluator admission"
+  interrupted do
+    for _ in [:100] do
+      discard <| run {link with evaluator.writer := lose e "SET pending = decode("}
+      IO.sleep 20
+  count "0"
+  rejectPage (repair crossed)
+  rejectPage (repair wrong)
+  interrupted (repair {link with destination.writer := lose d "register_intent("})
+  rejectPage (inspect link)
+  interrupted (repair {link with evaluator.writer := lose e "SET pending = NULL"})
+  count "0"
+  rejectPage (inspect link)
+  interrupted (discard <| run {link with destination.writer := lose d "INSERT INTO hydra_resource_reserved.proposal_enrollment"})
+  count "2"
+  let readOnly := fun (tx : Postgres.Transaction) sql ro => do
+    unless ro do throw (IO.userError "attempted write during grouped observation")
+    tx sql ro
+  let reader := {link with
+    evaluator.source := readOnly link.evaluator.source
+    evaluator.writer := readOnly e
+    destination.writer := readOnly d}
+  let some (g, some (item, key)) ← inspect reader | throw (IO.userError "missing grouped selection")
+  check (g.assignment == 0 && item.origin.attempt == trigger.run.attempt && key.request == firstRealization)
+    "crossed grouped selection"
+  let peer ← IO.asTask (prio := .dedicated) (repair link)
+  repair link
+  IO.ofExcept (← IO.wait peer)
+  count "2"
+  let some (_, some saved) ← inspect reader | throw (IO.userError "missing grouped replay")
+  check (decide (saved = (item, key))) "changed grouped replay"
+  IO.println "checked grouped checkpoint and offline replay"
+
 -- Use an independent pair of evaluator histories and a fresh managed
 -- destination. Only an immutable registration receipt crosses these writers.
 open NamedEvaluationMaterialization.Postgres NamedEvaluationMaterialization.Postgres.ManagedWarm in
 def managed (target source ledger : Postgres.Transaction) (seed : Bool)
     (sqlite directory evaluator : System.FilePath) (exe : String) (http : Option ManagedTools := none)
     (later := false) (recoveryServices : Option System.FilePath := none) (successor : Option SuccessorTools := none)
-    (successorTools : Option SuccessorTools := none) : IO Unit := do
+    (successorTools : Option SuccessorTools := none) (grouped := false) : IO Unit := do
   let scope := ("project", "scheduled")
   let encoded := (toJson scope).compress
   let c ← fixedIdentity target source ledger seed encoded
     (if successorTools.isSome then #[⟨"io", 1⟩, ⟨"cpu", 5⟩]
      else if recoveryServices.isSome || successor.isSome then #[⟨"io", 1⟩, ⟨"cpu", 4⟩] else limits)
   let plan : WarmPool.Postgres.Config :=
-    ⟨"", String.ofList (List.replicate 64 'b'), "warm", limits, String.ofList (List.replicate 64 'c'), #[19]⟩
+    ⟨"", String.ofList (List.replicate 64 'b'), "warm", limits, String.ofList (List.replicate 64 'c'), if grouped then #[19, 20] else #[19]⟩
   if seed then
     IO.FS.createDirAll directory
     let fleet ← WarmPool.Postgres.Managed.provision target plan
@@ -3010,12 +3071,19 @@ def managed (target source ledger : Postgres.Transaction) (seed : Bool)
     let endpoint := Protected.grpc id 4 address
     let routes := #[Endpoint.bound endpoint]
     let link : Link := ⟨⟨source, ledger, c⟩, ⟨target, target, dest⟩, fleet.route 19, rule id⟩
+    let second : NamedEvaluationMaterialization.Placement :=
+      ⟨"other", "second", 82, 20, "ci", "local", #[⟨"cpu", 1⟩]⟩
+    let group : GroupLink := ⟨link.evaluator, link.destination, ⟨fleet.wireHistory, fleet.scope⟩,
+      {link.rule with placements := link.rule.placements.push second}⟩
     let render := NamedPlacement.encodeOffer dest.limits
     let visit := fun done => NamedEvaluationConsumer.Postgres.runOnce source ledger c routes
       IetsInventoryProfile.executionDecoder (fun _ => pure done) 8
     let store ← ResourceReservedPostgres.reopen ledger c.pool c.limits c.pin.identity
     if seed then
-      install link
+      if grouped then
+        installGroup group
+        rejectPage (ScheduledObservation.verifyTransfer link)
+      else install link
       NamedEvaluationConsumer.Postgres.provision source ledger c routes
     if let some tools := http then
       try
@@ -3045,6 +3113,9 @@ def managed (target source ledger : Postgres.Transaction) (seed : Bool)
         "changed scheduled trigger"
       return (⟨encoded, token.toUTF8, run⟩ : Scheduled.Trigger)
     let first ← register "first"
+    if grouped then
+      try return ← transferGroup group first placement endpoint
+      finally IO.FS.writeFile (directory / "release.nix") "ready"
     let next ← register "next"
     let fast ← register "fast"
     let .conflict ← service.register scope "first" true | throw (IO.userError "changed force replayed")
@@ -3498,11 +3569,11 @@ def main (args : List String) : IO Unit := do
     return ← Delivery.managed (client "managed") (client "source") (client "ledger") true
       sqlite directory evaluator exe (some ⟨psql, services, gateway, curl, scheduler, worker, reconciler, nix, store, lean, fixture, issuer, sender, publisher, archive, garage⟩)
   if let [phase, branch, psql, registry, ledger, sqlite, directory, evaluator, exe] := args then
-    check (branch == "managed" || branch == "managed-prefix") "expected managed delivery mode"
+    check (branch == "managed" || branch == "managed-prefix" || branch == "managed-group") "expected managed delivery mode"
     check (phase == "seed" || phase == "recover") "expected seed or recover"
     let client := fun db => Postgres.transactionOn {cmd := psql, args := #["-d", db]}
     return ← Delivery.managed (Postgres.transactionOn {cmd := psql}) (client registry) (client ledger)
-      (phase == "seed") sqlite directory evaluator exe (later := branch == "managed-prefix")
+      (phase == "seed") sqlite directory evaluator exe (later := branch == "managed-prefix") (grouped := branch == "managed-group")
   let [phase, psql, original, other, sqlite, directory, evaluator, exe, service, worker, disabled, system] := args.take 12
     | throw (IO.userError "expected phase, PostgreSQL clients, sources, SQLite, evaluator and worker settings")
   let client := fun db => Postgres.transactionOn {cmd := psql, args := #["-d", db]}

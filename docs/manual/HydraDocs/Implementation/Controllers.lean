@@ -135,6 +135,7 @@ import HydraWebLaws.Jobsets.ReadObservation
 import HydraWeb.Jobsets.Recovery
 import HydraWeb.Jobsets.Remote
 import HydraWeb.Jobsets.Scoped
+import HydraQueuePostgres.NamedEvaluationMaterialization.Group
 import HydraQueuePostgres.NamedEvaluationMaterialization.Reconcile
 import HydraQueuePostgres.NamedEvaluationMaterialization.Roster
 import HydraQueuePostgres.NamedEvaluationMaterialization.Roster.Comparison
@@ -571,6 +572,16 @@ Set `remote.managedWarmQueue.readRouteHolds` to `true` only where readers may se
 Only fresh registration uses the writer. External controllers admit the evaluator, deliver its report and schedule the managed realization. A historical GET checks the epoch, invocation, retained launch and grant, then recovers the named receipt by key and winning assignment. The path describes the observed result. It establishes neither current availability nor publication.
 
 The `managed-http` branch of `NamedAdmission.lean` forces a jobset over HTTP. A separate scheduler and managed worker with fixture store and supervisor commands finish its child before the evaluator seals. Replace the gateway at the same address with the configured writer service absent. The original trigger replays and its historical URL still shows the result after settlement. A fresh trigger fails and leaves no registration. The first gateway observes zero holds, an unavailable count under a changed fleet scope, one hold while the worker waits and zero after release. The replacement omits the option and discloses neither route nor count. At `bc00645f4`, this case passed in the packaged `managed-warm-worker-service` check with the native gateway and PostgreSQL 17.12. The worker’s build and manager commands are simulated.
+:::
+
+:::theorem "managed-warm-group-transfer" (parent := "jobset-web-implementation") (uses := "managed-warm-selection-recovery, postgres-selected-placement-set, postgres-placement-set-observation") (lean := "Hydra.Controller.NamedEvaluationMaterialization.Postgres.ManagedWarm.GroupLink, Hydra.Controller.NamedEvaluationMaterialization.Postgres.ManagedWarm.installGroup, Hydra.Controller.NamedEvaluationMaterialization.Postgres.Reconcile.visitGroup, Hydra.Controller.NamedEvaluationMaterialization.Postgres.Reconcile.recoverGroup, Hydra.Controller.NamedEvaluationMaterialization.Postgres.Reconcile.RepairedGroup, Hydra.Controller.NamedEvaluationMaterialization.Postgres.Reconcile.repairedGroup, Hydra.Controller.NamedEvaluationMaterialization.Postgres.ScheduledObservation.inspectGroup")
+The grouped transfer pins both registration identities, the complete ordered rule, wire history and reservation scope under a separate report policy. The original single-worker encoding remains separate. For a scheduled evaluator at assignment zero, successful explicit repair requires the original grant, checkpoint restoration, a retained group for the registered child and a subsequent observation of all its alternatives. Repair has no evaluator endpoint and chooses no worker.
+:::
+
+:::proof "managed-warm-group-transfer"
+Follow the successful installed-policy and trigger checks to the original grant. After restoration, apply the grouped enrollment and observation lemmas at the same key and intent. The destination writer serves both the registry and the queue. This argument assumes protected immutable histories across reads. Checkpoint acceptance, registration, checkpoint completion and enrollment commit separately.
+
+The `managed-group` case in `NamedAdmission.lean` loses each of those four replies on PostgreSQL. It refuses to display an incompletely enrolled child, races two repairs and reads the same registration with two operations. A changed audience, reversed preferences or foreign trigger scope fails. The test evaluator uses a local SQLite journal. This exercise does not establish evaluator failover, worker execution or publication.
 :::
 
 :::definition "managed-warm-scheduled-evaluator" (parent := "jobset-web-implementation") (uses := "managed-warm-scheduled-gateway") (lean := "Hydra.Controller.NamedEvaluationMaterialization.Postgres.Reconcile.runOnce, Hydra.Controller.NamedEvaluationMaterialization.Postgres.ManagedWarm.deliverIfReady, Hydra.Controller.RemoteEvaluationWork.Seal.quiescent, Hydra.Transport.Grpc.validClientHost, Hydra.Evaluator.Grpc.Endpoint.withResponseBefore")

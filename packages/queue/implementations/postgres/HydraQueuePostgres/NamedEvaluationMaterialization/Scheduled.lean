@@ -75,7 +75,7 @@ public theorem lookedUp {e : Ledger} {trigger s run t}
   change JobsetRunRegistry.Run.mk run.request run.binding run.attempt = _
   rw [same.1, same.2.1, same.2.2]
 
-private def offerFor (l : Link) (scope : String) (run : Run) :
+private def offerFor (l : ManagedWarm.Transfer grouped) (scope : String) (run : Run) :
     IO (LiveAdmission.Placement UInt64 UInt64 String) := do
   let some text := String.fromUTF8? run.binding | throw (IO.userError "invalid scheduled binding")
   let json ← IO.ofExcept (Lean.Json.parse text)
@@ -87,7 +87,7 @@ private def offerFor (l : Link) (scope : String) (run : Run) :
   let [offer] := offers.toList | throw (IO.userError "missing scheduled offer")
   return offer
 
-private theorem offered {l : Link} {scope run s offer t}
+private theorem offered {l : ManagedWarm.Transfer grouped} {scope run s offer t}
     (ok : offerFor l scope run s = .ok offer t) :
     ∃ u, (PostgresEnrollment.Entry.evaluation scope.toUTF8 run.request run.binding run.attempt).offers
       l.evaluator.config.limits u = .ok #[offer] t := by
@@ -108,7 +108,7 @@ private theorem offered {l : Link} {scope run s offer t}
 
 /-- Reconstruct the first comparison for one protected authority and
 claimant. No evaluator transport or Start capability is needed. -/
-public def proposalAt (l : Link) (trigger : Trigger) (id : JournalAuthority.Id)
+public def proposalAt (l : ManagedWarm.Transfer grouped) (trigger : Trigger) (id : JournalAuthority.Id)
     (claimant : UInt64) : IO (Call × PostgresAdmission.Expected) := do
   let run ← lookup l.evaluator trigger
   let offer ← offerFor l trigger.scope run
@@ -123,7 +123,7 @@ public def proposalAt (l : Link) (trigger : Trigger) (id : JournalAuthority.Id)
 
 /-- The caller cannot substitute a launch, generation or parent after
 the trigger comparison. The exact registration is the expectation. -/
-public theorem proposedAt {l : Link} {trigger} {id : JournalAuthority.Id} {claimant}
+public theorem proposedAt {l : ManagedWarm.Transfer grouped} {trigger} {id : JournalAuthority.Id} {claimant}
     {s call original t} (ok : proposalAt l trigger id claimant s = .ok (call, original) t) :
     let run := trigger.run
     (call.request.claimant = claimant ∧ ∃ work, PostgresEnrollment.evaluationWork call = .ok work ∧
@@ -151,13 +151,13 @@ public theorem proposedAt {l : Link} {trigger} {id : JournalAuthority.Id} {claim
     ⟨_, read⟩, _, _, _, seen, rfl, rfl⟩
 
 /-- Use the exact protected endpoint selected for subsequent admission. -/
-public def proposal (l : Link) (trigger : Trigger) {id : JournalAuthority.Id}
+public def proposal (l : ManagedWarm.Transfer grouped) (trigger : Trigger) {id : JournalAuthority.Id}
     (route : Protected ε id) : IO (Call × PostgresAdmission.Expected) :=
   proposalAt l trigger id route.claimant
 
 /-- The caller cannot substitute a launch, generation or parent after
 the trigger comparison. The exact registration is the expectation. -/
-public theorem proposed {l : Link} {trigger} {id : JournalAuthority.Id} {route : Protected ε id}
+public theorem proposed {l : ManagedWarm.Transfer grouped} {trigger} {id : JournalAuthority.Id} {route : Protected ε id}
     {s call original t} (ok : proposal l trigger route s = .ok (call, original) t) :
     let run := trigger.run
     (∃ u, lookup l.evaluator trigger s = .ok run u) ∧
@@ -170,7 +170,7 @@ public theorem proposed {l : Link} {trigger} {id : JournalAuthority.Id} {route :
 
 /-- Retain the evaluator expectation on its original ledger before ordinary
 admission. This operation neither compares a grant nor starts a producer. -/
-public def enroll (l : Link) (trigger : Trigger) {id : JournalAuthority.Id}
+public def enroll (l : ManagedWarm.Transfer grouped) (trigger : Trigger) {id : JournalAuthority.Id}
     (route : Protected ε id) : IO Call := do
   let (call, original) ← proposal l trigger route
   let e := l.evaluator
@@ -179,7 +179,7 @@ public def enroll (l : Link) (trigger : Trigger) {id : JournalAuthority.Id}
 
 /-- Read the original successful comparison even after release. A missing
 grant conveys no producer authority. A different winner cannot be substituted. -/
-public def observe (l : Link) (trigger : Trigger) {id : JournalAuthority.Id}
+public def observe (l : ManagedWarm.Transfer grouped) (trigger : Trigger) {id : JournalAuthority.Id}
     (route : Protected ε id) : IO (Option Grant) := do
   let (call, original) ← proposal l trigger route
   let e := l.evaluator
@@ -196,7 +196,7 @@ public def observe (l : Link) (trigger : Trigger) {id : JournalAuthority.Id}
 
 /-- A positive observation uses the exact proposal derived from this trigger,
 the corresponding original winner and the independently retained enrollment. -/
-public theorem observed {l : Link} {trigger} {id : JournalAuthority.Id} {route : Protected ε id}
+public theorem observed {l : ManagedWarm.Transfer grouped} {trigger} {id : JournalAuthority.Id} {route : Protected ε id}
     {s grant t} (ok : observe l trigger route s = .ok (some grant) t) :
     let e := l.evaluator
     let c := e.config
