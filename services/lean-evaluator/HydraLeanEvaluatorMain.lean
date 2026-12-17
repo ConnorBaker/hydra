@@ -24,6 +24,8 @@ private structure Config where
   controlledScratch : Option System.FilePath := none
   managedIets : Option ManagedConfig := none
   derivationPublication : Option DerivationPublication.Config := none
+  /-- PostgreSQL only. Permit speculative signed copies before a journal offer. -/
+  publishBeforeAppend : Option Bool := none
   /-- Opt in to applying today's cache policy to prior matching committed
   reports on every serve invocation, independently of API availability. -/
   repairPublicationOnStartup : Option Bool := none
@@ -79,15 +81,18 @@ private def readConfig (file : String) : IO (Config × Backend) := do
   if let some pg := fields.get? "postgresJournal" then
     if fields.contains "sqlite" || fields.contains "journal" then
       throw (IO.userError "select only one evaluator journal")
-    if config.derivationPublication.isSome || config.repairPublicationOnStartup.getD false ||
-        (config.managedIets.bind (·.telemetry)).isSome then
-      throw (IO.userError "PostgreSQL evaluation does not support publication or managed telemetry")
+    unless config.derivationPublication.isSome == config.publishBeforeAppend.getD false do
+      throw (IO.userError "PostgreSQL requires derivationPublication and publishBeforeAppend together")
+    if config.repairPublicationOnStartup.getD false || (config.managedIets.bind (·.telemetry)).isSome then
+      throw (IO.userError "PostgreSQL evaluation does not support publication repair or managed telemetry")
     let target ← IO.ofExcept (fromJson? (α := PostgresJournal.Config) pg)
     let explicit ← IO.ofExcept ((fields.get? "psql").mapM (fromJson? (α := String)))
     let psql ← tool explicit "HYDRA_EVALUATOR_PSQL"
     if config.reportAdmissionBytes.any (· > config.reportReconstructionBytes.getD Grpc.maxReportBytes) then
       throw (IO.userError "evaluation admission exceeds server reconstruction budget")
     return (config, .postgres psql target)
+  if config.publishBeforeAppend.getD false then
+    throw (IO.userError "publishBeforeAppend requires postgresJournal")
   if fields.contains "psql" then throw (IO.userError "psql requires postgresJournal")
   let path ← IO.ofExcept (json.getObjValAs? System.FilePath "journal")
   let explicit ← IO.ofExcept (fromJson? (α := Option String) ((fields.get? "sqlite").getD .null))
@@ -232,6 +237,7 @@ private def capturePostgres (file : String) : IO Unit := do
 
 private def servePostgres (host : String) (port : UInt16) (config : Config) (iets : String)
     (psql : System.FilePath) (target : PostgresJournal.Config) : IO Unit := do
+  discard <| config.derivationPublication.mapM (publicationProfile config)
   let id ← protectedIdentity config
   let serverBytes := config.reportReconstructionBytes.getD Hydra.Evaluator.Grpc.maxReportBytes
   let h ← PostgresJournal.openProtected psql target id serverBytes config.reportAdmissionBytes
@@ -241,6 +247,7 @@ private def servePostgres (host : String) (port : UInt16) (config : Config) (iet
     execution.validate
     let locator : CaptureLocator := ⟨psql, target, serverBytes⟩
     return ManagedIets.Detached.startProtected execution locator id h.readBeginSource
+      (publication := config.derivationPublication)
       (inputStaging := config.inputStaging.getD #[]) (reportAdmissionBytes := config.reportAdmissionBytes)
   let worker ← Profiles.openService h.store iets config.profiles reportCapture (managedIets := managedIets)
     (controlledScratch := config.controlledScratch) (inputStaging := config.inputStaging.getD #[])

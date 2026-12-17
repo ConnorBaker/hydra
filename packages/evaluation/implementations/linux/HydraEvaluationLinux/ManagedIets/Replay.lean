@@ -26,6 +26,29 @@ variable {authority : Authority} {id : JournalAuthority.Id}
   {handle : SQLiteJournal.Protected id} {o s t u v : Token}
   {attempt : Attempt} {page : Page ByteArray ByteArray ByteArray}
 
+open DerivationPublication in
+/-- Even a returned rejection for a selected positive follows a verified
+publication of that exact report. The underlying append receives the
+original bytes and position and determines the entire verdict. -/
+public theorem beforeAppend_selected {config : DerivationPublication.Config} {cap : Option Nat}
+    {store : Store ByteArray ByteArray ByteArray} {attempt ordinal bytes report raw verdict}
+    {s t : ST.Internal.Void IO.RealWorld}
+    (decoded : IetsJournal.decodeReport bytes = .ok (report, raw))
+    (positive : report.result.isOk = true)
+    (selected : config.selections.any (·.name == report.name) = true)
+    (done : (beforeAppend config cap store).append attempt ordinal bytes s = .ok verdict t) :
+    ∃ u, publish config report s = .ok .verified u ∧ store.append attempt ordinal bytes u = .ok verdict t := by
+  simp only [beforeAppend, decoded] at done
+  split at done
+  · cases done
+  erw [Hydra.EST.bind_of_ok _ (show IO.ofExcept (Except.ok (ε := String) (report, raw)) s =
+    .ok (report, raw) s from rfl)] at done
+  simp only [positive, selected, Bool.and_self, ↓reduceIte] at done
+  obtain ⟨result, u, verified, appended⟩ := Hydra.EST.bind_ok.mp done
+  cases result with
+  | skipped => cases appended
+  | verified => exact ⟨u, verified, appended⟩
+
 private theorem lookup
     (opened : SQLiteJournal.openProtected authority.sqlite authority.database id o = .ok handle s)
     (read : handle.store.reader.readPage attempt 0 1 u = .ok (.page page) v) :

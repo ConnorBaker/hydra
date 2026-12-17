@@ -205,5 +205,37 @@ def main (args : List String) : IO Unit := do
       existing ep stale
       expect (← openPrefix ep stale) "stale owner sealed after epoch cut"
       expect ((← IO.FS.readFile (root / "commands")) == "command\ncommand\ncommand\n") "duplicate launch"
+    -- This positive cannot be exported. Only a before-append policy
+    -- carried through to the independent owner blocks its journal row.
+    let file ← configure "publishing" 1 (some id)
+    let base ← IO.ofExcept (Json.parse (← IO.FS.readFile file))
+    let publication := Json.mkObj [
+      ("nix", toJson (root / "missing-nix")), ("originStore", "daemon"), ("storeDir", "/nix/store"),
+      ("cacheDirectory", toJson (root / "cache")), ("secretKey", toJson (root / "key")),
+      ("signer", "fixture"), ("profile", toJson profile.key), ("timeoutMs", toJson 30000),
+      ("selections", toJson #[Json.mkObj [("name", toJson #["first"]), ("output", "out")]])]
+    let configured := base.setObjVal! "derivationPublication" publication
+    let enabled := configured.setObjVal! "publishBeforeAppend" (toJson true)
+    for invalid in [configured, base.setObjVal! "publishBeforeAppend" (toJson true)] do
+      IO.FS.writeFile file invalid.compress
+      let refusal ← IO.Process.output (command worker #["--estimate-input", file, profile.key])
+      expect (refusal.exitCode != 0 && refusal.stderr.contains "requires derivationPublication and publishBeforeAppend")
+        "accepted a partial publication policy"
+    IO.FS.writeFile file enabled.compress
+    IO.FS.writeFile (root / "release") ""
+    let blocked : Attempt := ⟨71, 4⟩
+    listen worker file id fun ep => do
+      let decision ← start ep blocked
+      await (root / "done").pathExists "publication owner did not finish"
+      if let .ok receipt := decision then
+        expect (decide (receipt.value = .admitted)) "fresh blocked attempt replayed"
+      let log ← IO.FS.readFile (root / "log")
+      expect (log.contains "report 0 unconfirmed" && (← IO.FS.readFile (root / "status")) == "0\n") log
+      let .page page ← read ep blocked | throw (IO.userError "lost blocked begin")
+      expect (page.source == source && page.reports.isEmpty && page.terminal.isNone)
+        "failed export appended or sealed a report"
+      existing ep blocked
+      expect ((← IO.FS.readFile (root / "commands")) == "command\ncommand\ncommand\ncommand\n")
+        "replay retried a failed export"
   finally
     IO.FS.writeFile (root / "release") ""

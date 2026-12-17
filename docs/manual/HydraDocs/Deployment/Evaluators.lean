@@ -167,7 +167,7 @@ nix run .#hydra-evaluator-worker -- --advance-journal-epoch ./evaluator.json
 
 Set `postgresJournal.epoch` to the returned number on each peer and restart. After a lost reply check the stored epoch before proceeding. Reads already in progress may finish on their earlier snapshot. New operations from stale handles fail. A writable copy can retain the same identity and epoch. The database guard cannot fence that copy or stop a running evaluator process. An abandoned Begin still needs authorized replacement. Changing the epoch does not grant permission to rerun it.
 
-Direct and detached managed capture support this journal. Input quotes, managed telemetry, derivation publication and publication repair require SQLite. The local `PostgresEvaluator.lean` fixture races two listeners, reads an open report and its seal across both, and retires the old epoch. Hosted database failover and physical fencing remain deployment obligations.
+Direct and detached managed capture support this journal. Detached capture can {ref "producer-cache-deployment"}[publish selected derivations before append]. Input quotes, managed telemetry and publication repair require SQLite. The local `PostgresEvaluator.lean` fixture races two listeners, reads an open report and its seal across both, and retires the old epoch. Hosted database failover and physical fencing remain deployment obligations.
 
 ## Recording managed evaluation phases
 %%%
@@ -248,12 +248,12 @@ Optional top-level `derivationPublication` alongside `managedIets` stages deriva
 
 Use absolute Nix, a protected local cache and signing key outside the served tree. Set `signer` to the key name. Configure trust on both hosts and serve at `launchScopes[].derivationCache`. A signer name alone cannot authenticate metadata.
 
-Capture receives publication settings at handoff. They lie outside journal binding. Preserve policy, profile, evaluator store and inputs through delayed starts, replacement and transfer.
+* SQLite uses {bpref "producer-derivation-publication"}[publication after confirmation]. A confirmed append or exact replay of a selected positive can trigger export. Failure logs and capture continues. A lost append reply can skip export even though the report committed. Leave `publishBeforeAppend` off.
+* PostgreSQL requires both `derivationPublication` and top-level `"publishBeforeAppend": true` for {bpref "producer-publication-before-append"}[publication before append]. Omit both to disable export. The detached owner checks the selected positive against the derivation and verifies the signed copy before offering that report. Diagnostics and other names pass through. A failed export leaves the attempt open at the earlier prefix. Repeating Start for the same binding returns the existing attempt without retrying export. A conflict or epoch change can leave a signed copy with no accepted report.
 
-* {bpref "producer-derivation-publication"}[Publication]. Confirmed append or exact replay can trigger a signed derivation copy per matching positive report before discovery ends. Conflicting ordinals can trigger separate copies. The evaluator checks selected outputs against the derivation and verifies both closures.
-* Verification. Managed workers inspect cache contents. Direct named workers can compare advertised metadata with their receiving store. Neither observation certifies earlier evaluator contents. Input publication grants no launch permission or output availability.
+Use protected host settings for `originStore`, Nix and the signing key. For replacement after producer loss, put `cacheDirectory` on independent persistent storage and preserve access to the same cache through the replacement route. Retain every needed closure through transfer. Verify signatures and contents at the receiver. A signed copy alone grants no launch permission and says nothing about build output availability.
 
-* Budget. Positive `timeoutMs` (default 30000) covers Nix commands per report. Export can delay subsequent reports. Failures log and continue without losing committed reports. Copies can be partial. Lost append replies can skip publication. Keep the cache online through staging.
+The detached owner receives policy at handoff. Journal identity and source binding do not enforce policy. Coordinate all writers, drain old owners and check earlier reports separately before relying on coverage. Direct writes bypass this check. Set a positive `timeoutMs` in milliseconds. This bounds Nix polling per report. Export can delay discovery and leave partial copies.
 
 ## Repairing a missed export
 

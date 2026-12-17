@@ -1553,9 +1553,21 @@ Each fixed child has a separate grant keyed by invocation and attempt. Saved pla
 ## Publishing an evaluator's derivations
 
 :::definition "producer-derivation-publication" (parent := "journal-evaluator-implementation") (uses := "detached-managed-evaluator-capture, iets-derivation-correspondence, nix-derivation-handoff, nix-publication-capture") (lean := "Hydra.Evaluator.DerivationPublication.Config.validate, Hydra.Evaluator.DerivationPublication.onAppend, Hydra.Evaluator.DerivationPublication.publish, Hydra.Evaluator.DerivationPublication.Result")
-Managed opt-in permits one export per confirmed append or exact replay of a selected job. Check requested outputs against the derivation, copy its closure to the file cache via Nix, verify recursively and compare metadata. Require configured signer name on every entry. Operator controls cache, key and origin.
+Managed SQLite opt-in permits one export per confirmed append or exact replay of a selected job. Check requested outputs against the derivation, copy its closure to the file cache via Nix, verify recursively and compare metadata. Require configured signer name on every entry. Operator controls cache, key and origin.
 
 Publication between records shares a Nix polling budget and may delay discovery. Failure preserves the report and permits continuation. Lost append replies can skip export. No default restart scan. Retention remains external. Workers independently verify route visibility before launch. See the {ref "scheduled-web-checks"}[two-host test].
+:::
+
+:::theorem "producer-publication-before-append" (parent := "journal-evaluator-implementation") (uses := "producer-derivation-publication, postgres-protected-evaluation-journal") (lean := "Hydra.Evaluator.DerivationPublication.beforeAppend, Hydra.Evaluator.ManagedIets.Detached.beforeAppend_selected")
+For a report that decodes to a positive at a selected name, any returned verdict from the wrapped append follows verified publication of that report. The underlying journal receives the same attempt, ordinal and bytes and returns that verdict.
+:::
+
+:::proof "producer-publication-before-append"
+Unfold the wrapper. Admission failure gives no verdict. Decode the stated positive and split the sequence of IO actions at publication. Only verified publication reaches the underlying append. Even a rejected append may therefore leave a signed copy.
+
+`DerivationPublication.lean` records the bytes then throws to model a lost reply. Publication after confirmation misses the copy. With the wrapper, a fresh Nix store imports and verifies the derivation closure after the origin moves offline. A separate conflict leaves the copy intact. A missing key prevents the first append and seal.
+
+The protected PostgreSQL owner opts in per managed profile. `ManagedPostgresEvaluator.lean` uses a simulated manager and producer with a real journal. Failed export leaves an open Begin with no reports. Exact Start replay launches nothing. The ordering theorem applies only to calls through the wrapper. Older rows and direct writers need separate evidence. Independent storage, retention, key custody and receiver verification remain {ref "producer-cache-deployment"}[deployment obligations].
 :::
 
 :::definition "journal-authority-binding" (parent := "journal-evaluator-implementation") (uses := "durable-evaluation-operation-attribution") (lean := "Hydra.Evaluator.JournalAuthority.Id, Hydra.Evaluator.JournalAuthority.SQLite.provision, Hydra.Evaluator.JournalAuthority.SQLite.openDatabase, Hydra.Evaluator.JournalAuthority.SQLite.transaction")

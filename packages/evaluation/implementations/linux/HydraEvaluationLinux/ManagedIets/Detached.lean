@@ -190,12 +190,18 @@ public def executeProtected [FromJson α] [ToJson α] (file : String)
     | throw (IO.userError "missing protected capture journal identity")
   let id ← IO.ofExcept (JournalAuthority.parse raw)
   unless (toJson request).compress == wire && request.file == file &&
-      request.publication.isNone && request.telemetry.isNone do
+      request.telemetry.isNone do
     throw (IO.userError "invalid protected capture handoff")
+  if let some publication := request.publication then
+    unless publication.profile == request.profile.key do
+      throw (IO.userError "publication profile differs from the capture profile")
+    publication.validate
   let provider ← request.check
   let prepare ← IO.ofExcept (request.profile.prepareInput request.inputStaging)
   IO.FS.removeFile file
-  let journal ← openStore request.authority.locator id request.reportAdmissionBytes
+  let opened ← openStore request.authority.locator id request.reportAdmissionBytes
+  let journal := request.publication.elim opened fun publication =>
+    DerivationPublication.beforeAppend publication request.reportAdmissionBytes opened
   let acknowledging := { journal with begin := fun attempt source => do
     let result ← journal.begin attempt source
     try request.acknowledge wire result catch error =>
@@ -269,8 +275,11 @@ The locator must identify the same history without embedding credentials. -/
 public def startProtected [ToJson α] (execution : Configuration) (locator : α)
     (id : JournalAuthority.Id) (readBeginSource : Attempt → IO (Option ByteArray))
     (inputStaging : Array InputStaging.Route := #[])
-    (reportAdmissionBytes : Option Nat := none) : Profiles.ManagedStart :=
-  startWith (⟨execution, locator⟩ : ProtectedTarget α) "--capture-managed-iets-postgres"
-    readBeginSource none (some id) none inputStaging reportAdmissionBytes
+    (reportAdmissionBytes : Option Nat := none)
+    (publication : Option DerivationPublication.Config := none) : Profiles.ManagedStart :=
+  fun attempt profile =>
+    startWith (⟨execution, locator⟩ : ProtectedTarget α) "--capture-managed-iets-postgres"
+      readBeginSource (publication.filter (·.profile == profile.key)) (some id) none
+      inputStaging reportAdmissionBytes attempt profile
 
 end Hydra.Evaluator.ManagedIets.Detached

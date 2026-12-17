@@ -5,7 +5,7 @@ public import HydraNix.DerivationEvidence
 import HydraStore.PublicationEvidence
 
 /-!
-# Export committed managed evaluator reports
+# Export selected managed evaluator derivations
 
 The operator owns a local file cache, its signing key and the mapping of
 a profile to this evaluation store. A signed copy is an opportunity to
@@ -43,7 +43,7 @@ public structure Config where
   profile : String
   /-- Work allowed to leave the evaluation store. -/
   selections : Array Selection
-  /-- Shared command budget per committed report, in milliseconds. -/
+  /-- Shared command budget per publication attempt, in milliseconds. -/
   timeoutMs : Nat := 30000
   deriving FromJson, ToJson
 
@@ -149,6 +149,20 @@ public def publish (config : Config) (report : Iets.Report) : IO Result := do
   unless sameMetadata origin destination do
     throw (IO.userError "cache closure differs from the evaluator's derivation closure")
   return .verified
+
+/-- A managed owner can require verification before offering a report to the
+journal. The operator permits speculative copies, including before a rejected
+append. The cache must survive the writer and retain the verified closure.
+An export error propagates as an append failure, leaving capture unsealed. -/
+public def beforeAppend (config : Config) (cap : Option Nat)
+    (store : Store ByteArray ByteArray ByteArray) : Store ByteArray ByteArray ByteArray :=
+  { store with append := fun attempt ordinal bytes => do
+      if cap.any (bytes.size > ·) then
+        throw (IO.userError "evaluation record exceeds the configured admission budget")
+      let (report, _) ← IO.ofExcept (IetsJournal.decodeReport bytes)
+      if report.result.isOk && config.selections.any (·.name == report.name) then
+        let .verified ← publish config report | throw (IO.userError "required derivation publication skipped")
+      store.append attempt ordinal bytes }
 
 /-- A confirmed append permits a publication attempt. A missing append
 reply can skip this opportunity. Publication errors leave the report, its
