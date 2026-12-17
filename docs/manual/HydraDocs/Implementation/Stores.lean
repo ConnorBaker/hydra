@@ -20,6 +20,7 @@ import HydraDelivery.NamedDelivery.Issue
 import HydraDeliveryLaws.NamedDelivery.Issue.Delivery
 import HydraDeliveryLaws.NamedDelivery.Journal
 import HydraDeliveryLaws.NamedDelivery.Journal.Group
+import HydraDeliveryLaws.NamedDelivery.Journal.Interval
 import HydraDeliveryLaws.NamedDelivery.Publication
 import HydraDeliveryLaws.NamedDelivery.Publication.Subscriber
 import HydraDeliverySQLite.NamedDelivery.Registration
@@ -855,6 +856,18 @@ Protect the query, both local registries, their physical stores and the journal 
 
 In `NamedAdmission.lean`, restore the worker volume after all deliveries. A pending confirmation, changed history, mismatched issue, crossed handle, changed reference, missing receiving root and active worker use each prevent release. Interrupt retirement after the marker but before root removal. Withhold the receiver root again and check that the retry leaves the source link intact. Restore it, finish retirement, repeat and verify the same receiver after collecting both stores.
 
+:::theorem "named-journal-release-interval" (parent := "retained-publication-implementation") (uses := "named-journal-source-handoff, managed-release-peer-guard, nix-store-interval") (lean := "Hydra.Controller.NamedDelivery.Postgres.Journal.RootedRelease, Hydra.Controller.NamedDelivery.Postgres.Journal.releaseSource_rooted, Hydra.Controller.NamedDelivery.Postgres.Journal.RootedRelease.interval")
+A successful {bpref "named-journal-source-handoff"}[journal handoff] checks the receiving root again under the directory lock. For the retained key, the receiver observes a symlink at `key.root-0` and a {bpref "managed-release-peer-guard"}[Nix root report] listing that link for the selected artifact. It takes shared use of `key.use` before leaving the directory lock and holds it through the recorded source release, including replay.
+
+Interpret the earlier verified read at the first protected cut. This requires separate evidence across the gap between the read and acquisition. Require a faithful initial registration, stable lock files and OS exclusion. Every loss or replacement of that registration must require exclusive use of the same file, even during interrupted retirement. Assume collection and other store changes preserve each registered root’s reachable identities and outgoing references from one cut to the next.
+:::
+
+:::proof "named-journal-release-interval"
+The shared lock excludes each exclusive acquisition that a first loss would require. Thus the single receiving root covers the selected graph throughout the guarded operation. The {bpref "nix-store-interval"}[interval law] gives presence at every cut. Usability throughout is equivalent to preserving acceptance of each required artifact at every step. Temporary trust withdrawal defeats this claim even when both endpoints agree.
+
+The missing-link retries in `NamedAdmission.lean` above check the need for a fresh root report. The report alone cannot establish physical store continuity. A replay need not remove a source root again, and receiver protection ends at unlock.
+:::
+
 :::theorem "named-publication-archive" (parent := "retained-publication-implementation") (uses := "named-publication-index-read") (lean := "Hydra.Controller.NamedDelivery.Archive.Request, Hydra.Controller.NamedDelivery.Archive.handle, Hydra.Controller.NamedDelivery.Archive.lookup, Hydra.Controller.NamedDelivery.Archive.decodeReply_exact, Hydra.Controller.NamedDelivery.Archive.handled")
 The read-only gRPC method `PublicationArchive.Lookup` asks for the original registration namespace, project, jobset, trigger, invocation, segmented job and output at one receiver. The caller supplies a fresh 32-byte challenge. A present reply must echo the request exactly and carry an entry for that selection and receiver.
 
@@ -1091,9 +1104,9 @@ In `StoreRetention.lean`, three handles select two artifacts. Changing only one 
 
 ## Store assumptions still to establish
 
-:::theorem "nix-store-refinement" (parent := "nix-store-backend") (uses := "nix-store-query-closure, nix-audited-selection, nix-retained-destination-reader, nix-path-info-rows, reference-closure, nix-store-interval, nix-publication-capture, nix-cited-publication-bridge, retained-selection-transfer, managed-retained-read, named-cache-installation") (tags := "open-obligation")
+:::theorem "nix-store-refinement" (parent := "nix-store-backend") (uses := "nix-store-query-closure, nix-audited-selection, nix-retained-destination-reader, nix-path-info-rows, reference-closure, nix-store-interval, nix-publication-capture, nix-cited-publication-bridge, retained-selection-transfer, managed-retained-read, named-cache-installation, named-journal-release-interval") (tags := "open-obligation")
 *Open obligation.* Establish complete direct references at the intended store. For successful {bpref "nix-audited-requisites"}[audits], this suffices for the recursive answer on canonical paths. For a {bpref "nix-audited-selection"}[selection audit], establish one receiving cut for all direct calls. The {bpref "nix-retained-destination-reader"}[retained destination reader] runs this audit. Ordinary queries and captures do not run either audit.
 Establish the {bpref "nix-store-query-closure"}[query premises] and {bpref "nix-store-replay"}[replay premises] for the deployed Nix process and its trust policy. Bind each selector and registry history to the intended physical store. A restored registry and matching bytes at a replacement store can preserve all the observed labels.
 
-Relate paths and all outgoing references to one store observation. The {bpref "nix-cited-publication-bridge"}[bridge] derives usability under coherence. The {bpref "managed-retained-read"}[managed read] and {bpref "named-cache-installation"}[cache installation] still need one interpretation of each receiving verification and its final registrations. Combine separate reads only under a store guarantee, such as a retained root preserving its accessible closure. Interval claims require usability throughout. Establish the {bpref "nix-store-interval"}[per-transition coverage] from real registrations and collector behavior through handoff, interruption, release and replacement. Preserve trust at every promised cut.
+Relate paths and all outgoing references to one store observation. The {bpref "nix-cited-publication-bridge"}[bridge] derives usability under coherence. The {bpref "managed-retained-read"}[managed read] and {bpref "named-cache-installation"}[cache installation] still need one interpretation of each receiving verification and its final registrations. Combine separate reads only under a store guarantee, such as a retained root preserving its accessible closure. The {bpref "named-journal-release-interval"}[guarded source release] derives coverage from lock exclusion and registration stability during that operation. Interval claims require usability throughout. Establish the {bpref "nix-store-interval"}[per-transition coverage] from real registrations and collector behavior through handoff, interruption, release and replacement. Preserve trust at every promised cut.
 :::
