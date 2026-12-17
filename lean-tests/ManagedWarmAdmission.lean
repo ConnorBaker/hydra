@@ -87,7 +87,7 @@ private def successor (metadata : Metadata) : IO RealizationHandoff.SelectedInte
   return item
 
 private def exercise (tx : Hydra.Sql.Postgres.Transaction) (nix nixStore : System.FilePath)
-    (strict : Bool) (metadata : Metadata := {}) : IO Unit := do
+    (strict : Bool) (metadata : Metadata := {}) (progress : Bool := false) : IO Unit := do
   let fleet ← Managed.provision tx ⟨"", String.ofList (List.replicate 64 'c'), "warm",
     #[⟨"cpu", 2⟩], String.ofList (List.replicate 64 'a'), #[19]⟩
   let pool ← Managed.reopen tx fleet 19
@@ -165,6 +165,50 @@ private def exercise (tx : Hydra.Sql.Postgres.Transaction) (nix nixStore : Syste
   let roster := scope tx tx c .managedWarm
   let guarded := PostgresAdmission.Enrollment.ledger (PostgresAdmission.Identity.ledger tx roster) roster
   let journal ← PostgresGrantProposalJournal.recoverWith guarded (PostgresAdmission.journalName roster)
+  if progress then
+    let cursor := PostgresRegistration.Cursor.observe (PostgresAdmission.Identity.ledger tx roster) roster
+    let marker := fun (after cut : UInt64) => do
+      let some saved := (← cursor).after | throw (IO.userError "missing registration cursor")
+      let p ← IO.ofExcept (PostgresRegistration.Cursor.decode roster saved)
+      check (p.nextSource == 0 && p.after == #[(call after).key.request] &&
+        p.through == some #[(call cut).key.request]) "changed registration anchor or cut"
+      return saved
+    let pass := fun (route : Target) (width : Nat) (wanted : Array String) => do
+      let plan := fun (s : Scheduler.Snapshot) => do
+        check (s.requests.map (·.id) == wanted) "unexpected offers on registration page"
+        return s.plan
+      let .stopped ← PostgresAdmission.ManagedWarm.runOnce tx tx c route width "progress" plan observe
+        | throw (IO.userError "incomplete admission pass")
+    -- With the worker closed, the first two rows have no offers. Append
+    -- beyond the pinned third row before a fresh runner reads the suffix.
+    pass target 2 #[]
+    let old ← cursor
+    let first ← marker 1 2
+    enroll 3
+    pass target 2 #[]
+    check (!(← old.advance first)) "stale revision rewound registration progress"
+    discard <| marker 2 2
+    check ((← journal.pending).isEmpty && (← pool.store.held).isEmpty)
+      "closed worker received a proposal or grant"
+    -- Keep the earlier rows ineligible even though the worker now serves
+    -- the late registration. Recheck the actual route at authorization.
+    scaler.reopen 19 actor
+    let late := {target with available := do
+      let ready ← target.available
+      return fun x => ready x && x.key == (call 3).key}
+    pass late 4 #[Planning.requestId (call 3).key]
+    discard <| marker 3 3
+    let x := call 3
+    let heldBefore ← pool.store.held
+    check (heldBefore.size == 1 && (← pool.store.lookupGrantReceipt x.key x.operation x.request) ==
+      some (.recorded (.granted 0))) "missing late grant"
+    pass late 4 #[]
+    for i in [:3] do
+      check ((← pool.store.authority (call i.toUInt64).key) == .unknown) "reserved an ineligible generation"
+    check ((← journal.pending).isEmpty && (← pool.store.held) == heldBefore &&
+      (← pool.capacity) == #[⟨"cpu", 2, 1⟩]) "replay changed the late charge"
+    IO.println "managed admission reached a late registration after the closed suffix"
+    return
   let parse := fun json => RealizationEligibility.readManagedWarm json
     ⟨19, "127.0.0.1", 20070, none⟩ "worker" "fixture" nix nixStore
   let fields := fun (systems : Array String) =>
@@ -520,6 +564,9 @@ private def exercise (tx : Hydra.Sql.Postgres.Transaction) (nix nixStore : Syste
   IO.println "managed admission: one final slot, durable held suffix and wrap"
 
 def main : List String → IO Unit
+  | ["progress", psql, profile] =>
+    exercise ((Hydra.Sql.Postgres.ServiceTarget.mk "fixture" profile).connection psql).transaction
+      "" "" false (progress := true)
   | ["metadata", psql, profile, nix, nixStore, drv, output, first, second, phase] =>
     exercise ((Hydra.Sql.Postgres.ServiceTarget.mk "fixture" profile).connection psql).transaction
       nix nixStore true ⟨drv, output, first, second, some phase⟩
@@ -527,4 +574,4 @@ def main : List String → IO Unit
     let tx := fun file => ((Hydra.Sql.Postgres.ServiceTarget.mk "fixture" file).connection psql).transaction
     exercise (tx strict) nix nixStore true
     exercise (tx profile) nix nixStore false
-  | _ => throw (IO.userError "expected psql, two service files, nix and nix-store")
+  | _ => throw (IO.userError "expected progress, metadata or two admission service files")

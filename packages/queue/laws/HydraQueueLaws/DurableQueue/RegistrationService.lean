@@ -8,7 +8,7 @@ import Std.Data.HashSet.Lemmas
 import all Init.System.IO
 import all Init.System.ST
 
-/-! One-row registration pages before grant. The observed revisions must
+/-! Local registration pages before grant. The observed revisions must
 belong to a single ledger and fixed source roster. Policy, budget and later
 service at the authority are independent of cursor rotation. -/
 
@@ -29,6 +29,24 @@ public def last (row : Option Entry) : UInt64 :=
 
 private theorem pure_bind {α β : Type} (a : α) (k : α → IO β) : (pure a >>= k) = k a := rfl
 
+private theorem sweep (l : List Entry) (a : UInt64) :
+    (forIn l a fun row _ => pure (ForInStep.yield row.key.request) : IO UInt64) =
+      pure ((l.getLast?.map (·.key.request)).getD a) := by
+  induction l generalizing a with
+  | nil => rfl
+  | cons x l ih =>
+    rw [List.forIn_cons, pure_bind]
+    change (forIn l x.key.request _ : IO UInt64) = _
+    rw [ih]
+    cases l <;> simp [List.getLast?_eq_getLast_of_ne_nil]
+
+/-- Local consideration records the last fetched key even when the
+snapshot contains no offers. An empty source records zero. -/
+public theorem local_eq (p : RegistrationPage) (s : Snapshot) :
+    advancePage p s false none = discard (p.cursor.advance
+      (Lean.toJson (p.position.advance (last p.work.back?))).compress) := by
+  simp [last, advancePage, pure_bind, ← Array.forIn_toList, sweep]
+
 /-- One local page attempts exactly the comparison on this encoded marker.
 The scheduler ignores the returned boolean. -/
 public theorem submit_eq (cursor : WindowCursor) (opened : PagePosition) (row : Option Entry)
@@ -37,7 +55,7 @@ public theorem submit_eq (cursor : WindowCursor) (opened : PagePosition) (row : 
       discard (cursor.advance (Lean.toJson (opened.advance (last row))).compress) := by
   cases row <;> simp [submit, advancePage, last, pure_bind]
 
-/-- A local callback with a decoded position and at most one source row. -/
+/-- A local callback projected to its decoded position and last source row. -/
 public structure Frame where
   /-- Anchor, cuts and source decoded at this revision. -/
   position : PagePosition
@@ -45,7 +63,7 @@ public structure Frame where
   cursor : WindowCursor
   /-- Last request returned by the active source when refreshing the cut. -/
   latest : UInt64
-  /-- The possibly empty registration page. -/
+  /-- Last registration, absent on an empty page. -/
   row : Option Entry
   /-- Original first-fit input for this registration turn. -/
   snapshot : Snapshot
@@ -175,13 +193,15 @@ public def Extends (f g : Frame) (rank : UInt64 → Nat) (k : Nat) : Prop :=
 
 /-- Projection of successive local turns to the fixed-cut page law.
 Database observations determine the keys at the read boundaries. -/
-public theorem Wins.step (history : Wins n limit frames) (i : Fin (n+1)) (t : Nat)
+private theorem Wins.prefixStep (history : Wins n limit frames) (i : Fin (n+1)) (t : Nat)
     (span : slot i (t+1) ≤ limit) {rank : UInt64 → Nat} (zero : rank 0 = 0)
-    {k : Nat} (ordered : (frames (slot i t)).indexed rank)
+    {k : Nat} (ordered : let f := frames (slot i t)
+      (f.page rank).start < (f.page rank).stop ∧ (f.page rank).stop ≤ (f.page rank).cut ∧
+      ((f.page rank).stop = (f.page rank).cut → last f.row = f.bounds.2))
     (appendOnly : Extends (frames (slot i t)) (frames (slot i (t+1))) rank k) :
     Step k ((frames (slot i t)).page rank) ((frames (slot i (t+1))).page rank) := by
-  obtain ⟨one, le, same⟩ := ordered
-  refine ⟨by omega, le, ?_⟩
+  obtain ⟨progress, le, same⟩ := ordered
+  refine ⟨progress, le, ?_⟩
   split
   · rename_i eq
     have endKey := same eq
@@ -198,6 +218,15 @@ public theorem Wins.step (history : Wins n limit frames) (i : Fin (n+1)) (t : Na
       omega
     simp [Frame.page, history.next i t span, registrationBounds, freshCut, diff, nz]
 
+/-- Projection of successive local turns to the fixed-cut page law.
+Database observations determine the keys at the read boundaries. -/
+public theorem Wins.step (history : Wins n limit frames) (i : Fin (n+1)) (t : Nat)
+    (span : slot i (t+1) ≤ limit) {rank : UInt64 → Nat} (zero : rank 0 = 0)
+    {k : Nat} (ordered : (frames (slot i t)).indexed rank)
+    (appendOnly : Extends (frames (slot i t)) (frames (slot i (t+1))) rank k) :
+    Step k ((frames (slot i t)).page rank) ((frames (slot i (t+1))).page rank) := by
+  exact history.prefixStep i t span zero ⟨by have := ordered.1; omega, ordered.2⟩ appendOnly
+
 /-- The successful comparison and the callback have the same world
 transition. A normal callback return alone would allow a lost race. -/
 public theorem Wins.callback (history : Wins n limit frames) (m : Nat) (hm : m < limit) :
@@ -210,6 +239,60 @@ public theorem Wins.callback (history : Wins n limit frames) (m : Nat) (hm : m <
   change EST.bind ((frames m).cursor.advance (Lean.toJson (frames m).marker).compress)
     (fun _ => EST.pure ()) s = _
   simp only [EST.bind, won, EST.pure]
+
+/-- A complete indexed prefix, described by the ranks returned by the
+source before any offer filtering. Request identifiers can be sparse. -/
+public structure Frame.Prefix (f : Frame) (rank : UInt64 → Nat) (rows : Array Entry) : Prop where
+  /-- The frame projects the last fetched registration. -/
+  tail : rows.back? = f.row
+  /-- The watched source still has a suffix. -/
+  nonempty : 0 < rows.size
+  /-- No row beyond the retained cut is consumed. -/
+  bounded : (f.page rank).stop ≤ (f.page rank).cut
+  /-- At the final rank the saved key is exactly the cut. -/
+  exactCut : (f.page rank).stop = (f.page rank).cut → last f.row = f.bounds.2
+  /-- The indexed query has no omitted or invented ranks inside its reply. -/
+  complete : rows.toList.map (fun row => rank row.key.request) =
+    List.range' ((f.page rank).start + 1) ((f.page rank).stop - (f.page rank).start)
+
+/-- On a finite window of successful local comparisons, the watched rank
+occurs in an actual fetched page within the original delay, and that full
+page's callback performs the winning comparison. No offer need survive. -/
+public theorem Wins.batch_visit (history : Wins n limit frames) (i : Fin (n+1))
+    (rank : UInt64 → Nat) (zero : rank 0 = 0) (k start : Nat) (rows : Nat → Array Entry)
+    (span : slot i (start + ((frames (slot i start)).page rank).delay k + 1) ≤ limit)
+    (pages : ∀ t, start ≤ t → t ≤ start + ((frames (slot i start)).page rank).delay k →
+      (frames (slot i t)).Prefix rank (rows t) ∧
+      Extends (frames (slot i t)) (frames (slot i (t+1))) rank k) :
+    ∃ t, start ≤ t ∧ t ≤ start + ((frames (slot i start)).page rank).delay k ∧
+      (∃ row ∈ rows t, rank row.key.request = k+1) ∧
+      let f := frames (slot i t)
+      ∃ s u, f.cursor.advance (Lean.toJson f.marker).compress s = .ok true u ∧
+        advancePage ⟨f.cursor, f.position.openAt f.cuts f.bounds.2, rows t⟩
+          f.snapshot false none s = .ok () u := by
+  have within (t : Nat) (hi : t ≤ start + ((frames (slot i start)).page rank).delay k) :
+      slot i (t+1) ≤ limit :=
+    le_trans (Nat.add_le_add_right (Nat.mul_le_mul_right _ (Nat.succ_le_succ hi)) _) span
+  obtain ⟨t, lo, hi, hit⟩ := Visits.bounded
+    (pages := fun t => (frames (slot i t)).page rank) (k := k) start fun t lo hi => by
+      obtain ⟨page, ext⟩ := pages t lo hi
+      have length := congrArg List.length page.complete
+      simp only [List.length_map, Array.length_toList, List.length_range'] at length
+      have size := page.nonempty
+      exact history.prefixStep i t (within t hi) zero ⟨by omega, page.bounded, page.exactCut⟩ ext
+  have page := (pages t lo hi).1
+  refine ⟨t, lo, hi, ?_, ?_⟩
+  · have found : k+1 ∈ (rows t).toList.map (fun row => rank row.key.request) := by
+      rw [page.complete, List.mem_range']
+      unfold Page.visits at hit
+      exact ⟨k - ((frames (slot i t)).page rank).start, by omega, by omega⟩
+    simpa only [List.mem_map, Array.mem_toList_iff] using found
+  · have inside := within t hi
+    rw [slot_succ] at inside
+    obtain ⟨s, u, won, callback⟩ := history.callback (slot i t) (by omega)
+    refine ⟨s, u, won, ?_⟩
+    rw [submit_eq] at callback
+    simpa only [local_eq, page.tail] using callback
 
 /-- A single registration submitted with currently eligible alternatives.
 No predecessor allowance is needed on a one-row page. -/
