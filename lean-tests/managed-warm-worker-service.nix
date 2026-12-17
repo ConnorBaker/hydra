@@ -334,10 +334,12 @@ pkgs.runCommand "hydra-managed-warm-worker-service" { } ''
           "$name" "$PGHOST" "$PGPORT" "$PGUSER" "$policy" "$name" >> "$capacity/$policy.conf"
       done
     done
-    PATH=${pkgs.gzip}/bin ${timeout} --kill-after=5s 180s \
-      ${lean} -DwarningAsError=true --run ${./ManagedEvaluationCapacity.lean} \
-        "$pg/psql" ${pkgs.lib.getExe setup} ${pkgs.lib.getExe reconciler} \
-        ${pkgs.lib.getExe leanRuntime.programs.hydra-lean-evaluator} ${producer} "$capacity"
+    for suite in ordinary grouped; do
+      PATH=${pkgs.gzip}/bin ${timeout} --kill-after=5s 180s \
+        ${lean} -DwarningAsError=true --run ${./ManagedEvaluationCapacity.lean} "$suite" \
+          "$pg/psql" ${pkgs.lib.getExe setup} ${pkgs.lib.getExe reconciler} \
+          ${pkgs.lib.getExe leanRuntime.programs.hydra-lean-evaluator} ${producer} "$capacity" || exit $?
+    done
     ${timeout} --kill-after=5s 30s "$pg/pg_ctl" -w -m fast -l "$capacity/postgres.log" restart
     ${timeout} --kill-after=5s 60s \
       ${lean} -DwarningAsError=true --run ${./ManagedEvaluationCapacity.lean} recover \

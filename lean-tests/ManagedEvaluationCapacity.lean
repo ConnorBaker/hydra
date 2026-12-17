@@ -426,8 +426,13 @@ private def run (overlap grouped : Bool) (psql services setup exe evaluator prod
 
 def main (args : List String) : IO Unit := do
   if let ["recover", psql, exe, dir] := args then return ← repairChild psql exe dir true
-  let [psql, setup, exe, evaluator, producer, dir] := args
-    | throw (IO.userError "expected psql setup reconciler evaluator producer directory")
-  for (mode, overlap) in [("single", false), ("overlap", true), ("grouped", true)] do
-    run overlap (mode == "grouped") psql (dir ++ "/" ++ mode ++ ".conf") setup exe evaluator producer (System.FilePath.mk dir / mode)
-  IO.println "Installed limits preserved the open evaluator and bounded explicit overlap"
+  let [suite, psql, setup, exe, evaluator, producer, dir] := args
+    | throw (IO.userError "expected suite psql setup reconciler evaluator producer directory")
+  let cases ← match suite with
+    | "ordinary" => pure [("single", false), ("overlap", true)]
+    | "grouped" => pure [("grouped", true)]
+    | _ => throw (IO.userError "expected ordinary or grouped capacity suite")
+  for (mode, overlap) in cases do
+    run overlap (mode == "grouped") psql (dir ++ "/" ++ mode ++ ".conf") setup exe evaluator producer
+      (System.FilePath.mk dir / mode)
+  IO.println s!"Verified {suite} evaluator capacity"
