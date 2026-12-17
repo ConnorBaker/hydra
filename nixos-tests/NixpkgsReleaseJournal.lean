@@ -1,3 +1,6 @@
+import HydraWeb.Jobsets.NativeWorker
+import HydraCompletionSQLite.Store
+import HydraWorkerRecoverySQLite.ReservationScope
 import HydraRegistrySQLite.JobsetRunRegistry
 import HydraRegistrySQLite.RealizationRegistration
 import HydraRegistryLaws.StandingEvaluation.Release.Journal
@@ -258,7 +261,37 @@ private structure Pin where
   rank : Nat
   deriving FromJson
 
+private structure Route where
+  tools : Hydra.Web.Jobsets.Tools
+  port : Nat
+  system : String
+  deriving FromJson
+
+private def Route.openPool (route : Route) (sqlite runs : System.FilePath) :
+    IO Hydra.Web.Jobsets.NativeWorker.Pool :=
+  Hydra.Web.Jobsets.NativeWorker.openSQLite sqlite runs "release" 4 {
+    name := "release", host := "127.0.0.1", port := route.port, profiles := #[]
+    dynamicScope := some ⟨"release", route.tools.store, route.tools.store, #[route.system]⟩
+  } route.tools
+
+private def authority (sqlite runs : System.FilePath) : IO (String × String) := do
+  let (lineage, some scope) ← Hydra.Agent.ReservationScope.observeSQLite sqlite runs .evidenced
+    | throw (IO.userError "missing release worker activation")
+  return (lineage, scope)
+
+/-- Bind the worker policy while both registration tables are still empty. -/
+def provision (sqlite db : System.FilePath) (raw : String) : IO Unit := do
+  let route : Route ← IO.ofExcept (Json.parse raw >>= fromJson?)
+  let runs := db.addExtension "runs"
+  discard <| SQLiteJobsetRunRegistry.openWithRange sqlite runs (← IO.ofExcept allocation)
+  discard <| SQLiteRealizationRegistration.openRegistration sqlite runs 1 4
+  discard <| Hydra.Completion.SQLite.openGuardedStore sqlite runs
+  discard <| route.openPool sqlite runs
+  IO.println (toJson (← authority sqlite runs)).compress
+
 private structure Policy where
+  route : Route
+  worker : String × String
   system : String
   producer : String
   receiver : String
@@ -283,6 +316,7 @@ private structure Evidence where
   deriving FromJson
 
 private structure Entry where
+  report : Iets.Job
   intent : RealizationHandoff.SelectedIntent
   job : Job
   source : Source
@@ -291,6 +325,56 @@ private structure Entry where
 private def Entry.descriptor (e : Entry) (k : Hydra.Completion.Key) : Assignment :=
   ⟨e.intent.origin.name, k.request.toNat, k.generation.toNat,
    ⟨e.source.2.2, e.attempt.2.2, e.job.ordinal, e.job.derivation, e.job.artifact⟩⟩
+
+private structure Queue where
+  pool : Hydra.Web.Jobsets.NativeWorker.Pool
+  store : Hydra.Completion.ReservedEvidenceStore UInt64 UInt64 String ByteArray
+  tools : Hydra.Web.Jobsets.Tools
+
+private def recoverQueue (sqlite runs : System.FilePath) (policy : Policy) : IO Queue := do
+  require (policy.system == policy.route.system && (← authority sqlite runs) == policy.worker)
+    "changed release worker authority"
+  let pool ← policy.route.openPool sqlite runs
+  let store ← Hydra.Completion.ReservedSQLite.openEvidenceStore sqlite runs "release" 4
+  let some lineage := store.lineage | throw (IO.userError "missing worker lineage")
+  require (lineage.identity == policy.worker.1 && (← authority sqlite runs) == policy.worker)
+    "changed release ledger"
+  return ⟨pool, store, policy.route.tools⟩
+
+/-- Require the exact first grant, winning assignment and accepted terminal
+reference. Unmanaged execution keeps the reservation charged. -/
+private def Queue.completed (queue : Queue) (entry : Entry) (key : Hydra.Completion.Key) :
+    IO NativePublication.Completed := do
+  let offer ← IO.ofExcept (queue.pool.offer entry.report entry.job.output)
+  let (.terminal .succeeded, some completed) ←
+    NativePublication.readCompleted queue.store (offer.firstCall key)
+    | throw (IO.userError "missing exact release worker receipt")
+  let result := completed.receipt.result
+  require (completed.handle.key == key && result.derivationPath == entry.job.derivation &&
+      result.outputName == entry.job.output && result.path == entry.job.artifact &&
+      result.targetStore == queue.tools.store && result.storeDir == queue.tools.storeDir.toString)
+    "wrong realized release output"
+  require ((← queue.store.held).contains (key, completed.handle.dispatch.assignment))
+    "missing release worker charge"
+  return completed
+
+private def Queue.dispatch (queue : Queue) (entry : Entry) (key : Hydra.Completion.Key) :
+    IO Unit := do
+  let offer ← IO.ofExcept (queue.pool.offer entry.report entry.job.output)
+  require (← queue.pool.lookupGrantReceipt (offer.firstCall key)).isNone "expected unused release grant"
+  discard <| queue.pool.advance key entry.report entry.job.output
+  let some (.recorded (.granted _)) ← queue.pool.lookupGrantReceipt (offer.firstCall key)
+    | throw (IO.userError "missing release grant")
+  -- The returned Boolean also requires retirement. Only the terminal
+  -- evidence decides success, even when the grant remains held.
+  for _ in [:600] do
+    if let .terminal .. ← queue.store.authority key then
+      discard <| queue.completed entry key
+      IO.println (toJson (entry.descriptor key)).compress
+      return
+    IO.sleep 100
+    discard <| queue.pool.advanceGranted key entry.report entry.job.output
+  throw (IO.userError "release worker did not complete")
 
 private def decode (bytes : ByteArray) : Option (Path × Option Iets.Job) := do
   let (r, _) ← (IetsJournal.decodeReport bytes).toOption
@@ -315,7 +399,7 @@ private def collect (id : JournalAuthority.Id) (sqlite db : System.FilePath)
     let source : Source := (pin.invocation, input.source, pin.binding)
     return ((policy.producer, requested.invocation.toNat, requested.number.toNat), source, pin.rank)
   let selection := ["hello", "coreutils"].map fun n => ([n, policy.system], "out")
-  let m : Manifest := ⟨selection, candidates, id.val, (policy.receiver, 1)⟩
+  let m : Manifest := ⟨selection, candidates, policy.worker.1, (policy.receiver, 1)⟩
   let mut entries := []
   let mut seals := []
   for (a, source, _) in candidates, offer in offers do
@@ -334,23 +418,32 @@ private def collect (id : JournalAuthority.Id) (sqlite db : System.FilePath)
     seals := retained :: seals
     for (name, output) in selection do
       let ordinal := offer.order.idxOf name
-      let some (drv, path) := (jobs.lookup name).bind (declared · output)
+      let some report := jobs.lookup name | throw (IO.userError "missing release job")
+      let some (drv, path) := declared report output
         | throw (IO.userError "missing release declaration")
       require (retained.reports[ordinal]? == some (some (name, drv, output, path)))
         "release declaration moved in protected history"
       let bytes := (toJson (source, drv, output, path)).compress.toUTF8
       let intent : RealizationHandoff.SelectedIntent := ⟨⟨run.attempt, name, output⟩, ordinal, bytes⟩
-      entries := (⟨intent, ⟨ordinal, drv, output, path⟩, source, a⟩ : Entry) :: entries
+      entries := (⟨report, intent, ⟨ordinal, drv, output, path⟩, source, a⟩ : Entry) :: entries
   return (m, entries.reverse, seals)
 
-private def validate (m : Manifest) (entries : List Entry) (seals : List Release.Seal)
+private def validate (queue : Queue) (journal : String) (m : Manifest) (entries : List Entry) (seals : List Release.Seal)
     (keys : List Hydra.Completion.Key) (ev : Evidence) : IO Unit := do
   let assigned := entries.zip keys
   let descriptors := assigned.map fun (e, k) => e.descriptor k
   require (ev.builds == descriptors) "build is not the original assigned result"
+  let completed ← assigned.mapM fun (entry, key) => queue.completed entry key
+  require ((← queue.store.held).size == 4) "unexpected release worker charges"
   let destination := (ev.receiver, ev.epoch)
   require (descriptors.all fun d => matchesCopy m.destination destination d.built.artifact
     (ev.origin.map ObjectRow.entry) (ev.received.map ObjectRow.entry)) "joint closure mismatch"
+  for winner in completed do
+    let result := winner.receipt.result
+    let [root] := ev.received.filter (·.path == result.path)
+      | throw (IO.userError "missing or duplicate release root")
+    require (root.narHash == result.narHash && root.narSize == result.narSize)
+      "worker and receiver artifacts disagree"
   let scan := fun a =>
     let selected := entries.filter (·.attempt == a)
     let src := ((m.candidates.lookup a).map Prod.fst).getD ("", "", "")
@@ -364,14 +457,14 @@ private def validate (m : Manifest) (entries : List Entry) (seals : List Release
     (⟨a, h.source, rows, rows.map Prod.fst, true⟩ : Scan)
   let rows : List (Origin × Binding) := assigned.map fun (e, k) =>
     (⟨e.attempt, e.intent.origin.name, e.job.output⟩, e.job.ordinal, (e.source, e.job), k)
-  let receipts : List (Path × Receipt) := (assigned.zip ev.builds).map fun ((e, k), b) =>
-    (b.name, ⟨k, e.job, b.built.artifact⟩)
+  let receipts : List (Path × Receipt) := (entries.zip completed).map fun (e, winner) =>
+    (e.intent.origin.name, ⟨winner.handle.key, e.job, winner.receipt.result.path⟩)
   let left : Batch := ⟨m.registry, (receipts.take 2).map Prod.snd⟩
   let right : Batch := ⟨m.registry, (receipts.drop 2).map Prod.snd⟩
   let objects := fun (table : List ObjectRow) => table.map fun r => (r.path, r.references)
   let observed : Observations := ⟨scan, history, ⟨m.registry, 5, rows⟩, left, right,
     ⟨m.destination, objects ev.origin⟩⟩
-  let cut := (m.registry, 1)
+  let cut := (journal, 1)
   let revision := ("nixpkgs-release", 1)
   let packet : Release.Assembly := ⟨m, cut, ⟨revision, left⟩, ⟨revision, right⟩,
     ⟨destination, objects ev.received⟩⟩
@@ -392,13 +485,19 @@ private def validate (m : Manifest) (entries : List Entry) (seals : List Release
     "crossed rank, receipt or receiver epoch"
   IO.println (toJson (descriptors.drop 2)).compress
 
+private inductive Action where
+  | enroll
+  | dispatch (request : String)
+  | release (evidence : String)
+
 private def process (id : JournalAuthority.Id) (sqlite db : System.FilePath)
-    (policy offers : String) (evidence : Option String) : IO Unit := do
+    (policy offers : String) (action : Action) : IO Unit := do
   let config : Policy ← IO.ofExcept (Json.parse policy >>= fromJson?)
   let previews : List Offer ← IO.ofExcept (Json.parse offers >>= fromJson?)
   let (m, entries, seals) ← collect id sqlite db config previews
-  let intents := db.addExtension "intents"
-  if evidence.isNone then
+  let intents := db.addExtension "runs"
+  let queue ← recoverQueue sqlite intents config
+  if let .enroll := action then
     let registry ← SQLiteRealizationRegistration.openRegistration sqlite intents 1 4
     require (← registry.observe).isEmpty "expected fresh registration"
     for e in entries do
@@ -409,15 +508,22 @@ private def process (id : JournalAuthority.Id) (sqlite db : System.FilePath)
   require (decide (retained.map Prod.fst = entries.map Entry.intent)) "changed release registration"
   let keys := retained.map Prod.snd
   require (keys == [⟨1, 0⟩, ⟨2, 0⟩, ⟨3, 0⟩, ⟨4, 0⟩]) "unexpected release keys"
-  match evidence with
-  | none => IO.println (toJson (entries.zipWith Entry.descriptor keys)).compress
-  | some raw => validate m entries seals keys (← IO.ofExcept (Json.parse raw >>= fromJson?))
+  match action with
+  | .enroll => IO.println (toJson (entries.zipWith Entry.descriptor keys)).compress
+  | .dispatch request =>
+    let some (entry, key) := (entries.zip keys).find? (fun pair => toString pair.2.request == request)
+      | throw (IO.userError "unregistered release request")
+    queue.dispatch entry key
+  | .release raw => validate queue id.val m entries seals keys (← IO.ofExcept (Json.parse raw >>= fromJson?))
 
 end Family
 
 private def command (id : JournalAuthority.Id) : List String → IO Unit
-  | ["enroll", sqlite, db, policy, offers] => Family.process id sqlite db policy offers none
-  | ["release", sqlite, db, policy, offers, evidence] => Family.process id sqlite db policy offers (some evidence)
+  | ["provision", sqlite, db, route] => Family.provision sqlite db route
+  | ["enroll", sqlite, db, policy, offers] => Family.process id sqlite db policy offers .enroll
+  | ["dispatch", sqlite, db, policy, offers, request] =>
+    Family.process id sqlite db policy offers (.dispatch request)
+  | ["release", sqlite, db, policy, offers, evidence] => Family.process id sqlite db policy offers (.release evidence)
   | "capture" :: sqlite :: database :: executable :: invocation :: source :: "--" :: args =>
     capture id sqlite database executable invocation source args
   | ["ready", address] => withReader id address fun reader => do
@@ -442,7 +548,7 @@ private def command (id : JournalAuthority.Id) : List String → IO Unit
       let .error .wrongSource ← Remote.poll reader (.initial attempt source.toUTF8) 1
         | throw (IO.userError "a mismatched revision binding was accepted")
       pure ()
-  | _ => throw (IO.userError "expected capture, ready, verify, verify-copy, verify-standing, reject-source, enroll or release")
+  | _ => throw (IO.userError "expected capture, ready, verify, verify-copy, verify-standing, reject-source, provision, enroll, dispatch or release")
 
 def main (args : List String) : IO Unit := do
   let authority :: rest := args | throw (IO.userError "expected protected journal authority")

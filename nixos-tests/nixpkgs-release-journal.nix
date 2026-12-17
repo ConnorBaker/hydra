@@ -14,6 +14,7 @@ let
   sqlite = "${pkgs.sqlite}/bin/sqlite3";
   port = 50055;
   cachePort = 50056;
+  workerPort = 50057;
   cache = "/var/lib/hydra-release-cache";
   stateDirectory = "hydra-nixpkgs-release-journal";
   database = "/var/lib/${stateDirectory}/reports.sqlite";
@@ -95,6 +96,10 @@ in
       port
       cachePort
     ];
+    systemd.services.hydra-release-worker.serviceConfig = {
+      Type = "exec";
+      ExecStart = "${pkgs.lib.getExe leanPrograms.hydra-worker} ${runtime}/worker.json 127.0.0.1:${toString workerPort}";
+    };
     systemd.services.hydra-release-cache.serviceConfig = {
       Type = "exec";
       ExecStart = "${pkgs.python3}/bin/python3 -m http.server --directory ${cache} ${toString cachePort}";
@@ -200,7 +205,24 @@ in
 
     # Freeze the two revision preferences and the joint receiver before capture.
     family_store = "local?root=/var/lib/receiver-family"
+    route = {
+        "tools": {"iets": iets, "nix": "${pkgs.nix}/bin/nix", "nixStore": "${pkgs.nix}/bin/nix-store",
+                  "store": "daemon", "storeDir": "/nix/store"},
+        "system": "${system}", "port": ${toString workerPort},
+    }
+    worker = json.loads(evaluator.succeed(shlex.join([
+        *verifier, "provision", "${sqlite}", "${database}", json.dumps(route),
+    ]), timeout=rpc_timeout))
+    ledger = "${database}.runs"
+    write_config("worker.json", {
+        "nix": route["tools"]["nix"], "nixStore": route["tools"]["nixStore"],
+        "ledger": {"database": ledger, "executable": "${sqlite}", "pool": "release", "slots": 4,
+                   "durableLaunches": True, "evidencedResults": True},
+        "launchScopes": [{"key": "release", "originStore": "daemon", "targetStore": "daemon",
+                          "storeDir": "/nix/store", "systems": [route["system"]]}],
+    })
     policy = {
+        "route": route, "worker": worker,
         "producer": endpoint, "system": "${system}", "receiver": family_store,
         "pins": [
             {"invocation": run["invocation"], "binding": binding_for(run),
@@ -415,8 +437,8 @@ in
         else:
             controller.succeed(command, timeout=rpc_timeout)
 
-    def family_command(action):
-        return [*verifier, action, "${sqlite}", "${database}", json.dumps(policy),
+    def family_command(action, database="${database}"):
+        return [*verifier, action, "${sqlite}", database, json.dumps(policy),
                 json.dumps([offers[earlier_invocation], offers[later_invocation]])]
 
     with subtest("Register four selected intents against the reopened triggers and protected journal"):
@@ -426,6 +448,8 @@ in
             for i, name in enumerate(["hello", "coreutils", "hello", "coreutils"])
         ]
 
+    evaluator.succeed("systemctl start hydra-release-worker", timeout=rpc_timeout)
+    evaluator.wait_for_open_port(${toString workerPort}, timeout=rpc_timeout)
     successes = {}
 
     def realize(run, rebuild, package="hello"):
@@ -460,17 +484,19 @@ in
         assert json.loads(evaluator.succeed(shlex.join(stock), timeout=timeout)) == [drv, output]
         if package == "hello":
             assert invalid_derivations([output]) == (set() if rebuild else {output})
-        command = [nix, "--store", "daemon", "--offline", "build", "--no-link", "--json", "--no-substitute"]
+        dispatched = json.loads(evaluator.succeed(shlex.join([
+            *family_command("dispatch"), str(assigned["request"]),
+        ]), timeout=timeout))
+        assert dispatched == assigned
+        successes[assigned["request"]] = dispatched
         if rebuild:
-            command.append("--rebuild")
-        (built,) = json.loads(evaluator.succeed(shlex.join([*command, "--", drv + "^out"]), timeout=timeout))
-        assert built["drvPath"] == drv and built["outputs"]["out"] == output, built
-        if package == "hello":
-            assert built["outputs"] == {"out": output}, built
-        proof = {"binding": binding_for(run), "retry": 0, "ordinal": ordinal,
-                 "drvPath": built["drvPath"], "artifact": built["outputs"]["out"]}
-        successes[assigned["request"]] = dict(assigned, built=proof)
-        return output, closure(evaluator, "daemon", output), proof
+            # The later worker may reuse the result. Independently force
+            # Nix to rebuild it and compare with the existing output.
+            command = [nix, "--store", "daemon", "--offline", "build", "--no-link", "--json",
+                       "--no-substitute", "--rebuild", "--", drv + "^out"]
+            (built,) = json.loads(evaluator.succeed(shlex.join(command), timeout=timeout))
+            assert built["drvPath"] == drv and built["outputs"] == {"out": output}, built
+        return output, closure(evaluator, "daemon", output), dispatched["built"]
 
     def transfer(run, output, expected, proof):
         invocation = run["invocation"]
@@ -534,6 +560,18 @@ in
     with subtest("Rank the two families at a single signed receiver after cache shutdown"):
         tools = realize(earlier, False, "coreutils")
         assert realize(later, False, "coreutils")[:2] == tools[:2]
+        evaluator.succeed("systemctl stop hydra-release-worker", timeout=rpc_timeout)
+        charged = evaluator.succeed(shlex.join([
+            "${sqlite}", "-readonly", ledger,
+            "SELECT request_id, generation, assignment, slot_held, state "
+            "FROM hydra_reserved_evidenced_grants JOIN hydra_evidenced_worker_launches "
+            "USING (request_id, generation, assignment) ORDER BY request_id",
+        ]), timeout=rpc_timeout).splitlines()
+        assert len(charged) == 4
+        for request, row in enumerate(charged, 1):
+            fields = row.split("|")
+            assert fields[:4] == [str(request), "0", "0", "1"], charged
+            assert fields[4] in ("claimed", "retired-claimed"), charged
         roots = [original[0], tools[0]]
         assert roots[0] != roots[1]
         expected = closure(evaluator, "daemon", roots[0], extra=roots[1:])
@@ -562,18 +600,38 @@ in
         evidence = {"builds": builds, "receiver": family_store, "epoch": 1,
                     "origin": objects(expected), "received": objects(actual)}
 
-        def release(data):
-            return shlex.join([*family_command("release"), json.dumps(data, separators=(",", ":"))])
+        def release(data, database="${database}"):
+            return shlex.join([*family_command("release", database), json.dumps(data, separators=(",", ":"))])
 
         winning = json.loads(evaluator.succeed(release(evidence), timeout=timeout))
         assert winning == builds[2:], winning
         print("Winning release", [(a["name"], a["request"], a["built"]["ordinal"]) for a in winning])
+
+        def altered_root(table):
+            return [dict(row, narSize=row["narSize"] + 1) if row["path"] == roots[0] else row
+                    for row in table]
+
         for changed, reason in [
+            (dict(evidence, origin=altered_root(evidence["origin"]), received=altered_root(evidence["received"])),
+             "worker and receiver artifacts disagree"),
             (dict(evidence, builds=builds[:3] + [builds[1]]), "build is not the original assigned result"),
             (dict(evidence, received=second_copy["received"]), "joint closure mismatch"),
         ]:
             status, message = evaluator.execute(release(changed) + " 2>&1", timeout=timeout)
             assert status != 0 and reason in message, message
+
+        # Swap only the worker reference in an isolated, non-serving
+        # snapshot. Both jobs cite the same derivation and output.
+        crossed = "${runtime}/crossed.sqlite"
+        evaluator.succeed(shlex.join(["${sqlite}", ledger, ".backup " + crossed + ".runs"]))
+        evaluator.succeed(shlex.join([
+            "${sqlite}", crossed + ".runs",
+            "UPDATE hydra_reserved_evidenced_requests SET success_reference = "
+            "(SELECT success_reference FROM hydra_reserved_evidenced_requests WHERE request_id='1') "
+            "WHERE request_id='3'",
+        ]))
+        status, message = evaluator.execute(release(evidence, crossed) + " 2>&1", timeout=timeout)
+        assert status != 0 and "missing exact release worker receipt" in message, message
         assert identity() == before_read
   '';
 }
