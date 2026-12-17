@@ -36,7 +36,7 @@
         [% IF gatewayLogsEnabled %]The derivation log above may describe another attempt.[% END %]
       </p>
       <table class="info-table">
-        <thead><tr><th>Authority</th><th>Attempt</th><th>Stream</th>[% IF gatewayAttemptLogsEnabled %]<th>Log</th>[% END %]</tr></thead>
+        <thead><tr><th>Authority</th><th>Attempt</th><th>Stream</th>[% IF gatewayAttemptLogsEnabled %]<th>Archive</th>[% END %]</tr></thead>
         <tbody>
           [% FOREACH binding IN gatewayAttemptBindings %]
             <tr>
@@ -47,6 +47,7 @@
                 [% selector = gatewayAttemptSelector(binding) %]
                 <td>[% IF selector %]
                   <a [% HTML.attributes(href => gatewayBuildLink _ '/step/' _ gatewayStepNumber _ '/attempt-log/' _ selector) %]>View attempt log</a>
+                  &middot; <a [% HTML.attributes(href => gatewayBuildLink _ '/step/' _ gatewayStepNumber _ '/attempt-result/' _ selector) %]>View command result</a>
                 [% ELSE %]Binding too large[% END %]</td>
               [% END %]
             </tr>

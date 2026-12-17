@@ -160,7 +160,7 @@ sub begin :Private {
         return if _gatewayBookmark($c);
         my $path = $c->req->path;
         my $jobset = $path =~ m{\Ajobset/[^/]+/[^/]+\z};
-        my $attempt = $path =~ m{\Ajobset/[^/]+/[^/]+/build/[0-9]+/[0-9]+/[A-Za-z0-9_-]+/step/[1-9][0-9]*/attempt-log/[0-9a-f]{64}\z};
+        my $attempt = $path =~ m{\Ajobset/[^/]+/[^/]+/build/[0-9]+/[0-9]+/[A-Za-z0-9_-]+/step/[1-9][0-9]*/attempt-(?:log|result)/[0-9a-f]{64}\z};
         notFound($c, 'This page is unavailable in jobset gateway mode.')
             unless $path eq '' || $jobset || $attempt
             || $path =~ m{\A(?:search|status|steps|machines|queue-runner-status|project/[^/]+|static/.+)\z}

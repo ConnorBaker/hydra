@@ -45,7 +45,7 @@ sub gatewayJobName {
 sub jobsetChain :Chained('/') :PathPart('jobset') :CaptureArgs(2) {
     my ($self, $c, $projectName, $jobsetName) = @_;
 
-    my $detail = $c->action->name =~ /\Agateway_(?:runs?|build|inputs|step|log|step_log|attempt_log)\z/;
+    my $detail = $c->action->name =~ /\Agateway_(?:runs?|build|inputs|step|log|step_log|attempt_log|attempt_result)\z/;
     if ($c->stash->{jobsetGatewayOnly}) {
         notFound($c, "This jobset page is unavailable.") unless $detail || $c->action->name eq 'jobset';
         my $method = $c->request->method;
@@ -468,19 +468,37 @@ sub _attemptLogsEnabled {
 }
 
 
-sub gateway_attempt_log :Chained('gateway_step_number') :PathPart('attempt-log') :Args(1) {
-    my ($self, $c, $selector) = @_;
-    my $missing = 'This archived attempt log is unavailable.';
+sub _gatewayAttempt {
+    my ($self, $c, $selector, $read) = @_;
+    my $missing = 'This archived attempt observation is unavailable.';
     notFound($c, $missing) unless _attemptLogsEnabled() && $selector =~ /\A[0-9a-f]{64}\z/;
-    badRequest($c, 'A log link takes no query parameters.') if keys %{$c->req->query_parameters};
+    badRequest($c, 'An attempt link takes no query parameters.') if keys %{$c->req->query_parameters};
     my $step = $self->_gatewayStep($c);
     notFound($c, $missing) unless $step->{kind} eq 'build' && $step->{subject} =~ /\S/;
     my $stash = $c->stash;
     my $reply = $self->gatewayRequest($c, sub {
-        $_[0]->read_attempt_log($selector, @{$stash->{gatewayJobsetName}}, @{$stash->{gatewayBuildKey}},
+        $_[0]->$read($selector, @{$stash->{gatewayJobsetName}}, @{$stash->{gatewayBuildKey}},
             {ordinal => $stash->{gatewayStepNumber} - 1, subject => $step->{subject}})
     });
     notFound($c, $missing) unless defined $reply;
+    return $reply;
+}
+
+
+sub gateway_attempt_result :Chained('gateway_step_number') :PathPart('attempt-result') :Args(1) {
+    my ($self, $c, $selector) = @_;
+    my $reply = $self->_gatewayAttempt($c, $selector, \&Hydra::Helper::JobsetGateway::read_attempt_result);
+    error($c, 'This archive does not support command results.', 501) if $reply->{unsupported};
+    $c->stash->{gatewayAttemptResult} = $reply;
+    $c->stash->{template} = 'jobset-gateway-attempt-result.tt';
+    $self->status_ok($c, entity => $reply);
+}
+
+
+sub gateway_attempt_log :Chained('gateway_step_number') :PathPart('attempt-log') :Args(1) {
+    my ($self, $c, $selector) = @_;
+    my $reply = $self->_gatewayAttempt($c, $selector, \&Hydra::Helper::JobsetGateway::read_attempt_log);
+    my $stash = $c->stash;
     $stash->{gatewayAttempt} = $reply->{logScope}{attempt};
     $stash->{gatewayLog} = $reply->{log};
     $stash->{template} = 'jobset-gateway-log.tt';

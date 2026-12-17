@@ -40,7 +40,7 @@ no warnings 'redefine';
 local *Hydra::Helper::JobsetGateway::_request = sub {
     my ($self, $method, $path) = @_;
     push @reads, "$method $path";
-    if ($path eq '/api/v2/jobsets/attempt-logs') {
+    if ($path eq '/api/v2/jobsets/attempt-logs' || $path eq '/api/v2/jobsets/attempt-result') {
         $posted = $_[3];
         return $lookup;
     }
@@ -95,6 +95,10 @@ like($attempts, qr{Archived attempt streams.*&lt;host&gt;.*one&amp;two.*&lt;out&
     'two streams and a second attempt in archive order with escaped identities');
 unlike($attempts, qr{View log|<host>|<out>}, 'independent from derivation log access');
 my $selector = sha256_hex($json->encode($first));
+my $resultPath = "/step/2/attempt-result/$selector";
+unlike($attempts, qr{attempt-result/}, 'command results require explicit opt-in');
+is(page($resultPath)->code, 404, 'result also defaults off');
+is_deeply(\@reads, [], 'no disabled result reads');
 my $pathFirst = "/step/2/attempt-log/$selector";
 unlike($attempts, qr/attempt-log\//, 'discovery alone does not publish stream contents');
 is(page($pathFirst)->code, 404, 'attempt log publication defaults off');
@@ -112,6 +116,44 @@ is_deeply(\@reads, [], 'no reader call when disabled');
     is($post->code, 405, 'GET only');
     is($post->header('Allow'), 'GET', 'do not advertise HEAD');
     is_deeply(\@reads, [], 'invalid requests stay local');
+
+    like($links, qr{\Q$url$resultPath\E"}, 'result link uses the same exact binding');
+    is(page("$resultPath?step=1")->code, 400, 'no result query');
+    is(request(HEAD "$url$resultPath")->code, 405, 'no result HEAD');
+    is(request(POST "$url$resultPath", Referer => 'http://localhost/')->code, 405, 'no result POST');
+    is_deeply(\@reads, [], 'rejected result requests stay local');
+    my $result = {binding => $first, exitCode => 0, status => 'unconfirmed'};
+    $lookup = HTTP::Response->new(200, '', [], encode_json($result));
+    $archive = bindings($second, $last, $first);
+    my $command = page($resultPath);
+    is($command->code, 200, 'assessment independent of command success');
+    is($command->header('Cache-Control'), 'no-store', 'no caching the attempt result');
+    like($command->decoded_content, qr{child&lt;0&gt;.*&lt;host&gt;.*one&amp;two.*&lt;out&gt;.*Command exit code</th><td>0</td>.*assessment</th><td>unconfirmed</td>}s,
+        'escaped identity, zero exit and unconfirmed assessment');
+    is_deeply($posted, $first, 'result submits exactly the rediscovered binding');
+    my @resultReads = (@visible, 'POST /api/v2/jobsets/attempt-result');
+    is_deeply(\@reads, \@resultReads, 'no stream bytes required');
+    my $upper = {binding => $last, exitCode => 4294967295, status => 'failed'};
+    $lookup = HTTP::Response->new(200, '', [], encode_json($upper));
+    my $lastResult = '/step/2/attempt-result/' . sha256_hex($json->encode($last));
+    is_deeply(decode_json(request(GET "$url$lastResult", Accept => 'application/json')->content), $upper,
+        'attempt zero and maximum exit preserved');
+    for my $bad ($upper, {%$result, binding => $other}, {%$result, binding => {%$first, key => $third}},
+            {%$result, binding => {%$first, derivationPath => '/other'}}, {%$result, text => 'leak'},
+            (map {+{%$result, exitCode => $_}} undef, '0', -1, 4294967296, JSON::MaybeXS::false),
+            (map {+{%$result, status => $_}} undef, 'running', 'pending', 'unknown')) {
+        $lookup = HTTP::Response->new(200, '', [], encode_json($bad));
+        is(page($resultPath)->code, 502, 'reject crossed or invalid result');
+    }
+    for my $case ([404, 'unknown_attempt_result', 404], [501, 'unsupported_attempt_result', 501],
+                  [404, 'unknown_attempt_log', 502], [500, 'unavailable', 502]) {
+        $lookup = HTTP::Response->new($case->[0], '', [], encode_json({code => $case->[1]}));
+        is(page($resultPath)->code, $case->[2], 'distinguish missing, unsupported and failed results');
+        is_deeply(\@reads, \@resultReads, 'no fallback or result retry');
+    }
+    $archive = bindings($second, $last);
+    is(page($resultPath)->code, 404, 'expired selector');
+    is_deeply(\@reads, \@visible, 'no result lookup without exact fresh binding');
 
     my $bytes = {%$log, key => $second, derivationPath => $child, source => 'archive<0>',
                  text => "<script>&", truncated => JSON::MaybeXS::true};

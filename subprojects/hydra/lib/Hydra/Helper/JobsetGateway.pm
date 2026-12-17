@@ -81,7 +81,7 @@ sub _json_object {
     my $result = eval { JSON::PP->new->utf8->allow_bignum->decode($response->content) };
     die "Jobset gateway returned an invalid JSON object\n" unless ref $result eq 'HASH';
     # Each reply selects one operation result or a tagged error.
-    my @tags = grep { exists $result->{$_} } qw(jobset jobsets runs run job log inputs attemptBindings steps operations accepted code);
+    my @tags = grep { exists $result->{$_} } qw(jobset jobsets runs run job log inputs attemptBindings binding steps operations accepted code);
     die "Jobset gateway returned an ambiguous reply\n"
         unless @tags == 1 && ($tags[0] eq 'code' || !exists $result->{error});
     return $result;
@@ -588,7 +588,7 @@ sub _checked_log {
     return $log;
 }
 
-sub read_attempt_log {
+sub _attempt_binding {
     my ($self, $selector, @request) = @_;
     # Always rediscover at the visible step. A URL is never a provider request.
     my $rows = $self->attempt_log_bindings(@request) // return undef;
@@ -597,7 +597,29 @@ sub read_attempt_log {
         defined $digest && $digest eq $selector;
     } @$rows;
     return undef unless @matches == 1;
-    my ($binding) = @matches;
+    return $matches[0];
+}
+
+sub read_attempt_result {
+    my ($self, @request) = @_;
+    my $binding = $self->_attempt_binding(@request) // return undef;
+    my $response = $self->_request('POST', '/api/v2/jobsets/attempt-result', $binding);
+    return undef if $response->code == 404 && (_json_object($response)->{code} // '') eq 'unknown_attempt_result';
+    return {unsupported => 1} if $response->code == 501
+        && (_json_object($response)->{code} // '') eq 'unsupported_attempt_result';
+    my $reply = _json_reply($response);
+    my $json = JSON::MaybeXS->new(utf8 => 1, canonical => 1);
+    die "Jobset gateway returned an invalid attempt result\n"
+        unless _record($reply, qw(binding exitCode status))
+        && $json->encode($reply->{binding}) eq $json->encode($binding)
+        && _nat($reply->{exitCode}) && $reply->{exitCode} <= 4294967295
+        && _string($reply->{status}) && $reply->{status} =~ /\A(?:succeeded|failed|cancelled|unconfirmed)\z/;
+    return $reply;
+}
+
+sub read_attempt_log {
+    my ($self, @request) = @_;
+    my $binding = $self->_attempt_binding(@request) // return undef;
     my $response = $self->_request('POST', '/api/v2/jobsets/attempt-logs', $binding);
     return undef if $response->code == 404 && (_json_object($response)->{code} // '') eq 'unknown_attempt_log';
     return undef if $response->code == 501 && (_json_object($response)->{code} // '') eq 'unsupported_attempt_logs';

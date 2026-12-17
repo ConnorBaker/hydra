@@ -1,0 +1,23 @@
+[% USE HTML %]
+[% result = gatewayAttemptResult %]
+[% binding = result.binding %]
+[% key = binding.key %]
+[% WRAPPER layout.tt title="Archived command result" %]
+  <div class="gateway-results">
+    <p class="text-break">
+      <a [% HTML.attributes(href => gatewayBuildLink _ '/step/' _ gatewayStepNumber) %]>[% HTML.escape(key.project) %] / [% HTML.escape(key.name) %]
+        &middot; Run [% key.id %] &middot; [% HTML.escape(gatewayJobName(key.selection.name)) %]
+        / [% HTML.escape(key.selection.output) %] &middot; Step [% gatewayStepNumber %]</a>
+    </p>
+    <table class="info-table">
+      <tr><th>Derivation</th><td><code>[% HTML.escape(binding.derivationPath) %]</code></td></tr>
+      <tr><th>Authority</th><td><code>[% HTML.escape(binding.identity.authority) %]</code></td></tr>
+      <tr><th>Attempt</th><td><code>[% HTML.escape(binding.identity.attempt) %]</code></td></tr>
+      <tr><th>Stream</th><td><code>[% HTML.escape(binding.identity.stream) %]</code></td></tr>
+      <tr><th>Command exit code</th><td>[% result.exitCode %]</td></tr>
+      <tr><th>Archived realization assessment</th><td>[% HTML.escape(result.status) %]</td></tr>
+    </table>
+    <p>The archive records the command exit code and the caller’s assessment separately.
+      Neither establishes the current build outcome.</p>
+  </div>
+[% END %]
