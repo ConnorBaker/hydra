@@ -19,12 +19,22 @@ local notation "World" => ST.Internal.Void IO.RealWorld
 variable {limit : Nat} {call : Call} {input output : ByteArray} {q : Request}
   {s t : World} {report : Lean.Json}
 
+-- Both filters have succeeded. The payload decoder is independent of
+-- the caller's JSON representation of the echoed order.
+private theorem same_outcome {q' : Request} {left right : Reply}
+    (a : decodeReply limit q output = some left)
+    (b : decodeReply limit q' output = some right) :
+    left.outcome = right.outcome := by
+  obtain ⟨_, ha, rfl⟩ := Option.map_eq_some_iff.mp (Option.filter_eq_some_iff.mp a).1
+  obtain ⟨_, hb, rfl⟩ := Option.map_eq_some_iff.mp (Option.filter_eq_some_iff.mp b).1
+  exact Option.some.inj (ha.symm.trans hb)
+
 /-- A decoded confirmation at the paired handler identifies the exact
 callback and its encoded reply, retaining the codec’s JSON comparison. -/
-theorem handled
+theorem handled {requested : Request}
     (decoded : decodeRequest limit input = some q)
     (ok : handle limit call input s = .ok (output, .ok) t)
-    (accepted : decodeReply limit q output = some ⟨q, .confirmed report⟩) :
+    (accepted : decodeReply limit requested output = some ⟨requested, .confirmed report⟩) :
     ∃ echoed actual, call q s = .ok ⟨echoed, .confirmed actual⟩ t ∧
       output = encodeReply ⟨echoed, .confirmed actual⟩ ∧ (report == actual) = true := by
   unfold handle at ok
@@ -50,14 +60,21 @@ theorem handled
     case isFalse => cases rest
     rename_i same
     cases rest
-    rw [accepted] at same
-    rcases reply with ⟨echoed, _ | actual | _⟩
-    all_goals
-      change ((_ == _) && _ : Bool) = true at same
-      have eq := (Bool.and_eq_true_iff.mp same).2
-    · contradiction
-    · exact ⟨_, _, rfl, rfl, eq⟩
-    · contradiction
+    cases readback : decodeReply limit q (encodeReply reply) with
+    | none => rw [readback] at same; contradiction
+    | some decoded =>
+      rw [readback] at same
+      obtain ⟨echo, outcome⟩ := decoded
+      have eq := same_outcome readback accepted
+      change outcome = Outcome.confirmed report at eq
+      subst outcome
+      rcases reply with ⟨echoed, _ | actual | _⟩
+      all_goals
+        change ((_ == _) && _ : Bool) = true at same
+        have compared := (Bool.and_eq_true_iff.mp same).2
+      · contradiction
+      · exact ⟨_, _, rfl, rfl, compared⟩
+      · contradiction
 
 open Store.PublicationRefinement.Joint in
 /-- A pinned request decoded at the provisioned handler and a confirmation
@@ -126,6 +143,38 @@ theorem client_received {endpoint : Transport.Grpc.Endpoint} {reply : Reply}
     cases rest
     obtain ⟨echo, rfl, _⟩ := decodeReply_exact decoded
     exact ⟨echo, ⟨deadline, u, v, received⟩, decoded⟩
+
+/-- The request at the handler can have a different JSON object tree.
+It has the checked wire bytes, order comparison, challenge and action. -/
+def Decoded (limit : Nat) (sent actual : Request) : Prop :=
+  decodeRequest limit (encodeRequest sent) = some actual ∧
+  encodeRequest sent = encodeRequest actual ∧
+  (actual.order == sent.order) = true ∧ actual.nonce = sent.nonce ∧ actual.action = sent.action
+
+/-- Recover the checked request from the client's own preflight. No
+assumption that JSON encoding preserves tree shape is needed. -/
+theorem client_decoded {endpoint : Transport.Grpc.Endpoint} {reply : Reply}
+    (returned : client endpoint limit q s = .ok reply t) :
+    ∃ actual, Decoded limit q actual := by
+  unfold client at returned
+  obtain ⟨_, _, _, rest⟩ := EST.bind_ok.mp returned
+  obtain ⟨_, _, _, rest⟩ := EST.bind_ok.mp rest
+  dsimp only at rest
+  split at rest
+  case isFalse => cases rest
+  rename_i checked
+  cases decoded : decodeRequest limit (encodeRequest q) with
+  | none => rw [decoded] at checked; contradiction
+  | some actual =>
+    rw [decoded] at checked
+    have canonical := (Option.filter_eq_some_iff.mp decoded).2
+    refine ⟨actual, decoded, eq_of_beq canonical, ?_⟩
+    change (actual.order == q.order && (actual.nonce == q.nonce && actual.action == q.action)) = true at checked
+    obtain ⟨order, both⟩ := Bool.and_eq_true_iff.mp checked
+    obtain ⟨nonce, action⟩ := Bool.and_eq_true_iff.mp both
+    refine ⟨order, eq_of_beq nonce, ?_⟩
+    generalize actual.action = a, q.action = b at action ⊢
+    cases a <;> cases b <;> first | rfl | contradiction | exact congrArg Action.observe (eq_of_beq action)
 
 /-- Compare the direct and served cache receivers on the same order. The
 server must decode the exact typed request, and its successful handler

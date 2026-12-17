@@ -121,6 +121,7 @@ private theorem paired_publication {Fact : Type*} {cfg : Command.Sender}
     (allowed : Demand Fact (Realization.Interpretation String String Artifact))
     (facts : Set Fact) (classify : Artifact → Option String)
     (assembled : assemble job output citation winner target source receipt = .ok o)
+    (preflight : ∃ seen, Grpc.Decoded cfg.maxBytes ⟨o, nonce, action⟩ seen)
     (decoded : let req : Request := ⟨o, nonce, action⟩
       Grpc.decodeReply cfg.maxBytes req (Grpc.encodeReply ⟨req, .confirmed report⟩) =
       some ⟨req, .confirmed report⟩) :
@@ -128,10 +129,10 @@ private theorem paired_publication {Fact : Type*} {cfg : Command.Sender}
     ∀ {registry : Store.Retention.Registry} {transfer : Transfer}
         {peer : Call} {l m r z : World},
       Receiver.openCallWith o registry transfer l = .ok peer m →
-      Grpc.decodeRequest cfg.maxBytes (Grpc.encodeRequest req) = some req →
       Grpc.handle cfg.maxBytes peer (Grpc.encodeRequest req) r =
         .ok (Grpc.encodeReply ⟨req, .confirmed report⟩, .ok) z →
-      ∃ actual held claim, peer req r = .ok ⟨req, .confirmed actual⟩ z ∧
+      ∃ seen actual held claim, Grpc.Decoded cfg.maxBytes req seen ∧
+        peer seen r = .ok ⟨seen, .confirmed actual⟩ z ∧
         (report == actual) = true ∧ decode winner.retained source = .ok held ∧
         o.check = .ok claim ∧ claim.root = held.root ∧ claim.root.path = winner.path ∧
         registry.directory.toString = target.directory ∧
@@ -144,8 +145,9 @@ private theorem paired_publication {Fact : Type*} {cfg : Command.Sender}
                 citation.derivation [] {output} view facts ↔
               ∃ i ∈ allowed facts, i.output citation.derivation output =
                 some claim.root) := by
-  intro req registry transfer peer l m r z opened request paired
-  obtain ⟨echo, actual, call, _, equal⟩ := Grpc.handled request paired decoded
+  intro req registry transfer peer l m r z opened paired
+  obtain ⟨seen, request⟩ := preflight
+  obtain ⟨echo, actual, call, _, equal⟩ := Grpc.handled request.1 paired decoded
   obtain ⟨rfl, _, _, claim, valid, dest, dir, result, encoding, _, _, _, h, captured⟩ :=
     Receiver.openCallWith_confirmed opened call
   obtain ⟨_, _, _, _, _, _, _, routeEq, _, _, original, held, _, _, _, _, _, _, _, ok,
@@ -153,7 +155,7 @@ private theorem paired_publication {Fact : Type*} {cfg : Command.Sender}
   have eq := Except.ok.inj (valid.symm.trans ok)
   subst original
   rw [← result.roots] at captured
-  refine ⟨actual, held, claim, call, equal, read, valid, root.symm, path, by rw [dir, routeEq],
+  refine ⟨_, actual, held, claim, request, call, equal, read, valid, root.symm, path, by rw [dir, routeEq],
     dest, result, h, encoding, fun p => (rows p).symm.trans (result.metadata_eq p),
     retained_read captured, ?_⟩
   intro view meaning
@@ -188,10 +190,10 @@ theorem delivered_sender {Fact : Type*}
           ∀ {registry : Store.Retention.Registry} {transfer : Transfer}
               {peer : Call} {l m r z : World},
             Receiver.openCallWith o registry transfer l = .ok peer m →
-            Grpc.decodeRequest cfg.maxBytes (Grpc.encodeRequest req) = some req →
             Grpc.handle cfg.maxBytes peer (Grpc.encodeRequest req) r =
               .ok (Grpc.encodeReply ⟨req, .confirmed report⟩, .ok) z →
-            ∃ actual held claim, peer req r = .ok ⟨req, .confirmed actual⟩ z ∧
+            ∃ seen actual held claim, Grpc.Decoded cfg.maxBytes req seen ∧
+              peer seen r = .ok ⟨seen, .confirmed actual⟩ z ∧
               (report == actual) = true ∧ decode e.winner.retained e.issued.request.source = .ok held ∧
               o.check = .ok claim ∧ claim.root = held.root ∧ claim.root.path = e.winner.path ∧
               registry.directory.toString = e.issued.request.directory ∧
@@ -226,7 +228,7 @@ theorem delivered_sender {Fact : Type*}
     · rwa [← pinned reference known] at checked
   · exact history.imp (fun h => ⟨h.1, h.2.symm.trans recorded.symm⟩) id
   exact paired_publication (cfg := cfg) (nonce := nonce) (action := action)
-    allowed facts classify assembled decoded
+    allowed facts classify assembled (Grpc.client_decoded called) decoded
 
 /-- Relate a first direct export to a sender using that export. The caller
 identifies the original issuing occurrence, protects the export and ACK
@@ -259,10 +261,10 @@ theorem direct_sender {Fact : Type*}
               ∀ {registry : Store.Retention.Registry} {transfer : Transfer}
                   {peer : Call} {l m r z : World},
                 Receiver.openCallWith o registry transfer l = .ok peer m →
-                Grpc.decodeRequest cfg.maxBytes (Grpc.encodeRequest req) = some req →
                 Grpc.handle cfg.maxBytes peer (Grpc.encodeRequest req) r =
                   .ok (Grpc.encodeReply ⟨req, .confirmed report⟩, .ok) z →
-                ∃ actual held claim, peer req r = .ok ⟨req, .confirmed actual⟩ z ∧
+                ∃ seen actual held claim, Grpc.Decoded cfg.maxBytes req seen ∧
+                  peer seen r = .ok ⟨seen, .confirmed actual⟩ z ∧
                   (report == actual) = true ∧ decode winner.retained request.source = .ok held ∧
                   o.check = .ok claim ∧ claim.root = held.root ∧ claim.root.path = winner.path ∧
                   registry.directory.toString = request.directory ∧
@@ -297,6 +299,6 @@ theorem direct_sender {Fact : Type*}
   refine ⟨ref, stored, checked, ack.reference stored, ?_⟩
   rw [← drv]
   exact paired_publication (cfg := cfg) (nonce := nonce) (action := action)
-    allowed facts classify assembled decoded
+    allowed facts classify assembled (Grpc.client_decoded called) decoded
 
 end Hydra.Controller.NamedDelivery

@@ -47,6 +47,13 @@ private def wire (limit : Nat) (server : Call) : Call := fun q => do
   let some r := decodeReply limit q bytes | throw (IO.userError "reply not correlated")
   return r
 
+-- Tree shape witnesses a difference that JSON equality deliberately ignores.
+private def objectRoot : Json → String
+  | .obj m => match m.inner.inner with
+    | .inner _ key _ _ _ => key
+    | .leaf => ""
+  | _ => ""
+
 private def checks (q : Request) : IO Unit := do
   let limit := 65536
   let good := report (received 'b') "live"
@@ -67,6 +74,10 @@ private def checks (q : Request) : IO Unit := do
       !accepts (.confirmed (report (received 'b') "live" 4)) do
     throw (IO.userError "pinned observation accepted changed evidence or requested upload")
   let bytes := encodeRequest q
+  let some seen := decodeRequest limit bytes | throw (IO.userError "request refused")
+  unless seen == q && encodeRequest seen == bytes &&
+      objectRoot seen.order.receipt != objectRoot q.order.receipt do
+    throw (IO.userError "expected the same worker receipt with a different object tree")
   let hits ← IO.mkRef 0
   let dispatch := handler limit fun req => do
     hits.modify (· + 1)
