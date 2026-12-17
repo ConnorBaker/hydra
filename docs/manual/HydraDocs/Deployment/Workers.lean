@@ -150,6 +150,10 @@ Set `HYDRA_WORKER_INSTANCE` from Downward API `metadata.uid`. Give `CONFIG.direc
 
 Use the {bpref "postgres-warm-scaler-command"}[PostgreSQL scaler] with the same retained fleet and claimant. For an independently supervised plain fleet, use {bpref "managed-warm-automatic-advertisement"}[automatic advertisement] to check the admitted UID at the fixed Service address. For {bpref "managed-warm-directory-refresh"}[operator refresh], first confirm that the exact Pod is the sole ready endpoint and supply its UID and the observed directory revision. A ready socket supplies no launch authority. Preserve the {bpref "managed-warm-pod-worker"}[original occurrence and charge] until the protected worker confirms settlement or unused retirement.
 
+To bootstrap with Helm, render `managedWarmWorkers`, extract `workers.yaml` from each bootstrap ConfigMap and create its worker objects once. Record the created Deployment UIDs for the scaler, which owns replica changes after bootstrap. See the [chart instructions](https://github.com/ConnorBaker/hydra/blob/0c1172893/deploy/helm/hydra/README.md#bootstrap-managed-postgresql-worker-pods) and [example values](https://github.com/ConnorBaker/hydra/blob/0c1172893/deploy/helm/hydra/examples/managed-warm-workers.yaml).
+
+The Helm render and Lean decoder checks cover the generated manifests and worker settings. The {bpref "managed-warm-pod-worker"}[stock Pod check] exercises UID-bound launch and settlement with the installed worker.
+
 ## Serve one static named selection per grant
 
 Start a dedicated Linux worker with `nix run .#hydra-realization-worker -- --serve-joint CONFIG 127.0.0.1:50080`. Only the {bpref "joint-worker-command"}[joint worker protocol] and health service run on this listener. Keep it on an authenticated, trusted route. The packaged worker supplies SQLite, local Nix, systemd and its build helper.
