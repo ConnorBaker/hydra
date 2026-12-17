@@ -4,10 +4,11 @@ public import Mathlib.Logic.Relation
 
 /-!
 An elastic pool can acknowledge a desired capacity before any host joins.
-Providers attest the exact accepted intent and the origin of each host
-incarnation. A desired count or a discovery result alone supplies neither
-attestation. An observation checked here supplies membership under one
-intent. Readiness, launch permission and retirement require their own checks.
+Providers attest the exact accepted intent and independently authorize each
+host incarnation for membership. A desired count or discovery result alone
+supplies neither attestation. The revision comparison presumes one retained
+pool history. Controller ownership and fencing external provider writes
+require their own authority, even when the desired intent is unchanged.
 -/
 
 namespace Hydra.Controller.WarmPool.Capacity
@@ -31,11 +32,13 @@ public structure State (Pool : Type*) where
   intent : Intent Pool
   status : Status
 
-/-- An incarnation and the precise intent under which the adapter verified
-its membership. A provider must establish this provenance independently of
-the intent current when the observation is processed. -/
+/-- An attested authorization for one incarnation to belong to an intent's
+pool membership. The authorization need not identify which capacity change
+launched the host. A provider may reauthorize a known host for a later intent
+after checking its retained identity and disposition. A previously unknown
+host needs positive evidence of its association with the current intent. -/
 public structure Member (Pool Host : Type*) where
-  intent : Intent Pool
+  authorization : Intent Pool
   host : Host
 
 namespace State
@@ -49,8 +52,9 @@ variable [DecidableEq Pool]
 
 /-- Compare the retained intent before recording a fresh one. Even a repeated
 target needs a fresh revision when the operator supersedes an intent. Retrying
-delivery of an existing intent uses the original ticket instead. Supersession
-does not cancel a provider effect or reclaim an existing host. -/
+delivery of an existing intent uses the original ticket instead. Already
+admitted members, their holds and outstanding provider effects remain the
+responsibilities of their respective authorities. -/
 public def replace (s : State Pool) (before : Intent Pool) (desired : Nat) : Option (State Pool) :=
   if s.intent = before then
     some ⟨{before with revision := before.revision + 1, desired}, .outstanding⟩
@@ -62,11 +66,13 @@ public def acknowledge (s : State Pool) (receipt : Intent Pool) : Option (State 
   if s.intent = receipt then some {s with status := .acknowledged} else none
 
 /-- Match an independently verified membership observation to the current
-acknowledged positive intent. The result is indexed by that exact state. -/
+acknowledged positive intent. The result is indexed by that snapshot.
+Recheck the intent when committing registration. Readiness, launch permission
+and attempt retirement require separate checks. -/
 public def verify (s : State Pool) (seen : Member Pool Host) :
-    Option {member : Member Pool Host // member.intent = s.intent ∧
+    Option {member : Member Pool Host // member.authorization = s.intent ∧
       s.status = .acknowledged ∧ 0 < s.intent.desired} :=
-  if h : seen.intent = s.intent ∧ s.status = .acknowledged ∧ 0 < s.intent.desired then
+  if h : seen.authorization = s.intent ∧ s.status = .acknowledged ∧ 0 < s.intent.desired then
     some ⟨seen, h⟩
   else none
 
@@ -128,9 +134,9 @@ public theorem revision_le {before after : State Pool} (steps : Relation.ReflTra
   | refl => exact Nat.le_refl _
   | tail _ step ih => exact Nat.le_trans ih (step_revision_le step)
 
-/-- Superseding even an outstanding intent permanently excludes its delayed
-receipt and members over all later transitions. The desired count can be
-the same again, and no physical cancellation is assumed. -/
+/-- Superseding even an outstanding intent rejects a late receipt or
+membership observation tagged with the old intent over all later transitions.
+The desired count can be the same again. -/
 public theorem superseded {before next after : State Pool} {ticket : Intent Pool} {desired : Nat}
     (changed : before.replace ticket desired = some next)
     (steps : Relation.ReflTransGen Step next after) (host : Host) :
