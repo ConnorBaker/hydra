@@ -578,14 +578,15 @@ respectively. Keep cache credentials, database credentials and any registry
 pull Secrets separate. Without an advertised cache, provide the exact
 derivation closure in the worker store before allowing Start.
 
-Use an image with `/bin/hydra-managed-warm-worker-postgres-pod`, `/bin/sh`,
-`chmod` on `PATH`, and an initialized, writable local `/nix` store. Supply the
-packaged worker's companion programs, stock Linux Nix, and `nixbld` users with
-sandboxing enabled. The tested stock worker runs as root in a privileged
-Linux Pod with private process and mount namespaces. The fixture's preloaded
-derivations and sandbox FIFO helpers are specific to the test. Use a registry
-reference and set `imagePullPolicy` to `IfNotPresent` or `Always` to pull the
-image. For a preloaded image the default is `Never`.
+Build the stock worker image with `nix build .#hydra-managed-warm-worker-postgres-pod-image`.
+The result is an OCI archive tagged `stock` for the selected Linux system.
+It contains `/bin/hydra-managed-warm-worker-postgres-pod`, `/bin/sh`, `chmod`,
+and stock Nix with an initialized writable local store and `nixbld` users.
+The chart runs it as root in a privileged Linux Pod with private process and
+mount namespaces. Derivation inputs and site credentials come from the
+deployment. Use a registry reference and set `imagePullPolicy` to
+`IfNotPresent` or `Always` to pull the image. The default is `Never` for a
+preloaded image.
 
 Render the bootstrap records and create their contents once. Use a tools
 environment with Helm, `yq` and `kubectl`.
