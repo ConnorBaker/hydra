@@ -9,12 +9,17 @@ let
   pin = c: lib.concatStrings (lib.replicate 64 c);
   settings = {
     writer = "writer.example.org";
-    source = "/srv/hydra/jobs.nix";
+    source = "/nix/store/00000000000000000000000000000000-jobs.nix";
+    inputArtifact = {
+      narHash = "sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
+      narSize = 128;
+    };
     evaluator = {
       host = "10.0.1.2";
       port = 20060;
       authority = "hydra-journal-v1:${pin "a"}";
       iets = "/run/current-system/sw/bin/iets";
+      inputCache = "https://inputs.example.org/jobs";
     };
     builder = {
       host = "10.0.1.2";
@@ -63,12 +68,85 @@ let
     builtins.fromJSON (
       builtins.unsafeDiscardStringContext host.config.environment.etc."hydra-scheduled/${actor}.json".text
     );
-  remote = (json "gateway").remote;
+  gateway = json "gateway";
+  inherit (gateway) remote;
+  rendered = import ./. settings;
+  inherit (rendered) evaluatorInput;
+  alternate = import ./. (
+    settings
+    // {
+      evaluator = settings.evaluator // {
+        inputCache = "https://backup.example.org";
+      };
+    }
+  );
   g = remote.managedWarmQueue;
   r = (json "reconciler").managedWarmQueue;
   s = json "scheduler";
+  rejectsArtifact = changes: rejects { inputArtifact = settings.inputArtifact // changes; };
+  rejectsCache =
+    inputCache:
+    rejects {
+      evaluator = settings.evaluator // {
+        inherit inputCache;
+      };
+    };
   rejects = changes: !(builtins.tryEval (import ./. (settings // changes))).success;
 in
+assert rejects { source = "/srv/hydra/jobs.nix"; };
+assert rejects { source = "${settings.source}/default.nix"; };
+assert rejects { source = "/nix/store/00000000000000000000000000000000-..-jobs"; };
+assert rejects { source = builtins.toFile "jobs.nix" "{}"; };
+assert rejects { inputArtifact = null; };
+assert rejectsArtifact { narSize = 0; };
+assert rejectsArtifact { narHash = "sha256-${pin "0"}"; };
+assert rejectsArtifact { narHash = "sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAB="; };
+assert rejectsArtifact { cache = settings.evaluator.inputCache; };
+assert rejects { evaluator = builtins.removeAttrs settings.evaluator [ "inputCache" ]; };
+assert lib.all rejectsCache [
+  ""
+  "daemon"
+  "https://127.0.0.1/jobs"
+  "https://inputs.localhost/jobs"
+  "https://user@inputs.example.org/jobs"
+  "https://inputs.example.org?trusted=1"
+];
+assert
+  evaluatorInput.profiles == [
+    {
+      inherit (settings) source;
+      inherit (builtins.head gateway.jobsets) evaluationArgs;
+      key = g.rule.profile;
+      bindingDescriptor = {
+        managedExecution = "systemd-cgroup-v2";
+        inherit (settings) inputArtifact;
+      };
+    }
+  ];
+assert (builtins.head gateway.jobsets).source == settings.source;
+assert
+  remote.profiles == [
+    {
+      project = "demo";
+      jobset = "scheduled";
+      inherit (g.rule) profile;
+      inherit (settings) inputArtifact;
+      managedExecution = true;
+    }
+  ];
+assert evaluatorInput.iets == remote.evaluator.iets;
+assert
+  evaluatorInput.inputStaging == [
+    {
+      inherit (g.rule) profile;
+      cache = settings.evaluator.inputCache;
+      nix = "/run/current-system/sw/bin/nix";
+      nixStore = "/run/current-system/sw/bin/nix-store";
+    }
+  ];
+assert alternate.evaluatorInput.inputStaging != evaluatorInput.inputStaging;
+assert alternate.evaluatorInput.profiles == evaluatorInput.profiles;
+assert alternate.gateway == rendered.gateway;
 assert rejects { scope = "unscoped"; };
 assert rejects { writer = "db\nuser=foreign"; };
 assert rejects {

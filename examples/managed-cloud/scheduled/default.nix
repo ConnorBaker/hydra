@@ -4,6 +4,7 @@
   evaluator,
   builder,
   source,
+  inputArtifact,
   evaluation,
   destination,
   wireHistory,
@@ -28,6 +29,20 @@ let
     && hex 64 h.evaluationOrigin
     && hex 64 h.realizationOrigin
     && h.evaluationOrigin != h.realizationOrigin;
+  # The independently supplied name must not cause Nix to install the
+  # source in a role's closure. Match InputStaging.Artifact.validate.
+  plain = value: builtins.isString value && !builtins.hasContext value;
+  root = "/nix/store/[0123456789abcdfghijklmnpqrsvwxyz]{32}-";
+  # A cache endpoint is a DNS name with an optional path. Credentials
+  # and Nix store options stay out of the URL.
+  cacheURL = "https://(${label}[.])+[a-z][a-z0-9-]*[a-z0-9](/[a-zA-Z0-9._~/-]*)?";
+  # ManagedIets.Provider.argv appends --eval-store daemon.
+  evaluationArgs = [
+    "--impure"
+    "--workers"
+    "1"
+    "--force-recurse"
+  ];
   project = "demo";
   jobset = "scheduled";
   selection = {
@@ -117,9 +132,27 @@ in
 assert
   builtins.stringLength writer <= 253 && builtins.match "${label}([.]${label})+" writer != null;
 assert endpoint evaluator && endpoint builder;
+assert
+  plain source
+  && builtins.match "${root}[a-zA-Z0-9+._?=-]{1,211}" source != null
+  && builtins.match "${root}[.][.]?(-.*)?" source == null;
+assert
+  builtins.isAttrs inputArtifact
+  &&
+    builtins.attrNames inputArtifact == [
+      "narHash"
+      "narSize"
+    ]
+  && plain inputArtifact.narHash
+  && builtins.match "sha256-[A-Za-z0-9+/]{42}[AEIMQUYcgkosw048]=" inputArtifact.narHash != null
+  && builtins.isInt inputArtifact.narSize
+  && inputArtifact.narSize > 0;
+assert
+  plain (evaluator.inputCache or null)
+  && builtins.match cacheURL evaluator.inputCache != null
+  && builtins.match "https://.*[.]localhost(/.*)?" evaluator.inputCache == null;
 assert builtins.match "hydra-journal-v1:[0-9a-f]{64}" evaluator.authority != null;
 assert builtins.all (s: builtins.match "/.+" s != null) [
-  source
   evaluator.iets
   psql
 ];
@@ -154,19 +187,34 @@ assert
           "managed_rw"
         ];
       };
+  # Merge only on the evaluator. The cache route is outside the binding.
+  evaluatorInput = {
+    inherit (evaluator) iets;
+    profiles = [
+      {
+        inherit source evaluationArgs;
+        key = rule.profile;
+        bindingDescriptor = {
+          managedExecution = "systemd-cgroup-v2";
+          inherit inputArtifact;
+        };
+      }
+    ];
+    inputStaging = [
+      {
+        inherit (rule) profile;
+        cache = evaluator.inputCache;
+        nix = "/run/current-system/sw/bin/nix";
+        nixStore = "/run/current-system/sw/bin/nix-store";
+      }
+    ];
+  };
   gateway = {
     jobsets = [
       {
         inherit project source;
         name = jobset;
-        evaluationArgs = [
-          "--impure"
-          "--workers"
-          "1"
-          "--force-recurse"
-          "--eval-store"
-          "daemon"
-        ];
+        inherit evaluationArgs;
         selections = [ selection ];
       }
     ];
@@ -190,6 +238,7 @@ assert
           inherit project jobset;
           inherit (rule) profile;
           managedExecution = true;
+          inherit inputArtifact;
         }
       ];
     };

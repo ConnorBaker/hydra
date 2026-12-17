@@ -18,8 +18,10 @@ nix eval --offline --no-update-lock-file --impure --json --expr '
 [check.nix](check.nix) evaluates the three modules together and prints the
 packaged commands for the gateway, scheduler and discovery timer. Add
 `discover = false;` beside `inherit hydra;` to check two explicit timers.
-It checks the role configurations and rejects malformed targets, duplicate
-histories and empty or repeated trigger IDs. Its addresses and history pins are
+It compares the gateway and evaluator source bindings, changes the
+evaluator’s cache route and checks that the gateway stays unchanged.
+It rejects malformed targets, missing input metadata, duplicate histories
+and empty or repeated trigger IDs. Its addresses and history pins are
 illustrative. This checks configuration only. It starts no services and
 provides no evidence of cloud deployment, writer fencing or live failover.
 
@@ -46,6 +48,50 @@ managed gateway on loopback port 8089 and the site on 3000. The shared
 [ingress](../ingress.nix) forwards jobset requests on 8080. Restrict
 access to authorized clients and protect private RPC routes separately.
 
+## Retain the source independently
+
+Before registration, publish the complete source closure to a signed HTTPS
+Nix cache that survives loss of the evaluator. Keep the closure available
+for new attempts, including on a replacement with an empty store. Use a
+standalone expression or a store root with a suitable `default.nix`.
+On the trusted originating store, set `source` to the exact store root and
+read its metadata before publication.
+
+```sh
+nix path-info --recursive --json --json-format 2 -- "$source" |
+  jq -e --arg root "${source##*/}" '.info[$root] | select(.) | {narHash, narSize}'
+```
+
+Set `settings.source` to the literal store path and `settings.inputArtifact`
+to that result. Replace any earlier `/srv/hydra/jobs.nix` setting. Interpolating
+a derivation would add the source to the role closure. Set
+`settings.evaluator.inputCache` to the HTTPS cache URL with a DNS name
+and optional path. Install its trusted public key on the evaluator. Protect
+the cache’s reference metadata and supply any inputs outside the closure
+separately. The example uses impure evaluation.
+
+Render the evaluator fragment separately on the operator’s machine.
+
+```sh
+nix eval --offline --impure --json --expr '
+  (import ./examples/managed-cloud/scheduled (import ./settings.nix)).evaluatorInput'
+```
+
+Merge the printed `iets`, `profiles` and `inputStaging` fields into the
+managed evaluator configuration. Ensure `nix` and `nix-store` are installed
+under `/run/current-system/sw/bin`. The managed helper appends
+`--eval-store daemon`. The gateway binds the path, SHA-256 NAR
+hash and size. The evaluator can change cache routes without changing that
+binding. Fresh starts verify the supplier even on a local hit, then stage
+and check the closure in the evaluator daemon before launch. Keep that copy
+available through evaluation. Exact replay reads the original journal.
+A recorded staging refusal requires a new attempt after repair.
+
+Upgrade the gateway, evaluator and helpers together before admitting staged
+work. Drain existing unstaged work with its original profiles first. Preserve
+the protected journal and execution history across replacement. Changing
+the source or its identity requires a new binding.
+
 ## Install the authorities first
 
 * Provide a single PostgreSQL writer DNS name for databases `source`
@@ -59,10 +105,9 @@ access to authorized clients and protect private RPC routes separately.
   and a dedicated evaluator roster. Each pool has one CPU unit. Preserve
   the installed histories across controller replacement.
 * Bind `evaluator.authority` to the original protected journal and
-  `evaluator.iets` to its executable. Run the managed evaluator with profile
-  `source`, the exact source and evaluation arguments from the rendered
-  jobset and `bindingDescriptor = {"managedExecution":"systemd-cgroup-v2"}`.
-  Supply its managed Iets directory and supervisor. The evaluation worker
+  `evaluator.iets` to its executable. Run the managed evaluator with the
+  rendered [source configuration](#retain-the-source-independently),
+  its managed Iets directory and supervisor. The evaluation worker
   `eval` has claimant 4 and operation 3.
 * Select `greeting` output `out` for worker `builder`, claimant 19, operation
   81 and launch profile `ci`. Use a common local Nix store and keep the
