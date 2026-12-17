@@ -19,6 +19,7 @@ import HydraDelivery.NamedDelivery.Issuance
 import HydraDelivery.NamedDelivery.Issue
 import HydraDeliveryLaws.NamedDelivery.Issue.Delivery
 import HydraDeliveryLaws.NamedDelivery.Journal
+import HydraDeliveryLaws.NamedDelivery.Journal.Group
 import HydraDeliveryLaws.NamedDelivery.Publication
 import HydraDeliveryLaws.NamedDelivery.Publication.Subscriber
 import HydraDeliverySQLite.NamedDelivery.Registration
@@ -810,6 +811,18 @@ Pass the journal lookup to the {bpref "named-publication-read"}[publication read
 :::
 
 `NamedPublicationJournal.lean` interleaves PostgreSQL clients with a synthetic receiver. It loses an installation reply and a commit reply, accepts a later tag for the first reference and rejects a different reference. A canonical local ACK cannot resolve another selection. After deleting sender files, the reader recovers the first report, challenges its receiver and honors a fresh refusal.
+
+:::theorem "managed-group-journal-observation" (parent := "retained-publication-implementation") (uses := "managed-group-publication-scope, named-publication-postgres, named-publication-read, named-delivery-unary-observation") (lean := "Hydra.Controller.NamedDelivery.Postgres.Journal.pending, Hydra.Controller.NamedDelivery.Postgres.Journal.observed, Hydra.Controller.NamedDelivery.Postgres.Journal.observed_group, Hydra.Controller.NamedDelivery.Postgres.Journal.observed_client")
+After the {bpref "managed-group-publication-scope"}[grouped command recovers its scope], a positive journal read checks the complete ordered citation and registration with the publication codec. It binds the winning dispatch and the terminal artifact. The reader loads a confirmed issue and challenges its exact stored order at the first receiving reference. An issue still awaiting confirmation returns missing before any receiver request.
+
+Pair the issuing client’s Observe exchange with its authenticated receiver handler. The receiver then verified a retained observation at that reference with the same root and every closure entry from the issued worker report.
+:::
+
+:::proof "managed-group-journal-observation"
+Follow the protected trigger and child reads into the selected result. Invert the journal lookup and entry checks. Reassembly copies the receipt itself, so comparing the remaining string fields recovers the exact stored order without assuming equality of JSON object trees. The new challenge uses the reference from the first report. Match the handler’s encoded response to the client exchange to identify the receiving capture. Its observation tag can differ from the first report’s tag.
+
+This argument covers the reader and unary client used by `--observe-publication`. Preserve the fenced histories and authenticate the endpoints across restarts. A successful retry can skip delivery, and a lost reply can leave the journal pending after installation. Neither establishes current availability. The verified capture supplies no guarantee of later retention.
+:::
 
 :::theorem "managed-publication-journal" (parent := "retained-publication-implementation") (uses := "named-publication-postgres, managed-warm-assigned-issuer, managed-warm-successor-observation, named-cache-installation") (lean := "Hydra.Controller.NamedDelivery.Postgres.Journal.scheduled, Hydra.Controller.NamedDelivery.Postgres.Journal.scheduled_read, Hydra.Controller.NamedDelivery.Postgres.Journal.reserveFile")
 The managed recovery command derives its {bpref "named-publication-postgres"}[journal query] from the protected trigger registration, its associated child and the child's recorded terminal result. The {bpref "managed-warm-successor-observation"}[producer check] distinguishes the original evaluator from a delivered replacement. The logical occurrence and child's assignment zero remain fixed. The recovered query uses that same registration and receipt, including the full terminal artifact.
