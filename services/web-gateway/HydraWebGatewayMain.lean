@@ -196,7 +196,7 @@ private def observer (reader : ScheduledObservation.Reader) (lookup : Lookup)
     let action := observe reader lookup receiver run grant intent q result deadline
     return (← action.toBaseIO).toOption.join
 
-def openService (jobs : Array Jobset) (remote : RemoteConfig) (c : Config)
+def openService (jobs : Array Jobset) (remote : RemoteConfig) (c : Config) (readRouteHolds : Bool)
     (publication : Option HydraWebGateway.NamedPublication.Receiver) : IO Hydra.Jobset.Service := do
   let .postgres (some psql) (some writable) none := remote.registry
     | throw (IO.userError "managedWarmQueue needs an explicit PostgreSQL client and trigger service")
@@ -222,6 +222,7 @@ def openService (jobs : Array Jobset) (remote : RemoteConfig) (c : Config)
   let registry ← Scheduled.registry ⟨source, fun sql _ => e.ledger sql, e.config⟩
   openScheduledGateway jobs remote registry (queue reader registry.lookup c.evaluationPlacement)
     (publication.map (observer reader registry.lookup))
+    (if readRouteHolds then some (reader.route.claimant, reader.heldCounts) else none)
 
 end HydraWebGateway.ManagedWarm
 
@@ -241,7 +242,8 @@ private def usage := String.intercalate "\n" [
 
 private inductive Gateway where
   | managed (jobs : Array Jobsets.Jobset) (remote : Jobsets.RemoteConfig)
-      (config : HydraWebGateway.ManagedWarm.Config) (publication : Option HydraWebGateway.NamedPublication.Receiver)
+      (config : HydraWebGateway.ManagedWarm.Config) (readRouteHolds : Bool)
+      (publication : Option HydraWebGateway.NamedPublication.Receiver)
   | direct (config : Jobsets.Config) (remote : Option Jobsets.RemoteConfig)
   | scheduled (jobsets : Array Jobsets.Jobset) (remote : Jobsets.RemoteConfig) (fallbackIets : Option String)
       (publication : Option HydraWebGateway.NamedPublication.Receiver)
@@ -275,7 +277,10 @@ private def readConfig (config : Json) : IO Gateway := do
       unless !fields.contains "workers" && !(fields.get? "realizationPlanner").any (· != .null) &&
           route.namedQueue.isNone do
         throw (IO.userError "managedWarmQueue requires exclusive scheduler control")
-      return .managed (← IO.ofExcept (config.getObjValAs? _ "jobsets")) route (← IO.ofExcept (fromJson? value)) publication
+      let options ← IO.ofExcept value.getObj?
+      let holds ← IO.ofExcept (fromJson? (options.getD "readRouteHolds" (toJson false)))
+      return .managed (← IO.ofExcept (config.getObjValAs? _ "jobsets")) route
+        (← IO.ofExcept (fromJson? value)) holds publication
     if route.namedQueue.isSome then
       if fields.contains "workers" || (fields.get? "realizationPlanner").any (· != .null) then
         throw (IO.userError "namedQueue requires exclusive scheduler control")
@@ -297,8 +302,8 @@ private def reconcile (terminate interrupt : Signal.Waiter) (gateway : Gateway) 
 
 private def withService (gateway : Gateway) (serve : Jobsets.Service → IO Bool) : IO Bool := do
   match gateway with
-  | .managed jobs remote config publication =>
-    serve (← HydraWebGateway.ManagedWarm.openService jobs remote config publication)
+  | .managed jobs remote config holds publication =>
+    serve (← HydraWebGateway.ManagedWarm.openService jobs remote config holds publication)
   | .scheduled jobsets remote fallback none =>
     serve (← Jobsets.openScheduledService jobsets remote fallback)
   | .scheduled jobsets remote fallback (some publication) =>

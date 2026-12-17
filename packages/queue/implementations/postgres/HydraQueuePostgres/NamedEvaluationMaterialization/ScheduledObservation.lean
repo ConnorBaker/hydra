@@ -104,6 +104,33 @@ public def Reader.verifyPolicy (r : Reader) : IO Unit :=
 public def Reader.results (r : Reader) : ManagedObservation.Reader :=
   ⟨readOnly r.destination.source, readOnly r.destination.ledger, r.destination.config⟩
 
+/-- One read of the managed destination for the transfer's sole route.
+The registration cursor, pool, fleet and count share a statement snapshot.
+A closed gate can still hold a superseded or completed assignment. -/
+public def Reader.heldCounts (r : Reader) : IO (Array (UInt64 × Nat)) := do
+  let #[worker] := r.rule.placements | throw (IO.userError "expected one managed placement")
+  let route := r.route
+  unless worker.claimant == route.claimant && Agent.ReservationScope.valid route.history &&
+      Agent.ReservationScope.valid route.scope do
+    throw (IO.userError "invalid managed hold route")
+  let guard ← IO.ofExcept (PostgresCursor.guardScope r.link.target.cursor)
+  let table := ResourceReservedPostgres.table
+  let answer ← r.destination.ledger s!"
+    SELECT json_build_array(w.claimant::text, (
+      SELECT count(*) FROM {table}.slot_grants s
+      JOIN {table}.recoverable_grants g USING (request_id, generation, operation)
+      WHERE s.held AND g.assignment IS NOT NULL AND g.claimant = w.claimant
+        AND g.request_id BETWEEN {firstRealization} AND {lastRealization}))
+    FROM {table}.pool p
+    JOIN {table}.warm_fleet f USING (singleton, lineage, binding)
+    CROSS JOIN {table}.registration_cursor c CROSS JOIN {table}.warm_workers w
+    WHERE {guard} AND c.source_bound
+      AND f.wire_history = decode('{route.history}', 'hex') AND f.scope = decode('{route.scope}', 'hex')
+      AND f.claimants = ARRAY[{route.claimant}]::numeric[]
+      AND f.claimants = ARRAY(SELECT claimant FROM {table}.warm_workers ORDER BY claimant)"
+  let row ← IO.ofExcept (Lean.Json.parse answer >>= Lean.fromJson? (α := UInt64 × Nat))
+  return #[row]
+
 /-- Recover the original grant independently of the destination. No winner
 yet differs from an unavailable or inconsistent evaluator history. -/
 public def evaluation (r : Reader) (trigger : Scheduled.Trigger) : IO (Option Grant) := do

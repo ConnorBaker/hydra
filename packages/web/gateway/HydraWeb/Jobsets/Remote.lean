@@ -1497,10 +1497,12 @@ private def RemoteService.withGateway (service : RemoteService) (poll : IO α �
 
 /-- A caller-supplied scheduled gateway owns trigger registration and
 observations. No direct completion store, evaluator Start or reconciliation
-driver is opened. Supply one evaluator and its complete profile roster. -/
+driver is opened. Supply one evaluator and its complete profile roster.
+An optional hold reader must return exactly the disclosed claimant. -/
 def openScheduledGateway (jobsets : Array Jobset) (remote : RemoteConfig)
     (registry : JobsetRunRegistry.Registry ByteArray ByteArray ByteArray ByteArray)
-    (scheduled : NamedQueue.Gateway) (publication : Option NamedPublication.Observer := none) : IO Hydra.Jobset.Service := do
+    (scheduled : NamedQueue.Gateway) (publication : Option NamedPublication.Observer := none)
+    (holdReader : Option (UInt64 × IO (Array (UInt64 × Nat))) := none) : IO Hydra.Jobset.Service := do
   validateJobsets jobsets
   let some route := remote.evaluator | throw (IO.userError "missing scheduled evaluator")
   unless !route.authority.trimAscii.isEmpty && (Std.Net.IPv4Addr.ofString route.host).isSome &&
@@ -1538,6 +1540,10 @@ def openScheduledGateway (jobsets : Array Jobset) (remote : RemoteConfig)
       | none => pure builds
       | some o => NamedPublication.enrich o.deadlineMs pending builds
     return displayRun r evaluation shown accounting none
+  let readHolds : IO (Option (Array RouteHold)) := do
+    let some (claimant, read) := holdReader | return none
+    let counts ← read.toBaseIO
+    return counts.toOption.bind (NamedQueue.checkedHolds #[claimant])
   let gateway := durable.gateway list (durable.readDetail jobsets (readRun none)) (fun _ => pure false)
   return { gateway with
     steps := do return (← list).map Summary.registrationSteps
@@ -1547,7 +1553,10 @@ def openScheduledGateway (jobsets : Array Jobset) (remote : RemoteConfig)
     run := durable.readHistory jobsets (readRun publication)
     operations := do return {
       mode := .scheduled, topology := some ⟨.scheduled, .scheduled, .scheduled⟩
-      machines := remote.evaluationMachines jobsets, jobsets := ← list, resources := ← scheduled.resources } }
+      machines := remote.evaluationMachines jobsets, jobsets := ← list
+      realizationRoutes := holdReader.map fun reader => #[reader.1]
+      realizationHolds := ← readHolds
+      resources := ← scheduled.resources } }
 
 /-- A scheduled gateway observes work through its queue. Its only executable
 binding for evaluation is the path on the producer host. -/

@@ -1550,7 +1550,7 @@ private def ManagedTools.history (tools : ManagedTools) (registry ledger : Strin
 open NamedEvaluationMaterialization.Postgres in
 private def withManagedWork (tools : ManagedTools) (directory : System.FilePath)
     (fleet : WarmPool.Postgres.Config) (link : ManagedWarm.Link)
-    (observe : IO Unit) : IO Unit := do
+    (started observe : IO Unit) : IO Unit := do
   let tx := link.destination.writer
   let cfg := link.destination.config
   let actor ← IO.ofExcept (Hydra.Agent.WorkerInstance.parse "managed-gateway-fixture")
@@ -1586,6 +1586,7 @@ private def withManagedWork (tools : ManagedTools) (directory : System.FilePath)
       ("HYDRA_WARM_WORKER_FIXTURE", some directory.toString)]} do
     withProcess {cmd := tools.scheduler.toString, args := #["schedule-managed-warm", schedule.toString]} do
       eventually (directory / "entered").pathExists "scheduled worker did not start"
+      started
       IO.FS.writeFile (directory / "finish-build") ""
       observe
 
@@ -1750,7 +1751,18 @@ private def managedHttp (tools : ManagedTools) (directory : System.FilePath)
     finally
       if (← proc.tryWait).isNone then proc.kill
       discard proc.wait
-  configure remote
+  configure (remote.setObjVal! "managedWarmQueue" (config.setObjVal! "readRouteHolds" (toJson true)))
+  let expectHolds := fun (routes : Bool) (count : Option Nat) => do
+    let result ← IO.Process.output {cmd := tools.curl.toString, args := #["-q", "-fsS", "--max-time", "20",
+      s!"http://127.0.0.1:{port}/api/v1/operations"]}
+    let ops ← IO.ofExcept (Json.parse result.stdout >>= (·.getObjVal? "operations"))
+    let ids := if routes then toJson #["19"] else Json.null
+    let rows := count.elim Json.null fun n => .arr #[.mkObj [("claimant", "19"), ("held", toJson n)]]
+    check ((← IO.ofExcept (ops.getObjVal? "realizationRoutes")) == ids &&
+      (← IO.ofExcept (ops.getObjVal? "realizationHolds")) == rows &&
+      (← IO.ofExcept (ops.getObjVal? "realizationChecks")) == .null &&
+      (← IO.ofExcept (ops.getObjVal? "resources")) == .null)
+      s!"unexpected managed route observation: {ops.compress}"
   let requestAt := fun (p : UInt16) (suffix : String) (force : Option Bool) (token : String) => do
     let url := s!"http://127.0.0.1:{p}/api/v1/jobsets/project/scheduled"
     let args := match force with
@@ -1863,9 +1875,17 @@ private def managedHttp (tools : ManagedTools) (directory : System.FilePath)
       | throw (IO.userError "registered selection missing from GET")
     check ((build.getObjValAs? String "status").toOption == some "pending" &&
       (← pool.store.authority call.key) == .unknown) "GET granted a pending selection"
-    withManagedWork tools directory fleet link do
+    -- The evaluator still holds its grant. Only the managed destination counts.
+    expectHolds true (some 0)
+    discard <| d.writer "UPDATE hydra_resource_reserved.warm_fleet SET scope = wire_history" false
+    try expectHolds true none
+    finally
+      discard <| d.writer s!"UPDATE hydra_resource_reserved.warm_fleet SET scope = decode('{fleet.scope}', 'hex')" false
+    expectHolds true (some 0)
+    withManagedWork tools directory fleet link (expectHolds true (some 1)) do
       eventually (successful runPath epoch false false) "GET missed pre-seal worker result"
       eventually (do return (← pool.store.held).isEmpty) "managed worker remained charged"
+      expectHolds true (some 0)
     let .ok before ← page | throw (IO.userError "missing observed evaluator")
     check before.terminal.isNone "worker result arrived only after seal"
     IO.FS.writeFile (directory / "release.nix") "ready"
@@ -1894,6 +1914,7 @@ private def managedHttp (tools : ManagedTools) (directory : System.FilePath)
   configure (replacement.setObjVal! "namedPublication" publication)
   withProcess gateway do
     ready
+    expectHolds false none
     let trigger ← lookup
     check (trigger.run.attempt == original.run.attempt && trigger.run.request == original.run.request &&
       trigger.run.binding == original.run.binding &&
