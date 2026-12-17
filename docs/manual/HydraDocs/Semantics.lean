@@ -773,10 +773,12 @@ A prior disjointness check suffices if live reasons only shrink before the effec
 For {bpref "sqlite-retention-reopen"}[SQLite recovery], the reopened commands share the executor checked against the saved identity. The {bpref "sqlite-retention-release-plan"}[release plan] reopens every listed history in order before retirement. Preserve the plan and physical release capability across retries. Establish that the roster covers every authority and that each identity still names one writable history through release. A writable copy can preserve the identity.
 :::
 
-:::proof "retention-release-authority-refinement" (uses := "managed-release-roster, managed-release-peer-guard, retention-lock-calls, retained-closure-loss, named-output-handover-calls, native-retained-publication, named-delivery-source-handoff, retention-release-replay, managed-warm-input-retention")
+:::proof "retention-release-authority-refinement" (uses := "managed-release-roster, managed-release-peer-guard, managed-nix-use, retention-lock-calls, retained-closure-loss, named-output-handover-calls, native-retained-publication, named-delivery-source-handoff, retention-release-replay, managed-warm-input-retention")
 The {bpref "named-output-handover-calls"}[worker handover] concerns a provisional root. The {bpref "native-retained-publication"}[native gateway] has no operation to release the retained publication. Reclamation requires separate authority.
 
 For {bpref "managed-warm-input-retention"}[advertised worker inputs], match the protected attachment to the exact execution occurrence. A busy registry can leave the input root in place after the worker confirms quiescence. To retry cleanup, preserve the original binding and prove that no further use can start. Returning capacity alone cannot justify removing the root.
+
+The {bpref "managed-nix-use"}[managed consumer] checks a durable hold and the exact physical binding before running a synchronous action. Show that every use follows an appropriate guard, that all releasers cooperate and that no use outlives its protection. A durable hold alone can survive the loss of its root in an omitted history.
 
 The {bpref "managed-release-roster"}[coordinated call] checks retirement in each listed history. Establish that every history able to admit a use or commit the reference participates in that fence, including across recovery. An omitted history can still commit after collection.
 

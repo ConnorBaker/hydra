@@ -296,6 +296,49 @@ public theorem nix_reclaim_iff {authority : Authority UInt64 Claimant Descriptor
 
 open Store.Retention
 
+/-- A successful managed use combines a terminal read, durable admission
+and an observation of the same canonical reference. Its callback runs
+inside the shared lock obtained after a second check of the binding.
+The operator supplies trusted staging and independent use identities. -/
+public theorem withNixUse_checked {authority : Authority UInt64 Claimant Descriptor ByteArray}
+    {registry : Registry} {id : HoldId} {tag : String} {action : Retained → IO Unit}
+    (ok : withNixUse authority registry namespaceId owner reference id tag action s = .ok () t) :
+    ∃ (pin : Retained) (u v w y : Token),
+      Handle.decodeReference reference = .ok pin.handle ∧ pin.handle.reference = reference ∧
+      pin.handle.key = RetainedPublication.nixKey namespaceId owner.key owner.operation ∧
+      authority.completion.read owner.key s = .ok (.terminal (.succeeded reference)) u ∧
+      authority.acquire reference id u = .ok .held v ∧
+      registry.observeReference reference tag v = .ok (.retained pin) w ∧
+      Store.PublicationRefinement.Joint.VerifiedRead registry tag pin y ∧
+      UsedBy registry pin.handle.key pin (fun a b => action pin a = .ok () b) w t := by
+  unfold withNixUse at ok
+  obtain ⟨handle, _, checked, ok⟩ := Hydra.EST.bind_ok.mp ok
+  cases h : checkOwner namespaceId owner reference with
+  | error e => simp [h, IO.ofExcept, io_throw] at checked
+  | ok valid =>
+    simp [h, IO.ofExcept, io_pure] at checked
+    obtain ⟨rfl, rfl⟩ := checked
+    obtain ⟨status, u, read, ok⟩ := Hydra.EST.bind_ok.mp ok
+    cases status <;> try cases ok
+    rename_i decision
+    cases decision <;> try cases ok
+    rename_i accepted
+    dsimp only at ok
+    split at ok
+    case isFalse => cases ok
+    subst accepted
+    obtain ⟨hold, v, acquired, ok⟩ := Hydra.EST.bind_ok.mp ok
+    cases hold <;> try cases ok
+    obtain ⟨observed, w, observedAt, ok⟩ := Hydra.EST.bind_ok.mp ok
+    cases observed <;> try cases ok
+    obtain ⟨_, used⟩ := Registry.withUse_checked ok
+    obtain ⟨decoded, canonical, key⟩ := valid.property
+    obtain ⟨actual, _, y, capture⟩ := Store.NamedReceipt.Handoff.active_capture observedAt
+    have identity := Except.ok.inj (decoded.symm.trans actual)
+    rw [identity] at canonical key used
+    exact ⟨_, u, v, w, y, actual, canonical, key, read, acquired, observedAt,
+      Store.PublicationRefinement.Joint.retained_read capture, used⟩
+
 /-- Fix the request, generation and operation. A successful reclamation
 under a different namespace used a distinct canonical reference and
 recorded release under a different registry key. The filesystem must

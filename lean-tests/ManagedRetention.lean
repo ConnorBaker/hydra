@@ -313,8 +313,14 @@ private def live (sqlite nix nixStore directory : System.FilePath) : IO Unit := 
     let second ← run authority preparation later (fun _ _ => pure (some dependent))
     let .resolutionAttempted _ otherRef (.ok .committed) := second.result |
       throw (IO.userError "dependent dispatch did not commit")
-    require (otherRef ≠ selected ∧ (← authority.acquire otherRef consumer) = .held)
-      "missing independent hold before physical release"
+    -- An exceptional callback does not end its durable hold. Retirement
+    -- below must still find the hold before we replay that admission.
+    let .error (.userError "consumer interrupted") ←
+        (withNixUse authority registry 10 ⟨later, 1⟩ otherRef consumer "first-use" fun current => do
+          require (current.handle.reference = otherRef) "consumer saw another reference"
+          throw (IO.userError "consumer interrupted")).toBaseIO |
+      throw (IO.userError "consumer failure did not propagate")
+    require (otherRef ≠ selected) "dependent dispatch reused the released reference"
     backend.release owner selected
     throw (IO.userError "release reply lost")⟩
   let .error (.userError "release reply lost") ← (reclaim authority lostRelease reference).toBaseIO |
@@ -353,7 +359,25 @@ private def live (sqlite nix nixStore directory : System.FilePath) : IO Unit := 
     cmd := nixStore.toString
     args := #["--store", selector, "--check-validity", "--print-invalid"] ++ paths }
   require ((← invalid).isEmpty) "a held dependency is invalid"
-  require (← authority.endUse otherRef consumer) "could not end the independent hold"
+  let entered ← IO.mkRef false
+  let .error (.userError "Nix use is not held") ←
+      (withNixUse authority registry 10 ⟨later, 1⟩ otherRef ⟨3, 2⟩ "new-use"
+        (fun _ => entered.set true)).toBaseIO |
+    throw (IO.userError "closed reference admitted a new consumer")
+  require (!(← entered.get)) "refused consumer ran"
+  withNixUse authority registry 10 ⟨later, 1⟩ otherRef consumer "retry-use" fun current => do
+    require (current.handle = retained.handle) "retry switched physical bindings"
+    -- Fault injection: a second caller reuses this ID and ends it too
+    -- early. The completion fence alone now reports ready.
+    require (← authority.endUse otherRef consumer) "could not end the independent hold"
+    require ((← authority.retire otherRef) = .ready ⟨later, 1⟩) "hold did not drain"
+    let .error (.userError "retention key is in use") ←
+        (reclaim authority backend otherRef).toBaseIO |
+      throw (IO.userError "physical release bypassed the consumer")
+    let _ ← gc
+    require ((← invalid).isEmpty) "collection during use lost a transitive dependency"
+    entered.set true
+  require (← entered.get) "consumer did not run"
   require ((← reclaim authority backend otherRef) = .ready ⟨later, 1⟩)
     "the independent binding did not release"
   let _ ← gc
@@ -385,6 +409,10 @@ private def live (sqlite nix nixStore directory : System.FilePath) : IO Unit := 
   let handle ← IO.ofExcept (Hydra.Store.Retention.Handle.decodeReference next)
   require (handle.key = original.key ∧ handle.directory = original.directory ∧
     handle.destination = original.destination ∧ handle ≠ original) "expected a replacement binding"
+  let .error (.userError "Nix use differs from the accepted reference") ←
+      (withNixUse fresh replacement 10 ⟨key, 1⟩ reference holder "crossed"
+        (fun _ => throw (IO.userError "used another completion"))).toBaseIO |
+    throw (IO.userError "consumer accepted the previous binding for the same key")
   require ((← authority.retire reference) = .ready ⟨key, 1⟩) "original retirement lost its owner"
   let .error (.userError "Nix release reference is missing from its authority") ←
       (reclaim authority backend reference).toBaseIO |
@@ -516,10 +544,20 @@ private def live (sqlite nix nixStore directory : System.FilePath) : IO Unit := 
   let (_, pending) ← preparePending "pending.sqlite" pin
   require ((← reclaim pending peerBackend pin) = .completionPending) "lost pending commitment"
   require ((← reclaim rival rivalBackend shared) = .consumersActive) "lost rival hold"
+  let warm ← replacement.ensure "independent-warm-root" same
   let some incomplete := SQLiteManagedRetention.ReleasePlan.capture [peerId] owner pin
     | throw (IO.userError "expected a well-formed single-member plan")
   require ((← incomplete.reclaim sqlite (fun _ => some (directory / "peer.sqlite")) peerBackend)
     = .ready owner) "peer release failed"
+  let _ ← gc
+  require (!((← invalid).splitOn "\n").contains path) "independent pin did not keep the path warm"
+  require ((← rival.acquire shared holder) = .held) "expected a surviving durable hold"
+  let .error (.userError "Nix use requires active retention") ←
+      (withNixUse rival replacement 11 owner shared holder "omitted-history"
+        (fun _ => ran.set true)).toBaseIO |
+    throw (IO.userError "held but released binding admitted a consumer")
+  require (!(← ran.get)) "a warm peer masked a released binding"
+  require (← replacementRelease.release warm.handle) "could not release the independent pin"
   let _ ← gc
   require ((← invalid).splitOn "\n" |>.contains path) "GC kept the released replacement"
   let .released ← replacement.observeReference shared "after-uncoordinated-release" |

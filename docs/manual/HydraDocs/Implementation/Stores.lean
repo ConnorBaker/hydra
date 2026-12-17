@@ -389,6 +389,16 @@ Suppose retirement accounts for exactly those active names at its effect and rep
 
 The SQLite fixture in `ManagedRetention.lean` admits two consumers of one reference. Ending the first use and replaying its end after restart leaves the second held. If the callers instead reuse one hold identifier, both see `held` and the first end permits retirement while the second caller still needs the reference. This negative case stops before physical release.
 
+:::theorem "managed-nix-use" (parent := "retained-publication-implementation") (uses := "managed-nix-publication, managed-use-drain, retention-lock-calls, nix-store-replay") (lean := "Hydra.Controller.ManagedPublication.withNixUse, Hydra.Controller.ManagedPublication.withNixUse_checked")
+A successful `withNixUse` checked the namespace, request, generation and operation against the canonical handle. It read that exact reference as the terminal success for the requested generation, acquired or recovered the named durable hold and observed the retained closure. The {bpref "retention-lock-calls"}[use guard] rechecked the binding and registered roots before running the callback under the shared lock for that key.
+
+Preserve the original staging history that binds the operation to the winner. Use a distinct hold ID per independent use. A retry can repeat the callback. The caller must end the durable hold explicitly once all use stops, including after an error or lost reply. The shared lock covers the synchronous callback only. Keep the physical store and lock files stable and require every releaser to honor the lock.
+
+In `ManagedRetention.lean`, a failed callback leaves its hold active. After retirement closes admission, a new ID fails and the original ID retries. Injecting a premature end during that retry makes SQLite report ready. Physical release still fails as busy. Private Nix collection preserves the output and both transitive dependencies during use. Retrying release after the callback allows collection of all three.
+
+A replacement binding for the same owner cannot satisfy the earlier reference. When an omitted history still reports a held reference after physical release, a second pin keeps the path available. The callback cannot start on the released binding.
+:::
+
 :::theorem "managed-release-delay" (parent := "retained-publication-implementation") (uses := "managed-use-drain, fenced-retention") (lean := "Hydra.Completion.ManagedRetention.Ledger, Hydra.Completion.ManagedRetention.Ledger.Step, Hydra.Completion.ManagedRetention.Ledger.retire, Hydra.Completion.ManagedRetention.Ledger.ended_persists, Hydra.Completion.ManagedRetention.Ledger.after_close, Hydra.Completion.ManagedRetention.Ledger.ready_at_effect, Hydra.Completion.ManagedRetention.reclaim_at_effect, Hydra.RetentionRelease.kept_after_ready")
 Project one history onto an immutable staged binding. The pending winner blocks retirement even before confirmation. Once settled or superseded, retirement closes admission even with active consumers. An inactive use with an end marker stays inactive through any finite sequence of steps. Given disjoint active and ended names at closure, the remaining active names are exactly those active at closure minus all names ended by the later observation.
 
