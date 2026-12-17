@@ -399,11 +399,32 @@ private def verifyRouted (target : SQLiteRoute.Target) : IO Unit := do
 private def protectedRead (plan : Plan) (root : System.FilePath) (key : Key) :
     IO Observation := do
   let statement := Postgres.readStatement key
-  let cut ← plan.captureRead statement (some (installation root plan.systemId primary))
-  IO.FS.writeFile (root / "read-cut") (toString cut.required.offset)
+  let readerAlias := connection plan.candidate.psql.toString root.toString "reader" "postgres"
+  let viaAlias := { plan with candidate := readerAlias }
+  let writer := installation root plan.systemId primary
+  let target := (installation root plan.systemId standby).directory
+  let invalid := "invalid PostgreSQL read plan"
+  requireGateError invalid (viaAlias.captureRead statement none (some target))
+  for path in ["replica", writer.directory] do
+    requireGateError invalid (viaAlias.captureRead statement (some writer) (some path))
+  let cut ← viaAlias.captureRead statement (some writer) (some target)
+  -- The control skips only the standby installation check. It is not
+  -- delivered as an application observation.
+  let control ← viaAlias.captureRead statement (some writer)
+  IO.FS.writeFile (root / "read-cut") (toString (max cut.required.offset control.required.offset))
   assertThat ((← (← IO.getStdin).getLine) = "received\n") "missing receive signal"
   assertThat (← cut.release).isNone "receipt of WAL released a terminal answer"
+  assertThat (← control.release).isNone "control did not see the paused standby"
   IO.FS.writeFile (root / "withheld") ""
+  assertThat ((← (← IO.getStdin).getLine) = "sibling\n") "missing sibling signal"
+  let some (observed, answer) ← control.release | throw (IO.userError "sibling not eligible for control")
+  assertThat (observed.Covers cut.required ∧ (← Sql.parseObservation answer) = .terminal .succeeded)
+    "sibling control missed the exposed resolution"
+  assertThat (← cut.release).isNone "a different physical standby released the read"
+  IO.FS.writeFile (root / "sibling-refused") ""
+  assertThat ((← (← IO.getStdin).getLine) = "restored\n") "missing restored alias"
+  assertThat (← cut.release).isNone "restoring the alias bypassed paused replay"
+  IO.FS.writeFile (root / "still-paused") ""
   assertThat ((← (← IO.getStdin).getLine) = "applied\n") "missing replay signal"
   let some (applied, value) ← cut.release | throw (IO.userError "replayed read unavailable")
   assertThat (applied.Covers cut.required ∧ cut.statement = statement) "wrong read evidence"

@@ -149,16 +149,20 @@ def setup_primary(spec):
     """)
 
 
-def setup_standby(spec):
+def start_replica(spec, name, application):
     root = Path(spec["root"])
-    standby = root / NEW
+    standby = root / name
     pg(spec, "pg_basebackup", "--pgdata", standby, "--wal-method=stream", "--checkpoint=fast",
        "--write-recovery-conf", "--no-password", "--dbname",
        f"host='{root / f'{OLD}-socket'}' port=5432 user=hydra_fixture_replicator "
-       "application_name=fixture_standby connect_timeout=5")
+       f"application_name={application} connect_timeout=5")
     with (standby / "postgresql.conf").open("a") as config:
         config.write("\nrecovery_target_timeline = 'current'\n")
-    setup_server(spec, NEW)
+    setup_server(spec, name)
+
+
+def setup_standby(spec):
+    start_replica(spec, NEW, "fixture_standby")
     sql(spec, OLD, "ALTER SYSTEM SET synchronous_standby_names TO 'FIRST 1 (fixture_standby)'")
     assert query(spec, OLD, "SELECT pg_reload_conf()") == "t"
     wait_for("synchronous standby", lambda: query(spec, OLD, """
@@ -169,7 +173,7 @@ def setup_standby(spec):
 
 def stop_servers(spec):
     root = Path(spec["root"])
-    for cluster in (root / NEW, root / OLD):
+    for cluster in (root / "sibling", root / NEW, root / OLD):
         if (cluster / "postmaster.pid").exists():
             pg(spec, "pg_ctl", "-D", cluster, "-w", "-t", "12", "-m", "immediate", "stop")
 
@@ -301,7 +305,10 @@ def run_cooperative(lean, driver, pg_bin, sqlite, root):
             GRANT USAGE ON SCHEMA hydra_authority_gate TO {ROLE};
             GRANT EXECUTE ON FUNCTION hydra_authority_gate.admit(text, text, numeric) TO {ROLE}
         """)
+        start_replica(spec, "sibling", "fixture_sibling")
         setup_standby(spec)
+        reader = root / "reader-socket"
+        reader.symlink_to(f"{NEW}-socket", target_is_directory=True)
         drive("legacy")
         cached = subprocess.Popen(command("cached"), env=environment, stdin=subprocess.PIPE, text=True)
         # Hold the standby at pending before the resolver loses its answer.
@@ -328,6 +335,21 @@ def run_cooperative(lean, driver, pg_bin, sqlite, root):
         cached.stdin.write("received\n")
         cached.stdin.flush()
         wait_for("read withheld", lambda: (root / "withheld").is_file())
+        wait_for("sibling applied the same bound", lambda: lsn(query(
+            spec, "sibling", "SELECT pg_last_wal_replay_lsn()")) >= required)
+        assert query(spec, "sibling", decision) == "succeeded"
+        reader.unlink()
+        reader.symlink_to("sibling-socket", target_is_directory=True)
+        cached.stdin.write("sibling\n")
+        cached.stdin.flush()
+        wait_for("sibling rejected", lambda: (root / "sibling-refused").is_file())
+        reader.unlink()
+        reader.symlink_to(f"{NEW}-socket", target_is_directory=True)
+        cached.stdin.write("restored\n")
+        cached.stdin.flush()
+        wait_for("still paused", lambda: (root / "still-paused").is_file())
+        assert query(spec, NEW, decision) == "pending"
+        pg(spec, "pg_ctl", "-D", root / "sibling", "-w", "-t", "12", "-m", "fast", "stop")
         sql(spec, NEW, "SELECT pg_wal_replay_resume()")
         wait_for("applied terminal read cut", lambda: lsn(query(
             spec, NEW, "SELECT pg_last_wal_replay_lsn()")) >= required)
@@ -676,7 +698,7 @@ if __name__ == "__main__":
     elif len(sys.argv) == 6 and sys.argv[1] == "cooperative":
         with tempfile.TemporaryDirectory(prefix="pgg-", dir=os.environ["TMPDIR"]) as work:
             run_cooperative(*sys.argv[2:], Path(work).resolve())
-        print("PostgreSQL gate, applied cutoff recovery, and stale managed reads on the live old writer passed")
+        print("PostgreSQL gate, standby identity on retry, applied cutoff recovery, and stale managed reads on the live old writer passed")
     elif len(sys.argv) == 8 and sys.argv[1] == "routed-publication":
         with tempfile.TemporaryDirectory(prefix="pgp-", dir=os.environ["TMPDIR"]) as work:
             run_route_authority(*sys.argv[2:7], Path(work).resolve(), sys.argv[7])
