@@ -155,6 +155,7 @@ import HydraElasticityPostgres.Managed
 import HydraElasticityPostgres.Managed.Intake
 import HydraElasticityPostgres.Managed.Intake.Lease
 import HydraElasticityPostgres.Managed.Worker
+import HydraElasticityPostgres.Managed.Registration
 import HydraWorkerRecovery.Recovery.Admission
 import HydraElasticitySQLite.WarmPool
 import HydraElasticitySQLite.WarmPool.Inspection
@@ -1897,6 +1898,16 @@ At `1265ae34`, `managed-warm-worker-stock` passed in one x86-64 NixOS guest with
 To visit existing grants, run `hydra-scheduler-postgres visit-managed-warm CONFIG --once`. Supply the same PostgreSQL and fleet fields, a staged local `profile`, a `route` with `claimant`, IPv4 `host` and `port`, and `realizationBatch` from 1 to 1023 covering all held realizations. The command refuses overflow. It needs the existing PostgreSQL executor directory on that writer. Before each worker command it checks the active directory address and admitted instance, then the exact pending winner and charge. The worker decides Start and release. The counts cover only the observed holds. Counting a completion requires the exact named receipt. A later visit skips released rows even if a completion reply was lost. Admission and retirement of unused superseded grants remain separate.
 
 At `7fc8ba08` on x86-64 Linux, `hydra-scheduler-unwrapped` built independently. The `managed-warm-worker-service` check ran the packaged PostgreSQL scheduler’s `visit-managed-warm` command on an existing grant with PostgreSQL 17.12 and simulated Nix and service manager commands. It observed one active build, its named evidence and release, then replayed the receipt after worker replacement.
+:::
+
+:::theorem "managed-warm-directory-refresh" (parent := "warm-pool-implementation") (uses := "operator-executor-registration, postgres-warm-supervisor") (lean := "Hydra.Controller.ExecutorDirectory.Postgres.refreshStatement, Hydra.Controller.ExecutorDirectory.Postgres.refresh, Hydra.Controller.ExecutorDirectory.Postgres.refreshed, Hydra.Controller.WarmPool.Postgres.Managed.registrationGuard, Hydra.Controller.WarmPool.Postgres.Managed.refresh, Hydra.Controller.WarmPool.Postgres.Managed.refreshed")
+A positive managed refresh obtains one affirmative PostgreSQL writer reply. The same transaction locks the named pool, checks the fleet and locks the admitted instance for the claimant before comparing its realization role. The directory comparison uses that claimant and instance, the fleet’s worker history and activation scope, the expected revision and the supplied Service address. Require faithful execution on one protected `READ COMMITTED` writer. Where an owner epoch is required, pass the current owner's `ordered` writer. A plain writer supplies no epoch check.
+
+Revision zero may enroll a never-registered role. For an existing role the host and port must match, the worker must be present and the role must be active. A matching instance keeps its revision. A change of instance increments it. A stale revision, a changed endpoint, a drain or a withdrawal returns false. A failed fleet or actor guard raises an error. After an uncertain reply, reread the role and repeat the external checks before deciding whether to retry.
+
+Authenticate the Service endpoint, Pod identity, Deployment ownership and serving worker independently when using Kubernetes. The database comparison cannot keep those observations current, authorize new intake or grant Start. The actor can change again after commit.
+
+In `WarmLedgerPostgres.lean` a worker replacement holds the pool lock while a refresh for the previously observed instance waits. The epoch and directory revision are unchanged. The waiting comparison rejects the stale instance. The fixture also checks first enrollment, a superseded owner, a lost successful reply, exact retry and disabled roles.
 :::
 
 :::theorem "managed-warm-command-route" (parent := "warm-pool-implementation") (uses := "postgres-named-grant-decision, operator-executor-registration") (lean := "Hydra.Controller.NamedRealizationConsumer.Postgres.ManagedWarm.Owner.checked_winner, Hydra.Controller.NamedRealizationConsumer.Postgres.ManagedWarm.Owner.connect, Hydra.Controller.NamedRealizationConsumer.Postgres.ManagedWarm.Owner.connected, Hydra.Controller.NamedRealizationConsumer.Postgres.ManagedWarm.Owner.command_checked, Hydra.Controller.NamedRealizationConsumer.Postgres.ManagedWarm.Owner.command_refused")

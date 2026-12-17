@@ -3,6 +3,7 @@ import HydraSql.Batch
 import HydraElasticityPostgres.Managed
 import HydraElasticityPostgres.Managed.Intake
 import HydraElasticityPostgres.Managed.Intake.Lease
+import HydraElasticityPostgres.Managed.Registration
 import HydraElasticityPostgres.Managed.Worker
 import HydraElasticityPostgres.WarmPool
 import HydraCompletionApi.ResourceReservation.Json
@@ -246,6 +247,64 @@ private def transactionGuard (op : IO α) : IO Unit := do
 
 private def occurrence : Hydra.Agent.Recovery.ExecutionIdentity := ⟨"boundary", "1"⟩
 
+-- Keep one epoch and one directory revision while an admitted instance
+-- changes under the pool lock. A separately sampled actor is insufficient.
+private def refreshRoute (tx : Transaction) (c : Config) (prior : Managed.Intake.Owner)
+    (original : WorkerInstance) : IO Unit := do
+  let id : Hydra.Controller.ExecutorDirectory.Identity := ⟨"hydra_resource_reserved", c.wireHistory, c.scope⟩
+  let role := Hydra.Controller.ExecutorDirectory.Role.realization 19
+  let address : Hydra.Controller.ExecutorDirectory.Address := ⟨"127.0.0.1", 20070⟩
+  let pause ← IO.mkRef false
+  let ordered : Transaction := fun sql ro =>
+    if sql.contains "UPDATE hydra_resource_reserved.warm_workers" then pauseWriter tx pause sql ro
+    else tx sql ro
+  let owner ← Managed.Intake.acquire ordered c
+  let directory ← Hydra.Controller.ExecutorDirectory.Postgres.openWith owner.ordered id
+  let refresh := Managed.refresh owner.ordered c 19
+  let unchanged := fun n actor => do
+    let view ← directory.read
+    check (view.revision role == n && (view.lookup role).any fun e =>
+      !e.draining && e.route == address && e.worker == actor) "unexpected refreshed route"
+  reject (refresh 1 original address) "closed gate confirmed the matching directory entry"
+  let sampled ← IO.ofExcept (WorkerInstance.parse "sampled-host")
+  let current ← IO.ofExcept (WorkerInstance.parse "current-host")
+  owner.ledger.reopen 19 sampled
+  check ((← Managed.admitted tx c 19) == some sampled) "missing sampled worker"
+  unchanged 1 original
+  pause.set true
+  let replacement ← IO.asTask (prio := .dedicated) (owner.ledger.reopen 19 current)
+  waitWriter tx "warm_workers"
+  let delayed ← (refresh 1 sampled address).toBaseIO
+  IO.ofExcept (← IO.wait replacement)
+  let .error denied := delayed | throw (IO.userError "registered a superseded worker")
+  check (denied.toString.contains "managed supervisor instance is not admitted") denied.toString
+  unchanged 1 original
+  reject (refresh 1 original address) "matching directory actor bypassed the live gate"
+  reject (Managed.refresh prior.ordered c 19 1 current address) "superseded epoch refreshed a route"
+  let crossed := {c with limits := #[⟨"cpu", 3⟩, ⟨"gpu", 0⟩]}
+  let .error mismatch ← (Managed.refresh tx crossed 19 1 current address).toBaseIO
+    | throw (IO.userError "wrong native pool refreshed a route with matching wire pins")
+  check (mismatch.toString.contains "missing or changed named pool") mismatch.toString
+  check (!(← refresh 1 current {address with port := 20071}) &&
+    !(← refresh 1 current {address with host := "127.0.0.2"})) "changed the fixed Service address"
+  unchanged 1 original
+  let hidden : Transaction := fun sql ro => do
+    let answer ← owner.ordered sql ro
+    if answer == "t" then throw (IO.userError "lost directory refresh reply")
+    return answer
+  let .error lost ← (Managed.refresh hidden c 19 1 current address).toBaseIO
+    | throw (IO.userError "missing lost refresh reply")
+  check (lost.toString == "lost directory refresh reply") lost.toString
+  unchanged 2 current
+  check (!(← refresh 1 current address) && (← Managed.refresh tx c 19 2 current address)) "wrong retry revision"
+  unchanged 2 current
+  check ((← owner.read 19).actor.isNone) "directory refresh authorized intake"
+  check ((← directory.update id role 2 .drain) && !(← refresh 3 current address)) "revived drained role"
+  check ((← directory.update id role 3 .withdraw) && !(← refresh 4 current address) &&
+    !(← refresh 0 current address)) "revived withdrawn role"
+  let retired ← directory.read
+  check (retired.revision role == 4 && (retired.lookup role).isNone) "lost withdrawal tombstone"
+
 -- Lock both writers in each order. Neither a queue observation nor the
 -- loss of a commit response can decide whether admission took effect.
 def managedIntake (tx : Transaction) : IO Unit := do
@@ -331,7 +390,8 @@ def managedIntake (tx : Transaction) : IO Unit := do
   let role := Hydra.Controller.ExecutorDirectory.Role.realization 19
   Hydra.Controller.ExecutorDirectory.Postgres.provision tx id
   let prior ← Hydra.Controller.ExecutorDirectory.Postgres.openWith owner.ordered id
-  check (← prior.update id role 0 (.register actor ⟨"127.0.0.1", 20070⟩)) "missing host route"
+  reject (Managed.refresh owner.ordered c 19 0 wrong ⟨"127.0.0.1", 20070⟩) "enrolled an unadmitted worker"
+  check (← Managed.refresh owner.ordered c 19 0 actor ⟨"127.0.0.1", 20070⟩) "missing host route"
   discard <| tx "CREATE SEQUENCE public.resume_withdrawal" false
   let old ← IO.asTask (prio := .dedicated) (prior.update id role 1 .withdraw)
   let successor ← try
@@ -362,6 +422,7 @@ def managedIntake (tx : Transaction) : IO Unit := do
       !(← raw.store.release id 0)) "lost or duplicated unused settlement"
   check (← successor.ledger.closeIdle 19 2) "could not close settled gate"
   check ((← successor.read 19) == ⟨7, none⟩) "gate closure retained the previous authorization"
+  refreshRoute tx c successor actor
 
 -- The operator fences external effects before each explicit transfer.
 -- The original listener and its execution directory remain in custody.
