@@ -223,6 +223,7 @@ def prepare (jobs : Array Jobset) (remote : RemoteConfig) (c : Config) (readRout
   let writer := writable.connection psql
   writer.validate
   for h in #[c.evaluator, c.destination] do
+    ResourceReservedPostgres.validateLimits h.pool h.resourceLimits
     (h.registry.connection psql).validate
     (h.ledger.connection psql).validate
     unless (Sql.decodeBlob h.ledgerHistory).any (·.size == 16) &&

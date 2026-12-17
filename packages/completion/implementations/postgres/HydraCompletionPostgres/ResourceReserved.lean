@@ -196,6 +196,10 @@ private def ordered (pool : String) (limits : Array Limit) : IO (Array Limit) :=
     throw (IO.userError "configure distinct named resources and signed 64-bit limits")
   return limits.qsort (fun a b => a.name < b.name)
 
+/-- Check the provisioning constraints locally, without opening a ledger. -/
+public def validateLimits (pool : String) (limits : Array Limit) : IO Unit :=
+  discard <| ordered pool limits
+
 private def pinned (transaction : Postgres.Transaction) (binding id : String) (managed : Bool) :
     LedgerLineage × Postgres.Transaction :=
   let execute : Postgres.Transaction := fun sql _ => transaction s!"

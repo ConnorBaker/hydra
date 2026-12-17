@@ -108,7 +108,16 @@ def main (args : List String) : IO Unit := do
   let remote ← IO.ofExcept (config.getObjVal? "remote")
   let invalidBudget := config.setObjVal! "remote" (remote.setObjVal! "readinessBudgetMs" (toJson 0))
   let wrongName := settings #[a.setObjVal! "project" "other", b]
-  for (bad, reason) in [(settings #[a, a], "distinct protected histories"),
+  let alpha ← IO.ofExcept (a.getObjVal? "remote")
+  let queue ← IO.ofExcept (alpha.getObjVal? "managedWarmQueue")
+  let change := fun (role field : String) (value : Json) => do
+    let h ← IO.ofExcept (queue.getObjVal? role)
+    let updated := queue.setObjVal! role (h.setObjVal! field value)
+    return settings #[a.setObjVal! "remote" (alpha.setObjVal! "managedWarmQueue" updated), b]
+  let blank ← change "destination" "pool" " "
+  let duplicate ← change "evaluator" "resourceLimits" (toJson (#[⟨"cpu", 1⟩, ⟨"cpu", 1⟩] : Array ResourceReservation.Limit))
+  for (bad, reason) in [(blank, "distinct named resources"), (duplicate, "distinct named resources"),
+      (settings #[a, a], "distinct protected histories"),
       (wrongName, "expected one managed route"), (invalidBudget, "positive readiness budget")] do
     IO.FS.writeFile file bad.compress
     let invalid ← IO.Process.output command
