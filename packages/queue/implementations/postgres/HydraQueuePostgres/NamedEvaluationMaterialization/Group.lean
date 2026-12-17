@@ -201,17 +201,13 @@ private def alreadyDelivered (l : GroupLink) (render : Render) (g : Grant) (work
     l.route.history l.route.scope l.rule item key
   return true
 
-/-- A retained selection can only repair its original group. Fresh work
-still requires current evaluator admission and a live protected journal. -/
-public def visitGroup (l : GroupLink) (render : Render) (scope : String) (token : ByteArray)
+private def visitGroupUsing (l : GroupLink) (render : Render) (scope : String) (token : ByteArray)
     (placement : EvaluationEnrollment.Placement) {id : JournalAuthority.Id} (route : Protected ε id)
-    (decode : ExecutionDecoder) (quiescent : Seal → IO Bool) : IO Bool := do
+    (held : IO Unit) : IO Bool := do
   let link ← verifiedGroup l
   let e := link.evaluator
   let trigger ← triggerAt e scope token placement
   let current ← Scheduled.observe link trigger route
-  let held := NamedEvaluationConsumer.Postgres.runOnce e.source e.writer e.config
-    #[Endpoint.bound route] decode quiescent 8
   if let some g := current then
     let (pending, snapshot) ← selectionStatus link.tx link.policy g
     let work ← IO.ofExcept g.work
@@ -231,6 +227,16 @@ public def visitGroup (l : GroupLink) (render : Render) (scope : String) (token 
   held
   let some g ← Scheduled.observe link trigger route | return false
   ManagedWarm.deliverGroup link render g route
+
+/-- A retained selection can only repair its original group. Fresh work
+still requires current evaluator admission and a live protected journal. -/
+public def visitGroup (l : GroupLink) (render : Render) (scope : String) (token : ByteArray)
+    (placement : EvaluationEnrollment.Placement) {id : JournalAuthority.Id} (route : Protected ε id)
+    (decode : ExecutionDecoder) (quiescent : Seal → IO Bool) : IO Bool := do
+  let e := l.evaluator
+  let held := NamedEvaluationConsumer.Postgres.runOnce e.source e.writer e.config
+    #[Endpoint.bound route] decode quiescent 8
+  visitGroupUsing l render scope token placement route held
 
 end Reconcile
 

@@ -20,6 +20,7 @@ let
       "lean-tests/NamedAdmission.lean"
       "lean-tests/ScheduledRoster.lean"
       "lean-tests/GroupedRoster.lean"
+      "lean-tests/GroupedSuccessorPoll.lean"
       "lean-tests/ScopedManagedGateway.lean"
     ]
   );
@@ -299,6 +300,16 @@ pkgs.runCommand "hydra-managed-warm-worker-service" { } ''
       ${postgres}/bin/psql ${pkgs.lib.getExe worker} "$TMPDIR/poll.conf" "$TMPDIR/poll" \
       ${pkgs.lib.getExe scheduler}
   pg=${postgres}/bin
+  for name in source ledger managed original successor; do
+    "$pg/createdb" "group-poll-$name"
+    printf '[%s]\nhost=%s\nport=%s\nuser=%s\ndbname=group-poll-%s\n' \
+      "$name" "$PGHOST" "$PGPORT" "$PGUSER" "$name" >> "$TMPDIR/group-poll.conf"
+  done
+  PATH=${pkgs.gzip}/bin ${timeout} --kill-after=5s 180s \
+    ${lean} -DwarningAsError=true --run ${./GroupedSuccessorPoll.lean} \
+      "$pg/psql" ${pkgs.lib.getExe setup} ${pkgs.lib.getExe reconciler} \
+      ${pkgs.lib.getExe leanRuntime.programs.hydra-lean-evaluator} ${producer} \
+      "$TMPDIR/group-poll.conf" "$TMPDIR/group-poll"
   capacity="$TMPDIR/evaluation-capacity"
   # Restart only the separate evaluator-capacity databases.
   (

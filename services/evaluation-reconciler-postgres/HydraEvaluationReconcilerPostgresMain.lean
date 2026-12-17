@@ -11,6 +11,7 @@ import HydraQueuePostgres.NamedEvaluationMaterialization.Roster
 import HydraQueuePostgres.NamedEvaluationMaterialization.Roster.Group
 import HydraQueuePostgres.NamedEvaluationMaterialization.Group
 import HydraQueuePostgres.NamedEvaluationMaterialization.ScheduledConfig
+import HydraQueuePostgres.NamedEvaluationMaterialization.Successor.GroupPoll
 import HydraQueuePostgres.NamedEvaluationMaterialization.Successor.Poll
 import HydraQueuePostgres.NamedEvaluationMaterialization.Successor.ScheduledReserve
 import HydraSqlPostgres.Service
@@ -440,6 +441,11 @@ private def groupedConfig (command : _root_.Command) (json : Json) (c : Schedule
   unless ← fromJson? (α := Bool) value do return false
   let extra ← match command with
     | .successors _ => pure ["managedSuccessor"]
+    | .install | .visit .scan | .visit .poll =>
+      match obj.get? "managedSuccessorPolling" with
+      | none => pure []
+      | some (.str "select-group") => pure ["managedSuccessorPolling", "managedSuccessor"]
+      | _ => throw "invalid grouped successor polling mode"
     | _ => pure []
   fields json (extra ++ ["project", "jobset", "host", "port", "deadlineMs", "reportReconstructionBytes",
     "interval", "trustDirectSuccess", "managedWarmQueue", "groupedManaged", "scalerElection",
@@ -527,6 +533,21 @@ private def reconcile (args : List String) : IO Unit := do
   if grouped then
     let link : ManagedWarm.GroupLink := ⟨e, d, ⟨c.wireHistory, c.scope⟩, c.rule⟩
     let roster : Roster.Group.Config := ⟨link, scope, c.evaluationPlacement, trust⟩
+    if (json.getObjVal? "managedSuccessorPolling").isOk then
+      let (_, target, peer, limit) ← ManagedSuccessors.endpoint json id
+      let policy : Successor.GroupPoll.Config := ⟨roster, target⟩
+      match command with
+      | .install => return ← Successor.GroupPoll.install policy
+      | .visit action =>
+        let endpoint : Route ← IO.ofExcept (fromJson? json)
+        let (address, budget) ← endpoint.endpoint
+        let original := Protected.grpc id c.evaluationPlacement.claimant address budget
+        let replacement := Protected.grpc target c.evaluationPlacement.claimant peer limit
+        let scan := Successor.GroupPoll.runOnce policy render original replacement
+          Evaluator.IetsInventoryProfile.executionDecoder (·.quiescent trust)
+        return ← runVisit json action (Successor.GroupPoll.reopen policy) scan
+          (fun _ => throw (IO.userError "group successor selection requires the installed roster"))
+      | _ => throw (IO.userError "unsupported grouped successor command")
     match command with
     | .successors action => return ← ManagedSuccessors.run cfg json action link scope id
     | .recover token =>

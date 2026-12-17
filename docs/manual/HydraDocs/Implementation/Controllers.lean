@@ -149,6 +149,7 @@ import HydraQueuePostgres.NamedEvaluationMaterialization.Successor.ScheduledRese
 import HydraQueuePostgres.NamedEvaluationMaterialization.Successor.Selection
 import HydraQueuePostgres.NamedEvaluationMaterialization.Successor.Observation
 import HydraQueuePostgres.NamedEvaluationMaterialization.Successor.GroupObservation
+import HydraQueuePostgres.NamedEvaluationMaterialization.Successor.GroupPoll
 import HydraQueuePostgres.NamedEvaluationMaterialization.Successor.Poll
 import HydraWeb.Jobsets.SQLiteMode
 import HydraWebLaws.Jobsets.ScheduledRead
@@ -797,6 +798,18 @@ Use `--repair-grouped-successor CONFIG TRIGGER` to finish delivery, including af
 Split the active guard and apply grouped acceptance to the exact supplied successor call. This helper theorem leaves command parsing, discovery and SQL correspondence to the service and its deployment.
 
 In `ManagedEvaluationCapacity.lean`, a gate withholds the continuation after a matched prefix. Both commands report `pending` and the ticket table stays empty. Opening the gate permits the first command to accept. The fixture drops the provider reply on replay, then runs selection again. It interrupts provider repair after registration and before enrollment. With both listeners offline, a fresh command completes delivery and another recovers the same key after PostgreSQL restarts.
+:::
+
+:::theorem "managed-group-successor-polling" (parent := "jobset-web-implementation") (uses := "managed-group-successor-command, managed-warm-trigger-roster") (lean := "Hydra.Controller.NamedEvaluationMaterialization.Successor.Reconciliation.Actions, Hydra.Controller.NamedEvaluationMaterialization.Successor.Reconciliation.run, Hydra.Controller.NamedEvaluationMaterialization.Successor.Reconciliation.confirmed, Hydra.Controller.NamedEvaluationMaterialization.Successor.Reconciliation.inactive, Hydra.Controller.NamedEvaluationMaterialization.Successor.Reconciliation.retained, Hydra.Controller.NamedEvaluationMaterialization.Postgres.Successor.GroupPoll.Config, Hydra.Controller.NamedEvaluationMaterialization.Postgres.Successor.GroupPoll.install, Hydra.Controller.NamedEvaluationMaterialization.Postgres.Successor.GroupPoll.reopen, Hydra.Controller.NamedEvaluationMaterialization.Postgres.Successor.GroupPoll.runOnce")
+A positive token visit either confirms ordinary delivery after discovering no transfer or repairs the same transfer it discovered. In the second case it found a ticket or first confirmed active acceptance. An inactive transfer without a ticket stays pending. A failed discovery cannot authorize ordinary work.
+
+The opt-in grouped roster pins a distinct replacement authority and selection mode alongside the original scope, ordered policy, evaluation placement and success trust. It uses the {bpref "managed-group-successor-command"}[grouped operator provider] after explicit reservation. Its ordinary held scan skips assignment one and predecessors with retained transfer records. Other owners and visits already in flight may still act. Cursor progress alone does not confirm delivery. A bounded page may omit a new original and its report lookup can fail until a later visit starts it.
+:::
+
+:::proof "managed-group-successor-polling"
+Invert the successful sequence of actions. Split discovery, then the ticket check. The fresh branch must pass both the active and acceptance checks before repair. The proof concerns one token and assumes faithful discovery, selection and repair callbacks. PostgreSQL correspondence requires protected histories with intact foreign keys, authenticated routes and a reservation writer using the configured replacement authority. The roster neither authorizes a replacement grant nor settles a transfer.
+
+In `GroupedSuccessorPoll.lean`, mismatched policy and version fail even on an empty scan. Losing a listener leaves the original charge intact. After explicit reservation the fixture blocks registration, cancels the accepted grant and recovers the ticket with both listeners offline. A new original then delivers while both transferred charges remain held.
 :::
 
 :::theorem "managed-warm-successor-observation" (parent := "jobset-web-implementation") (uses := "managed-warm-successor-selection, postgres-scheduled-history-observation") (lean := "Hydra.Controller.NamedEvaluationMaterialization.Postgres.Successor.Observation.Producer, Hydra.Controller.NamedEvaluationMaterialization.Postgres.Successor.Observation.inspect, Hydra.Controller.NamedEvaluationMaterialization.Postgres.Successor.Observation.Delivered, Hydra.Controller.NamedEvaluationMaterialization.Postgres.Successor.Observation.Associated, Hydra.Controller.NamedEvaluationMaterialization.Postgres.Successor.Observation.inspected, Hydra.Web.Jobsets.NamedQueue.citedReportAt")
