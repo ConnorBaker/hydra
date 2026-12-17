@@ -39,9 +39,13 @@ public structure Comparison where
 /-- A deferred comparison can be retried on a later bounded turn.
 A rejected observation is distinct from an open short prefix. -/
 public inductive Visit where
+  /-- The held row did not qualify or a dispatch check failed. Start may already have occurred. -/
   | skipped
+  /-- A poll returned no further reports before the successor covered the retained prefix. -/
   | deferred
+  /-- The prefix comparison failed on a read, an empty prefix, a mismatch or an early seal. -/
   | rejected (why : Remote.RecoveryPrefix.Error)
+  /-- The successor reproduced the retained prefix and a final read confirmed the expected dispatch. -/
   | matched (result : Comparison)
 
 /-- Full pending dispatch for the first conditional assignment. -/
