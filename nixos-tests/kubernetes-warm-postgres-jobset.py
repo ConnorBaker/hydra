@@ -306,6 +306,8 @@ def history(read_only):
 with subtest("Register a saved HTTP trigger and transfer an open Iets report"):
     job = source | {"project": project, "name": jobset, "selections": [{"name": ["ci", "job"], "output": "out"}]}
     profile = {"project": project, "jobset": jobset, "profile": "consumer"}
+    if staging is not None:
+        profile["managedExecution"] = True
     remote = {"registry": {"backend": "postgres", "executable": tools["psql"], "postgres": service("source")},
               "profiles": [profile], "evaluator": evaluator_route | {"authority": authority, "iets": tools["iets"]},
               "managedWarmQueue": history(True)}
