@@ -38,16 +38,33 @@ def main (args : List String) : IO Unit := do
       | throw (IO.userError "missing operation refusal")
     expect (crossed.code == .failedPrecondition) "wrong operation refusal"
   let replay := phase == "replay" || phase == "sealed"
-  let .ok receipt ← start id operation | throw (IO.userError s!"{phase} start unconfirmed")
-  let expected : Profiles.Admission := if replay then .existing else .admitted
-  expect (decide (receipt.value = expected)) "unexpected admission"
+  let uncertain ← match ← start id operation with
+    | .ok receipt => do
+      let expected : Profiles.Admission := if replay then .existing else .admitted
+      expect (decide (receipt.value = expected)) "unexpected admission"
+      pure false
+    | .error (.status status) => do
+      expect (!replay && status.code == .unavailable &&
+        status.message == "evaluation begin could not be confirmed") "unexpected Start failure"
+      pure true
+    | .error _ => throw (IO.userError s!"{phase} Start failed")
   let reader := (Grpc.readerAtAuthority endpoint id 65536).reader
   for _ in [:200] do
-    let .page page ← reader.readPage attempt 0 2 | throw (IO.userError "missing admitted attempt")
+    let observed ← reader.readPage attempt 0 2
+    if let .unknown := observed then
+      expect uncertain "missing admitted attempt"
+      IO.sleep 100
+      continue
+    let .page page := observed | throw (IO.userError "missing journal prefix")
     expect (page.source == source) "crossed source"
     if page.reports.isEmpty && page.terminal.isNone then
       IO.sleep 100
       continue
+    -- The acknowledgement deadline may precede the independent owner's
+    -- begin. Only retry after observing its exact committed source.
+    if uncertain then
+      let .ok receipt ← start id operation | throw (IO.userError "uncertain Start did not replay")
+      expect (decide (receipt.value = .existing)) "uncertain Start launched again"
     let #[row] := page.reports | throw (IO.userError "expected exactly one report")
     let (report, _) ← IO.ofExcept (IetsJournal.decodeReport row.report)
     let .ok job := report.result | throw (IO.userError "expected a positive job")
