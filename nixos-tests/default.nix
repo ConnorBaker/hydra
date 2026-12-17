@@ -448,6 +448,12 @@ in
     system = "x86_64-linux";
   };
 
+  kubernetes-warm-postgres-scaler.x86_64-linux = import ./kubernetes-warm-postgres-scaler.nix {
+    inherit nixpkgs;
+    system = "x86_64-linux";
+    leanRuntime = leanRuntimeFor "x86_64-linux";
+  };
+
   kubernetes-warm-pool.x86_64-linux = kubernetesWarm { };
   kubernetes-warm-pool-all-cold.x86_64-linux = kubernetesWarm { allCold = true; };
   kubernetes-warm-directory.x86_64-linux = kubernetesWarm { directory = true; };
