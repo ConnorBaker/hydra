@@ -3,6 +3,7 @@ import HydraExecutionLaws.ReleaseValidator
 import HydraExecutionLaws.ReleaseValidator.Joint
 import HydraRegistryLaws.StandingEvaluation.Release
 import HydraRegistryLaws.StandingEvaluation.Release.Journal
+import HydraRegistryLaws.StandingEvaluation.Release.Delivery
 import HydraEvaluation.IetsJournal.Reader
 import HydraEvaluationSQLite.Journal
 
@@ -262,6 +263,27 @@ def reversed : Release.Assembly := { assembly with
 #guard replay assembly full (fun _ _ => false) == some []
 #guard replay assembly full (fun _ _ => true) == some [(later, [(x, 5), (y, 6)])]
 
+-- Keep both ranks, every receipt and every address. Removing just the
+-- library edge leaves a locally closed receiver but breaks agreement.
+def changedEdges : Destination := { full.destination with
+  objects := [("library", []), ("application", []), ("runtime", [])] }
+#guard closed {full with destination := changedEdges}
+#guard (replay {assembly with receiver := changedEdges} full (fun _ _ => true)).isNone
+
+-- Changing a dependency's metadata alone survives address projection.
+-- The complete copy comparison must see the same metadata at both ends.
+def jointOrigin := ("application", 23, []) :: origin
+def jointReceiver := jointOrigin.reverse
+def changedDependency := jointReceiver.set 1 ("runtime", 18, [])
+def copiedTable := Hydra.Controller.StandingEvaluation.matchesCopy
+  expected.destination assembly.receiver.cut "application" jointOrigin
+#guard copiedTable jointReceiver
+#guard !copiedTable changedDependency
+#guard !copiedTable (("runtime", 18, []) :: jointReceiver)
+#guard Release.Assembly.objects changedDependency == Release.Assembly.objects jointReceiver
+#guard replay {assembly with receiver.objects := Release.Assembly.objects changedDependency}
+  full (fun _ _ => true) == some [(later, [(x, 5), (y, 6)])]
+
 -- Missing one tie and missing the highest candidate can each make a
 -- partial report look convincing. Neither is a complete reconstruction.
 #guard (replay {assembly with right.batch.successes := [receipt app 2, receipt app 6]}).isNone
@@ -492,7 +514,10 @@ private def recorded (sqlite db : System.FilePath) : IO Unit := do
   -- two-provider check. A different authority is unavailable. A complete
   -- contradictory journal gives a definite negative citation instead.
   let packet : Release.Assembly := ⟨single, preview.cut,
-    ⟨revision, observed.right⟩, ⟨revision, observed.left⟩, observed.destination⟩
+    ⟨revision, observed.right⟩, ⟨revision, observed.left⟩,
+    ⟨observed.destination.cut, Release.Assembly.objects jointReceiver⟩⟩
+  check (Hydra.Controller.StandingEvaluation.matchesCopy single.destination packet.receiver.cut
+    "library" jointOrigin jointReceiver) "registered replay lost the shared delivery table"
   let validated := fun lookup =>
     (Release.Assembly.validate single observed approved preview.cut lookup revision packet).map
       (List.map fun (entry : Attempt × List (Path × Receipt)) =>

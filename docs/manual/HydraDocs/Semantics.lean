@@ -73,6 +73,7 @@ import HydraRegistryLaws.JobsetRunRegistry.Recovery
 import HydraRegistryLaws.JobsetRunRegistry.Revisits
 import HydraRegistryLaws.StandingEvaluation.Release
 import HydraRegistryLaws.StandingEvaluation.Release.Journal
+import HydraRegistryLaws.StandingEvaluation.Release.Delivery
 import HydraPlacement.BudgetSelection
 import HydraMetering.Attribution
 import HydraPlacementLaws.Pause
@@ -1190,7 +1191,19 @@ The winning citations force a successful seal. Substitute the served report sequ
 In the SQLite portion of `ReleaseValidator.lean`, replay after reopening the registered trigger returns keys one and two at positions four and eight. The writable fork with the same identity gives a negative answer at eight. A different journal authority with identical reports or no read gives no answer. This exercises the trigger and producer journal with a supplied release roster, ranks, completion registry, realization receipts and receiver data.
 :::
 
-:::theorem "release-policy-correspondence" (parent := "standing-policies") (uses := "registered-release-winner, versioned-release-assembly, versioned-release-ranks, release-manifest-scan, merge-release-evidence, release-eligibility-across-cuts, standing-release, registered-release-policy, finite-release-validation, standing-release-sources, standing-release-citations, standing-release-copy, standing-release-trigger, registered-release-replay") (tags := "open-obligation")
+:::theorem "registered-release-delivery" (parent := "standing-policies") (uses := "registered-release-winner, versioned-release-assembly, standing-release-copy") (lean := "Hydra.Controller.StandingEvaluation.Release.Assembly.Usable, Hydra.Controller.StandingEvaluation.Release.Assembly.at_receiver, Hydra.Controller.StandingEvaluation.Release.Assembly.objects, Hydra.Controller.StandingEvaluation.Release.Assembly.metadata, Hydra.Controller.StandingEvaluation.Release.Replay.delivered")
+Take a winner from a successful assembly and the protected registered read supplying its lookup, as in {bpref "registered-release-winner"}[winner replay]. Require one successful copy check for a root at the manifest destination, comparing the full origin and receiving tables. Dropping only the metadata column from the receiving table must give the assembly’s receiver.
+
+The returned names follow the manifest order. No jointly confirmed candidate has a greater rank. Each receipt occurs in the submitted batches. At its original report position the decoded job equals the preview lookup by segmented name and gives the cited direct output. Each selected artifact has identical metadata and direct references in both copy tables. All selected artifacts are usable together under the submitted receiver’s references and identity resolution.
+:::
+
+:::proof "registered-release-delivery"
+The inventory comparison checks distinct names before transporting the decoded job to the preview. Unique addresses likewise preserve lookups through a permutation of the closed certificate. Transport usability to the receiving table, then use root membership and full copy agreement to recover each selected row. One checked root suffices for table agreement because the check compares every row.
+
+In `lean-tests/ReleaseValidator.lean` the registered replay accepts reordered receiving rows. Removing just the library’s reference to the runtime leaves all addresses and a closed table, yet assembly fails. Changing only the runtime metadata preserves the projected winner and fails the copy check. The Nixpkgs driver supplies hash and size as metadata. Neither comparison authenticates the tables or detects a reference consistently omitted at both ends.
+:::
+
+:::theorem "release-policy-correspondence" (parent := "standing-policies") (uses := "registered-release-delivery, registered-release-winner, versioned-release-assembly, versioned-release-ranks, release-manifest-scan, merge-release-evidence, release-eligibility-across-cuts, standing-release, registered-release-policy, finite-release-validation, standing-release-sources, standing-release-citations, standing-release-copy, standing-release-trigger, registered-release-replay") (tags := "open-obligation")
 *Open obligation.* Establish the inventory independently of constituent edges. Bind the scan to the recorded invocation and justify the expected source. Validate history, coverage, diagnostics, realization receipts, rank and joint destination view. Require compatible contexts at merge and enforce constraints across selected witnesses.
 :::
 
