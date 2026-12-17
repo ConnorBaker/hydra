@@ -1,9 +1,18 @@
 {{- with .Values.managedWarmScaler }}
 {{- $name := "hydra-managed-warm-scaler" }}
 {{- $namespace := $.Release.Namespace }}
-{{- $settings := pick . "history" "wireHistory" "scope" "workers" "electionQuietMs" "intervalMs" "graceMs" }}
-{{- $_ := set $settings "pool" "warm" }}
-{{- $_ := set $settings "resourceLimits" (list (dict "name" "cpu" "maximum" 1)) }}
+{{- $settings := pick . "history" "wireHistory" "scope" "workers" "electionQuietMs" "intervalMs" "graceMs" "parallelism" }}
+{{- if hasKey . "pool" }}
+  {{- $limits := list }}
+  {{- range .resourceLimits }}
+    {{- $limits = append $limits (dict "name" .name "maximum" (int64 .maximum)) }}
+  {{- end }}
+  {{- $_ := set $settings "pool" .pool }}
+  {{- $_ := set $settings "resourceLimits" $limits }}
+{{- else }}
+  {{- $_ := set $settings "pool" "warm" }}
+  {{- $_ := set $settings "resourceLimits" (list (dict "name" "cpu" "maximum" 1)) }}
+{{- end }}
 {{- $_ := set $settings "postgres" (dict "service" "managed" "serviceFile" "/run/hydra/pg_service.conf") }}
 {{- $_ := set $settings "kubernetes" (dict "kubectl" .kubectl "kubeconfig" "/run/hydra/kubeconfig" "namespace" $namespace) }}
 apiVersion: v1

@@ -442,10 +442,26 @@ installation. Pod readiness does not establish route registration.
 
 Use a separate release in the worker namespace. Start with a fresh
 `hydra-managed-warm-setup-postgres` installation with `reserveWhileCold`
-and `scalerElection` both true. The chart targets its `warm` pool with
-one CPU of capacity. Keep the original protected PostgreSQL writer,
+and `scalerElection` both true. Keep the original protected PostgreSQL writer,
 exclude rollback and stop any other writers of worker replicas or owner
 labels. The suspended host intake profile is incompatible.
+
+Copy `pool` and the entire `resourceLimits` array together from the
+protected destination binding, `managedWarmQueue.destination`. Omitting
+both selects the original setup defaults of `warm` and one CPU. These
+values identify the existing reservation history. Changing a value here
+cannot resize the pool. Resource names must be distinct. Zero limits and
+an explicitly empty array are preserved. Helm may round large YAML numbers.
+Use canonical quoted decimal digits for maxima above 9007199254740991.
+The chart passes exact integer maxima up to 9223372036854775807 to the scaler.
+
+Each claimant uses one Deployment with zero or one desired replica.
+Set its `baseline` to true to keep it warm without a charge. Set
+`parallelism` to run independent groups of workers concurrently. It
+defaults to one serial lane. Each election covers the full roster with
+one shared idle grace period. For independently elected pools, use
+separate managed databases and worker namespaces, each with its own
+release, pins and timing policy. Node provisioning remains external.
 
 Supply a versioned, immutable Secret containing only `pg_service.conf`
 with a `[managed]` libpq service for the managed writer. Keep credentials
@@ -468,6 +484,11 @@ managedWarmScaler:
   executable: /bin/hydra-managed-warm-scaler-postgres
   kubectl: /bin/kubectl
   secret: managed-writer-v1
+  pool: warm
+  resourceLimits:
+    - name: cpu
+      maximum: 1
+  parallelism: 1
   replicas: 2
   spreadZones: true
   history: "11111111111111111111111111111111"

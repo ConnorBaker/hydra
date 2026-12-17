@@ -7,6 +7,19 @@
   {{- if le (int64 .electionQuietMs) (int64 .intervalMs) }}
     {{- fail "electionQuietMs must exceed intervalMs" }}
   {{- end }}
+  {{- if ne (hasKey . "pool") (hasKey . "resourceLimits") }}
+    {{- fail "Supply both pool and resourceLimits for the managed scaler" }}
+  {{- end }}
+  {{- $names := dict }}
+  {{- range .resourceLimits }}
+    {{- if hasKey $names .name }}
+      {{- fail "Duplicate resourceLimits name" }}
+    {{- end }}
+    {{- $_ := set $names .name true }}
+    {{- if and (kindIs "string" .maximum) (ne .maximum (toString (int64 .maximum))) }}
+      {{- fail "resourceLimits maximum exceeds the PostgreSQL signed 64-bit range" }}
+    {{- end }}
+  {{- end }}
   {{- $seen := dict }}
   {{- range $worker := .workers }}
     {{- if or (eq .name "hydra-managed-warm-scaler") (and (eq (len .claimant) 20) (gt .claimant "18446744073709551615")) }}

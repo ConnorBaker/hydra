@@ -441,6 +441,31 @@ def check(chart, directory, fixture):
         assert container["image"] == scaler["image"] and container["securityContext"]["readOnlyRootFilesystem"]
         assert container["volumeMounts"] == [dict(name="settings", mountPath="/run/hydra", readOnly=True),
                                                 dict(name="cache", mountPath="/tmp")]
+    limits = [dict(name="memory", maximum="9223372036854775807"), dict(name="cpu", maximum=4),
+              dict(name="gpu", maximum=0), dict(name="disk", maximum=9007199254740991)]
+    custom = scaler | dict(pool="parallel builds", resourceLimits=limits, parallelism=2,
+                           workers=[b, a | {"baseline": True}])
+    for vector in (limits, []):
+        test_web.write_text(json.dumps({"managedWarmScaler": custom | {"resourceLimits": vector}}))
+        resources = render("scaler", test_web)
+        rendered = json.loads(resources["ConfigMap", scaler_name]["data"]["scaler.json"])
+        assert rendered["pool"] == custom["pool"] and rendered["parallelism"] == 2
+        assert rendered["resourceLimits"] == [limit | dict(maximum=int(limit["maximum"])) for limit in vector]
+        assert all(type(limit["maximum"]) is int for limit in rendered["resourceLimits"])
+        assert rendered["workers"] == custom["workers"]
+        assert resources["Role", scaler_name]["rules"][0]["resourceNames"] == ["builder-b", "builder-a"]
+    for partial in ({"pool": "other"}, {"resourceLimits": []}):
+        reject(package, {"managedWarmScaler": scaler | partial}, "both pool and resourceLimits")
+    for bad in (None, " ", 1):
+        reject(package, {"managedWarmScaler": custom | {"pool": bad}}, "pool")
+    for bad in (None, 0, 1.5, "2", 9007199254740992):
+        reject(package, {"managedWarmScaler": custom | {"parallelism": bad}}, "parallelism")
+    for bad in (None, {}, [dict(name=" ", maximum=2)], [dict(name="cpu")],
+                [limits[1], dict(name="cpu", maximum=1)], [limits[1] | {"units": 1}]):
+        reject(package, {"managedWarmScaler": custom | {"resourceLimits": bad}}, "resourceLimits")
+    for bad in (None, True, -1, 1.5, 9007199254740992, 9007199254740993, "9223372036854775808", "01", "1e3"):
+        reject(package, {"managedWarmScaler": custom | {"resourceLimits": [dict(name="cpu", maximum=bad)]}},
+               "resourceLimits")
     for bad in ({"workers": []}, {"replicas": 1}, {"hostnames": hosts}, {"kubectl": "relative"},
                 {"history": "short"}, {"workers": [a | {"claimant": 19}]}, {"electionQuietMs": 500}):
         reject(package, {"managedWarmScaler": scaler | bad}, next(iter(bad)))
