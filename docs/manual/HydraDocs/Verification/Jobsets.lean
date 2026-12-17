@@ -221,6 +221,8 @@ tag := "managed-iets-recording-check"
 
 At `283bb597c`, `checks.x86_64-linux.managed-iets-evaluator` passed. While the fixture withheld the committed begin reply, the guest saved the attempt and exact source bytes from the sole SQLite row. All three reads of the live {bpref "managed-evaluation-sample-source"}[start marker] matched that source. The row still matched when the recording appeared. The command exit receipt and joined failure seal carried the same bytes. The full script took 86.64 seconds and cleanup finished at 87.68 seconds.
 
+At `43e26acc6`, the extended check passed on x86-64 Linux. It audited 24 CPU increments totaling 175,964 microseconds across listener replacement, and rejected a changed epoch, missing observations or samples and a changed source. The audit subtest took 45.18 seconds. The full script took 162.90 seconds and cleanup finished at 163.45 seconds.
+
 The VM enables the {bpref "managed-evaluation-phase-observer"}[observer] on a provisioned journal. The fixture makes pinned Iets wait before and after a burst of hashing. The launcher starts a detached descendant.
 
 The extended check retains the boot ID and the device and inode reported by `stat` with the command’s meter binding. While the first report is already streaming and the grant remains charged, save the marker and binding before killing the listener. Require the recording still to be absent. The manager wrapper reads `usage_usec` from a separate file descriptor under the command directory, timestamps the read on the monotonic clock and compares the open directory with the path. Check the initial attachment and all 50 surrounding observations against the command unit, invocation, path and epoch.
