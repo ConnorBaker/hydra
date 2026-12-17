@@ -316,6 +316,7 @@ pkgs.runCommand "hydra-lean-laws" { passthru = { inherit tests; }; } ''
     local duration=60s
     # Recovery and large-diagnostic reads have independent 90s and 120s deadlines.
     if [[ "''${file#*-}" == EvaluatorReportChunks.lean || "''${file#*-}" == EvaluatorOpenSource.lean ]]; then duration=300s; fi
+    if [[ "''${file#*-}" == PostgresEvaluationRanges.lean ]]; then duration=300s; fi
     # Stock Nix collection can scan the outer process table in some builders.
     if [[ "''${file#*-}" == ManagedNixHandover.lean || "''${file#*-}" == StoreRetention.lean ]]; then duration=120s; fi
     ${pkgs.coreutils}/bin/timeout --verbose --kill-after=5s "$duration" \
@@ -617,6 +618,8 @@ pkgs.runCommand "hydra-lean-laws" { passthru = { inherit tests; }; } ''
         ${leanLibrary}/bin/hydra-trigger-registry "$TMPDIR/postgres-trigger-registry"
     }
     check_registry_owners seed
+    "$pg_bin/createdb" evaluation_ranges
+    check_lean --run ${./PostgresEvaluationRanges.lean} "$pg_bin/psql" ${pkgs.sqlite.bin}/bin/sqlite3
     echo "Checking PostgreSQL evaluation pool bootstrap, replay, and writer fencing"
     for mode in fixed routed race history; do
       "$pg_bin/createdb" "evaluation_$mode"
