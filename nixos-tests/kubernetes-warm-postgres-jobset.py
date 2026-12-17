@@ -326,22 +326,29 @@ with subtest("An unreachable planner preserves the cursor; HiGHS then chooses on
     assert cursor().startswith("1:") and len(cursor()) > 2
     assert cold(None) and fleet()["charged"] and fleet()["epoch"] == 0
     assert_one_grant("managed")
+    advertise = [tools["scheduler"], "advertise-managed-warm", visitor_config, "--once"]
+    assert run(*advertise).strip() == "unchanged"
+    assert sql("managed", "SELECT count(*) FROM hydra_executor_directory.roles") == "0"
+    assert managed_grant() == grant
     run("systemctl", "stop", "warm-jobset-planner.service")
 
 
 def confirm_route(uid, revision):
-    refresh = [tools["scheduler"], "refresh-managed-warm", visitor_config, str(revision), uid]
-
-    def refresh_route(last):
-        code, stdout = kube1.execute(shlex.join(refresh) + " 2>&1", timeout=timeout)
-        if code and "unconfirmed managed worker route" in stdout and not last:
+    # Only the assertion knows the expected Pod UID and directory revision.
+    def observe(last):
+        code, stdout = kube1.execute(shlex.join(advertise) + " 2>&1", timeout=timeout)
+        if code and "unconfirmed managed worker instance" in stdout and not last:
             return False
-        assert code == 0 and stdout.strip() == "confirmed", (code, stdout)
+        assert code == 0 and stdout.strip() == "advertised", (code, stdout)
         return True
 
-    retry(refresh_route, timeout=timeout)
-    assert sql("managed", "SELECT revision || ':' || convert_from(worker,'UTF8') "
-                          "FROM hydra_executor_directory.roles") == f"{revision+1}:{uid}"
+    retry(observe, timeout=timeout)
+    assert run(*advertise).strip() == "unchanged"
+    assert sql("managed", """
+        SELECT claimant, octet_length(journal), draining::int, revision,
+               convert_from(worker,'UTF8'), convert_from(host,'UTF8'), port
+          FROM hydra_executor_directory.roles
+    """) == f"19|0|0|{revision+1}|{uid}|{address}|{worker_port}"
 
 
 def wait_sandbox(pod):

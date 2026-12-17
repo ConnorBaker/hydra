@@ -273,10 +273,10 @@ nix build -L --no-link .#hydraJobs.nixosTests.kubernetes-warm-postgres-jobset.x8
 
 1. Submit a trigger at the gateway. Retain an {bpref "open-report-citation"}[Iets report] under the original invocation while the evaluator journal is open and charged.
 2. With the {bpref "unary-placement-client"}[planner] unreachable, require an unchanged admission cursor, no grant and zero worker replicas. Start HiGHS and require one {bpref "managed-warm-registration-admission"}[cold grant]. Stop HiGHS before visiting the held grant.
-3. Admit the Pod and {bpref "managed-warm-directory-refresh"}[refresh its Service route] with the observed UID. Run the stock Nix build and compare the {bpref "named-native-evidenced-result"}[receipt] with the verified artifact path, NAR hash and size. The evaluator journal remains open and charged after {bpref "worker-control-verified-settlement"}[worker settlement].
+3. Require no directory entry while cold. Admit the Pod, then {bpref "managed-warm-automatic-advertisement"}[advertise its Service route] without passing a UID. Compare the published instance with the admitted Pod and require an unchanged second observation. Run the stock Nix build and compare the {bpref "named-native-evidenced-result"}[receipt] with the verified artifact path, NAR hash and size. The evaluator journal remains open and charged after {bpref "worker-control-verified-settlement"}[worker settlement].
 4. Wait for zero replicas. Restart the gateway at the original address, replay the trigger and read the {bpref "postgres-scheduled-history-observation"}[historical build result]. Require identical retained receipt bytes, preserve the original run and reject changed trigger input. Unblock Iets and reconcile its terminal result before releasing evaluator capacity.
 
-The guest uses prepositioned build inputs, a guarded operator route refresh and one database writer. The passing revision predates the instance-aware listener. Rerun the check with that listener to verify the composed deployment. Replay establishes the historical result. Remote input staging, retained publication and failover need separate evidence.
+The guest uses prepositioned build inputs, one-shot route observations and one database writer. The prior passing revision used an operator refresh. The integrated observer run remains pending. Replay establishes the historical result. Remote input staging, retained publication and failover need separate evidence.
 
 ### Replace an elected scaler while a stock Pod is building
 %%%
