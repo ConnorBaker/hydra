@@ -5,10 +5,6 @@ name           = "hydra-lib-elasticity-scheduler"
 warningAsError = true
 
 [[require]]
-name = "hydra-lib-elasticity"
-path = "../../core"
-
-[[require]]
 name = "hydra-lib-elasticity-files"
 path = "../files"
 
@@ -17,8 +13,8 @@ name = "hydra-lib-elasticity-kubernetes"
 path = "../kubernetes"
 
 [[require]]
-name = "hydra-lib-planning"
-path = "../../../planning/measurement"
+name = "hydra-lib-elasticity-runtime"
+path = "../runtime"
 
 [[require]]
 name = "hydra-lib-worker"

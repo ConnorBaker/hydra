@@ -75,11 +75,54 @@ public def admitted (tx : Transaction) (c : Config) (claimant : UInt64) :
     SELECT {instanceBytes} FROM hydra_resource_reserved.warm_workers w
     WHERE w.claimant = {claimant}" false)
 
-/-- Acquire scaler ownership of this specific managed fleet. A gate change
-waits for exact closure of every foreign retained claim. Reasserting the
-current instance proceeds. The hold can remain until separate settlement. -/
-public def openLedger (tx : Transaction) (c : Config) : IO Ledger := do
-  enroll tx c (← bind c .managedWarm) activationGuard
+-- Both protected host profiles need the intake owner. Recheck after the
+-- pool lock on every transaction, including the epoch comparison itself.
+private def plain := "to_regclass('hydra_resource_reserved.warm_intake') IS NULL
+    AND to_regclass('hydra_resource_reserved.warm_lease') IS NULL"
+
+private def openScaler (tx : Transaction) (c : Config) : IO Scaler := do
+  let b ← bind c .managedWarm
+  let lock := b.lock ++ s!"
+    DO $plain$ BEGIN
+      IF NOT ({plain}) THEN RAISE EXCEPTION 'managed scaler requires a plain fleet'; END IF;
+    END $plain$;"
+  enrollWithEpoch tx c { b with lock } activationGuard
+
+/-- Acquire scaler ownership of a managed fleet without controlled intake.
+A gate change waits for exact closure of every foreign retained claim.
+Reasserting the current instance proceeds. The hold can remain until
+separate settlement. -/
+public def openLedger (tx : Transaction) (c : Config) : IO Ledger :=
+  (·.ledger) <$> openScaler tx c
+
+/-- Read one ordered snapshot of the configured plain fleet without
+advancing the epoch or taking a writer lock. -/
+public def inspect (tx : Transaction) (c : Config) : IO (Array Observation) := do
+  let b ← bind c .managedWarm
+  let ordered := String.intercalate "," (c.claimants.toList.map toString)
+  let result ← tx s!"
+    SELECT w.claimant::text || ':' || f.epoch::text || ':' || {demandColumns}
+    FROM hydra_resource_reserved.pool p
+    JOIN hydra_resource_reserved.warm_fleet f USING (singleton, lineage, binding)
+    CROSS JOIN unnest(ARRAY[{ordered}]::numeric[]) WITH ORDINALITY AS requested(claimant, position)
+    JOIN hydra_resource_reserved.warm_workers w USING (claimant)
+    WHERE {b.poolMatch} AND {fleetMatch b.toFleet} AND {plain}
+    ORDER BY requested.position" true
+  let invalid := IO.userError "missing or inconsistent plain PostgreSQL warm fleet"
+  let rows := result.splitOn "\n"
+  unless rows.length == c.claimants.size do throw invalid
+  let mut snapshot := #[]
+  for row in rows, claimant in c.claimants do
+    let who :: epochText :: columns := row.splitOn ":" | throw invalid
+    let some epoch := epochText.toNat? | throw invalid
+    unless who == toString claimant do throw invalid
+    snapshot := snapshot.push (claimant, epoch, ← decode (String.intercalate ":" columns))
+  return snapshot
+
+/-- The caller supplies the original protected writer and fixed binding
+for both read-only inspection and plain-fleet enrollment. -/
+public def storage (tx : Transaction) (c : Config) : Storage :=
+  ⟨openScaler tx c, inspect tx c⟩
 
 private abbrev Contract := GrantRecovery.Dispatch UInt64 UInt64 String
 

@@ -1,6 +1,6 @@
 module
 
-public import HydraElasticity.WarmPool
+public import HydraElasticity.WarmPool.Storage
 public import HydraCompletionApi.ResourceReservation.Json
 import HydraCompletionPostgres.ResourceReserved.HeldPage
 public import HydraSqlPostgres.Transaction
@@ -53,6 +53,7 @@ private structure Fleet where
   scope : String
 
 private structure Binding extends Fleet where
+  poolMatch : String
   lock : String
 
 private def fleet (c : Config) : IO Fleet := do
@@ -74,15 +75,15 @@ private def bind (c : Config) (mode : Mode := .ordinary) : IO Binding := do
     throw (IO.userError "invalid PostgreSQL warm pool history")
   let w : HeldPage.Window :=
     ⟨c.history, c.pool, c.limits.qsort (fun a b => a.name < b.name), 0, 0, mode⟩
+  let poolMatch := s!"p.singleton AND uuid_send(p.lineage) = decode('{c.history}', 'hex')
+    AND p.binding = decode('{Sql.encodeBlob w.binding}', 'hex')
+    AND (to_regclass('hydra_resource_reserved.launches') IS NOT NULL) = {if mode == .ordinary then "false" else "true"}"
   return {
     toFleet := ← fleet c
+    poolMatch
     lock := s!"
       DO $lock$ BEGIN
-        PERFORM 1 FROM hydra_resource_reserved.pool
-          WHERE singleton AND uuid_send(lineage) = decode('{c.history}', 'hex')
-            AND binding = decode('{Sql.encodeBlob w.binding}', 'hex')
-            AND (to_regclass('hydra_resource_reserved.launches') IS NOT NULL) = {if mode == .ordinary then "false" else "true"}
-          FOR UPDATE;
+        PERFORM 1 FROM hydra_resource_reserved.pool p WHERE {poolMatch} FOR UPDATE;
         IF NOT FOUND THEN RAISE EXCEPTION 'missing or changed named pool'; END IF;
       END $lock$;"
   }
@@ -124,6 +125,11 @@ public def provision (tx : Transaction) (c : Config) : IO Unit := do
     SELECT 'installed'" false
   unless answer == "installed" do throw (IO.userError "unconfirmed warm pool installation")
 
+private def fleetMatch (b : Fleet) :=
+  s!"f.wire_history = {b.wireHistory}
+    AND f.scope = {b.scope} AND f.claimants = {b.roster}
+    AND f.claimants = ARRAY(SELECT claimant FROM hydra_resource_reserved.warm_workers ORDER BY claimant)"
+
 private def guardFleet (b : Binding) (epoch : Option Nat) :=
   let owner := epoch.elim "true" fun n => s!"f.epoch = {n}"
   s!"{b.lock}
@@ -136,9 +142,7 @@ private def guardFleet (b : Binding) (epoch : Option Nat) :=
       IF NOT EXISTS (
         SELECT 1 FROM hydra_resource_reserved.warm_fleet f
         JOIN hydra_resource_reserved.pool p USING (singleton, lineage, binding)
-        WHERE {owner} AND f.wire_history = {b.wireHistory}
-          AND f.scope = {b.scope} AND f.claimants = {b.roster}
-          AND f.claimants = ARRAY(SELECT claimant FROM hydra_resource_reserved.warm_workers ORDER BY claimant)
+        WHERE {owner} AND {fleetMatch b.toFleet}
       ) THEN RAISE EXCEPTION 'missing, changed or superseded warm fleet'; END IF;
     END $guard$;"
 
@@ -170,8 +174,13 @@ private def decode (value : String) : IO Demand := do
   let admitted ← decodeInstance uid
   return ⟨charge == "true", admitted, generation⟩
 
+private def grantCount := s!"(SELECT count(*) {assignments} AND g.claimant = w.claimant)"
+
+private def demandColumns :=
+  s!"{held "w.claimant"}::text || ':' || {instanceBytes} || ':' || {grantCount}"
+
 private def enrollWithEpoch (tx : Transaction) (c : Config) (b : Binding)
-    (activationGuard : UInt64 → Agent.WorkerInstance → String := fun _ _ => "") : IO (Nat × Ledger) := do
+    (activationGuard : UInt64 → Agent.WorkerInstance → String := fun _ _ => "") : IO Scaler := do
   let read := "SELECT epoch FROM hydra_resource_reserved.warm_fleet"
   let some prior := (← tx (guardFleet b none ++ read) false).toNat?
     | throw (IO.userError "missing warm scaler epoch")
@@ -190,18 +199,17 @@ private def enrollWithEpoch (tx : Transaction) (c : Config) (b : Binding)
       unless result == "0" || result == "1" do throw (IO.userError "invalid warm gate update count")
       set true
     return result
-  let generation := s!"(SELECT count(*) {assignments} AND g.claimant = w.claimant)"
   let charged := held "w.claimant"
-  return (prior + 1, {
+  let ledger : Ledger := {
     observe := fun who => do
       decode (← run who false s!"
-        SELECT {charged}::text || ':' || {instanceBytes} || ':' || {generation}
+        SELECT {demandColumns}
         FROM hydra_resource_reserved.warm_workers w WHERE w.claimant = {who}")
     closeIdle := fun who count => do
       let result ← run who true s!"
         WITH closed AS (
           UPDATE hydra_resource_reserved.warm_workers w SET instance = NULL
-          WHERE w.claimant = {who} AND {generation} = {count} AND NOT {charged} RETURNING 1)
+          WHERE w.claimant = {who} AND {grantCount} = {count} AND NOT {charged} RETURNING 1)
         SELECT count(*) FROM closed"
       return result == "1"
     reopen := fun who worker => do
@@ -212,11 +220,14 @@ private def enrollWithEpoch (tx : Transaction) (c : Config) (b : Binding)
           WHERE claimant = {who}{activationGuard who worker} RETURNING 1)
         SELECT count(*) FROM activated"
       unless result == "1" do throw (IO.userError "unconfirmed warm gate activation")
-  })
+  }
+  let checkUsable : IO Unit := usable.atomically do
+    unless ← get do throw (IO.userError "uncertain warm gate write, replace the scaler")
+  return ⟨prior + 1, ledger, checkUsable⟩
 
 private def enroll (tx : Transaction) (c : Config) (b : Binding)
     (activationGuard : UInt64 → Agent.WorkerInstance → String := fun _ _ => "") : IO Ledger :=
-  Prod.snd <$> enrollWithEpoch tx c b activationGuard
+  (·.ledger) <$> enrollWithEpoch tx c b activationGuard
 
 /-- Acquire the next epoch without resetting any admitted instance.
 An enrollment delayed past another successful acquisition fails. -/

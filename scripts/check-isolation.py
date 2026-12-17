@@ -628,6 +628,10 @@ def check_component_imports(graph, roots, libraries):
         "hydra-lib-elasticity-sqlite": (
             "hydra-lib-elasticity-files", "hydra-lib-elasticity-kubernetes", "hydra-lib-elasticity-postgres",
         ),
+        "hydra-lib-elasticity-runtime": (
+            "hydra-lib-elasticity-files", "hydra-lib-elasticity-kubernetes", "hydra-lib-elasticity-scheduler",
+            "hydra-lib-elasticity-postgres", "hydra-lib-elasticity-sqlite", *sql,
+        ),
         "hydra-lib-elasticity-scheduler": ("hydra-lib-elasticity-sqlite", "hydra-lib-elasticity-postgres", *sql),
         "hydra-lib-elasticity-laws": ("hydra-lib-elasticity-rpc", "hydra-lib-transport"),
         "hydra-lib-placement-session": ("hydra-lib-forecast", "hydra-lib-placement-rpc", "hydra-lib-transport"),

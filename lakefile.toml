@@ -180,6 +180,10 @@ name = "hydra-lib-elasticity-rpc-laws"
 path = "packages/elasticity/implementations/grpc-laws"
 
 [[require]]
+name = "hydra-lib-elasticity-runtime"
+path = "packages/elasticity/implementations/runtime"
+
+[[require]]
 name = "hydra-lib-elasticity-scheduler"
 path = "packages/elasticity/implementations/scheduler"
 

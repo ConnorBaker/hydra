@@ -32,7 +32,7 @@ private def Config.storage (config : Config) : IO Storage := do
     throw (IO.userError "expected absolute sqlite and ledger paths")
   let lineage := Completion.SQLiteHistory.atIdentity "hydra_resource_reserved" config.history sqlite config.ledger
   let claimants := config.settings.workers.map (·.claimant)
-  return ⟨SQLite.openLedger sqlite config.ledger lineage config.scope claimants,
+  return ⟨SQLite.openScaler sqlite config.ledger lineage config.scope claimants,
     SQLite.inspect sqlite config.ledger lineage config.scope claimants⟩
 
 /-- Inspect the original SQLite configuration without acquiring an epoch. -/

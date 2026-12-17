@@ -6,6 +6,7 @@ import HydraElasticityPostgres.Managed.Intake.Lease
 import HydraElasticityPostgres.Managed.Registration
 import HydraElasticityPostgres.Managed.Worker
 import HydraElasticityPostgres.WarmPool
+import HydraElasticityRuntime.WarmPool.Command
 import HydraCompletionApi.ResourceReservation.Json
 import HydraWorkerFilesystem.ExecutionBoundary
 
@@ -309,8 +310,18 @@ private def refreshRoute (tx : Transaction) (c : Config) (prior : Managed.Intake
 
 -- Lock both writers in each order. Neither a queue observation nor the
 -- loss of a commit response can decide whether admission took effect.
+private def rejectPlain (tx : Transaction) (c : Config) : IO Unit := do
+  let epoch := tx "SELECT epoch FROM hydra_resource_reserved.warm_fleet" true
+  let before ← epoch
+  let storage := Managed.storage tx c
+  reject storage.inspect "plain inspection accepted a controlled installation"
+  reject storage.openScaler "plain controller replaced the intake owner"
+  reject (Managed.openLedger tx c) "plain ledger displaced the intake owner"
+  check ((← epoch) == before) "incompatible scaler advanced the epoch"
+
 def managedIntake (tx : Transaction) : IO Unit := do
   let c ← Managed.Intake.provision tx (config "")
+  rejectPlain tx c
   reject (Managed.Intake.provision tx (config "")) "adopted an existing installation"
   let raw ← Managed.reopen tx c 19
   let actor ← IO.ofExcept (WorkerInstance.parse "host-A")
@@ -435,7 +446,7 @@ def managedLease (tx : Transaction) (dir : System.FilePath) : IO Unit := do
   let base := {config "" with claimants := #[19]}
   let (c, first) ← Managed.Intake.Lease.provision tx base (label 'd') a
   reject (Managed.Intake.Lease.provision tx base (label 'd') a) "reinstalled a leased fleet"
-  reject (Managed.openLedger tx c) "unleased scaler enrolled"
+  rejectPlain tx c
   reject (Managed.Intake.acquire tx c) "unstamped intake owner enrolled"
   for other in [{first with installation := b}, {first with history := b},
       {first with holder := b}, {first with claimant := 20}, first.next a] do
@@ -571,6 +582,52 @@ def managedLease (tx : Transaction) (dir : System.FilePath) : IO Unit := do
   check ((← raw.journal.retire third d) == .unused && (← raw.store.release third 0))
     "same-holder unused grant stayed charged"
 
+-- Retry a transient provider fault on the same handle. An uncertain
+-- activation must instead escape the continuous lane without reacquisition.
+private def runScaler (tx : Transaction) (c : Config) (actor : WorkerInstance) : IO Unit := do
+  let reversed := { c with claimants := c.claimants.reverse }
+  let storage := Managed.storage tx reversed
+  let before ← storage.inspect
+  check (before.map Prod.fst == reversed.claimants) "inspection lost the requested order"
+  let changed := Managed.storage tx { c with wireHistory := c.scope }
+  reject changed.inspect "inspected a different worker history"
+  reject changed.openScaler "acquired a different worker history"
+  check ((← storage.inspect) == before) "inspection or failed binding changed the fleet"
+  let fail : Transaction := fun sql ro => do
+    let result ← tx sql ro
+    if sql.contains "SET instance = decode" then throw (IO.userError "lost activation reply")
+    return result
+  let owner ← (Managed.storage fail c).openScaler
+  let observations ← IO.mkRef 0
+  let provider : Provider := {
+    observe := fun _ => do
+      let n ← observations.modifyGet fun i => (i, i + 1)
+      if n == 0 then throw (IO.userError "transient provider fault")
+      return ⟨toString n, true, some actor⟩
+    set := fun _ _ _ => pure ()
+  }
+  let cold : Provider := {
+    observe := fun _ => pure ⟨"1", false, none⟩
+    set := fun _ _ _ => throw (IO.userError "scaled an idle worker")
+  }
+  let prepared : Prepared := ⟨"test", #[⟨⟨19, true⟩, "worker", provider, none⟩,
+    ⟨⟨20, false⟩, "standby", cold, none⟩], fun _ => pure none⟩
+  let task ← IO.asTask (prio := .dedicated) (prepared.run owner 1 50 1 false)
+  for _ in [:500] do
+    if ← IO.hasFinished task then break
+    IO.sleep 10
+  IO.cancel task
+  let .error error ← IO.wait task | throw (IO.userError "uncertain scaler kept polling")
+  check (error.toString.contains "replace the scaler" && (← observations.get) == 3)
+    "wrong boundary between transient and fatal failures"
+  reject owner.checkUsable "unconfirmed activation left a usable scaler"
+  let snapshot ← storage.inspect
+  check (snapshot == #[(20, owner.epoch, ⟨false, none, 0⟩), (19, owner.epoch, ⟨false, some actor, 0⟩)])
+    "unexpected automatic takeover or lost gate"
+  let replacement ← storage.openScaler
+  check (replacement.epoch == owner.epoch + 1 && (← replacement.ledger.closeIdle 19 0))
+    "fresh controller could not close the retained activation"
+
 -- Delay the exact gate transaction before it reaches PostgreSQL. A close
 -- under the same epoch would let the delayed activation undo that close.
 private def uncertainGate (tx : Transaction) (c : Config) (actor : WorkerInstance) : IO Unit := do
@@ -635,6 +692,7 @@ def managedSeed (tx generic : Transaction) (file : System.FilePath) : IO Unit :=
     AND proname = 'claim_launch'" true) == "0") "ungated claim function installed"
   let a ← IO.ofExcept (WorkerInstance.parse "actor-A")
   let b ← IO.ofExcept (WorkerInstance.parse "actor-B")
+  runScaler tx c a
   uncertainGate tx c a
   let pool ← Managed.reopen tx c 19
   let boundary ← Boundary.openNew (file.withExtension "boundary")

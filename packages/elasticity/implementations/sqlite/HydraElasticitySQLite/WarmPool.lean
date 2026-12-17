@@ -1,6 +1,6 @@
 module
 
-public import HydraElasticity.WarmPool
+public import HydraElasticity.WarmPool.Storage
 public import HydraCompletionApi.Reserved
 import all HydraWorkerRecoverySQLite.Recovery.WarmSQLite
 import HydraWorker.ReservationScope.Core
@@ -17,8 +17,8 @@ open Hydra.Agent.Recovery.WarmSQLite
 no holds and starts closed. Existing gates retain their state and
 replace their scaler. Keep the full history and stop the previous scaler
 before starting its successor. The fence covers delayed gate commands. -/
-public def openLedger (sqlite database : System.FilePath) (lineage : LedgerLineage)
-    (scope : String) (claimants : Array UInt64) : IO Ledger := do
+public def openScaler (sqlite database : System.FilePath) (lineage : LedgerLineage)
+    (scope : String) (claimants : Array UInt64) : IO Scaler := do
   unless lineage.domain == "hydra_resource_reserved" && Agent.ReservationScope.valid scope &&
       !claimants.isEmpty do
     throw (IO.userError "expected a named history, retained route and nonempty worker fleet")
@@ -34,7 +34,7 @@ public def openLedger (sqlite database : System.FilePath) (lineage : LedgerLinea
     unless claimants.contains who do throw (IO.userError "worker outside configured fleet")
     query sql
   let invalid := IO.userError "missing, inconsistent or superseded warm worker gate"
-  return {
+  let ledger : Ledger := {
     observe := fun who => do
       let [held, value, count] := (← run who (observe scope who owner)).splitOn ":" | throw invalid
       let some generation := count.toNat? | throw invalid
@@ -48,5 +48,11 @@ public def openLedger (sqlite database : System.FilePath) (lineage : LedgerLinea
     reopen := fun who worker => do
       unless (← run who (reopen scope who owner worker)) == "1" do throw invalid
   }
+  return { epoch := owner, ledger }
+
+/-- Open the gates for a caller that only needs ledger operations. -/
+public def openLedger (sqlite database : System.FilePath) (lineage : LedgerLineage)
+    (scope : String) (claimants : Array UInt64) : IO Ledger :=
+  (·.ledger) <$> openScaler sqlite database lineage scope claimants
 
 end Hydra.Controller.WarmPool.SQLite
