@@ -13,7 +13,9 @@
   writerLoss ? false,
   gateways ? false,
   coordinators ? false,
+  coordinatorNodeLoss ? false,
 }:
+assert !coordinatorNodeLoss || coordinators;
 assert !coordinators || (gateways && writerLoss);
 assert !gateways || (advertised && !archive);
 assert !archive || (publication && !separateEvaluator);
@@ -58,6 +60,12 @@ let
       "kube5"
     ];
   };
+  # Dedicated K3s agents keep the coordinator fault independent of database
+  # placement, the API quorum, ingress, the evaluator and the worker.
+  coordinatorAgents = lib.optionals coordinatorNodeLoss [
+    "kube6"
+    "kube7"
+  ];
   cluster = import ./kubernetes/cluster.nix {
     inherit pkgs;
     servers = [
@@ -67,7 +75,7 @@ let
       "kube3"
       "kube4"
     ];
-    agents = [ "kube1" ] ++ lib.optional replicated "kube5";
+    agents = [ "kube1" ] ++ lib.optional replicated "kube5" ++ coordinatorAgents;
     images = [ image ] ++ lib.optionals replicated db.images;
     imageRefs = [ "docker.io/library/${imageRef}" ] ++ lib.optionals replicated db.imageRefs;
     imageImportSeconds = 360;
@@ -184,7 +192,7 @@ in
     "hydra-kubernetes-managed-warm-"
     + (
       if coordinators then
-        "coordinators"
+        "coordinators" + lib.optionalString coordinatorNodeLoss "-node-loss"
       else if gateways then
         "gateways"
       else if advertised then
@@ -299,6 +307,12 @@ in
       virtualisation.diskSize = lib.mkForce 20480;
     })
   )
+  // lib.genAttrs coordinatorAgents (name: {
+    imports = [ cluster.nodes.${name} ];
+    virtualisation.diskSize = lib.mkForce 20480;
+    # Keep the offline cluster services and operators on the original hosts.
+    services.k3s.extraFlags = [ "--node-taint=hydra.io/coordinator:NoSchedule" ];
+  })
   // lib.optionalAttrs separateEvaluator {
     origin = {
       boot.kernel.sysctl."vm.overcommit_memory" = 1;
@@ -462,7 +476,14 @@ in
     + lib.optionalString remoteArchive (builtins.readFile ./kubernetes-managed-warm-archive-rpc.py)
     + lib.optionalString archive (builtins.readFile ./kubernetes-managed-warm-archive.py)
     + lib.optionalString gateways (builtins.readFile ./kubernetes-managed-warm-gateways.py)
-    + lib.optionalString coordinators (builtins.readFile ./kubernetes-managed-warm-coordinators.py)
+    + lib.optionalString coordinators (
+      ''
+        coordinator_agents = {${
+          lib.concatMapStringsSep ", " (name: "${builtins.toJSON name}: ${name}") coordinatorAgents
+        }}
+      ''
+      + builtins.readFile ./kubernetes-managed-warm-coordinators.py
+    )
     + lib.optionalString separateEvaluator ''
       transfer.absent(kube2, transfer.drv, transfer.input)
       transfer.absent(origin, output)

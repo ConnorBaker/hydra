@@ -62,6 +62,18 @@ let
       // options
     );
 
+  coordinatorTest =
+    coordinatorNodeLoss:
+    scheduledWarm {
+      publication = true;
+      separateEvaluator = true;
+      advertised = true;
+      gateways = true;
+      writerLoss = true;
+      coordinators = true;
+      inherit coordinatorNodeLoss;
+    };
+
   kubernetesWarm =
     options:
     let
@@ -363,14 +375,8 @@ in
     writerLoss = true;
   };
 
-  kubernetes-managed-warm-coordinators.x86_64-linux = scheduledWarm {
-    publication = true;
-    separateEvaluator = true;
-    advertised = true;
-    gateways = true;
-    writerLoss = true;
-    coordinators = true;
-  };
+  kubernetes-managed-warm-coordinators.x86_64-linux = coordinatorTest false;
+  kubernetes-managed-warm-coordinators-node-loss.x86_64-linux = coordinatorTest true;
 
   kubernetes-managed-builders = forEachSystem (
     system:

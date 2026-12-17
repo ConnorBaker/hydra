@@ -491,7 +491,24 @@ The six-guest VM run is pending. This variant extends the writer-loss and gatewa
 2. Block a fresh stock build. Attribute the winning grant by a transaction-local audit of its receipt. The launch and cursor comparisons can have different winners. Cordon the grant writer’s host and delete that Pod. Keep its replacement pending. Require the survivor’s original Pod and container identities, newer cursor writes including the held grant scan, the same charged occurrence and the same running worker, executor and build.
 3. Release the build and verify joined settlement by the worker, evaluator release by the survivor and one start per execution unit. Require the same surviving pair of processes to admit another revision and recover both receipts. Allow scheduling on a third host and require the pending Pod to join without another install. Check progress from both current Pods and replay the earlier histories.
 
-This injection exercises Pod deletion under a scheduling constraint. The host actuator, local SQLite evaluator journal, publication archive and receiver keep their original custody. Physical node loss, partition fencing and automatic detection of stalled processes remain open.
+Both this Pod deletion variant and the {ref "check-helm-managed-coordinators-node-loss"}[coordinator node loss variant] use the PostgreSQL evaluator journal throughout, including the earlier database promotion. They require the protected authority marker, absence of the local evaluator database and all four sealed reports. The scheduled and gateway variants without coordinator Pods still use a local SQLite evaluator journal, including the separate {ref "check-helm-managed-gateways-writer-loss"}[gateway writer-loss check].
+
+This injection exercises Pod deletion under a scheduling constraint. The host actuator, evaluator, publication archive and receiver keep their original custody. Physical node loss, partition fencing and automatic detection of stalled processes remain open.
+
+## Power off the granting coordinator’s K3s node
+%%%
+tag := "check-helm-managed-coordinators-node-loss"
+%%%
+
+```
+nix build -L --no-link .#hydraJobs.nixosTests.kubernetes-managed-warm-coordinators-node-loss.x86_64-linux
+```
+
+This eight-guest variant needs 30 GiB of guest memory before host overhead. The VM run is pending. It extends the {ref "check-helm-managed-coordinators"}[coordinator check] with two dedicated K3s agents. Keep the original five cluster nodes running through this cut. Database writer loss and rejoin happen earlier.
+
+1. Require commits from both coordinator Pod addresses. Identify the granting Pod from the charged assignment and confirm it is the only Pod on its node. With the stock build blocked, power off that VM. Require its process to have exited and the same Kubernetes node to lose readiness. Kubernetes can retain the stale Pod record after power loss.
+2. Keep all spare nodes cordoned. After outstanding database transactions from the failed Pod clear, require the surviving scheduler and reconciler to advance all three cursors with unchanged Pod and container identities. Compare the charge, launch, worker processes, route, gateway, evaluator and database writer before releasing the build.
+3. Finish that occurrence once. Require a fresh revision with both grants attributed to the survivor while the failed VM remains off. Preserve all four histories. This case leaves worker, evaluator and receiver host loss and network partition fencing open.
 
 # Warming a standby before the next grant
 %%%

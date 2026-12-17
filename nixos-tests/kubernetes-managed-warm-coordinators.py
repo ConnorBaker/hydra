@@ -4,6 +4,7 @@
 # committed writes. A translated or ambiguous client address fails attribution.
 coordinator = "hydra-managed-warm-coordinator"
 coordinator_secret = "managed-coordinators"
+failed_agent = None
 boundary_scope = bytes.fromhex(receipt.split("|")[10]).decode()
 streams = [("ledger", "trigger_cursor"), ("managed", "registration_cursor"), ("managed", "held_cursor")]
 
@@ -58,9 +59,17 @@ def controller_pods():
 
 
 def controllers():
+    # A dead kubelet can leave its Pod marked Running until eviction.
+    # Ignore only the exact failed Pod, and only while its VM is off.
+    if failed_agent is not None:
+        machine, process, _ = failed_agent
+        assert not machine.booted and machine.process is process and process.poll() is not None
     live = {}
     for pod in controller_pods():
         meta, status, spec = pod["metadata"], pod["status"], pod["spec"]
+        if failed_agent is not None and meta["uid"] == failed_agent[2]:
+            assert (meta["name"], spec["nodeName"], status["podIP"]) == (lost_name, lost_node, granting_ip)
+            continue
         assert "deletionTimestamp" not in meta
         if "nodeName" not in spec:
             assert status["phase"] == "Pending"
@@ -73,6 +82,35 @@ def controllers():
         assert set(processes) == {"scheduler", "reconciler"} and status["podIP"] not in live
         live[status["podIP"]] = (meta["name"], meta["uid"], spec["nodeName"], processes)
     return live
+
+
+def isolated_agent(name, uid):
+    # The taint excluded infrastructure Pods during cluster bootstrap.
+    pods = json.loads(postgres_kubectl(kube2, "get", "pods", "-A", "--field-selector",
+                                      "spec.nodeName=" + name, "-o", "json"))
+    assert [p["metadata"]["uid"] for p in pods["items"]] == [uid]
+    node = get("node/" + name)
+    assert any(c["type"] == "Ready" and c["status"] == "True" for c in node["status"]["conditions"])
+    return node["metadata"]["uid"]
+
+
+def agent_down(name, uid):
+    node = get("node/" + name)
+    assert node["metadata"]["uid"] == uid
+    return any(c["type"] == "Ready" and c["status"] in ("Unknown", "False")
+               for c in node["status"]["conditions"])
+
+
+def coordinator_environment(*, charged):
+    replicas.unchanged()
+    primary = get("pod/" + replication.writer[0])
+    assert primary["spec"]["nodeName"] not in coordinator_agents
+    return (lifecycle.check(successor, 4, successor, charged), active_id(kube1, unit),
+            active_id(origin, "scheduled-evaluator"), primary["metadata"]["uid"],
+            admin("postgres", "SELECT pg_postmaster_start_time()"),
+            get("secret/" + coordinator_secret)["metadata"]["uid"],
+            get(deployment)["metadata"]["generation"],
+            get("service/hydra-db-rw")["metadata"]["uid"])
 
 
 def coordinator_submit(text):
@@ -159,9 +197,11 @@ with subtest("Install one trigger roster and observe committed cursor advances f
     kubectl("create", "secret", "generic", coordinator_secret, "--from-file=" + schedule,
             "--from-file=" + reconcile_file, "--from-file=pg_service.conf=" + settings + "/controller.conf")
     kubectl("patch", "secret", coordinator_secret, "--type=merge", "-p", '{"immutable":true}')
-    hosts = set(tools["web"]["hostnames"])
+    hosts = set(coordinator_agents) or set(tools["web"]["hostnames"])
     excluded = sorted({f"kube{i}" for i in range(1, 6)} - hosts)
     kubectl("cordon", *excluded)
+    if coordinator_agents:
+        kubectl("taint", "nodes", *sorted(hosts), "hydra.io/coordinator:NoSchedule-")
     values = {"image": tools["web"]["image"], "scheduler": tools["scheduler"],
               "reconciler": tools["reconciler"], "secret": coordinator_secret}
     deployment = "deployment/" + coordinator
@@ -173,7 +213,8 @@ with subtest("Install one trigger roster and observe committed cursor advances f
     assert controllers() == pair
 
 
-with subtest("Delete the coordinator that committed the third grant under an active charged stock build"):
+fault = "Power off the VM of" if coordinator_agents else "Delete the Pod of"
+with subtest(f"{fault} the coordinator that granted a running stock build"):
     interrupted = coordinator_submit("coordinator interrupted")
     third = interrupted[0]
     current_grant = assignment_for(third)
@@ -189,13 +230,31 @@ with subtest("Delete the coordinator that committed the third grant under an act
     assert charged == (f"{third}|0|0|81|19|t|pending|{successor}|claimed|f|"
                        f"{boundary_scope.encode().hex()}|{occurrence.encode().hex()}|")
     assert controllers() == pair
-    kubectl("cordon", lost_node)
-    kubectl("delete", "pod/" + lost_name, "--timeout=100s")
-    retry(lambda _: len(controller_pods()) == 2 and all(
-        p["metadata"]["uid"] != lost_uid for p in controller_pods()), timeout=timeout)
-    assert controllers() == remaining
-    waiting, = [p for p in controller_pods() if "nodeName" not in p["spec"]]
-    assert waiting["status"]["phase"] == "Pending"
+    if coordinator_agents:
+        protected = coordinator_environment(charged=True)
+        node_id = isolated_agent(lost_node, lost_uid)
+        victim = coordinator_agents[lost_node]
+        qemu = victim.process
+        assert victim.booted and qemu is not None and qemu.poll() is None
+        victim.crash()
+        failed_agent = (victim, qemu, lost_uid)
+        assert controllers() == remaining
+        retry(lambda _: agent_down(lost_node, node_id), timeout=timeout)
+        # Do not credit a transaction still in flight at the power cut.
+        retry(lambda _: admin("postgres", f"""
+            SELECT NOT EXISTS (SELECT FROM pg_stat_activity
+              WHERE client_addr = '{granting_ip}'::inet
+                AND (xact_start IS NOT NULL OR state IS DISTINCT FROM 'idle'))
+        """) == "t", timeout=timeout)
+        assert coordinator_environment(charged=True) == protected
+    else:
+        kubectl("cordon", lost_node)
+        kubectl("delete", "pod/" + lost_name, "--timeout=100s")
+        retry(lambda _: len(controller_pods()) == 2 and all(
+            p["metadata"]["uid"] != lost_uid for p in controller_pods()), timeout=timeout)
+        assert controllers() == remaining
+        waiting, = [p for p in controller_pods() if "nodeName" not in p["spec"]]
+        assert waiting["status"]["phase"] == "Pending"
     cut = revisions()
     retry(lambda _: active_controllers(cut, {remaining_ip}, charged=True), timeout=timeout)
     assert controllers() == remaining and assignment_for(third) == current_grant
@@ -206,24 +265,29 @@ with subtest("Delete the coordinator that committed the third grant under an act
     third_receipt = finish_coordinated(interrupted, current_grant, 3)
 
 
-with subtest("The unchanged peer admits a fresh run alone before automatic replacement on another host"):
+with subtest("The unchanged peer admits a fresh run alone before any replacement"):
     alone = coordinator_submit("coordinator survivor")
     fourth = alone[0]
     fourth_grant = assignment_for(fourth)
     assert fourth > third and fourth_grant[0] != occurrence and fourth_grant[1] == remaining_ip
     assert controller_peers("ledger", "recoverable_grants", f"= {fourth}") == [remaining_ip]
     fourth_receipt = finish_coordinated(alone, fourth_grant, 4)
-    spare = excluded[-1]
-    kubectl("uncordon", spare)
-    kubectl("rollout", "status", deployment, "--timeout=150s")
-    restored = controllers()
-    assert len(restored) == 2 and restored[remaining_ip] == remaining[remaining_ip]
-    replacement, = set(restored) - {remaining_ip}
-    assert restored[replacement][1:3] == (waiting["metadata"]["uid"], spare)
-    restarted = revisions()
-    retry(lambda _: active_controllers(restarted, set(restored)), timeout=timeout)
-    kubectl("uncordon", lost_node, *excluded[:-1])
-    assert controllers() == restored
+    if coordinator_agents:
+        assert controllers() == remaining and agent_down(lost_node, node_id)
+        assert coordinator_environment(charged=False) == protected
+        assert active_controllers(cut, {remaining_ip}, charged=True)
+    else:
+        spare = excluded[-1]
+        kubectl("uncordon", spare)
+        kubectl("rollout", "status", deployment, "--timeout=150s")
+        restored = controllers()
+        assert len(restored) == 2 and restored[remaining_ip] == remaining[remaining_ip]
+        replacement, = set(restored) - {remaining_ip}
+        assert restored[replacement][1:3] == (waiting["metadata"]["uid"], spare)
+        restarted = revisions()
+        retry(lambda _: active_controllers(restarted, set(restored)), timeout=timeout)
+        kubectl("uncordon", lost_node, *excluded[:-1])
+        assert controllers() == restored
     assert trigger_row(invocation) == original and trigger_row(fresh_id) == new_record
     assert child(invocation) == receipt and child(fresh_id) == settled
     assert child(third) == third_receipt and child(fourth) == fourth_receipt
