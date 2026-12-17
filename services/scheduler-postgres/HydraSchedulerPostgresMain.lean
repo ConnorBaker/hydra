@@ -17,6 +17,7 @@ import HydraPlacement.Snapshot
 import HydraPlacementRpc.Grpc
 import HydraPlacementRpcConfig.RemotePlanner
 import HydraQueue.NamedRealizationConsumer.Route
+import HydraQueueNix.DurableQueue.RealizationEligibility
 import HydraQueuePostgres.NamedRealizationConsumer.ManagedWarm
 import HydraQueuePostgres.NamedRealizationConsumer.Round
 import HydraQueuePostgres.RegistrationAdmission.Identity
@@ -177,11 +178,14 @@ private inductive IntakeMode where
 
 private structure AdmissionConfig extends AdmissionSource where
   mode : IntakeMode
+  eligibility : Option DurableQueue.RegistrationAdmission.Eligibility
   planner : Hydra.Scheduler.Snapshot → IO (Except String Hydra.Scheduler.Snapshot.Plan)
 
 -- The cursor advances over the whole considered page. Send every offer
 -- to the configured adviser or fail before that advancement.
-private def AdmissionConfig.read (c : WarmConfig) (json : Json) : IO AdmissionConfig := do
+private def AdmissionConfig.read (c : WarmConfig) (json : Json) (nix nixStore : System.FilePath) :
+    IO AdmissionConfig := do
+  let policy ← IO.ofExcept (DurableQueue.RealizationEligibility.readManagedWarm json c.route c.profile nix nixStore)
   let fields : AdmissionFields ← IO.ofExcept (fromJson? json)
   unless 0 < fields.admissionBatch && fields.admissionBatch ≤ 256 &&
       !fields.worker.trimAscii.isEmpty do
@@ -196,6 +200,8 @@ private def AdmissionConfig.read (c : WarmConfig) (json : Json) : IO AdmissionCo
   let adviser ← fields.remotePlanner.mapM Hydra.Scheduler.Grpc.configuredPlanner
   return { fields.toAdmissionSource with
     mode
+    -- This port only admits realizations. No request range is exempt.
+    eligibility := policy.map fun p => ⟨p.forOffers 0, p.allows 0⟩
     planner := fun snapshot => do
       if let some request := adviser then
         unless snapshot.requests.isEmpty do return ← request snapshot
@@ -363,7 +369,7 @@ private def runWarm (c : WarmConfig) (psql nixStore : System.FilePath)
     let .stopped ← DurableQueue.PostgresAdmission.ManagedWarm.runOnce source tx roster offers
         config.admissionBatch "managed-warm" config.planner (fun events => do
           for event in events do
-            if let some cause := event.unavailable then throw cause)
+            if let some cause := event.unavailable then throw cause) config.eligibility
       | throw (IO.userError "interrupted managed warm admission")
     pure ()
   runBoth admit fun failed => do
@@ -688,18 +694,18 @@ def main : List String → IO UInt32
     ManagedWarm.validateInventoryBatch config.realizationBatch
     runWarm config psql nixStore none
     return 0
-  | [psql, _, nixStore, "schedule-managed-warm", file] => do
+  | [psql, nix, nixStore, "schedule-managed-warm", file] => do
     let json ← IO.ofExcept (Json.parse (← IO.FS.readFile file))
     let fields ← IO.ofExcept json.getObj?
     let interval : Option Nat ← IO.ofExcept ((fields.get? "interval").mapM fromJson?)
     let c ← IO.ofExcept (fromJson? json)
-    pollWarm c (← AdmissionConfig.read c json)
+    pollWarm c (← AdmissionConfig.read c json nix nixStore)
       psql nixStore (interval.getD 1000)
     return 0
-  | [psql, _, nixStore, "schedule-managed-warm", file, "--once"] => do
+  | [psql, nix, nixStore, "schedule-managed-warm", file, "--once"] => do
     let json ← IO.ofExcept (Json.parse (← IO.FS.readFile file))
     let c ← IO.ofExcept (fromJson? json)
-    let config ← AdmissionConfig.read c json
+    let config ← AdmissionConfig.read c json nix nixStore
     runWarm c psql nixStore (some config)
     if config.mode == .cold then IO.println "managed warm admission pass finished"
     else IO.println "managed warm admission and held visit finished"

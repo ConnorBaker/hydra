@@ -73,13 +73,8 @@ private def supportedStore (store : String) : Bool :=
   !store.trimAscii.isEmpty && !store.startsWith "-" && !store.startsWith "ssh://" &&
     !store.startsWith "ssh-ng://" && !store.contains '\x00'
 
-/-- Read a policy only when requested. Its endpoints must match the
-realization consumer's routes in this configuration. Missing or ambiguous
-provisioning must not turn the policy off. -/
-public def read (queue : Json) : Except String (Option Policy) := do
-  let some config := (← queue.getObj?).get? "realizationEligibility" | return none
-  let config : Config ← fromJson? config
-  let routes ← queue.getObjValAs? (Array NamedRealizationConsumer.Route) "realizationWorkers"
+private def configure (config : Config) (routes : Array NamedRealizationConsumer.Route) :
+    Except String Policy := do
   unless config.nix.isAbsolute && config.nixStore.isAbsolute && !config.workers.isEmpty &&
       routes.size == config.workers.size do
     throw "realizationEligibility requires absolute tools and one entry per realization worker"
@@ -112,8 +107,36 @@ public def read (queue : Json) : Except String (Option Policy) := do
   let offers : IO Resolver := do
     let read ← readDerivationBatch config.nix
     return fun launch source => launch.inspectUsing read source
-  return some ⟨matched, fun launch source => launch.inspect config.nix source, offers, scopes⟩
+  return ⟨matched, fun launch source => launch.inspect config.nix source, offers, scopes⟩
 
+
+/-- Read a policy only when requested. Its endpoints must match the
+realization consumer's routes in this configuration. Missing or ambiguous
+provisioning must not turn the policy off. -/
+public def read (queue : Json) : Except String (Option Policy) := do
+  let some config := (← queue.getObj?).get? "realizationEligibility" | return none
+  let config : Config ← fromJson? config
+  let routes ← queue.getObjValAs? (Array NamedRealizationConsumer.Route) "realizationWorkers"
+  some <$> configure config routes
+
+/-- A managed worker has a fixed local launch route. Admission can inspect
+the exact derivation in a separately provisioned store even when the worker
+is cold. The operator identifies that metadata with the worker's origin and
+keeps the supported systems aligned. Omission retains route-only admission. -/
+public def readManagedWarm (json : Json) (route : NamedRealizationConsumer.Route)
+    (profile : String) (nix nixStore : System.FilePath) : Except String (Option Policy) := do
+  let some fields := (← json.getObj?).get? "realizationEligibility" | return none
+  for (key, _) in (← fields.getObj?).toList do
+    unless key == "systems" || key == "metadataStore" do
+      throw s!"unsupported managed realizationEligibility field: {key}"
+  let systems ← fields.getObjValAs? (Array String) "systems"
+  let metadata ← fields.getObjValAs? String "metadataStore"
+  let launch : Launch := {
+    key := profile, originStore := "local", targetStore := "local", storeDir := "/nix/store"
+    metadataStore := some metadata, systems }
+  let worker : Worker := {
+    claimant := route.claimant, host := route.host, port := route.port, launchScopes := #[launch] }
+  some <$> configure ⟨nix, nixStore, #[worker]⟩ #[route]
 
 /-- The exact reserved work and checked route selected before an origin read. -/
 public structure Selection (policy : Policy) (call : Call UInt64 UInt64 String) where

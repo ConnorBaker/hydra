@@ -2,6 +2,7 @@ import HydraDirectoryNamed.ExecutorDirectory
 import HydraDirectoryPostgres.ExecutorDirectory
 import HydraElasticityPostgres.Managed
 import HydraNixExecution.LaunchScope
+import HydraQueueNix.DurableQueue.RealizationEligibility
 import HydraQueuePostgres.NamedRealizationConsumer.ManagedWarm
 import HydraQueuePostgres.RegistrationAdmission.ManagedWarm
 import HydraRegistryPostgres.JobsetRunRegistry
@@ -31,7 +32,10 @@ private def rendezvous (mine other : IO.Ref Bool) : IO Unit := do
     IO.sleep 20
   throw (IO.userError "second scheduler did not reach the final slot")
 
-private def exercise (tx : Hydra.Sql.Postgres.Transaction) : IO Unit := do
+private def eligibility (p : RealizationEligibility.Policy) : RegistrationAdmission.Eligibility :=
+  ⟨p.forOffers 0, p.allows 0⟩
+
+private def exercise (tx : Hydra.Sql.Postgres.Transaction) (nix nixStore : System.FilePath) : IO Unit := do
   let fleet ← Managed.provision tx ⟨"", String.ofList (List.replicate 64 'c'), "warm",
     #[⟨"cpu", 2⟩], String.ofList (List.replicate 64 'a'), #[19]⟩
   let pool ← Managed.reopen tx fleet 19
@@ -95,6 +99,49 @@ private def exercise (tx : Hydra.Sql.Postgres.Transaction) : IO Unit := do
       | .pendingReadFailed e | .candidateReadFailed e | .authorizationFailed _ e => throw e
       | _ => pure ()
   check (!(← target.available) (call 0)) "registration alone opened admission"
+  let roster := scope tx tx c .managedWarm
+  let guarded := PostgresAdmission.Enrollment.ledger (PostgresAdmission.Identity.ledger tx roster) roster
+  let journal ← PostgresGrantProposalJournal.recoverWith guarded (PostgresAdmission.journalName roster)
+  let parse := fun json => RealizationEligibility.readManagedWarm json
+    ⟨19, "127.0.0.1", 20070, none⟩ "fixture" nix nixStore
+  let fields := fun (systems : Array String) =>
+    Json.mkObj [("systems", toJson systems), ("metadataStore", "metadata")]
+  let configured := fun value => parse (Json.mkObj [("realizationEligibility", value)])
+  check (← IO.ofExcept ((parse (Json.mkObj [])).map Option.isNone)) "changed route-only default"
+  for value in [Json.null, fields #[], fields #[" "], Json.mkObj [("systems", toJson #["system"])],
+      (fields #["system"]).setObjVal! "claimant" "20"] do
+    check (!(configured value).isOk) "accepted malformed admission policy"
+  let some supported ← IO.ofExcept (configured (fields #["fixture-system"]))
+    | throw (IO.userError "missing managed admission policy")
+  let some blocked ← IO.ofExcept (configured (fields #["another-system"]))
+    | throw (IO.userError "missing managed admission policy")
+  let selected ← IO.ofExcept (supported.select (call 0))
+  check (selected.source.store == "metadata" && selected.scope.origin.store == "local" &&
+    selected.scope.target.store == "local") "metadata changed the worker route"
+  -- A cold route admits planning without contacting any worker. The same
+  -- descriptor fits the route in both cases, but its system is decisive.
+  let cold := {target with available := pure fun _ => true}
+  let empty := fun (s : Scheduler.Snapshot) => do
+    check s.requests.isEmpty "unsupported work reached planning"
+    return s.plan
+  discard <| PostgresAdmission.ManagedWarm.runOnce tx tx c cold 3 "unsupported" empty observe
+    (some (eligibility blocked))
+  check (cold.accepts (call 0) && (← journal.pending).isEmpty && (← pool.store.held).isEmpty &&
+    (← pool.store.authority (call 0).key) == .unknown) "unsupported offer was prepared or reserved"
+  let outage ← IO.mkRef false
+  let failed ← IO.mkRef 0
+  let transient := supported.withResolver fun launch source => do
+    if ← outage.get then
+      failed.modify (· + 1)
+      throw (IO.userError "metadata unavailable")
+    supported.resolve launch source
+  discard <| PostgresAdmission.ManagedWarm.runOnce tx tx c cold 3 "lost" (fun s => do
+    if !s.requests.isEmpty then
+      check (s.requests.size == 3) "incomplete cold snapshot"
+      outage.set true
+    return s.plan) observe (some (eligibility transient))
+  check ((← failed.get) > 0 && (← journal.pending).isEmpty && (← pool.store.held).isEmpty &&
+    (← pool.store.authority (call 0).key) == .unknown) "submission reused captured eligibility"
   scaler.reopen 19 actor
   check ((← target.available) (call 0)) "missing active worker"
   check (!(← ({target with worker := "other"}.port tx tx c 1).check (call 0))) "accepted a crossed worker"
@@ -117,17 +164,39 @@ private def exercise (tx : Hydra.Sql.Postgres.Transaction) : IO Unit := do
       store.reserve key
       scaler.reopen 19 changed}, loads)}
   discard <| PostgresAdmission.ManagedWarm.runOnce tx tx c interrupted 1 "first" (fun s => pure s.plan) observe
-  let roster := scope tx tx c .managedWarm
-  let guarded := PostgresAdmission.Enrollment.ledger (PostgresAdmission.Identity.ledger tx roster) roster
-  let journal ← PostgresGrantProposalJournal.recoverWith guarded (PostgresAdmission.journalName roster)
   check ((← journal.pending) == #[call 0] && (← pool.store.held).isEmpty &&
     !(← target.available) (call 0)) "grant survived route change or lost preparation"
   scaler.reopen 19 actor
+  -- The saved proposal must pass fresh checks even after its route returns.
+  discard <| PostgresAdmission.ManagedWarm.runOnce tx tx c target 2 "retry" empty observe
+    (some (eligibility blocked))
+  check ((← journal.pending) == #[call 0] && (← pool.store.held).isEmpty)
+    "an incompatible pending proposal obtained a grant"
+  -- The saved proposal now passes authorization, but the metadata
+  -- store disappears after reserve and before the final grant check.
+  outage.set false
+  let beforeReserve ← failed.get
+  let losing := {target with attach := fun guarded => do
+    let (store, loads) ← target.attach guarded
+    return ({store with reserve := fun key => do
+      store.reserve key
+      outage.set true}, loads)}
+  discard <| PostgresAdmission.ManagedWarm.runOnce tx tx c losing 1 "after-reserve" empty observe
+    (some (eligibility transient))
+  check ((← failed.get) > beforeReserve && (← journal.pending) == #[call 0] &&
+    (← pool.store.held).isEmpty) "grant survived metadata loss after reserve"
   -- Recover only from the pending journal while considering the next page.
   discard <| PostgresAdmission.ManagedWarm.runOnce tx tx c target 2 "replacement" (fun s => do
     check (s.requests.size == 2) "missing registration suffix"
-    return .ok ⟨s.id, #[]⟩) observe
+    return .ok ⟨s.id, #[]⟩) observe (some (eligibility supported))
   check ((← pool.store.held).size == 1 && (← journal.pending).isEmpty) "missing recovered grant"
+  -- Metadata is still unavailable. New admissions stop, but the original
+  -- visitor port still checks the held winner without consulting the reader.
+  let before ← failed.get
+  discard <| PostgresAdmission.ManagedWarm.runOnce tx tx c target 3 "held" empty observe
+    (some (eligibility transient))
+  check ((← failed.get) > before && (← (target.port tx tx c 3).check (call 0)) &&
+    (← pool.store.held).size == 1) "metadata outage suppressed a held visit"
   -- Both planners see the same remaining unit. Hold their distinct
   -- authorized proposals immediately before the underlying grant.
   let race := fun (reverse : Bool) (mine other prepared peer : IO.Ref Bool) => do
@@ -319,5 +388,6 @@ private def exercise (tx : Hydra.Sql.Postgres.Transaction) : IO Unit := do
   IO.println "managed admission: one final slot, durable held suffix and wrap"
 
 def main : List String → IO Unit
-  | [psql, profile] => exercise ((Hydra.Sql.Postgres.ServiceTarget.mk "fixture" profile).connection psql).transaction
-  | _ => throw (IO.userError "expected psql and service file")
+  | [psql, profile, nix, nixStore] =>
+    exercise ((Hydra.Sql.Postgres.ServiceTarget.mk "fixture" profile).connection psql).transaction nix nixStore
+  | _ => throw (IO.userError "expected psql, service file, nix and nix-store")

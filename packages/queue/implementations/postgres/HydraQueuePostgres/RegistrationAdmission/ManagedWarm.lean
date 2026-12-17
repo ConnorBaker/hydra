@@ -92,8 +92,8 @@ does not replace the worker's authoritative activation check at launch. -/
 public def runOnce (source writer : Tx) (c : Identity.Config) (target : Target)
     (limit : Nat) (id : String)
     (planner : Hydra.Scheduler.Snapshot → IO (Except String Hydra.Scheduler.Snapshot.Plan))
-    (observe : Array (AdmissionLoop.Observation UInt64 UInt64 String) → IO Unit) :
-    IO AdmissionLoop.Exit := do
+    (observe : Array (AdmissionLoop.Observation UInt64 UInt64 String) → IO Unit)
+    (eligibility : Option RegistrationAdmission.Eligibility := none) : IO AdmissionLoop.Exit := do
   unless c.scopes.isEmpty && 0 < limit && limit ≤ 256 && !id.trimAscii.isEmpty &&
       !target.worker.trimAscii.isEmpty do
     throw (IO.userError "invalid managed warm admission scope")
@@ -113,6 +113,6 @@ public def runOnce (source writer : Tx) (c : Identity.Config) (target : Target)
     let ready ← target.available
     return fun call => ready call && target.accepts call
   RegistrationAdmission.runUsing service journal authority (Capacity.observeLoads capacity)
-    routes id planner observe
+    routes id planner observe eligibility
 
 end Hydra.Controller.DurableQueue.PostgresAdmission.ManagedWarm

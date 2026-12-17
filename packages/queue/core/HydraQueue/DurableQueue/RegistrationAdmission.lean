@@ -72,6 +72,19 @@ public def Port.guardedUsing (port : Port) (store : ReservedStore UInt64 UInt64 
 public def Port.guarded (port : Port) (store : ReservedStore) : ReservedStore :=
   port.guardedUsing store
 
+/-- Offer capture may share a reader for one planning batch. Authorization
+and the post-reserve grant check must each make a fresh observation. -/
+public structure Eligibility where
+  offers : IO (Call → IO Bool)
+  allows : Call → IO Bool
+
+/-- Restrict new grants and retries without changing the port used by
+visitors to existing assignments. -/
+public def Port.admission (port : Port) (eligibility : Eligibility) : Port :=
+  {port with check := fun call => do
+    unless ← port.check call do return false
+    eligibility.allows call}
+
 /-- One local named pass. The loop recovers prior receipts before asking
 for new work. It validates the planner reply before invoking the page
 completion callback. Policy replanning reuses the same consideration. -/
@@ -80,7 +93,9 @@ public def runUsing (port : Port) (journal : Journal)
     (capacity : IO (LiveAdmission.CapacityView String))
     (routes : IO (LiveAdmission.Routes UInt64 UInt64 String))
     (id : String) (planner : Snapshot → IO (Except String Snapshot.Plan))
-    (observe : Observations → IO Unit) : IO AdmissionLoop.Exit := do
+    (observe : Observations → IO Unit) (eligibility : Option Eligibility := none) :
+    IO AdmissionLoop.Exit := do
+  let port := (eligibility.map port.admission).getD port
   let current ← IO.mkRef (none : Option RegistrationPage)
   let inventory := do
     let page ← port.page
@@ -92,7 +107,8 @@ public def runUsing (port : Port) (journal : Journal)
       current.set none
     return .disabled
   LiveAdmission.runUsing journal (port.guardedUsing authority) capacity
-    inventory planner port.authorize (pure .stop) observe (refine := some finish) (routes := routes)
+    inventory planner port.authorize (pure .stop) observe (refine := some finish)
+      (eligible := eligibility.map (·.offers)) (routes := routes)
 
 /-- An ordinary local pass has no additional route filter. -/
 public def runOnce (port : Port) (journal : Journal) (store : ResourceReservation.Store)
@@ -119,6 +135,21 @@ public theorem Port.grantedUsing {port : Port} {store : ReservedStore UInt64 UIn
     ∃ u, port.check call s = .ok true u ∧
       store.grant call.key call.operation call.request u = .ok result t :=
   guardGrant_checked (call := call) ok
+
+/-- Successful grants retain the original point check followed by the
+fresh eligibility check of that same proposal. -/
+public theorem Port.grantedEligible {port : Port} {eligibility : Eligibility}
+    {store : ReservedStore UInt64 UInt64 String Decision Read} {call : Call} {s t result}
+    (ok : ((port.admission eligibility).guardedUsing store).grant
+      call.key call.operation call.request s = .ok result t) :
+    ∃ u v, port.check call s = .ok true u ∧ eligibility.allows call u = .ok true v ∧
+      store.grant call.key call.operation call.request v = .ok result t := by
+  obtain ⟨v, checked, sent⟩ := Port.grantedUsing (call := call) ok
+  simp only [admission] at checked
+  obtain ⟨valid, u, point, allowed⟩ := EST.bind_ok.mp checked
+  cases valid
+  · cases allowed
+  exact ⟨u, v, point, allowed, sent⟩
 
 /-- Specialize the grant recheck to ordinary completion. -/
 public theorem Port.granted {port : Port} {store : ReservedStore} {call : Call}
