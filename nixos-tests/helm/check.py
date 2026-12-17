@@ -35,6 +35,24 @@ def pod(resources, name, host, count, pull_policy="Never"):
     return template["metadata"]["labels"], spec
 
 
+def check_replicas(resources, name, options):
+    assert resources["Deployment", name]["spec"]["strategy"] == {
+        "type": "RollingUpdate", "rollingUpdate": {"maxSurge": 0, "maxUnavailable": 1},
+    }
+    selected, replica = pod(resources, name, None, options.get("replicas", 2), options.get("imagePullPolicy", "Never"))
+    assert selected == {"app": name}
+    rule, = replica["affinity"]["podAntiAffinity"]["requiredDuringSchedulingIgnoredDuringExecution"]
+    assert rule == {"labelSelector": {"matchLabels": selected}, "topologyKey": "kubernetes.io/hostname"}
+    if options.get("spreadZones"):
+        assert replica["topologySpreadConstraints"] == [{
+            "maxSkew": 1, "topologyKey": "topology.kubernetes.io/zone",
+            "whenUnsatisfiable": "ScheduleAnyway", "labelSelector": {"matchLabels": selected},
+        }]
+    else:
+        assert "topologySpreadConstraints" not in replica
+    return replica
+
+
 def check_backend(resources, values, *, builders_only=False):
     for builder in values["builders"]:
         name = builder["name"]
@@ -50,11 +68,16 @@ def check_backend(resources, values, *, builders_only=False):
         }]
     if not builders_only:
         evaluator = values["evaluator"]
-        deployment = resources["Deployment", "hydra-evaluator"]
-        assert deployment["spec"]["strategy"] == {"type": "Recreate"}
-        labels, spec = pod(resources, "hydra-evaluator", evaluator["hostname"], 1)
+        shared = evaluator.get("postgresJournal")
+        if shared:
+            spec = check_replicas(resources, "hydra-evaluator", shared)
+        else:
+            deployment = resources["Deployment", "hydra-evaluator"]
+            assert deployment["spec"]["strategy"] == {"type": "Recreate"}
+            selected, spec = pod(resources, "hydra-evaluator", evaluator["hostname"], 1)
+            assert selected == {"app": "hydra-evaluator"}
         service = resources.pop(("Service", "hydra-evaluator"))["spec"]
-        assert service["selector"] == labels == {"app": "hydra-evaluator"}
+        assert service["selector"] == {"app": "hydra-evaluator"}
         container, = spec["containers"]
         port = evaluator["port"]
         assert service["ports"] == [{
@@ -63,14 +86,28 @@ def check_backend(resources, values, *, builders_only=False):
         assert container["readinessProbe"]["grpc"]["port"] == port
         assert container["ports"] == [{"name": "grpc", "containerPort": port}]
         assert container["image"] == evaluator["image"]
-        assert container["command"] == [evaluator["executable"], "/etc/hydra/evaluator.json",
-                                        f"0.0.0.0:{evaluator['port']}"]
-        assert [e["value"] for e in container["env"] if e["name"] == "TMPDIR"] == [evaluator["state"] + "/tmp"]
+        args = ["--serve-postgres"] if shared else []
+        assert container["command"] == [evaluator["executable"], *args, "/etc/hydra/evaluator.json", f"0.0.0.0:{port}"]
         volumes = {v["name"]: v for v in spec["volumes"]}
         mounts = {v["name"]: v for v in container["volumeMounts"]}
-        assert len(spec["volumes"]) == len(container["volumeMounts"]) == 3
-        for key, path in [("journal", evaluator["state"]), ("daemon", "/nix/var/nix/daemon-socket"),
-                          ("store", "/nix/store")]:
+        host_paths = {"daemon": "/nix/var/nix/daemon-socket", "store": "/nix/store"}
+        env = {"IETS_CACHE": "false"}
+        if shared:
+            env.update(HOME="/tmp", TMPDIR="/tmp")
+            assert volumes.pop("settings") == {"name": "settings", "secret": {
+                "secretName": shared["secret"], "defaultMode": 0o400,
+                "items": [{"key": k, "path": k} for k in ("evaluator.json", "pg_service.conf")],
+            }}
+            assert mounts.pop("settings") == {"name": "settings", "mountPath": "/etc/hydra", "readOnly": True}
+            assert volumes.pop("tmp") == {"name": "tmp", "emptyDir": {}}
+            assert mounts.pop("tmp") == {"name": "tmp", "mountPath": "/tmp"}
+        else:
+            env["TMPDIR"] = evaluator["state"] + "/tmp"
+            host_paths["journal"] = evaluator["state"]
+        assert container["env"] == [{"name": k, "value": v} for k, v in env.items()]
+        assert len(spec["volumes"]) == len(container["volumeMounts"]) == (4 if shared else 3)
+        assert volumes.keys() == mounts.keys() == host_paths.keys()
+        for key, path in host_paths.items():
             assert volumes[key] == {"name": key, "hostPath": {"path": path, "type": "Directory"}}
             assert mounts[key] == {"name": key, "mountPath": path, "readOnly": key != "journal"}
     assert not resources, resources.keys()
@@ -201,7 +238,8 @@ def reject(package, values, reason):
 
 def check(chart, directory, fixture):
     backend, web, fleet = (chart / "examples" / name for name in ("backend.yaml", "web.yaml", "workers.yaml"))
-    for profile in (backend, web, fleet):
+    shared = chart / "examples/evaluator-postgres.yaml"
+    for profile in (backend, web, fleet, shared):
         subprocess.run(["helm", "lint", "--strict", chart, "-f", profile], check=True)
     subprocess.run(["helm", "package", chart, "--destination", directory], check=True)
     package, = Path(directory).glob("hydra-*.tgz")
@@ -227,6 +265,19 @@ def check(chart, directory, fixture):
     assert {(w["name"], w["port"]) for w in workers} == {(b["name"], b["port"]) for b in values["builders"]}
     assert frontend["evaluator"]["port"] == values["evaluator"]["port"]
     check_backend(render("backend", backend, example="backend.yaml"), values)
+    evaluator = yaml.safe_load(shared.read_text())["evaluator"]
+    pg = evaluator["postgresJournal"]
+    check_backend(render("shared", shared, example="evaluator-postgres.yaml"), {"evaluator": evaluator, "builders": []})
+    changes = {"spreadZones": True, "imagePullPolicy": "IfNotPresent", "secret": "other-settings"}
+    flags = "evaluator.postgresJournal=" + json.dumps(pg | changes)
+    check_backend(render("shared", shared, "--set-json", flags),
+                  {"evaluator": evaluator | {"postgresJournal": pg | changes}, "builders": []})
+    for bad in ({"hostname": "a"}, {"state": "/tmp"}, {"replicas": 2}, {"postgresJournal": {}}):
+        reject(package, {"evaluator": evaluator | bad}, "evaluator")
+    for bad in ({"secret": ""}, {"password": "x"}, {"replicas": 1}, {"spreadZones": 1}, {"imagePullPolicy": "x"}):
+        reject(package, {"evaluator": evaluator | {"postgresJournal": pg | bad}}, next(iter(bad)))
+    for field in ("state", "hostname"):
+        reject(package, {"evaluator": {k: v for k, v in values["evaluator"].items() if k != field}}, field)
     builders = render("backend", backend, "--set", "evaluator.enabled=false")
     check_backend(builders, values, builders_only=True)
     check_web(render("web", web, example="web.yaml"), frontend, concurrent=False)
@@ -350,13 +401,8 @@ def check(chart, directory, fixture):
     for changes in ({}, {"replicas": 3, "spreadZones": True, "imagePullPolicy": "IfNotPresent"}):
         test_web.write_text(json.dumps({"managedWarmCoordinators": controllers | changes}))
         resources = render("coordinators", test_web)
-        assert resources["Deployment", prefix]["spec"]["strategy"] == {
-            "type": "RollingUpdate", "rollingUpdate": {"maxSurge": 0, "maxUnavailable": 1},
-        }
-        selected, replica = pod(resources, prefix, None, changes.get("replicas", 2), changes.get("imagePullPolicy", "Never"))
-        assert not resources and selected == {"app": prefix}
-        rule, = replica["affinity"]["podAntiAffinity"]["requiredDuringSchedulingIgnoredDuringExecution"]
-        assert rule == {"labelSelector": {"matchLabels": {"app": prefix}}, "topologyKey": "kubernetes.io/hostname"}
+        replica = check_replicas(resources, prefix, changes)
+        assert not resources
         assert replica["volumes"] == [{"name": "settings", "secret": {
             "secretName": controllers["secret"], "defaultMode": 0o400,
             "items": [{"key": k, "path": k} for k in ("schedule.json", "reconcile.json", "pg_service.conf")],
@@ -367,13 +413,6 @@ def check(chart, directory, fixture):
         for container in replica["containers"]:
             assert container["image"] == controllers["image"] and container["securityContext"]["readOnlyRootFilesystem"]
             assert container["volumeMounts"] == [{"name": "settings", "mountPath": "/run/hydra", "readOnly": True}]
-        if changes:
-            assert replica["topologySpreadConstraints"] == [{
-                "maxSkew": 1, "topologyKey": "topology.kubernetes.io/zone",
-                "whenUnsatisfiable": "ScheduleAnyway", "labelSelector": {"matchLabels": selected},
-            }]
-        else:
-            assert "topologySpreadConstraints" not in replica
     for bad in ({"hostnames": hosts}, {"replicas": 1}, {"password": "x"},
                 {"scheduler": "relative"}, {"reconciler": ""}, {"imagePullPolicy": "sometimes"}):
         reject(package, {"managedWarmCoordinators": controllers | bad}, next(iter(bad)))
@@ -451,7 +490,7 @@ def check(chart, directory, fixture):
     ]:
         config = cold["config"] | {"namedAuthority": route | override}
         reject(package, {"workers": [warm, cold | {"config": config}]}, reason)
-    assert len(examples) == 4, examples.keys()
+    assert set(examples) == {"backend.yaml", "evaluator-postgres.yaml", "web.yaml", "web-concurrent.yaml", "workers.yaml"}
     return examples
 
 

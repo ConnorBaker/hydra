@@ -1,14 +1,20 @@
 {{- if .Values.evaluator.enabled }}
 {{- $eval := .Values.evaluator }}
+{{- $pg := $eval.postgresJournal }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: hydra-evaluator
   namespace: {{ .Release.Namespace | quote }}
 spec:
+  {{- if $pg }}
+  replicas: 2
+  {{- include "hydra.replicaStrategy" . | nindent 2 }}
+  {{- else }}
   replicas: 1
   strategy:
     type: Recreate
+  {{- end }}
   selector:
     matchLabels:
       app: hydra-evaluator
@@ -17,22 +23,36 @@ spec:
       labels:
         app: hydra-evaluator
     spec:
+      {{- if $pg }}
+      {{- include "hydra.replicaPlacement" (dict "app" "hydra-evaluator" "spreadZones" $pg.spreadZones) | trim | nindent 6 }}
+      {{- else }}
       nodeSelector:
         kubernetes.io/hostname: {{ $eval.hostname | quote }}
+      {{- end }}
       automountServiceAccountToken: false
       containers:
         - name: hydra-evaluator
           image: {{ $eval.image | quote }}
-          imagePullPolicy: Never
+          imagePullPolicy: {{ default "Never" $pg.imagePullPolicy }}
           command:
             - {{ $eval.executable | quote }}
+            {{- if $pg }}
+            - --serve-postgres
+            {{- end }}
             - /etc/hydra/evaluator.json
             - "0.0.0.0:{{ $eval.port }}"
           env:
             - name: IETS_CACHE
               value: "false"
+            {{- if $pg }}
+            - name: HOME
+              value: /tmp
+            - name: TMPDIR
+              value: /tmp
+            {{- else }}
             - name: TMPDIR
               value: {{ printf "%s/tmp" $eval.state | quote }}
+            {{- end }}
           ports:
             - name: grpc
               containerPort: {{ $eval.port }}
@@ -47,9 +67,17 @@ spec:
             - name: daemon
               mountPath: /nix/var/nix/daemon-socket
               readOnly: true
+            {{- if $pg }}
+            - name: settings
+              mountPath: /etc/hydra
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+            {{- else }}
             - name: journal
               mountPath: {{ $eval.state | quote }}
               readOnly: false
+            {{- end }}
       volumes:
         - name: store
           hostPath:
@@ -59,10 +87,24 @@ spec:
           hostPath:
             path: /nix/var/nix/daemon-socket
             type: Directory
+        {{- if $pg }}
+        - name: settings
+          secret:
+            secretName: {{ $pg.secret | quote }}
+            defaultMode: 256
+            items:
+              {{- range $file := list "evaluator.json" "pg_service.conf" }}
+              - key: {{ $file }}
+                path: {{ $file }}
+              {{- end }}
+        - name: tmp
+          emptyDir: {}
+        {{- else }}
         - name: journal
           hostPath:
             path: {{ $eval.state | quote }}
             type: Directory
+        {{- end }}
 ---
 apiVersion: v1
 kind: Service

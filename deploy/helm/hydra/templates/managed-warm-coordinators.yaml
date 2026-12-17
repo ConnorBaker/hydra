@@ -7,11 +7,7 @@ metadata:
   namespace: {{ $.Release.Namespace | quote }}
 spec:
   replicas: {{ default 2 $config.replicas }}
-  strategy:
-    type: RollingUpdate
-    rollingUpdate:
-      maxSurge: 0
-      maxUnavailable: 1
+  {{- include "hydra.replicaStrategy" . | nindent 2 }}
   selector:
     matchLabels:
       app: hydra-managed-warm-coordinator
@@ -21,22 +17,7 @@ spec:
         app: hydra-managed-warm-coordinator
     spec:
       automountServiceAccountToken: false
-      {{- if $config.spreadZones }}
-      topologySpreadConstraints:
-        - maxSkew: 1
-          topologyKey: topology.kubernetes.io/zone
-          whenUnsatisfiable: ScheduleAnyway
-          labelSelector:
-            matchLabels:
-              app: hydra-managed-warm-coordinator
-      {{- end }}
-      affinity:
-        podAntiAffinity:
-          requiredDuringSchedulingIgnoredDuringExecution:
-            - labelSelector:
-                matchLabels:
-                  app: hydra-managed-warm-coordinator
-              topologyKey: kubernetes.io/hostname
+      {{- include "hydra.replicaPlacement" (dict "app" "hydra-managed-warm-coordinator" "spreadZones" $config.spreadZones) | trim | nindent 6 }}
       containers:
         {{- range $role := list "scheduler" "reconciler" }}
         - name: {{ $role }}

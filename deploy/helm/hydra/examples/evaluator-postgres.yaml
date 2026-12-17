@@ -1,0 +1,8 @@
+# Standalone render. Supply the existing Secret name and a prepared evaluator image.
+evaluator:
+  enabled: true
+  image: registry.example.org/hydra/evaluator:postgres
+  executable: /bin/hydra-evaluator-worker
+  port: 50060
+  postgresJournal:
+    secret: evaluator-settings

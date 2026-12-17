@@ -84,7 +84,7 @@ Install backend then web for browser jobsets. The {ref "warm-worker-deployment"}
 tag := "kubernetes-helm-deployment"
 %%%
 
-`deploy/helm/hydra` disables all roles by default. Enable each required role once per namespace. Render all four test manifests from the checkout root without a cluster.
+`deploy/helm/hydra` disables all roles by default. Enable each required role once per namespace. Render the test manifests from the checkout root without a cluster.
 
 ```
 mkdir -p .lake/tmp
@@ -98,6 +98,7 @@ ls "$examples"
 ```
 chart=deploy/helm/hydra
 helm template hydra-backend "$chart" -n hydra -f "$chart/examples/backend.yaml"
+helm template hydra-shared "$chart" -n hydra -f "$chart/examples/evaluator-postgres.yaml"
 helm template hydra-web "$chart" -n hydra -f "$chart/examples/web.yaml"
 helm template hydra-web "$chart" -n hydra -f "$chart/examples/web.yaml" --set web.concurrent=true
 helm template hydra-workers "$chart" -n hydra -f "$chart/examples/workers.yaml"
@@ -126,7 +127,9 @@ The release instructions below use `examples/` relative to `deploy/helm/hydra`. 
 
 Only the primary starts by default. The failover test scales replicas and changes Service selectors explicitly. For `web.concurrent=true` verify both frontend rollouts on separate hosts. Use synthetic data with the test’s logging proxies. Neither mode autoscales or adds builder capacity.
 
-Keep one writer per evaluator journal. The chart requests one evaluator replica with `Recreate` to avoid overlap during managed rollouts. Allow for downtime and fence stale writers independently. To scale evaluation, provision separate authorities and journals. Tests preserve the original journal disk. PostgreSQL trigger recovery alone cannot restore reports after {bpref "replicated-jobset-service"}[host loss].
+Keep one writer per SQLite evaluator journal. The backend example requests one evaluator replica with `Recreate` to avoid overlap during managed rollouts. Allow for downtime and fence stale writers independently. To scale evaluation, provision separate authorities and journals. Tests preserve the original journal disk. PostgreSQL trigger recovery alone cannot restore reports after {bpref "replicated-jobset-service"}[host loss].
+
+For a fresh release, `examples/evaluator-postgres.yaml` runs two evaluator Pods on separate hosts behind one Service. Supply a Secret with `evaluator.json` and `pg_service.conf` for the same {ref "journal-provisioning"}[provisioned journal]. The chart uses `--serve-postgres` and Pod-local temporary storage. Prepare the same host store closures and daemon access on every eligible node. This profile covers direct evaluation. The offline render check cannot establish cluster failover or recovery of a lost producer.
 
 ## Configure a worker release
 

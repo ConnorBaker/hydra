@@ -10,6 +10,7 @@ The chart alone does not provision a production system.
 | Path | Releases | Where the work runs |
 | --- | --- | --- |
 | [Browser and backend](#prepare-the-browser-and-backend-releases) | Install `hydra-backend` first, then `hydra-web` | Kubernetes runs the evaluator and gateways. Services route builds to host-managed workers. |
+| [Shared evaluator](#share-one-postgresql-journal-between-two-evaluator-pods) | Install `hydra-shared` separately | Two evaluator Pods serve one protected PostgreSQL journal. |
 | [Reusable workers](#scale-reusable-realization-workers) | Install `hydra-workers` separately | Kubernetes runs the workers. The scheduler and scaler on the ledger host control admission and replica counts. |
 | [Scheduled gateway](#serve-a-scheduled-managed-warm-jobset) | Install the host worker Service first, then the gateway | A gateway Pod accepts triggers. Separate host processes supervise evaluation and warm realization. |
 
@@ -30,7 +31,7 @@ ls "$examples"
 cat "$examples/web-concurrent.yaml"
 ```
 
-The output contains `backend.yaml`, `web.yaml`, `web-concurrent.yaml` and
+The output contains `backend.yaml`, `evaluator-postgres.yaml`, `web.yaml`, `web-concurrent.yaml` and
 `workers.yaml`. The two web manifests are alternatives for one release.
 For installation, customize the input values linked below.
 
@@ -39,10 +40,56 @@ With Helm available, render individual profiles from your checkout.
 ```sh
 chart=deploy/helm/hydra
 helm template hydra-backend "$chart" -n hydra -f "$chart/examples/backend.yaml"
+helm template hydra-shared "$chart" -n hydra -f "$chart/examples/evaluator-postgres.yaml"
 helm template hydra-web "$chart" -n hydra -f "$chart/examples/web.yaml"
 helm template hydra-web "$chart" -n hydra -f "$chart/examples/web.yaml" --set web.concurrent=true
 helm template hydra-workers "$chart" -n hydra -f "$chart/examples/workers.yaml"
 ```
+
+### Share one PostgreSQL journal between two evaluator Pods
+
+Use [evaluator-postgres.yaml](examples/evaluator-postgres.yaml) for a fresh
+release in a namespace without another `hydra-evaluator`. This example runs
+direct profiles. It omits builders and the systemd capture host. To keep an
+existing SQLite history available, retain its original route and use a new
+namespace and journal authority. A rolling update cannot migrate that history.
+
+1. On every eligible node, prepare a trusted Nix daemon and root the same
+   evaluator, psql, Iets and source closures in the host store. The Pod mounts
+   that store over the image store and connects to the daemon socket. Arrange
+   separate builder access to derivations and inputs. PostgreSQL stores the
+   journal only. Preload the chosen image or set
+   `evaluator.postgresJournal.imagePullPolicy` to `IfNotPresent` or `Always`.
+2. [Provision the protected journal](../../../docs/manual/HydraDocs/Deployment/Evaluators.lean)
+   once against a single writable history. Use `/etc/hydra/pg_service.conf`
+   as `postgresJournal.serviceFile` even at provisioning. Create a protected,
+   versioned Secret named by `evaluator.postgresJournal.secret` in the release
+   namespace. Supply the two keys `pg_service.conf` and `evaluator.json`.
+   The chart mounts them read-only at `/etc/hydra` with mode 0400 for a
+   root process. Keep credentials out of Helm values. Set the returned
+   `prelaunchAuthority`, service name, epoch, admission limit and identical
+   profiles in the configuration. Omit `journal`, `sqlite`, `managedIets` and
+   publication settings. The chart invokes `--serve-postgres` to reject SQLite.
+3. Install with the customized values. Point protected clients at the
+   `hydra-evaluator` Service using that same journal authority. Confirm both
+   Pods are Ready on distinct hosts and verify a protected read on each.
+
+```sh
+helm install hydra-shared deploy/helm/hydra -n hydra -f evaluator-postgres.yaml
+kubectl -n hydra rollout status deployment/hydra-evaluator
+kubectl -n hydra get pods -l app=hydra-evaluator -o wide
+```
+
+Each Pod gets a private `emptyDir` at `/tmp` for `HOME` and `TMPDIR`.
+No journal directory is mounted. Required hostname anti-affinity needs two
+eligible hosts. Set `evaluator.postgresJournal.spreadZones: true` to prefer
+different zones. Rollouts allow one unavailable Pod and zero surge.
+Keep journal and profile bindings stable during overlap. Use a new Secret
+name to roll out configuration changes. Fence old database primaries and
+preserve acknowledged commits before advancing an epoch. gRPC readiness
+alone cannot verify the current epoch. A lost producer may leave an open
+attempt that still needs authorized recovery. The offline chart check
+covers rendering and schema validation. Cluster failover remains untested.
 
 ### Render two evaluators and two builders
 
@@ -108,7 +155,7 @@ kubectl -n hydra rollout status deployment/hydra-evaluator
 kubectl -n hydra get services
 ```
 
-Keep one writer per evaluator journal. The Deployment requests one replica
+Keep one writer per SQLite journal. This Deployment requests one replica
 on one host and uses `Recreate` so a managed rollout stops the old Pod
 before starting its replacement. Plan for an interruption during rollout.
 A namespace does not isolate a host directory. After Pod deletion or

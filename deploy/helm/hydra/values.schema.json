@@ -70,13 +70,31 @@
       "additionalProperties": false,
       "required": ["enabled"],
       "if": {"properties": {"enabled": {"const": true}}},
-      "then": {"required": ["hostname", "image", "executable", "state", "port"]},
+      "then": {"required": ["image", "executable", "port"]},
+      "allOf": [{
+        "if": {"required": ["postgresJournal"]},
+        "then": {"not": {"anyOf": [{"required": ["hostname"]}, {"required": ["state"]}]}},
+        "else": {
+          "if": {"properties": {"enabled": {"const": true}}},
+          "then": {"required": ["hostname", "state"]}
+        }
+      }],
       "properties": {
         "enabled": {"type": "boolean"},
         "hostname": {"$ref": "#/definitions/nodeLabel"},
         "image": {"$ref": "#/definitions/text"},
         "executable": {"$ref": "#/definitions/path"},
         "state": {"$ref": "#/definitions/path"},
+        "postgresJournal": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["secret"],
+          "properties": {
+            "secret": {"$ref": "#/definitions/service"},
+            "spreadZones": {"type": "boolean"},
+            "imagePullPolicy": {"enum": ["Never", "IfNotPresent", "Always"]}
+          }
+        },
         "port": {"$ref": "#/definitions/port"}
       }
     },
