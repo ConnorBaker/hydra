@@ -555,19 +555,28 @@ def check(chart, directory, fixture):
             assert container["volumeMounts"] == [{"name": "settings", "mountPath": "/run/hydra", "readOnly": True}]
 
         advertised = render_pair(advertisePlainRoute=True)
+        assert render_pair(groupedManaged=False, advertisePlainRoute=True) == advertised
         enabled = check_replicas(advertised, prefix, changes)
         observer = scheduler | {"name": "observer", "command": [
             controllers["scheduler"], "advertise-managed-warm", "/run/hydra/schedule.json"]}
         assert not advertised and enabled == replica | {"containers": [scheduler, reconciler, observer]}
 
         grouped = render_pair(groupedManaged=True)
+        assert render_pair(groupedManaged=True, advertisePlainRoute=False) == grouped
         group = check_replicas(grouped, prefix, changes)
         group_scheduler = scheduler | {"command": [
             controllers["scheduler"], "schedule-managed-warm-group", "/run/hydra/schedule.json"]}
         assert not grouped and group == replica | {"containers": [group_scheduler, reconciler]}
-    crossed = {"managedWarmCoordinators": controllers | {"groupedManaged": True, "advertisePlainRoute": True}}
-    reject(package, crossed, "advertisePlainRoute")
-    reject(package, crossed, "advertisePlainRoute requires a single managed worker", "--skip-schema-validation")
+
+        combined = render_pair(groupedManaged=True, advertisePlainRoute=True)
+        enabled_group = check_replicas(combined, prefix, changes)
+        group_observer = observer | {"command": [
+            controllers["scheduler"], "advertise-managed-warm-group", "/run/hydra/schedule.json"]}
+        assert not combined and enabled_group == group | {"containers": [group_scheduler, reconciler, group_observer]}
+    for field in ("groupedManaged", "advertisePlainRoute"):
+        malformed = controllers | {"groupedManaged": True, "advertisePlainRoute": True, field: "false"}
+        reject(package, {"managedWarmCoordinators": malformed}, field)
+        reject(package, {"managedWarmCoordinators": malformed}, field, "--skip-schema-validation")
     for bad in ({"advertisePlainRoute": "true"}, {"advertisePlainRoute": 1},
                 {"groupedManaged": "true"}, {"groupedManaged": 1},
                 {"hostnames": hosts}, {"replicas": 1}, {"password": "x"},

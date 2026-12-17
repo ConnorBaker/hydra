@@ -1,6 +1,8 @@
 {{- with .Values.managedWarmCoordinators }}
 {{- $config := . }}
-{{- $schedule := ternary "schedule-managed-warm-group" "schedule-managed-warm" (default false $config.groupedManaged) }}
+{{- $grouped := default false $config.groupedManaged }}
+{{- $schedule := ternary "schedule-managed-warm-group" "schedule-managed-warm" $grouped }}
+{{- $advertise := ternary "advertise-managed-warm-group" "advertise-managed-warm" $grouped }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -35,7 +37,7 @@ spec:
             - /run/hydra/reconcile.json
             {{- else }}
             - {{ $config.scheduler | quote }}
-            - {{ ternary "advertise-managed-warm" $schedule (eq $role "observer") }}
+            - {{ ternary $advertise $schedule (eq $role "observer") }}
             - /run/hydra/schedule.json
             {{- end }}
           env:

@@ -38,8 +38,11 @@
   {{- if and $.Values.evaluator.enabled (not $.Values.evaluator.postgresJournal) }}
     {{- fail "managedWarmCoordinators requires evaluator.postgresJournal when evaluator.enabled is true" }}
   {{- end }}
-  {{- if and .groupedManaged .advertisePlainRoute }}
-    {{- fail "advertisePlainRoute requires a single managed worker" }}
+  {{- $settings := . }}
+  {{- range $key := list "groupedManaged" "advertisePlainRoute" }}
+    {{- if and (hasKey $settings $key) (not (kindIs "bool" (get $settings $key))) }}
+      {{- fail (printf "%s must be a boolean" $key) }}
+    {{- end }}
   {{- end }}
   {{- $_ := set $services "hydra-managed-warm-coordinator" true }}
 {{- end }}

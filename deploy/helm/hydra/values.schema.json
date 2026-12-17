@@ -85,8 +85,6 @@
       "type": "object",
       "additionalProperties": false,
       "required": ["image", "scheduler", "reconciler", "secret"],
-      "if": {"required": ["groupedManaged"], "properties": {"groupedManaged": {"const": true}}},
-      "then": {"properties": {"advertisePlainRoute": {"const": false}}},
       "properties": {
         "replicas": {"type": "integer", "minimum": 2, "maximum": 2147483647},
         "spreadZones": {"type": "boolean"},

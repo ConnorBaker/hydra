@@ -546,9 +546,17 @@ Use `groupedManaged: true` in both JSON configurations in the Secret.
 Install the grouped evaluator roster once before starting the replicas.
 Each scheduler runs `schedule-managed-warm-group` with the complete ordered
 worker roster and one protected registration cursor. Reconciliation still
-polls the protected roster. Keep workers admitted and provide their verified
-routes through the managed directory. This profile schedules live workers.
-The single-worker route observer option is unavailable in grouped mode.
+polls the protected roster. This profile schedules live workers.
+
+To register their routes automatically, also set
+`managedWarmCoordinators.advertisePlainRoute: true`. Each coordinator then runs
+`advertise-managed-warm-group /run/hydra/schedule.json` as its observer.
+Configure one fixed Service per claimant in placement order. Before writing
+a route the observer checks the admitted instance at its Service and
+compares that role’s directory revision. An unchanged registration gives
+no fresh evidence of listener health. A failed comparison leaves other
+successful registrations in place. Verify each role separately. When the
+observer is disabled, supply verified directory routes independently.
 
 ### Run elected PostgreSQL scaler replicas
 
