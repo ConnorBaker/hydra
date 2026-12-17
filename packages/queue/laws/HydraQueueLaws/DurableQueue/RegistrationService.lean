@@ -294,6 +294,34 @@ public theorem Wins.batch_visit (history : Wins n limit frames) (i : Fin (n+1))
     rw [submit_eq] at callback
     simpa only [local_eq, page.tail] using callback
 
+/-- Lift the rank bound to an actual registered row. A genuine source
+reply must agree with the retained registration at each reported rank,
+including generation, kind and placements. Consecutive ranks alone would
+also permit a fabricated row with the same rank. -/
+public theorem Wins.registered_visit (history : Wins n limit frames) (i : Fin (n+1))
+    (rank : UInt64 → Nat) (zero : rank 0 = 0) (k start : Nat) (rows : Nat → Array Entry)
+    (source : RegistrationSource) (registered : Array Entry) (target : Entry)
+    (watch : registered[k]? = some target)
+    (span : slot i (start + ((frames (slot i start)).page rank).delay k + 1) ≤ limit)
+    (pages : ∀ t, start ≤ t → t ≤ start + ((frames (slot i start)).page rank).delay k →
+      let f := frames (slot i t)
+      f.Prefix rank (rows t) ∧ Extends f (frames (slot i (t+1))) rank k ∧
+      (∃ u v, source.readPage f.bounds.1 f.bounds.2 u = .ok (rows t) v) ∧
+      ∀ row ∈ rows t, registered[rank row.key.request - 1]? = some row) :
+    ∃ t, start ≤ t ∧ t ≤ start + ((frames (slot i start)).page rank).delay k ∧
+      target ∈ rows t ∧
+      let f := frames (slot i t)
+      (∃ u v, source.readPage f.bounds.1 f.bounds.2 u = .ok (rows t) v) ∧
+      ∃ s u, f.cursor.advance (Lean.toJson f.marker).compress s = .ok true u ∧
+        advancePage ⟨f.cursor, f.position.openAt f.cuts f.bounds.2, rows t⟩
+          f.snapshot false none s = .ok () u := by
+  obtain ⟨t, lo, hi, ⟨row, member, index⟩, won⟩ := history.batch_visit i rank zero k start rows span
+    fun t lo hi => ⟨(pages t lo hi).1, (pages t lo hi).2.1⟩
+  obtain ⟨_, _, read, genuine⟩ := pages t lo hi
+  have same := genuine row member
+  rw [index, Nat.add_sub_cancel, watch] at same
+  exact ⟨t, lo, hi, (Option.some.inj same).symm ▸ member, read, won⟩
+
 /-- A single registration submitted with currently eligible alternatives.
 No predecessor allowance is needed on a one-row page. -/
 public def Frame.funded (f : Frame) (row : Entry) (offers : Array Snapshot.Alternative) : Prop :=
