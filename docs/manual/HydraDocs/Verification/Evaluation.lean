@@ -97,6 +97,21 @@ tag := "managed-iets-postgres-check"
 
 The one-guest run passed at `eba1ebc0b` with PostgreSQL 17.12 and packaged Iets. The original systemd capture and its command continued while the cold listener replayed the open report, then read the original join from PostgreSQL. The replacement started and joined a distinct evaluation in its own archive. The script took 34.79 seconds and cleanup finished at 35.11 seconds. The database and execution host stayed available.
 
+## Recover an open report after evaluator host loss
+%%%
+tag := "managed-iets-postgres-loss-check"
+%%%
+
+```
+nix build -L --no-link .#hydraJobs.nixosTests.managed-iets-postgres-loss.x86_64-linux
+```
+
+The two-guest run passed at `4b8d99cdb` with packaged Iets and PostgreSQL 17.12. The driver observed report zero for attempt `89/1` with the original producer still blocked, then forced the evaluator VM off. PostgreSQL kept the same process on the surviving guest. A replacement listener started with empty local state and replayed the exact report against the same protected journal. The original attempt remained open.
+
+The cache on the test host retained the derivation and its file input. The driver independently verified both signatures, rejected a signature from the other path and imported the closure into a cold store with substitution disabled. It compared NAR hashes, sizes, references and input bytes. The output and a new launch remained absent. The test leaves database and cache loss and authorization of a successor attempt to separate checks.
+
+The script took 30.32 seconds and cleanup finished at 30.65 seconds. The result was `/nix/store/pp74jw9m2a6ac36nmbihzr2mzr04kkfr-vm-test-run-hydra-managed-iets-postgres-loss`.
+
 # Building an existing derivation with Iets
 %%%
 tag := "iets-grpc-direct-check"
