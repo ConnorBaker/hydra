@@ -134,7 +134,7 @@ import HydraQueuePostgres.NamedEvaluationMaterialization.Reconcile
 import HydraQueuePostgres.NamedEvaluationMaterialization.Roster
 import HydraQueuePostgres.NamedEvaluationMaterialization.Roster.Comparison
 import HydraQueuePostgres.NamedEvaluationMaterialization.ScheduledObservation
-import HydraQueuePostgres.NamedEvaluationMaterialization.Successor.Visit
+import HydraQueuePostgres.NamedEvaluationMaterialization.Successor.ScheduledVisit
 import HydraWeb.Jobsets.SQLiteMode
 import HydraWebLaws.Jobsets.ScheduledRead
 import HydraWeb.Jobsets.SharedResult
@@ -554,6 +554,20 @@ After a fresh or replayed admission, {bpref "replacement-report-prefix-compariso
 The `managed-successor` fixture uses PostgreSQL and two protected evaluator processes with separate SQLite journals. It loses a fresh Start reply and observes an existing admission on replay. Both prior diagnostics match, both charges remain and neither attempt registers a child. A changed assignment, operation, descriptor, authority or missing transfer receipt cannot start a replacement. Cancellation during the replay withholds the match and prevents the next Start.
 
 The scheduled sweep still needs to route these visits fairly. Accepting a successor suffix, registering a single child and settling each producer under independent quiescence evidence remain open.
+:::
+
+:::theorem "managed-warm-successor-service" (parent := "jobset-web-implementation") (uses := "managed-warm-successor-visit, managed-warm-successor-reservation") (lean := "Hydra.Controller.NamedEvaluationMaterialization.Postgres.Successor.Request, Hydra.Controller.NamedEvaluationMaterialization.Postgres.Successor.Request.intent, Hydra.Controller.NamedEvaluationMaterialization.Postgres.Successor.Eligible, Hydra.Controller.NamedEvaluationMaterialization.Postgres.Successor.Registered, Hydra.Controller.NamedEvaluationMaterialization.Postgres.Successor.Registered.exact, Hydra.Controller.NamedEvaluationMaterialization.Postgres.Successor.visitScheduled, Hydra.Controller.NamedEvaluationMaterialization.Postgres.Successor.scheduled_matched")
+Run `hydra-evaluation-reconciler-postgres --visit-managed-successors CONFIG REQUESTS` for an explicit list of reservations. A match requires the registered jobset and trigger token, the original operation and recorded assignment-zero grant, and a pending, charged assignment-one winner for this request, generation and replacement operation. The {bpref "managed-warm-successor-visit"}[visitor] checks the transfer and dispatch again. The command neither advances the ordinary cursors nor issues a reservation.
+
+Use the scheduled configuration with a protected `managedSuccessor` object beside `managedWarmQueue`. Set the replacement journal’s `authority`, IPv4 `host`, `port` and `maxConcurrent` from 1 through 256. The optional `deadlineMs` and `reportReconstructionBytes` apply to this route. Authenticate the peer independently. Moving the address requires preserving the same protected journal.
+
+Use the {bpref "managed-warm-successor-reservation"}[library installation and reservation] first. Keep the issued identities and operator authorization across restarts. Set `action` to `visit-managed-successors` in REQUESTS. Pin `project`, `jobset`, `evaluatorHistory`, `destinationHistory`, `originalAuthority`, `successorAuthority`, `claimant` and the original `operation`. Give a nonempty `entries` array. Each entry contains the original `trigger`, `request`, `generation` zero, numeric `frontier` from 1 through 256, `nextAttempt`, `nextOperation` and `nextToken` as 32 byte values. Use Lean JSON decimal strings for all UInt64 fields. A malformed list, crossed configuration pin or repeated trigger, request or replacement token stops the command before any Start.
+
+The command runs batches up to the per-process limit and prints one status per invocation in input order. Retry the same intent after `deferred` or an uncertain `unconfirmed` result. A `matched` prefix can precede failure. A `skipped`, `rejected` or `unconfirmed` visit makes the command fail after joining the batches. This assumes returning calls and writable output. Other processes have their own limits.
+
+In `managed-successor-cli`, a hidden receipt prevents Start. A bad frontier leaves another entry runnable. One client loses the final dispatch reply while a second confirms the same prefix. PostgreSQL and evaluator restart preserve both replacement grants. The cancelled entry skips and its peer matches with the original evaluator offline. All five charges remain held, the cursors stay fixed and neither destination registry gains work.
+
+The operator still needs to provision reservations through the library and schedule repeated visits. Automatic discovery, fairness, child admission and release remain outside this command.
 :::
 
 :::theorem "managed-warm-scheduled-publication" (parent := "jobset-web-implementation") (uses := "managed-warm-scheduled-gateway, named-publication-read, named-publication-archive") (lean := "Hydra.Controller.NamedDelivery.Publication.Managed.query, Hydra.Controller.NamedDelivery.Publication.Managed.permits, Hydra.Controller.NamedDelivery.Publication.Managed.permits_iff, Hydra.Controller.NamedDelivery.Publication.Managed.received")

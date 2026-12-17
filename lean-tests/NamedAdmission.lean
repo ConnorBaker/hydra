@@ -16,6 +16,7 @@ import HydraWorkerRpc.WorkerDispatch.Grpc
 import HydraQueuePostgres.RegistrationAdmission.Identity
 import HydraQueuePostgres.NamedEvaluationConsumer
 import HydraQueuePostgres.NamedEvaluationMaterialization.Scheduled
+import HydraQueuePostgres.NamedEvaluationMaterialization.Roster
 import HydraQueuePostgres.NamedEvaluationMaterialization.Successor.Visit
 import HydraQueuePostgres.NamedEvaluationMaterialization.ScheduledObservation
 import HydraWeb.Jobsets.Durable
@@ -2051,6 +2052,145 @@ private def managedHttp (tools : ManagedTools) (directory : System.FilePath)
   IO.println "HTTP Force reached a named managed result before evaluator seal and survived gateway replacement"
   IO.println "The issued closure survived source and receiver GC and lost upload and installation replies"
 
+private structure SuccessorTools where
+  psql : String
+  services : String
+  cli : String
+  pause : String
+
+private def SuccessorTools.invoke (tools : SuccessorTools) (directory : System.FilePath)
+    (client : String) : IO IO.Process.Output :=
+  IO.Process.output {cmd := tools.cli, args := #[client, "--visit-managed-successors",
+    (directory / "client.json").toString, (directory / "instructions.json").toString]}
+
+private def SuccessorTools.stable (tools : SuccessorTools) : IO String := do
+  let tx := fun name => (Hydra.Sql.Postgres.Service.mk tools.psql tools.services name).transaction
+  let ledger := tx "ledger"
+  let children := tx "managed"
+  check ((← children "SELECT count(*) FROM hydra_realization_registration.bindings" true) == "0" &&
+    (← children "SELECT count(*) FROM hydra_resource_reserved.proposal_enrollment" true) == "0" &&
+    (← ledger "SELECT count(*) FROM hydra_resource_reserved.slot_grants WHERE held" true) == "5")
+    "successor service registered a child or lost a hold"
+  ledger "SELECT json_build_array(
+    (SELECT json_agg(h ORDER BY id) FROM hydra_resource_reserved.held_cursor h),
+    (SELECT json_agg(t ORDER BY id) FROM hydra_resource_reserved.trigger_cursor t),
+    (SELECT json_agg(r ORDER BY request_id,operation) FROM hydra_resource_reserved.report_cursor r),
+    (SELECT json_agg(s ORDER BY request_id) FROM hydra_resource_reserved.report_successors s),
+    (SELECT json_agg(g ORDER BY request_id,operation) FROM hydra_resource_reserved.slot_grants g))" true
+
+private def SuccessorTools.restart (tools : SuccessorTools) (sqlite directory evaluator : System.FilePath)
+    (exe : String) : IO Unit := do
+  let before ← IO.FS.readFile (directory / "baseline")
+  serve false sqlite (directory / "replacement") evaluator exe (sourceDirectory := some directory) fun id address => do
+    let file := directory / "client.json"
+    let cfg ← IO.ofExcept (Json.parse (← IO.FS.readFile file))
+    let route ← IO.ofExcept (cfg.getObjVal? "managedSuccessor")
+    check ((← IO.ofExcept (route.getObjValAs? String "authority")) == id.val) "changed replacement journal"
+    IO.FS.writeFile file (cfg.setObjVal! "managedSuccessor" (route.setObjVal! "port" (toJson address.port.toNat))).compress
+    let resumed ← tools.invoke directory tools.psql
+    check (resumed.exitCode != 0 && resumed.stdout == "invocation 1 skipped\ninvocation 3 matched\n" &&
+      (← tools.stable) == before) s!"restart changed the recorded successor: {resumed.stdout}{resumed.stderr}"
+    IO.println "Replayed the successor roster after PostgreSQL and evaluator restart"
+
+open NamedEvaluationMaterialization.Postgres NamedEvaluationMaterialization.Postgres.ManagedWarm in
+private def successorService (tools : SuccessorTools) (link : Link) (first last : Scheduled.Trigger)
+    (original : JournalAuthority.Id) (placement : EvaluationEnrollment.Placement)
+    (sqlite directory evaluator : System.FilePath) (exe : String) : IO Unit := do
+  let e := link.evaluator
+  let d := link.destination
+  let ledger := e.writer
+  Roster.install ⟨link, first.scope, placement, false⟩
+  Successor.install link
+  serve true sqlite (directory / "replacement") evaluator exe (sourceDirectory := some directory) fun id address => do
+    let route := Protected.grpc id placement.claimant address
+    let reserve := fun (trigger : Scheduled.Trigger) op => do
+      let intent : Successor.Intent := ⟨trigger, original, 2, 1, op, ← IO.getRandomBytes 32⟩
+      let receipt ← Successor.reserve link intent route
+      let work ← IO.ofExcept (NamedCapacity.interpret receipt.successor.request.descriptor)
+      let entry := Json.mkObj [("trigger", toJson (String.fromUTF8! trigger.token)),
+        ("request", toJson trigger.run.attempt.invocation), ("generation", toJson trigger.run.attempt.number),
+        ("frontier", toJson intent.frontier), ("nextAttempt", toJson intent.attempt),
+        ("nextOperation", toJson intent.operation), ("nextToken", toJson (intent.token.data.map UInt8.toNat))]
+      return (entry, work)
+    let (a, work) ← reserve first 11
+    let (b, other) ← reserve last 12
+    let settings := Json.mkObj [("authority", toJson id.val), ("host", "127.0.0.1"),
+      ("port", toJson address.port.toNat), ("maxConcurrent", toJson (2 : Nat))]
+    let queue := Json.mkObj [("evaluator", historyConfig tools.services "source" "ledger" e.config),
+      ("destination", historyConfig tools.services "managed" "managed" d.config),
+      ("wireHistory", toJson link.route.history), ("scope", toJson link.route.scope),
+      ("evaluationPlacement", toJson placement), ("rule", toJson link.rule)]
+    let base := Json.mkObj [("project", "project"), ("jobset", "scheduled"), ("managedWarmQueue", queue)]
+    let config := base.setObjVal! "managedSuccessor" settings
+    let manifest := Json.mkObj [("action", "visit-managed-successors"), ("project", "project"),
+      ("jobset", "scheduled"), ("evaluatorHistory", toJson e.config.pin.identity),
+      ("destinationHistory", toJson d.config.pin.identity), ("originalAuthority", toJson original.val),
+      ("successorAuthority", toJson id.val), ("claimant", toJson placement.claimant),
+      ("operation", toJson placement.operation), ("entries", .arr #[a, b])]
+    let client := directory / "client.json"
+    let instructions := directory / "instructions.json"
+    let run := fun (cfg requests : Json) => do
+      IO.FS.writeFile client cfg.compress
+      IO.FS.writeFile instructions requests.compress
+      tools.invoke directory tools.psql
+    let denied := fun cfg requests => do
+      let r ← run cfg requests
+      check (r.exitCode != 0 && r.stdout.isEmpty) s!"invalid manifest: {r.stdout}{r.stderr}"
+    let missing ← IO.Process.output {cmd := tools.cli, args := #[tools.psql, "--visit-managed-successors", client.toString]}
+    check (missing.exitCode != 0 && missing.stderr.contains "usage:") "missing instruction file fell through"
+    let before ← tools.stable
+    denied base manifest
+    denied config (manifest.setObjVal! "operation" "9")
+    denied config (manifest.setObjVal! "successorAuthority" (toJson original.val))
+    for wrong in #[a, b.setObjVal! "nextToken" (← IO.ofExcept (a.getObjVal? "nextToken")),
+        b.setObjVal! "nextAttempt" "18446744073709551616", b.setObjVal! "frontier" (toJson (257 : Nat))] do
+      denied config (manifest.setObjVal! "entries" (.arr #[a, wrong]))
+    let crossed ← run config (manifest.setObjVal! "entries" (.arr #[a.setObjVal! "nextOperation" "12"]))
+    check (crossed.exitCode != 0 && crossed.stdout == "invocation 1 skipped\n") "crossed operation reached Start"
+    let someToken := a.setObjVal! "nextToken" (toJson (Array.replicate 32 (1 : Nat)))
+    let absent ← run config (manifest.setObjVal! "entries" (.arr #[someToken]))
+    check (absent.exitCode != 0 && absent.stdout == "invocation 1 skipped\n") "changed token reached Start"
+    IO.FS.writeFile instructions (manifest.setObjVal! "entries" (.arr #[a])).compress
+    IO.FS.writeFile (tools.services ++ ".hide") "ready"
+    let hidden ← tools.invoke directory tools.pause
+    IO.FS.removeFile (tools.services ++ ".hide")
+    check (hidden.exitCode != 0 && hidden.stdout == "invocation 1 skipped\n") "missing transfer reached Start"
+    for producer in [work, other] do
+      let .unknown ← route.reader.reader.readPage producer.attempt 0 1 | throw (IO.userError "premature Start")
+    let mixed ← run config (manifest.setObjVal! "entries" (.arr #[a.setObjVal! "frontier" (toJson (1 : Nat)), b]))
+    check (mixed.exitCode != 0 && mixed.stdout.startsWith "invocation 1 unconfirmed\ninvocation 3 " &&
+      (mixed.stdout.endsWith "deferred\n" || mixed.stdout.endsWith "matched\n"))
+      s!"unavailable first instruction blocked the second: {mixed.stdout}{mixed.stderr}"
+    let initial ← run config manifest
+    check (initial.exitCode == 0) s!"successor command failed: {initial.stdout}{initial.stderr}"
+    IO.FS.writeFile (directory / "release.nix") "ready"
+    for producer in [work, other] do
+      eventually (do
+        let .ok page ← Remote.pollFresh (IetsJournal.reader route.reader.reader)
+            producer.attempt producer.source 2 none 1 | return false
+        return page.reports.size == 1 && page.terminal.isSome) "expected a sealed replacement suffix"
+    -- Hold the first client's final dispatch reply while another process
+    -- retries the same producer. The interrupted comparison remains uncertain.
+    IO.FS.writeFile instructions (manifest.setObjVal! "entries" (.arr #[a])).compress
+    let firstClient ← IO.asTask (prio := .dedicated) (tools.invoke directory tools.pause)
+    try
+      eventually (System.FilePath.mk (tools.services ++ ".paused")).pathExists "missing dispatch pause"
+      let peer ← tools.invoke directory tools.psql
+      check (peer.exitCode == 0 && peer.stdout == "invocation 1 matched\n" &&
+        !(← IO.hasFinished firstClient)) s!"peer failed to overlap: {peer.stderr}"
+    finally IO.FS.writeFile (tools.services ++ ".resume") "ready"
+    let interrupted ← IO.ofExcept (← IO.wait firstClient)
+    check (interrupted.exitCode != 0 && interrupted.stdout == "invocation 1 unconfirmed\n" &&
+      (← (System.FilePath.mk (tools.services ++ ".dropped")).pathExists))
+      "lost dispatch comparison returned a match"
+    let store ← ResourceReservedPostgres.reopen ledger e.config.pool e.config.limits e.config.pin.identity
+    let .committed ← store.authority.resolve ⟨first.run.attempt.invocation, 0⟩ placement.claimant 1 .cancelled
+      | throw (IO.userError "missing successor cancellation")
+    IO.FS.writeFile instructions manifest.compress
+    check ((← tools.stable) == before) "successor visits moved cursors or changed holds"
+    IO.FS.writeFile (directory / "baseline") before
+    IO.println "Overlapping installed successor visitors preserved both histories across dispatch reply loss"
+
 open NamedEvaluationMaterialization.Postgres NamedEvaluationMaterialization.Postgres.ManagedWarm in
 private def replacePrefix (link : Link) (trigger : Scheduled.Trigger)
     {id : JournalAuthority.Id} (endpoint : Protected Hydra.Evaluator.Grpc.Start.Error id)
@@ -2217,11 +2357,13 @@ private def visitSuccessor (link : Link) (trigger : Scheduled.Trigger)
 open NamedEvaluationMaterialization.Postgres NamedEvaluationMaterialization.Postgres.ManagedWarm in
 def managed (target source ledger : Postgres.Transaction) (seed : Bool)
     (sqlite directory evaluator : System.FilePath) (exe : String) (http : Option ManagedTools := none)
-    (later := false) (recoveryServices : Option System.FilePath := none) (successor := false) : IO Unit := do
+    (later := false) (recoveryServices : Option System.FilePath := none) (successor := false)
+    (successorTools : Option SuccessorTools := none) : IO Unit := do
   let scope := ("project", "scheduled")
   let encoded := (toJson scope).compress
   let c ← fixedIdentity target source ledger seed encoded
-    (if recoveryServices.isSome || successor then #[⟨"io", 1⟩, ⟨"cpu", 4⟩] else limits)
+    (if successorTools.isSome then #[⟨"io", 1⟩, ⟨"cpu", 5⟩]
+     else if recoveryServices.isSome || successor then #[⟨"io", 1⟩, ⟨"cpu", 4⟩] else limits)
   let plan : WarmPool.Postgres.Config :=
     ⟨"", String.ofList (List.replicate 64 'b'), "warm", limits, String.ofList (List.replicate 64 'c'), #[19]⟩
   if seed then
@@ -2384,6 +2526,9 @@ def managed (target source ledger : Postgres.Transaction) (seed : Bool)
           let step := fun l grant => deliverIfReady l render grant endpoint
           check ((← step link g).isNone && (← step link fresh).isNone && (← step link late).isNone)
             "diagnostic advanced to a child"
+          if let some tools := successorTools then
+            check ((← step link g).isNone && (← step link late).isNone) "unexpected managed selection"
+            return ← successorService tools link first fast id placement sqlite directory evaluator exe
           if successor then
             check (← step link late).isNone "second diagnostic registered a child"
             return ← visitSuccessor link fast endpoint sqlite directory evaluator exe
@@ -2707,6 +2852,13 @@ end Delivery
 def main (args : List String) : IO Unit := do
   if let ["recover-selection", psql, services, cli, directory] := args then
     return ← Delivery.recoverSelection psql services cli directory
+  if let [phase, "managed-successor-cli", psql, services, cli, pause, sqlite, directory, evaluator, exe] := args then
+    let tools : Delivery.SuccessorTools := ⟨psql, services, cli, pause⟩
+    if phase == "recover" then return ← tools.restart sqlite directory evaluator exe
+    check (phase == "seed") "unexpected successor phase"
+    let tx := fun name => (Hydra.Sql.Postgres.Service.mk psql services name).transaction
+    return ← Delivery.managed (tx "managed") (tx "source") (tx "ledger") true
+      sqlite directory evaluator exe (later := true) (successorTools := some tools)
   if let ["seed", "managed-successor", psql, services, sqlite, directory, evaluator, exe] := args then
     let tx := fun name => (Hydra.Sql.Postgres.Service.mk psql services name).transaction
     return ← Delivery.managed (tx "managed") (tx "source") (tx "ledger") true

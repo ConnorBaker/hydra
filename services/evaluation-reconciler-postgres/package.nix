@@ -3,7 +3,7 @@
 let
   program = mkLeanProgram {
     src = ./.;
-    meta.description = "Reconcile one scheduled evaluation and its first managed realization";
+    meta.description = "Reconcile scheduled evaluations, visit recorded successors and transfer the first managed realization";
   };
 in
 program

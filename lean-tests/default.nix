@@ -70,6 +70,30 @@ let
     ${earlyReportProducer} "$@" || exit $?
     printf '%s\n' '{"attrPath":["early"],"drvPath":"/nix/store/conflicting.drv","outputs":{"out":null}}'
   '';
+  pauseSuccessor = pkgs.writeShellScript "interrupt-successor-comparison" ''
+    set -eu
+    sql=$(${pkgs.coreutils}/bin/cat)
+    if [[ -e "$PGSERVICEFILE.hide" && "$sql" == *'SELECT EXISTS (SELECT FROM hydra_resource_reserved.report_successors'* ]]; then
+      echo f
+      exit 0
+    fi
+    if [[ "$sql" == *'SELECT concat(g.operation,'* ]]; then
+      if [[ -e "$PGSERVICEFILE.first" ]]; then
+        ${pkgs.postgresql_17}/bin/psql "$@" <<< "$sql" >/dev/null
+        : > "$PGSERVICEFILE.paused"
+        for ((i=0; i<1200; i++)); do
+          if [[ -e "$PGSERVICEFILE.resume" ]]; then
+            : > "$PGSERVICEFILE.dropped"
+            exit 75
+          fi
+          ${pkgs.coreutils}/bin/sleep 0.05
+        done
+        exit 76
+      fi
+      : > "$PGSERVICEFILE.first"
+    fi
+    exec ${pkgs.postgresql_17}/bin/psql "$@" <<< "$sql"
+  '';
   largeDiagnostic = pkgs.writeShellScript "large-diagnostic" ''
     if [[ "$2" == "empty.nix" ]]; then exit 0; fi
     printf '%s%*s\n' '{"attrPath":["x"],"fatal":false,"error":"fixture"}' 16777216 ""
@@ -680,6 +704,15 @@ pkgs.runCommand "hydra-lean-laws" { passthru = { inherit tests; }; } ''
     check_lean --run ${./NamedAdmission.lean} seed managed-successor "$pg_bin/psql" \
       "$TMPDIR/successor-services.conf" ${pkgs.sqlite.bin}/bin/sqlite3 "$TMPDIR/managed-successor" \
       ${leanLibrary}/bin/hydra-lean-evaluator ${prefixReportProducer}
+    for role in source ledger managed; do
+      "$pg_bin/createdb" "successor_cli_$role"
+      printf '[%s]\nhost=%s\nport=%s\ndbname=successor_cli_%s\nuser=%s\n' \
+        "$role" "$PGHOST" "$PGPORT" "$role" "$PGUSER" >> "$TMPDIR/successor-cli.conf"
+    done
+    check_lean --run ${./NamedAdmission.lean} seed managed-successor-cli "$pg_bin/psql" \
+      "$TMPDIR/successor-cli.conf" ${leanLibrary}/bin/hydra-evaluation-reconciler-postgres \
+      ${pauseSuccessor} ${pkgs.sqlite.bin}/bin/sqlite3 "$TMPDIR/managed-successor-cli" \
+      ${leanLibrary}/bin/hydra-lean-evaluator ${prefixReportProducer}
     "$pg_bin/createdb" issuer_source
     "$pg_bin/createdb" issuer_ledger
     "$pg_bin/createdb" issuer_worker
@@ -741,6 +774,10 @@ pkgs.runCommand "hydra-lean-laws" { passthru = { inherit tests; }; } ''
     check_lean --run ${./NamedAdmission.lean} recover-selection "$pg_bin/psql" \
       "$TMPDIR/selection-services.conf" ${leanLibrary}/bin/hydra-evaluation-reconciler-postgres \
       "$TMPDIR/managed-recovery"
+    check_lean --run ${./NamedAdmission.lean} recover managed-successor-cli "$pg_bin/psql" \
+      "$TMPDIR/successor-cli.conf" ${leanLibrary}/bin/hydra-evaluation-reconciler-postgres \
+      ${pauseSuccessor} ${pkgs.sqlite.bin}/bin/sqlite3 "$TMPDIR/managed-successor-cli" \
+      ${leanLibrary}/bin/hydra-lean-evaluator ${prefixReportProducer}
     check_lean --run ${./NamedReconcile.lean} recover ${leanLibrary}/bin/hydra-scheduler-postgres \
       "$pg_bin/psql" ${loseNamedGrant} "$TMPDIR" \
       ${leanLibrary}/bin/hydra-worker ${issuerNix} ${managedWorkerSystemd}

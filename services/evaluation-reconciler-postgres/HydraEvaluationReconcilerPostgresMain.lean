@@ -9,6 +9,7 @@ import HydraQueuePostgres.NamedEvaluationConsumer.Retry.Successor.Retirement
 import HydraQueuePostgres.NamedEvaluationMaterialization.Reconcile
 import HydraQueuePostgres.NamedEvaluationMaterialization.Roster
 import HydraQueuePostgres.NamedEvaluationMaterialization.ScheduledConfig
+import HydraQueuePostgres.NamedEvaluationMaterialization.Successor.ScheduledVisit
 import HydraSqlPostgres.Service
 import HydraTransport.Grpc
 import HydraWorker.ReservationScope.Core
@@ -199,32 +200,130 @@ private def ledger (psql : System.FilePath) (h : ScheduledConfig.History)
   let observed ← h.open psql scopes mode
   return ⟨(h.registry.connection psql).transaction, (h.ledger.connection psql).transaction, observed.config⟩
 
+namespace ManagedSuccessors
+
+private structure Destination extends Route where
+  authority : String
+  maxConcurrent : Nat
+  deriving FromJson
+
+private structure Entry where
+  trigger : String
+  request : UInt64
+  generation : UInt64
+  frontier : Nat
+  nextAttempt : UInt64
+  nextOperation : UInt64
+  nextToken : Array Nat
+  deriving FromJson, ToJson
+
+private structure Requests where
+  action : String
+  project : String
+  jobset : String
+  evaluatorHistory : String
+  destinationHistory : String
+  originalAuthority : String
+  successorAuthority : String
+  claimant : UInt64
+  operation : UInt64
+  entries : Array Entry
+  deriving FromJson, ToJson
+
+-- Check the complete roster before starting any remote work. The command
+-- supplies no address. The protected configuration selects the transport.
+private def validate (cfg : Config) (destination : Destination) (raw : Json) :
+    Except String (Array Successor.Request) := do
+  let requests : Requests ← fromJson? raw
+  let c := cfg.managedWarmQueue
+  let placement := c.evaluationPlacement
+  unless toJson requests == raw && requests.action == "visit-managed-successors" &&
+      requests.project == cfg.project && requests.jobset == cfg.jobset &&
+      requests.evaluatorHistory == c.evaluator.ledgerHistory &&
+      requests.destinationHistory == c.destination.ledgerHistory &&
+      requests.originalAuthority == c.rule.authority && requests.successorAuthority == destination.authority &&
+      requests.originalAuthority != requests.successorAuthority &&
+      requests.claimant == placement.claimant && requests.operation == placement.operation &&
+      0 < destination.maxConcurrent && destination.maxConcurrent ≤ 256 do
+    throw "invalid or crossed managed successor configuration"
+  let entries := requests.entries
+  let unique := fun {α : Type} [BEq α] (keys : Array α) => keys.toList.eraseDups.length == keys.size
+  unless !entries.isEmpty && unique (entries.map (·.trigger)) && unique (entries.map (·.request)) &&
+      unique (entries.map (·.nextToken)) do throw "empty or duplicate managed successor instruction"
+  entries.mapM fun entry => do
+    unless !entry.trigger.isEmpty && 0 < entry.request && entry.request ≤ DurableQueue.lastEvaluation &&
+        entry.generation == 0 && 0 < entry.frontier && entry.frontier ≤ 256 &&
+        0 < entry.nextAttempt && entry.nextOperation != requests.operation &&
+        entry.nextToken.size == 32 && entry.nextToken.all (· < 256) do
+      throw "invalid managed successor instruction"
+    return ⟨entry.trigger.toUTF8, entry.request, entry.generation, requests.operation, entry.frontier, entry.nextAttempt,
+      entry.nextOperation, ⟨entry.nextToken.map UInt8.ofNat⟩⟩
+
+private def run (cfg : Config) (json : Json) (file : System.FilePath) (link : ManagedWarm.Link)
+    (scope : String) (original : Evaluator.JournalAuthority.Id) : IO Unit := do
+  let settings ← IO.ofExcept (json.getObjVal? "managedSuccessor")
+  let fields ← IO.ofExcept settings.getObj?
+  unless fields.toList.all (fun (key, _) => ["authority", "host", "port", "deadlineMs",
+      "reportReconstructionBytes", "maxConcurrent"].contains key) do
+    throw (IO.userError "unexpected managed successor route field")
+  let destination : Destination ← IO.ofExcept (fromJson? settings)
+  let id ← IO.ofExcept (Evaluator.JournalAuthority.parse destination.authority)
+  let (address, budget) ← destination.toRoute.endpoint
+  let placement := cfg.managedWarmQueue.evaluationPlacement
+  let route := Protected.grpc id placement.claimant address budget
+  let requests ← IO.ofExcept (Json.parse (← IO.FS.readFile file) >>= validate cfg destination)
+  let visit := Successor.visitScheduled link scope placement original route
+  let mut failed := false
+  let width := destination.maxConcurrent
+  for index in [:(requests.size + width - 1) / width] do
+    let offset := index * width
+    let batch := requests.extract offset (offset + width)
+    let tasks ← batch.mapM fun request => IO.asTask (prio := .dedicated) (visit request)
+    for (request, task) in batch.zip tasks do
+      let (status, ok) := match ← IO.wait task with
+        | .ok (.matched _) => ("matched", true)
+        | .ok .deferred => ("deferred", true)
+        | .ok .skipped => ("skipped", false)
+        | .ok (.rejected _) => ("rejected", false)
+        | .error _ => ("unconfirmed", false)
+      failed := failed || !ok
+      IO.println s!"invocation {request.request} {status}"
+  if failed then throw (IO.userError "one or more managed successor visits failed")
+
+end ManagedSuccessors
+
 private inductive Visit where
   | scan
   | exact (token : String)
+
+private inductive Command where
+  | visit (action : Visit)
+  | install
+  | recover (token : String)
+  | successors (file : System.FilePath)
 
 private def reconcile (args : List String) : IO Unit := do
   let usage := String.intercalate "\n" [
     "usage: hydra-evaluation-reconciler-postgres CONFIG TRIGGER_ID | --install-roster CONFIG | --visit-roster CONFIG",
     "       hydra-evaluation-reconciler-postgres --recover-selection CONFIG TRIGGER_ID",
+    "       hydra-evaluation-reconciler-postgres --visit-managed-successors CONFIG REQUESTS",
     "       hydra-evaluation-reconciler-postgres (--retry-evaluation | --visit-retry-successor | --cancel-retry-successor) CONFIG REQUEST"]
-  let (psql, path, command, recovery) ← match args with
+  let (psql, path, command) ← match args with
+    | [psql, "--visit-managed-successors", path, requests] =>
+      pure (psql, path, Command.successors requests)
     | [psql, "--recover-selection", path, token] =>
       if token.isEmpty then throw (IO.userError "missing scheduled trigger")
-      pure (psql, path, none, some token)
-    | [psql, "--install-roster", path] => pure (psql, path, none, none)
-    | [psql, "--visit-roster", path] => pure (psql, path, some Visit.scan, none)
+      pure (psql, path, Command.recover token)
+    | [psql, "--install-roster", path] => pure (psql, path, Command.install)
+    | [psql, "--visit-roster", path] => pure (psql, path, Command.visit .scan)
     | [psql, path, token] =>
-      if ["--recover-selection", "--retry-evaluation", "--visit-retry-successor", "--cancel-retry-successor"].contains path then
+      if ["--visit-managed-successors", "--recover-selection", "--retry-evaluation", "--visit-retry-successor", "--cancel-retry-successor"].contains path then
         throw (IO.userError usage)
       if token.isEmpty then throw (IO.userError "missing scheduled trigger")
-      pure (psql, path, some (Visit.exact token), none)
+      pure (psql, path, Command.visit (.exact token))
     | _ => throw (IO.userError usage)
   let json ← IO.ofExcept (Json.parse (← IO.FS.readFile path))
   let cfg : Config ← IO.ofExcept (fromJson? json)
-  let visit? ← command.mapM fun action => do
-    let route : Route ← IO.ofExcept (fromJson? json)
-    return (action, ← route.endpoint)
   let c := cfg.managedWarmQueue
   unless !cfg.project.isEmpty && !cfg.jobset.isEmpty &&
       Agent.ReservationScope.valid c.scope &&
@@ -240,25 +339,30 @@ private def reconcile (args : List String) : IO Unit := do
   let d ← ledger psql c.destination #[] .managedWarm
   let link : ManagedWarm.Link := ⟨e, d, ⟨c.wireHistory, c.scope, worker.claimant⟩, c.rule⟩
   let render := NamedPlacement.encodeOffer d.config.limits
-  if let some token := recovery then
-    Reconcile.recoverSelection link render scope token.toUTF8 c.evaluationPlacement id
-    return ← IO.println "recovered"
   let trust := cfg.trustDirectSuccess.getD false
   let roster : Roster.Config := ⟨link, scope, c.evaluationPlacement, trust⟩
-  let some (action, address, budget) := visit? | return ← Roster.install roster
-  let route := Protected.grpc id c.evaluationPlacement.claimant address budget
-  let visit := fun bytes => Reconcile.visit link render scope bytes
-    c.evaluationPlacement route Evaluator.IetsInventoryProfile.executionDecoder (·.quiescent trust)
-  let report := fun (done : Bool) => IO.println (if done then "transferred" else "pending")
-  match action with
-  | .scan =>
-    let some result ← Roster.runOnce roster visit | return ← IO.println "empty"
-    let status := if result.advanced then "advanced" else "superseded"
-    IO.println s!"invocation {result.invocation} {status}"
-    match result.outcome with
-    | .ok value => report value
-    | .error cause => throw (IO.userError s!"visit failed ({status}): {cause}")
-  | .exact token => report (← visit token.toUTF8)
+  match command with
+  | .successors file => ManagedSuccessors.run cfg json file link scope id
+  | .recover token =>
+    Reconcile.recoverSelection link render scope token.toUTF8 c.evaluationPlacement id
+    IO.println "recovered"
+  | .install => Roster.install roster
+  | .visit action =>
+    let endpoint : Route ← IO.ofExcept (fromJson? json)
+    let (address, budget) ← endpoint.endpoint
+    let route := Protected.grpc id c.evaluationPlacement.claimant address budget
+    let visit := fun bytes => Reconcile.visit link render scope bytes
+      c.evaluationPlacement route Evaluator.IetsInventoryProfile.executionDecoder (·.quiescent trust)
+    let report := fun (done : Bool) => IO.println (if done then "transferred" else "pending")
+    match action with
+    | .scan =>
+      let some result ← Roster.runOnce roster visit | return ← IO.println "empty"
+      let status := if result.advanced then "advanced" else "superseded"
+      IO.println s!"invocation {result.invocation} {status}"
+      match result.outcome with
+      | .ok value => report value
+      | .error cause => throw (IO.userError s!"visit failed ({status}): {cause}")
+    | .exact token => report (← visit token.toUTF8)
 
 
 def main : List String → IO Unit
