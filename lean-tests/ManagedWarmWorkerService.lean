@@ -869,6 +869,12 @@ private def installation (psql setup scheduler profile template directory : Syst
     let result ← attempt fields
     require (result.exitCode == 0) s!"{mode} setup failed: {result.stderr}"
     let pins ← IO.ofExcept (Json.parse result.stdout)
+    require (!(pins.getObjVal? "groupedManaged").isOk) "unexpected grouped profile"
+    let legacy ← IO.ofExcept (pins.getObjVal? "managedWarmQueue")
+    for name in ["evaluator", "destination"] do
+      let h ← IO.ofExcept (legacy.getObjVal? name)
+      require (!(h.getObjVal? "registry").isOk && !(h.getObjVal? "ledger").isOk)
+        "unexpected service references in single-worker receipt"
     let postgres := target (mode ++ "managed")
     let tx := (postgres.connection psql).transaction
     let epoch ← tx "SELECT epoch FROM hydra_resource_reserved.warm_fleet" true

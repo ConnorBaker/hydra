@@ -10,6 +10,7 @@ let
   timeout = "${pkgs.coreutils}/bin/timeout";
   lean = pkgs.lib.getExe (
     leanRuntime.interpreterFor [
+      "lean-tests/ManagedGroupInstallation.lean"
       "lean-tests/ManagedWarmRefresh.lean"
       "lean-tests/ManagedWarmScalerTakeover.lean"
       "lean-tests/ManagedWarmWorkerService.lean"
@@ -24,6 +25,7 @@ let
     for arg in "$@"; do
       case "$arg" in
         */release.nix)
+          if test -f "$arg.starts"; then echo started >> "$arg.starts"; fi
           for ((i=0; i<1200; i++)); do
             if test -f "$arg.report"; then break; fi
             ${pkgs.coreutils}/bin/sleep 0.1
@@ -279,6 +281,15 @@ pkgs.runCommand "hydra-managed-warm-worker-service" { } ''
       ${postgres}/bin/psql ${pkgs.lib.getExe worker} "$TMPDIR/poll.conf" "$TMPDIR/poll" \
       ${pkgs.lib.getExe scheduler}
   pg=${postgres}/bin
+  for name in source ledger managed; do
+    "$pg/createdb" "group_$name"
+    printf '[%s]\nhost=%s\nport=%s\nuser=%s\ndbname=group_%s\n' \
+      "$name" "$PGHOST" "$PGPORT" "$PGUSER" "$name" >> "$TMPDIR/group.conf"
+  done
+  PATH=${pkgs.gzip}/bin ${timeout} --kill-after=5s 180s \
+    ${lean} -DwarningAsError=true --run ${./ManagedGroupInstallation.lean} \
+      "$pg/psql" "$TMPDIR/group.conf" ${pkgs.lib.getExe setup} ${pkgs.lib.getExe reconciler} \
+      "$TMPDIR/group" ${pkgs.sqlite.bin}/bin/sqlite3 ${pkgs.lib.getExe leanRuntime.programs.hydra-lean-evaluator} ${producer}
   for name in evaluation destination; do
     "$pg/createdb" "$name"
     printf '[%s]\nhost=%s\nport=%s\nuser=%s\ndbname=%s\n' \

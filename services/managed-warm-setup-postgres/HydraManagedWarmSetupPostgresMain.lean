@@ -4,6 +4,8 @@ import HydraSqlPostgres.Service
 import HydraQueuePostgres.RegistrationAdmission.Identity
 import HydraQueuePostgres.NamedEvaluationConsumer
 import HydraQueuePostgres.NamedEvaluationMaterialization.ManagedWarm
+import HydraQueuePostgres.NamedEvaluationMaterialization.Group
+import HydraQueue.NamedEvaluationMaterialization.PlacementSet
 import HydraElasticityPostgres.Managed.Election
 import HydraElasticityPostgres.Managed.Intake.Lease
 import HydraAdmissionRpc.RemoteEvaluationWork.Grpc
@@ -53,10 +55,30 @@ private inductive Mode where
   | elastic (election : Bool)
   | controlled (issue : Option WarmPool.Postgres.Managed.Intake.Lease.Issue)
 
-private def mode (c : Setup) (election : Bool) : IO Mode := do
+-- Do not reinterpret a singleton registration policy or a previous receipt.
+private def groupedSetup (c : Setup) (raw : Json) : Except String Bool := do
+  let fields ← raw.getObj?
+  let some value := fields.get? "groupedManaged" | return false
+  unless ← Lean.fromJson? (α := Bool) value do return false
+  for (key, v) in fields.toList do
+    match key with
+    | "source" | "ledger" | "managed" | "project" | "jobset" | "host" | "port"
+    | "evaluationPlacement" | "rule" | "groupedManaged" | "scalerElection" => pure ()
+    | "reserveWhileCold" | "controlledIntake" =>
+      if ← Lean.fromJson? (α := Bool) v then throw s!"incompatible grouped setup field: {key}"
+    | _ => throw s!"unsupported grouped setup field: {key}"
+  for (key, expected) in [("source", toJson c.source), ("ledger", toJson c.ledger),
+      ("managed", toJson c.managed), ("evaluationPlacement", toJson c.evaluationPlacement),
+      ("rule", toJson c.rule)] do
+    unless fields.get? key == some expected do throw s!"expected canonical {key}"
+  discard <| NamedEvaluationMaterialization.PlacementSet.validate c.rule
+  unless c.rule.placements.size > 1 do throw "expected multiple grouped placements"
+  return true
+
+private def mode (c : Setup) (election grouped : Bool) : IO Mode := do
   if c.controllerTerm.isSome then
     throw (IO.userError "fresh setup cannot accept an existing controllerTerm")
-  let elastic := c.reserveWhileCold.getD false
+  let elastic := grouped || c.reserveWhileCold.getD false
   if election && !elastic then
     throw (IO.userError "scalerElection requires reserveWhileCold")
   if elastic && c.issue.isSome then
@@ -66,17 +88,19 @@ private def mode (c : Setup) (election : Bool) : IO Mode := do
   unless c.issue.all (·.valid) do throw (IO.userError "invalid initial controller identity")
   return if elastic then .elastic election else .controlled c.issue
 
-private def validate (c : Setup) : IO NamedPlacement := do
-  let #[offer] := c.rule.placements | throw (IO.userError "expected one managed placement")
+private def validate (c : Setup) (grouped : Bool) : IO NamedPlacement := do
+  unless grouped || c.rule.placements.size == 1 do throw (IO.userError "expected one managed placement")
+  let some offer := c.rule.placements[0]? | throw (IO.userError "missing managed placement")
   let one : Array ResourceReservation.Charge := #[⟨"cpu", 1⟩]
   let component := fun (name : String) =>
     !name.trimAscii.isEmpty && name != "." && name != ".." && !name.contains '/'
   unless component c.project && component c.jobset &&
       Hydra.Jobset.validJob c.rule.name && Hydra.Jobset.validOutput c.rule.output &&
-      c.rule.originStore == "local" && offer.targetStore == "local" && c.rule.storeDir == "/nix/store" &&
+      c.rule.originStore == "local" && c.rule.storeDir == "/nix/store" &&
       Hydra.Evaluator.Profiles.validKey c.rule.profile &&
       Hydra.Transport.Grpc.validClientHost c.host && 0 < c.port && c.port < UInt16.size &&
-      c.evaluationPlacement.demand == one && offer.demand == one do
+      c.evaluationPlacement.demand == one &&
+      c.rule.placements.all (fun p => p.targetStore == "local" && p.demand == one) do
     throw (IO.userError "expected one named job, evaluator route, local Nix stores and one CPU per role")
   IO.ofExcept (EvaluationEnrollment.Schedule.validate (.single c.evaluationPlacement))
   IO.ofExcept (NamedPlacement.validate limits c.rule.storeDir c.rule.originStore c.rule.output c.rule.placements)
@@ -114,86 +138,105 @@ private def installHistory (source writer : Tx) (c : Config)
   provisionCaller source writer c mode
   provisionEnrollment source writer c mode
 
-private def install (c : Setup) (raw : Json) (source ledger managed : Tx) : IO Json := do
+private def prepare (c : Setup) (raw : Json) : IO (Tx → Tx → Tx → IO Json) := do
+  let grouped ← IO.ofExcept (groupedSetup c raw)
   let fields ← IO.ofExcept raw.getObj?
   let election ← IO.ofExcept ((fields.get? "scalerElection").mapM (Lean.fromJson? (α := Bool)))
-  let policy ← mode c (election.getD false)
-  let offer ← validate c
+  let policy ← mode c (election.getD false) grouped
+  let offer ← validate c grouped
   let admission ← IO.ofExcept (RealizationEligibility.provisionManaged
     raw offer.worker offer.claimant offer.profile)
   let id ← IO.ofExcept (Hydra.Evaluator.JournalAuthority.parse c.rule.authority)
   let endpoint := Protected.grpc id c.evaluationPlacement.claimant ⟨c.host, c.port.toUInt16, 10000⟩
   let routes := #[Endpoint.bound endpoint]
-  let databases ← [source, ledger, managed].mapM inspect
-  unless (databases.map Prod.fst).eraseDups.length == 3 && databases.all (!·.2) do
-    throw (IO.userError "expected three distinct fresh databases without Hydra schemas")
-  let evaluator ← ResourceReservedPostgres.openWith ledger "evaluation" limits
-  let some pin := evaluator.authority.lineage | throw (IO.userError "missing evaluator pin")
-  let scope := (toJson (c.project, c.jobset)).compress
-  let e : Config := ⟨pin, ← freshOrigin, "evaluation", limits, #[scope], none⟩
-  installHistory source ledger e .ordinary
-  let who := offer.claimant
-  let fresh : WarmPool.Postgres.Config :=
-    ⟨"", Hydra.Sql.encodeBlob (← IO.getRandomBytes 32), "warm", limits,
-      Hydra.Sql.encodeBlob (← IO.getRandomBytes 32), #[who]⟩
-  let (fleet, term) ← match policy with
-    | .elastic true => pure (← WarmPool.Postgres.Managed.Election.provision managed fresh, none)
-    | .elastic false => pure (← WarmPool.Postgres.Managed.provision managed fresh, none)
-    | .controlled none => pure (← WarmPool.Postgres.Managed.Intake.provision managed fresh, none)
-    | .controlled (some i) => do
-      let (f, t) ← WarmPool.Postgres.Managed.Intake.Lease.provision managed fresh i.installation i.holder
-      pure (f, some t)
-  let pool ← WarmPool.Postgres.Managed.reopen managed fleet who
-  let some destination := pool.store.lineage | throw (IO.userError "missing destination pin")
-  let d : Config := ⟨destination, ← freshOrigin, "warm", limits, #[], admission⟩
-  installHistory managed managed d .managedWarm
-  let link : NamedEvaluationMaterialization.Postgres.ManagedWarm.Link :=
-    ⟨⟨source, ledger, e⟩, ⟨managed, managed, d⟩, fleet.route who, c.rule⟩
-  NamedEvaluationMaterialization.Postgres.ManagedWarm.install link
-  NamedEvaluationConsumer.Postgres.provision source ledger e routes
-  let role := NamedRealizationConsumer.Postgres.ManagedWarm.role who
-  HeldRound.Postgres.Cursor.provision managed d.pin fleet.pool limits #[role] .managedWarm
-  let directoryId : ExecutorDirectory.Identity := ⟨"hydra_resource_reserved", fleet.wireHistory, fleet.scope⟩
-  ExecutorDirectory.Postgres.provision managed directoryId
-  NamedEvaluationMaterialization.Postgres.ScheduledObservation.verifyTransfer link
-  discard <| HeldRound.Postgres.Cursor.openSource ledger
-    ⟨NamedEvaluationConsumer.Postgres.role routes, e.pin, e.pool, limits, .ordinary⟩ 1
-  discard <| HeldRound.Postgres.Cursor.openSource managed ⟨role, d.pin, d.pool, limits, .managedWarm⟩ 1
-  let directory ← ExecutorDirectory.Postgres.openWith managed directoryId
-  let view ← directory.read
-  unless view.revision (.realization who) == 0 && (view.lookup (.realization who)).isNone do
-    throw (IO.userError "expected an unregistered worker")
-  match policy with
-  | .elastic _ =>
-    -- Leave the first scaler epoch to the controller.
-    unless (← WarmPool.Postgres.Managed.admitted managed fleet who).isNone &&
-        (← pool.store.held).isEmpty do
-      throw (IO.userError "expected a closed, uncharged worker")
-  | .controlled _ =>
-    let owner ← match term with
-      | none => WarmPool.Postgres.Managed.Intake.acquire managed fleet
-      | some t => WarmPool.Postgres.Managed.Intake.Lease.acquire managed fleet t
-    let demand ← owner.ledger.observe who
-    unless !demand.charged && !demand.openForLaunch && (← owner.read who) == ⟨0, none⟩ do
-      throw (IO.userError "expected a closed, suspended and uncharged worker")
-  let pins := Json.mkObj [("evaluator", history e), ("destination", history d),
-    ("wireHistory", toJson fleet.wireHistory), ("scope", toJson fleet.scope),
-    ("evaluationPlacement", toJson c.evaluationPlacement), ("rule", toJson c.rule)]
+  return fun source ledger managed => do
+    let databases ← [source, ledger, managed].mapM inspect
+    unless (databases.map Prod.fst).eraseDups.length == 3 && databases.all (!·.2) do
+      throw (IO.userError "expected three distinct fresh databases without Hydra schemas")
+    let evaluator ← ResourceReservedPostgres.openWith ledger "evaluation" limits
+    let some pin := evaluator.authority.lineage | throw (IO.userError "missing evaluator pin")
+    let scope := (toJson (c.project, c.jobset)).compress
+    let e : Config := ⟨pin, ← freshOrigin, "evaluation", limits, #[scope], none⟩
+    installHistory source ledger e .ordinary
+    let claimants := c.rule.placements.map (·.claimant)
+    let who := offer.claimant
+    let fresh : WarmPool.Postgres.Config :=
+      ⟨"", Hydra.Sql.encodeBlob (← IO.getRandomBytes 32), "warm", limits,
+        Hydra.Sql.encodeBlob (← IO.getRandomBytes 32), claimants⟩
+    let (fleet, term) ← match policy with
+      | .elastic true => pure (← WarmPool.Postgres.Managed.Election.provision managed fresh, none)
+      | .elastic false => pure (← WarmPool.Postgres.Managed.provision managed fresh, none)
+      | .controlled none => pure (← WarmPool.Postgres.Managed.Intake.provision managed fresh, none)
+      | .controlled (some i) => do
+        let (f, t) ← WarmPool.Postgres.Managed.Intake.Lease.provision managed fresh i.installation i.holder
+        pure (f, some t)
+    let pool ← WarmPool.Postgres.Managed.reopen managed fleet who
+    let some destination := pool.store.lineage | throw (IO.userError "missing destination pin")
+    let d : Config := ⟨destination, ← freshOrigin, "warm", limits, #[], admission⟩
+    installHistory managed managed d .managedWarm
+    let verify ← if grouped then do
+      let link : NamedEvaluationMaterialization.Postgres.ManagedWarm.GroupLink :=
+        ⟨⟨source, ledger, e⟩, ⟨managed, managed, d⟩, ⟨fleet.wireHistory, fleet.scope⟩, c.rule⟩
+      NamedEvaluationMaterialization.Postgres.ManagedWarm.installGroup link
+      pure (NamedEvaluationMaterialization.Postgres.ScheduledObservation.verifyGroup link)
+    else do
+      let link : NamedEvaluationMaterialization.Postgres.ManagedWarm.Link :=
+        ⟨⟨source, ledger, e⟩, ⟨managed, managed, d⟩, fleet.route who, c.rule⟩
+      NamedEvaluationMaterialization.Postgres.ManagedWarm.install link
+      pure (NamedEvaluationMaterialization.Postgres.ScheduledObservation.verifyTransfer link)
+    NamedEvaluationConsumer.Postgres.provision source ledger e routes
+    let role := if grouped then HeldRound.Role.realization firstRealization lastRealization claimants
+      else NamedRealizationConsumer.Postgres.ManagedWarm.role who
+    HeldRound.Postgres.Cursor.provision managed d.pin fleet.pool limits #[role] .managedWarm
+    let directoryId : ExecutorDirectory.Identity := ⟨"hydra_resource_reserved", fleet.wireHistory, fleet.scope⟩
+    ExecutorDirectory.Postgres.provision managed directoryId
+    verify
+    discard <| HeldRound.Postgres.Cursor.openSource ledger
+      ⟨NamedEvaluationConsumer.Postgres.role routes, e.pin, e.pool, limits, .ordinary⟩ 1
+    discard <| HeldRound.Postgres.Cursor.openSource managed ⟨role, d.pin, d.pool, limits, .managedWarm⟩ 1
+    let directory ← ExecutorDirectory.Postgres.openWith managed directoryId
+    let view ← directory.read
+    for claimant in claimants do
+      unless view.revision (.realization claimant) == 0 && (view.lookup (.realization claimant)).isNone do
+        throw (IO.userError "expected an unregistered worker")
+    match policy with
+    | .elastic _ =>
+      -- Leave the first scaler epoch to the controller.
+      unless (← pool.store.held).isEmpty do throw (IO.userError "expected no holds")
+      for claimant in claimants do
+        unless (← WarmPool.Postgres.Managed.admitted managed fleet claimant).isNone do
+          throw (IO.userError "expected a closed worker")
+    | .controlled _ =>
+      let owner ← match term with
+        | none => WarmPool.Postgres.Managed.Intake.acquire managed fleet
+        | some t => WarmPool.Postgres.Managed.Intake.Lease.acquire managed fleet t
+      let demand ← owner.ledger.observe who
+      unless !demand.charged && !demand.openForLaunch && (← owner.read who) == ⟨0, none⟩ do
+        throw (IO.userError "expected a closed, suspended and uncharged worker")
+    let receipt := fun config registry writer =>
+      if grouped then ((history config).setObjVal! "registry" (toJson (registry : ServiceTarget))).setObjVal!
+        "ledger" (toJson (writer : ServiceTarget))
+      else history config
+    let pins := Json.mkObj [("evaluator", receipt e c.source c.ledger),
+      ("destination", receipt d c.managed c.managed),
+      ("wireHistory", toJson fleet.wireHistory), ("scope", toJson fleet.scope),
+      ("evaluationPlacement", toJson c.evaluationPlacement), ("rule", toJson c.rule)]
 
-  let result := Json.mkObj [("project", toJson c.project), ("jobset", toJson c.jobset),
-    ("host", toJson c.host), ("port", toJson c.port), ("managedWarmQueue", pins)]
-  if let .elastic election := policy then
-    let pins := result.setObjVal! "reserveWhileCold" true
-    return if election then pins.setObjVal! "scalerElection" true else pins
-  return term.elim result (fun t => result.setObjVal! "controllerTerm" (toJson t))
+    let result := Json.mkObj [("project", toJson c.project), ("jobset", toJson c.jobset),
+      ("host", toJson c.host), ("port", toJson c.port), ("managedWarmQueue", pins)]
+    if let .elastic election := policy then
+      let pins := result.setObjVal! (if grouped then "groupedManaged" else "reserveWhileCold") true
+      return if election then pins.setObjVal! "scalerElection" true else pins
+    return term.elim result (fun t => result.setObjVal! "controllerTerm" (toJson t))
 
 def main (args : List String) : IO Unit := do
   let [psql, path] := args | throw (IO.userError "usage: hydra-managed-warm-setup-postgres CONFIG")
   let raw ← IO.ofExcept (Json.parse (← IO.FS.readFile path))
   let c : Setup ← IO.ofExcept (Lean.fromJson? raw)
+  let install ← prepare c raw
   let tx := fun (target : ServiceTarget) => (target.connection psql).transaction
   let pins ← try
-    install c raw (tx c.source) (tx c.ledger) (tx c.managed)
+    install (tx c.source) (tx c.ledger) (tx c.managed)
   catch error =>
     report "source" (tx c.source)
     report "ledger" (tx c.ledger)

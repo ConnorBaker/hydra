@@ -8,6 +8,8 @@ import HydraQueueNix.NamedPlacement.Offer
 import HydraQueuePostgres.NamedEvaluationConsumer.Retry.Successor.Retirement
 import HydraQueuePostgres.NamedEvaluationMaterialization.Reconcile
 import HydraQueuePostgres.NamedEvaluationMaterialization.Roster
+import HydraQueuePostgres.NamedEvaluationMaterialization.Roster.Group
+import HydraQueuePostgres.NamedEvaluationMaterialization.Group
 import HydraQueuePostgres.NamedEvaluationMaterialization.ScheduledConfig
 import HydraQueuePostgres.NamedEvaluationMaterialization.Successor.Poll
 import HydraQueuePostgres.NamedEvaluationMaterialization.Successor.ScheduledReserve
@@ -341,11 +343,10 @@ end ManagedSuccessors
 -- One poller holds no private position. Each attempt reopens the installed
 -- cursor and rechecks the immutable transfer before moving the shared marker.
 open Std.Async in
-private def pollRoster (roster : Roster.Config) (interval : Nat) (scan : IO Unit) : IO Unit := do
+private def pollRoster (verify : IO Unit) (interval : Nat) (scan : IO Unit) : IO Unit := do
   unless 0 < interval && interval < UInt32.size do
     throw (IO.userError "expected a positive uint32 roster interval")
-  Roster.verify roster
-  discard <| DurableQueue.PostgresCursor.observe roster.link.evaluator.writer (Roster.cursor roster)
+  verify
   let terminate ← Signal.Waiter.mk .sigterm false
   let interrupt ← Signal.Waiter.mk .sigint false
   let stop : Array (Selectable Bool) := #[
@@ -374,6 +375,53 @@ private inductive Command where
   | install
   | recover (token : String)
   | successors (action : ManagedSuccessors.Action)
+
+private def runVisit (json : Json) (action : Visit) (verify : IO Unit)
+    (runOnce : IO (Option Roster.Result)) (exact : ByteArray → IO Bool) : IO Unit := do
+  let report := fun (done : Bool) => IO.println (if done then "transferred" else "pending")
+  let scan : IO Unit := do
+    let some result ← runOnce | return ← IO.println "empty"
+    let status := if result.advanced then "advanced" else "superseded"
+    IO.println s!"invocation {result.invocation} {status}"
+    match result.outcome with
+    | .ok value => report value
+    | .error cause => throw (IO.userError s!"visit failed ({status}): {cause}")
+  match action with
+  | .scan => scan
+  | .poll =>
+    let fields ← IO.ofExcept json.getObj?
+    let interval : Option Nat ← IO.ofExcept ((fields.get? "interval").mapM fromJson?)
+    pollRoster verify (interval.getD 1000) scan
+  | .exact token => report (← exact token.toUTF8)
+
+private def fields (json : Json) (names : List String) : Except String Unit := do
+  for (key, _) in (← json.getObj?).toList do
+    unless names.contains key do throw s!"unsupported grouped field: {key}"
+
+private def groupedConfig (json : Json) (c : ScheduledConfig.Config) : Except String Bool := do
+  let obj ← json.getObj?
+  let some value := obj.get? "groupedManaged" | return false
+  unless ← fromJson? (α := Bool) value do return false
+  fields json ["project", "jobset", "host", "port", "deadlineMs", "reportReconstructionBytes",
+    "interval", "trustDirectSuccess", "managedWarmQueue", "groupedManaged", "scalerElection",
+    "controlledIntake", "reserveWhileCold"]
+  for key in ["controlledIntake", "reserveWhileCold", "scalerElection"] do
+    if let some v := obj.get? key then
+      if (← fromJson? (α := Bool) v) && key != "scalerElection" then
+        throw s!"incompatible grouped field: {key}"
+  let queue ← json.getObjVal? "managedWarmQueue"
+  fields queue ["evaluator", "destination", "scope", "wireHistory", "evaluationPlacement", "rule"]
+  for key in ["evaluator", "destination"] do
+    let history ← queue.getObjVal? key
+    fields history ["registry", "ledger", "evaluationOrigin", "realizationOrigin", "ledgerHistory",
+      "pool", "resourceLimits"]
+    for role in ["registry", "ledger"] do
+      fields (← history.getObjVal? role) ["service", "serviceFile"]
+  unless c.rule.placements.size > 1 && toJson c.destination.registry == toJson c.destination.ledger &&
+      (← queue.getObjVal? "rule") == toJson c.rule &&
+      (← queue.getObjVal? "evaluationPlacement") == toJson c.evaluationPlacement do
+    throw "expected a canonical grouped rule and co-located destination"
+  return true
 
 private def reconcile (args : List String) : IO Unit := do
   let usage := String.intercalate "\n" [
@@ -411,7 +459,10 @@ private def reconcile (args : List String) : IO Unit := do
       Agent.ReservationScope.valid c.scope &&
       Agent.ReservationScope.valid c.wireHistory && c.evaluator.ledgerHistory != c.destination.ledgerHistory do
     throw (IO.userError "invalid scheduled evaluator or route")
-  let #[worker] := c.rule.placements | throw (IO.userError "expected one managed placement")
+  let grouped ← IO.ofExcept (groupedConfig json c)
+  if grouped then
+    if let .successors _ := command then throw (IO.userError "unsupported grouped successor")
+  else unless c.rule.placements.size == 1 do throw (IO.userError "expected one managed placement")
   let id ← IO.ofExcept (Evaluator.JournalAuthority.parse c.rule.authority)
   IO.ofExcept (EvaluationEnrollment.Schedule.validate (.single c.evaluationPlacement))
   IO.ofExcept (NamedPlacement.validate c.destination.resourceLimits c.rule.storeDir c.rule.originStore
@@ -419,9 +470,29 @@ private def reconcile (args : List String) : IO Unit := do
   let scope := (toJson (cfg.project, cfg.jobset)).compress
   let e ← ledger psql c.evaluator #[scope] .ordinary
   let d ← ledger psql c.destination #[] .managedWarm
-  let link : ManagedWarm.Link := ⟨e, d, ⟨c.wireHistory, c.scope, worker.claimant⟩, c.rule⟩
   let render := NamedPlacement.encodeOffer d.config.limits
   let trust := cfg.trustDirectSuccess.getD false
+  if grouped then
+    let link : ManagedWarm.GroupLink := ⟨e, d, ⟨c.wireHistory, c.scope⟩, c.rule⟩
+    let roster : Roster.Group.Config := ⟨link, scope, c.evaluationPlacement, trust⟩
+    match command with
+    | .successors _ => throw (IO.userError "unsupported grouped successor")
+    | .recover token =>
+      Reconcile.recoverGroup link render scope token.toUTF8 c.evaluationPlacement id
+      return ← IO.println "recovered"
+    | .install => return ← Roster.Group.install roster
+    | .visit action =>
+      let endpoint : Route ← IO.ofExcept (fromJson? json)
+      let (address, budget) ← endpoint.endpoint
+      let route := Protected.grpc id c.evaluationPlacement.claimant address budget
+      let visit := fun bytes => Reconcile.visitGroup link render scope bytes
+        c.evaluationPlacement route Evaluator.IetsInventoryProfile.executionDecoder (·.quiescent trust)
+      let verify := do
+        Roster.Group.verify roster
+        discard <| DurableQueue.PostgresCursor.observe e.writer (Roster.Group.cursor roster)
+      return ← runVisit json action verify (Roster.Group.runOnce roster visit) visit
+  let #[worker] := c.rule.placements | throw (IO.userError "expected one managed placement")
+  let link : ManagedWarm.Link := ⟨e, d, ⟨c.wireHistory, c.scope, worker.claimant⟩, c.rule⟩
   let successor ← match command with
     | .install | .visit .scan | .visit .poll => ManagedSuccessors.polling json id
     | _ => pure none
@@ -439,7 +510,6 @@ private def reconcile (args : List String) : IO Unit := do
     let route := Protected.grpc id c.evaluationPlacement.claimant address budget
     let visit := fun bytes => Reconcile.visit link render scope bytes
       c.evaluationPlacement route Evaluator.IetsInventoryProfile.executionDecoder (·.quiescent trust)
-    let report := fun (done : Bool) => IO.println (if done then "transferred" else "pending")
     let turn := fun token => do
       let some (target, _, endpoint, limit) := successor | return ← visit token
       let replacement := Protected.grpc target c.evaluationPlacement.claimant endpoint limit
@@ -452,20 +522,10 @@ private def reconcile (args : List String) : IO Unit := do
         return false
       | .visited .deferred | .visited .skipped => return false
       | .visited (.rejected _) => throw (IO.userError "successor prefix rejected")
-    let scan : IO Unit := do
-      let some result ← Roster.runOnce roster turn | return ← IO.println "empty"
-      let status := if result.advanced then "advanced" else "superseded"
-      IO.println s!"invocation {result.invocation} {status}"
-      match result.outcome with
-      | .ok value => report value
-      | .error cause => throw (IO.userError s!"visit failed ({status}): {cause}")
-    match action with
-    | .scan => scan
-    | .poll =>
-      let fields ← IO.ofExcept json.getObj?
-      let interval : Option Nat ← IO.ofExcept ((fields.get? "interval").mapM fromJson?)
-      pollRoster roster (interval.getD 1000) scan
-    | .exact token => report (← visit token.toUTF8)
+    let verify := do
+      Roster.verify roster
+      discard <| DurableQueue.PostgresCursor.observe e.writer (Roster.cursor roster)
+    runVisit json action verify (Roster.runOnce roster turn) visit
 
 
 def main : List String → IO Unit

@@ -3,7 +3,7 @@
 let
   program = mkLeanProgram {
     src = ./.;
-    meta.description = "Provision one scheduled evaluator and one managed worker on fresh PostgreSQL databases";
+    meta.description = "Provision one scheduled evaluator and a managed worker fleet on fresh PostgreSQL databases";
   };
 in
 program
