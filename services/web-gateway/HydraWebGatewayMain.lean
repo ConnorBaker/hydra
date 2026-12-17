@@ -3,7 +3,7 @@ import HydraCompletionPostgres.ResourceReserved.Decision
 import HydraNixExecution.NativeResult
 import HydraQueueNix.NamedPlacement.Offer
 import HydraQueuePostgres.NamedEvaluationMaterialization.ScheduledConfig
-import HydraQueuePostgres.NamedEvaluationMaterialization.ScheduledObservation
+import HydraQueuePostgres.NamedEvaluationMaterialization.Successor.Observation
 import HydraRegistryPostgres.RealizationRegistration
 import HydraSqlPostgres.Service
 import HydraWorker.ReservationScope.Core
@@ -123,15 +123,25 @@ private def registration (lookup : Lookup) (receipt : DurableReceipt) : IO (Sche
     throw (IO.userError "changed scheduled registration")
   return (⟨scope, token, run⟩, raw)
 
+-- The replacement can supply an accepted row while evaluation and
+-- accounting remain pending. Never open the old journal for that row.
+private def citation (receipt : DurableReceipt) (g : Successor.Observation.Producer)
+    (item : RealizationHandoff.SelectedIntent) := do
+  if g.assignment == 0 then
+    return ← NamedQueue.citedReport receipt g.authority g.operation g.assignment item
+  unless receipt.binding.producer.authority.isSome &&
+      receipt.binding.producer.authority != some g.authority do
+    throw "invalid managed successor authority"
+  NamedQueue.citedReportAt receipt g.authority g.operation g.assignment g.attempt g.source item
+
 private def evaluation (reader : ScheduledObservation.Reader) (lookup : Lookup)
     (receipt : DurableReceipt) :
     IO (Option (NamedQueue.EvaluationGrant × Array (RealizationHandoff.SelectedIntent × Key))) := do
   let (trigger, _) ← registration lookup receipt
-  let some (g, child) ← ScheduledObservation.inspect reader trigger | return none
-  let grant : NamedQueue.EvaluationGrant := ⟨g.authority, g.call.operation, g.assignment⟩
+  let some (g, child) ← Successor.Observation.inspect reader trigger | return none
+  let grant : NamedQueue.EvaluationGrant := ⟨g.authority, g.operation, g.assignment⟩
   let some (intent, call) := child | return some (grant, #[])
-  let (drv, outputs) ← IO.ofExcept (NamedQueue.citedReport receipt grant.authority
-    grant.operation grant.assignment intent)
+  let (drv, outputs) ← IO.ofExcept (citation receipt g intent)
   return some (grant, #[({intent with evidence := WorkEvidence.encode drv outputs}, call.key)])
 
 /-- A fresh by-key read under the original allocator and registration identities.
@@ -169,12 +179,11 @@ private def observe (reader : ScheduledObservation.Reader) (lookup : Lookup)
     (q : NamedResult.Query) (result : NamedResult.Result q) (deadline : Nat) :
     IO (Option Hydra.Jobset.Publication) := do
   let (trigger, raw) ← registration lookup run
-  let some (g, some (item, call)) ← ScheduledObservation.inspect reader trigger | return none
-  let expected : NamedQueue.EvaluationGrant := ⟨g.authority, g.call.operation, g.assignment⟩
+  let some (g, some (item, call)) ← Successor.Observation.inspect reader trigger | return none
+  let expected : NamedQueue.EvaluationGrant := ⟨g.authority, g.operation, g.assignment⟩
   unless grant == expected && result.recorded && call.key == q.key &&
       result.handle == ManagedObservation.dispatch call q.assignment do return none
-  let (drv, outputs) ← IO.ofExcept (NamedQueue.citedReport run grant.authority
-    grant.operation grant.assignment item)
+  let (drv, outputs) ← IO.ofExcept (citation run g item)
   unless drv == q.derivationPath && outputs == q.outputs &&
       intent = {item with evidence := WorkEvidence.encode drv outputs} do return none
   let some original ← ManagedObservation.readResult (fun h b => Agent.NativeResult.read h b .named)

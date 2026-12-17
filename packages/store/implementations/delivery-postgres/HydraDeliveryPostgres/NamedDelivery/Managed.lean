@@ -4,7 +4,7 @@ public import HydraDelivery.NamedDelivery.Publication.Managed
 public import HydraDelivery.NamedRetention
 public import HydraElasticityPostgres.Managed
 public import HydraNixExecution.NixExecutionBoundary.Retained
-public import HydraQueuePostgres.NamedEvaluationMaterialization.ScheduledObservation
+public import HydraQueuePostgres.NamedEvaluationMaterialization.Successor.Observation
 import HydraDelivery.NamedDelivery.Files
 import HydraFoundation.EST
 import all Init.System.IO
@@ -85,7 +85,7 @@ public structure Original where
 execution state. Open the pool on the same guarded fleet as the reader. -/
 public def original (reader : ScheduledObservation.Reader) (trigger : Scheduled.Trigger)
     (pool : WarmPool.Postgres.Managed.Pool) : IO Original := do
-  let some (_, some (item, call)) ← ScheduledObservation.inspect reader trigger
+  let some (_, some (item, call)) ← Successor.Observation.inspect reader trigger
     | throw (IO.userError "missing scheduled managed realization")
   let some receipt ← ManagedObservation.readResult (fun h b => NativeResult.read h b .named)
       reader.results item call 0 | throw (IO.userError "missing successful managed terminal receipt")
@@ -96,7 +96,7 @@ public def original (reader : ScheduledObservation.Reader) (trigger : Scheduled.
 receipt to retirement on the same key, generation, assignment and offer. -/
 public theorem original_read {reader trigger pool s o t}
     (ok : original reader trigger pool s = .ok o t) :
-    ∃ g u v, ScheduledObservation.Associated reader trigger g o.item o.proposal s u ∧
+    ∃ g u v, Successor.Observation.Associated reader trigger g o.item o.proposal s u ∧
       ManagedObservation.Recorded (fun h b => NativeResult.read h b .named)
         reader.results o.item o.proposal 0 u o.receipt v ∧
       retired pool (ManagedObservation.dispatch o.proposal 0) v = .ok (o.actor, o.quiet) t := by
@@ -110,7 +110,7 @@ public theorem original_read {reader trigger pool s o t}
   dsimp only at ok
   obtain ⟨⟨actor, quiet⟩, _, got, ok⟩ := EST.bind_ok.mp ok
   cases ok
-  exact ⟨_, _, _, ScheduledObservation.inspected seen, ManagedObservation.recorded read, got⟩
+  exact ⟨_, _, _, Successor.Observation.inspected seen, ManagedObservation.recorded read, got⟩
 
 /-- Reopen a protected trigger, transfer provisional protection to its
 worker retention registry and export the scheduled delivery. Replays

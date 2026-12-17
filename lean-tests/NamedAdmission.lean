@@ -17,7 +17,8 @@ import HydraQueuePostgres.RegistrationAdmission.Identity
 import HydraQueuePostgres.NamedEvaluationConsumer
 import HydraQueuePostgres.NamedEvaluationMaterialization.Scheduled
 import HydraQueuePostgres.NamedEvaluationMaterialization.Roster
-import HydraQueuePostgres.NamedEvaluationMaterialization.Successor.Selection
+import HydraQueuePostgres.NamedEvaluationMaterialization.Successor.Observation
+import HydraWeb.Jobsets.Remote
 import HydraQueuePostgres.NamedEvaluationMaterialization.ScheduledObservation
 import HydraWeb.Jobsets.Durable
 import HydraElasticityPostgres.Managed
@@ -2371,6 +2372,16 @@ private def acceptedSuccessor (link : Link) (intent : Successor.Intent) {id : Jo
   check ((decode (bytes ++ " ".toUTF8)).toOption.isNone) "noncanonical ticket accepted"
 
 open NamedEvaluationMaterialization.Postgres NamedEvaluationMaterialization.Postgres.ManagedWarm in
+private def readSuccessor (link : Link) (intent : Successor.Intent) (claimant : UInt64) :=
+  let e := link.evaluator
+  let d := link.destination
+  let reader : ScheduledObservation.Reader :=
+    ⟨⟨(e.source · true), (e.writer · true), e.config⟩, ⟨(d.source · true), (d.writer · true), d.config⟩,
+      intent.original, claimant, link.route, link.rule, NamedPlacement.encodeOffer d.config.limits⟩
+  Successor.Observation.inspect reader intent.trigger
+
+open NamedEvaluationMaterialization.Postgres NamedEvaluationMaterialization.Postgres.ManagedWarm
+  Hydra.Web.Jobsets in
 private def repairSuccessor (link : Link) (intent : Successor.Intent) (id : JournalAuthority.Id)
     (claimant : UInt64) (saved : Successor.Receipt) : IO Unit := do
   let d := link.destination
@@ -2383,17 +2394,43 @@ private def repairSuccessor (link : Link) (intent : Successor.Intent) (id : Jour
     let answer ← write sql ro
     if sql.contains needle then throw (IO.userError "interrupted successor delivery")
     return answer
-  for attempt in [{link with destination.source := lose d.source "register_intent("},
-      {link with destination.writer := lose d.writer "INSERT INTO hydra_resource_reserved.proposal_enrollment"},
-      {link with evaluator.writer := lose link.evaluator.writer "INSERT INTO hydra_resource_reserved.successor_delivery"}] do
+  for (attempt, completed) in [({link with destination.source := lose d.source "register_intent("}, false),
+      ({link with destination.writer := lose d.writer "INSERT INTO hydra_resource_reserved.proposal_enrollment"}, false),
+      ({link with evaluator.writer := lose link.evaluator.writer "INSERT INTO hydra_resource_reserved.successor_delivery"}, true)] do
     let .error (.userError "interrupted successor delivery") ← (recover attempt intent).toBaseIO
       | throw (IO.userError "successor delivery missed interruption")
+    let some (_, found) ← readSuccessor link intent claimant
+      | throw (IO.userError "lost accepted ticket")
+    check (found.isSome == completed)
+      "unexpected successor snapshot"
   let (item, child) ← recover link intent
   let registered := PostgresRealizationRegistration.byAttemptUsing (PostgresAdmission.Identity.read d.source d.config)
   let work ← IO.ofExcept (NamedCapacity.interpret saved.successor.request.descriptor)
   check (item.origin.attempt == saved.retained.attempt && item.ordinal == intent.frontier &&
     (← registered work.attempt).isEmpty &&
     decide ((← registered saved.retained.attempt) = #[(item, child.key)])) "successor rekeyed the citation"
+  let some (producer, some (observed, call)) ← readSuccessor link intent claimant
+    | throw (IO.userError "missing confirmed successor child")
+  check (producer.authority == id.val && producer.operation == intent.operation &&
+    producer.attempt == work.attempt && producer.source == work.source && producer.assignment == 1 &&
+    decide (observed = item ∧ call = child)) "changed observed child or physical producer"
+  let registry ← Scheduled.registry link.evaluator
+  let some run ← DurableReceipt.lookup registry.lookup ("project", "scheduled") "fast"
+    | throw (IO.userError "missing logical producer")
+  let cited := fun (p : Successor.Observation.Producer) =>
+    NamedQueue.citedReportAt run p.authority p.operation p.assignment p.attempt p.source observed
+  discard <| IO.ofExcept (cited producer)
+  for crossed in [{producer with authority := intent.original.val},
+      {producer with operation := saved.original.call.operation}, {producer with assignment := 0},
+      {producer with attempt := run.attempt}, {producer with source := run.binding.producer.reportSource}] do
+    check (cited crossed).toOption.isNone "crossed physical citation"
+  let grant : NamedQueue.EvaluationGrant := ⟨producer.authority, producer.operation, producer.assignment⟩
+  let some (_, rows, .error (.userError "The retained evaluator authority is unavailable")) ←
+      RemoteEvaluator.inspect #[⟨intent.original.val, "127.0.0.1", 1, none⟩]
+        (fun _ => pure (some (grant, #[(observed, child.key)]))) run
+    | throw (IO.userError "old listener served successor journal")
+  check (rows.size == 1) "unavailable evaluator hid the delivered child"
+  rejectPage (readSuccessor link {intent with trigger.token := ← IO.getRandomBytes 32} claimant)
   let hiddenChild : Postgres.Transaction := fun sql ro => do
     if sql.contains "FROM hydra_realization_registration.bindings WHERE invocation" then return ""
     if sql.contains "register_intent(" then throw (IO.userError "unexpected registration")
@@ -2409,6 +2446,8 @@ private def repairSuccessor (link : Link) (intent : Successor.Intent) (id : Jour
   let .error (.userError "missing original managed enrollment") ←
       (recover {link with destination.writer := hidden} intent).toBaseIO
     | throw (IO.userError "lost enrollment was recreated")
+  rejectPage (readSuccessor {link with destination.source := hiddenChild} intent claimant)
+  rejectPage (readSuccessor {link with destination.writer := hidden} intent claimant)
   check (decide ((← recover link intent) = (item, child))) "changed recovered child"
 
 -- Keep the original profile (including its absolute source path) on a
@@ -2473,6 +2512,9 @@ private def visitSuccessor (link : Link) (trigger : Scheduled.Trigger)
       (← registered page.attempt).isEmpty && (← registered saved.retained.attempt).isEmpty)
       "prefix comparison released a hold or registered a child"
     acceptedSuccessor link intent remote row
+    let some (producer, none) ← readSuccessor link intent remote.claimant
+      | throw (IO.userError "unconfirmed successor delivery became visible")
+    check (producer.authority == target.val && producer.assignment == 1) "changed pending producer"
     let cancel := {counted with start := fun req binding token => do
       let answer ← counted.start req binding token
       let .committed ← store.authority.resolve row.call.key old.claimant 1 .cancelled
@@ -2491,6 +2533,13 @@ private def visitSuccessor (link : Link) (trigger : Scheduled.Trigger)
     repairSuccessor link intent target remote.claimant saved
     check ((← store.authority.dispatch row.call.key).isNone && (← holds).contains (row.call.key, 1))
       "repair redispatched or released the successor"
+    -- Supply release independently. The observation itself has no release port.
+    check (← store.authority.release row.call.key 1) "fixture failed to release completed command"
+    let some (settled, some _) ← readSuccessor link intent remote.claimant
+      | throw (IO.userError "settlement hid the delivered child")
+    check (settled.source == producer.source && settled.operation == producer.operation &&
+      !(← holds).contains (row.call.key, 1) && (← holds).contains (row.call.key, 0))
+      "historical observation changed a hold or producer"
     IO.println "Recovered one early child after lost successor replies and a failed evaluator"
 
 -- Use an independent pair of evaluator histories and a fresh managed

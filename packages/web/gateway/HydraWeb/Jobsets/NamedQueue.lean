@@ -231,19 +231,20 @@ def winner (registry : JobsetRunRegistry.Registry ByteArray ByteArray ByteArray 
     return (authority, operation, ← store.lookupGrantReceipt key operation request)
   IO.ofExcept (EvaluationEnrollment.selectGrant reads.toList)
 
-/-- Check the cited producer grant, report identity, selection and output
-before using an intent as evidence for this registered invocation. -/
-def citedReport (run : DurableReceipt) (authority : String) (operation : UInt64) (assignment : Nat)
-    (intent : SelectedIntent) : Except String (String × Array (String × Option String)) := do
+/-- Verify a physical citation against an independently recovered producer.
+The selection still belongs to the registered logical attempt. -/
+def citedReportAt (run : DurableReceipt) (authority : String) (operation : UInt64) (assignment : Nat)
+    (attempt : Evaluator.Journal.Attempt) (source : ByteArray) (intent : SelectedIntent) :
+    Except String (String × Array (String × Option String)) := do
   let reference ← (← parse intent.evidence).getObjVal? "headlessReport"
   let field := fun name => reference.getObjValAs? String name
-  let producer := run.binding.producer
   let name ← reference.getObjValAs? (List String) "name"
   let output ← field "output"
-  unless intent.origin.attempt == run.attempt && authority == (← field "authority") &&
+  unless intent.origin.attempt == run.attempt && attempt.invocation == run.attempt.invocation &&
+      authority == (← field "authority") &&
       (← field "invocation") == toString run.attempt.invocation &&
-      (← field "attempt") == toString run.attempt.number &&
-      (← field "binding") == Sql.encodeBlob producer.reportSource &&
+      (← field "attempt") == toString attempt.number &&
+      (← field "binding") == Sql.encodeBlob source &&
       (← field "operation") == toString operation && (← field "assignment") == toString assignment &&
       (← field "ordinal") == toString intent.ordinal && name == intent.origin.name &&
       output == intent.origin.selection && run.binding.selections.contains ⟨name, output⟩ do
@@ -251,6 +252,11 @@ def citedReport (run : DurableReceipt) (authority : String) (operation : UInt64)
   let outputs ← reference.getObjValAs? (Array (String × Option String)) "outputs"
   unless outputs.any (·.1 == output) do throw "the scheduled report lacks the selected output"
   return (← field "derivation", outputs)
+
+/-- Ordinary citations use the attempt and source in the original registration. -/
+def citedReport (run : DurableReceipt) (authority : String) (operation : UInt64) (assignment : Nat)
+    (intent : SelectedIntent) : Except String (String × Array (String × Option String)) :=
+  citedReportAt run authority operation assignment run.attempt run.binding.producer.reportSource intent
 
 /-- Observe the registered prefix for one exact invocation and attempt, in
 registration order. The provider pins this history to the trigger registry
