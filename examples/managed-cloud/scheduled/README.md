@@ -146,3 +146,56 @@ The separate `hydra-scheduler-postgres schedule-managed-warm CONFIG`
 process polls for admission and held realization work. Observe the run
 through the gateway. A historical result alone proves no current
 artifact availability or publication.
+
+## Authorize one replacement after loss of the original evaluator
+
+This optional recovery path needs both protected database histories and
+an independently authenticated replacement journal. The old evaluator
+can still be running. Authorize that overlap explicitly, reserve spare
+capacity and coordinate identity allocation across all writers. Exclude
+older writers that could register a child without first accepting a
+selection. These commands do not replicate evaluator storage.
+
+Add a `managedSuccessor` object beside `managedWarmQueue` in the protected
+operator configuration. Supply the replacement's distinct `authority`,
+IPv4 `host`, numeric `port` and `maxConcurrent` from 1 through 256.
+Optional `deadlineMs` and `reportReconstructionBytes` apply to this route.
+Keep this authority fixed if its address changes.
+
+After installing the original transfer policy, run
+`hydra-evaluation-reconciler-postgres --install-managed-successors CONFIG`
+once with schema privileges on the evaluator ledger. If the reply is lost,
+inspect the migration before proceeding. A second creation fails.
+Grant the reservation writer read and insert access to
+`hydra_resource_reserved.report_successors` in addition to the required
+grant and checkpoint permissions. Visitors only read this receipt table.
+
+Save an operator-approved JSON file REQUESTS before issuing the reservation.
+
+- Set `action` to `reserve-managed-successors`. Copy `project`, `jobset`,
+  `evaluatorHistory` and `destinationHistory` from the scheduled jobset
+  and its two ledger pins. Set `originalAuthority` and `successorAuthority`
+  to the original rule and replacement journal authorities. Copy
+  `claimant` and `operation` from the original evaluation placement.
+- Supply a nonempty `entries` array. For each trigger set `trigger` to the
+  registered ID, `request` to the original invocation, `generation` to
+  `"0"` and `frontier` to the number of committed reports, from 1 to 256.
+  The prefix must be open, contain no selected job and have no pending
+  transfer. Keep the original held grant.
+- Allocate a higher `nextAttempt` in that invocation, a fresh grant
+  `nextOperation` and a fresh producer `nextToken` as an array of 32 byte
+  values. Use decimal strings for claimant, request, generation, attempts
+  and operations. Keep tokens and both files private.
+
+Run `hydra-evaluation-reconciler-postgres --reserve-managed-successors CONFIG REQUESTS`.
+The command tries entries in order. A failure can leave some or all
+grants committed. Repeat the exact request after an uncertain reply.
+`recorded` confirms historical evidence, including after cancellation.
+It grants no independent permission to start work.
+
+To dispatch, copy the same file with only `action` changed to
+`visit-managed-successors`. Run
+`hydra-evaluation-reconciler-postgres --visit-managed-successors CONFIG VISITS`
+on that copy. Each visit checks the live grant before Start. Repeat
+after `deferred` or `unconfirmed`. A `matched` result confirms the retained
+prefix only. Neither command selects a new child or releases a charge.

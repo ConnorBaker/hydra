@@ -9,7 +9,7 @@ import HydraQueuePostgres.NamedEvaluationConsumer.Retry.Successor.Retirement
 import HydraQueuePostgres.NamedEvaluationMaterialization.Reconcile
 import HydraQueuePostgres.NamedEvaluationMaterialization.Roster
 import HydraQueuePostgres.NamedEvaluationMaterialization.ScheduledConfig
-import HydraQueuePostgres.NamedEvaluationMaterialization.Successor.ScheduledVisit
+import HydraQueuePostgres.NamedEvaluationMaterialization.Successor.ScheduledReserve
 import HydraSqlPostgres.Service
 import HydraTransport.Grpc
 import HydraWorker.ReservationScope.Core
@@ -202,6 +202,11 @@ private def ledger (psql : System.FilePath) (h : ScheduledConfig.History)
 
 namespace ManagedSuccessors
 
+private inductive Action where
+  | install
+  | reserve (file : System.FilePath)
+  | visit (file : System.FilePath)
+
 private structure Destination extends Route where
   authority : String
   maxConcurrent : Nat
@@ -232,19 +237,17 @@ private structure Requests where
 
 -- Check the complete roster before starting any remote work. The command
 -- supplies no address. The protected configuration selects the transport.
-private def validate (cfg : Config) (destination : Destination) (raw : Json) :
+private def validate (cfg : Config) (destination : Destination) (action : String) (raw : Json) :
     Except String (Array Successor.Request) := do
   let requests : Requests ← fromJson? raw
   let c := cfg.managedWarmQueue
   let placement := c.evaluationPlacement
-  unless toJson requests == raw && requests.action == "visit-managed-successors" &&
+  unless toJson requests == raw && requests.action == action &&
       requests.project == cfg.project && requests.jobset == cfg.jobset &&
       requests.evaluatorHistory == c.evaluator.ledgerHistory &&
       requests.destinationHistory == c.destination.ledgerHistory &&
       requests.originalAuthority == c.rule.authority && requests.successorAuthority == destination.authority &&
-      requests.originalAuthority != requests.successorAuthority &&
-      requests.claimant == placement.claimant && requests.operation == placement.operation &&
-      0 < destination.maxConcurrent && destination.maxConcurrent ≤ 256 do
+      requests.claimant == placement.claimant && requests.operation == placement.operation do
     throw "invalid or crossed managed successor configuration"
   let entries := requests.entries
   let unique := fun {α : Type} [BEq α] (keys : Array α) => keys.toList.eraseDups.length == keys.size
@@ -259,7 +262,7 @@ private def validate (cfg : Config) (destination : Destination) (raw : Json) :
     return ⟨entry.trigger.toUTF8, entry.request, entry.generation, requests.operation, entry.frontier, entry.nextAttempt,
       entry.nextOperation, ⟨entry.nextToken.map UInt8.ofNat⟩⟩
 
-private def run (cfg : Config) (json : Json) (file : System.FilePath) (link : ManagedWarm.Link)
+private def run (cfg : Config) (json : Json) (action : Action) (link : ManagedWarm.Link)
     (scope : String) (original : Evaluator.JournalAuthority.Id) : IO Unit := do
   let settings ← IO.ofExcept (json.getObjVal? "managedSuccessor")
   let fields ← IO.ofExcept settings.getObj?
@@ -267,28 +270,48 @@ private def run (cfg : Config) (json : Json) (file : System.FilePath) (link : Ma
       "reportReconstructionBytes", "maxConcurrent"].contains key) do
     throw (IO.userError "unexpected managed successor route field")
   let destination : Destination ← IO.ofExcept (fromJson? settings)
+  unless destination.authority != original.val && 0 < destination.maxConcurrent &&
+      destination.maxConcurrent ≤ 256 do throw (IO.userError "invalid managed successor configuration")
   let id ← IO.ofExcept (Evaluator.JournalAuthority.parse destination.authority)
   let (address, budget) ← destination.toRoute.endpoint
   let placement := cfg.managedWarmQueue.evaluationPlacement
   let route := Protected.grpc id placement.claimant address budget
-  let requests ← IO.ofExcept (Json.parse (← IO.FS.readFile file) >>= validate cfg destination)
-  let visit := Successor.visitScheduled link scope placement original route
-  let mut failed := false
-  let width := destination.maxConcurrent
-  for index in [:(requests.size + width - 1) / width] do
-    let offset := index * width
-    let batch := requests.extract offset (offset + width)
-    let tasks ← batch.mapM fun request => IO.asTask (prio := .dedicated) (visit request)
-    for (request, task) in batch.zip tasks do
-      let (status, ok) := match ← IO.wait task with
-        | .ok (.matched _) => ("matched", true)
-        | .ok .deferred => ("deferred", true)
-        | .ok .skipped => ("skipped", false)
-        | .ok (.rejected _) => ("rejected", false)
-        | .error _ => ("unconfirmed", false)
-      failed := failed || !ok
+  let read := fun file name => do
+    IO.ofExcept (Json.parse (← IO.FS.readFile file) >>= validate cfg destination name)
+  match action with
+  | .install =>
+    Successor.install link
+    IO.println "installed"
+  | .reserve file =>
+    -- Each grant compares the captured caller inventory. Process this
+    -- list in order so an earlier grant is visible to the next snapshot.
+    let requests ← read file "reserve-managed-successors"
+    let mut failed := false
+    for request in requests do
+      let result ← (Successor.reserveScheduled link scope placement original route request).toBaseIO
+      let status := if result.isOk then "recorded" else "unconfirmed"
+      failed := failed || !result.isOk
       IO.println s!"invocation {request.request} {status}"
-  if failed then throw (IO.userError "one or more managed successor visits failed")
+    if failed then throw (IO.userError "one or more managed successor reservations unconfirmed")
+  | .visit file =>
+    let requests ← read file "visit-managed-successors"
+    let visit := Successor.visitScheduled link scope placement original route
+    let mut failed := false
+    let width := destination.maxConcurrent
+    for index in [:(requests.size + width - 1) / width] do
+      let offset := index * width
+      let batch := requests.extract offset (offset + width)
+      let tasks ← batch.mapM fun request => IO.asTask (prio := .dedicated) (visit request)
+      for (request, task) in batch.zip tasks do
+        let (status, ok) := match ← IO.wait task with
+          | .ok (.matched _) => ("matched", true)
+          | .ok .deferred => ("deferred", true)
+          | .ok .skipped => ("skipped", false)
+          | .ok (.rejected _) => ("rejected", false)
+          | .error _ => ("unconfirmed", false)
+        failed := failed || !ok
+        IO.println s!"invocation {request.request} {status}"
+    if failed then throw (IO.userError "one or more managed successor visits failed")
 
 end ManagedSuccessors
 
@@ -300,24 +323,29 @@ private inductive Command where
   | visit (action : Visit)
   | install
   | recover (token : String)
-  | successors (file : System.FilePath)
+  | successors (action : ManagedSuccessors.Action)
 
 private def reconcile (args : List String) : IO Unit := do
   let usage := String.intercalate "\n" [
     "usage: hydra-evaluation-reconciler-postgres CONFIG TRIGGER_ID | --install-roster CONFIG | --visit-roster CONFIG",
     "       hydra-evaluation-reconciler-postgres --recover-selection CONFIG TRIGGER_ID",
-    "       hydra-evaluation-reconciler-postgres --visit-managed-successors CONFIG REQUESTS",
+    "       hydra-evaluation-reconciler-postgres --install-managed-successors CONFIG",
+    "       hydra-evaluation-reconciler-postgres (--reserve-managed-successors | --visit-managed-successors) CONFIG REQUESTS",
     "       hydra-evaluation-reconciler-postgres (--retry-evaluation | --visit-retry-successor | --cancel-retry-successor) CONFIG REQUEST"]
   let (psql, path, command) ← match args with
+    | [psql, "--install-managed-successors", path] => pure (psql, path, Command.successors .install)
+    | [psql, "--reserve-managed-successors", path, requests] =>
+      pure (psql, path, Command.successors (.reserve requests))
     | [psql, "--visit-managed-successors", path, requests] =>
-      pure (psql, path, Command.successors requests)
+      pure (psql, path, Command.successors (.visit requests))
     | [psql, "--recover-selection", path, token] =>
       if token.isEmpty then throw (IO.userError "missing scheduled trigger")
       pure (psql, path, Command.recover token)
     | [psql, "--install-roster", path] => pure (psql, path, Command.install)
     | [psql, "--visit-roster", path] => pure (psql, path, Command.visit .scan)
     | [psql, path, token] =>
-      if ["--visit-managed-successors", "--recover-selection", "--retry-evaluation", "--visit-retry-successor", "--cancel-retry-successor"].contains path then
+      if ["--reserve-managed-successors", "--visit-managed-successors", "--recover-selection",
+          "--retry-evaluation", "--visit-retry-successor", "--cancel-retry-successor"].contains path then
         throw (IO.userError usage)
       if token.isEmpty then throw (IO.userError "missing scheduled trigger")
       pure (psql, path, Command.visit (.exact token))
@@ -342,7 +370,7 @@ private def reconcile (args : List String) : IO Unit := do
   let trust := cfg.trustDirectSuccess.getD false
   let roster : Roster.Config := ⟨link, scope, c.evaluationPlacement, trust⟩
   match command with
-  | .successors file => ManagedSuccessors.run cfg json file link scope id
+  | .successors action => ManagedSuccessors.run cfg json action link scope id
   | .recover token =>
     Reconcile.recoverSelection link render scope token.toUTF8 c.evaluationPlacement id
     IO.println "recovered"

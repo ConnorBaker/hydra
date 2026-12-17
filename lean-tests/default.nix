@@ -77,6 +77,11 @@ let
   pauseSuccessor = pkgs.writeShellScript "interrupt-successor-comparison" ''
     set -eu
     sql=$(${pkgs.coreutils}/bin/cat)
+    if [[ ! -e "$PGSERVICEFILE.granted" && "$sql" == *'INSERT INTO hydra_resource_reserved.report_successors'* ]]; then
+      ${pkgs.postgresql_17}/bin/psql "$@" <<< "$sql" >/dev/null
+      : > "$PGSERVICEFILE.granted"
+      exit 75
+    fi
     if [[ -e "$PGSERVICEFILE.hide" && "$sql" == *'SELECT EXISTS (SELECT FROM hydra_resource_reserved.report_successors'* ]]; then
       echo f
       exit 0

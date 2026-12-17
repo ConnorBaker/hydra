@@ -2063,13 +2063,13 @@ private def SuccessorTools.invoke (tools : SuccessorTools) (directory : System.F
   IO.Process.output {cmd := tools.cli, args := #[client, "--visit-managed-successors",
     (directory / "client.json").toString, (directory / "instructions.json").toString]}
 
-private def SuccessorTools.stable (tools : SuccessorTools) : IO String := do
+private def SuccessorTools.stable (tools : SuccessorTools) (held := "5") : IO String := do
   let tx := fun name => (Hydra.Sql.Postgres.Service.mk tools.psql tools.services name).transaction
   let ledger := tx "ledger"
   let children := tx "managed"
   check ((← children "SELECT count(*) FROM hydra_realization_registration.bindings" true) == "0" &&
     (← children "SELECT count(*) FROM hydra_resource_reserved.proposal_enrollment" true) == "0" &&
-    (← ledger "SELECT count(*) FROM hydra_resource_reserved.slot_grants WHERE held" true) == "5")
+    (← ledger "SELECT count(*) FROM hydra_resource_reserved.slot_grants WHERE held" true) == held)
     "successor service registered a child or lost a hold"
   ledger "SELECT json_build_array(
     (SELECT json_agg(h ORDER BY id) FROM hydra_resource_reserved.held_cursor h),
@@ -2078,9 +2078,67 @@ private def SuccessorTools.stable (tools : SuccessorTools) : IO String := do
     (SELECT json_agg(s ORDER BY request_id) FROM hydra_resource_reserved.report_successors s),
     (SELECT json_agg(g ORDER BY request_id,operation) FROM hydra_resource_reserved.slot_grants g))" true
 
+private def SuccessorTools.reserve (tools : SuccessorTools) (directory : System.FilePath)
+    (client : String) (config manifest : Json) : IO IO.Process.Output := do
+  let file := directory / "operator.json"
+  let intent := directory / "reservation.json"
+  IO.FS.writeFile file config.compress
+  IO.FS.writeFile intent manifest.compress
+  IO.Process.output {cmd := tools.cli, args := #[client, "--reserve-managed-successors", file.toString,
+    intent.toString]}
+
+private def SuccessorTools.replay (tools : SuccessorTools) (directory : System.FilePath)
+    (config manifest : Json) (before : String) : IO Unit := do
+  let result ← tools.reserve directory tools.psql config manifest
+  check (result.exitCode == 0 && result.stdout == "invocation 1 recorded\ninvocation 3 recorded\n" &&
+    (← tools.stable) == before) s!"changed reservation on retry: {result.stdout}{result.stderr}"
+
+private def SuccessorTools.provision (tools : SuccessorTools) (directory : System.FilePath)
+    (config manifest a b : Json) : IO Unit := do
+  let route ← IO.ofExcept (config.getObjVal? "managedSuccessor")
+  let offline := config.setObjVal! "managedSuccessor" (route.setObjVal! "port" (toJson (← freePort).toNat))
+  let file := directory / "operator.json"
+  let install := fun cfg => do
+    IO.FS.writeFile file (Json.compress cfg)
+    IO.Process.output {cmd := tools.cli, args := #[tools.psql, "--install-managed-successors", file.toString]}
+  let same := route.setObjVal! "authority" (← IO.ofExcept (manifest.getObjVal? "originalAuthority"))
+  check ((← install (config.setObjVal! "managedSuccessor" same)).exitCode != 0) "accepted original authority"
+  let init ← install offline
+  check (init.exitCode == 0 && init.stdout == "installed\n" && (← install offline).exitCode != 0)
+    s!"unexpected successor migration: {init.stdout}{init.stderr}"
+  let before ← tools.stable "3"
+  let missing ← IO.Process.output {cmd := tools.cli, args := #[tools.psql, "--reserve-managed-successors", file.toString]}
+  check (missing.exitCode != 0 && missing.stderr.contains "usage:") "missing reservation file fell through"
+  let requests := manifest.setObjVal! "action" "reserve-managed-successors"
+  let reserve := tools.reserve directory tools.psql
+  for malformed in #[manifest, requests.setObjVal! "jobset" "another",
+      requests.setObjVal! "entries" (.arr #[a, a]),
+      requests.setObjVal! "entries" (.arr #[a, b.setObjVal! "frontier" (toJson (257 : Nat))])] do
+    let rejected ← reserve config malformed
+    check (rejected.exitCode != 0 && rejected.stdout.isEmpty) "accepted crossed reservation"
+  let crossed ← reserve config (requests.setObjVal! "entries" (.arr #[a.setObjVal! "request" "3"]))
+  check (crossed.exitCode != 0 && crossed.stdout == "invocation 3 unconfirmed\n") "reserved crossed trigger"
+  let refused ← reserve offline requests
+  check (refused.exitCode != 0 && refused.stdout == "invocation 1 unconfirmed\ninvocation 3 unconfirmed\n" &&
+    (← tools.stable "3") == before) "reserved without proving freshness or changed predecessor"
+  let lost ← tools.reserve directory tools.pause config requests
+  check (lost.exitCode != 0 && lost.stdout == "invocation 1 unconfirmed\ninvocation 3 recorded\n" &&
+    (← (System.FilePath.mk (tools.services ++ ".granted")).pathExists))
+    s!"failed reply-loss injection: {lost.stdout}{lost.stderr}"
+  let both ← tools.stable
+  for changed in #[a.setObjVal! "nextOperation" "12",
+      a.setObjVal! "nextToken" (toJson (Array.replicate 32 (1 : Nat)))] do
+    let wrong ← reserve config (requests.setObjVal! "entries" (.arr #[changed]))
+    check (wrong.exitCode != 0 && wrong.stdout == "invocation 1 unconfirmed\n") "recovered a different successor"
+  tools.replay directory offline requests both
+  IO.println "Reserved two successors and recovered the lost grant reply with the new journal offline"
+
 private def SuccessorTools.restart (tools : SuccessorTools) (sqlite directory evaluator : System.FilePath)
     (exe : String) : IO Unit := do
   let before ← IO.FS.readFile (directory / "baseline")
+  let config ← IO.ofExcept (Json.parse (← IO.FS.readFile (directory / "operator.json")))
+  let requests ← IO.ofExcept (Json.parse (← IO.FS.readFile (directory / "reservation.json")))
+  tools.replay directory config requests before
   serve false sqlite (directory / "replacement") evaluator exe (sourceDirectory := some directory) fun id address => do
     let file := directory / "client.json"
     let cfg ← IO.ofExcept (Json.parse (← IO.FS.readFile file))
@@ -2100,20 +2158,16 @@ private def successorService (tools : SuccessorTools) (link : Link) (first last 
   let d := link.destination
   let ledger := e.writer
   Roster.install ⟨link, first.scope, placement, false⟩
-  Successor.install link
   serve true sqlite (directory / "replacement") evaluator exe (sourceDirectory := some directory) fun id address => do
     let route := Protected.grpc id placement.claimant address
-    let reserve := fun (trigger : Scheduled.Trigger) op => do
-      let intent : Successor.Intent := ⟨trigger, original, 2, 1, op, ← IO.getRandomBytes 32⟩
-      let receipt ← Successor.reserve link intent route
-      let work ← IO.ofExcept (NamedCapacity.interpret receipt.successor.request.descriptor)
-      let entry := Json.mkObj [("trigger", toJson (String.fromUTF8! trigger.token)),
+    let entry := fun (trigger : Scheduled.Trigger) (op : UInt64) => do
+      let token ← IO.getRandomBytes 32
+      return Json.mkObj [("trigger", toJson (String.fromUTF8! trigger.token)),
         ("request", toJson trigger.run.attempt.invocation), ("generation", toJson trigger.run.attempt.number),
-        ("frontier", toJson intent.frontier), ("nextAttempt", toJson intent.attempt),
-        ("nextOperation", toJson intent.operation), ("nextToken", toJson (intent.token.data.map UInt8.toNat))]
-      return (entry, work)
-    let (a, work) ← reserve first 11
-    let (b, other) ← reserve last 12
+        ("frontier", toJson (2 : Nat)), ("nextAttempt", "1"),
+        ("nextOperation", toJson op), ("nextToken", toJson (token.data.map UInt8.toNat))]
+    let a ← entry first 11
+    let b ← entry last 12
     let settings := Json.mkObj [("authority", toJson id.val), ("host", "127.0.0.1"),
       ("port", toJson address.port.toNat), ("maxConcurrent", toJson (2 : Nat))]
     let queue := Json.mkObj [("evaluator", historyConfig tools.services "source" "ledger" e.config),
@@ -2138,6 +2192,17 @@ private def successorService (tools : SuccessorTools) (link : Link) (first last 
       check (r.exitCode != 0 && r.stdout.isEmpty) s!"invalid manifest: {r.stdout}{r.stderr}"
     let missing ← IO.Process.output {cmd := tools.cli, args := #[tools.psql, "--visit-managed-successors", client.toString]}
     check (missing.exitCode != 0 && missing.stderr.contains "usage:") "missing instruction file fell through"
+    tools.provision directory config manifest a b
+    let producer := fun trigger => do
+      let (call, _) ← Scheduled.proposalAt link trigger original placement.claimant
+      let c := e.config
+      let view ← ResourceReservedPostgres.Decision.read (Early.ledger e.source ledger c) c.pin c.pool c.limits call
+      let some winner := view.winner | throw (IO.userError "missing successor")
+      check (winner.held && winner.row.assignment == 1 && view.charged == some true) "missing original or successor hold"
+      IO.ofExcept (NamedCapacity.interpret winner.row.call.request.descriptor)
+    let work ← producer first
+    let other ← producer last
+    denied config (manifest.setObjVal! "action" "reserve-managed-successors")
     let before ← tools.stable
     denied base manifest
     denied config (manifest.setObjVal! "operation" "9")
