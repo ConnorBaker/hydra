@@ -63,6 +63,7 @@ with subtest("The held visitor starts exactly the Pod admitted by the retained g
     visit = [tools["scheduler"], "visit-managed-warm", visitor_config, "--once"]
     if staging is not None:
         staging.interrupt_staging()
+        staging.import_image_signatures()
     run(*visit)
     fifo = wait_sandbox(pod)
     active = managed_grant()

@@ -125,6 +125,9 @@ class LiveStaging:
         assert "unconfirmed managed warm worker command" in error, error
         matches = [row for row in self._records()[before:] if row["reader"] == "worker"]
         assert any(row["path"] == "/" + object_name and row["status"] == status for row in matches), matches
+        self._assert_pending(*invalid)
+
+    def _assert_pending(self, *invalid):
         assert run(*self.settings["bind"], self.dispatch).strip() == "bound and pending"
         assert managed_grant() == grant and cursor() == self.cursor and self._registration() == self.registration
         assert trigger_row() == original_trigger and journal_state() == open_attempt and evaluation_held() == "t"
@@ -175,11 +178,40 @@ class LiveStaging:
                     evaluate("mv", hidden, path)
             self.restored_at = len(self._records())
 
-    def check_attachment(self):
-        with subtest("The same stock Pod verifies and pins the exact closure before the build"):
+    def import_image_signatures(self):
+        with subtest("An unsigned image registration cannot authorize Start after bytes arrive"):
+            error = kube1.fail(shlex.join(visit) + " 2>&1", timeout=timeout)
             requests = self._records()[self.restored_at:]
+            nix = tools["nix"] + "/nix"
+            verify = [nix, "--store", "local", "store", "verify", "--recursive", "--", drv]
+            code, trust = kube1.execute(shlex.join([*kube, "exec", pod, "--", *verify]) + " 2>&1", timeout=timeout)
+            assert "unconfirmed managed warm worker command" in error, (error, requests, trust)
             assert any(row["reader"] == "worker" and row["method"] == "GET" and row["status"] == 200
                        and row["path"] == "/" + self.root_archive and row["body"] > 0 for row in requests), requests
+            assert self._metadata(lambda *args: pod_exec(pod, *args), "local") == self.table
+            base = set(self.table) - {drv, self.leaf}
+            known_tools = pod_exec(pod, tools["nix"] + "/nix-store", "--store", "local", "--query",
+                                   "--requisites", "--", *self.settings["roots"])
+            assert base and base <= set(known_tools.splitlines()), base
+            untrusted = {line.removeprefix("path '").removesuffix("' is untrusted") for line in trust.splitlines()
+                         if line.startswith("path '/nix/store/") and line.endswith("' is untrusted")}
+            assert code == 2 and untrusted and untrusted <= base, trust
+            print("Untrusted stock image registrations confirmed by local Nix:", sorted(untrusted))
+            self._assert_pending()
+
+        with subtest("Import only preloaded tool signatures from the same HTTPS source"):
+            pod_exec(pod, nix, "--store", "local", "store", "copy-sigs",
+                     "--substituter", self.url, "--", *sorted(base))
+            pod_exec(pod, *verify)
+            assert self._metadata(lambda *args: pod_exec(pod, *args), "local") == self.table
+            assert managed_grant() == grant and serving(None)
+            self.signed_at = len(self._records())
+
+    def check_attachment(self):
+        with subtest("The same stock Pod verifies and pins the exact closure before the build"):
+            requests = self._records()[self.signed_at:]
+            assert any(row["reader"] == "worker" and row["status"] == 200
+                       and row["path"] == "/" + self._narinfo(drv) for row in requests), requests
             assert self._metadata(lambda *args: pod_exec(pod, *args), "local") == self.table
             assert pod_exec(pod, "/bin/cat", self.leaf) == self.input_contents
             assert pod_exec(pod, "/bin/readlink", self.pin + ".root-0").strip() == drv
