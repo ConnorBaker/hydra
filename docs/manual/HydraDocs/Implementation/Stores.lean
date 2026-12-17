@@ -19,6 +19,7 @@ import HydraDelivery.NamedDelivery.Issuance
 import HydraDelivery.NamedDelivery.Issue
 import HydraDeliveryLaws.NamedDelivery.Issue.Delivery
 import HydraDeliveryLaws.NamedDelivery.Journal
+import HydraDeliveryLaws.NamedDelivery.Listener
 import HydraDeliveryLaws.NamedDelivery.Journal.Group
 import HydraDeliveryLaws.NamedDelivery.Journal.Interval
 import HydraDeliveryLaws.NamedDelivery.Publication
@@ -738,6 +739,18 @@ The caller supplies the citation and trusted histories. The theorem places no ti
 * `--check-named-delivery` observes the saved reference without worker store or cache access.
 
 Preserve sender file, receiver order, registry and release markers. Lost history can conceal release. Control store identities, transfer routes, per-key locks and atomic replacement. Protect the source through confirmation. Neither command releases roots.
+:::
+
+:::theorem "named-receiver-resume-only" (parent := "retained-publication-implementation") (uses := "named-delivery-command, named-receiver-probe") (lean := "Hydra.Controller.NamedDelivery.Command.route_agreement, Hydra.Store.NamedReceipt.Receiver.resumeOnly, Hydra.Store.NamedReceipt.Receiver.resumeOnly_confirmed")
+For matching protected orders the sender and listener configurations name the same logical receiver. The listener also checks the receiving directory. A confirmation in recovery-only mode requires a saved receiving report at startup and another read of that same record on this request. Both checks observe the same retention reference. The reply encodes the new observation of the root and complete closure.
+:::
+
+:::proof "named-receiver-resume-only"
+Run `hydra-realization-worker --serve-named-receiver CONFIG ORDER.json` with `resumeOnly` set to `true`. Omit both `cache` and `preStaged`. Supply the original receiver name, canonical directory and protected order. This mode requires a completed receiving record even when the sender lost the reply. It accepts only Probe and Observe at the saved reference. It refuses Install and cannot request an upload.
+
+Preserve the authenticated endpoint, directory, registry lock, store and immutable order record across restart. The marker must be published by atomic rename. The listener checks the file contents and live retention at each confirmation. These checks cannot distinguish a copied or rolled back history from its original, and the capture does not guarantee later retention.
+
+The grouped fixture drops a reply after installation and takes both sender files offline. A fresh listener refuses crossed receiver settings, a missing or empty volume and a detached root. Resetting the report or replacing its tag after startup prevents confirmation. Restoring the protected state permits a new issuer process to confirm the original reference. A subsequent observation with the listener offline fails.
 :::
 
 :::theorem "named-delivery-push" (parent := "retained-publication-implementation") (uses := "named-delivery-command, named-delivery-session, retention-lock-calls, named-receiver-verified-transfer") (lean := "Hydra.Store.Retention.lawfulArtifactBEq, Hydra.Controller.NamedDelivery.Command.PublicationExit, Hydra.Controller.NamedDelivery.Command.publishAttempt, Hydra.Controller.NamedDelivery.Command.Attempted, Hydra.Controller.NamedDelivery.Command.publishAttempt_checked, Hydra.Controller.NamedDelivery.Command.cache_failure, Hydra.Controller.NamedDelivery.Command.delivery_cache_failure, Hydra.Controller.NamedDelivery.Command.Pushed, Hydra.Controller.NamedDelivery.Command.publish_checked, Hydra.Controller.NamedDelivery.Command.delivered_with_push")

@@ -1317,10 +1317,83 @@ private def lifecycle (file scheduler : System.FilePath) (mode : LifecycleMode) 
   else
     IO.println "Managed host settled one stock occurrence and replayed it after withdrawal and reactivation"
 
+open Controller.NamedDelivery in
+-- Reopen the original receiver after the confirmed probe reply was lost.
+-- Its own protected order stays available while the sender files are offline.
+private def restartReceiver (program directory : System.FilePath) (order : Order)
+    (reference : String) (profile : Json) (invoke : Json → String → IO IO.Process.Output) : IO Unit := do
+  let port ← unusedPort
+  let target := profile.setObjVal! "port" (toJson port.toNat)
+  let file := directory / "resume-only.json"
+  let approved := directory / "receiver-order"
+  IO.FS.writeFile approved (toJson order).compress
+  let config := Json.mkObj [("host", "127.0.0.1"), ("port", toJson port.toNat), ("maxBytes", 1048576),
+    ("receiver", order.receiver), ("directory", order.directory), ("resumeOnly", true)]
+  let pins := System.FilePath.mk order.directory
+  let claim ← IO.ofExcept order.check
+  let marker := pins / (claim.key ++ ".delivery.json")
+  let original ← IO.FS.readFile marker
+  let root := pins / (claim.key ++ ".root-0")
+  let args : IO.Process.SpawnArgs := {
+    cmd := program.toString
+    args := #["--serve-named-receiver", file.toString, approved.toString] }
+  let refuse := fun (why : String) => do
+    let out ← IO.Process.output args
+    require (out.exitCode != 0 && out.stderr.contains why) s!"expected {why}: {out.stderr}"
+  for (bad, why) in [(config.setObjVal! "receiver" "other", "invalid named delivery route or receiver"),
+      (config.setObjVal! "directory" (toJson directory), "unexpected receiving directory"),
+      (config.setObjVal! "preStaged" true, "expected exactly one receiving")] do
+    IO.FS.writeFile file bad.compress
+    refuse why
+  IO.FS.writeFile file config.compress
+  IO.FS.rename pins (directory / "original-pins")
+  try
+    refuse "expected the existing receiving registry"
+    require (!(← pins.pathExists)) "resume created a missing volume"
+    IO.FS.createDir pins
+    refuse "expected the existing receiving registry"
+    require (← pins.readDir).isEmpty "resume populated an empty volume"
+    IO.FS.removeDir pins
+  finally IO.FS.rename (directory / "original-pins") pins
+  IO.FS.rename root (directory / "detached")
+  try refuse "destination retention is not active"
+  finally IO.FS.rename (directory / "detached") root
+  let challenge := fun action => Controller.NamedDelivery.Grpc.client ⟨"127.0.0.1", port, 10000⟩ 1048576
+    ⟨order, String.ofList (List.replicate 64 'b'), action⟩
+  withWorker args do
+    await (do
+      let .ok reply ← (challenge .probe).toBaseIO | return false
+      let .confirmed current := reply.outcome | return false
+      return (← IO.ofExcept (order.checkReport current)) == reference) "recovered receiver unavailable"
+    let .refused := (← challenge .install).outcome | throw (IO.userError "resume accepted Install")
+    let record ← IO.ofExcept (Json.parse original)
+    let report ← IO.ofExcept (record.getObjVal? "report")
+    for changed in [Json.null, report.setObjVal! "tag" "replaced"] do
+      let bytes := (record.setObjVal! "report" changed).compress
+      IO.FS.writeFile marker bytes
+      try
+        require ((← invoke target "resume").exitCode != 0 && (← IO.FS.readFile marker) == bytes)
+          "resume accepted or repaired a changed marker"
+      finally IO.FS.writeFile marker original
+    IO.FS.rename root (directory / "detached")
+    try
+      require ((← invoke target "resume").exitCode != 0 && !(← root.pathExists))
+        "resume restored a detached root"
+    finally IO.FS.rename (directory / "detached") root
+    let confirmed ← invoke target "resume"
+    require (confirmed.exitCode == 0 && confirmed.stdout.trimAscii == "confirmed")
+      s!"missing grouped confirmation: {confirmed.stderr}"
+    let observed ← invoke target "observe"
+    require (observed.exitCode == 0 && (← IO.FS.readFile marker) == original)
+      s!"missing grouped receiver observation: {observed.stderr}"
+  let skipped ← invoke target "resume"
+  require (skipped.exitCode == 0 && skipped.stdout.trimAscii == "skipped") "grouped replay contacted receiver"
+  require ((← invoke target "observe").exitCode != 0) "offline receiver supplied a live observation"
+
 open Controller.NamedDelivery Store in
 -- The replacement has no worker configuration, order file or upload route.
 -- A real receiving registry answers each separate invocation over gRPC.
-private def groupedPublication (issuer directory nixStore : System.FilePath)
+private def groupedPublication (issuer directory nixStore receiverProgram : System.FilePath)
     (queue : Json) (server : Sql.Postgres.ServiceTarget) (tx : Sql.Postgres.Transaction)
     (event : Issuance.Stored) : IO Unit := do
   let file := directory / "publication.json"
@@ -1361,7 +1434,7 @@ private def groupedPublication (issuer directory nixStore : System.FilePath)
     let some bin := nixStore.parent | throw (IO.userError "missing Nix binary directory")
     let nix := bin / "nix"
     let receiver := s!"local?root={directory}/receiver-store"
-    let (registry, _) ← Retention.openLocal nix ⟨nixStore, receiver⟩ (directory / "pins")
+    let (registry, _) ← Retention.openLocal nix ⟨nixStore, "local"⟩ (directory / "pins")
       claim.destination "/nix/store"
     let receive ← NamedReceipt.Receiver.openCallWith event.order registry (fun _ _ _ => pure ())
     let actions ← IO.mkRef (#[] : Array Action)
@@ -1401,14 +1474,10 @@ private def groupedPublication (issuer directory nixStore : System.FilePath)
         (← actions.get) == #[.probe, .probe] &&
         (← tx "SELECT count(*) FROM hydra_named_publication.confirmations" true) == "0")
         "lost grouped probe became a confirmation"
-      let confirmed ← exchange "resume" false
-      require (confirmed.exitCode == 0 && confirmed.stdout.trimAscii == "confirmed")
-        s!"missing grouped confirmation: {confirmed.stderr}"
-      let skipped ← invoke profile "resume"
-      require (skipped.exitCode == 0 && skipped.stdout.trimAscii == "skipped") "grouped replay contacted receiver"
+      restartReceiver receiverProgram directory event.order reference profile invoke
       let observed ← exchange "observe" false
-      require (observed.exitCode == 0 && (← actions.get) == #[.probe, .probe, .probe, .observe reference])
-        s!"missing grouped receiver observation: {observed.stderr}"
+      require (observed.exitCode == 0 && (← actions.get) == #[.probe, .probe, .observe reference])
+        s!"changed grouped observation challenge: {observed.stderr}"
     finally
       IO.FS.rename (directory / "offline") order
       IO.FS.rename (directory / "offline.issuance") saved
@@ -1419,7 +1488,7 @@ open Controller Controller.NamedEvaluationMaterialization.Postgres
   Controller.NamedRealizationConsumer.Postgres.ManagedObservation in
 -- Continue a real grouped setup, after the evaluator has stopped. Only the
 -- worker manager and build commands are simulated. Nix owns the actual roots.
-private def groupedIssue (psql service issuer input directory nixStore : System.FilePath) : IO Unit := do
+private def groupedIssue (psql service issuer input directory nixStore receiverProgram : System.FilePath) : IO Unit := do
   let config ← IO.ofExcept (Json.parse (← IO.FS.readFile input))
   let queue ← IO.ofExcept (config.getObjVal? "managedWarmQueue")
   let c : ScheduledConfig.Config ← IO.ofExcept (Lean.fromJson? queue)
@@ -1531,12 +1600,12 @@ private def groupedIssue (psql service issuer input directory nixStore : System.
   issue policy none
   require ((← IO.FS.readBinFile stored) == original && (← NamedDelivery.Command.readExact order) == accepted.order)
     "grouped replay changed the issuance"
-  groupedPublication issuer directory nixStore queue server tx accepted
+  groupedPublication issuer directory nixStore receiverProgram queue server tx accepted
   IO.println "Grouped issuer retained the original second placement across replacement, GC and replay"
 
 def main : List String → IO Unit
-  | ["grouped-issue", psql, service, issuer, input, directory, nixStore] =>
-    groupedIssue psql service issuer input directory nixStore
+  | ["grouped-issue", psql, service, issuer, input, directory, nixStore, receiverProgram] =>
+    groupedIssue psql service issuer input directory nixStore receiverProgram
   | ["installation", psql, setup, scheduler, profile, template, directory] =>
     installation psql setup scheduler profile template directory
   | ["leased-native", file, scheduler] => lifecycle file scheduler .nativeLease

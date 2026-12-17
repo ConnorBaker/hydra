@@ -40,6 +40,8 @@ public structure Listener where
   directory : String
   cache? : Option String := none
   preStaged? : Option Bool := none
+  /-- Reopen an existing confirmation without any transfer authority. -/
+  resumeOnly? : Option Bool := none
   deriving FromJson, ToJson
 
 /-- A single canonical absolute socket name. Do not interpret store options,
@@ -82,27 +84,31 @@ public def sender (file orderFile : System.FilePath) : IO (Sender × Order) := d
     throw (IO.userError "unexpected named delivery source directory")
   return (config, order)
 
+private def Listener.checkInput (config : Listener) : IO Unit := do
+  match config.cache?, config.preStaged?, config.resumeOnly? with
+  | some cache, none, none =>
+    unless !cache.isEmpty && !cache.contains '\x00' do throw (IO.userError "invalid receiving cache")
+  | none, some true, none => pure ()
+  | none, none, some true => pure ()
+  | _, _, _ => throw (IO.userError "expected exactly one receiving cache or pre-staged input or resumeOnly")
+
 /-- A caller cannot supply the receiving registry path over the wire. -/
 public def listener (file orderFile : System.FilePath) : IO (Listener × Order) := do
   let config : Listener ← readExact file
   let order : Order ← readExact orderFile
   discard <| checkRoute order config.host config.receiver config.port config.maxBytes
   unless config.directory == order.directory do throw (IO.userError "unexpected receiving directory")
-  match config.cache?, config.preStaged? with
-  | some cache, none =>
-    unless !cache.isEmpty && !cache.contains '\x00' do throw (IO.userError "invalid receiving cache")
-  | none, some true => pure ()
-  | _, _ => throw (IO.userError "expected exactly one receiving cache or pre-staged input")
+  config.checkInput
   return (config, order)
 
 /-- A pre-staged receiver has no source locator. Installation always follows
 this callback with local capture of the entire expected closure. -/
 public def Listener.transfer (config : Listener) (nix : System.FilePath) (client : Nix.Client)
     (resolve : String → IO Nix.Client) : IO NamedReceipt.Transfer := do
-  match config.cache?, config.preStaged? with
-  | some cache, none => return NamedReceipt.cacheTransfer nix (← resolve cache) client
-  | none, some true => return fun _ _ _ => pure ()
-  | _, _ => throw (IO.userError "expected exactly one receiving cache or pre-staged input")
+  match config.cache?, config.preStaged?, config.resumeOnly? with
+  | some cache, none, none => return NamedReceipt.cacheTransfer nix (← resolve cache) client
+  | none, some true, none => return fun _ _ _ => pure ()
+  | _, _, _ => throw (IO.userError "expected exactly one receiving cache or pre-staged input")
 
 /-- The cache process can finish without confirming the push. -/
 public inductive PublicationExit where

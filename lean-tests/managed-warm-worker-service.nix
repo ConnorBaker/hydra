@@ -137,23 +137,28 @@ let
     mkdir -p "$out/bin"
     ln -s ${supervisor} "$out/bin/systemd-run"
   '';
-  # Map local store commands to the isolated worker store.
-  sourceTool =
-    name:
-    pkgs.writeShellScript "managed-source-${name}" ''
+  # Bind each local command to its isolated store, including on restart.
+  localTool =
+    role: name:
+    pkgs.writeShellScript "managed-${role}-${name}" ''
       set -eu
       args=()
       for arg in "$@"; do
-        if test "$arg" = local; then arg="local?root=$HYDRA_ISSUE_WORK/source-store"; fi
+        if test "$arg" = local; then arg="local?root=$HYDRA_ISSUE_WORK/${role}-store"; fi
         args+=("$arg")
       done
       exec ${pkgs.nix}/bin/${name} "''${args[@]}"
     '';
-  sourceTools = pkgs.runCommand "managed-source-tools" { } ''
-    mkdir -p "$out/bin"
-    ln -s ${sourceTool "nix"} "$out/bin/nix"
-    ln -s ${sourceTool "nix-store"} "$out/bin/nix-store"
-  '';
+  localTools =
+    role:
+    pkgs.runCommand "managed-${role}-tools" { } ''
+      mkdir -p "$out/bin"
+      ln -s ${localTool role "nix"} "$out/bin/nix"
+      ln -s ${localTool role "nix-store"} "$out/bin/nix-store"
+    '';
+  sourceTools = localTools "source";
+  receiverTools = localTools "receiver";
+  receiver = pkgs.callPackage leanRuntime.programs.hydra-worker.wrap { nix = receiverTools; };
   publisher = pkgs.writeShellScript "managed-copy" ''
     set -eu
     test "$1" = push
@@ -439,12 +444,12 @@ pkgs.runCommand "hydra-managed-warm-worker-service" { } ''
     PATH=${pkgs.gzip}/bin ${timeout} --kill-after=5s 240s \
       ${lean} -DwarningAsError=true --run ${./ManagedWarmWorkerService.lean} grouped-issue \
         "$pg/psql" ${pkgs.lib.getExe worker} ${pkgs.lib.getExe issuer} "$TMPDIR/group-issuer/receipt.json" \
-        "$HYDRA_ISSUE_WORK" ${pkgs.nix}/bin/nix-store
+        "$HYDRA_ISSUE_WORK" ${receiverTools}/bin/nix-store ${pkgs.lib.getExe receiver}
     PATH=${pkgs.gzip}/bin ${timeout} --kill-after=5s 120s \
       ${lean} -DwarningAsError=true --run ${./ManagedGroupGateway.lean} \
         "$pg/psql" ${pkgs.lib.getExe leanRuntime.programs.hydra-web-gateway} ${pkgs.lib.getExe pkgs.curl} \
         "$TMPDIR/group-issuer" "$TMPDIR/group-issuer-reader.conf" ${producer} \
-        "$HYDRA_ISSUE_WORK" ${pkgs.nix}/bin/nix-store
+        "$HYDRA_ISSUE_WORK" ${receiverTools}/bin/nix-store
   )
   touch "$out"
 ''

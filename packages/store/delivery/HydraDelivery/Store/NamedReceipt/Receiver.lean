@@ -83,6 +83,38 @@ public def openCallWith (order : Order) (registry : Registry) (transfer : Transf
     let .ok _ := q.check | return ⟨q, .refused⟩
     return ⟨q, ← run order claim registry transfer q.action⟩
 
+-- The first report is immutable. Read the atomically published marker
+-- without entering the writer path, even for a missing or pending record.
+private def confirmedMarker (order : Order) (claim : Claim) (registry : Registry) :
+    IO (String × String) := do
+  let path := registry.directory / (claim.key ++ ".delivery.json")
+  unless (← Command.regular path) && (← Command.regular (registry.directory / ".lock")) do
+    throw (IO.userError "missing confirmed receiving history")
+  let raw ← IO.FS.readFile path
+  let report ← IO.ofExcept (Json.parse raw >>= (·.getObjVal? "report"))
+  unless raw == record order report && report != .null do
+    throw (IO.userError "expected the confirmed receiving order")
+  let reference ← IO.ofExcept (checkReport claim order.directory report)
+  return (raw, reference)
+
+/-- Recover one confirmed order. The protected history supplies the first
+reference. Every probe or observation checks the identical marker and
+retained closure again. This route cannot stage or install. -/
+public def resumeOnly (order : Order) (registry : Registry) : IO Call := do
+  let claim ← IO.ofExcept order.check
+  unless registry.destination == claim.destination && registry.directory.toString == order.directory do
+    throw (IO.userError "delivery order names a different registry")
+  let saved ← confirmedMarker order claim registry
+  discard <| observe claim registry saved.2
+  return fun q => do
+    unless q.order == order && q.check.isOk &&
+        (q.action == .probe || q.action == .observe saved.2) do
+      return ⟨q, .refused⟩
+    unless (← confirmedMarker order claim registry) == saved do
+      throw (IO.userError "changed confirmed receiving history")
+    let result ← observe claim registry saved.2
+    return ⟨q, .confirmed (← IO.ofExcept (encode result.retained))⟩
+
 /-- Serve one order using the configured Nix cache. -/
 public def openCall (order : Order) (registry : Registry) (origin : Nix.Client) : IO Call :=
   openCallWith order registry (cacheTransfer registry.nix origin registry.client)

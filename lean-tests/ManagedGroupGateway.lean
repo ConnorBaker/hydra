@@ -49,7 +49,7 @@ private def publication (work nixStore file : System.FilePath) (config remote se
   let claim ← IO.ofExcept order.check
   let reference ← IO.FS.readFile (work / "reference")
   let some bin := nixStore.parent | throw (IO.userError "missing Nix directory")
-  let (registry, _) ← Retention.openLocal (bin / "nix") ⟨nixStore, s!"local?root={work}/receiver-store"⟩
+  let (registry, _) ← Retention.openLocal (bin / "nix") ⟨nixStore, "local"⟩
     (work / "pins") claim.destination "/nix/store"
   let receive ← NamedReceipt.Receiver.openCallWith order registry (fun _ _ _ => pure ())
   let listener ← TCP.Socket.Server.mk
