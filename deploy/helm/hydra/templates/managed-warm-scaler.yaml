@@ -1,0 +1,145 @@
+{{- with .Values.managedWarmScaler }}
+{{- $name := "hydra-managed-warm-scaler" }}
+{{- $namespace := $.Release.Namespace }}
+{{- $settings := pick . "history" "wireHistory" "scope" "workers" "electionQuietMs" "intervalMs" "graceMs" }}
+{{- $_ := set $settings "pool" "warm" }}
+{{- $_ := set $settings "resourceLimits" (list (dict "name" "cpu" "maximum" 1)) }}
+{{- $_ := set $settings "postgres" (dict "service" "managed" "serviceFile" "/run/hydra/pg_service.conf") }}
+{{- $_ := set $settings "kubernetes" (dict "kubectl" .kubectl "kubeconfig" "/run/hydra/kubeconfig" "namespace" $namespace) }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $name }}
+  namespace: {{ $namespace | quote }}
+immutable: true
+data:
+  scaler.json: {{ $settings | toJson | quote }}
+  kubeconfig: |
+    apiVersion: v1
+    kind: Config
+    clusters:
+      - name: local
+        cluster:
+          server: https://kubernetes.default.svc
+          certificate-authority: /run/hydra/ca.crt
+    users:
+      - name: scaler
+        user:
+          tokenFile: /run/hydra/token
+    contexts:
+      - name: local
+        context:
+          cluster: local
+          user: scaler
+    current-context: local
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $name }}
+  namespace: {{ $namespace | quote }}
+automountServiceAccountToken: false
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $name }}
+  namespace: {{ $namespace | quote }}
+rules:
+  - apiGroups: ["apps"]
+    resources: ["deployments"]
+    resourceNames:
+      {{- range .workers }}
+      - {{ .name | quote }}
+      {{- end }}
+    verbs: ["get", "patch"]
+  - apiGroups: ["apps"]
+    resources: ["replicasets"]
+    verbs: ["list"]
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $name }}
+  namespace: {{ $namespace | quote }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ $name }}
+    namespace: {{ $namespace | quote }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $name }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+  namespace: {{ $namespace | quote }}
+spec:
+  replicas: {{ default 2 .replicas }}
+  {{- include "hydra.replicaStrategy" . | nindent 2 }}
+  selector:
+    matchLabels:
+      app: {{ $name }}
+  template:
+    metadata:
+      labels:
+        app: {{ $name }}
+    spec:
+      serviceAccountName: {{ $name }}
+      automountServiceAccountToken: false
+      {{- include "hydra.replicaPlacement" (dict "app" $name "spreadZones" .spreadZones) | trim | nindent 6 }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65534
+        runAsGroup: 65534
+        fsGroup: 65534
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: scaler
+          image: {{ .image | quote }}
+          imagePullPolicy: {{ default "Never" .imagePullPolicy }}
+          command: [{{ .executable | quote }}, "/run/hydra/scaler.json"]
+          env:
+            - name: LEAN_NUM_THREADS
+              value: "2"
+            - name: HOME
+              value: /tmp
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: settings
+              mountPath: /run/hydra
+              readOnly: true
+            - name: cache
+              mountPath: /tmp
+      volumes:
+        - name: cache
+          emptyDir: {}
+        - name: settings
+          projected:
+            defaultMode: 288
+            sources:
+              - configMap:
+                  name: {{ $name }}
+              - configMap:
+                  name: kube-root-ca.crt
+                  items:
+                    - key: ca.crt
+                      path: ca.crt
+              - serviceAccountToken:
+                  path: token
+              - secret:
+                  name: {{ .secret | quote }}
+                  items:
+                    - key: pg_service.conf
+                      path: pg_service.conf
+{{- end }}

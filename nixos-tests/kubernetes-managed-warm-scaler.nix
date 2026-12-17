@@ -7,9 +7,23 @@
 let
   pkgs = nixpkgs.legacyPackages.${system};
   inherit (pkgs) lib;
+  image = pkgs.dockerTools.buildLayeredImage {
+    name = "hydra-managed-warm-scaler";
+    tag = "fixture";
+    contents = [
+      scaler
+      pkgs.kubectl
+      pkgs.dockerTools.fakeNss
+    ];
+    config.Env = [ "PATH=/bin" ];
+  };
+  imageRef = "${image.imageName}:${image.imageTag}";
   cluster = import ./kubernetes/cluster.nix {
     inherit pkgs;
     servers = [ "kube1" ];
+    agents = [ "kube2" ];
+    images = [ image ];
+    imageRefs = [ "docker.io/library/${imageRef}" ];
   };
   postgres = pkgs.postgresql_17;
   profile = pkgs.writeText "scaler-service.conf" ''
@@ -17,6 +31,10 @@ let
     host=/run/postgresql
     dbname=warm
     user=warm
+    [elected]
+    host=/run/postgresql
+    dbname=elected
+    user=elected
   '';
   lean = lib.getExe (leanRuntime.interpreterFor [ "lean-tests/ManagedWarmScaleFence.lean" ]);
   ledger = pkgs.writeShellScript "scaler-ledger" ''
@@ -27,21 +45,34 @@ let
 in
 (import (nixpkgs + "/nixos/lib/testing-python.nix") { inherit system; }).simpleTest {
   name = "hydra-kubernetes-managed-warm-scaler";
+  nodes.kube2 = cluster.nodes.kube2;
   nodes.kube1 = {
     imports = [ cluster.nodes.kube1 ];
+    networking.firewall.interfaces.eth1.allowedTCPPorts = [ 5432 ];
     services.postgresql = {
       enable = true;
       package = postgres;
-      ensureDatabases = [ "warm" ];
+      enableTCPIP = true;
+      ensureDatabases = [
+        "warm"
+        "elected"
+      ];
       ensureUsers = [
         {
           name = "warm";
           ensureDBOwnership = true;
         }
+        {
+          name = "elected";
+          ensureDBOwnership = true;
+        }
       ];
       authentication = lib.mkForce ''
         local warm warm trust
+        local elected elected trust
         local all all peer
+        host elected elected 10.42.0.0/16 scram-sha-256
+        host elected elected 192.168.1.0/24 scram-sha-256
       '';
     };
   };
@@ -75,10 +106,21 @@ in
       '';
     in
     cluster.setup
+    + import ./kubernetes/helm.nix {
+      inherit pkgs;
+      builders = [ ];
+    }
     + ''
       tools: dict = ${
         builtins.toJSON {
-          inherit ledger delayed k3s;
+          inherit
+            ledger
+            delayed
+            k3s
+            imageRef
+            ;
+          postgres = "${postgres}/bin/psql";
+          writer = nodes.kube1.networking.primaryIPAddress;
           scaler = lib.getExe scaler;
         }
       }

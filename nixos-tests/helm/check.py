@@ -394,6 +394,64 @@ def check(chart, directory, fixture):
 
     workers = yaml.safe_load(fleet.read_text())["workers"]
     check_workers(render("workers", fleet, example="workers.yaml"), workers)
+    scaler_name = "hydra-managed-warm-scaler"
+    a = dict(name="builder-a", claimant="19", uid="pinned-a", baseline=False)
+    b = dict(name="builder-b", claimant="20", uid="pinned-b", baseline=False)
+    scaler = dict(image=gateway["image"], executable="/bin/scaler", kubectl="/bin/kubectl", secret="writer",
+                  history="1" * 32, wireHistory="2" * 64, scope="3" * 64, workers=[a, b],
+                  intervalMs=500, electionQuietMs=30000, graceMs=90000)
+    for changes in ({}, {"replicas": 3, "spreadZones": True, "imagePullPolicy": "IfNotPresent"}):
+        test_web.write_text(json.dumps({"managedWarmScaler": scaler | changes}))
+        resources = render("scaler", test_web, namespace="scale")
+        replica = check_replicas(resources, scaler_name, changes)
+        assert replica["serviceAccountName"] == scaler_name
+        assert resources.pop(("ServiceAccount", scaler_name))["automountServiceAccountToken"] is False
+        role = resources.pop(("Role", scaler_name))
+        assert role["rules"] == [
+            dict(apiGroups=["apps"], resources=["deployments"], resourceNames=["builder-a", "builder-b"],
+                 verbs=["get", "patch"]),
+            dict(apiGroups=["apps"], resources=["replicasets"], verbs=["list"]),
+            dict(apiGroups=[""], resources=["pods"], verbs=["list"]),
+        ]
+        binding = resources.pop(("RoleBinding", scaler_name))
+        assert binding["subjects"] == [dict(kind="ServiceAccount", name=scaler_name, namespace="scale")]
+        assert binding["roleRef"] == dict(apiGroup="rbac.authorization.k8s.io", kind="Role", name=scaler_name)
+        config = resources.pop(("ConfigMap", scaler_name))
+        assert not resources and config["immutable"]
+        kube = yaml.safe_load(config["data"]["kubeconfig"])
+        assert kube["users"][0]["user"] == {"tokenFile": "/run/hydra/token"}
+        assert kube["clusters"][0]["cluster"] == {
+            "server": "https://kubernetes.default.svc", "certificate-authority": "/run/hydra/ca.crt"}
+        settings = json.loads(config["data"]["scaler.json"])
+        expected = {k: v for k, v in scaler.items() if k not in ("image", "secret", "executable", "kubectl")}
+        assert settings == expected | dict(
+            pool="warm", resourceLimits=[dict(name="cpu", maximum=1)],
+            postgres=dict(service="managed", serviceFile="/run/hydra/pg_service.conf"),
+            kubernetes=dict(kubectl="/bin/kubectl", namespace="scale", kubeconfig="/run/hydra/kubeconfig"))
+        cache, projection = replica["volumes"]
+        assert cache == dict(name="cache", emptyDir={})
+        assert projection["projected"] == dict(defaultMode=0o440, sources=[
+            dict(configMap=dict(name=scaler_name)),
+            dict(configMap=dict(name="kube-root-ca.crt", items=[dict(key="ca.crt", path="ca.crt")])),
+            dict(serviceAccountToken=dict(path="token")),
+            dict(secret=dict(name="writer", items=[dict(key="pg_service.conf", path="pg_service.conf")])),
+        ])
+        container, = replica["containers"]
+        assert container["command"] == ["/bin/scaler", "/run/hydra/scaler.json"]
+        assert container["image"] == scaler["image"] and container["securityContext"]["readOnlyRootFilesystem"]
+        assert container["volumeMounts"] == [dict(name="settings", mountPath="/run/hydra", readOnly=True),
+                                                dict(name="cache", mountPath="/tmp")]
+    for bad in ({"workers": []}, {"replicas": 1}, {"hostnames": hosts}, {"kubectl": "relative"},
+                {"history": "short"}, {"workers": [a | {"claimant": 19}]}, {"electionQuietMs": 500}):
+        reject(package, {"managedWarmScaler": scaler | bad}, next(iter(bad)))
+    reject(package, {"managedWarmScaler": {k: v for k, v in scaler.items() if k != "electionQuietMs"}}, "electionQuietMs")
+    for key in ("name", "uid", "claimant"):
+        reject(package, {"managedWarmScaler": scaler | {"workers": [a, b | {key: a[key]}]}}, "Duplicate scaler worker")
+    for bad in ({"name": scaler_name}, {"claimant": "18446744073709551616"}):
+        reject(package, {"managedWarmScaler": scaler | {"workers": [a | bad]}}, "Invalid scaler worker")
+    reject(package, {"managedWarmScaler": scaler, "builders": [first | {"name": scaler_name}]},
+           "Duplicate builder name")
+
     controllers = {"image": gateway["image"], "scheduler": "/bin/scheduler",
                    "reconciler": "/bin/reconciler", "secret": "coordinator-settings"}
     pair = {"managedWarmCoordinators": controllers}

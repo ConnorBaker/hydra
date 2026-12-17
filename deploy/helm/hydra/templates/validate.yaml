@@ -1,7 +1,26 @@
-{{- if not (or .Values.evaluator.enabled .Values.builders .Values.workers .Values.web.enabled .Values.managedWarmGateway .Values.managedWarmCoordinators) }}
+{{- if not (or .Values.evaluator.enabled .Values.builders .Values.workers .Values.web.enabled .Values.managedWarmGateway .Values.managedWarmCoordinators .Values.managedWarmScaler) }}
   {{- fail "Enable the evaluator, configure builders or workers or enable web" }}
 {{- end }}
 {{- $services := dict }}
+{{- with .Values.managedWarmScaler }}
+  {{- $_ := set $services "hydra-managed-warm-scaler" true }}
+  {{- if le (int64 .electionQuietMs) (int64 .intervalMs) }}
+    {{- fail "electionQuietMs must exceed intervalMs" }}
+  {{- end }}
+  {{- $seen := dict }}
+  {{- range $worker := .workers }}
+    {{- if or (eq .name "hydra-managed-warm-scaler") (and (eq (len .claimant) 20) (gt .claimant "18446744073709551615")) }}
+      {{- fail "Invalid scaler worker" }}
+    {{- end }}
+    {{- range $field := list "name" "claimant" "uid" }}
+      {{- $key := printf "%s:%s" $field (index $worker $field) }}
+      {{- if hasKey $seen $key }}
+        {{- fail (printf "Duplicate scaler worker %s" $field) }}
+      {{- end }}
+      {{- $_ := set $seen $key true }}
+    {{- end }}
+  {{- end }}
+{{- end }}
 {{- with .Values.managedWarmCoordinators }}
   {{- $_ := set $services "hydra-managed-warm-coordinator" true }}
 {{- end }}

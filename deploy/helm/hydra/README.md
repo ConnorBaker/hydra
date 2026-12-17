@@ -405,6 +405,77 @@ Secret name for coordinated changes and fence incompatible writers
 before changing policy. These replicas do not replace the exclusive
 worker host controller or the archive and receiver.
 
+### Run elected PostgreSQL scaler replicas
+
+Use a separate release in the worker namespace. Start with a fresh
+`hydra-managed-warm-setup-postgres` installation with `reserveWhileCold`
+and `scalerElection` both true. The chart targets its `warm` pool with
+one CPU of capacity. Keep the original protected PostgreSQL writer,
+exclude rollback and stop any other writers of worker replicas or owner
+labels. The suspended host intake profile is incompatible.
+
+Supply a versioned, immutable Secret containing only `pg_service.conf`
+with a `[managed]` libpq service for the managed writer. Keep credentials
+out of Helm values. Use an image containing the wrapped
+`hydra-managed-warm-scaler-postgres` and `kubectl` at the indicated paths,
+with access for UID and GID 65534. Provide at least one eligible host per
+replica. The optional zone spread preference leaves hostname separation
+mandatory.
+
+Replace the sample pins with `managedWarmQueue.destination.ledgerHistory`,
+`managedWarmQueue.wireHistory` and `managedWarmQueue.scope` from setup.
+Supply the full ordered claimant roster and exact existing Deployment
+UIDs. Each worker must use the Recreate strategy, matching history and
+scope annotations and the worker, claimant and autoscale labels.
+
+```yaml
+managedWarmScaler:
+  image: registry.example.org/hydra-scaler:release
+  imagePullPolicy: IfNotPresent
+  executable: /bin/hydra-managed-warm-scaler-postgres
+  kubectl: /bin/kubectl
+  secret: managed-writer-v1
+  replicas: 2
+  spreadZones: true
+  history: "11111111111111111111111111111111"
+  wireHistory: "2222222222222222222222222222222222222222222222222222222222222222"
+  scope: "3333333333333333333333333333333333333333333333333333333333333333"
+  intervalMs: 1000
+  graceMs: 60000
+  electionQuietMs: 120000
+  workers:
+    - name: builder
+      uid: "replace-with-the-deployment-uid"
+      claimant: "19"
+      baseline: false
+```
+
+```sh
+helm install scaler deploy/helm/hydra -n hydra -f scaler.yaml
+kubectl -n hydra logs -l app=hydra-managed-warm-scaler --prefix
+```
+
+An immutable ConfigMap supplies the roster and kubeconfig. Each Pod
+uses a rotating ServiceAccount token and the namespace CA. The Role
+permits listing Pods and ReplicaSets across the namespace and reading
+and patching the named Deployments. A patch can change their entire
+specification. Use trusted images and isolate unrelated workloads.
+The only writable mount requested by the Deployment is an ephemeral
+client cache. There is no persistent controller volume.
+
+Choose a quiet interval longer than healthy startup, installation on
+every Deployment and a complete round of worker turns. A stalled worker
+can trigger replacement. A waiting Pod logs `standby` when it observes
+progress. Check the epoch and pulse in
+`hydra_resource_reserved.warm_fleet` and the `hydra.io/scaler-owner`
+labels to distinguish ownership from Pod readiness. The new epoch fences
+older database writes. Each Deployment still requires its own owner
+update to exclude delayed API requests. The Deployment restarts failed
+processes and every contender waits again. Preserve the grant ledger
+and Deployment histories across replacements. Quiesce all contenders
+before changing policy, writer lineage or worker identities. Remove the
+old release before replacing the immutable configuration.
+
 ### Observe managed publication
 
 Set `managedWarmGateway.acknowledgementClaim` to the name of an existing
