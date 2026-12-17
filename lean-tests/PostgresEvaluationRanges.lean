@@ -105,6 +105,57 @@ private def withPeer (server : _root_.Grpc.Server) (run : Grpc.Endpoint → IO �
   finally
     listener.close
 
+-- Seed the raw journal directly. This exceeds the ordinary page budget
+-- and does not rely on any Start profile admitting such a source.
+private def openReplay {id : JournalAuthority.Id} (psql : System.FilePath)
+    (config : PostgresJournal.Config) (writer : PostgresJournal.Protected id) : IO Unit := do
+  let attempt : Attempt := ⟨7, 2⟩
+  let m := Grpc.maxChunkBytes
+  let source := ByteArray.mk (Array.replicate (2*m) 0 ++ Array.replicate (2*m) 253) |>.push 254
+  let marker : Terminal ByteArray := ⟨0, ByteArray.mk #[255, 0, 1]⟩
+  require ((← writer.store.begin attempt source) == .created) "could not seed the open frontier"
+  let peer ← PostgresJournal.openProtected psql config id Grpc.maxReportBytes (some Grpc.maxReportBytes)
+  let .none ← peer.readBounded Grpc.maxPageBytes attempt 0 1
+    | throw (IO.userError "open page unexpectedly fit")
+  let terminal ← IO.mkRef (#[] : Array Nat)
+  let frontier ← IO.mkRef (#[] : Array Nat)
+  let closing ← IO.mkRef false
+  let pages := Grpc.registerBounded _root_.Grpc.Server.empty peer.readBounded (some id)
+  let ranges := Grpc.registerChunks pages peer.reportChunks (some id)
+  let ends := Grpc.registerTerminalChunks ranges (fun key count offset limit budget => do
+    terminal.modify (·.push offset)
+    peer.terminalChunks key count offset limit budget) (some id)
+  let server := Grpc.registerOpenSourceChunks ends (fun key next offset limit budget => do
+    frontier.modify (·.push offset)
+    let result ← peer.openSourceChunks key next offset limit budget
+    if offset == 0 && (← closing.get) then
+      require ((← writer.store.«seal» attempt marker) == .sealed) "could not seal between ranges"
+    return result) (some id)
+  let expected : Page ByteArray ByteArray ByteArray := ⟨attempt, source, 0, #[], none⟩
+  let offsets := #[0, m, 2*m, 3*m, 4*m]
+  withPeer server fun ep => do
+    let reader := (Grpc.readerAtAuthority ep id).verifyPage _root_.id expected
+    let .ok first ← Remote.poll reader.reader (.initial attempt source) 1
+      | throw (IO.userError "missing open page")
+    require (first.cursor.received.isEmpty && first.cursor.terminal.isNone &&
+      (← terminal.get) == #[0] && (← frontier.get) == offsets) "wrong open reconstruction"
+    terminal.set #[]
+    frontier.set #[]
+    closing.set true
+    let .error failure ← (Remote.poll reader.reader first.cursor 1).toBaseIO
+      | throw (IO.userError "open suffix survived a concurrent seal")
+    require (failure.toString.contains s!"gRPC status {_root_.Grpc.StatusCode.notFound.toUInt32}:" &&
+      failure.toString.contains "no open source at this ordinal" &&
+      (← terminal.get) == #[0] && (← frontier.get) == #[0, m]) "wrong open suffix refusal"
+    terminal.set #[]
+    frontier.set #[]
+    let retry := (Grpc.readerAtAuthority ep id).verifyPage _root_.id { expected with terminal := some marker }
+    let .ok done ← Remote.poll retry.reader first.cursor 1
+      | throw (IO.userError "missing seal on fresh poll")
+    require (done.cursor.received.isEmpty && done.cursor.outcome == some marker.outcome &&
+      (← terminal.get) == offsets && (← frontier.get).isEmpty) "retry did not restart at terminal zero"
+  IO.println "PostgreSQL rejected an open suffix after a seal and replayed the terminal from byte zero"
+
 -- A read-only snapshot can finish before promotion. The live listener
 -- must recheck the epoch on its next request, even for an immutable seal.
 private def terminalReplay {id : JournalAuthority.Id} (psql : System.FilePath)
@@ -226,6 +277,7 @@ private def setup (psql sqlite dir : System.FilePath) : IO Unit := do
     SQLiteJournal.recordChunks sqlite db (some localId), SQLiteJournal.terminalChunks sqlite db (some localId),
     SQLiteJournal.openSourceChunks sqlite db (some localId)⟩
   IO.println "PostgreSQL and SQLite agreed on bounded page and range observations"
+  openReplay psql config h
   replay psql config h
 
 def main (args : List String) : IO Unit := do
