@@ -795,13 +795,44 @@ sub _scheduled_list {
     return $list;
 }
 
+# The API serializes counters and times as decimal strings. Keep their
+# precision through validation, HTML rendering and JSON forwarding.
+sub _valid_route_load {
+    my ($row, $id) = @_;
+    return unless _record($row, qw(claimant population domain cutMs sample))
+        && _uint64_string($row->{claimant}) && $row->{claimant} eq $id
+        && _string($row->{population}) && $row->{population} =~ /[^\t\n\r ]/
+        && _string($row->{domain}) && $row->{domain} =~ /\A(?:process|ownedProcesses|resourceGroup)\z/
+        && (!defined $row->{cutMs} || _decimal_string($row->{cutMs}));
+    my $sample = $row->{sample};
+    return unless ref $sample eq 'HASH' && _string($sample->{status});
+    return _record($sample, 'status') if $sample->{status} eq 'unavailable';
+    return unless defined $row->{cutMs};
+    return _record($sample, 'status') if $sample->{status} eq 'rejected';
+    return unless _decimal_string($sample->{lastAtMs})
+        && compare_ids($sample->{lastAtMs}, $row->{cutMs}) <= 0;
+    return _record($sample, qw(status lastAtMs)) if $sample->{status} eq 'stale';
+    return unless $sample->{status} eq 'recent'
+        && _record($sample, qw(status lastAtMs elapsedUsec cpuUsec cpuMilli memory))
+        && _decimal_string($sample->{elapsedUsec}) && $sample->{elapsedUsec} ne '0'
+        && _decimal_string($sample->{cpuUsec}) && _decimal_string($sample->{cpuMilli});
+    my $memory = $sample->{memory};
+    return !defined $memory || (_record($memory, qw(basis bytes))
+        && _string($memory->{basis}) && $memory->{basis} =~ /\A(?:charged|physicalFootprint)\z/
+        && _decimal_string($memory->{bytes}));
+}
+
 sub _check_realization_routes {
     my ($ops) = @_;
     my $checks = _scheduled_list($ops, 'realizationChecks');
+    my $loads = _scheduled_list($ops, 'realizationLoads');
     my $holds = _scheduled_list($ops, 'realizationHolds');
     my $routes = _scheduled_list($ops, 'realizationRoutes');
     if ($checks) {
         die "Route checks require a matching roster\n" unless $routes && @$routes == @$checks;
+    }
+    if ($loads) {
+        die "Route loads require a matching roster\n" unless $routes && @$routes == @$loads;
     }
     if ($holds) {
         die "Route holds require a matching roster\n" unless $routes && @$routes == @$holds;
@@ -814,6 +845,10 @@ sub _check_realization_routes {
         my $id = $routes->[$i];
         die "Invalid realization route\n"
             unless _uint64_string($id) && !$seen{$id}++;
+        if ($loads) {
+            die "Invalid route measurement\n" unless _valid_route_load($loads->[$i], $id)
+                && ($loads->[$i]{cutMs} // '') eq ($loads->[0]{cutMs} // '');
+        }
         if ($holds) {
             my $row = $holds->[$i];
             die "Invalid realization hold count\n"

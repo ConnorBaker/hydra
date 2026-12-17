@@ -76,6 +76,7 @@ private def Lane.operations (lane : Lane) : IO Operations := do
   unless status.mode == .scheduled &&
       status.topology.all (· == ⟨.scheduled, .scheduled, .scheduled⟩) &&
       status.realizationRoutes.all (fun ids => (Std.HashSet.ofArray ids).size == ids.size) &&
+      status.realizationLoads.all (fun rows => some (rows.map (·.claimant)) == status.realizationRoutes) &&
       status.realizationHolds.all (fun rows => some (rows.map (·.claimant)) == status.realizationRoutes) &&
       status.realizationChecks.all (fun rows => some (rows.map (·.claimant)) == status.realizationRoutes) do
     throw (IO.userError "inconsistent scheduled jobset observation")

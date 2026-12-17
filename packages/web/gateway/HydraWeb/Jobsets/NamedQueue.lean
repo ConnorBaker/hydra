@@ -15,6 +15,7 @@ import HydraRegistrySQLite.RealizationRegistration
 import HydraWeb.Jobsets.Durable
 import HydraWeb.Jobsets.SQLiteMode
 import HydraWeb.Jobsets.NamedResult
+import HydraWeb.Jobsets.RouteLoad
 import HydraQueueSQLite.NamedRealizationConsumer
 import HydraTransport.Grpc
 
@@ -55,6 +56,8 @@ structure Config where
   readRouteChecks : Bool := false
   /-- Disclose counts across all jobsets for each realization claimant. -/
   readRouteHolds : Bool := false
+  /-- Independently assigned meter for each disclosed route. -/
+  routeLoads : Option RouteLoad.Manifest := none
   /-- Private observation supplied by the named scheduler launcher. -/
   proposalDirectory : Option System.FilePath := none
   /-- Opt in to publishing realization route IDs for this queue. -/
@@ -73,6 +76,7 @@ instance : FromJson Config where
       readCapacity := ← fromJson? ((← json.getObj?).getD "readCapacity" (toJson false))
       readRouteChecks := ← fromJson? ((← json.getObj?).getD "readRouteChecks" (toJson false))
       readRouteHolds := ← fromJson? ((← json.getObj?).getD "readRouteHolds" (toJson false))
+      routeLoads := ← json.getObjValAs? (Option RouteLoad.Manifest) "routeLoads"
       proposalDirectory := ← json.getObjValAs? (Option System.FilePath) "proposalDirectory"
       schedulerRoster := ← json.getObjValAs? (Option SchedulerRoster) "schedulerRoster" }
 
@@ -125,6 +129,7 @@ structure Gateway where
   routeChecks : IO (Option (Array RouteObservation)) := pure none
   /-- Complete ordered reading of unreleased assignments, if supplied. -/
   routeHolds : IO (Option (Array RouteHold)) := pure none
+  routeLoads : IO (Option (Array RouteLoad)) := pure none
 
 private def parse (bytes : ByteArray) : Except String Json := do
   let some text := String.fromUTF8? bytes | throw "invalid scheduled work binding"
@@ -423,6 +428,73 @@ theorem readRouteChecks_disabled (config : Config) (history scope : String) (cur
     readRouteChecks config history scope cursor = pure none := by
   simp [readRouteChecks, disabled]
 
+def Config.checkLoads (config : Config) (history scope : String) : Except String Unit := do
+  let some manifest := config.routeLoads | return ()
+  let some roster := config.schedulerRoster | throw "route loads require a scheduler roster"
+  manifest.validate roster.consumer.realizationWorkers history scope
+
+/-- A meter manifest describes a previously activated ledger. Reject a
+crossed manifest before the gateway provisions either SQLite history.
+The opened handles are checked again before publishing the callback. -/
+private def preflightLoads (sqlite : System.FilePath) (config : Config) : IO Unit := do
+  let some _ := config.routeLoads | return
+  unless ← config.ledger.pathExists do throw (IO.userError "route loads require an existing ledger")
+  let (history, some scope) ← Agent.ReservationScope.observeSQLite sqlite config.ledger .named
+    | throw (IO.userError "route loads require an activated worker scope")
+  IO.ofExcept (config.checkLoads history scope)
+
+def loadGuard (sqlite : System.FilePath) (config : Config) (lineage : LedgerLineage)
+    (identity : String) : IO Unit :=
+  discard <| ResourceReservedSQLite.scopedCapacity sqlite config.ledger lineage identity config.pool
+
+def readMeter (source : RouteLoad.Source) := WarmPool.Pressure.readFile source.meter.sample
+
+def readRouteLoads (sqlite : System.FilePath) (config : Config) (lineage : LedgerLineage)
+    (identity : String) : IO (Option (Array RouteLoad)) := do
+  let some manifest := config.routeLoads | return none
+  let .ok () := config.checkLoads lineage.identity identity | return none
+  return some (← RouteLoad.observe manifest.sources readMeter (loadGuard sqlite config lineage identity)
+    RouteLoad.utcMs)
+
+/-- Every enabled result has the ordered roster of the activation at open,
+even if all meters were unavailable. Each successful cut checks that same
+history, worker scope and pool after the samples. -/
+theorem readRouteLoads_exact {sqlite : System.FilePath} {config : Config}
+    {lineage : LedgerLineage} {identity : String} {rows : Array RouteLoad}
+    {s t : ST.Internal.Void IO.RealWorld}
+    (ok : readRouteLoads sqlite config lineage identity s = .ok (some rows) t) :
+    config.realizationRoutes = some (rows.map (·.claimant)) ∧
+    ∃ manifest, config.routeLoads = some manifest ∧ manifest.history = lineage.identity ∧
+      manifest.scope = identity ∧
+      RouteLoad.observe manifest.sources readMeter (loadGuard sqlite config lineage identity)
+        RouteLoad.utcMs s = .ok rows t := by
+  unfold readRouteLoads at ok
+  cases disclosed : config.routeLoads <;> rw [disclosed] at ok
+  case none => cases ok
+  rename_i manifest
+  dsimp only at ok
+  cases valid : config.checkLoads lineage.identity identity <;> rw [valid] at ok
+  case error => cases ok
+  rename_i value
+  cases value
+  obtain ⟨_, _, measured, ok⟩ := EST.bind_ok.mp ok
+  cases ok
+  unfold Config.checkLoads at valid
+  rw [disclosed] at valid
+  dsimp only at valid
+  cases roster : config.schedulerRoster <;> rw [roster] at valid
+  case none => cases valid
+  obtain ⟨history, scope, ordered⟩ := RouteLoad.Manifest.bound valid
+  refine ⟨?_, manifest, rfl, history, scope, measured⟩
+  have ids := congrArg (Array.map Prod.fst) ordered
+  simp [Config.realizationRoutes, roster, (RouteLoad.observe_exact measured).1]
+  simpa [Array.map_map, Function.comp_def, RouteLoad.address] using ids.symm
+
+theorem readRouteLoads_disabled (sqlite : System.FilePath) (config : Config)
+    (lineage : LedgerLineage) (identity : String) (disabled : config.routeLoads = none) :
+    readRouteLoads sqlite config lineage identity = pure none := by
+  simp [readRouteLoads, disabled]
+
 /-- Open the queue's two protected histories and pin the registry to its
 configured completion authority. Jobsets share this single named ledger.
 Each deployment preserves both histories, including their identity binding. -/
@@ -431,6 +503,7 @@ def openSQLiteWithIdentity (sqlite database : System.FilePath) (config : Config)
     (encode : String → Array (String × Option String) → ByteArray) : IO (Gateway × LedgerLineage × String) := do
   unless config.ledger.isAbsolute do throw (IO.userError "expected an absolute named queue ledger path")
   IO.ofExcept (config.checkRoster database)
+  preflightLoads sqlite config
   let mode := DurableQueue.Capacity.Mode.named config.resourceLimits
   IO.ofExcept (mode.validate config.pool)
   IO.ofExcept config.evaluation.validate
@@ -454,10 +527,11 @@ def openSQLiteWithIdentity (sqlite database : System.FilePath) (config : Config)
   let evaluation := readAssignment registry config store.authority
     (selected (SQLiteRealizationRegistration.byAttempt sqlite database) encode)
   let some lineage := store.authority.lineage | throw (IO.userError "missing named queue lineage")
+  IO.ofExcept (config.checkLoads lineage.identity identity)
   let cursor ← Std.Mutex.new 0
   return (⟨enroll config, evaluation, progress store.authority launches, results, activityRoute,
     readResources sqlite config lineage identity, readRouteChecks config lineage.identity identity cursor,
-    readRouteHolds sqlite config lineage identity⟩, lineage, identity)
+    readRouteHolds sqlite config lineage identity, readRouteLoads sqlite config lineage identity⟩, lineage, identity)
 
 /-- Open the scheduled observations without a batched reader. -/
 def openSQLite (sqlite database : System.FilePath) (config : Config)
@@ -501,8 +575,40 @@ theorem readRouteHolds_exact {sqlite : System.FilePath} {config : Config}
         exact ⟨rfl, rfl, call⟩
 
 set_option maxRecDepth 2048 in
-/-- Opening a named queue checks the roster and installs the hold reader
+/-- Opening a named queue checks the roster and installs the hold and load readers
 with the lineage and worker scope returned by this same open. -/
+theorem openSQLiteWithIdentity_observations {sqlite database : System.FilePath} {config : Config}
+    {registry : JobsetRunRegistry.Registry ByteArray ByteArray ByteArray ByteArray}
+    {encode : String → Array (String × Option String) → ByteArray}
+    {gateway : Gateway} {lineage : LedgerLineage} {identity : String}
+    {s t : ST.Internal.Void IO.RealWorld}
+    (opened : openSQLiteWithIdentity sqlite database config registry encode s =
+      .ok (gateway, lineage, identity) t) :
+    config.checkRoster database = .ok () ∧
+    gateway.routeHolds = readRouteHolds sqlite config lineage identity ∧
+    config.checkLoads lineage.identity identity = .ok () ∧
+    gateway.routeLoads = readRouteLoads sqlite config lineage identity := by
+  unfold openSQLiteWithIdentity at opened
+  split at opened
+  case isFalse => cases opened
+  obtain ⟨_, _, valid, opened⟩ := EST.bind_ok.mp opened
+  constructor
+  · cases check : config.checkRoster database <;> rw [check] at valid; cases valid
+  · dsimp only at opened
+    iterate 6
+      apply EST.bind_ok.mp at opened
+      obtain ⟨_, _, _, opened⟩ := opened
+    obtain ⟨store, _, _, opened⟩ := EST.bind_ok.mp opened
+    iterate 6
+      obtain ⟨_, _, _, opened⟩ := EST.bind_ok.mp opened
+    cases pin : store.authority.lineage <;> rw [pin] at opened
+    case none => cases opened
+    obtain ⟨_, _, checked, opened⟩ := EST.bind_ok.mp opened
+    obtain ⟨_, _, _, opened⟩ := EST.bind_ok.mp opened
+    cases opened
+    refine ⟨rfl, ?_, rfl⟩
+    cases check : config.checkLoads lineage.identity identity <;> rw [check] at checked; cases checked
+
 theorem openSQLiteWithIdentity_holds {sqlite database : System.FilePath} {config : Config}
     {registry : JobsetRunRegistry.Registry ByteArray ByteArray ByteArray ByteArray}
     {encode : String → Array (String × Option String) → ByteArray}
@@ -512,23 +618,7 @@ theorem openSQLiteWithIdentity_holds {sqlite database : System.FilePath} {config
       .ok (gateway, lineage, identity) t) :
     config.checkRoster database = .ok () ∧
     gateway.routeHolds = readRouteHolds sqlite config lineage identity := by
-  unfold openSQLiteWithIdentity at opened
-  split at opened
-  case isFalse => cases opened
-  obtain ⟨_, _, valid, opened⟩ := EST.bind_ok.mp opened
-  constructor
-  · cases check : config.checkRoster database <;> rw [check] at valid; cases valid
-  · dsimp only at opened
-    iterate 5
-      apply EST.bind_ok.mp at opened
-      obtain ⟨_, _, _, opened⟩ := opened
-    obtain ⟨store, _, _, opened⟩ := EST.bind_ok.mp opened
-    iterate 6
-      obtain ⟨_, _, _, opened⟩ := EST.bind_ok.mp opened
-    cases pin : store.authority.lineage <;> rw [pin] at opened
-    case none => cases opened
-    obtain ⟨_, _, _, opened⟩ := EST.bind_ok.mp opened
-    cases opened
-    rfl
+  obtain ⟨roster, holds, _⟩ := openSQLiteWithIdentity_observations opened
+  exact ⟨roster, holds⟩
 
 end Hydra.Web.Jobsets.NamedQueue

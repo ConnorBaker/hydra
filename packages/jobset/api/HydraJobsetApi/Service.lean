@@ -124,6 +124,26 @@ instance : ToJson PoolResource := ⟨fun r => Json.mkObj [
 deriving instance ToJson for RouteResponse
 deriving instance ToJson for RouteObservation
 deriving instance ToJson for RouteHold
+deriving instance ToJson for LoadDomain
+
+instance : ToJson LoadMemory := ⟨fun gauge => match gauge with
+  | .charged n => Json.mkObj [("basis", toJson "charged"), ("bytes", toJson (toString n))]
+  | .physicalFootprint n => Json.mkObj [("basis", toJson "physicalFootprint"), ("bytes", toJson (toString n))]⟩
+
+instance : ToJson LoadSample := ⟨fun sample => match sample with
+  | .unavailable => Json.mkObj [("status", toJson "unavailable")]
+  | .rejected => Json.mkObj [("status", toJson "rejected")]
+  | .stale last => Json.mkObj [("status", toJson "stale"), ("lastAtMs", toJson (toString last))]
+  | .recent last elapsed cpu rate memory => Json.mkObj [
+      ("status", toJson "recent"), ("lastAtMs", toJson (toString last)),
+      ("elapsedUsec", toJson (toString elapsed)), ("cpuUsec", toJson (toString cpu)),
+      ("cpuMilli", toJson (toString rate)), ("memory", toJson memory)]⟩
+
+instance : ToJson RouteLoad := ⟨fun row => Json.mkObj [
+  ("claimant", toJson row.claimant), ("population", toJson row.population),
+  ("domain", toJson row.domain), ("cutMs", toJson (row.cutMs.map toString)),
+  ("sample", toJson row.sample)]⟩
+
 deriving instance ToJson for Operations
 
 deriving instance ToJson for CatalogSource

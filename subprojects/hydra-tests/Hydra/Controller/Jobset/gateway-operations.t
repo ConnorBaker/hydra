@@ -156,6 +156,28 @@ for my $path ('/machines', $runner) {
         is(page('/machines')->code, 502, 'holds cannot advertise an undisclosed claimant');
     }
     {
+        my $loads = [map { +{claimant => $_, population => '<daemon>', domain => 'resourceGroup',
+            cutMs => '1000', sample => {status => 'unavailable'}} } @{$ops->{realizationRoutes}}];
+        my $recent = {status => 'recent', lastAtMs => '980', elapsedUsec => '3',
+            cpuUsec => '0', cpuMilli => '0', memory => {basis => 'charged', bytes => '0'}};
+        $loads->[0]{sample} = $recent;
+        $loads->[1]{sample} = {status => 'stale', lastAtMs => '1'};
+        local $ops->{realizationLoads} = $loads;
+        like(page('/machines')->decoded_content,
+            qr{&lt;daemon&gt;.*Recent at 1000.*0 milli-threads.*0 bytes.*Stale at 1000.*Measurement unavailable}s,
+            'independent readings preserve zero, staleness and missing data');
+        is_deeply(decode_json(page('/machines', 'application/json')->content)->{realizationLoads},
+            $loads, 'only public population readings reach the browser');
+        for my $bad ([reverse @$loads], [@$loads[0,1]], [@$loads[0,1], {%{$loads->[2]}, cutMs => '0'}],
+                map { +[{%{$loads->[0]}, sample => $_}, @$loads[1,2]] }
+                    ({%$recent, lastAtMs => '1001'}, {%$recent, elapsedUsec => '0'},
+                     {%$recent, status => 'stale'}, {%$recent, memory => {basis => 'unknown', bytes => '0'}},
+                     {%$recent, private => 'secret'})) {
+            local $ops->{realizationLoads} = $bad;
+            is(page('/machines')->code, 502, 'reject inconsistent population readings');
+        }
+    }
+    {
         my $checks = [
             {claimant => '18446744073709551615', response => 'answered'},
             {claimant => '0', response => 'unconfirmed'},

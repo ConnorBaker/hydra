@@ -255,7 +255,7 @@ In the {ref "local-hydra-deployment"}[local example], open *Projects*, then *loc
   * Optional {bpref "jobset-local-progress"}[live local steps], numbered activity pages on linked builds, {bpref "jobset-log-exchange"}[local derivation logs] and opt-in {bpref "jobset-attempt-discovery"}[direct attempt logs]
   * Live progress and attempt logs from remote workers, ordering and step comparisons across builds
 * * Check status
-  * Latest counts, {bpref "jobset-catalog-exchange"}[work across runs], configured executors, {bpref "scheduled-roster-projection"}[scheduler routes], {bpref "scheduled-route-observation"}[named worker replies], {bpref "scheduled-proposal-view"}[proposal order], {bpref "scheduled-route-holds"}[held grants per route] and shared queue capacity
+  * Latest counts, {bpref "jobset-catalog-exchange"}[work across runs], configured executors, {bpref "scheduled-roster-projection"}[scheduler routes], {bpref "scheduled-route-observation"}[named worker replies], {bpref "scheduled-proposal-view"}[proposal order], {bpref "scheduled-route-holds"}[held grants per route], {bpref "scheduled-route-load"}[measured populations] and shared queue capacity
   * Global queue order, continuous worker liveness and actual machine load
 * * Trace dependencies
   * Derivation and output paths and optional {bpref "jobset-declared-inputs"}[declared direct inputs] through the local API
@@ -469,6 +469,14 @@ Assume the named SQLite queue opens successfully and the service installs that g
 The count interpretation assumes faithful SQLite execution on the protected ledger and the queue’s request allocation convention. One transaction checks the pins and counts unreleased grants per claimant, including superseded and terminal assignments. The interval excludes evaluator grants even for the same claimant. One grant can charge several resource units. A hold alone does not establish launch or execution.
 
 `NamedResources.lean` exercises both request boundaries, supersession, release and loss of the worker scope. In `NamedQueueGateway.py`, claimant `19` has one hold before worker dispatch and while the builder waits. Its count returns to zero after release while the evaluator still holds its grant.
+:::
+
+:::theorem "scheduled-route-load" (parent := "jobset-web-implementation") (uses := "scheduled-roster-projection, metered-window-policy") (lean := "Hydra.Jobset.RouteLoad, Hydra.Jobset.LoadSample, Hydra.Web.Jobsets.RouteLoad.Manifest.bound, Hydra.Web.Jobsets.RouteLoad.recent_iff, Hydra.Web.Jobsets.RouteLoad.stale_iff, Hydra.Web.Jobsets.RouteLoad.observe_exact, Hydra.Web.Jobsets.NamedQueue.readRouteLoads_disabled, Hydra.Web.Jobsets.NamedQueue.readRouteLoads_exact, Hydra.Web.Jobsets.NamedQueue.openSQLiteWithIdentity_observations, Hydra.Web.Jobsets.RemoteService.operations_routeLoads")
+Install the opened SQLite gateway with its original configuration. Any reported population rows follow the disclosed scheduler roster in order. The protected manifest binds the ledger history, worker scope and ordered claimant, host and port triples. With no manifest, the callback reads no meters. The enabled reader samples each file independently, rechecks the history, worker activation and pool, then takes a UTC cut. Loss of this guard or clock withholds every measurement. The gateway observes holds and route replies separately.
+
+A recent row requires the expected meter and clock, both matching incarnations, advancing elapsed time, ordered CPU counters, a defined milli-thread rate and a nonfuture end. Both age budgets include equality. An otherwise valid interval beyond either budget supplies only a stale endpoint. Missing or undecodable data is unavailable. A decoded mismatch or CPU reset is rejected. Memory requires a final reading and its basis. In `NamedResources.lean`, the first reading can expire while the final one still qualifies. A fresh pair can coexist with an unanswered check and zero grants.
+
+The provider warrants the protected mapping, population coverage, counter continuity and UTC calibration. Replacing a meter and its policy together can change the measured population without changing a claimant ID. Shared populations can duplicate observations. These readings establish neither per-grant usage, whole-machine load, launch eligibility nor continuous worker availability.
 :::
 
 :::definition "scheduled-route-observation" (parent := "jobset-web-implementation") (uses := "scheduled-roster-projection, worker-route-check-exchange") (lean := "Hydra.Jobset.RouteObservation, Hydra.Jobset.RouteResponse, Hydra.Web.Jobsets.NamedQueue.checkRoute, Hydra.Web.Jobsets.NamedQueue.checkRoute_answered, Hydra.Web.Jobsets.NamedQueue.readRouteChecks, Hydra.Web.Jobsets.NamedQueue.readRouteChecks_disabled")

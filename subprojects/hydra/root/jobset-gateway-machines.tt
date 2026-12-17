@@ -100,12 +100,18 @@
         <p>Held grants count unreleased assignments across the queue, including completed work awaiting release.
           The count is sampled separately from route checks and pool capacity. It does not measure host load.</p>
       [% END %]
-      [% IF inventory.realizationChecks.defined || inventory.realizationHolds.defined %]
+      [% IF inventory.realizationLoads.defined %]
+        <p>Each measured population can include unrelated work. Its CPU average and final memory reading
+          are independent of grants, route checks and available slots. Shared populations can appear more than once.
+          Times are UTC milliseconds since the Unix epoch.</p>
+      [% END %]
+      [% IF inventory.realizationChecks.defined || inventory.realizationHolds.defined || inventory.realizationLoads.defined %]
         <table class="table table-sm table-striped">
           <thead><tr>
             <th>Claimant</th>
             [% IF inventory.realizationChecks.defined %]<th>Route check</th>[% END %]
             [% IF inventory.realizationHolds.defined %]<th>Held grants</th>[% END %]
+            [% IF inventory.realizationLoads.defined %]<th>Measured population</th>[% END %]
           </tr></thead>
           <tbody id="scheduler-worker-routes">
             [% FOREACH claimant IN inventory.realizationRoutes %]
@@ -117,6 +123,22 @@
                   <td>[% IF check.response == 'answered' %]Answered[% ELSIF check.response == 'skipped' %]Skipped[% ELSE %]Unconfirmed[% END %]</td>
                 [% END %]
                 [% IF inventory.realizationHolds.defined %]<td>[% inventory.realizationHolds.$i.held %]</td>[% END %]
+                [% IF inventory.realizationLoads.defined %]
+                  [% load = inventory.realizationLoads.$i %]
+                  [% sample = load.sample %]
+                  <td>[% HTML.escape(load.population) %] ([% load.domain %])
+                    [% IF sample.status == 'recent' %]
+                      <br>Recent at [% load.cutMs %], ending [% sample.lastAtMs %]
+                      <br>[% sample.cpuMilli %] milli-threads ([% sample.cpuUsec %] µs CPU over [% sample.elapsedUsec %] µs)
+                      [% IF sample.memory.defined %]
+                        <br>[% sample.memory.bytes %] bytes ([% sample.memory.basis %])
+                      [% ELSE %]<br>Memory unavailable[% END %]
+                    [% ELSIF sample.status == 'stale' %]
+                      <br>Stale at [% load.cutMs %], ending [% sample.lastAtMs %]
+                    [% ELSIF sample.status == 'rejected' %]<br>Sample rejected
+                    [% ELSE %]<br>Measurement unavailable[% END %]
+                  </td>
+                [% END %]
               </tr>
             [% END %]
           </tbody>

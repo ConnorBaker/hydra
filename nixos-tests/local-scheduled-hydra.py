@@ -293,6 +293,97 @@ with subtest("An inline restart after planner loss preserves the same settlement
     wait_stopped()
 
 
+with subtest("Machine status reads the pinned local Nix daemon population independently of grants"):
+    # Provision against the existing ledger and an independently identified
+    # service. This cgroup can include unrelated callers and exclude builds.
+    daemon = "nix-daemon.service"
+    machine.succeed(f"systemctl start {daemon}")
+    group = machine.succeed(f"systemctl show -p ControlGroup --value {daemon}").strip()
+    invocation = machine.succeed(f"systemctl show -p InvocationID --value {daemon}").strip()
+    boot = machine.succeed("cat /proc/sys/kernel/random/boot_id").strip()
+    directory = "/sys/fs/cgroup" + group
+    epoch = machine.succeed(shlex.join([tools["stat"], "-L", "--format=%d:%i", directory])).strip()
+    meter = {
+        "worker": placement["worker"], "incarnation": invocation, "clockId": boot,
+        "scope": {"provider": "linux-cgroup-v2", "identity": f"{group.lstrip('/')}/@{boot}:{epoch}",
+                  "domain": "resourceGroup", "memoryBasis": "charged"},
+    }
+    configure("population", {
+        "worker": meter["worker"], "unit": daemon, "systemctl": tools["systemctl"], "intervalMs": 500,
+        "pin": {"stat": tools["stat"], "expected": meter},
+    })
+    sample = f"{state}/population-sample.json"
+    gateway = json.loads(machine.succeed(f"cat {state}/gateway.json"))
+    loads = {
+        "history": read(ledger, "SELECT lower(hex(identity)) FROM hydra_resource_reserved_lineage"),
+        "scope": read(ledger, "SELECT lower(hex(identity)) FROM hydra_resource_worker_scope"),
+        "sources": [{"route": queue["realizationWorkers"][0], "population": "Local Nix daemon",
+                     "meter": {"sample": sample, "expected": meter,
+                               "maxAgeUsec": 60000000, "persistUsec": 60000000}}],
+    }
+    gateway["remote"]["namedQueue"].update(routeLoads=loads, readRouteChecks=True, readRouteHolds=True)
+    configure("gateway", gateway)
+    worker = json.loads(machine.succeed(f"cat {state}/worker.json"))
+    configure("worker", worker | {"enableRouteCheck": True})
+    configure("deployment", deployment | {"readSchedulerRoster": True})
+    machine.succeed(f"systemctl start {unit}")
+    scheduler_child("reconcile")
+    assert wait_latest('.latest.status == "succeeded"')["id"] == 1
+
+    # Confirm the listener independently. A later per-request probe can time
+    # out without invalidating a meter reading or an observed hold count.
+    probe = shlex.join([tools["curl"], "-fsS", "--max-time", "10", "-H",
+                        "Accept: application/json", origin + "/machines"])
+    answer = '.realizationChecks == [{"claimant": "19", "response": "answered"}]'
+    machine.wait_until_succeeds(probe + " | " + shlex.join([tools["jq"], "-e", answer]), timeout=timeout)
+
+    def load_row():
+        inventory = observe("/machines")
+        assert inventory["realizationHolds"] == [{"claimant": "19", "held": 0}], inventory
+        (check,) = inventory["realizationChecks"]
+        assert check["claimant"] == "19" and check["response"] in ("answered", "unconfirmed", "skipped"), check
+        (row,) = inventory["realizationLoads"]
+        assert (row["claimant"], row["population"], row["domain"]) == ("19", "Local Nix daemon", "resourceGroup")
+        return row
+
+    assert load_row()["sample"] == {"status": "unavailable"}
+    collect = shlex.join([tools["collector"], "--baseline", f"{state}/population.json"])
+    machine.succeed(f"umask 077; {collect} > {sample}.tmp && mv {sample}.tmp {sample}")
+    pair = json.loads(machine.succeed(f"cat {sample}"))
+    assert pair["meter"] == meter
+    first, last = pair["first"], pair["last"]
+    elapsed = last["clockUsec"] - first["clockUsec"]
+    cpu = last["cpuUsec"] - first["cpuUsec"]
+    assert elapsed > 0 and cpu >= 0 and last["memoryBytes"] is not None, pair
+    rate = (1000 * cpu + elapsed - 1) // elapsed
+    row = load_row()
+    assert 0 <= int(row["cutMs"]) - pair["lastAtMs"] <= 60000, row
+    assert row["sample"] == {
+        "status": "recent", "lastAtMs": str(pair["lastAtMs"]), "elapsedUsec": str(elapsed),
+        "cpuUsec": str(cpu), "cpuMilli": str(rate),
+        "memory": {"basis": "charged", "bytes": str(last["memoryBytes"])},
+    }, row
+    html = machine.succeed(shlex.join([tools["curl"], "-fsS", "-H",
+                                      "Accept: text/html", origin + "/machines"]))
+    assert "Local Nix daemon" in html and f"{rate} milli-threads" in html and directory not in html
+
+    # Alter only the reported clock, then only the UTC calibration.
+    def replace_pair(value):
+        configure("replacement", value)
+        machine.succeed(f"mv {state}/replacement.json {sample}")
+
+    replace_pair(pair | {"meter": meter | {"clockId": "another-boot"}})
+    assert load_row()["sample"] == {"status": "rejected"}
+    earlier = pair["lastAtMs"] - 61000
+    replace_pair(pair | {"lastAtMs": earlier})
+    assert load_row()["sample"] == {"status": "stale", "lastAtMs": str(earlier)}
+    machine.succeed(f"rm {sample}")
+    assert load_row()["sample"] == {"status": "unavailable"}
+    assert read(registry, runs) == f"1|{token}" and read(ledger, execution) == receipt
+    machine.succeed(f"systemctl stop {unit}")
+    wait_stopped()
+
+
 with subtest("The checkout example runs both queue stages with HiGHS and serves the greeting"):
     # Keep relative paths and packaged defaults intact, with a fresh writable state directory.
     example = f"{state}/example"

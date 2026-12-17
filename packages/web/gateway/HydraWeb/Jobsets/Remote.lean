@@ -1389,7 +1389,8 @@ private def RemoteService.operations (service : RemoteService) (evaluators : Arr
     realizationRoutes := remote.namedQueue.bind (·.realizationRoutes)
     realizationChecks := ← service.scheduled.elim (pure none) (·.routeChecks)
     realizationHolds := ← service.scheduled.elim (pure none) (·.routeHolds)
-    resources := ← service.scheduled.elim (pure none) (·.resources) }
+    resources := ← service.scheduled.elim (pure none) (·.resources)
+    realizationLoads := ← service.scheduled.elim (pure none) (·.routeLoads) }
 
 /-- The roster is a configuration projection. The optional pool reading
 comes from the installed queue callback after the jobset listing. -/
@@ -1397,10 +1398,11 @@ theorem RemoteService.operations_queue {service : RemoteService} {evaluators : A
     {s t : ST.Internal.Void IO.RealWorld} {status : Operations}
     (read : service.operations evaluators s = .ok status t) :
     status.realizationRoutes = service.remote.namedQueue.bind (·.realizationRoutes) ∧
-      ∃ a b c d, service.list a = .ok status.jobsets b ∧
+      ∃ a b c d e, service.list a = .ok status.jobsets b ∧
         (service.scheduled.elim (pure none) (·.routeChecks)) b = .ok status.realizationChecks c ∧
         (service.scheduled.elim (pure none) (·.routeHolds)) c = .ok status.realizationHolds d ∧
-        (service.scheduled.elim (pure none) (·.resources)) d = .ok status.resources t := by
+        (service.scheduled.elim (pure none) (·.resources)) d = .ok status.resources e ∧
+        (service.scheduled.elim (pure none) (·.routeLoads)) e = .ok status.realizationLoads t := by
   unfold operations at read
   cases hw : service.remote.realizationWorker
   case' none =>
@@ -1414,9 +1416,10 @@ theorem RemoteService.operations_queue {service : RemoteService} {evaluators : A
     obtain ⟨_, b, listed, read⟩ := EST.bind_ok.mp read
     obtain ⟨_, c, checked, read⟩ := EST.bind_ok.mp read
     obtain ⟨_, d, holds, read⟩ := EST.bind_ok.mp read
-    obtain ⟨_, _, resources, read⟩ := EST.bind_ok.mp read
+    obtain ⟨_, e, resources, read⟩ := EST.bind_ok.mp read
+    obtain ⟨_, _, loads, read⟩ := EST.bind_ok.mp read
     cases read
-    exact ⟨rfl, a, b, c, d, listed, checked, holds, resources⟩
+    exact ⟨rfl, a, b, c, d, e, listed, checked, holds, resources, loads⟩
 
 /-- For a consumer using the disclosed configuration, the displayed IDs
 are in route order, without duplicates, and exactly index its client map. -/
@@ -1453,20 +1456,49 @@ theorem RemoteService.operations_routeHolds {service : RemoteService} {evaluator
     queue.checkRoster database = .ok () ∧ queue.readRouteHolds = true ∧
     status.realizationRoutes = some (rows.map (·.claimant)) ∧
     queue.realizationRoutes = some (rows.map (·.claimant)) ∧
-    ∃ a b c d, service.list a = .ok status.jobsets b ∧
+    ∃ a b c d e, service.list a = .ok status.jobsets b ∧
       gateway.routeChecks b = .ok status.realizationChecks c ∧
       Hydra.Completion.ResourceReservedSQLite.scopedHeldCounts sqlite queue.ledger lineage identity queue.pool
         DurableQueue.firstRealization DurableQueue.lastRealization (rows.map (·.claimant)) c =
           .ok (rows.map (fun row => (row.claimant, row.held))) d ∧
-      gateway.resources d = .ok status.resources t := by
+      gateway.resources d = .ok status.resources e ∧
+      gateway.routeLoads e = .ok status.realizationLoads t := by
   obtain ⟨checked, bound⟩ := NamedQueue.openSQLiteWithIdentity_holds opened
-  obtain ⟨routes, a, b, c, d, listed, checks, holds, resources⟩ := operations_queue read
+  obtain ⟨routes, a, b, c, d, e, listed, checks, holds, resources, loads⟩ := operations_queue read
   rw [configured] at routes
-  rw [installed] at checks holds resources
+  rw [installed] at checks holds resources loads
   change gateway.routeHolds c = _ at holds
   rw [bound, reported] at holds
   obtain ⟨enabled, ids, counts⟩ := NamedQueue.readRouteHolds_exact holds
-  exact ⟨checked, enabled, routes.trans ids, ids, a, b, c, d, listed, checks, counts, resources⟩
+  exact ⟨checked, enabled, routes.trans ids, ids, a, b, c, d, e, listed, checks, counts, resources, loads⟩
+
+/-- The installed load rows follow the configured scheduler order. The
+sample read and its guard follow the independent capacity observation. -/
+theorem RemoteService.operations_routeLoads {service : RemoteService} {evaluators : Array Machine}
+    {sqlite database : System.FilePath} {queue : NamedQueue.Config} {gateway : NamedQueue.Gateway}
+    {registry : JobsetRunRegistry.Registry ByteArray ByteArray ByteArray ByteArray}
+    {encode : String → Array (String × Option String) → ByteArray}
+    {lineage : Hydra.Completion.LedgerLineage} {identity : String}
+    {u v s t : ST.Internal.Void IO.RealWorld} {status : Operations} {rows : Array RouteLoad}
+    (opened : NamedQueue.openSQLiteWithIdentity sqlite database queue registry encode u =
+      .ok (gateway, lineage, identity) v)
+    (configured : service.remote.namedQueue = some queue)
+    (installed : service.scheduled = some gateway)
+    (read : service.operations evaluators s = .ok status t)
+    (reported : status.realizationLoads = some rows) :
+    status.realizationRoutes = some (rows.map (·.claimant)) ∧
+    ∃ manifest e, queue.routeLoads = some manifest ∧ manifest.history = lineage.identity ∧
+      manifest.scope = identity ∧
+      RouteLoad.observe manifest.sources NamedQueue.readMeter
+        (NamedQueue.loadGuard sqlite queue lineage identity) RouteLoad.utcMs e = .ok rows t := by
+  obtain ⟨_, _, _, bound⟩ := NamedQueue.openSQLiteWithIdentity_observations opened
+  obtain ⟨routes, _, _, _, _, e, _, _, _, _, loads⟩ := operations_queue read
+  rw [configured] at routes
+  rw [installed] at loads
+  change gateway.routeLoads e = _ at loads
+  rw [bound, reported] at loads
+  obtain ⟨ids, manifest, disclosed, history, scope, measured⟩ := NamedQueue.readRouteLoads_exact loads
+  exact ⟨routes.trans ids, manifest, e, disclosed, history, scope, measured⟩
 
 private def RemoteService.withPolling (service : RemoteService) (use : IO α) : IO α :=
   let scopes := service.targets.map fun jobset => (jobset.project, jobset.name)

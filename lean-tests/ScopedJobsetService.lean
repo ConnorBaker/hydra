@@ -28,6 +28,7 @@ private def service (effects : IO.Ref (Array (String × String))) (project : Str
     operations := pure {
       mode := .scheduled, machines := #[{ role := .evaluation, name := "Evaluator 1" }], jobsets := #[row]
       realizationSlots := some 2, realizationRoutes := some #[7], resources := some #[⟨"cpu", 2, 0, by decide⟩]
+      realizationLoads := some #[⟨7, project, .resourceGroup, none, .unavailable⟩]
       realizationChecks := some #[⟨7, .skipped⟩], realizationHolds := some #[⟨7, held⟩] } }
 
 private def independentOpens (a b : Lane) : IO Unit := do
@@ -135,7 +136,7 @@ def main (args : List String) : IO Unit := do
   let ops ← composed.operations
   check (ops.machines.map (·.name) == #["a/release · Evaluator 1", "b/release · Evaluator 1"] &&
     ops.realizationSlots.isNone && ops.realizationRoutes.isNone && ops.realizationChecks.isNone &&
-    ops.realizationHolds.isNone && ops.resources.isNone && ops.topology.isNone)
+    ops.realizationLoads.isNone && ops.realizationHolds.isNone && ops.resources.isNone && ops.topology.isNone)
     "invented a shared authority observation"
   check ((← opened.get) == #["a", "a", "a", "a", "b", "a"]) "acquisition crossed scopes or reopened a service"
   let wrong := service effects "b" 1
@@ -153,8 +154,11 @@ def main (args : List String) : IO Unit := do
     unavailable bad.service.operations
   let mismatch := {original with operations := pure {status with realizationHolds := some #[⟨8, 1⟩]}}
   unavailable (← compose #[{a with acquire := pure mismatch}]).service.operations
+  let crossedLoad := {original with operations := pure {status with
+    realizationLoads := some #[⟨8, "other", .resourceGroup, none, .unavailable⟩]}}
+  unavailable (← compose #[{a with acquire := pure crossedLoad}]).service.operations
   let repeated := {status with
-    realizationRoutes := some #[7, 7], realizationChecks := none
+    realizationRoutes := some #[7, 7], realizationChecks := none, realizationLoads := none
     realizationHolds := some #[⟨7, 1⟩, ⟨7, 1⟩]}
   let duplicate := {original with operations := pure repeated}
   unavailable (← compose #[{a with acquire := pure duplicate}]).service.operations

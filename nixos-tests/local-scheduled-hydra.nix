@@ -3,6 +3,7 @@
   system,
   nixpkgs,
   localHydra,
+  collector,
   iets,
 }:
 
@@ -31,6 +32,9 @@ let
     scheduled = "${../examples/local-scheduled}";
     iets = getExe iets;
     sqlite = "${pkgs.sqlite.bin}/bin/sqlite3";
+    collector = getExe collector;
+    stat = "${pkgs.coreutils}/bin/stat";
+    systemctl = "${pkgs.systemd}/bin/systemctl";
     systemdRun = "${pkgs.systemd}/bin/systemd-run";
     curl = getExe pkgs.curl;
     jq = getExe pkgs.jq;

@@ -47,6 +47,7 @@ def main (args : List String) : IO Unit := do
     | throw (IO.userError "result readers authorized holds without a roster")
   let inspect := fun json => service (readers.setObjVal! "schedulerRoster" json)
   let status ← (← inspect roster).operations
+  check status.realizationLoads.isNone "load readings enabled by default"
   check status.realizationHolds.isNone "hold counts enabled by default"
   check ((NamedQueue.checkedHolds #[] #[]).isSome &&
     (NamedQueue.checkedHolds #[7] #[]).isNone &&
@@ -119,12 +120,76 @@ def main (args : List String) : IO Unit := do
   expectHolds 1 1
   check (← store.authority.release first original) "could not release superseded grant"
   expectHolds 0 1
+  -- A real file delivery, a throwing reader on the other route, and a
+  -- deterministic clock for the two inclusive freshness boundaries.
+  let path := ledger.addExtension "sample"
+  let meter : Hydra.Scheduler.HeldLoad.Meter :=
+    ⟨"native", ⟨"fixture", "daemon", .resourceGroup, some .charged⟩, "invocation", "boot"⟩
+  let some now ← RouteLoad.utcMs | throw (IO.userError "missing UTC")
+  let pair : Hydra.Controller.Planning.Baseline.Pair :=
+    ⟨meter, ⟨"invocation", 10, some 71, none, none⟩, ⟨"invocation", 13, some 75, none, some 0⟩, now⟩
+  let classify := fun p => RouteLoad.classify (now + 1) ⟨meter, 1003, 1000⟩ p
+  let recent := Hydra.Jobset.LoadSample.recent now 3 4 1334 (some (.charged 0))
+  check (classify pair == recent) "rejected inclusive endpoint or lost CPU rounding"
+  check (classify {pair with last := {pair.last with cpuUsec := some 71, memoryBytes := none}} ==
+    .recent now 3 0 0 none) "lost measured zero or invented memory"
+  for invalid in [{pair with meter := {meter with clockId := "other"}},
+      {pair with meter := {meter with scope := {meter.scope with identity := "other"}}},
+      {pair with first := {pair.first with incarnation := "other"}},
+      {pair with last := {pair.last with incarnation := "other"}},
+      {pair with first := {pair.first with clockUsec := 13}},
+      {pair with last := {pair.last with cpuUsec := none}},
+      {pair with first := {pair.first with cpuUsec := some 76}},
+      {pair with lastAtMs := now + 2}] do
+    check (classify invalid == .rejected) "invalid sample became stale or recent"
+  check (RouteLoad.classify (now + 1) ⟨meter, 1002, 1000⟩ pair == .stale now &&
+    RouteLoad.classify (now + 1) ⟨meter, 1003, 999⟩ pair == .stale now) "lost an age budget"
+  let pin := fun table => SQLiteHistory.query sqlite ledger s!"SELECT lower(hex(identity)) FROM {table};"
+  let history ← pin "hydra_resource_reserved_lineage"
+  let scope ← pin "hydra_resource_worker_scope"
+  let source := fun id file => Json.mkObj [("route", route id), ("population", toJson "daemon"),
+    ("meter", Json.mkObj [("expected", toJson meter), ("sample", toJson (file : System.FilePath)),
+      ("maxAgeUsec", toJson 120000000), ("persistUsec", toJson 60000000)])]
+  let sources := #[source "19" path, source "7" (path.addExtension "missing")]
+  let manifest := Json.mkObj [("history", toJson history), ("scope", toJson scope), ("sources", .arr sources)]
+  let observe := fun spec => service (((withHolds.setObjVal! "schedulerRoster" roster).setObjVal!
+    "routeLoads" spec).setObjVal! "readRouteChecks" (toJson true))
+  for bad in [manifest.setObjVal! "history" (toJson scope), manifest.setObjVal! "scope" (toJson history),
+      manifest.setObjVal! "sources" (.arr sources.reverse), manifest.setObjVal! "sources" (.arr (sources.take 1)),
+      manifest.setObjVal! "sources" (.arr (sources.set! 0 (sources[0]!.setObjVal! "route"
+        ((route "19").setObjVal! "host" (toJson "elsewhere")))))] do
+    let .error _ ← (observe bad).toBaseIO | throw (IO.userError "accepted crossed meter policy")
+  let absent := ledger.addExtension "unprovisioned"
+  let fresh := ((readers.setObjVal! "ledger" (toJson absent)).setObjVal! "schedulerRoster"
+    (roster.setObjVal! "ledger" (toJson absent))).setObjVal! "routeLoads" manifest
+  let .error _ ← (service fresh).toBaseIO | throw (IO.userError "opened an unprovisioned load ledger")
+  check (!(← absent.pathExists)) "a failed load preflight provisioned the missing ledger"
+  let measured ← observe manifest
+  let loads := do
+    let ops ← measured.operations
+    let some rows := ops.realizationLoads | throw (IO.userError "lost enabled readings")
+    check (rows.map (·.claimant) == #[19, 7] && rows[1]?.map (·.sample) == some .unavailable)
+      "missing file lost another route"
+    let some row := rows[0]? | throw (IO.userError "lost first route")
+    return row.sample
+  IO.FS.writeFile path pair.encode.compress
+  check ((← loads) == recent) "gateway did not read the actual configured file"
+  let observations ← measured.operations
+  check (observations.realizationChecks == some #[⟨19, .unconfirmed⟩, ⟨7, .unconfirmed⟩] &&
+    observations.realizationHolds == some #[⟨19, 0⟩, ⟨7, 1⟩]) "sample changed checks or holds"
+  IO.FS.writeFile path "{"
+  check ((← loads) == .unavailable) "malformed data became measured zero"
+  IO.FS.writeFile path {pair with meter := {meter with clockId := "other"}}.encode.compress
+  check ((← loads) == .rejected) "swapped boot identity"
+  IO.FS.writeFile path pair.encode.compress
   for (table, column) in [("hydra_resource_reserved_scope", "name"),
       ("hydra_resource_reserved_lineage", "identity"), ("hydra_resource_worker_scope", "identity")] do
     let saved ← SQLiteHistory.query sqlite ledger s!"SELECT hex({column}) FROM {table};"
     discard <| SQLiteHistory.query sqlite ledger s!"UPDATE {table} SET {column}=randomblob(32);"
     check ((← read) == .null && (← holds) == .null) s!"accepted changed {table}"
+    check ((← loads) == .unavailable) s!"meter survived changed {table}"
     discard <| SQLiteHistory.query sqlite ledger s!"UPDATE {table} SET {column}=X'{saved}';"
     expectHolds 0 1
+  IO.FS.removeFile path
   IO.FS.removeFile ledger
   check ((← read) == .null && (← holds) == .null && !(← ledger.pathExists)) "missing ledger recreated"

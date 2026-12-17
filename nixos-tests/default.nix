@@ -425,6 +425,7 @@ in
 
   local-scheduled-hydra.x86_64-linux = import ./local-scheduled-hydra.nix {
     inherit nixpkgs;
+    collector = (leanProgramsFor "x86_64-linux").hydra-phase-collect;
     system = "x86_64-linux";
     localHydra = localHydraFor "x86_64-linux";
     iets = ietsFor "x86_64-linux";

@@ -788,6 +788,52 @@ public structure RouteHold where
   held : Nat
   deriving BEq, Repr
 
+/-- The measured population can include work unrelated to the route. -/
+public inductive LoadDomain where
+  /-- One process. -/
+  | process
+  /-- Processes attributed to a shared owner. -/
+  | ownedProcesses
+  /-- Aggregate accounting for a resource group. -/
+  | resourceGroup
+  deriving BEq, Repr
+
+/-- Final gauge with the provider's meaning of bytes. -/
+public inductive LoadMemory where
+  /-- Memory charged to the population. -/
+  | charged (bytes : Nat)
+  /-- Physical footprint reported by the provider. -/
+  | physicalFootprint (bytes : Nat)
+  deriving BEq, Repr
+
+/-- A stale endpoint gives timing evidence alone. Unavailable covers
+transport, decoding or clock loss. Only accepted intervals supply quantities. -/
+public inductive LoadSample where
+  /-- No pair could be read or the guard or time source failed. -/
+  | unavailable
+  /-- Decoded data failed identity, time or counter checks. -/
+  | rejected
+  /-- Only the final UTC timestamp survives expiry. -/
+  | stale (lastAtMs : Nat)
+  /-- UTC endpoint, elapsed and charged CPU microseconds, rounded-up milli-threads and final gauge. -/
+  | recent (lastAtMs elapsedUsec cpuUsec cpuMilli : Nat) (memory : Option LoadMemory)
+  deriving BEq, Repr
+
+/-- Independently measured population at a UTC cut. The operator supplies
+a public label separate from private meter coordinates. -/
+public structure RouteLoad where
+  /-- Scheduler route in the disclosed roster. -/
+  claimant : UInt64
+  /-- Public label for the measured population. -/
+  population : String
+  /-- Kind of population identified by the expected meter. -/
+  domain : LoadDomain
+  /-- UTC cut after sampling and rechecking activation, when available. -/
+  cutMs : Option Nat
+  /-- Independent result for this route at the indicated cut. -/
+  sample : LoadSample
+  deriving BEq, Repr
+
 /-- Configured roles, shared limits and one jobset listing. Pool usage and
 the listing are separate observations. No cross-provider snapshot is assumed. -/
 public structure Operations where
@@ -814,6 +860,8 @@ public structure Operations where
   /-- One count per disclosed realization route in order. Missing means no
   reading. A successful reading includes routes with zero holds. -/
   realizationHolds : Option (Array RouteHold) := none
+  /-- When enabled, one independent observation per route in order. -/
+  realizationLoads : Option (Array RouteLoad) := none
 
 /-- The evidence consulted for a cross-jobset observation. -/
 public inductive CatalogSource where

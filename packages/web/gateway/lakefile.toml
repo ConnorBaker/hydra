@@ -45,6 +45,14 @@ name = "hydra-lib-delivery-sqlite"
 path = "../../store/implementations/delivery-sqlite"
 
 [[require]]
+name = "hydra-lib-elasticity"
+path = "../../elasticity/core"
+
+[[require]]
+name = "hydra-lib-elasticity-files"
+path = "../../elasticity/implementations/files"
+
+[[require]]
 name = "hydra-lib-evaluation"
 path = "../../evaluation/runtime"
 
@@ -103,6 +111,10 @@ path = "../../notifications/implementations/postgres"
 [[require]]
 name = "hydra-lib-notifications-sqlite"
 path = "../../notifications/implementations/sqlite"
+
+[[require]]
+name = "hydra-lib-planning"
+path = "../../planning/measurement"
 
 [[require]]
 name = "hydra-lib-queue"
