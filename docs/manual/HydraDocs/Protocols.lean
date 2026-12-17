@@ -9,6 +9,7 @@ import HydraWorkerLaws.ExecutionAuthority.Report
 import HydraWorkerRpcLaws.Grpc.RouteCheck
 import HydraWorkerRpcLaws.WorkerDispatch.Grpc.Completion
 import HydraWorkerRpcLaws.WorkerDispatch.Grpc.CompletionRecovery
+import HydraWorkerRpcLaws.WorkerDispatch.Grpc.Unavailable
 import HydraQueueLaws.NamedEvaluationMaterialization.Visit
 import HydraNotifications.Notifications.Subscribers.Recovery
 import HydraRegistryLaws.ReconciliationTrace
@@ -1414,7 +1415,19 @@ Follow the classifier’s final state into the installed guard. A permission rea
 The `managed-interrupted` case of `WarmLedgerPostgres.lean` raises the same error before submitting the resolution and after PostgreSQL returns `committed`. Independent readers recover the grant at both points, reject a changed descriptor and observe pending then terminal. Only the first dispatch is still runnable. The charge and original instance persist. Appending one byte to the success reference conflicts and exact retry confirms. A replacement actor reads the original bytes and settles the joined occurrence. This fixture supplies the action and drops a transaction result inside the adapter. Wire pairing, process loss and writer promotion remain separate obligations.
 :::
 
-:::theorem "completion-session-refinement" (parent := "protocols") (uses := "postgres-unanswered-completion, worker-recovered-commit-retry, failed-worker-proposal, named-worker-completion-exchange, completion-read-trace, worker-completion-paths, worker-report-replay, evidenced-worker-session, recovered-evidenced-session, guarded-outcome-refinement, assignment-grant-recovery, worker-report-authority-cut, recover-committed-completion, reconciliation-winner") (tags := "open-obligation")
+:::theorem "worker-unavailable-completion" (parent := "protocols") (uses := "worker-completion-dispatch, worker-recovered-commit-retry") (lean := "Hydra.Controller.WorkerDispatch.Client.Completion.Unavailable.peer, Hydra.Controller.WorkerDispatch.Client.Completion.Unavailable.before, Hydra.Controller.WorkerDispatch.Client.Completion.Unavailable.after, Hydra.Controller.WorkerDispatch.Client.Completion.Unavailable.unobserved, Hydra.Controller.WorkerDispatch.Client.Completion.Unavailable.recovered")
+An HTTP/2 peer can return the same gRPC `UNAVAILABLE` status before dispatch and after recording a successful Control callback. For the later case, identify the mounted handler and final path. Require OK trailers on the original response and match the decoded request and encoded commit at that callback. The worker’s emission then survives as evidence even though the peer returns only the failure.
+
+For a Complete request that round trips, the actual returned unavailable status gives the client an unobserved outcome. It cannot be paired with that successful worker invocation. Under the {bpref "worker-recovered-commit-retry"}[protected lookup, guard and read order], a replacement reading the same grant receipt recovers the same grant. A separately paired and delivered retry of the same handle and evidence supplies the caller trace’s only answer.
+:::
+
+:::proof "worker-unavailable-completion"
+Invert the peer and the installed half-close dispatcher. Pairing the returned failure with the intercepted callback would equate two different status codes. Apply recovery to the worker’s emission independently of the outer response and project the retry after the caller’s interruption.
+
+The `NamedNativeResult.lean` loopback fixture uses a fresh connection for each interruption. Both calls return the same unavailable status and diagnostic with no payload. An independent SQLite reader sees a pending runnable grant before forwarding. After forwarding, a separate monitor checks the retained commit, and reopening the ledger recovers the grant and the exact Nix artifact without a runnable dispatch. A cold worker confirms the original evidence and conflicts on changed evidence.
+:::
+
+:::theorem "completion-session-refinement" (parent := "protocols") (uses := "postgres-unanswered-completion, worker-unavailable-completion, worker-recovered-commit-retry, failed-worker-proposal, named-worker-completion-exchange, completion-read-trace, worker-completion-paths, worker-report-replay, evidenced-worker-session, recovered-evidenced-session, guarded-outcome-refinement, assignment-grant-recovery, worker-report-authority-cut, recover-committed-completion, reconciliation-winner") (tags := "open-obligation")
 *Open obligation.* Establish authenticated pairing and one protected grant and result history for the deployed completion routes. Show that each replacement preserves the grant lookup, installed guard and read order, including unanswered effects and competing proposals. Establish dispatch readiness and response progress under the actual retry and service guarantees.
 :::
 

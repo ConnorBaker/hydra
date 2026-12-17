@@ -8,6 +8,7 @@ import HydraWorker.WorkerDispatch.Grant
 import HydraWorkerRpc.Grpc.RouteCheck
 import HydraWorkerRpc.NamedAuthority.ManagedAdmission
 import HydraWorkerRpc.WorkerDispatch.Grpc
+import HydraWorkerRpcLaws.WorkerDispatch.Grpc.Unavailable
 import HydraWorkerServer.Grpc
 
 /-! A named reservation preserves its full demand descriptor when the native
@@ -96,6 +97,37 @@ private def loseCommit (scope : String) (server : _root_.Grpc.Server) (handle : 
       | throw (IO.userError "masked response was not a checked commit")
     require (why.toString == lostReply.toString) "unexpected post-response failure"
 
+-- A fresh peer ends this stream with UNAVAILABLE. The original response,
+-- when present, is inspected locally and never written to the caller.
+private def unavailable (scope : String) (server : _root_.Grpc.Server) (handle : DispatchHandle)
+    (echo : Evidence) (forward : Bool) : IO Unit := do
+  let retained ← IO.mkRef (#[] : Array H2.StreamResponse)
+  let peer := Hydra.Controller.WorkerDispatch.Client.Completion.Unavailable.peer server forward
+    fun response => retained.modify (·.push response)
+  withChannel peer fun client => do
+    let returned ← IO.mkRef (#[] : Array _root_.Grpc.CallResult)
+    let typed := Hydra.Controller.WorkerDispatch.Client.viaGrpc (fun service method bytes => do
+      let result ← client.call service method bytes
+      returned.modify (·.push result)
+      return result) scope
+    let .error (.unobserved why) ← typed.send handle (.complete echo)
+      | throw (IO.userError "unavailability mistaken for a worker refusal or answer")
+    let #[result] ← returned.get | throw (IO.userError "missing unique client status")
+    require (result.status.code == .unavailable && result.message.isEmpty &&
+      result.status.message == "completion interrupted" &&
+      why.toString == "gRPC worker call failed: completion interrupted")
+      s!"unexpected unavailable response: {why}"
+  unless forward do
+    require (← retained.get).isEmpty "early interruption recorded a callback"
+    return
+  let #[original] ← retained.get | throw (IO.userError "missing unique intercepted response")
+  require original.finished "callback did not finish"
+  let checked ← Hydra.Transport.Grpc.unaryResult _root_.Grpc.Message.defaultMaxMsgSize
+    ⟨original.headers, original.trailers, original.body, none⟩
+  let monitor := Hydra.Controller.WorkerDispatch.Client.viaGrpc (fun _ _ _ => pure checked) scope
+  let .ok (.completion (.decided .committed)) ← monitor.send handle (.complete echo)
+    | throw (IO.userError "intercepted callback did not commit this evidence")
+
 private def awaitEvidence (call : Command → IO Reply) : IO Evidence := do
   for _ in [:300] do
     match ← call .observe with
@@ -136,7 +168,7 @@ private def checkReadOrigin (sqlite database nix : System.FilePath) (scope ident
   let .pending ← other.read handle.key | throw (IO.userError "independent decision changed")
   require ((← other.dispatch handle.key) == some dispatch) "independent grant disappeared"
 
-private def exercise (sqlite nix nixStore directory : System.FilePath) : IO Unit := do
+private def exercise (sqlite nix nixStore directory : System.FilePath) (intercept : Bool) : IO Unit := do
   IO.FS.createDirAll directory
   let source := s!"local?root={directory / "store"}"
   let expression := r#"let job = derivation {
@@ -215,7 +247,17 @@ private def exercise (sqlite nix nixStore directory : System.FilePath) : IO Unit
   require ((← reads.get) == 0) "duplicate Complete entered the route guard"
   let .pending ← store.read key | throw (IO.userError "duplicate Complete changed the decision")
   require ((← store.dispatch key) == some original.handle.dispatch) "lost dispatch after duplicate"
-  loseCommit scope (warm store worker) original.handle echo
+  if intercept then
+    unavailable scope (warm store worker) original.handle echo false
+    require ((← reads.get) == 0) "unavailable peer entered the guard before forwarding"
+    let fresh ← ReservedSQLite.openEvidenceStore sqlite database "named-mode" 1
+    let .pending ← fresh.read key | throw (IO.userError "early unavailability changed the decision")
+    let .granted same ← recover fresh proposal | throw (IO.userError "lost original grant")
+    require (same.handle == original.handle && (← fresh.dispatch key) == some original.handle.dispatch)
+      "early unavailability lost the dispatch"
+    unavailable scope (warm store worker) original.handle echo true
+  else
+    loseCommit scope (warm store worker) original.handle echo
   require ((← reads.get) == 1) "single Complete did not enter the expected guard once"
   let store ← ReservedSQLite.openEvidenceStore sqlite database "named-mode" 1
   require (store.lineage.map (·.identity) == some pin.identity && (← store.dispatch key).isNone)
@@ -264,5 +306,7 @@ private def exercise (sqlite nix nixStore directory : System.FilePath) : IO Unit
   IO.println "Named completion retained the exact demand and replayed the checked Nix artifact"
 
 def main : List String → IO Unit
-  | [sqlite, nix, nixStore, directory] => exercise sqlite nix nixStore directory
+  | [sqlite, nix, nixStore, directory] => do
+    exercise sqlite nix nixStore directory false
+    exercise sqlite nix nixStore (System.FilePath.mk directory / "peer") true
   | _ => throw (IO.userError "expected SQLite, Nix, nix-store and a fresh fixture directory")
