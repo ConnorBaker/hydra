@@ -1950,7 +1950,7 @@ Wait for RouteCheck before registration or opening the gate. Before serving, the
 
 *Recovery.* Preserve the original boundary for reconciliation. Losing the manager or executor after admission can leave capacity charged indefinitely. Process exit, Pod deletion and an idle replacement cannot retire unjoined work. Only checked terminal records support replay. There is no durable reattachment, freezer, cgroup telemetry or guarantee that work survives supervisor replacement.
 
-The native test covers a detached grandchild that closes both pipes, helper failure and manager loss. The PostgreSQL fixture simulates store commands. The systemd entry theorem does not establish scoped containment. The `managed-warm-worker-local-stock` guest run and a stock Nix build in a container remain pending.
+The native test covers a detached grandchild that closes both pipes, helper failure and manager loss. The PostgreSQL fixture simulates store commands. The systemd entry theorem does not establish scoped containment. The {ref "check-scoped-warm-executor"}[scoped worker guest] passed. A stock Nix build in a container remains pending.
 :::
 
 :::definition "managed-warm-held-visitor" (parent := "warm-pool-implementation") (uses := "managed-warm-worker-service, postgres-held-page") (lean := "Hydra.Controller.WarmPool.Postgres.Managed.admitted, Hydra.Controller.NamedRealizationConsumer.Postgres.ManagedWarm.validateInventoryBatch, Hydra.Controller.NamedRealizationConsumer.Postgres.ManagedWarm.runOnce")

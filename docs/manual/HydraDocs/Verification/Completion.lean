@@ -319,6 +319,21 @@ The script took 15.76 seconds. Cleanup finished at 15.95 seconds. The result was
 
 At `b73d6386`, the {bpref "managed-warm-writer-handoff-check"}[managed warm handoff] passed on three x86-64 NixOS guests with PostgreSQL 17.12 and stock Nix. The client decoded and discarded the first successful Start reply. The driver crashed the writer after the paused standby received the claim’s WAL. The fixture’s guard refused promotion until replay applied the exact consumption for the held grant. The original supervisor, executor and build stayed live. The promoted writer returned `alreadyClaimed` and refused premature admission of another actor. Retrying Start returned `existing`. The driver matched the original local join to the retained quiescence evidence, verified the output bytes and the receipt’s NAR metadata, and observed release of the hold. A cold supervisor on the same host got `unavailable` on Start and replayed the exact completion receipt. Both managed units’ journal cursors stayed unchanged on that visit. The script took 34.51 seconds and cleanup finished at 34.82 seconds. The result was `/nix/store/a66wyg8zqa59xbsaid0050qzb027cc42-vm-test-run-hydra-managed-warm-worker-promotion`.
 
+## Build and replay with the scoped local executor
+%%%
+tag := "check-scoped-warm-executor"
+%%%
+
+```
+nix build -L --no-link .#checks.x86_64-linux.managed-warm-worker-local-stock
+```
+
+At `7b3ae237f`, one x86-64 NixOS guest used PostgreSQL 17.12 and Nix 2.35.6 with the Nix daemon stopped. The driver observed the scoped executor, its subreaper, the packaged build helper and the local Nix process. The sandboxed builder ran under an unprivileged `nixbld` user in a separate mount namespace.
+
+A closed gate refused Start. After opening it, repeated Start returned the existing occurrence while the original charge remained held. The manager joined the build. The driver verified the output bytes and NAR metadata and checked the committed receipt. A new supervisor replayed it without binding or launching again. Changed evidence conflicted.
+
+The script took 31.58 seconds and cleanup finished at 31.77 seconds. The result was `/nix/store/fyiz4ys24x0ali7ji52353a04rzqxlhw-vm-test-run-hydra-managed-warm-worker-local-stock`. Manager interruption, container execution and host loss require separate runs.
+
 ## Route a managed host worker through a Helm Service
 %%%
 tag := "check-helm-managed-host"
