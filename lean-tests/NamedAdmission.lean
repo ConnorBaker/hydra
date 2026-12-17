@@ -1526,6 +1526,7 @@ structure ManagedTools where
   sender : System.FilePath
   publisher : System.FilePath
   archive : System.FilePath
+  garage : System.FilePath
 
 private def freePort : IO UInt16 := do
   let socket ← TCP.Socket.Server.mk
@@ -1756,14 +1757,14 @@ private def transfer (tools : ManagedTools) (directory : System.FilePath) (port 
   return (toJson (Action.observe reference)).compress ++ "\n"
 
 open Hydra.Store NamedDelivery in
--- Create a second protected destination while the assigned worker is live.
+-- Create another protected destination while the assigned worker is live.
 -- Only the checked PostgreSQL histories and signed cache survive the handoff.
 private def cacheRecovery (tools : ManagedTools) (directory : System.FilePath)
-    (policy : Json) : IO (IO Unit) := do
-  let host := directory / "cold"
+    (policy : Json) (garage : Bool) : IO (IO Unit) := do
+  let host := directory / (if garage then "garage" else "cold")
   IO.FS.createDir host
   let pins := host / "pins"
-  let receiver := "cache-receiver"
+  let receiver := if garage then "garage-receiver" else "cache-receiver"
   let localPolicy := host / "policy"
   let file := host / "export"
   let original ← IO.ofExcept (Json.parse (← IO.FS.readFile (directory / "issuer.json")))
@@ -1778,15 +1779,23 @@ private def cacheRecovery (tools : ManagedTools) (directory : System.FilePath)
   discard <| IO.Process.run {cmd := tools.issuer.toString, args := #["--reserve-publication",
     localPolicy.toString, "managed-web", file.toString]}
   let cache := host / "cache"
-  let selector := "file://" ++ cache.toString
+  let selector := if garage then "http://localhost:3903" else "file://" ++ cache.toString
   let secret := host / "secret"
   let key := host / "public"
   let source := s!"local?root={directory}/source-store"
   discard <| IO.Process.run {cmd := tools.nixStore.toString, args := #["--store", source,
     "--generate-binary-cache-key", "fixture", secret.toString, key.toString]}
-  discard <| IO.Process.run {cmd := tools.nix.toString, args := #["copy", "--from", source,
-    "--to", selector ++ "?secret-key=" ++ secret.toString, claim.root.path]}
+  if garage then
+    let lost ← IO.Process.output {cmd := tools.garage.toString, args := #["upload", host.toString,
+      source, claim.root.path]}
+    check (lost.exitCode == 42 && !(← pins.pathExists))
+      s!"expected lost S3 upload acknowledgement: {lost.stderr}"
+    IO.println "Verified the signed root through S3 and revoked the uploader before installation"
+  else
+    discard <| IO.Process.run {cmd := tools.nix.toString, args := #["copy", "--from", source,
+      "--to", selector ++ "?secret-key=" ++ secret.toString, claim.root.path]}
   IO.FS.removeFile secret
+  IO.FS.removeFile localPolicy
   IO.FS.removeFile file
   IO.FS.removeFile (file.toString ++ ".issuance")
   let some winner := event.winner? | throw (IO.userError "missing cached winner")
@@ -1806,7 +1815,12 @@ private def cacheRecovery (tools : ManagedTools) (directory : System.FilePath)
     IO.Process.output {cmd := tools.issuer.toString, args := #["--recover-publication-from-cache",
       localPolicy.toString, "managed-web"], env := #[("NIX_CONFIG", some env)]}
   return do
-    IO.FS.rename (directory / "source-store") (directory / "source-offline")
+    -- Unmount the preceding fixture store before addressing a different receiver.
+    IO.FS.rename (directory / "source-store")
+      (directory / (if garage then "file-receiver-offline" else "source-offline"))
+    for path in [secret, file, localPolicy, directory / "worker.json", directory / "issuer.json",
+        directory / "sender", directory / "order", directory / "ack"] do
+      check (!(← path.pathExists)) "sender state survived the cache handoff"
     -- The fixture remaps the receiver's literal "local" selector here.
     -- Use that same selector and remapping for both receipt observations.
     let cold := directory / "source-store"
@@ -1818,25 +1832,29 @@ private def cacheRecovery (tools : ManagedTools) (directory : System.FilePath)
     let changed ← recover (cfg.setObjVal! "directory" (toJson host))
     check (changed.exitCode != 0 && changed.stderr.contains "wrong named publication issue" &&
       (← lookup).isNone && !(← cold.pathExists)) "accepted another receiver"
-    let info ← IO.FS.readFile (cache / (((claim.root.path.drop 11).take 32).toString ++ ".narinfo"))
-    let some url := (info.splitOn "\n").find? (·.startsWith "URL: nar/")
-      | throw (IO.userError "missing archive URL")
-    check (info.contains "Sig: fixture:") "unsigned cached root"
-    let nar := cache / (url.drop 5).toString
-    let held := host / "held"
-    IO.FS.rename nar held
-    try
-      let missing ← recover cfg
-      check (missing.exitCode != 0 && (← lookup).isNone &&
-        !(← (cold / (claim.root.path.drop 1).toString).pathExists)) "missing archive confirmed"
-    finally IO.FS.rename held nar
+    unless garage do
+      let info ← IO.FS.readFile (cache / (((claim.root.path.drop 11).take 32).toString ++ ".narinfo"))
+      let some url := (info.splitOn "\n").find? (·.startsWith "URL: nar/")
+        | throw (IO.userError "missing archive URL")
+      check (info.contains "Sig: fixture:") "unsigned cached root"
+      let nar := cache / (url.drop 5).toString
+      let held := host / "held"
+      IO.FS.rename nar held
+      try
+        let missing ← recover cfg
+        check (missing.exitCode != 0 && (← lookup).isNone &&
+          !(← (cold / (claim.root.path.drop 1).toString).pathExists)) "missing archive confirmed"
+      finally IO.FS.rename held nar
     let done ← recover cfg
     check (done.exitCode == 0 && done.stdout == "confirmed\n") s!"cache recovery failed: {done.stderr}"
     let some entry ← lookup | throw (IO.userError "missing cache confirmation")
     let some (accepted, reference) := Publication.bindEntry q entry
       | throw (IO.userError "cache confirmation changed attribution")
     check (accepted == event.order) "cache recovery changed order"
-    IO.FS.rename cache (host / "offline")
+    if garage then
+      let read ← IO.Process.run {cmd := tools.garage.toString, args := #["offline", host.toString]}
+      IO.println s!"Receiver read the signed closure over HTTP: {read.trimAscii}"
+    else IO.FS.rename cache (host / "offline")
     let client : Nix.Client := ⟨tools.nixStore, s!"local?root={cold}"⟩
     discard <| IO.Process.run {cmd := tools.nixStore.toString, args := #["--store", client.store, "--gc"]}
     let bin := directory / "source-tools" / "bin"
@@ -2203,11 +2221,13 @@ private def managedHttp (tools : ManagedTools) (directory : System.FilePath)
             "a cold reader cached publication after archive loss"
       -- Keep the receiver running while both sender paths and the worker
       -- configuration disappear. Each journal call is a separate process.
-      let coldRecovery ← cacheRecovery tools directory policy
+      let coldRecovery ← cacheRecovery tools directory policy false
+      let garageRecovery ← cacheRecovery tools directory policy true
       let legacyAck ← IO.FS.readBinFile ack
       for name in ["order", "order.issuance", "sender", "ack", "ack.publication", "worker.json", "issuer.json"] do
         IO.FS.removeFile (directory / name)
       coldRecovery
+      garageRecovery
       let prior ← calls
       check ((← sharedRead false) && (← calls) == prior)
         "pending journal entry reached the receiver"
@@ -3400,10 +3420,10 @@ def main (args : List String) : IO Unit := do
     let some n := port.toNat? | throw (IO.userError "expected receiver port")
     return ← Delivery.serveReceipt directory nix store n.toUInt16
   if let ["managed-http", psql, services, sqlite, directory, evaluator, exe, gateway, curl, scheduler, worker,
-      reconciler, nix, store, lean, fixture, issuer, sender, publisher, archive] := args then
+      reconciler, nix, store, lean, fixture, issuer, sender, publisher, archive, garage] := args then
     let client := fun name => (Hydra.Sql.Postgres.Service.mk psql services name).transaction
     return ← Delivery.managed (client "managed") (client "source") (client "ledger") true
-      sqlite directory evaluator exe (some ⟨psql, services, gateway, curl, scheduler, worker, reconciler, nix, store, lean, fixture, issuer, sender, publisher, archive⟩)
+      sqlite directory evaluator exe (some ⟨psql, services, gateway, curl, scheduler, worker, reconciler, nix, store, lean, fixture, issuer, sender, publisher, archive, garage⟩)
   if let [phase, branch, psql, registry, ledger, sqlite, directory, evaluator, exe] := args then
     check (branch == "managed" || branch == "managed-prefix") "expected managed delivery mode"
     check (phase == "seed" || phase == "recover") "expected seed or recover"

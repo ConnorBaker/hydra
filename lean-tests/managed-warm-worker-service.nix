@@ -6,6 +6,7 @@
 
 let
   postgres = pkgs.postgresql_17;
+  withGarage = import ./managed-publication-cache.nix { inherit pkgs; };
   timeout = "${pkgs.coreutils}/bin/timeout";
   lean = pkgs.lib.getExe (
     leanRuntime.interpreterFor [
@@ -326,7 +327,7 @@ pkgs.runCommand "hydra-managed-warm-worker-service" { } ''
     --expr 'let dep = builtins.toFile "managed-input" "shared"; in builtins.toFile "managed-output" ("input " + dep)')
   printf '%s\n' "$selected" > "$TMPDIR/http/selected"
   "$nix" --store "$sourceStore" path-info --recursive --json --json-format 2 "$selected" > "$TMPDIR/http/info"
-  PATH=${pkgs.gzip}/bin ${timeout} --kill-after=5s 150s \
+  PATH=${pkgs.gzip}/bin ${withGarage} ${timeout} --kill-after=5s 150s \
     ${lean} -DwarningAsError=true --run ${./NamedAdmission.lean} managed-http \
       "$pg/psql" "$TMPDIR/web.conf" ${pkgs.sqlite.bin}/bin/sqlite3 "$TMPDIR/http" \
       ${pkgs.lib.getExe leanRuntime.programs.hydra-lean-evaluator} ${producer} \
