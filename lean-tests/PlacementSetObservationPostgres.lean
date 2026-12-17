@@ -1,3 +1,4 @@
+import HydraDeliveryPostgres.NamedDelivery.Managed.PlacementSet
 import HydraElasticityPostgres.Managed
 import HydraQueueNix.NamedPlacement.Offer
 import HydraQueue.NamedEvaluationMaterialization.Codec
@@ -38,6 +39,77 @@ private def decode (expected : Agent.Control.DispatchHandle) (payload : ByteArra
     if payload == bytes then some ⟨expected, exact⟩ else none
   else none
 
+-- This canonical version-one fixture describes a synthetic observation.
+-- No live store or artifact is required for the issuer's historical check.
+private def nativePayload (h : Agent.Control.DispatchHandle) : ByteArray :=
+  let d := h.dispatch
+  let result : Agent.NativeResult.Result :=
+    ⟨"/nix/store/early.drv", "out", "local", "/nix/store", "/nix/store/result", "fixture", 7⟩
+  let binding := Lean.Json.mkObj [("request", Lean.toJson h.key.request),
+    ("generation", Lean.toJson h.key.generation), ("claimant", Lean.toJson d.claimant),
+    ("operation", Lean.toJson d.operation), ("assignment", Lean.toJson d.assignment),
+    ("descriptor", Lean.toJson d.descriptor)]
+  (Lean.Json.mkObj [("binding", binding), ("version", Lean.toJson 1),
+    ("result", Lean.toJson result)]).compress.toUTF8
+
+private def claim (tx : Sql.Postgres.Transaction) (c : Identity.Config) (fleet : WarmPool.Postgres.Config)
+    (item : SelectedIntent) (h : Agent.Control.DispatchHandle) : IO (IO Unit) := do
+  let claimant := h.dispatch.claimant
+  let pool ← Managed.reopen tx fleet claimant
+  let some journal := pool.journal.managed | throw (IO.userError "missing launch journal")
+  let gate ← Managed.openLedger tx fleet
+  let original ← IO.ofExcept (Agent.WorkerInstance.parse "original")
+  let replacement ← IO.ofExcept (Agent.WorkerInstance.parse "replacement")
+  let occurrence : Agent.Recovery.ExecutionIdentity := ⟨"boundary", "original-claim"⟩
+  let quiet : Agent.Recovery.Quiescence := ⟨occurrence, "whole-action-joined"⟩
+  let recover := NamedDelivery.Postgres.Managed.readRetiredPlacement tx c fleet.wireHistory
+    fleet.scope rule item h.key
+  gate.reopen claimant original
+  let .acquired ← pool.claimAt (fleet.route claimant) original h.key h.dispatch occurrence
+    | throw (IO.userError "missing current actor claim")
+  let readOnly : Sql.Postgres.Transaction := fun sql ro => do
+    unless ro do throw (IO.userError "locked journal for an unfinished result")
+    tx ("SET LOCAL ROLE placement_observer; " ++ sql) true
+  check (← NamedDelivery.Postgres.Managed.readRetiredPlacement readOnly c fleet.wireHistory
+    fleet.scope rule item h.key).isNone "disclosed an unfinished result"
+  return do
+    let .error (.userError "managed launch has not retired") ← recover.toBaseIO
+      | throw (IO.userError "accepted unretired launch")
+    let .claimed ← pool.journal.retire h.key h.dispatch
+      | throw (IO.userError "missing claimed retirement")
+    let .error (.userError "missing original drain evidence") ← recover.toBaseIO
+      | throw (IO.userError "accepted undrained retirement")
+    check (!(← journal.recordQuiet h.key h.dispatch {quiet with identity.occurrence := "crossed"}))
+      "crossed occurrence supplied drain evidence"
+    check (← journal.recordQuiet h.key h.dispatch quiet) "missing drain evidence"
+    let historical := fun held => do
+      let some seen ← recover | throw (IO.userError "missing original occurrence")
+      check (seen.actor == original && seen.quiet == quiet && seen.result.index.val == 1 &&
+        seen.result.grant.held == held && seen.result.evidence.encode == nativePayload h)
+        "wrong original actor, occurrence or receipt"
+    historical true
+    check (← pool.store.release h.key 0) "missing original release"
+    gate.reopen claimant replacement
+    check ((← Managed.admitted tx fleet claimant) == some replacement) "replacement did not enter"
+    historical false
+    -- Damage protected state in the fixture only. The current gate must
+    -- never supply a fallback for an unreadable original instance.
+    let actorBytes := fun bytes => discard <| tx s!"UPDATE hydra_resource_reserved.launches
+      SET instance = decode('{Sql.encodeBlob bytes}', 'hex') WHERE request_id = {h.key.request}
+      AND generation = {h.key.generation} AND assignment = 0" false
+    actorBytes (ByteArray.mk #[255])
+    reject recover
+    actorBytes original.text.toUTF8
+    historical false
+    let change := fun handle => discard <| tx s!"UPDATE hydra_resource_reserved.recoverable_requests
+      SET success_reference = decode('{Sql.encodeBlob (nativePayload handle)}', 'hex')
+      WHERE request_id = {h.key.request} AND generation = {h.key.generation}" false
+    change {h with dispatch.operation := 81}
+    let .error (.userError "invalid managed terminal evidence") ← recover.toBaseIO
+      | throw (IO.userError "accepted receipt for the other operation")
+    change h
+    historical false
+
 def main (args : List String) : IO Unit := do
   let [psql] := args | throw (IO.userError "expected psql")
   let tx := Sql.Postgres.transactionOn {cmd := psql}
@@ -74,7 +146,7 @@ def main (args : List String) : IO Unit := do
   let result := fun expected bytes =>
     readPlacementResult (Evidence := fun h => { found // found = h })
       (decode expected bytes) read c fleet.wireHistory fleet.scope rule
-  let payload := "test".toUTF8
+  let payload := nativePayload (dispatch b 0)
   let recover := result (dispatch b 0) payload item key
   let withheld := fun state => do
     let ⟨o, none⟩ ← recover | throw (IO.userError "premature result")
@@ -103,6 +175,7 @@ def main (args : List String) : IO Unit := do
   check (i.val == 1 && g.held && g.row.call == b && decide (live.entry = .pending (some 0)))
     "wrong assigned alternative"
   withheld (.pending (some 0))
+  let settle ← claim tx c fleet item (dispatch b 0)
   let .committed ← pool.store.resolve key b.request.claimant 0 (.succeeded payload)
     | throw (IO.userError "missing terminal decision")
   let decided ← inspect
@@ -119,7 +192,7 @@ def main (args : List String) : IO Unit := do
       ⟨call.operation, call.request.claimant, 0, call.request.descriptor⟩
     check ((← pool.journal.retire call.key dispatch) == .unused && (← pool.store.release call.key 0))
       "missing unused settlement"
-  retire b
+  settle
   successful false
   let historical ← inspect
   let some (j, old) := historical.winner | throw (IO.userError "lost historical winner")

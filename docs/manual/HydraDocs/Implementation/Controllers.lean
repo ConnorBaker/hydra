@@ -39,6 +39,7 @@ import HydraRegistryRpcLaws.JobsetRunRegistry.Page
 import HydraDeliveryLaws.NamedDelivery.Publication.Managed
 import HydraDelivery.NativePublication
 import HydraDeliveryPostgres.NamedDelivery.Managed
+import HydraDeliveryPostgres.NamedDelivery.Managed.PlacementSet
 import HydraWorkerFilesystemLaws.NixExecutionBoundary.Positive
 import HydraDeliveryPostgres.NativePublication
 import HydraDeliverySQLite.NativePublication
@@ -548,6 +549,16 @@ Supply the independently authenticated intent and key, the original managed hist
 Follow the grouped read to the unique enrolled call. Without success the read ends there. Otherwise the same read-only port rechecks the winning decision, then reads the receipt and applies the dispatch decoder. A missing success or invalid receipt fails the read. These are separate observations. Historical attribution requires immutable terminal records on the protected history.
 
 In `PlacementSetObservationPostgres.lean` the second alternative succeeds. The reader returns its synthetic evidence before and after release. The fixture crosses the dispatch, assignment and expected bytes and changes a terminal decision between reads. This adapter does not authenticate a producer, identify a running process or change the gateway configuration.
+:::
+
+:::theorem "postgres-retired-placement" (parent := "jobset-web-implementation") (uses := "postgres-placement-result, managed-warm-assigned-issuer") (lean := "Hydra.Controller.NamedDelivery.Postgres.Managed.RetiredPlacement, Hydra.Controller.NamedDelivery.Postgres.Managed.originalFleet, Hydra.Controller.NamedDelivery.Postgres.Managed.readRetiredPlacement, Hydra.Controller.NamedDelivery.Postgres.Managed.retiredPlacement_read")
+The issuer can associate a {bpref "postgres-placement-result"}[successful placement] with its original worker instance. Supply the authenticated intent, key and managed history. The named receipt and retired launch use the same dispatch at assignment zero. The journal records quiescence for the execution occurrence used to recover the worker instance, even after the gate admits a replacement.
+:::
+
+:::proof "postgres-retired-placement"
+Decode the named receipt through the read-only result adapter. Reopen the complete enrolled fleet on the same writer for the winning claimant. This lookup takes locks. Follow the retired claim to its execution identity and require the worker instance recorded for that identity. The separate reads rely on immutable decisions and claims. The receipt alone identifies no execution occurrence.
+
+`PlacementSetObservationPostgres.lean` uses a synthetic native receipt. It rejects an unretired claim, missing quiescence, malformed actor bytes and a receipt for another operation. It reads the original instance before release and after replacement. This evidence grants no authority to retain or publish an artifact. The gateway and receiver journal remain unchanged.
 :::
 
 :::definition "managed-warm-scheduled-gateway" (parent := "jobset-web-implementation") (uses := "postgres-scheduled-history-observation, managed-warm-historical-observation") (lean := "Hydra.Web.Jobsets.openScheduledGateway, Hydra.Controller.NamedEvaluationMaterialization.Postgres.ScheduledObservation.Reader.verifyPolicy, Hydra.Controller.NamedEvaluationMaterialization.Postgres.ScheduledObservation.Reader.heldCounts")
