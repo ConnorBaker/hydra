@@ -54,7 +54,12 @@ let
   };
 in
 {
-  inherit tools state origin;
+  inherit
+    tools
+    state
+    origin
+    host
+    ;
   controller = {
     imports = [
       (host 2304)

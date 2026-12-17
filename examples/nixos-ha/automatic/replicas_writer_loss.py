@@ -62,7 +62,7 @@ def promote(prior, cut):
                                   timeout=timeout)
     assert evaluator.succeed(probe).strip() == "502"
     second.succeed("journalctl -u haproxy -o cat | grep -F 'status=502 method=GET path=/jobset/demo/original'")
-    for node in (second, worker):
+    for node in ([second, worker, evaluator] if managed_journal else [second, worker]):
         node.fail(f"PGSERVICEFILE={tools['services']} {tools['psql']} -XAtqw service=writer -c 'SELECT 1'")
     assert all(query(name, "SELECT pg_is_in_recovery()") == "t" for name in dbs)
     worker.wait_until_succeeds("test -f /run/session-rejected", timeout=timeout)
@@ -97,6 +97,8 @@ def promote(prior, cut):
 def recovered(before, prior):
     check_proxy(second, addresses["second"])
     check_proxy(worker, addresses["worker"])
+    if managed_journal:
+        check_proxy(evaluator, addresses["evaluator"])
     second.succeed(f"mkdir -m 700 {state}/after-promotion")
     observed_pending(second, grant, f"{state}/after-promotion")
     assert policies(leader) == prior["policy"] and held() == original
@@ -122,6 +124,9 @@ def rejoin(prior):
                     f"AND pg_last_wal_replay_lsn() >= '{final_cut}'")
         assert query(name, identity) == prior["cluster"] and policies(name) == prior["policy"]
         assert json.loads(query(name, inventory)) == complete and json.loads(query(name, releases)) == history
+        if managed_journal:
+            assert reports(name) == reports()
+            check_proxy(evaluator, addresses["evaluator"])
         assert query(name, "SELECT to_regclass('public.uncommitted') IS NULL") == "t"
         status, error = worker.execute(
             f"{tools['psql']} -Xqw -h {addresses[name]} -U hydra_registry -d hydra_registry "

@@ -1,6 +1,7 @@
 {
   hydra,
   writerLoss ? false,
+  managedJournal ? false,
   system ? "x86_64-linux",
 }:
 let
@@ -57,34 +58,81 @@ let
     ${selectTrace}${roles.tools.psql} --log-file="$file" "$@"
     ${pkgs.coreutils}/bin/mv "$file" "$file.done"
   '';
-  tools = roles.tools // {
+  tools = (if managedJournal then removeAttrs roles.tools [ "sqlite" ] else roles.tools) // {
     inherit jobs;
-    services = toString services;
+    services = if managedJournal then "/etc/hydra-managed/writer.conf" else toString services;
     trace = toString trace;
     client = "${pkgs.python3}/bin/python ${browser}";
   };
   virtualIP = "192.168.1.240";
 in
+assert managedJournal -> writerLoss;
 pkgs.testers.runNixOSTest (
   { nodes, ... }:
   let
     ip = name: nodes.${name}.networking.primaryIPAddress;
     members = lib.genAttrs [ "db1" "db2" "db3" ] ip;
     clients = lib.genAttrs [ "first" "second" "worker" "evaluator" ] ip;
-    fleet = import ./. (
-      members
-      // {
-        inherit hydra virtualIP;
-        inherit (clients) first second;
-        extraClients = [ clients.worker ];
-        interface = "eth1";
-        authority = "replicas";
-        environmentFiles = {
-          PATRONI_REPLICATION_PASSWORD = pkgs.writeText "fixture-replication" "fixture-replication";
-          PATRONI_SUPERUSER_PASSWORD = pkgs.writeText "fixture-postgres" "fixture-postgres";
-        };
-      }
-    );
+    base = members // {
+      inherit hydra virtualIP;
+      inherit (clients) first second;
+      interface = "eth1";
+      environmentFiles = {
+        PATRONI_REPLICATION_PASSWORD = pkgs.writeText "fixture-replication" "fixture-replication";
+        PATRONI_SUPERUSER_PASSWORD = pkgs.writeText "fixture-postgres" "fixture-postgres";
+      };
+    };
+    fleet =
+      if managedJournal then
+        import ./managed.nix (
+          base
+          // {
+            inherit (clients) evaluator worker;
+            inherit (roles) state;
+            caller = clients.evaluator;
+            project = "demo";
+            jobs = lib.mapAttrs (_: source: {
+              inherit source;
+              selections = [
+                {
+                  name = [
+                    "ci"
+                    "job"
+                  ];
+                  output = "out";
+                }
+              ];
+            }) jobs;
+            startAtBoot = false;
+            logRequests = true;
+            cache = "http://evaluator:5000";
+          }
+        )
+      else
+        import ./. (
+          base
+          // {
+            extraClients = [ clients.worker ];
+            authority = "replicas";
+          }
+        );
+    managed = name: memory: {
+      imports = [
+        (removeAttrs (roles.host memory) [ "systemd" ])
+        fleet.${name}
+      ];
+    };
+    managedApp = name: {
+      imports = [ (managed name 2304) ];
+      systemd.services.hydra-reconciler = {
+        serviceConfig.Restart = "no";
+        preStart = lib.mkAfter ''
+          file=${roles.state}/reconciler.json
+          ${pkgs.jq}/bin/jq --arg psql ${trace} '.remote.registry.executable = $psql' "$file" > "$file.tmp"
+          mv "$file.tmp" "$file"
+        '';
+      };
+    };
     proxy.services.haproxy.config = import ./writer-proxy.nix { inherit lib members; };
     application = local: peer: priority: {
       imports = [
@@ -108,7 +156,11 @@ pkgs.testers.runNixOSTest (
     };
   in
   {
-    name = "hydra-nixos-ha-patroni-replicas${lib.optionalString writerLoss "-writer-loss"}";
+    name =
+      if managedJournal then
+        "hydra-nixos-ha-patroni-managed"
+      else
+        "hydra-nixos-ha-patroni-replicas${lib.optionalString writerLoss "-writer-loss"}";
     nodes =
       lib.mapAttrs (name: _: {
         imports = [ fleet.${name} ];
@@ -120,24 +172,33 @@ pkgs.testers.runNixOSTest (
         ];
       }) members
       // {
-        inherit (roles) evaluator;
-        first = application clients.first clients.second 150;
-        second = application clients.second clients.first 100;
+        evaluator = if managedJournal then managed "evaluator" 2048 else roles.evaluator;
+        first = if managedJournal then managedApp "first" else application clients.first clients.second 150;
+        second =
+          if managedJournal then managedApp "second" else application clients.second clients.first 100;
         worker = {
-          imports = [
-            roles.worker
-            proxy
-          ];
-          services.haproxy = {
-            enable = true;
-            config = ''
-              defaults
-                mode tcp
-                timeout connect 2s
-                timeout client 30s
-                timeout server 30s
-            '';
-          };
+          imports =
+            if managedJournal then
+              [
+                (managed "worker" 2304)
+              ]
+            else
+              [
+                roles.worker
+                proxy
+                {
+                  services.haproxy = {
+                    enable = true;
+                    config = ''
+                      defaults
+                        mode tcp
+                        timeout connect 2s
+                        timeout client 30s
+                        timeout server 30s
+                    '';
+                  };
+                }
+              ];
           # Block only the original cold output. Neither command is wrapped.
           systemd.services.hold-output = {
             path = [ pkgs.util-linux ];
@@ -165,6 +226,7 @@ pkgs.testers.runNixOSTest (
     + builtins.readFile ../../../nixos-tests/scheduled-cache.py
     + builtins.readFile ./cluster.py
     + ''
+      managed_journal = ${if managedJournal then "True" else "False"}
       writer_loss = ${if writerLoss then "True" else "False"}
       session = "${lib.optionalString writerLoss (toString (import ./stale.nix { inherit pkgs; }))}"
       etcdctl = "${lib.optionalString writerLoss "${pkgs.etcd}/bin/etcdctl"}"

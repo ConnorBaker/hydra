@@ -181,6 +181,119 @@ address movement and promotion. It exercises native results without a
 publication receiver. It does not cover partitions, an isolated writer
 that stays alive, or a general bound on recovery time.
 
+## Managed evaluator and two application hosts
+
+[managed.nix](./managed.nix) composes the three database roles with two
+browser, gateway and reconciler stacks, one evaluator and one build worker.
+Use a **fresh** installation of these seven roles instead of the registry
+listeners above. Import one returned module per host, using the same pinned
+Hydra and Nixpkgs on every machine. Keep the Patroni secret files and network
+isolation described above. All four application and execution hosts have
+trusted database access through local writer proxies. The Lean services run
+as root with local Nix access. Allow only trusted operators, job inputs and
+callers on this private network, including the cleartext worker RPC ports.
+
+The example below uses a fixed source so that each coordinator can acquire
+the same signed derivation before accepting requests.
+
+```nix
+hydra:
+let
+  pkgs = hydra.inputs.nixpkgs.legacyPackages.x86_64-linux;
+in import ./examples/nixos-ha/automatic/managed.nix {
+  inherit hydra;
+  db1 = "10.20.0.1";
+  db2 = "10.20.0.2";
+  db3 = "10.20.0.3";
+  first = "10.20.0.4";
+  second = "10.20.0.5";
+  virtualIP = "10.20.0.6";
+  evaluator = "10.20.0.7";
+  worker = "10.20.0.8";
+  caller = "10.20.0.9";
+  interface = "eth1";
+  cache = "http://10.20.0.7:5000";
+  startAtBoot = false;
+  environmentFiles = {
+    PATRONI_SUPERUSER_PASSWORD = "/run/secrets/registry-admin";
+    PATRONI_REPLICATION_PASSWORD = "/run/secrets/registry-replication";
+  };
+  project = "demo";
+  jobs.sample = {
+    selections = [{ name = [ "ci" "job" ]; output = "out"; }];
+    source = toString (pkgs.writeText "sample.nix" ''
+      {
+        ci.job = derivation {
+          name = "sample";
+          system = "x86_64-linux";
+          builder = builtins.storePath "${pkgs.bash}" + "/bin/bash";
+          args = [ "-ec" "echo completed > $out" ];
+        };
+      }
+    '');
+  };
+}
+```
+
+Keep the caller disconnected during setup. The browser and VRRP can start
+before the gateway. Wait for a healthy Patroni writer and synchronous
+standby. Run these commands once as root on the evaluator with `jq` available.
+
+```sh
+set -euC
+umask 077
+cd /var/lib/hydra-managed
+test ! -e journal-authority
+hydra-lean-evaluator --provision-journal /etc/hydra-managed/provision.json > journal-authority.new
+mv journal-authority.new journal-authority
+nix key generate-secret --key-name fleet > cache.key
+nix key convert-secret-to-public < cache.key
+source_path=$(jq -er '.profiles[0].source' /etc/hydra-managed/provision.json)
+nix-instantiate --store daemon "$source_path" -A ci.job
+systemctl start nix-serve hydra-managed-evaluator
+```
+
+Retain the authority, signing key and derivation closure. Stop for operator
+recovery after an uncertain installation. Never generate a new identity
+for existing history. Deliver the exact `journal-authority` file privately
+to the same path on each application host as root with mode 0600. The
+services bind this pin to their local configuration on startup. All roles
+use service `writer` in `/etc/hydra-managed/writer.conf`. Keep this path,
+the connected database history and the epoch-zero journal pin fixed.
+
+Install the printed public key in `nix.settings.extra-trusted-public-keys`
+on both application hosts and the worker. Retain trusted signatures on base
+dependencies. On the worker initialize the execution directory once, then
+start the service.
+
+```sh
+hydra-worker --init-managed-nix /var/lib/hydra-managed/execution
+systemctl start hydra-managed-worker
+```
+
+On **each** application host set `drv` to the evaluator's printed
+derivation path. Keep the copied closure rooted locally for the deployment.
+
+```sh
+nix copy --derivation --from http://10.20.0.7:5000 --to local "$drv"
+systemctl start hydra-managed-gateway hydra-reconciler
+```
+
+After verifying service health, enable `startAtBoot` on all hosts.
+From the authorized caller open `http://10.20.0.6:3003/jobset/demo/sample`.
+A successful static browser probe alone says nothing about writer availability.
+
+Run `nix build -L --no-link .#checks.x86_64-linux.nixos-ha-patroni-managed`
+with the temporary directory above. This variant of the seven-guest drill
+uses PostgreSQL for the evaluator journal, registry and both reservation
+pools without sharing coordinator files. It compares the journal and its pin
+on both standbys at the applied cut, preserves the original evaluator join
+receipt through loss of the answering host and writer, and checks a distinct
+cold build and read-only rejoin. Physical power-off excludes the old writer.
+The evaluator epoch stays fixed. The evaluator, cache and build worker must
+remain available. This drill does not exercise their replacement, a managed
+worker roster, scaling or output publication to a separate receiver.
+
 ## Limits
 
 In the power-loss case, stopping the VM excludes the old writer.

@@ -430,6 +430,11 @@
             hydra = self;
             writerLoss = true;
           };
+          nixos-ha-patroni-managed = import ./examples/nixos-ha/automatic/replicas.nix {
+            hydra = self;
+            writerLoss = true;
+            managedJournal = true;
+          };
           nixos-ha-patroni-dcs-loss = import ./examples/nixos-ha/automatic/test.nix {
             hydra = self;
             dcsLoss = true;

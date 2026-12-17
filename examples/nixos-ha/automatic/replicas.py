@@ -1,5 +1,7 @@
 # The listeners and reconcilers have no shared filesystem. Both use the
 # same worker, evaluator and PostgreSQL authority through their local proxies.
+import re
+
 state = tools["state"]
 nix, nix_store = tools["nix"], tools["nixStore"]
 jobs = tools["jobs"]
@@ -10,6 +12,10 @@ selection = dict(name=["ci", "job"], output="out")
 curl = [tools["curl"], "-sS", "--max-time", "15"]
 build_schema = "hydra_reserved_evidenced"
 apps = (first, second)
+gateway_service = "hydra-managed-gateway" if managed_journal else "listener"
+worker_service = "hydra-managed-worker" if managed_journal else "worker"
+evaluator_service = "hydra-managed-evaluator" if managed_journal else "evaluator"
+evaluator_stack = (evaluator_service, "nix-serve", "haproxy") if managed_journal else (evaluator_service, "nix-serve")
 
 
 def save(node, name, data):
@@ -35,7 +41,7 @@ with subtest("Independently stage the two signed derivations on both application
     for node, label in ((first, "first"), (second, "second"), (worker, "worker"), (evaluator, "evaluator")):
         node.wait_for_unit("multi-user.target", timeout=timeout)
         node.wait_for_unit("nix-daemon.socket", timeout=timeout)
-        if label != "evaluator":
+        if managed_journal or label != "evaluator":
             check_proxy(node, addresses[label])
     key = cache_signer(evaluator, nix, f"{state}/cache.key")
     evaluator.succeed("systemctl start nix-serve")
@@ -63,38 +69,70 @@ with subtest("Independently stage the two signed derivations on both application
 
 
 with subtest("Two live browser and gateway stacks share the worker and admission histories"):
-    args = ["--impure", "--workers", "1", "--force-recurse", "--eval-store", "daemon"]
-    save(evaluator, "evaluator", dict(
-        iets=tools["iets"], sqlite=tools["sqlite"], journal=journal,
-        profiles=[dict(key=k, source=v, evaluationArgs=args) for k, v in jobs.items()]))
-    registry = dict(backend="postgres", executable=tools["psql"],
-                    postgres=dict(service="writer", serviceFile=tools["services"]))
-    quota = dict(pool="builds", slots=1)
-    dynamic = dict(key="dynamic", originStore="local", targetStore="local", systems=[tools["system"]])
-    save(worker, "worker", dict(
-        nix=nix, nixStore=nix_store,
-        ledger=registry | quota | dict(durableLaunches=True, evidencedResults=True),
-        managedNix=dict(directory=boundary, systemdRun=tools["systemdRun"]),
-        launchScopes=[dynamic | dict(derivationCache=inputs, storeDir="/nix/store")]))
-    worker.succeed(shlex.join([tools["worker"], "--init-managed-nix", boundary]))
-    remote = dict(
-        headlessReconciliation=True, registry=registry,
-        evaluator=dict(authority="journal", host=addresses["evaluator"], port=20060, iets=tools["iets"]),
-        profiles=[dict(project="demo", jobset=k, profile=k) for k in jobs],
-        evaluationAdmission=dict(pool="evaluations", slots=1), reservations=quota,
-        realizationWorker=dict(name="managed", host=addresses["worker"], port=20070, dynamicScope=dynamic))
-    gateway = dict(
-        tools=dict(iets=tools["iets"], nix=nix, nixStore=nix_store, store="local", storeDir="/nix/store"),
-        jobsets=[dict(project="demo", name=k, source=v, evaluationArgs=args, selections=[selection])
-                 for k, v in jobs.items()], remote=remote)
-    for app in apps:
-        save(app, "gateway", gateway)
-        save(app, "reconciler", gateway | {"remote": remote | {"registry": registry | {"executable": tools["trace"]}}})
-        app.fail("systemctl is-active --quiet hydra-reconciler")
-    for node, service, port in ((evaluator, "evaluator", 20060), (worker, "worker", 20070),
-                                (first, "listener", 18090), (second, "listener", 18090)):
+    journal_id = "journal"
+    if managed_journal:
+        provision = ["hydra-lean-evaluator", "--provision-journal", "/etc/hydra-managed/provision.json"]
+        journal_id = evaluator.succeed(shlex.join(provision), timeout=timeout).strip()
+        assert re.fullmatch("hydra-journal-v1:[0-9a-f]{64}", journal_id)
+        status, message = evaluator.execute(shlex.join(provision) + " 2>&1", timeout=timeout)
+        assert status and "existing PostgreSQL evaluator history" in message, message
+        # A legacy alias cannot substitute for a provisioned marker, even on the reconciler.
+        for host, service in ((evaluator, evaluator_service), (first, gateway_service), (second, "hydra-reconciler")):
+            host.succeed(f"umask 077; echo journal > {state}/journal-authority")
+            host.fail(f"systemctl start {service}")
+            host.succeed(f"systemctl stop {service} && journalctl -u {service} | grep -F 'invalid journal identity'")
+            host.succeed(f"umask 077; echo {journal_id} > {state}/journal-authority")
+        worker.succeed(shlex.join([tools["worker"], "--init-managed-nix", boundary]))
+        for app in apps:
+            app.fail("systemctl is-active --quiet hydra-reconciler")
+    else:
+        args = ["--impure", "--workers", "1", "--force-recurse", "--eval-store", "daemon"]
+        save(evaluator, "evaluator", dict(
+            iets=tools["iets"], sqlite=tools["sqlite"], journal=journal,
+            profiles=[dict(key=k, source=v, evaluationArgs=args) for k, v in jobs.items()]))
+        registry = dict(backend="postgres", executable=tools["psql"],
+                        postgres=dict(service="writer", serviceFile=tools["services"]))
+        quota = dict(pool="builds", slots=1)
+        dynamic = dict(key="dynamic", originStore="local", targetStore="local", systems=[tools["system"]])
+        save(worker, "worker", dict(
+            nix=nix, nixStore=nix_store,
+            ledger=registry | quota | dict(durableLaunches=True, evidencedResults=True),
+            managedNix=dict(directory=boundary, systemdRun=tools["systemdRun"]),
+            launchScopes=[dynamic | dict(derivationCache=inputs, storeDir="/nix/store")]))
+        worker.succeed(shlex.join([tools["worker"], "--init-managed-nix", boundary]))
+        remote = dict(
+            headlessReconciliation=True, registry=registry,
+            evaluator=dict(authority=journal_id, host=addresses["evaluator"], port=20060, iets=tools["iets"]),
+            profiles=[dict(project="demo", jobset=k, profile=k) for k in jobs],
+            evaluationAdmission=dict(pool="evaluations", slots=1), reservations=quota,
+            realizationWorker=dict(name="managed", host=addresses["worker"], port=20070, dynamicScope=dynamic))
+        gateway = dict(
+            tools=dict(iets=tools["iets"], nix=nix, nixStore=nix_store, store="local", storeDir="/nix/store"),
+            jobsets=[dict(project="demo", name=k, source=v, evaluationArgs=args, selections=[selection])
+                     for k, v in jobs.items()], remote=remote)
+        for app in apps:
+            save(app, "gateway", gateway)
+            save(app, "reconciler", gateway | {"remote": remote | {"registry": registry | {"executable": tools["trace"]}}})
+            app.fail("systemctl is-active --quiet hydra-reconciler")
+    for node, service, port in ((evaluator, evaluator_service, 20060), (worker, worker_service, 20070),
+                                (first, gateway_service, 18090), (second, gateway_service, 18090)):
         node.succeed(f"systemctl start {service}")
         node.wait_for_open_port(port, timeout=timeout)
+    if managed_journal:
+        config = json.loads(evaluator.succeed(f"cat {state}/evaluator.json"))
+        assert config["prelaunchAuthority"] == journal_id and "sqlite" not in config and "journal" not in config
+        assert config["postgresJournal"] == dict(service="writer", serviceFile=tools["services"], epoch=0)
+        assert all(p["bindingDescriptor"] == {"managedExecution": "systemd-cgroup-v2"} for p in config["profiles"])
+        commands = ["hydra-lean-evaluator", "--serve-postgres", f"{state}/crossed.json", "127.0.0.1:20061"]
+        save(evaluator, "crossed", config | {"postgresJournal": config["postgresJournal"] | {"epoch": 1}})
+        status, message = evaluator.execute(shlex.join(commands) + " 2>&1", timeout=timeout)
+        assert status and "wrong or stale PostgreSQL evaluator history" in message, message
+        local = [json.loads(app.succeed(f"cat {state}/gateway.json")) for app in apps]
+        assert local[0] == local[1]
+        remote_config = local[0]["remote"]
+        assert remote_config["evaluator"]["authority"] == journal_id
+        assert remote_config["registry"]["backend"] == "postgres" and remote_config["headlessReconciliation"]
+        assert all(p["managedExecution"] for p in remote_config["profiles"])
     for app in apps:
         app.wait_until_succeeds(shlex.join(curl + ["-f", "-H", "Host: " + browser.split("//")[1],
                                                   "http://127.0.0.1:3004/jobset/demo/original"]), timeout=timeout)
@@ -155,7 +193,24 @@ def snapshot(count):
     return records
 
 
-def reports():
+def reports(member=None):
+    if managed_journal:
+        # Use a read-only projection even on replicas. The protected application port requires a writer.
+        pin, entries = json.loads(query(leader if member is None else member, """
+            SELECT json_build_array(
+              (SELECT json_build_array(convert_from(identity, 'UTF8'), convert_from(target, 'UTF8')::json,
+                                       epoch, cap) FROM hydra_evaluation_journal.authority WHERE singleton),
+              (SELECT json_agg(e ORDER BY invocation, number, ordinal) FROM (
+                SELECT invocation, number, ordinal, next_ordinal, prelaunch, encode(source, 'hex') AS source,
+                       encode(report, 'hex') AS report, encode(outcome, 'hex') AS outcome
+                  FROM hydra_evaluation_journal.attempts FULL JOIN hydra_evaluation_journal.reports
+                  USING (invocation, number)
+              ) e))
+        """))
+        assert pin == [journal_id, ["writer", tools["services"]], 0, None], pin
+        assert entries and all(row["prelaunch"] is False and row["outcome"] for row in entries)
+        return entries
+    assert member is None
     return json.loads(evaluator.succeed(shlex.join([tools["sqlite"], "-readonly", "-json", "-cmd", ".timeout 5000",
         journal, """SELECT invocation, number, ordinal, next_ordinal, hex(source) AS source, hex(report) AS report,
                     hex(outcome) AS outcome FROM hydra_eval_attempts LEFT JOIN hydra_eval_reports USING (invocation, number)
@@ -171,7 +226,7 @@ def active(node, *units):
     return ids
 
 
-frontend = ("keepalived", "haproxy", "hydra-browser", "listener")
+frontend = ("keepalived", "haproxy", "hydra-browser", gateway_service)
 stack = (*frontend, "hydra-reconciler")
 
 
@@ -193,7 +248,7 @@ def ready_to_submit():
     first.succeed(owns)
     second.fail(owns)
     return (databases, lease, active(first, *frontend), active(second, *frontend),
-            active(evaluator, "evaluator", "nix-serve"), active(worker, "worker", "haproxy"))
+            active(evaluator, *evaluator_stack), active(worker, worker_service, "haproxy"))
 
 
 def surviving():
@@ -201,8 +256,8 @@ def surviving():
     # A hot standby can retain a checkpoint from the previous timeline.
     timeline = ("CASE WHEN pg_is_in_recovery() THEN (SELECT received_tli FROM pg_stat_wal_receiver) "
                 "ELSE timeline_id END" if writer_loss else "timeline_id")
-    return (active(second, *stack), active(evaluator, "evaluator", "nix-serve"),
-            active(worker, "worker", "haproxy"),
+    return (active(second, *stack), active(evaluator, *evaluator_stack),
+            active(worker, worker_service, "haproxy"),
             [query(name, f"SELECT system_identifier, {timeline}, pg_postmaster_start_time(), pg_is_in_recovery() "
                          "FROM pg_control_system(), pg_control_checkpoint()") for name in dbs])
 
@@ -218,6 +273,19 @@ def observed_pending(app, grant, directory=state):
         f"grep -Fq 'FROM {build_schema}.recoverable_requests AS r' \"$f\" && "
         f"grep -Fq '(r.request_id, r.generation) = ({request_id}, 0)' \"$f\" && exit 0; done; exit 1",
         timeout=timeout)
+
+
+def joined_history(entries):
+    nonces = set()
+    for row in entries:
+        unit = json.loads(bytes.fromhex(row["outcome"]))["unit"]
+        match = re.fullmatch(r"hydra-iets-([0-9a-f]{32})[.]service", unit)
+        assert match is not None and match[1] not in nonces, unit
+        nonces.add(match[1])
+    files = evaluator.succeed(f"cd {state}/capture && sha256sum *.joined.json")
+    digests = {path: digest for digest, path in (line.split() for line in files.splitlines())}
+    assert set(digests) == {f"{nonce}.joined.json" for nonce in nonces}
+    return digests
 
 
 def held():
@@ -281,6 +349,7 @@ with subtest("Lose the committed redirect and let the answering host drive the f
     observed_pending(first, grant)
     original = held()
     assert original[0] == initial and len(original[1]) == 1
+    first_join = joined_history(original[1]) if managed_journal else {}
     assert json.loads(original[3]) == dict(
         request=str(rid), generation="0", assignment="0", operation="0", claimant=str(grant["claimant"]),
         descriptor=blob(grant["descriptor"]).decode(), decision="admitted-bound-join")
@@ -294,6 +363,8 @@ with subtest("Both reconcilers observe the one held assignment before the answer
     for name in (synced, other):
         until(name, f"pg_is_in_recovery() AND pg_last_wal_replay_lsn() >= '{cut}'")
         assert json.loads(query(name, inventory)) == initial
+        if managed_journal:
+            assert reports(name) == original[1]
     lifetime = surviving()
     form_client = active(evaluator, "forms")
     assert held() == original
@@ -349,12 +420,24 @@ def verify(records, name, trigger, registration):
     producer = json.loads(blob(run["binding"]))["producer"]
     source = bytes(producer["journalSource"])
     assert json.loads(blob(evaluation["descriptor"])) == dict(
-        invocation=str(invocation), attempt="0", authority="journal",
+        invocation=str(invocation), attempt="0", authority=journal_id,
         profile=name, profileBinding=source.decode(), operation=producer["operation"])
     entry, = [row for row in reports() if int(row["invocation"]) == invocation]
     assert int(entry["next_ordinal"]) == 1 and int(entry["number"]) == int(entry["ordinal"]) == 0
     assert bytes.fromhex(entry["source"]) == b"\0hydra.jobset-operation.v1" + bytes(producer["operation"]) + source
-    assert json.loads(bytes.fromhex(entry["outcome"])) == "completed"
+    outcome = json.loads(bytes.fromhex(entry["outcome"]))
+    if managed_journal:
+        assert producer["authority"] == journal_id
+        assert outcome["managedIets"] == 1 and outcome["outcome"] == "completed"
+        assert outcome["invocation"] == str(invocation) and outcome["attempt"] == "0"
+        assert bytes(outcome["source"]) == bytes.fromhex(entry["source"])
+        match = re.fullmatch(r"hydra-iets-([0-9a-f]{32})[.]service", outcome["unit"])
+        assert match is not None
+        joined = json.loads(evaluator.succeed(f"cat {state}/capture/{match[1]}.joined.json"))
+        assert joined == dict(version=1, authority=journal_id, invocation=str(invocation), attempt="0",
+                              source=outcome["source"], provider="iets", unit=outcome["unit"], reportCount=1, exitCode=0)
+    else:
+        assert outcome == "completed"
     job = json.loads(bytes.fromhex(entry["report"]))
     assert job["attrPath"] == selection["name"] and job["drvPath"] == drv and job["outputs"]["out"] == output
     assert json.loads(blob(intent["evidence"])) == {"derivationPath": drv, "outputs": [["out", output]]}
@@ -406,6 +489,8 @@ with subtest("The surviving reconciler settles the original work without issuing
     assert joined["scope"] == scope and joined["admission"] == original[3].strip()
     assert json.loads(query(leader, "SELECT prior FROM public.releases")) == charge
     assert reports() == original[1]
+    if managed_journal:
+        assert joined_history(original[1]) == first_join
     original_result = verify(saved, "original", token, registration)
     assert original_result[0] == rid and surviving() == lifetime
 
@@ -421,6 +506,9 @@ with subtest("Serve a distinct cold build and replay both submissions through th
     assert all(old[0] in group for old, group in zip(saved, complete, strict=True))
     fresh_result = verify(complete, "fresh", new_token, fresh)
     assert fresh_result[0] != rid
+    if managed_journal:
+        entries = reports()
+        assert len(entries) == 2 and first_join.items() <= joined_history(entries).items()
     assert active(evaluator, "forms") == form_client
     signal("rejoined")
     assert response("replayed") == [registration["runId"], invocation]
