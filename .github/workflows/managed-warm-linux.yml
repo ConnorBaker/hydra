@@ -1,0 +1,91 @@
+name: Managed PostgreSQL jobsets on Linux
+on:
+  workflow_dispatch:
+    inputs:
+      profile:
+        description: Worker scenario
+        type: choice
+        required: true
+        options: [grouped, private-cache]
+        default: grouped
+  push:
+    branches:
+      - vibe-coding/denotational-design
+permissions:
+  contents: read
+jobs:
+  jobset:
+    # Opt in with one prefix and a space at the start of the pushed tip subject.
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'push' && !github.event.deleted &&
+       (startsWith(github.event.head_commit.message, '[run-warm-grouped] ') ||
+        startsWith(github.event.head_commit.message, '[run-warm-private-cache] ')))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        fetch-depth: 0
+        persist-credentials: false
+    - name: Prepare the native runner
+      run: |
+        test "$(uname -sm)" = "Linux x86_64"
+        test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+        echo "$GITHUB_SHA"
+        mkdir -p .lake/tmp
+        echo "TMPDIR=$PWD/.lake/tmp" >> "$GITHUB_ENV"
+    - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
+      with:
+        enable_kvm: true
+    - name: Run one local KVM check
+      shell: bash
+      env:
+        PROFILE: >-
+          ${{ github.event_name == 'push' &&
+              (startsWith(github.event.head_commit.message, '[run-warm-grouped] ') && 'grouped' || 'private-cache')
+              || inputs.profile }}
+      run: |
+        set -euo pipefail
+        case "$PROFILE" in
+          grouped) phase='A new open report chooses the first role while the replacement remains live but closed' ;;
+          private-cache) phase='Lose the original Pod before cache installation and re-open the exact order' ;;
+          *) exit 2 ;;
+        esac
+        test "$(nix eval --impure --raw --expr builtins.currentSystem)" = x86_64-linux
+        [[ -r /dev/kvm && -w /dev/kvm ]]
+        # Guests need 5 or 6 GiB of RAM. A cold build may exhaust runner disk
+        # before KVM starts, depending on substitutes and the runner image.
+        resources() {
+          df -h /nix "$TMPDIR"
+          free -h
+        }
+        resources
+        trap resources EXIT
+        test_name="kubernetes-warm-postgres-jobset-$PROFILE"
+        target=".#hydraJobs.nixosTests.$test_name.x86_64-linux"
+        name="vm-test-run-hydra-$test_name"
+        check=(nix build -L --no-update-lock-file --builders '' --max-jobs 1 --cores 2
+               --out-link .lake/jobset "$target")
+        run_check() {
+          "${check[@]}" "$@" 2>&1 | tee "$log"
+          # The NixOS driver can dim timestamps even in captured logs.
+          sed -i -E 's/\x1B\[[0-9;]*m//g' "$log"
+        }
+        log=.lake/jobset.log
+        run_check
+        output=$(readlink -e .lake/jobset)
+        [[ $output == /nix/store/*-"$name" ]]
+        # A substitution of this exact result skips the VM. Only then repeat
+        # the target locally and use evidence from that attempt alone.
+        if grep -Fq "copying path '$output' from " "$log" && ! grep -Fq "$name>" "$log"; then
+          log=.lake/rebuild.log
+          run_check --rebuild
+        fi
+        awk -v job="$name>" -v phase="(finished: subtest: $phase, in " '
+          $1 == job && $2 ~ /^\[[0-9.]+s\]$/ {
+            if (index($0, job " " $2 " " phase) == 1) observed = 1
+            if (observed && $3 == "test" && $4 == "script" && $5 == "finished" && $6 == "in") completed = 1
+          }
+          END { if (!completed) exit 1 }
+        ' "$log"
