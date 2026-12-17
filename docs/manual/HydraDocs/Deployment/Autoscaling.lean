@@ -1,4 +1,3 @@
-import HydraElasticityLaws.WarmPool.Lifecycle
 import VersoBlueprint
 import VersoManual
 
@@ -530,9 +529,7 @@ Keep three observations separate: an accepted capacity request, a discovered hos
 * *EC2 outside Kubernetes.* Auto Scaling groups can supply capacity and Cloud Map can discover candidates. The Cloud Map revision tracks registration changes and omits health changes. Check the instance's group, incarnation and trusted executor endpoint before using the protected directory. [Cloud Map discovery revision](https://docs.aws.amazon.com/cloud-map/latest/api/API_DiscoverInstancesRevision.html)
 * *Provider effects.* An ASG desired-capacity request takes a count and can trigger termination according to the group's policy. It carries no expected-version comparison. Use a protected actuator that serializes exact requests and reconciles uncertain effects before takeover, or isolate effects to immutable group generations. Require a provider fence before the new holder advertises ownership. A read of the database term followed by an independent ASG write leaves delayed effects possible. [SetDesiredCapacity](https://docs.aws.amazon.com/autoscaling/ec2/APIReference/API_SetDesiredCapacity.html)
 
-:::theorem "warm-pool-actuator-owner-history" (parent := "warm-pool-implementation") (uses := "warm-pool-actuator-version") (lean := "Hydra.Controller.WarmPool.Lifecycle.Step, Hydra.Controller.WarmPool.Lifecycle.stale_after_handoff, Hydra.Controller.WarmPool.Lifecycle.stale_after_successor_write")
-After handoff, an earlier owner cannot reserve a write through any sequence of successful reservations, acknowledgments or later handoffs. Immediately after a successor's acknowledgment, the successor can recover its exact receipt and the predecessor's write is still refused. The actuator must separately account for requests already submitted to the provider and keep receipts promised beyond that observation.
-:::
+The {bpref "warm-pool-actuator-owner-history"}[actuator history law] covers reservations against retained state after handoff. The provider fence must also cover effects already submitted.
 
 ## Retirement, replan, and takeover
 
