@@ -2,6 +2,7 @@
 
 # The worker and its clients keep their original libpq routes. Only the test
 # driver's direct inspection changes node after confirmed promotion.
+import ipaddress
 import re
 
 managed_primary = writer
@@ -26,8 +27,11 @@ def managed_route(profile):
 
 
 def check_profiles(primary):
-    assert kube1.succeed(managed_route("managed")).strip() == f"{primary}|f|managed|off"
-    assert kube1.succeed(managed_route("managed_ro")).strip() == f"{primary}|f|reader|on"
+    addresses = tools["primaryAddresses"][primary]
+    for profile, state in (("managed", "f|managed|off"), ("managed_ro", "f|reader|on")):
+        actual = kube1.succeed(managed_route(profile)).strip()
+        expected = {f"{ipaddress.ip_address(address)}|{state}" for address in addresses}
+        assert actual in expected, (profile, primary, expected, actual)
 
 
 def before_provision():
@@ -55,7 +59,7 @@ def before_provision():
         managed_sql("ALTER SYSTEM SET synchronous_standby_names TO 'FIRST 1 (managed_standby)'")
         assert managed_sql("SELECT pg_reload_conf()") == "t"
         retry(lambda _: synchronous(), timeout=timeout)
-        check_profiles(tools["database"].split(",")[1])
+        check_profiles("writer")
 
 
 def synchronous():
@@ -159,7 +163,7 @@ def during_build():
         managed_primary = replica
         assert managed_sql("SELECT pg_is_in_recovery()") == "f"
         assert managed_sql("SELECT system_identifier FROM pg_control_system()") == promotion_evidence["cluster"]
-        check_profiles(tools["database"].split(",")[0])
+        check_profiles("replica")
         retry(lambda _: scaler_events('"action":"running"') > running, timeout=timeout)
         assert fleet() == initial and serving(None)
         replay_trigger()
@@ -174,7 +178,7 @@ def during_build():
 def after_replay():
     with subtest("Both cold runs settled on the promoted history without reopening the previous writer"):
         writer.fail("systemctl is-active --quiet postgresql.service")
-        check_profiles(tools["database"].split(",")[0])
+        check_profiles("replica")
         assert unit_identity("gateway") == promotion_evidence["gateway"]
         assert managed_sql("""
             SELECT count(*),count(DISTINCT instance),count(DISTINCT (boundary,occurrence))

@@ -67,6 +67,11 @@ in
   tools = nodes: {
     pg = "${pg}/bin";
     dataDir = nodes.replica.services.postgresql.dataDir;
+    # Named host profiles on kube1 resolve both VLAN addresses of each guest.
+    primaryAddresses = lib.genAttrs [ "writer" "replica" ] (name: [
+      nodes.${name}.networking.primaryIPAddress
+      nodes.${name}.networking.primaryIPv6Address
+    ]);
     # The Pod uses numeric guest addresses independently of the cluster DNS.
     database = "${nodes.replica.networking.primaryIPAddress},${nodes.writer.networking.primaryIPAddress}";
   };
