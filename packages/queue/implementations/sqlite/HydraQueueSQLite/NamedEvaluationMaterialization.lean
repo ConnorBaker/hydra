@@ -8,7 +8,7 @@ import HydraEvaluation.IetsInventoryProfile.Binding
 import HydraQueueSQLite.DurableQueue.Cursor
 import all HydraQueueSQLite.DurableQueue.Pins.Core
 import HydraSqlSQLite.Client
-import HydraQueueSQLite.NamedEvaluationMaterialization.Journal
+public import HydraQueueSQLite.NamedEvaluationMaterialization.Journal
 import HydraQueue.ReportMaterialization
 import all HydraRegistrySQLite.RealizationRegistration
 import HydraRegistrySQLite.JobsetRunRegistry
@@ -144,6 +144,43 @@ private def checkSelections (sqlite : System.FilePath) (registrations : Registra
     | throw (IO.userError "the evaluator grant has no retained enrollment")
   IO.ofExcept (verifySelections run.binding rules)
 
+-- A conflicting producer answer must not poison a durable retry. Classify
+-- the complete page before accepting any of it, without issuing children.
+private def checkRows (journal : SQLite.Journal) (grant : RecordedGrant) (work : Descriptor)
+    (position : SQLite.Position) (rows : SQLite.Rows) : IO Unit := do
+  let mut table : Ingestion.ReportTable GrantCall ByteArray String Iets.Job Iets.Diagnostic
+      IetsJournal.TerminalOutcome := .initial ⟨grant.call, work.source, work.authority⟩
+  for row in ← journal.prior grant rows do
+    unless row.ordinal < position.next do throw (IO.userError "another consumer advanced the report cursor")
+    table := (table.offer row.report.1.name row.report.1.result).2
+  for row in rows do
+    let answer := row.report.1
+    let .ok (next, _) := ReportMaterialization.Core.selectRow ReportMaterialization.observeJob
+      work.attempt table ⟨row.ordinal, answer.name, answer.result⟩
+      | throw (IO.userError s!"conflicting evaluator binding at ordinal {row.ordinal} for {toJson answer.name}")
+    table := next
+
+/-- Pass the work and endpoint checked by NamedCapacity.confirm for this
+grant, and poll at exactly the supplied position. A pending page already passed admission, so a
+retry neither contacts the producer nor extends the page with a later seal.
+For a fresh answer preserve invalid replies for rejection by pollFresh.
+Only a successful, active poll can yield work to the registration loop. -/
+public def admittedReader (journal : SQLite.Journal) (grant : RecordedGrant) (work : Descriptor)
+    (position : SQLite.Position) (reader : Journal.Reader ByteArray ByteArray ByteArray) :
+    Journal.Reader ByteArray (Iets.Report × String) IetsJournal.TerminalOutcome where
+  readPage := fun attempt start limit => do
+    if let some (rows, terminal) ← journal.pending grant position then
+      return .page ⟨work.attempt, work.source, position.next, rows.take limit, terminal⟩
+    let reply ← (IetsJournal.reader reader).readPage attempt start limit
+    let .page page := reply | return reply
+    if page.start != position.next then return reply
+    let .ok terminal := Remote.validatePage work.attempt work.source position.next position.terminal page limit
+      | return reply
+    if page.reports.isEmpty && terminal.isNone then return reply
+    checkRows journal grant work position page.reports
+    journal.accept grant position page.reports terminal
+    return reply
+
 -- Only an acknowledged append of a nonempty, unfinished prefix warrants
 -- another visit. A lost reply leaves the next sweep to recover the position.
 private def advanceUsing {α : Type} (sqlite : System.FilePath) (registrations : RegistrationSource)
@@ -169,7 +206,8 @@ private def advanceUsing {α : Type} (sqlite : System.FilePath) (registrations :
   unless mode.isNone do throw (IO.userError "headless report selection currently requires ordinary Iets reports")
   let attributed := attributedRegistry registry ⟨grant.call.key.request, grant.call.key.generation⟩ work.attempt
   let position ← journal.position grant
-  let page ← match ← Remote.pollFresh (IetsJournal.reader endpoint.reader) work.attempt work.source
+  let page ← match ← Remote.pollFresh
+      (admittedReader journal grant work position endpoint.reader) work.attempt work.source
       position.next position.terminal width with
     | .error .unknownAttempt => return false
     | .error cause => throw (IO.userError s!"could not read the next evaluator report page: {repr cause}")
@@ -207,9 +245,10 @@ public structure Round where
 
 -- Every worker visits its grant once. Subsequent page starts require an
 -- acknowledged advance and both time and work remaining in this round.
-private def drain (visit : IO Bool) (starts deadline : Nat) : IO Bool := do
-  for _ in [:starts] do
+private def drain (visit resume : IO Bool) (starts deadline : Nat) : IO Bool := do
+  for i in [:starts] do
     if ← IO.checkCanceled then return false
+    if i > 0 then unless ← resume do return false
     unless ← visit do return false
     if (← IO.monoMsNow) ≥ deadline then return true
   return true
@@ -239,7 +278,7 @@ private def openRoundsUsing (sqlite ledger registrations : System.FilePath) (poo
       let guarded := { registry with ensure := fun item => do
         journal.verify grant (registrations.inventory sqlite grant)
         registry.ensure item }
-      drain (visit registrations journal guarded grant)
+      drain (visit registrations journal guarded grant) (journal.resume grant)
         (if sliceMs == 0 then 1 else starts) (start + sliceMs)
     let mut failed := false
     let mut busy := false

@@ -111,20 +111,20 @@ public theorem Registered.origins {registry : Writer} {prior rows : SQLite.Rows}
 An authenticated prefix must cover this raw response under the original
 grant and producer. Prior answers must account for relevant names in that
 prefix. No checkpoint has to acknowledge this page. -/
-public theorem ReceiptOrigin.at_poll {ε : Type} {endpoint : Endpoint ε} {pos : SQLite.Position}
+public theorem ReceiptOrigin.at_poll {journal : SQLite.Journal} {ε : Type} {endpoint : Endpoint ε} {pos : SQLite.Position}
     {page : Batch} {limit : Nat} {s t : Token} {seen : List (List String)} {intent : SelectedIntent}
     {prefixRows stream : List Row}
     (origin : ReceiptOrigin limits rules grant work seen page.reports.toList intent)
-    (polled : Remote.pollFresh (IetsJournal.reader endpoint.reader) work.attempt work.source
+    (polled : Remote.pollFresh (admittedReader journal grant work pos endpoint.reader) work.attempt work.source
       pos.next pos.terminal limit s = .ok (.ok page) t)
     (frontier : prefixRows.length = pos.next)
     (priorNames : ∀ row ∈ page.reports.toList,
       row.report.1.name ∈ seen ↔ row.report.1.name ∈ prefixRows.map (·.report.1.name))
     (authentic : ∀ raw,
-      (IetsJournal.reader endpoint.reader).readPage work.attempt pos.next limit s = .ok (.page raw) t →
+      (admittedReader journal grant work pos endpoint.reader).readPage work.attempt pos.next limit s = .ok (.page raw) t →
         prefixRows ++ raw.reports.toList <+: stream) :
     ∃ (raw : Batch) (row : Row) (index : Nat),
-      (IetsJournal.reader endpoint.reader).readPage work.attempt pos.next limit s = .ok (.page raw) t ∧
+      (admittedReader journal grant work pos endpoint.reader).readPage work.attempt pos.next limit s = .ok (.page raw) t ∧
       raw.reports.toList[index]? = some row ∧
       stream[intent.ordinal]? = some row ∧ intent.ordinal = pos.next + index ∧
       row.report.1.name = intent.origin.name ∧
@@ -181,11 +181,11 @@ interrupted registration loop or a failed checkpoint. -/
 public theorem History.polled_origin
     (history : History sqlite ledger scope limits rules grant work stream outcome xs pos state all saved)
     (positive : (intent, key) ∈ all) :
-    ∃ (ε : Type) (endpoint : Endpoint ε) (before : SQLite.Position) (limit : Nat)
+    ∃ (ε : Type) (endpoint : Endpoint ε) (journal : SQLite.Journal) (before : SQLite.Position) (limit : Nat)
       (s t : Token) (page raw : Batch) (row : Row) (index : Nat),
-      Remote.pollFresh (IetsJournal.reader endpoint.reader) work.attempt work.source
+      Remote.pollFresh (admittedReader journal grant work before endpoint.reader) work.attempt work.source
         before.next before.terminal limit s = .ok (.ok page) t ∧
-      (IetsJournal.reader endpoint.reader).readPage work.attempt before.next limit s = .ok (.page raw) t ∧
+      (admittedReader journal grant work before endpoint.reader).readPage work.attempt before.next limit s = .ok (.page raw) t ∧
       raw.reports.toList[index]? = some row ∧
       stream[intent.ordinal]? = some row ∧ intent.ordinal = before.next + index ∧
       row.report.1.name = intent.origin.name ∧
@@ -203,7 +203,7 @@ public theorem History.polled_origin
     have included := (pass.requests effect agreement).1
     have origin := of_projected (included.subset (List.mem_map.mpr ⟨(intent, key), current, rfl⟩))
     have authenticated : ∀ raw,
-        (IetsJournal.reader endpoint.reader).readPage work.attempt pos.next limit b = .ok (.page raw) c →
+        (admittedReader journal grant work pos endpoint.reader).readPage work.attempt pos.next limit b = .ok (.page raw) c →
           xs ++ raw.reports.toList <+: stream := by
       intro raw result
       obtain ⟨_, raw', got, _, corrected⟩ := Remote.Poll.fresh
@@ -213,7 +213,7 @@ public theorem History.polled_origin
       simpa [corrected] using source
     obtain ⟨raw, row, index, info⟩ := origin.at_poll polled previous.recovered.frontier
       (fun _ _ => Iff.rfl) authenticated
-    exact ⟨ε, endpoint, pos, limit, b, c, page, raw, row, index, polled, info⟩
+    exact ⟨ε, endpoint, journal, pos, limit, b, c, page, raw, row, index, polled, info⟩
 
 /-- The current checkpoint accounts for this exact registration iff it
 has passed the original row. The registry already replays the same key
@@ -234,7 +234,7 @@ public theorem History.saved_iff
     rw [ordinal, ← List.mem_range, ← ok.ordinals, split]
     exact List.mem_map.mpr ⟨row, by simp, rfl⟩
   · intro covered
-    obtain ⟨_, _, _, _, _, _, _, _, row, _, _, _, _, atRow, _, name, _⟩ :=
+    obtain ⟨_, _, _, _, _, _, _, _, _, row, _, _, _, _, atRow, _, name, _⟩ :=
       history.polled_origin positive
     obtain ⟨tail, split⟩ := ok.prefixRows
     rw [← split] at atRow

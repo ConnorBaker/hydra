@@ -233,7 +233,7 @@ public theorem failed_visit {ε : Type} {registrations : RegistrationSource}
     (confirmed : NamedCapacity.confirm store endpoint grant.call b = .ok (.ok (work, grant.assignment)) c)
     (mode : IetsInventoryProfile.ofBinding work.profileBinding = .ok none)
     (position : journal.position grant c = .ok before d)
-    (poll : Remote.pollFresh (IetsJournal.reader endpoint.reader) work.attempt work.source
+    (poll : Remote.pollFresh (admittedReader journal grant work before endpoint.reader) work.attempt work.source
       before.next before.terminal (config.reportPage.getD 32) d = .ok (.ok page) u)
     (proceed : (page.reports.isEmpty && page.terminal.isNone) = false)
     (read : journal.prior grant page.reports u = .ok prior s)

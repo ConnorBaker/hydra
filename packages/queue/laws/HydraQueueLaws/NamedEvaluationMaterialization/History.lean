@@ -214,9 +214,9 @@ public inductive CheckpointWrite (journal : SQLite.Journal) (grant : RecordedGra
 
 /-- The real poll validates absolute ordinals and retains an early
 marker even if a later raw page omits it. -/
-public theorem poll_continuity {ε : Type} {endpoint : Endpoint ε} {pos : SQLite.Position}
+public theorem poll_continuity {journal : SQLite.Journal} {ε : Type} {endpoint : Endpoint ε} {pos : SQLite.Position}
     {page : Batch} {limit : Nat}
-    (polled : Remote.pollFresh (IetsJournal.reader endpoint.reader) work.attempt work.source
+    (polled : Remote.pollFresh (admittedReader journal grant work pos endpoint.reader) work.attempt work.source
         pos.next pos.terminal limit s = .ok (.ok page) t) :
     page.reports.toList.map (·.ordinal) = List.range' pos.next page.reports.size ∧
     ∀ m, pos.terminal = some m → page.terminal = some m := by
@@ -251,7 +251,7 @@ public inductive History (sqlite ledger : System.FilePath) (scope : SQLite.Scope
       (opened : Opened sqlite ledger journal)
       (pinned : journal.scope = scope)
       (position : journal.position grant a = .ok pos b)
-      (polled : Remote.pollFresh (IetsJournal.reader endpoint.reader) work.attempt work.source
+      (polled : Remote.pollFresh (admittedReader journal grant work pos endpoint.reader) work.attempt work.source
         pos.next pos.terminal limit b = .ok (.ok page) c)
       (source : xs ++ page.reports.toList <+: stream)
       (active : (page.reports.isEmpty && page.terminal.isNone) = false)

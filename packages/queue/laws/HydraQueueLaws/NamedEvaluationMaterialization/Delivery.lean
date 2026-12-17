@@ -31,11 +31,11 @@ The prior-row bound forces an empty lookup even for an abstract journal. -/
 public theorem Observed.first_page
     (done : Observed endpoint journal registry limits rules grant work limit s t)
     (start : journal.position grant s = .ok ⟨0, none⟩ u)
-    (poll : Remote.pollFresh (IetsJournal.reader endpoint.reader) work.attempt work.source
+    (poll : Remote.pollFresh (admittedReader journal grant work ⟨0, none⟩ endpoint.reader) work.attempt work.source
       0 none limit u = .ok (.ok page) v)
     (fresh : page.reports.isEmpty = false) (unmarked : page.terminal = none) :
     let cursor : Cursor ByteArray IetsJournal.TerminalOutcome := .initial work.attempt work.source
-    (IetsJournal.reader endpoint.reader).readPage work.attempt 0 limit u = .ok (.page page) v ∧
+    (admittedReader journal grant work ⟨0, none⟩ endpoint.reader).readPage work.attempt 0 limit u = .ok (.page page) v ∧
       0 < limit ∧ Accepts cursor limit page ∧
       (∃ msg : Message (Iets.Report × String) (.awaiting cursor limit) (.ready (cursor.advance page)),
         msg.response = some (.page page)) ∧
@@ -101,7 +101,7 @@ under the parent identity, even if the report gave no resolved path. -/
 public theorem Observed.first_receipt
     (done : Observed endpoint journal registry limits rules grant work limit s t)
     (start : journal.position grant s = .ok ⟨0, none⟩ u)
-    (poll : Remote.pollFresh (IetsJournal.reader endpoint.reader) work.attempt work.source
+    (poll : Remote.pollFresh (admittedReader journal grant work ⟨0, none⟩ endpoint.reader) work.attempt work.source
       0 none limit u = .ok (.ok page) v)
     (unmarked : page.terminal = none)
     {job : Iets.Job} {rule : Rule} {path : Option String} {line rest}
@@ -149,7 +149,7 @@ public theorem replayed_visit
       receipt.value = .existing ∧ Checked sqlite registrations grant rules s x ∧
       NamedCapacity.confirm store (.bound route) grant.call x = .ok (.ok (work, grant.assignment)) y ∧
       journal.position grant y = .ok pos u ∧
-      Remote.pollFresh (IetsJournal.reader (Endpoint.bound route).reader) work.attempt work.source
+      Remote.pollFresh (admittedReader journal grant work pos (Endpoint.bound route).reader) work.attempt work.source
         pos.next pos.terminal limit u = .ok result v ∧
       ((result = .error .unknownAttempt ∧ v = t) ∨ ∃ page, result = .ok page ∧
         page.attempt = work.attempt ∧ page.start = pos.next ∧

@@ -24,6 +24,8 @@ public structure Position where
   next : Nat
   terminal : Option (Journal.Terminal IetsJournal.TerminalOutcome)
 
+public abbrev Seal := Option (Journal.Terminal IetsJournal.TerminalOutcome)
+
 public abbrev Rows := Array (Journal.ReportAt (Iets.Report × String))
 
 /-- The reservation authority and the selection bytes fixed for a sweep. -/
@@ -72,10 +74,16 @@ public structure Journal where
   /-- Read one page of unfinished grants. After visiting it, advance the
   observed cursor with the returned marker, if present. -/
   readRound : DurableQueue.WindowCursor → Nat → IO (Array RecordedGrant × Option String)
+  /-- Recheck eligibility before a further visit in this round. -/
+  resume : RecordedGrant → IO Bool
   /-- Restore only the frontier, independently of the number of reports. -/
   position : RecordedGrant → IO Position
   /-- Retrieve first answers for the names appearing on this page. -/
   prior : RecordedGrant → Rows → IO Rows
+  /-- Recover the one accepted page whose registration receipts are outstanding. -/
+  pending : RecordedGrant → Position → IO (Option (Rows × Seal))
+  /-- Accept a page under the current winner before the first external effect. -/
+  accept : RecordedGrant → Position → Rows → Seal → IO Unit
   /-- Verify the checkpoint before attempting a new allocation. -/
   verify : RecordedGrant → IO (Array Receipt) → IO Unit
   /-- Append a validated journal page and advance its frontier atomically.
@@ -119,6 +127,13 @@ private def schema : String := s!"
     FOREIGN KEY (request_id, generation, operation) REFERENCES {tablePrefix}_grants
       (request_id, generation, operation)
   ) STRICT;
+  CREATE TABLE IF NOT EXISTS hydra_queue_report_pending (
+    request_id TEXT NOT NULL, generation TEXT NOT NULL, operation TEXT NOT NULL,
+    page BLOB NOT NULL,
+    PRIMARY KEY (request_id, generation, operation),
+    FOREIGN KEY (request_id, generation, operation) REFERENCES {tablePrefix}_grants
+      (request_id, generation, operation)
+  ) STRICT;
   CREATE TABLE IF NOT EXISTS hydra_queue_report_rows (
     request_id TEXT NOT NULL, generation TEXT NOT NULL, operation TEXT NOT NULL,
     ordinal TEXT NOT NULL, name BLOB NOT NULL, report BLOB NOT NULL,
@@ -140,6 +155,15 @@ private def schema : String := s!"
     {tablePrefix}_grants(length(request_id), request_id, generation, operation)
     WHERE assignment IS NOT NULL AND expected IS NULL;"
 
+-- A superseded grant remains visible only for an accepted page.
+private def eligible : String :=
+  s!"(EXISTS (SELECT 1 FROM {tablePrefix}_requests r
+             WHERE (r.request_id, r.generation, r.winning_operation) =
+               (grant_history.request_id, grant_history.generation, grant_history.operation))
+        OR EXISTS (SELECT 1 FROM hydra_queue_report_pending p
+             WHERE (p.request_id, p.generation, p.operation) =
+               (grant_history.request_id, grant_history.generation, grant_history.operation)))"
+
 private def page (sqlite ledger : System.FilePath) (scope : Scope) (maximumRequest : UInt64)
     (after : Option String) (limit : Nat) : IO (Array RecordedGrant) := do
   let after ← afterCondition after
@@ -148,6 +172,7 @@ private def page (sqlite ledger : System.FilePath) (scope : Scope) (maximumReque
     SELECT json_array(request_id, generation, operation, claimant, expected, lower(hex(descriptor)), assignment)
     FROM {tablePrefix}_grants AS grant_history
     WHERE assignment IS NOT NULL AND expected IS NULL
+      AND {eligible}
       AND (length(request_id), request_id) <= ({maximum.length}, '{maximum}')
       AND NOT EXISTS (SELECT 1 FROM hydra_queue_materialized_grants AS completed
         WHERE (completed.request_id, completed.generation, completed.operation) =
@@ -184,6 +209,11 @@ private def readGrant (sqlite ledger : System.FilePath) (scope : Scope) (grant :
   let condition ← exact grant
   SQLiteHistory.queryPinnedWhen scope.lineage sqlite ledger 5000
     s!"{scope.selected} AND EXISTS (SELECT 1 FROM {tablePrefix}_grants WHERE {condition})" sql
+
+private def resume (sqlite ledger : System.FilePath) (scope : Scope) (grant : RecordedGrant) : IO Bool := do
+  let answer ← readGrant sqlite ledger scope grant s!"
+    SELECT {eligible} FROM {tablePrefix}_grants AS grant_history WHERE {key grant};"
+  return answer == "1"
 
 private def position (sqlite ledger : System.FilePath) (scope : Scope) (grant : RecordedGrant) : IO Position := do
   let row ← readGrant sqlite ledger scope grant s!"
@@ -281,7 +311,6 @@ private def marker (terminal : Option (Journal.Terminal IetsJournal.TerminalOutc
   | none => ("NULL", "NULL")
   | some value => (s!"'{value.reportCount}'", s!"X'{Sql.encodeBlob (IetsJournal.encodeTerminal value.outcome)}'")
 
-private abbrev Seal := Option (Journal.Terminal IetsJournal.TerminalOutcome)
 
 -- Only the attempted ordinals are sought, using the grant/ordinal primary
 -- key. A later suffix can be arbitrarily long. The first answer by name
@@ -349,6 +378,72 @@ private def validateMarker (before : Position) (terminal : Seal) (next : Nat) : 
     unless next ≤ value.reportCount && value.outcome.validReportCount value.reportCount do
       throw (IO.userError "invalid evaluator terminal bound")
 
+private def validatePage (before : Position) (rows : Rows) (terminal : Seal) : IO Unit := do
+  unless rows.size ≤ 256 && (!rows.isEmpty || (before.terminal.isNone &&
+      terminal.any (·.reportCount == before.next))) do
+    throw (IO.userError "invalid evaluator page size")
+  for row in rows, i in [:rows.size] do
+    unless row.ordinal == before.next + i &&
+        (IetsJournal.decodeReport (IetsJournal.encodeReport row.report)).toOption = some row.report do
+      throw (IO.userError "invalid evaluator report or ordinal")
+  validateMarker before terminal (before.next + rows.size)
+
+-- One immutable page per original grant. The exact descriptor identifies
+-- the attempt and input. Consecutive ordinals follow from the start.
+private abbrev Marker := Option (Nat × String)
+private abbrev Payload := Nat × Marker × Array String × Marker
+
+private def encodeMarker (terminal : Seal) : Marker :=
+  terminal.map fun m => (m.reportCount, Sql.encodeBlob (IetsJournal.encodeTerminal m.outcome))
+
+private def payload (before : Position) (rows : Rows) (terminal : Seal) : String :=
+  let data : Payload := (before.next, encodeMarker before.terminal, rows.map (·.report.2), encodeMarker terminal)
+  Sql.encodeBlob (toJson data).compress.toUTF8
+
+private def pending (sqlite ledger : System.FilePath) (scope : Scope) (grant : RecordedGrant)
+    (before : Position) : IO (Option (Rows × Seal)) := do
+  let line ← readGrant sqlite ledger scope grant s!"
+    SELECT lower(hex(page)) FROM hydra_queue_report_pending WHERE {key grant};"
+  if line.isEmpty then return none
+  let invalid := IO.userError "invalid pending evaluator report page"
+  let some bytes := Sql.decodeBlob line | throw invalid
+  let some text := String.fromUTF8? bytes | throw invalid
+  let .ok (start, prior, lines, marker) := Lean.Json.parse text >>= Lean.fromJson? (α := Payload)
+    | throw invalid
+  unless start == before.next && prior == encodeMarker before.terminal do throw invalid
+  let mut rows : Rows := #[]
+  for raw in lines do
+    rows := rows.push ⟨start + rows.size, ← IO.ofExcept (IetsJournal.decodeReport raw.toUTF8)⟩
+  let terminal ← marker.mapM fun (count, encoded) => do
+    let some outcome := Sql.decodeBlob encoded | throw invalid
+    return Journal.Terminal.mk count (← IO.ofExcept (IetsJournal.decodeTerminal outcome))
+  validatePage before rows terminal
+  unless line == payload before rows terminal do throw invalid
+  return some (rows, terminal)
+
+-- The writer lock orders admission with replacement. The winner remains
+-- recorded after settlement. A hold by itself grants no report authority.
+private def accept (sqlite ledger : System.FilePath) (scope : Scope) (grant : RecordedGrant)
+    (before : Position) (rows : Rows) (terminal : Seal) : IO Unit := do
+  validatePage before rows terminal
+  let condition ← exact grant
+  let (count, outcome) := marker before.terminal
+  let original := if before.next == 0 && before.terminal.isNone then
+    s!"NOT EXISTS (SELECT 1 FROM hydra_queue_report_cursor WHERE {key grant})" else "0"
+  let result ← SQLiteHistory.queryPinnedLines scope.lineage sqlite ledger s!"
+    BEGIN IMMEDIATE;
+    INSERT INTO hydra_queue_report_pending
+      SELECT request_id, generation, operation, X'{payload before rows terminal}' FROM {tablePrefix}_grants
+      WHERE {condition} AND {scope.selected}
+        AND EXISTS (SELECT 1 FROM {tablePrefix}_requests WHERE {SQLiteHistory.keyCondition grant.call.key}
+          AND winning_operation = '{grant.call.operation}')
+        AND NOT EXISTS (SELECT 1 FROM hydra_queue_materialized_grants WHERE {key grant})
+        AND ({original} OR EXISTS (SELECT 1 FROM hydra_queue_report_cursor WHERE {key grant}
+          AND next_ordinal = '{before.next}' AND report_count IS {count} AND outcome IS {outcome}));
+    SELECT changes();
+    COMMIT;"
+  unless result == "1" do throw (IO.userError "superseded evaluator or changed report frontier")
+
 private def writePage (sqlite ledger : System.FilePath) (scope : Scope) (grant : RecordedGrant) (before : Position)
     (rows : Rows) (terminal : Seal) (coverage : Coverage) : IO Unit := do
   let next := before.next + rows.size
@@ -361,6 +456,17 @@ private def writePage (sqlite ledger : System.FilePath) (scope : Scope) (grant :
     throw (IO.userError "registration outside the attempted report page")
   let required := retained ++ fresh
   if !required.isEmpty then checked (covered required (← coverage.observe))
+  -- A narrower retry consumes only an exact prefix. Compare the entire
+  -- accepted page inside the writer transaction before retaining its tail.
+  let some (accepted, sealAtAdmission) ← pending sqlite ledger scope grant before
+    | throw (IO.userError "missing pending evaluator page")
+  unless terminal = sealAtAdmission && (accepted.isEmpty || !rows.isEmpty) &&
+      rows.toList.map (fun r => (r.ordinal, r.report)) =
+        (accepted.take rows.size).toList.map (fun r => (r.ordinal, r.report)) do
+    throw (IO.userError "changed pending evaluator page")
+  let remaining := accepted.extract rows.size
+  let consume := if remaining.isEmpty then "DELETE FROM hydra_queue_report_pending"
+    else s!"UPDATE hydra_queue_report_pending SET page = X'{payload ⟨next, terminal⟩ remaining terminal}'"
   let receipts := Sql.encodeBlob (toJson required).compress.toUTF8
   let (count, outcome) := marker terminal
   let (oldCount, oldOutcome) := marker before.terminal
@@ -386,6 +492,8 @@ private def writePage (sqlite ledger : System.FilePath) (scope : Scope) (grant :
       SELECT request_id, generation, operation, '0', NULL, NULL FROM {tablePrefix}_grants
       WHERE {condition} ON CONFLICT DO NOTHING;
     CREATE TEMP TABLE report_guard (advanced INTEGER CHECK (advanced = 1));
+    {consume} WHERE {key grant} AND page = X'{payload before accepted terminal}';
+    INSERT INTO report_guard VALUES (changes());
     UPDATE hydra_queue_report_cursor SET next_ordinal = '{next}', report_count = {count}, outcome = {outcome}
       WHERE {key grant} AND next_ordinal = '{before.next}'
         AND report_count IS {oldCount} AND outcome IS {oldOutcome}
@@ -408,8 +516,10 @@ private def append (sqlite ledger : System.FilePath) (scope : Scope) (grant : Re
   | .error cause => interrupted (readback sqlite ledger scope grant before rows terminal) cause
 
 private def handle (sqlite ledger : System.FilePath) (scope : Scope) (maximumRequest : UInt64) : Journal :=
-  ⟨scope, readRound sqlite ledger scope maximumRequest, position sqlite ledger scope, prior sqlite ledger scope,
-    verify sqlite ledger scope, append sqlite ledger scope, readback sqlite ledger scope, finishUnselected sqlite ledger scope⟩
+  ⟨scope, readRound sqlite ledger scope maximumRequest, resume sqlite ledger scope,
+    position sqlite ledger scope, prior sqlite ledger scope,
+    pending sqlite ledger scope, accept sqlite ledger scope, verify sqlite ledger scope,
+    append sqlite ledger scope, readback sqlite ledger scope, finishUnselected sqlite ledger scope⟩
 
 /-- Use the reservation store's existing history. Never provision a replacement
 identity at the report path. Pin the policy before scanning any grants. -/

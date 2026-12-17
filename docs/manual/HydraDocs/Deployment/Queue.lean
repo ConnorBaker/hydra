@@ -302,7 +302,9 @@ nix run .#hydra-scheduler -- execute-realizations ./queue.json
 
 The evaluation and realization consumers revisit {bpref "held-grant-rounds"}[held grants] in separate rounds. Set `evaluationBatch` and `realizationBatch` to 1–32 each (default 8). Both route types accept `timeoutMs`. A grant behind the cursor or above the round’s upper request ID waits for a later round.
 
-With `materialization` configured, the {bpref "headless-named-evaluation-consumer"}[evaluation consumer] scans initial grants with unfinished {bpref "named-report-checkpoint"}[report processing], even after release. Each visit reads at most `materialization.reportPage` reports (1–256, default 32). The consumer registers selected outputs before checkpointing. Keep journals through consumption.
+With `materialization` configured, the {bpref "headless-named-evaluation-consumer"}[evaluation consumer] scans initial grants with unfinished {bpref "named-report-checkpoint"}[report processing], even after release. Each visit reads at most `materialization.reportPage` reports (1–256, default 32). The consumer first {bpref "sqlite-report-admission"}[accepts the page] in the reservation ledger, then registers selected outputs and advances the checkpoint. A smaller page limit splits a saved page across visits. A larger limit still stops at its end. Keep journals through consumption.
+
+Before upgrading, stop all older writers and reconcile any interrupted registrations with the original journals and ledger. The new pending table cannot reconstruct a page that an older writer registered without checkpointing. Protect it together with the checkpoint, grant and registration histories.
 
 Continuous mode can revisit a productive grant within the same inventory batch. Each grant can request at most 256 report positions per batch, which allows eight pages at the default size. Additional visits may start within the shorter of one configured poll interval and one second. Calls already in flight can finish later. Busy batches can count the time spent toward the next poll. An idle page, a failed visit or a completed grant ends that round’s work for the grant. Held grants proceed concurrently. The `--once` mode reads at most one page per grant.
 
@@ -435,7 +437,7 @@ nix run .#hydra-scheduler -- execute-evaluations ./queue.json --once
 
 The ledger compares the pending assignment and charges the successor with the same claimant, profile binding and demand. Exact retry recovers the printed assignment, possibly historical. The new journal must have its own authority identity and protected history.
 
-Repeat the second command to advance bounded pages through Start and settlement. The command can advance the successor and still report an outage of the original journal. The original grant stays charged until its own release evidence arrives. Automatic registration follows the original grant. Read successor reports separately.
+Repeat the second command to advance bounded pages through Start and settlement. The command can advance the successor and still report an outage of the original journal. The original grant stays charged until its own release evidence arrives. Automatic registration can finish an accepted original page. Replacement prevents admitting another original row or seal. Read successor reports separately.
 
 ## Retrying a sealed managed failure
 
@@ -449,7 +451,7 @@ An empty journal slot can already have an owner. The {bpref "joined-evaluation-r
 nix run .#hydra-scheduler -- retry-evaluation ./queue.json ./retry.json
 ```
 
-`transferred` reports a fresh assignment. After a lost reply repeat the identical file. `recorded` reports a historical grant and does not recheck the attestation or imply current ownership. Continue the ordinary `execute-evaluations` sweep for Start and settlement. Automatic report registration still follows the initial grant.
+`transferred` reports a fresh assignment. After a lost reply repeat the identical file. `recorded` reports a historical grant and does not recheck the attestation or imply current ownership. Continue the ordinary `execute-evaluations` sweep for Start and settlement. Automatic report registration can finish pages already accepted for the initial grant.
 
 # Ad hoc build RPCs
 %%%

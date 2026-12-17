@@ -94,7 +94,7 @@ competing successor. The Bool describes the physical transaction. -/
 indistinguishable successor. With an early marker and unread positions,
 the reader must supply at least one report. -/
 public theorem advanced_frontier {ε : Type} {endpoint : Endpoint ε} {limit : Nat}
-    (polled : Remote.pollFresh (IetsJournal.reader endpoint.reader) work.attempt work.source
+    (polled : Remote.pollFresh (admittedReader journal grant work before endpoint.reader) work.attempt work.source
       before.next before.terminal limit s = .ok (.ok page) t)
     (unfinished : ∀ m, before.terminal = some m → before.next < m.reportCount)
     (active : (page.reports.isEmpty && page.terminal.isNone) = false)
@@ -124,7 +124,7 @@ public theorem Opened.readback {ε : Type} {endpoint : Endpoint ε} {limit : Nat
     {registry : RealizationHandoff.Registry Journal.Attempt (List String) String ByteArray}
     {v x y z : Token} {cause : IO.Error} {row : String} {published : Bool}
     (opened : Opened sqlite ledger journal)
-    (polled : Remote.pollFresh (IetsJournal.reader endpoint.reader) work.attempt work.source
+    (polled : Remote.pollFresh (admittedReader journal grant work before endpoint.reader) work.attempt work.source
       before.next before.terminal limit s = .ok (.ok page) t)
     (unfinished : ∀ m, before.terminal = some m → before.next < m.reportCount)
     (active : (page.reports.isEmpty && page.terminal.isNone) = false)

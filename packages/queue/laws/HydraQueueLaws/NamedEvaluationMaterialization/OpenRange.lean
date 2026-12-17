@@ -74,13 +74,14 @@ public inductive OpenVisit (sqlite ledger : System.FilePath) (scope : SQLite.Sco
   comparison is ordered after all effects of the previous visit. -/
   | issued {ε : Type} {endpoint : Endpoint ε} {journal : SQLite.Journal} {registry : Writer}
       {start : Hydra.AuthorityPromotion.State ByteArray} {report : ByteArray}
-      {prior : SQLite.Rows} {a b c s t : Token}
+      {prior : SQLite.Rows} {a b c s t x y : Token}
       (opened : Opened sqlite ledger journal) (pinned : journal.scope = scope)
       (ready : ∃ registrations store resolve config entry,
         Ready sqlite registrations store resolve endpoint config rules grant work entry a)
       (position : journal.position grant a = .ok ⟨xs.length, none⟩ b)
       (pull : ReportRanges.History.OpenRelay start source (some work.authority) endpoint.reader
-        work.attempt xs.length b c)
+        work.attempt xs.length x y)
+      (admitted : Admission journal grant work ⟨xs.length, none⟩ event b x y c)
       (covered : work.source :: raw.take (xs.length + 1) <+: start.protectedLog)
       (stored : raw[xs.length]? = some report)
       (parsed : IetsJournal.decodeReport report = .ok event)
@@ -102,7 +103,7 @@ public theorem OpenVisit.calls
       [⟨xs.length, event⟩]).filterMap (submit grant) ∧
     Runtime.Keeps state final ∧ ∀ p ∈ pairs, recorded final p.1 p.2 := by
   cases visit with
-  | issued opened _ _ _ _ _ stored parsed lookup read bounds passed linear _ =>
+  | issued opened _ _ _ _ _ _ stored parsed lookup read bounds passed linear _ =>
     have exactPage := (passed.requests (.unknown none) (xs := xs)
       (lookup.agrees opened read bounds)).2 rfl
     exact ⟨⟨_, stored, parsed⟩, exactPage.2.2, linear.retained⟩
@@ -163,12 +164,13 @@ public theorem OpenRun.history
   | start initial => exact .start initial
   | @step xs state final event pairs commit attempts _ visit ih =>
     cases visit with
-    | @issued ε endpoint journal registry start report prior a b c s t opened pinned _ pos pull
+    | @issued ε endpoint journal registry start report prior a b c s t x y opened pinned _ pos pull admitted
         covered stored parsed lookup read bounds passed linear write =>
       have localRow : (raw.take (xs.length + 1))[xs.length]? = some report := by
         rw [List.getElem?_take_of_lt (Nat.lt_succ_self _), stored]
-      obtain ⟨_, poll⟩ := relay_fresh (before := ⟨xs.length, none⟩)
+      obtain ⟨_, rawPoll⟩ := relay_fresh (before := ⟨xs.length, none⟩)
         ih.recovered.frontier rfl pull covered localRow parsed
+      have poll := admitted.poll rfl rawPoll
       have more := extended (before := ⟨xs.length, none⟩) ih.recovered.prefixRows rfl
         (List.prefix_refl stream) (by
           obtain ⟨_, _, entry⟩ := aligned _ _ stored
@@ -258,15 +260,15 @@ The exception carries the poll's return token. -/
 public theorem Ready.rejected
     (ready : Ready sqlite registrations store resolve endpoint config rules grant work entry a)
     (position : journal.position grant a = .ok before b)
-    (read : (IetsJournal.reader endpoint.reader).readPage work.attempt before.next 1 b =
+    (read : (admittedReader journal grant work before endpoint.reader).readPage work.attempt before.next 1 b =
       .ok (.page page) c)
     (wrong : page.start ≠ before.next ∨ page.attempt ≠ work.attempt ∨ page.source ≠ work.source) :
-    ∃ reason, Remote.pollFresh (IetsJournal.reader endpoint.reader) work.attempt work.source
+    ∃ reason, Remote.pollFresh (admittedReader journal grant work before endpoint.reader) work.attempt work.source
       before.next before.terminal 1 b = .ok (.error reason) c ∧
       Failed sqlite registrations store resolve journal registry limits config grant entry c
         (IO.userError s!"could not read the next evaluator report page: {repr reason}") := by
   have err : ∃ reason, reason ≠ Remote.Error.unknownAttempt ∧
-      Remote.pollFresh (IetsJournal.reader endpoint.reader) work.attempt work.source
+      Remote.pollFresh (admittedReader journal grant work before endpoint.reader) work.attempt work.source
         before.next before.terminal 1 b = .ok (.error reason) c := by
     unfold Remote.pollFresh
     simp only [show ((1 : Nat) == 0) = false from rfl, Bool.false_eq_true, ↓reduceIte]
@@ -311,7 +313,7 @@ An abandoned write does not imply either return. -/
 public theorem Ready.acknowledged {s t u : Token} {prior : SQLite.Rows}
     (ready : Ready sqlite registrations store resolve endpoint config rules grant work entry a)
     (position : journal.position grant a = .ok before b)
-    (polled : Remote.pollFresh (IetsJournal.reader endpoint.reader) work.attempt work.source
+    (polled : Remote.pollFresh (admittedReader journal grant work before endpoint.reader) work.attempt work.source
       before.next before.terminal 1 b = .ok (.ok page) c)
     (proceed : (page.reports.isEmpty && page.terminal.isNone) = false)
     (read : journal.prior grant page.reports c = .ok prior s)

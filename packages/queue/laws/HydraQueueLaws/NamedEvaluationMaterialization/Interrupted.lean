@@ -546,7 +546,7 @@ private theorem failedAtRegistration {ε : Type} {sqlite : System.FilePath} {reg
     (confirmed : NamedCapacity.confirm store endpoint grant.call b = .ok (.ok (work, grant.assignment)) c)
     (mode : IetsInventoryProfile.ofBinding work.profileBinding = .ok none)
     (frontier : journal.position grant c = .ok pos d)
-    (polled : Remote.pollFresh (IetsJournal.reader endpoint.reader) work.attempt work.source
+    (polled : Remote.pollFresh (admittedReader journal grant work pos endpoint.reader) work.attempt work.source
       pos.next pos.terminal (config.reportPage.getD 32) d = .ok (.ok page) e)
     (read : journal.prior grant page.reports e = .ok prior s)
     (bounds : ∀ row ∈ prior, row.ordinal < pos.next) :
@@ -597,7 +597,7 @@ public theorem Interrupted.aborts {ε : Type} {sqlite : System.FilePath} {regist
     (confirmed : NamedCapacity.confirm store endpoint grant.call b = .ok (.ok (work, grant.assignment)) c)
     (mode : IetsInventoryProfile.ofBinding work.profileBinding = .ok none)
     (frontier : journal.position grant c = .ok pos d)
-    (polled : Remote.pollFresh (IetsJournal.reader endpoint.reader) work.attempt work.source
+    (polled : Remote.pollFresh (admittedReader journal grant work pos endpoint.reader) work.attempt work.source
       pos.next pos.terminal (config.reportPage.getD 32) d = .ok (.ok page) e)
     (read : journal.prior grant page.reports e = .ok prior s)
     (bounds : ∀ row ∈ prior, row.ordinal < pos.next) :
@@ -624,7 +624,7 @@ public theorem Rejected.aborts {ε : Type} {sqlite : System.FilePath} {registrat
     (confirmed : NamedCapacity.confirm store endpoint grant.call b = .ok (.ok (work, grant.assignment)) c)
     (mode : IetsInventoryProfile.ofBinding work.profileBinding = .ok none)
     (frontier : journal.position grant c = .ok pos d)
-    (polled : Remote.pollFresh (IetsJournal.reader endpoint.reader) work.attempt work.source
+    (polled : Remote.pollFresh (admittedReader journal grant work pos endpoint.reader) work.attempt work.source
       pos.next pos.terminal (config.reportPage.getD 32) d = .ok (.ok page) e)
     (read : journal.prior grant page.reports e = .ok prior s)
     (bounds : ∀ row ∈ prior, row.ordinal < pos.next) :
@@ -658,7 +658,7 @@ public theorem Registered.aborts {ε : Type} {sqlite : System.FilePath} {registr
     (confirmed : NamedCapacity.confirm store endpoint grant.call b = .ok (.ok (work, grant.assignment)) c)
     (mode : IetsInventoryProfile.ofBinding work.profileBinding = .ok none)
     (frontier : journal.position grant c = .ok pos d)
-    (polled : Remote.pollFresh (IetsJournal.reader endpoint.reader) work.attempt work.source
+    (polled : Remote.pollFresh (admittedReader journal grant work pos endpoint.reader) work.attempt work.source
       pos.next pos.terminal (config.reportPage.getD 32) d = .ok (.ok page) e)
     (read : journal.prior grant page.reports e = .ok prior s)
     (bounds : ∀ row ∈ prior, row.ordinal < pos.next) :

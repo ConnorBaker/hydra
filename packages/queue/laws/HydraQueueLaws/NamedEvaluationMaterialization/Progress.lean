@@ -34,7 +34,7 @@ marker alone. With unread rows it supplies at least one of them. -/
 public theorem Observed.sealed_page
     (done : Observed endpoint journal registry limits rules grant work limit s t)
     (start : journal.position grant s = .ok before u)
-    (poll : Remote.pollFresh (IetsJournal.reader endpoint.reader) work.attempt work.source
+    (poll : Remote.pollFresh (admittedReader journal grant work before endpoint.reader) work.attempt work.source
       before.next before.terminal limit u = .ok (.ok page) v)
     (known : page.terminal = some marker) :
     Appended journal registry limits rules grant work before page v t ∧
@@ -93,7 +93,7 @@ effective terminal may have come from the previously saved position. -/
     (pos : SQLite.Position) (marker : Marker) : Prop :=
   Observed c.endpoint c.journal registry limits rules grant work c.limit c.start c.finish ∧
   c.journal.position grant c.start = .ok pos c.read ∧
-  Remote.pollFresh (IetsJournal.reader c.endpoint.reader) work.attempt work.source
+  Remote.pollFresh (admittedReader c.journal grant work pos c.endpoint.reader) work.attempt work.source
     pos.next pos.terminal c.limit c.read = .ok (.ok c.page) c.prior ∧
   c.page.terminal = some marker
 

@@ -595,20 +595,26 @@ sys.stdout.buffer.write(answer.stdout)
     unblock(gate)
 
     await_observation(lambda: sql(journal, f"SELECT outcome IS NOT NULL {producer}") == "1", "producer seal", timeout=45)
-    # Retry the interrupted page with another row and a seal. A changed
-    # answer for the unselected first name must still prevent the append.
+    # A wider retry can finish only the accepted row, without borrowing
+    # the new producer marker or advancing over an unaccepted answer.
     settings["materialization"]["reportPage"] = 2
     config.write_text(json.dumps(settings))
     third = "invocation = '57' AND number = '1' AND ordinal = '2'"
     original = sql(journal, f"SELECT hex(report) FROM hydra_eval_reports WHERE {third}")
     conflict = bytes.fromhex(original).replace(b'"ready"', b'"noise"').hex()
     sql(journal, f"UPDATE hydra_eval_reports SET report = X'{conflict}' WHERE {third}")
+    once("execute-evaluations")
+    assert sql(ledger, held) == "0" and sql(ledger, frontier) == "2"
+    assert sql(ledger, marker) == "|"
+    assert not sql(ledger, "SELECT 1 FROM hydra_queue_report_pending")
+    settings["materialization"]["reportPage"] = 1
+    config.write_text(json.dumps(settings))
     once("execute-evaluations", "conflicting evaluator binding at ordinal 2")
-    assert sql(ledger, held) == "0" and sql(ledger, frontier) == "1"
+    assert sql(ledger, frontier) == "2" and not sql(ledger, "SELECT 1 FROM hydra_queue_report_pending")
     sql(journal, f"UPDATE hydra_eval_reports SET report = X'{original}' WHERE {third}")
     assert receipts.read_text().splitlines() == [reply, reply]
     once("execute-evaluations")
-    assert receipts.read_text().splitlines() == [reply, reply, reply]
+    assert receipts.read_text().splitlines() == [reply, reply]
     assert sql(ledger, grant) == issued, "report replay changed the issued realization"
     assert sql(registrations, keys) == first_key
     assert sql(ledger, frontier) == "3" and sql(ledger, marker) == '484|"completed"'

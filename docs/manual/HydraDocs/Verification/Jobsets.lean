@@ -305,7 +305,7 @@ A separate pair keeps both producers alive. The scheduler reaches a closed port 
 
 Restore the route before letting the successor finish. The old success must leave the request pending under the successor. With `trustDirectSuccess` enabled for the original route, only the original hold clears. With it disabled, both remain. The successor route trusts success in both cases. Its own completion decides the request and clears its hold. These direct producers run one foreground shell with no delegated work.
 
-Replay the replacement and check both grant descriptors. Distinct final derivations make mistaken attribution visible. Both registered citations and all copied report bytes must come from the original journal. Both cases use the headless scheduler without browser ingress. The predecessor host and journal survive throughout.
+Replay the replacement and check both grant descriptors. Distinct final derivations make mistaken attribution visible. The original child, citation and copied first report must survive unchanged. The {bpref "sqlite-report-admission"}[report checkpoint] must stay open at ordinal one. Neither producer’s last report may register another child. Both cases use the headless scheduler without browser ingress. The predecessor host and journal survive throughout.
 
 ## Recover a registration without another submission
 

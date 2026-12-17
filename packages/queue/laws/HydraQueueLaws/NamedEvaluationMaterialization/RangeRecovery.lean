@@ -92,6 +92,119 @@ public theorem relay_fresh
     simp [openPage, rows, terminal, valid.sameAttempt, valid.sameSource, valid.sameStart]
     exact ⟨rfl, rfl, rfl⟩
 
+/-- The consumer checked prior answers and classified the complete page. -/
+public def CheckedPage (journal : SQLite.Journal) (grant : RecordedGrant) (work : Descriptor)
+    (before : SQLite.Position) (rows : SQLite.Rows) (s t : Token) : Prop :=
+  checkRows journal grant work before rows s = .ok () t
+
+/-- The actual admission reader can return a valid active page only by
+recovering an accepted prefix or by successfully admitting the same live
+reply. The storage meaning of those callbacks is an adapter obligation. -/
+public theorem required_admission {page : Batch} {limit : Nat} {terminal : SQLite.Seal}
+    (read : (admittedReader journal grant work before endpoint.reader).readPage
+      work.attempt before.next limit s = .ok (.page page) t)
+    (exactStart : page.start = before.next)
+    (valid : Remote.validatePage work.attempt work.source before.next before.terminal page limit =
+      .ok terminal)
+    (active : (page.reports.isEmpty && terminal.isNone) = false) :
+    (∃ rows, journal.pending grant before s = .ok (some (rows, page.terminal)) t ∧
+      page.reports = rows.take limit) ∨
+    (∃ x y z, journal.pending grant before s = .ok none x ∧
+      (IetsJournal.reader endpoint.reader).readPage work.attempt before.next limit x = .ok (.page page) y ∧
+      CheckedPage journal grant work before page.reports y z ∧
+      journal.accept grant before page.reports terminal z = .ok () t) := by
+  unfold admittedReader at read
+  obtain ⟨saved, x, pending, read⟩ := EST.bind_ok.mp read
+  cases saved with
+  | some pair =>
+    obtain ⟨rows, marker⟩ := pair
+    cases read
+    exact .inl ⟨rows, pending, rfl⟩
+  | none =>
+    obtain ⟨result, y, live, read⟩ := EST.bind_ok.mp read
+    cases result with
+    | page raw =>
+      dsimp only at read
+      split at read
+      · cases read
+        simp [exactStart] at *
+      generalize observed : Remote.validatePage work.attempt work.source before.next
+        before.terminal raw limit = answer at read
+      cases answer with
+      | error =>
+        cases read
+        rw [observed] at valid
+        contradiction
+      | ok marker =>
+        dsimp only at read
+        split at read
+        · cases read
+          cases Except.ok.inj (observed.symm.trans valid)
+          rename_i idle
+          exact False.elim (Bool.false_ne_true (active.symm.trans idle))
+        obtain ⟨⟨⟩, z, checked, read⟩ := EST.bind_ok.mp read
+        obtain ⟨⟨⟩, _, accepted, read⟩ := EST.bind_ok.mp read
+        cases read
+        cases Except.ok.inj (observed.symm.trans valid)
+        exact .inr ⟨x, y, z, pending, live, checked, accepted⟩
+    | _ => cases read
+
+/-- The relay can occur during this visit or before an interruption. The
+second case uses the exact saved report without another producer read. -/
+public def Admission (journal : SQLite.Journal) (grant : RecordedGrant) (work : Descriptor)
+    (before : SQLite.Position) (event : Event) (s x y t : Token) : Prop :=
+  let rows : SQLite.Rows := #[⟨before.next, event⟩]
+  (journal.pending grant before s = .ok none x ∧ ∃ z,
+    CheckedPage journal grant work before rows y z ∧
+    journal.accept grant before rows none z = .ok () t) ∨
+  journal.pending grant before s = .ok (some (rows, none)) t
+
+/-- A live or retained open report reaches the actual consumer poll. -/
+public theorem Admission.poll {x y : Token}
+    (admitted : Admission journal grant work before event s x y t)
+    (unsealed : before.terminal = none)
+    (rawPoll : Remote.pollFresh (IetsJournal.reader endpoint.reader) work.attempt work.source
+      before.next before.terminal 1 x = .ok (.ok (openPage work before.next event)) y) :
+    Remote.pollFresh (admittedReader journal grant work before endpoint.reader) work.attempt work.source
+      before.next before.terminal 1 s = .ok (.ok (openPage work before.next event)) t := by
+  obtain ⟨n, marker⟩ := before
+  change marker = none at unsealed
+  subst marker
+  let pos : SQLite.Position := ⟨n, none⟩
+  have rawRead : (IetsJournal.reader endpoint.reader).readPage work.attempt n 1 x =
+      .ok (.page (openPage work n event)) y := by
+    obtain ⟨_, page, read, _, same⟩ := Remote.Poll.fresh
+      (before := ⟨work.attempt, work.source, n, none⟩) rawPoll
+    change openPage work n event = page at same
+    exact same ▸ read
+  have valid : Remote.validatePage work.attempt work.source n none (openPage work n event) 1 =
+      .ok none := by
+    simp [Remote.validatePage, openPage, bind, Except.bind]
+    rfl
+  have read : (admittedReader journal grant work pos endpoint.reader).readPage work.attempt n 1 s =
+      .ok (.page (openPage work n event)) t := by
+    unfold admittedReader
+    dsimp only
+    rcases admitted with ⟨unread, z, checked, saved⟩ | replay
+    · erw [EST.bind_of_ok _ unread]
+      dsimp only [pos]
+      erw [EST.bind_of_ok _ rawRead]
+      simp only [show (openPage work n event).start = n from rfl, bne_self_eq_false,
+        Bool.false_eq_true, ↓reduceIte, valid]
+      simp only [show (openPage work n event).reports.isEmpty = false from rfl, Bool.false_and,
+        Bool.false_eq_true, ↓reduceIte]
+      unfold CheckedPage at checked
+      erw [EST.bind_of_ok _ checked, EST.bind_of_ok _ saved]
+      rfl
+    · erw [EST.bind_of_ok _ replay]
+      rfl
+  unfold Remote.pollFresh
+  simp only [show ((1 : Nat) == 0) = false from rfl, Bool.false_eq_true, ↓reduceIte]
+  erw [EST.bind_of_ok _ read]
+  simp only [show (openPage work n event).start = n from rfl, bne_self_eq_false,
+    Bool.false_eq_true, ↓reduceIte, valid]
+  rfl
+
 variable {registrations : RegistrationSource} {store : Store} {resolve : String → Option (Endpoint ε)}
     {config : Config} {a b c : Token}
 
@@ -109,7 +222,7 @@ public theorem appended_open
     (confirmed : NamedCapacity.confirm store endpoint grant.call b = .ok (.ok (work, grant.assignment)) c)
     (position : journal.position grant c = .ok before s)
     (width : config.reportPage.getD 32 = 1)
-    (poll : Remote.pollFresh (IetsJournal.reader endpoint.reader) work.attempt work.source
+    (poll : Remote.pollFresh (admittedReader journal grant work before endpoint.reader) work.attempt work.source
       before.next before.terminal 1 s = .ok (.ok (openPage work before.next event)) u) :
     Appended journal registry limits rules grant work before (openPage work before.next event) u t := by
   obtain ⟨w, rs, p, parsed, policy, sel, branch⟩ := returned done
@@ -240,7 +353,7 @@ private theorem extended
 grant and route checks, registered its parent intent, and reached append.
 A later successful readback on the same ledger may include a competing
 suffix. Its contributing history retains the same request and key. -/
-public theorem History.open_receipt
+public theorem History.open_receipt {x y : Token}
     (old : History sqlite ledger journal.scope limits rules grant work stream outcome xs before state all saved)
     (done : Returned sqlite registrations store resolve journal registry limits config grant a t)
     (decoded : NamedCapacity.interpret grant.call.request.descriptor = .ok work)
@@ -253,7 +366,8 @@ public theorem History.open_receipt
     (width : config.reportPage.getD 32 = 1)
     (unsealed : before.terminal = none)
     (pull : ReportRanges.History.OpenRelay start source (some work.authority) endpoint.reader
-      work.attempt before.next s u)
+      work.attempt before.next x y)
+    (admitted : Admission journal grant work before (⟨rule.name, .ok job⟩, line) s x y u)
     (covered : work.source :: raw <+: start.protectedLog)
     (aligned : Aligned raw stream) (stored : raw[before.next]? = some report)
     (parsed : IetsJournal.decodeReport report = .ok (⟨rule.name, .ok job⟩, line))
@@ -273,7 +387,7 @@ public theorem History.open_receipt
     let rows : SQLite.Rows := #[⟨before.next, ⟨rule.name, .ok job⟩, line⟩]
     (∃ snap, source snap ∧ Applied start snap ∧ snap.source = work.source ∧
       raw <+: snap.rows ∧ snap.outcome = none) ∧
-    Remote.pollFresh (IetsJournal.reader endpoint.reader) work.attempt work.source
+    Remote.pollFresh (admittedReader journal grant work before endpoint.reader) work.attempt work.source
       before.next before.terminal 1 s =
         .ok (.ok (openPage work before.next (⟨rule.name, .ok job⟩, line))) u ∧
     Recorded sqlite ledger journal.scope grant before rows none r z after ∧
@@ -289,7 +403,8 @@ public theorem History.open_receipt
       AppendResult journal grant before rows none y (.ok () t) ∧
       (request, key) ∈ receipts ∧ recorded current request key ∧
       recorded (Runtime.history base calls) request key := by
-  obtain ⟨snap, poll⟩ := relay_fresh old.recovered.frontier unsealed pull covered stored parsed
+  obtain ⟨snap, rawPoll⟩ := relay_fresh old.recovered.frontier unsealed pull covered stored parsed
+  have poll := admitted.poll unsealed rawPoll
   have active : rules.isEmpty = false := Array.isEmpty_eq_false_iff.mpr
     (fun empty => by simp [empty] at chosen)
   have doneAt := appended_open done decoded matched active checked route confirmed position width poll

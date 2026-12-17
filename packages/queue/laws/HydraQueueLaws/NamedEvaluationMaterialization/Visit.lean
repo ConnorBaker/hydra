@@ -234,7 +234,7 @@ a returned append. Even a page with just a marker follows the last branch. -/
     (limit : Nat) (s t : Token) (accepted : SQLite.Position → Batch → Token → Token → Prop) : Prop :=
   ∃ pos u result v,
     journal.position grant s = .ok pos u ∧
-    Remote.pollFresh (IetsJournal.reader endpoint.reader) work.attempt work.source
+    Remote.pollFresh (admittedReader journal grant work pos endpoint.reader) work.attempt work.source
       pos.next pos.terminal limit u = .ok result v ∧
     ((result = .error .unknownAttempt ∧ v = t) ∨
       ∃ page, result = .ok page ∧

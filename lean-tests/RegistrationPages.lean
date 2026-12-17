@@ -502,14 +502,25 @@ private def reportReadback (sqlite ledger registrations : System.FilePath) (line
   let large ← IO.ofExcept (Hydra.Evaluator.IetsJournal.decodeReport
     (raw ++ String.ofList (List.replicate 33000 ' ')).toUTF8)
   for attempted in [pair, first.push ⟨1, large⟩] do
-    let .error _ ← (reader.append grant start attempted marker selected).toBaseIO
+    let copy := ledger.addExtension "interrupted"
+    IO.FS.writeBinFile copy (← IO.FS.readBinFile ledger)
+    let reader ← NamedEvaluationMaterialization.SQLite.openJournal sqlite copy ⟨lineage, "policy".toUTF8⟩ 100
+    reader.accept grant start attempted marker
+    let .error _ ← (reader.append grant start first none selected).toBaseIO
+      | throw (IO.userError "dropped a pending seal")
+    let .error _ ← (reader.append grant start #[⟨0, duplicate⟩] marker selected).toBaseIO
+      | throw (IO.userError "changed a pending raw report")
+    let .error err ← (reader.append grant start attempted marker selected).toBaseIO
       | throw (IO.userError "accepted an interrupted row")
+    expect (err.toString.contains "interrupted second row") "did not reach the second row"
+    expect (← reader.pending grant start).isSome "lost pending page on rollback"
     let ⟨0, none⟩ ← reader.position grant | throw (IO.userError "advanced after interrupted row")
     expect (← reader.prior grant first).isEmpty "partial page survived an insert failure"
   sql "DROP TRIGGER interrupt_row;"
   -- Suppress the committed reply at the caller boundary. A stale retry
   -- observes the original range and must not issue a second receipt.
   let send : IO Unit := do
+    writer.accept grant start first none
     writer.append grant start first none selected
     throw (IO.userError "dropped append response")
   let .error lostReply ← send.toBaseIO | throw (IO.userError "expected reply loss")
@@ -586,11 +597,13 @@ private def reportReadback (sqlite ledger registrations : System.FilePath) (line
       AND NOT EXISTS (SELECT 1 FROM hydra_queue_materialized_grants WHERE request_id = '2')
       AND EXISTS (SELECT 1 FROM hydra_queue_report_cursor WHERE request_id = '2' AND next_ordinal = '1');"
   IO.FS.rename original ledger
+  writer.accept grant after #[⟨1, duplicate⟩] none
   writer.append grant after #[⟨1, duplicate⟩] none unchanged
   let some ⟨2, none⟩ ← reader.readback grant start first none
     | throw (IO.userError "missed a page before an unmarked continuation")
   expect (← reader.readback grant start pair marker).isNone "inferred a seal from its count"
   let last ← reader.position grant
+  writer.accept grant last #[] marker
   writer.append grant last #[] marker unchanged
   let reader ← reopen
   for (pos, rows, terminal) in [(start, pair, marker), (start, first, none), (last, #[], marker)] do
@@ -607,7 +620,7 @@ private def reportReadback (sqlite ledger registrations : System.FilePath) (line
 -- Only the evaluator endpoint is scripted. Reopen the scheduler’s
 -- one-page sweep on every visit, including after a lost checkpoint.
 open Hydra.Evaluator NamedEvaluationMaterialization RemoteEvaluationWork in
-private def openPages (sqlite dir : System.FilePath) (rollback := false) : IO Unit := do
+private def openPages (sqlite dir : System.FilePath) (rollback := false) (replace := false) : IO Unit := do
   IO.FS.createDirAll dir
   let registrations := dir / "runs.sqlite"
   let ledger := dir / "ledger.sqlite"
@@ -647,6 +660,8 @@ private def openPages (sqlite dir : System.FilePath) (rollback := false) : IO Un
     (⟨attempt, work.source, n, #[⟨n, payload⟩], none⟩ : Journal.Page ByteArray ByteArray ByteArray)
   let pull := fun (offset width : Nat) (reply : Option (Journal.Page ByteArray ByteArray ByteArray))
       (failure : Bool) => do
+    let journal ← reopen
+    let cached := (← journal.pending grant (← journal.position grant)).isSome
     let called ← IO.mkRef false
     let endpoint : Endpoint Unit := .legacy ⟨"producer", 9, fun _ _ _ =>
       throw (IO.userError "unexpected evaluator Start"), ⟨fun requested next limit => do
@@ -654,10 +669,10 @@ private def openPages (sqlite dir : System.FilePath) (rollback := false) : IO Un
         called.set true
         let some response := reply | throw (IO.userError "evaluator unavailable")
         return .page response⟩⟩
-    let sweep ← openSweep sqlite ledger registrations "pages" store limits maxEval 1 ⟨rules, some width⟩
+    let round ← openRounds sqlite ledger registrations "pages" store limits maxEval 1 ⟨rules, some width⟩
       (fun name => if name == "producer" then some endpoint else none)
-    let failed ← sweep
-    expect ((← called.get) && failed == failure) s!"unexpected sweep at {offset}"
+    let failed := (← round (if replace && offset == 2 && cached then 10000 else 0)).failed
+    expect ((← called.get) == !cached && failed == failure) s!"unexpected sweep at {offset}"
     let pos ← (← reopen).position grant
     expect (pos.next == (if failure then offset else offset + (reply.map (·.reports.size)).getD 0) &&
       (if failure || (reply.bind (·.terminal)).isNone then pos.terminal.isNone else pos.terminal.isSome))
@@ -697,9 +712,21 @@ private def openPages (sqlite dir : System.FilePath) (rollback := false) : IO Un
     expect (first == original && old == key && fresh != key && second.origin.name == ["y"])
       "reused the first key or changed its citation"
     return
+  -- Test malformed fresh replies independently of the pending replay below.
+  let baseline := (← IO.FS.readBinFile ledger, ← IO.FS.readBinFile registrations)
+  visit 0 (page 0 x) false
+  let next := page 1 y
+  let conflict := r#"{"attrPath":["x"],"drvPath":"/nix/store/z.drv","outputs":{"out":null}}"#.toUTF8
+  for bad in [page 0 x, page 2 y, { next with attempt.number := attempt.number + 1 },
+      { next with attempt.invocation := attempt.invocation + 1 },
+      { next with source := "other".toUTF8 }, { next with reports := #[⟨2, y⟩] }, page 1 conflict] do
+    visit 1 bad true
+  pull 1 1 none true
+  IO.FS.writeBinFile ledger baseline.1
+  IO.FS.writeBinFile registrations baseline.2
   sql "CREATE TRIGGER cut BEFORE INSERT ON hydra_queue_report_rows
     BEGIN SELECT RAISE(ABORT, 'interrupted first checkpoint'); END;"
-  -- The registry commits both selections before the first checkpoint fails.
+  -- The registry commits all three selections before the first checkpoint fails.
   let repeated := x ++ " ".toUTF8
   let wide := { page 0 x with reports := #[⟨0, x⟩, ⟨1, repeated⟩, ⟨2, y⟩] }
   let rows : SQLite.Rows ← wide.reports.mapM fun row => do
@@ -722,22 +749,19 @@ private def openPages (sqlite dir : System.FilePath) (rollback := false) : IO Un
   expect (original.origin.name == ["x"] && original.ordinal == 0 && later.origin.name == ["y"] &&
     later.ordinal == 2 && key != other) "wrong first answers on the interrupted page"
   sql "DROP TRIGGER cut;"
+  if replace then
+    let .grant (.recorded (.granted 1)) ← store.authority.grant grant.call.key 5
+        {grant.call.request with expected := some 0}
+      | throw (IO.userError "missing replacement grant")
   visit 0 (page 0 x) false
   checkReceipts 2
   let .error _ ← (SQLite.openJournal sqlite ledger ⟨lineage, (toJson rules.reverse).compress.toUTF8⟩
       maxEval).toBaseIO | throw (IO.userError "reopened under a reordered selection policy")
   let retained ← IO.FS.readBinFile registrations
-  let next := page 1 y
-  let conflict := r#"{"attrPath":["x"],"drvPath":"/nix/store/z.drv","outputs":{"out":null}}"#.toUTF8
-  for bad in [page 0 x, page 2 y, { next with attempt.number := attempt.number + 1 },
-      { next with attempt.invocation := attempt.invocation + 1 },
-      { next with source := "other".toUTF8 }, { next with reports := #[⟨2, y⟩] }, page 1 conflict] do
-    visit 1 bad true
   visit 1 (page 1 repeated) false
   checkReceipts 2
-  -- Both x rows are now durable. The outstanding y has a key even
-  -- while the next read fails and the checkpoint still excludes it.
-  pull 2 1 none true
+  -- Both x rows are now durable. The outstanding y has a key and
+  -- an accepted row even while the checkpoint still excludes it.
   let partialJournal ← reopen
   let some ⟨2, none⟩ ← partialJournal.readback grant ⟨0, none⟩ (rows.take 2) none
     | throw (IO.userError "checkpoint lost or reordered the distinct x records")
@@ -754,6 +778,17 @@ private def openPages (sqlite dir : System.FilePath) (rollback := false) : IO Un
   expect ((← (← attach).observe) == initial && later.origin.attempt == attempt)
     "lost selected answer across open pages"
   let markerOnly := { page 3 y with reports := #[], terminal := some ⟨3, IetsJournal.encodeTerminal .completed⟩ }
+  if replace then
+    let journal ← reopen
+    let pos ← journal.position grant
+    expect (← journal.pending grant pos).isNone "retained an already consumed page"
+    let .error _ ← (journal.accept grant pos #[] (some ⟨3, .completed⟩)).toBaseIO
+      | throw (IO.userError "accepted a fresh predecessor seal")
+    let .error _ ← (journal.accept grant pos #[⟨3, yRow.report⟩] none).toBaseIO
+      | throw (IO.userError "accepted a fresh predecessor report")
+    expect (← journal.pending grant pos).isNone "recorded stale work"
+    let ⟨3, none⟩ ← journal.position grant | throw (IO.userError "advanced a stale cursor")
+    return
   IO.FS.writeBinFile registrations empty
   visit 3 markerOnly true
   IO.FS.writeBinFile registrations retained
@@ -1050,6 +1085,7 @@ private def reportRounds (sqlite dir : System.FilePath) : IO Unit := do
       else
         r#"{"attrPath":["b"],"drvPath":"b.drv","outputs":{"out":null}}"#
       let report ← IO.ofExcept (Hydra.Evaluator.IetsJournal.decodeReport raw.toUTF8)
+      journal.accept row before #[⟨before.next, report⟩] (some ⟨2, .completed⟩)
       journal.append row before #[⟨before.next, report⟩] (some ⟨2, .completed⟩) ⟨.ok #[], pure #[]⟩
     let some token := token | throw (IO.userError "missing report cursor")
     expect (← cursor.advance token) "could not advance the report sweep"
@@ -1145,6 +1181,7 @@ def main (args : List String) : IO Unit := do
   scopeTurns sqlite (dir / "scopes")
   reportRounds sqlite (dir / "reports")
   openPages sqlite (dir / "open-pages")
+  openPages sqlite (dir / "replaced") false true
   jointPages sqlite (dir / "joint")
   jointPages sqlite (dir / "joint-missing") true
   openPages sqlite (dir / "rollback") true

@@ -79,7 +79,8 @@ def scenario(work, limit, common, listener, rows, lean, test, evaluator, sqlite,
         # The original report remains unavailable. A failed pass must
         # still advance independent work, including the successor.
         result = subprocess.run(args, capture_output=True, text=True, timeout=15)
-        assert result.returncode > 0 and "evaluation reports 91:0:41:" in result.stderr, result
+        assert result.returncode > 0, result
+        assert ("evaluation reports 91:0:41:" in result.stderr) == (not (work / "replacement").exists()), result
         if unreachable:
             assert "91:0:42:" not in result.stderr, result
             assert "held evaluation 91:0:41:" in result.stderr, result
@@ -201,15 +202,9 @@ def scenario(work, limit, common, listener, rows, lean, test, evaluator, sqlite,
             latest = launches.read_text().splitlines()
             assert len(latest) == 2 and latest[:1] == first
             assert bytes.fromhex(citation["binding"]) == prior[0][0][0]
-            assert rows(ledger, "SELECT * FROM hydra_queue_report_cursor") == [
-                ("91", "0", "41", "2", "2", b'"completed"')]
-            assert rows(ledger, "SELECT operation,ordinal,report FROM hydra_queue_report_rows ORDER BY ordinal") == [
-                ("41", ordinal, report) for ordinal, report in reports(1)]
-            [(first_id, first_evidence), (_, last)] = rows(registrations, "SELECT request_id,evidence "
-                                                  "FROM hydra_realization_intents ORDER BY request_id")
-            assert [(first_id, first_evidence)] == saved[1]
-            assert json.loads(last)["headlessReport"] == citation | {
-                "name": ["last"], "ordinal": "1", "derivation": "/nix/store/late.drv"}
+            assert checkpoint() == saved, "a superseded producer extended the checkpoint or issued a child"
+            assert not rows(ledger, "SELECT * FROM hydra_queue_report_pending")
+            assert json.loads(reports(1)[1][1])["drvPath"] == "/nix/store/late.drv"
             assert json.loads(reports(2, other)[1][1])["drvPath"] == "/nix/store/two.drv"
             return
 
