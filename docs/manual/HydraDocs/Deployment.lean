@@ -151,7 +151,7 @@ Preserve the execution directory, actuator journal and lock across controller re
 
 At `c9629be5c`, `check.sh` passed on PostgreSQL 17 and 18 with the interpreted installer. It checks refusal of database aliases and reuse after partial setup, and rejection of crossed pins by the renderer. The packaged installer and the [lifecycle extension](https://github.com/ConnorBaker/hydra/blob/c9629be5cc90dcd63428a6fb7b5d8ced2215758b/nixos-tests/kubernetes-managed-warm-lifecycle.py) to the {ref "check-helm-managed-gateways"}[six-guest gateway test] await verification.
 
-For portable placement of the same managed gateway, set `managedWarmGateway.replicas` to at least two and supply an image pull policy suitable for the registry. The chart requires a distinct host for each replica and can prefer separate zones. Each gateway reads the same protected histories behind one Service. A Pod waits if every eligible host already has a replica. The chart checks exercise the rendered placement and rollout policy. A cluster failover run is separate.
+For portable placement, replace `managedWarmGateway.hostnames` in `gateways.yaml` with `managedWarmGateway.replicas` set to at least two. Set `managedWarmGateway.imagePullPolicy` for your registry. The chart requires a distinct host for each replica. Set `managedWarmGateway.spreadZones` to prefer separate zones. Each gateway reads the same protected histories behind one Service. A Pod waits if every eligible host already has a replica. The chart checks exercise the rendered placement and rollout policy. A cluster failover run is separate.
 
 ## Verify the deployed behavior
 
