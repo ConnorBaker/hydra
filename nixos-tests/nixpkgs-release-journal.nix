@@ -31,6 +31,18 @@ let
     ]
     [ "tarball" ]
   ];
+  sourcePin = pin: {
+    inherit (pin) rev;
+    root = toString pin.source;
+  };
+  sourcePolicy = builtins.toJSON {
+    version = 1;
+    inherit system;
+    executable = pkgs.lib.getExe iets;
+    instantiate = "${pkgs.nix}/bin/nix-instantiate";
+    earlier = sourcePin pins.earlier;
+    later = sourcePin pins.later;
+  };
   evaluation = invocation: pin: {
     inherit invocation;
     roots = "${runtime}/roots-${invocation}";
@@ -76,6 +88,7 @@ in
   name = "hydra-nixpkgs-release-journal";
 
   nodes.evaluator = {
+    environment.etc."${stateDirectory}/source-policy.json".text = sourcePolicy;
     virtualisation.memorySize = 4096;
     virtualisation.writableStore = true;
     virtualisation.additionalPaths = [
@@ -126,6 +139,7 @@ in
   };
 
   nodes.controller = {
+    environment.etc."${stateDirectory}/source-policy.json".text = sourcePolicy;
     virtualisation.memorySize = 1024;
     nix.settings.experimental-features = [ "nix-command" ];
     boot.kernel.sysctl."vm.overcommit_memory" = 1;
@@ -286,6 +300,17 @@ in
         assert set(jobs) == {tuple(name) for name in run["source"]["jobs"]}, jobs
         return jobs
 
+    unused = "/var/lib/${stateDirectory}/unbound.sqlite"
+
+    def refuse_capture(run, binding, executable, jobs, reason):
+        status, message = evaluator.execute(shlex.join([
+            *evaluation_env, *verifier, "capture", "${sqlite}", unused, executable,
+            run["invocation"], binding, json.dumps(jobs), "--", *capture_args(run),
+        ]) + " 2>&1", timeout=timeout)
+        assert status != 0 and reason in message, message
+        for path in (unused, unused + ".runs", run["roots"]):
+            evaluator.fail(shlex.join(["test", "-e", path]))
+
     def evaluate(run, expect_package_reuse=False):
         def preview(*command):
             raw = evaluator.succeed(shlex.join([
@@ -313,6 +338,11 @@ in
             assert expected[("hello", "${system}")][0] in absent, absent
         if expect_package_reuse:
             assert absent == {tarball}, absent
+            (old,) = [row for row in offers[earlier_invocation]["jobs"] if row["attrPath"] == ["tarball"]]
+            assert old["drvPath"] != tarball
+            crossed = [old if row["attrPath"] == ["tarball"] else row for row in offers[run["invocation"]]["jobs"]]
+            refuse_capture(run, binding_for(run), iets, crossed, "stock release inventory mismatch")
+            assert invalid_derivations(paths) == absent
         print(f"{run['invocation']}: absent before journal capture: {sorted(absent)}")
 
         evaluator.succeed(shlex.join([
@@ -342,18 +372,16 @@ in
     wait_for_journal()
 
     with subtest("Reject crossed capture inputs before opening a journal"):
-        unused = "/var/lib/${stateDirectory}/unbound.sqlite"
-        for invocation, executable, args, reason in [
-            (later_invocation, iets, capture_args(earlier), "release invocation mismatch"),
-            (earlier_invocation, nix_eval_jobs, capture_args(earlier), "release command mismatch"),
-            (earlier_invocation, iets, capture_args(later), "release command mismatch"),
+        refuse_capture(later, binding_for(earlier), iets, [], "release invocation mismatch")
+        refuse_capture(earlier, binding_for(earlier), nix_eval_jobs, [], "release command mismatch")
+        refuse_capture(dict(earlier, args=later["args"]), binding_for(earlier), iets, [], "release command mismatch")
+        # Even a self-consistent command and binding must match the installed pin.
+        for changed in [
+            dict(later, invocation=earlier_invocation, roots=earlier["roots"]),
+            dict(earlier, source=later["source"]),
+            dict(earlier, roots=later["roots"]),
         ]:
-            status, message = evaluator.execute(shlex.join([
-                *evaluation_env, *verifier, "capture", "${sqlite}", unused, executable,
-                invocation, binding_for(earlier), "[]", "--", *args,
-            ]) + " 2>&1", timeout=rpc_timeout)
-            assert status != 0 and reason in message, message
-            evaluator.fail(shlex.join(["test", "-e", unused]))
+            refuse_capture(changed, binding_for(changed), iets, [], "release input differs from installed pin")
 
     with subtest("Capture real Linux package and tarball jobs from the first-parent revision"):
         first = evaluate(earlier)
@@ -482,7 +510,7 @@ in
         read_request = "SELECT CAST(submission AS TEXT) FROM hydra_jobset_runs WHERE invocation=2"
         saved = json.loads(evaluator.succeed(shlex.join(["${sqlite}", "-readonly", ledger, read_request])))
         assert saved == {
-            "version": 1, "binding": binding_for(later), "jobs": current["jobs"],
+            "version": 2, "binding": binding_for(later), "jobs": current["jobs"],
             "selection": [[[name, "${system}"], "out"] for name in ("hello", "coreutils")],
         }
         changed_jobs = [old_tar if row == new_tar else row for row in saved["jobs"]]
@@ -490,6 +518,7 @@ in
         for label, submission in [
             ("tarball", json.dumps(dict(saved, jobs=changed_jobs))),
             ("selection", json.dumps(dict(saved, selection=saved["selection"][:1]))),
+            ("unchecked", json.dumps(dict(saved, version=1))),
             ("legacy", legacy),
         ]:
             isolated = "${runtime}/" + label + ".sqlite"
@@ -524,26 +553,9 @@ in
         output = job["outputs"]["out"]
         assert assigned["built"] == {"binding": binding_for(run), "retry": 0, "ordinal": ordinal,
                                      "drvPath": drv, "artifact": output}
-        # Independently select the release attribute without either stream parser.
-        oracle = """
-          { manifest, package }:
-          let
-            pin = builtins.fromJSON manifest;
-            release = import pin.release {
-              inherit (pin) system;
-              supportedSystems = [ pin.system ];
-              nixpkgs = {
-                inherit (pin) rev revCount shortRev;
-                revision = pin.rev;
-                outPath = builtins.storePath pin.nixpkgs;
-              };
-            };
-            job = builtins.getAttr pin.system (builtins.getAttr package release);
-          in [ job.drvPath job.out.outPath ]
-        """
-        stock = ["${pkgs.nix}/bin/nix-instantiate", "--eval", "--json", "--strict", "--expr", oracle,
-                 "--argstr", "manifest", source_for(run), "--argstr", "package", package]
-        assert json.loads(evaluator.succeed(shlex.join(stock), timeout=timeout)) == [drv, output]
+        # Capture checked this complete preview against the installed stock Nix oracle.
+        (preview,) = [row for row in offers[run["invocation"]]["jobs"] if row["attrPath"] == name]
+        assert (preview["drvPath"], preview["outputs"]["out"]) == (drv, output)
         if package == "hello":
             assert invalid_derivations([output]) == (set() if rebuild else {output})
         request = assigned["request"]

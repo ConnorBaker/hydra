@@ -52,12 +52,64 @@ private structure ReleaseInput where
   source : String
   executable : String
   args : List String
+  deriving FromJson, ToJson
+
+private def releaseSelection (system : String) :=
+  ["hello", "coreutils"].map fun n => ([n, system], "out")
+
+private structure Pin where
+  root : String
+  rev : String
   deriving FromJson
 
-private def releaseInput (attempt : Journal.Attempt) (binding : String) : IO ReleaseInput := do
+/-- Installed by the two-guest fixture independently of the capture request. -/
+private structure SourcePolicy where
+  version : Nat
+  system : String
+  executable : String
+  instantiate : String
+  earlier : Pin
+  later : Pin
+  deriving FromJson
+
+private def SourcePolicy.expected (policy : SourcePolicy) (invocation : String) : IO ReleaseInput := do
+  require (policy.version == 1 && policy.earlier.root != policy.later.root &&
+    policy.earlier.rev != policy.later.rev) "invalid installed release policy"
+  let pin ← match invocation with
+    | "1" => pure policy.earlier
+    | "2" => pure policy.later
+    | _ => throw (IO.userError "unknown release invocation")
+  let system := policy.system
+  let short := (pin.rev.take 12).toString
+  let release := pin.root ++ "/pkgs/top-level/release.nix"
+  let selection := "jobs: { inherit (jobs) hello coreutils tarball; }"
+  let names := (releaseSelection system).map Prod.fst ++ [["tarball"]]
+  let source := Json.mkObj [
+    ("system", toJson system), ("selection", toJson selection), ("jobs", toJson names),
+    ("nixpkgs", toJson pin.root), ("release", toJson release), ("rev", toJson pin.rev),
+    ("revCount", toJson 1), ("shortRev", toJson short)]
+  let checkout := "{ outPath = builtins.storePath " ++ (toJson pin.root).compress ++
+    "; revCount = 1; shortRev = " ++ (toJson short).compress ++ "; rev = " ++
+    (toJson pin.rev).compress ++ "; revision = " ++ (toJson pin.rev).compress ++ "; }"
+  let args := ["--gc-roots-dir", "/run/hydra-nixpkgs-release-journal/roots-" ++ invocation,
+    "--impure", "--workers", "1", "--force-recurse", "--eval-store", "daemon",
+    "--option", "allow-import-from-derivation", "false", "--argstr", "system", system,
+    "--arg", "supportedSystems", (toJson [system]).compress, "--arg", "nixpkgs", checkout,
+    "--select", selection, release]
+  return ⟨invocation, source.compress, policy.executable, args⟩
+
+private def checkedInput (attempt : Journal.Attempt) (binding : String) :
+    IO (ReleaseInput × SourcePolicy) := do
   let input : ReleaseInput ← IO.ofExcept (Json.parse binding >>= fromJson?)
   require (input.invocation == toString attempt.invocation) "release invocation mismatch"
-  return input
+  let text ← IO.FS.readFile "/etc/hydra-nixpkgs-release-journal/source-policy.json"
+  let policy : SourcePolicy ← IO.ofExcept (Json.parse text >>= fromJson?)
+  let expected ← policy.expected input.invocation
+  require (binding == (toJson expected).compress) "release input differs from installed pin"
+  return (expected, policy)
+
+private def releaseInput (attempt : Journal.Attempt) (binding : String) : IO ReleaseInput := do
+  return (← checkedInput attempt binding).1
 
 private def selectedJobs (source : Json) : IO (Array (List String)) := do
   let jobs : Array (List String) ← IO.ofExcept (source.getObjValAs? (Array (List String)) "jobs")
@@ -82,8 +134,40 @@ private def releaseRow (system : String) (raw : Json) (report : Iets.Report) :
 private def previewJobs (system : String) (rows : List Json) :=
   rows.mapM fun row => do releaseRow system row (← Iets.decodeReport row)
 
-private def releaseSelection (system : String) :=
-  ["hello", "coreutils"].map fun n => ([n, system], "out")
+/-- Test oracle. Read the three fixed attributes directly without instantiating
+derivations, traversing either report stream or building any outputs. -/
+private def stockInventory (policy : SourcePolicy) (source : String) :
+    IO (List (List String × Iets.Job)) := do
+  let expr := r#"
+    { manifest }:
+    let
+      pin = builtins.fromJSON manifest;
+      release = import pin.release {
+        inherit (pin) system;
+        supportedSystems = [ pin.system ];
+        nixpkgs = {
+          inherit (pin) rev revCount shortRev;
+          revision = pin.rev;
+          outPath = builtins.storePath pin.nixpkgs;
+        };
+      };
+      observe = attrPath:
+        let job = builtins.foldl' (set: name: builtins.getAttr name set) release attrPath;
+        in {
+          inherit attrPath;
+          inherit (job) drvPath system;
+          outputs = builtins.listToAttrs (map (name: {
+            inherit name;
+            value = (builtins.getAttr name job).outPath;
+          }) job.outputs);
+        };
+    in map observe pin.jobs
+  "#
+  let raw ← IO.Process.run { cmd := policy.instantiate, args := #[
+    "--eval", "--json", "--strict", "--option", "allow-import-from-derivation", "false",
+    "--expr", expr, "--argstr", "manifest", source] }
+  let rows : List Json ← IO.ofExcept (Json.parse raw >>= fromJson?)
+  IO.ofExcept (previewJobs policy.system rows)
 
 /-- The accepted request records the exact binding and all stock jobs.
 The report order is unknown until after capture. -/
@@ -98,7 +182,7 @@ private def Submission.decode (bytes : ByteArray) :
     Except String (Hydra.Release.Validator.Source × List (List String × String) × List (List String × Iets.Job)) := do
   let some text := String.fromUTF8? bytes | throw "invalid submission encoding"
   let saved : Submission ← Json.parse text >>= fromJson?
-  unless saved.version == 1 do throw "unsupported release submission"
+  unless saved.version == 2 do throw "unsupported release submission"
   let input : ReleaseInput ← Json.parse saved.binding >>= fromJson?
   let effective ← Json.parse input.source
   let names ← effective.getObjValAs? (List (List String)) "jobs"
@@ -109,15 +193,17 @@ private def Submission.decode (bytes : ByteArray) :
 private def capture (id : JournalAuthority.Id) (sqlite database executable invocation binding preview : String)
     (args : List String) : IO Unit := do
   let attempt ← attempt invocation
-  let input ← releaseInput attempt binding
+  let (input, policy) ← checkedInput attempt binding
   require (input.executable == executable && input.args == args) "release command mismatch"
   let effective ← IO.ofExcept (Json.parse input.source)
   let selected ← selectedJobs effective
   let selection := releaseSelection (← IO.ofExcept (effective.getObjValAs? String "system"))
   require (selected.toList == selection.map Prod.fst ++ [["tarball"]]) "changed discovery roster"
   let jobs : List Json ← IO.ofExcept (Json.parse preview >>= fromJson?)
-  let request := (toJson (⟨1, binding, selection, jobs⟩ : Submission)).compress.toUTF8
-  let (source, _) ← IO.ofExcept (Submission.decode request)
+  let request := (toJson (⟨2, binding, selection, jobs⟩ : Submission)).compress.toUTF8
+  let (source, _, offered) ← IO.ofExcept (Submission.decode request)
+  let stock ← stockInventory policy input.source
+  require (decide (stock.Perm offered)) "stock release inventory mismatch"
   let db : System.FilePath := database
   let runs ← SQLiteJobsetRunRegistry.openWithRange sqlite (db.addExtension "runs") (← IO.ofExcept allocation)
   let token := invocation.toUTF8
