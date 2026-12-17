@@ -111,15 +111,17 @@ public theorem lanes_balanced (positive : 0 < parallelism) (roster : Array Descr
   have lower := Nat.div_pos (min_le_right parallelism roster.size) (by omega)
   omega
 
-/-- Reconcile one configured worker. On failure discard its idle evidence
-but retain the elapsed watermark consumed by its pressure check. -/
+/-- Reconcile one configured worker. A failed pressure check supplies no
+signal or new watermark. Reconciliation errors discard idle evidence but
+retain any watermark already returned by the check. -/
 public def turn (ledger : Ledger) (graceMs : Nat)
     (check : Pressure.Rule → Worker → Nat → IO (Nat × Option Nat))
     (state : State) : IO (State × Option Nat × Except IO.Error Action) := do
   let worker := state.descriptor.worker
-  let (seen, signal) ← match state.descriptor.link with
+  let pressure := match state.descriptor.link with
     | some rule => check rule worker state.seen
     | none => pure (state.seen, none)
+  let (seen, signal) ← try pressure catch _ => pure (state.seen, none)
   let effective := Pressure.effective worker signal
   match ← (reconcile ledger state.descriptor.provider graceMs IO.monoMsNow effective state.idle).toBaseIO with
   | .error error => return ({ state with idle := none, seen }, signal, .error error)

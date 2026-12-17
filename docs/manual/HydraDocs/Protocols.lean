@@ -1719,7 +1719,7 @@ For close requests on claimants 19 and 20, replies carry only a Boolean. Swappin
 :::
 
 :::theorem "warm-pool-fleet-turn" (parent := "warm-pool-sessions") (uses := "warm-pool-lane-projection, warm-pool-activation, warm-pool-contraction") (lean := "Hydra.Controller.WarmPool.Fleet.turn, Hydra.Protocol.WarmPool.Fleet.turn_result, Hydra.Protocol.WarmPool.Fleet.Alone, Hydra.Protocol.WarmPool.Fleet.activation_alone")
-A returned turn preserves the worker descriptor and propagates the pressure watermark, retaining the previous value without a rule. It exposes reconciliation for the effective worker. A returned reconciliation error discards idle evidence. A thrown pressure check precedes reconciliation and lies outside the result.
+A returned turn preserves the worker descriptor and propagates the pressure watermark, retaining the previous value without a rule. It exposes reconciliation for the effective worker. A returned reconciliation error discards idle evidence.
 
 Activation uses the second provider read’s instance. Its projection can finish while all other lanes remain at their initial programs.
 
@@ -1727,6 +1727,14 @@ Assume correct attribution and order per lane. Pressure may read another lane’
 :::
 
 A provider ignoring writes but changing versions can pass these IO checks. Physical interpretation requires exclusive worker control, atomic exclusion of competing launches, version checks on stable identity and accurate readiness reflecting completed writes, including delayed writes and lost replies.
+
+:::theorem "warm-pool-pressure-failure" (parent := "warm-pool-sessions") (uses := "warm-pool-fleet-turn, warm-pool-pressure-grace") (lean := "Hydra.Protocol.WarmPool.Fleet.turn_check_error")
+If a configured pressure check throws an IO error, the turn behaves exactly like one with no signal and the previous watermark, starting after the check’s effects. Reconciliation still observes the worker’s own demand. Ledger and replica errors remain visible.
+
+The standard `checkPressure` already catches meter and source observation errors. An alternate check can throw directly. Without the handler in `Fleet.turn`, that exception skips reconciliation. In `lean-tests/BaselineRelay.lean` a charged standby still requests a replica after the exception. A second turn with an unavailable ledger returns the ledger error.
+
+A blocked check can still stall its lane. The {bpref "warm-pool-correspondence"}[provider] and {bpref "recording-forecast-correspondence"}[forecast] obligations remain open.
+:::
 
 ## Does an inspection establish readiness?
 

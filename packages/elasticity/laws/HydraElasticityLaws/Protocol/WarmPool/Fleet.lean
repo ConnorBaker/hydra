@@ -104,6 +104,24 @@ open Hydra.Controller.WarmPool.Fleet (State turn)
 
 local notation "Token" => ST.Internal.Void IO.RealWorld
 
+/-- A thrown pressure check has exactly the effect of absent advice
+starting after the check's own effects. Reconciliation may itself fail. -/
+public theorem turn_check_error {ledger : Ledger} {grace : Nat}
+    {check : Pressure.Rule → Worker → Nat → IO (Nat × Option Nat)}
+    {state : State} {rule : Pressure.Rule} {s u : Token} {error : IO.Error}
+    (linked : state.descriptor.link = some rule)
+    (failed : check rule state.descriptor.worker state.seen s = .error error u) :
+    turn ledger grace check state s =
+      turn ledger grace (fun _ _ seen => pure (seen, none)) state u := by
+  unfold turn
+  simp only [linked]
+  have fallback : EST.tryCatch (check rule state.descriptor.worker state.seen)
+      (fun _ => pure (state.seen, none)) s = .ok (state.seen, none) u := by
+    unfold EST.tryCatch
+    rw [failed]
+    rfl
+  exact EST.bind_of_ok _ fallback
+
 /-- A turn retains its target and the consumed pressure watermark,
 including on an uncertain reconciliation. Expose the exact invocation
 to which the activation and contraction traces apply. -/
@@ -118,33 +136,43 @@ public theorem turn_result {ledger : Ledger} {grace : Nat}
     let call := reconcile ledger state.descriptor.provider grace IO.monoMsNow
       (Pressure.effective worker hint) state.idle
     next.descriptor = state.descriptor ∧ ∃ u,
-      pressure s = .ok (next.seen, hint) u ∧
+      (pressure s = .ok (next.seen, hint) u ∨
+        (∃ error, pressure s = .error error u) ∧ next.seen = state.seen ∧ hint = none) ∧
       match result with
       | .ok action => call u = .ok (next.idle, action) t
       | .error error => next.idle = none ∧ call u = .error error t := by
   unfold turn at ok
-  cases link : state.descriptor.link <;> simp only [link] at ok ⊢
-  all_goals
-    obtain ⟨⟨seen, signal⟩, u, read, rest⟩ := EST.bind_ok.mp ok
-    dsimp only at rest
-    obtain ⟨outcome, v, attempted, done⟩ := EST.bind_ok.mp rest
-    let worker := state.descriptor.worker
-    let call := reconcile ledger state.descriptor.provider grace IO.monoMsNow
-      (Pressure.effective worker signal) state.idle
-    change EST.Out.ok (call.toBaseIO u).val (call.toBaseIO u).state = EST.Out.ok outcome v at attempted
-    unfold EIO.toBaseIO at attempted
-    cases ran : call u with
-    | error error w =>
-      rw [ran] at attempted
-      cases attempted
-      cases done
-      exact ⟨rfl, u, read, rfl, ran⟩
-    | ok returned w =>
-      obtain ⟨idle, action⟩ := returned
-      rw [ran] at attempted
-      cases attempted
-      cases done
-      exact ⟨rfl, u, read, ran⟩
+  dsimp only at ok ⊢
+  let pressure := match state.descriptor.link with
+    | some rule => check rule state.descriptor.worker state.seen
+    | none => pure (state.seen, none)
+  obtain ⟨⟨seen, signal⟩, u, read, rest⟩ := EST.bind_ok.mp ok
+  change EST.tryCatch pressure (fun _ => pure (state.seen, none)) s = .ok (seen, signal) u at read
+  have observed : pressure s = .ok (seen, signal) u ∨
+      (∃ error, pressure s = .error error u) ∧ seen = state.seen ∧ signal = none := by
+    unfold EST.tryCatch at read
+    cases h : pressure s <;> rw [h] at read <;> cases read
+    · exact .inl rfl
+    · exact .inr ⟨⟨_, rfl⟩, rfl, rfl⟩
+  dsimp only at rest
+  obtain ⟨outcome, v, attempted, done⟩ := EST.bind_ok.mp rest
+  let worker := state.descriptor.worker
+  let call := reconcile ledger state.descriptor.provider grace IO.monoMsNow
+    (Pressure.effective worker signal) state.idle
+  change EST.Out.ok (call.toBaseIO u).val (call.toBaseIO u).state = EST.Out.ok outcome v at attempted
+  unfold EIO.toBaseIO at attempted
+  cases ran : call u with
+  | error error w =>
+    rw [ran] at attempted
+    cases attempted
+    cases done
+    exact ⟨rfl, u, observed, rfl, ran⟩
+  | ok returned w =>
+    obtain ⟨idle, action⟩ := returned
+    rw [ran] at attempted
+    cases attempted
+    cases done
+    exact ⟨rfl, u, observed, ran⟩
 
 /-- One projected turn finishes with every other lane still at its
 initial program. This asserts no scheduler or provider progress. -/

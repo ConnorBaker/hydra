@@ -251,6 +251,24 @@ private def exercise (sqlite dir : System.FilePath) : IO Unit := do
   let (running, none, .ok .running) ← turn active | throw (IO.userError "lost hard demand")
   check (running.seen == active.seen && !(← pool.observe 19).openForLaunch &&
     (← writes.get).size == 3) "pressure changed the source gate or repeated activation"
+  -- A supplied check can fail outside the file reader's own handler.
+  let checked ← IO.mkRef #[]
+  let unavailable : Pressure.Rule → Worker → Nat → IO (Nat × Option Nat) := fun _ target mark => do
+    checked.modify (·.push (target.claimant, mark))
+    throw (IO.userError "pressure unavailable")
+  let coldVersion := (← view.get).version ++ "+"
+  view.set ⟨coldVersion, false, none⟩
+  let (charged, none, .ok .warming) ← Fleet.turn pool 60000 unavailable running
+    | throw (IO.userError "pressure failure suppressed charged demand")
+  check (charged.seen == latest.last.clockUsec && (← checked.get) == #[(20, charged.seen)])
+    "pressure failure lost the elapsed watermark"
+  check ((← view.get).desired && (← writes.get).back? == some (20, coldVersion, true))
+    "charged standby did not request a replica"
+  let broken := { pool with observe := fun _ => throw (IO.userError "ledger unavailable") }
+  let (lost, none, .error err) ← Fleet.turn broken 60000 unavailable { charged with idle := waiting.idle }
+    | throw (IO.userError "pressure failure masked a ledger failure")
+  check (err.toString == "ledger unavailable" && lost.idle.isNone && lost.seen == charged.seen)
+    "failed reconciliation retained idle evidence or lost the ledger error"
   check ((← ledger.held).size == 2) "lost a charge"
 
 def main (args : List String) : IO Unit := do
