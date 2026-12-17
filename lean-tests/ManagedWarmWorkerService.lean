@@ -143,18 +143,23 @@ private structure HistoricalQuery where
 -- the subsequent Start is refused by a stale worker.
 open Hydra.Controller Hydra.Controller.DurableQueue PostgresAdmission.Identity in
 private def enroll (tx : Hydra.Sql.Postgres.Transaction) (pool : Managed.Pool)
-    (fleet : Controller.WarmPool.Postgres.Config) (drv : String := derivation) (out : String := output) :
+    (fleet : Controller.WarmPool.Postgres.Config) (drv : String := derivation) (out : String := output)
+    (installed : Option RegistrationOrigin := none) :
     IO (DispatchHandle × RegistrationOrigin × HistoricalQuery) := do
   let some pin := pool.store.lineage | throw (IO.userError "missing managed ledger")
-  let c : PostgresAdmission.Identity.Config := ⟨pin, ← freshOrigin, fleet.pool, fleet.limits, #[]⟩
+  let origin ← match installed with
+    | some origin => pure origin
+    | none => freshOrigin
+  let c : PostgresAdmission.Identity.Config := ⟨pin, origin, fleet.pool, fleet.limits, #[]⟩
   discard <| PostgresJobsetRunRegistry.openWith tx
   let registry ← PostgresRealizationRegistration.openWith tx firstRealization lastRealization
-  provisionSource tx c
-  provisionLedger tx tx c .managedWarm
-  provisionCaller tx tx c .managedWarm
-  provisionEnrollment tx tx c .managedWarm
-  HeldRound.Postgres.Cursor.provision tx pin fleet.pool fleet.limits
-    #[NamedRealizationConsumer.Postgres.ManagedWarm.role 19] .managedWarm
+  if installed.isNone then
+    provisionSource tx c
+    provisionLedger tx tx c .managedWarm
+    provisionCaller tx tx c .managedWarm
+    provisionEnrollment tx tx c .managedWarm
+    HeldRound.Postgres.Cursor.provision tx pin fleet.pool fleet.limits
+      #[NamedRealizationConsumer.Postgres.ManagedWarm.role 19] .managedWarm
   let work ← IO.ofExcept (LaunchDescriptor.encode
     ⟨"fixture", drv, "out", some out, some "/nix/store", some "local", some "local"⟩)
   let demand : Array ResourceReservation.Charge := #[⟨"cpu", 1⟩]
@@ -761,6 +766,71 @@ private def StockConfig.unitJournal (config : StockConfig)
     rows.mapM fun row => IO.ofExcept ((Json.parse row).bind (·.getObjValAs? String "__CURSOR"))
   return (← read executor, ← read build)
 
+-- Start with the operator command's actual destination and registration
+-- pins. Supply a selected intent directly so this check needs no evaluator.
+private def installation (psql setup scheduler profile template directory : System.FilePath) : IO Unit := do
+  let base ← IO.ofExcept (Json.parse (← IO.FS.readFile template))
+  let file := directory / "config.json"
+  let target := fun (name : String) => (⟨name, profile⟩ : Hydra.Sql.Postgres.ServiceTarget)
+  let attempt := fun (fields : Json) => do
+    IO.FS.writeFile file fields.compress
+    IO.Process.output {cmd := setup.toString, args := #[file.toString]}
+  let targets := fun (mode : String) =>
+    #["source", "ledger", "managed"].foldl (fun j role =>
+      j.setObjVal! role (toJson (target (mode ++ role)))) base
+  let elastic := (targets "elastic").setObjVal! "reserveWhileCold" true
+  let issue := Json.mkObj [("installation", toJson (String.ofList (List.replicate 64 'a'))),
+    ("holder", toJson (String.ofList (List.replicate 64 'b')))]
+  for (fields, reason) in #[
+      (elastic.setObjVal! "issue" issue, "issue conflicts"),
+      (elastic.setObjVal! "controlledIntake" true, "controlledIntake must agree"),
+      (elastic.setObjVal! "controllerTerm" issue, "cannot accept an existing controllerTerm"),
+      ((targets "elastic").setObjVal! "controlledIntake" false, "controlledIntake must agree")] do
+    let result ← attempt fields
+    require (result.exitCode != 0 && result.stderr.contains reason) s!"expected {reason}, got {result.stderr}"
+  -- Reusing all three databases also checks that rejected modes left them fresh.
+  for (mode, fields) in #[("elastic", elastic), ("host", targets "host"),
+      ("lease", (targets "lease").setObjVal! "issue" issue)] do
+    let result ← attempt fields
+    require (result.exitCode == 0) s!"{mode} setup failed: {result.stderr}"
+    let pins ← IO.ofExcept (Json.parse result.stdout)
+    let postgres := target (mode ++ "managed")
+    let tx := (postgres.connection psql).transaction
+    let epoch ← tx "SELECT epoch FROM hydra_resource_reserved.warm_fleet" true
+    let triggers ← tx "SELECT count(*) FROM pg_trigger WHERE tgname = 'guard_intake'
+      AND tgrelid = 'hydra_resource_reserved.recoverable_grants'::regclass" true
+    require ((pins.getObjVal? "controllerTerm").isOk == (mode == "lease")) "wrong lease profile"
+    if mode != "elastic" then
+      require (epoch == "1" && triggers == "1" && !(pins.getObjVal? "reserveWhileCold").isOk &&
+        (← tx "SELECT count(*) FROM hydra_resource_reserved.warm_intake
+          WHERE revision = 0 AND instance IS NULL" true) == "1") "missing suspended host intake"
+      continue
+    require (epoch == "0" && triggers == "0" &&
+      (← IO.ofExcept (pins.getObjValAs? Bool "reserveWhileCold"))) "elastic setup acquired host ownership"
+    let queue ← IO.ofExcept (pins.getObjVal? "managedWarmQueue")
+    let dest ← IO.ofExcept (queue.getObjVal? "destination")
+    let field := fun (j : Json) key => IO.ofExcept (j.getObjValAs? String key)
+    let fleet : Config := ⟨← field dest "ledgerHistory", ← field queue "wireHistory",
+      ← field dest "pool", ← IO.ofExcept (dest.getObjValAs? _ "resourceLimits"), ← field queue "scope", #[19]⟩
+    let pool ← Managed.reopen tx fleet 19
+    let acquired ← try
+      discard <| Managed.Intake.acquire tx fleet
+      pure true
+    catch _ => pure false
+    require (!acquired && (← tx "SELECT epoch FROM hydra_resource_reserved.warm_fleet" true) == "0")
+      "an incompatible host controller took the elastic fleet epoch"
+    let (handle, origin, query) ← enroll tx pool fleet (installed := some
+      ⟨← field dest "evaluationOrigin", ← field dest "realizationOrigin"⟩)
+    let config := (schedulerConfig postgres fleet (← unusedPort) (some origin)).setObjVal! "reserveWhileCold" true
+    IO.FS.writeFile file config.compress
+    discard <| IO.Process.run {cmd := scheduler.toString, args := #["schedule-managed-warm", file.toString, "--once"]}
+    require ((← pool.store.lookupGrantReceipt handle.key query.call.operation query.call.request) ==
+        some (.recorded (.granted 0)) && (← pool.capacity) == #[⟨"cpu", 1, 1⟩] &&
+      (← Managed.admitted tx fleet 19).isNone &&
+      (← tx "SELECT count(*) FROM hydra_resource_reserved.launches" true) == "0")
+      "installed destination did not reserve the cold request without a launch"
+  IO.println "Fresh elastic setup supported a cold grant and both host modes retained suspended intake"
+
 private def stock (file : System.FilePath) : IO Unit := do
   let config : StockConfig ← IO.ofExcept ((Json.parse (← IO.FS.readFile file)).bind Lean.fromJson?)
   unless 0 < config.port && config.port < UInt16.size do
@@ -1121,6 +1191,8 @@ private def lifecycle (file scheduler : System.FilePath) (mode : LifecycleMode) 
     IO.println "Managed host settled one stock occurrence and replayed it after withdrawal and reactivation"
 
 def main : List String → IO Unit
+  | ["installation", psql, setup, scheduler, profile, template, directory] =>
+    installation psql setup scheduler profile template directory
   | ["leased-native", file, scheduler] => lifecycle file scheduler .nativeLease
   | ["leased", file, scheduler] => lifecycle file scheduler .leased
   | ["lifecycle", file, scheduler] => lifecycle file scheduler .stock

@@ -10,6 +10,8 @@ $ARGS.named as $options |
 require($options == {} or (($options | keys) == ["receipt"] and
         ($options.receipt | type == "array" and length == 1)); "expected exactly one successor receipt") |
 .[0] as $setup | .[1] as $pins | .[2] as $site |
+require(($setup.reserveWhileCold // false) == false and ($pins.reserveWhileCold // false) == false;
+        "the host controller requires controlled intake") |
 $pins.managedWarmQueue as $q | $q.rule as $r | $r.placements[0] as $w |
 require(($setup | {host, port, project, jobset}) == ($pins | {host, port, project, jobset})
         and $setup.rule == $r and $setup.evaluationPlacement == $q.evaluationPlacement

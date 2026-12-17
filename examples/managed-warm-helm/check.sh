@@ -36,6 +36,11 @@ jq -esf "$example/render.jq" plan pins site >roles
 jq -e '.scheduler.controlledIntake and .scheduler.history == .worker.history and
   .scheduler.route == .host.route and .gateway.remote.managedWarmQueue.destination.ledger.service == "managed_ro"
   and .worker.claimant == "19"' roles
+jq '.reserveWhileCold=true' plan >cold_plan
+jq '.reserveWhileCold=true' pins >cold_pins
+if jq -esf "$example/render.jq" cold_plan pins site; then exit 1; fi
+if jq -esf "$example/render.jq" plan cold_pins site; then exit 1; fi
+if jq -esf "$example/render.jq" cold_plan cold_pins site; then exit 1; fi
 jq '.managedWarmQueue.evaluator = .managedWarmQueue.destination' pins >crossed
 if jq -esf "$example/render.jq" plan crossed site; then exit 1; fi
 

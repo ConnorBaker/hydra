@@ -39,13 +39,30 @@ private structure Setup where
   port : Nat
   evaluationPlacement : EvaluationEnrollment.Placement
   rule : NamedEvaluationMaterialization.Rule
+  reserveWhileCold : Option Bool := none
+  controlledIntake : Option Bool := none
+  controllerTerm : Option Json := none
   issue : Option WarmPool.Postgres.Managed.Intake.Lease.Issue := none
   deriving Lean.FromJson
 
 private def limits : Array ResourceReservation.Limit := #[⟨"cpu", 1⟩]
 
-private def validate (c : Setup) : IO NamedPlacement := do
+private inductive Mode where
+  | elastic
+  | controlled (issue : Option WarmPool.Postgres.Managed.Intake.Lease.Issue)
+
+private def mode (c : Setup) : IO Mode := do
+  if c.controllerTerm.isSome then
+    throw (IO.userError "fresh setup cannot accept an existing controllerTerm")
+  let elastic := c.reserveWhileCold.getD false
+  if elastic && c.issue.isSome then
+    throw (IO.userError "issue conflicts with reserveWhileCold")
+  unless c.controlledIntake.all (· == !elastic) do
+    throw (IO.userError "controlledIntake must agree with the chosen setup mode")
   unless c.issue.all (·.valid) do throw (IO.userError "invalid initial controller identity")
+  return if elastic then .elastic else .controlled c.issue
+
+private def validate (c : Setup) : IO NamedPlacement := do
   let #[offer] := c.rule.placements | throw (IO.userError "expected one managed placement")
   let one : Array ResourceReservation.Charge := #[⟨"cpu", 1⟩]
   let component := fun (name : String) =>
@@ -91,6 +108,7 @@ private def installHistory (source writer : Tx) (c : Config)
   provisionEnrollment source writer c mode
 
 private def install (c : Setup) (source ledger managed : Tx) : IO Json := do
+  let policy ← mode c
   let offer ← validate c
   let id ← IO.ofExcept (Hydra.Evaluator.JournalAuthority.parse c.rule.authority)
   let endpoint := Protected.grpc id c.evaluationPlacement.claimant ⟨c.host, c.port.toUInt16, 10000⟩
@@ -107,9 +125,10 @@ private def install (c : Setup) (source ledger managed : Tx) : IO Json := do
   let fresh : WarmPool.Postgres.Config :=
     ⟨"", Hydra.Sql.encodeBlob (← IO.getRandomBytes 32), "warm", limits,
       Hydra.Sql.encodeBlob (← IO.getRandomBytes 32), #[who]⟩
-  let (fleet, term) ← match c.issue with
-    | none => pure (← WarmPool.Postgres.Managed.Intake.provision managed fresh, none)
-    | some i => do
+  let (fleet, term) ← match policy with
+    | .elastic => pure (← WarmPool.Postgres.Managed.provision managed fresh, none)
+    | .controlled none => pure (← WarmPool.Postgres.Managed.Intake.provision managed fresh, none)
+    | .controlled (some i) => do
       let (f, t) ← WarmPool.Postgres.Managed.Intake.Lease.provision managed fresh i.installation i.holder
       pure (f, some t)
   let pool ← WarmPool.Postgres.Managed.reopen managed fleet who
@@ -130,19 +149,28 @@ private def install (c : Setup) (source ledger managed : Tx) : IO Json := do
   discard <| HeldRound.Postgres.Cursor.openSource managed ⟨role, d.pin, d.pool, limits, .managedWarm⟩ 1
   let directory ← ExecutorDirectory.Postgres.openWith managed directoryId
   let view ← directory.read
-  let owner ← match term with
-    | none => WarmPool.Postgres.Managed.Intake.acquire managed fleet
-    | some t => WarmPool.Postgres.Managed.Intake.Lease.acquire managed fleet t
-  let demand ← owner.ledger.observe who
-  unless view.revision (.realization who) == 0 && (view.lookup (.realization who)).isNone &&
-      !demand.charged && !demand.openForLaunch && (← owner.read who) == ⟨0, none⟩ do
-    throw (IO.userError "expected a closed, suspended and unregistered worker")
+  unless view.revision (.realization who) == 0 && (view.lookup (.realization who)).isNone do
+    throw (IO.userError "expected an unregistered worker")
+  match policy with
+  | .elastic =>
+    -- Leave the first scaler epoch to the controller.
+    unless (← WarmPool.Postgres.Managed.admitted managed fleet who).isNone &&
+        (← pool.store.held).isEmpty do
+      throw (IO.userError "expected a closed, uncharged worker")
+  | .controlled _ =>
+    let owner ← match term with
+      | none => WarmPool.Postgres.Managed.Intake.acquire managed fleet
+      | some t => WarmPool.Postgres.Managed.Intake.Lease.acquire managed fleet t
+    let demand ← owner.ledger.observe who
+    unless !demand.charged && !demand.openForLaunch && (← owner.read who) == ⟨0, none⟩ do
+      throw (IO.userError "expected a closed, suspended and uncharged worker")
   let pins := Json.mkObj [("evaluator", history e), ("destination", history d),
     ("wireHistory", toJson fleet.wireHistory), ("scope", toJson fleet.scope),
     ("evaluationPlacement", toJson c.evaluationPlacement), ("rule", toJson c.rule)]
 
   let result := Json.mkObj [("project", toJson c.project), ("jobset", toJson c.jobset),
     ("host", toJson c.host), ("port", toJson c.port), ("managedWarmQueue", pins)]
+  if let .elastic := policy then return result.setObjVal! "reserveWhileCold" true
   return term.elim result (fun t => result.setObjVal! "controllerTerm" (toJson t))
 
 def main (args : List String) : IO Unit := do

@@ -159,6 +159,7 @@ let
     nix = sourceTools;
   };
   sender = pkgs.callPackage leanRuntime.programs.hydra-worker.wrap { nix = sourceTools; };
+  setup = pkgs.callPackage leanRuntime.programs.hydra-managed-warm-setup-postgres.wrap { };
   adviser = pkgs.callPackage leanRuntime.programs.hydra-scheduler-highs.wrap { };
   reconciler = pkgs.callPackage leanRuntime.programs.hydra-evaluation-reconciler-postgres.wrap { };
   scheduler = pkgs.callPackage leanRuntime.programs.hydra-scheduler-postgres.wrap { };
@@ -190,6 +191,21 @@ pkgs.runCommand "hydra-managed-warm-worker-service" { } ''
     done
     exit 1
   fi
+  mkdir -p "$TMPDIR/installation"
+  for db in {elastic,host,lease}{source,ledger,managed}; do
+    ${postgres}/bin/createdb "$db"
+    printf '[%s]\nhost=%s\nport=%s\nuser=%s\ndbname=%s\n' \
+      "$db" "$PGHOST" "$PGPORT" "$PGUSER" "$db" >> "$TMPDIR/installation/services.conf"
+  done
+  ${pkgs.lib.getExe pkgs.jq} '
+    .rule.authority = ("hydra-journal-v1:" + ("a" * 64)) |
+    .rule.name = ["build"] |
+    .rule.placements[0] += {id:"local",worker:"worker",operation:"3",profile:"fixture"}
+  ' ${../examples/managed-warm-helm/setup.json} > "$TMPDIR/installation/template.json"
+  PATH=${pkgs.gzip}/bin ${timeout} --kill-after=5s 120s \
+    ${lean} -DwarningAsError=true --run ${./ManagedWarmWorkerService.lean} installation \
+      ${postgres}/bin/psql ${pkgs.lib.getExe setup} ${pkgs.lib.getExe scheduler} \
+      "$TMPDIR/installation/services.conf" "$TMPDIR/installation/template.json" "$TMPDIR/installation"
   for role in cold retained; do
     ${postgres}/bin/createdb "$role"
     printf '[fixture]\nhost=%s\nport=%s\nuser=%s\ndbname=%s\n' \
