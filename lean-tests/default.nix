@@ -754,6 +754,14 @@ pkgs.runCommand "hydra-lean-laws" { passthru = { inherit tests; }; } ''
     }
     check_pg_publication pg-seed
     check_pg_publication pg-prepare
+    echo "Checking detached PostgreSQL evaluator across listener replacement and epoch change"
+    "$pg_bin/createdb" managed_capture
+    mkdir "$TMPDIR/managed-capture"
+    printf '[capture]\nhost=%s\nport=%s\nuser=%s\ndbname=managed_capture\n' \
+      "$PGHOST" "$PGPORT" "$PGUSER" > "$TMPDIR/managed-capture/service.conf"
+    PGDATABASE=unavailable check_lean --run ${./ManagedPostgresEvaluator.lean} \
+      "$TMPDIR/managed-capture" ${leanLibrary}/bin/hydra-lean-evaluator "$pg_bin/psql" \
+      ${pkgs.bash}/bin/bash ${pkgs.coreutils}/bin
     echo "Checking PostgreSQL evaluation journal recovery after a lost reply"
     "$pg_bin/createdb" evaluation_prelaunch
     PGDATABASE=evaluation_prelaunch check_lean --run ${./PostgresPrelaunch.lean} seed "$pg_bin/psql"

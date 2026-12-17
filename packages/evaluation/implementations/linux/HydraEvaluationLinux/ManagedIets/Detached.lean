@@ -9,7 +9,7 @@ import HydraEvaluationSQLite.Journal
 /-! The transient capture service owns both the journal begin and the report
 stream. The public evaluator can disappear while that service is waiting for
 the separately scoped build manager, committing reports, or recording a seal.
-Only the SQLite begin's fresh committed decision authorizes its producer. -/
+Only the journal begin's fresh committed decision authorizes its producer. -/
 
 namespace Hydra.Evaluator.ManagedIets.Detached
 
@@ -20,15 +20,38 @@ public structure Authority where
   execution : Configuration
   sqlite : System.FilePath
   database : System.FilePath
-  deriving FromJson, ToJson
+  deriving ToJson
+
+-- Preserve legacy field decoding, but a locator must never be ignored
+-- when dispatching a mixed handoff through the SQLite entry point.
+public instance : FromJson Authority where
+  fromJson? json := do
+    if (json.getObjVal? "locator").isOk then throw "unexpected protected journal locator"
+    return ⟨← json.getObjValAs? Configuration "execution", ← json.getObjValAs? System.FilePath "sqlite",
+      ← json.getObjValAs? System.FilePath "database"⟩
 
 public def Authority.validate (authority : Authority) : IO Unit := do
   authority.execution.validate
   unless authority.sqlite.isAbsolute && authority.database.isAbsolute do
     throw (IO.userError "managed capture requires absolute SQLite executable and database paths")
 
-private structure Handoff where
-  authority : Authority
+-- The original SQLite handoff keeps its wire format. A separate command
+-- requires a protected locator and cannot select an unprotected journal.
+private structure ProtectedTarget (Locator : Type) where
+  execution : Configuration
+  locator : Locator
+  deriving FromJson, ToJson
+
+private class Target (α : Type) where
+  config : α → Configuration
+  validate : α → IO Unit
+
+private instance : Target Authority := ⟨Authority.execution, Authority.validate⟩
+private instance : Target (ProtectedTarget α) :=
+  ⟨ProtectedTarget.execution, fun target => target.execution.validate⟩
+
+private structure Handoff (α : Type := Authority) where
+  authority : α
   invocation : UInt64
   number : UInt64
   profile : Profiles.Profile
@@ -44,19 +67,20 @@ private structure Handoff where
   reportAdmissionBytes : Option Nat := none
   deriving FromJson, ToJson
 
-private def Handoff.attempt (request : Handoff) : Attempt :=
+private def Handoff.attempt (request : Handoff α) : Attempt :=
   ⟨request.invocation, request.number⟩
 
-private def Handoff.source (request : Handoff) : ByteArray :=
+private def Handoff.source (request : Handoff α) : ByteArray :=
   let operation : ByteArray := ⟨request.operation.map UInt8.ofNat⟩
   Profiles.journalBinding (request.profile.binding request.producerExecutable) (some operation)
 
-private def Handoff.checkAdmission (request : Handoff) : IO Unit := do
+private def Handoff.checkAdmission (request : Handoff α) : IO Unit := do
   if let some cap := request.reportAdmissionBytes then
-    SQLiteJournal.admit cap request.source.size (pure ())
+    unless request.source.size ≤ cap do
+      throw (IO.userError "evaluation record exceeds the configured admission budget")
 
-private def Handoff.check (request : Handoff) : IO Provider := do
-  request.authority.validate
+private def Handoff.check [Target α] (request : Handoff α) : IO Provider := do
+  Target.validate request.authority
   request.checkAdmission
   unless !request.profile.source.trimAscii.isEmpty && !request.profile.source.startsWith "-" &&
       Profiles.validKey request.profile.key && request.operation.size == 32 &&
@@ -69,13 +93,13 @@ private def Handoff.check (request : Handoff) : IO Provider := do
       throw (IO.userError "managed telemetry profile differs from the capture profile")
   IO.ofExcept (request.profile.managedProvider request.producerExecutable)
 
-private def Handoff.acknowledgement (request : Handoff) : System.FilePath :=
-  request.authority.execution.directory / s!"{request.nonce}.begin.json"
+private def Handoff.acknowledgement [Target α] (request : Handoff α) : System.FilePath :=
+  (Target.config request.authority).directory / s!"{request.nonce}.begin.json"
 
-private def Handoff.file (request : Handoff) : System.FilePath :=
-  request.authority.execution.directory / s!"{request.nonce}.capture.json"
+private def Handoff.file [Target α] (request : Handoff α) : System.FilePath :=
+  (Target.config request.authority).directory / s!"{request.nonce}.capture.json"
 
-private def Handoff.unit (request : Handoff) : String :=
+private def Handoff.unit (request : Handoff α) : String :=
   s!"hydra-iets-capture-{request.nonce}.service"
 
 private inductive Admission where
@@ -87,7 +111,7 @@ private structure Acknowledgement where
   admission : Admission
   deriving FromJson, ToJson
 
-private def Handoff.acknowledge (request : Handoff) (wire : String) (begin : BeginResult) : IO Unit := do
+private def Handoff.acknowledge [Target α] (request : Handoff α) (wire : String) (begin : BeginResult) : IO Unit := do
   let admission : Admission := match begin with
     | .created => .created
     | .replayed => .replayed
@@ -102,7 +126,7 @@ private def Handoff.acknowledge (request : Handoff) (wire : String) (begin : Beg
   finally
     IO.FS.removeFile staging
 
-private def Handoff.observe (request : Handoff) (wire : String) : IO (Option BeginResult) := do
+private def Handoff.observe [Target α] (request : Handoff α) (wire : String) : IO (Option BeginResult) := do
   let observed ← try some <$> IO.FS.readFile request.acknowledgement catch error =>
     match error with
     | .noFileOrDirectory .. => pure none
@@ -153,39 +177,60 @@ public def execute (file : String) : IO (Attempt × Profiles.CaptureResult) := d
     (identity := identity)
   return (request.attempt, result)
 
-/-- Check for replay at the same SQLite path and authority sent to the
-transient owner. On a miss, submit that owner and wait for its authoritative
-begin reply. No journal mutation precedes the
-handoff. A wait failure leaves that service and its possible effect intact.
-The operator can observe one managed profile on a protected journal.
-Observation settings travel only in the private handoff and play no part
-in the source binding or a decision to replay an existing attempt. -/
-public def Authority.start (authority : Authority)
-    (publication : Option DerivationPublication.Config := none)
-    (journalAuthority : Option JournalAuthority.Id := none)
-    (telemetry : Option Telemetry.Config := none)
-    (inputStaging : Array InputStaging.Route := #[])
-    (reportAdmissionBytes : Option Nat := none) : Profiles.ManagedStart :=
+/-- Reopen the pinned journal in the independent capture service. The
+adapter must check the authority, writer generation and admission budget
+on the supplied store. Only its fresh committed begin permits a producer. -/
+public def executeProtected [FromJson α] [ToJson α] (file : String)
+    (openStore : α → JournalAuthority.Id → Option Nat → IO (Store ByteArray ByteArray ByteArray)) :
+    IO (Attempt × Profiles.CaptureResult) := do
+  let file : System.FilePath := ⟨file⟩
+  let wire ← IO.FS.readFile file
+  let request : Handoff (ProtectedTarget α) ← IO.ofExcept ((Json.parse wire).bind fromJson?)
+  let some raw := request.journalAuthority
+    | throw (IO.userError "missing protected capture journal identity")
+  let id ← IO.ofExcept (JournalAuthority.parse raw)
+  unless (toJson request).compress == wire && request.file == file &&
+      request.publication.isNone && request.telemetry.isNone do
+    throw (IO.userError "invalid protected capture handoff")
+  let provider ← request.check
+  let prepare ← IO.ofExcept (request.profile.prepareInput request.inputStaging)
+  IO.FS.removeFile file
+  let journal ← openStore request.authority.locator id request.reportAdmissionBytes
+  let acknowledging := { journal with begin := fun attempt source => do
+    let result ← journal.begin attempt source
+    try request.acknowledge wire result catch error =>
+      discard (IO.eprintln s!"unable to acknowledge managed capture: {error}").toBaseIO
+    return result }
+  let result ← ManagedIets.capture request.authority.execution acknowledging request.attempt request.source
+    request.producerExecutable (request.profile.evaluationArgs.push request.profile.source) none provider prepare
+    (identity := some id)
+  return (request.attempt, result)
+
+private def startWith [Target α] [ToJson α] (authority : α) (command : String)
+    (readBeginSource : Attempt → IO (Option ByteArray)) (publication : Option DerivationPublication.Config)
+    (journalAuthority : Option JournalAuthority.Id) (telemetry : Option Telemetry.Config)
+    (inputStaging : Array InputStaging.Route) (reportAdmissionBytes : Option Nat) : Profiles.ManagedStart :=
   fun attempt profile executable operation => do
     let selected := telemetry.filter (·.profile == profile.key)
     let route := inputStaging.find? (·.profile == profile.key)
     if selected.isSome && journalAuthority.isNone then
       throw (IO.userError "managed telemetry requires a protected capture journal")
-    let request : Handoff := ⟨authority, attempt.invocation, attempt.number, profile,
+    let request : Handoff α := ⟨authority, attempt.invocation, attempt.number, profile,
       executable, operation.data.map UInt8.toNat, ← freshNonce, publication,
       journalAuthority.map Subtype.val, selected, route, reportAdmissionBytes⟩
-    if let some source ← SQLiteJournal.readBeginSource authority.sqlite authority.database journalAuthority attempt then
+    if let some source ← readBeginSource attempt then
       return if source == request.source then .replayed else .conflict
     request.checkAdmission
     discard <| IO.ofExcept (profile.prepareInput route)
     let wire := (toJson request).compress
     writeHandoff request.file wire
+    let execution := Target.config authority
     let child ← IO.Process.spawn {
       stdin := .null, stdout := .null, stderr := .null
-      cmd := authority.execution.systemdRun.toString
+      cmd := execution.systemdRun.toString
       args := #["--quiet", "--no-block", "--collect", "--property=Type=exec",
-        s!"--setenv=TMPDIR={authority.execution.directory / "scratch"}",
-        s!"--unit={request.unit}", "--", authority.execution.worker.toString, "--capture-managed-iets",
+        s!"--setenv=TMPDIR={execution.directory / "scratch"}",
+        s!"--unit={request.unit}", "--", execution.worker.toString, command,
         request.file.toString] }
     let deadline := (← IO.monoMsNow) + 3000
     try
@@ -200,5 +245,32 @@ public def Authority.start (authority : Authority)
       unless (← child.tryWait).isSome do
         child.kill
         discard child.wait
+
+/-- Check for replay at the same SQLite path and authority sent to the
+transient owner. On a miss, submit that owner and wait for its authoritative
+begin reply. No journal mutation precedes the
+handoff. A wait failure leaves that service and its possible effect intact.
+The operator can observe one managed profile on a protected journal.
+Observation settings travel only in the private handoff and play no part
+in the source binding or a decision to replay an existing attempt. -/
+public def Authority.start (authority : Authority)
+    (publication : Option DerivationPublication.Config := none)
+    (journalAuthority : Option JournalAuthority.Id := none)
+    (telemetry : Option Telemetry.Config := none)
+    (inputStaging : Array InputStaging.Route := #[])
+    (reportAdmissionBytes : Option Nat := none) : Profiles.ManagedStart :=
+  startWith authority "--capture-managed-iets"
+    (SQLiteJournal.readBeginSource authority.sqlite authority.database journalAuthority)
+    publication journalAuthority telemetry inputStaging reportAdmissionBytes
+
+/-- Read through the service's protected handle. A miss submits the
+locator and authority for an independent open in the capture service.
+The locator must identify the same history without embedding credentials. -/
+public def startProtected [ToJson α] (execution : Configuration) (locator : α)
+    (id : JournalAuthority.Id) (readBeginSource : Attempt → IO (Option ByteArray))
+    (inputStaging : Array InputStaging.Route := #[])
+    (reportAdmissionBytes : Option Nat := none) : Profiles.ManagedStart :=
+  startWith (⟨execution, locator⟩ : ProtectedTarget α) "--capture-managed-iets-postgres"
+    readBeginSource none (some id) none inputStaging reportAdmissionBytes
 
 end Hydra.Evaluator.ManagedIets.Detached

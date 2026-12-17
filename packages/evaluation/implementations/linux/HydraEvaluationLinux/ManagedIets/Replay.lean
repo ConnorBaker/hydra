@@ -61,7 +61,7 @@ public theorem Authority.retained {nonce : String}
     authority.start publication (some id) telemetry staging cap attempt profile exe operation t =
       .ok (if page.source == Profiles.journalBinding (profile.binding exe) (some operation)
         then .replayed else .conflict) v := by
-  unfold Authority.start
+  unfold Authority.start startWith
   simp only [Option.isNone_some, Bool.and_false, Bool.false_eq_true, ↓reduceIte]
   erw [Hydra.EST.bind_of_ok _ generated]
   erw [Hydra.EST.bind_of_ok _ (lookup opened read)]
