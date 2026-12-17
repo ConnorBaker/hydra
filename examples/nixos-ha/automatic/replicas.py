@@ -45,7 +45,7 @@ with subtest("Independently stage the two signed derivations on both application
         node.wait_for_unit("nix-daemon.socket", timeout=timeout)
         if managed_journal or label != "evaluator":
             check_proxy(node, addresses[label])
-    key = cache_signer(evaluator, nix, f"{state}/cache.key")
+    key = cache_signer(evaluator, nix, tools.get("cacheSecretKeyFile", f"{state}/cache.key"))
     evaluator.succeed("systemctl start nix-serve")
     keys = cache_keys(worker, nix, state, "worker-base", key)
     worker.succeed(shlex.join(["printf", "%s\\n", "extra-trusted-public-keys = " + " ".join(keys)])
@@ -78,12 +78,22 @@ with subtest("Two live browser and gateway stacks share the worker and admission
         assert re.fullmatch("hydra-journal-v1:[0-9a-f]{64}", journal_id)
         status, message = evaluator.execute(shlex.join(provision) + " 2>&1", timeout=timeout)
         assert status and "existing PostgreSQL evaluator history" in message, message
+        journal_file = tools.get("journalAuthorityFile", f"{state}/journal-authority")
         # A legacy alias cannot substitute for a provisioned marker, even on the reconciler.
         for host, service in ((evaluator, evaluator_service), (first, gateway_service), (second, "hydra-reconciler")):
-            host.succeed(f"umask 077; echo journal > {state}/journal-authority")
+            if "journalAuthorityFile" in tools:
+                # Even a valid previous local copy cannot replace a missing credential.
+                host.succeed(f"umask 077; echo {journal_id} > {state}/journal-authority")
+                host.fail(f"systemctl start {service}")
+                host.succeed(f"systemctl stop {service} && rm {state}/journal-authority")
+            host.succeed(f"umask 077; echo journal > {journal_file}")
             host.fail(f"systemctl start {service}")
             host.succeed(f"systemctl stop {service} && journalctl -u {service} | grep -F 'invalid journal identity'")
-            host.succeed(f"umask 077; echo {journal_id} > {state}/journal-authority")
+            host.succeed(f"umask 077; echo {journal_id} > {journal_file}")
+        if "journalAuthorityFile" in tools:
+            for app in apps:
+                app.succeed(f'test -d {state} && test -z "$(ls -A {state})"')
+            worker.succeed(f"test ! -e {journal_file} && test ! -e {tools['cacheSecretKeyFile']}")
         worker.succeed(shlex.join([tools["worker"], "--init-managed-nix", boundary]))
         for app in apps:
             app.fail("systemctl is-active --quiet hydra-reconciler")

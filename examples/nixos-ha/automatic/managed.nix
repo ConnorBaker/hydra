@@ -21,9 +21,21 @@
   startAtBoot ? true,
   logRequests ? false,
   state ? "/var/lib/hydra-managed",
+  journalAuthorityFile ? "${state}/journal-authority",
+  cacheSecretKeyFile ? "${state}/cache.key",
 }:
 let
   octet = "(0|[1-9][0-9]?|1[0-9]{2}|2[0-4][0-9]|25[0-5])";
+  # Pass only runtime paths to systemd. Keep both inputs separate from
+  # each other and from the files replaced during startup.
+  credentialPath =
+    path:
+    builtins.isString path
+    && !builtins.hasContext path
+    && builtins.match "(/[a-zA-Z0-9._+-]+)+" path != null
+    && builtins.match ".*/[.][.]?(/.*)?" path == null
+    && builtins.match "/nix/store(/.*)?" path == null
+    && builtins.match "${state}/(gateway|reconciler|evaluator)[.]json([.]new)?" path == null;
   members = { inherit db1 db2 db3; };
   databases = import ./. (
     members
@@ -69,17 +81,20 @@ let
       coordinator = kind == "first" || kind == "second";
       producer = kind == "evaluator";
       firstHost = kind == "first";
-      authority = "${state}/journal-authority";
+      credential = "journal-authority:${journalAuthorityFile}";
       # Fail closed on a missing or malformed identity. Never provision on boot.
       prepare = name: template: field: ''
         set -eu
         umask 077
-        ${pkgs.jq}/bin/jq -e --rawfile pin ${authority} '
+        if ! ${pkgs.jq}/bin/jq -e --rawfile pin "$CREDENTIALS_DIRECTORY/journal-authority" '
           ($pin | rtrimstr("\n")) as $id |
           if ($id | test("\\Ahydra-journal-v1:[0-9a-f]{64}\\z")) then
             ${field} = $id
           else error("invalid journal identity") end
-        ' ${template} > ${state}/${name}.json.new
+        ' ${template} > ${state}/${name}.json.new; then
+          rm -f ${state}/${name}.json.new
+          exit 1
+        fi
         mv -f ${state}/${name}.json.new ${state}/${name}.json
       '';
       gateway = pkgs.writeText "managed-gateway.json" (builtins.toJSON profiles.gateway);
@@ -97,6 +112,7 @@ let
           Type = "exec";
           UMask = "0077";
           ExecStart = utils.escapeSystemdExecArgs args;
+          LoadCredential = lib.mkIf (coordinator || producer) credential;
           Restart = lib.mkDefault "on-failure";
           RestartSec = "5s";
         };
@@ -174,6 +190,7 @@ let
           };
           systemd.services.hydra-reconciler = {
             after = [ "haproxy.service" ];
+            serviceConfig.LoadCredential = credential;
             preStart = gatewaySetup "reconciler";
           };
           systemd.services.hydra-managed-gateway =
@@ -196,7 +213,7 @@ let
           services.nix-serve = {
             enable = true;
             package = pkgs.nix-serve-ng;
-            secretKeyFile = "${state}/cache.key";
+            secretKeyFile = cacheSecretKeyFile;
           };
           systemd.services.nix-serve.wantedBy = lib.mkIf (!startAtBoot) (lib.mkForce [ ]);
           systemd.services.hydra-managed-evaluator =
@@ -224,6 +241,8 @@ let
       ];
     };
 in
+assert credentialPath journalAuthorityFile && credentialPath cacheSecretKeyFile;
+assert journalAuthorityFile != cacheSecretKeyFile;
 {
   inherit (databases) db1 db2 db3;
   first = role "first";

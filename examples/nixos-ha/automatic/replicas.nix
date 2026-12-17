@@ -85,12 +85,21 @@ let
     ${interleave}${selectTrace}${roles.tools.psql} --log-file="$file" "$@"
     ${pkgs.coreutils}/bin/mv "$file" "$file.done"
   '';
-  tools = (if managedJournal then removeAttrs roles.tools [ "sqlite" ] else roles.tools) // {
-    inherit jobs;
-    services = if managedJournal then "/etc/hydra-managed/writer.conf" else toString services;
-    trace = toString trace;
-    client = "${pkgs.python3}/bin/python ${browser}";
+  # Exercise the default paths under writer loss and independent runtime
+  # credentials on hosts that survive the worker reboot.
+  credentialFiles = lib.optionalAttrs workerReboot {
+    journalAuthorityFile = "/run/hydra-journal-authority";
+    cacheSecretKeyFile = "/run/hydra-cache-key";
   };
+  tools =
+    (if managedJournal then removeAttrs roles.tools [ "sqlite" ] else roles.tools)
+    // credentialFiles
+    // {
+      inherit jobs;
+      services = if managedJournal then "/etc/hydra-managed/writer.conf" else toString services;
+      trace = toString trace;
+      client = "${pkgs.python3}/bin/python ${browser}";
+    };
   virtualIP = "192.168.1.240";
 in
 assert
@@ -130,6 +139,7 @@ pkgs.testers.runNixOSTest (
       if managedJournal then
         import ./managed.nix (
           base
+          // credentialFiles
           // {
             inherit (clients) evaluator worker;
             inherit (roles) state;

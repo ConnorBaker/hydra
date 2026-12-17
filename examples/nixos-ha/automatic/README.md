@@ -237,7 +237,8 @@ in import ./examples/nixos-ha/automatic/managed.nix {
 
 Keep the caller disconnected during setup. The browser and VRRP can start
 before the gateway. Wait for a healthy Patroni writer and synchronous
-standby. Run these commands once as root on the evaluator with `jq` available.
+standby. The commands below use the default credential paths. Run them
+once as root on the evaluator with `jq` available.
 
 ```sh
 set -euC
@@ -260,6 +261,31 @@ to the same path on each application host as root with mode 0600. The
 services bind this pin to their local configuration on startup. All roles
 use service `writer` in `/etc/hydra-managed/writer.conf`. Keep this path,
 the connected database history and the epoch-zero journal pin fixed.
+
+To replace an application host with an empty Hydra state directory, you
+can supply runtime paths in the arguments to `managed.nix` from the outset.
+
+```nix
+journalAuthorityFile = "/run/secrets/hydra-journal";
+cacheSecretKeyFile = "/run/secrets/hydra-cache-key";
+```
+
+Use plain absolute strings. Keep file contents out of Nix and the store.
+Before starting services, have your credential manager install the retained
+journal identity on both application hosts and the evaluator, and the
+separate signing key only on the evaluator for `nix-serve`. Use root-owned
+0600 files, protect their parent directories and symlink targets, and keep
+them distinct from each other and from generated configuration. With these
+paths, complete this delivery before the final `systemctl start` above and
+on every boot. Systemd loads the credentials at service startup. The journal
+file must contain `hydra-journal-v1:` followed by 64 lowercase hexadecimal
+digits and at most one final LF. A missing or malformed file blocks startup
+even with an older local copy.
+
+A replacement application host still needs the same deployment configuration,
+database history, trust settings and staged inputs described below. Restore
+the existing credentials without repeating provisioning. Preserve evaluator
+and worker execution state for outstanding work.
 
 Install the printed public key in `nix.settings.extra-trusted-public-keys`
 on both application hosts and the worker. Retain trusted signatures on base
