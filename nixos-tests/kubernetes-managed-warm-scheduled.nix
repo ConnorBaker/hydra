@@ -12,11 +12,13 @@
   advertised ? false,
   writerLoss ? false,
   gateways ? false,
+  publicationJournal ? false,
   coordinators ? false,
   coordinatorNodeLoss ? false,
 }:
 assert !coordinatorNodeLoss || coordinators;
 assert !coordinators || (gateways && writerLoss);
+assert !publicationJournal || (gateways && !writerLoss);
 assert !gateways || (advertised && !archive);
 assert !archive || (publication && !separateEvaluator);
 assert !writerLoss || advertised;
@@ -28,7 +30,9 @@ let
   pg = pkgs.postgresql_17;
   gateway = leanRuntime.programs.hydra-web-gateway;
   replicated = writerLoss || gateways;
-  remoteArchive = archive || gateways;
+  remoteReceiver = archive || gateways;
+  remoteArchive = remoteReceiver && !publicationJournal;
+  postgresEvaluator = coordinators || publicationJournal;
   # The gateway still serves the real HTTP response. Trace only synthetic test traffic.
   trace = pkgs.writeShellScriptBin "trace-gateway" ''
     exec ${lib.getExe pkgs.socat} -v "$@"
@@ -79,7 +83,7 @@ let
     images = [ image ] ++ lib.optionals replicated db.images;
     imageRefs = [ "docker.io/library/${imageRef}" ] ++ lib.optionals replicated db.imageRefs;
     imageImportSeconds = 360;
-    nodePorts = lib.optional coordinators journalPort;
+    nodePorts = lib.optional postgresEvaluator journalPort;
   };
   host = import ./managed-warm-worker/host.nix {
     inherit
@@ -108,7 +112,7 @@ let
       environment.IETS_CACHE = "false";
       serviceConfig = {
         Type = "exec";
-        ExecStart = "${lib.getExe evaluator} ${lib.optionalString coordinators "--serve-postgres "}/var/lib/scheduled/evaluator.json 0.0.0.0:20060";
+        ExecStart = "${lib.getExe evaluator} ${lib.optionalString postgresEvaluator "--serve-postgres "}/var/lib/scheduled/evaluator.json 0.0.0.0:20060";
       };
     };
   };
@@ -194,7 +198,7 @@ in
       if coordinators then
         "coordinators" + lib.optionalString coordinatorNodeLoss "-node-loss"
       else if gateways then
-        "gateways"
+        "gateways" + lib.optionalString publicationJournal "-journal"
       else if advertised then
         "advertised"
       else if separateEvaluator then
@@ -220,6 +224,8 @@ in
       # Each advertised Start must read current metadata, even after a partial copy.
       nix.settings.narinfo-cache-positive-ttl = lib.mkIf advertised 0;
 
+      # Keep the operator and other scheduled workloads off the sender we power down.
+      services.k3s.extraFlags = lib.optional publicationJournal "--node-taint=hydra.io/sender:NoSchedule";
       networking.firewall.allowedTCPPorts = lib.optional remoteArchive 18084;
       system.extraDependencies =
         lib.optionals publication [
@@ -242,12 +248,13 @@ in
         common
       ];
       system.extraDependencies =
-        lib.optionals remoteArchive [
+        lib.optionals remoteReceiver [
           chart
           pkgs.kubernetes-helm
           pkgs.haproxy
           pkgs.socat
         ]
+        ++ lib.optional publicationJournal issuer
         ++ lib.optionals gateways [
           # Both controllers must still run after receiver garbage collection.
           scheduler
@@ -328,7 +335,7 @@ in
           pkgs.bash
         ]
         ++ lib.optional gateways pkgs.coreutils
-        ++ lib.optional coordinators pg;
+        ++ lib.optional postgresEvaluator pg;
       };
       nix.package = pkgs.nix;
       nix.distributedBuilds = false;
@@ -392,7 +399,7 @@ in
             { hostname = "kube2"; }
         );
       }
-      // (if coordinators then { inherit journalPort; } else { sqlite = lib.getExe pkgs.sqlite; })
+      // (if postgresEvaluator then { inherit journalPort; } else { sqlite = lib.getExe pkgs.sqlite; })
       // lib.optionalAttrs separateEvaluator {
         inherit cachePort;
         origin = nodes.origin.networking.primaryIPAddress;
@@ -424,7 +431,13 @@ in
       }
       // lib.optionalAttrs remoteArchive {
         archive = lib.getExe leanRuntime.programs.hydra-publication-archive;
+      }
+      // lib.optionalAttrs remoteReceiver {
         haproxy = lib.getExe pkgs.haproxy;
+      }
+      // lib.optionalAttrs publicationJournal {
+        publicationDirectory = "/var/lib/scheduled/receiver-pins";
+        bridgeClient = lib.getExe pkgs.socat;
       }
       // lib.optionalAttrs publication {
         inherit chart;
@@ -473,9 +486,16 @@ in
     )
     + builtins.readFile ./kubernetes-managed-warm-scheduled.py
     + lib.optionalString publication (builtins.readFile ./kubernetes-managed-warm-publication.py)
-    + lib.optionalString remoteArchive (builtins.readFile ./kubernetes-managed-warm-archive-rpc.py)
+    + lib.optionalString remoteReceiver (builtins.readFile ./kubernetes-managed-warm-archive-rpc.py)
     + lib.optionalString archive (builtins.readFile ./kubernetes-managed-warm-archive.py)
-    + lib.optionalString gateways (builtins.readFile ./kubernetes-managed-warm-gateways.py)
+    + lib.optionalString gateways (
+      builtins.readFile (
+        if publicationJournal then
+          ./kubernetes-managed-warm-gateways-journal.py
+        else
+          ./kubernetes-managed-warm-gateways.py
+      )
+    )
     + lib.optionalString coordinators (
       ''
         coordinator_agents = {${

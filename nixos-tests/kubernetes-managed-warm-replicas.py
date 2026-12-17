@@ -3,12 +3,18 @@ from ipaddress import ip_network
 
 
 class ManagedGateways:
-    def archive_route(self):
+    publication_id: str
+
+    def publication_route(self):
         # The node's bridge acquires this address when its first Pod starts.
         self.bridge = str(ip_network(get("node/kube2")["spec"]["podCIDR"])[1])
         limit = 4194304
-        return {"receiver": "scheduled-receiver", "host": self.bridge, "port": 18086, "maxBytes": limit,
-                "deadlineMs": 10000, "archive": {"host": self.bridge, "port": 18087, "maxBytes": limit}}
+        endpoint = {"receiver": "scheduled-receiver", "host": self.bridge, "port": 18086,
+                    "maxBytes": limit, "deadlineMs": 10000}
+        if "publicationDirectory" in tools:
+            return endpoint | {"journal": {"postgres": service("managed_ro"), "identity": self.publication_id,
+                                            "directory": tools["publicationDirectory"]}}
+        return endpoint | {"archive": {"host": self.bridge, "port": 18087, "maxBytes": limit}}
 
     def install(self):
         self.hosts = tools["web"]["hostnames"]

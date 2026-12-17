@@ -461,6 +461,21 @@ Both times start before the removal sequence’s initial checks. The driver remo
 
 The script took 593.88 seconds and cleanup finished at 596.26 seconds. The result was `/nix/store/nny80293q3a4r9jn798i3k1r491q2mxs-vm-test-run-hydra-kubernetes-managed-warm-gateways`.
 
+## Replay a publication after losing the sender host
+%%%
+tag := "check-helm-managed-gateways-journal"
+%%%
+
+```
+nix build -L --no-link .#hydraJobs.nixosTests.kubernetes-managed-warm-gateways-journal.x86_64-linux
+```
+
+This six-guest variant is pending a guest run. It uses the {bpref "managed-publication-journal"}[publication journal] in the managed database and the PostgreSQL evaluator journal. The issuer reserves the original order before delivery. Even after delivery neither gateway may report a publication until the receiver confirms the pending entry. Both gateways get read access to the journal and a route to the receiver. Neither gets an archive route or a sender volume.
+
+Power off the builder and sender on `kube1` after confirmation. Require the same database writer, quorum and evaluator route through the surviving ingress. Collect the receiving store again and replay through the Service and both original Pods. Check the original registration, released grants, single launch, exact confirmation and verified receiving closure. Stop the receiver and require fresh calls from both Pods to hide publication while retaining the successful result. Restart it against the same store and require the original publication to return.
+
+The sole receiver and its disk on `kube2` must survive. This cut follows settlement and delivery. It does not exercise loss of a live execution, recovery of a missing receiving store or admission of new work without the builder.
+
 ## Lose the writer and replace a gateway in one managed run
 %%%
 tag := "check-helm-managed-gateways-writer-loss"
@@ -493,7 +508,7 @@ The six-guest VM run is pending. This variant extends the writer-loss and gatewa
 2. Block a fresh stock build. Attribute the winning grant by a transaction-local audit of its receipt. The launch and cursor comparisons can have different winners. Cordon the grant writer’s host and delete that Pod. Keep its replacement pending. Require the survivor’s original Pod and container identities, newer cursor writes including the held grant scan, the same charged occurrence and the same running worker, executor and build.
 3. Release the build and verify joined settlement by the worker, evaluator release by the survivor and one start per execution unit. Require the same surviving pair of processes to admit another revision and recover both receipts. Allow scheduling on a third host and require the pending Pod to join without another install. Check progress from both current Pods and replay the earlier histories.
 
-Both this Pod deletion variant and the {ref "check-helm-managed-coordinators-node-loss"}[coordinator node loss variant] use the PostgreSQL evaluator journal throughout, including the earlier database promotion. They require the protected authority marker, absence of the local evaluator database and all four sealed reports. The scheduled and gateway variants without coordinator Pods still use a local SQLite evaluator journal, including the separate {ref "check-helm-managed-gateways-writer-loss"}[gateway writer-loss check].
+Both this Pod deletion variant and the {ref "check-helm-managed-coordinators-node-loss"}[coordinator node loss variant] use the PostgreSQL evaluator journal throughout, including the earlier database promotion. They require the protected authority marker, absence of the local evaluator database and all four sealed reports. Apart from the {ref "check-helm-managed-gateways-journal"}[sender loss variant], the scheduled and gateway variants without coordinator Pods use a local SQLite evaluator journal, including the separate {ref "check-helm-managed-gateways-writer-loss"}[gateway writer-loss check].
 
 This injection exercises Pod deletion under a scheduling constraint. The host actuator, evaluator, publication archive and receiver keep their original custody. Physical node loss, partition fencing and automatic detection of stalled processes remain open.
 

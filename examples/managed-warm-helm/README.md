@@ -50,6 +50,27 @@ helm install scheduled "$chart" -n hydra -f "$work/gateways.yaml"
 
 Keep the original pins, site settings, policies and role files protected against replacement and rollback. The renderer compares the supplied policy and pin shapes offline. Only the services can verify live database bindings. Install the individual JSON files in `/run/hydra` on their respective hosts, including the configured libpq files. The chart mounts only `gateway.json` and `pg_service.conf` from the Secret. Include any public server CA in the image and set `sslrootcert` accordingly. Keep private keys out of the image. Client certificate authentication needs an additional protected mount. These commands assume the working shell exits on failure.
 
+## Optional publication journal
+
+To read a completed publication after losing its sender, follow the [journal fixture](../../nixos-tests/kubernetes-managed-warm-gateways-journal.py). After setup and before rendering, run `hydra-managed-warm-issuer-postgres --provision-publication SERVICE` once with a protected JSON service target for the managed writer. Retain the returned identity outside the sender. Set `site.json`’s `namedPublication` to the following shape, using your protected receiver route, actual receiving registry directory and journal identity.
+
+```json
+{
+  "receiver": "scheduled-receiver",
+  "host": "receiver.internal",
+  "port": 18086,
+  "maxBytes": 4194304,
+  "deadlineMs": 10000,
+  "journal": {
+    "postgres": { "service": "managed_ro", "serviceFile": "/run/hydra/pg_service.conf" },
+    "identity": "replace-with-provisioned-identity",
+    "directory": "/var/lib/scheduled/receiver-pins"
+  }
+}
+```
+
+Grant the gateway reader schema usage and table reads on `hydra_named_publication`. Keep the issuer’s journal writer credentials separate. Follow the [issuer commands](../../docs/manual/HydraDocs/Implementation/Stores.lean) to reserve the original order before delivery and confirm it with `--resume-publication` after installation. Both gateways still need live access to the receiver and its retained closure. Replicating the journal alone does not protect the receiver’s disk.
+
 ## Run and retire the worker
 
 As the sole operator on a fresh builder, initialize the execution boundary and journal once. Keep both directories, the lock inode and the unit identity across controller replacement.

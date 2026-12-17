@@ -204,7 +204,7 @@ with subtest("Install the gateway independently of the evaluator and realization
               "evaluator": evaluator_route | {"authority": authority, "iets": tools["iets"]},
               "managedWarmQueue": history(True)}
     if replicas is not None:
-        remote["namedPublication"] = replicas.archive_route()
+        remote["namedPublication"] = replicas.publication_route()
     web_config = {"jobsets": [job], "remote": remote}
     if lifecycle is not None:
         web_config = lifecycle.role("gateway", web_config)

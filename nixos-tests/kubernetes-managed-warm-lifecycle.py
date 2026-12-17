@@ -18,11 +18,17 @@ class ManagedHost:
         installed = json.loads(kube2.succeed(command, timeout=timeout))
         write(kube2, pins_file, installed)
         assert "expected three distinct fresh" in kube2.fail(command + " 2>&1", timeout=timeout)
+        if "publicationDirectory" in tools:
+            target = settings + "/publication-service.json"
+            write(kube2, target, service("managed"))
+            provision = [tools["issuer"], "--provision-publication", target]
+            replicas.publication_id = kube2.succeed(shlex.join(provision), timeout=timeout).strip()
+            assert len(replicas.publication_id) == 36
         self.nonce = secrets.token_hex(32)
         site = {"source": source, "cache": staging.cache, "builderService": route, "system": tools["system"],
                 "execution": tools["directory"] + "/execution", "unit": unit, "journal": state + "/journal",
                 "installation": self.nonce, "systemctl": tools["systemctl"], "ss": tools["hostProbe"],
-                "psql": tools["psql"], "iets": tools["iets"], "namedPublication": replicas.archive_route(),
+                "psql": tools["psql"], "iets": tools["iets"], "namedPublication": replicas.publication_route(),
                 "profiles": dict.fromkeys(["gateway", "scheduler", "worker", "reconciler", "host"], tools["profile"])}
         write(kube2, site_file, site)
         render = [tools["jq"], "-esf", tools["renderer"], setup_file, pins_file, site_file]

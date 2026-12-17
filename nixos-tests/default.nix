@@ -367,6 +367,14 @@ in
     gateways = true;
   };
 
+  kubernetes-managed-warm-gateways-journal.x86_64-linux = scheduledWarm {
+    publication = true;
+    separateEvaluator = true;
+    advertised = true;
+    gateways = true;
+    publicationJournal = true;
+  };
+
   kubernetes-managed-warm-gateways-writer-loss.x86_64-linux = scheduledWarm {
     publication = true;
     separateEvaluator = true;

@@ -196,6 +196,18 @@ if replicas is None:
         check_publication(False)
 
 
+if "publicationDirectory" in tools:
+    with subtest("Reserve the exact issued order before delivery, with a separate journal writer"):
+        assert receiver_pins == tools["publicationDirectory"]
+        journal_profile = settings + "/shared-publication.json"
+        journal_policy = route_local | {"deadlineMs": 60000, "postgres": service("managed"),
+                                        "identity": replicas.publication_id, "directory": receiver_pins,
+                                        "project": "demo", "jobset": "scheduled", "managedWarmQueue": read_history}
+        write(kube1, journal_profile, journal_policy)
+        run_on(kube1, tools["issuer"], "--reserve-publication", journal_profile, saved()["triggerId"], order)
+        check_publication(False)
+
+
 with subtest("Deliver once, collect both stores and recheck the exact receiving reference"):
     kube2.succeed("test ! -e " + quote(output))
     sender_args = [sender_file, order, ack]
