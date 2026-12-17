@@ -474,6 +474,8 @@ The NixOS fixtures exercise separate failure sequences within this deployment.
 * `nixos-ha-routed-builder-reboot` passed at `3cb38241` in 146.46 s including cleanup. With the worker listener stopped, the detached builder finished the third invocation’s build and recorded its join on disk. While the builder host was off and again after reboot, the same browser address returned the original run and the gateway replayed the exact receipt. The grant stayed charged through both checks. Reopening the listener recovered the retained join and released the grant without repeating the build command. A fourth invocation completed with a distinct execution and a previously prepared output.
 * The six-guest run of `checks.x86_64-linux.nixos-ha-patroni-worker-reboot` is pending. The fixture powers off the worker after settlement. With the worker offline it verifies the retained closure after garbage collection on the live receiver and replays the original form. It then restarts the worker from the same disk and checks a distinct cold build. At `25de0ba0f`, the generated driver passed Python compilation, Ruff’s `F` checks and Ty.
 
+* The seven-guest `checks.x86_64-linux.nixos-ha-patroni-managed` fixture uses the operator’s NixOS modules, two coordinators and a protected PostgreSQL evaluator journal. It exercises loss of the answering coordinator and the database writer while the evaluator and builder remain available. Driver evaluation and static checks passed. The guest run is pending.
+
 The two-host fleet fixture verifies provisioning and restart. The combined deployment still needs {bpref "replicated-jobset-service"}[continued service] across the declared failures, including browser publication and remote worker recovery.
 
 ## Backend substitution
