@@ -93,7 +93,7 @@ def main (args : List String) : IO Unit := do
   let installed ← install settings
   check (installed.exitCode == 0) installed.stderr
   reject (Roster.install c)
-  for invalid in [settings, client.setObjVal! "host" "invalid", client.setObjVal! "port" (toJson 0),
+  for invalid in [settings, client.setObjVal! "host" "invalid..svc", client.setObjVal! "port" (toJson 0),
       client.setObjVal! "deadlineMs" (toJson 0), client.setObjVal! "reportReconstructionBytes" "invalid"] do
     IO.FS.writeFile setup invalid.compress
     check ((← invoke #["--visit-roster", setup]).exitCode != 0)
@@ -101,6 +101,11 @@ def main (args : List String) : IO Unit := do
     let denied ← invoke #[setup, "missing"]
     check (denied.exitCode != 0 && !denied.stderr.contains "missing scheduled trigger")
       "exact visit reached the trigger registry without a valid evaluator route"
+  -- Configuration alone supplies no evidence of the DNS answer or peer.
+  for host in ["hydra-evaluator", "hydra-evaluator.hydra.svc.cluster.local"] do
+    IO.FS.writeFile setup (client.setObjVal! "host" (toJson host)).compress
+    let result ← invoke #["--visit-roster", setup]
+    check (result.exitCode == 0 && result.stdout == "empty\n") s!"invalid service route: {result.stderr}"
   let empty ← once
   check (empty.exitCode == 0 && empty.stdout == "empty\n") s!"expected empty roster: {empty.stderr}"
   for wrong in [{c with scope := "other"}, {c with placement.operation := 9},

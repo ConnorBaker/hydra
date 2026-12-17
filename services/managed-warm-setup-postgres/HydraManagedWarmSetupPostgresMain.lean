@@ -75,7 +75,7 @@ private def validate (c : Setup) : IO NamedPlacement := do
       Hydra.Jobset.validJob c.rule.name && Hydra.Jobset.validOutput c.rule.output &&
       c.rule.originStore == "local" && offer.targetStore == "local" && c.rule.storeDir == "/nix/store" &&
       Hydra.Evaluator.Profiles.validKey c.rule.profile &&
-      (Hydra.Transport.Grpc.ipv4Address? c.host).isSome && 0 < c.port && c.port < UInt16.size &&
+      Hydra.Transport.Grpc.validClientHost c.host && 0 < c.port && c.port < UInt16.size &&
       c.evaluationPlacement.demand == one && offer.demand == one do
     throw (IO.userError "expected one named job, evaluator route, local Nix stores and one CPU per role")
   IO.ofExcept (EvaluationEnrollment.Schedule.validate (.single c.evaluationPlacement))

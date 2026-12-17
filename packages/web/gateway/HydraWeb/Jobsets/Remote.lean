@@ -35,6 +35,7 @@ import HydraSqlPostgres.Transaction
 import HydraCompletionPostgres.Store
 import HydraCompletionSQLite.Store
 import HydraEvaluationRpc.Grpc.Endpoint
+import HydraTransport.Grpc
 
 /-! Compose the configured remote evaluator and the durable realization path.
 An optional shared reservation pool accounts for issued realization calls
@@ -1540,13 +1541,13 @@ gateway attempts to open any of its protected histories. -/
 def validateScheduledGateway (jobsets : Array Jobset) (remote : RemoteConfig) : IO RemoteEvaluator := do
   validateJobsets jobsets
   let some route := remote.evaluator | throw (IO.userError "missing scheduled evaluator")
-  unless !route.authority.trimAscii.isEmpty && (Std.Net.IPv4Addr.ofString route.host).isSome &&
+  unless !route.authority.trimAscii.isEmpty && Hydra.Transport.Grpc.validClientHost route.host &&
       route.port > 0 && route.port < UInt16.size && remote.retainedEvaluators.isEmpty &&
       remote.shards.isEmpty && remote.triggerRegistry.isNone && remote.independentRegistry.isNone &&
       remote.reservations.isNone && remote.publication.isNone && remote.notifications.isNone &&
       remote.namedQueue.isNone && remote.realizationWorker.isNone && remote.evaluationAdmission.isNone &&
       !remote.headlessReconciliation && !remote.plannedRealization && !remote.readGrants do
-    throw (IO.userError "expected one exclusive scheduled gateway and IPv4 evaluator")
+    throw (IO.userError "expected one exclusive scheduled gateway and IPv4 or DNS evaluator")
   for job in jobsets do
     discard <| profileBinding (← configuredProfile remote job) route none
   return route

@@ -452,18 +452,14 @@ open PageWire
 -- The allowance covers framing, control traffic and compression overhead.
 private def readUnary (endpoint : Endpoint) (deadline : Nat) (rpc : String)
     (request : ByteArray) (maxReplyBytes : Nat) : IO (Except ReadError ByteArray) := do
-  let some address := Hydra.Transport.Grpc.ipv4Address? endpoint.host
-    | return .error (.transport (IO.userError "expected an IPv4 evaluator address"))
   let wireBytes := maxReplyBytes + 65536
   let call : IO (Except ReadError ByteArray) :=
-    Hydra.Transport.Grpc.withConnectionBefore ⟨address, endpoint.port⟩ deadline
-      (maxReceivedWireBytes := some wireBytes) fun connection => do
-        let response ← Hydra.Transport.Grpc.boundedUnaryResponse connection wireBytes service rpc endpoint.host request
-        match ← (Hydra.Transport.Grpc.unaryResult maxReplyBytes response).toBaseIO with
-        | .error cause => return .error (.invalidReply cause.toString)
-        | .ok result =>
-          unless result.status.code == .ok do return .error (.status result.status)
-          return .ok result.message
+    endpoint.withResponseBefore deadline service rpc request wireBytes fun response => do
+      match ← (Hydra.Transport.Grpc.unaryResult maxReplyBytes response).toBaseIO with
+      | .error cause => return .error (.invalidReply cause.toString)
+      | .ok result =>
+        unless result.status.code == .ok do return .error (.status result.status)
+        return .ok result.message
   match ← call.toBaseIO with
   | .error cause => return .error (.transport cause)
   | .ok result => return result

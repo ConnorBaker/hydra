@@ -149,6 +149,94 @@ private def checkStartRefusals (listener : TCP.Socket.Server) (endpoint : Grpc.E
     unless status.code == .failedPrecondition && (← calls.get) == count do
       throw (IO.userError "qualified Start misclassified a refusal or invoked the wrong callback")
 
+-- Change only the physical address. A protected listener with a different
+-- journal must refuse the request even when another address would accept it.
+private def checkReplacement : IO Unit := withListener fun first port => do
+  let host := "hydra-evaluator.hydra.svc.cluster.local"
+  let endpoint : Grpc.Endpoint := ⟨host, port, 5000⟩
+  for bad in ["", "bad..svc", "host:123", "127.0.0.1\x00other", "host\x00other"] do
+    if Hydra.Transport.Grpc.validClientHost bad then throw (IO.userError "accepted malformed host")
+  let second ← TCP.Socket.Server.mk
+  let closed ← TCP.Socket.Server.mk
+  try
+    let address := fun last => SocketAddress.v4 ⟨IPv4Addr.ofParts 127 0 0 last, port⟩
+    second.bind (address 2)
+    second.listen 2
+    closed.bind (address 3)
+    let id ← JournalAuthority.fresh
+    let other ← JournalAuthority.fresh
+    let profile : Profiles.Profile := ⟨request.profile, "/fixture.nix", #[], some ManagedIets.profileDescriptor⟩
+    let q : Prelaunch.Request := ⟨request.attempt, request.profile, profile.binding "/bin/iets", operation⟩
+    let packet := Grpc.Start.Authority.encode id q
+    let calls ← IO.mkRef (#[] : Array UInt8)
+    let unexpected := IO.userError "unexpected journal operation"
+    let journal : Journal.Store ByteArray ByteArray ByteArray :=
+      ⟨fun _ _ => throw unexpected, fun _ _ _ => throw unexpected, fun _ _ => throw unexpected,
+        ⟨fun _ _ _ => throw unexpected⟩⟩
+    let run := fun (listener : TCP.Socket.Server) (backend : UInt8) (authority : JournalAuthority.Id) => do
+      let worker ← Profiles.openService journal "/bin/iets" #[profile] (managedIets := some fun _ _ _ _ => do
+        calls.modify (·.push backend)
+        return .created)
+      let server := Grpc.Start.register _root_.Grpc.Server.empty worker
+        (some (authority, fun _ _ _ => throw unexpected))
+      let socket ← listener.accept.block
+      try
+        let handle : H2.StreamHandler := fun stream headers data ended sent => do
+          unless headers.isEmpty do
+            let names := headers.filterMap fun h =>
+              if h.name == ":authority".toUTF8 then some h.value else none
+            unless names == #[host.toUTF8] do throw (IO.userError "resolved address changed HTTP authority")
+          Grpc.Start.handlerFor server stream headers data ended sent
+        (H2.serveTransportAsync (H2.tcpTransportAsync socket) handle).block
+      finally socket.close
+    let a ← IO.asTask (prio := .dedicated) do
+      run first 1 id
+      run first 1 id
+    let b ← IO.asTask (prio := .dedicated) do
+      run second 2 other
+      run second 2 id
+    let answers := #[#[address 1], #[], #[address 2, address 1], #[address 3, address 2], #[address 1]]
+    let next ← IO.mkRef 0
+    let resolve : Hydra.Transport.Grpc.AddressResolver := fun name number => do
+      unless (name, number) == (host, port) do throw (IO.userError "changed evaluator route")
+      let i ← next.modifyGet fun n => (n, n + 1)
+      let some choices := answers[i]? | throw (IO.userError "extra lookup")
+      return choices
+    let send := fun (resolver : Hydra.Transport.Grpc.AddressResolver) (deadline : Nat) =>
+      endpoint.withResponseBefore deadline Grpc.Start.Wire.serviceName Grpc.Start.Wire.authorityMethod
+        packet 32768 (resolve := resolver) fun response => do
+          Hydra.Transport.Grpc.unaryResult 4096 response
+    let submit := do send resolve (← endpoint.deadline)
+    let accepted := do
+      let reply ← submit
+      unless reply.status.code == .ok do throw (IO.userError "missing evaluator acceptance")
+      discard <| IO.ofExcept (Grpc.Start.Authority.decodeReply id q reply.message)
+    accepted
+    let .error cause ← submit.toBaseIO | throw (IO.userError "empty resolution reached evaluator")
+    unless cause.toString.contains "no addresses" do throw cause
+    unless (← submit).status.code == .failedPrecondition && (← calls.get) == #[1] do
+      throw (IO.userError "a crossed journal was accepted or retried")
+    accepted
+    accepted
+    IO.ofExcept (← IO.wait a)
+    IO.ofExcept (← IO.wait b)
+    unless (← next.get) == answers.size && (← calls.get) == #[1, 2, 1] do
+      throw (IO.userError "address change altered the evaluator call sequence")
+    let began ← IO.mkRef false
+    let finished ← IO.mkRef false
+    let slow : Hydra.Transport.Grpc.AddressResolver := fun _ _ => do
+      began.set true
+      Std.Async.sleep (.ofNat 2000)
+      finished.set true
+      return #[address 1]
+    let .error (.timeExpired ..) ← (send slow ((← IO.monoMsNow) + 200)).toBaseIO
+      | throw (IO.userError "resolution outlived the original deadline")
+    unless (← began.get) && !(← finished.get) do
+      throw (IO.userError "the evaluator deadline did not interrupt lookup")
+  finally
+    second.close
+    closed.close
+
 -- Exercise both endpoints with two individually valid but incompatible messages.
 private def checkStartHandlers : IO Unit := withListener fun listener port => do
   let service := "hydra.evaluator.v1.JobsetEvaluation"
@@ -547,6 +635,7 @@ private def checkQualifiedPage : IO Unit := withListener fun listener port => do
 
 def main (args : List String) : IO Unit := do
   let [sqlite] := args | throw (IO.userError "expected SQLITE")
+  checkReplacement
   checkQualifiedPage
   checkManagedStatuses sqlite
   checkManagedRetry sqlite

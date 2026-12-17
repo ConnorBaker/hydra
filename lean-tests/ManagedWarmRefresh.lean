@@ -69,11 +69,12 @@ private def exercise (psql scheduler profile : System.FilePath) (controlled : Bo
     pure server.handlerFor
   serve handler fun port => do
     let path := profile.addExtension name
-    let config := Json.mkObj [
+    let configFor := fun (host : String) => Json.mkObj [
       ("postgres", toJson postgres), ("history", toJson fleet.history), ("wireHistory", toJson fleet.wireHistory),
       ("scope", toJson fleet.scope), ("pool", toJson fleet.pool), ("resourceLimits", toJson fleet.limits),
       ("claimants", toJson fleet.claimants), ("profile", "fixture"), ("realizationBatch", toJson (2 : Nat)),
-      ("route", Json.mkObj [("host", "127.0.0.1"), ("port", toJson port.toNat), ("claimant", toJson (19 : UInt64))])]
+      ("route", Json.mkObj [("host", toJson host), ("port", toJson port.toNat), ("claimant", toJson (19 : UInt64))])]
+    let config := configFor "127.0.0.1"
     IO.FS.writeFile path config.compress
     let run := fun (revision actor : String) (failure : Option String) (probe : Bool) => do
       let before ← probes.get
@@ -116,6 +117,13 @@ private def exercise (psql scheduler profile : System.FilePath) (controlled : Bo
     pool.store.reserve key
     let .grant (.recorded (.granted assignment)) ← pool.store.grant key 3 ⟨19, none, descriptor⟩
       | throw (IO.userError "missing cold reservation")
+    -- The closed gate distinguishes route validation from network access.
+    for host in ["hydra-worker-a", "hydra-worker-a.hydra.svc.cluster.local", "scheduled-builder"] do
+      IO.FS.writeFile path (configFor host).compress
+      run "0" original.text (some "managed worker is not admitted") false
+    IO.FS.writeFile path (configFor "worker..svc").compress
+    run "0" original.text (some "expected a managed warm IPv4 or DNS endpoint") false
+    IO.FS.writeFile path config.compress
     advertise (.ok "unchanged")
     run "0" original.text (some "managed worker is not admitted") false
     ledger.reopen 19 original

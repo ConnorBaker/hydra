@@ -6,7 +6,7 @@ namespace Hydra.Evaluator.Grpc
 
 /-- A route to the evaluator. Each physical unary call owns its socket. -/
 structure Endpoint where
-  /-- The configured IPv4 address or local endpoint name. -/
+  /-- The configured IPv4 address or DNS name. -/
   host : String
   /-- The h2c port served by this evaluator. -/
   port : UInt16
@@ -17,16 +17,31 @@ structure Endpoint where
 def Endpoint.deadline (endpoint : Endpoint) : BaseIO Nat := do
   return (← IO.monoMsNow) + endpoint.timeoutMs
 
+/-- Resolve once for each physical call, including each range of a report.
+Keep the original host as the HTTP authority and retain the local IPv4 alias.
+The same wire budget covers the handshake, receive loop and response. -/
+def Endpoint.withResponseBefore [Inhabited α] (endpoint : Endpoint) (deadline : Nat)
+    (service method : String) (request : ByteArray) (wireBytes : Nat)
+    (consume : H2.Response → Std.Async.Async α)
+    (resolve : Hydra.Transport.Grpc.AddressResolver := Hydra.Transport.Grpc.systemResolve) : IO α := do
+  unless Hydra.Transport.Grpc.validClientHost endpoint.host do
+    throw (IO.userError "expected an evaluator IPv4 address or DNS name")
+  let host := if endpoint.host == "localhost" then "127.0.0.1" else endpoint.host
+  let route : Hydra.Transport.Grpc.Endpoint := ⟨host, endpoint.port, endpoint.timeoutMs⟩
+  route.withConnectionBefore deadline (maxReceivedWireBytes := some wireBytes) (resolve := resolve)
+      fun connection => do
+    consume (← Hydra.Transport.Grpc.boundedUnaryResponse connection wireBytes
+      service method endpoint.host request)
+
 /-- Dial, perform the HTTP/2 handshake, and make one native unary call before
 the absolute monotonic deadline. Closing the owned socket interrupts pending
 operations and isolates any reply to the retired call from a later attempt.
 An expired deadline supplies no observation of the remote effect. -/
 def Endpoint.callBefore (endpoint : Endpoint) (deadline : Nat) (service method : String)
     (request : ByteArray) (maxReceivedWireBytes : Option Nat := none) : IO _root_.Grpc.CallResult := do
-  let some address := Hydra.Transport.Grpc.ipv4Address? endpoint.host
-    | throw (IO.userError "expected an IPv4 evaluator address")
-  Hydra.Transport.Grpc.callBefore endpoint.host ⟨address, endpoint.port⟩ deadline
-    service method request maxReceivedWireBytes
+  let budget := maxReceivedWireBytes.getD Hydra.Transport.Grpc.defaultUnaryWireBytes
+  endpoint.withResponseBefore deadline service method request budget fun response => do
+    Hydra.Transport.Grpc.unaryResult _root_.Grpc.Message.defaultMaxMsgSize response
 
 /-- Wire bound for a provisioned journal name, in UTF-8 bytes. -/
 def maxJournalLabelBytes := 1024
@@ -39,11 +54,6 @@ def validJournalLabel (label : String) : Bool :=
 operation. The adapter checks its status and all frames before accepting it. -/
 def Endpoint.responseBefore (endpoint : Endpoint) (deadline : Nat) (service method : String)
     (request : ByteArray) (maxReceivedWireBytes : Nat) : IO H2.Response := do
-  let some address := Hydra.Transport.Grpc.ipv4Address? endpoint.host
-    | throw (IO.userError "expected an IPv4 evaluator address")
-  Hydra.Transport.Grpc.withConnectionBefore ⟨address, endpoint.port⟩ deadline
-    (maxReceivedWireBytes := some maxReceivedWireBytes) fun connection =>
-      Hydra.Transport.Grpc.boundedUnaryResponse connection maxReceivedWireBytes
-        service method endpoint.host request
+  endpoint.withResponseBefore deadline service method request maxReceivedWireBytes pure
 
 end Hydra.Evaluator.Grpc

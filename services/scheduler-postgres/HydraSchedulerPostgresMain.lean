@@ -108,8 +108,8 @@ private structure Config where
 
 private def Config.endpoint (c : Config) : Except String Hydra.Transport.Grpc.Endpoint := do
   let r := c.route
-  unless r.valid && (Hydra.Transport.Grpc.ipv4Address? r.host).isSome do
-    throw "expected an IPv4 worker endpoint with a valid port and positive deadline"
+  unless r.valid && Hydra.Transport.Grpc.validClientHost r.host do
+    throw "expected an IPv4 or DNS worker endpoint with a valid port and positive deadline"
   unless !c.worker.trimAscii.isEmpty && !c.workerPool.trimAscii.isEmpty &&
       0 < c.workerSlots && c.workerSlots < UInt64.size &&
       !c.profile.trimAscii.isEmpty && !c.systems.isEmpty && c.systems.all (!·.trimAscii.isEmpty) do
@@ -213,8 +213,8 @@ private def WarmConfig.validate (c : WarmConfig) : IO Unit := do
   if let some t := c.controllerTerm then
     unless c.claimants == #[t.claimant] && t.claimant == r.claimant && t.history == c.history do
       throw (IO.userError "crossed managed holder assignment")
-  unless r.valid && (Hydra.Transport.Grpc.ipv4Address? r.host).isSome do
-    throw (IO.userError "expected a managed warm IPv4 endpoint")
+  unless r.valid && Hydra.Transport.Grpc.validClientHost r.host do
+    throw (IO.userError "expected a managed warm IPv4 or DNS endpoint")
 
 -- The trusted producer supplies a worker observation and the revision it
 -- compared. The listener confirms the wire route only. Keep the supplied

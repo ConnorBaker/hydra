@@ -2,6 +2,7 @@ import HydraSessions.AuthorityCall.Unary
 import Grpc.Client
 import Grpc.Server
 import Std.Async
+import Std.Http.Data.URI.Basic
 
 /-! Shared deadline and socket ownership for native h2c unary calls. -/
 
@@ -12,6 +13,12 @@ open Std.Async Std.Net
 /-- Resolve the supported numeric IPv4 endpoints and the local alias. -/
 def ipv4Address? (host : String) : Option IPv4Addr :=
   IPv4Addr.ofString (if host == "localhost" then "127.0.0.1" else host)
+
+/-- Check a client host without resolving it. Keep listener addresses
+and the identity of a protected peer separate from this route. -/
+def validClientHost (host : String) : Bool :=
+  !host.contains '\x00' &&
+    ((IPv4Addr.ofString host).isSome || (Std.Http.URI.DomainName.ofString? host).isSome)
 
 private def deadlineExpired : IO.Error := .timeExpired 0 "gRPC deadline expired"
 
@@ -241,9 +248,9 @@ def Endpoint.withConnectionBefore [Inhabited α] (endpoint : Endpoint) (deadline
   let addresses ← before deadline (resolve endpoint.host endpoint.port)
   withAddressesBefore addresses deadline action maxReceivedWireBytes
 
--- Allow one default-sized message plus the same amount for handshake,
--- framing and control traffic. The message decoder still checks its own limit.
-private def defaultUnaryWireBytes : Nat := 2 * _root_.Grpc.Message.defaultMaxMsgSize
+/-- Allow one default-sized message plus the same amount for handshake,
+framing and control traffic. The message decoder still checks its own limit. -/
+def defaultUnaryWireBytes : Nat := 2 * _root_.Grpc.Message.defaultMaxMsgSize
 
 -- Examine the complete response before projecting to a CallResult.
 private def callUnary (connection : H2.ClientConn) (maxReceivedWireBytes : Nat)

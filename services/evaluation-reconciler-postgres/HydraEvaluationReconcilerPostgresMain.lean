@@ -26,7 +26,7 @@ private structure Route where
 
 private def Route.endpoint (r : Route) : IO (Hydra.Evaluator.Grpc.Endpoint × Nat) := do
   let deadline := r.deadlineMs.getD 10000
-  unless (Hydra.Transport.Grpc.ipv4Address? r.host).isSome && 0 < r.port && r.port < UInt16.size &&
+  unless Hydra.Transport.Grpc.validClientHost r.host && 0 < r.port && r.port < UInt16.size &&
       0 < deadline do throw (IO.userError "invalid evaluator route")
   return (⟨r.host, r.port.toUInt16, deadline⟩,
     r.reportReconstructionBytes.getD Hydra.Evaluator.Grpc.maxReportBytes)
