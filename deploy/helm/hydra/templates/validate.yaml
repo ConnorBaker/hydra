@@ -148,9 +148,16 @@
       {{- end }}
       {{- $_ := set $scopes .key true }}
     {{- end }}
-    {{- range $profile, $_ := .advertisedDerivationCaches }}
+    {{- range $profile, $cache := .advertisedDerivationCaches }}
       {{- if not (hasKey $scopes $profile) }}
         {{- fail (printf "No managed worker launch scope for advertised cache %s" $profile) }}
+      {{- end }}
+      {{- $authority := regexFind "^https?://[^/]+" $cache }}
+      {{- with regexFind ":[0-9]+$" $authority }}
+        {{- $port := atoi (trimPrefix ":" .) }}
+        {{- if or (lt $port 1) (gt $port 65535) }}
+          {{- fail "Managed advertised cache port must be between 1 and 65535" }}
+        {{- end }}
       {{- end }}
     {{- end }}
     {{- if and .advertisedDerivationCaches (not .trustedPublicKeys) }}

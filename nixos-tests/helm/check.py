@@ -260,7 +260,6 @@ def check_managed_worker_bootstrap(resources, fleet, namespace):
             expected["advertisedDerivationCaches"] = caches
         assert json.loads(config["data"]["worker.json"]) == expected
         deployment = bootstrap["Deployment", name]
-        assert not any(key.startswith("meta.helm.sh/") for key in deployment["metadata"]["annotations"])
         assert deployment["metadata"]["annotations"] == {
             "hydra.io/history": fleet["wireHistory"], "hydra.io/scope": fleet["scope"],
         }
@@ -754,6 +753,10 @@ def check(chart, directory, fixture):
     ]}
     check_managed_worker_bootstrap(render("bootstrap", bootstrap, "--set-json",
                                           "managedWarmWorkers=" + json.dumps(multi)), multi, "hydra")
+    for url in ("https://cache.example.org:65535/ci/", "https://192.0.2.1:0443/ci/", "https://[2001:db8::1]:443/ci/"):
+        updated = managed_fleet | {"workers": [worker | {"advertisedDerivationCaches": {"ci": url}}]}
+        check_managed_worker_bootstrap(render("bootstrap", bootstrap, "--set-json",
+                                              "managedWarmWorkers=" + json.dumps(updated)), updated, "hydra")
     for bad, reason in (
         ({"config": warm["config"]}, "config"), ({"replicas": 1}, "replicas"), ({"warm": True}, "warm"),
         ({"volumes": [{"name": "daemon", "hostPath": {"path": "/nix/var/nix/daemon-socket"}}]}, "volumes"),
@@ -763,6 +766,9 @@ def check(chart, directory, fixture):
         ({"trustedPublicKeys": []}, "trustedPublicKeys"), ({"claimant": "18446744073709551616"}, "UInt64"),
     ):
         reject(package, {"managedWarmWorkers": managed_fleet | {"workers": [worker | bad]}}, reason)
+    for address in ("cache.example.org:0", "192.0.2.1:65536", "[2001:db8::1]:99999"):
+        invalid = worker | {"advertisedDerivationCaches": {"ci": f"https://{address}/ci/"}}
+        reject(package, {"managedWarmWorkers": managed_fleet | {"workers": [invalid]}}, "cache port")
     for bad, reason in (({"name": worker["name"]}, "Duplicate worker Service"),
                         ({"claimant": worker["claimant"]}, "Duplicate managed worker claimant")):
         reject(package, {"managedWarmWorkers": managed_fleet | {"workers": [worker, cold_managed | bad]}}, reason)
