@@ -289,9 +289,53 @@ sub _gatewayRun {
 }
 
 
+# Follow the REST serializer's first supported type and HTML fallback.
+sub _gatewayHtmlGet {
+    my ($self, $c) = @_;
+    return 0 unless $c->req->method eq 'GET';
+    my ($type) = grep { $self->{map}{$_} } @{$c->req->accepted_content_types}, $self->{default};
+    return $type eq 'text/html';
+}
+
+
+sub _gatewayRestartForm {
+    my ($self, $c, $jobset, $parent) = @_;
+    return unless $jobset && $jobset->{enabled} && $jobset->{restartEnabled}
+        && Hydra::Helper::JobsetGateway::valid_restart_parent($parent);
+    $c->stash->{gatewayRestartHandle} = "$parent->{epoch}-$parent->{id}";
+    $c->stash->{gatewayRestartId} = create_uuid_string();
+}
+
+
+sub _gatewayHistoricalRestart {
+    my ($self, $c, $epoch, $id) = @_;
+    return unless $self->_gatewayHtmlGet($c);
+    my $parent = {epoch => $epoch, id => $id};
+    return unless Hydra::Helper::JobsetGateway::valid_restart_parent($parent);
+    # The run supplies the parent. Only the current jobset advertises
+    # restart support. Failure of this second read leaves history intact.
+    my $stash = $c->stash;
+    my $jobset = eval {
+        Hydra::Helper::JobsetGateway::for_config($c->config)->read_jobset(@{$stash->{gatewayJobsetName}})
+    };
+    if ($@) {
+        $c->log->warn("Restart capability read failed: $@");
+        return;
+    }
+    return unless $jobset && $jobset->{source} eq $stash->{gatewayRun}{source};
+    my ($now, $then) = ($jobset->{selections}, $stash->{gatewaySelections});
+    return unless @$now == @$then;
+    for my $i (0 .. $#$then) {
+        return unless _selectionToken($now->[$i]) eq _selectionToken($then->[$i]);
+    }
+    $self->_gatewayRestartForm($c, $jobset, $parent);
+}
+
+
 sub gateway_run :Chained('jobsetChain') :PathPart('run') :Args(2) {
     my ($self, $c, $epoch, $id) = @_;
     my $run = $self->_gatewayRun($c, $epoch, $id);
+    $self->_gatewayHistoricalRestart($c, $epoch, $id);
     my $restart = $c->flash->{gatewayRestart};
     my $parent = $c->stash->{gatewayParent};
     if ($restart && $parent && $restart->{target} eq $c->stash->{gatewayRunUrl}
@@ -382,10 +426,7 @@ sub gateway_step_number :Chained('gateway_build_key') :PathPart('step') :Capture
 
 sub _gatewayAttemptBindings {
     my ($self, $c, $step, $number) = @_;
-    return unless $step->{kind} eq 'build' && $step->{subject} =~ /\S/ && $c->req->method eq 'GET';
-    # Follow the REST serializer's first supported type and HTML fallback.
-    my ($type) = grep { $self->{map}{$_} } @{$c->req->accepted_content_types}, $self->{default};
-    return unless $type eq 'text/html';
+    return unless $step->{kind} eq 'build' && $step->{subject} =~ /\S/ && $self->_gatewayHtmlGet($c);
 
     $c->stash->{gatewayAttemptLogsEnabled} = _attemptLogsEnabled();
     $c->stash->{gatewayAttemptSelector} = \&Hydra::Helper::JobsetGateway::attempt_selector;
@@ -490,9 +531,11 @@ sub jobset_GET {
         $c->stash->{gatewayJobset} = $jobset;
         $self->_gatewayView($c, $jobset->{epoch}, $jobset->{latest});
         $c->stash->{gatewayTriggerId} = create_uuid_string() if $jobset->{enabled};
-        $c->stash->{gatewayRestartId} = create_uuid_string()
-            if $jobset->{enabled} && $jobset->{restartEnabled} && $jobset->{epoch}
-            && $jobset->{latest} && $jobset->{latest}{id};
+        if ($jobset->{epoch} && $jobset->{latest} && $self->_gatewayHtmlGet($c)) {
+            $self->_gatewayRestartForm($c, $jobset, {
+                epoch => $jobset->{epoch}, id => "$jobset->{latest}{id}",
+            });
+        }
         return $self->status_ok($c, entity => $jobset);
     }
 
@@ -526,7 +569,7 @@ sub jobset_POST {
     if (exists $body->{restart} || exists $body->{restartId}
         || exists $query->{restart} || exists $query->{restartId}) {
         $parent = _historyHandle($c, $body->{restart});
-        badRequest($c, 'Use the restart form on the jobset page.')
+        badRequest($c, 'Use the restart form on the jobset or run page.')
             unless !keys %$query && keys %$body == 2 && defined $body->{restartId}
             && Hydra::Helper::JobsetGateway::valid_restart_parent($parent);
         $triggerId = $body->{restartId};

@@ -1,0 +1,9 @@
+[% IF gatewayRestartId %]
+  <form method="post" class="mb-3" [% HTML.attributes(action => gatewayJobsetUrl) %]>
+    <input type="hidden" name="restart" [% HTML.attributes(value => gatewayRestartHandle) %]>
+    <input type="hidden" name="restartId" [% HTML.attributes(value => gatewayRestartId) %]>
+    <button type="submit" class="btn btn-outline-secondary">Request restart as a new run</button>
+    <small class="form-text text-muted">A different protected evaluator must be eligible to evaluate the source again.
+      A restart leaves the original run unchanged and may need extra capacity.</small>
+  </form>
+[% END %]

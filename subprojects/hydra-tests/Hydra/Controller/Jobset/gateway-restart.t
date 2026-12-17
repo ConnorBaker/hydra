@@ -3,7 +3,7 @@ use strict;
 use warnings;
 use File::Temp qw(tempdir);
 use Test::More;
-use HTTP::Request::Common qw(GET POST);
+use HTTP::Request::Common qw(GET HEAD POST);
 use HTTP::Response;
 use JSON::MaybeXS qw(encode_json);
 
@@ -23,7 +23,9 @@ my $run = {source => 'src', status => 'pending', builds => [], evaluation => {st
 my $jobset = {%$scope, enabled => $yes, source => 'src', selections => [],
               latest => {%$run, id => 7}, epoch => '123'};
 my $receipt = {accepted => $yes, durable => $yes, replayed => $no, epoch => '456', runId => 9};
-my @writes;
+my (@writes, @reads);
+my $offline;
+my $configured = [];
 my $parent;
 no warnings 'redefine';
 local *Hydra::Helper::JobsetGateway::_request = sub {
@@ -32,8 +34,10 @@ local *Hydra::Helper::JobsetGateway::_request = sub {
         push @writes, [$path, $body];
         return HTTP::Response->new($receipt->{code} ? 409 : 202, '', [], encode_json($receipt));
     }
+    push @reads, $path;
+    return HTTP::Response->new(503) if $offline && $path !~ m{/runs/};
     my $reply = $path =~ m{/runs/(\d+)/(\d+)\z}
-        ? {%$scope, epoch => "$1", selections => [], run => {%$run, id => 0 + $2}}
+        ? {%$scope, epoch => "$1", selections => $configured, run => {%$run, id => 0 + $2}}
         : {jobset => $jobset};
     $reply->{parent} = $parent if $parent && $reply->{run} && $reply->{run}{id} == 9;
     return HTTP::Response->new(200, '', [], encode_json($reply));
@@ -51,6 +55,78 @@ my $html = request(GET $url)->decoded_content;
 my ($token) = $html =~ /name="restartId"\s+value="([0-9a-f-]{36})"/;
 ok($token, 'restart has its own request identity');
 like($html, qr/name="restart"\s+value="123-7"/, 'restart pins the displayed run');
+# The history handle and the current capability come from separate observations.
+my $old = "$url/run/101/1";
+@reads = ();
+my $historical = request(GET $old, Accept => 'text/html')->decoded_content;
+my ($retry) = $historical =~ /name="restartId"\s+value="([0-9a-f-]{36})"/;
+ok($retry && $retry ne $token, 'independent identity on a retained run');
+like($historical, qr{name="restart"\s+value="101-1"}, 'pin the retained parent, not the latest run');
+like($historical, qr{action="\Q$url\E"}, 'submit to the existing scoped jobset route');
+unlike($historical, qr{name="triggerId"|123-7}, 'no ordinary trigger or latest handle on retained form');
+my $api = '/api/v1/jobsets/Version%25201/ci';
+is_deeply(\@reads, ["$api/runs/101/1", $api], 'exact retained run then current capability');
+@reads = ();
+my $json = request(GET $old, Accept => 'application/json');
+is($json->code, 200, 'run JSON available');
+unlike($json->content, qr/restartId|restartEnabled/, 'HTML form stays out of JSON');
+is(request(HEAD $old, Accept => 'text/html')->code, 200, 'run HEAD available');
+is_deeply(\@reads, [("$api/runs/101/1") x 2], 'no capability probe for JSON or HEAD');
+for my $change ({enabled => $no}, {restartEnabled => $no}, {restartEnabled => 'true'},
+        {project => 'elsewhere'}, {source => 'changed'}, {selections => [{name => ['job'], output => 'out'}]}) {
+    local @$jobset{keys %$change} = values %$change;
+    my $page = request(GET $old);
+    is($page->code, 200, 'history survives unsupported, crossed or incompatible policy');
+    unlike($page->decoded_content, qr/name="restartId"/, 'no historical control under this policy');
+}
+{
+    local $jobset->{restartEnabled};
+    delete $jobset->{restartEnabled};
+    unlike(request(GET $old)->decoded_content, qr/name="restartId"/, 'older service has no restart capability');
+}
+my $literal = {name => ['a.b'], output => 'out'};
+my $segmented = {name => ['a', 'b'], output => 'out'};
+$configured = [$literal, $segmented];
+{
+    local $jobset->{selections} = [$literal, $segmented];
+    like(request(GET $old)->decoded_content, qr/name="restartId"/, 'matching ordered selections');
+}
+{
+    local $jobset->{selections} = [$segmented, $literal];
+    unlike(request(GET $old)->decoded_content, qr/name="restartId"/, 'order and name segments matter');
+}
+$configured = [];
+$offline = 1;
+my $without = request(GET $old);
+is($without->code, 200, 'history survives failed policy read');
+unlike($without->decoded_content, qr/name="restartId"/, 'failed policy read supplies no control');
+$offline = 0;
+@reads = ();
+unlike(request(GET "$url/run/101/0")->decoded_content, qr/name="restartId"/, 'zero cannot be a restart parent');
+is_deeply(\@reads, ["$api/runs/101/0"], 'invalid parent cannot cause a capability probe');
+my $large = '18446744073709551614';
+like(request(GET "$url/run/201/$large")->decoded_content, qr/name="restart"\s+value="201-$large"/,
+    'preserve a large parent without floating point conversion');
+is_deeply(\@writes, [], 'viewing the control never writes');
+my $oldForm = [restart => '101-1', restartId => $retry];
+for my $replay ($no, $yes) {
+    $receipt->{replayed} = $replay;
+    my $response = request(POST $url, Referer => $old, Content => $oldForm);
+    is($response->code, 303, 'historical parent registered or replayed');
+    is($response->header('Location'), "$url/run/456/9", 'child has a separate identity');
+    is_deeply(shift @writes, ["$api/restart",
+        {force => $no, triggerId => $retry, epoch => '101', runId => 1}], 'exact historical parent and same token');
+    $parent = $replay ? {epoch => '101', id => 1} : {epoch => '123', id => 7};
+    my $child = request(GET "$url/run/456/9", Cookie => $response->header('Set-Cookie'));
+    if ($replay) {
+        like($child->decoded_content, qr{run 1</a> was\s+already registered as run 9}, 'replay confirmed against exact saved parent');
+    } else {
+        unlike($child->decoded_content, qr/registered as run 9/, 'different saved parent blocks confirmation');
+    }
+}
+$receipt->{replayed} = $no;
+$parent = undef;
+
 my $form = [restart => '123-7', restartId => $token];
 is(request(POST $url, $form)->code, 403, 'requires same origin');
 is(request(POST "$url?restart=123-7", Referer => $url)->code, 400, 'no query restart');

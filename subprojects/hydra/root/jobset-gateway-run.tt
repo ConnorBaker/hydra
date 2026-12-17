@@ -9,13 +9,13 @@
   <div class="gateway-results">
     [% IF gatewayRestart %]
       <div class="alert alert-success">
-        Restart of <a [% HTML.attributes(href => gatewayRestart.url) %]>run [% HTML.escape(gatewayRestart.id) %]</a>
-        [% IF gatewayRestart.replayed %]already [% END %]registered as run [% HTML.escape(run.id) %].
+        Restart of <a [% HTML.attributes(href => gatewayRestart.url) %]>run [% HTML.escape(gatewayRestart.id) %]</a> was [% IF gatewayRestart.replayed %]already [% END %]registered as run [% HTML.escape(run.id) %].
       </div>
     [% ELSIF gatewayParent %]
       <p>Restart of <a [% HTML.attributes(href => gatewayParent.url) %]>run [% HTML.escape(gatewayParent.id) %]</a></p>
     [% END %]
     <p><a [% HTML.attributes(href => gatewayHistoryUrl) %]>Evaluation history</a></p>
+    [% INCLUDE "jobset-gateway-restart.tt" %]
     [% INCLUDE "jobset-gateway-results.tt" showSource=1 %]
     [% IF gatewaySelections.size %]
       <h3>Requested outputs</h3>
