@@ -84,7 +84,16 @@ private def serveBaseline (file address : String) : IO UInt32 := do
   return 0
 
 private def run (file : String) (recording : Bool) : IO UInt32 := do
-  let config : Config ← IO.ofExcept (Json.parse (← IO.FS.readFile file) >>= fromJson?)
+  let raw ← IO.ofExcept (Json.parse (← IO.FS.readFile file))
+  let config : Config ← IO.ofExcept (fromJson? raw)
+  let pin ← if (← IO.ofExcept raw.getObj?).contains "pin" then do
+    unless recording do throw (IO.userError "a realization pin requires --recording")
+    let value ← IO.ofExcept (raw.getObjVal? "pin")
+    for (key, _) in ← IO.ofExcept value.getObj? do
+      unless ["stat", "invocation", "scope", "launchUsec"].contains key do
+        throw (IO.userError s!"unexpected realization pin field {key}")
+    pure (some (← IO.ofExcept (fromJson? (α := Pin) value)))
+  else pure none
   unless config.intervalMs > 0 && config.intervalMs < UInt32.size && config.intervals > 0 do
     throw (IO.userError "configure positive telemetry intervals and a 32-bit intervalMs")
   let systemctl ← manager config.systemctl
@@ -95,7 +104,10 @@ private def run (file : String) (recording : Bool) : IO UInt32 := do
   let mount := config.cgroupRoot.getD "/sys/fs/cgroup"
   let wait := IO.sleep config.intervalMs.toUInt32
   if recording then
-    let some observed ← collectRecording systemctl mount target config.intervals wait
+    let sample := match pin with
+      | some expected => expected.collect systemctl mount target config.intervals wait
+      | none => collectRecording systemctl mount target config.intervals wait
+    let some observed ← sample
       | throw (IO.userError "no complete interval with a verified managed service launch")
     IO.println ((toJson observed).setObjVal! "unit" (toJson target.unit)).compress
     return 0

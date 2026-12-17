@@ -17,7 +17,21 @@ IFS= read -r expected < \"$0.unit\"
 test \"$5\" = \"$expected\" || exit 27
 if test \"$3\" = --property=ExecMainStartTimestampMonotonic; then
   while IFS= read -r line; do printf '%s\\n' \"$line\"; done < \"$0.start\"
+  if test -s \"$0.arm\"; then
+    IFS= read -r left < \"$0.arm\"
+    printf '%s\\n' \"$left\" > \"$0.left\"
+    : > \"$0.arm\"
+  fi
   exit
+fi
+if test -s \"$0.left\"; then
+  IFS= read -r left < \"$0.left\"
+  if test \"$left\" = 0; then
+    : > \"$0.left\"
+    . \"$0.action\" || exit 31
+  else
+    printf '%s\\n' \"$((left-1))\" > \"$0.left\"
+  fi
 fi
 while IFS= read -r line; do printf '%s\\n' \"$line\"; done < \"$0.view\"
 if test -s \"$0.next\"; then
@@ -190,7 +204,87 @@ private def checkAttachment (manager root : System.FilePath) : IO Unit := do
     (SystemdBaseline.endpointMs 1000999 7000 9000).isNone)
     "late identity checks must not refresh the endpoint"
 
-private def checkCommands (root manager : System.FilePath) (collector forecast : String)
+/-- Run the installed command with a manager that keeps the same unit,
+invocation and start across a replacement. Trigger after complete readings. -/
+private def checkPinnedCommand (root tools : System.FilePath) (collector : String)
+    (target : Target) (invocation : String) (start : Nat) : IO Unit := do
+  let .ok id ← (IO.FS.readFile "/proc/sys/kernel/random/boot_id").toBaseIO
+    | return ← IO.eprintln "No Linux boot ID for the recording pin fixture"
+  let base := root / "cgroup" / "system.slice"
+  let path := base / target.unit
+  let original := base / "original"
+  let staged := base / "next"
+  let file := root / "collect.json"
+  let config ← IO.ofExcept (Json.parse (← IO.FS.readFile file))
+  let stat := tools / "stat"
+  let result ← IO.Process.output {cmd := stat.toString, args := #["-L", "-c", "%d:%i", "--", path.toString]}
+  expect (result.exitCode == 0) "independent build cgroup epoch unavailable"
+  let name := s!"system.slice/{target.unit}/@{id.trimAscii}:{result.stdout.trimAscii}"
+  let scope : Hydra.Usage.PhaseProfile.Scope := ⟨"linux-cgroup-v2", name, .resourceGroup, some .charged⟩
+  let pin := Json.mkObj [("scope", toJson scope), ("invocation", toJson invocation),
+    ("stat", toJson stat), ("launchUsec", toJson start)]
+  let run := fun (policy : Json) (count : Nat) => do
+    let request := (config.setObjVal! "pin" policy).setObjVal! "intervals" (toJson count)
+    IO.FS.writeFile file request.compress
+    IO.Process.output {cmd := collector, args := #["--recording", file.toString]}
+  let reject := fun policy count label => do
+    let output ← run policy count
+    expect (output.exitCode != 0 && output.stdout.isEmpty) s!"{label}: {output.stdout}"
+  let arm := fun (readings : Nat) (action : String) => do
+    IO.FS.writeFile (root / "systemctl-fixture.action") ("set -e\n" ++ action ++ "\n")
+    IO.FS.writeFile (root / "systemctl-fixture.arm") s!"{2 * readings}\n"
+  let setCpu := fun (dir : System.FilePath) (n : Nat) =>
+    IO.FS.writeFile (dir / "cpu.stat") s!"usage_usec {n}\n"
+  let swap := fun readings => do
+    IO.FS.createDir staged
+    setCpu staged 165
+    IO.FS.writeFile (staged / "memory.current") "0\n"
+    let mv := tools / "mv"
+    arm readings s!"'{mv}' '{path}' '{original}'\n'{mv}' '{staged}' '{path}'"
+  let restore := fun (key : String) => do
+    expect (← original.pathExists) "fixture failed to replace the directory"
+    IO.FS.rename path (base / key)
+    IO.FS.rename original path
+  setCpu path 70
+  swap 1
+  let weak ← IO.Process.output {cmd := collector, args := #["--recording", file.toString]}
+  let mixed : Hydra.Usage.PhaseRecording.Recording ← IO.ofExcept (Json.parse weak.stdout >>= fromJson?)
+  expect (mixed.profile.points.map (·.cpuUsec) == #[some 95]) "path-only fixture did not cross meters"
+  restore "legacy"
+  swap 1
+  reject pin 1 "pinned recording spanned replacement"
+  reject pin 1 "retry silently acquired the new population"
+  restore "swapped"
+  swap 2
+  reject pin 2 "a surviving prefix was presented as complete"
+  restore "partial"
+  arm 1 s!"printf 'usage_usec 60\\n' > '{path / "cpu.stat"}'"
+  reject pin 1 "a reset became measured zero"
+  IO.FS.removeFile (path / "cpu.stat")
+  reject pin 1 "missing CPU became measured zero"
+  setCpu path 70
+  arm 1 s!"printf 'InvocationID={invocation}\\nExecMainStartTimestampMonotonic=1\\n' > \"$0.start\""
+  reject pin 1 "changed launch during collection"
+  IO.FS.writeFile (root / "systemctl-fixture.start")
+    s!"InvocationID={invocation}\nExecMainStartTimestampMonotonic={start}\n"
+  for wrong in [Json.null, pin.setObjVal! "stat" (toJson (root / "missing")),
+      pin.setObjVal! "invocation" (toJson "11111111111111111111111111111111"),
+      pin.setObjVal! "launchUsec" (toJson (start + 1))] do
+    reject wrong 1 "invalid pin permitted a weaker recording"
+  let output ← run pin 1
+  let recording : Hydra.Usage.PhaseRecording.Recording ← IO.ofExcept (Json.parse output.stdout >>= fromJson?)
+  expect (output.exitCode == 0 && recording.profile.scope == some scope &&
+    recording.profile.points.map (·.cpuUsec) == #[some 0]) "lost measured zero or pinned population"
+  arm 1 s!"printf 'usage_usec 73\\n' > '{path / "cpu.stat"}'"
+  let active ← run pin 2
+  let measured : Hydra.Usage.PhaseRecording.Recording ← IO.ofExcept (Json.parse active.stdout >>= fromJson?)
+  expect (active.exitCode == 0 && measured.profile.scope == some scope &&
+    measured.profile.points.map (·.cpuUsec) == #[some 3, some 0]) "lost complete positive and zero increments"
+  let bare ← IO.Process.output {cmd := collector, args := #[file.toString]}
+  expect (bare.exitCode != 0 && bare.stdout.isEmpty) "bare mode ignored the recording pin"
+  setCpu path 100
+
+private def checkCommands (root manager tools : System.FilePath) (collector forecast : String)
     (target : Target) (invocation : String) : IO Unit := do
   let file := root / "collect.json"
   IO.FS.writeFile file (Json.mkObj [
@@ -260,15 +354,16 @@ private def checkCommands (root manager : System.FilePath) (collector forecast :
       expect ((← IO.ofExcept (row.getObjValAs? (Array Nat) "charges")) == #[0]) "lost measured zero"
     else expect offers.isEmpty "a partial interval became a complete grid cell"
 
+  if System.Platform.isLinux then checkPinnedCommand root tools collector target invocation start
+
 def main (args : List String) : IO Unit := do
   let [shell, chmod, directory, collector, forecast] := args
     | throw (IO.userError "expected shell, chmod, fixtures directory, collector and forecast")
   let root := System.FilePath.mk directory
   let manager ← manager shell chmod root
   checkAttachment manager root
-  if System.Platform.isLinux then
-    let some tools := (System.FilePath.mk chmod).parent | throw (IO.userError "missing tools directory")
-    checkPin manager root (tools / "stat")
+  let some tools := (System.FilePath.mk chmod).parent | throw (IO.userError "missing tools directory")
+  if System.Platform.isLinux then checkPin manager root (tools / "stat")
   IO.FS.createDir (root / "boundary")
   IO.FS.writeFile (root / "boundary" / "boundary.json") "[0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,255]"
   let boundary ← Boundary.reopen (root / "boundary")
@@ -294,7 +389,7 @@ def main (args : List String) : IO Unit := do
     IO.FS.writeFile (meter / "cpu.stat") "usage_usec 100\nuser_usec 50\n"
     IO.FS.writeFile (meter / "memory.current") "0\n"
     view root first target.unit
-    checkCommands root manager collector forecast target first
+    checkCommands root manager tools collector forecast target first
     let some reader ← openSystemd manager (root / "cgroup") target
       | throw (IO.userError "the original managed unit was not attached")
     let passes ← IO.mkRef (0 : Nat)

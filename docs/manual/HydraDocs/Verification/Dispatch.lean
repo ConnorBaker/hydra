@@ -383,11 +383,11 @@ The {bpref "linux-phase-meter"}[Linux meter] uses simulated `systemctl` and fixt
 * * Collector
   * Recording requirements
 * * `RealizationTelemetry.lean`
-  * Default `hydra-phase-collect` returns profile array. With `--recording`, missing, zero, future or duplicate service start time or changed invocation fails without output.
+  * Default `hydra-phase-collect` returns profile array. With `--recording`, missing, zero, future or duplicate service start time or changed invocation fails without output. The {bpref "pinned-realization-recording"}[pinned variant] rejects a replaced directory even on retry with the new counter already present.
 * * Identity and time
   * Admitted occurrence, unit and `launch` reference to service main process. Monotonic readings around the command bracket the interval.
 * * `managed-nix-worker` VM
-  * Sandboxed builder waits on pipe. Independent clock and cgroup observations bracket one interval and CPU use. Verify invocation, occurrence, positive charged memory and unavailable runnable demand. Reject wrong descriptor before settlement and recollection after join.
+  * Sandboxed builder waits on pipe. Independent clock and cgroup observations bracket one interval and CPU use. Verify invocation, occurrence, positive charged memory and unavailable runnable demand. Reject a wrong descriptor and start. Reuse the original scope, invocation and start after listener replacement, then reject recollection after join.
 :::
 
 With hypothetical idle baseline, exact alignment in `hydra-phase-forecast` preserves measured zero CPU. Projecting the VM recording after settlement reproduces rounded-up CPU average and sampled memory. Moving launch one microsecond later eliminates the only covered slot and offer in both cases. Work outside the service remains unmeasured.

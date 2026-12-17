@@ -274,12 +274,28 @@ in
             }
             collect = f"${pkgs.lib.getExe leanPrograms.hydra-phase-collect} --recording {state}/collect.json"
 
+            # Record this original launch independently and keep the same
+            # evidence when the worker listener is replaced.
+            boot = machine.succeed("cat /proc/sys/kernel/random/boot_id").strip()
+            stat = "${pkgs.coreutils}/bin/stat"
+            epoch = machine.succeed(f"{stat} -L -c %d:%i -- /sys/fs/cgroup{group}").strip()
+            scope_id = f"{group.lstrip('/')}/@{boot}:{epoch}"
+            population = {
+                "provider": "linux-cgroup-v2", "identity": scope_id,
+                "domain": "resourceGroup", "memoryBasis": "charged",
+            }
+            pin = {"stat": stat, "invocation": invocation, "scope": population, "launchUsec": started}
+            request["pin"] = pin
+
             def reject_collection():
                 machine.fail(f"{collect} > {state}/wrong.json 2> {state}/wrong.log", timeout=timeout)
                 machine.succeed(f"test ! -s {state}/wrong.json && grep -F 'no exact managed admission' {state}/wrong.log")
 
             write_config("collect.json", request | {"descriptor": "other"})
             reject_collection()
+            write_config("collect.json", request | {"pin": pin | {"launchUsec": started + 1}})
+            machine.fail(f"{collect} > {state}/wrong.json", timeout=timeout)
+            machine.succeed(f"test ! -s {state}/wrong.json")
             write_config("collect.json", request)
             initial = int(machine.succeed(cpu))
             before = int(machine.succeed(clock))
@@ -292,10 +308,7 @@ in
             profile = record["profile"]
             assert record["unit"] == build_unit and record["reference"] == "launch"
             assert record["stopped"] == "sampleLimit" and profile["kind"] == "realization"
-            assert profile["clock"] == "elapsed" and profile["scope"] == {
-                "provider": "linux-cgroup-v2", "identity": group.lstrip("/"),
-                "domain": "resourceGroup", "memoryBasis": "charged",
-            }
+            assert profile["clock"] == "elapsed" and profile["scope"] == population
             assert profile["execution"] == {
                 "authority": machine.succeed(f"cat {boundary}/boundary.json").strip(),
                 "attempt": "11/0", "occurrence": "11-0-0",
@@ -317,6 +330,13 @@ in
         replacement = start_worker()
         assert replacement > 0 and replacement != original
         assert property_of_build("InvocationID") == invocation
+        with subtest("The original pinned build meter survives listener replacement"):
+            resumed = json.loads(machine.succeed(collect, timeout=timeout))
+            assert resumed["profile"]["scope"] == population and resumed["profile"]["execution"] == profile["execution"]
+            assert resumed["profile"]["citation"]["build"] == invocation
+            assert resumed["stopped"] == "sampleLimit" and resumed["reference"] == "launch"
+            assert resumed["offsetUsec"] >= record["offsetUsec"] + width
+            assert resumed["profile"]["points"][0]["cpuUsec"] is not None
         control("live")
         machine.fail(f"test -e {boundary}/11-0-0.quiescence")
         machine.fail(f"test -e {output_file}")

@@ -366,6 +366,12 @@ nix run .#hydra-phase-collect -- --recording ./collector.json > build-recording.
 * `launch` is the managed service’s main process start, before Nix. Recorded `offsetUsec` measures delay to the first reading. Earlier demand stays unknown. Bare arrays lack this timing.
 * Set `"recordings":["build-recording.json"]`, `"kind":"realization"` and `"reference":"launch"`. Copy citation and execution. Match worker and work key. Update cutoff and validity. Predict service start relative to grid origin while preserving the recorded delay.
 
+For a {bpref "pinned-realization-recording"}[complete CPU window] on Linux, add a top-level `pin` to the recording configuration. Capture these values independently for the admitted build service and protect them across retries.
+
+* Set `stat` to the absolute GNU stat executable. Copy `invocation` from systemd’s `InvocationID` and the number `launchUsec` from `ExecMainStartTimestampMonotonic`.
+* Give `scope` the fields `provider` = `linux-cgroup-v2`, `domain` = `resourceGroup`, `memoryBasis` = `charged` and `identity` = `GROUP/@BOOT:DEVICE:INODE`. Use the relative `ControlGroup` without its leading slash, the Linux boot ID and the decimal device and inode from `stat -L -c %d:%i` on that cgroup directory.
+* Reuse the original pin after listener replacement. Do not regenerate it from the current path on retry. With a pin, any lost CPU interval or changed start invalidates the recording. Missing memory remains unknown. Bare profile mode rejects the pin. Without a pin the path-based reader can combine different counters if the directory changes under the same invocation.
+
 The {bpref "macos-realization-telemetry"}[macOS adapter] remains open. Independent profiles can use the same {bpref "phase-measurement-source"}[interface] by declaring process coverage, clock and memory basis. Mark unavailable quantities `null`.
 
 # Choosing a worker by missing input bytes
