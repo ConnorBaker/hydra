@@ -27,11 +27,25 @@ def Received.replay (got : Received client method input limit)
   guard (Replay.check peer record got.wire)
   return source
 
-/-- The recorder observed the installed callback on this accepted socket.
-This fact concerns the call before any transport fault or substitution. -/
+/-- The recorder observed the installed handler for each recorded
+callback before transport faults. Allow intervening socket and recorder
+IO between those calls. The final callback runs from `s` to `t`. -/
 def Captured (record : Replay.Capture) (scope : Scope) (service : Service) (s t : World) : Prop :=
+  (∀ call ∈ record.prefixes.toList, ∃ a b,
+    Correlation.serve (streamHandler scope service) call.1.stream call.1.headers
+      call.1.data call.1.ended call.1.sent a = .ok call.2 b) ∧
   Correlation.serve (streamHandler scope service) record.request.stream record.request.headers
     record.request.data record.request.ended record.request.sent s = .ok record.reply t
+
+/-- Every preceding invocation belongs to this owned stream and challenge.
+It saw a proper prefix of the original frame and returned a silent reply. -/
+def Received.PrefixCalls (got : Received client method input limit) (record : Replay.Capture)
+    (scope : Scope) (service : Service) : Prop :=
+  ∀ call ∈ record.prefixes.toList, call.1.data.size < (_root_.Grpc.Message.encodeId input).size ∧
+    ∃ a b, Correlation.serve (streamHandler scope service) got.handle.stream
+      ((defaultHeaders s!"127.0.0.1:{client.port}" method.name).push (Correlation.field got.challenge))
+      ((_root_.Grpc.Message.encodeId input).extract 0 call.1.data.size) false false a =
+        .ok { finished := false } b
 
 /-- Replay supplies the intact tagged response needed for the native
 correlation theorem. The request challenge must match even on refusal.
@@ -40,7 +54,10 @@ theorem Received.replayed (got : Received client method input limit)
     {peer : Nat} {record : Replay.Capture} {source : ByteArray}
     (logged : Captured record scope service s t)
     (ok : got.replay peer record = some source) :
-    record.peer = peer ∧ Replay.server record.reads record.reply = some (record.request, record.writes) ∧
+    record.peer = peer ∧
+    Replay.server record.reads record.reply = some (record.prefixes.map Prod.fst, record.request, record.writes) ∧
+    record.Waiting ∧
+    got.PrefixCalls record scope service ∧
     Replay.client record.writes = some got.wire ∧
     record.request.stream = got.handle.stream ∧
     record.request.data = _root_.Grpc.Message.encodeId input ∧
@@ -56,11 +73,19 @@ theorem Received.replayed (got : Received client method input limit)
     | some token =>
       simp [h, Option.bind_eq_some_iff] at ok
       obtain ⟨valid, request, replayed, rfl⟩ := ok
-      obtain ⟨same, sent, received, wire⟩ := Replay.checked replayed
-      unfold Captured at logged
+      obtain ⟨same, sent, waiting, received, wire⟩ := Replay.checked replayed
+      obtain ⟨prior, logged⟩ := logged
       rw [request] at logged
       have tagged : got.Tagged token scope service (_root_.Grpc.Message.encodeId input) s t :=
         ⟨valid, record.reply, logged, wire⟩
-      exact ⟨same, sent, received, by rw [request], by rw [request], rfl, tagged, got.owner tagged⟩
+      obtain ⟨owner, callback⟩ := got.owner tagged
+      refine ⟨same, sent, waiting, ?_, received, by rw [request], by rw [request], rfl,
+        tagged, owner, callback⟩
+      intro call member
+      obtain ⟨a, b, invoked⟩ := prior call member
+      obtain ⟨stream, headers, ended, sent, length, bytes, idle⟩ := waiting call member
+      rw [stream, headers, ended, sent, idle, bytes, request, owner] at invoked
+      rw [request] at length
+      exact ⟨length, a, b, invoked⟩
 
 end Hydra.Controller.BuildIngress.Native

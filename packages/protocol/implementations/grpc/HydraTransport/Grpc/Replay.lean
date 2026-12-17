@@ -2,7 +2,7 @@ import HydraTransport.Grpc.Gzip
 
 /-! One unary request on a fresh h2c connection. Replay uses the pinned
 frame decoder, HPACK state machine and flow-control queue. It covers a
-single request DATA frame and a reply that fits the initial windows.
+bounded sequence of request DATA frames and a reply within the initial windows.
 It does not relate the partial asynchronous loops to a physical socket. -/
 
 namespace Hydra.Transport.Grpc.Replay
@@ -19,6 +19,12 @@ local instance : DecidableEq H2.Response := by
   intro a b
   cases a; cases b
   simp only [H2.Response.mk.injEq]
+  exact inferInstance
+
+local instance : DecidableEq StreamResponse := by
+  intro a b
+  cases a; cases b
+  simp only [StreamResponse.mk.injEq]
   exact inferInstance
 
 /-- Arguments at entry to the registered stream callback. -/
@@ -42,7 +48,9 @@ structure Capture where
   peer : Nat
   /-- All socket reads concatenated in order, including the preface. -/
   reads : ByteArray
-  /-- Actual arguments to the single callback. -/
+  /-- Earlier calls and their complete replies, in order. -/
+  prefixes : Array (Request × StreamResponse)
+  /-- Arguments to the final callback. -/
   request : Request
   /-- Actual return before framing. -/
   reply : StreamResponse
@@ -70,24 +78,43 @@ private def serverSettings : Frame :=
 
 /-- Parse the accepted socket's complete request and compute all server
 writes for the supplied terminal response, including settings and ACK. -/
-def server (reads : ByteArray) (reply : StreamResponse) : Option (Request × ByteArray) := do
+def server (reads : ByteArray) (reply : StreamResponse) :
+    Option (Array Request × Request × ByteArray) := do
   guard (reads.extract 0 clientPreface.size == clientPreface)
   let initial := ConnState.create
   let frames ← decode (reads.extract clientPreface.size reads.size) initial
-  let [settings, ack, head, body] := frames.toList | none
+  let settings :: ack :: head :: bodies := frames.toList | none
   guard (settings.encode == clientSettings.encode && ack.encode == Frame.settingsAck.encode &&
-    head.type == .headers && head.streamId == 1 && !Flags.has head.flags Flags.endStream &&
-    body.type == .data && body.streamId == 1 && Flags.has body.flags Flags.endStream)
+    head.type == .headers && head.streamId == 1 && head.flags == Flags.endHeaders)
+  -- The pinned caller fills 16384-byte frames within a 65535-byte window.
+  -- Bound the number of retained cumulative callbacks as well.
+  guard (!bodies.isEmpty && bodies.length ≤ 4)
   let mut st := initial
   let mut out := #[serverSettings]
-  for f in frames do
+  for f in #[settings, ack, head] do
     let (updated, sent) ← (handleFrame st f).toOption
     guard (!updated.wentAway)
     st := updated
     out := out ++ sent
+  let mut prefixes := #[]
+  for (f, i) in bodies.zipIdx do
+    let last := i + 1 == bodies.length
+    guard (f.type == .data && f.streamId == 1 && !f.payload.isEmpty &&
+      f.flags == (if last then Flags.endStream else Flags.none))
+    let (updated, sent) ← (handleFrame st f).toOption
+    guard (!updated.wentAway)
+    st := updated
+    out := out ++ sent
+    let some current := st.getStream 1 | none
+    guard (current.endHeaders && current.state != .closed && !current.handlerFinished &&
+      current.endStreamRemote == last && !current.responseHeadersSent && current.rstErrorCode.isNone &&
+      current.dataConsumed == 0 && current.dataBuf.size ≤ 65535)
+    -- processBufferAsync keeps the unconsumed bytes on this silent
+    -- response. The next callback sees the entire growing prefix.
+    if !last then
+      let request : Request := ⟨current.id, current.requestHeaders, current.dataBuf, false, false⟩
+      prefixes := prefixes.push request
   let some stream := st.getStream 1 | none
-  guard (stream.endHeaders && stream.state != .closed && !stream.handlerFinished &&
-    stream.endStreamRemote && !stream.responseHeadersSent && stream.rstErrorCode.isNone)
   let request : Request := ⟨stream.id, stream.requestHeaders,
     stream.dataBuf.extract stream.dataConsumed stream.dataBuf.size,
     stream.endStreamRemote, stream.responseHeadersSent⟩
@@ -102,7 +129,7 @@ def server (reads : ByteArray) (reply : StreamResponse) : Option (Request × Byt
     let some drained := queued.getStream stream.id | none
     guard (drained.endStreamLocal && drained.pendingSend.isEmpty && drained.pendingTrailers.isEmpty)
     out := out ++ more
-  return (request, encode out)
+  return (prefixes, request, encode out)
 
 /-- Replay server writes on a fresh client stream. Require the final
 response to be ready without a reset or trailing partial frame. -/
@@ -124,19 +151,33 @@ def client (writes : ByteArray) : Option H2.Response := do
     (s.endTrailers || s.trailersBuf.isEmpty))
   return ⟨s.requestHeaders, s.decodedTrailers, s.dataBuf, none⟩
 
+/-- Every earlier callback saw a proper prefix on the same open stream
+and returned without sending headers, bytes or trailers. -/
+def Capture.Waiting (c : Capture) : Prop :=
+  ∀ call ∈ c.prefixes.toList, call.1.stream = c.request.stream ∧ call.1.headers = c.request.headers ∧
+    call.1.ended = false ∧ call.1.sent = false ∧ call.1.data.size < c.request.data.size ∧
+    call.1.data = c.request.data.extract 0 call.1.data.size ∧
+    call.2 = ({ finished := false } : StreamResponse)
+
+local instance (c : Capture) : Decidable c.Waiting := by
+  unfold Capture.Waiting
+  infer_instance
+
 /-- Compare independently assigned socket identity, decoded request,
 completed writes and the caller's complete HTTP/2 observation. -/
 def check (peer : Nat) (c : Capture) (wire : H2.Response) : Bool :=
   let received := client c.writes
-  decide (c.peer = peer ∧ server c.reads c.reply = some (c.request, c.writes) ∧
+  decide (c.peer = peer ∧ server c.reads c.reply = some (c.prefixes.map Prod.fst, c.request, c.writes) ∧
+    c.Waiting ∧
     received = some (Gzip.asResponse c.reply) ∧ received = some wire)
 
 /-- An accepted recording gives both directions of frame replay and
 an intact response, including trailers and compressed payload. -/
 theorem checked {peer c wire} (ok : check peer c wire) :
-    c.peer = peer ∧ server c.reads c.reply = some (c.request, c.writes) ∧
+    c.peer = peer ∧ server c.reads c.reply = some (c.prefixes.map Prod.fst, c.request, c.writes) ∧
+    c.Waiting ∧
     client c.writes = some wire ∧ wire = Gzip.asResponse c.reply := by
-  obtain ⟨same, request, sent, got⟩ := of_decide_eq_true ok
-  exact ⟨same, request, got, Option.some.inj (got.symm.trans sent)⟩
+  obtain ⟨same, request, waiting, sent, got⟩ := of_decide_eq_true ok
+  exact ⟨same, request, waiting, got, Option.some.inj (got.symm.trans sent)⟩
 
 end Hydra.Transport.Grpc.Replay

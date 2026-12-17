@@ -9,13 +9,13 @@ open Proto.Wire (encodeBytes encodeString)
 private def expect (test : Bool) (message : String) : IO Unit :=
   unless test do throw (IO.userError message)
 
-private def submission (id : Identity) : ByteArray :=
+private def submission (id : Identity) (policy := "policy") : ByteArray :=
   let scope := encodeString (encodeString ByteArray.empty 1 id.authority) 2 id.history
   let identity := encodeString (encodeString scope 3 id.scope) 4 id.token
   let source := encodeString ByteArray.empty 1 "source"
   let digest := encodeBytes source 2 ⟨Array.replicate 32 0⟩
   let drv := encodeString (encodeString digest 3 "/nix/store") 4 "/nix/store/build.drv"
-  let build := encodeString (encodeString drv 5 "out") 7 "policy"
+  let build := encodeString (encodeString drv 5 "out") 7 policy
   encodeBytes (encodeBytes ByteArray.empty 1 identity) 2 build
 
 -- This fixture dials one connection at a time. Accept order is independent
@@ -25,7 +25,7 @@ private abbrev Log := IO.Ref (Array (Option Replay.Capture))
 private def capture (log : Log) (peer : Nat) : IO Replay.Capture := do
   for _ in [:500] do
     if let some entry := (← log.get)[peer]? then
-      let some c := entry | throw (IO.userError "expected exactly one callback")
+      let some c := entry | throw (IO.userError "expected a completed callback")
       return c
     IO.sleep 10
   throw (IO.userError s!"missing accepted connection {peer}")
@@ -60,9 +60,10 @@ private def serve (listener : TCP.Socket.Server) (handler : H2.StreamHandler)
         if ended then fault headers reply else pure reply
       (H2.serveConnAsync transport recorded).block
     finally
-      let entry ← match ← calls.get with
-        | #[(req, reply)] => pure (some (⟨peer, ← reads.get, req, reply, ← writes.get⟩ : Replay.Capture))
-        | _ => pure none
+      let trace ← calls.get
+      let entry ← match trace.back? with
+        | some (req, reply) => pure (some (⟨peer, ← reads.get, trace.pop, req, reply, ← writes.get⟩ : Replay.Capture))
+        | none => pure none
       log.modify (·.push entry)
       dropReply.set false
       socket.close
@@ -126,6 +127,55 @@ private def metadata (log : Log) (client : Client) (id : Identity) (submits : IO
   expect (Replay.check first prior tagged && Replay.check (first + 1) later again &&
     prior.writes == later.writes && prior.reads == later.reads && prior.request.stream == 1 &&
     !(Replay.check (first + 1) prior again)) "equal bytes erased the accepted socket"
+
+-- One uncompressed protobuf request occupies three DATA frames. Keep the
+-- response under its own window using the normal gzip negotiation.
+private def fragmented (log : Log) (port : UInt16) (id : Identity) (submits : IO.Ref Nat) : IO Unit := do
+  let client ← Client.create port
+  let input := submission id (String.ofList (List.replicate 40000 'p'))
+  let payload := Grpc.Message.encodeId input
+  let start := (← log.get).size
+  let before ← submits.get
+  let send := fun (i : Nat) => do
+    let got ← client.callBefore ((← IO.monoMsNow) + 10000) .submit input 65536
+    let .ok (.registered _) := got.outcome | throw (IO.userError "fragmented Submit failed")
+    let peer := start + i
+    let c ← capture log peer
+    expect (got.handle.connection == i && got.handle.stream == 1 &&
+      (← submits.get) == before + i + 1 && got.replay peer c == some got.challenge)
+      "fragmented call lost its peer, challenge or registration"
+    let #[(a, response), (b, second)] := c.prefixes
+      | throw (IO.userError "expected two partial callbacks")
+    expect (a.data == payload.extract 0 16384 && b.data == payload.extract 0 32768 &&
+      c.request.data == payload && c.request.ended && !a.ended && !b.ended)
+      "wrong accumulated DATA"
+    let (frames, used) ← IO.ofExcept <| H2.decodeFrames (Bytes.Slice.ofByteArray c.writes)
+    let updates := frames.filter (·.type == .windowUpdate)
+    expect (used == c.writes.size && updates.map (·.streamId) == #[0, 1]) "missing window credit"
+    let without := (frames.filter (·.type != .windowUpdate)).foldl (fun acc f => acc ++ f.encode) ByteArray.empty
+    expect ((Replay.client without).isSome && (got.replay peer { c with writes := without }).isNone)
+      "a decodable response hid dropped window updates"
+    let first := H2.Frame.data 1 a.data
+    let middle := H2.Frame.data 1 (payload.extract 16384 32768)
+    let last := H2.Frame.data 1 (payload.extract 32768 payload.size) true
+    let data := first.encode ++ middle.encode ++ last.encode
+    let headers := c.reads.extract 0 (c.reads.size - data.size)
+    expect (headers ++ data == c.reads) "unexpected raw request fragment boundaries"
+    for invalid in [c.prefixes.pop, c.prefixes.reverse, c.prefixes.push (c.request, c.reply),
+        #[({ a with sent := true }, response), (b, second)],
+        #[({ a with data := a.data.push 0 }, response), (b, second)],
+        #[(a, { response with finished := true }), (b, second)],
+        #[(a, response), (b, { second with trailers := c.reply.trailers })]] do
+      expect ((got.replay peer { c with prefixes := invalid }).isNone) "wrong callback trace replayed"
+    for bad in [first.encode ++ last.encode, middle.encode ++ first.encode ++ last.encode,
+        (H2.Frame.data 1 a.data true).encode ++ middle.encode ++ last.encode, data ++ last.encode] do
+      expect ((got.replay peer { c with reads := headers ++ bad }).isNone) "wrong DATA sequence replayed"
+    return (got, c)
+  let (first, a) ← send 0
+  let (next, b) ← send 1
+  expect (first.challenge != next.challenge && (first.replay start b).isNone &&
+    (next.replay (start + 1) { b with prefixes := a.prefixes }).isNone)
+    "fragmented calls on independent sockets were interchangeable"
 
 private def exercise (log : Log) (client : Client) (id : Identity) (submits observations : IO.Ref Nat)
     (swap : IO.Ref Nat) : IO Unit := do
@@ -239,6 +289,7 @@ private def exercise (log : Log) (client : Client) (id : Identity) (submits obse
   expect (!(Replay.check 16 untagged observed)) "missing challenge survived frame replay"
   swap.set 0
   metadata log client id submits
+  fragmented log client.port id submits
 
 def main : IO Unit := do
   let scope : Scope := ⟨"authority", "history", "scope"⟩
