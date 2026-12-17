@@ -6,6 +6,7 @@ import all HydraCompletionPostgres.Evidence.Activation
 import all HydraQueue.NamedRealizationConsumer
 import HydraFoundation.EST
 import all HydraWorker.WorkerDispatch
+import HydraWorker.WorkerDispatch.Observation
 import all Init.Control.Except
 import all Init.System.IO
 import all Init.System.ST
@@ -508,5 +509,120 @@ public theorem pending_bind {dst : Call} {i : Input dst} {grant : WorkerDispatch
   refine .inr ⟨_, w, pending, ?_⟩
   apply EST.bind_error.mpr
   exact .inl stopped
+
+private theorem guardedStart {grant : WorkerDispatch.Grant} {tr : WorkerDispatch.ScopedTransport}
+    {s t u : World}
+    (guard : recheck j.source j.writer j.config j.target j.pool j.call j.item grant s = .ok () t)
+    (sent : (tr.send j.target.token grant.handle .start).toIO t = .ok (.ok (.start .started)) u) :
+    Started j grant tr (.start .started) s u := by
+  unfold Started worker
+  let f : Except IO.Error Unit → BaseIO (Except Control.Failure Control.Reply) := fun x => match x with
+    | .error e => pure (.error (.unobserved e))
+    | _ => tr.send j.target.token grant.handle .start
+  change BaseIO.toIO (ST.bind (active j grant).toBaseIO f) s = _
+  have toIo {α} (x : BaseIO α) (v : World) : x.toIO v = .ok (x v).val (x v).state := rfl
+  erw [toIo] at sent ⊢
+  unfold ST.bind EIO.toBaseIO active
+  erw [guard]
+  exact sent
+
+/-- One successful bounded pending visit. The transport answers on this
+activation and handle, including the final check just before Start. An
+active worker with no result leaves settlement to another visit. -/
+public theorem pending_started {dst : Call} {i : Input dst} {grant : WorkerDispatch.Grant}
+    {u v w x y z bound seen checked issued reported : World} (tr : WorkerDispatch.ScopedTransport)
+    (choice : project j.target j.call = .ok dst)
+    (opened : j.openInput dst a = .ok i u)
+    (saved : recover j dst i u = .ok grant v)
+    (pending : i.authority v = .ok (.pending (some 0)) w)
+    (before : recheck j.source j.writer j.config j.target j.pool j.call j.item grant w = .ok () x)
+    (prepared : policy.prepare grant.handle x = .ok () y)
+    (after : recheck j.source j.writer j.config j.target j.pool j.call j.item grant y = .ok () z)
+    (binding : (tr.send j.target.token grant.handle .bind).toIO z = .ok (.ok (.binding .bound)) bound)
+    (read : (tr.send j.target.token grant.handle .observe).toIO bound =
+      .ok (.ok (.observation (some ⟨.pending, none⟩))) seen)
+    (guard : recheck j.source j.writer j.config j.target j.pool j.call j.item grant seen = .ok () checked)
+    (sent : (tr.send j.target.token grant.handle .start).toIO checked = .ok (.ok (.start .started)) issued)
+    (running : (tr.send j.target.token grant.handle .observe).toIO issued =
+      .ok (.ok (.observation (some ⟨.active, none⟩))) reported)
+    (logged : IO.eprintln s!"managed request {j.call.key.request} awaiting result ({repr Hydra.WorkerExecution.Phase.active})"
+      reported = .ok () b) :
+    i.receipt u = .ok (some (.recorded (.granted 0))) v ∧
+    (∃ inner work, LaunchDescriptor.NamedCapacity.interpret j.call.request.descriptor = .ok (inner, work) ∧
+      grant.handle = ⟨j.call.key, ⟨j.call.operation, 0, 0, inner⟩⟩) ∧
+    Started j grant tr (.start .started) seen issued ∧
+    visit j policy tr a = .ok none b := by
+  have start := guardedStart guard sent
+  obtain ⟨_, _, _, _, inner, work, parsed, same, _⟩ := projected choice
+  refine ⟨(recovered saved).1, ⟨inner, work, parsed, ?_⟩, start, ?_⟩
+  · rw [(recovered saved).2, same]
+  have step (accept : Control.Evidence → IO Bool) :
+      (worker j grant tr).advance grant accept z =
+        .ok (.ok (.observed (some ⟨.active, none⟩) (some .started) none)) reported := by
+    apply WorkerDispatch.advance_observed_iff.mpr
+    exact ⟨rfl, bound, issued, reported, binding, ⟨⟨.pending, none⟩, seen, rfl, rfl, read, start⟩,
+      running, rfl, rfl⟩
+  have positive : advance j policy (worker j grant tr) grant w = .ok () b := by
+    unfold advance
+    rw [parsed]
+    apply EST.bind_ok.mpr
+    refine ⟨(inner, work), w, rfl, ?_⟩
+    apply EST.bind_ok.mpr
+    refine ⟨(), x, before, ?_⟩
+    apply EST.bind_ok.mpr
+    refine ⟨(), y, prepared, ?_⟩
+    apply EST.bind_ok.mpr
+    refine ⟨(), z, after, ?_⟩
+    apply EST.bind_ok.mpr
+    exact ⟨_, reported, step _, logged⟩
+  unfold visit
+  apply EST.bind_ok.mpr
+  refine ⟨false, b, ?_, rfl⟩
+  unfold drive
+  rw [choice]
+  apply EST.bind_ok.mpr
+  refine ⟨dst, a, rfl, ?_⟩
+  apply EST.bind_ok.mpr
+  refine ⟨i, u, opened, ?_⟩
+  apply EST.bind_ok.mpr
+  refine ⟨grant, v, saved, ?_⟩
+  apply EST.bind_ok.mpr
+  refine ⟨_, w, pending, ?_⟩
+  apply EST.bind_ok.mpr
+  exact ⟨(), b, positive, rfl⟩
+
+/-- A later successful visit for the same job must settle the recovered
+handle. Its own reads witness an accepted receipt, drain of that handle,
+slot release and the final uncharged named success. This does not assume
+that charge observations alone imply a continuous hold. -/
+public theorem recovered_settlement {dst : Call} {i : Input dst} {grant : WorkerDispatch.Grant}
+    {u v : World} {tr : WorkerDispatch.ScopedTransport}
+    (choice : project j.target j.call = .ok dst)
+    (saved : recover j dst i u = .ok grant v)
+    (done : visit j policy tr a = .ok (some result) b) :
+    result.handle = grant.handle ∧ policy.accepts grant.handle result.receipt ∧
+    ∃ issued retired observed finished view,
+      settle j policy issued = .ok result b ∧
+      drained j grant.handle retired = .ok result.quiet observed ∧
+      original j finished = .ok view b ∧ view.entry = .terminal 0 .succeeded ∧
+      view.charged = some false := by
+  unfold visit at done
+  obtain ⟨ready, issued, _, done⟩ := EST.bind_ok.mp done
+  cases ready
+  · cases done
+  have completed : settle j policy issued = .ok result b := by
+    change (settle j policy >>= fun r => pure (some r)) issued = .ok (some result) b at done
+    obtain ⟨_, _, checked, done⟩ := EST.bind_ok.mp done
+    cases done
+    exact checked
+  obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, closed, _, _, _, _, _, _, _, final, success, free⟩ :=
+    settled completed
+  obtain ⟨dst', _, _, _, _, _, _, _, same, _, again, handle, _, _, accepted, drain, _⟩ :=
+    closure closed
+  rw [choice] at same
+  cases same
+  have exactHandle := handle.trans ((recovered again).2.trans (recovered saved).2.symm)
+  rw [exactHandle] at accepted drain
+  exact ⟨exactHandle, accepted, _, _, _, _, _, completed, drain, final, success, free⟩
 
 end Hydra.Controller.NamedRealizationConsumer.Postgres.Execution

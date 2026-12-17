@@ -547,10 +547,24 @@ Recover the receipt and project the handle, then follow the visit through prepar
 In `NamedReconcile.lean`, discard the committed grant reply, restart PostgreSQL and reconcile before the first worker send. A single-row scan stops after reserving the worker slot. The next scan loses a successful Bind reply. Another scan reaches a fresh listener, binds the same handle, observes pending work and receives a refusal for Start sent with a different activation. Both holds and the original charge remain, with no launch recorded. At `046a7367c`, both phases passed on PostgreSQL 17.12 with the scheduler interpreted from that revision and a packaged worker. This finite check assumes protected histories and a local test route. It leaves scan fairness, authenticated delivery and physical execution open.
 :::
 
-:::theorem "recoverable-dispatch-refinement" (parent := "deployment-refinement") (uses := "recoverable-dispatch, replay-unacknowledged-delivery, authority-and-capacity, named-held-retirement, named-dispatch-retry, recurring-named-start, postgres-pending-bind, named-start-grant-interval") (tags := "open-obligation")
+:::theorem "postgres-recovered-start" (parent := "deployment-refinement") (uses := "postgres-pending-bind") (lean := "Hydra.Controller.NamedRealizationConsumer.Postgres.Execution.pending_started, Hydra.Controller.NamedRealizationConsumer.Postgres.Execution.recovered_settlement")
+Use the same pending grant, preparation and checks as for the {bpref "postgres-pending-bind"}[first Bind]. On the exact scoped handle, suppose Bind succeeds and Observe reports pending without a result. Require one further successful grant check, a Start reply of `started`, an active observation without output and successful diagnostic logging, all in sequence. The visit observes the original receipt, issues Start and returns without settling.
+
+If another execution visit for this job returns a closed result, it settles the same handle with an accepted receipt and positive drain evidence. Its final named read reports success without a charge.
+:::
+
+:::proof "postgres-recovered-start"
+Compose the four scoped replies and the Start check using the worker client's checked advance. A pending visit stops after that advance. For a later successful settlement, both recoveries project the same call. Read back the worker decision, receipt, retired claim and released slot before using the named success and release checks.
+
+After the foreign activation refusal in `NamedReconcile.lean`, the held scan reaches another installed worker listener with the original activation. A controlled `build --no-link` command waits while the test matches the live claim to the filesystem admission and checks both holds. Settlement fails before the join. After the worker commits its reply, a rejecting receipt policy still leaves the named grant pending and charged. Subsequent scans verify the accepted receipt, the same joined occurrence, both releases and one build entry through replay.
+
+The worker uses loopback gRPC with simulated Nix and service management. These checks sample protected histories at specific points. They do not establish continuous charging, physical isolation, a real Nix result or eventual service.
+:::
+
+:::theorem "recoverable-dispatch-refinement" (parent := "deployment-refinement") (uses := "recoverable-dispatch, replay-unacknowledged-delivery, authority-and-capacity, named-held-retirement, named-dispatch-retry, recurring-named-start, postgres-recovered-start, named-start-grant-interval") (tags := "open-obligation")
 *Open obligation.* Interpret each successful claim as one authoritative transition incurring a dispatch obligation. Recover it from durable state even before first send. Preserve authorized scope, promised reservation and effect through retries, including success before acknowledgement. Establish eventual dispatch under explicit authority availability, worker readiness and fair retry assumptions.
 
-For the {bpref "named-dispatch-retry"}[named route], show the SQL transaction commits the grant, slot and full charge vector together. Extend the {bpref "postgres-pending-bind"}[first Bind case] to repeated visits. Justify the {bpref "recurring-named-start"}[ordered scan and service assumptions] across replacement. Pair each command with its authenticated receiver and guard the activation through the effect. A route can change after the last client check. Establish the {bpref "named-start-grant-interval"}[charge interval], one durable permission history and physical adoption or quiescence after reply loss.
+For the {bpref "named-dispatch-retry"}[named route], show the SQL transaction commits the grant, slot and full charge vector together. Extend the {bpref "postgres-recovered-start"}[bounded Start and settlement cases] to repeated visits. Justify the {bpref "recurring-named-start"}[ordered scan and service assumptions] across replacement. Pair each command with its authenticated receiver and guard the activation through the effect. A route can change after the last client check. Establish the {bpref "named-start-grant-interval"}[charge interval], one durable permission history and physical adoption or quiescence after reply loss.
 :::
 
 ### Fence stale publication attempts

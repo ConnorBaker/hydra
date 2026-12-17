@@ -134,6 +134,40 @@ let
     done
     exit 33
   '';
+  # Pause the ordinary worker's unrooted command until both charges are checked.
+  issuerNix = pkgs.writeShellScript "issuer-worker-test-nix" ''
+    set -eu
+    work="$HYDRA_ISSUER_FIXTURE"
+    for argument in "$@"; do
+      case "$argument" in
+        derivation)
+          printf '%s\n' '{"version":4,"derivations":{"11111111111111111111111111111111-selected.drv":{"version":4,"system":"fixture","outputs":{"out":{"path":"00000000000000000000000000000000-expected"}},"inputs":{"drvs":{},"srcs":[]}}}}'
+          exit ;;
+        build)
+          while [ "$1" != build ]; do shift; done
+          test "$#" -eq 5 && test "$2" = --no-link && test "$3" = --json && test "$4" = -- && \
+            test "$5" = '/nix/store/11111111111111111111111111111111-selected.drv^out' || exit 40
+          printf '%s\n' "$*" >> "$work/entered"
+          for ((attempt=0; attempt<1200; ++attempt)); do
+            if test -f "$work/finish"; then
+              printf '%s\n' '[{"drvPath":"/nix/store/11111111111111111111111111111111-selected.drv","outputs":{"out":"/nix/store/00000000000000000000000000000000-expected"}}]'
+              exit
+            fi
+            ${pkgs.coreutils}/bin/sleep 0.1
+          done
+          exit 41 ;;
+        path-info)
+          test -f "$work/finish" || exit 42
+          printf '%s\n' '{"info":{"00000000000000000000000000000000-expected":{"version":2,"storeDir":"/nix/store","narHash":"sha256-issuer-fixture","narSize":54,"references":[]}}}'
+          exit ;;
+        store)
+          test -f "$work/finish" || exit 43
+          ${pkgs.coreutils}/bin/cat > /dev/null
+          exit ;;
+      esac
+    done
+    exit 44
+  '';
   plannerOracle = import ../nixos-tests/planner-gate.nix { inherit pkgs; };
   runNativeWorkerGateway = mode: ''
     mkdir "$TMPDIR/native-worker-${mode}-web"
@@ -612,7 +646,7 @@ pkgs.runCommand "hydra-lean-laws" { passthru = { inherit tests; }; } ''
     "$pg_bin/createdb" issuer_worker
     check_lean --run ${./NamedReconcile.lean} seed ${leanLibrary}/bin/hydra-scheduler-postgres \
       "$pg_bin/psql" ${loseNamedGrant} "$TMPDIR" \
-      ${leanLibrary}/bin/hydra-worker ${pkgs.coreutils}/bin/false ${pkgs.stdenv.hostPlatform.system}
+      ${leanLibrary}/bin/hydra-worker ${issuerNix} ${managedWorkerSystemd}
     check_lean --run ${./NamedRound.lean} seed ${leanLibrary}/bin/hydra-scheduler-postgres \
       "$pg_bin/psql" ${pkgs.nix}/bin/nix ${pkgs.nix}/bin/nix-store "$TMPDIR/named-evaluator"
     "$pg_bin/createdb" named_checkpoint
@@ -667,7 +701,7 @@ pkgs.runCommand "hydra-lean-laws" { passthru = { inherit tests; }; } ''
       ${leanLibrary}/bin/hydra-lean-evaluator ${prefixReportProducer}
     check_lean --run ${./NamedReconcile.lean} recover ${leanLibrary}/bin/hydra-scheduler-postgres \
       "$pg_bin/psql" ${loseNamedGrant} "$TMPDIR" \
-      ${leanLibrary}/bin/hydra-worker ${pkgs.coreutils}/bin/false ${pkgs.stdenv.hostPlatform.system}
+      ${leanLibrary}/bin/hydra-worker ${issuerNix} ${managedWorkerSystemd}
     check_lean --run ${./NamedRound.lean} recover ${leanLibrary}/bin/hydra-scheduler-postgres \
       "$pg_bin/psql" ${pkgs.nix}/bin/nix ${pkgs.nix}/bin/nix-store "$TMPDIR/named-evaluator"
     PGDATABASE=named_checkpoint check_lean --run ${./NamedCheckpoint.lean} recover "$pg_bin/psql" \

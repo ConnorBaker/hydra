@@ -1,8 +1,10 @@
 import HydraCompletionApi.ResourceReservation.Json
 import HydraCompletionPostgres.Evidence
 import HydraCompletionPostgres.ResourceReserved
+import HydraNixExecution.NativeResult
 import HydraQueue.DurableQueue.RequestRange
 import HydraQueuePostgres.HeldRound.Cursor
+import HydraQueuePostgres.NamedRealizationConsumer.Execution
 import HydraQueuePostgres.NamedRealizationConsumer.Round
 import HydraQueuePostgres.RegistrationAdmission.Identity
 import HydraRegistryPostgres.JobsetRunRegistry
@@ -10,6 +12,7 @@ import HydraRegistryPostgres.RealizationRegistration
 import HydraSql.Batch
 import HydraSqlPostgres.Service
 import HydraWorker.LaunchDescriptor.Core
+import HydraWorkerFilesystem.ExecutionBoundary
 import HydraWorkerRecoveryPostgres.Evidence
 import HydraWorkerRpc.WorkerDispatch.Grpc
 
@@ -37,7 +40,7 @@ private def item (inner : String) : RealizationHandoff.SelectedIntent :=
 open NamedRealizationConsumer.Postgres (Target Round installOrigin installWorker)
 
 private def install (source ledger : Postgres.Transaction) (c : Config)
-    (dir : System.FilePath) (psql worker disabled system : String) : IO Unit := do
+    (dir : System.FilePath) (psql worker nix manager : String) : IO Unit := do
   let some host ← IO.getEnv "PGHOST" | throw (IO.userError "expected socket")
   let some user ← IO.getEnv "PGUSER" | throw (IO.userError "expected worker administrator")
   let port := (← IO.getEnv "PGPORT").getD "5432"
@@ -57,11 +60,11 @@ private def install (source ledger : Postgres.Transaction) (c : Config)
     ("postgres", toJson (Hydra.Sql.Postgres.ServiceTarget.mk "child" service)),
     ("durableLaunches", toJson true), ("evidencedResults", toJson true),
     ("pool", toJson "child"), ("slots", toJson 1)]
-  let managed := Json.mkObj [("directory", toJson boundary), ("systemdRun", toJson disabled)]
+  let managed := Json.mkObj [("directory", toJson boundary), ("systemdRun", toJson manager)]
   let policy := Json.mkObj [("key", toJson "ci"), ("originStore", toJson "local"),
-    ("targetStore", toJson "local"), ("storeDir", toJson "/nix/store"), ("systems", toJson #[system])]
+    ("targetStore", toJson "local"), ("storeDir", toJson "/nix/store"), ("systems", toJson #["fixture"])]
   IO.FS.writeFile (dir / "worker.json") (Json.mkObj [("ledger", account), ("managedNix", managed),
-    ("nix", toJson disabled), ("nixStore", toJson disabled), ("launchScopes", toJson #[policy])]).compress
+    ("nix", toJson nix), ("nixStore", toJson nix), ("launchScopes", toJson #[policy])]).compress
 
 open Std.Async Std.Net in
 private def listener (worker : String) (dir : System.FilePath)
@@ -72,7 +75,9 @@ private def listener (worker : String) (dir : System.FilePath)
     socket.bind (.v4 ⟨host, 0⟩)
     pure (← socket.getSockName).port
   finally socket.close
-  let child ← IO.Process.spawn {cmd := worker, args := #[(dir / "worker.json").toString, s!"127.0.0.1:{port}"]}
+  let child ← IO.Process.spawn {
+    cmd := worker, env := #[("HYDRA_ISSUER_FIXTURE", some dir.toString)],
+    args := #[(dir / "worker.json").toString, s!"127.0.0.1:{port}"]}
   try
     let deadline := (← IO.monoMsNow) + 10000
     repeat
@@ -87,6 +92,96 @@ private def listener (worker : String) (dir : System.FilePath)
   finally
     if (← child.tryWait).isNone then child.kill
     discard child.wait
+
+private def drv := "/nix/store/11111111111111111111111111111111-selected.drv"
+private def output := "/nix/store/00000000000000000000000000000000-expected"
+
+open NamedRealizationConsumer.Postgres.Execution in
+private def complete (round : Round) (j : Job) (worker : String) (dir : System.FilePath)
+    (expected : Hydra.Agent.Control.DispatchHandle) (verifyCharges : IO Unit) : IO Unit := do
+  let boundary ← Hydra.Agent.ExecutionBoundary.Boundary.reopen (dir / "boundary")
+  let binding : Hydra.Agent.ExecutionBoundary.Binding := ⟨expected.key, expected.dispatch⟩
+  let entered := dir / "entered"
+  let finish := dir / "finish"
+  let once := s!"build --no-link --json -- {drv}^out\n"
+  check (!(← entered.pathExists) && !(← finish.pathExists)) "early build or open gate"
+  let some journal := j.pool.journal.managed | throw (IO.userError "missing launch authority")
+  let claim := do
+    let some current ← journal.read expected.key expected.dispatch
+      | throw (IO.userError "missing exact launch")
+    return current
+  let policy : Policy := ⟨fun h => check (decide (h = expected)) "changed preparation",
+    fun h bytes => (Hydra.Agent.NativeResult.read h bytes).isSome⟩
+  listener worker dir fun rpc => do
+    let commands ← IO.mkRef (#[] : Array String)
+    let guarded : WorkerDispatch.ScopedTransport := ⟨fun scope h cmd => do
+      unless scope == j.target.token && decide (h = expected) do
+        commands.modify (·.push "changed")
+        return .error .scopeRejected
+      let reply ← rpc.send scope h cmd
+      let name := match cmd, reply with
+        | .bind, .ok (.binding .bound) => "bound"
+        | .observe, .ok (.observation (some ⟨.pending, none⟩)) => "pending"
+        | .start, .ok (.start .started) => "started"
+        | .observe, .ok (.observation (some ⟨.active, none⟩)) => "active"
+        | .complete _, .ok (.completion (.decided .committed)) => "committed"
+        | .start, _ => "repeated Start"
+        | _, _ => "other"
+      commands.modify (·.push name)
+      return reply⟩
+    let resumed := {round with policy, transport := guarded}
+    let initial ← try
+      resumed.runOnce 1
+      check ((← commands.get) == #["bound", "pending", "started", "active"])
+        s!"missing original Start and active observation {← commands.get}"
+      for _ in [:200] do
+        if (← entered.pathExists) && (← IO.FS.readFile entered) == once then break
+        IO.sleep 50
+      check ((← IO.FS.readFile entered) == once) "expected one controlled command"
+      verifyCharges
+      let first ← claim
+      check (first.identity == boundary.identity binding &&
+        (← boundary.observesUnjoinedAdmission binding)) "wrong or joined build occurrence"
+      check (first.quiescence.isNone && !(← (drained j expected).toBaseIO).isOk &&
+        !(← (settle j policy).toBaseIO).isOk) "settled before result and drain"
+      verifyCharges
+      pure first.identity
+    finally IO.FS.writeFile finish ""
+    -- The completing advance cannot settle in the same visit. Refuse
+    -- its actual receipt before permitting the next source transition.
+    for _ in [:60] do
+      resumed.runOnce 1
+      if (← commands.get).contains "committed" then break
+      IO.sleep 50
+    check ((← commands.get).count "committed" == 1) "missing unique worker commit"
+    let .error refusal ← (settle j {policy with accepts := fun _ _ => false}).toBaseIO
+      | throw (IO.userError "settled a rejected receipt")
+    let held ← original j
+    check (refusal.toString.contains "wrong managed result" &&
+      held.entry == .pending (some 0) && held.charged == some true)
+      "failed receipt check changed the source"
+    for _ in [:60] do
+      let view ← original j
+      if view.charged == some false then break
+      check (view.charged == some true) "missing named charge"
+      resumed.runOnce 1
+      IO.sleep 50
+    let final ← original j
+    check (final.entry == .terminal 0 .succeeded && final.charged == some false &&
+      (← j.pool.pool.store.held).isEmpty) "missing worker or source settlement"
+    let result ← closed j policy
+    check ((← boundary.recoverResult binding).isSome &&
+      decide ((← boundary.retire binding) = some result.quiet)) "different retained join"
+    let some receipt := Hydra.Agent.NativeResult.read expected result.receipt
+      | throw (IO.userError "missing original result")
+    check (decide (result.handle = expected) && decide (result.quiet.identity = initial) &&
+      receipt.result.path == output && receipt.result.narHash == "sha256-issuer-fixture" &&
+      receipt.encode == result.receipt) "different occurrence or receipt"
+    resumed.runOnce 1
+    let trace ← commands.get
+    check (!(trace.contains "changed") && !(trace.contains "repeated Start") &&
+      trace.count "started" == 1 && (← IO.FS.readFile entered) == once &&
+      decide ((← claim).identity = initial)) "repeated or rerouted launch"
 
 private def dispatchRecovery (source ledger : Postgres.Transaction) (c : Config)
     (dir : System.FilePath) (psql worker inner : String) (seed : Bool)
@@ -103,11 +198,13 @@ private def dispatchRecovery (source ledger : Postgres.Transaction) (c : Config)
   if seed then return
   let origin ← ResourceReservedPostgres.reopen ledger c.pool c.limits c.pin.identity
   let expected : Hydra.Agent.Control.DispatchHandle := ⟨call.key, ⟨call.operation, 0, 0, inner⟩⟩
-  let verify := do
+  let verifyCharges := do
     check ((← origin.authority.held) == #[(call.key, 0)] && (← origin.capacity).map (·.held) == #[2] &&
       decide ((← origin.authority.dispatch call.key) = some ⟨73, 19, 0, call.request.descriptor⟩) &&
       (← slot.held) == #[(call.key, 0)] && decide ((← slot.dispatch call.key) = some expected.dispatch))
       "changed original dispatch, worker slot or named charge"
+  let verify := do
+    verifyCharges
     let .unrecorded ← pool.journal.read call.key expected.dispatch
       | throw (IO.userError "launch permission consumed")
   -- Only the scan discovers the key. The first pass stops after slot acquisition.
@@ -132,7 +229,7 @@ private def dispatchRecovery (source ledger : Postgres.Transaction) (c : Config)
         unless scope == token && decide (h = expected) do
           trace.modify (·.push "changed")
           return .error .scopeRejected
-        -- Forward Start only under a foreign activation. No Nix execution.
+        -- This attempt must stop at a foreign activation.
         let answer ← rpc.send (if cmd == .start then wrong else scope) h cmd
         match cmd, answer with
         | .bind, .ok (.binding .bound) =>
@@ -151,9 +248,13 @@ private def dispatchRecovery (source ledger : Postgres.Transaction) (c : Config)
       let result ← (retry.runOnce 1).toBaseIO
       check (!result.isOk && (← trace.get) == wanted) s!"unexpected worker trace {← trace.get}"
       verify
+  let j := round.job ⟨call, 0⟩ ⟨.realization (item inner), "build", "builder"⟩
+  complete round j worker dir expected verifyCharges
+  check ((← origin.authority.held).isEmpty && (← origin.capacity).map (·.held) == #[0])
+    "resident named charge after settlement"
 
 private def setup (source ledger : Postgres.Transaction) (dir : System.FilePath)
-    (psql worker disabled system inner : String) : IO Unit := do
+    (psql worker nix manager inner : String) : IO Unit := do
   let store ← ResourceReservedPostgres.openWith ledger "ordinary" limits
   let some pin := store.authority.lineage | throw (IO.userError "missing history")
   let origin ← freshOrigin
@@ -164,7 +265,7 @@ private def setup (source ledger : Postgres.Transaction) (dir : System.FilePath)
   provisionLedger source ledger config
   provisionCaller source ledger config
   provisionEnrollment source ledger config
-  install source ledger config dir psql worker disabled system
+  install source ledger config dir psql worker nix manager
   let .registered _ ← registry.ensure (item inner) | throw (IO.userError "missing realization")
   discard <| ledger "CREATE ROLE named_issuer LOGIN;
     GRANT USAGE ON SCHEMA hydra_resource_reserved, hydra_grant_proposals TO named_issuer;
@@ -205,17 +306,17 @@ private def event (out : IO.Process.Output) (stage status : String) : IO Json :=
   throw (IO.userError s!"missing {stage} {status}: {out.stderr} {out.stdout}")
 
 def main (args : List String) : IO Unit := do
-  let [phase, runner, psql, lost, directory, worker, disabled, system] := args | throw (IO.userError "expected issuer fixture arguments")
+  let [phase, runner, psql, lost, directory, worker, nix, manager] := args | throw (IO.userError "expected issuer fixture arguments")
   let seed := phase == "seed"
   check (seed || phase == "recover") "unexpected phase"
   let dir := System.FilePath.mk directory / "issuer-recovery"
   let inner ← IO.ofExcept (Hydra.Agent.LaunchDescriptor.encode
-    ⟨"ci", "/nix/store/demo.drv", "out", some "/nix/store/demo", some "/nix/store", some "local", some "local"⟩)
+    ⟨"ci", drv, "out", some output, some "/nix/store", some "local", some "local"⟩)
   let source := Postgres.transactionOn {cmd := psql, args := #["-d", "issuer_source"]}
   let ledger := Postgres.transactionOn {cmd := psql, args := #["-d", "issuer_ledger"]}
   if seed then
     IO.FS.createDirAll dir
-    setup source ledger dir psql worker disabled system inner
+    setup source ledger dir psql worker nix manager inner
   let [history, evaluation, realization] := (← IO.FS.readFile (dir / "issuer.pins")).splitOn ":"
     | throw (IO.userError "missing issuer pins")
   let service := fun name => toJson (Hydra.Sql.Postgres.ServiceTarget.mk name (dir / "issuer.conf"))
