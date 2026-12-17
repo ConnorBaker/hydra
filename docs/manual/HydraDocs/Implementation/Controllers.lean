@@ -135,6 +135,7 @@ import HydraQueuePostgres.NamedEvaluationMaterialization.Roster
 import HydraQueuePostgres.NamedEvaluationMaterialization.Roster.Comparison
 import HydraQueuePostgres.NamedEvaluationMaterialization.ScheduledObservation
 import HydraQueuePostgres.NamedEvaluationMaterialization.Successor.ScheduledVisit
+import HydraQueuePostgres.NamedEvaluationMaterialization.Successor.Selection
 import HydraWeb.Jobsets.SQLiteMode
 import HydraWebLaws.Jobsets.ScheduledRead
 import HydraWeb.Jobsets.SharedResult
@@ -551,9 +552,9 @@ Supply one held row from the original roster, the retained replacement intent an
 
 After a fresh or replayed admission, {bpref "replacement-report-prefix-comparison"}[compare the successor reports] from ordinal zero. Each report must reproduce the ordinal and complete raw line. A match retains the original page and the new page with their own attempts and sources. The visitor rechecks dispatch before returning a match. An empty open page defers to another visit. The result distinguishes a rejected observation from deferral. A matching prefix alone says nothing about successful completion or the right to register a later child.
 
-The `managed-successor` fixture uses PostgreSQL and two protected evaluator processes with separate SQLite journals. It loses a fresh Start reply and observes an existing admission on replay. Both prior diagnostics match, both charges remain and neither attempt registers a child. A changed assignment, operation, descriptor, authority or missing transfer receipt cannot start a replacement. Cancellation during the replay withholds the match and prevents the next Start.
+The `managed-successor` fixture uses PostgreSQL and two protected evaluator processes with separate SQLite journals. It loses a fresh Start reply and observes an existing admission on replay. Both prior diagnostics match and both charges remain. Prefix comparison alone registers no child. A changed assignment, operation, descriptor, authority or missing transfer receipt cannot start a replacement. Cancellation during the replay withholds the match and prevents the next Start.
 
-The scheduled sweep still needs to route these visits fairly. Accepting a successor suffix, registering a single child and settling each producer under independent quiescence evidence remain open.
+The scheduled sweep still needs to route these visits fairly. The selection library can accept the next report. Settling each producer requires independent quiescence evidence.
 :::
 
 :::theorem "managed-warm-successor-service" (parent := "jobset-web-implementation") (uses := "managed-warm-successor-visit, managed-warm-successor-reservation") (lean := "Hydra.Controller.NamedEvaluationMaterialization.Postgres.Successor.Request, Hydra.Controller.NamedEvaluationMaterialization.Postgres.Successor.Request.intent, Hydra.Controller.NamedEvaluationMaterialization.Postgres.Successor.Eligible, Hydra.Controller.NamedEvaluationMaterialization.Postgres.Successor.Registered, Hydra.Controller.NamedEvaluationMaterialization.Postgres.Successor.Registered.exact, Hydra.Controller.NamedEvaluationMaterialization.Postgres.Successor.visitScheduled, Hydra.Controller.NamedEvaluationMaterialization.Postgres.Successor.scheduled_matched")
@@ -569,6 +570,22 @@ In `managed-successor-cli`, a hidden receipt prevents Start. A bad frontier leav
 
 The operator still needs to provision reservations through the library and schedule repeated visits. Automatic discovery, fairness, child admission and release remain outside this command.
 :::
+
+:::theorem "managed-warm-successor-selection" (parent := "jobset-web-implementation") (uses := "managed-warm-successor-visit, evaluation-successor-selection, managed-warm-selection-recovery") (lean := "Hydra.Controller.NamedEvaluationMaterialization.Postgres.Successor.Selection.install, Hydra.Controller.NamedEvaluationMaterialization.Postgres.Successor.Selection.accept, Hydra.Controller.NamedEvaluationMaterialization.Postgres.Successor.Selection.Accepted, Hydra.Controller.NamedEvaluationMaterialization.Postgres.Successor.Selection.accepted, Hydra.Controller.NamedEvaluationMaterialization.Postgres.Successor.Selection.Decoded, Hydra.Controller.NamedEvaluationMaterialization.Postgres.Successor.Selection.bound, Hydra.Controller.NamedEvaluationMaterialization.Postgres.Successor.Selection.encode, Hydra.Controller.NamedEvaluationMaterialization.Postgres.Successor.Selection.decode, Hydra.Controller.NamedEvaluationMaterialization.Postgres.Successor.Selection.decoded, Hydra.Controller.NamedEvaluationMaterialization.Postgres.Successor.Selection.propose, Hydra.Controller.NamedEvaluationMaterialization.Postgres.Successor.Selection.repair, Hydra.Controller.NamedEvaluationMaterialization.Postgres.Successor.Selection.Repaired, Hydra.Controller.NamedEvaluationMaterialization.Postgres.Successor.Selection.repaired")
+Install the selection and delivery tables on the evaluator ledger after the transfer table. The library polls one report immediately after the {bpref "managed-warm-successor-visit"}[matched prefix], carrying the successor’s marker. An open gap defers. A rejected prefix, failed seal or invalid selection prevents fresh acceptance. The {bpref "evaluation-successor-selection"}[checked proposal] keeps the successor’s report evidence under the original logical parent.
+
+The writer locks the pool, request and predecessor cursor. A new ticket requires the same frozen rows and policy, exact transfer and assignment-one grant, pending winner and matching held charge. It records both prefixes, the continuation, producer descriptors and citation before registration. Only an identical ticket can replay at that request and generation. The original checkpoint stays at its frozen frontier.
+
+Repair reconstructs the ticket without either evaluator. It verifies the original trigger and grant, regenerates the proposal and checks the canonical bytes against the retained transfer and checkpoint. Before a delivery receipt, it can retry the same registration and enrollment. Afterward it must recover the exact child key and retained enrollment. Missing evidence fails closed. The receipt establishes delivery of a selection. It grants no launch permission and establishes no producer success or quiescence.
+
+Assume protected read-committed histories and exclusive ticket-based registration across both writers. The evaluator lock cannot exclude an independent destination writer. The {bpref "managed-warm-successor-service"}[visit command] stops at comparison. Scheduled selection and repair, publication and independent settlement still require integration.
+:::
+
+:::proof "managed-warm-successor-selection"
+Follow the successful visit, continuation read, proposal and writer response. Reparse the stored lines and compare the complete encoding. Split recovery on the immutable delivery receipt. An existing key requires the same registration and enrollment. Otherwise the exact child must pass the enrollment check before its key can be recorded.
+:::
+
+In `NamedAdmission.lean` the `managed-successor` fixture loses the acceptance reply while the positive report is open. It cancels the assignment and observes evaluator exit 73. Repair loses replies after registration, enrollment and delivery. Replay finds one child under the original attempt and none under the successor. A changed trigger, operation, frontier or noncanonical ticket fails, as does hiding the delivered child or its enrollment. The cancelled assignment remains charged without dispatch.
 
 :::theorem "managed-warm-scheduled-publication" (parent := "jobset-web-implementation") (uses := "managed-warm-scheduled-gateway, named-publication-read, named-publication-archive") (lean := "Hydra.Controller.NamedDelivery.Publication.Managed.query, Hydra.Controller.NamedDelivery.Publication.Managed.permits, Hydra.Controller.NamedDelivery.Publication.Managed.permits_iff, Hydra.Controller.NamedDelivery.Publication.Managed.received")
 Supply the authenticated trigger, enrolled selection and successful receipt for one managed output. Assume the reader finds the protected issuance, binds it to the order and uses the receiver opened for that order. If its observation returns the terminal artifact, the issuance preserves this invocation, selected output, full dispatch including assignment, launch JSON, ordinal and citation bytes. The receiving registry verifies the first confirmed reference and the whole closure table carried by the issued worker retention report. This covers one output at that observation.

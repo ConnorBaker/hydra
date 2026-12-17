@@ -70,6 +70,10 @@ let
     ${earlyReportProducer} "$@" || exit $?
     printf '%s\n' '{"attrPath":["early"],"drvPath":"/nix/store/conflicting.drv","outputs":{"out":null}}'
   '';
+  failedSuccessorProducer = pkgs.writeShellScript "failed-successor-producer" ''
+    ${prefixReportProducer} "$@" || exit $?
+    exit 73
+  '';
   pauseSuccessor = pkgs.writeShellScript "interrupt-successor-comparison" ''
     set -eu
     sql=$(${pkgs.coreutils}/bin/cat)
@@ -703,7 +707,7 @@ pkgs.runCommand "hydra-lean-laws" { passthru = { inherit tests; }; } ''
     done
     check_lean --run ${./NamedAdmission.lean} seed managed-successor "$pg_bin/psql" \
       "$TMPDIR/successor-services.conf" ${pkgs.sqlite.bin}/bin/sqlite3 "$TMPDIR/managed-successor" \
-      ${leanLibrary}/bin/hydra-lean-evaluator ${prefixReportProducer}
+      ${leanLibrary}/bin/hydra-lean-evaluator ${failedSuccessorProducer}
     for role in source ledger managed; do
       "$pg_bin/createdb" "successor_cli_$role"
       printf '[%s]\nhost=%s\nport=%s\ndbname=successor_cli_%s\nuser=%s\n' \

@@ -17,7 +17,7 @@ import HydraQueuePostgres.RegistrationAdmission.Identity
 import HydraQueuePostgres.NamedEvaluationConsumer
 import HydraQueuePostgres.NamedEvaluationMaterialization.Scheduled
 import HydraQueuePostgres.NamedEvaluationMaterialization.Roster
-import HydraQueuePostgres.NamedEvaluationMaterialization.Successor.Visit
+import HydraQueuePostgres.NamedEvaluationMaterialization.Successor.Selection
 import HydraQueuePostgres.NamedEvaluationMaterialization.ScheduledObservation
 import HydraWeb.Jobsets.Durable
 import HydraElasticityPostgres.Managed
@@ -2278,6 +2278,74 @@ private def replacePrefix (link : Link) (trigger : Scheduled.Trigger)
     "historical recovery reauthorized a cancelled grant"
   IO.println "Reserved a successor with both charges and recovered the exact predecessor reports"
 
+open NamedEvaluationMaterialization.Postgres NamedEvaluationMaterialization.Postgres.ManagedWarm in
+private def acceptedSuccessor (link : Link) (intent : Successor.Intent) {id : JournalAuthority.Id}
+    (route : Protected Hydra.Evaluator.Grpc.Start.Error id) (row : Successor.Row link intent route.claimant) :
+    IO Unit := do
+  let render := NamedPlacement.encodeOffer link.destination.config.limits
+  let l := link.evaluator
+  let interrupt : Postgres.Transaction := fun sql ro => do
+    let reply ← l.writer sql ro
+    if sql.contains "INSERT INTO hydra_resource_reserved.successor_selection" then
+      throw (IO.userError "lost selection reply")
+    return reply
+  let .error (.userError "lost selection reply") ←
+      (Successor.Selection.accept {link with evaluator.writer := interrupt} render intent route row).toBaseIO
+    | throw (IO.userError "selection did not reach commit")
+  check (← Successor.Selection.accept link render intent route row) "exact selection replay failed"
+  let ticket ← l.writer "SELECT encode(ticket,'hex') FROM hydra_resource_reserved.successor_selection" true
+  let some bytes := Hydra.Sql.decodeBlob ticket | throw (IO.userError "missing unique selection")
+  let grant ← Reconcile.originalGrant link intent.trigger intent.original route.claimant
+  let decode := Successor.Selection.decode link render intent.trigger grant
+  let saved ← IO.ofExcept (decode bytes)
+  check (saved.suffix.terminal.isNone && saved.suffix.start == intent.frontier &&
+    saved.selection.producer.origin.attempt == saved.suffix.attempt &&
+    saved.selection.registered.origin.attempt == saved.receipt.retained.attempt &&
+    saved.selection.registered.evidence == saved.selection.producer.evidence)
+    "early selection lost producer attribution"
+  check ((decode (bytes ++ " ".toUTF8)).toOption.isNone) "noncanonical ticket accepted"
+
+open NamedEvaluationMaterialization.Postgres NamedEvaluationMaterialization.Postgres.ManagedWarm in
+private def repairSuccessor (link : Link) (intent : Successor.Intent) (id : JournalAuthority.Id)
+    (claimant : UInt64) (saved : Successor.Receipt) : IO Unit := do
+  let d := link.destination
+  let render := NamedPlacement.encodeOffer d.config.limits
+  let recover := fun l i => Successor.Selection.repair l render i id claimant
+  rejectPage (recover link {intent with operation := intent.operation + 1})
+  rejectPage (recover link {intent with frontier := intent.frontier + 1})
+  rejectPage (recover link {intent with trigger.token := ← IO.getRandomBytes 32})
+  let lose (write : Postgres.Transaction) (needle : String) : Postgres.Transaction := fun sql ro => do
+    let answer ← write sql ro
+    if sql.contains needle then throw (IO.userError "interrupted successor delivery")
+    return answer
+  for attempt in [{link with destination.source := lose d.source "register_intent("},
+      {link with destination.writer := lose d.writer "INSERT INTO hydra_resource_reserved.proposal_enrollment"},
+      {link with evaluator.writer := lose link.evaluator.writer "INSERT INTO hydra_resource_reserved.successor_delivery"}] do
+    let .error (.userError "interrupted successor delivery") ← (recover attempt intent).toBaseIO
+      | throw (IO.userError "successor delivery missed interruption")
+  let (item, child) ← recover link intent
+  let registered := PostgresRealizationRegistration.byAttemptUsing (PostgresAdmission.Identity.read d.source d.config)
+  let work ← IO.ofExcept (NamedCapacity.interpret saved.successor.request.descriptor)
+  check (item.origin.attempt == saved.retained.attempt && item.ordinal == intent.frontier &&
+    (← registered work.attempt).isEmpty &&
+    decide ((← registered saved.retained.attempt) = #[(item, child.key)])) "successor rekeyed the citation"
+  let hiddenChild : Postgres.Transaction := fun sql ro => do
+    if sql.contains "FROM hydra_realization_registration.bindings WHERE invocation" then return ""
+    if sql.contains "register_intent(" then throw (IO.userError "unexpected registration")
+    d.source sql ro
+  let .error (.userError "missing delivered child") ←
+      (recover {link with destination.source := hiddenChild} intent).toBaseIO
+    | throw (IO.userError "lost registration was recreated")
+  let hidden : Postgres.Transaction := fun sql ro => do
+    if sql.contains "SELECT coalesce((SELECT encode(evidence,'hex')" then return "absent"
+    if sql.contains "INSERT INTO hydra_resource_reserved.proposal_enrollment" then
+      throw (IO.userError "unexpected reenrollment")
+    d.writer sql ro
+  let .error (.userError "missing original managed enrollment") ←
+      (recover {link with destination.writer := hidden} intent).toBaseIO
+    | throw (IO.userError "lost enrollment was recreated")
+  check (decide ((← recover link intent) = (item, child))) "changed recovered child"
+
 -- Keep the original profile (including its absolute source path) on a
 -- second protected journal. The second listener cannot inherit its answers.
 open NamedEvaluationMaterialization.Postgres NamedEvaluationMaterialization.Postgres.ManagedWarm in
@@ -2285,6 +2353,7 @@ private def visitSuccessor (link : Link) (trigger : Scheduled.Trigger)
     {id : JournalAuthority.Id} (old : Protected Hydra.Evaluator.Grpc.Start.Error id)
     (sqlite directory evaluator : System.FilePath) (exe : String) : IO Unit := do
   Successor.install link
+  Successor.Selection.install link
   let e := link.evaluator
   let c := e.config
   let tx := Early.ledger e.source e.writer c
@@ -2338,6 +2407,7 @@ private def visitSuccessor (link : Link) (trigger : Scheduled.Trigger)
     check ((← holds).contains (row.call.key, 0) && (← holds).contains (row.call.key, 1) &&
       (← registered page.attempt).isEmpty && (← registered saved.retained.attempt).isEmpty)
       "prefix comparison released a hold or registered a child"
+    acceptedSuccessor link intent remote row
     let cancel := {counted with start := fun req binding token => do
       let answer ← counted.start req binding token
       let .committed ← store.authority.resolve row.call.key old.claimant 1 .cancelled
@@ -2350,7 +2420,13 @@ private def visitSuccessor (link : Link) (trigger : Scheduled.Trigger)
     eventually (do
       let .ok page ← read | return false
       return page.terminal.isSome) "successor did not finish"
-    IO.println "Matched the original prefix on a second protected evaluator after losing Start"
+    let .ok final ← read | throw (IO.userError "missing successor terminal")
+    let some ⟨_, .commandFailed 73 _⟩ := final.terminal
+      | throw (IO.userError "open report concealed the failed evaluator")
+    repairSuccessor link intent target remote.claimant saved
+    check ((← store.authority.dispatch row.call.key).isNone && (← holds).contains (row.call.key, 1))
+      "repair redispatched or released the successor"
+    IO.println "Recovered one early child after lost successor replies and a failed evaluator"
 
 -- Use an independent pair of evaluator histories and a fresh managed
 -- destination. Only an immutable registration receipt crosses these writers.
