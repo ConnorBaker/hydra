@@ -236,11 +236,95 @@ def reject(package, values, reason, *flags):
     assert result.returncode > 0 and reason in result.stderr, (reason, result.stderr)
 
 
+def check_managed_worker_bootstrap(resources, fleet, namespace):
+    assert set(resources) == {
+        ("ConfigMap", w["name"] + ".managed-worker-bootstrap") for w in fleet["workers"]
+    }
+    claimants = [worker["claimant"] for worker in fleet["workers"]]
+    limits = [{"name": item["name"], "maximum": int(item["maximum"])} for item in fleet["resourceLimits"]]
+    for worker in fleet["workers"]:
+        name, claimant, port = (worker[key] for key in ("name", "claimant", "port"))
+        record = resources["ConfigMap", name + ".managed-worker-bootstrap"]
+        assert record["metadata"]["labels"] == {"app.kubernetes.io/component": "managed-warm-worker-bootstrap"}
+        bootstrap = resources_from(record["data"]["workers.yaml"], namespace)
+        assert set(bootstrap) == {("ConfigMap", name), ("Deployment", name), ("Service", name)}
+        config = bootstrap["ConfigMap", name]
+        assert config["immutable"] is True
+        expected = {key: fleet[key] for key in ("history", "wireHistory", "scope", "pool")} | {
+            "resourceLimits": limits, "claimants": claimants, "claimant": claimant, "port": port,
+            "host": "0.0.0.0", "directory": "/execution", "launchScopes": worker["launchScopes"],
+            "postgres": {"service": "managed", "serviceFile": "/run/hydra/postgres/pg_service.conf"},
+        }
+        caches = worker.get("advertisedDerivationCaches")
+        if caches:
+            expected["advertisedDerivationCaches"] = caches
+        assert json.loads(config["data"]["worker.json"]) == expected
+        deployment = bootstrap["Deployment", name]
+        assert not any(key.startswith("meta.helm.sh/") for key in deployment["metadata"]["annotations"])
+        assert deployment["metadata"]["annotations"] == {
+            "hydra.io/history": fleet["wireHistory"], "hydra.io/scope": fleet["scope"],
+        }
+        spec = deployment["spec"]
+        assert spec["replicas"] == 0 and spec["strategy"] == {"type": "Recreate"}
+        labels = {"hydra.io/worker": name, "hydra.io/claimant": claimant, "hydra.io/autoscale": "true"}
+        assert deployment["metadata"]["labels"] == spec["selector"]["matchLabels"] == labels
+        assert spec["template"]["metadata"]["labels"] == labels
+        service = bootstrap["Service", name]["spec"]
+        assert service["selector"] == labels and service["ports"] == [{
+            "name": "grpc", "port": port, "targetPort": "grpc", "appProtocol": "kubernetes.io/h2c",
+        }]
+        spec = spec["template"]["spec"]
+        assert not {"hostPID", "hostNetwork", "shareProcessNamespace"} & spec.keys()
+        assert spec["automountServiceAccountToken"] is False
+        assert spec.get("imagePullSecrets", []) == [{"name": secret} for secret in worker.get("imagePullSecrets", [])]
+        assert spec.get("nodeSelector") == worker.get("nodeSelector")
+        assert spec.get("tolerations") == worker.get("tolerations")
+        container, = spec["containers"]
+        assert container["image"] == worker["image"]
+        assert container["imagePullPolicy"] == worker.get("imagePullPolicy", "Never")
+        assert container["command"] == ["/bin/sh", "-ec", "chmod 0700 /execution && exec "
+                                        "/bin/hydra-managed-warm-worker-postgres-pod /run/hydra/worker/worker.json"]
+        assert container["securityContext"] == {"privileged": True, "runAsUser": 0}
+        assert container["ports"] == [{"name": "grpc", "containerPort": port}]
+        assert container["readinessProbe"] == {"grpc": {"port": port}, "periodSeconds": 1}
+        volumes = {v["name"]: v for v in spec["volumes"]}
+        mounts = {m["name"]: m for m in container["volumeMounts"]}
+        assert volumes.pop("execution") == {"name": "execution", "emptyDir": {}}
+        assert mounts.pop("execution") == {"name": "execution", "mountPath": "/execution"}
+        assert volumes.pop("worker") == {"name": "worker", "configMap": {"name": name}}
+        assert mounts.pop("worker") == {"name": "worker", "mountPath": "/run/hydra/worker", "readOnly": True}
+        assert volumes.pop("postgres") == {"name": "postgres", "secret": {
+            "secretName": worker["postgresSecret"], "defaultMode": 0o400,
+        }}
+        assert mounts.pop("postgres") == {"name": "postgres", "mountPath": "/run/hydra/postgres", "readOnly": True}
+        env = {entry["name"]: entry for entry in container["env"]}
+        assert env.pop("HYDRA_WORKER_INSTANCE")["valueFrom"]["fieldRef"] == {
+            "apiVersion": "v1", "fieldPath": "metadata.uid",
+        }
+        if caches:
+            nix_settings = ["substitute = false", "substituters =", "require-sigs = true",
+                            "trusted-public-keys = " + " ".join(worker["trustedPublicKeys"]),
+                            "narinfo-cache-negative-ttl = 0", "narinfo-cache-positive-ttl = 0"]
+            for field, volume, key, setting in (("cacheSecret", "cache", "netrc", "netrc-file"),
+                                                ("cacheCASecret", "cache-ca", "ca.crt", "ssl-cert-file")):
+                if field in worker:
+                    source = {"secretName": worker[field], "items": [{"key": key, "path": key}]}
+                    if field == "cacheSecret":
+                        source["defaultMode"] = 0o400
+                    assert volumes.pop(volume) == {"name": volume, "secret": source}
+                    mount = f"/run/hydra/{volume}"
+                    assert mounts.pop(volume) == {"name": volume, "mountPath": mount, "readOnly": True}
+                    nix_settings.append(f"{setting} = {mount}/{key}")
+            assert env.pop("NIX_CONFIG")["value"].splitlines() == nix_settings
+        assert not volumes and not mounts and not env
+
+
 def check(chart, directory, fixture):
     backend, web, fleet = (chart / "examples" / name for name in ("backend.yaml", "web.yaml", "workers.yaml"))
     shared = chart / "examples/evaluator-postgres.yaml"
     managed = chart / "examples/evaluator-managed.yaml"
-    for profile in (backend, web, fleet, shared, managed):
+    bootstrap = chart / "examples/managed-warm-workers.yaml"
+    for profile in (backend, web, fleet, shared, managed, bootstrap):
         subprocess.run(["helm", "lint", "--strict", chart, "-f", profile], check=True)
     subprocess.run(["helm", "package", chart, "--destination", directory], check=True)
     package, = Path(directory).glob("hydra-*.tgz")
@@ -656,9 +740,37 @@ def check(chart, directory, fixture):
     ]:
         config = cold["config"] | {"namedAuthority": route | override}
         reject(package, {"workers": [warm, cold | {"config": config}]}, reason)
+    managed_fleet = yaml.safe_load(bootstrap.read_text())["managedWarmWorkers"]
+    worker, = managed_fleet["workers"]
+    rendered = render("bootstrap", bootstrap, namespace="fleet", example=bootstrap.name)
+    check_managed_worker_bootstrap(rendered, managed_fleet, "fleet")
+    # Even an upgrade can only render bootstrap records. It cannot apply the
+    # embedded replicas value to a Deployment that the scaler has since woken.
+    assert render("bootstrap", bootstrap, "--is-upgrade", namespace="fleet") == rendered
+    cold_managed = {key: worker[key] for key in ("port", "image", "postgresSecret", "launchScopes")}
+    cold_managed.update(name="cold-builder", claimant="18446744073709551615")
+    multi = managed_fleet | {"workers": [worker, cold_managed], "resourceLimits": [
+        {"name": "cpu", "maximum": "9007199254740993"}, {"name": "reserved", "maximum": 0},
+    ]}
+    check_managed_worker_bootstrap(render("bootstrap", bootstrap, "--set-json",
+                                          "managedWarmWorkers=" + json.dumps(multi)), multi, "hydra")
+    for bad, reason in (
+        ({"config": warm["config"]}, "config"), ({"replicas": 1}, "replicas"), ({"warm": True}, "warm"),
+        ({"volumes": [{"name": "daemon", "hostPath": {"path": "/nix/var/nix/daemon-socket"}}]}, "volumes"),
+        ({"launchScopes": [worker["launchScopes"][0] | {"originStore": "daemon"}]}, "originStore"),
+        ({"advertisedDerivationCaches": {"wrong": "https://cache.example.org"}}, "No managed worker launch scope"),
+        ({"advertisedDerivationCaches": {"ci": "https://user:pass@cache.example.org"}}, "advertisedDerivationCaches"),
+        ({"trustedPublicKeys": []}, "trustedPublicKeys"), ({"claimant": "18446744073709551616"}, "UInt64"),
+    ):
+        reject(package, {"managedWarmWorkers": managed_fleet | {"workers": [worker | bad]}}, reason)
+    for bad, reason in (({"name": worker["name"]}, "Duplicate worker Service"),
+                        ({"claimant": worker["claimant"]}, "Duplicate managed worker claimant")):
+        reject(package, {"managedWarmWorkers": managed_fleet | {"workers": [worker, cold_managed | bad]}}, reason)
+    reject(package, {"managedWarmWorkers": managed_fleet, "workers": [warm | {"name": worker["name"]}]},
+           "Duplicate worker Service")
     assert set(examples) == {
         "backend.yaml", "evaluator-postgres.yaml", "evaluator-managed.yaml",
-        "web.yaml", "web-concurrent.yaml", "workers.yaml",
+        "web.yaml", "web-concurrent.yaml", "workers.yaml", "managed-warm-workers.yaml",
     }
     return examples
 

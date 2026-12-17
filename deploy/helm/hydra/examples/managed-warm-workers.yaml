@@ -1,0 +1,32 @@
+managedWarmWorkers:
+  history: "11111111111111111111111111111111"
+  wireHistory: "2222222222222222222222222222222222222222222222222222222222222222"
+  scope: "3333333333333333333333333333333333333333333333333333333333333333"
+  pool: warm
+  resourceLimits:
+    - name: cpu
+      maximum: 1
+  workers:
+    - name: scheduled-builder
+      claimant: "19"
+      image: registry.example.org/hydra/managed-worker@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+      imagePullPolicy: IfNotPresent
+      imagePullSecrets: [worker-registry]
+      port: 20070
+      postgresSecret: managed-worker-postgres-v1
+      launchScopes:
+        - key: ci
+          systems: [x86_64-linux]
+      advertisedDerivationCaches:
+        ci: https://cache.example.org/ci/
+      trustedPublicKeys:
+        - "cache-signing-key:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+      cacheSecret: read-only-input-cache-v1
+      cacheCASecret: input-cache-ca-v1
+      nodeSelector:
+        hydra.io/pool: builds
+      tolerations:
+        - key: hydra.io/pool
+          operator: Equal
+          value: builds
+          effect: NoSchedule
