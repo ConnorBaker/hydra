@@ -1803,7 +1803,9 @@ Explicitly requiring assigned holds enables the claimant and hold partial index.
 :::
 
 :::definition "postgres-warm-pool-ledger" (parent := "warm-pool-implementation") (uses := "warm-pool-idle, postgres-named-capacity-ledger") (lean := "Hydra.Controller.WarmPool.Postgres.Config, Hydra.Controller.WarmPool.Postgres.provision, Hydra.Controller.WarmPool.Postgres.openLedger, Hydra.Controller.WarmPool.Postgres.observeRoute")
-This adapter supplies the scaler’s ledger on one protected ordinary PostgreSQL pool. Provision a fixed roster with no holds and closed gates. Retain the native pool UUID, canonical limits, deployment scope and an independently provisioned worker history. Each new scaler compares and advances the epoch while preserving admitted instances. Serialize turns within an epoch and replace the scaler after an uncertain write.
+This adapter supplies the scaler’s ledger on one protected ordinary PostgreSQL pool. Provision a fixed roster with no holds and closed gates. Retain the native pool UUID, canonical limits, deployment scope and an independently provisioned worker history. Each new scaler compares and advances the epoch while preserving admitted instances. Serialize turns within an epoch.
+
+A delayed activation can undo a later close if both use the same epoch. The ordinary and managed PostgreSQL ledgers serialize ledger calls until each gate update count is checked. A failed gate transaction or a missing or malformed update count disables that ledger for every claimant. A confirmed zero count leaves it usable, as does an observation failure. Stop the old turns and enroll a replacement before resuming. A delayed transaction that takes the pool lock after replacement fails the epoch check. This guard covers ledger calls only. Provider operations and companion intake commands need their own ordering.
 
 Grant, release and gate decisions lock the same pool row. Under `READ COMMITTED` the next statement sees grants committed while the scaler waited. Close requires the observed cumulative count of successful assignments and no remaining hold, including superseded and zero-unit assignments.
 

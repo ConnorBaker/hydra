@@ -225,9 +225,11 @@ def recover (tx : Transaction) (file : System.FilePath) : IO Unit := do
   discard <| tx "CREATE TABLE hydra_resource_reserved.launches (unexpected boolean)" false
   reject (active.closeIdle 19 5) "accepted a managed launch schema on the ordinary pool"
   discard <| tx "DROP TABLE hydra_resource_reserved.launches" false
-  demand active false (some next) 5
+  reject (active.observe 19) "reused epoch after failed gate transaction"
+  let restored ← openLedger tx c
+  demand restored false (some next) 5
   discard <| tx "DELETE FROM hydra_resource_reserved.warm_workers WHERE claimant = 20" false
-  reject (active.observe 19) "accepted incomplete roster"
+  reject (restored.observe 19) "accepted incomplete roster"
   reject (openLedger tx c) "silently recreated missing gate"
 
 private def waitWriter (tx : Transaction) (table : String) : IO Unit := do
@@ -569,6 +571,49 @@ def managedLease (tx : Transaction) (dir : System.FilePath) : IO Unit := do
   check ((← raw.journal.retire third d) == .unused && (← raw.store.release third 0))
     "same-holder unused grant stayed charged"
 
+-- Delay the exact gate transaction before it reaches PostgreSQL. A close
+-- under the same epoch would let the delayed activation undo that close.
+private def uncertainGate (tx : Transaction) (c : Config) (actor : WorkerInstance) : IO Unit := do
+  let delay ← IO.mkRef false
+  let pending ← IO.mkRef ""
+  let calls ← IO.mkRef 0
+  let writer : Transaction := fun sql ro => do
+    calls.modify (· + 1)
+    if ← delay.get then
+      delay.set false
+      pending.set sql
+      throw (IO.userError "missing transaction reply")
+    tx sql ro
+  let first ← Managed.openLedger writer c
+  delay.set true
+  reject (first.observe 19) "observation reply arrived"
+  demand first false none 0
+  delay.set true
+  reject (first.reopen 19 actor) "activation reply arrived"
+  let before ← calls.get
+  reject (first.closeIdle 19 0) "closed behind a delayed activation in the same epoch"
+  reject (first.observe 20) "another lane used the uncertain epoch"
+  reject (first.reopen 20 actor) "another lane mutated the uncertain epoch"
+  check ((← calls.get) == before) "invalidated handle still dispatched SQL"
+  let fresh ← Managed.openLedger tx c
+  check (← fresh.closeIdle 19 0) "replacement could not close"
+  let delayed ← pending.get
+  check (delayed.contains "SET instance = decode") "wrong delayed statement"
+  reject (tx delayed false) "old activation overtook the replacement close"
+  demand fresh false none 0
+  -- A committed close with a malformed reply is uncertain too.
+  let corrupt ← IO.mkRef false
+  let other ← Managed.openLedger (fun sql ro => do
+    let result ← tx sql ro
+    if ← corrupt.get then return "2"
+    return result) c
+  other.reopen 19 actor
+  corrupt.set true
+  reject (other.closeIdle 19 0) "accepted impossible gate count"
+  corrupt.set false
+  reject (other.reopen 19 actor) "reused epoch after malformed closure reply"
+  demand (← Managed.openLedger tx c) false none 0
+
 def managedSeed (tx generic : Transaction) (file : System.FilePath) : IO Unit := do
   let base := config ""
   let c ← Managed.provision tx base
@@ -590,6 +635,7 @@ def managedSeed (tx generic : Transaction) (file : System.FilePath) : IO Unit :=
     AND proname = 'claim_launch'" true) == "0") "ungated claim function installed"
   let a ← IO.ofExcept (WorkerInstance.parse "actor-A")
   let b ← IO.ofExcept (WorkerInstance.parse "actor-B")
+  uncertainGate tx c a
   let pool ← Managed.reopen tx c 19
   let boundary ← Boundary.openNew (file.withExtension "boundary")
   boundary.pinLedger pool.store.lineage

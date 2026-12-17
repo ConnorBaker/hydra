@@ -8,12 +8,14 @@ import HydraSql.Batch
 public import HydraWorker.NamedAuthority
 import HydraWorker.ReservationScope.Core
 import HydraWorkerRecovery.WorkerInstance
+import Std.Sync.Mutex
 
 /-!
 Scaler observations and gate decisions on a protected ordinary named pool.
 The caller supplies READ COMMITTED transactions on one retained writer and
 restricts schema changes to provisioning. Serialize turns within one scaler
-epoch. Replace the scaler after an uncertain write before resuming turns.
+epoch. An uncertain gate write disables this ledger across all claimants.
+Replace the scaler and enroll again before resuming turns.
 
 These gates do not grant or prevent launches by themselves. A launch adapter
 must check the admitted worker in its own claim transaction before physical
@@ -176,31 +178,39 @@ private def enrollWithEpoch (tx : Transaction) (c : Config) (b : Binding)
   let answer ← tx (guardFleet b (some prior) ++
     "UPDATE hydra_resource_reserved.warm_fleet SET epoch = epoch + 1 RETURNING epoch") false
   unless answer.toNat? == some (prior + 1) do throw (IO.userError "unconfirmed warm scaler epoch")
-  let run := fun (who : UInt64) (sql : String) => do
+  -- Hold the lock through reply validation. A waiting lane must see a
+  -- disabled ledger before it can submit another command in this epoch.
+  let usable ← Std.Mutex.new true
+  let run := fun (who : UInt64) (mutating : Bool) (sql : String) => show IO String from usable.atomically do
+    unless ← get do throw (IO.userError "uncertain warm gate write, replace the scaler")
     unless c.claimants.contains who do throw (IO.userError "worker outside configured fleet")
-    tx (guardFleet b (some (prior + 1)) ++ sql) false
+    if mutating then set false
+    let result ← tx (guardFleet b (some (prior + 1)) ++ sql) false
+    if mutating then
+      unless result == "0" || result == "1" do throw (IO.userError "invalid warm gate update count")
+      set true
+    return result
   let generation := s!"(SELECT count(*) {assignments} AND g.claimant = w.claimant)"
   let charged := held "w.claimant"
   return (prior + 1, {
     observe := fun who => do
-      decode (← run who s!"
+      decode (← run who false s!"
         SELECT {charged}::text || ':' || {instanceBytes} || ':' || {generation}
         FROM hydra_resource_reserved.warm_workers w WHERE w.claimant = {who}")
     closeIdle := fun who count => do
-      let result ← run who s!"
+      let result ← run who true s!"
         WITH closed AS (
           UPDATE hydra_resource_reserved.warm_workers w SET instance = NULL
           WHERE w.claimant = {who} AND {generation} = {count} AND NOT {charged} RETURNING 1)
         SELECT count(*) FROM closed"
-      match result with
-      | "1" => return true
-      | "0" => return false
-      | _ => throw (IO.userError "unconfirmed warm gate closure")
+      return result == "1"
     reopen := fun who worker => do
-      let result ← run who s!"
-        UPDATE hydra_resource_reserved.warm_workers
-        SET instance = decode('{Sql.encodeBlob worker.text.toUTF8}', 'hex')
-        WHERE claimant = {who}{activationGuard who worker} RETURNING 1"
+      let result ← run who true s!"
+        WITH activated AS (
+          UPDATE hydra_resource_reserved.warm_workers
+          SET instance = decode('{Sql.encodeBlob worker.text.toUTF8}', 'hex')
+          WHERE claimant = {who}{activationGuard who worker} RETURNING 1)
+        SELECT count(*) FROM activated"
       unless result == "1" do throw (IO.userError "unconfirmed warm gate activation")
   })
 
