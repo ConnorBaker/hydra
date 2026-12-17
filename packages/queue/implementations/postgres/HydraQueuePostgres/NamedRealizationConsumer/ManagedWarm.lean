@@ -297,13 +297,18 @@ private def visit (owner : Owner) (pin : LedgerLineage) (row : HeldPage.Row) : I
     return .active
   | _ => throw (IO.userError "unexpected managed warm decision")
 
+/-- A whole-inventory visit needs one extra held row to detect overflow.
+A cursor page can use the full query limit. -/
+public def validateInventoryBatch (limit : Nat) : IO Unit := do
+  unless 0 < limit && limit + 1 ≤ 1024 do
+    throw (IO.userError "expected a managed warm batch in 1 through 1023")
+
 /-- Visit one bounded realization inventory. Return the number of observed
 active and evidenced completions respectively. No admission or cursor writes.
 The deployment must bound the entire realization inventory by the configured
 limit. Other claimants remain with their own consumers. -/
 public def runOnce (owner : Owner) (limit : Nat) : IO (Nat × Nat) := do
-  unless 0 < limit && limit < 1024 do
-    throw (IO.userError "expected a managed warm batch in 1 through 1023")
+  validateInventoryBatch limit
   let some pin := owner.store.lineage | throw (IO.userError "missing warm pool history")
   pin.verify
   let (rows, _) ← HeldPage.read owner.writer pin owner.pool owner.limits

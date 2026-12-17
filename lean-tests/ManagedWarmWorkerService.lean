@@ -985,7 +985,20 @@ private def lifecycle (file scheduler : System.FilePath) (mode : LifecycleMode) 
   let config := state / "host.json"
   let fields := (schedulerConfig pg fleet port (some origin)).setObjVal! "controlledIntake" true
   let fields := (fields.setObjVal! "actuator" actuator).setObjVal! "ss" (← IO.ofExcept (json.getObjVal? "ss"))
-  IO.FS.writeFile config (term.elim fields fun t => fields.setObjVal! "controllerTerm" (toJson t)).compress
+  let host := term.elim fields fun t => fields.setObjVal! "controllerTerm" (toJson t)
+  let batch := fun (n : Nat) => host.setObjVal! "realizationBatch" (toJson n)
+  -- Reject before installing a journal or trying the unavailable writer.
+  for n in [0, 1024] do
+    let unavailable := (batch n).setObjVal! "postgres" (toJson {pg with serviceFile := state / "absent"})
+    IO.FS.writeFile config unavailable.compress
+    for args in #[#["install-managed-host", config.toString], #["visit-managed-warm", config.toString, "--once"]] do
+      let result ← IO.Process.output {cmd := scheduler.toString, args}
+      require (result.exitCode != 0 && result.stderr.contains "expected a managed warm batch" &&
+        !(← (state / "journal").pathExists)) s!"unexpected batch {n} result for {args}: {result.stderr}"
+  -- A whole-inventory visit reserves one row for overflow detection.
+  IO.FS.writeFile config (batch 1023).compress
+  let page := state / "page.json"
+  IO.FS.writeFile page (batch 1024).compress
   let run := fun args => IO.Process.run {cmd := scheduler.toString, args}
   let inspect := do return (← run #["inspect-managed-host", config.toString]).trimAscii.toString
   let args := fun version => #["reconcile-managed-host", config.toString, version, "--once"]
@@ -1007,6 +1020,7 @@ private def lifecycle (file scheduler : System.FilePath) (mode : LifecycleMode) 
   let ready := await (Grpc.RouteCheck.client endpoint (fleet.route 19)) "missing managed host listener"
   let call := readReply endpoint fleet.scope handle
   IO.FS.writeFile desired "running"
+  discard <| run #["visit-managed-warm", config.toString, "--once"]
   discard <| run #["install-managed-host", config.toString]
   turn "pending"
   ready
@@ -1018,7 +1032,7 @@ private def lifecycle (file scheduler : System.FilePath) (mode : LifecycleMode) 
   IO.FS.removeFile (state / "wrong-pid")
   turn "running"
   checkActive actor 1
-  discard <| run #["schedule-managed-warm", config.toString, "--once"]
+  discard <| run #["schedule-managed-warm", page.toString, "--once"]
   let gate ← if mode == .nativeLease then do
     await (state / "entered").pathExists "mock build missed the handoff gate"
     pure (state / "finish-build")

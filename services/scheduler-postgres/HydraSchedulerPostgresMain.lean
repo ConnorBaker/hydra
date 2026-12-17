@@ -331,10 +331,10 @@ private structure HostConfig extends WarmConfig where
 private def HostConfig.read (path : System.FilePath) : IO HostConfig := do
   let c : HostConfig ← IO.ofExcept ((Json.parse (← IO.FS.readFile path)).bind fromJson?)
   c.validate
+  ManagedWarm.validateInventoryBatch c.realizationBatch
   unless c.claimants == #[c.route.claimant] && c.actuator.claimant == c.route.claimant &&
       c.controllerTerm.all (fun t => t.installation == c.actuator.installation) &&
-      !c.actuator.installation.isEmpty && c.ss.isAbsolute &&
-      0 < c.realizationBatch && c.realizationBatch ≤ 1024 do
+      !c.actuator.installation.isEmpty && c.ss.isAbsolute do
     throw (IO.userError "expected one fixed managed host and claimant")
   let identity := (Lean.toJson [c.actuator.installation, c.history, c.wireHistory,
     c.scope, c.pool, c.route.host, toString c.route.port, c.profile]).compress
@@ -615,7 +615,8 @@ def main : List String → IO UInt32
     reconcile (← ReconcileConfig.read json) psql
     return 0
   | [psql, _, nixStore, "visit-managed-warm", file, "--once"] => do
-    let config ← IO.ofExcept (Json.parse (← IO.FS.readFile file) >>= fromJson?)
+    let config : WarmConfig ← IO.ofExcept (Json.parse (← IO.FS.readFile file) >>= fromJson?)
+    ManagedWarm.validateInventoryBatch config.realizationBatch
     runWarm config psql nixStore none
     return 0
   | [psql, _, nixStore, "schedule-managed-warm", file] => do
