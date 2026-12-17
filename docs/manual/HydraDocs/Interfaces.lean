@@ -21,6 +21,7 @@ import HydraNotifications.Notifications.Observation
 import HydraNotifications.Notifications.Runtime
 import HydraNotifications.Notifications.Subscribers
 import HydraRegistryRealizationApi.RealizationRegistration
+import HydraQueue.NamedEvaluationMaterialization.PlacementSet.Resolution
 import HydraQueueLaws.NamedEvaluationMaterialization.RangeRecovery
 import HydraQueueLaws.NamedRealizationConsumer.CompletionCut
 import HydraRegistryLaws.ReportMaterialization.Ordered
@@ -820,8 +821,20 @@ The separate native worker fixture in `lean-tests/NativePublication.lean` tests 
 *Open obligation.* Authenticate worker reports for the generation and assignment. Admit only decisions allowed by outcome policy. Authority validation and commitment must form one legal transition. Order overlapping replacements and resolutions to preserve sequential meaning, observed receipts and decisions across covered failures.
 :::
 
-:::proof "guarded-outcome-refinement" (uses := "guarded-evidenced-history, ordinary-hidden-replacement, named-hidden-completion, guarded-runner-citation, guarded-completion-preserves-decisions, worker-report-replay, worker-report-authority-cut, recovered-worker-report")
+:::proof "guarded-outcome-refinement" (uses := "guarded-evidenced-history, ordinary-hidden-replacement, named-hidden-completion, placement-resolution, guarded-runner-citation, guarded-completion-preserves-decisions, worker-report-replay, worker-report-authority-cut, recovered-worker-report")
 *Proof plan.* Map committed assignments and receipts to the guarded model. For {bpref "worker-report-replay"}[ordinary proposals] returning guard receipts, justify the dispatch, decision policy and order of installed guard calls in one history. Include hidden commits after I/O errors in the concurrent recovery argument.
+:::
+
+:::theorem "placement-resolution" (parent := "completion-contracts") (uses := "selected-placement-set, grant-receipt-replay") (lean := "Hydra.Controller.NamedEvaluationMaterialization.PlacementSet.Discovery.Input.initial, Hydra.Controller.NamedEvaluationMaterialization.PlacementSet.Discovery.resolve_initial, Hydra.Controller.NamedEvaluationMaterialization.PlacementSet.Discovery.resolve_evidenced, Hydra.Controller.NamedEvaluationMaterialization.PlacementSet.Discovery.replaced")
+For the {bpref "selected-placement-set"}[checked alternatives] at one generation, suppose the pending dispatch at resolution is the first assignment of one index. Only that index can commit at assignment zero. With evidence, its proposal records the exact decision. Every other index receives a stale reply and leaves the state unchanged.
+
+Suppose the ledger also retains the winning operation’s exact original grant. A fresh operation expecting assignment zero can instead take assignment one before resolution. Even if it reuses the claimant and descriptor, every legal continuation replays the old grant while rejecting resolution under assignment zero.
+:::
+
+:::proof "placement-resolution"
+The pending dispatch identifies the winning claimant and assignment. Distinct claimants separate the indices. The guard checks the claimant and assignment at the key. The original grant record separately fixes the expected assignment omitted from dispatch. After replacement, apply grant replay and persistence of stale assignments.
+
+`PlacementSetResolution.lean` exercises the named capacity stores on SQLite and PostgreSQL. It selects opposite alternatives on distinct keys, reopens each store and checks both orders of replacement and commitment. An old assignment cannot copy even an identical terminal answer. The fixture uses status decisions. Authenticating claimants, restricting allowed outcomes and relating the comparison to the protected SQL history remain obligations of the adapter.
 :::
 
 :::theorem "ordinary-hidden-replacement" (parent := "completion-contracts") (uses := "guarded-runner-citation, grant-receipt-replay") (lean := "Hydra.Controller.DecisionRecovery.Guarded.interruptAfterCommit, Hydra.Controller.DecisionRecovery.Guarded.interrupted_replacement")
