@@ -1031,6 +1031,8 @@ At `79ffd1bc1`, the Linux guest pinned the younger build’s systemd invocation 
 
 Direct reads of `cpu.stat` during the freeze showed zero CPU for the younger build in both trials. The older and ordinary builds gained 31,295 and 56,611 CPU microseconds during the loss trial’s observation window and 47,693 and 51,108 during the expiry trial’s window. The guest checked all three grants per trial while charged and confirmed release with `whole-action-joined`, exit of the pinned child and six verified outputs. The script took 86.15 seconds and cleanup finished at 86.34 seconds. Comparable measurements on real Darwin hardware remain open.
 
+At `ed3f1618b`, a replacement worker refused fresh Start in both probes while the exact original execution remained active and charged. After thaw, the collector emitted no sample for a peer invocation or an unavailable `stat` executable. With the original pin it measured 89,011 CPU microseconds over 160,938 elapsed microseconds after replacement. Both trials settled after the whole action joined. The script took 89.71 seconds and cleanup finished at 89.91 seconds.
+
 The earlier two-vCPU loss trial recorded 61,994 microseconds suspended. CPU use in microseconds was 44,030 for the older build, 45,958 for the unrestricted build and zero for the paused build. Thaw observed about 9 milliseconds after interruption. All outputs verified. Two earlier samples failed joint identity and freshness checks. Guest deadlines imply no general kernel, scheduler or physical response bound.
 
 ## Reconnect through PostgreSQL after a route change
