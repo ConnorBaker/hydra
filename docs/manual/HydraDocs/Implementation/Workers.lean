@@ -1856,6 +1856,8 @@ Stop earlier writers and automatic retries before migration. Each mutating invoc
 
 `ManagedWarmScaler.py` uses the managed refresh fixture’s held assignment and a simulated Kubernetes client. It rejects a controlled installation, loses an ownership reply after applying the metadata update and checks that a fresh invocation advances the label and epoch and requests one replica from zero while preserving the charge and admitted worker.
 
+A local PostgreSQL 17.12 continuity check kept the same interpreted scaler process across physical standby promotion with a simulated Kubernetes client. It resumed polling after promotion. While the primary was stopped, the scaler required a writable session and skipped the read-only standby. The epoch, gate version, admitted worker and charge stayed fixed, and grant replay recovered the same receipt.
+
 The separate `kubernetes-warm-postgres-scaler` VM fixture exercises a planned promotion during steady observation. It requires replay through the primary’s recorded WAL position, blocks restart of the stopped writer and checks the same scaler invocation, epoch, Deployment owner, Pod UID, admitted gate version, charged assignment and directory revision after promotion. It then rejects an older scaler, retires unused work and tests route refresh through the original Service after Pod replacement. The previous UID must fail both refresh and launch claim. The Pod answers only the route challenge. This fixture does not exercise a build, automatic writer selection under partition or recovery from an uncertain gate mutation. The integrated VM run remains pending.
 :::
 

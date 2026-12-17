@@ -1,5 +1,6 @@
 import HydraQueueLaws.NamedEvaluationMaterialization.OpenRange
 import HydraQueueLaws.NamedEvaluationMaterialization.ReceiptOrigin
+import HydraQueueLaws.NamedEvaluationMaterialization.RangeRecovery
 import VersoBlueprint
 import VersoManual
 
@@ -461,16 +462,16 @@ Recover each page from its qualified relay and the absolute byte position. Repla
 The SQLite fixture reopens the scheduler’s report sweep between pulls. It rejects stale, future, foreign, conflicting and misnumbered pages. Only the evaluator endpoint is scripted.
 :::
 
-:::theorem "named-report-checkpoint-membership" (parent := "deployment-refinement") (uses := "named-report-history, named-report-receipt-origin") (lean := "Hydra.Controller.NamedEvaluationMaterialization.Visit.SuppliesIntent, Hydra.Controller.NamedEvaluationMaterialization.Visit.History.polled_origin, Hydra.Controller.NamedEvaluationMaterialization.Visit.History.saved_iff")
+:::theorem "named-report-checkpoint-membership" (parent := "deployment-refinement") (uses := "named-report-history, named-report-receipt-origin, sqlite-report-admission") (lean := "Hydra.Controller.NamedEvaluationMaterialization.Visit.SuppliesIntent, Hydra.Controller.NamedEvaluationMaterialization.Visit.CitedPass, Hydra.Controller.NamedEvaluationMaterialization.Visit.History.polled_origin, Hydra.Controller.NamedEvaluationMaterialization.Visit.History.admitted_origin, Hydra.Controller.NamedEvaluationMaterialization.Visit.History.saved_iff")
 Consider one {bpref "named-report-history"}[authenticated history] with arbitrary page boundaries. Take any positive registration in that history, including one with a lost reply whose registry effect is known. The exact intent and key occur among the receipts of committed pages if and only if the checkpoint has passed the cited ordinal. The registry replays that key even when the checkpoint still excludes the row. Neither conclusion requires a seal or another successful read.
 
-A poll in that history returned the first answer for the name at the cited position. Its job and selected output supplied the original evidence. This depends on the assignment, authenticated prefix for every poll, prior-name lookup and registry and checkpoint outcomes. It establishes no ordering of unobserved rows or availability of later pages.
+The cited registration pass starts at the final state of the poll that returned the first answer. The checked evidence links the cited ordinal either to an admitted live page or to the exact prefix of a retained pending page, including its marker. Its job and selected output supplied the original evidence. This depends on the assignment, authenticated prefix for every poll, prior-name lookup and registry and checkpoint outcomes. It establishes no ordering of unobserved rows or availability of later pages.
 :::
 
 :::proof "named-report-checkpoint-membership"
 Find the registration in the ordered calls of a visit. The actual read and the poll agree on rows, so the page index plus the prior checkpoint gives the absolute ordinal. A committed receipt must cite a committed row. Conversely, once that row is committed its name suppresses every later occurrence. The request must therefore belong to the committed prefix, where the registry fixes its exact key.
 
-In `RegistrationPages.lean`, one page contains `x`, `x`, `y`. The first checkpoint fails after the three registrations for `x.dev`, `x.out` and `y.out`. Reopening one row at a time from the retained page commits both occurrences of `x` and then `y` without contacting the scripted producer. Before `y` is committed, the prior-name query returns the first `x` and no `y`. Range readback distinguishes the two `x` rows by a trailing space. All three registrations keep their original keys, ordinals and evidence.
+In `RegistrationPages.lean`, one page contains `x`, `x`, `y`. The first checkpoint fails after the three registrations for `x.dev`, `x.out` and `y.out`. Reopening one row at a time from the retained page commits both occurrences of `x` and then `y` without contacting the scripted producer. Before `y` is committed, the prior-name query returns the first `x` and no `y`. Range readback distinguishes the two `x` rows by a trailing space. All three registrations keep their original keys, ordinals and evidence. In a separate SQLite run, the three-row page carries a seal counting four rows. After the first append fails and the producer is replaced, the three admitted rows replay one at a time with the same marker. The unseen fourth predecessor row is refused even with that marker.
 :::
 
 :::theorem "remote-discovery-refinement" (parent := "deployment-refinement") (uses := "accepted-report-prefix, job-membership, reference-closure, report-delivery-refinement, open-report-membership, managed-restart-producer, named-report-checkpoint-membership") (tags := "open-obligation")
