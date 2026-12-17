@@ -763,10 +763,10 @@ Each live reason protects its destination roots and transitive dependencies. Las
 A prior disjointness check suffices if live reasons only shrink before the effect and bindings stay fixed. A new hold on another root can restore protection through a dependency invisible in the root set.
 :::
 
-:::theorem "retention-release-authority-refinement" (parent := "retention-and-reclamation") (uses := "store-retention-release, completion-without-publication, fenced-retention, managed-use-drain, managed-release-retry, sqlite-retention-reopen") (tags := "open-obligation")
+:::theorem "retention-release-authority-refinement" (parent := "retention-and-reclamation") (uses := "store-retention-release, completion-without-publication, fenced-retention, managed-use-drain, managed-release-retry, sqlite-retention-reopen, sqlite-retention-release-plan") (tags := "open-obligation")
 *Open obligation.* Relate retirement, admission and physical release at collection time. Establish who may end each promise and how use ends. Readiness requires drained holds and exclusion of new ones. Cover all histories naming the same reference, pending guarded commits, live promises and independent holders. Justify stable bindings and registered protection at every affected route. Check the whole affected closure at the effect or fence conflicting new reasons.
 
-For {bpref "sqlite-retention-reopen"}[SQLite recovery], the reopened commands share the executor checked against the saved identity. Establish that the roster covers every authority and that each identity still names one writable history through release. A writable copy can preserve the identity.
+For {bpref "sqlite-retention-reopen"}[SQLite recovery], the reopened commands share the executor checked against the saved identity. The {bpref "sqlite-retention-release-plan"}[release plan] reopens every listed history in order before retirement. Preserve the plan and physical release capability across retries. Establish that the roster covers every authority and that each identity still names one writable history through release. A writable copy can preserve the identity.
 :::
 
 :::proof "retention-release-authority-refinement" (uses := "managed-release-roster, managed-release-peer-guard, retention-lock-calls, retained-closure-loss, named-output-handover-calls, native-retained-publication, named-delivery-source-handoff, retention-release-replay, managed-warm-input-retention")
