@@ -117,6 +117,7 @@ import HydraEvaluationLaws.Profiles.Attribution
 import HydraEvaluationApi.Profiles.Binding
 import HydraEvaluationLaws.Profiles.ManagedObservation
 import HydraIngestion.Remote
+import HydraEvaluationApi.Remote.RecoveryPrefix
 import HydraEvaluationLaws.Remote.Poll
 import HydraEvaluationSQLite.Journal
 import HydraEvaluationShards.ShardPlanner
@@ -713,6 +714,14 @@ In `EvaluatorReportChunks.lean` the same five terminal ranges carry the same lab
 
 :::definition "remote-evaluation-cursor" (parent := "journal-evaluator-implementation") (uses := "durable-evaluation-journal, remote-evaluation-page-cursor") (lean := "Hydra.Evaluator.Remote.Cursor.acceptPage, Hydra.Evaluator.Remote.Progress, Hydra.Evaluator.Remote.Progress.delivery, Hydra.Evaluator.Remote.poll, Hydra.Evaluator.Remote.backend")
 Poll validates attempt and source. One advance exposes cursor and fresh rows together, retaining terminal count during drain. Convenience replay starts at zero with idle and cancellation stops. One-step recovery must restore both position and recorded observations or obligations.
+:::
+
+:::theorem "replacement-report-prefix-comparison" (parent := "journal-evaluator-implementation") (uses := "remote-evaluation-cursor, evaluation-replacement-reports") (lean := "Hydra.Evaluator.Remote.RecoveryPrefix.compare, Hydra.Evaluator.Remote.RecoveryPrefix.Confirmed, Hydra.Evaluator.Remote.RecoveryPrefix.Confirmed.report, Hydra.Evaluator.Remote.RecoveryPrefix.Confirmed.terminalCount")
+Compare a retained nonempty prefix with a replacement attempt from ordinal zero. Short pages advance by their actual count. An empty open page defers comparison, and a seal shorter than the required prefix refuses it. Keep the first observed seal across later replies.
+
+A confirmed comparison carries the replacement attempt, source and observed rows. At each index the ordinal and supplied encoding agree with the retained prefix. Use a faithful encoding for byte equality. A retained seal covers at least that prefix and may describe a failed attempt or additional reports. Current dispatch, protected journal identity and authorization for further work require their own observations.
+
+In `EvaluatorReportChunks.lean`, remove the original SQLite journal after reading the prefix. Compare it with a separately protected successor over h2c using one-row replies. The fixture defers on an empty page, preserves the seal when later replies omit it and rejects changed bytes, crossed ordinals or source, a missing row after a visible seal and a premature seal.
 :::
 
 :::theorem "runtime-page-delivery" (parent := "journal-evaluator-implementation") (uses := "bounded-page-delivery-refinement, remote-evaluation-cursor") (lean := "Hydra.Evaluator.Remote.Poll.fresh, Hydra.Evaluator.Remote.Poll.observed, Hydra.Evaluator.Remote.Poll.response, Hydra.Evaluator.Remote.Poll.retained, Hydra.Evaluator.Remote.Poll.afterPage, Hydra.Evaluator.Remote.Poll.projection, Hydra.Evaluator.Remote.Poll.terminal, Hydra.Evaluator.Remote.Poll.cached, Hydra.Evaluator.Remote.Poll.failed, Hydra.Evaluator.Remote.Poll.retry, Hydra.Evaluator.Remote.Poll.interrupted")

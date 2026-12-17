@@ -3,6 +3,7 @@ import HydraEvaluationShardGrpc.Calls
 import HydraAdmissionRpc.RemoteEvaluationWork.Grpc
 import HydraEvaluationRpc.Grpc
 import HydraEvaluationRpc.Grpc.Start
+import HydraEvaluationApi.Remote.RecoveryPrefix
 import HydraNix.Iets.Report
 import HydraEvaluationSQLite.Journal
 
@@ -46,6 +47,87 @@ private def withPeer (server : _root_.Grpc.Server) := withHandler server.handler
 private def attempt : Attempt := ⟨41, 7⟩
 private def source := "original effective input".toUTF8
 private def marker : Journal.Terminal ByteArray := ⟨2, "sealed outcome".toUTF8⟩
+
+private def checkRecoveryPrefix (sqlite : String) : IO Unit := IO.FS.withTempDir fun dir => do
+  let originalPath := dir / "predecessor.sqlite"
+  let successorPath := dir / "successor.sqlite"
+  let originalId ← JournalAuthority.SQLite.provision sqlite originalPath
+  let successorId ← JournalAuthority.SQLite.provision sqlite successorPath
+  let original := (← SQLiteJournal.openProtected sqlite originalPath originalId).store
+  let successor := (← SQLiteJournal.openProtected sqlite successorPath successorId).store
+  let next : Attempt := ⟨attempt.invocation, 8⟩
+  let short : Attempt := ⟨attempt.invocation, 9⟩
+  let replacementSource := "original input with the replacement operation".toUTF8
+  let contents := #["first diagnostic".toUTF8, "second diagnostic".toUTF8, "third diagnostic".toUTF8]
+  require ((← original.begin attempt source) == .created) "missing predecessor begin"
+  for i in [:contents.size] do
+    require ((← original.append attempt i contents[i]!) == .appended) "missing predecessor report"
+  let .page retained ← original.reader.readPage attempt 0 contents.size
+    | throw (IO.userError "missing predecessor prefix")
+  IO.FS.removeFile originalPath
+  require ((← successor.begin next replacementSource) == .created) "missing successor begin"
+  require ((← successor.append next 0 contents[0]!) == .appended) "missing early successor report"
+  let later : Journal.Terminal ByteArray := ⟨4, "replacement outcome".toUTF8⟩
+  let calls ← IO.mkRef (#[] : Array (Attempt × Nat × Nat))
+  let edit ← IO.mkRef (fun (_ : Nat) (page : Journal.Page ByteArray ByteArray ByteArray) => page)
+  let server := Grpc.registerBounded _root_.Grpc.Server.empty
+    (SQLiteJournal.readBounded sqlite successorPath (some successorId)) (some successorId)
+  withPeer server fun endpoint => do
+    let selected := (Grpc.readerAtAuthority endpoint successorId).reader
+    let reader : Journal.Reader ByteArray ByteArray ByteArray := {
+      readPage := fun asked start limit => do
+        calls.modify (·.push (asked, start, limit))
+        match ← selected.readPage asked start (min limit 1) with
+        | .page page => return .page ((← edit.get) start page)
+        | other => return other }
+    let compare := Remote.RecoveryPrefix.compare id reader next replacementSource
+    let .ok none ← compare retained.reports 3
+      | throw (IO.userError "empty open reply confirmed a prefix")
+    require ((← calls.swap #[]) == #[(next, 0, 3), (next, 1, 2)]) "deferred at the wrong ordinal"
+    for i in [1:contents.size] do
+      require ((← successor.append next i contents[i]!) == .appended) "missing successor report"
+    require ((← successor.append next 3 "only in the successor".toUTF8) == .appended) "missing suffix"
+    require ((← successor.seal next later) == .sealed) "missing successor seal"
+    edit.set (fun start page => if start == 0 then page else { page with terminal := none })
+    let .ok (some checked) ← compare retained.reports 3
+      | throw (IO.userError "short reply prevented exact prefix recovery")
+    require (checked.page.attempt == next && checked.page.source == replacementSource &&
+      checked.page.reports.map (·.report) == contents && checked.page.terminal == some later)
+      "successor attribution or retained marker changed"
+    require ((← calls.swap #[]) == #[(next, 0, 3), (next, 1, 2), (next, 2, 1)])
+      "comparison skipped a report or consumed a suffix"
+    let crossed := retained.reports.modify 1 fun row =>
+      { row with report := row.report ++ " ".toUTF8 }
+    let .error (.crossed 1) ← compare crossed 3
+      | throw (IO.userError "changed report bytes confirmed a prefix")
+    let wrongOrdinal := retained.reports.modify 1 fun row => { row with ordinal := 2 }
+    let .error (.crossed 1) ← compare wrongOrdinal 3
+      | throw (IO.userError "changed ordinal confirmed a prefix")
+    let .error (.read .wrongSource) ←
+      Remote.RecoveryPrefix.compare id reader next source retained.reports 3
+      | throw (IO.userError "predecessor source confirmed the successor")
+    edit.set (fun start page =>
+      if start == 0 then page else { page with reports := #[], terminal := none })
+    let .error (.read (.missingReport 1)) ← compare retained.reports 3
+      | throw (IO.userError "inherited seal hid a missing report")
+    edit.set (fun start page =>
+      if start == 0 then page
+      else { page with terminal := some { later with outcome := "crossed outcome".toUTF8 } })
+    let .error (.read .conflictingTerminal) ← compare retained.reports 3
+      | throw (IO.userError "conflicting successor seal confirmed a prefix")
+    edit.set (fun _ page => page)
+    require ((← successor.begin short replacementSource) == .created) "missing short successor begin"
+    require ((← successor.append short 0 contents[0]!) == .appended) "missing short successor report"
+    require ((← successor.seal short ⟨1, "early exit".toUTF8⟩) == .sealed) "missing short seal"
+    let .error (.sealedBefore 3 1) ←
+      Remote.RecoveryPrefix.compare id reader short replacementSource retained.reports 3
+      | throw (IO.userError "premature seal confirmed a prefix")
+    calls.set #[]
+    let .error (.read .invalidLimit) ← compare retained.reports 0
+      | throw (IO.userError "zero limit started a comparison")
+    let .error .emptyPrefix ← compare #[] 3
+      | throw (IO.userError "empty history gave successor evidence")
+    require (← calls.get).isEmpty "invalid comparison contacted the successor"
 
 -- Two qualified endpoints can echo the same identity after a writable
 -- copy. Neither endpoint ever held the combined two-page observation.
@@ -1099,6 +1181,7 @@ def main (args : List String) : IO Unit := do
   checkBinding sqlite ⟨database ++ ".binding"⟩ producer
   checkLargeDiagnostic sqlite ⟨database ++ ".diagnostic"⟩ producer
   checkSQLite sqlite ⟨database⟩
+  checkRecoveryPrefix sqlite
   checkFork sqlite
   checkRecordResume sqlite
   checkProgress
