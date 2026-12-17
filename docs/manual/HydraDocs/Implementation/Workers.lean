@@ -254,6 +254,20 @@ Before fresh planning, `reconcilePass` passes the initial journal inventory to `
 In `lean-tests/LiveAdmission.lean`, SQLite rejects the settlement twice. Each restart sees the same grant, leaves the original operation pending and defers a competing proposal that arrives during receipt lookup. After writes resume, the next restart settles that grant. An arrival after the inventory read can require another sweep. The sweep cannot guarantee that calls return, future sweeps run or settlement succeeds. These remain assumptions for {bpref "scheduler-progress"}[progress].
 :::
 
+:::theorem "fresh-admission-after-error" (parent := "queue-admission-implementation") (uses := "scoped-grant-admission-loop, pending-grant-sweep") (lean := "Hydra.Controller.AdmissionLoop.after_authorization_error")
+Start a pass with no pending proposals and at least two planning batches. Suppose the first batch offers a single call and authorization throws. The loop marks that entire request generation unavailable for the second planning read. If the read offers one different generation and its authorization runs the supplied action and returns the result, the pass reports both the first error and the second preparation result. Assume the cancellation checks along this path permit each step.
+
+An authorization error can follow a committed grant. Live admission reads capacity again before planning the next batch. The second call needs its own authorization, and a submission can fail or leave a pending preparation.
+:::
+
+:::proof "fresh-admission-after-error"
+Unfold the first two iterations of `reconcilePass`. The first error adds its generation to the attempted set and requests another batch. The denied-call list stays empty. The second call passes the generation checks. Its submission ends the loop with the state left by `PreparedGrant.run`.
+
+In `lean-tests/LiveAdmission.lean` the first evaluation always encounters an authorization error. Stopping at that error would leave the single free slot unused on every identical first-fit sweep. The new batch omits both placements of that evaluation. Across three SQLite openings the planner refuses the new batch twice, then selects a realization. Unavailable forecast advice leaves that selection intact. The realization alone gets a grant.
+
+In a separate run the first evaluation commits before the reply is lost and authorization throws. The second batch sees the hold. Reopening recovers the original receipt without a second grant attempt. Neither case establishes service under a persistent planner refusal or a blocked call.
+:::
+
 :::definition "scheduler-admission-reporting" (parent := "queue-admission-implementation") (uses := "validated-placement-candidates, scoped-grant-admission-loop, phase-advice-effect") (lean := "Hydra.Controller.Planning.OfferedRefinement, Hydra.Controller.Planning.candidates, Hydra.Controller.Planning.BoundSelection, Hydra.Controller.Planning.Observation, Hydra.Controller.Planning.Observation.phaseAdvice, Hydra.Controller.AdmissionReport.Session.observePlanning, Hydra.Controller.AdmissionReport.Session.finish")
 Placement reports include limits, holds, elapsed planning time, comparison, local validation and bound proposals. Ready counts cover the parent snapshot. Remote windows can be smaller. Omission implies neither ineligibility nor progress.
 

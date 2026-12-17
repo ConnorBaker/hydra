@@ -202,9 +202,10 @@ receipts before selecting new work. The authorization encloses preparation,
 an idempotent reserve and the guarded grant. Until this action runs no
 generation is reserved by this runner. The caller keeps eligibility and
 authorization valid through commit, or uses an authority that checks them
-there. After policy deferral without submission, reconsider the finite
-inventory using the remaining offers and newly read holds. Each planning
-batch has its own correlation identity and reads fresh routes and eligibility,
+there. Reconsider the remaining offers against newly read holds after a
+policy deferral or an authorization error. In the latter case exclude the
+whole uncertain generation for this pass. Each planning batch has its own
+correlation identity and reads fresh routes and eligibility,
 even on a replan over the same inventory. The route reader runs again before
 authorization, including on pending retry. A fresh offer never requests
 takeover of an existing assignment. -/

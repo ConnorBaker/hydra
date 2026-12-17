@@ -1,7 +1,7 @@
 module
 
 public import HydraAdmission.PreparedGrant
-import Std.Data.HashSet.Basic
+import Std.Data.HashSet.Lemmas
 import all Init.System.IO
 import all Init.System.ST
 
@@ -80,8 +80,8 @@ private def generation (call : Call OperationId Claimant Descriptor) : UInt64 ×
   (call.key.request, call.key.generation)
 
 /-- A bounded sequence of fresh planning calls for one reconciliation. A later
-batch is requested only after a new candidate was deferred without submission.
-The planner can exclude those exact calls and the unavailable generations. -/
+batch is requested after a policy deferral or an authorization error.
+Exclude the exact deferred calls and all unavailable generations. -/
 public structure PlanningPass (OperationId Claimant Descriptor : Type) where
   batches : Nat
   candidates : (batch : Nat) → (unavailable : Key → Bool) →
@@ -199,7 +199,7 @@ public def reconcilePass [DecidableEq OperationId] [DecidableEq Claimant] [Decid
     let work ← match ← (pass.candidates batch unavailable denied).toBaseIO with
       | .error cause => return observations.push (.candidateReadFailed cause)
       | .ok work => pure work
-    let priorDenials := denied.size
+    let mut replan := false
     let mut considered : Std.HashSet (UInt64 × UInt64) := ∅
     for call in work do
       if ← IO.checkCanceled then return observations.push .interrupted
@@ -215,10 +215,80 @@ public def reconcilePass [DecidableEq OperationId] [DecidableEq Claimant] [Decid
       let result ← submit journal authority authorize call
       observations := observations.push result
       match result with
-      | .deferred _ .policy => denied := denied.push call
+      | .deferred _ .policy =>
+        denied := denied.push call
+        replan := true
+      | .authorizationFailed .. =>
+        -- The callback may already have committed. Only other generations
+        -- can use capacity observed on the next planning call.
+        attempted := attempted.insert key
+        replan := true
       | _ => attempted := attempted.insert key
-    if denied.size == priorDenials then break
+    unless replan do break
   return observations
+
+local notation "World" => ST.Internal.Void IO.RealWorld
+
+private theorem recorded {α : Type} {x : IO α} {a : α} {s t : World}
+    (ok : x s = .ok a t) : x.toBaseIO s = ⟨.ok a, t⟩ := by
+  unfold EIO.toBaseIO
+  rw [ok]
+
+private theorem emptyInsert (key : UInt64 × UInt64) :
+    (∅ : Std.HashSet (UInt64 × UInt64)).containsThenInsert key =
+      (false, (∅ : Std.HashSet (UInt64 × UInt64)).insert key) :=
+  Prod.ext (Std.HashSet.containsThenInsert_fst.trans Std.HashSet.contains_empty)
+    Std.HashSet.containsThenInsert_snd
+
+/-- Two singleton planning replies on an uninterrupted pass. After an
+authorization error the second read excludes exactly the uncertain
+generation. For a second authorization that runs the action and returns
+its result, the log retains both the error and the actual preparation result.
+The failed callback may have changed the world before the second read. -/
+public theorem after_authorization_error
+    [DecidableEq OperationId] [DecidableEq Claimant] [DecidableEq Descriptor]
+    {journal : Journal OperationId Claimant Descriptor}
+    {authority : ReservedStore OperationId Claimant Descriptor Decision Read}
+    {planning : IO (PlanningPass OperationId Claimant Descriptor)}
+    {authorize : Authorize OperationId Claimant Descriptor}
+    {pass : PlanningPass OperationId Claimant Descriptor}
+    {first other : Call OperationId Claimant Descriptor}
+    {cause : IO.Error}
+    {s a b c d e f g h i j k u : World}
+    (beginPass : IO.checkCanceled s = ⟨false, a⟩)
+    (empty : journal.pending a = .ok #[] b)
+    (ready : IO.checkCanceled b = ⟨false, c⟩)
+    (plan : planning c = .ok pass d) (budget : 2 ≤ pass.batches)
+    (start : IO.checkCanceled d = ⟨false, e⟩)
+    (initial : pass.candidates 0 (fun _ => false) #[] e = .ok #[first] f)
+    (tryFirst : IO.checkCanceled f = ⟨false, g⟩)
+    (failed : authorize first (PreparedGrant.run journal authority first) g = .error cause h)
+    (again : IO.checkCanceled h = ⟨false, i⟩)
+    (fresh : pass.candidates 1 (fun key =>
+        (first.key.request, first.key.generation) == (key.request, key.generation)) #[] i =
+      .ok #[other] j)
+    (different : (first.key.request, first.key.generation) ≠ (other.key.request, other.key.generation))
+    (tryOther : IO.checkCanceled j = ⟨false, k⟩)
+    (allow : ∀ action, authorize other action k = .ok (some (action u).val) (action u).state) :
+    let sent := PreparedGrant.run journal authority other u
+    reconcilePass journal authority planning authorize s =
+      ⟨#[.authorizationFailed first cause, .submission other sent.val], sent.state⟩ := by
+  have sent := allow (PreparedGrant.run journal authority other)
+  have count : ([:pass.batches] : Std.Legacy.Range).size = pass.batches := by
+    simp [Std.Legacy.Range.size]
+  obtain ⟨n, size⟩ := Nat.exists_eq_add_of_le budget
+  rw [Nat.add_comm] at size
+  have miss : (authorize first (PreparedGrant.run journal authority first)).toBaseIO g =
+      ⟨.error cause, h⟩ := by unfold EIO.toBaseIO; rw [failed]
+  simp only [reconcilePass, bind_apply, beginPass, Bool.false_eq_true, ↓reduceIte,
+    recorded empty, pure_apply, Array.foldl_empty, recoverPending, ← Array.forIn_toList,
+    List.forIn_nil, Array.toList_empty, ready, recorded plan,
+    Std.Legacy.Range.forIn_eq_forIn_range', count.trans size, List.range'_succ,
+    List.forIn_cons, start, Std.HashSet.contains_empty, Bool.or_false, recorded initial,
+    tryFirst, emptyInsert, Array.contains_empty, submit, miss, again,
+    Std.HashSet.contains_insert, generation, Bool.false_or, recorded fresh, tryOther,
+    beq_eq_false_iff_ne.mpr different, recorded sent]
+  rfl
 
 /-- Reconcile pending calls and consider one fresh candidate batch. -/
 public def reconcile [DecidableEq OperationId] [DecidableEq Claimant] [DecidableEq Descriptor]

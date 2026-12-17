@@ -295,6 +295,81 @@ private def policyFallThrough (sqlite : System.FilePath) : IO Unit :=
     expect (decide (observed.toList.map (·.id)).Nodup)
       "a replanning batch reused a snapshot identity"
 
+-- A stable first-fit order must not let one failing authorization monopolize
+-- a free slot. Losing the reply *after* commit has a different capacity cut.
+private def authorizationFailure (sqlite : System.FilePath) (committed : Bool) : IO Unit :=
+  IO.FS.withTempDir fun dir => do
+    let openJournal := SQLiteGrantProposalJournal.openJournal sqlite (dir / "calls.sqlite") "retry"
+    let openStore := ReservedSQLite.openStore sqlite (dir / "holds.sqlite") "shared" 1
+    let first : Call := ⟨⟨31, 0⟩, 1, ⟨7, none, "first"⟩⟩
+    let other : Call := ⟨⟨32, 0⟩, 3, ⟨9, none, "other"⟩⟩
+    let inventory : LiveAdmission.Inventory UInt64 UInt64 String := ⟨"ordered", #[
+      ⟨first.key, .evaluation, #[⟨"a", "one", 1, 7, "first"⟩, ⟨"b", "two", 2, 8, "rival"⟩]⟩,
+      ⟨other.key, .realization, #[⟨"c", "three", 3, 9, "other"⟩]⟩]⟩
+    let authorized ← IO.mkRef (#[] : Array UInt64)
+    let grants ← IO.mkRef (#[] : Array UInt64)
+    for round in [:3] do
+      let journal ← openJournal
+      let store ← openStore
+      let traced := { store with grant := fun key op request => do
+        grants.modify (·.push op)
+        let result ← store.grant key op request
+        if committed && key == first.key then throw (IO.userError "grant reply lost")
+        return result }
+      let authorize : AdmissionLoop.Authorize UInt64 UInt64 String := fun call action => do
+        authorized.modify (·.push call.operation)
+        if call.key == first.key then
+          if committed then discard action
+          throw (IO.userError "authorization unavailable")
+        return some (← action)
+      let plans ← IO.mkRef (#[] : Array Snapshot)
+      let planner := fun (snapshot : Snapshot) => do
+        plans.modify (·.push snapshot)
+        if !committed && round < 2 && (← plans.get).size == 2 then return .error "planner refused"
+        return snapshot.plan
+      let log ← IO.mkRef (#[] : Array AdmissionObservation)
+      let advice ← IO.mkRef (#[] : Array (Option Hydra.Scheduler.PhaseAdvice.Effect))
+      let .stopped ← LiveAdmission.run journal traced "shared" 1 (pure inventory) planner authorize
+          (pure .stop) log.set (some fun row => advice.modify (·.push row.phaseAdvice))
+          (some fun _ _ => pure .unavailable)
+        | throw (IO.userError "interrupted authorization fixture")
+      let events ← log.get
+      let frames ← plans.get
+      if committed && round > 0 then
+        if round == 1 then
+          let #[.recovered original (.lookedUp (.ok (some (.recorded (.granted 0)))) (some (.ok .settled)))] :=
+              events | throw (IO.userError "missing recovered commit")
+          expect (decide (original = first)) "settled a different proposal"
+        else expect events.isEmpty "retried a settled grant"
+        expect ((← journal.pending).isEmpty && (← store.held) == #[(first.key, 0)] &&
+          (← authorized.get) == #[1] && (← grants.get) == #[1]) "reissued a committed grant"
+        continue
+      let some (AdmissionLoop.Observation.authorizationFailed failed cause) := events[0]?
+        | throw (IO.userError "lost the original authorization error")
+      expect (decide (failed = first) && cause.toString == "authorization unavailable")
+        "incorrect authorization diagnosis"
+      let #[before, after] := frames | throw (IO.userError "authorization failure starved fresh work")
+      expect (before.id != after.id && before.requests.size == 2 &&
+        after.requests.map (·.kind) == #[.realization] && after.resources.map (·.held) ==
+          #[if committed then 1 else 0]) "reused an uncertain generation or stale capacity"
+      let second := if committed || round < 2 then none else some Hydra.Scheduler.PhaseAdvice.Effect.unavailable
+      expect ((← advice.get) == #[some .unavailable, second]) "lost the unavailable forecast observation"
+      if committed then
+        expect (events.size == 1 && decide ((← journal.pending) = #[first]) &&
+          (← store.held) == #[(first.key, 0)]) "lost the pending call or ignored its hold"
+      else if round < 2 then
+        let #[_, .candidateReadFailed refusal] := events | throw (IO.userError "lost planner refusal")
+        expect (refusal.toString == "planner refused" && (← store.held).isEmpty &&
+          (← journal.pending).isEmpty && (← grants.get).isEmpty) "submitted after planner refusal"
+      else
+        let #[_, .submission selected (.submitted result (some (.ok .settled)))] := events
+          | throw (IO.userError "eligible second generation never received its turn")
+        let .ok (.grant (.recorded (.granted 0))) := result.result
+          | throw (IO.userError "eligible second generation lost the slot")
+        expect (decide (selected = other) && (← authorized.get) == #[1, 1, 1, 3] &&
+          (← grants.get) == #[3] && (← store.held) == #[(other.key, 0)] && (← journal.pending).isEmpty)
+          "wrong operation or duplicate authorization after replanning"
+
 def main (args : List String) : IO Unit := do
   let [sqlite] := args | throw (IO.userError "expected pinned sqlite executable")
   checkBinding
@@ -302,3 +377,5 @@ def main (args : List String) : IO Unit := do
   let receipt := ByteArray.mk #[0, 255, 42]
   fixture sqlite (ReservedSQLite.openEvidenceStore sqlite) (.succeeded receipt) (.terminal (.succeeded receipt))
   policyFallThrough sqlite
+  authorizationFailure sqlite false
+  authorizationFailure sqlite true
