@@ -53,13 +53,13 @@ def main (args : List String) : IO Unit := do
   let store ← ResourceReservedPostgres.openWith tx "evaluation" limits
   let some ep := store.authority.lineage | throw (IO.userError "missing evaluation ledger")
   let scope := (toJson ("demo", "ci")).compress
-  let e : Config := ⟨ep, ← freshOrigin, "evaluation", limits, #[scope]⟩
+  let e : Config := ⟨ep, ← freshOrigin, "evaluation", limits, #[scope], none⟩
   prepare tx e .ordinary
   let pin := fun c => String.ofList (List.replicate 64 c)
   let fleet ← WarmPool.Postgres.Managed.provision target ⟨"", pin 'b', "warm", limits, pin 'c', #[19]⟩
   let pool ← WarmPool.Postgres.Managed.reopen target fleet 19
   let some dp := pool.store.lineage | throw (IO.userError "missing destination ledger")
-  let d : Config := ⟨dp, ← freshOrigin, "warm", limits, #[]⟩
+  let d : Config := ⟨dp, ← freshOrigin, "warm", limits, #[], none⟩
   prepare target d .managedWarm
   let rule : NamedEvaluationMaterialization.Rule :=
     { authority := id.val, profile := "source", name := ["early"], output := "out"
