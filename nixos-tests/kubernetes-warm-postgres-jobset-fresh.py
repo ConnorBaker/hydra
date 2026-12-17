@@ -23,11 +23,18 @@ with subtest("A fresh saved trigger admits a distinct cold build through the ret
     run("systemctl", "start", "warm-jobset-planner.service")
     kube1.wait_for_open_port(tools["plannerPort"], addr="127.0.0.1", timeout=timeout)
     assert run(*command).strip() == "managed warm admission pass finished"
+    # A completed one-row registration round wraps to the start of the
+    # new cut. The first page revisits the terminal request without work.
+    assert cursor().startswith("2:") and managed_grant(second_id) is None and cold(None)
+    # The scheduler handles an empty snapshot locally.
+    assert managed_grant() == terminal and solver_reports() == [planner_report]
+    assert run(*command).strip() == "managed warm admission pass finished"
+    assert cursor().startswith("3:")
     second_grant = managed_grant(second_id)
     assert second_grant["request"] != grant["request"] and second_grant["run"] == second_id
     assert second_grant["held"] and second_grant["charges"] == [1] and second_grant["launch"] is None
     assert second_grant["receipt"] is None and second_grant["claimant"] == 19
-    assert len(solver_reports()) == 2 and solver_reports()[-1]["selected"] == 1
+    assert [row["selected"] for row in solver_reports()] == [1, 1]
     retry(serving, timeout=timeout)
     fresh_worker, = pods()
     second_pod, second_actor = fresh_worker["metadata"]["name"], fresh_worker["metadata"]["uid"]
