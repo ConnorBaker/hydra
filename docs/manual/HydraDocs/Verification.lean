@@ -469,6 +469,8 @@ For each x86-64 Linux output, the Hydra libraries in `ldd -r`, `nix-store -qR` a
 
 Nix evaluation on both Linux targets selected `systemd-run` for the worker and evaluator. The Apple Silicon Darwin configuration omitted those settings and the managed build and phase collector programs. It selected the libproc telemetry check and dynamic libraries with Darwin install names. The Arm targets were checked by evaluation only.
 
+At `fd3689103`, BuildIngress reads route configuration without importing the planning, forecast or placement implementations. The managed setup command imports registration policy without the Nix execution package. The component import check and offline Nix dependency evaluation confirmed both boundaries. The BuildIngress fixture exercised replay. The service entry points rejected a mismatched worker endpoint and provisioned PostgreSQL with the expected registration policy.
+
 Run the packaged journal, recovery, allocation and publication checks with this command. It uses pinned Lean and service executables and requires no KVM guest.
 
 ```
