@@ -138,6 +138,7 @@ import HydraWeb.Jobsets.Recovery
 import HydraWeb.Jobsets.Remote
 import HydraWeb.Jobsets.Scoped
 import HydraQueuePostgres.NamedEvaluationMaterialization.Group
+import HydraQueuePostgres.NamedEvaluationMaterialization.Group.Observation
 import HydraQueuePostgres.NamedEvaluationMaterialization.Reconcile
 import HydraQueuePostgres.NamedEvaluationMaterialization.Roster
 import HydraQueuePostgres.NamedEvaluationMaterialization.Roster.Comparison
@@ -598,6 +599,20 @@ Follow the successful installed-policy and trigger checks to the original grant.
 The `managed-group` case in `NamedAdmission.lean` loses each of those four replies on PostgreSQL. It refuses to display an incompletely enrolled child, races two repairs and reads the same registration with two operations. A changed audience, reversed preferences or foreign trigger scope fails. The test evaluator uses a local SQLite journal. This exercise does not establish evaluator failover, worker execution or publication.
 :::
 
+:::theorem "managed-group-selection-read" (parent := "jobset-web-implementation") (uses := "managed-warm-group-transfer, postgres-placement-set-observation, postgres-named-grant-decision") (lean := "Hydra.Controller.NamedEvaluationMaterialization.Postgres.ScheduledObservation.GroupSelection, Hydra.Controller.NamedEvaluationMaterialization.Postgres.ScheduledObservation.inspectedGroup")
+When a grouped inspection returns a child, its origin and the charged evaluator descriptor identify the requested trigger's registered invocation and attempt number. The evaluator decision read confirms that the original assignment-zero proposal still wins. The named charge observation agrees with that winner whether held or released. The reader checks its enrollment, reconstructs the selected intent from a completed checkpoint, matches exactly one registered intent and key, and examines the ordered placements for that child.
+
+These successive reads require authenticated, continuous histories and a faithful report renderer. The {bpref "managed-warm-group-transfer"}[repair] can use an old grant receipt. A superseded proposal cannot pass the inspection's current-winner check. Neither read establishes physical closure or current availability.
+:::
+
+:::proof "managed-group-selection-read"
+Compare the trigger proposal with the retained enrollment. The decision's winning operation excludes the older-receipt case. Follow the descriptor through the last checkpoint row and the positive report selection to recover the cited attempt. Apply the grouped observation at that same intent and key.
+
+In `ManagedGroupInstallation.lean`, the first poller stops after a cursor comparison. Kill the evaluator listener with one open report committed to a separate PostgreSQL journal. A new listener on another port and a new poller use fresh working directories with the same authority and epoch. They recover the original producer binding and report, transfer one child and preserve both offers with one producer launch. After both listeners stop, offline repair and inspection recover that child. Inspection rejects a foreign journal identity.
+
+This process test shares the configured input, producer and test controls. The direct command's report remains unsealed and its hold stays charged. Recovery of that prefix gives no guarantee of eventual sealing, safe reexecution or survival of the database host.
+:::
+
 :::definition "managed-group-result-gateway" (parent := "jobset-web-implementation") (uses := "managed-warm-scheduled-gateway, managed-warm-group-transfer, postgres-placement-result") (lean := "Hydra.Web.Jobsets.openScheduledGatewayFor, Hydra.Controller.NamedEvaluationMaterialization.Postgres.ScheduledObservation.verifyGroup, Hydra.Web.Jobsets.NamedQueue.citedReport, Hydra.Web.Jobsets.NamedResult.recorded")
 For an installed {bpref "managed-warm-group-transfer"}[placement group], set top-level `groupedManaged` to `true` in the gateway configuration. Put the full ordered rule under `remote.managedWarmQueue`. Use the same read-only service for both destination entries. The gateway verifies the group policy before serving. This mode supports one jobset without route holds or named publication.
 
@@ -817,7 +832,7 @@ The visit on the selected token returned the reported result or error between tw
 
 After provisioning the transfer, run `hydra-evaluation-reconciler-postgres --install-roster CONFIG` once with installation authority. Supply `project`, `jobset`, `managedWarmQueue` and the same optional `trustDirectSuccess` setting used for visits. For {bpref "managed-warm-successor-polling"}[replacement polling] also supply the replacement mode and route. The installer checks the original histories and transfer policy without the original evaluator address or report renderer. It accepts the complete visit configuration too.
 
-For live alternatives, run `hydra-managed-warm-setup-postgres` with installation authority on three fresh databases. Set `groupedManaged` to true and supply one protected evaluator and an ordered rule with distinct placement IDs, workers, claimants and operations. Keep the returned service references and pins protected. Both destination references must name the same managed database. Use that receipt as `CONFIG` for roster installation, then run `--poll-roster CONFIG` on each coordinator with reconciliation privileges. The single-placement format remains unchanged. Grouped setup excludes cold reservation, controlled intake, singleton admission policies and evaluator replacements. Scheduling needs a live admitted worker. `ManagedGroupInstallation.lean` restarts the poller between an open evaluation and transfer, checks both alternatives on one child, then uses `--recover-selection CONFIG TRIGGER_ID` with the evaluator offline. This native PostgreSQL check leaves host failover to deployment tests.
+For live alternatives, run `hydra-managed-warm-setup-postgres` with installation authority on three fresh databases. Set `groupedManaged` to true and supply one protected evaluator and an ordered rule with distinct placement IDs, workers, claimants and operations. Keep the returned service references and pins protected. Both destination references must name the same managed database. Use that receipt as `CONFIG` for roster installation, then run `--poll-roster CONFIG` on each coordinator with reconciliation privileges. The single-placement format remains unchanged. Grouped setup excludes cold reservation, controlled intake, singleton admission policies and successor journal authorities. A listener can {bpref "managed-group-selection-read"}[reopen the original authority]. Scheduling needs a live admitted worker. `ManagedGroupInstallation.lean` restarts the poller between an open evaluation and transfer, checks both alternatives on one child, then uses `--recover-selection CONFIG TRIGGER_ID` with the evaluator offline. This native PostgreSQL check leaves host failover to deployment tests.
 
 Repeat `--visit-roster CONFIG` on the same histories. Both discovery and exact visits require the evaluator’s IPv4 or DNS `host` and `port` and validate the optional `deadlineMs` before reading triggers, even for an empty roster. The separate evaluation ledger cursor pins the jobset, transfer policy, evaluator placement and direct trust setting. Each traversal fixes its highest invocation before reading the first page. New arrivals wait until the next traversal. A missing retained suffix or changed authority stops the pass.
 

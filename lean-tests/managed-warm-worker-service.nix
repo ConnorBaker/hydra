@@ -299,9 +299,9 @@ pkgs.runCommand "hydra-managed-warm-worker-service" { } ''
   "$pg/psql" -c 'CREATE ROLE group_reader LOGIN; ALTER ROLE group_reader SET default_transaction_read_only=on'
   installManagedGroup() {
     local suite=$1
-    for name in source ledger managed; do
+    for name in source ledger managed journal; do
       "$pg/createdb" "$suite-$name"
-      if test "$suite" = group; then
+      if test "$suite" = group && test "$name" != journal; then
         "$pg/psql" -d "$suite-$name" -c '
           ALTER DEFAULT PRIVILEGES GRANT USAGE ON SCHEMAS TO group_reader;
           ALTER DEFAULT PRIVILEGES GRANT SELECT ON TABLES TO group_reader'
@@ -314,7 +314,7 @@ pkgs.runCommand "hydra-managed-warm-worker-service" { } ''
     PATH=${pkgs.gzip}/bin ${timeout} --kill-after=5s 180s \
       ${lean} -DwarningAsError=true --run ${./ManagedGroupInstallation.lean} \
         "$pg/psql" "$TMPDIR/$suite.conf" ${pkgs.lib.getExe setup} ${pkgs.lib.getExe reconciler} \
-        "$TMPDIR/$suite" ${pkgs.sqlite.bin}/bin/sqlite3 ${pkgs.lib.getExe leanRuntime.programs.hydra-lean-evaluator} ${producer}
+        "$TMPDIR/$suite" ${pkgs.lib.getExe leanRuntime.programs.hydra-lean-evaluator} ${producer}
   }
   installManagedGroup group
   ${timeout} --kill-after=5s 120s \

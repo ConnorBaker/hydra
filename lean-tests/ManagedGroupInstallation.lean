@@ -1,6 +1,7 @@
 import HydraAdmissionRpc.RemoteEvaluationWork.Grpc
-import HydraEvaluationSQLite.JournalAuthority
 import HydraWeb.Jobsets.Durable
+import HydraQueueNix.NamedPlacement.Offer
+import HydraQueuePostgres.NamedEvaluationMaterialization.Group
 import HydraElasticityPostgres.Managed
 import HydraQueuePostgres.NamedEvaluationMaterialization.ScheduledConfig
 import HydraQueuePostgres.NamedRealizationConsumer.ManagedObservation.PlacementSet
@@ -16,11 +17,11 @@ private def check (ok : Bool) (reason : String) : IO Unit :=
 
 -- Interrupt a live coordinator only after its protected comparison.
 -- The caller checks effects separately, since a failed visit can also advance.
-private def poll (exe file : String) (ledger : Sql.Postgres.Transaction) : IO Unit := do
+private def poll (exe file : String) (ledger : Sql.Postgres.Transaction) (state : System.FilePath) : IO Unit := do
   let revision := ledger "SELECT revision FROM hydra_resource_reserved.trigger_cursor" true
   let some before := (← revision).toNat? | throw (IO.userError "missing grouped cursor")
   let process ← IO.Process.spawn {
-    cmd := exe, args := #["--poll-roster", file],
+    cmd := exe, cwd := some state, args := #["--poll-roster", file],
     stdout := .piped, stderr := .piped }
   let live ← try
     for _ in [:300] do
@@ -36,26 +37,68 @@ private def poll (exe file : String) (ledger : Sql.Postgres.Transaction) : IO Un
   check (live && status != 0 && after == toString (before + 1) && errors.isEmpty)
     s!"group poll {before} -> {after}, live {live}, exit {status}: {output} {errors}"
 
+private def unusedPort : IO UInt16 := do
+  let socket ← TCP.Socket.Server.mk
+  try
+    socket.bind (.v4 ⟨IPv4Addr.ofParts 127 0 0 1, 0⟩)
+    return (← socket.getSockName).port
+  finally socket.close
+
+private def listen (evaluator : String) (config : Json) (id : JournalAuthority.Id)
+    (state : System.FilePath) (port : UInt16) (body : Hydra.Evaluator.Grpc.Endpoint → IO α) : IO α := do
+  IO.FS.createDir state
+  let file := state / "evaluator.json"
+  IO.FS.writeFile file (config.setObjVal! "prelaunchAuthority" (toJson id.val)).compress
+  let address : Hydra.Evaluator.Grpc.Endpoint := ⟨"127.0.0.1", port, 5000⟩
+  let child ← IO.Process.spawn {
+    cmd := evaluator, cwd := some state,
+    args := #["--serve-postgres", file.toString, s!"127.0.0.1:{port}"],
+    env := #[("HYDRA_EVALUATOR_SQLITE", none)]}
+  try
+    for _ in [:200] do
+      if (← child.tryWait).isSome then throw (IO.userError "evaluator exited before readiness")
+      if let .ok .unknown ← ((Hydra.Evaluator.Grpc.readerAtAuthority address id).reader.readPage
+          ⟨101, 0⟩ 0 1).toBaseIO then
+        return ← body address
+      IO.sleep 40
+    throw (IO.userError "evaluator did not reopen the protected journal")
+  finally
+    if (← child.tryWait).isNone then child.kill
+    discard child.wait
+
+private def openPage (address : Hydra.Evaluator.Grpc.Endpoint) (id : JournalAuthority.Id)
+    (attempt : Journal.Attempt) : IO (ByteArray × ByteArray) := do
+  let reader := (Hydra.Evaluator.Grpc.readerAtAuthority address id).reader
+  for _ in [:200] do
+    if let .page page ← reader.readPage attempt 0 2 then
+      if let #[row] := page.reports then
+        check (page.attempt == attempt && page.start == 0 && row.ordinal == 0 && page.terminal.isNone)
+          "expected exactly the first unsealed report"
+        return (page.source, row.report)
+    IO.sleep 50
+  throw (IO.userError "missing retained open report")
+
 def main (args : List String) : IO Unit := do
-  let [psql, services, setup, exe, dir, sqlite, evaluator, producer] := args
-    | throw (IO.userError "expected psql services setup reconciler directory sqlite evaluator producer")
+  let [psql, services, setup, exe, dir, evaluator, producer] := args
+    | throw (IO.userError "expected psql services setup reconciler directory evaluator producer")
   let directory := System.FilePath.mk dir
   IO.FS.createDirAll directory
   let file := (directory / "visit.json").toString
   let release := directory / "release.nix"
-  let journal := directory / "journal.sqlite"
-  let id ← JournalAuthority.SQLite.provision sqlite journal
   let profile : Profiles.Profile := {key := "source", source := release.toString}
-  let socket ← TCP.Socket.Server.mk
-  let port ← try
-    socket.bind (.v4 ⟨IPv4Addr.ofParts 127 0 0 1, 0⟩)
-    pure (← socket.getSockName).port
-  finally socket.close
-  let address : Hydra.Evaluator.Grpc.Endpoint := ⟨"127.0.0.1", port, 5000⟩
-  let service := fun name => (⟨name, services⟩ : Sql.Postgres.ServiceTarget)
-  let src := service "source"
-  let ledger := service "ledger"
-  let managed := service "managed"
+  let journal := Json.mkObj [("service", "journal"), ("serviceFile", toJson services), ("epoch", toJson 0)]
+  let evaluatorConfig := Json.mkObj [("postgresJournal", journal), ("psql", toJson psql),
+    ("iets", toJson producer), ("profiles", toJson #[profile])]
+  IO.FS.writeFile file evaluatorConfig.compress
+  let raw ← IO.Process.run {
+    cmd := evaluator, args := #["--provision-journal", file],
+    env := #[("HYDRA_EVALUATOR_SQLITE", none)]}
+  let id ← IO.ofExcept (JournalAuthority.parse raw.trimAscii.toString)
+  let port ← unusedPort
+  let serviceTarget := fun name => (⟨name, services⟩ : Sql.Postgres.ServiceTarget)
+  let src := serviceTarget "source"
+  let ledger := serviceTarget "ledger"
+  let managed := serviceTarget "managed"
   let tx := (managed.connection psql).transaction
   let one : Array ResourceReservation.Charge := #[⟨"cpu", 1⟩]
   let first : NamedPlacement := ⟨"early", "builder", 81, 19, "ci", "local", one⟩
@@ -142,50 +185,63 @@ def main (args : List String) : IO Unit := do
   let inventory := PostgresRealizationRegistration.byAttemptUsing (read tx d) trigger.attempt
   let launches := directory / "release.nix.starts"
   IO.FS.writeFile launches ""
-  let journalRows := fun sql => do
-    let rows ← IO.Process.run {cmd := sqlite, args := #["-readonly", "-cmd", ".timeout 5000",
-      journal.toString, sql]}
-    return rows.trimAscii.toString
-  let config := directory / "evaluator.json"
-  IO.FS.writeFile config (Json.mkObj [("journal", toJson journal), ("sqlite", toJson sqlite),
-    ("iets", toJson producer), ("profiles", toJson #[profile]), ("prelaunchAuthority", toJson id.val)]).compress
-  let child ← IO.Process.spawn {cmd := evaluator, args := #[config.toString, s!"127.0.0.1:{port}"]}
-  let (item, key) ← try
-    for _ in [:100] do
-      if (← child.tryWait).isSome then throw (IO.userError "evaluator exited before readiness")
-      if (← Hydra.Evaluator.Grpc.readPageAtAuthority address id ⟨101, 0⟩ 0 1).isOk then break
-      IO.sleep 40
-    IO.FS.writeFile file (receipt.setObjVal! "interval" (toJson 60000)).compress
-    let turn := poll exe file (ledger.connection psql).transaction
-    turn
-    let held ← store.authority.held
-    check (held.size == 1 && (← inventory).isEmpty) "expected one evaluation and no selected child"
+  let turn := fun (state : System.FilePath) (address : Hydra.Evaluator.Grpc.Endpoint) => do
+    let client := (state / "poll.json").toString
+    let policy := receipt.setObjVal! "port" (toJson address.port.toNat)
+    IO.FS.writeFile client (policy.setObjVal! "interval" (toJson 60000)).compress
+    poll exe client (ledger.connection psql).transaction state
+    pure client
+  let initial := directory / "first"
+  let (held, page, nextPort) ← try
+    listen evaluator evaluatorConfig id initial port fun address => do
+      discard <| turn initial address
+      let held ← store.authority.held
+      check (held.size == 1 && (← inventory).isEmpty) "expected one evaluation and no selected child"
+      IO.FS.writeFile (directory / "release.nix.report") "ready"
+      let page ← openPage address id trigger.attempt
+      return (held, page, ← unusedPort)
+  finally
+    -- Release the test producer after its listener has stopped. There is
+    -- no surviving command owner to publish a terminal marker.
     IO.FS.writeFile (directory / "release.nix.report") "ready"
-    let report := journalRows s!"SELECT count(*) FROM hydra_eval_reports
-      JOIN hydra_eval_attempts USING(invocation,number)
-      WHERE invocation='{trigger.attempt.invocation}' AND number='0' AND ordinal='0' AND outcome IS NULL"
-    for _ in [:200] do
-      if (← report) == "1" then break
-      IO.sleep 50
-    check ((← report) == "1") "first coordinator did not start the retained report producer"
-    turn
+    IO.FS.writeFile release "ready"
+  let replacement := directory / "replacement"
+  let (item, key) ← listen evaluator evaluatorConfig id replacement nextPort fun address => do
+    check (decide ((← openPage address id trigger.attempt) = page))
+      "listener replacement changed the attempt, producer binding or open report"
+    let client ← turn replacement address
     let #[(item, key)] ← inventory | throw (IO.userError "expected one selected child")
     let observed ← NamedRealizationConsumer.Postgres.ManagedObservation.observe (tx · true) d
       c.wireHistory c.scope rule item key
     check (observed.winner.isNone && observed.discovery.offers.map (·.claimant) == #[19, 20])
       "expected both alternatives in order before assignment"
-    run #[path, "ready"] "transferred\n"
+    run #[client, "ready"] "transferred\n"
     check (decide ((← store.authority.held) = held) && (← IO.FS.readFile launches) == "started\n" &&
-        (← journalRows "SELECT count(*) FROM hydra_eval_attempts") == "1")
+        (← ((serviceTarget "journal").connection psql).transaction
+          "SELECT count(*) FROM hydra_evaluation_journal.attempts" true) == "1" &&
+        decide ((← openPage address id trigger.attempt) = page))
       "replay changed the evaluation hold or launched twice"
     pure (item, key)
-  finally
-    IO.FS.writeFile (directory / "release.nix.report") "ready"
-    IO.FS.writeFile release "ready"
-    if (← child.tryWait).isNone then child.kill
-    discard child.wait
   IO.FS.writeFile file (changed "rule" foreignRule).compress
   check ((← invoke #["--recover-selection", file, "ready"]).exitCode != 0) "crossed group recovered"
   run #["--recover-selection", path, "ready"] "recovered\n"
   check (decide ((← inventory) = #[(item, key)])) "changed selected child on offline recovery"
+  -- Both listeners are gone. Reopen the gateway's read adapters from
+  -- the original configuration without using the producer or a journal path.
+  let scope := (toJson ("demo", "ci")).compress
+  let evaluatorHistory ← c.evaluator.open psql #[scope] .ordinary
+  let destinationHistory ← c.destination.open psql #[] .managedWarm
+  let link : ManagedWarm.GroupLink := ⟨
+    ⟨fun sql _ => evaluatorHistory.source sql, fun sql _ => evaluatorHistory.ledger sql, evaluatorHistory.config⟩,
+    ⟨fun sql _ => destinationHistory.ledger sql, fun sql _ => destinationHistory.ledger sql, destinationHistory.config⟩,
+    ⟨c.wireHistory, c.scope⟩, rule⟩
+  let inspect := ScheduledObservation.inspectGroup link (NamedPlacement.encodeOffer d.limits)
+    scope "ready".toUTF8 placement
+  let .error _ ← (inspect (← JournalAuthority.fresh)).toBaseIO
+    | throw (IO.userError "accepted a foreign evaluator journal on replacement")
+  let some (parent, some child) ← inspect id | throw (IO.userError "missing offline grouped selection")
+  check (parent.assignment == 0 && parent.authority == id.val &&
+      parent.call.key.request == trigger.attempt.invocation &&
+      parent.call.key.generation == trigger.attempt.number && decide (child = (item, key)))
+    "offline inspection changed the evaluator grant or selected child"
   IO.println "Grouped setup and roster transferred one ordered child and recovered offline"
