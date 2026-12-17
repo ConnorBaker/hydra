@@ -2,6 +2,7 @@ import HydraCompletionSql.PromotionJson
 import HydraCompletionSQLite.PromotionRoute
 import HydraCompletionPostgres.PromotionRoute
 import HydraCompletionLaws.PromotionRoute
+import HydraExecutionLaws.Promotion.SharedWriter.Supervisor
 
 open Hydra.Completion.Promotion
 open Hydra.Completion.PromotionRoute (State Store View)
@@ -268,6 +269,57 @@ private def interruptedWrite (store : Store) (backend executable database : Stri
     require ((← store.routes.begin q) = .pending) "receipt escaped rollback"
   require ((← store.routes.install p) = .published p.receipt) "could not retry publication"
 
+-- Two independently persisted route reservations. The closed reply gates,
+-- old process exclusion and candidate observations are supplied by the test.
+private def sharedSwitch (client file : String) : IO Unit := do
+  let reopen := fun suffix => Hydra.Completion.PromotionRoute.SQLite.openStore client (file ++ suffix : String)
+  let left ← reopen ".left"
+  let right ← reopen ".right"
+  let sibling := { first with scope := "sibling" }
+  for (store, q) in [(left, first), (right, sibling)] do
+    require ((← store.provision q.scope oldRoute q.watermark) = .created) "missing shared route"
+  require ((← left.routes.begin first) = .pending) "left reservation failed"
+  let one ← checked (evidence first 120)
+  let copy ← checked (evidence sibling 120)
+  let two ← checked (evidence sibling 140)
+  let plan : SharedWriter.Plan := ⟨"switch", oldRoute.writer, middleRoute.writer, [first, sibling]⟩
+  let binding : SharedWriter.Binding := ⟨plan, "old#1", "new#1"⟩
+  let some cell := SharedWriter.Claim.take ⟨0, false⟩ | throw (IO.userError "no claim")
+  let projected : SharedWriter.Switch := ⟨binding, [one.ready, copy.ready], cell⟩
+  require (SharedWriter.authorize plan plan projected.evidence).isSome
+    "inventory alone should accept the projection"
+  let observe (s : Store) (q : Request) (offset : Nat) : IO SharedWriter.RouteCut := do
+    return ⟨← s.observe q.scope, ⟨q.scope, q.expected, position offset, some q⟩, some ⟨q⟩⟩
+  let a ← observe (← reopen ".left") first 120
+  let cuts (b : SharedWriter.RouteCut) (name : String) := if name = first.scope then a else b
+  let unreserved ← observe right sibling 120
+  require (projected.consume projected.ticket binding (cuts unreserved)).isNone
+    "one aggregate reservation authorized two routes"
+  require ((← right.routes.begin sibling) = .pending) "right reservation failed"
+  let b ← observe (← reopen ".right") sibling 140
+  require (projected.consume projected.ticket binding (cuts b)).isNone
+    "the copied cutoff lost an independently protected reply"
+  let exact : SharedWriter.Switch := ⟨binding, [two.ready, one.ready], cell⟩
+  require (exact.consume projected.ticket binding (cuts b)).isNone
+    "a sender crossed preparations at the same generation"
+  let some issued := exact.consume exact.ticket binding (cuts b)
+    | throw (IO.userError "independent reservations and cutoffs refused")
+  let install (store : Store) (p : VerifiedPromotion) := do
+    let some recovered := issued.recover binding p.activated
+      | throw (IO.userError "exact confirmation failed")
+    require ((← store.routes.install recovered) = .published p.receipt)
+      "shared activation changed the retained cut"
+  install left one
+  require ((← (← reopen ".right").observe sibling.scope) = .pending sibling)
+    "left publication consumed sibling"
+  install (← reopen ".right") two
+  for (suffix, p) in [(".left", one), (".right", two)] do
+    let store ← reopen suffix
+    require ((← store.routes.begin p.ready.request) = .completed p.receipt)
+      "recovery lost an independent receipt"
+    require ((← store.observe p.ready.request.scope) = .active middleRoute p.ready.fence.watermark)
+      "recovery lost an independent cutoff"
+
 def main (args : List String) : IO Unit := do
   legacyEncoding
   let [phase, backend, executable, database] := args
@@ -282,6 +334,7 @@ def main (args : List String) : IO Unit := do
   | "seed" =>
     interruptedWrite store backend executable database
     seed store
+    if backend = "sqlite" then sharedSwitch executable database
   | "publish" => publish store
   | "recover" => recover store (← openStore)
   | _ => throw (IO.userError "unknown promotion route test phase")

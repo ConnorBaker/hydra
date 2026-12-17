@@ -39,6 +39,7 @@ public import HydraCompletionPostgres.Promotion
 public import HydraCompletionPromotion.Coordinator
 public import HydraExecutionLaws.Promotion.PartitionFence
 public import HydraExecutionLaws.Promotion.SharedWriter
+public import HydraExecutionLaws.Promotion.SharedWriter.Supervisor
 public import HydraCompletionLaws.PromotionRefinement
 public import HydraCompletionLaws.PromotionRoute
 public import HydraCompletionPostgres.PromotionRoute

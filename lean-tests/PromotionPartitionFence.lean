@@ -1,4 +1,4 @@
-import HydraExecutionLaws.Promotion.SharedWriter
+import HydraExecutionLaws.Promotion.SharedWriter.Supervisor
 import HydraExecutionLaws.Promotion.PartitionFence
 
 open Hydra.Completion.Promotion
@@ -35,6 +35,47 @@ private def shared : IO Unit := do
     pure ready
   let first ← prepare request
   let second ← prepare sibling
+  let held : SharedWriter.Binding := ⟨plan, "source#1", "target#1"⟩
+  let seen := { held with plan.routes := [sibling, request] }
+  let some initial := SharedWriter.Claim.take ⟨0, false⟩ | throw (IO.userError "cannot claim")
+  let some next := SharedWriter.Claim.take initial | throw (IO.userError "cannot take over")
+  let prior : SharedWriter.Switch := ⟨held, [first, second], initial⟩
+  let current := { prior with cell := next }
+  let cut (q : Request) : SharedWriter.RouteCut :=
+    ⟨.pending q, ⟨q.scope, q.expected, position 12, some q⟩, some ⟨q⟩⟩
+  let siblingCut := cut sibling
+  let cuts (b : SharedWriter.RouteCut) (name : String) :=
+    if name = request.scope then cut request else b
+  let exact := cuts siblingCut
+  for bad in [{ siblingCut with route := .pending request },
+      { siblingCut with gate.closedBy := none }, { siblingCut with gate.scope := request.scope },
+      { siblingCut with gate.writer := request.candidate }, { siblingCut with exclusion := none },
+      { siblingCut with exclusion := some ⟨request⟩ }] do
+    require (current.consume current.ticket seen (cuts bad)).isNone "invalid sibling authorized"
+  require (current.consume prior.ticket seen exact).isNone "resumed sender consumed newer claim"
+  let some sent := current.consume current.ticket seen exact
+    | throw (IO.userError "complete reordered decision refused")
+  let commits ← IO.mkRef (0 : Nat)
+  let sends ← IO.mkRef ([] : List SharedWriter.Binding)
+  let run (snapshot : SharedWriter.Switch) (result : Option SharedWriter.Binding) :=
+    snapshot.dispatch current.ticket seen exact
+      (fun _ => commits.modify (· + 1) *> pure result) (fun target => sends.modify (target :: ·))
+  -- Independent executions at the commit boundary. A lost reply or a
+  -- changed pin after consumption leaves no authority to dispatch.
+  run current none
+  run current (some { seen with targetPin := "target#2" })
+  require ((← sends.get) = []) "uncertain command or substituted process reached sender"
+  run current (some seen)
+  let restarted := { current with cell := sent.cell }
+  run restarted (some seen)
+  require ((← commits.get) = 3 ∧ (← sends.get) = [held]) "restarted sender escaped guard"
+  require (restarted.consume current.ticket seen exact).isNone "second dispatch after restart"
+  let report : Observation := ⟨request, .writer, position 15⟩
+  for crossed in [{ seen with sourcePin := "source#2" }, { seen with targetPin := "target#2" },
+      { seen with plan.transfer := "other" }, { seen with plan.routes := [request] }] do
+    require (current.consume current.ticket crossed exact).isNone "changed switch consumed claim"
+    require (sent.recover crossed report).isNone "confirmation crossed physical switches"
+  require (sent.recover held report).isSome "exact writer confirmation failed"
   let writer : Observation := ⟨request, .writer, position 15⟩
   let recover := SharedWriter.confirm request first "replica"
   for crossed in [{ writer with request := sibling }, { writer with role := .standby },
