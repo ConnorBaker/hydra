@@ -1,13 +1,13 @@
 import HydraElasticityPostgres.Managed
 import HydraQueueNix.NamedPlacement.Offer
 import HydraQueue.NamedEvaluationMaterialization.Codec
-import HydraQueuePostgres.NamedRealizationConsumer.ManagedObservation.PlacementSet
+import HydraQueuePostgres.NamedRealizationConsumer.ManagedObservation.Result
 import HydraRegistryPostgres.JobsetRunRegistry
 import HydraRegistryPostgres.RealizationRegistration
 
 open Hydra Hydra.Completion Hydra.Controller Hydra.Controller.DurableQueue
 open NamedEvaluationMaterialization RealizationHandoff PostgresAdmission PostgresAdmission.Identity
-open WarmPool.Postgres
+open WarmPool.Postgres NamedRealizationConsumer.Postgres.ManagedObservation
 
 private def limits : Array ResourceReservation.Limit := #[⟨"a", 1⟩, ⟨"b", 1⟩]
 
@@ -29,6 +29,14 @@ private def reject (op : IO α) : IO Unit := do
 
 private def check (ok : Bool) (reason : String) : IO Unit :=
   unless ok do throw (IO.userError reason)
+
+-- The fixture stores synthetic bytes. Require the exact dispatch as well
+-- as the bytes, just as a caller must for its domain-specific decoder.
+private def decode (expected : Agent.Control.DispatchHandle) (payload : ByteArray)
+    (h : Agent.Control.DispatchHandle) (bytes : ByteArray) : Option { found // found = h } :=
+  if exact : expected = h then
+    if payload == bytes then some ⟨expected, exact⟩ else none
+  else none
 
 def main (args : List String) : IO Unit := do
   let [psql] := args | throw (IO.userError "expected psql")
@@ -63,33 +71,56 @@ def main (args : List String) : IO Unit := do
   let fresh ← inspect
   let a := (fresh.inputs ⟨0, by decide⟩).call
   let b := (fresh.inputs ⟨1, by decide⟩).call
+  let result := fun expected bytes =>
+    readPlacementResult (Evidence := fun h => { found // found = h })
+      (decode expected bytes) read c fleet.wireHistory fleet.scope rule
+  let payload := "test".toUTF8
+  let recover := result (dispatch b 0) payload item key
+  let withheld := fun state => do
+    let ⟨o, none⟩ ← recover | throw (IO.userError "premature result")
+    check (decide (o.entry = state)) "lost decision without a result"
+  let successful := fun held => do
+    let ⟨o, some r⟩ ← recover | throw (IO.userError "missing successful result")
+    check (r.index.val == 1 && r.grant.held == held && r.evidence.val == dispatch b 0 &&
+      (o.views ⟨0, by decide⟩).receipt == some (.recorded .rejected)) "crossed winner or lost refusal"
   let submit := fun (call : ResourceReservedPostgres.Decision.Call) =>
     pool.store.grant call.key call.operation call.request
   check (fresh.winner.isNone && decide (fresh.entry = .unknown) &&
     (Array.ofFn fresh.views).all (·.receipt.isNone)) "fabricated initial comparison"
+  withheld .unknown
   let .grant (.recorded .rejected) ← submit a | throw (IO.userError "missing early refusal")
   let early ← inspect
   check (early.winner.isNone && decide (early.entry = .unknown) &&
     (early.views ⟨0, by decide⟩).receipt == some (.recorded .rejected)) "lost early refusal"
+  withheld .unknown
   pool.store.reserve key
   let pending ← inspect
   check (pending.winner.isNone && decide (pending.entry = .pending none)) "invented winner"
+  withheld (.pending none)
   let .grant (.recorded (.granted 0)) ← submit b | throw (IO.userError "missing second grant")
   let live ← inspect
   let some (i, g) := live.winner | throw (IO.userError "missing winner")
   check (i.val == 1 && g.held && g.row.call == b && decide (live.entry = .pending (some 0)))
     "wrong assigned alternative"
-  let .committed ← pool.store.resolve key b.request.claimant 0 (.succeeded "test".toUTF8)
+  withheld (.pending (some 0))
+  let .committed ← pool.store.resolve key b.request.claimant 0 (.succeeded payload)
     | throw (IO.userError "missing terminal decision")
   let decided ← inspect
   check (decide (decided.entry = .terminal 0 .succeeded) && decided.winner.any (·.2.held))
     "terminal decision lost charge"
+  successful true
+  reject (result (dispatch a 0) payload item key)
+  reject (result (dispatch {b with operation := a.operation} 0) payload item key)
+  reject (result (dispatch b 1) payload item key)
+  reject (result (dispatch b 0) "invalid".toUTF8 item key)
+  reject (result (dispatch b 0) payload {item with ordinal := 9} key)
   let retire := fun (call : ResourceReservedPostgres.Decision.Call) => do
     let dispatch : GrantRecovery.Dispatch UInt64 UInt64 String :=
       ⟨call.operation, call.request.claimant, 0, call.request.descriptor⟩
     check ((← pool.journal.retire call.key dispatch) == .unused && (← pool.store.release call.key 0))
       "missing unused settlement"
   retire b
+  successful false
   let historical ← inspect
   let some (j, old) := historical.winner | throw (IO.userError "lost historical winner")
   check (j == i && !old.held && old.row.call == b && decide (historical.entry = decided.entry))
@@ -116,6 +147,8 @@ def main (args : List String) : IO Unit := do
   let failed ← seen other next
   check (decide (failed.entry = .terminal 0 .failed) &&
     failed.winner.any (fun pair => pair.2.row.call == winner)) "changed racing winner"
+  let ⟨_, none⟩ ← result (dispatch winner 0) payload other next
+    | throw (IO.userError "exposed a result after failure")
   retire winner
   let .grant (.recorded .rejected) ← submit {winner with operation := 99}
     | throw (IO.userError "missing unrostered refusal")
@@ -139,6 +172,7 @@ def main (args : List String) : IO Unit := do
   let .grant (.recorded (.granted 1)) ← pool.store.grant child 99 {a.request with expected := some 0}
     | throw (IO.userError "missing superseding grant")
   reject (seen moving child)
+  reject (result (dispatch right 0) payload moving child)
 
   -- Damage each independent source outside the protected writer protocol.
   let slots := "hydra_resource_reserved.slot_grants"
@@ -157,8 +191,24 @@ def main (args : List String) : IO Unit := do
   reject inspect
   patch s!"UPDATE {grants} SET claimant = 19 {whereKey} AND operation = 81"
   discard inspect
+  -- Simulate a history that violates terminal immutability between
+  -- the grouped decision and the independent receipt recovery.
+  let requests := "hydra_resource_reserved.recoverable_requests"
+  let regress := fun sql => do
+    let response ← read sql
+    if sql.contains "WITH expected(idx, operation, evidence, charges, decision)" then
+      patch s!"UPDATE {requests} SET state = 'failed', success_reference = NULL {whereKey}"
+    return response
+  let .error (.userError "missing successful placement receipt") ←
+      (readPlacementResult (Evidence := fun h => { found // found = h })
+        (decode (dispatch b 0) payload) regress c fleet.wireHistory fleet.scope rule item key).toBaseIO
+    | throw (IO.userError "lost a confirmed success without rejecting the receipt read")
+  patch s!"UPDATE {requests} SET state = 'succeeded',
+    success_reference = decode('{Sql.encodeBlob payload}', 'hex') {whereKey}"
+  successful false
   let enrolled := "hydra_resource_reserved.proposal_enrollment"
   patch s!"INSERT INTO {enrolled} SELECT scope, request_id, generation, 99, evidence
     FROM {enrolled} {whereKey} AND operation = 81"
   reject inspect
+  reject recover
   IO.println "checked read-only grouped placement decisions"

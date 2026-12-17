@@ -20,6 +20,7 @@ import HydraDirect.Controller
 import HydraQueue.NamedEvaluationMaterialization.PlacementSet
 import HydraQueuePostgres.RegistrationAdmission.PlacementSet
 import HydraQueuePostgres.NamedRealizationConsumer.ManagedObservation.PlacementSet
+import HydraQueuePostgres.NamedRealizationConsumer.ManagedObservation.Result
 import HydraQueueSQLite.DurableQueue
 import HydraQueueSQLite.DurableQueue.Capacity
 import HydraQueueSQLite.DurableQueue.Identity
@@ -537,6 +538,16 @@ The caller independently authenticates the full selected intent and supplies the
 Follow the lookup and discovery checks to the grouped read. Distinct operation identifiers give the unique index. When the assignment is absent, case analysis excludes terminal and assigned entries. This reasoning assumes a protected reader of the co-located histories. The final SELECT rechecks the registration, fleet and entire enrollment alongside every decision in one snapshot. SQL correspondence remains open.
 
 `PlacementSetObservationPostgres.lean` uses a read-only role, races two alternatives, changes a decision between lookup and grouped read, and checks corrupt charges, extra operations and changed pins. A synthetic terminal reply tests retention across release. Observation alone authorizes no dispatch and verifies no realized output. The deployed gateway still uses its existing single-placement path.
+:::
+
+:::theorem "postgres-placement-result" (parent := "jobset-web-implementation") (uses := "postgres-placement-set-observation, managed-warm-historical-observation") (lean := "Hydra.Controller.NamedRealizationConsumer.Postgres.ManagedObservation.PlacementResult, Hydra.Controller.NamedRealizationConsumer.Postgres.ManagedObservation.resultReader, Hydra.Controller.NamedRealizationConsumer.Postgres.ManagedObservation.readPlacementResult, Hydra.Controller.NamedRealizationConsumer.Postgres.ManagedObservation.placementResult_read")
+Supply the independently authenticated intent and key, the original managed history and a decoder that checks the receipt against its dispatch. The reader preserves the {bpref "postgres-placement-set-observation"}[grouped comparison]. Only a successful initial assignment can return evidence. The dispatch uses the winning index even when an earlier alternative was refused. The grouped charge describes that observation and can already be released.
+:::
+
+:::proof "postgres-placement-result"
+Follow the grouped read to the unique enrolled call. Without success the read ends there. Otherwise the same read-only port rechecks the winning decision, then reads the receipt and applies the dispatch decoder. A missing success or invalid receipt fails the read. These are separate observations. Historical attribution requires immutable terminal records on the protected history.
+
+In `PlacementSetObservationPostgres.lean` the second alternative succeeds. The reader returns its synthetic evidence before and after release. The fixture crosses the dispatch, assignment and expected bytes and changes a terminal decision between reads. This adapter does not authenticate a producer, identify a running process or change the gateway configuration.
 :::
 
 :::definition "managed-warm-scheduled-gateway" (parent := "jobset-web-implementation") (uses := "postgres-scheduled-history-observation, managed-warm-historical-observation") (lean := "Hydra.Web.Jobsets.openScheduledGateway, Hydra.Controller.NamedEvaluationMaterialization.Postgres.ScheduledObservation.Reader.verifyPolicy, Hydra.Controller.NamedEvaluationMaterialization.Postgres.ScheduledObservation.Reader.heldCounts")
