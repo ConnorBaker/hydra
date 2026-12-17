@@ -66,7 +66,7 @@ def configure(tag, systemd_run, selected, evaluator_sqlite=None, measure=False):
         telemetry = {
             "profile": "gated", "directory": recordings, "systemctl": settings["meterSystemctl"],
             "cgroupRoot": "/sys/fs/cgroup", "worker": "managed-worker", "workKey": "gated-work",
-            "intervalMs": interval_ms, "intervals": intervals,
+            "intervalMs": interval_ms, "intervals": intervals, "stat": settings["stat"],
         }
         write_config(evaluator_config, evaluator | {
             "prelaunchAuthority": journal_id,
@@ -167,7 +167,20 @@ def recording(command):
     return machine.succeed(f"cat {recordings}/{command}.json")
 
 
-def check_profile(raw, marker, group, authority, attempt, reads, burst_cpu):
+def monotonic_usec():
+    return int(machine.succeed(shlex.join([
+        settings["python"], "-c", "import time; print(time.monotonic_ns() // 1000)",
+    ])))
+
+
+def meter_epoch(group):
+    device_inode = machine.succeed(shlex.join([
+        settings["stat"], "-L", "--format=%d:%i", "--", "/sys/fs/cgroup" + group,
+    ])).strip()
+    return machine.succeed("cat /proc/sys/kernel/random/boot_id").strip() + ":" + device_inode
+
+
+def check_profile(raw, marker, group, authority, attempt, reads, burst_cpu, epoch):
     assert marker["authority"] == authority, marker
     assert f"{marker['invocation']}/{marker['attempt']}" == attempt, marker
     record = json.loads(raw)
@@ -183,15 +196,17 @@ def check_profile(raw, marker, group, authority, attempt, reads, burst_cpu):
     assert citation["build"] == marker["invocationId"] and citation["recordedAtMs"] > 0, citation
     assert citation["worker"] == "managed-worker" and citation["key"] == "gated-work", citation
     assert profile["scope"] == {
-        "provider": "linux-cgroup-v2", "identity": group[1:], "domain": "resourceGroup",
+        "provider": "linux-cgroup-v2", "identity": group[1:] + "/@" + epoch, "domain": "resourceGroup",
         "memoryBasis": "charged",
     }, profile
     points = profile["points"]
     assert len(points) == intervals, points
     # One attachment, then a manager check either side of each reading.
-    rows = [line.split() for line in reads.splitlines()]
-    assert len(rows) == 1 + 2 * (intervals + 1) and all(path == group for path, _ in rows), rows
-    bounds = [int(value) for _, value in rows[1:]]
+    rows = [json.loads(line) for line in reads.splitlines()]
+    assert len(rows) == 1 + 2 * (intervals + 1), rows
+    assert all(r["group"] == group and r["unit"] == record["unit"] and r["epoch"] == epoch
+               and r["invocation"] == marker["invocationId"] for r in rows), rows
+    bounds = [r["cpuUsec"] for r in rows[1:]]
     endpoints = record["readings"]
     assert len(endpoints) == intervals + 1
     assert endpoints[0]["clockUsec"] == marker["startedUsec"] + record["offsetUsec"]
@@ -199,6 +214,7 @@ def check_profile(raw, marker, group, authority, attempt, reads, burst_cpu):
         assert sample["incarnation"] == marker["invocationId"], sample
         low, high = bounds[2 * i:2 * i + 2]
         assert low <= sample["cpuUsec"] <= high, (sample, low, high)
+        assert rows[2 * i + 1]["clockUsec"] <= sample["clockUsec"] <= rows[2 * i + 2]["clockUsec"]
     for i, point in enumerate(points):
         before, after = endpoints[i:i + 2]
         assert point["runningUsec"] == after["clockUsec"] - before["clockUsec"]
@@ -209,7 +225,7 @@ def check_profile(raw, marker, group, authority, attempt, reads, burst_cpu):
         assert point["memoryBytes"] > 0 and point["runnableMilli"] is None, point
         low, high, next_low, next_high = bounds[2 * i:2 * i + 4]
         assert next_low - high <= point["cpuUsec"] <= next_high - low, (point, rows)
-    bracket = int(rows[-1][1]) - int(rows[0][1])
+    bracket = rows[-1]["cpuUsec"] - rows[0]["cpuUsec"]
     measured = sum(point["cpuUsec"] for point in points)
     assert 10000 <= burst_cpu <= measured <= bracket, (burst_cpu, measured, bracket, points)
 
@@ -397,7 +413,24 @@ with subtest("Stream actual Iets and wait for its detached process before releas
     machine.wait_until_succeeds(f"test -s {state}/descendant", timeout=timeout)
     descendant = int(machine.succeed(f"cat {state}/descendant"))
     assert machine.succeed(f"cat /proc/{descendant}/cgroup").strip() == "0::" + group
+    # Before killing the public listener, retain the private marker and
+    # meter pin alongside the independently observed Begin and unit.
+    command = marker["nonce"]
+    epoch = meter_epoch(group)
+    capture_group = machine.succeed(f"systemctl show --value --property=ControlGroup {capture_unit}").strip()
+    assert capture_group.startswith("/") and capture_group.endswith("/" + capture_unit)
+    control_epoch = meter_epoch(capture_group)
+    assert control_epoch != epoch
+    machine.succeed(f"cp {managed}/{command}.started.json {state}/audit-started.json; "
+                    f"cp {managed}/{command}.meter.json {state}/audit-meter.json")
+    assert not machine.succeed(f"ls -A {recordings}")
+    assert not machine.succeed(outcome(reports, 1)).strip()
+    assert machine.succeed(grant).splitlines() == held
+    before_restart = monotonic_usec()
     replace_evaluator("observed-begin-evaluator", "observed-report-evaluator")
+    after_restart = monotonic_usec()
+    assert meter_epoch(group) == epoch
+    assert service_process(capture_unit) == owner
     retried = trigger("gated")
     assert retried["replayed"] and retried["runId"] == original["runId"], retried
     assert producer(capture_unit, wrapper, child, issued_source) == (marker, group)
@@ -410,14 +443,37 @@ with subtest("Stream actual Iets and wait for its detached process before releas
     machine.succeed(f"cat {settings['burst']} > {gate}", timeout=timeout)
     machine.wait_until_succeeds(f"test $({usage}) -ge {baseline + 10000}", timeout=timeout)
     burst_cpu = int(machine.succeed(usage)) - baseline
-    command = marker["nonce"]
+    after_burst = monotonic_usec()
     machine.wait_until_succeeds(f"test -s {recordings}/{command}.json", timeout=timeout)
     raw = recording(command)
     assert machine.succeed(begin).strip() == f"{attempt}|{issued_source}"
-    check_profile(raw, marker, group, journal_id, attempt, machine.succeed(f"cat {meter}"), burst_cpu)
+    reads = machine.succeed(f"cat {meter}")
+    check_profile(raw, marker, group, journal_id, attempt, reads, burst_cpu, epoch)
+    machine.succeed(f"cp {recordings}/{command}.json {state}/audit-recording.json")
     with subtest("Project only supported slots from the still-open Iets producer"):
         forecast(json.loads(raw), command)
         assert recording(command) == raw
+    with subtest("Audit every CPU increment across listener replacement before release"):
+        sample = json.loads(raw)
+        invocation, number = map(int, attempt.split("/"))
+        write_config(f"{state}/audit.json", {
+            "authority": journal_id, "invocation": invocation, "attempt": number,
+            "source": list(bytes.fromhex(issued_source)), "nonce": command,
+            "incarnation": marker["invocationId"], "group": group, "epoch": epoch,
+            "controlEpoch": control_epoch, "startedUsec": marker["startedUsec"],
+            "beforeRestart": before_restart,
+            "afterRestart": after_restart, "afterBurst": after_burst,
+            "firstUsec": sample["readings"][0]["clockUsec"],
+            "lastUsec": sample["readings"][-1]["clockUsec"],
+        })
+        audited = int(machine.succeed(shlex.join([
+            settings["driver"], "-j1", "-DwarningAsError=true", "--run", settings["audit"],
+            state, settings["systemctl"],
+        ]), timeout=timeout))
+        assert audited == sum(point["cpuUsec"] for point in sample["profile"]["points"])
+        assert recording(command) == raw and machine.succeed(f"cat {meter}") == reads
+        assert meter_epoch(group) == epoch and machine.succeed(grant).splitlines() == held
+        print(f"Audited {intervals} CPU increments across listener replacement: {audited} us in epoch {epoch}")
     assert producer(capture_unit, wrapper, child, issued_source) == (marker, group)
     assert machine.succeed(grant).splitlines() == held
     assert service_process(capture_unit) == owner

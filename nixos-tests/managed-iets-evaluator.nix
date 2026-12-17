@@ -9,7 +9,10 @@
 let
   pkgs = nixpkgs.legacyPackages.${system};
   leanPrograms = leanRuntime.programs;
-  startInterpreter = leanRuntime.interpreterFor [ "nixos-tests/ManagedIetsStart.lean" ];
+  interpreter = leanRuntime.interpreterFor [
+    "nixos-tests/ManagedIetsStart.lean"
+    "nixos-tests/ManagedIetsUsage.lean"
+  ];
   name = "hydra-managed-iets";
   state = "/var/lib/${name}";
   sqlite = "${pkgs.sqlite}/bin/sqlite3";
@@ -24,15 +27,44 @@ let
     in
     builtins.seq digest (import "${state}/finish.nix")
   '';
-  # Bracket the observer's meter reads without charging the command cgroup.
-  meterSystemctl = pkgs.writeShellScript "managed-iets-meter-systemctl" ''
-    set -eu
-    response=$(${pkgs.coreutils}/bin/timeout --kill-after=1s 2s ${pkgs.systemd}/bin/systemctl "$@")
-    group=$(printf '%s\n' "$response" | ${pkgs.gnused}/bin/sed -n 's/^ControlGroup=//p')
-    ${pkgs.gawk}/bin/awk -v group="$group" '$1 == "usage_usec" {print group, $2}' \
-      "/sys/fs/cgroup$group/cpu.stat" >> ${state}/meter-reads
-    printf '%s\n' "$response"
-  '';
+  # A second reader in the capture cgroup brackets each command-meter
+  # reading. Open cpu.stat relative to the observed directory and compare
+  # the path to the descriptor again after the read.
+  meterSystemctl = pkgs.writeTextFile {
+    name = "managed-iets-meter-systemctl";
+    executable = true;
+    text = ''
+      #!${pkgs.python3}/bin/python3
+      import json, os, subprocess, sys, time
+      from pathlib import Path
+
+      reply = subprocess.run(["${pkgs.systemd}/bin/systemctl", *sys.argv[1:]],
+                             check=True, stdout=subprocess.PIPE, timeout=2).stdout
+      fields = dict(line.split("=", 1) for line in reply.decode().splitlines())
+      group = fields["ControlGroup"]
+      unit = sys.argv[-1]
+      if not group.startswith("/") or not group.endswith("/" + unit):
+          raise ValueError("unexpected command cgroup")
+      directory = "/sys/fs/cgroup" + group
+      boot = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+      fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+      try:
+          opened = os.fstat(fd)
+          with os.fdopen(os.open("cpu.stat", os.O_RDONLY, dir_fd=fd)) as stream:
+              values = dict(line.split() for line in stream)
+          clock = time.monotonic_ns() // 1000
+          if not os.path.samestat(opened, os.stat(directory)):
+              raise ValueError("command cgroup changed during independent read")
+      finally:
+          os.close(fd)
+      row = {"unit": unit, "invocation": fields["InvocationID"], "group": group,
+             "epoch": f"{boot}:{opened.st_dev}:{opened.st_ino}",
+             "clockUsec": clock, "cpuUsec": int(values["usage_usec"])}
+      with open("${state}/meter-reads", "a") as log:
+          print(json.dumps(row), file=log)
+      sys.stdout.buffer.write(reply)
+    '';
+  };
   fastSource = pkgs.writeText "managed-evaluation-empty.nix" "{}";
   largeSource = pkgs.writeText "managed-evaluation-large.nix" ''
     { long }:
@@ -172,7 +204,11 @@ let
     fastSource = toString fastSource;
     reportSource = toString reportSource;
     largeSource = toString largeSource;
-    driver = pkgs.lib.getExe startInterpreter;
+    driver = pkgs.lib.getExe interpreter;
+    audit = "${./ManagedIetsUsage.lean}";
+    stat = "${pkgs.coreutils}/bin/stat";
+    python = "${pkgs.python3}/bin/python3";
+    systemctl = "${pkgs.systemd}/bin/systemctl";
     largeDriver = "${./ManagedIetsStart.lean}";
     loseManagerReply = toString loseManagerReply;
     truncateManagedStream = toString truncateManagedStream;

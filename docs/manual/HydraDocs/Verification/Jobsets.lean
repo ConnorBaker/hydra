@@ -223,6 +223,10 @@ At `283bb597c`, `checks.x86_64-linux.managed-iets-evaluator` passed. While the f
 
 The VM enables the {bpref "managed-evaluation-phase-observer"}[observer] on a provisioned journal. The fixture makes pinned Iets wait before and after a burst of hashing. The launcher starts a detached descendant.
 
+The extended check retains the boot ID and the device and inode reported by `stat` with the command’s meter binding. While the first report is already streaming and the grant remains charged, save the marker and binding before killing the listener. Require the recording still to be absent. The manager wrapper reads `usage_usec` from a separate file descriptor under the command directory, timestamps the read on the monotonic clock and compares the open directory with the path. Check the initial attachment and all 50 surrounding observations against the command unit, invocation, path and epoch.
+
+After checking the forecast, `ManagedIetsUsage.lean` attaches through the real manager without adding to the wrapper log. It runs the {bpref "managed-cpu-series"}[per-reading audit] against the three retained files and the original journal source. The interval bounds come from the recording, so this checks its measured prefix. Usage outside the prefix remains unknown.
+
 :::table +header
 * * Measurement
   * Required result
@@ -232,6 +236,10 @@ The VM enables the {bpref "managed-evaluation-phase-observer"}[observer] on a pr
   * Launcher and Iets remain in the command cgroup. One recording matches journal authority, attempt, command nonce, systemd invocation and cgroup.
 * * 24 intervals
   * The 25 retained endpoints reproduce all durations and CPU deltas, positive charged memory and unknown runnable demand. Independent `cpu.stat` reads bracket each endpoint.
+* * Listener replacement during streaming
+  * A full pair of observations precedes the kill and a later pair follows restart and the burst. The capture PID, command invocation, meter epoch and original charged grant must agree at the checks.
+* * Substitute the capture owner’s epoch into one command observation. Omit an observation, a pair or a retained sample. Change the supplied source.
+  * Each change must withhold the audited total. Neither the recording nor the original measurement log changes.
 * * Sum of interval CPU times
   * It covers the observed post-restart increase (at least 10 ms) and is bounded by the total CPU increase measured across the sampling window.
 * * `sampleLimit` while charged
