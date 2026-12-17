@@ -2,7 +2,7 @@ import HydraAdmission.EvaluationEnrollment
 import HydraCompletionApi.ResourceReservation.Json
 import HydraDelivery.Store.NamedReceipt.Receiver
 import HydraDeliveryPostgres.NamedDelivery.Journal
-import HydraDeliveryPostgres.NamedDelivery.Managed
+import HydraDeliveryPostgres.NamedDelivery.Managed.GroupIssue
 import HydraDeliveryRpc.NamedDelivery.Grpc
 import HydraElasticityPostgres.Managed
 import HydraNixExecution.LaunchScope.Preparation
@@ -73,6 +73,36 @@ private inductive Action where
   | observe
   | recover (nix nixStore : System.FilePath)
 
+private def onlyFields (json : Json) (allowed : List String) : Except String Unit := do
+  for (key, _) in (← json.getObj?).toList do
+    unless allowed.contains key do throw s!"unsupported grouped issuer field: {key}"
+
+private def grouped (json : Json) (policy : Policy) : Except String Bool := do
+  let fields ← json.getObj?
+  let some value := fields.get? "groupedManaged" | return false
+  unless ← fromJson? (α := Bool) value do return false
+  for (key, v) in fields.toList do
+    match key with
+    | "worker" | "workerInstance" | "project" | "jobset" | "managedWarmQueue"
+    | "registry" | "destination" | "groupedManaged" | "host" | "port" => pure ()
+    | "reserveWhileCold" | "controlledIntake" | "scalerElection" =>
+      if (← fromJson? (α := Bool) v) && key != "scalerElection" then
+        throw s!"incompatible grouped issuer field: {key}"
+    | _ => throw s!"unsupported grouped issuer field: {key}"
+  let queue ← json.getObjVal? "managedWarmQueue"
+  onlyFields queue ["evaluator", "destination", "scope", "wireHistory", "evaluationPlacement", "rule"]
+  for key in ["evaluator", "destination"] do
+    let history ← queue.getObjVal? key
+    onlyFields history ["registry", "ledger", "evaluationOrigin", "realizationOrigin", "ledgerHistory",
+      "pool", "resourceLimits"]
+    for role in ["registry", "ledger"] do
+      onlyFields (← history.getObjVal? role) ["service", "serviceFile"]
+  unless (← queue.getObjVal? "rule") == toJson policy.managedWarmQueue.rule &&
+      (← queue.getObjVal? "evaluationPlacement") == toJson policy.managedWarmQueue.evaluationPlacement &&
+      (← json.getObjVal? "destination") == toJson policy.destination do
+    throw "expected canonical grouped issuer placement and receiver"
+  return true
+
 private def openReader (psql : System.FilePath) (c : ScheduledConfig.Config)
     (project jobset : String) (claimant : UInt64) : IO ScheduledObservation.Reader := do
   let authority ← IO.ofExcept (Evaluator.JournalAuthority.parse c.rule.authority)
@@ -101,6 +131,9 @@ private def cacheReceiver (nix nixStore : System.FilePath) (directory cache : St
 
 private def shared (psql file : System.FilePath) (token : String) (action : Action) : IO Unit := do
   let json ← IO.ofExcept (Json.parse (← IO.FS.readFile file))
+  if let .ok flag := json.getObjVal? "groupedManaged" then
+    if ← IO.ofExcept (fromJson? (α := Bool) flag) then
+      throw (IO.userError "expected a single placement journal")
   let p : Shared ← IO.ofExcept (fromJson? json)
   let c := p.managedWarmQueue
   unless !token.isEmpty && !p.project.isEmpty && !p.jobset.isEmpty &&
@@ -141,6 +174,43 @@ private def shared (psql file : System.FilePath) (token : String) (action : Acti
     IO.println (Json.mkObj [("path", toJson root.path), ("narHash", toJson root.narHash),
       ("narSize", toJson root.narSize)]).compress
 
+private def resolveWork (w : Worker) (client : Store.Nix.Client) (key : String) :
+    IO (String → IO ExecutionAuthority.NixSelection) := do
+  let #[profile] := w.launchScopes.filter (·.key == key)
+    | throw (IO.userError "missing unique worker launch scope")
+  unless !profile.systems.isEmpty && profile.systems.all (!·.trimAscii.isEmpty) do
+    throw (IO.userError "invalid worker launch scope")
+  let provisioned : ProvisionedScope := ⟨⟨profile.key, client, client, "/nix/store", profile.systems⟩, .none⟩
+  let select := selectWork {} (Std.HashMap.emptyWithCapacity.insert profile.key provisioned)
+    fun descriptor => (·.1) <$> LaunchDescriptor.NamedCapacity.interpret descriptor
+  return fun descriptor => do
+    let some selection := select descriptor | throw (IO.userError "unexpected managed selection")
+    pure selection
+
+private def issueGroup (psql nix : System.FilePath) (client : Store.Nix.Client)
+    (policy : Policy) (w : Worker) (assigned : WorkerInstance) (token order : String) : IO Unit := do
+  let c := policy.managedWarmQueue
+  unless c.rule.placements.size > 1 && w.claimants == c.rule.placements.map (·.claimant) &&
+      w.claimants.contains w.claimant && w.directory.isAbsolute &&
+      toJson c.destination.registry == toJson c.destination.ledger && c.destination.admissionPolicy.isNone do
+    throw (IO.userError "invalid grouped issuer roster")
+  let authority ← IO.ofExcept (Evaluator.JournalAuthority.parse c.rule.authority)
+  IO.ofExcept (EvaluationEnrollment.Schedule.validate (.single c.evaluationPlacement))
+  IO.ofExcept (NamedPlacement.validate c.destination.resourceLimits c.rule.storeDir c.rule.originStore
+    c.rule.output c.rule.placements)
+  let scope := (toJson (policy.project, policy.jobset)).compress
+  let e ← c.evaluator.open psql #[scope] .ordinary
+  let d ← c.destination.open psql #[] .managedWarm
+  let tx := (w.postgres.connection psql).transaction
+  let link : ManagedWarm.GroupLink :=
+    ⟨⟨fun sql _ => e.source sql, fun sql _ => e.ledger sql, e.config⟩,
+      ⟨tx, tx, d.config⟩, ⟨c.wireHistory, c.scope⟩, c.rule⟩
+  let resolve := fun key descriptor => do (← resolveWork w client key) descriptor
+  let (worker, _) ← Store.Retention.openLocal nix client policy.registry "local" "/nix/store"
+  NamedDelivery.Postgres.Managed.issueGroup link (NamedPlacement.encodeOffer d.config.limits)
+    c.evaluationPlacement authority policy.project policy.jobset token w.claimants w.claimant assigned
+    resolve w.directory worker policy.destination order
+
 private def usage := "usage: hydra-managed-warm-issuer-postgres POLICY TRIGGER_ID ORDER\n" ++
   "       hydra-managed-warm-issuer-postgres --provision-publication SERVICE\n" ++
   "       hydra-managed-warm-issuer-postgres --reserve-publication PROFILE TRIGGER_ID ORDER\n" ++
@@ -162,7 +232,8 @@ def main (args : List String) : IO Unit := do
   let [psql, nix, nixStore, file, token, order] := args
     | throw (IO.userError usage)
   if file.startsWith "--" then throw (IO.userError usage)
-  let policy : Policy ← IO.ofExcept (Json.parse (← IO.FS.readFile file) >>= fromJson?)
+  let json ← IO.ofExcept (Json.parse (← IO.FS.readFile file))
+  let policy : Policy ← IO.ofExcept (fromJson? json)
   let c := policy.managedWarmQueue
   unless !token.isEmpty && !policy.project.isEmpty && !policy.jobset.isEmpty &&
       policy.worker.isAbsolute && policy.registry.isAbsolute && (System.FilePath.mk order).isAbsolute &&
@@ -172,28 +243,21 @@ def main (args : List String) : IO Unit := do
     throw (IO.userError "invalid managed issuance policy")
   let assigned ← IO.ofExcept (WorkerInstance.parse policy.workerInstance)
   let w : Worker ← IO.ofExcept (Json.parse (← IO.FS.readFile policy.worker) >>= fromJson?)
-  let #[offer] := c.rule.placements | throw (IO.userError "expected one managed offer")
-  unless w.claimant == offer.claimant && w.history == c.destination.ledgerHistory &&
+  unless w.history == c.destination.ledgerHistory &&
       w.wireHistory == c.wireHistory && w.scope == c.scope && w.pool == c.destination.pool &&
       toJson w.resourceLimits == toJson c.destination.resourceLimits do
     throw (IO.userError "managed issuance belongs to another fleet or claimant")
-  let #[profile] := w.launchScopes.filter (·.key == offer.profile)
-    | throw (IO.userError "missing unique worker launch scope")
-  unless !profile.systems.isEmpty && profile.systems.all (!·.trimAscii.isEmpty) do
-    throw (IO.userError "invalid worker launch scope")
+  let client : Store.Nix.Client := ⟨nixStore, "local"⟩
+  if ← IO.ofExcept (grouped json policy) then return ← issueGroup psql nix client policy w assigned token order
+  let #[offer] := c.rule.placements | throw (IO.userError "expected one managed offer")
+  unless w.claimant == offer.claimant do throw (IO.userError "managed issuance belongs to another fleet or claimant")
+  let resolve ← resolveWork w client offer.profile
   let reader ← openReader psql c policy.project policy.jobset w.claimant
   let fleet : WarmPool.Postgres.Config :=
     ⟨w.history, w.wireHistory, w.pool, w.resourceLimits, w.scope, w.claimants⟩
   -- Fleet locking needs the guarded writer. The two scheduled histories
   -- above are read through their distinct read-only service targets.
   let pool ← WarmPool.Postgres.Managed.reopen (w.postgres.connection psql).transaction fleet w.claimant
-  let client : Store.Nix.Client := ⟨nixStore, "local"⟩
-  let provisioned : ProvisionedScope := ⟨⟨profile.key, client, client, "/nix/store", profile.systems⟩, .none⟩
-  let select := selectWork {} (Std.HashMap.emptyWithCapacity.insert profile.key provisioned)
-    fun descriptor => (·.1) <$> LaunchDescriptor.NamedCapacity.interpret descriptor
-  let resolve := fun descriptor => do
-    let some selection := select descriptor | throw (IO.userError "unexpected managed selection")
-    pure selection
   let (worker, _) ← Store.Retention.openLocal nix client policy.registry "local" "/nix/store"
   NamedDelivery.Postgres.Managed.issue reader pool assigned resolve w.directory worker policy.destination
     policy.project policy.jobset token c.evaluationPlacement order

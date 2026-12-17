@@ -112,40 +112,21 @@ public theorem original_read {reader trigger pool s o t}
   cases ok
   exact ⟨_, _, _, Successor.Observation.inspected seen, ManagedObservation.recorded read, got⟩
 
-/-- Reopen a protected trigger, transfer provisional protection to its
-worker retention registry and export the scheduled delivery. Replays
-preserve the issuer's first report and check active protection again.
-The caller must provision the pool and original local boundary together. -/
-public def issue (reader : ScheduledObservation.Reader) (pool : WarmPool.Postgres.Managed.Pool)
-    (assigned : WorkerInstance) (resolve : String → IO ExecutionAuthority.NixSelection)
+-- Both entry points recover only the original protected occurrence. The
+-- caller has already joined the offer to the checked receipt and worker.
+private def exportOriginal (o : Original) (q : Publication.Query) (offer : Issue.Offer)
+    (domain : String) (verify : IO Unit) (registration : Json)
+    (resolve : String → IO ExecutionAuthority.NixSelection)
     (directory : System.FilePath) (worker : Retention.Registry) (destination : Issue.Target)
-    (project jobset token : String) (placement : EvaluationEnrollment.Placement)
     (file : System.FilePath) : IO Unit := do
-  reader.verifyPolicy
-  let scope := (toJson (project, jobset)).compress
-  let e := reader.evaluator
-  let registry ← Scheduled.registry ⟨fun sql _ => e.source sql, fun sql _ => e.ledger sql, e.config⟩
-  let some run ← registry.lookup scope.toUTF8 token.toUTF8 | throw (IO.userError "missing scheduled trigger")
-  let some text := String.fromUTF8? run.binding | throw (IO.userError "invalid scheduled binding")
-  let registration ← IO.ofExcept (Json.parse text)
-  let .single enrolled ← IO.ofExcept (EvaluationEnrollment.Schedule.decode registration)
-    | throw (IO.userError "expected one scheduled evaluator")
-  unless toJson enrolled == toJson placement do throw (IO.userError "changed evaluation placement")
-  let o ← original reader ⟨scope, token.toUTF8, run⟩ pool
-  unless o.actor == assigned do throw (IO.userError "different assigned worker instance")
-  let q ← IO.ofExcept (Publication.Managed.query e.config.origin.evaluation project jobset token
-    destination.receiver reader.route registration o.item o.receipt)
-  let some pin := pool.store.lineage | throw (IO.userError "missing managed history")
-  unless pin.identity == reader.destination.config.pin.identity do throw (IO.userError "wrong managed history")
   let target : NamedRetention.Target :=
-    ⟨⟨pin.domain, reader.route.history, reader.route.scope⟩, o.proposal, 0⟩
-  let recover := NixExecutionBoundary.readProtected directory (pin.domain, reader.route.history) resolve
-  let retained ← NamedRetention.retainOriginal target o.quiet recover pin.verify worker directory
+    ⟨⟨domain, q.citation.history, q.citation.scope⟩, o.proposal, 0⟩
+  let recover := NixExecutionBoundary.readProtected directory (domain, q.citation.history) resolve
+  let retained ← NamedRetention.retainOriginal target o.quiet recover verify worker directory
     o.receipt.result.artifact
   let first ← IO.ofExcept (NamedReceipt.encode retained)
   let some source := String.fromUTF8? retained.handle.reference | throw (IO.userError "invalid source reference")
   let c := q.citation
-  let #[offer] := c.offers | throw (IO.userError "expected one managed offer")
   let request : Issuance.Request :=
     ⟨destination.receiver, destination.directory, source, c.history, c.scope, q.selection⟩
   let binding := System.FilePath.mk (file.toString ++ ".issuance")
@@ -171,5 +152,33 @@ public def issue (reader : ScheduledObservation.Reader) (pool : WarmPool.Postgre
           throw (IO.userError "changed managed source")
         return ⟨c.history, c.scope, key.request, key.generation, q.winner.dispatch.assignment, offer,
           c.derivation, c.output, o.receipt.result.path, ← IO.ofExcept (NamedReceipt.encode live)⟩ }
+
+/-- Reopen a protected trigger, transfer provisional protection to its
+worker retention registry and export the scheduled delivery. Replays
+preserve the issuer's first report and check active protection again.
+The caller must provision the pool and original local boundary together. -/
+public def issue (reader : ScheduledObservation.Reader) (pool : WarmPool.Postgres.Managed.Pool)
+    (assigned : WorkerInstance) (resolve : String → IO ExecutionAuthority.NixSelection)
+    (directory : System.FilePath) (worker : Retention.Registry) (destination : Issue.Target)
+    (project jobset token : String) (placement : EvaluationEnrollment.Placement)
+    (file : System.FilePath) : IO Unit := do
+  reader.verifyPolicy
+  let scope := (toJson (project, jobset)).compress
+  let e := reader.evaluator
+  let registry ← Scheduled.registry ⟨fun sql _ => e.source sql, fun sql _ => e.ledger sql, e.config⟩
+  let some run ← registry.lookup scope.toUTF8 token.toUTF8 | throw (IO.userError "missing scheduled trigger")
+  let some text := String.fromUTF8? run.binding | throw (IO.userError "invalid scheduled binding")
+  let registration ← IO.ofExcept (Json.parse text)
+  let .single enrolled ← IO.ofExcept (EvaluationEnrollment.Schedule.decode registration)
+    | throw (IO.userError "expected one scheduled evaluator")
+  unless toJson enrolled == toJson placement do throw (IO.userError "changed evaluation placement")
+  let o ← original reader ⟨scope, token.toUTF8, run⟩ pool
+  unless o.actor == assigned do throw (IO.userError "different assigned worker instance")
+  let q ← IO.ofExcept (Publication.Managed.query e.config.origin.evaluation project jobset token
+    destination.receiver reader.route registration o.item o.receipt)
+  let some pin := pool.store.lineage | throw (IO.userError "missing managed history")
+  unless pin.identity == reader.destination.config.pin.identity do throw (IO.userError "wrong managed history")
+  let #[offer] := q.citation.offers | throw (IO.userError "expected one managed offer")
+  exportOriginal o q offer pin.domain pin.verify registration resolve directory worker destination file
 
 end Hydra.Controller.NamedDelivery.Postgres.Managed

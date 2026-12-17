@@ -1,3 +1,7 @@
+import HydraDeliveryPostgres.NamedDelivery.Managed.GroupIssue
+import HydraDelivery.NamedDelivery.Files
+import HydraQueueNix.NamedPlacement.Offer
+import HydraQueuePostgres.NamedEvaluationMaterialization.ScheduledConfig
 import HydraDirectoryPostgres.ExecutorDirectory
 import HydraElasticityPostgres.Managed.Intake.Lease
 import HydraElasticityPostgres.Managed.Worker
@@ -1287,7 +1291,127 @@ private def lifecycle (file scheduler : System.FilePath) (mode : LifecycleMode) 
   else
     IO.println "Managed host settled one stock occurrence and replayed it after withdrawal and reactivation"
 
+open Controller Controller.NamedEvaluationMaterialization.Postgres
+  Controller.NamedRealizationConsumer.Postgres.ManagedObservation in
+-- Continue a real grouped setup, after the evaluator has stopped. Only the
+-- worker manager and build commands are simulated. Nix owns the actual roots.
+private def groupedIssue (psql service issuer input directory nixStore : System.FilePath) : IO Unit := do
+  let config ← IO.ofExcept (Json.parse (← IO.FS.readFile input))
+  let queue ← IO.ofExcept (config.getObjVal? "managedWarmQueue")
+  let c : ScheduledConfig.Config ← IO.ofExcept (Lean.fromJson? queue)
+  let scope := (toJson ("demo", "ci")).compress
+  let e ← c.evaluator.open psql #[scope] .ordinary
+  let d ← c.destination.open psql #[] .managedWarm
+  let server := c.destination.ledger
+  let tx := (server.connection psql).transaction
+  let link : ManagedWarm.GroupLink :=
+    ⟨⟨fun sql _ => e.source sql, fun sql _ => e.ledger sql, e.config⟩,
+      ⟨tx, tx, d.config⟩, ⟨c.wireHistory, c.scope⟩, c.rule⟩
+  let render := NamedPlacement.encodeOffer d.config.limits
+  let id ← IO.ofExcept (Evaluator.JournalAuthority.parse c.rule.authority)
+  let some (_, some (item, key)) ← ScheduledObservation.inspectGroup link render scope "ready".toUTF8
+      c.evaluationPlacement id | throw (IO.userError "missing registered group")
+  let group ← observe (tx · true) d.config c.wireHistory c.scope c.rule item key
+  let #[a, b] := Array.ofFn (fun i => (group.inputs i).call) | throw (IO.userError "expected two offers")
+  let fleet := NamedDelivery.Postgres.Managed.originalFleet d.config c.wireHistory c.scope group
+  let pool ← Managed.reopen tx fleet 20
+  let gate ← Managed.openLedger tx fleet
+  let actor ← IO.ofExcept (WorkerInstance.parse "original-20")
+  let next ← IO.ofExcept (WorkerInstance.parse "replacement-20")
+  let endpoint : Transport.Grpc.Endpoint := ⟨"127.0.0.1", ← unusedPort, 5000⟩
+  let dir := directory / "execution"
+  let boundary ← Boundary.openNew dir
+  let worker := directory / "worker.json"
+  let cfg := ((settings server fleet dir endpoint.port "fixture-system").setObjVal! "claimant" (toJson (20 : UInt64))).setObjVal!
+    "launchScopes" (.arr #[.mkObj [("key", "ci"), ("systems", toJson #["fixture-system"])]])
+  IO.FS.writeFile worker cfg.compress
+  let target : NamedDelivery.Issue.Target := ⟨"receiver", (directory / "pins").toString⟩
+  let policy := (((config.setObjVal! "worker" (toJson worker)).setObjVal! "workerInstance" actor.text).setObjVal!
+    "registry" (toJson (directory / "worker-pins"))).setObjVal! "destination" (toJson target)
+  let file := directory / "issuer.json"
+  let order := directory / "order"
+  let stored := directory / "order.issuance"
+  let issue := fun (p : Json) (reason : Option String) => do
+    IO.FS.writeFile file p.compress
+    let run ← IO.Process.output {cmd := issuer.toString, args := #[file.toString, "ready", order.toString]}
+    match reason with
+    | none => require (run.exitCode == 0) s!"grouped issuance failed: {run.stderr}"
+    | some msg =>
+      require (run.exitCode != 0 && run.stderr.contains msg && !(← order.pathExists))
+        s!"expected refusal {msg}: {run.stderr}"
+  issue policy (some "missing successful grouped placement")
+  let .grant (.recorded .rejected) ← pool.store.grant key a.operation a.request
+    | throw (IO.userError "expected first refusal")
+  pool.store.reserve key
+  let .grant (.recorded (.granted 0)) ← pool.store.grant key b.operation b.request
+    | throw (IO.userError "expected second grant")
+  issue policy (some "missing successful grouped placement")
+  gate.reopen 20 actor
+  let h := dispatch b 0
+  let call := readReply endpoint fleet.scope h
+  let selected := (← IO.FS.readFile (directory / "selected")).trimAscii.toString
+  withWorker (startArgs service worker directory actor) do
+    await (Grpc.RouteCheck.client endpoint (fleet.route 20)) "grouped worker unavailable"
+    require ((← call .bind) == .binding .bound && (← call .start) == .start .started)
+      "grouped worker could not start"
+    IO.FS.writeFile (directory / "finish-build") ""
+    discard <| completeHeld pool boundary h call ⟨derivation, "out", selected⟩
+  gate.reopen 20 next
+  let .terminal (.succeeded bytes) ← pool.store.read key | throw (IO.userError "missing managed result")
+  let alter := fun sql => discard <| tx s!"UPDATE hydra_resource_reserved.recoverable_requests
+    SET {sql} WHERE request_id = {key.request} AND generation = {key.generation}" false
+  try
+    alter "state = 'failed', success_reference = NULL"
+    issue policy (some "missing successful grouped placement")
+  finally alter s!"state = 'succeeded', success_reference = decode('{Sql.encodeBlob bytes}', 'hex')"
+  issue (policy.setObjVal! "workerInstance" next.text) (some "different grouped worker assignment")
+  issue (policy.setObjVal! "controlledIntake" true) (some "incompatible grouped issuer")
+  let dest ← IO.ofExcept (queue.getObjVal? "destination")
+  issue (policy.setObjVal! "managedWarmQueue" (queue.setObjVal! "destination"
+    (dest.setObjVal! "admissionPolicy" .null))) (some "unsupported grouped issuer")
+  issue (policy.setObjVal! "managedWarmQueue" (queue.setObjVal! "scope" (toJson c.wireHistory)))
+    (some "managed issuance belongs to another fleet")
+  IO.FS.writeFile worker (cfg.setObjVal! "claimants" (toJson (#[20, 19] : Array UInt64))).compress
+  try issue policy (some "invalid grouped issuer roster")
+  finally IO.FS.writeFile worker cfg.compress
+  issue (policy.setObjVal! "groupedManaged" false) (some "expected one managed offer")
+  IO.FS.writeFile worker (cfg.setObjVal! "claimant" (toJson (19 : UInt64))).compress
+  try issue policy (some "different grouped worker assignment")
+  finally IO.FS.writeFile worker cfg.compress
+  let root := System.FilePath.mk (← IO.FS.readFile (directory / "output-link")).trimAscii.toString
+  let some text := String.fromUTF8? bytes | throw (IO.userError "invalid managed receipt")
+  let terminal ← IO.ofExcept (Json.parse text)
+  let result ← IO.ofExcept (terminal.getObjVal? "result")
+  let crossed := terminal.setObjVal! "result" (result.setObjVal! "narHash" "changed")
+  let receipt := fun value => alter s!"success_reference = decode('{Sql.encodeBlob value}', 'hex')"
+  try
+    receipt crossed.compress.toUTF8
+    issue policy (some "named source differs from terminal artifact")
+  finally receipt bytes
+  require ((← root.symlinkMetadata).type == .symlink && !(← stored.pathExists))
+    "group refusal handed off provisional protection"
+  issue policy none
+  let accepted : NamedDelivery.Issuance.Stored ← NamedDelivery.Command.readExact stored
+  let claim ← IO.ofExcept accepted.order.check
+  let some winner := accepted.winner? | throw (IO.userError "missing grouped winner")
+  require (accepted.citation.offers == Array.ofFn (NamedDelivery.Postgres.Managed.placementOffer group) &&
+    NamedDelivery.Publication.handle winner == h && accepted.order.receiver == target.receiver &&
+    accepted.order.directory == target.directory && claim.root.path == selected &&
+    claim.table.size == 2 && !(← root.symlinkMetadata.toBaseIO).isOk) "changed grouped placement"
+  let original ← IO.FS.readBinFile stored
+  IO.FS.removeFile order
+  for changed in [{target with receiver := "other"}, {target with directory := dir.toString}] do
+    issue (policy.setObjVal! "destination" (toJson changed)) (some "changed managed issuance event")
+  discard <| IO.Process.run {cmd := nixStore.toString, args := #["--store",
+    s!"local?root={directory}/source-store", "--gc"]}
+  issue policy none
+  require ((← IO.FS.readBinFile stored) == original && (← NamedDelivery.Command.readExact order) == accepted.order)
+    "grouped replay changed the issuance"
+  IO.println "Grouped issuer retained the original second placement across replacement, GC and replay"
+
 def main : List String → IO Unit
+  | ["grouped-issue", psql, service, issuer, input, directory, nixStore] =>
+    groupedIssue psql service issuer input directory nixStore
   | ["installation", psql, setup, scheduler, profile, template, directory] =>
     installation psql setup scheduler profile template directory
   | ["leased-native", file, scheduler] => lifecycle file scheduler .nativeLease
