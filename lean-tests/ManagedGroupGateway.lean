@@ -5,7 +5,7 @@ import HydraDeliveryRpc.NamedDelivery.Grpc
 import HydraElasticityPostgres.Managed
 import HydraNixExecution.NativeResult
 import HydraQueueNix.NamedPlacement.Offer
-import HydraQueuePostgres.NamedEvaluationMaterialization.Group
+import HydraQueuePostgres.NamedEvaluationMaterialization.Successor.GroupObservation
 import HydraQueuePostgres.NamedEvaluationMaterialization.ScheduledConfig
 import HydraQueuePostgres.NamedRealizationConsumer.ManagedObservation.Result
 import HydraWeb.Jobsets.Durable
@@ -14,7 +14,8 @@ import Std.Async
 /-! Read the fresh installation in ManagedGroupInstallation.lean through
 a separate role without writer privileges. The fixture writer supplies
 a synthetic native result in the default mode. Two additional arguments
-select a live receiving store after the grouped issuer fixture. -/
+select a live receiving store after the grouped issuer fixture.
+The successor mode uses the restarted evaluator capacity fixture. -/
 
 open Lean Hydra Hydra.Controller Hydra.Completion Std.Async Std.Net
 open NamedEvaluationMaterialization.Postgres NamedRealizationConsumer.Postgres.ManagedObservation
@@ -118,7 +119,9 @@ def main (args : List String) : IO Unit := do
   let psql :: gateway :: curl :: dir :: services :: producer :: more := args
     | throw (IO.userError "expected psql gateway curl directory read-services producer")
   let directory := System.FilePath.mk dir
-  let receipt ← IO.ofExcept (Json.parse (← IO.FS.readFile (directory / "receipt.json")))
+  let successor := more == ["successor"]
+  let path := if successor then directory / "fresh" / "config.json" else directory / "receipt.json"
+  let receipt ← IO.ofExcept (Json.parse (← IO.FS.readFile path))
   let raw ← IO.ofExcept (receipt.getObjVal? "managedWarmQueue")
   let c : ScheduledConfig.Config ← IO.ofExcept (fromJson? raw)
   let scope := (toJson ("demo", "ci")).compress
@@ -131,9 +134,16 @@ def main (args : List String) : IO Unit := do
   let registration : Web.Jobsets.LaunchBinding ← IO.ofExcept (Json.parse bytes >>= fromJson?)
   let some epoch := registration.producer.historyEpoch | throw (IO.userError "missing epoch")
   let id ← IO.ofExcept (Evaluator.JournalAuthority.parse c.rule.authority)
-  let some (_, some (item, key)) ← ScheduledObservation.inspectGroup link
-      (NamedPlacement.encodeOffer d.config.limits) scope trigger.token c.evaluationPlacement id
-    | throw (IO.userError "missing grouped report")
+  let render := NamedPlacement.encodeOffer d.config.limits
+  let child ← if successor then do
+      let peer ← IO.ofExcept (receipt.getObjVal? "managedSuccessor")
+      let target ← IO.ofExcept (Evaluator.JournalAuthority.parse (← IO.ofExcept (peer.getObjValAs? String "authority")))
+      let seen ← Successor.Observation.inspectGroup link render scope trigger.token c.evaluationPlacement id target
+      pure (seen.bind (·.2))
+    else do
+      let seen ← ScheduledObservation.inspectGroup link render scope trigger.token c.evaluationPlacement id
+      pure (seen.bind (·.2))
+  let some (item, key) := child | throw (IO.userError "missing grouped report")
   let initial ← observe d.ledger d.config c.wireHistory c.scope c.rule item key
   let #[a, b] := (Array.ofFn initial.inputs).map (·.call) | throw (IO.userError "expected two placements")
   check (a.operation == 81 && b.operation == 82 && b.request.claimant == 20) "wrong placement order"
@@ -150,7 +160,11 @@ def main (args : List String) : IO Unit := do
     ("evaluator", .mkObj [("authority", toJson id.val), ("host", "127.0.0.1"),
       ("port", ← IO.ofExcept (receipt.getObjVal? "port")), ("iets", toJson producer)]),
     ("profiles", .arr #[.mkObj [("project", "demo"), ("jobset", "ci"), ("profile", "source")]])]
-  let config := Json.mkObj [("jobsets", .arr #[job]), ("remote", remote), ("groupedManaged", true)]
+  let base := Json.mkObj [("jobsets", .arr #[job]), ("remote", remote), ("groupedManaged", true)]
+  let pin := fun a => base.setObjVal! "managedSuccessor" (.mkObj [("authority", toJson (a : String))])
+  let config ← if successor then do
+      pure (base.setObjVal! "managedSuccessor" (← IO.ofExcept (receipt.getObjVal? "managedSuccessor")))
+    else pure base
   let file := directory / "gateway.json"
   let socket ← TCP.Socket.Server.mk
   let port ← try
@@ -161,7 +175,8 @@ def main (args : List String) : IO Unit := do
   let replace := fun q => config.setObjVal! "remote" (remote.setObjVal! "managedWarmQueue" q)
   let reversed := {c.rule with placements := c.rule.placements.reverse}
   for (bad, reason) in [
-      (config.setObjVal! "groupedManaged" false, "expected one managed placement"),
+      (pin id.val, "expected a distinct successor authority"),
+      (base.setObjVal! "groupedManaged" false, "expected one managed placement"),
       (replace (queue.setObjVal! "readRouteHolds" true), "expected one dedicated managed group"),
       (config.setObjVal! "remote" (remote.setObjVal! "namedPublication" (.mkObj [])),
         "groupedManaged requires one managedWarmQueue"),
@@ -185,16 +200,34 @@ def main (args : List String) : IO Unit := do
       if (← request (invocation + 1)).exitCode == 0 then break
       IO.sleep 50
     discard <| http (invocation + 1) "404"
+  let readRun : IO Json := do
+    let run ← IO.ofExcept ((← http invocation "200").getObjVal? "run")
+    if successor then
+      let evaluation ← IO.ofExcept (run.getObjVal? "evaluation")
+      check ((evaluation.getObjValAs? String "status").toOption == some "pending" &&
+        (evaluation.getObjValAs? String "message").toOption != some "Awaiting an evaluator grant")
+        s!"lost the replacement grant or inferred evaluator completion: {evaluation.compress}"
+    return run
   let buildRow : IO Json := do
-    let page ← http invocation "200"
-    let run ← IO.ofExcept (page.getObjVal? "run")
+    let run ← readRun
     let #[build] ← IO.ofExcept (run.getObjValAs? (Array Json) "builds")
       | throw (IO.userError "missing grouped build")
     return build
   let tx := (c.destination.ledger.connection psql).transaction
   if let [work, nixStore] := more then
     return ← publication work nixStore file config remote (ro "managed") command ready buildRow tx
-  check more.isEmpty "expected optional issuer directory and nix-store"
+  check (more.isEmpty || successor) "expected successor or optional issuer directory and nix-store"
+  if successor then
+    for crossed in [base, pin (← Evaluator.JournalAuthority.fresh).val] do
+      IO.FS.writeFile file crossed.compress
+      let proc ← IO.Process.spawn command
+      try
+        ready
+        discard <| http invocation "500"
+      finally
+        if (← proc.tryWait).isNone then proc.kill
+        discard proc.wait
+    IO.FS.writeFile file config.compress
   let showBuild := fun (status : String) (message : Option String) => do
     let build ← buildRow
     let success := status == "succeeded"
@@ -212,6 +245,26 @@ def main (args : List String) : IO Unit := do
     ready
     let pending := fun text => discard <| showBuild "pending" (some text)
     pending "No scheduler entry"
+    if successor then
+      let ledger := (c.evaluator.ledger.connection psql).transaction
+      let hide := fun (db : Sql.Postgres.Transaction) (name filter : String) (read : IO Unit) => do
+        let t := "hydra_resource_reserved." ++ name
+        discard <| db s!"ALTER TABLE {t} RENAME TO hidden_{name};
+          CREATE VIEW {t} AS SELECT * FROM hydra_resource_reserved.hidden_{name} WHERE {filter}" false
+        try read
+        finally discard <| db s!"DROP VIEW {t};
+          ALTER TABLE hydra_resource_reserved.hidden_{name} RENAME TO {name}" false
+      let waiting : IO Unit := do
+        let run ← readRun
+        let builds ← IO.ofExcept (run.getObjValAs? (Array Json) "builds")
+        check builds.isEmpty "missing delivery exposed a grouped child"
+      let broken := discard (http invocation "500")
+      hide ledger "successor_delivery" "false" do
+        waiting
+        hide ledger "successor_selection" "false" waiting
+      hide ledger "successor_selection" "false" broken
+      hide tx "proposal_enrollment" "operation <> 82" broken
+      pending "No scheduler entry"
     let pool ← Managed.reopen tx fleet 20
     let .grant (.recorded .rejected) ← pool.store.grant key a.operation a.request
       | throw (IO.userError "expected first placement refusal")

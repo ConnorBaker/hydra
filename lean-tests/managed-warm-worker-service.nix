@@ -319,9 +319,17 @@ pkgs.runCommand "hydra-managed-warm-worker-service" { } ''
   # Restart only the separate evaluator-capacity databases.
   (
     startWarmCluster "$capacity"
+    "$pg/psql" -c 'CREATE ROLE group_reader LOGIN; ALTER ROLE group_reader SET default_transaction_read_only=on'
     for policy in single overlap grouped; do
       for name in source ledger managed original successor; do
         "$pg/createdb" "capacity-$policy-$name"
+        if test "$policy" = grouped && test "$name" != original && test "$name" != successor; then
+          "$pg/psql" -d "capacity-$policy-$name" -c '
+            ALTER DEFAULT PRIVILEGES GRANT USAGE ON SCHEMAS TO group_reader;
+            ALTER DEFAULT PRIVILEGES GRANT SELECT ON TABLES TO group_reader'
+          printf '[%s]\nhost=%s\nport=%s\nuser=group_reader\ndbname=capacity-grouped-%s\n' \
+            "$name" "$PGHOST" "$PGPORT" "$name" >> "$capacity/group-reader.conf"
+        fi
         printf '[%s]\nhost=%s\nport=%s\nuser=%s\ndbname=capacity-%s-%s\n' \
           "$name" "$PGHOST" "$PGPORT" "$PGUSER" "$policy" "$name" >> "$capacity/$policy.conf"
       done
@@ -334,6 +342,10 @@ pkgs.runCommand "hydra-managed-warm-worker-service" { } ''
     ${timeout} --kill-after=5s 60s \
       ${lean} -DwarningAsError=true --run ${./ManagedEvaluationCapacity.lean} recover \
         "$pg/psql" ${pkgs.lib.getExe reconciler} "$capacity/grouped"
+    ${timeout} --kill-after=5s 120s \
+      ${lean} -DwarningAsError=true --run ${./ManagedGroupGateway.lean} \
+        "$pg/psql" ${pkgs.lib.getExe leanRuntime.programs.hydra-web-gateway} ${pkgs.lib.getExe pkgs.curl} \
+        "$capacity/grouped" "$capacity/group-reader.conf" ${producer} successor
   )
   "$pg/psql" -c 'CREATE ROLE group_reader LOGIN; ALTER ROLE group_reader SET default_transaction_read_only=on'
   installManagedGroup() {
