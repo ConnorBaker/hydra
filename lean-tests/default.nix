@@ -77,6 +77,11 @@ let
   pauseSuccessor = pkgs.writeShellScript "interrupt-successor-comparison" ''
     set -eu
     sql=$(${pkgs.coreutils}/bin/cat)
+    if [[ "$sql" == *'register_intent('* ]]; then
+      ${pkgs.postgresql_17}/bin/psql "$@" <<< "$sql" >/dev/null
+      : > "$PGSERVICEFILE.registration"
+      exit 75
+    fi
     if [[ ! -e "$PGSERVICEFILE.granted" && "$sql" == *'INSERT INTO hydra_resource_reserved.report_successors'* ]]; then
       ${pkgs.postgresql_17}/bin/psql "$@" <<< "$sql" >/dev/null
       : > "$PGSERVICEFILE.granted"
@@ -314,6 +319,11 @@ pkgs.runCommand "hydra-lean-laws" { passthru = { inherit tests; }; } ''
     local file="''${source##*/}"
     echo "Checking ''${file#*-}"
     local duration=60s
+    # These cases restart the evaluator and run multiple reconciler processes.
+    case "''${file#*-}/''${3-}/''${4-}" in
+      NamedAdmission.lean/seed/managed-successor|NamedAdmission.lean/seed/managed-successor-cli|NamedAdmission.lean/recover/managed-successor-cli)
+        duration=180s ;;
+    esac
     # Recovery and large-diagnostic reads have independent 90s and 120s deadlines.
     if [[ "''${file#*-}" == EvaluatorReportChunks.lean || "''${file#*-}" == EvaluatorOpenSource.lean ]]; then duration=300s; fi
     if [[ "''${file#*-}" == PostgresEvaluationRanges.lean ]]; then duration=300s; fi
@@ -717,7 +727,8 @@ pkgs.runCommand "hydra-lean-laws" { passthru = { inherit tests; }; } ''
     done
     check_lean --run ${./NamedAdmission.lean} seed managed-successor "$pg_bin/psql" \
       "$TMPDIR/successor-services.conf" ${pkgs.sqlite.bin}/bin/sqlite3 "$TMPDIR/managed-successor" \
-      ${leanLibrary}/bin/hydra-lean-evaluator ${failedSuccessorProducer}
+      ${leanLibrary}/bin/hydra-lean-evaluator ${failedSuccessorProducer} \
+      ${leanLibrary}/bin/hydra-evaluation-reconciler-postgres ${pauseSuccessor}
     for role in source ledger managed; do
       "$pg_bin/createdb" "successor_cli_$role"
       printf '[%s]\nhost=%s\nport=%s\ndbname=successor_cli_%s\nuser=%s\n' \
@@ -809,7 +820,6 @@ pkgs.runCommand "hydra-lean-laws" { passthru = { inherit tests; }; } ''
       ${leanLibrary}/bin/hydra-lean-evaluator ${prefixReportProducer}
     mkdir "$TMPDIR/fresh-coordinator"
     mv "$TMPDIR/managed-successor-cli/client.json" "$TMPDIR/fresh-coordinator/config.json"
-    rm "$TMPDIR/managed-successor-cli/"{operator,reservation,instructions}.json
     check_lean --run ${./ManagedSuccessorDiscovery.lean} "$pg_bin/psql" "$TMPDIR/fresh-coordinator/config.json"
     check_lean --run ${./NamedReconcile.lean} recover ${leanLibrary}/bin/hydra-scheduler-postgres \
       "$pg_bin/psql" ${loseNamedGrant} "$TMPDIR" \

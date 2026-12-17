@@ -9,6 +9,7 @@ import HydraQueuePostgres.NamedEvaluationConsumer.Retry.Successor.Retirement
 import HydraQueuePostgres.NamedEvaluationMaterialization.Reconcile
 import HydraQueuePostgres.NamedEvaluationMaterialization.Roster
 import HydraQueuePostgres.NamedEvaluationMaterialization.ScheduledConfig
+import HydraQueuePostgres.NamedEvaluationMaterialization.Successor.Poll
 import HydraQueuePostgres.NamedEvaluationMaterialization.Successor.ScheduledReserve
 import HydraSqlPostgres.Service
 import HydraTransport.Grpc
@@ -205,6 +206,7 @@ private def ledger (psql : System.FilePath) (h : ScheduledConfig.History)
 namespace ManagedSuccessors
 
 private inductive Action where
+  | installSelection
   | install
   | reserve (file : System.FilePath)
   | visit (file : System.FilePath)
@@ -264,8 +266,8 @@ private def validate (cfg : Config) (destination : Destination) (action : String
     return ⟨entry.trigger.toUTF8, entry.request, entry.generation, requests.operation, entry.frontier, entry.nextAttempt,
       entry.nextOperation, ⟨entry.nextToken.map UInt8.ofNat⟩⟩
 
-private def run (cfg : Config) (json : Json) (action : Action) (link : ManagedWarm.Link)
-    (scope : String) (original : Evaluator.JournalAuthority.Id) : IO Unit := do
+private def endpoint (json : Json) (original : Evaluator.JournalAuthority.Id) :
+    IO (Destination × Evaluator.JournalAuthority.Id × Evaluator.Grpc.Endpoint × Nat) := do
   let settings ← IO.ofExcept (json.getObjVal? "managedSuccessor")
   let fields ← IO.ofExcept settings.getObj?
   unless fields.toList.all (fun (key, _) => ["authority", "host", "port", "deadlineMs",
@@ -276,11 +278,30 @@ private def run (cfg : Config) (json : Json) (action : Action) (link : ManagedWa
       destination.maxConcurrent ≤ 256 do throw (IO.userError "invalid managed successor configuration")
   let id ← IO.ofExcept (Evaluator.JournalAuthority.parse destination.authority)
   let (address, budget) ← destination.toRoute.endpoint
+  return (destination, id, address, budget)
+
+private def polling (json : Json) (original : Evaluator.JournalAuthority.Id) :
+    IO (Option (Evaluator.JournalAuthority.Id × Bool × Evaluator.Grpc.Endpoint × Nat)) := do
+  let fields ← IO.ofExcept json.getObj?
+  let some mode := fields.get? "managedSuccessorPolling" | return none
+  let repair ← match mode with
+    | .str "visit" => pure false
+    | .str "visit-and-repair" => pure true
+    | _ => throw (IO.userError "invalid managed successor polling mode")
+  let (_, id, address, budget) ← endpoint json original
+  return some (id, repair, address, budget)
+
+private def run (cfg : Config) (json : Json) (action : Action) (link : ManagedWarm.Link)
+    (scope : String) (original : Evaluator.JournalAuthority.Id) : IO Unit := do
+  let (destination, id, address, budget) ← endpoint json original
   let placement := cfg.managedWarmQueue.evaluationPlacement
   let route := Protected.grpc id placement.claimant address budget
   let read := fun file name => do
     IO.ofExcept (Json.parse (← IO.FS.readFile file) >>= validate cfg destination name)
   match action with
+  | .installSelection =>
+    Successor.Selection.install link
+    IO.println "installed"
   | .install =>
     Successor.install link
     IO.println "installed"
@@ -359,10 +380,12 @@ private def reconcile (args : List String) : IO Unit := do
     "usage: hydra-evaluation-reconciler-postgres CONFIG TRIGGER_ID | --install-roster CONFIG | --visit-roster CONFIG",
     "       hydra-evaluation-reconciler-postgres --poll-roster CONFIG",
     "       hydra-evaluation-reconciler-postgres --recover-selection CONFIG TRIGGER_ID",
-    "       hydra-evaluation-reconciler-postgres --install-managed-successors CONFIG",
+    "       hydra-evaluation-reconciler-postgres (--install-managed-successors | --install-managed-successor-selection) CONFIG",
     "       hydra-evaluation-reconciler-postgres (--reserve-managed-successors | --visit-managed-successors) CONFIG REQUESTS",
     "       hydra-evaluation-reconciler-postgres (--retry-evaluation | --visit-retry-successor | --cancel-retry-successor) CONFIG REQUEST"]
   let (psql, path, command) ← match args with
+    | [psql, "--install-managed-successor-selection", path] =>
+      pure (psql, path, Command.successors .installSelection)
     | [psql, "--install-managed-successors", path] => pure (psql, path, Command.successors .install)
     | [psql, "--reserve-managed-successors", path, requests] =>
       pure (psql, path, Command.successors (.reserve requests))
@@ -399,7 +422,11 @@ private def reconcile (args : List String) : IO Unit := do
   let link : ManagedWarm.Link := ⟨e, d, ⟨c.wireHistory, c.scope, worker.claimant⟩, c.rule⟩
   let render := NamedPlacement.encodeOffer d.config.limits
   let trust := cfg.trustDirectSuccess.getD false
-  let roster : Roster.Config := ⟨link, scope, c.evaluationPlacement, trust⟩
+  let successor ← match command with
+    | .install | .visit .scan | .visit .poll => ManagedSuccessors.polling json id
+    | _ => pure none
+  let policy := successor.map fun (target, repair, _, _) => (target, repair)
+  let roster : Roster.Config := ⟨link, scope, c.evaluationPlacement, trust, policy⟩
   match command with
   | .successors action => ManagedSuccessors.run cfg json action link scope id
   | .recover token =>
@@ -413,8 +440,20 @@ private def reconcile (args : List String) : IO Unit := do
     let visit := fun bytes => Reconcile.visit link render scope bytes
       c.evaluationPlacement route Evaluator.IetsInventoryProfile.executionDecoder (·.quiescent trust)
     let report := fun (done : Bool) => IO.println (if done then "transferred" else "pending")
+    let turn := fun token => do
+      let some (target, _, endpoint, limit) := successor | return ← visit token
+      let replacement := Protected.grpc target c.evaluationPlacement.claimant endpoint limit
+      match ← Successor.poll roster render id replacement token with
+      | .ordinary => visit token
+      | .inactive => return false
+      | .repaired => return true
+      | .visited (.matched _) =>
+        IO.println "successor prefix matched"
+        return false
+      | .visited .deferred | .visited .skipped => return false
+      | .visited (.rejected _) => throw (IO.userError "successor prefix rejected")
     let scan : IO Unit := do
-      let some result ← Roster.runOnce roster visit | return ← IO.println "empty"
+      let some result ← Roster.runOnce roster turn | return ← IO.println "empty"
       let status := if result.advanced then "advanced" else "superseded"
       IO.println s!"invocation {result.invocation} {status}"
       match result.outcome with

@@ -138,6 +138,7 @@ import HydraQueuePostgres.NamedEvaluationMaterialization.Successor.Discovery
 import HydraQueuePostgres.NamedEvaluationMaterialization.Successor.ScheduledReserve
 import HydraQueuePostgres.NamedEvaluationMaterialization.Successor.Selection
 import HydraQueuePostgres.NamedEvaluationMaterialization.Successor.Observation
+import HydraQueuePostgres.NamedEvaluationMaterialization.Successor.Poll
 import HydraWeb.Jobsets.SQLiteMode
 import HydraWebLaws.Jobsets.ScheduledRead
 import HydraWeb.Jobsets.SharedResult
@@ -637,6 +638,22 @@ Split on the comparison read for the registered proposal. For a replacement, fol
 
 In `managed-successor` an accepted row remains hidden through interruptions after registration and enrollment. After delivery the child survives loss of the reply and the original evaluator route cannot serve its journal. The fixture changes each producer field separately and hides the child or enrollment. It also supplies a separate release after the failed command exits and reads the child again without changing the predecessor hold.
 
+:::theorem "managed-warm-successor-polling" (parent := "jobset-web-implementation") (uses := "managed-warm-trigger-roster, managed-warm-successor-discovery, managed-warm-successor-selection, managed-warm-successor-service") (lean := "Hydra.Controller.NamedEvaluationMaterialization.Postgres.Successor.Poll, Hydra.Controller.NamedEvaluationMaterialization.Postgres.Successor.poll, Hydra.Controller.NamedEvaluationMaterialization.Postgres.Successor.Routed, Hydra.Controller.NamedEvaluationMaterialization.Postgres.Successor.routed")
+Both `--visit-roster` and `--poll-roster` can use one shared trigger traversal to recover recorded replacements. Before installing the roster, add `managedSuccessorPolling` beside the protected `managedSuccessor` route. Set it to `visit` or `visit-and-repair`. Each turn visits one token. The per-process `maxConcurrent` setting applies only to explicit request lists. The installed cursor pins the replacement journal authority and repair permission. A reader with a different mode or authority cannot advance that cursor. The original configuration without this field preserves the original cursor encoding. No command upgrades a live cursor. Explicit trigger visits keep their existing behavior.
+
+In either mode, install the {bpref "managed-warm-successor-provisioning"}[transfer table] first. For repair also run `--install-managed-successor-selection CONFIG` once on the same evaluator ledger before polling. Keep both evaluator routes and all registration and reservation histories pinned. Overlap authorization and allocation still belong to the operator.
+
+For the selected trigger, {bpref "managed-warm-successor-discovery"}[read the recorded transfer]. Only an ordinary result permits the original visit. With repair enabled, an accepted ticket takes the {bpref "managed-warm-successor-selection"}[repair path] even after cancellation. Repair needs no live evaluator. A failed repair cannot fall through to Start. Without repair or an observed ticket, only an active replacement reaches the explicit visit. A matching prefix remains pending. An inactive assignment stays pending. A rejected comparison fails the turn. The roster can advance after a failed attempt.
+
+Ticket inspection and Start are separate. A concurrent acceptance or cancellation may require another turn. Dispatch still relies on the protected evaluator to deduplicate repeated Start attempts and on the live checks around comparison. The poller neither authorizes new attempts nor accepts new successor selections or releases their charges.
+
+The PostgreSQL fixtures start a fresh poller with only the protected configuration after removing the operator files. A mismatched mode or authority cannot move the cursor. The active producer matches after restart. In a second history a poller with offline evaluator routes loses the child registration reply after cancellation. Further interruptions after enrollment and delivery still leave one confirmed child on a later roster visit.
+:::
+
+:::proof "managed-warm-successor-polling"
+Split on the configured authority and repair permission, then the discovery, ticket and active observations. Each successful branch identifies its exact calls. The command parser, cursor encoding and process behavior are separate integration checks.
+:::
+
 :::theorem "managed-warm-scheduled-publication" (parent := "jobset-web-implementation") (uses := "managed-warm-scheduled-gateway, managed-warm-successor-observation, named-publication-read, named-publication-archive") (lean := "Hydra.Controller.NamedDelivery.Publication.Managed.query, Hydra.Controller.NamedDelivery.Publication.Managed.permits, Hydra.Controller.NamedDelivery.Publication.Managed.permits_iff, Hydra.Controller.NamedDelivery.Publication.Managed.received")
 Supply the authenticated trigger, enrolled selection and successful receipt for one managed output. Assume the reader finds the protected issuance, binds it to the order and uses the receiver opened for that order. If its observation returns the terminal artifact, the issuance preserves this invocation, selected output, full dispatch including assignment, launch JSON, ordinal and citation bytes. The receiving registry verifies the first confirmed reference and the whole closure table carried by the issued worker retention report. This covers one output at that observation.
 
@@ -680,7 +697,7 @@ Omitting the first row from the candidate alone now fails. A shared predicate er
 
 The visit on the selected token returned the reported result or error between two exact point checks. The comparison used the observed cursor and that invocation and cut. This assumes authentic, append-only authorities across calls. Repeated observations cannot rule out an intervening substitution.
 
-After provisioning the transfer, run `hydra-evaluation-reconciler-postgres --install-roster CONFIG` once with installation authority. Supply `project`, `jobset`, `managedWarmQueue` and the same optional `trustDirectSuccess` setting used for visits. The installer checks the original histories and transfer policy without an evaluator address or report renderer. It accepts the complete visit configuration too.
+After provisioning the transfer, run `hydra-evaluation-reconciler-postgres --install-roster CONFIG` once with installation authority. Supply `project`, `jobset`, `managedWarmQueue` and the same optional `trustDirectSuccess` setting used for visits. For {bpref "managed-warm-successor-polling"}[replacement polling] also supply the replacement mode and route. The installer checks the original histories and transfer policy without the original evaluator address or report renderer. It accepts the complete visit configuration too.
 
 Repeat `--visit-roster CONFIG` on the same histories. Both discovery and exact visits require the evaluator’s IPv4 `host` and `port` and validate the optional `deadlineMs` before reading triggers, even for an empty roster. The separate evaluation ledger cursor pins the jobset, transfer policy, evaluator placement and direct trust setting. Each traversal fixes its highest invocation before reading the first page. New arrivals wait until the next traversal. A missing retained suffix or changed authority stops the pass.
 

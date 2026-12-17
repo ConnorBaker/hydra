@@ -244,3 +244,31 @@ To dispatch, copy the same file with only `action` changed to
 on that copy. Each visit checks the live grant before Start. Repeat
 after `deferred` or `unconfirmed`. A `matched` result confirms the retained
 prefix only. Neither command selects a new child or releases a charge.
+
+### Poll existing reservations from the trigger roster
+
+For a **new roster**, set `managedSuccessorPolling` beside
+`managedSuccessor` in the protected reconciler configuration before
+`--install-roster`. Keep both evaluator routes. The setting is optional.
+
+* `visit` checks recorded successor grants and compares their retained
+  reports. A prefix match still reports `pending`.
+* `visit-and-repair` also finishes an already accepted child transfer.
+  After installing the successor receipt table, run
+  `hydra-evaluation-reconciler-postgres --install-managed-successor-selection CONFIG`
+  once on the same ledger. Grant the repair role read access to the
+  selection and delivery records and permission to record delivery,
+  register the exact child and retain its enrollment.
+
+Use the same mode and journal authority for every replica. Omitting the
+setting preserves ordinary roster behavior. The cursor keeps the mode and
+journal identity across restarts. A changed mode requires a separately
+planned migration. Never recreate a cursor to change the mode.
+
+Run `hydra-evaluation-reconciler-postgres --poll-roster CONFIG` under
+supervision or repeat `--visit-roster CONFIG`. A new coordinator can
+recover the recorded intent without REQUESTS. Both commands still need
+the original protected histories. Repair can finish after cancellation,
+including after a registration reply was lost. These modes do not
+authorize a new attempt, accept a new successor selection or settle
+either producer.

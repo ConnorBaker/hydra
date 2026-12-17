@@ -23,12 +23,19 @@ public structure Config where
   placement : EvaluationEnrollment.Placement
   /-- Whether a direct successful command proves quiescence. -/
   trustDirectSuccess : Bool
+  /-- When enabled, pin the replacement authority and permission to repair
+  previously accepted tickets. The transport address may change. -/
+  successor : Option (JournalAuthority.Id × Bool) := none
 
 /-- Keep the original scope, both ledger and registration identities, worker
 audience and report policy, even when the caller or client endpoint changes. -/
 private def key (c : Config) :=
-  (toJson ("scheduled-trigger-v1", c.scope, Sql.encodeBlob (ScheduledObservation.policyBytes c.link),
-    c.placement, c.trustDirectSuccess)).compress
+  let policy := Sql.encodeBlob (ScheduledObservation.policyBytes c.link)
+  match c.successor with
+  | none => (toJson ("scheduled-trigger-v1", c.scope, policy, c.placement, c.trustDirectSuccess)).compress
+  | some (target, repair) =>
+    (toJson ("scheduled-trigger-v2", c.scope, policy, c.placement,
+      c.trustDirectSuccess, target.val, repair)).compress
 
 /-- Include the complete cursor identity in each saved position. -/
 public def marker (c : Config) (position : UInt64 × UInt64) :=
@@ -50,6 +57,8 @@ public def cursor (c : Config) : PostgresCursor.Scope :=
 /-- Check both protected histories and the original report policy. -/
 public def verify (c : Config) : IO Unit := do
   discard <| IO.ofExcept (JournalAuthority.parse c.link.rule.authority)
+  if c.successor.any (fun pair => pair.1.val == c.link.rule.authority) then
+    throw (IO.userError "expected a distinct successor authority")
   ScheduledObservation.verifyTransfer c.link
 
 /-- Install once with operator authority. Neither a read nor a failed

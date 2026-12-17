@@ -2130,6 +2130,82 @@ private structure SuccessorTools where
   cli : String
   pause : String
 
+open NamedEvaluationMaterialization.Postgres NamedEvaluationMaterialization.Postgres.ManagedWarm in
+private def SuccessorTools.config (tools : SuccessorTools) (link : Link)
+    (placement : EvaluationEnrollment.Placement) (id : JournalAuthority.Id) (port : Nat)
+    (mode : String) : IO Json := do
+  let queue := Json.mkObj [("evaluator", historyConfig tools.services "source" "ledger" link.evaluator.config),
+    ("destination", historyConfig tools.services "managed" "managed" link.destination.config),
+    ("wireHistory", toJson link.route.history), ("scope", toJson link.route.scope),
+    ("evaluationPlacement", toJson placement), ("rule", toJson link.rule)]
+  let replacement := Json.mkObj [("authority", toJson id.val), ("host", "127.0.0.1"),
+    ("port", toJson port), ("maxConcurrent", toJson (2 : Nat))]
+  return Json.mkObj [("project", "project"), ("jobset", "scheduled"), ("managedWarmQueue", queue),
+    ("host", "127.0.0.1"), ("port", toJson (← freePort).toNat), ("interval", toJson (60000 : Nat)),
+    ("managedSuccessor", replacement), ("managedSuccessorPolling", toJson mode)]
+
+private def SuccessorTools.command (tools : SuccessorTools) (file : System.FilePath)
+    (config : Json) (flag : String) : IO IO.Process.Output := do
+  IO.FS.writeFile file config.compress
+  IO.Process.output {cmd := tools.cli, args := #[tools.psql, flag, file.toString]}
+
+private def SuccessorTools.install (tools : SuccessorTools) (file : System.FilePath)
+    (config : Json) (flag : String) : IO Unit := do
+  let reply ← tools.command file config flag
+  check (reply.exitCode == 0) s!"failed {flag}: {reply.stderr}"
+
+-- Start a fresh coordinator with only the static settings and the original
+-- cursor. The third turn must use the selected mode after two earlier turns.
+private def SuccessorTools.poll (tools : SuccessorTools) (directory : System.FilePath)
+    (config : Json) (repair : Bool) : IO Unit := do
+  let fresh := directory / "fresh"
+  IO.FS.createDir fresh
+  let file := fresh / "config.json"
+  let once := fun cfg => tools.command file cfg "--visit-roster"
+  let ledger := (Hydra.Sql.Postgres.Service.mk tools.psql tools.services "ledger").transaction
+  let revision := ledger "SELECT revision FROM hydra_resource_reserved.trigger_cursor" true
+  let other := if repair then "visit" else "visit-and-repair"
+  let mode := "managedSuccessorPolling"
+  if !repair then
+    let route ← IO.ofExcept (config.getObjVal? "managedSuccessor")
+    let changed := route.setObjVal! "authority" (toJson ("hydra-journal-v1:" ++ Hydra.Sql.encodeBlob (← IO.getRandomBytes 32)))
+    for bad in #[config.setObjVal! mode .null, config.setObjVal! mode "automatic",
+        config.setObjVal! "managedSuccessor" changed, .obj ((← IO.ofExcept config.getObj?).erase mode)] do
+      let refused ← once bad
+      check (refused.exitCode != 0 && refused.stdout.isEmpty) "invalid mode advanced"
+  let mixed ← once (config.setObjVal! mode (toJson other))
+  check (mixed.exitCode != 0 && mixed.stdout.isEmpty && (← revision) == "0") "mixed roster mode"
+  for n in [1, 2] do
+    let result ← once config
+    check (result.stdout.contains s!"invocation {n} advanced") s!"lost preceding turn: {result.stderr}"
+    if n == 1 && !repair then
+      check (result.stdout.endsWith "pending\n" && !result.stdout.contains "matched") "cancelled grant dispatched"
+  let client := if repair then tools.pause else tools.psql
+  let process ← IO.Process.spawn {
+    cmd := tools.cli, args := #[client, "--poll-roster", file.toString],
+    stdout := .piped, stderr := .piped}
+  try
+    eventually (do return (← revision) == "3" || (← process.tryWait).isSome) "poller missed successor"
+  finally
+    if (← process.tryWait).isNone then process.kill (force := false)
+    try
+      eventually (do return (← process.tryWait).isSome) "poller ignored termination"
+    finally
+      if (← process.tryWait).isNone then process.kill
+  let status ← process.wait
+  let output ← process.stdout.readToEnd
+  let errors ← process.stderr.readToEnd
+  let expected := if repair then "invocation 3 advanced\n"
+    else "successor prefix matched\ninvocation 3 advanced\npending\n"
+  check (status == 0 && output == expected && (← revision) == "3")
+    s!"unexpected restarted poller: {status} {output}{errors}"
+  if repair then
+    check (errors.contains "visit failed (advanced)" &&
+      (← (System.FilePath.mk (tools.services ++ ".registration")).pathExists))
+      s!"lost registration reply did not reach the poller: {errors}"
+    IO.println "Interrupted the poller after registration on the cancelled successor"
+  else IO.println "Reopened the successor roster and matched the active prefix"
+
 private def SuccessorTools.invoke (tools : SuccessorTools) (directory : System.FilePath)
     (client : String) : IO IO.Process.Output :=
   IO.Process.output {cmd := tools.cli, args := #[client, "--visit-managed-successors",
@@ -2220,6 +2296,11 @@ private def SuccessorTools.restart (tools : SuccessorTools) (sqlite directory ev
     let resumed ← tools.invoke directory tools.psql
     check (resumed.exitCode != 0 && resumed.stdout == "invocation 1 skipped\ninvocation 3 matched\n" &&
       (← tools.stable) == before) s!"restart changed the recorded successor: {resumed.stdout}{resumed.stderr}"
+    for name in ["operator.json", "reservation.json", "instructions.json"] do
+      IO.FS.removeFile (directory / name)
+    let restarted ← IO.ofExcept (Json.parse (← IO.FS.readFile file))
+    tools.poll directory restarted false
+    discard tools.stable
     IO.println "Replayed the successor roster after PostgreSQL and evaluator restart"
 
 open NamedEvaluationMaterialization.Postgres NamedEvaluationMaterialization.Postgres.ManagedWarm in
@@ -2229,7 +2310,6 @@ private def successorService (tools : SuccessorTools) (link : Link) (first last 
   let e := link.evaluator
   let d := link.destination
   let ledger := e.writer
-  Roster.install ⟨link, first.scope, placement, false⟩
   serve true sqlite (directory / "replacement") evaluator exe (sourceDirectory := some directory) fun id address => do
     let route := Protected.grpc id placement.claimant address
     let entry := fun (trigger : Scheduled.Trigger) (op : UInt64) => do
@@ -2240,14 +2320,9 @@ private def successorService (tools : SuccessorTools) (link : Link) (first last 
         ("nextOperation", toJson op), ("nextToken", toJson (token.data.map UInt8.toNat))]
     let a ← entry first 11
     let b ← entry last 12
-    let settings := Json.mkObj [("authority", toJson id.val), ("host", "127.0.0.1"),
-      ("port", toJson address.port.toNat), ("maxConcurrent", toJson (2 : Nat))]
-    let queue := Json.mkObj [("evaluator", historyConfig tools.services "source" "ledger" e.config),
-      ("destination", historyConfig tools.services "managed" "managed" d.config),
-      ("wireHistory", toJson link.route.history), ("scope", toJson link.route.scope),
-      ("evaluationPlacement", toJson placement), ("rule", toJson link.rule)]
-    let base := Json.mkObj [("project", "project"), ("jobset", "scheduled"), ("managedWarmQueue", queue)]
-    let config := base.setObjVal! "managedSuccessor" settings
+    let config ← tools.config link placement id address.port.toNat "visit"
+    let base := Json.obj ((← IO.ofExcept config.getObj?).erase "managedSuccessor")
+    tools.install (directory / "client.json") config "--install-roster"
     let manifest := Json.mkObj [("action", "visit-managed-successors"), ("project", "project"),
       ("jobset", "scheduled"), ("evaluatorHistory", toJson e.config.pin.identity),
       ("destinationHistory", toJson d.config.pin.identity), ("originalAuthority", toJson original.val),
@@ -2474,7 +2549,9 @@ private def repairSuccessor (link : Link) (intent : Successor.Intent) (id : Jour
     let answer ← write sql ro
     if sql.contains needle then throw (IO.userError "interrupted successor delivery")
     return answer
-  for (attempt, completed) in [({link with destination.source := lose d.source "register_intent("}, false),
+  let some (_, none) ← readSuccessor link intent claimant
+    | throw (IO.userError "partial registration became a successful delivery")
+  for (attempt, completed) in [
       ({link with destination.writer := lose d.writer "INSERT INTO hydra_resource_reserved.proposal_enrollment"}, false),
       ({link with evaluator.writer := lose link.evaluator.writer "INSERT INTO hydra_resource_reserved.successor_delivery"}, true)] do
     let .error (.userError "interrupted successor delivery") ← (recoverDiscovered attempt).toBaseIO
@@ -2533,11 +2610,10 @@ private def repairSuccessor (link : Link) (intent : Successor.Intent) (id : Jour
 -- Keep the original profile (including its absolute source path) on a
 -- second protected journal. The second listener cannot inherit its answers.
 open NamedEvaluationMaterialization.Postgres NamedEvaluationMaterialization.Postgres.ManagedWarm in
-private def visitSuccessor (link : Link) (trigger : Scheduled.Trigger)
+private def visitSuccessor (tools : SuccessorTools) (link : Link) (trigger : Scheduled.Trigger)
     {id : JournalAuthority.Id} (old : Protected Hydra.Evaluator.Grpc.Start.Error id)
     (sqlite directory evaluator : System.FilePath) (exe : String) : IO Unit := do
   Successor.install link
-  Successor.Selection.install link
   let e := link.evaluator
   let c := e.config
   let tx := Early.ledger e.source e.writer c
@@ -2545,6 +2621,10 @@ private def visitSuccessor (link : Link) (trigger : Scheduled.Trigger)
   let intent : Successor.Intent := ⟨trigger, id, 2, 1, 11, ← IO.getRandomBytes 32⟩
   serve true sqlite (directory / "successor") evaluator exe (sourceDirectory := some directory) fun target address => do
     let remote := Protected.grpc target old.claimant address
+    let placement : EvaluationEnrollment.Placement := ⟨"eval", 3, remote.claimant, #[⟨"cpu", 1⟩]⟩
+    let config ← tools.config link placement target (← freePort).toNat "visit-and-repair"
+    tools.install (directory / "client.json") config "--install-managed-successor-selection"
+    tools.install (directory / "client.json") config "--install-roster"
     let saved ← Successor.reserve link intent remote
     let work ← IO.ofExcept (NamedCapacity.interpret saved.successor.request.descriptor)
     let role : HeldRound.Role := .evaluation lastEvaluation #[(id.val, toString remote.claimant)]
@@ -2610,7 +2690,20 @@ private def visitSuccessor (link : Link) (trigger : Scheduled.Trigger)
     let .ok final ← read | throw (IO.userError "missing successor terminal")
     let some ⟨_, .commandFailed 73 _⟩ := final.terminal
       | throw (IO.userError "open report concealed the failed evaluator")
+    let children := d.source "SELECT count(*) FROM hydra_realization_registration.bindings" true
+    let enrolled := d.writer "SELECT count(*) FROM hydra_resource_reserved.proposal_enrollment" true
+    let delivered := e.writer "SELECT count(*) FROM hydra_resource_reserved.successor_delivery" true
+    check ((← children) == "0" && (← enrolled) == "0" && (← delivered) == "0") "premature child"
+    tools.poll directory config true
+    check ((← children) == "1" && (← enrolled) == "0" && (← delivered) == "0") "lost interruption cut"
     repairSuccessor link intent target remote.claimant saved
+    for n in [1, 2, 3] do
+      let reply ← tools.command (directory / "client.json") config "--visit-roster"
+      check (reply.stdout.contains s!"invocation {n} advanced") "lost repair traversal"
+      if n == 3 then
+        check (reply.exitCode == 0 && reply.stdout.endsWith "transferred\n" &&
+          (← children) == "1" && (← enrolled) == "1" && (← delivered) == "1")
+          s!"did not confirm completed repair: {reply.stdout}{reply.stderr}"
     check ((← store.authority.dispatch row.call.key).isNone && (← holds).contains (row.call.key, 1))
       "repair redispatched or released the successor"
     -- Supply release independently. The observation itself has no release port.
@@ -2627,13 +2720,13 @@ private def visitSuccessor (link : Link) (trigger : Scheduled.Trigger)
 open NamedEvaluationMaterialization.Postgres NamedEvaluationMaterialization.Postgres.ManagedWarm in
 def managed (target source ledger : Postgres.Transaction) (seed : Bool)
     (sqlite directory evaluator : System.FilePath) (exe : String) (http : Option ManagedTools := none)
-    (later := false) (recoveryServices : Option System.FilePath := none) (successor := false)
+    (later := false) (recoveryServices : Option System.FilePath := none) (successor : Option SuccessorTools := none)
     (successorTools : Option SuccessorTools := none) : IO Unit := do
   let scope := ("project", "scheduled")
   let encoded := (toJson scope).compress
   let c ← fixedIdentity target source ledger seed encoded
     (if successorTools.isSome then #[⟨"io", 1⟩, ⟨"cpu", 5⟩]
-     else if recoveryServices.isSome || successor then #[⟨"io", 1⟩, ⟨"cpu", 4⟩] else limits)
+     else if recoveryServices.isSome || successor.isSome then #[⟨"io", 1⟩, ⟨"cpu", 4⟩] else limits)
   let plan : WarmPool.Postgres.Config :=
     ⟨"", String.ofList (List.replicate 64 'b'), "warm", limits, String.ofList (List.replicate 64 'c'), #[19]⟩
   if seed then
@@ -2799,9 +2892,9 @@ def managed (target source ledger : Postgres.Transaction) (seed : Bool)
           if let some tools := successorTools then
             check ((← step link g).isNone && (← step link late).isNone) "unexpected managed selection"
             return ← successorService tools link first fast id placement sqlite directory evaluator exe
-          if successor then
+          if let some tools := successor then
             check (← step link late).isNone "second diagnostic registered a child"
-            return ← visitSuccessor link fast endpoint sqlite directory evaluator exe
+            return ← visitSuccessor tools link fast endpoint sqlite directory evaluator exe
           let corrupt := fun (selector : String) (rows : Lean.Json) => do
             let reached ← IO.mkRef false
             let altered : Postgres.Transaction := fun sql ro => do
@@ -3129,10 +3222,10 @@ def main (args : List String) : IO Unit := do
     let tx := fun name => (Hydra.Sql.Postgres.Service.mk psql services name).transaction
     return ← Delivery.managed (tx "managed") (tx "source") (tx "ledger") true
       sqlite directory evaluator exe (later := true) (successorTools := some tools)
-  if let ["seed", "managed-successor", psql, services, sqlite, directory, evaluator, exe] := args then
+  if let ["seed", "managed-successor", psql, services, sqlite, directory, evaluator, exe, cli, pause] := args then
     let tx := fun name => (Hydra.Sql.Postgres.Service.mk psql services name).transaction
     return ← Delivery.managed (tx "managed") (tx "source") (tx "ledger") true
-      sqlite directory evaluator exe (later := true) (successor := true)
+      sqlite directory evaluator exe (later := true) (successor := some ⟨psql, services, cli, pause⟩)
   if let ["seed", "managed-recovery", psql, services, sqlite, directory, evaluator, exe] := args then
     let tx := fun name => (Hydra.Sql.Postgres.Service.mk psql services name).transaction
     return ← Delivery.managed (tx "managed") (tx "source") (tx "ledger") true

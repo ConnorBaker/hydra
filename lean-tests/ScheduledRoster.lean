@@ -68,7 +68,7 @@ def main (args : List String) : IO Unit := do
         targetStore := "local", demand := #[⟨"cpu", 1⟩] }] }
   let link : ManagedWarm.Link := ⟨⟨tx, tx, e⟩, ⟨target, target, d⟩, fleet.route 19, rule⟩
   ManagedWarm.install link
-  let c : Roster.Config := ⟨link, scope, ⟨"eval", 3, 4, #[⟨"cpu", 1⟩]⟩, false⟩
+  let c : Roster.Config := ⟨link, scope, ⟨"eval", 3, 4, #[⟨"cpu", 1⟩]⟩, false, none⟩
   let source ← Scheduled.registry link.evaluator
   let queue := Json.mkObj [("evaluator", history (service "evaluation") e),
     ("destination", history (service "destination") d), ("wireHistory", toJson fleet.wireHistory),

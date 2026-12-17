@@ -11,7 +11,7 @@ private def check (ok : Bool) (reason : String) : IO Unit :=
 private def reject (op : IO α) : IO Unit := do
   let .error _ ← op.toBaseIO | throw (IO.userError "accepted invalid successor history")
 
-private def reopen (psql : System.FilePath) (cfg : Json) : IO Roster.Config := do
+private def reopen (psql : System.FilePath) (cfg : Json) (target : JournalAuthority.Id) : IO Roster.Config := do
   let project ← IO.ofExcept (cfg.getObjValAs? String "project")
   let jobset ← IO.ofExcept (cfg.getObjValAs? String "jobset")
   let scope := (toJson (project, jobset)).compress
@@ -23,15 +23,15 @@ private def reopen (psql : System.FilePath) (cfg : Json) : IO Roster.Config := d
   let e ← openHistory c.evaluator #[scope] .ordinary
   let d ← openHistory c.destination #[] .managedWarm
   let #[worker] := c.rule.placements | throw (IO.userError "expected one worker")
-  return ⟨⟨e, d, ⟨c.wireHistory, c.scope, worker.claimant⟩, c.rule⟩, scope, c.evaluationPlacement, false⟩
+  return ⟨⟨e, d, ⟨c.wireHistory, c.scope, worker.claimant⟩, c.rule⟩, scope, c.evaluationPlacement, false, some (target, false)⟩
 
 def main (args : List String) : IO Unit := do
   let [psql, settings] := args | throw (IO.userError "expected psql and protected configuration")
   let cfg ← IO.ofExcept (Json.parse (← IO.FS.readFile settings))
   let route ← IO.ofExcept (cfg.getObjVal? "managedSuccessor")
   let target ← IO.ofExcept (JournalAuthority.parse (← IO.ofExcept (route.getObjValAs? String "authority")))
-  let a ← reopen psql cfg
-  let b ← reopen psql cfg
+  let a ← reopen psql cfg target
+  let b ← reopen psql cfg target
   let original ← IO.ofExcept (JournalAuthority.parse a.link.rule.authority)
   let discover := fun (c : Roster.Config) => Successor.discover c.link c.scope c.placement original target
   let verify := fun (c : Roster.Config) token => do
