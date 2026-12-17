@@ -351,6 +351,86 @@ private def handoff (c : HostConfig) (psql : System.FilePath)
     unless ← Lease.confirmed tx c.fleet t holder do throw (IO.userError "unconfirmed managed handoff")
     return (none, (Lean.toJson (t.next holder)).compress)
 
+local notation "Token" => ST.Internal.Void IO.RealWorld
+
+private theorem parsed {x : Except String α} {s t : Token} {value : α}
+    (ok : IO.ofExcept x s = .ok value t) : x = .ok value ∧ s = t := by
+  cases x <;> cases ok
+  exact ⟨rfl, rfl⟩
+
+open WarmPool.Postgres.Managed.Intake.Lease in
+private theorem sameTerm {a b : Term} (ok : (a == b) = true) : a = b := by
+  cases a; cases b
+  simpa [BEq.beq, instBEqTerm.beq] using ok
+
+-- Invert the exact result returned for stdout. The operator owns the
+-- mounted files. Neither interrupted command nor negative readback
+-- grants permission to restore an ordinary host intent.
+open WarmPool WarmPool.Postgres.Managed.Intake in
+private theorem handoff_ok {c : HostConfig} {psql expected holder confirm s t result}
+    (installed : c.actuator.claimant = c.route.claimant)
+    (ok : handoff c psql expected holder confirm s = .ok result t) :
+    let tx := (c.postgres.connection psql).transaction
+    ∃ h a b d v u prior text p intent q w e,
+      Systemd.LockChecked c.actuator s a ∧
+      IO.FS.Handle.mk (System.FilePath.mk (c.actuator.journal.toString ++ ".lock")) .append a =
+        .ok h b ∧ h.tryLock true b = .ok true d ∧
+      Systemd.Comparison c.actuator expected v d u ∧ Systemd.encode v = expected ∧
+      v.claimant = c.route.claimant ∧
+      c.controllerTerm = some prior ∧ c.intent u = .ok text p ∧
+      Json.parse text = .ok intent ∧
+      intent.getObjValAs? Lease.Term "fromTerm" = .ok prior ∧
+      intent.getObjValAs? String "toHolder" = .ok holder ∧
+      (if confirm then p = q else Lease.Handoff tx c.fleet prior holder false p q) ∧
+      Lease.Handoff tx c.fleet prior holder true q w ∧
+      result = (Lean.toJson (prior.next holder)).compress ∧
+      prior.number < (prior.next holder).number ∧
+      Systemd.Applied c.actuator {v with owner := v.owner + 1} none w e ∧
+      h.unlock e = .ok () t := by
+  unfold handoff at ok
+  obtain ⟨h, a, b, d, v, u, effect, w, e, checkedFile, file, lock, comparison, callback, applied, unlock⟩ :=
+    Systemd.turn_ok ok
+  cases mounted : c.controllerTerm with
+  | none => rw [mounted] at callback; cases callback
+  | some prior =>
+    rw [mounted] at callback
+    obtain ⟨text, p, read, rest⟩ := Hydra.EST.bind_ok.mp callback
+    obtain ⟨intent, i, json, rest⟩ := Hydra.EST.bind_ok.mp rest
+    obtain ⟨fromTerm, j, fromValue, rest⟩ := Hydra.EST.bind_ok.mp rest
+    obtain ⟨target, k, toValue, rest⟩ := Hydra.EST.bind_ok.mp rest
+    obtain ⟨decoded, rfl⟩ := parsed json
+    obtain ⟨predecessor, rfl⟩ := parsed fromValue
+    obtain ⟨successor, rfl⟩ := parsed toValue
+    split at rest
+    · rename_i valid
+      obtain ⟨same, target_eq⟩ := Bool.and_eq_true_iff.mp valid
+      obtain rfl := sameTerm same
+      obtain rfl := LawfulBEq.eq_of_beq target_eq
+      let tx := (c.postgres.connection psql).transaction
+      let check : IO (Option Bool × String) := do
+        unless ← Lease.confirmed tx c.fleet fromTerm target do
+          throw (IO.userError "unconfirmed managed handoff")
+        return (none, (Lean.toJson (fromTerm.next target)).compress)
+      have ordered : ∃ q, (if confirm then p = q else Lease.Handoff tx c.fleet fromTerm target false p q) ∧
+          check q = .ok (effect, result) w := by
+        cases confirm
+        · obtain ⟨_, q, issued, confirmed⟩ := Hydra.EST.bind_ok.mp rest
+          obtain ⟨_, j, sent, unit⟩ := Hydra.EST.bind_ok.mp issued
+          cases unit
+          exact ⟨q, (Lease.transferred.mp sent).1, confirmed⟩
+        · exact ⟨p, rfl, rest⟩
+      obtain ⟨q, issued, confirmed⟩ := ordered
+      unfold check at confirmed
+      obtain ⟨yes, r, positive, reply⟩ := Hydra.EST.bind_ok.mp confirmed
+      cases yes
+      · cases reply
+      cases reply
+      exact ⟨h, a, b, d, v, u, fromTerm, text, p, intent, q, w, e, checkedFile, file, lock,
+        comparison, comparison.version.1, comparison.version.2.2.trans installed,
+        rfl, read, decoded, predecessor, successor, issued, Lease.positive.mp positive, rfl,
+        Nat.lt_succ_self _, applied, unlock⟩
+    · cases rest
+
 -- Each invocation consumes the preceding host observation. Do not put
 -- directory reads or writer enrollment before the protected comparison.
 private def hostTurn (c : HostConfig) (psql nixStore : System.FilePath) (expected : String) :
