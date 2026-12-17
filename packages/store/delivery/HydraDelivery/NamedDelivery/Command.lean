@@ -130,10 +130,11 @@ public def publishFrom (config : Sender) (nix : System.FilePath) (client : Nix.C
     throw (IO.userError "invalid named delivery publisher")
   -- The worker wrapper clears PATH. niks3 runs the local nix by name.
   let some bin := nix.parent | throw (IO.userError "missing Nix executable directory")
-  let pushed ← IO.Process.output {
-    cmd := publisher, args := #["push", claim.root.path]
-    env := #[("NIX_REMOTE", some client.store), ("PATH", some bin.toString)] }
-  unless pushed.exitCode == 0 do throw (IO.userError "named delivery cache publication failed")
+  registry.withUse claim.source.key current do
+    let pushed ← IO.Process.output {
+      cmd := publisher, args := #["push", claim.root.path]
+      env := #[("NIX_REMOTE", some client.store), ("PATH", some bin.toString)] }
+    unless pushed.exitCode == 0 do throw (IO.userError "named delivery cache publication failed")
 
 /-- The production worker uses its local source store on both routes. -/
 public def publish (config : Sender) (nix nixStore : System.FilePath) (order : Order) : IO Unit :=

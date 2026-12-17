@@ -106,6 +106,43 @@ public theorem Registry.withRetained_guarded
       validHandle, opened, enter, original, identity, checked, by rwa [← beq_iff_eq.mp same],
       table, live, by assumption, leave⟩
 
+/-- Acquire a shared use lock inside the exact retention guard. The
+directory unlock precedes the action. Only this key stays protected. -/
+public def UsedBy (registry : Registry) (key : String) (retained : Retained)
+    (action : World → World → Prop) (s t : World) : Prop :=
+  ∃ lock u v w x,
+    requireKey key s = .ok () u ∧
+    IO.FS.Handle.mk (registry.usePath key) .append u = .ok lock v ∧
+    GuardedBy registry key retained (fun a b => lock.tryLock false a = .ok true b) v w ∧
+    action w x ∧ lock.unlock x = .ok () t
+
+/-- Invert successful use through the two ordered locks. Physical exclusion
+requires cooperating releasers and stable files for both locks. -/
+public theorem Registry.withUse_checked
+    (ok : registry.withUse key retained handoff s = .ok () t) :
+    retained.handle.key = key ∧
+    UsedBy registry key retained (fun a b => handoff a = .ok () b) s t := by
+  unfold withUse IO.FS.withFile at ok
+  obtain ⟨_, u, valid, ok⟩ := EST.bind_ok.mp ok
+  obtain ⟨lock, v, opened, ok⟩ := EST.bind_ok.mp ok
+  obtain ⟨x, body, leave⟩ := finally_ok ok
+  obtain ⟨_, w, guarded, act⟩ := EST.bind_ok.mp body
+  obtain ⟨same, guard⟩ := withRetained_guarded guarded
+  refine ⟨same, lock, u, v, w, x, valid, opened, ?_, act, leave⟩
+  obtain ⟨l, start, a, b, c, d, e, f, g, binding, checked, file, enter, read, eq, alive, roots,
+    table, registered, shared, unlock⟩ := guard
+  obtain ⟨acquired, _, attempt, done⟩ := EST.bind_ok.mp shared
+  cases acquired <;> cases done
+  exact ⟨l, start, a, b, c, d, e, f, g, binding, checked, file, enter, read, eq, alive, roots,
+    table, registered, attempt, unlock⟩
+
+/-- Keep the same locked interval while interpreting the protected action. -/
+public theorem UsedBy.map {f g : World → World → Prop}
+    (use : UsedBy registry key retained f s t) (interpret : ∀ a b, f a b → g a b) :
+    UsedBy registry key retained g s t := by
+  obtain ⟨lock, u, v, w, x, valid, opened, checked, body, leave⟩ := use
+  exact ⟨lock, u, v, w, x, valid, opened, checked, interpret w x body, leave⟩
+
 public def Attached (registry : Registry) (retained : Retained) (attachment : String)
     (handoff : IO Unit) (z a : World) : Prop :=
   ∃ binding b,
@@ -159,7 +196,7 @@ public theorem openLocal_release {nix directory storeDir : System.FilePath} {des
 
 private theorem checked_store {binding : Binding}
     (ok : readBinding registry key s = .ok (some binding) t) :
-    binding.selector = registry.client.store ∧ binding.storeDir = registry.storeDir.toString := by
+    binding.key = key ∧ binding.selector = registry.client.store ∧ binding.storeDir = registry.storeDir.toString := by
   unfold readBinding at ok
   obtain ⟨raw, _, _, ok⟩ := EST.bind_ok.mp ok
   cases raw
@@ -176,21 +213,44 @@ private theorem checked_store {binding : Binding}
     simp only [Bool.and_eq_true, beq_iff_eq] at valid
     grind
 
+/-- The release path acquired and released the exclusive per-key lock
+without waiting. Its surrounding directory lock still excludes new uses. -/
+public def Idle (registry : Registry) (key : String) (s t : World) : Prop :=
+  ∃ lock u v,
+    IO.FS.Handle.mk (registry.usePath key) .append s = .ok lock u ∧
+    lock.tryLock true u = .ok true v ∧ lock.unlock v = .ok () t
+
+private theorem idle_iff : idle registry key s = .ok true t ↔ Idle registry key s t := by
+  unfold idle IO.FS.withFile
+  constructor
+  · intro ok
+    obtain ⟨lock, u, opened, ok⟩ := EST.bind_ok.mp ok
+    obtain ⟨acquired, v, attempt, ok⟩ := EST.bind_ok.mp ok
+    cases acquired
+    · cases ok
+    obtain ⟨_, _, leave, done⟩ := EST.bind_ok.mp ok
+    cases done
+    exact ⟨lock, u, v, opened, attempt, leave⟩
+  · rintro ⟨lock, u, v, opened, attempt, leave⟩
+    exact EST.bind_ok.mpr ⟨_, _, opened, EST.bind_ok.mpr ⟨_, _, attempt,
+      EST.bind_ok.mpr ⟨_, _, leave, rfl⟩⟩⟩
+
 /-- Under the registry lock, the exact binding matched the store selector and
 namespace before the release observed or recorded a marker and retired the
 root names. -/
 public def RecordedRelease (authority : ReleaseAuthority) (handle : Handle)
     (s t : World) : Prop :=
   let registry := authority.registry
-  ∃ lock start u v w x y binding,
+  ∃ lock start u v w startRetire x y binding,
     registry.checkHandle handle s = .ok () start ∧
     IO.FS.Handle.mk (registry.directory / ".lock") .append start = .ok lock u ∧
     lock.lock true u = .ok () v ∧
     readBinding registry handle.key v = .ok (some binding) w ∧
     binding.handle = handle ∧
     binding.selector = registry.client.store ∧ binding.storeDir = registry.storeDir.toString ∧
-    (released registry handle.key w = .ok true x ∨
-      ∃ q, released registry handle.key w = .ok false q ∧
+    Idle registry handle.key w startRetire ∧
+    (released registry handle.key startRetire = .ok true x ∨
+      ∃ q, released registry handle.key startRetire = .ok false q ∧
         writeRecord (registry.tombstone handle.key) "" q = .ok () x) ∧
     (do for index in [:binding.rootPaths.size] do
           retireLink (registry.link handle.key index) : IO Unit) x = .ok () y ∧
@@ -209,19 +269,24 @@ public theorem ReleaseAuthority.release_recorded {authority : ReleaseAuthority} 
   | none => cases body
   | some binding =>
     obtain ⟨original, identity⟩ := exact_binding read
-    obtain ⟨selector, namespaceEq⟩ := checked_store original
+    obtain ⟨_, selector, namespaceEq⟩ := checked_store original
+    obtain ⟨retired, _, body, done⟩ := EST.bind_ok.mp body
+    cases retired <;> cases done
+    obtain ⟨free, z, useCheck, body⟩ := EST.bind_ok.mp body
+    cases free
+    · cases body
     obtain ⟨existsAlready, q, checked, body⟩ := EST.bind_ok.mp body
     cases existsAlready
     · obtain ⟨_, _, wrote, rest⟩ := EST.bind_ok.mp body
       obtain ⟨_, _, retired, done⟩ := EST.bind_ok.mp rest
       cases done
-      exact ⟨lock, start, u, v, w, _, _, binding, validHandle, opened, enter, original,
-        identity, selector, namespaceEq, .inr ⟨q, checked, wrote⟩,
+      exact ⟨lock, start, u, v, w, z, _, _, binding, validHandle, opened, enter, original,
+        identity, selector, namespaceEq, idle_iff.mp useCheck, .inr ⟨q, checked, wrote⟩,
         EST.bind_ok.mpr ⟨_, _, retired, rfl⟩, leave⟩
     · obtain ⟨_, _, retired, done⟩ := EST.bind_ok.mp body
       cases done
-      exact ⟨lock, start, u, v, w, _, _, binding, validHandle, opened, enter, original,
-        identity, selector, namespaceEq, .inl checked, EST.bind_ok.mpr ⟨_, _, retired, rfl⟩, leave⟩
+      exact ⟨lock, start, u, v, w, z, _, _, binding, validHandle, opened, enter, original,
+        identity, selector, namespaceEq, idle_iff.mp useCheck, .inl checked, EST.bind_ok.mpr ⟨_, _, retired, rfl⟩, leave⟩
 
 private theorem lock_run {α : Type} {x : IO α} {a : α}
     {lock : IO.FS.Handle} {u v w : World}
@@ -308,7 +373,8 @@ public def AttachedCleanup (authority : ReleaseAuthority) (key attachment : Stri
     lock.tryLock true u = .ok true v ∧ readBinding registry key v = .ok (some binding) w ∧
     binding.attachment? = some attachment ∧ binding.selector = registry.client.store ∧
     binding.storeDir = registry.storeDir.toString ∧
-    retireRoots registry binding.handle binding w = .ok true x ∧ lock.unlock x = .ok () t
+    retireRoots registry binding.handle binding w = .ok true x ∧
+    (∃ z, Idle registry key w z) ∧ lock.unlock x = .ok () t
 
 public theorem ReleaseAuthority.tryReleaseAttached_recorded {authority : ReleaseAuthority}
     {attachment : String} (ok : authority.tryReleaseAttached key attachment s = .ok .released t) :
@@ -328,30 +394,24 @@ public theorem ReleaseAuthority.tryReleaseAttached_recorded {authority : Release
   split at body
   case isFalse => cases body
   rename_i same
-  obtain ⟨_, _, retired, done⟩ := EST.bind_ok.mp body
-  cases done
-  obtain ⟨selector, dir⟩ := checked_store read
+  obtain ⟨answer, _, retired, done⟩ := EST.bind_ok.mp body
+  cases answer <;> cases done
+  obtain ⟨keyEq, selector, dir⟩ := checked_store read
   refine ⟨lock, start, u, v, w, _, _, valid, opened, enter, read,
-    beq_iff_eq.mp same, selector, dir, ?_, leave⟩
-  obtain ⟨answer, _, ran, done⟩ := EST.bind_ok.mp retired
-  cases done
-  cases answer
-  · unfold retireRoots at ran
-    obtain ⟨marker, _, _, rest⟩ := EST.bind_ok.mp ran
-    cases marker
-    case' false => obtain ⟨_, _, _, rest⟩ := EST.bind_ok.mp rest
-    all_goals
-      obtain ⟨_, _, _, finish⟩ := EST.bind_ok.mp rest
-      cases finish
-  exact ran
+    beq_iff_eq.mp same, selector, dir, retired, ?_, leave⟩
+  obtain ⟨free, z, useCheck, rest⟩ := EST.bind_ok.mp retired
+  cases free
+  · cases rest
+  rw [← keyEq]
+  exact ⟨z, idle_iff.mp useCheck⟩
 
 /-- Both first release and retry need the complete retirement loop and
 unlock. Seeing a pre-existing marker alone cannot justify an acknowledgement. -/
 public theorem ReleaseAuthority.release_true_iff {authority : ReleaseAuthority} {handle : Handle} :
     authority.release handle s = .ok true t ↔ RecordedRelease authority handle s t := by
   refine ⟨release_recorded, ?_⟩
-  rintro ⟨lock, start, u, v, w, x, y, binding, valid, opened, enter, read, identity,
-    _, _, marker, roots, leave⟩
+  rintro ⟨lock, start, u, v, w, z, x, y, binding, valid, opened, enter, read, identity,
+    _, _, useCheck, marker, roots, leave⟩
   have matched : readForHandle authority.registry handle v = .ok (some binding) w := by
     unfold readForHandle
     refine EST.bind_ok.mpr ⟨_, _, read, ?_⟩
@@ -364,6 +424,8 @@ public theorem ReleaseAuthority.release_true_iff {authority : ReleaseAuthority} 
   refine EST.bind_ok.mpr ⟨_, _, valid, ?_⟩
   apply lock_run opened enter _ leave
   refine EST.bind_ok.mpr ⟨_, _, matched, ?_⟩
+  refine EST.bind_ok.mpr ⟨true, y, ?_, rfl⟩
+  refine EST.bind_ok.mpr ⟨true, z, idle_iff.mpr useCheck, ?_⟩
   rcases marker with previous | ⟨q, absent, wrote⟩
   · exact EST.bind_ok.mpr ⟨_, _, previous, EST.bind_ok.mpr ⟨_, _, retire, rfl⟩⟩
   · exact EST.bind_ok.mpr ⟨_, _, absent,
@@ -500,12 +562,7 @@ public theorem ReleaseAuthority.release_false_iff {authority : ReleaseAuthority}
         by simpa using Option.filter_eq_none_iff.mp selected, leave⟩
     | some binding =>
       obtain ⟨marked, _, _, body⟩ := EST.bind_ok.mp body
-      cases marked
-      · obtain ⟨_, _, _, rest⟩ := EST.bind_ok.mp body
-        obtain ⟨_, _, _, done⟩ := EST.bind_ok.mp rest
-        cases done
-      · obtain ⟨_, _, _, done⟩ := EST.bind_ok.mp body
-        cases done
+      cases marked <;> cases body
   · rintro ⟨lock, start, u, v, w, current, validHandle, opened, enter, read, miss, leave⟩
     have absent : readForHandle authority.registry handle v = .ok none w := by
       unfold readForHandle

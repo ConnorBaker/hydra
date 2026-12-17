@@ -12,8 +12,8 @@ garbage collection by registering an indirect GC root. Hydra keeps the exact
 binding and a release tombstone in an operator-owned persistent directory.
 All writers for this directory use the same lock. Recovery covers process
 loss. Filesystem durability after machine or disk loss belongs to deployment.
-The directory's lifetime includes continuous preservation of its bindings
-and tombstones. Restoring an earlier image requires a new authority directory.
+Preserve the bindings, tombstones and lock files throughout the directory's
+lifetime. Restoring an earlier image requires a new authority directory.
 
 Observations recheck the live closure. The guarantee between successful
 observations relies on Nix preserving the identity and references of valid
@@ -300,6 +300,28 @@ public def Registry.withRetained (registry : Registry) (key : String) (retained 
       throw (IO.userError "retention is no longer active for this closure")
     handoff
 
+-- Every admission and retirement test takes the registry lock first.
+-- Keep this inode for the lifetime of the protected directory.
+private def Registry.usePath (registry : Registry) (key : String) : System.FilePath :=
+  registry.directory / (key ++ ".use")
+
+private def beginUse (lock : IO.FS.Handle) : IO Unit := do
+  unless ← lock.tryLock false do throw (IO.userError "retention use lock unavailable")
+
+/-- Recheck an exact handle under the registry lock and take shared
+protection for just that key before unlocking. Release the shared lock
+on both success and failure. The action must finish using the source
+before it returns. Detached work and crash recovery need independent
+protection. Every releasing process must honor the same use locks. -/
+public def Registry.withUse (registry : Registry) (key : String) (retained : Retained)
+    (act : IO Unit) : IO Unit := do
+  requireKey key
+  IO.FS.withFile (registry.usePath key) .append fun lock => do
+    try
+      registry.withRetained key retained (beginUse lock)
+      act
+    finally lock.unlock
+
 /-- Hold protection across a handoff for this ordered set of roots and
 the exact attachment. The extra binding read runs under the existing lock.
 It cannot create or repair a root, including on a partial retry. -/
@@ -555,21 +577,35 @@ public def Registry.resumeReference (registry : Registry) (reference : ByteArray
       throw (IO.userError "the prepared retention roots differ from the expected artifacts")
     return .retained (← finish registry handle binding before)
 
+-- The caller holds the registry lock until retirement finishes. New
+-- uses cannot start between this exclusive check and the tombstone.
+private def idle (registry : Registry) (key : String) : IO Bool :=
+  IO.FS.withFile (registry.usePath key) .append fun lock => do
+    unless ← lock.tryLock true do return false
+    lock.unlock
+    return true
+
 private def retireRoots (registry : Registry) (handle : Handle) (binding : Binding) : IO Bool := do
+  unless ← idle registry handle.key do return false
   unless ← released registry handle.key do writeRecord (registry.tombstone handle.key) ""
   for index in [:binding.rootPaths.size] do retireLink (registry.link handle.key index)
+  return true
+
+private def retire (registry : Registry) (handle : Handle) (binding : Binding) : IO Bool := do
+  unless ← retireRoots registry handle binding do throw (IO.userError "retention key is in use")
   return true
 
 /-- End a known operation and reserve its former root names. The tombstone
 prevents API retries from recreating roots. The directory at each retired
 name prevents an in-flight Nix subprocess from installing a late symlink.
-Return false only when the reference has no durable binding. -/
+An active use raises an error without retiring the binding. Return false
+only when the reference has no durable binding. -/
 public def ReleaseAuthority.release (authority : ReleaseAuthority) (handle : Handle) : IO Bool := do
   let registry := authority.registry
   registry.checkHandle handle
   registry.withLock do
     let some binding ← readForHandle registry handle | return false
-    retireRoots registry handle binding
+    retire registry handle binding
 
 /-- Require the original opaque attachment under the release lock. A
 matching handle alone cannot certify which use the caller has finished. -/
@@ -580,7 +616,7 @@ public def ReleaseAuthority.releaseAttached (authority : ReleaseAuthority) (hand
   registry.withLock do
     let some binding ← readForHandle registry handle | return false
     unless binding.attachment? == some attachment do return false
-    retireRoots registry handle binding
+    retire registry handle binding
 
 /-- Outcome of opportunistic cleanup in a protected, single-use
 namespace. Busy says nothing about the binding. -/
@@ -603,7 +639,7 @@ public def ReleaseAuthority.tryReleaseAttached (authority : ReleaseAuthority) (k
     let retire : IO Cleanup := do
       let some binding ← readBinding registry key | return .missing
       unless binding.attachment? == some attachment do return .mismatch
-      discard <| retireRoots registry binding.handle binding
+      unless ← retireRoots registry binding.handle binding do return .busy
       return .released
     try retire finally lock.unlock
 

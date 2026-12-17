@@ -605,6 +605,29 @@ private def handoffs (nix nixStore : System.FilePath) (directory : System.FilePa
   let client := registry.client
   let (source, dropSource) ← openLocal nix client (directory / "source")
     registry.destination registry.storeDir
+  let held ← source.ensure "borrow" current.observation (some "dispatch")
+  let busy := do
+    let .busy ← dropSource.tryReleaseAttached held.handle.key "dispatch"
+      | throw (IO.userError "cleanup ignored a live use")
+    rejects (dropSource.release held.handle) "release ignored a live use"
+    rejects (dropSource.releaseAttached held.handle "dispatch") "attached release ignored a live use"
+  source.withUse held.handle.key held do
+    let lock ← IO.FS.Handle.mk (directory / "source" / ".lock") .append
+    require (← lock.tryLock true) "use retained the registry lock"
+    lock.unlock
+    let other ← source.ensure "independent" current.observation
+    require (← dropSource.release other.handle) "another source could not retire"
+    source.withUse held.handle.key held busy
+    busy
+  let entered ← IO.mkRef false
+  rejects (source.withUse held.handle.key held do
+    entered.set true
+    throw (IO.userError "failed publisher")) "publisher failure was swallowed"
+  require (← entered.get) "failed to enter publisher"
+  let .released ← dropSource.tryReleaseAttached held.handle.key "dispatch"
+    | throw (IO.userError "failed publisher left the source locked")
+  rejects (source.withUse held.handle.key held (entered.set false)) "retired use succeeded"
+  require (← entered.get) "publisher saw a retired source"
   let first ← source.ensure "first" current.observation
   registry.withRetained operation current do
     let other ← IO.FS.Handle.mk (pins directory / ".lock") .append

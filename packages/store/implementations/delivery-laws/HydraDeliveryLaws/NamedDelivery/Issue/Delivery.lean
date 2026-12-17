@@ -638,7 +638,8 @@ attribute [local instance] Retention.lawfulArtifactBEq
 local notation "Token" => ST.Internal.Void IO.RealWorld
 
 /-- The local source check and process result for one selected order.
-A direct copy occurs inside the source guard. The cache publisher runs after observation. -/
+A direct copy runs under the registry lock. A cache publisher holds
+only the exact source key after a lock-protected handoff. -/
 public def Pushed (config : Sender) (nix nixStore : System.FilePath) (order : Order)
     (s t : Token) : Prop :=
   ∃ claim name work registry authority current u v,
@@ -659,13 +660,14 @@ public def Pushed (config : Sender) (nix nixStore : System.FilePath) (order : Or
       validSocket socket = true ∧ current.handle.key = claim.source.key ∧
       Retention.Guarded registry claim.source.key current
         (Nix.Client.copyTo ⟨nixStore, "local"⟩ nix ⟨nixStore, "unix://" ++ socket⟩ claim.root.path) v t) ∨
-    (∃ publisher bin pushed, config.directSocket? = none ∧ config.publisher? = some publisher ∧
+    (∃ publisher bin, config.directSocket? = none ∧ config.publisher? = some publisher ∧
     (System.FilePath.mk publisher).isAbsolute = true ∧ publisher.contains '\x00' = false ∧
-    nix.parent = some bin ∧
+    nix.parent = some bin ∧ current.handle.key = claim.source.key ∧
+    Retention.UsedBy registry claim.source.key current (fun a b => ∃ pushed,
     (IO.Process.output {
       cmd := publisher, args := #["push", claim.root.path]
       env := #[("NIX_REMOTE", some "local"), ("PATH", some bin.toString)] } : IO IO.Process.Output)
-        v = .ok pushed t ∧ pushed.exitCode = 0))
+        a = .ok pushed b ∧ pushed.exitCode = 0) v t))
 
 variable {config : Sender} {nix nixStore : System.FilePath} {order : Order} {s t : Token}
 
@@ -730,13 +732,16 @@ public theorem publish_checked (ok : publish config nix nixStore order s = .ok (
         | none => rw [parent] at rest; cases rest
         | some bin =>
           rw [parent] at rest
-          obtain ⟨pushed, _, ran, rest⟩ := EST.bind_ok.mp rest
+          obtain ⟨key, used⟩ := Retention.Registry.withUse_checked rest
+          simp only [Bool.and_eq_true, Bool.not_eq_true'] at executable
+          refine .inr ⟨publisher, bin, rfl, rfl, executable.1, executable.2, rfl, key, used.map ?_⟩
+          intro a b act
+          obtain ⟨pushed, _, ran, rest⟩ := EST.bind_ok.mp act
           split at rest
           case isFalse => cases rest
           rename_i exited
           cases rest
-          simp only [Bool.and_eq_true, beq_iff_eq, Bool.not_eq_true'] at executable exited
-          exact .inr ⟨publisher, bin, pushed, rfl, rfl, executable.1, executable.2, rfl, ran, exited⟩
+          exact ⟨pushed, ran, beq_iff_eq.mp exited⟩
 
 open Protocol.NamedDelivery in
 /-- With no saved reference, the worker resolves the tool paths and

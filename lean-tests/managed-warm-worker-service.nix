@@ -139,8 +139,21 @@ let
     set -eu
     test "$1" = push
     printf '%s\n' "$2" >> "$HYDRA_ISSUE_WORK/pushes"
-    exec ${pkgs.nix}/bin/nix copy --from "local?root=$HYDRA_ISSUE_WORK/source-store" \
+    ${pkgs.nix}/bin/nix copy --from "local?root=$HYDRA_ISSUE_WORK/source-store" \
       --to "local?root=$HYDRA_ISSUE_WORK/receiver-store" "$2"
+    if ! test -e "$HYDRA_ISSUE_WORK/uploaded"; then
+      # The copy took effect. Keep this publisher alive for the release
+      # and GC checks, then lose its success before receiver installation.
+      : > "$HYDRA_ISSUE_WORK/uploaded"
+      for ((i=0; i<500; i++)); do
+        if test -e "$HYDRA_ISSUE_WORK/drop-upload-reply"; then
+          : > "$HYDRA_ISSUE_WORK/dropped-upload-reply"
+          exit 42
+        fi
+        ${pkgs.coreutils}/bin/sleep 0.05
+      done
+      exit 43
+    fi
   '';
   issuer = pkgs.callPackage leanRuntime.programs.hydra-managed-warm-issuer-postgres.wrap {
     nix = sourceTools;
@@ -244,6 +257,7 @@ pkgs.runCommand "hydra-managed-warm-worker-service" { } ''
   build-users-group =
   substituters ='
   mkdir -p "$NIX_CONF_DIR" "$TMPDIR/http"
+  ln -s ${sourceTools} "$TMPDIR/http/source-tools"
   sourceStore="local?root=$TMPDIR/http/source-store"
   nix=${pkgs.nix}/bin/nix
   selected=$("$nix" --store "$sourceStore" eval --eval-store "$sourceStore" --raw \

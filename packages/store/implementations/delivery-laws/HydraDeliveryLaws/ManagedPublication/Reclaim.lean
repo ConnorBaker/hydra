@@ -368,7 +368,7 @@ public def MarkerCall (path : System.FilePath) : Prop :=
 
 private theorem marked {handle : Handle} (ok : release.release handle s = .ok true t) :
     MarkerCall (System.FilePath.mk handle.directory / (handle.key ++ ".released")) := by
-  obtain ⟨_, _, _, _, _, _, _, _, checked, _, _, _, _, _, _, recorded, _, _⟩ :=
+  obtain ⟨_, _, _, _, _, _, _, _, _, checked, _, _, _, _, _, _, _, recorded, _, _⟩ :=
     ReleaseAuthority.release_recorded ok
   rw [← marker checked]
   rcases recorded with seen | ⟨_, _, written⟩

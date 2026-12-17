@@ -1593,7 +1593,7 @@ private def withManagedWork (tools : ManagedTools) (directory : System.FilePath)
 open Hydra.Store NamedDelivery NamedEvaluationMaterialization.Postgres in
 private def issue (tools : ManagedTools) (directory : System.FilePath) (config : Json)
     (reader : ScheduledObservation.Reader) (trigger : Scheduled.Trigger)
-    (pool : WarmPool.Postgres.Managed.Pool) (tx : Postgres.Transaction) : IO Unit := do
+    (pool : WarmPool.Postgres.Managed.Pool) (tx : Postgres.Transaction) : IO (IO Unit) := do
   let some (_, some (_, call)) ← ScheduledObservation.inspect reader trigger
     | throw (IO.userError "missing managed issuance")
   let .terminal (.succeeded bytes) ← pool.store.read call.key | throw (IO.userError "missing receipt")
@@ -1653,6 +1653,10 @@ private def issue (tools : ManagedTools) (directory : System.FilePath) (config :
   invoke policy none
   check ((← IO.FS.readBinFile issued) == original && (← Command.readExact orderFile) == order)
     "replay changed the original worker reference or issue event"
+  return do
+    let .terminal (.succeeded after) ← pool.store.read call.key
+      | throw (IO.userError "lost original managed completion")
+    check (after == bytes) "delivery replaced the managed completion"
 
 open Hydra.Store NamedDelivery in
 def serveReceipt (directory nix nixStore : System.FilePath) (port : UInt16) : IO Unit := do
@@ -1690,8 +1694,37 @@ private def transfer (tools : ManagedTools) (directory : System.FilePath) (port 
       return true
     catch _ => return false
     finally socket.close) "receiver unavailable"
-  let first ← invoke "--deliver-named"
   let calls := IO.FS.readFile (directory / "observations")
+  let source : Nix.Client := ⟨tools.nixStore, s!"local?root={directory}/source-store"⟩
+  let bin := directory / "source-tools" / "bin"
+  let (registry, release) ← Retention.openLocal (bin / "nix") ⟨bin / "nix-store", "local"⟩
+    claim.source.directory "local" "/nix/store"
+  let original ← IO.FS.readBinFile (directory / "order.issuance")
+  let upload ← IO.asTask (prio := .dedicated) (invoke "--deliver-named")
+  try
+    eventually (directory / "uploaded").pathExists "publisher did not copy the closure"
+    let .retained current ← registry.observe claim.source "during-upload"
+      | throw (IO.userError "lost protection during upload")
+    let other ← registry.ensure "independent" current.observation
+    check (← release.release other.handle) "upload blocked another key"
+    let blocked ← try
+      discard <| release.release claim.source
+      pure false
+    catch err => pure (err.toString == "retention key is in use")
+    check blocked "source release was not excluded during publication"
+    discard <| IO.Process.run {cmd := tools.nixStore.toString, args := #["--store", source.store, "--gc"]}
+    let .retained _ ← registry.observe claim.source "after-upload-gc"
+      | throw (IO.userError "lost source after blocked retirement")
+  finally IO.FS.writeFile (directory / "drop-upload-reply") ""
+  let failed ← IO.ofExcept (← IO.wait upload)
+  let onlyProbe := (toJson Action.probe).compress ++ "\n"
+  check (failed.exitCode != 0 && failed.stderr.contains "named delivery cache publication failed" &&
+    (← (directory / "dropped-upload-reply").pathExists) &&
+    (← calls) == onlyProbe && !(← (directory / "lost").pathExists) &&
+    (← ack.pathExists) && (← Publication.loadAck ack).isNone && (← pending) &&
+    (← IO.FS.readBinFile (directory / "ack.publication")) == original)
+    s!"a lost upload reply reached installation or changed the issuance: {failed.stderr}"
+  let first ← invoke "--deliver-named"
   let before ← calls
   check (first.exitCode != 0 && (← (directory / "lost").pathExists) &&
     (← ack.pathExists) && (← (directory / "ack.publication").pathExists) &&
@@ -1707,7 +1740,8 @@ private def transfer (tools : ManagedTools) (directory : System.FilePath) (port 
     check (result.exitCode == 0) s!"sender did not recover: {result.stderr}"
   let some entry ← Publication.loadAck ack | throw (IO.userError "missing indexed acknowledgement")
   check (entry.issued.order == order && (← IO.ofExcept (order.checkReport entry.first)) == reference &&
-    (← IO.FS.readFile (directory / "pushes")) == claim.root.path ++ "\n")
+    (← IO.FS.readBinFile (directory / "ack.publication")) == original &&
+    (← IO.FS.readFile (directory / "pushes")) == claim.root.path ++ "\n" ++ claim.root.path ++ "\n")
     "recovery changed the receiving reference or republished"
   return (toJson (Action.observe reference)).compress ++ "\n"
 
@@ -1924,12 +1958,13 @@ private def managedHttp (tools : ManagedTools) (directory : System.FilePath)
     check (denied.stdout.endsWith "\n500" &&
       (← source.lookup trigger.scope.toUTF8 "disallowed".toUTF8).isNone) "gateway bypassed offline writer"
     eventually (successful runPath epoch true false) "settled result lost after gateway replacement"
-    issue tools directory config queries trigger pool d.writer
+    let checkCompletion ← issue tools directory config queries trigger pool d.writer
     let receiver : IO.Process.SpawnArgs := {cmd := tools.lean.toString, args := #["-DwarningAsError=true",
       "--run", tools.fixture.toString, "managed-receiver", directory.toString,
       tools.nix.toString, tools.nixStore.toString, toString receiverPort]}
     withProcess receiver do
       let observe ← transfer tools directory receiverPort (successful runPath epoch true false)
+      checkCompletion
       let calls := IO.FS.readFile (directory / "observations")
       let sent ← calls
       check (← successful runPath epoch true true) "receiver did not confirm the exact historical output"
@@ -1997,7 +2032,7 @@ private def managedHttp (tools : ManagedTools) (directory : System.FilePath)
       (← PostgresRealizationRegistration.byAttemptUsing (read e.source e.config) trigger.run.attempt).isEmpty)
       "repeated launch or ordinary realization"
   IO.println "HTTP Force reached a named managed result before evaluator seal and survived gateway replacement"
-  IO.println "The issued closure survived source and receiver GC and one lost installation reply"
+  IO.println "The issued closure survived source and receiver GC and lost upload and installation replies"
 
 -- Use an independent pair of evaluator histories and a fresh managed
 -- destination. Only an immutable registration receipt crosses these writers.
