@@ -1,10 +1,9 @@
 import HydraElasticityPostgres.Managed.Election
-import HydraElasticityScheduler.WarmPool.Command
+import HydraCompletionApi.ResourceReservation.Json
 import HydraSqlPostgres.Service
 
-/-! Exercise a fresh election fleet, then run independent contenders using
-only the fixed deployment inputs. An elected process always installs the
-entire provider roster before running the controller. -/
+/-! Exercise the acquisition boundary, then seed one retained assignment
+for independent processes running the installed scaler command. -/
 
 open Hydra.Completion Hydra.Controller.WarmPool
 open Hydra.Controller.WarmPool.Postgres
@@ -61,29 +60,13 @@ private def install (tx : Transaction) (config : Config) : IO Unit := do
     | throw (IO.userError "missing initial grant")
   IO.println c.history
 
-private def contend (tx : Transaction) (config : Config) (file : System.FilePath) : IO Unit := do
-  let json ← IO.ofExcept (Lean.Json.parse (← IO.FS.readFile file))
-  let settings ← IO.ofExcept (parseSettings json)
-  let history ← IO.ofExcept (json.getObjValAs? String "history")
-  let c := {config with history}
-  check (settings.workers.map (·.claimant) == c.claimants) "wrong roster"
-  let takeover := fun (scaler : Scaler) => Kubernetes.takeover scaler.epoch scaler.ledger
-    settings.kubernetes c.wireHistory c.scope settings.workers
-  repeat
-    try
-      let some owner ← Managed.Election.acquire tx c 2000 | do
-        IO.eprintln "standby"
-        continue
-      let storage := { Managed.storage tx c with openScaler := pure owner }
-      discard <| runPrepared storage settings c.wireHistory c.scope false (some takeover) "contender"
-    catch err =>
-      IO.eprintln s!"retired: {err}"
-      IO.sleep 100
-
 def main (args : List String) : IO Unit := do
-  let [psql, profile, command] := args | throw (IO.userError "expected psql profile install|config")
+  let [psql, profile] := args | throw (IO.userError "expected psql profile")
   let service : Hydra.Sql.Postgres.ServiceTarget := ⟨"election", profile⟩
   let tx := (service.connection psql).transaction
   let config : Config := ⟨"", String.ofList (List.replicate 64 'c'), "warm",
     #[⟨"cpu", 1⟩], String.ofList (List.replicate 64 'a'), #[19, 20]⟩
-  if command == "install" then install tx config else contend tx config command
+  let plain := { service with service := "static" }
+  let staticFleet ← Managed.provision (plain.connection psql).transaction config
+  IO.println staticFleet.history
+  install tx config

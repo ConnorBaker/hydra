@@ -4,6 +4,7 @@ import HydraSqlPostgres.Service
 import HydraQueuePostgres.RegistrationAdmission.Identity
 import HydraQueuePostgres.NamedEvaluationConsumer
 import HydraQueuePostgres.NamedEvaluationMaterialization.ManagedWarm
+import HydraElasticityPostgres.Managed.Election
 import HydraElasticityPostgres.Managed.Intake.Lease
 import HydraAdmissionRpc.RemoteEvaluationWork.Grpc
 import HydraQueuePostgres.HeldRound.Cursor
@@ -49,19 +50,21 @@ private structure Setup where
 private def limits : Array ResourceReservation.Limit := #[⟨"cpu", 1⟩]
 
 private inductive Mode where
-  | elastic
+  | elastic (election : Bool)
   | controlled (issue : Option WarmPool.Postgres.Managed.Intake.Lease.Issue)
 
-private def mode (c : Setup) : IO Mode := do
+private def mode (c : Setup) (election : Bool) : IO Mode := do
   if c.controllerTerm.isSome then
     throw (IO.userError "fresh setup cannot accept an existing controllerTerm")
   let elastic := c.reserveWhileCold.getD false
+  if election && !elastic then
+    throw (IO.userError "scalerElection requires reserveWhileCold")
   if elastic && c.issue.isSome then
     throw (IO.userError "issue conflicts with reserveWhileCold")
   unless c.controlledIntake.all (· == !elastic) do
     throw (IO.userError "controlledIntake must agree with the chosen setup mode")
   unless c.issue.all (·.valid) do throw (IO.userError "invalid initial controller identity")
-  return if elastic then .elastic else .controlled c.issue
+  return if elastic then .elastic election else .controlled c.issue
 
 private def validate (c : Setup) : IO NamedPlacement := do
   let #[offer] := c.rule.placements | throw (IO.userError "expected one managed placement")
@@ -112,7 +115,9 @@ private def installHistory (source writer : Tx) (c : Config)
   provisionEnrollment source writer c mode
 
 private def install (c : Setup) (raw : Json) (source ledger managed : Tx) : IO Json := do
-  let policy ← mode c
+  let fields ← IO.ofExcept raw.getObj?
+  let election ← IO.ofExcept ((fields.get? "scalerElection").mapM (Lean.fromJson? (α := Bool)))
+  let policy ← mode c (election.getD false)
   let offer ← validate c
   let admission ← IO.ofExcept (RealizationEligibility.provisionManaged
     raw offer.worker offer.claimant offer.profile)
@@ -132,7 +137,8 @@ private def install (c : Setup) (raw : Json) (source ledger managed : Tx) : IO J
     ⟨"", Hydra.Sql.encodeBlob (← IO.getRandomBytes 32), "warm", limits,
       Hydra.Sql.encodeBlob (← IO.getRandomBytes 32), #[who]⟩
   let (fleet, term) ← match policy with
-    | .elastic => pure (← WarmPool.Postgres.Managed.provision managed fresh, none)
+    | .elastic true => pure (← WarmPool.Postgres.Managed.Election.provision managed fresh, none)
+    | .elastic false => pure (← WarmPool.Postgres.Managed.provision managed fresh, none)
     | .controlled none => pure (← WarmPool.Postgres.Managed.Intake.provision managed fresh, none)
     | .controlled (some i) => do
       let (f, t) ← WarmPool.Postgres.Managed.Intake.Lease.provision managed fresh i.installation i.holder
@@ -158,7 +164,7 @@ private def install (c : Setup) (raw : Json) (source ledger managed : Tx) : IO J
   unless view.revision (.realization who) == 0 && (view.lookup (.realization who)).isNone do
     throw (IO.userError "expected an unregistered worker")
   match policy with
-  | .elastic =>
+  | .elastic _ =>
     -- Leave the first scaler epoch to the controller.
     unless (← WarmPool.Postgres.Managed.admitted managed fleet who).isNone &&
         (← pool.store.held).isEmpty do
@@ -176,7 +182,9 @@ private def install (c : Setup) (raw : Json) (source ledger managed : Tx) : IO J
 
   let result := Json.mkObj [("project", toJson c.project), ("jobset", toJson c.jobset),
     ("host", toJson c.host), ("port", toJson c.port), ("managedWarmQueue", pins)]
-  if let .elastic := policy then return result.setObjVal! "reserveWhileCold" true
+  if let .elastic election := policy then
+    let pins := result.setObjVal! "reserveWhileCold" true
+    return if election then pins.setObjVal! "scalerElection" true else pins
   return term.elim result (fun t => result.setObjVal! "controllerTerm" (toJson t))
 
 def main (args : List String) : IO Unit := do

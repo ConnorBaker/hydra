@@ -184,7 +184,7 @@ pkgs.runCommand "hydra-managed-warm-worker-service" { } ''
   printf "listen_addresses = '%s'\nunix_socket_directories = '%s'\nport = %s\n" \
     "" "$PGHOST" "$PGPORT" >> "$PGDATA/postgresql.conf"
   ${timeout} --kill-after=5s 20s ${postgres}/bin/pg_ctl -w -l "$TMPDIR/postgres.log" start
-  for role in plain protected election; do
+  for role in plain protected; do
     ${postgres}/bin/createdb "$role"
     printf '[%s]\nhost=%s\nport=%s\nuser=%s\ndbname=%s\n' \
       "$role" "$PGHOST" "$PGPORT" "$PGUSER" "$role" >> "$TMPDIR/refresh.conf"
@@ -194,9 +194,6 @@ pkgs.runCommand "hydra-managed-warm-worker-service" { } ''
       ${postgres}/bin/psql ${pkgs.lib.getExe scheduler} "$TMPDIR/refresh.conf"
   ${pkgs.python3}/bin/python3 ${./ManagedWarmScaler.py} \
     ${pkgs.lib.getExe scaler} "$TMPDIR/refresh.conf"
-  ${pkgs.python3}/bin/python3 ${./ManagedWarmScalerTakeover.py} \
-    "$TMPDIR/refresh.conf" ${postgres}/bin/psql ${lean} -DwarningAsError=true --run \
-    ${./ManagedWarmScalerTakeover.lean}
   printf '[fixture]\nhost=%s\nport=%s\nuser=%s\ndbname=%s\n' \
     "$PGHOST" "$PGPORT" "$PGUSER" "$PGDATABASE" > "$TMPDIR/service.conf"
   if ! PATH=${pkgs.gzip}/bin ${timeout} --kill-after=5s 75s \
@@ -209,7 +206,7 @@ pkgs.runCommand "hydra-managed-warm-worker-service" { } ''
     exit 1
   fi
   mkdir -p "$TMPDIR/installation"
-  for db in {elastic,host,lease}{source,ledger,managed}; do
+  for db in election static {elastic,host,lease,elected}{source,ledger,managed}; do
     ${postgres}/bin/createdb "$db"
     printf '[%s]\nhost=%s\nport=%s\nuser=%s\ndbname=%s\n' \
       "$db" "$PGHOST" "$PGPORT" "$PGUSER" "$db" >> "$TMPDIR/installation/services.conf"
@@ -219,6 +216,10 @@ pkgs.runCommand "hydra-managed-warm-worker-service" { } ''
     .rule.name = ["build"] |
     .rule.placements[0] += {id:"local",worker:"worker",operation:"3",profile:"fixture"}
   ' ${../examples/managed-warm-helm/setup.json} > "$TMPDIR/installation/template.json"
+  ${pkgs.python3}/bin/python3 ${./ManagedWarmScalerTakeover.py} \
+    "$TMPDIR/installation/services.conf" ${postgres}/bin/psql ${pkgs.lib.getExe setup} \
+    ${pkgs.lib.getExe scaler} "$TMPDIR/installation/template.json" \
+    ${lean} -DwarningAsError=true --run ${./ManagedWarmScalerTakeover.lean}
   PATH=${pkgs.gzip}/bin ${timeout} --kill-after=5s 120s \
     ${lean} -DwarningAsError=true --run ${./ManagedWarmWorkerService.lean} installation \
       ${postgres}/bin/psql ${pkgs.lib.getExe setup} ${pkgs.lib.getExe scheduler} \

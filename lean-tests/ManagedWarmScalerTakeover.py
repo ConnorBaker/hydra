@@ -52,11 +52,42 @@ def labels(name, claimant):
     return {"hydra.io/worker": name, "hydra.io/claimant": claimant, "hydra.io/autoscale": "true"}
 
 
-def exercise(profile, psql, command):
+def exercise(profile, psql, setup, scaler, template, command):
     root = profile.parent / "scaler-election"
     root.mkdir()
-    program = [*command, psql, profile]
-    pin = subprocess.check_output([*program, "install"], text=True, timeout=60).strip()
+    def service(name):
+        return dict(service=name, serviceFile=str(profile))
+
+    def query(role, sql):
+        return subprocess.check_output([psql, "-XAtqw", "-d", "service=" + role, "-c", sql],
+                                       env={"PGSERVICEFILE": str(profile)}, timeout=10, text=True).strip()
+
+    config = root / "settings.json"
+
+    def invoke(program, fields, *flags, refuses=None):
+        config.write_text(json.dumps(fields))
+        result = subprocess.run([program, config, *flags], text=True, capture_output=True, timeout=60)
+        if refuses is not None:
+            assert result.returncode and refuses in result.stderr and not result.stdout, result
+        else:
+            assert not result.returncode, result
+        return result.stdout
+
+    fields = json.loads(Path(template).read_text())
+    for role in ("source", "ledger", "managed"):
+        fields[role] = service("elected" + role)
+    invoke(setup, dict(fields, reserveWhileCold=True, controlledIntake=True),
+           refuses="controlledIntake must agree")
+    invoke(setup, dict(fields, scalerElection=None), refuses="Bool expected")
+    fields["scalerElection"] = True
+    invoke(setup, fields, refuses="scalerElection requires reserveWhileCold")
+    fields["reserveWhileCold"] = True
+    pins = json.loads(invoke(setup, fields))
+    assert pins["reserveWhileCold"] and pins["scalerElection"] and "controllerTerm" not in pins
+    counters = "SELECT epoch || ':' || pulse FROM hydra_resource_reserved.warm_fleet"
+    assert query("electedmanaged", counters) == "0:0"
+
+    static, pin = subprocess.check_output([*command, psql, profile], text=True, timeout=60).splitlines()
     client = root / "kubectl"
     client.write_text(f"#!{sys.executable}\n" + Path(__file__).read_text())
     client.chmod(0o700)
@@ -70,16 +101,28 @@ def exercise(profile, psql, command):
                       readyReplicas=replicas, availableReplicas=replicas)
         (root / (name + ".json")).write_text(json.dumps(
             dict(apiVersion="apps/v1", kind="Deployment", metadata=meta, spec=spec, status=status)))
-    config = root / "settings.json"
-    config.write_text(json.dumps(dict(history=pin, workers=workers, parallelism=2, graceMs=1000, intervalMs=100,
-                                      kubernetes=dict(namespace="warm", kubectl=str(client), kubeconfig=str(config)))))
+    base = dict(history=pin, wireHistory="c" * 64, scope="a" * 64, pool="warm", postgres=service("election"),
+                resourceLimits=[dict(name="cpu", maximum=1)], workers=workers, parallelism=2, graceMs=1000,
+                intervalMs=100, kubernetes=dict(namespace="warm", kubectl=str(client), kubeconfig=str(config)))
+    options = dict(base, electionQuietMs=2000)
+    invoke(scaler, base, "--once", refuses="expected a managed scaler election")
+    invoke(scaler, options, "--once", refuses="conflicts with --once")
+    invoke(scaler, dict(base, electionQuietMs=100), refuses="must exceed intervalMs")
+    invoke(scaler, dict(base, electionQuietMs=None), refuses="expected")
+    invoke(scaler, dict(options, history=static, postgres=service("static")), refuses="pulse")
+    assert query("static", "SELECT epoch FROM hydra_resource_reserved.warm_fleet") == "0"
+    before = [(root / (name + ".json")).read_bytes() for name in ("active", "idle")]
+    observations = invoke(scaler, options, "--inspect")
+    assert [json.loads(line)["claimant"] for line in observations.splitlines()] == ["19", "20"]
+    assert query("election", counters) == "3:5"
+    assert before == [(root / (name + ".json")).read_bytes() for name in ("active", "idle")]
 
     def start(name):
         state = root / name
         state.mkdir()
         env = os.environ | dict(HOME=str(state), TMPDIR=str(state), STATE_DIRECTORY=str(state))
         with (root / (name + ".log")).open("w") as log:
-            return subprocess.Popen([*program, config], cwd=state, env=env, stdout=log, stderr=log)
+            return subprocess.Popen([scaler, config], cwd=state, env=env, stdout=log, stderr=log)
 
     def wait(process, name, marker):
         deadline = time.monotonic() + 60
@@ -94,7 +137,7 @@ def exercise(profile, psql, command):
         for name in ("active", "idle"):
             deployment = json.loads((root / (name + ".json")).read_text())
             assert deployment["metadata"]["labels"][owner] == str(epoch), deployment
-        query = """
+        sql = """
             SELECT json_build_array(f.epoch, w.xmin::text, convert_from(w.instance,'UTF8'),
               g.request_id, g.generation, g.operation, g.claimant, g.assignment, s.charges, s.held,
               l.state, encode(g.descriptor,'hex'))
@@ -104,9 +147,7 @@ def exercise(profile, psql, command):
             JOIN hydra_resource_reserved.slot_grants s USING (request_id, generation, operation)
             LEFT JOIN hydra_resource_reserved.launches l USING (request_id, generation, assignment)
             WHERE w.claimant=19"""
-        data = subprocess.check_output([psql, "-XAtqw", "-d", "service=election", "-c", query],
-                                       env={"PGSERVICEFILE": str(profile)}, timeout=10)
-        row = json.loads(data)
+        row = json.loads(query("election", sql))
         assert row[0] == epoch and row[2:-1] == ["actor", 17, 1, 3, 19, 0, [1], True, None], row
         return row[1:]
 
@@ -144,4 +185,4 @@ def exercise(profile, psql, command):
 if sys.argv[1] == "--kubeconfig":
     print(json.dumps(api(Path(sys.argv[2]).parent)))
 else:
-    exercise(Path(sys.argv[1]), sys.argv[2], sys.argv[3:])
+    exercise(Path(sys.argv[1]), *sys.argv[2:6], sys.argv[6:])
