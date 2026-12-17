@@ -54,6 +54,8 @@ private def withClient (scope : String) (server : _root_.Grpc.Server) (handle : 
         | throw (IO.userError "test worker did not return a checked reply")
       return reply
 
+private def lostReply : IO.Error := IO.userError "discard completion response"
+
 -- Keep the actual response outside the client. Its separate decode checks
 -- where this cut fell, without issuing a second request to the worker.
 private def loseCommit (scope : String) (server : _root_.Grpc.Server) (handle : DispatchHandle)
@@ -62,13 +64,17 @@ private def loseCommit (scope : String) (server : _root_.Grpc.Server) (handle : 
     let captured ← IO.mkRef (none : Option _root_.Grpc.CallResult)
     let interrupted := Hydra.Controller.WorkerDispatch.Client.viaGrpc (fun service method bytes => do
       captured.set (some (← client.call service method bytes))
-      throw (IO.userError "discard completion response")) scope
-    let .error (.unobserved _) ← interrupted.send handle (.complete echo)
+      throw lostReply) scope
+    let .error (.unobserved why) ← interrupted.send handle (.complete echo)
       | throw (IO.userError "lost reply was observed")
-    let some response ← captured.get | throw (IO.userError "loss preceded callback response")
-    let monitor := Hydra.Controller.WorkerDispatch.Client.viaGrpc (fun _ _ _ => pure response) scope
-    let .ok (.completion (.decided .committed)) ← monitor.send handle (.complete echo)
+    let monitor : BaseIO (Except Control.Failure Reply) := captured.get >>= fun
+      | some value =>
+        let checked := Hydra.Controller.WorkerDispatch.Client.viaGrpc (fun _ _ _ => pure value) scope
+        checked.send handle (.complete echo)
+      | none => pure (.error (.unobserved lostReply))
+    let .ok (.completion (.decided .committed)) ← monitor
       | throw (IO.userError "masked response was not a checked commit")
+    require (why.toString == lostReply.toString) "unexpected post-response failure"
 
 private def awaitEvidence (call : Command → IO Reply) : IO Evidence := do
   for _ in [:300] do
@@ -166,6 +172,13 @@ private def exercise (sqlite nix nixStore directory : System.FilePath) : IO Unit
     observed.set (some echo)
     let .pending ← store.read key | throw (IO.userError "cached result was a terminal commit")
   let some echo ← observed.get | throw (IO.userError "missing completed echo")
+  -- Same typed failure and diagnostic before submission, while the original grant is still runnable.
+  let early := Hydra.Controller.WorkerDispatch.Client.viaGrpc (fun _ _ _ => throw lostReply) scope
+  let .error (.unobserved why) ← early.send original.handle (.complete echo)
+    | throw (IO.userError "the pre-submission cut returned an answer")
+  require (why.toString == lostReply.toString) "unexpected pre-submission failure"
+  let .pending ← store.read key | throw (IO.userError "pre-submission cut changed the decision")
+  require ((← store.dispatch key) == some original.handle.dispatch) "missing dispatch after early cut"
   loseCommit scope (server worker .named) original.handle echo
   let store ← ReservedSQLite.openEvidenceStore sqlite database "named-mode" 1
   require (store.lineage.map (·.identity) == some pin.identity && (← store.dispatch key).isNone)

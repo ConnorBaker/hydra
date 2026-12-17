@@ -137,4 +137,116 @@ theorem Paired.recovered_retry {store : Authority} {g : Grant}
   obtain ⟨assignment, _, handle⟩ := (recover_iff ..).mp recovered
   exact (recover_iff ..).mpr ⟨_, observed, by rw [handle]⟩
 
+open private Hydra.Agent.Grpc.serviceName Hydra.Agent.Grpc.methodName from HydraWorkerRpc.Grpc
+open Hydra.Agent.Grpc (serviceName methodName)
+open private Refusal.base_bind Refusal.caught_bind from HydraWorkerRpcLaws.WorkerDispatch.Grpc.Refusal
+
+private theorem viaGrpc_cut {why : IO.Error}
+    (codec : Refusal.RoundTrip ⟨h, .complete e⟩ scope)
+    (failed : call serviceName methodName (encodeRequest ⟨h, .complete e⟩ scope) a = .error why b) :
+    (viaGrpc call scope).send h (.complete e) a = ⟨.error (.unobserved why), b⟩ := by
+  unfold Refusal.RoundTrip at codec
+  simp only [viaGrpc, Refusal.base_bind, Agent.Grpc.callVia, codec, ↓reduceIte, Refusal.caught_bind, failed]
+  rfl
+
+/-- A monitor checks the response retained before the caller's transport
+failure. Attribute the successful underlying invocation, never the error,
+to this listener. This supplies the two initial emission premises for
+`Paired.recovered_retry`. -/
+theorem Paired.masked_commit {response : _root_.Grpc.CallResult} {why : IO.Error}
+    {captured : IO.Ref (Option _root_.Grpc.CallResult)} {c d f : Token}
+    (paired : Paired l call ⟨h, .complete e⟩ scope a b s t mode)
+    (returned : call serviceName methodName (encodeRequest ⟨h, .complete e⟩ scope) a = .ok response b)
+    (recorded : (captured.set (some response) : IO Unit) b = .ok () c)
+    (retained : (captured.get : BaseIO _) c = ⟨some response, d⟩)
+    (monitor : (captured.get >>= fun
+      | some value => (viaGrpc (fun _ _ _ => pure value) scope).send h (.complete e)
+      | none => pure (.error (.unobserved why))) c =
+      ⟨.ok (.completion (.decided .committed)), f⟩) :
+    let interrupted := viaGrpc (fun service method bytes => do
+      captured.set (some (← call service method bytes))
+      throw why) scope
+    interrupted.send h (.complete e) a = ⟨.error (.unobserved why), c⟩ ∧
+    Refusal.RoundTrip ⟨h, .complete e⟩ scope ∧
+    ∃ body status, l.runIn mode (encodeRequest ⟨h, .complete e⟩ scope) s =
+      .ok (body, status) t ∧ status.code = .ok ∧
+      Accepts scope (.completion (.decided .committed)) ⟨h, .complete e⟩ body := by
+  have step {α β : Type} (act : BaseIO α) (k : α → BaseIO β) :
+      (act >>= k) c = k (act c).val (act c).state := rfl
+  simp only [step, retained] at monitor
+  have codec := viaGrpc_request monitor
+  obtain ⟨result, read, ok, accepted, _⟩ := viaGrpc_answered monitor
+  change (pure response : IO _) d = .ok result f at read
+  cases read
+  obtain ⟨status, ran, same⟩ := paired _ returned
+  refine ⟨viaGrpc_cut codec ?_, codec, _, _, ran, same.trans ok, accepted⟩
+  change EST.bind _ _ a = _
+  simp only [EST.bind, returned]
+  change EST.bind (captured.set (some response) : IO Unit)
+    (fun _ => (throw why : IO _root_.Grpc.CallResult)) b = _
+  simp only [EST.bind, recorded]
+  rfl
+
+/-- The same caller failure can precede submission or follow a checked
+commit. In the latter run, retry exactly this request after the protected
+guard. Only the response from the retry appears in the caller trace. -/
+theorem Paired.interrupted_retry {store : Authority} {g : Grant}
+    {proposal : GrantProposal.Call UInt64 UInt64 String} {i j : Token}
+    {lookup cut : Ledger} {again : Call} {m n : Token}
+    {response : _root_.Grpc.CallResult} {why : IO.Error}
+    {captured : IO.Ref (Option _root_.Grpc.CallResult)} {c d f : Token}
+    (recovered : recover store proposal i = .ok (.granted g) j)
+    (reachable : Relation.ReflTransGen Step Evidenced.State.empty lookup)
+    (reflects : ∀ answer, store.lookupGrantReceipt proposal.key proposal.operation proposal.request i =
+      .ok answer j → lookup.authority.lookupGrantReceipt proposal.key proposal.operation proposal.request = answer)
+    (uses : l.worker.UsesExecutionAt g.handle store.execution)
+    (original : Paired l call ⟨g.handle, .complete e⟩ scope a b s t mode)
+    (returned : call serviceName methodName (encodeRequest ⟨g.handle, .complete e⟩ scope) a =
+      .ok response b)
+    (recorded : (captured.set (some response) : IO Unit) b = .ok () c)
+    (retained : (captured.get : BaseIO _) c = ⟨some response, d⟩)
+    (monitor : (captured.get >>= fun
+      | some value => (viaGrpc (fun _ _ _ => pure value) scope).send g.handle (.complete e)
+      | none => pure (.error (.unobserved why))) c =
+      ⟨.ok (.completion (.decided .committed)), f⟩)
+    (nonempty : scope.isEmpty = false)
+    (pinnedStore : store.lineage.map (·.identity) = l.worker.ledgerIdentity)
+    (samePin : l.worker.ledgerIdentity = retry.worker.ledgerIdentity)
+    (paired : Paired retry again ⟨g.handle, .complete e⟩ scope m n x y later)
+    (received : (viaGrpc again scope).send g.handle (.complete e) m = ⟨.ok reply, n⟩)
+    (aligned : ∀ (receipt : NativeResult.Receipt g.handle mode) v u,
+      store.resolve g.handle.key g.handle.dispatch.claimant g.handle.dispatch.assignment
+        (.succeeded receipt.encode) v = .ok .committed t →
+      Permitted retry scope g.handle x u →
+      ∃ before : Ledger,
+        let guard := before.resolve g.handle.key g.handle.dispatch.claimant
+          g.handle.dispatch.assignment (.succeeded receipt.encode)
+        Relation.ReflTransGen Step lookup before ∧ guard.1 = .committed ∧
+        Relation.ReflTransGen Step guard.2 cut ∧
+        ∃ z, retry.read g.handle.key u = .ok (cut.read g.handle.key) z) :
+    let q : Request := ⟨g.handle, .complete e⟩
+    let interrupted := viaGrpc (fun service method bytes => do
+      captured.set (some (← call service method bytes))
+      throw why) scope
+    (viaGrpc (fun _ _ _ => throw why) scope).send g.handle (.complete e) a =
+      ⟨.error (.unobserved why), a⟩ ∧
+    interrupted.send g.handle (.complete e) a = ⟨.error (.unobserved why), c⟩ ∧
+    ∃ receipt : NativeResult.Receipt g.handle mode, ∃ v u,
+      store.resolve g.handle.key g.handle.dispatch.claimant g.handle.dispatch.assignment
+        (.succeeded receipt.encode) v = .ok .committed t ∧
+      completed cut g.handle.key = some (.completed g.handle (.succeeded receipt.encode)) ∧
+      retry.read g.handle.key u = .ok (.terminal (.succeeded receipt.encode)) y ∧
+      (Hydra.Protocol.AuthorityCall.caller q (fun answer =>
+        (viaGrpc again scope).send q.handle q.command m = ⟨.ok answer, n⟩ ∧
+        answer = .completion (terminalReply g.handle e receipt.encode later))).MTr .ready
+          [.call q, .cut q, .call q, .response q reply] (.answered reply) := by
+  obtain ⟨lost, codec, first⟩ := original.masked_commit returned recorded retained monitor
+  obtain ⟨receipt, _, _, v, u, _, _, _, _, _, guard, _, _, done, _, read, projected⟩ :=
+    recovered_retry recovered reachable reflects uses codec first nonempty pinnedStore samePin
+      rfl paired received aligned
+  have checked := (answered_iff.mp (projected (.request ⟨g.handle, .complete e⟩))).2
+  refine ⟨viaGrpc_cut codec rfl, lost, receipt, v, u, guard, done, read, ?_⟩
+  exact .stepL ⟨.request, rfl⟩ (.stepL ⟨.transportCut, rfl⟩
+    (.stepL ⟨.retry, rfl⟩ (.stepL ⟨.response reply ⟨received, checked.2⟩, rfl⟩ .refl)))
+
 end Hydra.Controller.WorkerDispatch.Client.Completion
