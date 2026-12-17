@@ -82,7 +82,7 @@ public theorem refresh {claimant : UInt64} {version : String}
     (hot : HotCache a s version)
     (write : p.set claimant version true s = .ok () t) :
     target.claimant = claimant ∧ Reissued config history scope target version a b s t := by
-  unfold provider at created
+  unfold provider providerFor at created
   obtain ⟨⟨exe, args⟩, _, client, rest⟩ := EST.bind_ok.mp created
   obtain ⟨configured, rfl⟩ := ofExcept_ok client
   dsimp only [Prod.fst, Prod.snd] at rest
@@ -229,7 +229,7 @@ public theorem closing_zero
         (sendZero exe args config history scope target first.version revision activation generation
           >>= fun _ => pure (none, Action.scaledDown) : IO _) x := by
   rw [turn.result]
-  unfold provider at created
+  unfold provider providerFor at created
   obtain ⟨⟨exe, args⟩, _, client, rest⟩ := EST.bind_ok.mp created
   obtain ⟨configured, rfl⟩ := ofExcept_ok client
   dsimp only [Prod.fst, Prod.snd] at rest
@@ -270,5 +270,28 @@ public theorem fenced_zero {fromVersion toVersion : String} {version : Nat → S
   obtain ⟨exe, args, configured, exactCall⟩ := closing_zero created key turn cached
   have apart := issued.separated before ack ordered unique
   exact ⟨exe, args, configured, exactCall, (turn.fenced inspected old apart).2⟩
+
+/-- For one pinned Deployment, both scale and installation read a version
+before testing their issuing ledger. A stale writer that passes that test
+cannot commit against its read version after the successor changes the
+label. A later read cannot pass the same ledger test. The install and
+commit cuts refer to provider effects, even if the replies are lost. -/
+public theorem stale_after_takeover {epoch : Nat → Nat} {version : Nat → String}
+    {owner read check install ack commit : Nat}
+    (ordered : read ≤ check) (epochs : Monotone epoch)
+    (newer : owner < epoch install)
+    (updated : install ≤ ack) (changed : version install ≠ version ack)
+    (later : ack ≤ commit) (unique : History.NoABA version) :
+    epoch check ≠ owner ∨ version read ≠ version commit := by
+  by_cases current : epoch check = owner
+  · right
+    have prior : check < install := by
+      by_contra! after
+      exact newer.not_ge ((epochs after).trans_eq current)
+    intro same
+    exact changed ((unique read install commit (ordered.trans prior.le)
+      (updated.trans later) same).trans (unique read ack commit
+        (ordered.trans (prior.le.trans updated)) later same).symm)
+  · exact .inl current
 
 end Hydra.Controller.WarmPool.Kubernetes

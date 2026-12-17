@@ -54,6 +54,8 @@ private def checkLabels (metadata : Json) (target : Target) : Except String Unit
       (← labels.getObjValAs? String "hydra.io/autoscale") == "true" do
     throw "unexpected worker identity or unmanaged Deployment"
 
+private def ownerKey := "hydra.io/scaler-owner"
+
 private def revisionKey := "hydra.io/scale-revision"
 private def activationKey := "hydra.io/activation"
 private def activePrefix := "active-"
@@ -85,7 +87,7 @@ private def currentCounts (deployment : Json) (generation replicas : Nat) : Exce
     (← count "unavailableReplicas") == 0 && (← count "terminatingReplicas") == 0
 
 private def inspect (config : Config) (history scope : String) (target : Target) (deployment : Json)
-    (revision : Option String := none) : Except String Observation := do
+    (revision : Option String := none) (epoch : Option Nat := none) : Except String Observation := do
   let metadata ← deployment.getObjVal? "metadata"
   let spec ← deployment.getObjVal? "spec"
   let version ← metadata.getObjValAs? String "resourceVersion"
@@ -106,6 +108,9 @@ private def inspect (config : Config) (history scope : String) (target : Target)
   let template ← (← spec.getObjVal? "template").getObjVal? "metadata"
   checkLabels template target
   let labels ← metadata.getObjVal? "labels"
+  if let some owner := epoch then
+    unless (← labels.getObjValAs? String ownerKey) == toString owner do
+      throw "unexpected Deployment scaler owner"
   let scale ← labels.getObjValAs? (Option String) revisionKey
   if let some expected := revision then
     unless scale == some expected do throw "missing worker scale revision"
@@ -234,13 +239,14 @@ private def selected (exe : System.FilePath) (args : Array String) (target : Tar
 
 private def observe (config : Config) (history scope : String) (target : Target)
     (exe : System.FilePath) (args : Array String) (last : IO.Ref (Option Observation))
-    (pending : IO.Ref (Option (String × Observation))) (claimant : UInt64) : IO View := do
+    (pending : IO.Ref (Option (String × Observation))) (claimant : UInt64)
+    (epoch : Option Nat := none) : IO View := do
   let resource := "deployment/" ++ target.name
   unless target.claimant == claimant do throw (IO.userError "wrong worker claimant")
   last.set none
   let previous ← pending.swap none
   let json ← invoke exe args #["get", resource]
-  let now ← IO.ofExcept (inspect config history scope target json (previous.map Prod.fst))
+  let now ← IO.ofExcept (inspect config history scope target json (previous.map Prod.fst) epoch)
   if let some (_, ack) := previous then
     unless now.generation ≥ ack.generation && now.activation == ack.activation do
       throw (IO.userError "worker activation changed after acknowledgement")
@@ -255,7 +261,7 @@ private def observe (config : Config) (history scope : String) (target : Target)
 version. Activation from zero requires a current drain and an empty Pod
 list. Only that transition changes the template. Keep fencing delayed
 writes on retries without restarting the worker. -/
-public def provider (config : Config) (history scope : String) (target : Target) : IO Provider := do
+private def providerFor (epoch : Option Nat) (config : Config) (history scope : String) (target : Target) : IO Provider := do
   let (exe, args) ← IO.ofExcept config.client
   unless validName target.name && !target.uid.trimAscii.isEmpty do
     throw (IO.userError "invalid worker name or UID")
@@ -263,7 +269,7 @@ public def provider (config : Config) (history scope : String) (target : Target)
   let last ← IO.mkRef (none : Option Observation)
   let pending ← IO.mkRef (none : Option (String × Observation))
   return {
-    observe := observe config history scope target exe args last pending
+    observe := fun claimant => observe config history scope target exe args last pending claimant epoch
     set := fun claimant version desired => do
       let some before ← last.swap none | throw (IO.userError "missing worker observation")
       unless target.claimant == claimant && before.view.version == version do
@@ -279,11 +285,66 @@ public def provider (config : Config) (history scope : String) (target : Target)
         pure (if before.activation.isSome then activePrefix ++ nonce else nonce)
       let body := patch target version revision desired rotate
       let json ← invoke exe args #["patch", resource, "--type=merge", "-p", body.compress]
-      let ack ← IO.ofExcept (inspect config history scope target json (some revision))
+      let ack ← IO.ofExcept (inspect config history scope target json (some revision) epoch)
       let expected := nextActivation before.activation before.view.desired desired revision
       unless ack.view.version != version && ack.view.desired == desired && ack.activation == expected &&
           ack.generation ≥ before.generation do
         throw (IO.userError "unconfirmed worker Deployment change")
       if desired then pending.set (some (revision, ack)) }
+
+/-- A single externally serialized writer. Stop it before switching to takeover. -/
+public def provider (config : Config) (history scope : String) (target : Target) : IO Provider :=
+  providerFor none config history scope target
+
+private def install (epoch : Nat) (ledger : Ledger) (config : Config) (history scope : String)
+    (target : Target) : IO Provider := do
+  let writer ← providerFor (some epoch) config history scope target
+  let (exe, args) ← IO.ofExcept config.client
+  let resource := "deployment/" ++ target.name
+  let original ← invoke exe args #["get", resource]
+  let before ← IO.ofExcept (inspect config history scope target original)
+  let metadata ← IO.ofExcept (original.getObjVal? "metadata")
+  let labels ← IO.ofExcept (metadata.getObjVal? "labels")
+  if let some value := (← IO.ofExcept labels.getObj?).get? ownerKey then
+    let text ← IO.ofExcept value.getStr?
+    let some prior := text.toNat? | throw (IO.userError "invalid Deployment scaler owner")
+    unless 0 < prior && prior < epoch && text == toString prior do
+      throw (IO.userError "expected an earlier Deployment scaler owner")
+  -- Test the issuing ledger after acquiring the version, including for
+  -- installation itself. Do not refresh the version on conflict.
+  discard <| ledger.observe target.claimant
+  let body := Json.mkObj [("metadata", Json.mkObj [
+    ("uid", toJson target.uid), ("resourceVersion", toJson before.view.version),
+    ("labels", Json.mkObj [(ownerKey, toJson (toString epoch))])])]
+  let reply ← invoke exe args #["patch", resource, "--type=merge", "-p", body.compress]
+  let ack ← IO.ofExcept (inspect config history scope target reply none (some epoch))
+  unless ack.view.version != before.view.version && ack.generation == before.generation &&
+      ack.activation == before.activation &&
+      (← IO.ofExcept (reply.getObjVal? "spec")) == (← IO.ofExcept (original.getObjVal? "spec")) do
+    throw (IO.userError "unconfirmed Deployment scaler takeover")
+  return { writer with set := fun who version desired => do
+    discard <| ledger.observe who
+    writer.set who version desired }
+
+/-- Supply the positive, non-reused epoch and ledger of one enrollment
+and its entire validated roster. The caller establishes this correspondence.
+Stop earlier unfenced writers and their retry loops before migration.
+Both histories must survive failover without rollback. Only participating
+writers may change scale and ownership. Serialize
+calls for each claimant through its effect. The pinned UID and opaque
+version identify one uninterrupted Deployment history.
+
+Release no writers until all metadata changes are acknowledged and all
+claimants rechecked. Earlier requests may commit on targets not yet
+fenced. A conflict, lost reply or partial installation requires a new
+enrollment, with no rollback of installed labels. This orders API writes,
+not later Pod effects or readiness. -/
+public def takeover (epoch : Nat) (ledger : Ledger) (config : Config) (history scope : String)
+    (targets : Array Target) : IO (Array Provider) := do
+  unless 0 < epoch && !targets.isEmpty do
+    throw (IO.userError "expected a scaler epoch and roster")
+  let writers ← targets.mapM (install epoch ledger config history scope)
+  for target in targets do discard <| ledger.observe target.claimant
+  return writers
 
 end Hydra.Controller.WarmPool.Kubernetes

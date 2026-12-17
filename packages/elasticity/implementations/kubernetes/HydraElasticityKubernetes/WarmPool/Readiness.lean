@@ -116,7 +116,7 @@ public theorem observed {claimant : UInt64} {view : View}
       Reads config target deployment list revision s t ∧
       decode config history scope target deployment revision (some list) = .ok view ∧
       Eligible config target list i := by
-  unfold provider at created
+  unfold provider providerFor at created
   obtain ⟨⟨exe, args⟩, _, client, rest⟩ := EST.bind_ok.mp created
   dsimp only at rest
   by_cases valid : (validName target.name && !target.uid.trimAscii.isEmpty) = true
@@ -124,7 +124,7 @@ public theorem observed {claimant : UInt64} {view : View}
     obtain ⟨last, _, _, r1⟩ := EST.bind_ok.mp rest
     obtain ⟨pending, _, _, r2⟩ := EST.bind_ok.mp r1
     cases r2
-    change observe _ _ _ _ _ _ _ _ claimant s = .ok view t at read
+    change observe _ _ _ _ _ _ _ _ claimant none s = .ok view t at read
     unfold observe at read
     dsimp only at read
     by_cases key : (target.claimant == claimant) = true
