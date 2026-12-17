@@ -13,6 +13,10 @@ name = "hydra-lib-completion-api"
 path = "../../packages/completion/api"
 
 [[require]]
+name = "hydra-lib-delivery"
+path = "../../packages/store/delivery"
+
+[[require]]
 name = "hydra-lib-delivery-postgres"
 path = "../../packages/store/implementations/delivery-postgres"
 

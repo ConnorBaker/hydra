@@ -1,5 +1,6 @@
 import HydraAdmission.EvaluationEnrollment
 import HydraCompletionApi.ResourceReservation.Json
+import HydraDelivery.Store.NamedReceipt.Receiver
 import HydraDeliveryPostgres.NamedDelivery.Journal
 import HydraDeliveryPostgres.NamedDelivery.Managed
 import HydraDeliveryRpc.NamedDelivery.Grpc
@@ -57,6 +58,9 @@ private structure Shared where
   managedWarmQueue : ScheduledConfig.Config
   receiver : String
   directory : String
+  deriving FromJson
+
+private structure Endpoint where
   host : String
   port : Nat
   maxBytes : Nat
@@ -67,6 +71,7 @@ private inductive Action where
   | reserve (order : System.FilePath)
   | resume
   | observe
+  | recover (nix nixStore : System.FilePath)
 
 private def openReader (psql : System.FilePath) (c : ScheduledConfig.Config)
     (project jobset : String) (claimant : UInt64) : IO ScheduledObservation.Reader := do
@@ -80,26 +85,53 @@ private def openReader (psql : System.FilePath) (c : ScheduledConfig.Config)
   return ⟨e, d, authority, c.evaluationPlacement.claimant,
     ⟨c.wireHistory, c.scope, claimant⟩, c.rule, NamedPlacement.encodeOffer d.config.limits⟩
 
+-- The checked journal order determines both calls. Only this local
+-- receiver may install without an uploader. A historical skip opens
+-- neither the cache nor the receiving registry.
+private def cacheReceiver (nix nixStore : System.FilePath) (directory cache : String) :
+    NamedDelivery.Call := fun request => do
+  let claim ← IO.ofExcept request.check
+  unless request.order.directory == directory &&
+      (← IO.FS.realPath directory).toString == directory do
+    throw (IO.userError "expected the provisioned receiving registry")
+  let (registry, _) ← Store.Retention.openLocal nix ⟨nixStore, "local"⟩
+    directory claim.destination "/nix/store"
+  let receive ← Store.NamedReceipt.Receiver.openCall request.order registry ⟨nixStore, cache⟩
+  receive request
+
 private def shared (psql file : System.FilePath) (token : String) (action : Action) : IO Unit := do
-  let p : Shared ← IO.ofExcept (Json.parse (← IO.FS.readFile file) >>= fromJson?)
+  let json ← IO.ofExcept (Json.parse (← IO.FS.readFile file))
+  let p : Shared ← IO.ofExcept (fromJson? json)
   let c := p.managedWarmQueue
   unless !token.isEmpty && !p.project.isEmpty && !p.jobset.isEmpty &&
       !p.receiver.trimAscii.isEmpty && p.directory.startsWith "/" &&
-      !p.host.isEmpty && !p.host.contains '\x00' && p.port > 0 && p.port < UInt16.size &&
-      p.maxBytes > 0 && p.maxBytes < UInt32.size && p.deadlineMs > 0 &&
       ReservationScope.valid c.wireHistory && ReservationScope.valid c.scope &&
       c.evaluator.ledgerHistory != c.destination.ledgerHistory do
     throw (IO.userError "invalid shared publication policy")
+  let call ← match action with
+    | .recover nix nixStore => do
+      let cache ← IO.ofExcept (json.getObjValAs? String "cache")
+      unless binaryCacheSelector cache do throw (IO.userError "expected a provisioned binary cache URL")
+      pure (cacheReceiver nix nixStore p.directory cache)
+    | _ => do
+      let endpoint : Endpoint ← IO.ofExcept (fromJson? json)
+      unless !endpoint.host.isEmpty && !endpoint.host.contains '\x00' &&
+          endpoint.port > 0 && endpoint.port < UInt16.size && endpoint.maxBytes > 0 &&
+          endpoint.maxBytes < UInt32.size && endpoint.deadlineMs > 0 do
+        throw (IO.userError "invalid shared publication endpoint")
+      pure (NamedDelivery.Grpc.client ⟨endpoint.host, endpoint.port.toUInt16, endpoint.deadlineMs⟩ endpoint.maxBytes)
   let #[offer] := c.rule.placements | throw (IO.userError "expected one managed offer")
   let reader ← openReader psql c p.project p.jobset offer.claimant
   let j : NamedDelivery.Postgres.Journal := ⟨(p.postgres.connection psql).transaction, p.identity⟩
   let selected ← NamedDelivery.Postgres.Journal.scheduled reader p.project p.jobset token
     c.evaluationPlacement ⟨p.receiver, p.directory⟩
-  let call := NamedDelivery.Grpc.client ⟨p.host, p.port.toUInt16, p.deadlineMs⟩ p.maxBytes
   match action with
   | .reserve order => j.reserveFile selected order
-  | .resume =>
-    match ← j.retry selected call (fun _ => throw (IO.userError "publication requires original uploader")) with
+  | .resume | .recover .. =>
+    let stage : NamedDelivery.Publish := match action with
+      | .recover .. => fun _ => pure ()
+      | _ => fun _ => throw (IO.userError "publication requires original uploader")
+    match ← j.retry selected call stage with
     | .confirmed => IO.println "confirmed"
     | .skipped => IO.println "skipped"
   | .observe =>
@@ -112,6 +144,7 @@ private def shared (psql file : System.FilePath) (token : String) (action : Acti
 private def usage := "usage: hydra-managed-warm-issuer-postgres POLICY TRIGGER_ID ORDER\n" ++
   "       hydra-managed-warm-issuer-postgres --provision-publication SERVICE\n" ++
   "       hydra-managed-warm-issuer-postgres --reserve-publication PROFILE TRIGGER_ID ORDER\n" ++
+  "       hydra-managed-warm-issuer-postgres --recover-publication-from-cache PROFILE TRIGGER_ID\n" ++
   "       hydra-managed-warm-issuer-postgres (--resume-publication | --observe-publication) PROFILE TRIGGER_ID"
 
 def main (args : List String) : IO Unit := do
@@ -121,6 +154,8 @@ def main (args : List String) : IO Unit := do
     IO.println (← NamedDelivery.Postgres.Journal.provision (target.connection psql).transaction)
     return
   | [psql, _, _, "--reserve-publication", file, token, order] => return ← shared psql file token (.reserve order)
+  | [psql, nix, nixStore, "--recover-publication-from-cache", file, token] =>
+    return ← shared psql file token (.recover nix nixStore)
   | [psql, _, _, "--resume-publication", file, token] => return ← shared psql file token .resume
   | [psql, _, _, "--observe-publication", file, token] => return ← shared psql file token .observe
   | _ => pure ()

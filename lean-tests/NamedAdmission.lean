@@ -1,5 +1,6 @@
 import HydraDelivery.NamedDelivery.Command
 import HydraDelivery.NamedDelivery.Publication.Managed
+import HydraDeliveryPostgres.NamedDelivery.Journal.Read
 import HydraDelivery.Store.NamedReceipt.Receiver
 import HydraDeliveryRpc.NamedDelivery.Grpc
 import HydraDirectoryPostgres.ExecutorDirectory
@@ -1754,6 +1755,101 @@ private def transfer (tools : ManagedTools) (directory : System.FilePath) (port 
     "recovery changed the receiving reference or republished"
   return (toJson (Action.observe reference)).compress ++ "\n"
 
+open Hydra.Store NamedDelivery in
+-- Create a second protected destination while the assigned worker is live.
+-- Only the checked PostgreSQL histories and signed cache survive the handoff.
+private def cacheRecovery (tools : ManagedTools) (directory : System.FilePath)
+    (policy : Json) : IO (IO Unit) := do
+  let host := directory / "cold"
+  IO.FS.createDir host
+  let pins := host / "pins"
+  let receiver := "cache-receiver"
+  let localPolicy := host / "policy"
+  let file := host / "export"
+  let original ← IO.ofExcept (Json.parse (← IO.FS.readFile (directory / "issuer.json")))
+  let target := Json.mkObj [("receiver", toJson receiver), ("directory", toJson pins)]
+  IO.FS.writeFile localPolicy (original.setObjVal! "destination" target).compress
+  discard <| IO.Process.run {cmd := tools.issuer.toString, args := #[localPolicy.toString,
+    "managed-web", file.toString]}
+  let event : Issuance.Stored ← Command.readExact (file.toString ++ ".issuance")
+  let claim ← IO.ofExcept event.order.check
+  let config := (policy.setObjVal! "receiver" receiver).setObjVal! "directory" (toJson pins)
+  IO.FS.writeFile localPolicy config.compress
+  discard <| IO.Process.run {cmd := tools.issuer.toString, args := #["--reserve-publication",
+    localPolicy.toString, "managed-web", file.toString]}
+  let cache := host / "cache"
+  let selector := "file://" ++ cache.toString
+  let secret := host / "secret"
+  let key := host / "public"
+  let source := s!"local?root={directory}/source-store"
+  discard <| IO.Process.run {cmd := tools.nixStore.toString, args := #["--store", source,
+    "--generate-binary-cache-key", "fixture", secret.toString, key.toString]}
+  discard <| IO.Process.run {cmd := tools.nix.toString, args := #["copy", "--from", source,
+    "--to", selector ++ "?secret-key=" ++ secret.toString, claim.root.path]}
+  IO.FS.removeFile secret
+  IO.FS.removeFile file
+  IO.FS.removeFile (file.toString ++ ".issuance")
+  let some winner := event.winner? | throw (IO.userError "missing cached winner")
+  let q : Publication.Query := ⟨event.request.selection, 0, event.citation, event.evidence,
+    Publication.handle winner, receiver, some winner.path, event.registration?⟩
+  let service : Hydra.Sql.Postgres.ServiceTarget := ⟨"managed_ro", tools.services⟩
+  let journal : NamedDelivery.Postgres.Journal :=
+    ⟨(service.connection tools.psql).transaction, ← IO.ofExcept (policy.getObjValAs? String "identity")⟩
+  let lookup := journal.lookup pins.toString claim.root q
+  let .obj fields := config | throw (IO.userError "expected an object policy")
+  let localOnly := Json.obj (((fields.erase "host").erase "port").erase "maxBytes" |>.erase "deadlineMs")
+  let cfg := localOnly.setObjVal! "cache" (toJson selector)
+  let env := (← IO.getEnv "NIX_CONFIG").getD "" ++
+    "\ntrusted-public-keys = " ++ (← IO.FS.readFile key).trimAscii.toString ++ "\nsubstitute = false"
+  let recover := fun (profile : Json) => do
+    IO.FS.writeFile localPolicy profile.compress
+    IO.Process.output {cmd := tools.issuer.toString, args := #["--recover-publication-from-cache",
+      localPolicy.toString, "managed-web"], env := #[("NIX_CONFIG", some env)]}
+  return do
+    IO.FS.rename (directory / "source-store") (directory / "source-offline")
+    -- The fixture remaps the receiver's literal "local" selector here.
+    -- Use that same selector and remapping for both receipt observations.
+    let cold := directory / "source-store"
+    check (!(← cold.pathExists) && (← lookup).isNone) "recovery was not cold"
+    let absent ← recover cfg
+    check (absent.exitCode != 0 && !(← pins.pathExists) && (← lookup).isNone)
+      "recreated an absent receiver registry"
+    IO.FS.createDir pins
+    let changed ← recover (cfg.setObjVal! "directory" (toJson host))
+    check (changed.exitCode != 0 && changed.stderr.contains "wrong named publication issue" &&
+      (← lookup).isNone && !(← cold.pathExists)) "accepted another receiver"
+    let info ← IO.FS.readFile (cache / (((claim.root.path.drop 11).take 32).toString ++ ".narinfo"))
+    let some url := (info.splitOn "\n").find? (·.startsWith "URL: nar/")
+      | throw (IO.userError "missing archive URL")
+    check (info.contains "Sig: fixture:") "unsigned cached root"
+    let nar := cache / (url.drop 5).toString
+    let held := host / "held"
+    IO.FS.rename nar held
+    try
+      let missing ← recover cfg
+      check (missing.exitCode != 0 && (← lookup).isNone &&
+        !(← (cold / (claim.root.path.drop 1).toString).pathExists)) "missing archive confirmed"
+    finally IO.FS.rename held nar
+    let done ← recover cfg
+    check (done.exitCode == 0 && done.stdout == "confirmed\n") s!"cache recovery failed: {done.stderr}"
+    let some entry ← lookup | throw (IO.userError "missing cache confirmation")
+    let some (accepted, reference) := Publication.bindEntry q entry
+      | throw (IO.userError "cache confirmation changed attribution")
+    check (accepted == event.order) "cache recovery changed order"
+    IO.FS.rename cache (host / "offline")
+    let client : Nix.Client := ⟨tools.nixStore, s!"local?root={cold}"⟩
+    discard <| IO.Process.run {cmd := tools.nixStore.toString, args := #["--store", client.store, "--gc"]}
+    let bin := directory / "source-tools" / "bin"
+    let (registry, _) ← Retention.openLocal (bin / "nix") ⟨bin / "nix-store", "local"⟩
+      pins claim.destination "/nix/store"
+    discard <| NamedReceipt.observe claim registry reference
+    IO.FS.rename pins (host / "offline-pins")
+    let replay ← recover cfg
+    check (replay.exitCode == 0 && replay.stdout == "skipped\n" && !(← pins.pathExists))
+      "historical replay opened missing receiver state"
+    IO.FS.rename (host / "offline-pins") pins
+    discard <| NamedReceipt.observe claim registry reference
+
 open NamedEvaluationMaterialization.Postgres in
 private def managedHttp (tools : ManagedTools) (directory : System.FilePath)
     (fleet : WarmPool.Postgres.Config) (link : ManagedWarm.Link)
@@ -2107,9 +2203,11 @@ private def managedHttp (tools : ManagedTools) (directory : System.FilePath)
             "a cold reader cached publication after archive loss"
       -- Keep the receiver running while both sender paths and the worker
       -- configuration disappear. Each journal call is a separate process.
+      let coldRecovery ← cacheRecovery tools directory policy
       let legacyAck ← IO.FS.readBinFile ack
       for name in ["order", "order.issuance", "sender", "ack", "ack.publication", "worker.json", "issuer.json"] do
         IO.FS.removeFile (directory / name)
+      coldRecovery
       let prior ← calls
       check ((← sharedRead false) && (← calls) == prior)
         "pending journal entry reached the receiver"
