@@ -298,6 +298,12 @@ in
     scheduler = (leanProgramsFor "x86_64-linux").hydra-scheduler;
   };
 
+  kubernetes-managed-warm-scaler.x86_64-linux = import ./kubernetes-managed-warm-scaler.nix {
+    inherit nixpkgs;
+    system = "x86_64-linux";
+    leanRuntime = leanRuntimeFor "x86_64-linux";
+  };
+
   kubernetes-managed-warm-host.x86_64-linux = import ./kubernetes-managed-warm-host.nix {
     inherit nixpkgs;
     system = "x86_64-linux";

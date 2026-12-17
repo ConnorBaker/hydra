@@ -1,0 +1,129 @@
+"""Separate a PostgreSQL epoch change from two Deployment owner commits."""
+
+import base64
+import json
+import shlex
+
+timeout = timedelta(seconds=120)
+kubectl = "k3s kubectl -n hydra "
+owner = "hydra.io/scaler-owner"
+revision = "hydra.io/scale-revision"
+names = ["builder-a", "builder-b"]
+config = "/run/scaler.json"
+scaler = shlex.join([tools["scaler"], config])
+
+
+def deployment(name):
+    return json.loads(kube1.succeed(kubectl + "get deployment/" + name + " -o json"))
+
+
+def configure(baseline):
+    workers[0]["baseline"] = baseline
+    settings = binding | dict(workers=workers, graceMs=500, intervalMs=100, kubernetes=dict(
+        k3s=tools["delayed"], namespace="hydra", kubeconfig="/etc/rancher/k3s/k3s.yaml"))
+    kube1.succeed(f"printf %s {quote(json.dumps(settings))} > {config}")
+
+
+def inspect(epoch, charged, admitted):
+    a, b = map(json.loads, kube1.succeed(scaler + " --inspect").splitlines())
+    assert [a["name"], b["name"]] == names and a["epoch"] == b["epoch"] == epoch, (a, b)
+    assert a["charged"] == charged and a["generation"] == int(charged) and a["admitted"] == admitted, a
+    assert a["provider"]["serving"] == pod and a["provider"]["matched"] == (admitted == pod), a
+    assert b["admitted"] is None and not b["charged"] and not b["provider"]["desired"], b
+
+
+def paused(name, before):
+    path = f"/run/{name}.patch"
+    kube1.wait_until_succeeds("test -s " + path, timeout=timeout)
+    patch = json.loads(kube1.succeed("cat " + path))
+    meta = before["metadata"]
+    assert patch == {"metadata": {"uid": meta["uid"], "resourceVersion": meta["resourceVersion"],
+                                  "labels": {owner: "3"}}}, patch
+    assert deployment(name) == before and meta["labels"][owner] == "2"
+    kube1.succeed("test ! -s /run/successor.out")
+
+
+with subtest("Admit the live Pod and leave the other Deployment cold"):
+    start_kubernetes()
+    kube1.wait_for_unit("postgresql-setup.service")
+    binding = json.loads(kube1.succeed(tools["ledger"] + " install"))
+    history = binding["history"]
+    image = next(ref for ref in kube1.succeed("k3s ctr images list --quiet").splitlines()
+                 if ref.startswith("docker.io/rancher/mirrored-pause:"))
+    workers = []
+    for name, claimant, replicas in zip(names, ["19", "20"], [1, 0], strict=True):
+        labels = {"hydra.io/worker": name, "hydra.io/claimant": claimant, "hydra.io/autoscale": "true"}
+        pins = {"hydra.io/history": binding["wireHistory"], "hydra.io/scope": binding["scope"]}
+        container = dict(name="idle", image=image, imagePullPolicy="Never")
+        manifest = dict(apiVersion="apps/v1", kind="Deployment",
+                        metadata=dict(name=name, labels=labels, annotations=pins),
+                        spec=dict(strategy=dict(type="Recreate"), replicas=replicas, selector=dict(matchLabels=labels),
+                                  template=dict(metadata=dict(labels=labels), spec=dict(containers=[container]))))
+        kube1.succeed("printf %s " + quote(json.dumps(manifest)) + " | " + kubectl + "create -f -")
+        kube1.succeed(kubectl + "rollout status deployment/" + name + " --timeout=120s")
+        workers.append(dict(name=name, claimant=claimant, uid=deployment(name)["metadata"]["uid"], baseline=False))
+    (selected,) = json.loads(kube1.succeed(kubectl + "get pods -l hydra.io/worker=builder-a -o json"))["items"]
+    pod = selected["metadata"]["uid"]
+    configure(True)
+    assert [json.loads(line)["action"] for line in kube1.succeed(scaler + " --once").splitlines()] == [
+        "activated", "cold"]
+    inspect(1, False, pod)
+
+with subtest("Delay the old idle zero after gate close and grant fresh work"):
+    configure(False)
+    kube1.succeed("systemd-run --unit=previous " + scaler)
+    kube1.wait_until_succeeds("test -s /run/zero.args", timeout=timeout)
+    inspect(2, False, None)
+    kube1.succeed("systemctl kill --signal=KILL previous.service")
+    kube1.wait_until_succeeds("systemctl is-failed --quiet previous.service", timeout=timeout)
+    args = base64.b64decode(kube1.succeed("cat /run/zero.args").strip(), validate=True).decode().split("\0")
+    assert args[0] == "kubectl" and args[6:10] == ["patch", "deployment/builder-a", "--type=merge", "-p"]
+    assert args[11:] == ["-o", "json", ""]
+    zero = json.loads(args[10])
+    before, cold = map(deployment, names)
+    meta = before["metadata"]
+    assert zero["spec"] == {"replicas": 0} and before["spec"]["replicas"] == 1
+    assert all(zero["metadata"][key] == meta[key] for key in ("uid", "resourceVersion"))
+    assert zero["metadata"]["labels"][revision] != meta["labels"][revision]
+    command = shlex.join([tools["k3s"], *args[:-1]])
+    kube1.succeed(shlex.join([tools["ledger"], "grant", history]))
+    inspect(2, True, None)
+
+with subtest("Enrollment alone leaves the exact old zero acceptable to Kubernetes"):
+    kube1.succeed("systemd-run --unit=successor --no-block --property=Type=oneshot --remain-after-exit "
+                  "--property=StandardOutput=file:/run/successor.out " + scaler + " --once")
+    paused(names[0], before)
+    inspect(3, True, None)
+    preview = json.loads(kube1.succeed(command + " --dry-run=server"))
+    assert preview["spec"]["replicas"] == 0 and preview["metadata"]["uid"] == meta["uid"]
+    assert preview["metadata"]["labels"][revision] == zero["metadata"]["labels"][revision]
+    assert deployment(names[0]) == before
+
+with subtest("The first owner commit fences zero before the second acknowledgment or any readmission"):
+    kube1.succeed("touch /run/builder-a.release")
+    paused(names[1], cold)
+    inspect(3, True, None)
+    fenced = deployment(names[0])
+    changed = fenced["metadata"]
+    assert fenced["spec"] == before["spec"] and changed["labels"] == meta["labels"] | {owner: "3"}
+    assert changed["uid"] == meta["uid"] and changed["generation"] == meta["generation"]
+    assert changed["resourceVersion"] != meta["resourceVersion"]
+    error = kube1.fail(command + " 2>&1")
+    assert "Error from server (Conflict)" in error and names[0] in error, error
+    assert deployment(names[0]) == fenced
+    # Negative control only. A stale client must never refresh the version.
+    zero["metadata"]["resourceVersion"] = changed["resourceVersion"]
+    args[10] = json.dumps(zero)
+    preview = json.loads(kube1.succeed(shlex.join([tools["k3s"], *args[:-1], "--dry-run=server"])))
+    assert preview["spec"]["replicas"] == 0 and deployment(names[0]) == fenced
+    inspect(3, True, None)
+
+with subtest("Only after both acknowledgments readmit the same Pod with its original unlaunched hold"):
+    kube1.succeed("touch /run/builder-b.release")
+    kube1.wait_until_succeeds("systemctl is-active --quiet successor.service", timeout=timeout)
+    assert [json.loads(line)["action"] for line in kube1.succeed("cat /run/successor.out").splitlines()] == [
+        "activated", "cold"]
+    inspect(3, True, pod)
+    assert deployment(names[0])["metadata"]["labels"][revision] != changed["labels"][revision]
+    assert deployment(names[1])["metadata"]["labels"][owner] == "3"
+    kube1.succeed(shlex.join([tools["ledger"], "check", history]))
