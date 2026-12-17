@@ -6,7 +6,7 @@ import all HydraCompletionPostgres.Evidence.Activation
 import all HydraQueue.NamedRealizationConsumer
 import HydraFoundation.EST
 import all HydraWorker.WorkerDispatch
-import HydraWorker.WorkerDispatch.Observation
+import all HydraWorker.WorkerDispatch.Observation
 import all Init.Control.Except
 import all Init.System.IO
 import all Init.System.ST
@@ -510,12 +510,12 @@ public theorem pending_bind {dst : Call} {i : Input dst} {grant : WorkerDispatch
   apply EST.bind_error.mpr
   exact .inl stopped
 
-private theorem guardedStart {grant : WorkerDispatch.Grant} {tr : WorkerDispatch.ScopedTransport}
+private theorem guardedStart {answer} {grant : WorkerDispatch.Grant} {tr : WorkerDispatch.ScopedTransport}
     {s t u : World}
     (guard : recheck j.source j.writer j.config j.target j.pool j.call j.item grant s = .ok () t)
-    (sent : (tr.send j.target.token grant.handle .start).toIO t = .ok (.ok (.start .started)) u) :
-    Started j grant tr (.start .started) s u := by
-  unfold Started worker
+    (sent : (tr.send j.target.token grant.handle .start).toIO t = .ok answer u) :
+    ((worker j grant tr).send grant.handle .start).toIO s = .ok answer u := by
+  unfold worker
   let f : Except IO.Error Unit → BaseIO (Except Control.Failure Control.Reply) := fun x => match x with
     | .error e => pure (.error (.unobserved e))
     | _ => tr.send j.target.token grant.handle .start
@@ -552,7 +552,7 @@ public theorem pending_started {dst : Call} {i : Input dst} {grant : WorkerDispa
       grant.handle = ⟨j.call.key, ⟨j.call.operation, 0, 0, inner⟩⟩) ∧
     Started j grant tr (.start .started) seen issued ∧
     visit j policy tr a = .ok none b := by
-  have start := guardedStart guard sent
+  have start : Started j grant tr (.start .started) seen issued := guardedStart guard sent
   obtain ⟨_, _, _, _, inner, work, parsed, same, _⟩ := projected choice
   refine ⟨(recovered saved).1, ⟨inner, work, parsed, ?_⟩, start, ?_⟩
   · rw [(recovered saved).2, same]
@@ -624,5 +624,166 @@ public theorem recovered_settlement {dst : Call} {i : Input dst} {grant : Worker
   have exactHandle := handle.trans ((recovered again).2.trans (recovered saved).2.symm)
   rw [exactHandle] at accepted drain
   exact ⟨exactHandle, accepted, _, _, _, _, _, completed, drain, final, success, free⟩
+
+/-- A visit's own retained input, successful preparation and authorization
+checks through a positive Bind. Different visits can use different clients
+and world states, including while an earlier command is outstanding. -/
+public def Bound (j : Job) (policy : Policy) (tr : WorkerDispatch.ScopedTransport)
+    (grant : WorkerDispatch.Grant) (a z b : World) : Prop :=
+  ∃ dst, ∃ i : Input dst, ∃ u v w x y,
+    project j.target j.call = .ok dst ∧
+    j.openInput dst a = .ok i u ∧
+    recover j dst i u = .ok grant v ∧
+    i.authority v = .ok (.pending (some 0)) w ∧
+    recheck j.source j.writer j.config j.target j.pool j.call j.item grant w = .ok () x ∧
+    policy.prepare grant.handle x = .ok () y ∧
+    recheck j.source j.writer j.config j.target j.pool j.call j.item grant y = .ok () z ∧
+    (tr.send j.target.token grant.handle .bind).toIO z = .ok (.ok (.binding .bound)) b
+
+variable {grant : WorkerDispatch.Grant} {tr : WorkerDispatch.ScopedTransport}
+  {z bound : World}
+
+private theorem failedStart {client : WorkerDispatch.Client}
+    {accept : Control.Evidence → IO Bool} {why : Control.Failure} {seen : World}
+    (binding : (client.send grant.handle .bind).toIO z = .ok (.ok (.binding .bound)) bound)
+    (read : (client.send grant.handle .observe).toIO bound =
+      .ok (.ok (.observation (some ⟨.pending, none⟩))) seen)
+    (lost : (client.send grant.handle .start).toIO seen = .ok (.error why) b) :
+    client.advance grant accept z = .ok (.error (.command .start why)) b := by
+  unfold WorkerDispatch.Client.advance
+  rw [WorkerDispatch.continue_ok (WorkerDispatch.bind_of_sent binding)]
+  simp only [↓reduceIte]
+  rw [WorkerDispatch.continue_ok (WorkerDispatch.observe_of_sent read rfl)]
+  simp only [Option.any_some, beq_self_eq_true, ↓reduceIte]
+  apply failedStep
+  change EST.bind (client.send grant.handle .start).toIO
+    (fun r => pure (r.mapError (WorkerDispatch.Error.command .start))) seen = _
+  unfold EST.bind
+  rw [lost]
+  rfl
+
+/-- A successful last recheck followed by a lost response from the
+actual scoped transport. The visit ends at the state of that send. -/
+public theorem Bound.lost_start {seen checked : World} {cause : IO.Error}
+    (prior : Bound j policy tr grant a z bound)
+    (read : (tr.send j.target.token grant.handle .observe).toIO bound =
+      .ok (.ok (.observation (some ⟨.pending, none⟩))) seen)
+    (guard : recheck j.source j.writer j.config j.target j.pool j.call j.item grant seen = .ok () checked)
+    (lost : (tr.send j.target.token grant.handle .start).toIO checked =
+      .ok (.error (.unobserved cause)) b) :
+    ∃ failure, visit j policy tr a = .error failure b := by
+  obtain ⟨dst, i, u, v, w, x, y, choice, opened, saved, pending, before, prepared, after, binding⟩ := prior
+  obtain ⟨_, _, _, _, inner, work, parsed, _⟩ := projected choice
+  have step (accept : Control.Evidence → IO Bool) :
+      (worker j grant tr).advance grant accept z =
+        .ok (.error (.command .start (.unobserved cause))) b :=
+    failedStart binding read (guardedStart guard lost)
+  have stopped : advance j policy (worker j grant tr) grant w =
+      .error (IO.userError (unavailable (.command .start (.unobserved cause)))) b := by
+    unfold advance
+    rw [parsed]
+    refine EST.bind_error.mpr (.inr ⟨(inner, work), w, rfl, ?_⟩)
+    refine EST.bind_error.mpr (.inr ⟨(), x, before, ?_⟩)
+    refine EST.bind_error.mpr (.inr ⟨(), y, prepared, ?_⟩)
+    refine EST.bind_error.mpr (.inr ⟨(), z, after, ?_⟩)
+    exact EST.bind_error.mpr (.inr ⟨_, b, step _, rfl⟩)
+  refine ⟨IO.userError (unavailable (.command .start (.unobserved cause))), ?_⟩
+  unfold visit
+  refine EST.bind_error.mpr (.inl ?_)
+  unfold drive
+  rw [choice]
+  refine EST.bind_error.mpr (.inr ⟨dst, a, rfl, ?_⟩)
+  refine EST.bind_error.mpr (.inr ⟨i, u, opened, ?_⟩)
+  refine EST.bind_error.mpr (.inr ⟨grant, v, saved, ?_⟩)
+  refine EST.bind_error.mpr (.inr ⟨_, w, pending, ?_⟩)
+  exact EST.bind_error.mpr (.inl stopped)
+
+/-- The peer has its own observations through Bind. It sees an active
+worker with no output on its first Observe, and logs the resulting wait. -/
+public def Watching (j : Job) (policy : Policy) (tr : WorkerDispatch.ScopedTransport)
+    (grant : WorkerDispatch.Grant) (a b : World) : Prop :=
+  ∃ z bound seen, Bound j policy tr grant a z bound ∧
+    (tr.send j.target.token grant.handle .observe).toIO bound =
+      .ok (.ok (.observation (some ⟨.active, none⟩))) seen ∧
+    IO.eprintln s!"managed request {j.call.key.request} awaiting result ({repr Hydra.WorkerExecution.Phase.active})"
+      seen = .ok () b
+
+/-- The actual advance between the authorization and the active
+observation. No control request for launch or completion is needed. -/
+public def ObservedActive (j : Job) (policy : Policy) (tr : WorkerDispatch.ScopedTransport)
+    (grant : WorkerDispatch.Grant) (a : World) : Prop :=
+  ∃ z bound seen, Bound j policy tr grant a z bound ∧
+    (tr.send j.target.token grant.handle .observe).toIO bound =
+      .ok (.ok (.observation (some ⟨.active, none⟩))) seen ∧
+    ∀ accept, (worker j grant tr).advance grant accept z =
+      .ok (.ok (.observed (some ⟨.active, none⟩) none none)) seen
+
+/-- Every such peer recovers the same slot-zero handle as the original
+visit. Its control advance stops at Observe without Start or Complete.
+The visit returns without settling. No order between peers is required. -/
+public theorem Bound.watching {t : World} (prior : Bound j policy tr grant a z bound)
+    {peerPolicy peerTransport peerGrant s}
+    (peer : Watching j peerPolicy peerTransport peerGrant s t) :
+    peerGrant.handle = grant.handle ∧
+    ObservedActive j peerPolicy peerTransport peerGrant s ∧
+    visit j peerPolicy peerTransport s = .ok none t := by
+  obtain ⟨dst, _, _, _, _, _, _, choice, _, saved, _⟩ := prior
+  obtain ⟨start, bound', seen, ready, observed, logged⟩ := peer
+  have active := ready
+  obtain ⟨dst', i, u, v, w, x, y, chosen, opened, retained, pending, before, prepared, after, binding⟩ := ready
+  rw [choice] at chosen
+  cases chosen
+  have step (accept : Control.Evidence → IO Bool) :
+      (worker j peerGrant peerTransport).advance peerGrant accept start =
+        .ok (.ok (.observed (some ⟨.active, none⟩) none none)) seen := by
+    apply WorkerDispatch.advance_observed_iff.mpr
+    exact ⟨rfl, bound', bound', seen, binding, ⟨by decide, rfl⟩, observed, rfl, rfl⟩
+  refine ⟨(recovered retained).2.trans (recovered saved).2.symm, ⟨_, _, _, active, observed, step⟩, ?_⟩
+  obtain ⟨_, _, _, _, inner, work, parsed, _⟩ := projected choice
+  have positive : advance j peerPolicy (worker j peerGrant peerTransport) peerGrant w = .ok () t := by
+    unfold advance
+    rw [parsed]
+    refine EST.bind_ok.mpr ⟨(inner, work), w, rfl, ?_⟩
+    refine EST.bind_ok.mpr ⟨(), x, before, ?_⟩
+    refine EST.bind_ok.mpr ⟨(), y, prepared, ?_⟩
+    refine EST.bind_ok.mpr ⟨(), start, after, ?_⟩
+    exact EST.bind_ok.mpr ⟨_, seen, step _, logged⟩
+  unfold visit
+  refine EST.bind_ok.mpr ⟨false, t, ?_, rfl⟩
+  unfold drive
+  rw [choice]
+  refine EST.bind_ok.mpr ⟨dst, s, rfl, ?_⟩
+  refine EST.bind_ok.mpr ⟨i, u, opened, ?_⟩
+  refine EST.bind_ok.mpr ⟨peerGrant, v, retained, ?_⟩
+  refine EST.bind_ok.mpr ⟨_, w, pending, ?_⟩
+  exact EST.bind_ok.mpr ⟨(), t, positive, rfl⟩
+
+/-- A delayed Start may overlap any number of independently scheduled
+peers. All peers that see an active attempt wait on the original handle.
+A separate successful close must accept the same handle and read both
+its drain evidence and uncharged named success. No token from a peer
+is required to follow the state of the delayed transport. -/
+public theorem Bound.interrupted {seen checked : World} {cause : IO.Error}
+    (prior : Bound j policy tr grant a z bound)
+    (read : (tr.send j.target.token grant.handle .observe).toIO bound =
+      .ok (.ok (.observation (some ⟨.pending, none⟩))) seen)
+    (guard : recheck j.source j.writer j.config j.target j.pool j.call j.item grant seen = .ok () checked)
+    (lost : (tr.send j.target.token grant.handle .start).toIO checked =
+      .ok (.error (.unobserved cause)) b) :
+    (∃ failure, visit j policy tr a = .error failure b) ∧
+    (∀ p transport g s t, Watching j p transport g s t →
+      g.handle = grant.handle ∧ ObservedActive j p transport g s ∧
+      visit j p transport s = .ok none t) ∧
+    ∀ p transport s t closed, visit j p transport s = .ok (some closed) t →
+      closed.handle = grant.handle ∧ p.accepts grant.handle closed.receipt ∧
+      ∃ retired observed finished view,
+        drained j grant.handle retired = .ok closed.quiet observed ∧
+        original j finished = .ok view t ∧ view.entry = .terminal 0 .succeeded ∧
+        view.charged = some false := by
+  refine ⟨prior.lost_start read guard lost, fun _ _ _ _ _ peer => prior.watching peer, ?_⟩
+  intro p transport s t closed done
+  obtain ⟨_, _, _, _, _, _, _, choice, _, saved, _⟩ := prior
+  obtain ⟨handle, accepted, _, _, _, _, _, _, quiet, final⟩ := recovered_settlement choice saved done
+  exact ⟨handle, accepted, _, _, _, _, quiet, final⟩
 
 end Hydra.Controller.NamedRealizationConsumer.Postgres.Execution

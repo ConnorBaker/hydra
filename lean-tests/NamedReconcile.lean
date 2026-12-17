@@ -130,10 +130,62 @@ private def complete (round : Round) (j : Job) (worker : String) (dir : System.F
       commands.modify (·.push name)
       return reply⟩
     let resumed := {round with policy, transport := guarded}
+    -- Freeze the successful response at the client boundary while a
+    -- second scheduler observes the very same held page and activation.
+    let cursor := do
+      let saved ← round.writer "SELECT revision::text || ':' || encode(marker, 'hex')
+        FROM hydra_resource_reserved.held_cursor" true
+      let [revision, marker] := saved.splitOn ":" | throw (IO.userError "missing held cursor")
+      let some n := revision.toNat? | throw (IO.userError "invalid held revision")
+      check (!marker.isEmpty) "missing original held marker"
+      return (n, marker)
+    let before ← cursor
+    let frozen ← IO.mkRef false
+    let release ← IO.mkRef false
+    let dropped ← IO.mkRef false
+    let delay : WorkerDispatch.ScopedTransport := ⟨fun scope h cmd => do
+      let answer ← guarded.send scope h cmd
+      if let (.start, .ok (.start .started)) := (cmd, answer) then
+        frozen.set true
+        for _ in [:6000] do
+          if ← release.get then
+            dropped.set true
+            return .error (.unobserved (IO.userError "lost Start reply"))
+          IO.sleep 10
+        return .error (.unobserved (IO.userError "Start barrier expired"))
+      return answer⟩
     let initial ← try
-      resumed.runOnce 1
-      check ((← commands.get) == #["bound", "pending", "started", "active"])
-        s!"missing original Start and active observation {← commands.get}"
+      let firstRound := {resumed with transport := delay}
+      let task ← IO.asTask (prio := .dedicated) (firstRound.runOnce 1)
+      try
+        for _ in [:3000] do
+          if (← frozen.get) || (← IO.hasFinished task) then break
+          IO.sleep 10
+        check ((← frozen.get) && (← cursor) == before &&
+          (← commands.get) == #["bound", "pending", "started"])
+          s!"missing interrupted Start {← commands.get}"
+        verifyCharges
+        let held ← claim
+        check (held.identity == boundary.identity binding && held.quiescence.isNone)
+          "missing outstanding attempt"
+        resumed.runOnce 1
+        let peer ← cursor
+        check (!(← IO.hasFinished task) && peer == (before.1 + 1, before.2) &&
+          (← commands.get) == #["bound", "pending", "started", "bound", "active"])
+          s!"peer did not recover the exact live attempt {← commands.get}"
+        verifyCharges
+        release.set true
+        let .error cause ← IO.wait task | throw (IO.userError "lost Start acknowledged")
+        check ((← dropped.get) && cause.toString.contains "unavailable observations" && (← cursor) == peer)
+          "stale round advanced past the winning peer"
+        verifyCharges
+        resumed.runOnce 1
+        check ((← cursor) == (peer.1 + 1, peer.2) &&
+          (← commands.get) == #["bound", "pending", "started", "bound", "active", "bound", "active"] &&
+          (← claim).identity == held.identity) "changed attempt on active replay"
+      finally
+        release.set true
+        discard <| IO.wait task
       for _ in [:200] do
         if (← entered.pathExists) && (← IO.FS.readFile entered) == once then break
         IO.sleep 50
