@@ -251,7 +251,7 @@ pkgs.runCommand "hydra-managed-warm-worker-service" { } ''
     ${lean} -DwarningAsError=true --run ${./ManagedWarmWorkerService.lean} highs \
       ${postgres}/bin/psql ${pkgs.lib.getExe worker} "$TMPDIR/planned.conf" "$TMPDIR/planned" \
       ${pkgs.lib.getExe scheduler} ${pkgs.lib.getExe adviser}
-  for db in admission strict; do
+  for db in admission strict metadata; do
     ${postgres}/bin/createdb "$db"
     printf '[fixture]\nhost=%s\nport=%s\nuser=%s\ndbname=%s\n' \
       "$PGHOST" "$PGPORT" "$PGUSER" "$db" > "$TMPDIR/$db.conf"
@@ -259,6 +259,9 @@ pkgs.runCommand "hydra-managed-warm-worker-service" { } ''
   HYDRA_WARM_WORKER_FIXTURE="$TMPDIR" ${timeout} --kill-after=5s 75s \
     ${lean} -DwarningAsError=true --run ${./ManagedWarmAdmission.lean} \
       ${postgres}/bin/psql "$TMPDIR/admission.conf" "$TMPDIR/strict.conf" ${nix} ${nixStore}
+  ${timeout} --kill-after=5s 90s ${pkgs.python3}/bin/python3 ${./ManagedWarmMetadata.py} \
+    ${lean} ${./ManagedWarmAdmission.lean} ${postgres}/bin/psql "$TMPDIR/metadata.conf" \
+    ${pkgs.nix}/bin/nix ${pkgs.nix}/bin/nix-store
   for name in idle active; do
     ${postgres}/bin/createdb "$name"
     printf '[%s]\nhost=%s\nport=%s\nuser=%s\ndbname=%s\n' \

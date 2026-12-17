@@ -35,8 +35,15 @@ private def rendezvous (mine other : IO.Ref Bool) : IO Unit := do
 private def eligibility (p : RealizationEligibility.Policy) : RegistrationAdmission.Eligibility :=
   ⟨p.forOffers 0, p.allows 0, none⟩
 
+private structure Metadata where
+  drv : String := "/nix/store/11111111111111111111111111111111-selected.drv"
+  output : String := "/nix/store/00000000000000000000000000000000-expected"
+  first : String := "first"
+  second : String := "second"
+  phase : Option System.FilePath := none
+
 private def exercise (tx : Hydra.Sql.Postgres.Transaction) (nix nixStore : System.FilePath)
-    (strict : Bool) : IO Unit := do
+    (strict : Bool) (metadata : Metadata := {}) : IO Unit := do
   let fleet ← Managed.provision tx ⟨"", String.ofList (List.replicate 64 'c'), "warm",
     #[⟨"cpu", 2⟩], String.ofList (List.replicate 64 'a'), #[19]⟩
   let pool ← Managed.reopen tx fleet 19
@@ -61,8 +68,7 @@ private def exercise (tx : Hydra.Sql.Postgres.Transaction) (nix nixStore : Syste
   reject (HeldRound.Postgres.Cursor.observe tx { held with mode := .ordinary })
   reject (PostgresRegistration.Cursor.observe tx (scope tx tx c))
   let work ← IO.ofExcept (LaunchDescriptor.encode
-    ⟨"fixture", "/nix/store/11111111111111111111111111111111-selected.drv", "out",
-      some "/nix/store/00000000000000000000000000000000-expected", some "/nix/store",
+    ⟨"fixture", metadata.drv, "out", some metadata.output, some "/nix/store",
       some "local", some "local"⟩)
   let demand : Array ResourceReservation.Charge := #[⟨"cpu", 1⟩]
   let descriptor ← IO.ofExcept (ResourceReservation.Binding.encode ⟨work, demand⟩)
@@ -70,7 +76,7 @@ private def exercise (tx : Hydra.Sql.Postgres.Transaction) (nix nixStore : Syste
     ("id", "local"), ("worker", "worker"), ("claimant", "19"), ("operation", "3"),
     ("descriptor", toJson work), ("demand", toJson demand)]])]).compress.toUTF8
   let call (i : UInt64) : Call := ⟨⟨firstRealization + i, 0⟩, 3, ⟨19, none, descriptor⟩⟩
-  for i in [:(if strict then 1 else 3)] do
+  let enroll := fun (i : Nat) => do
     let intent : RealizationHandoff.SelectedIntent :=
       ⟨⟨⟨1, 0⟩, [toString i], "out"⟩, i, evidence⟩
     let .registered key ← registry.ensure intent | throw (IO.userError "missing registration")
@@ -80,6 +86,7 @@ private def exercise (tx : Hydra.Sql.Postgres.Transaction) (nix nixStore : Syste
     reject (retainUsing .managedWarm tx tx c proposal {item with id := "other"})
     reject (retainUsing .managedWarm tx tx c {proposal with key.generation := 1} item)
     retainUsing .managedWarm tx tx c proposal item
+  for i in [:(if strict then 1 else 3)] do enroll i
   let scaler ← Managed.openLedger tx fleet
   let actor ← IO.ofExcept (WorkerInstance.parse "initial-host-start")
   let id : ExecutorDirectory.Identity := ⟨"hydra_resource_reserved", fleet.wireHistory, fleet.scope⟩
@@ -137,7 +144,7 @@ private def exercise (tx : Hydra.Sql.Postgres.Transaction) (nix nixStore : Syste
       |>.setObjVal! "metadataStore" locator)) | throw (IO.userError "missing bound policy")
     return m.eligibility
   let systems := #["fixture-system", "other"]
-  let expected ← bound "source" "first" systems
+  let expected ← bound "source" metadata.first systems
   check (decide (expected.policy = installed)) "systems were not canonicalized"
   let run := fun (t : Target) (policy : Option RegistrationAdmission.Eligibility) =>
     PostgresAdmission.ManagedWarm.runOnce tx tx {c with policy := policy.bind (·.policy)}
@@ -163,11 +170,37 @@ private def exercise (tx : Hydra.Sql.Postgres.Transaction) (nix nixStore : Syste
     discard <| run lost (some expected)
     let heldBefore ← pool.store.held
     check (heldBefore.size == 1 && (← journal.pending) == #[call 0]) "missing committed proposal"
-    let rotated ← bound "source" "second" systems
-    let fail := fun (_ : Call) => throw (IO.userError "unexpected metadata read on recovery")
-    discard <| run cold (some {rotated with offers := pure fail, allows := fail})
+    let rotated ← bound "source" metadata.second systems
+    let durable := tx "SELECT row_to_json(g)::text FROM hydra_resource_reserved.recoverable_grants g" true
+    let original ← durable
+    let granted := fun (x : Call) => do
+      return (← pool.store.lookupGrantReceipt x.key x.operation x.request) == some (.recorded (.granted 0))
+    match metadata.phase with
+    | none =>
+      let fail := fun (_ : Call) => throw (IO.userError "unexpected metadata read on recovery")
+      discard <| run cold (some {rotated with offers := pure fail, allows := fail})
+    | some phase =>
+      IO.FS.writeFile phase "replay"
+      discard <| run cold (some rotated)
     check ((← journal.pending).isEmpty && (← pool.store.held) == heldBefore &&
-      (← (cold.port tx tx c 1).check (call 0))) "metadata change affected historical grant"
+      (← (cold.port tx tx c 1).check (call 0)) && (← granted (call 0)) &&
+      (← durable) == original && (← pool.capacity) == #[⟨"cpu", 2, 1⟩])
+      "metadata change affected historical grant"
+    if let some phase := metadata.phase then
+      -- A new intent for the same derivation needs its own authorization.
+      IO.FS.writeFile phase "withheld"
+      enroll 1
+      discard <| PostgresAdmission.ManagedWarm.runOnce tx tx c cold 2 "withheld" empty observe
+        (some rotated)
+      check ((← journal.pending).isEmpty && (← pool.store.authority (call 1).key) == .unknown &&
+        (← durable) == original && (← pool.capacity) == #[⟨"cpu", 2, 1⟩])
+        "fresh work admitted without metadata"
+      IO.FS.writeFile phase "restored"
+      discard <| PostgresAdmission.ManagedWarm.runOnce tx tx c cold 2 "restored" (fun s => pure s.plan)
+        observe (some rotated)
+      check ((← journal.pending).isEmpty && (← pool.store.held).size == 2 &&
+        (← granted (call 0)) && (← granted (call 1)) && (← pool.capacity) == #[⟨"cpu", 2, 2⟩])
+        "fresh work did not recover through the replacement locator"
     IO.println "managed admission preserved the installed policy and historical grant"
     return
   reject (run cold (some expected))
@@ -435,6 +468,9 @@ private def exercise (tx : Hydra.Sql.Postgres.Transaction) (nix nixStore : Syste
   IO.println "managed admission: one final slot, durable held suffix and wrap"
 
 def main : List String → IO Unit
+  | ["metadata", psql, profile, nix, nixStore, drv, output, first, second, phase] =>
+    exercise ((Hydra.Sql.Postgres.ServiceTarget.mk "fixture" profile).connection psql).transaction
+      nix nixStore true ⟨drv, output, first, second, some phase⟩
   | [psql, profile, strict, nix, nixStore] => do
     let tx := fun file => ((Hydra.Sql.Postgres.ServiceTarget.mk "fixture" file).connection psql).transaction
     exercise (tx strict) nix nixStore true
