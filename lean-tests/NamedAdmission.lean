@@ -1,6 +1,6 @@
 import HydraDelivery.NamedDelivery.Command
 import HydraDelivery.NamedDelivery.Publication.Managed
-import HydraDeliveryPostgres.NamedDelivery.Journal.Read
+import HydraDeliveryPostgres.NamedDelivery.Journal.Handoff
 import HydraDelivery.Store.NamedReceipt.Receiver
 import HydraDeliveryRpc.NamedDelivery.Grpc
 import HydraDirectoryPostgres.ExecutorDirectory
@@ -1868,6 +1868,75 @@ private def cacheRecovery (tools : ManagedTools) (directory : System.FilePath)
     IO.FS.rename (host / "offline-pins") pins
     discard <| NamedReceipt.observe claim registry reference
 
+open Hydra.Store NamedDelivery in
+-- Pin the original authority before sender loss. The fixture grants permission
+-- to retire this worker operation only once every delivery has finished.
+private def journalHandoff (tools : ManagedTools) (directory : System.FilePath)
+    (issued : Issuance.Stored) (identity reference : String) : IO (IO Unit) := do
+  let claim ← IO.ofExcept issued.order.check
+  let some winner := issued.winner? | throw (IO.userError "missing worker selection")
+  let q : Publication.Query := ⟨issued.request.selection, 0, issued.citation, issued.evidence,
+    Publication.handle winner, issued.order.receiver, some winner.path, issued.registration?⟩
+  let service : Hydra.Sql.Postgres.ServiceTarget := ⟨"managed_ro", tools.services⟩
+  let j : NamedDelivery.Postgres.Journal := ⟨(service.connection tools.psql).transaction, identity⟩
+  let scope : NamedDelivery.Postgres.Journal.Scope := ⟨q, issued.order.directory, claim.root⟩
+  let pin : NamedDelivery.Postgres.Journal.ReleasePin := ⟨issued, claim.source, reference⟩
+  let bin := directory / "source-tools" / "bin"
+  let (source, authority) ← Retention.openLocal (bin / "nix") ⟨bin / "nix-store", "local"⟩
+    claim.source.directory "local" "/nix/store"
+  let target : Nix.Client := ⟨tools.nixStore, s!"local?root={directory}/receiver-store"⟩
+  let (site, _) ← Retention.openLocal tools.nix target issued.order.directory claim.destination "/nix/store"
+  let retire := fun p => j.releaseSource scope p site authority
+  let refused := fun action (message : String) => do
+    let error ← try
+      action
+      pure none
+    catch e => pure (some e.toString)
+    check (error.any (·.contains message)) s!"expected {message}, got {error}"
+  refused (retire pin) "pending publication"
+  return do
+    IO.FS.rename (directory / "source-store") (directory / "garage-receiver-offline")
+    IO.FS.rename (directory / "source-offline") (directory / "source-store")
+    let stale := { j with identity := "replacement-history" }
+    refused (stale.releaseSource scope pin site authority) "wrong named publication history"
+    refused (retire { pin with issue := { issued with evidence := toJson "another" } })
+      "wrong publication handoff"
+    refused (retire { pin with reference := "another" }) "wrong publication reference"
+    let handle ← IO.ofExcept (Retention.Handle.decodeReference reference.toUTF8)
+    refused (retire { pin with source := handle }) "wrong publication handoff"
+    let binding := site.directory / (handle.key ++ ".root-0")
+    let absent := site.directory / "withheld"
+    let withhold := fun action => do
+      IO.FS.rename binding absent
+      try refused action "destination retention is not active"
+      finally IO.FS.rename absent binding
+    withhold (retire pin)
+    let .retained live ← source.observe claim.source "before-handoff"
+      | throw (IO.userError "journal alone ended the source")
+    source.withUse claim.source.key live do
+      refused (retire pin) "retention key is in use"
+    let .retained _ ← source.observe claim.source "busy-handoff"
+      | throw (IO.userError "release ignored a live source user")
+    -- Fail between recording retirement and removing the managed root.
+    let root := source.directory / (claim.source.key ++ ".root-0")
+    let saved := source.directory / "saved-root"
+    IO.FS.rename root saved
+    try
+      IO.FS.writeFile root "obstacle"
+      refused (retire pin) "unexpected file at the managed GC root"
+    finally IO.FS.rename saved root
+    let .released ← source.observe claim.source "interrupted-handoff"
+      | throw (IO.userError "missing retirement marker")
+    withhold (retire pin)
+    check ((← root.symlinkMetadata).type == .symlink) "retry bypassed receiver protection"
+    retire pin
+    retire pin
+    check (← root.isDir) "release did not finish the interrupted root reservation"
+    for store in [s!"local?root={directory}/source-store", target.store] do
+      discard <| IO.Process.run {cmd := tools.nixStore.toString, args := #["--store", store, "--gc"]}
+    discard <| NamedReceipt.observe claim site reference
+    IO.println "Journal handoff rechecked the receiver on interrupted source retirement and replay"
+
 open NamedEvaluationMaterialization.Postgres in
 private def managedHttp (tools : ManagedTools) (directory : System.FilePath)
     (fleet : WarmPool.Postgres.Config) (link : ManagedWarm.Link)
@@ -2223,6 +2292,9 @@ private def managedHttp (tools : ManagedTools) (directory : System.FilePath)
       -- configuration disappear. Each journal call is a separate process.
       let coldRecovery ← cacheRecovery tools directory policy false
       let garageRecovery ← cacheRecovery tools directory policy true
+      let some accepted ← NamedDelivery.Publication.loadAck ack | throw (IO.userError "missing ACK")
+      let reference ← IO.ofExcept (issued.order.checkReport accepted.first)
+      let finishHandoff ← journalHandoff tools directory issued provision.stdout.trimAscii.toString reference
       let legacyAck ← IO.FS.readBinFile ack
       for name in ["order", "order.issuance", "sender", "ack", "ack.publication", "worker.json", "issuer.json"] do
         IO.FS.removeFile (directory / name)
@@ -2247,6 +2319,7 @@ private def managedHttp (tools : ManagedTools) (directory : System.FilePath)
         ("narSize", toJson root.narSize)]).compress
       check (fresh.exitCode == 0 && fresh.stdout.trimAscii.toString == expected &&
         (← calls) == prior ++ probe ++ observe) s!"missing journal observation: {fresh.stderr}"
+      finishHandoff
       let beforeHTTP ← calls
       check ((← sharedRead true) && (← calls) == beforeHTTP ++ observe)
         "gateway did not observe the journal's exact first reference"

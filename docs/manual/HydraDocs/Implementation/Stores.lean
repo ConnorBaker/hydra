@@ -18,6 +18,7 @@ import HydraDeliveryLaws.NamedDelivery.Sender
 import HydraDelivery.NamedDelivery.Issuance
 import HydraDelivery.NamedDelivery.Issue
 import HydraDeliveryLaws.NamedDelivery.Issue.Delivery
+import HydraDeliveryLaws.NamedDelivery.Journal
 import HydraDeliveryLaws.NamedDelivery.Publication
 import HydraDeliveryLaws.NamedDelivery.Publication.Subscriber
 import HydraDeliverySQLite.NamedDelivery.Registration
@@ -830,6 +831,16 @@ For another receiver the fixture signs a file cache, removes the signing key and
 A separate reservation exercises the same recovery command against a single-node Garage cache. Stock Nix writes the two-path closure through the S3 API. The fixture retrieves the root narinfo through that API, deletes the uploader key and independently verifies the Ed25519 signature over the root fingerprint. The publisher then exits with status 42 before receiver installation. The caller still sees a pending order.
 
 With sender files removed and the source store offline, a cold receiver reads both distinct NARs through Garage’s anonymous HTTP website. After the website returns 404 for the root archive, the fixture collects garbage and checks the exact receipt from the journal. These content-addressed objects do not demonstrate enforcement of a signing policy. Hosted S3 access, credentials and durability remain open.
+
+:::theorem "named-journal-source-handoff" (parent := "retained-publication-implementation") (uses := "named-publication-postgres, named-delivery-source-handoff, managed-retained-read, retention-release-selector, named-delivery-push") (lean := "Hydra.Controller.NamedDelivery.Postgres.Journal.ReleasePin, Hydra.Controller.NamedDelivery.Postgres.Journal.releaseSource, Hydra.Controller.NamedDelivery.Postgres.Journal.releaseSource_checked")
+An authorized local caller supplies the original issue, source handle, accepted receiving reference and separate source release authority. A successful call reads a {bpref "named-publication-postgres"}[validated reservation] and first report. The issue matches the caller’s canonical encoding. The order names the authorized source and checks that report at the supplied reference.
+
+The receiver performs a fresh {bpref "managed-retained-read"}[verified read] at this reference. Its root matches the selected artifact and every metadata lookup agrees with the order’s claim. The receiver acquires shared protection for that exact operation before dropping its directory lock. Source retirement, including a successful retry, runs under this shared lock and addresses the supplied source handle.
+:::
+
+Protect the query, both local registries, their physical stores and the journal against substitution. Require cooperating releasers and stable lock files. The caller must separately obtain consent from every holder of the worker root. The API neither grants permission nor causes automatic retirement on delivery. Later use needs independent protection.
+
+In `NamedAdmission.lean`, restore the worker volume after all deliveries. A pending confirmation, changed history, mismatched issue, crossed handle, changed reference, missing receiving root and active worker use each prevent release. Interrupt retirement after the marker but before root removal. Withhold the receiver root again and check that the retry leaves the source link intact. Restore it, finish retirement, repeat and verify the same receiver after collecting both stores.
 
 :::theorem "named-publication-archive" (parent := "retained-publication-implementation") (uses := "named-publication-index-read") (lean := "Hydra.Controller.NamedDelivery.Archive.Request, Hydra.Controller.NamedDelivery.Archive.handle, Hydra.Controller.NamedDelivery.Archive.lookup, Hydra.Controller.NamedDelivery.Archive.decodeReply_exact, Hydra.Controller.NamedDelivery.Archive.handled")
 The read-only gRPC method `PublicationArchive.Lookup` asks for the original registration namespace, project, jobset, trigger, invocation, segmented job and output at one receiver. The caller supplies a fresh 32-byte challenge. A present reply must echo the request exactly and carry an entry for that selection and receiver.
