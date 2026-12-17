@@ -90,6 +90,7 @@ import HydraEvaluationLaws.ReportRanges.Seal
 import HydraEvaluationLaws.ReportRanges.Session
 import HydraEvaluationRpc.Grpc.Start
 import HydraEvaluationRpcLaws.Start.Observation
+import HydraEvaluationRpcLaws.Start.Replay
 import HydraNix.Iets
 import HydraNix.IetsContext
 import HydraEvaluation.IetsInventory
@@ -474,8 +475,14 @@ For `failedPrecondition`, require the intended authority and the current profile
 *Counterexample.* In `EvaluatorGrpcDeadline.lean`, a managed callback throws before begin in one run and after commit in another. Both return `unavailable`. After reopening SQLite, retry returns `admitted` in the first run and `existing` in the second. Changing only the token gives `failedPrecondition` in both. The original operation still replays.
 :::
 
-:::theorem "evaluation-start-transport-refinement" (parent := "journal-evaluator-implementation") (uses := "evaluation-start-response, legacy-start-trace, managed-start-grpc-pairing, managed-start-lost-reply, evaluation-start-page-binding, qualified-start-profile-refusal, qualified-start-precondition, qualified-start-managed-failure, start-operation-correlation, attributed-evaluation-binding-injective, protected-shard-first-page") (tags := "open-obligation")
-*Open obligation.* For {bpref "legacy-start-trace"}[original Start] and {bpref "managed-start-recovery"}[managed recovery], verify physical delivery, authorization, reply correlation and a common immutable profile and journal binding across admissions, endpoints, pages and failures. For each {bpref "evaluation-start-response"}[checked response], identify the serving invocation and establish that deployed peers interpret the same bytes. Supply the retained history for {bpref "qualified-start-managed-failure"}[managed conflicts], justify other refusals and account for statuses from intermediaries. A timeout or callback error can hide a commit.
+:::theorem "qualified-start-replay-origin" (parent := "journal-evaluator-implementation") (uses := "authority-start-trace, managed-start-lost-reply, prelaunch-request-identity") (lean := "Hydra.Evaluator.Grpc.Start.Authority.Retained, Hydra.Evaluator.Grpc.Start.Authority.Retained.unique, Hydra.Evaluator.Grpc.Start.Authority.existing_origin, Hydra.Evaluator.Grpc.Start.Authority.existing_unpaired")
+Suppose a qualified Start reports `existing`. Pair the checked reply with that physical handler invocation and assume its decision follows Begin at the prior entry for the requested attempt. The selected managed callback returned replay for the exact attempt, profile binding and operation. The prior winner was either an ordinary producer or a prelaunch stop with that source. By {bpref "prelaunch-request-identity"}[validated request identity], any validated request retained at that same invocation and attempt agrees in every field. A fresh entry therefore rules out this pairing. Replay alone cannot establish that a producer ran.
+
+After losing an admission reply in `EvaluatorGrpcDeadline.lean`, a real retry at the original SQLite journal returns `existing`. A test listener returns the recorded bytes without consulting a journal. The qualified client rejects a changed attempt and accepts the exact retry. A separate journal copied before Begin has the same authority label and still reports the attempt unknown. A replacement listener using that copy admits the identical request as fresh and installs the expected source.
+:::
+
+:::theorem "evaluation-start-transport-refinement" (parent := "journal-evaluator-implementation") (uses := "evaluation-start-response, legacy-start-trace, managed-start-grpc-pairing, managed-start-lost-reply, qualified-start-replay-origin, evaluation-start-page-binding, qualified-start-profile-refusal, qualified-start-precondition, qualified-start-managed-failure, start-operation-correlation, attributed-evaluation-binding-injective, protected-shard-first-page") (tags := "open-obligation")
+*Open obligation.* For {bpref "legacy-start-trace"}[original Start] and {bpref "managed-start-recovery"}[managed recovery], verify physical delivery, authorization, reply correlation and a common immutable profile and journal binding across admissions, endpoints, pages and failures. For each {bpref "evaluation-start-response"}[checked response], identify the serving invocation and establish that deployed peers interpret the same bytes. Establish the pairing and prior entry for {bpref "qualified-start-replay-origin"}[managed replay]. Supply the retained history for {bpref "qualified-start-managed-failure"}[managed conflicts], justify other refusals and account for statuses from intermediaries. A timeout or callback error can hide a commit.
 :::
 
 ## Reading pages and reconstructing large reports

@@ -444,6 +444,48 @@ private def checkManagedStatuses (sqlite : System.FilePath) : IO Unit := IO.FS.w
     let .ok last ← submit operation false | throw (IO.userError "lost original binding")
     unless last.value = .existing do throw (IO.userError "conflict replaced the winner")
 
+-- A replay response checks the command but carries no physical call
+-- number. Compare a recorded response with a fresh handler on a copy
+-- made before this attempt existed. Both journals have the same label.
+private def checkExistingOrigin {id : JournalAuthority.Id} (original : Profiles.Service)
+    (empty : SQLiteJournal.Protected id) (profile : Profiles.Profile) : IO Unit := do
+  let expected := profile.binding "/bin/iets"
+  let submit := fun (server : _root_.Grpc.Server) (req : Profiles.Request) =>
+    withListener fun listener port => do
+      let peer ← IO.asTask (prio := .dedicated) (serve listener server)
+      let answer ← Grpc.Start.startAtAuthorityOn ⟨"127.0.0.1", port, 5000⟩ id req expected operation
+      IO.ofExcept (← IO.wait peer)
+      return answer
+  let saved ← IO.mkRef (none : Option ByteArray)
+  let retained := _root_.Grpc.Server.empty.registerClientStream Grpc.Start.Wire.serviceName
+    Grpc.Start.Wire.authorityMethod fun frames => do
+      let answer ← Grpc.Start.Authority.handle original id frames
+      saved.set (some answer.1)
+      return answer
+  let .ok replay ← submit retained request | throw (IO.userError "missing managed replay")
+  unless replay.value = .existing do throw (IO.userError "original binding was not retained")
+  let some bytes ← saved.get | throw (IO.userError "no replay bytes")
+  let .unknown ← empty.store.reader.readPage request.attempt 0 1
+    | throw (IO.userError "replacement already contained this attempt")
+  let stub := _root_.Grpc.Server.empty.register Grpc.Start.Wire.serviceName
+    Grpc.Start.Wire.authorityMethod (fun _ => pure (bytes, .ok))
+  let .error (.invalidReply _) ← submit stub { request with attempt.number := 8 }
+    | throw (IO.userError "replay crossed attempts")
+  let .ok unpaired ← submit stub request | throw (IO.userError "exact replay bytes failed validation")
+  unless unpaired.value = .existing do throw (IO.userError "recorded replay changed decision")
+  let .unknown ← empty.store.reader.readPage request.attempt 0 1
+    | throw (IO.userError "recorded response installed a binding")
+  let service ← Profiles.openService empty.store "/bin/iets" #[profile]
+    (managedIets := some fun key p exe token =>
+      empty.store.begin key (Profiles.journalBinding (p.binding exe) (some token)))
+  let live := Grpc.Start.register _root_.Grpc.Server.empty service (some (id, empty.prelaunch))
+  let .ok fresh ← submit live request | throw (IO.userError "replacement failed to admit")
+  unless fresh.value = .admitted do throw (IO.userError "fresh journal reported an existing attempt")
+  let .page page ← empty.store.reader.readPage request.attempt 0 1
+    | throw (IO.userError "fresh admission lost its binding")
+  unless page.attempt == request.attempt && page.source == Profiles.journalBinding expected (some operation) &&
+      page.reports.isEmpty && page.terminal.isNone do throw (IO.userError "wrong fresh admission")
+
 -- A managed callback here records three positives and leaves the journal open.
 -- No operating system process or execution boundary is assumed.
 private def checkManagedRetry (sqlite : System.FilePath) : IO Unit := IO.FS.withTempDir fun dir => do
@@ -528,8 +570,7 @@ private def checkManagedRetry (sqlite : System.FilePath) : IO Unit := IO.FS.with
   -- replacing the next report. The prelaunch copy has no rows at all.
   let rival := dir / "rival.sqlite"
   let other ← SQLiteJournal.openProtected sqlite rival id
-  let .created ← other.store.begin request.attempt work.source
-    | throw (IO.userError "missing rival begin")
+  checkExistingOrigin (← firstWorker journal) other profile
   for (n, bytes) in [(0, report), (1, changed), (2, rangeLine "\t" "rival")] do
     let .appended ← other.store.append request.attempt n bytes.toUTF8
       | throw (IO.userError "missing rival report")

@@ -18,6 +18,10 @@ name = "hydra-lib-authority"
 path = "../../../execution/authority"
 
 [[require]]
+name = "hydra-lib-evaluation-api"
+path = "../../api"
+
+[[require]]
 name = "hydra-lib-evaluation-laws"
 path = "../../laws"
 
