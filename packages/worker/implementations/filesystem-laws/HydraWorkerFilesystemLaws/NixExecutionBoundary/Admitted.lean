@@ -112,6 +112,70 @@ public def PayloadInput (payload : String) (route : Ledger) (binding : Binding) 
     Json.parse payload = .ok json ∧ handed json handoff ∧ handoff.configuration.launches = route ∧
     binding = ⟨handoff.handle.key, handoff.handle.dispatch⟩
 
+/-- A completed detached executor carries one effect chain from the
+instance-qualified read through publication and root reservation to the
+configured manager call. Specialize to `.scoped` for the Pod provider.
+The public envelope and the redecoded payload remain separate witnesses. -/
+public theorem ordered_entry {manager : ProcessManager} {request report : String} {s t : Token} {endpoint : AdmissionEndpoint}
+    (done : execute request endpoint manager s = .ok (.completed report) t) :
+    ∃ (payload : String) (worker : WorkerInstance) (occurrence : Recovery.ExecutionIdentity)
+      (originalRoute : Ledger) (originalBinding : Binding) (dir : Boundary)
+      (binding : Binding) (path : System.FilePath)
+      (a b c : Token) (history scope host : String) (claimant : UInt64) (port timeoutMs : Nat)
+      (observed : { observed : Recovery.ExecutionIdentity // observed = occurrence })
+      (config : Configuration) (installable : String) (buildMode : BuildMode)
+      (root : System.FilePath) (result : CommandExit) (u v : Token),
+      Input request payload worker occurrence originalRoute originalBinding ∧ occurrence = dir.identity binding ∧
+      PayloadInput payload (.remoteNamed history scope claimant host port timeoutMs) binding ∧
+      (endpoint host port.toUInt16 timeoutMs).readLaunchableAt ⟨history, scope, claimant⟩
+        worker ⟨binding.key, binding.dispatch⟩ occurrence a = .ok (some observed) b ∧
+      DecisionTarget dir binding b path c ∧ Linked dir binding path c ∧
+      JoinedWrite dir binding report true t ∧
+      config.launches = .remoteNamed history scope claimant host port timeoutMs ∧
+      BuildEntry config buildMode (some root) u dir binding path c ∧
+      ManagerReply config (buildUnitName occurrence) installable buildMode (some root) result u v manager ∧
+      result.exitCode = 0 ∧ result.report = report := by
+  unfold execute at done
+  obtain ⟨json, _, parsed, done⟩ := Hydra.EST.bind_ok.mp done
+  obtain ⟨input, _, decodedInput, done⟩ := Hydra.EST.bind_ok.mp done
+  split at done
+  case isFalse => cases done
+  rename_i canonical
+  obtain ⟨worker, _, parsedWorker, done⟩ := Hydra.EST.bind_ok.mp done
+  obtain ⟨config, _, binding, installable, buildMode, link, result, u, v, _, _, dir, _, sameScope,
+    trace, reply⟩ := completed_admission_using done
+  obtain ⟨jsonPayload, handoff, origin, claim, path, _, e, b, c, w, derivation,
+    parsedPayload, handedPayload, configEq, _, _, bindingEq, _,
+    read, matched, decision, entry, joined⟩ := trace
+  cases mode : config.launches with
+  | remoteNamed history scope claimant host port timeoutMs =>
+    simp only [mode, operations, observeNamed] at read
+    split at read
+    case isFalse =>
+      obtain ⟨_, _, impossible, _⟩ := Hydra.EST.bind_ok.mp read
+      cases impossible
+    rename_i pinned
+    obtain ⟨_, _, queried, done⟩ := Hydra.EST.bind_ok.mp read
+    cases done
+    obtain ⟨⟨observed, called⟩, same, _⟩ := admitted_readback _ _ _ queried
+    have rooted : link.isSome = true := (Bool.and_eq_true_iff.mp pinned).2
+    rw [rooted] at joined
+    obtain _ | root := link
+    · cases rooted
+    rw [← sameScope] at reply
+    have sameOccurrence := same.symm.trans matched
+    refine ⟨_, worker, _, _, _, dir, binding, path, e, b, c, history, scope, host, claimant,
+      port, timeoutMs, observed, config, installable, buildMode, root, result, u, v,
+      ⟨json, input, (decoded parsed).1, (decoded decodedInput).1, canonical,
+        (decoded parsedWorker).1, rfl, rfl, rfl, rfl⟩,
+      same.symm.trans matched,
+      ⟨jsonPayload, handoff, parsedPayload, handedPayload,
+        (congrArg ExecutionConfig.launches configEq).trans mode, bindingEq⟩,
+      called, decision, entry.linked,
+      ⟨path, b, c, w, handoff.work, derivation, decision, joined⟩, mode, entry, ?_⟩
+    rw [sameOccurrence]
+    exact reply
+
 /-- The slim invocation reads admission for its decoded route and original
 actor. The matched occurrence enters the shared local decision and writes
 a protected join. -/
@@ -128,40 +192,10 @@ public theorem completed_entry {request report : String} {s t : Token} {endpoint
         worker ⟨binding.key, binding.dispatch⟩ occurrence a = .ok (some observed) b ∧
       DecisionTarget dir binding b path c ∧ Linked dir binding path c ∧
       JoinedWrite dir binding report true t := by
-  unfold execute at done
-  obtain ⟨json, _, parsed, done⟩ := Hydra.EST.bind_ok.mp done
-  obtain ⟨input, _, decodedInput, done⟩ := Hydra.EST.bind_ok.mp done
-  split at done
-  case isFalse => cases done
-  rename_i canonical
-  obtain ⟨worker, _, parsedWorker, done⟩ := Hydra.EST.bind_ok.mp done
-  obtain ⟨config, _, binding, _, _, link, _, _, _, _, _, dir, _, _, trace, _⟩ :=
-    completed_admission_using done
-  obtain ⟨jsonPayload, handoff, origin, claim, path, _, e, b, c, w, derivation,
-    parsedPayload, handedPayload, configEq, _, _, bindingEq, _,
-    read, matched, decision, linked, joined⟩ := trace
-  cases mode : config.launches with
-  | remoteNamed history scope claimant host port timeoutMs =>
-    simp only [mode, operations, observeNamed] at read
-    split at read
-    case isFalse =>
-      obtain ⟨_, _, impossible, _⟩ := Hydra.EST.bind_ok.mp read
-      cases impossible
-    rename_i pinned
-    obtain ⟨_, _, queried, done⟩ := Hydra.EST.bind_ok.mp read
-    cases done
-    obtain ⟨⟨observed, called⟩, same, _⟩ := admitted_readback _ _ _ queried
-    have rooted : link.isSome = true := (Bool.and_eq_true_iff.mp pinned).2
-    rw [rooted] at joined
-    exact ⟨_, worker, _, _, _, dir, binding, path, e, b, c, history, scope, host, claimant,
-      port, timeoutMs, observed,
-      ⟨json, input, (decoded parsed).1, (decoded decodedInput).1, canonical,
-        (decoded parsedWorker).1, rfl, rfl, rfl, rfl⟩,
-      same.symm.trans matched,
-      ⟨jsonPayload, handoff, parsedPayload, handedPayload,
-        (congrArg ExecutionConfig.launches configEq).trans mode, bindingEq⟩,
-      called, decision, linked,
-      ⟨path, b, c, w, handoff.work, derivation, decision, joined⟩⟩
+  obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _,
+    input, same, payload, read, target, linked, joined, _⟩ := ordered_entry done
+  exact ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, input, same, payload, read, target,
+    linked, joined⟩
 
 end Admitted
 

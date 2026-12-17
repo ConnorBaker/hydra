@@ -347,6 +347,74 @@ private def Fixture.beforeAdmission (fixture : Fixture) : IO Unit := do
   require (!(← entered.get)) "delayed action entered after settlement"
   let .terminal .cancelled ← store.read key | throw (IO.userError "recovery changed cancellation")
 
+-- Both aliases read the same pending claim before racing the publication.
+-- Pause every winner before join. A copied authority admits two overlapping
+-- actions even with identical scope, dispatch, ledger pins and occurrence.
+private def Fixture.aliases (fixture : Fixture) (copied : Bool) : IO Unit := do
+  let base := fixture.root / (if copied then "copied-race" else "shared-race")
+  IO.FS.createDir base
+  let ledger := base / "store.sqlite"
+  let store ← ReservedSQLite.openStore fixture.sqlite ledger "held" 1
+  let journal ← openSQLite fixture.sqlite ledger
+  let some managed := journal.managed | throw (IO.userError "missing managed journal")
+  let first ← Boundary.openNew (base / "original")
+  first.pinLedger journal.lineage
+  let origin ← first.ledger
+  require origin.isSome "missing ledger pin"
+  let other := if copied then base / "copy" else base / "." / "original"
+  if copied then
+    IO.FS.createDir other
+    for name in ["boundary.json", "ledger.json"] do
+      IO.FS.writeBinFile (other / name) (← IO.FS.readBinFile (base / "original" / name))
+  let second ← Boundary.reopen other
+  let key : Key := ⟨1, 0⟩
+  store.reserve key
+  let .grant (.recorded (.granted assignment)) ← store.grant key 1 ⟨7, none, "action"⟩
+    | throw (IO.userError "missing race grant")
+  let grant : Binding := ⟨key, ⟨1, 7, assignment, "action"⟩⟩
+  let identity := first.identity grant
+  require (decide (second.identity grant = identity)) "aliases changed the execution identity"
+  let .acquired ← managed.claim key grant.dispatch identity | throw (IO.userError "missing claim")
+  let begin ← IO.Promise.new (α := Unit)
+  let release ← IO.Promise.new (α := Unit)
+  let tasks ← [first, second].mapM fun boundary => do
+    let ready ← IO.Promise.new (α := Unit)
+    let entered ← IO.Promise.new (α := Bool)
+    let task ← IO.asTask (prio := .dedicated) do
+      boundary.requireLedger origin
+      let some seen ← managed.read key grant.dispatch | throw (IO.userError "missing readback")
+      require (decide (seen.identity = identity) && seen.quiescence.isNone) "wrong readback"
+      ready.resolve ()
+      IO.wait begin.result!
+      let result ← boundary.runRetaining grant (do
+        require (← boundary.observesUnjoinedAdmission grant) "action preceded publication"
+        let crossed := {grant with dispatch.descriptor := "other"}
+        require (crossed.occurrence == grant.occurrence &&
+          !(← boundary.observesUnjoinedAdmission crossed)) "only the numeric occurrence matched"
+        entered.resolve true
+        IO.wait release.result!
+        return ((), some "joined"))
+      if result.isNone then entered.resolve false
+      return result.isSome
+    return (ready, entered, task)
+  let awaitBoth := fun (ok : IO Bool) => do
+    for _ in [:1000] do
+      if ← ok then return
+      IO.sleep 10
+    throw (IO.userError "alias did not reach its gate")
+  try
+    awaitBoth (tasks.allM fun (ready, _, _) => ready.isResolved)
+    begin.resolve ()
+    awaitBoth (tasks.allM fun (_, entered, _) => entered.isResolved)
+    let active ← tasks.mapM fun (_, entered, _) => IO.wait entered.result!
+    require (active.count true == if copied then 2 else 1) "wrong concurrent admission count"
+    require ((← store.held) == #[(key, assignment)]) "race changed the single charge"
+  finally
+    begin.resolve ()
+    release.resolve ()
+  for (_, entered, task) in tasks do
+    require ((← IO.ofExcept (← IO.wait task)) == (← IO.wait entered.result!)) "wrong admission result"
+
 private def Fixture.exercise (fixture : Fixture) : IO Unit := do
   let store ← fixture.store
   let journal ← fixture.journal
@@ -695,6 +763,8 @@ private def Fixture.exercise (fixture : Fixture) : IO Unit := do
     "the competing handoff did not retain its winning decision"
   IO.println "Recovered and settled a consumed permit after an independent executor joined its work"
 
+  fixture.aliases false
+  fixture.aliases true
   fixture.delayedHandoff .shared
   fixture.delayedHandoff .copied
   fixture.delayedHandoff .moved

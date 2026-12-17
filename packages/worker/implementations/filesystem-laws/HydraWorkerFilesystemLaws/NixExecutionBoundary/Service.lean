@@ -50,15 +50,23 @@ public def buildProgram (config : ExecutionConfig Ledger) : System.FilePath :=
   #[helper, nix.toString, unit, installable] ++
     (outLink.map (fun base => #[base.toString])).getD #[]
 
+/-- The scoped provider starts the pinned helper in an empty environment.
+The ordinary deployment retains its original transient build service. -/
+@[expose] public def managedBuild (manager : ProcessManager) (program helper : System.FilePath)
+    (unit : String) (args : Array String) : IO.Process.SpawnArgs :=
+  match manager with
+  | .systemd => buildService program helper unit args
+  | .scoped => {cmd := program.toString, args := #["join", helper.toString] ++ args, inheritEnv := false}
+
 /-- The manager command, the four-way helper dispatch and its typed reply.
 The Nix exit status can be nonzero even when the manager succeeds. -/
 @[expose] public def ManagerReply (config : ExecutionConfig Ledger) (unit installable : String)
     (mode : BuildMode) (link : Option System.FilePath) (observed : CommandExit)
-    (s t : Token) : Prop :=
+    (s t : Token) (manager : ProcessManager := .systemd) : Prop :=
   let args := buildArguments config.nix unit installable mode link
   ∃ output,
     buildHelper? args.toList = some (buildCommand config.nix unit installable mode link) ∧
-    IO.Process.output (buildService config.systemdRun (buildProgram config) unit args) none s =
+    IO.Process.output (managedBuild manager config.systemdRun (buildProgram config) unit args) none s =
       .ok output t ∧ output.exitCode = 0 ∧
     (Json.parse output.stdout >>= fromJson?) = .ok observed ∧
     observed.unit = unit ∧ observed.exitCode < UInt32.size
@@ -146,11 +154,11 @@ public theorem ManagerReply.child {config : ExecutionConfig Ledger} {unit instal
   obtain ⟨child, call, result⟩ := (buildCommand_child returned).2.2
   exact ⟨a, b, child, paired, call, result⟩
 
-public theorem manager_reply {config : ExecutionConfig Ledger} {identity : Recovery.ExecutionIdentity} {installable : String} {mode : BuildMode}
+public theorem manager_reply {manager : ProcessManager} {config : ExecutionConfig Ledger} {identity : Recovery.ExecutionIdentity} {installable : String} {mode : BuildMode}
     {link : Option System.FilePath} {observed : CommandExit} {s t : Token}
-    (ok : config.joinBuild identity installable mode link .systemd s = .ok observed t) :
+    (ok : config.joinBuild identity installable mode link manager s = .ok observed t) :
     ManagerReply config (buildUnitName identity) installable mode link
-      observed s t := by
+      observed s t manager := by
   unfold ExecutionConfig.joinBuild at ok
   obtain ⟨text, u, run, rest⟩ := Hydra.EST.bind_ok.mp ok
   unfold ExecutionConfig.runService at run
@@ -168,7 +176,7 @@ public theorem manager_reply {config : ExecutionConfig Ledger} {identity : Recov
       | error => cases parsed
       | ok x =>
         cases parsed
-        refine ⟨output, ?_, command, eq_of_beq zero, ?_, checked⟩
+        refine ⟨output, ?_, by cases manager <;> exact command, eq_of_beq zero, ?_, checked⟩
         · cases mode <;> cases link <;> simp [buildArguments, buildHelper?]
         · exact eq
     · cases valid
@@ -247,12 +255,97 @@ public theorem ClaimRead.remote {history scope claimant host port timeoutMs bind
   simp only [Bool.and_eq_true, beq_iff_eq] at pinned
   exact ⟨pinned.1.1, pinned.1.2, pinned.2, _, got⟩
 
+/-- Publish the exact binding at the resolved decision path and return
+from the staging cleanup before beginning the selected action. -/
+public def PublishedDecision (dir : Boundary) (grant : Binding) (path : System.FilePath)
+    (k d : Token) : Prop :=
+  dir.decide path grant.admission.toUTF8 k = .ok true d
+
+/-- The winning publication returns after staging cleanup. Its continuation
+checks a derivation, reserves the output root when requested and hands that
+same root and the observed mode to the manager at state `u`. -/
+public def BuildEntry (config : ExecutionConfig Ledger) (mode : BuildMode)
+    (link : Option System.FilePath) (u : Token) (dir : Boundary) (binding : Binding)
+    (path : System.FilePath) (k : Token) : Prop :=
+  ∃ (selected : ExecutionAuthority.NixSelection)
+    (request : Evaluator.DerivationEvidence.Request selected.storeDir selected.job selected.output)
+    (captured : ObservedDerivation selected.target request)
+    (store : Option System.FilePath) (d r : Token),
+    PublishedDecision dir binding path k d ∧
+    (liftM (Agent.observeDerivation config.nix selected.target request).toBaseIO : IO (Except IO.Error _)) d =
+      .ok (.ok captured) r ∧
+    mode = .ofDeclaration captured.observation.declaration ∧
+    (store.mapM fun _ => OutputRoot.reserve config.directory (dir.identity binding)) r = .ok link u
+
+/-- A completed admission published these exact bytes by exclusive link.
+The link can precede the return of the decision's staging cleanup. -/
+public theorem BuildEntry.linked {config : ExecutionConfig Ledger} {mode link u dir grant path k}
+    (entry : BuildEntry config mode link u dir grant path k) : Linked dir grant path k := by
+  obtain ⟨_, _, _, _, _, _, won, _⟩ := entry
+  exact linked_of_decide won
+
+/-- In a rooted invocation the derivation observation is followed by the
+actual reservation for this execution. Its return state is the manager's
+input state in the ordered entry theorem. -/
+public theorem BuildEntry.rooted {config : ExecutionConfig Ledger} {mode root u dir grant path k}
+    (entry : BuildEntry config mode (some root) u dir grant path k) :
+    ∃ (selected : ExecutionAuthority.NixSelection)
+      (request : Evaluator.DerivationEvidence.Request selected.storeDir selected.job selected.output)
+      (captured : ObservedDerivation selected.target request) (d r : Token),
+      PublishedDecision dir grant path k d ∧
+      (liftM (Agent.observeDerivation config.nix selected.target request).toBaseIO : IO (Except IO.Error _)) d =
+        .ok (.ok captured) r ∧
+      mode = .ofDeclaration captured.observation.declaration ∧
+      OutputRoot.reserve config.directory (dir.identity grant) r = .ok root u := by
+  obtain ⟨selected, request, captured, store, d, r, won, observed, same, link⟩ := entry
+  cases store with
+  | none => cases link
+  | some _ =>
+    obtain ⟨_, _, reserved, done⟩ := Hydra.EST.bind_ok.mp link
+    cases done
+    exact ⟨selected, request, captured, d, r, won, observed, same, reserved⟩
+
+/-- A physical interpretation of this decision link at a linearization
+cut. The deployment identifies the target even if the two clients see
+different paths. `occupied` describes the shared namespace just before
+and just after the atomic operation. -/
+public def LinkEffect {Slot : Type} (occupied : Nat → Slot → Prop)
+    (resolve : System.FilePath → Slot) (cut : Nat) (dir : Boundary) (grant : Binding)
+    (path : System.FilePath) (k : Token) : Prop :=
+  Linked dir grant path k →
+    ¬occupied cut (resolve path) ∧ occupied (cut + 1) (resolve path)
+
+/-- Two distinct admissions of the same dispatch must have used distinct
+physical targets if their successful link operations were serialized and
+the name stayed occupied through the other cut. This concerns the link
+operations even when the two manager calls overlap. Copied directories
+can share scope and ledger bytes while resolving to different slots. -/
+public theorem BuildEntry.distinct_targets {Slot : Type}
+    {left right : ExecutionConfig Ledger} {mode mode' link link' u u' dir dir' grant path path' k k'}
+    (first : BuildEntry left mode link u dir grant path k)
+    (second : BuildEntry right mode' link' u' dir' grant path' k')
+    {occupied : Nat → Slot → Prop} {a b : System.FilePath → Slot} {i j : Nat}
+    (separate : i ≠ j)
+    (firstCut : LinkEffect occupied a i dir grant path k)
+    (secondCut : LinkEffect occupied b j dir' grant path' k')
+    (retained : ∀ x m n, min i j < m → m ≤ n → n ≤ max i j →
+      occupied m x → occupied n x) :
+    a path ≠ b path' := by
+  obtain ⟨empty, filled⟩ := firstCut first.linked
+  obtain ⟨empty', filled'⟩ := secondCut second.linked
+  intro shared
+  rw [← shared] at empty' filled'
+  rcases Nat.lt_or_gt_of_ne separate with earlier | later
+  · exact empty' (retained _ (i + 1) j (by omega) earlier (by omega) filled)
+  · exact empty (retained _ (j + 1) i (by omega) later (by omega) filled')
+
 /-- The same decoded handoff, ledger pin, claim observation and local
 decision used for a completed execution. The terminal write targets the
 join file for the very decision reached from the claim read. -/
 private def ClaimedJoinUsing [FromJson Ledger] (request : String) (config : ExecutionConfig Ledger)
     (dir : Boundary) (binding : Binding) (report : String) (rooted : Bool) (b t : Token)
-    (ops : LedgerOperations Ledger) : Prop :=
+    (ops : LedgerOperations Ledger)
+    (entry : Boundary → Binding → System.FilePath → Token → Prop := Linked) : Prop :=
   ∃ json handoff origin claim path c e g k w derivation,
     Json.parse request = .ok json ∧ handed json handoff ∧
     handoff.configuration = config ∧ handoff.scope = dir.name ∧
@@ -260,7 +353,7 @@ private def ClaimedJoinUsing [FromJson Ledger] (request : String) (config : Exec
     dir.requireLedger origin b = .ok () c ∧
     ops.observe config.launches ⟨binding.key, binding.dispatch⟩ origin rooted e = .ok (.observed (some claim)) g ∧
     claim.identity = dir.identity binding ∧
-    DecisionTarget dir binding g path k ∧ Linked dir binding path k ∧
+    DecisionTarget dir binding g path k ∧ entry dir binding path k ∧
     let transcript : Transcript := ⟨handoff.work, derivation, report⟩
     let record : JoinedRecord := ⟨2, dir.name, binding.admission, some (transcript.encode rooted)⟩
     writeRecord (path.withExtension "quiescence") (toJson record).compress w = .ok () t
@@ -294,13 +387,14 @@ claim before its exclusive admission. The resulting manager report and
 terminal write belong to that same decoded handoff. -/
 private theorem completed_admission_using [FromJson Ledger] [ToJson Ledger]
     {request report : String} {s t : Token} {ops : LedgerOperations Ledger}
-    (ok : executeWith request ops .systemd s = .ok (.completed report) t) :
+    {manager : ProcessManager} (ok : executeWith request ops manager s = .ok (.completed report) t) :
     ∃ config scope binding installable mode, ∃ link : Option System.FilePath,
     ∃ observed u v a b, ∃ dir : Boundary,
       Boundary.reopen config.directory a = .ok dir b ∧
-      dir.name = scope ∧ ClaimedJoinUsing request config dir binding report link.isSome b t ops ∧
+      dir.name = scope ∧ ClaimedJoinUsing request config dir binding report link.isSome b t ops
+        (BuildEntry config mode link u) ∧
       let unit := buildUnitName ⟨scope, binding.occurrence⟩
-      ManagerReply config unit installable mode link observed u v ∧
+      ManagerReply config unit installable mode link observed u v manager ∧
         observed.exitCode = 0 ∧ observed.report = report := by
   unfold executeWith at ok
   obtain ⟨json, _, parsed, ok⟩ := Hydra.EST.bind_ok.mp ok
@@ -363,7 +457,7 @@ private theorem completed_admission_using [FromJson Ledger] [ToJson Ledger]
       obtain ⟨_, _, _, endRun⟩ := Hydra.EST.bind_ok.mp endRun
       obtain ⟨⟨⟩, _, written, endRun⟩ := Hydra.EST.bind_ok.mp endRun
       cases endRun
-      obtain ⟨capture, _, _, action⟩ := Hydra.EST.bind_ok.mp action
+      obtain ⟨capture, _, capturedAt, action⟩ := Hydra.EST.bind_ok.mp action
       cases capture with
       | error => cases action
       | ok captured =>
@@ -400,11 +494,15 @@ private theorem completed_admission_using [FromJson Ledger] [ToJson Ledger]
         have reply := manager_reply joined
         obtain ⟨returned, keptEq⟩ := reportEq
         subst kept
-        exact ⟨_, _, ⟨selected.handle.key, selected.handle.dispatch⟩, _, _, _, _, _, _, _, _, boundary,
+        refine ⟨_, _, ⟨selected.handle.key, selected.handle.dispatch⟩, _, _, _, _, _, _, _, _, boundary,
           reopened, eq_of_beq sameScope,
           ⟨_, _, _, _, decision, _, _, _, _, _, captured.json, (decoded parsed).1, raw,
             rfl, (eq_of_beq sameScope).symm, rfl, rfl, pinned, by rw [linkMode]; exact observedClaim, matched,
-            decisionRead, linked_of_decide admitted, written⟩, reply, good, returned⟩
+            decisionRead, ?_, written⟩, reply, good, returned⟩
+        refine ⟨selected.work.selection (protectedInput.getD selected.configuration.nix), _, captured,
+          protectedInput, _, _, admitted, capturedAt, rfl, ?_⟩
+        rw [← matched]
+        exact linkRead
 
 /-- The configured detached provider is a specialization of the common
 admission and join path. -/
@@ -417,7 +515,12 @@ public theorem completed_admission_with_reader {request report : String} {s t : 
       let unit := buildUnitName ⟨scope, binding.occurrence⟩
       ManagerReply config unit installable mode link observed u v ∧
         observed.exitCode = 0 ∧ observed.report = report :=
-  completed_admission_using (ops := ledgerOperations remote) ok
+  by
+    obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, reopened, same, trace, reply⟩ :=
+      completed_admission_using (ops := ledgerOperations remote) ok
+    obtain ⟨_, _, _, _, _, _, _, _, _, _, _, a, b, c, d, e, f, g, h, i, j, entry, written⟩ := trace
+    exact ⟨_, _, _, _, _, _, _, _, _, _, _, _, reopened, same,
+      ⟨_, _, _, _, _, _, _, _, _, _, _, a, b, c, d, e, f, g, h, i, j, entry.linked, written⟩, reply⟩
 
 /-- Without a remote reader the same admission check still applies. -/
 public theorem completed_admission {request report : String} {s t : Token}
