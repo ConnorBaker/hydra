@@ -153,7 +153,7 @@ let
     expected:
     pkgs.writeShellScript "drop-postgres-${expected}-reply" ''
       response=$(${pkgs.postgresql_17}/bin/psql "$@") || exit $?
-      if [ "$response" = '${expected}' ]; then
+      if [ "$response" = '${expected}' ] || [ "$response" = '${expected}'$'\nhydra-journal-committed' ]; then
         printf '%s\n' 'injected lost PostgreSQL ${expected} reply after commit' >&2
         exit 24
       fi

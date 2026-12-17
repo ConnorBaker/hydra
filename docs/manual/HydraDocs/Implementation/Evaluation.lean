@@ -111,6 +111,7 @@ import HydraEvaluationLinux.ManagedIets.Observation
 import HydraEvaluationLinux.ManagedIets.Replay
 import HydraEvaluation.NixEvalJobs
 import HydraEvaluationPostgres.Journal
+import HydraEvaluationPostgres.Protected
 import HydraEvaluationApi.Prelaunch
 import HydraEvaluation.Profiles
 import HydraEvaluationLaws.Profiles.Attribution
@@ -343,6 +344,14 @@ SQLite retains reports for the local database’s lifetime. One write transactio
 
 :::definition "postgres-evaluation-journal" (parent := "journal-evaluator-implementation") (uses := "durable-evaluation-journal") (lean := "Hydra.Evaluator.PostgresJournal.openJournal, Hydra.Evaluator.PostgresJournal.reader")
 PostgreSQL serializes producer writes on the attempt row and acknowledges commits. Reconnecting readers independently observe binding, bounded reports and terminal marker together. Writer promotion must preserve the acknowledged prefix.
+:::
+
+:::definition "postgres-protected-evaluation-journal" (parent := "journal-evaluator-implementation") (uses := "postgres-evaluation-journal") (lean := "Hydra.Evaluator.PostgresJournal.Config, Hydra.Evaluator.PostgresJournal.provision, Hydra.Evaluator.PostgresJournal.openProtected, Hydra.Evaluator.PostgresJournal.Protected.store, Hydra.Evaluator.PostgresJournal.Protected.prelaunch, Hydra.Evaluator.PostgresJournal.Protected.reader, Hydra.Evaluator.PostgresJournal.advance")
+Several evaluators can share one protected PostgreSQL journal. Provisioning on a fresh schema binds a random journal identity, an explicit libpq service name and file path, epoch zero and the optional admission budget. The service file supplies the actual endpoint and credentials. Keep it under deployment control. Protect the schema and allow changes to the authority only through the administrative role.
+
+Each mutation checks these bindings on the writer and keeps a shared lock on the authority row until commit. Peers can write distinct attempts concurrently. Begin and prelaunch compete on the attempt key. Only a fresh committed Begin permits capture. An exact retry recovers an existing binding even when that producer disappeared before emitting a report. Each read checks the bindings in the same repeatable snapshot as the source, rows and marker. The client requires an acknowledgement after commit. Recover an uncertain mutation by retrying that exact request.
+
+Preserve all acknowledged writes and independently exclude the previous database writer before promotion. Advance the expected epoch once on the surviving history. A stale process cannot begin, append, seal or prelaunch in the new epoch. Previously started reads can still return their earlier snapshot. An epoch does not stop an external producer or distinguish an independently writable copy. Use a fresh replacement attempt for an abandoned open evaluation. If a provisioning or promotion reply is lost, inspect the protected authority row on the verified writer before distributing configuration. Never initialize a replacement history under the old identity.
 :::
 
 :::definition "iets-evaluation-journal" (parent := "journal-evaluator-implementation") (uses := "evaluator-journal-capture, iets-evaluation-backend") (lean := "Hydra.Evaluator.IetsJournal.capture, Hydra.Evaluator.IetsJournal.reader")

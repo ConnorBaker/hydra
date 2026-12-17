@@ -8,6 +8,14 @@ warningAsError = true
 name = "hydra-lib-evaluation-api"
 path = "../../api"
 
+[[require]]
+name = "hydra-lib-sql"
+path = "../../../sql/core"
+
+[[require]]
+name = "hydra-lib-sql-postgres"
+path = "../../../sql/implementations/postgres"
+
 [[lean_lib]]
 globs = [ "HydraEvaluationPostgres.+" ]
 name  = "HydraEvaluationPostgres"

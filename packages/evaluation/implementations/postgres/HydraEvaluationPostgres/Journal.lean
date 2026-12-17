@@ -1,6 +1,7 @@
 module
 
 public import HydraEvaluationApi.Journal
+import HydraSql.Batch
 
 /-! An evaluator journal on a PostgreSQL writer. Each mutation locks the
 attempt it updates. A page reads the source, report prefix, and terminal marker
@@ -11,7 +12,6 @@ namespace Hydra.Evaluator.PostgresJournal
 open Journal
 
 private def schema : String := r#"
-SELECT pg_advisory_xact_lock(hashtext('hydra_evaluation_journal.schema'));
 CREATE SCHEMA IF NOT EXISTS hydra_evaluation_journal;
 CREATE TABLE IF NOT EXISTS hydra_evaluation_journal.attempts (
   invocation numeric(20, 0) NOT NULL CHECK (invocation BETWEEN 0 AND 18446744073709551615),
@@ -155,22 +155,40 @@ END;
 $seal$;
 "#
 
-private def transaction (executable : System.FilePath) (sql : String) (readOnly := false) :
-    IO String := do
+private abbrev Execute := String → Bool → IO String
+
+-- Require a reply from *after* COMMIT. A client can exit successfully
+-- after premature EOF while the server rolls back the open transaction.
+private def execute (client : IO.Process.SpawnArgs) : Execute := fun sql readOnly => do
   let mode := if readOnly then "REPEATABLE READ READ ONLY" else "READ COMMITTED READ WRITE"
   let input := s!"SET client_min_messages = warning;
     BEGIN ISOLATION LEVEL {mode};
     SET LOCAL search_path = pg_catalog, pg_temp;
     SET LOCAL synchronous_commit = on;
-    {sql}
-    COMMIT;\n"
-  let args := #["--no-psqlrc", "--no-password", "--quiet", "--no-align", "--tuples-only",
-    "--set", "ON_ERROR_STOP=1"]
-  -- Pass the script on stdin so large reports do not become command-line arguments.
-  let result ← IO.Process.output { cmd := executable.toString, args } (some input)
-  unless result.exitCode == 0 && result.stderr.trimAscii.isEmpty do
-    throw (IO.userError s!"PostgreSQL evaluation journal command failed (status {result.exitCode})\n{result.stderr}")
-  return result.stdout.trimAscii.toString
+    {sql};
+    COMMIT;
+    SELECT 'hydra-journal-committed';\n"
+  let args := client.args ++ #["--no-psqlrc", "--no-password", "--quiet", "--no-align",
+    "--tuples-only", "--set", "ON_ERROR_STOP=1", "--file", "-"]
+  let answer ← Sql.runConfiguredInput {client with args} input (rejectStderr := true)
+  let "hydra-journal-committed" :: rows := (answer.splitOn "\n").reverse
+    | throw (IO.userError "unconfirmed PostgreSQL evaluation journal transaction")
+  return (String.intercalate "\n" rows.reverse).trimAscii.toString
+
+private def legacy (executable : System.FilePath) (install := false) : Execute := fun sql ro =>
+  let lock := if install then "pg_advisory_xact_lock" else "pg_advisory_xact_lock_shared"
+  let missing := if install then "false" else
+    "to_regclass('hydra_evaluation_journal.attempts') IS NULL OR to_regclass('hydra_evaluation_journal.reports') IS NULL"
+  execute {cmd := executable.toString} s!"
+    DO $lock$ BEGIN
+      PERFORM {lock}(hashtext('hydra_evaluation_journal.schema'));
+    END $lock$;
+    DO $legacy$ BEGIN
+      IF {missing} OR to_regclass('hydra_evaluation_journal.authority') IS NOT NULL THEN
+        RAISE EXCEPTION 'protected journal requires an explicit authority';
+      END IF;
+    END $legacy$;
+    {sql}" ro
 
 private def hexDigit (digit : Nat) : Char :=
   if digit < 10 then Char.ofNat ('0'.toNat + digit) else Char.ofNat ('a'.toNat + (digit - 10))
@@ -202,35 +220,32 @@ private def parseOrdinal (decimal : String) : IO Nat := do
   let some ordinal := decimal.toNat? | throw (IO.userError "invalid PostgreSQL journal ordinal")
   return ordinal
 
-private def beginAttempt (executable : System.FilePath) (attempt : Attempt) (source : ByteArray) :
+private def beginAttempt (tx : Execute) (attempt : Attempt) (source : ByteArray) :
     IO BeginResult := do
   let command := s!"SELECT hydra_evaluation_journal.begin_attempt(
     {attempt.invocation}, {attempt.number}, {bytea source});"
-  match ← transaction executable command with
+  match ← tx command false with
   | "created" => return .created
   | "replayed" => return .replayed
   | "conflict" => return .conflict
   | _ => throw (IO.userError "invalid begin receipt from PostgreSQL evaluation journal")
 
-/-- Bind and seal an unused attempt on the same initialized writer as
-`openJournal`. An ordinary begin, even followed by an identical zero-report
-seal, never grants this receipt. Retry the exact request after an I/O error. -/
-public def prelaunch (executable : System.FilePath) : Prelaunch ByteArray ByteArray :=
+private def prelaunchAt (tx : Execute) : Prelaunch ByteArray ByteArray :=
   fun attempt source outcome => do
     let command := s!"SELECT hydra_evaluation_journal.prelaunch_attempt(
       {attempt.invocation}, {attempt.number}, {bytea source}, {bytea outcome});"
-    match ← transaction executable command with
+    match ← tx command false with
     | "created" => return .created
     | "replayed" => return .replayed
     | "occupied" => return .occupied
     | "conflict" => return .conflict
     | _ => throw (IO.userError "invalid prelaunch receipt from PostgreSQL evaluation journal")
 
-private def appendReport (executable : System.FilePath) (attempt : Attempt)
+private def appendReport (tx : Execute) (attempt : Attempt)
     (ordinal : Nat) (report : ByteArray) : IO AppendResult := do
   let command := s!"SELECT hydra_evaluation_journal.append_report(
     {attempt.invocation}, {attempt.number}, {ordinal}, {bytea report});"
-  match (← transaction executable command).splitOn ":" with
+  match (← tx command false).splitOn ":" with
   | ["appended"] => return .appended
   | ["replayed"] => return .replayed
   | ["conflict"] => return .conflict
@@ -239,11 +254,11 @@ private def appendReport (executable : System.FilePath) (attempt : Attempt)
   | ["ahead", next] => return .offsetAhead (← parseOrdinal next)
   | _ => throw (IO.userError "invalid append receipt from PostgreSQL evaluation journal")
 
-private def sealAttempt (executable : System.FilePath) (attempt : Attempt)
+private def sealAttempt (tx : Execute) (attempt : Attempt)
     (terminal : Terminal ByteArray) : IO SealResult := do
   let command := s!"SELECT hydra_evaluation_journal.seal_attempt(
     {attempt.invocation}, {attempt.number}, {terminal.reportCount}, {bytea terminal.outcome});"
-  match (← transaction executable command).splitOn ":" with
+  match (← tx command false).splitOn ":" with
   | ["sealed"] => return .sealed
   | ["replayed"] => return .replayed
   | ["conflict"] => return .conflict
@@ -263,7 +278,7 @@ private def parsePageRows (rows : List String) (start expectedCount : Nat) :
     reports := reports.push ⟨ordinal, ← parseHex report⟩
   return reports
 
-private def readPage (executable : System.FilePath) (attempt : Attempt) (start maxCount : Nat) :
+private def readPage (tx : Execute) (attempt : Attempt) (start maxCount : Nat) :
     IO (ReadResult ByteArray ByteArray ByteArray) := do
   if maxCount == 0 then throw (IO.userError "PostgreSQL evaluation page size must be positive")
   let limit := min maxCount 9223372036854775807
@@ -281,7 +296,7 @@ private def readPage (executable : System.FilePath) (attempt : Attempt) (start m
     WHERE {predicate} AND ordinal >= {start}
     ORDER BY ordinal LIMIT {limit};"
   let invalid := IO.userError "invalid snapshot from PostgreSQL evaluation journal"
-  let header :: rows := (← transaction executable command (readOnly := true)).splitOn "\n"
+  let header :: rows := (← tx command true).splitOn "\n"
     | throw invalid
   let page (source next : String) (outcome : Option String) := do
     let next ← parseOrdinal next
@@ -297,9 +312,18 @@ private def readPage (executable : System.FilePath) (attempt : Attempt) (start m
   | ["sealed", next, source, outcome], _ => page source next (some outcome)
   | _, _ => throw invalid
 
+private def store (tx : Execute) : Store ByteArray ByteArray ByteArray :=
+  ⟨beginAttempt tx, appendReport tx, sealAttempt tx, ⟨readPage tx⟩⟩
+
+/-- Bind and seal an unused attempt on the same initialized writer as
+`openJournal`. An ordinary begin, even followed by an identical zero-report
+seal, never grants this receipt. Retry the exact request after an I/O error. -/
+public def prelaunch (executable : System.FilePath) : Prelaunch ByteArray ByteArray :=
+  prelaunchAt (legacy executable)
+
 /-- Read an initialized journal through the configured authoritative connection. -/
 public def reader (executable : System.FilePath) : Reader ByteArray ByteArray ByteArray :=
-  ⟨readPage executable⟩
+  ⟨readPage (legacy executable)⟩
 
 /-- Initialize and open the journal on the configured PostgreSQL writer. The
 caller authenticates writes and configures durable database storage. Reports
@@ -307,12 +331,7 @@ and markers are retained for the lifetime of this journal. A successful write
 receipt follows synchronous commit, and a client failure can leave its effect
 uncertain. -/
 public def openJournal (executable : System.FilePath) : IO (Store ByteArray ByteArray ByteArray) := do
-  discard <| transaction executable schema
-  return {
-    «begin» := beginAttempt executable
-    append := appendReport executable
-    «seal» := sealAttempt executable
-    reader := reader executable
-  }
+  discard <| legacy executable true schema false
+  return store (legacy executable)
 
 end Hydra.Evaluator.PostgresJournal
