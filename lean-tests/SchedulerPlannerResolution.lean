@@ -67,8 +67,15 @@ def main (args : List String) : IO Unit := do
       openSocket 3 bound.port false fun _ closedAddress => do
         let remote : RemotePlanner := {
           host := serviceName, port := bound.port.toNat, timeoutMs := 5000 }
+        for host in ["", "planner:50080", "127.0.0.1\x00other", "planner..svc"] do
+          expect (!(Hydra.Scheduler.Grpc.plannerEndpoint { remote with host }).isOk)
+            "invalid planner host passed configuration"
+        for invalid in [{ remote with port := 0 }, { remote with port := 65536 },
+            { remote with timeoutMs := 0 }, { remote with timeoutMs := 60001 }] do
+          expect (!(Hydra.Scheduler.Grpc.plannerEndpoint invalid).isOk)
+            "invalid planner port or deadline passed configuration"
         let answers := #[#[addressA], #[], #[addressB], #[addressA, addressB], #[addressA, addressB],
-          #[closedAddress, addressB]]
+          #[closedAddress, addressB], #[addressB, addressA]]
         let lookups ← IO.mkRef (#[] : Array (String × UInt16))
         let calls ← IO.mkRef (#[] : Array (String × String))
         let resolve : Hydra.Transport.Grpc.AddressResolver := fun host port => do
@@ -80,7 +87,7 @@ def main (args : List String) : IO Unit := do
         let peerA ← IO.asTask (prio := .dedicated)
           (serve solver serverA "A" #[serviceName, serviceName, serviceName, "localhost"] calls)
         let peerB ← IO.asTask (prio := .dedicated)
-          (serve solver serverB "B" #[serviceName, serviceName] calls)
+          (serve solver serverB "B" #[serviceName, serviceName, serviceName] calls)
         let check := fun (adviser : Snapshot → IO (Except String Snapshot.Plan)) id => do
           let input := snapshot id
           let advice ← IO.ofExcept (← adviser input)
@@ -96,6 +103,9 @@ def main (args : List String) : IO Unit := do
         expect (lost.contains "remote planner:" && !(lost.contains "fixture hides this response"))
           s!"expected a lost response, received {lost}"
         check plan "tcp-fallback"
+        let cap ← IO.ofExcept (Envelope.Limits.checked Envelope.defaultBytes 1)
+        let narrow ← Hydra.Scheduler.Grpc.configuredPlanner { remote with limits := cap } resolve
+        requireError (← narrow (snapshot "reply-limit")) "too large"
         let localhost ← Hydra.Scheduler.Grpc.configuredPlanner { remote with host := "localhost" }
           fun _ _ => throw (IO.userError "localhost reached the resolver")
         check localhost "legacy-localhost"
@@ -105,7 +115,7 @@ def main (args : List String) : IO Unit := do
           "fresh requests did not resolve the original service name and port"
         expect ((← calls.get) == #[("A", "prior"), ("B", "replacement"),
           ("A", "handler-refusal"), ("A", "reply-lost"), ("B", "tcp-fallback"),
-          ("A", "legacy-localhost")])
+          ("B", "reply-limit"), ("A", "legacy-localhost")])
           "the planner reused an address or retried after a handler received the request"
         let budget ← IO.ofExcept (Envelope.Limits.checked 1 Envelope.defaultBytes)
         let small ← Hydra.Scheduler.Grpc.configuredPlanner { remote with limits := budget } resolve
