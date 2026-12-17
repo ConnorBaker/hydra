@@ -442,6 +442,7 @@ in
   };
 
   kubernetes-warm-pool.x86_64-linux = kubernetesWarm { };
+  kubernetes-warm-pool-all-cold.x86_64-linux = kubernetesWarm { allCold = true; };
   kubernetes-warm-directory.x86_64-linux = kubernetesWarm { directory = true; };
   kubernetes-warm-directory-stale-downscale.x86_64-linux = kubernetesWarm {
     directory = true;

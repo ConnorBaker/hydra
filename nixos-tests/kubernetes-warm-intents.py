@@ -1,6 +1,8 @@
 labels = ("base", "burst", "reuse", "renewed", "lost") if grant_only else ("base", "burst", "reuse", "lost")
 if "psql" in tools:
     labels = ("base", "burst", "reuse", "lost", "fresh")
+if all_cold:
+    labels = ("base", "burst")
 outputs = []
 placements = []
 
