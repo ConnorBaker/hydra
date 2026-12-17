@@ -26,7 +26,7 @@ tag := "remote-evaluator-deployment"
 * * Input
   * Binding
 * * `evaluator.json`
-  * SQLite `journal` path and `profiles` with `key`, `source` and `evaluationArgs`. Launcher pins SQLite and Iets.
+  * Choose a local SQLite `journal` path or a shared `postgresJournal`. Supply `profiles` with `key`, `source` and `evaluationArgs`. The launcher pins SQLite, psql and Iets.
 * * Controller
   * Start with profile key and attempt. Read committed pages by attempt and ordinal.
 * * Direct producer
@@ -43,7 +43,7 @@ The two-guest `evaluator-start` VM checks independent protobuf starts and replay
 
 {bpref "managed-local-evaluator-join"}[Managed evaluation] applies to single producers.
 
-* Linux systemd with transient service privileges. Private persistent `managedIets.directory`, trusted executable and protected absolute journal path. Override pinned `systemd-run` with absolute `managedIets.systemdRun` if necessary.
+* Linux systemd with transient service privileges. Private persistent `managedIets.directory`, trusted executable and access to the configured journal from the transient service. Override pinned `systemd-run` with absolute `managedIets.systemdRun` if necessary.
 * Worker `bindingDescriptor` set to `{"managedExecution":"systemd-cgroup-v2"}`. Gateway `remote.profiles` entry with `managedExecution: true`.
 * SQLite evaluator quota on an unused registry or the {ref "named-queue-deployment"}[named queue].
 
@@ -123,19 +123,49 @@ Keep the cache available through staging. Retain the daemon’s copy through eva
 tag := "journal-provisioning"
 %%%
 
-Provision {bpref "journal-authority-binding"}[journal identity] before guarded recovery, publication repair or managed telemetry. Supply `profiles` and an unused absolute `journal` path in a protected directory. Initially omit `prelaunchAuthority`.
+Provision {bpref "journal-authority-binding"}[journal identity] before guarded recovery, publication repair or managed telemetry. Supply `profiles`. For SQLite use an unused absolute `journal` path in a protected directory. For PostgreSQL use the shared service settings below. Initially omit `prelaunchAuthority`.
 
 ```
 nix run .#hydra-evaluator-worker -- --provision-journal ./evaluator.json
 ```
 
-Save the printed SQLite journal identity (`hydra-journal-v1:` and 64 lowercase hex digits) as `evaluator.json` field `prelaunchAuthority`. Match evaluator authority in registrations, routes and selection rules. On the matching `evaluators` entry in `queue.json` set `authority` to this identity and `enablePrelaunch` to `true`. Start normally.
+Save the printed journal identity (`hydra-journal-v1:` and 64 lowercase hex digits) as `evaluator.json` field `prelaunchAuthority`. Match evaluator authority in registrations, routes and selection rules. On the matching `evaluators` entry in `queue.json` set `authority` to this identity and `enablePrelaunch` to `true`. Start normally.
 
-The `prelaunchAuthority` field pins the journal for `StartAtAuthority`, `Prelaunch`, qualified page and chunk reads, and publication repair. The {bpref "protected-evaluator-rpcs"}[protected route] never falls back to legacy calls on mismatch or old peers. Legacy reads lack recovery identity evidence. Ordinary `Start` requires a separate unprotected listener. Both protection settings default off.
+The `prelaunchAuthority` field pins the journal for `StartAtAuthority`, `Prelaunch`, qualified page and chunk reads, and publication repair. The {bpref "protected-evaluator-rpcs"}[protected route] never falls back to legacy calls on mismatch or old peers. Legacy reads lack recovery identity evidence. Ordinary `Start` requires a separate unprotected listener. SQLite can run without protection. PostgreSQL requires it.
 
 Restrict access to trusted controllers. Identity cannot authenticate callers. Prelaunch can seal matching profiles without presenting scheduler grants. Fence old writers and preserve one history across moves. Stale backups carry the same identity.
 
-Provisioning refuses existing journals. Inspect remnants of failed provisioning. Route new work to a fresh journal and keep outstanding attempts on their original deployment. Protected restart requires matching file and identity. Ordinary mode rejects provisioned journals. Reopening restores observations without restarting permitted producers.
+Provisioning refuses existing journals. Inspect remnants of failed provisioning. Route new work to a fresh journal and keep outstanding attempts on their original deployment. Protected restart requires the matching journal and identity. Ordinary mode rejects provisioned journals. Reopening restores observations without restarting permitted producers.
+
+### Share a PostgreSQL journal across evaluator peers
+
+Use the {bpref "postgres-protected-evaluation-journal"}[protected PostgreSQL journal] with an exclusive database schema and the same service name and absolute service file path on every peer. Omit both `journal` and `sqlite`. The wrapped launcher supplies psql. For an unwrapped executable set the absolute `psql` path or `HYDRA_EVALUATOR_PSQL`.
+
+```
+{
+  "postgresJournal": {
+    "service": "hydra-evaluator",
+    "serviceFile": "/run/secrets/evaluator.conf",
+    "epoch": 0
+  },
+  "reportAdmissionBytes": 1048576,
+  "profiles": [{"key": "main", "source": "/srv/hydra/jobs.nix", "evaluationArgs": []}]
+}
+```
+
+Protect the libpq service file, credentials and network route. Point the service at one writable history. Provision once at epoch zero and distribute the returned `prelaunchAuthority` before starting listeners. Keep `reportAdmissionBytes` identical to provisioning, including omission. After an ambiguous provisioning reply have the database administrator verify the writer and inspect the UTF-8 identity bytes in `hydra_evaluation_journal.authority` before publishing the identity. Repeating provisioning cannot adopt an existing schema.
+
+Reserve schema ownership and epoch updates for administrators. Give trusted adapter writers schema usage, function execution, reads on all three tables, inserts on `attempts` and `reports`, and updates on `attempts`. PostgreSQL also needs `UPDATE (singleton)` on `authority` for the shared row lock. Grant only that update column to writers. Keep credentials away from untrusted SQL clients.
+
+After independently fencing any old primary and preserving every acknowledged commit, run the following command with administrative credentials and the current configuration.
+
+```
+nix run .#hydra-evaluator-worker -- --advance-journal-epoch ./evaluator.json
+```
+
+Set `postgresJournal.epoch` to the returned number on each peer and restart. After a lost reply check the stored epoch before proceeding. Reads already in progress may finish on their earlier snapshot. New operations from stale handles fail. A writable copy can retain the same identity and epoch. The database guard cannot fence that copy or stop a running evaluator process. An abandoned Begin still needs authorized replacement. Changing the epoch does not grant permission to rerun it.
+
+Direct and detached managed capture support this journal. Input quotes, managed telemetry, derivation publication and publication repair require SQLite. The local `PostgresEvaluator.lean` fixture races two listeners, reads an open report and its seal across both, and retires the old epoch. Hosted database failover and physical fencing remain deployment obligations.
 
 ## Recording managed evaluation phases
 %%%

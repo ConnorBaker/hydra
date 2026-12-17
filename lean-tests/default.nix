@@ -766,6 +766,13 @@ pkgs.runCommand "hydra-lean-laws" { passthru = { inherit tests; }; } ''
     "$pg_bin/createdb" evaluation_prelaunch
     PGDATABASE=evaluation_prelaunch check_lean --run ${./PostgresPrelaunch.lean} seed "$pg_bin/psql"
     PGDATABASE=evaluation_prelaunch check_lean --run ${./PostgresPrelaunch.lean} lose-reply ${dropPrelaunchReply}
+    echo "Checking two evaluator peers on one protected PostgreSQL journal"
+    "$pg_bin/createdb" evaluator_peers
+    printf '[evaluator]\nhost=%s\nport=%s\ndbname=evaluator_peers\nuser=%s\n' \
+      "$PGHOST" "$PGPORT" "$PGUSER" > "$TMPDIR/evaluator-peers.conf"
+    check_lean --run ${./PostgresEvaluator.lean} "$pg_bin/psql" "$TMPDIR/evaluator-peers.conf" \
+      ${dropPostgresReply "appended"} ${dropPostgresReply "sealed"} \
+      ${leanLibrary}/bin/hydra-lean-evaluator ${earlyReportProducer}
     echo "Checking disjoint SQLite and PostgreSQL registry allocations across restart"
     "$pg_bin/createdb" invocation_ranges_used
     "$pg_bin/createdb" invocation_ranges
