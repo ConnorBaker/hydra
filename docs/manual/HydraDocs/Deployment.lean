@@ -100,6 +100,7 @@ ls "$examples"
 chart=deploy/helm/hydra
 helm template hydra-backend "$chart" -n hydra -f "$chart/examples/backend.yaml"
 helm template hydra-shared "$chart" -n hydra -f "$chart/examples/evaluator-postgres.yaml"
+helm template hydra-managed "$chart" -n hydra -f "$chart/examples/evaluator-managed.yaml"
 helm template hydra-web "$chart" -n hydra -f "$chart/examples/web.yaml"
 helm template hydra-web "$chart" -n hydra -f "$chart/examples/web.yaml" --set web.concurrent=true
 helm template hydra-workers "$chart" -n hydra -f "$chart/examples/workers.yaml"
@@ -132,6 +133,8 @@ Keep one writer per SQLite evaluator journal. The backend example requests one e
 
 For a fresh release, `examples/evaluator-postgres.yaml` runs two evaluator Pods on separate hosts behind one Service. Supply a Secret with `evaluator.json` and `pg_service.conf` for the same {ref "journal-provisioning"}[provisioned journal]. The chart uses `--serve-postgres` and Pod-local temporary storage. Prepare the same host store closures and daemon access on every eligible node. This profile covers direct evaluation. The offline render check cannot establish cluster failover or recovery of a lost producer.
 
+For managed evaluation on two systemd hosts, use `examples/evaluator-managed.yaml` for the shared Service and EndpointSlice. Both listeners use one protected PostgreSQL journal. Each host keeps its own capture directory for its transient process supervision. Verify each listener against the journal before enabling its address. The operator updates readiness in this profile. Replacing a lost producer requires a separate recovery or successor decision.
+
 ## Configure a worker release
 
 `examples/workers.yaml` creates one ConfigMap, Recreate Deployment and Service per direct worker using the host daemon. A starts at one Pod and B at zero. Keep admission paused during {ref "warm-worker-deployment"}[setup]. Run queue, {ref "named-authority-deployment"}[authority listeners] and {bpref "kubernetes-warm-worker-scaling"}[scaler] against one protected SQLite ledger.
@@ -147,6 +150,8 @@ Fence other writers and give `hydra-managed-warm-setup-postgres` three distinct 
 Preserve the execution directory, actuator journal and lock across controller replacement. On withdrawal, the {bpref "managed-warm-host-turn"}[host controller] suspends new grants and continues visiting charged work. Only an idle turn may withdraw the route and stop the worker.
 
 At `c9629be5c`, `check.sh` passed on PostgreSQL 17 and 18 with the interpreted installer. It checks refusal of database aliases and reuse after partial setup, and rejection of crossed pins by the renderer. The packaged installer and the [lifecycle extension](https://github.com/ConnorBaker/hydra/blob/c9629be5cc90dcd63428a6fb7b5d8ced2215758b/nixos-tests/kubernetes-managed-warm-lifecycle.py) to the {ref "check-helm-managed-gateways"}[six-guest gateway test] await verification.
+
+For portable placement of the same managed gateway, set `managedWarmGateway.replicas` to at least two and supply an image pull policy suitable for the registry. The chart requires a distinct host for each replica and can prefer separate zones. Each gateway reads the same protected histories behind one Service. A Pod waits if every eligible host already has a replica. The chart checks exercise the rendered placement and rollout policy. A cluster failover run is separate.
 
 ## Verify the deployed behavior
 
