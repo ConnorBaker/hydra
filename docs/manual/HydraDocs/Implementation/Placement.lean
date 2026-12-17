@@ -433,7 +433,7 @@ The transport awaits the stream returned by the send on the owned connection. Th
 :::theorem "queue-window-caller" (parent := "planner-rpc-implementation") (uses := "unary-placement-client, snapshot-restricted-placements, remote-queue-placement") (lean := "Hydra.Scheduler.Grpc.selectWindow, Hydra.Scheduler.Grpc.planWindowWith, Hydra.Scheduler.Grpc.planEndpointBefore, Hydra.Scheduler.Grpc.Unary.selected_filter, Hydra.Scheduler.Grpc.Unary.window_success, Hydra.Scheduler.Grpc.Unary.window_failure")
 The queue adapter filters the parent’s request array by selected IDs. It preserves order, complete offers, limits and holds. On a retry it applies the retained IDs to the current parent. Assume that parent is well formed.
 
-A successful result admits a caller trace for the whole parent. An empty window returns empty advice locally. Otherwise the client checked the plan for the window and restored only the parent ID. Pairing the planner invocation concerns that window. The result can differ from first fit on the whole parent.
+With the unary Plan client, a successful result admits a caller trace for the whole parent. An empty window returns empty advice locally. Otherwise the client checked the plan for the window and restored only the parent ID. Pairing the planner invocation concerns that window. The result can differ from first fit on the whole parent.
 
 A failure from `planWindowWith` requires a nonempty window. With the unary Plan client, its diagnostic comes from a typed error. The caller trace for that window distinguishes a local request refusal, a cut, a rejected request and an invalid reply. The diagnostic alone does not identify a server invocation.
 
