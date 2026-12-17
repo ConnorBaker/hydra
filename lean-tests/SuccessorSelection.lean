@@ -1,5 +1,6 @@
 import HydraQueue.NamedEvaluationMaterialization.Successor.Selection
 import HydraFoundation.Hex
+import HydraQueuePostgres.Enrollment
 import HydraQueueNix.NamedPlacement.Offer
 import HydraEvaluation.IetsJournal.Reader
 
@@ -53,6 +54,30 @@ def main : IO Unit := do
   let raw ← IO.ofExcept (evidence.getObjVal? "firstEvaluation")
   check (raw == Lean.toJson (replacement.request.claimant, replacement.request.descriptor, answer.2))
     "lost raw successor evidence"
+  -- Run the admission decoder on the exact successor evidence. The producer
+  -- is attempt one even though the retained registration is attempt zero.
+  let offered := fun (json : Lean.Json) => do
+    let entry := DurableQueue.PostgresEnrollment.Entry.realization
+      {item with evidence := json.compress.toUTF8}
+    return (← entry.offers #[⟨"cpu", 2⟩]).size
+  check ((← offered evidence) == 1) "lost successor offer"
+  for (field, value) in [("invocation", "8"), ("invocation", "07"), ("attempt", "0"),
+      ("authority", old.authority), ("binding", Hydra.Hex.encode old.source)] do
+    let changed := reference.setObjVal! field (Lean.toJson value)
+    check ((← offered (evidence.setObjVal! "headlessReport" changed)) == 0)
+      s!"accepted crossed producer {field}"
+  let prior := Lean.toJson (replacement.request.claimant, original.call.request.descriptor, answer.2)
+  check ((← offered (evidence.setObjVal! "firstEvaluation" prior)) == 0) "accepted predecessor work"
+  let placements ← IO.ofExcept (evidence.getObjVal? "placements")
+  let legacy := Lean.Json.mkObj [("placements", placements)]
+  let standalone := legacy.setObjVal! "headlessReport"
+    (reference.setObjVal! "invocation" (Lean.toJson "57"))
+  check ((← offered legacy) == 1 && (← offered standalone) == 1)
+    "forced the parent registration to identify an independent producer"
+  check ((← offered (legacy.setObjVal! "firstEvaluation" raw)) == 0 &&
+    (← offered (standalone.setObjVal! "managedEvaluation" (← IO.ofExcept
+      (evidence.getObjVal? "managedEvaluation")))) == 0)
+    "accepted incomplete evaluator evidence"
   let priorGrant ← IO.ofExcept (evidence.getObjVal? "predecessorEvaluation")
   let managed ← IO.ofExcept (evidence.getObjVal? "managedEvaluation")
   check (priorGrant == Lean.toJson (original.call.operation, original.call.request.claimant,

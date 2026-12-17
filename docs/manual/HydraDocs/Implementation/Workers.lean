@@ -315,6 +315,14 @@ If the batch check and authorization both succeed for the same realization call 
 
 The SQLite fixture offers `out` and `dev` for a citation selecting `dev`. Only `dev` earns a grant. An unanswered preparation for `out` stays pending on a paged retry. Direct registrations without this citation retain their own selection identities.
 
+:::theorem "named-realization-producer-citation" (parent := "queue-admission-implementation") (uses := "named-realization-citation-check") (lean := "Hydra.Controller.DurableQueue.RealizationEnrollment.cites, Hydra.Controller.DurableQueue.RealizationEnrollment.Attributed, Hydra.Controller.DurableQueue.RealizationEnrollment.attributed, Hydra.Controller.DurableQueue.PostgresEnrollment.checkedRealization")
+A successful PostgreSQL realization enrollment check reads the retained intent by key. Its evidence supplies the named alternative with the exact operation, claimant and charged worker descriptor. When that evidence carries `firstEvaluation`, the decoder also recovers the charged evaluator descriptor and compares the `headlessReport` against it. The cited invocation and attempt are the producer’s decimal coordinates. The journal authority and decoded binding agree with that producer too. The binding includes the evaluator’s operation token and profile bytes.
+
+In `lean-tests/SuccessorSelection.lean`, a successor at attempt one supplies a valid offer under its original parent at attempt zero. Changing only the cited invocation, attempt, authority or binding removes that offer. Substituting the predecessor’s charged descriptor also fails. A managed or predecessor marker requires the independent producer evidence.
+:::
+
+A standalone SQLite citation can identify invocation 57 under logical parent 1, as in `lean-tests/RemoteEvaluationAdmission.py`. The parent alone cannot establish the producer. Authenticate the retained descriptor, grant operation and assignment, and original report independently.
+
 :::theorem "registration-binding-at-submission" (parent := "queue-admission-implementation") (uses := "durable-queue-admission") (lean := "Hydra.Controller.DurableQueue.RegistrationOrigin, Hydra.Controller.DurableQueue.RegistrationSourceView, Hydra.Controller.DurableQueue.RegistrationAuthorization, Hydra.Controller.DurableQueue.RegistrationBinding, Hydra.Controller.DurableQueue.RegistrationBinding.permitted, Hydra.Controller.DurableQueue.RegistrationBinding.verify, Hydra.Controller.DurableQueue.RegistrationBinding.verified, Hydra.Controller.DurableQueue.SQLiteIdentity.openBinding, Hydra.Controller.DurableQueue.SQLiteIdentity.observe, Hydra.Controller.DurableQueue.SQLiteIdentity.authorize, Hydra.Controller.DurableQueue.ReportGrant.opened")
 After matching enrollment and before preparing a proposal, the scheduler checks the evaluation and realization identities it captured at startup. Successful verification observes that pair at the source, then reads the same pair and original activation at the ledger. An existing source pin must survive. A source opened without a pin may gain one only for the scheduler’s own activation.
 
@@ -402,7 +410,7 @@ The SQLite realization visit recovers the exact grant and checks its held charge
 
 Pair that send with the installed gRPC callback in the same reservation history. The callback checked the claimant and descriptor and the worker returned `started` for that exact handle. A journaled worker also supplies the acquisition and handoff. When the proposal and worker meet the {bpref "registered-direct-launch"}[staging proof] premises, this Start supplies its launch observation. If the next dispatch read still matches and the advance found no local result, the row task returns normally.
 
-Two distinct histories can both pass the local check for the same scope and claimant. Supply the common history and exact delivery independently. The selection check reads a projection of the citation that omits the producer invocation.
+Two distinct histories can both pass the local check for the same scope and claimant. Supply the common history and exact delivery independently. The worker checks the charged launch. The {bpref "named-realization-producer-citation"}[producer comparison] takes place during admission where the registration also supplies evaluator work.
 :::
 
 :::theorem "named-realization-eligibility-correspondence" (parent := "queue-admission-implementation") (uses := "registered-worker-start") (tags := "open-obligation")

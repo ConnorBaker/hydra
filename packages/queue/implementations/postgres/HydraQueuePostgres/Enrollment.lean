@@ -7,6 +7,7 @@ public import HydraQueue.NamedEvaluationConsumer
 import HydraRegistryPostgres.JobsetRunRegistry
 import HydraRegistryPostgres.RealizationRegistration
 import all HydraQueue.DurableQueue.RealizationEnrollment
+import all HydraQueue.DurableQueue.EnrollmentPlacements
 import HydraFoundation.EST
 import all Init.System.IO
 import all Init.System.ST
@@ -132,6 +133,52 @@ public theorem checked {read : String → IO String} {binding : RegistrationBind
         ⟨_, member, accepted.1, accepted.2, op, who, desc⟩, observed, permitted, authorized⟩
     · cases rest
   · cases rest
+
+/-- Follow the actual named realization check through its by-key read
+and placement decoder. The same evidence supplies the accepted placement
+and any independent producer comparison, before the ledger recheck. -/
+public theorem checkedRealization {read binding limits intent id worker}
+    {call : Call} {s t}
+    (ok : check read binding limits (.realization intent) id worker call s = .ok true t) :
+    ∃ u text json rows report,
+      lookup read call.key s = .ok (some (.realization intent)) u ∧
+      String.fromUTF8? intent.evidence = some text ∧ Lean.Json.parse text = .ok json ∧
+      (Capacity.Mode.named limits).decodePlacements json = .ok rows ∧
+      RealizationEnrollment.citation json = .ok report ∧ RealizationEnrollment.Attributed json ∧
+      call.request.expected = none ∧
+      ∃ p ∈ RealizationEnrollment.filter intent report rows,
+        p.id = id ∧ p.worker = worker ∧ p.operation = call.operation ∧
+        p.claimant = call.request.claimant ∧ p.descriptor = call.request.descriptor := by
+  obtain ⟨u, offers, v, _, _, found, placed, fresh, ⟨p, member, name, who, op, claimant, exact⟩, _⟩ :=
+    checked ok
+  unfold Entry.offers placements at placed
+  dsimp only at placed
+  cases decoded : String.fromUTF8? intent.evidence <;> rw [decoded] at placed
+  case' some text =>
+    cases parsed : Lean.Json.parse text <;> simp only [parsed, Option.elim, bind, Except.bind] at placed
+    case' ok json =>
+      cases object : json.getObj? <;> simp only [object] at placed
+      case' ok fields =>
+        cases joint : (fields.contains "jointReport" ||
+            (some intent).any (isJointSelection ·.origin.selection)) <;>
+          simp only [joint, Bool.false_eq_true, ↓reduceIte] at placed
+        case' true =>
+          cases placed
+          simp at member
+        case' false =>
+          cases choices : (Capacity.Mode.named limits).decodePlacements json <;>
+            simp only [choices] at placed
+          case' ok rows =>
+            cases cited : RealizationEnrollment.citation json <;>
+              simp only [cited, pure, Except.pure] at placed
+            case' ok report =>
+              cases placed
+              exact ⟨u, text, json, rows, report, found, rfl, parsed, choices, cited,
+                RealizationEnrollment.attributed cited, fresh, p, member, name, who, op, claimant, exact⟩
+  all_goals
+    obtain ⟨_, _, _, empty⟩ := Hydra.EST.bind_ok.mp placed
+    cases empty
+    simp at member
 
 /-- A successful evaluation comparison binds the work to this registration
 attempt even when the stored placement was supplied explicitly. -/

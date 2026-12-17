@@ -2,6 +2,8 @@ module
 
 public import HydraWorker.LaunchDescriptor.NamedCapacity
 public import HydraAdmission.LiveAdmission
+public import HydraAdmission.RemoteEvaluationWork.NamedCapacity.Binding
+public import HydraFoundation.Hex
 public import HydraRegistryRealizationApi.RealizationRegistration
 
 /-! Relate registered named launch alternatives to the selection that
@@ -40,11 +42,69 @@ public structure Citation where
   originStore : String
   deriving FromJson
 
+/-- Compare only the producer coordinates present in the charged evaluator work.
+Its operation token is part of the journal source, distinct from the ledger operation. -/
+public def cites (reference : Json) (work : RemoteEvaluationWork.Descriptor) : Bool :=
+  (reference.getObjValAs? String "invocation").toOption == some (toString work.attempt.invocation) &&
+  (reference.getObjValAs? String "attempt").toOption == some (toString work.attempt.number) &&
+  (reference.getObjValAs? String "authority").toOption == some work.authority &&
+  ((reference.getObjValAs? String "binding").toOption.bind Hex.decode) == some work.source
+
+/-- A producer may differ from the parent registration. Compare against the
+independent charged evaluator descriptor wherever that evidence is retained.
+Managed selections must retain it even after evaluator replacement. -/
+private def checkProducer (json : Json) : Except String Unit := do
+  match json.getObjVal? "firstEvaluation" with
+  | .error _ =>
+    if (json.getObjVal? "managedEvaluation").isOk || (json.getObjVal? "predecessorEvaluation").isOk then
+      throw "missing selected evaluator"
+  | .ok raw =>
+    let (_, descriptor, _) ← fromJson? (α := UInt64 × String × String) raw
+    let work ← RemoteEvaluationWork.NamedCapacity.interpret descriptor
+    let reference ← json.getObjVal? "headlessReport"
+    unless cites reference work do throw "report citation differs from its evaluator"
+
 /-- No citation is required for direct enrollments. A malformed citation
 cannot be interpreted as a direct enrollment. -/
 public def citation (json : Json) : Except String (Option Citation) := do
+  checkProducer json
   let fields ← json.getObj?
   (fields.get? "headlessReport").mapM fromJson?
+
+/-- When the registration carries evaluator evidence, a successful citation
+check identifies its exact producer attempt, authority and effective input bytes. -/
+public def Attributed (json : Json) : Prop :=
+  ∀ raw, json.getObjVal? "firstEvaluation" = .ok raw →
+    ∃ claimant descriptor line work reference,
+      fromJson? (α := UInt64 × String × String) raw = .ok (claimant, descriptor, line) ∧
+      RemoteEvaluationWork.NamedCapacity.interpret descriptor = .ok work ∧
+      json.getObjVal? "headlessReport" = .ok reference ∧
+      (reference.getObjValAs? String "invocation").toOption = some (toString work.attempt.invocation) ∧
+      (reference.getObjValAs? String "attempt").toOption = some (toString work.attempt.number) ∧
+      (reference.getObjValAs? String "authority").toOption = some work.authority ∧
+      ((reference.getObjValAs? String "binding").toOption.bind Hex.decode) = some work.source
+
+public theorem attributed {json report} (ok : citation json = .ok report) : Attributed json := by
+  intro raw first
+  unfold citation checkProducer at ok
+  rw [first] at ok
+  cases parsed : fromJson? (α := UInt64 × String × String) raw with
+  | error => simp [parsed, bind, Except.bind] at ok
+  | ok tuple =>
+    obtain ⟨claimant, descriptor, line⟩ := tuple
+    simp only [parsed, bind, Except.bind] at ok
+    cases decoded : RemoteEvaluationWork.NamedCapacity.interpret descriptor with
+    | error => simp [decoded] at ok
+    | ok work =>
+      simp only [decoded] at ok
+      cases cited : json.getObjVal? "headlessReport" with
+      | error => simp [cited] at ok
+      | ok reference =>
+        cases accepted : cites reference work with
+        | false => simp [cited, accepted, throw] at ok
+        | true =>
+          refine ⟨claimant, descriptor, line, work, reference, rfl, decoded, rfl, ?_⟩
+          simpa only [cites, Bool.and_eq_true, beq_iff_eq, and_assoc] using accepted
 
 /-- The registered selection and the exact launch agree on the selected
 entry, including whether the evaluation supplied a path. -/
