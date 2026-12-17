@@ -13,7 +13,7 @@
   writerLoss ? false,
   gateways ? false,
 }:
-assert !gateways || (advertised && !writerLoss && !archive);
+assert !gateways || (advertised && !archive);
 assert !archive || (publication && !separateEvaluator);
 assert !writerLoss || advertised;
 assert !advertised || separateEvaluator;
@@ -439,6 +439,9 @@ in
         + builtins.readFile ./kubernetes-managed-warm-lifecycle.py
       else
         "replicas = None\nlifecycle = None\n"
+    )
+    + lib.optionalString (gateways && writerLoss) (
+      builtins.readFile ./kubernetes-managed-warm-gateways-writer-loss.py
     )
     + builtins.readFile ./kubernetes-managed-warm-scheduled.py
     + lib.optionalString publication (builtins.readFile ./kubernetes-managed-warm-publication.py)

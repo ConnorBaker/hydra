@@ -355,6 +355,14 @@ in
     gateways = true;
   };
 
+  kubernetes-managed-warm-gateways-writer-loss.x86_64-linux = scheduledWarm {
+    publication = true;
+    separateEvaluator = true;
+    advertised = true;
+    gateways = true;
+    writerLoss = true;
+  };
+
   kubernetes-managed-builders = forEachSystem (
     system:
     import ./kubernetes-managed-builders.nix {
