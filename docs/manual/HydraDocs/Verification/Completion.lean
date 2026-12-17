@@ -278,6 +278,8 @@ nix build -L --no-link .#hydraJobs.nixosTests.kubernetes-warm-postgres-jobset.x8
 
 The guest uses prepositioned build inputs, one-shot route observations and one database writer. The prior passing revision used an operator refresh. The integrated observer run remains pending. Replay establishes the historical result. Remote input staging, retained publication and failover need separate evidence.
 
+The opt-in Linux workflow runs the grouped and private-cache cases individually. On the design branch, start the pushed tip’s subject with `[run-warm-grouped]` or `[run-warm-private-cache]` followed by a space. The job checks KVM access and requires the selected guest subtest and full script to finish in the same run. [Workflow definition](https://github.com/ConnorBaker/hydra/blob/a13d181221ac90e15774e82ad3bddb48a5089857/.github/workflows/managed-warm-linux.yml)
+
 ### Choose between two live worker roles
 %%%
 tag := "check-postgres-grouped-jobset"
