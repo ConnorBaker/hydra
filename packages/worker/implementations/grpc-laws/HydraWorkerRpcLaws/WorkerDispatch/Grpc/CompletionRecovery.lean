@@ -1,3 +1,4 @@
+import HydraTransport.Grpc.Callback
 import HydraWorkerRpc.NamedAuthority.ManagedAdmission
 import HydraWorkerRpcLaws.WorkerDispatch.Grpc.Completion
 import HydraWorkerLaws.WorkerDispatch.RecoveredReport
