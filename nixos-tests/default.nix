@@ -498,6 +498,16 @@ in
     iets = ietsFor "x86_64-linux";
   };
 
+  kubernetes-warm-postgres-jobset-promotion.x86_64-linux = import ./kubernetes-warm-postgres-jobset.nix {
+    inherit nixpkgs;
+    promotion = true;
+    system = "x86_64-linux";
+    leanRuntime = leanRuntimeFor "x86_64-linux";
+    detachedWorker = managedWarmExecutorFor "x86_64-linux";
+    evaluator = evaluatorWorkerFor "x86_64-linux";
+    iets = ietsFor "x86_64-linux";
+  };
+
   kubernetes-warm-pool.x86_64-linux = kubernetesWarm { };
   kubernetes-warm-pool-all-cold.x86_64-linux = kubernetesWarm { allCold = true; };
   kubernetes-warm-directory.x86_64-linux = kubernetesWarm { directory = true; };

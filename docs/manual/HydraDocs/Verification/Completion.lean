@@ -288,6 +288,24 @@ This two-guest variant keeps the PostgreSQL writer, gateway and stock worker liv
 
 The driver checks the first receipt against the Pod’s NAR metadata, waits for contraction, then submits a new trigger selecting a distinct derivation. It requires a second cold grant and a fresh Pod through the retained Service, verifies the second receipt and replays both runs without another scaler election. The integrated guest run remains pending. This case does not fail the database or recover a lost build process.
 
+### Promote the managed writer during a stock Pod build
+%%%
+tag := "check-postgres-cold-jobset-promotion"
+%%%
+
+```
+nix build -L --no-link .#hydraJobs.nixosTests.kubernetes-warm-postgres-jobset-promotion.x86_64-linux
+```
+
+The three-guest run is pending. Keep the {ref "check-postgres-cold-jobset"}[cold jobset] gateway, evaluator, scaler and stock worker on the K3s guest. Put only the managed database on a dedicated PostgreSQL writer with a synchronous standby. Route the gateway reader to the primary while keeping its transactions read-only.
+
+1. Pause the sandbox on its FIFO after the admitted Pod claims the grant. Wait for replay through the writer’s flush position. Compare the registration, grant, charge, launch, actor, directory, fleet and cursors on both nodes.
+2. Stop the writer and require its supervisor to refuse restart. Check both client profiles fail while the standby remains in recovery. Require the scaler to observe a failure. Promote the standby and verify both profiles at its address, including the reader’s role and transaction mode.
+3. Replay the trigger through the same gateway. Require the original service processes, Pod UID, container, sandbox process, FIFO and decision record before allowing the build to finish. Verify the original NAR receipt, joined settlement, return to zero and result replay.
+4. Trigger a distinct prepositioned derivation through that gateway. Require a fresh invocation, grant and worker UID. Check both retained results and two joined occurrences with no outstanding charges on the promoted writer.
+
+The driver controls the promotion at a known replay point. An interrupted grant mutation, network partition, worker loss, a second writer failure and automatic promotion remain separate tests.
+
 ## Compare enrollment and launch permission
 
 Run the {ref "warm-worker-refresh"}[directory] variant on the three-guest warm-pool topology. PostgreSQL runs on the K3s server and accepts local socket connections. The grant ledger stays in SQLite.
