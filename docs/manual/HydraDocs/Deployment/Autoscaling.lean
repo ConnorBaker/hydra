@@ -519,21 +519,22 @@ The {ref "warm-pressure-checks"}[K3s test] meters a dedicated daemon. The {ref "
 tag := "eks-worker-design"
 %%%
 
-One possible adaptation of the {ref "warm-worker-deployment"}[direct worker pool] uses Amazon EKS with a dedicated EC2 managed node group. This design has no AWS deployment test.
+The AWS design still needs {ref "completion-checklist"}[hosted acceptance]. Keep one public origin behind an [Application Load Balancer](https://docs.aws.amazon.com/eks/latest/userguide/aws-load-balancer-controller.html) and dispatch privately to the selected worker.
 
-:::table +header
-* * Decision
-  * Proposed deployment
-* * Address
-  * For a separate web UI, use an [Application Load Balancer](https://docs.aws.amazon.com/eks/latest/userguide/aws-load-balancer-controller.html). Match the public origin to its [DNS name](https://docs.aws.amazon.com/elasticloadbalancing/latest/application/application-load-balancers.html) or a domain alias. Dispatch privately to the selected claimant’s Service.
-* * Membership
-  * Use a [launch template](https://docs.aws.amazon.com/eks/latest/userguide/launch-templates.html) to provision trusted Linux hosts with Nix. New nodes do not enroll claimants. Configure each builder’s daemon mounts, input source, offer, route and {bpref "warm-worker-launch-gate"}[launch gate]. Keep {ref "remote-evaluator-deployment"}[evaluators] with persistent journals outside this group.
-* * Shared work
-  * Run {ref "queue-loops-deployment"}[scheduler loops] against one protected ledger on a stable host with Service access. Charge shared limits there, including host builds outside Pod limits. Retry dispatch of the same held assignment after reconnecting. Give one Hydra scaler control of worker replica counts.
-* * More machines
-  * A grant can wake a worker Pod. [Cluster Autoscaler](https://docs.aws.amazon.com/eks/latest/best-practices/cas.html) can add nodes for unschedulable Pods. A fresh hostname cannot satisfy the chart’s pin to a departed host. Automatic attachment would need compatible selectors and verified worker and store bindings.
-* * Fewer machines
-  * Pause admission, drain attempts, stop the scaler and fence old workers before planned removal. [EKS scale-in](https://docs.aws.amazon.com/eks/latest/userguide/managed-node-groups.html) can terminate nodes despite disruption budgets. A missing [heartbeat](https://kubernetes.io/docs/concepts/architecture/leases/) leaves daemon activity uncertain. {ref "worker-loss-deployment"}[Retain the charge] while it remains uncertain.
-:::
+In the [AWS examples](https://github.com/ConnorBaker/hydra-examples/blob/838ba4ed1479436744f423739e2cdd3ac1d885e9/aws/README.md), `nixos-ha`, `managed` and `eks` start with fixed evaluator and builder hosts. `eks-fleet` uses the {ref "warm-worker-deployment"}[direct SQLite pool] with HiGHS and one coordinator. The {bpref "postgres-warm-scaler-command"}[standalone PostgreSQL scaler] serves a separate managed pool and {bpref "postgres-warm-scaler"}[refuses controlled intake]. Its fixture uses PostgreSQL and simulates Kubernetes.
 
-Without Kubernetes, an adapter could use [EC2 Auto Scaling](https://docs.aws.amazon.com/autoscaling/ec2/userguide/as-scale-based-on-demand.html) for host counts and [Cloud Map](https://docs.aws.amazon.com/cloud-map/latest/dg/what-is-cloud-map.html) to discover candidates. Hydra would still need to verify eligibility and grant permission. A termination [lifecycle hook](https://docs.aws.amazon.com/autoscaling/ec2/userguide/lifecycle-hooks.html) can expire before the worker drains.
+## Which requests can a successor fence?
+
+* *EKS workloads.* Hydra requests worker replicas. [Cluster Autoscaler](https://docs.aws.amazon.com/eks/latest/best-practices/cas.html) can add nodes for unschedulable Pods. The base chart’s hostname pin excludes a replacement with a different name. A pool selector broadens placement but grants no authority.
+  * Stop unfenced writers and retries before migration. The opt-in {bpref "warm-pool-deployment-takeover"}[Deployment fence] requires each writer to read the pinned Deployment before checking its ledger epoch and to patch conditionally on UID and version. The successor changes the version on each target. An old request can still commit on an untouched target. Complete {bpref "warm-pool-deployment-install"}[roster installation] before releasing writers.
+* *EC2 host counts.* Outside Kubernetes, [SetDesiredCapacity](https://docs.aws.amazon.com/autoscaling/ec2/APIReference/API_SetDesiredCapacity.html) accepts a count without an expected version and can trigger termination. A delayed call can undo a successor’s change even after the {bpref "warm-pool-actuator-owner-history"}[actuator] refuses new reservations from the old owner. Serialize requests by holder term and exact {bpref "host-capacity-intent"}[pool history, revision and target]. Retain the first receipt and reconcile or fence outstanding calls before takeover.
+
+The fixed host supports readback after a lost {bpref "managed-warm-holder-transfer"}[term transfer] reply. Automatic coordinator election remains open. Require each receiver to confirm the successor before advertising ownership.
+
+## When can a host run work?
+
+Provision trusted Nix hosts and preserve {ref "remote-evaluator-deployment"}[evaluator journals] across replacement. The EC2 adapter remains open. An accepted target can still have no hosts. [Cloud Map’s discovery revision](https://docs.aws.amazon.com/cloud-map/latest/api/API_DiscoverInstancesRevision.html) tracks registration changes and omits health changes. Verify the instance’s group and incarnation, then the executor’s distinct lifetime, trusted endpoint, store and launch scope. Recheck {bpref "superseded-host-capacity"}[membership authorization] at {ref "executor-directory-interface"}[registration]. Require a protected grant and {bpref "warm-worker-launch-gate"}[launch permission]. Charge delegated host work even outside Pod limits.
+
+If a host never joins, recover its reservation. Reuse it only for the bound claimant, store and launch scope. Fence and retire unused permission before granting a replacement. A late registration must never revive it. If the {bpref "grpc-placement-session-refinement"}[planner endpoint] changes, recover committed assignments from the ledger and send a fresh snapshot to the replacement for new work.
+
+For planned removal, close admission and fence new starts while preserving settlement. [EKS scale-in](https://docs.aws.amazon.com/eks/latest/userguide/managed-node-groups.html) can terminate nodes despite disruption budgets. [Auto Scaling events](https://docs.aws.amazon.com/eventbridge/latest/ref/events-ref-autoscaling.html) are best effort. Test Spot reclamation without warning. A [termination hook](https://docs.aws.amazon.com/autoscaling/ec2/userguide/gracefully-handle-instance-termination.html) can expire or outlast the instance. {ref "worker-loss-deployment"}[Keep the charge] until verified unused retirement or quiescence of the entire attempt, including delegated processes. Recover the original inputs before replanning and publish only the attributed result.
