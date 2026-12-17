@@ -23,6 +23,7 @@ in
   node =
     { config, ... }:
     {
+      boot.kernel.sysctl."vm.overcommit_memory" = 1;
       virtualisation = {
         memorySize = 2048;
         writableStore = true;
