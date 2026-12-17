@@ -50,6 +50,7 @@ import HydraQueueLaws.BuildIngress.Correlation
 import HydraQueueLaws.BuildIngress.Default
 import HydraQueueLaws.BuildIngress.Grant
 import HydraQueueLaws.BuildIngress.Grpc
+import HydraQueueLaws.BuildIngress.Replay
 import HydraQueueLaws.BuildIngress.SQLite
 import HydraQueueLaws.BuildIngress.Served
 import HydraQueueLaws.NamedEvaluationConsumer.Direct
@@ -79,6 +80,7 @@ import HydraDirect.Scheduler
 import HydraStore.Retention
 import HydraStore.VerifiedTransfer
 import HydraTransport.Grpc
+import HydraTransport.Grpc.Replay
 import HydraWebLocal.Http
 import HydraWebLaws.Http.AttemptLogs
 import HydraWebLaws.Http.Endpoint
@@ -2074,8 +2076,16 @@ When loading approvals, decode the generated evidence and compare the full build
 In `lean-tests/BuildIngress.py`, two approved policies share a derivation and expected output. Changing the policy under the original token conflicts. A fresh token can register the alternative. After restart with no approved targets, that registration has no grant while the original still reports its own success.
 :::
 
-:::theorem "build-ingress-transport-refinement" (parent := "build-ingress-adapter") (uses := "build-ingress-registered-success, build-ingress-call-identifier, build-ingress-callback-exchange, build-ingress-owned-client, build-ingress-native-handle-refinement, build-ingress-receipt-recovery, build-ingress-native-invocation, build-ingress-local-representation, build-ingress-served, build-ingress-default-gzip, build-ingress-refusals, build-ingress-confirmation, build-ingress-observe-after-submit, build-ingress-observed-grant, build-ingress-successful-dispatch, selection-registration-interface") (tags := "open-obligation")
-*Open obligation.* Link the {bpref "build-ingress-owned-client"}[owned caller’s] observed stream to the intended listener’s actual callback. Justify distinct call identifiers, delivery of the intact response and the gzip round trip. The Python client has separate transport behavior. Pair the registration lookup, transaction, second lookup and grant receipt reads with their protected histories through replacement. Account for writer and approval authority at the registration cut. An unauthorized writer or a listener still using a withdrawn approval can leave the same inventory. Reading it proves neither who wrote the row nor which policy was in force at commit.
+:::theorem "build-ingress-socket-replay" (parent := "build-ingress-adapter") (uses := "build-ingress-call-identifier, build-ingress-callback-exchange, build-ingress-owned-client") (lean := "Hydra.Transport.Grpc.Replay.Request, Hydra.Transport.Grpc.Replay.Capture, Hydra.Transport.Grpc.Replay.server, Hydra.Transport.Grpc.Replay.client, Hydra.Transport.Grpc.Replay.check, Hydra.Transport.Grpc.Replay.checked, Hydra.Controller.BuildIngress.Native.Captured, Hydra.Controller.BuildIngress.Native.Received.replay, Hydra.Controller.BuildIngress.Native.Received.replayed")
+Consider a fresh cleartext HTTP/2 connection with one request on stream 1, a single request DATA frame and a terminal reply within the initial windows. Independently associate the caller and handle with the accepted socket. Record its reads, the installed callback’s arguments and return, and the completed socket writes in order. Require a faithful recording and that callback evaluation.
+
+The check uses the pinned HTTP/2 decoder and connection machine. The read bytes select the recorded request. Framing the callback result with the response headers and send queue must reproduce the completed writes. Replaying those writes at the client must yield both the callback’s headers, body and trailers without reset and the owned caller’s wire response. Acceptance identifies the exact uncompressed request frame, the call identifier and the inner callback response. With the request deframing witness, {bpref "build-ingress-callback-exchange"}[the callback exchange] then identifies the gzip operations on the same compressed bytes or the handler’s refusal.
+
+In `lean-tests/BuildIngress.lean`, a loopback recorder keeps the callback return before injecting faults. The dropped Submit has a prepared registration and no complete reply. Its explicit retry reports that key on a new socket. Refusals replay successfully. Replaying an old absence with the current identifier can fool the caller, but fails the recorded comparison. Two standard requests deliberately reuse the same identifier and yield identical bytes. Their accepted socket numbers still distinguish the recordings.
+:::
+
+:::theorem "build-ingress-transport-refinement" (parent := "build-ingress-adapter") (uses := "build-ingress-socket-replay, build-ingress-registered-success, build-ingress-call-identifier, build-ingress-callback-exchange, build-ingress-owned-client, build-ingress-native-handle-refinement, build-ingress-receipt-recovery, build-ingress-native-invocation, build-ingress-local-representation, build-ingress-served, build-ingress-default-gzip, build-ingress-refusals, build-ingress-confirmation, build-ingress-observe-after-submit, build-ingress-observed-grant, build-ingress-successful-dispatch, selection-registration-interface") (tags := "open-obligation")
+*Open obligation.* Link the {bpref "build-ingress-owned-client"}[owned caller’s] observed stream to the intended listener’s actual callback. Establish the socket assignment and faithful recording required by {bpref "build-ingress-socket-replay"}[frame replay] from the asynchronous loops. Cover fragmented requests and flow-control stalls. Justify distinct call identifiers, delivery of the intact response and the gzip round trip. The Python client has separate transport behavior. Pair the registration lookup, transaction, second lookup and grant receipt reads with their protected histories through replacement. Account for writer and approval authority at the registration cut. An unauthorized writer or a listener still using a withdrawn approval can leave the same inventory. Reading it proves neither who wrote the row nor which policy was in force at commit.
 :::
 
 ## Bounded reconciliation
