@@ -300,7 +300,9 @@ tag := "check-postgres-cold-jobset-promotion"
 nix build -L --no-link .#hydraJobs.nixosTests.kubernetes-warm-postgres-jobset-promotion.x86_64-linux
 ```
 
-The three-guest run is pending. Keep the {ref "check-postgres-cold-jobset"}[cold jobset] gateway, evaluator, scaler and stock worker on the K3s guest. Put only the managed database on a dedicated PostgreSQL writer with a synchronous standby. Route the gateway reader to the primary while keeping its transactions read-only.
+The three-guest run is pending. A separate two-guest fixture passed at `53814227c`. After fencing the old writer, the same Pod and libpq profile reached the promoted writer and the exact occurrence settled once. Fresh work completed through the same ingress after a gateway restart. [Writer promotion evidence](https://github.com/ConnorBaker/hydra/blob/c877bf76afa41b94d30fb43bb9991a6b49da5fb0/docs/manual/HydraDocs/Verification/Completion.lean#L297-L299)
+
+Keep the {ref "check-postgres-cold-jobset"}[cold jobset] gateway, evaluator, scaler and stock worker on the K3s guest. Put only the managed database on a dedicated PostgreSQL writer with a synchronous standby. Route the gateway reader to the primary while keeping its transactions read-only.
 
 1. Pause the sandbox on its FIFO after the admitted Pod claims the grant. Wait for replay through the writer’s flush position. Compare the registration, grant, charge, launch, actor, directory, fleet and cursors on both nodes.
 2. Stop the writer and require its supervisor to refuse restart. Check both client profiles fail while the standby remains in recovery. Require the scaler to observe a failure. Promote the standby and verify both profiles at its address, including the reader’s role and transaction mode.
