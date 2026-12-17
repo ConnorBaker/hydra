@@ -22,9 +22,11 @@ The {ref "reconciliation-deployment"}[queue] plans inline unless `remotePlanner`
 tag := "remote-placement-deployment"
 %%%
 
-For {bpref "remote-queue-placement"}[external placement], add `"remotePlanner": {"host":"planner.scheduling.svc.cluster.local","port":50080,"timeoutMs":10000}` to `queue.json`. Use a resolvable service name, a numeric address or `localhost` on a trusted network. Start the reference server with `nix run .#hydra-scheduler -- 127.0.0.1:50080`. Replacements implement `packages/placement/implementations/grpc/HydraPlacementRpc/Grpc/scheduler.proto`.
+For {bpref "remote-queue-placement"}[external placement], add `"remotePlanner": {"host":"planner.scheduling.svc.cluster.local","port":50080,"timeoutMs":10000}` to `queue.json`. Use a resolvable service name, a numeric IPv4 address or `localhost` on a trusted network. Start the reference server with `nix run .#hydra-scheduler -- 127.0.0.1:50080`. Replacements implement `packages/placement/implementations/grpc/HydraPlacementRpc/Grpc/scheduler.proto`.
 
-Each fresh unary call resolves the configured name within its connection and reply deadline. The client can try another resolved address if the TCP connection fails. Once connected, a handshake or request failure ends that call. Replaying a committed grant uses the retained authority and assignment. Planner address changes affect subsequent advice.
+Each fresh unary call resolves the configured name within its connection and reply deadline. The client can try another resolved address if the TCP connection fails. Once connected, a handshake or request failure ends that call. Replaying a committed grant uses the retained authority and assignment. A changed resolution can direct later calls to a different adviser.
+
+`SchedulerPlannerResolution.lean` runs two HiGHS listeners behind one configured name. It replaces the resolver's answer while both listeners remain live and checks that a refused or interrupted exchange does not reach the second listener. The fixture supplies resolver outcomes directly. The {ref "completion-checklist"}[deployment checklist] covers replay across a planner address change through an actual scheduler and ledger.
 
 :::table +header
 * * Limit
