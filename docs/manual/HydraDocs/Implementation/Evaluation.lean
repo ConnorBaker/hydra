@@ -34,6 +34,7 @@ import HydraEvaluationRpcLaws.ReportRanges.PostgresOpen
 import HydraEvaluationRpcLaws.ReportRanges.Origin
 import HydraEvaluationRpcLaws.ReportRanges.Coverage
 import HydraEvaluationRpcLaws.ReportRanges.OpenSource
+import HydraEvaluationLaws.Remote.Inbox
 import HydraEvaluationLaws.Remote.JournalPrefix
 import HydraQueueLaws.ReportMaterialization.Derivation.Query
 import HydraRegistryLaws.Protocol.EvaluationRecovery
@@ -825,6 +826,18 @@ The producer counts acknowledgements at the next ordinal. A lost append reply ca
 :::
 
 `EvaluatorReportChunks.lean` serves `[x, x]` and `[y, y]` over qualified gRPC endpoints backed by writable copies of one SQLite journal. Both copies have the same authority, source, attempt, count and seal. Switching after one row completes `[x, y]`. The deployment must establish a single protected history. Capture and application callbacks need their own correspondence.
+
+:::theorem "protected-report-inbox" (parent := "journal-evaluator-implementation") (uses := "protected-journal-prefixes, report-inbox-exact-retention") (lean := "Hydra.Evaluator.Remote.PageHistory.Receipt, Hydra.Evaluator.Remote.PageHistory.Receipt.observed, Hydra.Evaluator.Remote.PageHistory.Receipt.witnesses, Hydra.Evaluator.Remote.PageHistory.Receipt.accounted, Hydra.Evaluator.Remote.PageHistory.duplicate_gap")
+Attribute each arrival at an empty inbox to the delivery list of a successful active poll for one attempt. Require a common protected cut for each resumed prefix, retained seal and exposed page. Readers and page sizes can change across calls, including retries after interruption. At any common later served snapshot, each report agrees with the interpretation of the bytes at its ordinal. A delivered marker agrees with the snapshot’s count and outcome and carries no name coverage.
+
+Use one interpretation that assigns equal answers to equal names in that snapshot. The inbox retains exactly the delivered events, even with reordering, repetition or omissions. It becomes ready exactly when the seal and every position of that snapshot have arrived. This requires external attribution of the arrivals to the actual calls. It leaves registration and application checkpoint effects open.
+:::
+
+:::proof "protected-report-inbox"
+Extend the protected read history by the poll supplying each event. The prefix law locates the fresh rows. Completion identifies the seal even when the final page omits it. Index the interpreted snapshot by ordinal to construct a compatible inbox, then apply {bpref "report-inbox-exact-retention"}[exact retention].
+
+Two polls return identical report bytes at positions zero and one. The first page exposes a seal for two reports. The second poll completes with only position one and the retained seal in its delivery list. Give a fresh inbox the seal first. Positions one and zero make it ready in that order. Two deliveries of position one leave it waiting for zero.
+:::
 
 :::theorem "qualified-acknowledged-report" (parent := "journal-evaluator-implementation") (uses := "qualified-evaluation-first-page, protected-journal-prefixes") (lean := "Hydra.Evaluator.Grpc.Page.Selected, Hydra.Evaluator.Grpc.Page.acknowledged")
 Ask the checked reader for one report at an acknowledged ordinal. Suppose it returns a page on the first unary response. Match that physical response to the installed callback and require both codec checks for this request. At the same protected cut as the writer, the callback must supply the selected serving snapshot’s source, payload at that position if present, and visible marker.
