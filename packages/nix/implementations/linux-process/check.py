@@ -23,6 +23,8 @@ def helper(work, exit_code):
         os._exit(0)
     print("report", flush=True)
     (work / "reported").touch()
+    if exit_code < 0:
+        os.kill(os.getpid(), -exit_code)
     os._exit(exit_code)
 
 
@@ -59,7 +61,7 @@ def exercise(manager, status, interrupt=False):
             if interrupt:
                 wait_for(work / "done")
             else:
-                assert process.returncode == status
+                assert process.returncode == (125 if status < 0 else status)
                 assert (work / "done").exists()
             assert stdout == (b"report\n" if not interrupt and not status else b"")
 
@@ -72,4 +74,5 @@ else:
     assert subprocess.run([manager, "join", "relative"]).returncode != 0
     exercise(manager, 0)
     exercise(manager, 17)
+    exercise(manager, -signal.SIGKILL)
     exercise(manager, 0, interrupt=True)

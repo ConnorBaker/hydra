@@ -7,6 +7,7 @@ open Hydra.Agent
 
 private def usage : String :=
   "usage: hydra-managed-warm-executor --execute-managed-warm-nix REQUEST\n" ++
+  "       hydra-managed-warm-executor --execute-scoped-warm-nix REQUEST\n" ++
   "       hydra-managed-warm-executor --init-managed-nix DIRECTORY"
 
 def main : List String → IO UInt32

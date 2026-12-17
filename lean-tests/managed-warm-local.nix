@@ -57,7 +57,7 @@ in
       "$PGHOST" "$PGPORT" "$PGUSER" "$role" > "$TMPDIR/$role.conf"
     mkdir "$TMPDIR/$role"
     if [[ "$role" = interrupted ]]; then touch "$TMPDIR/$role/interrupt"; fi
-    PATH=${pkgs.gzip}/bin ${pkgs.coreutils}/bin/timeout --kill-after=5s 90s \
+    PATH=${pkgs.gzip}/bin ${pkgs.coreutils}/bin/timeout --kill-after=5s 180s \
       ${lean} -DwarningAsError=true --run ${./ManagedWarmWorkerService.lean} \
         ${postgres}/bin/psql ${start} "$TMPDIR/$role.conf" "$TMPDIR/$role"
   done

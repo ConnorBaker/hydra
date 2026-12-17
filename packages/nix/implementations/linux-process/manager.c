@@ -26,8 +26,11 @@ static int join(pid_t helper) {
             if (errno == ECHILD) return result;
             fail("waitpid");
         }
-        if (child == helper && WIFEXITED(status))
-            result = WEXITSTATUS(status);
+        // Once reaped, this PID can be reused by a later descendant.
+        if (child == helper && (WIFEXITED(status) || WIFSIGNALED(status))) {
+            helper = -1;
+            if (WIFEXITED(status)) result = WEXITSTATUS(status);
+        }
     }
 }
 

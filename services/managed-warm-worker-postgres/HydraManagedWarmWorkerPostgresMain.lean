@@ -191,9 +191,13 @@ private def retryInputs (psql nix nixStore file : System.FilePath)
   | .missing => throw (IO.userError "missing input binding")
   | .mismatch => throw (IO.userError "input attachment mismatch")
 
-private def usage : String :=
-  "Usage: hydra-managed-warm-worker-postgres CONFIG [--retry-inputs PROFILE REQUEST GENERATION ASSIGNMENT]\n" ++
-    "Serve one managed warm worker against its existing protected PostgreSQL pool."
+private def usage (manager : NixExecutionBoundary.ProcessManager) : String :=
+  let (name, note) := match manager with
+    | .systemd => ("hydra-managed-warm-worker-postgres", "")
+    | .scoped => ("hydra-managed-warm-worker-postgres-local",
+        "\nRequires isolated, nondelegating local Nix builds. No process reattachment or freezer.")
+  s!"Usage: {name} CONFIG [--retry-inputs PROFILE REQUEST GENERATION ASSIGNMENT]\n" ++
+    "Serve one managed warm worker against its existing protected PostgreSQL pool." ++ note
 
 def main (args : List String) : IO UInt32 := do
   let (profile, args) := match args with
@@ -201,7 +205,7 @@ def main (args : List String) : IO UInt32 := do
     | rest => (.systemd, rest)
   match args with
   | [_, _, _, _, _, "--help"] | [_, _, _, _, _, "-h"] =>
-    IO.println usage
+    IO.println (usage profile)
     return 0
   | [psql, nix, nixStore, _, _, config, "--retry-inputs", profile, request, generation, assignment] =>
     retryInputs psql nix nixStore config profile request generation assignment
@@ -210,5 +214,5 @@ def main (args : List String) : IO UInt32 := do
     serve ⟨psql, nix, nixStore, manager, executor, profile⟩ config
     return 0
   | _ =>
-    IO.eprintln usage
+    IO.eprintln (usage profile)
     return 1
