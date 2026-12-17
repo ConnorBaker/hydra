@@ -64,7 +64,7 @@ in
       };
       services.nginx = {
         enable = true;
-        appendHttpConfig = ''
+        commonHttpConfig = ''
           log_format hydra_staging escape=json
             '{"reader":"$remote_user","method":"$request_method","path":"$uri","status":$status,"body":$body_bytes_sent}';
         '';
