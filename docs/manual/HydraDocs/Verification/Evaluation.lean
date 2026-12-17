@@ -95,7 +95,7 @@ tag := "managed-iets-postgres-check"
 
 `hydraJobs.nixosTests.managed-iets-postgres.x86_64-linux` exercises the {bpref "postgres-protected-evaluation-journal"}[protected PostgreSQL journal] with packaged Iets and systemd. The fixture stops the first listener while its producer is still running, then starts a replacement with an empty local directory. It checks exact open and sealed replay, refusal of crossed identities, no repeated launch, and a fresh derivation through the replacement. The original join record belongs to the original capture.
 
-The generated driver and Lean probes have passed static checks. The one-guest run remains pending. Host loss and PostgreSQL writer promotion require separate tests.
+The one-guest run passed at `eba1ebc0b` with PostgreSQL 17.12 and packaged Iets. The original systemd capture and its command continued while the cold listener replayed the open report, then read the original join from PostgreSQL. The replacement started and joined a distinct evaluation in its own archive. The script took 34.79 seconds and cleanup finished at 35.11 seconds. The database and execution host stayed available.
 
 # Building an existing derivation with Iets
 %%%
