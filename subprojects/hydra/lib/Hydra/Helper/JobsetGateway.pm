@@ -60,14 +60,17 @@ sub _jobset_path {
 }
 
 sub _request {
-    my ($self, $method, $path, $body) = @_;
+    my ($self, $method, $path, $body, $limit) = @_;
     my $request = HTTP::Request->new($method, $self->{origin} . $path);
     $request->header(Accept => 'application/json');
     if (defined $body) {
         $request->content_type('application/json');
         $request->content(encode_json($body));
     }
-    return $self->{ua}->request($request);
+    return $self->{ua}->request($request) unless defined $limit;
+    my $ua = $self->{ua}->clone;
+    $ua->max_size($limit);
+    return $ua->request($request);
 }
 
 sub _json_object {
@@ -78,7 +81,7 @@ sub _json_object {
     my $result = eval { JSON::PP->new->utf8->allow_bignum->decode($response->content) };
     die "Jobset gateway returned an invalid JSON object\n" unless ref $result eq 'HASH';
     # Each reply selects one operation result or a tagged error.
-    my @tags = grep { exists $result->{$_} } qw(jobset jobsets runs run job log attemptBindings steps operations accepted code);
+    my @tags = grep { exists $result->{$_} } qw(jobset jobsets runs run job log inputs attemptBindings steps operations accepted code);
     die "Jobset gateway returned an ambiguous reply\n"
         unless @tags == 1 && ($tags[0] eq 'code' || !exists $result->{error});
     return $result;
@@ -517,14 +520,19 @@ sub valid_log_step {
         && _string($step->{subject}) && length $step->{subject};
 }
 
-sub _same_log_key {
-    my ($key, $project, $name, $epoch, $id, $token, $step, $json) = @_;
-    return ref $key eq 'HASH' && keys %$key == 6
-        && _string($key->{project}) && $key->{project} eq $project
+sub _same_build_key {
+    my ($key, $project, $name, $epoch, $id, $token, $json) = @_;
+    return _string($key->{project}) && $key->{project} eq $project
         && _string($key->{name}) && $key->{name} eq $name
         && _epoch($key->{epoch}) && $key->{epoch} eq $epoch
         && _nat($key->{id}) && compare_ids($key->{id}, $id) == 0
-        && valid_selection($key->{selection}) && $json->encode($key->{selection}) eq $token
+        && valid_selection($key->{selection}) && $json->encode($key->{selection}) eq $token;
+}
+
+sub _same_log_key {
+    my ($key, $project, $name, $epoch, $id, $token, $step, $json) = @_;
+    return ref $key eq 'HASH' && keys %$key == 6
+        && _same_build_key($key, $project, $name, $epoch, $id, $token, $json)
         && exists $key->{step} && (defined $step
             ? valid_log_step($key->{step}) && compare_ids($key->{step}{ordinal}, $step->{ordinal}) == 0
                 && $key->{step}{subject} eq $step->{subject}
@@ -661,6 +669,46 @@ sub read_run {
 sub _record {
     my $row = shift;
     return ref $row eq 'HASH' && keys %$row == @_ && !grep { !exists $row->{$_} } @_;
+}
+
+# The inputs and the successful build are separate historical reads.
+sub read_build_inputs {
+    my ($self, $project, $name, $epoch, $id, $build) = @_;
+    die "Invalid input request\n" unless _epoch($epoch) && defined $id && !ref $id
+        && $id =~ /\A(?:0|[1-9][0-9]*)\z/ && valid_selection($build->{selection})
+        && $build->{status} eq 'succeeded' && _nonblank_string($build->{derivationPath})
+        && _nonblank_string($build->{outputPath});
+    my $json = JSON::MaybeXS->new(utf8 => 1, canonical => 1);
+    my $token = $json->encode($build->{selection});
+    my $path = _jobset_path($project, $name) . "/inputs/$epoch/$id/" . uri_escape($token);
+    my $limit = 1024 * 1024;
+    my $response = $self->_request('GET', $path, undef, $limit);
+    die "Oversized input response\n"
+        if defined $response->header('Client-Aborted') || length($response->content) > $limit;
+    if ($response->code == 404) {
+        my $code = _json_object($response)->{code} // '';
+        return undef if $code eq 'unknown_run' || $code eq 'unknown_build';
+    }
+    my $reply = _json_reply($response);
+    my $invalid = "Jobset gateway returned invalid build inputs\n";
+    die $invalid unless _record($reply, 'inputs');
+    my $inputs = $reply->{inputs};
+    return $reply unless defined $inputs;
+    die $invalid unless _record($inputs, qw(key derivationPath outputPath sources derivations))
+        && _record($inputs->{key}, qw(project name epoch id selection))
+        && _same_build_key($inputs->{key}, $project, $name, $epoch, $id, $token, $json)
+        && _string($inputs->{derivationPath}) && $inputs->{derivationPath} eq $build->{derivationPath}
+        && _string($inputs->{outputPath}) && $inputs->{outputPath} eq $build->{outputPath}
+        && ref $inputs->{sources} eq 'ARRAY' && ref $inputs->{derivations} eq 'ARRAY';
+    my $count = @{$inputs->{sources}} + @{$inputs->{derivations}};
+    die $invalid if $count > 4096 || grep { !_nonblank_string($_) } @{$inputs->{sources}};
+    for my $row (@{$inputs->{derivations}}) {
+        die $invalid unless _record($row, qw(path outputs)) && _nonblank_string($row->{path})
+            && ref $row->{outputs} eq 'ARRAY';
+        $count += @{$row->{outputs}};
+        die $invalid if $count > 4096 || grep { !_nonblank_string($_) } @{$row->{outputs}};
+    }
+    return $reply;
 }
 
 sub valid_catalog_cursor {

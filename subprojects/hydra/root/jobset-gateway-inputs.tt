@@ -1,0 +1,35 @@
+[% USE HTML %]
+[% inputs = gatewayInputs %]
+[% selection = gatewayBuild.selection %]
+[% WRAPPER layout.tt title="Declared build inputs" %]
+  <div class="gateway-results text-break">
+    <p><a [% HTML.attributes(href => gatewayBuildLink) %]>[% HTML.escape(gatewayJobsetName.0) %] / [% HTML.escape(gatewayJobsetName.1) %]
+      &middot; Run [% HTML.escape(gatewayRun.id) %] &middot; [% HTML.escape(gatewayJobName(selection.name)) %]
+      / [% HTML.escape(selection.output) %]</a></p>
+    [% IF !gatewayInputs %]
+      <p>The service has no usable input declaration for this build.</p>
+    [% ELSE %]
+      <p>These direct build inputs come from <code>[% HTML.escape(inputs.derivationPath) %]</code>.
+        They do not establish runtime dependencies or current store availability.</p>
+      <h2>Input derivations</h2>
+      [% IF inputs.derivations.size %]
+        <table class="table table-sm table-striped">
+          <thead><tr><th>Derivation</th><th>Required outputs</th></tr></thead>
+          <tbody>
+            [% FOREACH item IN inputs.derivations %]
+              <tr>
+                <td><code>[% HTML.escape(item.path) %]</code></td>
+                <td>[% FOREACH output IN item.outputs %]<code>[% HTML.escape(output) %]</code> [% END %]
+                  [% UNLESS item.outputs.size %]No output names declared.[% END %]</td>
+              </tr>
+            [% END %]
+          </tbody>
+        </table>
+      [% ELSE %]<p>No input derivations declared.</p>[% END %]
+      <h2>Source paths</h2>
+      [% IF inputs.sources.size %]
+        <ul>[% FOREACH source IN inputs.sources %]<li><code>[% HTML.escape(source) %]</code></li>[% END %]</ul>
+      [% ELSE %]<p>No source paths declared.</p>[% END %]
+    [% END %]
+  </div>
+[% END %]

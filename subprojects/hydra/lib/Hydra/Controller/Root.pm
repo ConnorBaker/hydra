@@ -166,7 +166,7 @@ sub begin :Private {
             || $path =~ m{\A(?:search|status|steps|machines|queue-runner-status|project/[^/]+|static/.+)\z}
             || $path =~ m{\Ajob/[^/]+/[^/]+/[A-Za-z0-9_-]+\z}
             || $path =~ m{\Ajobset/[^/]+/[^/]+/(?:runs|run/[0-9]+/[0-9]+)\z}
-            || $path =~ m{\Ajobset/[^/]+/[^/]+/build/[0-9]+/[0-9]+/[A-Za-z0-9_-]+(?:/log|/step/[1-9][0-9]*(?:/log/[A-Za-z0-9_-]+)?)?\z};
+            || $path =~ m{\Ajobset/[^/]+/[^/]+/build/[0-9]+/[0-9]+/[A-Za-z0-9_-]+(?:/inputs|/log|/step/[1-9][0-9]*(?:/log/[A-Za-z0-9_-]+)?)?\z};
         checkPostOrigin($c);
         if (!$jobset && $c->req->method ne 'GET' && ($attempt || $c->req->method ne 'HEAD')) {
             $c->response->header('Allow', $attempt ? 'GET' : 'GET, HEAD');

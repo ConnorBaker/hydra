@@ -264,7 +264,7 @@ In the {ref "local-hydra-deployment"}[local example], open *Projects*, then *loc
   * Latest counts, {bpref "jobset-catalog-exchange"}[work across runs], configured executors, {bpref "scheduled-roster-projection"}[scheduler routes], {bpref "scheduled-route-observation"}[named worker replies], {bpref "scheduled-proposal-view"}[proposal order], {bpref "scheduled-route-holds"}[held grants per route], {bpref "scheduled-route-load"}[measured populations] and shared queue capacity
   * Global queue order, continuous worker liveness and actual machine load
 * * Trace dependencies
-  * Derivation and output paths and optional {bpref "jobset-declared-inputs"}[declared direct inputs] through the local API
+  * Derivation and output paths and optional {bpref "jobset-declared-inputs"}[declared direct inputs] through the local API and build page
   * Transitive and dynamic build dependencies, runtime references and reverse links
 * * Obtain a result
   * {bpref "gateway-retained-publication"}[Publication and retention] when checked
@@ -290,6 +290,10 @@ A successful non-null input reply before serialization requires a parsed key and
 :::
 
 Set `localBuildInputs` to `true` to retain these declarations in the process-local service without a worker pool. Retention defaults to off and stays off with a pool. Restrict access to callers authorized to see input paths. Use `GET /api/v1/jobsets/{project}/{name}/inputs/{epoch}/{id}/{selection}` with a canonical decimal run ID and a percent-encoded selection JSON object such as `{"name":["a.b"],"output":"out"}`. Ordinary build JSON stays unchanged.
+
+To share these paths with every web reader, set `HYDRA_JOBSET_BUILD_INPUTS=1` on the Perl web process. It defaults to off. Retaining the declaration on the private gateway alone leaves the browser route disabled. On a successful build with a result path, choose *Declared build inputs* to inspect source paths, direct derivations and required output names.
+
+The web client reads the historical build again and checks the input reply against its full key, derivation and output path. These reads can occur at different times. The client rejects declarations over 1 MiB or more than 4096 source paths, derivations and output names combined. It never presents a partial list as complete.
 
 Empty arrays report a known empty declaration. A retained build without usable evidence, including a nested dynamic requirement, returns `inputs` set to `null`. Missing runs and missing or ambiguous builds return distinct 404 codes. The caller relies on a faithful service history, a complete authenticated derivation document and delivery of the response. A provider that omits a source from an otherwise valid document can hide that edge. These declarations alone establish no realized store references.
 

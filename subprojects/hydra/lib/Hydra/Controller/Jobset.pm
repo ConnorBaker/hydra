@@ -45,7 +45,7 @@ sub gatewayJobName {
 sub jobsetChain :Chained('/') :PathPart('jobset') :CaptureArgs(2) {
     my ($self, $c, $projectName, $jobsetName) = @_;
 
-    my $detail = $c->action->name =~ /\Agateway_(?:runs?|build|step|log|step_log|attempt_log)\z/;
+    my $detail = $c->action->name =~ /\Agateway_(?:runs?|build|inputs|step|log|step_log|attempt_log)\z/;
     if ($c->stash->{jobsetGatewayOnly}) {
         notFound($c, "This jobset page is unavailable.") unless $detail || $c->action->name eq 'jobset';
         my $method = $c->request->method;
@@ -332,9 +332,40 @@ sub _gatewayBuild {
 }
 
 
+sub _inputsEnabled {
+    return ($ENV{HYDRA_JOBSET_BUILD_INPUTS} // '') eq '1';
+}
+
+
+sub _hasResult {
+    my ($build) = @_;
+    return $build->{status} eq 'succeeded' && defined $build->{outputPath} && $build->{derivationPath} =~ /\S/;
+}
+
+
+sub gateway_inputs :Chained('gateway_build_key') :PathPart('inputs') :Args(0) {
+    my ($self, $c) = @_;
+    my $missing = 'Declared inputs are unavailable for this build.';
+    notFound($c, $missing) unless _inputsEnabled();
+    badRequest($c, 'An input link takes no query parameters.') if keys %{$c->req->query_parameters};
+    my $build = $self->_gatewayBuild($c);
+    notFound($c, $missing) unless _hasResult($build);
+    my $stash = $c->stash;
+    my ($epoch, $id) = @{$stash->{gatewayBuildKey}};
+    my $reply = $self->gatewayRequest($c, sub {
+        $_[0]->read_build_inputs(@{$stash->{gatewayJobsetName}}, $epoch, $id, $build)
+    });
+    notFound($c, $missing) unless defined $reply;
+    $stash->{gatewayInputs} = $reply->{inputs};
+    $stash->{template} = 'jobset-gateway-inputs.tt';
+    $self->status_ok($c, entity => $reply);
+}
+
+
 sub gateway_build :Chained('gateway_build_key') :PathPart('') :Args(0) {
     my ($self, $c) = @_;
     my $build = $self->_gatewayBuild($c);
+    $c->stash->{gatewayInputsEnabled} = _inputsEnabled() && _hasResult($build);
     $c->stash->{template} = 'jobset-gateway-build.tt';
     $self->status_ok($c, entity => $build);
 }

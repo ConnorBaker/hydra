@@ -25,6 +25,9 @@
         [% IF build.derivationPath.length %]
           <tr><th>Derivation</th><td><code>[% HTML.escape(build.derivationPath) %]</code></td></tr>
         [% END %]
+        [% IF gatewayInputsEnabled %]
+          <tr><th>Dependencies</th><td><a [% HTML.attributes(href => gatewayBuildLink _ '/inputs') %]>Declared build inputs</a></td></tr>
+        [% END %]
         <tr><th>Build log</th><td>
           [% IF gatewayLogsEnabled %]
             <a [% HTML.attributes(href => gatewayBuildLink _ '/log') %]>View log</a>
