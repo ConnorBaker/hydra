@@ -188,6 +188,7 @@ import HydraQueueLaws.DurableQueue.EligibilityCheck
 import HydraQueueLaws.DurableQueue.EligibilityLaunch
 import HydraQueueLaws.NamedRealizationConsumer.Start
 import HydraQueueLaws.DurableQueue.RegistrationService
+import HydraQueueLaws.DurableQueue.RegistrationService.Retry
 import HydraQueueLaws.DurableQueue.ReportAssociation
 import HydraQueueLaws.DurableQueue.ReportGrant
 import HydraQueueLaws.NamedEvaluationMaterialization.Interrupted
@@ -720,6 +721,16 @@ Fix an immutable registration at zero-based rank `k` on one source. Use the {bpr
 Supply successful comparisons and restored positions through the next source read after the {bpref "paged-first-fit-progress"}[initial delay]. Within that delay in source turns, a fetched row has rank `k` and the full page callback has the winning comparison’s state transition. To identify the registration itself, require actual source page reads whose returned rows match the immutable registration array at each reported rank, including generation, kind and placements. Counting keys alone would give an invented key 31 the same rank as key 30 in a history of 10, 30 and 50. The bound counts committed turns. It gives no deadline for services to answer, no win for an individual contender and no guarantee of capacity or grant.
 
 In `ManagedWarmAdmission.lean`, PostgreSQL retains the third key as the cut while the worker is closed. After the first two rows, a fourth arrives. A fresh pass finishes the original suffix and rejects a stale comparison. With only the fourth registration eligible, the next pass wraps and grants the late request. Replay preserves its sole charge and the other three generations remain unknown.
+:::
+
+:::theorem "local-registration-retry" (parent := "queue-admission-implementation") (uses := "local-registration-visits, fresh-admission-after-error, paged-first-fit-progress") (lean := "Hydra.Controller.DurableQueue.RegistrationService.Retry.Ready, Hydra.Controller.DurableQueue.RegistrationService.Retry.Turn, Hydra.Controller.DurableQueue.RegistrationService.Retry.Visit, Hydra.Controller.DurableQueue.RegistrationService.Retry.answer, Hydra.Controller.DurableQueue.RegistrationService.Retry.retry, Hydra.Controller.DurableQueue.RegistrationService.Retry.after_failure")
+Consider two serviced local turns on the same fresh registration with one placement and an empty pending journal. Each checked snapshot contains exactly that bound offer, which fits. The first cursor update raises an error. The actual admission pass reports a candidate read failure before preparing the proposal. A false comparison would be a different case because the callback discards its Boolean result.
+
+Assume the driver handles that report and later reopens the same history. Supply the second visit, a winning comparison, completed cursor bookkeeping, continuing authorization, successful preparation and reservation, and an uncancelled pass. At the protected comparison require an unused operation, an unassigned pending generation and one free unit. The adapter must return the reference transition on that state and settle its recorded response. The theorem derives the local first-fit choice, exact submission and settled assignment zero.
+
+The two-turn projection assumes actual source reads, faithful offer capture and callback results, and corresponding authority calls. Relating those observations to one ordered production history remains open. This covers no arbitrary interruption, commit ambiguity, worker launch or wall-clock bound. The {bpref "local-registration-visits"}[visit bound] counts winning turns and cannot supply a missing service response.
+
+In the cold control of `ManagedWarmWorkerService.lean`, a PostgreSQL trigger aborts cursor updates before commit. A sequence counts at least two attempts by one continuous scheduler. The cursor, proposals, assignment and charge remain untouched. Removing the trigger lets the same process settle the original first grant while the worker is still cold. A fresh invocation recovers the single charge without starting work.
 :::
 
 :::theorem "one-row-registration-service" (parent := "queue-admission-implementation") (uses := "sqlite-registration-rotation, paged-first-fit-progress") (lean := "Hydra.Controller.DurableQueue.RegistrationService.Frame.page, Hydra.Controller.DurableQueue.RegistrationService.Frame.indexed, Hydra.Controller.DurableQueue.RegistrationService.Extends, Hydra.Controller.DurableQueue.RegistrationService.Wins.step, Hydra.Controller.DurableQueue.RegistrationService.Frame.funded, Hydra.Controller.DurableQueue.RegistrationService.Window, Hydra.Controller.DurableQueue.RegistrationService.Window.visit, Hydra.Controller.DurableQueue.RegistrationService.Window.selection, Hydra.Controller.DurableQueue.RegistrationService.moving_cut")

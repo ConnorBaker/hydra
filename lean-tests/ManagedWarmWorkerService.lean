@@ -697,7 +697,30 @@ private def cold (psql service profile directory scheduler : System.FilePath) (r
     require (← scaler.closeIdle 19 0) "idle closure failed"
     require ((← routes.read).revision role == 4) "contraction changed the advertised Service"
   let before ← registration
-  run enabled
+  if retained then run enabled
+  else
+    -- Fail after local planning, before preparation. Sequence increments
+    -- survive rollback and show that the same poller retried the update.
+    discard <| tx "CREATE SEQUENCE public.failed_visits;
+      CREATE FUNCTION public.block_visit() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN
+        PERFORM nextval('public.failed_visits');
+        RAISE EXCEPTION 'registration comparison unavailable';
+      END $$;
+      CREATE TRIGGER block_visit BEFORE UPDATE ON hydra_resource_reserved.registration_cursor
+        FOR EACH ROW EXECUTE FUNCTION public.block_visit()" false
+    IO.FS.writeFile file enabled.compress
+    withPoller scheduler file do
+      await (do return (← tx "SELECT last_value >= 2 FROM public.failed_visits" true) == "t")
+        "scheduler did not retry a failed registration comparison"
+      withheld
+      require ((← registration) == before && (← pool.store.authority handle.key) == .unknown &&
+        (← tx "SELECT count(*) FROM hydra_grant_proposals.calls" true) == "0")
+        "failed registration comparison advanced or prepared a grant"
+      discard <| tx "DROP TRIGGER block_visit ON hydra_resource_reserved.registration_cursor" false
+      await (do return (← tx "SELECT count(*) FROM hydra_grant_proposals.calls
+        WHERE receipt IS NOT NULL" true) == "1") "poller did not settle after registration recovery"
+      held
   held
   require ((← registration) != before) "cold reservation did not advance registration"
   run enabled
