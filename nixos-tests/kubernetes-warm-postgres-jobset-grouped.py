@@ -1,6 +1,6 @@
 
 # Both listeners are live. The operator serializes gate ownership for
-# this mixed fleet. Only advertise-managed-warm publishes their routes.
+# this mixed fleet. Two independent grouped observers share the scheduler config.
 host_route = {"host": "127.0.0.1", "port": tools["port"], "claimant": "20"}
 routes = [worker_route, host_route]
 host_unit = tools["unit"]
@@ -8,7 +8,45 @@ directory = tools["directory"]
 execution = directory + "/execution"
 group_config = installed | {"routes": routes, "admissionBatch": 2, "realizationBatch": 2,
                             "remotePlanner": planner_route}
-visit = [tools["scheduler"], "schedule-managed-warm-group", write("group.json", group_config), "--once"]
+schedule_file = write("group.json", group_config)
+visit = [tools["scheduler"], "schedule-managed-warm-group", schedule_file, "--once"]
+observe_group = [tools["scheduler"], "advertise-managed-warm-group", schedule_file]
+first_observer = "warm-observer-a.service"
+peer_observer = "warm-observer-b.service"
+
+
+def observer_process(unit):
+    fields = run("systemctl", "show", unit, "-p", "InvocationID", "-p", "MainPID",
+                 "-p", "ActiveState", "-p", "NRestarts")
+    data = dict(line.split("=", 1) for line in fields.splitlines())
+    pid = int(data["MainPID"])
+    assert data["ActiveState"] == "active" and pid > 0 and data["InvocationID"] and data["NRestarts"] == "0"
+    start = run("cat", f"/proc/{pid}/stat").rsplit(")", 1)[1].split()[19]
+    return data["InvocationID"], pid, start
+
+
+def start_observer(unit):
+    run("systemd-run", "--unit=" + unit, "--service-type=exec", *observe_group)
+    return observer_process(unit)
+
+
+def stop_observer(unit, process):
+    run("systemctl", "stop", unit)
+    kube1.fail(shlex.join(["systemctl", "is-active", unit]))
+    run("test", "!", "-e", f"/proc/{process[1]}")
+
+
+def published(route):
+    return sql("managed", f"""
+        SELECT octet_length(journal), draining::int, revision,
+               convert_from(worker,'UTF8'), convert_from(host,'UTF8'), port
+          FROM hydra_executor_directory.roles
+         WHERE claimant={int(route["claimant"])}
+    """)
+
+
+def advertisement(route, actor, revision):
+    return f"0|0|{revision}|{actor}|{route['host']}|{route['port']}"
 
 
 def enrolled(run_id):
@@ -75,15 +113,9 @@ def activate(route, actor, revision):
     current = host_actor if route == host_route else pod_actor
     assert current() == actor
     run(*turn(route, "open", actor))
-    file = write("advertise.json", visitor | {"route": route})
-    advertise = [tools["scheduler"], "advertise-managed-warm", file, "--once"]
-    assert run(*advertise).strip() == "advertised"
-    assert run(*advertise).strip() == "unchanged" and current() == actor
-    assert sql("managed", f"""
-        SELECT revision, convert_from(worker,'UTF8'), convert_from(host,'UTF8'), port
-          FROM hydra_executor_directory.roles
-         WHERE claimant={int(route["claimant"])} AND octet_length(journal)=0 AND NOT draining
-    """) == f"{revision}|{actor}|{route['host']}|{route['port']}"
+    expected = advertisement(route, actor, revision)
+    retry(lambda _: published(route) == expected, timeout=timeout)
+    assert current() == actor
 
 
 def check_winner(run_id, row, actor):
@@ -134,7 +166,12 @@ with subtest("Two enrolled alternatives with reachable workers still require liv
     assert gates() == "19|\n20|" and managed_grant() is None and not solver_reports()
     assert sql("managed", "SELECT count(*) FROM hydra_grant_proposals.calls") == "0"
     assert sql("managed", "SELECT count(*) FROM hydra_resource_reserved.recoverable_grants") == "0"
+    assert all(not published(route) for route in routes)
+    initial_process = start_observer(first_observer)
     activate(host_route, original, 1)
+    assert observer_process(first_observer) == initial_process
+    peer_process = start_observer(peer_observer)
+    assert peer_process[0] != initial_process[0]
     assert gates() == f"19|\n20|{original}" and enrolled(invocation) == pair
 
 
@@ -169,6 +206,24 @@ with subtest("HiGHS chooses the second live role and only its stock host execute
     """) == scope.encode().hex() + "|" + occurrence.encode().hex()
     assert "busy worker" in kube1.fail(shlex.join(turn(host_route, "close", original)) + " 2>&1", timeout=timeout)
     assert host_actor() == original and gates() == f"19|\n20|{original}"
+
+    # Negative control only. Keep scheduling paused while the gate names
+    # a different Pod. Both observers must challenge the actual listener.
+    crossed_uid = ("0" if pod_uid[0] != "0" else "1") + pod_uid[1:]
+    run(*turn(worker_route, "open", crossed_uid))
+    for process in (initial_process, peer_process):
+        command = ["journalctl", "-b", "-q", "-o", "cat", "_SYSTEMD_INVOCATION_ID=" + process[0]]
+        kube1.wait_until_succeeds(shlex.join(command) +
+                                  " | grep -F 'claimant 19: unconfirmed managed worker instance'", timeout=timeout)
+    assert pod_actor() == pod_uid and not published(worker_route)
+    run(*turn(worker_route, "close", crossed_uid))
+    assert observer_process(first_observer) == initial_process
+    assert observer_process(peer_observer) == peer_process
+    assert managed_grant() == grant and kube1.succeed(locate).strip() == fifo
+    stop_observer(first_observer, initial_process)
+    assert observer_process(peer_observer) == peer_process
+    assert published(host_route) == advertisement(host_route, original, 1)
+    assert gates() == f"19|\n20|{original}" and not published(worker_route)
     assert managed_grant() == grant and kube1.succeed(locate).strip() == fifo
     assert journal_state() == open_attempt and evaluation_held() == "t"
     kube1.succeed("printf 'release\\n' > " + quote(fifo), timeout=timeout)
@@ -218,7 +273,9 @@ with subtest("Replace the supervisor and gateway on retained storage while Iets 
     probe(host_route)
     replacement = host_actor()
     assert replacement != original
+    assert published(host_route) == advertisement(host_route, original, 1)
     activate(host_route, replacement, 2)
+    assert observer_process(peer_observer) == peer_process
     assert gates() == f"19|\n20|{replacement}"
     assert run("cat", execution + "/boundary.json") == scope and run("cat", stem + ".quiescence") == joined
     run("unlink", order)
@@ -256,7 +313,9 @@ with subtest("Replace the supervisor and gateway on retained storage while Iets 
 
 with subtest("A new open report chooses the first role while the replacement remains live but closed"):
     run(*turn(host_route, "close", replacement))
+    assert not published(worker_route)
     activate(worker_route, pod_uid, 1)
+    assert observer_process(peer_observer) == peer_process
     assert gates() == f"19|{pod_uid}\n20|" and host_actor() == replacement
     second_intent, second_id, second_path, second_drv, second_out = submit_fresh()
     assert managed_grant(second_id) is None and managed_grant() == terminal
@@ -292,3 +351,7 @@ with subtest("A new open report chooses the first role while the replacement rem
     assert sql("ledger", "SELECT count(*) FROM hydra_resource_reserved.recoverable_grants") == "2"
     host_starts()
     pod_exec(pod, "/bin/test", "!", "-e", out)
+    assert published(host_route) == advertisement(host_route, replacement, 2)
+    assert published(worker_route) == advertisement(worker_route, pod_uid, 1)
+    assert observer_process(peer_observer) == peer_process
+    stop_observer(peer_observer, peer_process)
