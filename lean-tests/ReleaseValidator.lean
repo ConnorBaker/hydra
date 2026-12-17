@@ -365,6 +365,17 @@ private def populate (store : Journal.Store ByteArray ByteArray ByteArray)
         else r#"{"attrPath":["unselected"],"error":"absent","fatal":false}"#
     let .appended ← store.append attempt i line.toUTF8 | throw (IO.userError "append")
 
+private def submission (jobs : List (Path × Iets.Job)) : ByteArray :=
+  let rows := jobs.map fun (name, job) => (name, job.drvPath, job.outputs)
+  (Lean.toJson (src, single.selection, rows)).compress.toUTF8
+
+private def restore (request : ByteArray) :
+    Option (Source × List (Path × String) × List (Path × Iets.Job)) := do
+  let raw ← (Lean.Json.parse (← String.fromUTF8? request)).toOption
+  let (source, selection, rows) ← (Lean.fromJson? (α := Source × List (Path × String) ×
+    List (Path × String × Array (String × Option String))) raw).toOption
+  return (source, selection, rows.map fun (name, drv, outputs) => (name, ⟨drv, outputs⟩))
+
 private def recorded (sqlite db : System.FilePath) : IO Unit := do
   let id ← JournalAuthority.SQLite.provision sqlite db
   let scope := "release".toUTF8
@@ -448,6 +459,29 @@ private def recorded (sqlite db : System.FilePath) : IO Unit := do
   -- job. A selected-only seal deliberately forgets this distinction.
   let completeDb := db.addExtension "complete"
   let completeId ← JournalAuthority.SQLite.provision sqlite completeDb
+  let registryFile := completeDb.addExtension "runs"
+  let identity := completeId.val.toUTF8
+  let occurrence := src.1.toUTF8
+  let registrations ← SQLiteJobsetRunRegistry.openWithRange sqlite registryFile allocation
+  let .accepted acceptedRun ← registrations.ensure identity occurrence (submission full.jobs) binding
+    | throw (IO.userError "missing accepted discovery")
+  check (acceptedRun.attempt == attempt) "wrong discovery invocation"
+  let changed := { full with jobs := (discovery, { tar with drvPath := "other.drv" }) :: preview.jobs }
+  let .conflict ← registrations.ensure identity occurrence (submission changed.jobs) binding
+    | throw (IO.userError "tarball substitution replaced accepted discovery")
+  let registered ← SQLiteJobsetRunRegistry.recoverAssigned sqlite registryFile ⟨allocation, none⟩
+  let some saved := (← registered.inventory identity).toList.lookup occurrence
+    | throw (IO.userError "missing discovery after reopen")
+  check (saved.request == submission full.jobs && saved.descriptor == acceptedRun.descriptor)
+    "reopened another submission"
+  -- A fork keeps the same journal identity and source but can expose a
+  -- different unselected declaration. Protect the registry independently.
+  discard <| IO.Process.run {
+    cmd := sqlite.toString, cwd := db.parent
+    args := #[completeDb.toString, "VACUUM INTO 'release.sqlite.complete-fork';"] }
+  let alteredDb := db.addExtension "complete-fork"
+  let altered := (← SQLiteJournal.openProtected sqlite alteredDb completeId).store
+  let .created ← altered.begin attempt binding | throw (IO.userError "alternate begin")
   let completeStore := (← SQLiteJournal.openProtected sqlite completeDb completeId).store
   let .created ← completeStore.begin attempt binding | throw (IO.userError "complete begin")
   let lines := [
@@ -456,6 +490,9 @@ private def recorded (sqlite db : System.FilePath) : IO Unit := do
     r#"{"attrPath":["a","b"],"drvPath":"two.drv","outputs":{"out":"application"}}"#]
   for (line, i) in lines.zipIdx do
     let .appended ← completeStore.append attempt i line.toUTF8 | throw (IO.userError "complete append")
+    let .appended ← altered.append attempt i (line.replace "first.drv" "other.drv").toUTF8
+      | throw (IO.userError "alternate append")
+  let .sealed ← altered.seal attempt ⟨3, success⟩ | throw (IO.userError "alternate seal")
   let .sealed ← completeStore.seal attempt ⟨3, success⟩ | throw (IO.userError "complete seal")
   let completeHandle ← SQLiteJournal.openReader sqlite completeDb completeId
   let directPreview := { preview with cut := (completeId.val, 42) }
@@ -465,6 +502,17 @@ private def recorded (sqlite db : System.FilePath) : IO Unit := do
     | throw (IO.userError "preview order changed discovery")
   check (allRows.reports == [some (x, "one.drv", "dev", "library"), none,
     some (y, "two.drv", "out", "application")]) "discovery altered selected ordinals"
+  let changedHandle ← SQLiteJournal.openReader sqlite alteredDb completeId
+  let some crossed ← Release.Replay.readFull changed single directPreview decode direct
+      success encodeSource saved "producer" 42 changedHandle 1 3
+    | throw (IO.userError "expected matching substituted preview and reports")
+  check (crossed.reports == allRows.reports) "substitution changed the selected declarations"
+  let readSaved := fun extra => Release.Replay.readAccepted restore extra single directPreview
+    decode direct success encodeSource saved "producer" 42
+  check (← readSaved changed changedHandle 1 3).isNone "changed tarball escaped registered replay"
+  let some original ← readSaved { full with jobs := full.jobs.reverse } completeHandle 1 3
+    | throw (IO.userError "reordered discovery failed registered replay")
+  check (original.reports == allRows.reports) "replay changed an original index"
   for changed in [
       { full with jobs := (discovery, { tar with drvPath := "other.drv" }) :: preview.jobs },
       { full with jobs := preview.jobs },

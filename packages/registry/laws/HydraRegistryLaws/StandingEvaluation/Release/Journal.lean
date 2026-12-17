@@ -256,7 +256,7 @@ private theorem checked (check : List ByteArray → Bool) {p : Preview ByteArray
     (served : state.CanServe epoch (Remote.PageHistory.log run.attempt snap))
     (read : readWith check m p decode direct success encode run producer epoch handle limit fuel s =
       .ok (some answer) t) :
-    check snap.rows ∧
+    check snap.rows ∧ answer.source = p.source ∧
     answer.cut = (id.val, epoch) ∧ epoch = state.writer.epoch ∧
     answer.attempt = (producer, run.attempt.invocation.toNat, run.attempt.number.toNat) ∧
     (m.candidates.lookup answer.attempt).map Prod.fst = some answer.source ∧
@@ -298,7 +298,7 @@ private theorem checked (check : List ByteArray → Bool) {p : Preview ByteArray
   change raw.attempt = run.attempt at identity
   rw [identity] at key
   rw [attempt, source, count, reports, allRows]
-  refine ⟨allRows ▸ exactRows, acut.trans cut, served.1, Prod.ext owner key.symm, candidate, pin,
+  refine ⟨allRows ▸ exactRows, rfl, acut.trans cut, served.1, Prod.ext owner key.symm, candidate, pin,
     binding.symm.trans original, (replay_prefix trace protectedRows applied).1, terminal, ?_, ?_, ?_, rfl⟩
   · rw [← allRows]; simp
   · rw [← allRows]
@@ -332,7 +332,7 @@ public theorem complete {p : Preview ByteArray J} {decode : ByteArray → Option
     matchesInventory p.binding snap.source (names m) (p.jobs.map fun (n, j) => (n, some j))
       (inventory m (fun bytes => (decode bytes).getD ([], none)) snap.rows) ∧
     answer.reports = snap.rows.map (citation m (fun bytes => (decode bytes).getD ([], none)) direct) := by
-  exact (checked m direct (fun _ => true) storage served read).2
+  exact (checked m direct (fun _ => true) storage served read).2.2
 
 /-- A complete discovery read is also a selected-only read with the same
 effect trace. The independently supplied order lists every required name
@@ -394,6 +394,89 @@ public theorem full_inventory {full : Inventory J} {p : Preview ByteArray J}
       obtain ⟨⟨a, b⟩, inside, rfl, rfl⟩ :=
         mem.mp ⟨bytes, List.mem_of_getElem? pos, by simp [parsed]⟩
       exact inside
+
+/-- Compare a complete preview against the original submitted declarations.
+Keep the ordered publication selection. Preview jobs may be reordered.
+Refuse a submission whose inventory cannot be recovered. -/
+public def readAccepted (restore : Submission → Option (Source × List (Path × String) × List (Path × J)))
+    (full : Inventory J) (m : Manifest) (p : Preview ByteArray J)
+    (decode : ByteArray → Option (Path × Option J)) (direct : J → String → Option (String × String))
+    (success : ByteArray) (encode : Source → ByteArray) (run : JobsetRunRegistry.Run Submission ByteArray)
+    (producer : String) (epoch : Nat) (handle : JournalAuthority.Reader id)
+    (limit fuel : Nat) : IO (Option Seal) := do
+  let some (source, selected, jobs) := restore run.request | return none
+  unless source = p.source ∧ selected = m.selection ∧ jobs.Perm full.jobs do return none
+  readFull full m p decode direct success encode run producer epoch handle limit fuel
+
+open Hydra.Protocol.JobsetRegistration
+open Hydra.Protocol.JobsetRegistration.AllocationHistory
+
+/-- A successful read at a served registration cut uses the run originally
+accepted at this scope and trigger. Every declaration recovered from that
+submission, selected or not, has bytes at the index used by the verifier.
+The two authorities must independently justify their reads. -/
+public theorem accepted_positions [DecidableEq Submission]
+    {restore : Submission → Option (Source × List (Path × String) × List (Path × J))}
+    {full : Inventory J} {p : Preview ByteArray J}
+    {decode : ByteArray → Option (Path × Option J)} {success : ByteArray}
+    {encode : Source → ByteArray} {producer : String} {epoch : Nat}
+    {snap : Remote.PageHistory.Snapshot} {answer : Seal}
+    {allocation : JobsetRunRegistry.Allocation}
+    {log view : List (Service.Command (ByteArray × ByteArray) Submission ByteArray)}
+    {before after : AuthorityPromotion.State (Service.Command (ByteArray × ByteArray) Submission ByteArray)}
+    {original : JobsetRunRegistry.Run Submission ByteArray} {generation : Nat}
+    (stored : (recover allocation log).history (id.val.toUTF8, p.source.1.toUTF8) = some original)
+    (covered : log <+: before.protectedLog)
+    (steps : Relation.ReflTransGen AuthorityPromotion.State.Step before after)
+    (current : after.CanServe generation view)
+    (delivered : (recover allocation view).history (id.val.toUTF8, p.source.1.toUTF8) = some run)
+    (storage : ∀ offset u v page, handle.reader.readPage run.attempt offset limit u =
+      .ok (.page page) v → CoveredPage state page)
+    (served : state.CanServe epoch (Remote.PageHistory.log run.attempt snap))
+    (read : readAccepted restore full m p decode direct success encode run producer epoch handle limit fuel s =
+      .ok (some answer) t) :
+    run = original ∧
+    readFull full m p decode direct success encode original producer epoch handle limit fuel s =
+      .ok (some answer) t ∧
+    answer.attempt = (producer, original.attempt.invocation.toNat, original.attempt.number.toNat) ∧
+    answer.source = p.source ∧ encode p.source = original.binding ∧
+    snap.source = original.binding ∧ snap.outcome = some success ∧
+    ∃ jobs, restore original.request = some (p.source, m.selection, jobs) ∧ jobs.Perm full.jobs ∧
+      full.order.Nodup ∧ full.order.Perm full.required ∧ full.order.Perm (jobs.map Prod.fst) ∧
+      ∀ n j, (n, j) ∈ jobs ↔ ∃ bytes, snap.rows[full.order.idxOf n]? = some bytes ∧
+        decode bytes = some (n, some j) ∧
+        answer.reports[full.order.idxOf n]? =
+          some (citation m (fun b => (decode b).getD ([], none)) direct bytes) := by
+  have same := Option.some.inj (delivered.symm.trans
+    (protected_retry stored covered steps current run.binding).1)
+  subst run
+  unfold readAccepted at read
+  cases accepted : restore original.request with
+  | none => simp only [accepted] at read; cases read
+  | some submitted =>
+    obtain ⟨source, selected, jobs⟩ := submitted
+    simp only [accepted] at read
+    split at read
+    case isFalse => cases read
+    rename_i compare
+    obtain ⟨rfl, selection, perm⟩ := compare
+    subst selected
+    obtain ⟨_, unique, required, order, indexed, allJobs⟩ := full_inventory m direct storage served read
+    obtain ⟨_, fromPreview, _, _, attempt, _, encoded, _, binding, outcome, _, _, _, reports⟩ :=
+      checked m direct (full.agrees decode) storage served read
+    rw [fromPreview] at encoded
+    refine ⟨rfl, read, attempt, fromPreview, encoded, binding, outcome, jobs, rfl, perm, unique, required,
+      order.trans (perm.map Prod.fst).symm, ?_⟩
+    intro n j
+    rw [perm.mem_iff, allJobs]
+    constructor
+    · rintro ⟨i, bytes, found, pos, parsed⟩
+      obtain ⟨bound, eq⟩ := List.getElem?_eq_some_iff.mp found
+      have index : full.order.idxOf n = i := by rw [← eq, unique.idxOf_getElem i bound]
+      rw [index]
+      exact ⟨bytes, pos, parsed, by rw [reports, List.getElem?_map, pos]; rfl⟩
+    · rintro ⟨bytes, pos, parsed, _⟩
+      exact ⟨_, bytes, indexed _ _ _ _ pos parsed, pos, parsed⟩
 
 /-- Link the winning receipt list to the actual bounded read that supplied
 its lookup. Recover the registered source and the original raw report at

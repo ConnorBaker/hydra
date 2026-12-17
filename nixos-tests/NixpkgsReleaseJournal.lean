@@ -67,20 +67,64 @@ private def selectedJobs (source : Json) : IO (Array (List String)) := do
 private def allocation :=
   JobsetRunRegistry.Allocation.reserve "release" #[⟨"release", 1, 2⟩]
 
-private def capture (id : JournalAuthority.Id) (sqlite database executable invocation binding : String) (args : List String) :
-    IO Unit := do
+private def releaseRow (system : String) (raw : Json) (report : Iets.Report) :
+    Except String (List String × Iets.Job) := do
+  let .ok job := report.result
+    | throw s!"release job {repr report.name} returned a diagnostic"
+  let observed ← raw.getObjValAs? String "system"
+  unless observed == system do throw "release system mismatch"
+  unless (job.drvPath.startsWith "/nix/store/" && job.drvPath.endsWith ".drv" &&
+    job.outputs.any (fun (name, _) => name == "out") &&
+    job.outputs.all fun (name, path) =>
+      !name.isEmpty && path.any (·.startsWith "/nix/store/")) do throw "missing named derivation output"
+  return (report.name, job)
+
+private def previewJobs (system : String) (rows : List Json) :=
+  rows.mapM fun row => do releaseRow system row (← Iets.decodeReport row)
+
+private def releaseSelection (system : String) :=
+  ["hello", "coreutils"].map fun n => ([n, system], "out")
+
+/-- The accepted request records the exact binding and all stock jobs.
+The report order is unknown until after capture. -/
+private structure Submission where
+  version : Nat
+  binding : String
+  selection : List (List String × String)
+  jobs : List Json
+  deriving FromJson, ToJson
+
+private def Submission.decode (bytes : ByteArray) :
+    Except String (Hydra.Release.Validator.Source × List (List String × String) × List (List String × Iets.Job)) := do
+  let some text := String.fromUTF8? bytes | throw "invalid submission encoding"
+  let saved : Submission ← Json.parse text >>= fromJson?
+  unless saved.version == 1 do throw "unsupported release submission"
+  let input : ReleaseInput ← Json.parse saved.binding >>= fromJson?
+  let effective ← Json.parse input.source
+  let names ← effective.getObjValAs? (List (List String)) "jobs"
+  let jobs ← previewJobs (← effective.getObjValAs? String "system") saved.jobs
+  unless names.Nodup ∧ (jobs.map Prod.fst).Perm names do throw "invalid discovery roster"
+  return ((input.invocation, input.source, saved.binding), saved.selection, jobs)
+
+private def capture (id : JournalAuthority.Id) (sqlite database executable invocation binding preview : String)
+    (args : List String) : IO Unit := do
   let attempt ← attempt invocation
   let input ← releaseInput attempt binding
   require (input.executable == executable && input.args == args) "release command mismatch"
-  let selected ← selectedJobs (← IO.ofExcept (Json.parse input.source))
+  let effective ← IO.ofExcept (Json.parse input.source)
+  let selected ← selectedJobs effective
+  let selection := releaseSelection (← IO.ofExcept (effective.getObjValAs? String "system"))
+  require (selected.toList == selection.map Prod.fst ++ [["tarball"]]) "changed discovery roster"
+  let jobs : List Json ← IO.ofExcept (Json.parse preview >>= fromJson?)
+  let request := (toJson (⟨1, binding, selection, jobs⟩ : Submission)).compress.toUTF8
+  let (source, _) ← IO.ofExcept (Submission.decode request)
   let db : System.FilePath := database
   let runs ← SQLiteJobsetRunRegistry.openWithRange sqlite (db.addExtension "runs") (← IO.ofExcept allocation)
   let token := invocation.toUTF8
-  let request := input.source.toUTF8
   let pinned : StandingEvaluation.ResolvedInput String String String String :=
     ⟨⟨invocation, input.source, binding⟩, executable⟩
   let permits := fun (q : ByteArray × ByteArray) (pair : String × String) =>
-    q.1 == pair.1.toUTF8 && q.2 == pair.2.toUTF8
+    q.1 == pair.1.toUTF8 && q.2 == request && (source.1, source.2.1) == pair
   let some (.accepted run) ← StandingEvaluation.registerPinned runs id.val.toUTF8
     ⟨[(token, request)], []⟩ permits token request pinned (fun x => x.source.provenance.toUTF8)
     | throw (IO.userError "missing new release trigger")
@@ -105,18 +149,6 @@ private structure Offer where
   order : List (List String)
   deriving FromJson
 
-private def releaseRow (system : String) (raw : Json) (report : Iets.Report) :
-    IO (List String × Iets.Job) := do
-  let .ok job := report.result
-    | throw (IO.userError s!"release job {repr report.name} returned a diagnostic")
-  let observed ← IO.ofExcept (raw.getObjValAs? String "system")
-  require (observed == system) "release system mismatch"
-  require (job.drvPath.startsWith "/nix/store/" && job.drvPath.endsWith ".drv" &&
-    job.outputs.any (fun (name, _) => name == "out") &&
-    job.outputs.all fun (name, path) =>
-      !name.isEmpty && path.any (·.startsWith "/nix/store/")) "missing named derivation output"
-  return (report.name, job)
-
 private def declared (job : Iets.Job) (output : String) : Option (String × String) := do
   let some path ← job.outputs.toList.lookup output | none
   return (job.drvPath, path)
@@ -128,8 +160,7 @@ private def observe (raw : RawReader) (attempt : Journal.Attempt) (binding offer
   let selected ← selectedJobs source
   let system ← IO.ofExcept (source.getObjValAs? String "system")
   let expected : Offer ← IO.ofExcept (Json.parse offer >>= fromJson?)
-  let offered ← expected.jobs.mapM fun row => do
-    releaseRow system row (← IO.ofExcept (Iets.decodeReport row))
+  let offered ← IO.ofExcept (previewJobs system expected.jobs)
   let reader := IetsJournal.reader raw
   let mut cursor := Remote.Cursor.initial attempt binding.toUTF8
   let mut observed : Array (List String × Iets.Job) := #[]
@@ -140,7 +171,7 @@ private def observe (raw : RawReader) (attempt : Journal.Attempt) (binding offer
     let #[entry] := progress.reports
       | throw (IO.userError "expected exactly one report on the current page")
     require (entry.ordinal == ordinal) "unexpected report ordinal"
-    let row ← releaseRow system (← IO.ofExcept (Json.parse entry.report.2)) entry.report.1
+    let row ← IO.ofExcept (releaseRow system (← IO.ofExcept (Json.parse entry.report.2)) entry.report.1)
     observed := observed.push row
     require (progress.cursor.next == ordinal + 1) "cursor did not advance by one report"
     if ordinal + 1 == selected.size then
@@ -400,26 +431,26 @@ private def collect (id : JournalAuthority.Id) (sqlite db : System.FilePath)
     let input ← releaseInput requested pin.binding
     let source : Source := (pin.invocation, input.source, pin.binding)
     return ((policy.producer, requested.invocation.toNat, requested.number.toNat), source, pin.rank)
-  let selection := ["hello", "coreutils"].map fun n => ([n, policy.system], "out")
+  let selection := releaseSelection policy.system
   let m : Manifest := ⟨selection, candidates, policy.worker.1, (policy.receiver, 1)⟩
   let mut entries := []
   let mut seals := []
   for (a, source, _) in candidates, offer in offers do
     let some run := inventory.toList.lookup source.1.toUTF8
       | throw (IO.userError "missing original trigger")
-    require (run.attempt == (← attempt source.1) && run.request == source.2.1.toUTF8 &&
+    require (run.attempt == (← attempt source.1) &&
       run.binding == source.2.2.toUTF8 && offer.binding == source.2.2) "release trigger mismatch"
     let effective ← IO.ofExcept (Json.parse source.2.1)
     let required ← selectedJobs effective
     let system ← IO.ofExcept (effective.getObjValAs? String "system")
     require (system == policy.system && required.toList == names m ++ [["tarball"]])
       "changed discovery roster"
-    let offered ← offer.jobs.mapM fun row => do
-      releaseRow policy.system row (← IO.ofExcept (Iets.decodeReport row))
+    let offered ← IO.ofExcept (previewJobs policy.system offer.jobs)
     let jobs := offered.filter fun row => (names m).contains row.1
     let preview : Release.Preview ByteArray Iets.Job := ⟨(id.val, 1), a, source, run.binding, jobs⟩
     let full : Release.Replay.Inventory Iets.Job := ⟨required.toList, offered, offer.order⟩
-    let some retained ← Release.Replay.readFull full m preview (decode system) declared
+    let some retained ← Release.Replay.readAccepted (fun b => (Submission.decode b).toOption)
+      full m preview (decode system) declared
       (IetsJournal.encodeTerminal .completed)
       (fun s => s.2.2.toUTF8) run policy.producer 1 reader 1 3
       | throw (IO.userError "missing protected release seal or inventory mismatch")
@@ -533,8 +564,8 @@ private def command (id : JournalAuthority.Id) : List String → IO Unit
   | ["dispatch", sqlite, db, policy, offers, request] =>
     Family.process id sqlite db policy offers (.dispatch request)
   | ["release", sqlite, db, policy, offers, evidence] => Family.process id sqlite db policy offers (.release evidence)
-  | "capture" :: sqlite :: database :: executable :: invocation :: source :: "--" :: args =>
-    capture id sqlite database executable invocation source args
+  | "capture" :: sqlite :: database :: executable :: invocation :: source :: preview :: "--" :: args =>
+    capture id sqlite database executable invocation source preview args
   | ["ready", address] => withReader id address fun reader => do
     let .unknown ← reader.readPage ⟨0, 0⟩ 0 1
       | throw (IO.userError "the journal did not return unknown for an unused attempt")

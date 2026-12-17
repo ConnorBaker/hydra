@@ -320,7 +320,7 @@ in
         ]), timeout=timeout)
         evaluator.succeed(shlex.join([
             *evaluation_env, *verifier, "capture", "${sqlite}", "${database}", iets,
-            run["invocation"], binding_for(run), "--", *capture_args(run),
+            run["invocation"], binding_for(run), json.dumps(offers[run["invocation"]]["jobs"]), "--", *capture_args(run),
         ]), timeout=timeout)
         # Retain the original positions separately from the independent preview.
         rows = evaluator.succeed(shlex.join([
@@ -350,7 +350,7 @@ in
         ]:
             status, message = evaluator.execute(shlex.join([
                 *evaluation_env, *verifier, "capture", "${sqlite}", unused, executable,
-                invocation, binding_for(earlier), "--", *args,
+                invocation, binding_for(earlier), "[]", "--", *args,
             ]) + " 2>&1", timeout=rpc_timeout)
             assert status != 0 and reason in message, message
             evaluator.fail(shlex.join(["test", "-e", unused]))
@@ -473,6 +473,30 @@ in
             dict(current, order=[["unknown"] if name == tar else name for name in current["order"]]),
         ]:
             command = shlex.join(family_command("enroll", last=crossed_preview))
+            status, reason = evaluator.execute(command + " 2>&1", timeout=timeout)
+            assert status != 0 and "missing protected release seal or inventory mismatch" in reason, reason
+
+    with subtest("Current preview and journal cannot replace the original release request"):
+        # Vary only the accepted request in a separate, non-serving copy.
+        # The supplied preview and all three physical reports still agree.
+        read_request = "SELECT CAST(submission AS TEXT) FROM hydra_jobset_runs WHERE invocation=2"
+        saved = json.loads(evaluator.succeed(shlex.join(["${sqlite}", "-readonly", ledger, read_request])))
+        assert saved == {
+            "version": 1, "binding": binding_for(later), "jobs": current["jobs"],
+            "selection": [[[name, "${system}"], "out"] for name in ("hello", "coreutils")],
+        }
+        changed_jobs = [old_tar if row == new_tar else row for row in saved["jobs"]]
+        legacy = source_for(later)
+        for label, submission in [
+            ("tarball", json.dumps(dict(saved, jobs=changed_jobs))),
+            ("selection", json.dumps(dict(saved, selection=saved["selection"][:1]))),
+            ("legacy", legacy),
+        ]:
+            isolated = "${runtime}/" + label + ".sqlite"
+            evaluator.succeed(shlex.join(["${sqlite}", ledger, ".backup " + isolated + ".runs"]))
+            update = f"UPDATE hydra_jobset_runs SET submission=X'{submission.encode().hex()}' WHERE invocation=2"
+            evaluator.succeed(shlex.join(["${sqlite}", isolated + ".runs", update]))
+            command = shlex.join(family_command("enroll", isolated))
             status, reason = evaluator.execute(command + " 2>&1", timeout=timeout)
             assert status != 0 and "missing protected release seal or inventory mismatch" in reason, reason
 
