@@ -37,17 +37,16 @@ theorem selected_filter {id : String} {cursor : Option String} {budget : Nat} {o
 /-- Both an initial selection and a retry filtered by retained IDs use the
 current parent snapshot. A successful answer is feasible for that parent.
 Only a nonempty window witnesses a remote attempt. -/
-theorem window_success {host : String} {address : Std.Net.SocketAddressV4} {deadline : Nat}
-    {window : Snapshot} {id : String} {ids : Std.HashSet String}
+theorem window_success {window : Snapshot} {id : String} {ids : Std.HashSet String}
     (original : s.validate ⟨s.id, #[]⟩ = .ok ())
     (filtered : window = { s with id, requests := s.requests.filter (ids.contains ·.id) })
-    (ok : planWindowBefore host address deadline limits s.id window before = .ok (.ok p) after) :
+    (ok : planWindowWith (planWith limits call) s.id window before = .ok (.ok p) after) :
     (Placement.caller s).MTr .ready [.request s, .response p] (.accepted p) ∧
       ((window.requests.isEmpty = true ∧ p = ⟨s.id, #[]⟩ ∧ before = after) ∨
         (window.requests.isEmpty = false ∧ ∃ q,
-          Accepted limits (attempt host address deadline limits) window q before after ∧
+          Accepted limits call window q before after ∧
           p = { q with snapshotId := s.id })) := by
-  unfold planWindowBefore at ok
+  unfold planWindowWith at ok
   split at ok
   · cases ok
     exact ⟨Placement.response_trace original, Or.inl ⟨by assumption, rfl, rfl⟩⟩
@@ -57,7 +56,7 @@ theorem window_success {host : String} {address : Std.Net.SocketAddressV4} {dead
   | error => cases mapped
   | ok q =>
     cases mapped
-    have accepted := remote_success_iff.mp called
+    have accepted := success_iff.mp called
     refine ⟨Placement.response_trace ?_, Or.inr ⟨Bool.eq_false_iff.mpr nonempty, q, accepted, rfl⟩⟩
     subst window
     apply s.validate_of_restriction _ _ q original _ accepted.valid
@@ -122,14 +121,13 @@ theorem failure_trace {err : PlanError}
 /-- The queue's window callback renders a typed failure only for a nonempty
 window. Preserve its actual cause, transport evidence and caller projection
 before attributing any effect to a planner. -/
-theorem window_failure {host : String} {address : Std.Net.SocketAddressV4} {deadline : Nat}
-    {parentId message : String} {window : Snapshot}
-    (bad : planWindowBefore host address deadline limits parentId window before =
+theorem window_failure {parentId message : String} {window : Snapshot}
+    (bad : planWindowWith (planWith limits call) parentId window before =
       .ok (.error message) after) :
     window.requests.isEmpty = false ∧ ∃ err,
-      planRemoteBefore host address deadline window limits before = .ok (.error err) after ∧
+      planWith limits call window before = .ok (.error err) after ∧
       message = s!"remote planner: {err.message}" ∧
-      Failed limits (attempt host address deadline limits) window err before after ∧
+      Failed limits call window err before after ∧
       match err with
       | .invalidRequest _ =>
         (Placement.caller window).MTr .ready [.failed .invalidRequest] (.failed .invalidRequest)
@@ -139,7 +137,7 @@ theorem window_failure {host : String} {address : Std.Net.SocketAddressV4} {dead
         (Placement.caller window).MTr .ready [.request window, .failed .rejected] (.failed .rejected)
       | .invalidReply _ =>
         (Placement.caller window).MTr .ready [.request window, .failed .invalidReply] (.failed .invalidReply) := by
-  unfold planWindowBefore at bad
+  unfold planWindowWith at bad
   split at bad
   · cases bad
   rename_i nonempty

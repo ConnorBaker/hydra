@@ -52,24 +52,25 @@ open Hydra.Scheduler (Snapshot)
 open Hydra.Scheduler.Envelope (Limits)
 
 private def openRemotePlanner : OpenRemotePlanner := fun remote windowBytes => do
-  let address ← IO.ofExcept remote.address
+  let endpoint ← IO.ofExcept (Hydra.Scheduler.Grpc.plannerEndpoint remote)
   -- The optional comparison adds forecast dimensions after window selection.
   -- Enforce the same payload budget on every call within the sweep.
   let limits ← IO.ofExcept (Limits.checked windowBytes remote.limits.replyBytes)
   return fun observeCursor => do
     let cursor ← observeCursor
-    let deadline := (← IO.monoMsNow) + remote.timeoutMs
+    let deadline ← endpoint.deadline
     let sent ← IO.mkRef (none : Option (Std.HashSet String))
     return fun snapshot => do
       let id := s!"{snapshot.id}/remote-window"
-      let plan := Hydra.Scheduler.Grpc.planWindowBefore remote.host address deadline limits snapshot.id
+      let planWindow := Hydra.Scheduler.Grpc.planWindowWith
+        (fun window => Hydra.Scheduler.Grpc.planEndpointBefore endpoint deadline window limits) snapshot.id
       if let some selected ← sent.get then
-        return ← plan { snapshot with id, requests := snapshot.requests.filter (selected.contains ·.id) }
+        return ← planWindow { snapshot with id, requests := snapshot.requests.filter (selected.contains ·.id) }
       let .ok window := Hydra.Scheduler.Grpc.selectWindow snapshot id cursor.after windowBytes cursor.orderedPage
         | return .error "remote planner: scheduler snapshot metadata is too large"
       for oversized in window.oversized do
         IO.eprintln s!"hydra-scheduler: remote planner: generation {oversized} exceeds its {windowBytes}-byte planning window"
-      let advice ← plan window.snapshot
+      let advice ← planWindow window.snapshot
       if let .ok _ := advice then
         if cursor.orderedPage || !window.snapshot.requests.isEmpty then
           if let some last := window.lastConsidered then
