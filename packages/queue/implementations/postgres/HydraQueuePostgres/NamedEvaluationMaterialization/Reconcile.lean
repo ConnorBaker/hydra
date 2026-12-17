@@ -132,11 +132,8 @@ private def restore (l : ManagedWarm.Link) (render : Render) (g : Grant) : IO Un
   PostgresAdmission.Identity.retainUsing .managedWarm d.source d.writer d.config child
     (ManagedWarm.expected item offer)
 
-/-- Recover one previously accepted transfer. No producer endpoint, launch
-permission, new evaluation admission or observation of a fresh row is needed. -/
-public def recoverSelection (l : ManagedWarm.Link) (render : Render) (scope : String)
-    (token : ByteArray) (placement : EvaluationEnrollment.Placement) (id : JournalAuthority.Id) :
-    IO Unit := do
+private def checkedTrigger (l : ManagedWarm.Link) (scope : String)
+    (token : ByteArray) (placement : EvaluationEnrollment.Placement) : IO Scheduled.Trigger := do
   l.verify
   ScheduledObservation.verifyTransfer l
   let registry ← Scheduled.registry l.evaluator
@@ -146,8 +143,83 @@ public def recoverSelection (l : ManagedWarm.Link) (render : Render) (scope : St
     | throw (IO.userError "expected one scheduled evaluator")
   unless Lean.toJson enrolled == Lean.toJson placement do
     throw (IO.userError "changed scheduled evaluation placement")
-  let grant ← originalGrant l ⟨scope, token, run⟩ id placement.claimant
+  return ⟨scope, token, run⟩
+
+/-- Recover one previously accepted transfer. No producer endpoint, launch
+permission, new evaluation admission or observation of a fresh row is needed. -/
+public def recoverSelection (l : ManagedWarm.Link) (render : Render) (scope : String)
+    (token : ByteArray) (placement : EvaluationEnrollment.Placement) (id : JournalAuthority.Id) :
+    IO Unit := do
+  let trigger ← checkedTrigger l scope token placement
+  let grant ← originalGrant l trigger id placement.claimant
   restore l render grant
+
+/-- A superseded trigger can only replay its accepted selection. A
+current trigger with an enrolled child still needs ordinary held visits
+for settlement. Missing or uncertain history never counts as an empty
+selection unless the corresponding read confirms absence. -/
+public def needsRecovery (l : ManagedWarm.Link) (render : Render) (scope : String)
+    (token : ByteArray) (placement : EvaluationEnrollment.Placement) (id : JournalAuthority.Id) :
+    IO Bool := do
+  let trigger ← checkedTrigger l scope token placement
+  let (call, _) ← Scheduled.proposalAt l trigger id placement.claimant
+  let c := l.evaluator.config
+  let view ← ResourceReservedPostgres.Decision.read l.tx c.pin c.pool c.limits call
+  if view.winner.isNone && view.receipt.isNone then return false
+  unless view.receipt = some (.recorded (.granted 0)) do
+    throw (IO.userError "unconfirmed scheduled evaluator comparison")
+  if view.winner.map (·.row.call) ≠ some call then return true
+  let g : Grant := ⟨call, 0, id.val⟩
+  let (pending, snapshot) ← selectionStatus l.tx l.policy g
+  if pending then return true
+  let work ← IO.ofExcept g.work
+  let start ← IO.ofExcept (ManagedWarm.resume l work snapshot)
+  if start == snapshot.position.next then return false
+  let page ← IO.ofExcept (ManagedWarm.lastPage work snapshot)
+  let item ← IO.ofExcept (ManagedWarm.classify l render g page)
+  let offer ← Early.validateOffer l.destination.config l.rule item
+  let [(saved, key)] := (← ManagedWarm.inventory l work).toList
+    | throw (IO.userError "missing or ambiguous scheduled registration")
+  unless saved = item do throw (IO.userError "changed scheduled registration")
+  let child := ManagedWarm.proposal key offer
+  let some enrolled ← PostgresAdmission.Enrollment.recover (ManagedWarm.writer l) l.target child
+    | return true
+  unless enrolled = ManagedWarm.expected item offer do throw (IO.userError "changed scheduled enrollment")
+  return false
+
+/-- One exact or roster visit chooses a single action. A failed recovery
+is retried from durable history on a later visit. -/
+public def visit (l : ManagedWarm.Link) (render : Render) (scope : String) (token : ByteArray)
+    (placement : EvaluationEnrollment.Placement) {id : JournalAuthority.Id} (route : Protected ε id)
+    (decode : ExecutionDecoder) (quiescent : Seal → IO Bool) : IO Bool := do
+  if ← needsRecovery l render scope token placement id then
+    recoverSelection l render scope token placement id
+    return true
+  runOnce l render scope token placement route decode quiescent
+
+/-- Only an affirmative decision to use ordinary reconciliation reaches
+the two admission and held rounds. Repair has no producer callback. -/
+public theorem visit_success {sent}
+    (ok : visit l render scope token placement route decode quiescent s = .ok sent t) :
+    ∃ u, (needsRecovery l render scope token placement id s = .ok true u ∧
+        recoverSelection l render scope token placement id u = .ok () t ∧ sent = true) ∨
+      (needsRecovery l render scope token placement id s = .ok false u ∧
+        runOnce l render scope token placement route decode quiescent u = .ok sent t) := by
+  unfold visit at ok
+  obtain ⟨_ | _, _, decision, ok⟩ := Hydra.EST.bind_ok.mp ok
+  · exact ⟨_, .inr ⟨decision, ok⟩⟩
+  obtain ⟨⟨⟩, _, recovered, done⟩ := Hydra.EST.bind_ok.mp ok
+  cases done
+  exact ⟨_, .inl ⟨decision, recovered, rfl⟩⟩
+
+/-- A failed recovery, including a competing completion that invalidated
+the ticket, returns the same error and state without polling the route. -/
+public theorem visit_interrupted {u cause}
+    (needed : needsRecovery l render scope token placement id s = .ok true u)
+    (failed : recoverSelection l render scope token placement id u = .error cause t) :
+    visit l render scope token placement route decode quiescent s = .error cause t := by
+  unfold visit
+  exact Hydra.EST.bind_error.mpr (.inr ⟨true, u, needed, Hydra.EST.bind_error.mpr (.inl failed)⟩)
 
 /-- Advancing without a child requires an unrelated row at the exact
 frontier, an empty destination and a compatible prior answer. The

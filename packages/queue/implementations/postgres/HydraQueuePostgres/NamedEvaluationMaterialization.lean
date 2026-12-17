@@ -271,12 +271,17 @@ public structure Snapshot where
 
 /-- A missing cursor means zero only when the grant, policy and reservation
 identity match. A missing header instead makes the read fail. -/
-private def snapshotQuery (scope : Scope) (g : Grant) (condition : String) : Except String String := do
+private def snapshotQuery (scope : Scope) (g : Grant) (condition : String)
+    (withPending := false) : Except String String := do
   let guard ← exact scope g
-  return s!"SELECT json_build_array(coalesce(c.frontier::text,'0'), c.total::text,
+  let snapshot := s!"json_build_array(coalesce(c.frontier::text,'0'), c.total::text,
       encode(c.outcome,'hex'), coalesce((SELECT json_agg(json_build_array(r.ordinal::text,
         encode(r.report,'hex')) ORDER BY r.ordinal) FROM {table}.report_rows r
-        WHERE {atKey g "r"} AND {condition}), '[]'::json))
+        WHERE {atKey g "r"} AND {condition}), '[]'::json))"
+  let result := if withPending then
+      s!"json_build_array(to_jsonb(c)->>'pending' IS NOT NULL, {snapshot})"
+    else snapshot
+  return s!"SELECT {result}
     FROM (SELECT 1) singleton LEFT JOIN {table}.report_cursor c ON {atKey g "c"}
     WHERE {guard}"
 
@@ -320,6 +325,16 @@ public def parse (reply : String) : Except String Snapshot := do
     let some bytes := Sql.decodeBlob (← fromJson? text) | throw "invalid report bytes"
     return (← number (← fromJson? ordinal), bytes)
   return ⟨p, rows⟩
+
+/-- Inspect the protected selection and latest row in one snapshot.
+Old read-only cursors have no pending column. A missing grant or
+malformed reply is an error, even for a zero frontier. -/
+public def selectionStatus (tx : Tx) (scope : Scope) (g : Grant) :
+    IO (Bool × Snapshot) := do
+  let sql ← IO.ofExcept (snapshotQuery scope g "r.ordinal = c.frontier - 1" true)
+  let #[pending, snapshot] ← IO.ofExcept (Json.parse (← tx sql true) >>= Json.getArr?)
+    | throw (IO.userError "missing scheduled checkpoint status")
+  IO.ofExcept do return (← fromJson? pending, ← parse snapshot.compress)
 
 -- Decode exactly the single original selection. Re-encoding catches
 -- noncanonical JSON, blob encodings and changes to the ticket version.

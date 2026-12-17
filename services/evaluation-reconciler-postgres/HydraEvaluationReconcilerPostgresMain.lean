@@ -247,7 +247,7 @@ private def reconcile (args : List String) : IO Unit := do
   let roster : Roster.Config := ⟨link, scope, c.evaluationPlacement, trust⟩
   let some (action, address, budget) := visit? | return ← Roster.install roster
   let route := Protected.grpc id c.evaluationPlacement.claimant address budget
-  let visit := fun bytes => Reconcile.runOnce link render scope bytes
+  let visit := fun bytes => Reconcile.visit link render scope bytes
     c.evaluationPlacement route Evaluator.IetsInventoryProfile.executionDecoder (·.quiescent trust)
   let report := fun (done : Bool) => IO.println (if done then "transferred" else "pending")
   match action with

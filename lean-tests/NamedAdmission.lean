@@ -2410,8 +2410,9 @@ def managed (target source ledger : Postgres.Transaction) (seed : Bool)
       (← PostgresRealizationRegistration.byAttemptUsing (read source c) fastWork.attempt).isEmpty &&
       (← pool.store.held).isEmpty) "transfer registered an ordinary child or charged a worker"
 
--- No evaluator process, endpoint, journal or producer executable is provided.
-def recoverSelection (psql services cli : String) (directory : System.FilePath) : IO Unit := do
+-- No evaluator runs. A silent listener detects any attempt to reach it.
+private def recoverOffline (psql services cli : String) (directory : System.FilePath)
+    (port : UInt16) (connected : IO Bool) : IO Unit := do
   let tx := fun name => (Hydra.Sql.Postgres.Service.mk psql services name).transaction
   let ledger := tx "ledger"
   let target := tx "managed"
@@ -2437,6 +2438,14 @@ def recoverSelection (psql services cli : String) (directory : System.FilePath) 
     check ((← invoke token).exitCode != 0) "unaccepted selection recovered"
   let evidence := Hydra.Sql.encodeBlob (← IO.FS.readBinFile (directory / "citation"))
   let cfg ← IO.ofExcept (Json.parse (← IO.FS.readFile config))
+  let visitConfig := (directory / "visit.json").toString
+  let settings := ((cfg.setObjVal! "host" "127.0.0.1").setObjVal! "port" (toJson port.toNat)).setObjVal!
+    "deadlineMs" (toJson 500)
+  IO.FS.writeFile visitConfig settings.compress
+  let exact := fun token => IO.Process.output {cmd := cli, args := #[visitConfig, token]}
+  let scan := IO.Process.output {cmd := cli, args := #["--visit-roster", visitConfig]}
+  let installed ← IO.Process.output {cmd := cli, args := #["--install-roster", config]}
+  check (installed.exitCode == 0) installed.stderr
   let queue ← IO.ofExcept (cfg.getObjVal? "managedWarmQueue")
   let placement ← IO.ofExcept (queue.getObjVal? "evaluationPlacement")
   let altered := queue.setObjVal! "evaluationPlacement" (placement.setObjVal! "operation" (toJson (99 : UInt64)))
@@ -2448,7 +2457,7 @@ def recoverSelection (psql services cli : String) (directory : System.FilePath) 
   let original ← ledger s!"SELECT encode(pending,'hex') FROM {cursor} WHERE {prior}" true
   discard <| ledger s!"UPDATE {cursor} SET pending=convert_to(
     replace(convert_from(pending,'UTF8'),'{evidence}','00'),'UTF8') WHERE {prior}" false
-  let crossed ← invoke "first"
+  let crossed ← exact "first"
   check (crossed.exitCode != 0 && crossed.stderr.contains "changed selection or predecessor" &&
     (← inventory) == "1") "changed canonical citation reached registration"
   discard <| ledger s!"UPDATE {cursor} SET pending=decode('{original}','hex') WHERE {prior}" false
@@ -2460,21 +2469,58 @@ def recoverSelection (psql services cli : String) (directory : System.FilePath) 
     BEGIN RAISE EXCEPTION 'lost enrollment'; END $$;
     CREATE TRIGGER cut BEFORE INSERT ON hydra_resource_reserved.proposal_enrollment
       FOR EACH ROW EXECUTE FUNCTION public.cut()" false
-  let interrupted ← invoke "first"
+  let interrupted ← exact "first"
   check (interrupted.exitCode != 0 && interrupted.stderr.contains "lost enrollment" &&
     (← ledger s!"SELECT frontier FROM {cursor} WHERE {prior} AND pending IS NULL AND total IS NULL" true) == "3")
     s!"lost completed selection: {interrupted.stderr}"
   discard <| target "DROP TRIGGER cut ON hydra_resource_reserved.proposal_enrollment" false
   check ((← target s!"SELECT count(*) FROM hydra_realization_registration.bindings
     WHERE evidence=decode('{evidence}','hex') AND ordinal='2'" true) == "1") "changed original citation"
+  let repaired ← scan
+  check (repaired.exitCode == 0 && repaired.stdout.endsWith " advanced\ntransferred\n" &&
+    (← target "SELECT count(*) FROM hydra_resource_reserved.proposal_enrollment" true) == "1")
+    s!"roster missed completed superseded selection: {repaired.stderr}"
+  -- An interrupted enrollment of the current trigger also needs repair.
+  discard <| target "CREATE TRIGGER cut BEFORE INSERT ON hydra_resource_reserved.proposal_enrollment
+    FOR EACH ROW EXECUTE FUNCTION public.cut()" false
+  let pending ← scan
+  check (pending.exitCode != 0 && pending.stderr.contains "visit failed (advanced)" &&
+    pending.stderr.contains "lost enrollment") s!"roster missed pending original selection: {pending.stderr}"
+  discard <| target "DROP TRIGGER cut ON hydra_resource_reserved.proposal_enrollment" false
+  let binding := s!"hydra_realization_registration.bindings WHERE request_id={firstRealization}"
+  let invocation ← target s!"SELECT invocation FROM {binding}" true
+  let hide := fun (value : String) => target s!"UPDATE hydra_realization_registration.bindings
+    SET invocation={value} WHERE request_id={firstRealization}" false
+  discard <| hide "0"
+  try
+    let missing ← exact "next"
+    check (missing.exitCode != 0 && missing.stderr.contains "missing or ambiguous scheduled registration" &&
+      (← inventory) == "2") "cleared checkpoint recreated a missing registration"
+  finally discard <| hide invocation
+  let enrolled ← exact "next"
+  check (enrolled.exitCode == 0 && enrolled.stdout == "transferred\n" &&
+    (← target "SELECT count(*) FROM hydra_resource_reserved.proposal_enrollment" true) == "2")
+    s!"missing enrollment did not recover: {enrolled.stderr}"
+  let repeated ← exact "first"
+  check (repeated.exitCode == 0 && repeated.stdout == "transferred\n")
+    s!"completed superseded transfer started a live visit: {repeated.stderr}"
   recover "first"
   recover "next"
-  recover "first"
+  check (!(← connected)) "repair contacted the evaluator"
   check ((← inventory) == "2" && (← holdings) == initial && (← decisions) == winners &&
     (← target "SELECT count(*) FROM hydra_resource_reserved.proposal_enrollment" true) == "2" &&
     (← target "SELECT count(*) FROM hydra_resource_reserved.slot_grants" true) == "0")
     "recovery changed grants, charges, decisions or child count"
   IO.println "Recovered pending and completed selections offline with an independent replacement held"
+
+def recoverSelection (psql services cli : String) (directory : System.FilePath) : IO Unit := do
+  let listener ← TCP.Socket.Server.mk
+  try
+    listener.bind (.v4 ⟨IPv4Addr.ofParts 127 0 0 1, 0⟩)
+    listener.listen 1
+    let accepted ← listener.accept.asTask
+    recoverOffline psql services cli directory (← listener.getSockName).port (IO.hasFinished accepted)
+  finally listener.close
 
 end Delivery
 
