@@ -294,6 +294,7 @@ pkgs.runCommand "hydra-lean-laws" { passthru = { inherit tests; }; } ''
   ${pkgs.coreutils}/bin/timeout --kill-after=5s 60s \
     ${leanLibrary}/bin/hydra-lean -DwarningAsError=true --stdin < ${./denotation.lean}
   check_lean --run ${./ReleaseValidator.lean} ${pkgs.sqlite.bin}/bin/sqlite3
+  check_lean --run ${./SuccessorSelection.lean}
   echo "Checking the model-backed realization handoff"
   ${pkgs.coreutils}/bin/timeout --kill-after=5s 60s \
     ${leanLibrary}/bin/hydra-lean -DwarningAsError=true --run ${./RealizationHandoff.lean}

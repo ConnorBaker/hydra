@@ -42,6 +42,7 @@ import HydraWorkerFilesystemLaws.NixExecutionBoundary.FailurePolicy
 import HydraQueueLaws.NamedEvaluationConsumer.JoinedRetry.Refusal
 import HydraRegistryLaws.RemoteEvaluationWork.NamedCapacity.OneShotPolicy
 import HydraQueuePostgres.NamedEvaluationConsumer
+import HydraQueue.NamedEvaluationMaterialization.Successor.Selection
 import HydraStoreApi.AdmissibleRealization
 import HydraExecutionLaws.RealizationRegistration
 import HydraExecutionLaws.ReservedEvidence
@@ -494,6 +495,16 @@ Three distinct assignments and allocations with descriptor attempt numbers `0, 1
 Events appended for other attempts preserve the original replayed inbox.
 
 Within one authority history, identify producers by generation and assignment. After replacement, admission against the current pending assignment rejects fresh predecessor reports. Exact retry of an accepted predecessor report recovers its citation. Neither changes authority state.
+:::
+
+:::theorem "evaluation-successor-selection" (parent := "evaluation-journal-semantics") (uses := "evaluation-replacement-reports, replacement-report-prefix-comparison") (lean := "Hydra.Controller.NamedEvaluationMaterialization.SuccessorSelection.Proposal, Hydra.Controller.NamedEvaluationMaterialization.SuccessorSelection.paired, Hydra.Controller.NamedEvaluationMaterialization.SuccessorSelection.extendsPrefix, Hydra.Controller.NamedEvaluationMaterialization.SuccessorSelection.citation, Hydra.Controller.NamedEvaluationMaterialization.SuccessorSelection.rekey, Hydra.Controller.NamedEvaluationMaterialization.SuccessorSelection.propose, Hydra.Controller.NamedEvaluationMaterialization.SuccessorSelection.proposed, Hydra.Controller.NamedEvaluationMaterialization.SuccessorSelection.attributed, Hydra.Controller.NamedEvaluationMaterialization.SuccessorSelection.continued, Hydra.Controller.NamedEvaluationMaterialization.SuccessorSelection.registered_iff")
+For the first conditional assignment, keep two identities. The successor supplies the positive report, including its actual attempt, journal, source, operation, ordinal and raw line. The realization registry groups requests by the original invocation and generation, segmented job name and output. Changing the registration attempt to that parent leaves the ordinal and evidence intact. An exact retry must reproduce both.
+
+Assume a consistent, previously accepted open prefix, faithful line decoding and offer rendering, and an authenticated rule, policy and replacement pair. Compare the successor prefix from zero against the entire retained range. Neither prefix may contain the selected name. The next page must contain one positive answer for that name and exactly one occurrence of the requested output. It must preserve any successor seal already seen. Only an open observation or successful completion permits a fresh proposal.
+
+In `SuccessorSelection.lean` two producers for the same parent give the same registration origin and different evidence. Submitting under each producer’s own attempt could allocate two child keys. Reusing the predecessor citation could falsely identify a changed producer as an exact retry. Even adding whitespace to a raw line changes the evidence. A crossed source, a different profile binding, an earlier diagnostic at the selected name and a changed or failed seal each block the proposal.
+
+This comparison is pure. The writer must still check the current assignment, preserve the accepted bytes across interruption and confirm the registered key. The {bpref "report-materialization-runtime"}[storage obligation] includes fencing writable copies after failover.
 :::
 
 # Realization and dynamic outputs
