@@ -2,6 +2,8 @@ import HydraAdmission.EvaluationEnrollment
 import HydraCompletionPostgres.ResourceReserved.Decision
 import HydraNixExecution.NativeResult
 import HydraQueueNix.NamedPlacement.Offer
+import HydraQueuePostgres.NamedEvaluationMaterialization.Group
+import HydraQueuePostgres.NamedRealizationConsumer.ManagedObservation.Result
 import HydraQueuePostgres.NamedEvaluationMaterialization.ScheduledConfig
 import HydraQueuePostgres.NamedEvaluationMaterialization.Successor.Observation
 import HydraRegistryPostgres.RealizationRegistration
@@ -203,6 +205,57 @@ private def queue (reader : ScheduledObservation.Reader) (lookup : Lookup)
         reader.results item call q.assignment | return none
     return NamedResult.recorded q (ManagedObservation.dispatch call q.assignment) receipt.result.evidence none
 
+-- A grouped read has no admission or repair capability. In particular
+-- both destination checks run through the same read-only client.
+private def readOnly (read : String → IO String) : Transaction := fun sql ro => do
+  unless ro do throw (IO.userError "write during grouped observation")
+  read sql
+
+private def groupedQueue (link : ManagedWarm.GroupLink) (lookup : Lookup)
+    (placement : EvaluationEnrollment.Placement) (id : Evaluator.JournalAuthority.Id)
+    (run : DurableReceipt) : IO NamedQueue.Gateway := do
+  let (trigger, _) ← registration lookup run
+  let d := link.destination
+  let render := NamedPlacement.encodeOffer d.config.limits
+  let empty : NamedQueue.Gateway := {
+    enroll := fun service => service
+    evaluation := fun _ => pure none
+    progress := fun _ => throw (IO.userError "missing grouped realization")
+    results := fun _ _ => throw (IO.userError "missing grouped realization") }
+  let some (g, child) ← ScheduledObservation.inspectGroup link render trigger.scope trigger.token placement id
+    | return empty
+  let grant : NamedQueue.EvaluationGrant := ⟨g.authority, g.call.operation, g.assignment⟩
+  let evaluation := fun rows receipt => do
+    unless receipt == run do throw (IO.userError "changed grouped registration")
+    return some (grant, rows)
+  let some (item, key) := child | return {empty with evaluation := evaluation #[]}
+  let (drv, outputs) ← IO.ofExcept (NamedQueue.citedReport run g.authority g.call.operation g.assignment item)
+  -- Keep the original item for enrollment and receipt recovery. Only the
+  -- accounting projection substitutes the cited report's work evidence.
+  let ⟨o, result⟩ ← ManagedObservation.readPlacementResult (fun h b => Agent.NativeResult.read h b .named)
+    (d.writer · true) d.config link.route.history link.route.scope link.rule item key
+  let projected := {item with evidence := WorkEvidence.encode drv outputs}
+  let refused := (Array.ofFn o.views).any (·.receipt == some (.recorded .rejected))
+  let diagnostic := if refused then match o.entry with
+    | .unknown => some "A placement was refused. No scheduler entry was observed for this realization."
+    | .pending none => some "A placement was refused. The realization is pending without an assignment."
+    | _ => none
+    else none
+  return { empty with
+    evaluation := evaluation #[(projected, key)]
+    progress := fun k => do
+      unless k == key do throw (IO.userError "changed grouped realization")
+      return (o.entry, diagnostic)
+    results := fun _ q => do
+      unless q.key == key && q.assignment == 0 && q.selection.name == item.origin.name &&
+          q.selection.output == item.origin.selection && q.derivationPath == drv && q.outputs == outputs do
+        throw (IO.userError "changed grouped result request")
+      let some r := result | throw (IO.userError "missing grouped result")
+      let handle := ManagedObservation.dispatch (o.inputs r.index).call 0
+      let some accepted := NamedResult.recorded q handle r.evidence.result.evidence none
+        | throw (IO.userError "grouped result differs from report")
+      return some accepted }
+
 private def observe (reader : ScheduledObservation.Reader) (lookup : Lookup)
     (receiver : HydraWebGateway.NamedPublication.Receiver) (run : DurableReceipt)
     (grant : NamedQueue.EvaluationGrant) (intent : RealizationHandoff.SelectedIntent)
@@ -238,18 +291,24 @@ private def observer (reader : ScheduledObservation.Reader) (lookup : Lookup)
 
 def readQueue (value : Json) : IO (Config × Bool) := do
   let options ← IO.ofExcept value.getObj?
+  if options.contains "groupedManaged" then throw (IO.userError "set groupedManaged at the top level")
   let holds ← IO.ofExcept (fromJson? (options.getD "readRouteHolds" (toJson false)))
   return (← IO.ofExcept (fromJson? value), holds)
 
 /-- Validate local inputs eagerly. The returned action rechecks the
 protected transfer policy before serving any command for this jobset. -/
 def prepare (jobs : Array Jobset) (remote : RemoteConfig) (c : Config) (readRouteHolds : Bool)
-    (publication : Option HydraWebGateway.NamedPublication.Receiver) : IO (IO Hydra.Jobset.Service) := do
+    (publication : Option HydraWebGateway.NamedPublication.Receiver) (grouped := false) : IO (IO Hydra.Jobset.Service) := do
   let .postgres (some psql) (some writable) none := remote.registry
     | throw (IO.userError "managedWarmQueue needs an explicit PostgreSQL client and trigger service")
   let #[job] := jobs | throw (IO.userError "expected one managed jobset")
   let #[profile] := remote.profiles | throw (IO.userError "expected one managed profile")
-  let #[worker] := c.rule.placements | throw (IO.userError "expected one managed placement")
+  if grouped then
+    unless !readRouteHolds && publication.isNone && c.rule.placements.size > 1 &&
+        c.evaluator.admissionPolicy.isNone && c.destination.admissionPolicy.isNone &&
+        toJson c.destination.registry == toJson c.destination.ledger do
+      throw (IO.userError "expected one dedicated managed group without holds or publication")
+  else unless c.rule.placements.size == 1 do throw (IO.userError "expected one managed placement")
   let authority ← IO.ofExcept (Evaluator.JournalAuthority.parse c.rule.authority)
   unless profile.profile == c.rule.profile && remote.evaluator.any (·.authority == authority.val) &&
       job.selections == #[⟨c.rule.name, c.rule.output⟩] && Agent.ReservationScope.valid c.scope &&
@@ -272,11 +331,22 @@ def prepare (jobs : Array Jobset) (remote : RemoteConfig) (c : Config) (readRout
   return do
     let e ← c.evaluator.open psql #[(toJson (job.project, job.name)).compress] .ordinary
     let d ← c.destination.open psql #[] .managedWarm
+    let source : Transaction := fun sql ro => if ro then e.source sql else writer.transaction sql false
+    let registry ← Scheduled.registry ⟨source, readOnly e.ledger, e.config⟩
+    if grouped then
+      let link : ManagedWarm.GroupLink :=
+        ⟨⟨readOnly e.source, readOnly e.ledger, e.config⟩, ⟨readOnly d.ledger, readOnly d.ledger, d.config⟩,
+          ⟨c.wireHistory, c.scope⟩, c.rule⟩
+      ScheduledObservation.verifyGroup link
+      let enroll := fun (service : DurableService) =>
+        service.withField "evaluationPlacement" (toJson c.evaluationPlacement) fun json =>
+          discard (EvaluationEnrollment.Schedule.decode json)
+      return ← openScheduledGatewayFor jobs remote registry enroll
+        (groupedQueue link registry.lookup c.evaluationPlacement authority)
+    let #[worker] := c.rule.placements | throw (IO.userError "expected one managed placement")
     let reader : ScheduledObservation.Reader := ⟨e, d, authority, c.evaluationPlacement.claimant,
       ⟨c.wireHistory, c.scope, worker.claimant⟩, c.rule, NamedPlacement.encodeOffer d.config.limits⟩
     reader.verifyPolicy
-    let source : Transaction := fun sql ro => if ro then e.source sql else writer.transaction sql false
-    let registry ← Scheduled.registry ⟨source, fun sql _ => e.ledger sql, e.config⟩
     openScheduledGateway jobs remote registry (queue reader registry.lookup c.evaluationPlacement)
       (publication.map (observer reader registry.lookup))
       (if readRouteHolds then some (reader.route.claimant, reader.heldCounts) else none)
@@ -356,7 +426,7 @@ private def usage := String.intercalate "\n" [
 private inductive Gateway where
   | portfolio (group : Jobsets.Scoped.Portfolio) (routes : Http.Routes)
   | managed (jobs : Array Jobsets.Jobset) (remote : Jobsets.RemoteConfig)
-      (config : HydraWebGateway.ManagedWarm.Config) (readRouteHolds : Bool)
+      (config : HydraWebGateway.ManagedWarm.Config) (readRouteHolds grouped : Bool)
       (publication : Option HydraWebGateway.NamedPublication.Receiver)
   | direct (config : Jobsets.Config) (remote : Option Jobsets.RemoteConfig)
   | scheduled (jobsets : Array Jobsets.Jobset) (remote : Jobsets.RemoteConfig) (fallbackIets : Option String)
@@ -364,6 +434,14 @@ private inductive Gateway where
 
 private def readConfig (config : Json) : IO Gateway := do
   let fields ← IO.ofExcept config.getObj?
+  let grouped ← IO.ofExcept (fromJson? (fields.getD "groupedManaged" (toJson false)))
+  if grouped then
+    let remote ← IO.ofExcept (config.getObjVal? "remote" >>= Json.getObj?)
+    unless remote.contains "managedWarmQueue" && !remote.contains "managedWarmQueues" &&
+        !(remote.get? "namedPublication").any (· != .null) &&
+        fields.getD "reserveWhileCold" (toJson false) == toJson false &&
+        fields.getD "controlledIntake" (toJson false) == toJson false do
+      throw (IO.userError "groupedManaged requires one managedWarmQueue without publication or cold intake")
   if fields.contains "managedWarmQueue" || fields.contains "managedWarmQueues" then
     throw (IO.userError "set managedWarmQueue or managedWarmQueues inside remote")
   if fields.contains "readinessBudgetMs" then
@@ -376,6 +454,7 @@ private def readConfig (config : Json) : IO Gateway := do
     throw (IO.userError "set namedPublication inside remote")
   if let some value := fields.get? "remote" then
     let options ← IO.ofExcept value.getObj?
+    if options.contains "groupedManaged" then throw (IO.userError "set groupedManaged at the top level")
     if let some routes := options.get? "managedWarmQueues" then
       unless options.toList.all (fun (k, _) => k == "managedWarmQueues" || k == "readinessBudgetMs") &&
           !fields.contains "workers" && !(fields.get? "realizationPlanner").any (· != .null) &&
@@ -408,7 +487,7 @@ private def readConfig (config : Json) : IO Gateway := do
           route.namedQueue.isNone do
         throw (IO.userError "managedWarmQueue requires exclusive scheduler control")
       let (queue, holds) ← HydraWebGateway.ManagedWarm.readQueue value
-      return .managed (← IO.ofExcept (config.getObjValAs? _ "jobsets")) route queue holds publication
+      return .managed (← IO.ofExcept (config.getObjValAs? _ "jobsets")) route queue holds grouped publication
     if route.namedQueue.isSome then
       if fields.contains "workers" || (fields.get? "realizationPlanner").any (· != .null) then
         throw (IO.userError "namedQueue requires exclusive scheduler control")
@@ -431,8 +510,8 @@ private def reconcile (terminate interrupt : Signal.Waiter) (gateway : Gateway) 
 private def withService (gateway : Gateway) (serve : Jobsets.Service → IO Bool) : IO Bool := do
   match gateway with
   | .portfolio group _ => serve group.service
-  | .managed jobs remote config holds publication =>
-    let start ← HydraWebGateway.ManagedWarm.prepare jobs remote config holds publication
+  | .managed jobs remote config holds grouped publication =>
+    let start ← HydraWebGateway.ManagedWarm.prepare jobs remote config holds publication grouped
     serve (← start)
   | .scheduled jobsets remote fallback none =>
     serve (← Jobsets.openScheduledService jobsets remote fallback)

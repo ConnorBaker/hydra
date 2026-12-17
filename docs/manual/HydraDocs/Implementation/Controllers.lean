@@ -526,7 +526,7 @@ Given an independently authenticated realization intent and rule, successful gro
 
 The PostgreSQL adapter requires a dedicated managed destination with its registry and ledger in the same database. Its writer locks the caller scope, resource pool, allocator and selected binding. It compares the original parent, name, output, ordinal and evidence again. The child must be alone for that parent, and its claimants must cover the installed fleet. A fresh group requires no prior preparation or reservation for that key. An existing group must match every operation and its encoded expectation, with no additions. The transaction raises an error on any discrepancy before commit.
 
-The guarantee depends on a protected read-committed writer, immutable installation and all writers respecting the registration, proposal and decision locks. The earlier registration and evaluator checkpoint are separate commits. Authorization of that registration, scheduling and worker activation remain outside this library check. The managed command still uses the single-placement path.
+The guarantee depends on a protected read-committed writer, immutable installation and all writers respecting the registration, proposal and decision locks. The earlier registration and evaluator checkpoint are separate commits. Authorization of that registration, scheduling and worker activation remain outside this library check. The {bpref "managed-warm-group-transfer"}[grouped reconciler] checks the protected report before enrolling its alternatives.
 :::
 
 :::proof "postgres-selected-placement-set"
@@ -540,7 +540,7 @@ The caller independently authenticates the full selected intent and supplies the
 :::proof "postgres-placement-set-observation"
 Follow the lookup and discovery checks to the grouped read. Distinct operation identifiers give the unique index. When the assignment is absent, case analysis excludes terminal and assigned entries. This reasoning assumes a protected reader of the co-located histories. The final SELECT rechecks the registration, fleet and entire enrollment alongside every decision in one snapshot. SQL correspondence remains open.
 
-`PlacementSetObservationPostgres.lean` uses a read-only role, races two alternatives, changes a decision between lookup and grouped read, and checks corrupt charges, extra operations and changed pins. A synthetic terminal reply tests retention across release. Observation alone authorizes no dispatch and verifies no realized output. The deployed gateway still uses its existing single-placement path.
+`PlacementSetObservationPostgres.lean` uses a read-only role, races two alternatives, changes a decision between lookup and grouped read, and checks corrupt charges, extra operations and changed pins. A synthetic terminal reply tests retention across release. Observation alone authorizes no dispatch and verifies no realized output. The gateway defaults to one placement. The {bpref "managed-group-result-gateway"}[opt-in grouped reader] checks the winning receipt separately.
 :::
 
 :::theorem "postgres-placement-result" (parent := "jobset-web-implementation") (uses := "postgres-placement-set-observation, managed-warm-historical-observation") (lean := "Hydra.Controller.NamedRealizationConsumer.Postgres.ManagedObservation.PlacementResult, Hydra.Controller.NamedRealizationConsumer.Postgres.ManagedObservation.resultReader, Hydra.Controller.NamedRealizationConsumer.Postgres.ManagedObservation.readPlacementResult, Hydra.Controller.NamedRealizationConsumer.Postgres.ManagedObservation.placementResult_read")
@@ -595,6 +595,16 @@ The grouped transfer pins both registration identities, the complete ordered rul
 Follow the successful installed-policy and trigger checks to the original grant. After restoration, apply the grouped enrollment and observation lemmas at the same key and intent. The destination writer serves both the registry and the queue. This argument assumes protected immutable histories across reads. Checkpoint acceptance, registration, checkpoint completion and enrollment commit separately.
 
 The `managed-group` case in `NamedAdmission.lean` loses each of those four replies on PostgreSQL. It refuses to display an incompletely enrolled child, races two repairs and reads the same registration with two operations. A changed audience, reversed preferences or foreign trigger scope fails. The test evaluator uses a local SQLite journal. This exercise does not establish evaluator failover, worker execution or publication.
+:::
+
+:::definition "managed-group-result-gateway" (parent := "jobset-web-implementation") (uses := "managed-warm-scheduled-gateway, managed-warm-group-transfer, postgres-placement-result") (lean := "Hydra.Web.Jobsets.openScheduledGatewayFor, Hydra.Controller.NamedEvaluationMaterialization.Postgres.ScheduledObservation.verifyGroup, Hydra.Web.Jobsets.NamedQueue.citedReport, Hydra.Web.Jobsets.NamedResult.recorded")
+For an installed {bpref "managed-warm-group-transfer"}[placement group], set top-level `groupedManaged` to `true` in the gateway configuration. Put the full ordered rule under `remote.managedWarmQueue`. Use the same read-only service for both destination entries. The gateway verifies the group policy before serving. This mode supports one jobset without route holds or named publication.
+
+Each run read checks the original registration and evaluator grant, then matches the report checkpoint to the complete registered intent and key. It retains that intent through the {bpref "postgres-placement-result"}[placement and receipt checks]. Only the accounting view replaces the original evidence with the cited derivation and outputs. These ordered reads assume immutable registrations, protected decisions and faithful clients throughout.
+
+A refused alternative can precede reservation. The build stays pending until a terminal decision. A successful result requires the original winning dispatch and matching native receipt, including after release or worker replacement. Inconsistent evidence fails the read. No current availability or receiver retention follows.
+
+`ManagedGroupGateway.lean` uses PostgreSQL and the HTTP gateway with a read-only role. The fixture records a refusal, reserves the request and grants the second placement. A synthetic native receipt survives settlement and replacement. The fixture then injects a failed observation and substitutes a receipt from the refused dispatch to check both responses.
 :::
 
 :::definition "managed-warm-scheduled-evaluator" (parent := "jobset-web-implementation") (uses := "managed-warm-scheduled-gateway") (lean := "Hydra.Controller.NamedEvaluationMaterialization.Postgres.Reconcile.runOnce, Hydra.Controller.NamedEvaluationMaterialization.Postgres.ManagedWarm.deliverIfReady, Hydra.Controller.RemoteEvaluationWork.Seal.quiescent, Hydra.Transport.Grpc.validClientHost, Hydra.Evaluator.Grpc.Endpoint.withResponseBefore")

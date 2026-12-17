@@ -10,6 +10,7 @@ let
   timeout = "${pkgs.coreutils}/bin/timeout";
   lean = pkgs.lib.getExe (
     leanRuntime.interpreterFor [
+      "lean-tests/ManagedGroupGateway.lean"
       "lean-tests/ManagedGroupInstallation.lean"
       "lean-tests/ManagedWarmRefresh.lean"
       "lean-tests/ManagedWarmScalerTakeover.lean"
@@ -281,15 +282,31 @@ pkgs.runCommand "hydra-managed-warm-worker-service" { } ''
       ${postgres}/bin/psql ${pkgs.lib.getExe worker} "$TMPDIR/poll.conf" "$TMPDIR/poll" \
       ${pkgs.lib.getExe scheduler}
   pg=${postgres}/bin
-  for name in source ledger managed; do
-    "$pg/createdb" "group_$name"
-    printf '[%s]\nhost=%s\nport=%s\nuser=%s\ndbname=group_%s\n' \
-      "$name" "$PGHOST" "$PGPORT" "$PGUSER" "$name" >> "$TMPDIR/group.conf"
-  done
-  PATH=${pkgs.gzip}/bin ${timeout} --kill-after=5s 180s \
-    ${lean} -DwarningAsError=true --run ${./ManagedGroupInstallation.lean} \
-      "$pg/psql" "$TMPDIR/group.conf" ${pkgs.lib.getExe setup} ${pkgs.lib.getExe reconciler} \
-      "$TMPDIR/group" ${pkgs.sqlite.bin}/bin/sqlite3 ${pkgs.lib.getExe leanRuntime.programs.hydra-lean-evaluator} ${producer}
+  "$pg/psql" -c 'CREATE ROLE group_reader LOGIN; ALTER ROLE group_reader SET default_transaction_read_only=on'
+  installManagedGroup() {
+    local suite=$1
+    for name in source ledger managed; do
+      "$pg/createdb" "$suite-$name"
+      if test "$suite" = group; then
+        "$pg/psql" -d "$suite-$name" -c '
+          ALTER DEFAULT PRIVILEGES GRANT USAGE ON SCHEMAS TO group_reader;
+          ALTER DEFAULT PRIVILEGES GRANT SELECT ON TABLES TO group_reader'
+        printf '[%s]\nhost=%s\nport=%s\nuser=group_reader\ndbname=%s-%s\n' \
+          "$name" "$PGHOST" "$PGPORT" "$suite" "$name" >> "$TMPDIR/group-reader.conf"
+      fi
+      printf '[%s]\nhost=%s\nport=%s\nuser=%s\ndbname=%s-%s\n' \
+        "$name" "$PGHOST" "$PGPORT" "$PGUSER" "$suite" "$name" >> "$TMPDIR/$suite.conf"
+    done
+    PATH=${pkgs.gzip}/bin ${timeout} --kill-after=5s 180s \
+      ${lean} -DwarningAsError=true --run ${./ManagedGroupInstallation.lean} \
+        "$pg/psql" "$TMPDIR/$suite.conf" ${pkgs.lib.getExe setup} ${pkgs.lib.getExe reconciler} \
+        "$TMPDIR/$suite" ${pkgs.sqlite.bin}/bin/sqlite3 ${pkgs.lib.getExe leanRuntime.programs.hydra-lean-evaluator} ${producer}
+  }
+  installManagedGroup group
+  ${timeout} --kill-after=5s 120s \
+    ${lean} -DwarningAsError=true --run ${./ManagedGroupGateway.lean} \
+      "$pg/psql" ${pkgs.lib.getExe leanRuntime.programs.hydra-web-gateway} ${pkgs.lib.getExe pkgs.curl} \
+      "$TMPDIR/group" "$TMPDIR/group-reader.conf" ${producer}
   for name in evaluation destination; do
     "$pg/createdb" "$name"
     printf '[%s]\nhost=%s\nport=%s\nuser=%s\ndbname=%s\n' \
@@ -358,5 +375,20 @@ pkgs.runCommand "hydra-managed-warm-worker-service" { } ''
       "$nix" ${pkgs.nix}/bin/nix-store ${lean} ${./NamedAdmission.lean} \
       ${pkgs.lib.getExe issuer} ${pkgs.lib.getExe sender} ${publisher} \
       ${pkgs.lib.getExe leanRuntime.programs.hydra-publication-archive}
+  installManagedGroup group-issuer
+  # Independent isolated Nix store for the second enrolled placement.
+  (
+    export HYDRA_ISSUE_WORK="$TMPDIR/group-issue"
+    mkdir -p "$HYDRA_ISSUE_WORK"
+    sourceStore="local?root=$HYDRA_ISSUE_WORK/source-store"
+    selected=$("$nix" --store "$sourceStore" eval --eval-store "$sourceStore" --raw \
+      --expr 'let dep = builtins.toFile "managed-input" "shared"; in builtins.toFile "managed-output" ("input " + dep)')
+    printf '%s\n' "$selected" > "$HYDRA_ISSUE_WORK/selected"
+    "$nix" --store "$sourceStore" path-info --recursive --json --json-format 2 "$selected" > "$HYDRA_ISSUE_WORK/info"
+    PATH=${pkgs.gzip}/bin ${timeout} --kill-after=5s 150s \
+      ${lean} -DwarningAsError=true --run ${./ManagedWarmWorkerService.lean} grouped-issue \
+        "$pg/psql" ${pkgs.lib.getExe worker} ${pkgs.lib.getExe issuer} "$TMPDIR/group-issuer/receipt.json" \
+        "$HYDRA_ISSUE_WORK" ${pkgs.nix}/bin/nix-store
+  )
   touch "$out"
 ''
