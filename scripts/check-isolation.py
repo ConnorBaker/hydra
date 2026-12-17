@@ -26,7 +26,10 @@ users = {
         "hydra-evaluator-worker", "hydra-init-two-hosts", "hydra-init-evaluator-comparison",
     },
     "hydra-worker": local | headless | {"hydra-realization-worker", "hydra-realization-worker-grpc-store"},
-    "hydra-managed-warm-executor": {"hydra-managed-warm-worker-postgres"},
+    "hydra-managed-warm-executor": {
+        "hydra-managed-warm-worker-postgres", "hydra-managed-warm-worker-postgres-local",
+    },
+    "hydra-managed-warm-worker-postgres": {"hydra-managed-warm-worker-postgres-local"},
     "hydra-headless-register": headless,
     "hydra-managed-build": {"hydra-cpu-arbitration", "cpu-arbitration-test"},
 }
@@ -60,6 +63,7 @@ other = {
     "registry-postgres": {"hydra-design-manual"},
     "registry-grpc": {"hydra-design-manual"},
     "rust": {"hydra-ws"},
+    "local-build-manager": {"hydra-local-build-manager", "hydra-managed-warm-worker-postgres-local"},
     "cpu-policy": {"hydra-cpu-policy", "hydra-cpu-arbitration", "cpu-policy-test", "cpu-arbitration-test"},
     "cpu-policy-test": {"cpu-policy-test"},
     "cpu-arbitration-test": {"cpu-arbitration-test"},
@@ -927,6 +931,7 @@ def check(base):
         "private": (module_path(graph, "HydraPlacementHighs.Highs"), {"hydra-scheduler-highs"}),
         "docs": (module_path(graph, "HydraDocs"), set()),
         "rust": ("subprojects/hydra-ws/src/main.rs", set()),
+        "local-build-manager": ("packages/nix/implementations/linux-process/manager.c", set()),
         "cpu-policy": ("subprojects/hydra-cpu-policy/src/main.rs", set()),
         "cpu-policy-test": ("subprojects/hydra-cpu-policy/src/tests.rs", set()),
         "cpu-arbitration-test": ("subprojects/hydra-cpu-arbitration/test.py", set()),
@@ -981,8 +986,8 @@ def check(base):
         else:
             edit = dict.fromkeys(("wrapper", "perl", "admin", "notify", "fetch"), "# changed")
             edit.update(docs="-- changed")
-            if Path(path).suffix in {".rs", ".py"}:
-                edit[name] = "// changed" if Path(path).suffix == ".rs" else "# changed"
+            if Path(path).suffix in {".c", ".rs", ".py"}:
+                edit[name] = "# changed" if Path(path).suffix == ".py" else "// changed"
             file.write_text(text + "\n" + edit.get(name, "example : True := True.intro") + "\n")
 
         shutil.copymode(source / path, file)

@@ -19,6 +19,8 @@ let
     "hydra-managed-admission-postgres"
     "hydra-managed-warm-executor"
     "hydra-managed-warm-worker-postgres"
+    "hydra-managed-warm-worker-postgres-local"
+    "hydra-local-build-manager"
     "hydra-local"
     "hydra-local-web"
     "hydra-local-direct"
