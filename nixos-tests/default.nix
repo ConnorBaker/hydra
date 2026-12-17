@@ -886,6 +886,15 @@ in
     }
   );
 
+  managed-iets-postgres = forEachSystem (
+    system:
+    import ./managed-iets-postgres.nix {
+      inherit system nixpkgs;
+      iets = ietsFor system;
+      leanRuntime = leanRuntimeFor system;
+    }
+  );
+
   managed-iets-retry = forEachSystem (
     system:
     import ./managed-iets-retry.nix {
