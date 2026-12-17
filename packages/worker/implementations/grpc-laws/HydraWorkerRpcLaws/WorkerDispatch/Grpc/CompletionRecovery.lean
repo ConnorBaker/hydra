@@ -143,12 +143,46 @@ open private Hydra.Agent.Grpc.serviceName Hydra.Agent.Grpc.methodName from Hydra
 open Hydra.Agent.Grpc (serviceName methodName)
 open private Refusal.base_bind Refusal.caught_bind from HydraWorkerRpcLaws.WorkerDispatch.Grpc.Refusal
 
-private theorem viaGrpc_cut {why : IO.Error}
-    (codec : Refusal.RoundTrip ⟨h, .complete e⟩ scope)
-    (failed : call serviceName methodName (encodeRequest ⟨h, .complete e⟩ scope) a = .error why b) :
-    (viaGrpc call scope).send h (.complete e) a = ⟨.error (.unobserved why), b⟩ := by
+private theorem viaGrpc_cut {cmd : Agent.Control.Command} {why : IO.Error}
+    (codec : Refusal.RoundTrip ⟨h, cmd⟩ scope)
+    (failed : call serviceName methodName (encodeRequest ⟨h, cmd⟩ scope) a = .error why b) :
+    (viaGrpc call scope).send h cmd a = ⟨.error (.unobserved why), b⟩ := by
   unfold Refusal.RoundTrip at codec
   simp only [viaGrpc, Refusal.base_bind, Agent.Grpc.callVia, codec, ↓reduceIte, Refusal.caught_bind, failed]
+  rfl
+
+private theorem Paired.masked_answer {cmd : Agent.Control.Command} {response : _root_.Grpc.CallResult} {why : IO.Error}
+    {captured : IO.Ref (Option _root_.Grpc.CallResult)} {c d f : Token}
+    (paired : Paired l call ⟨h, cmd⟩ scope a b s t mode)
+    (returned : call serviceName methodName (encodeRequest ⟨h, cmd⟩ scope) a = .ok response b)
+    (recorded : (captured.set (some response) : IO Unit) b = .ok () c)
+    (retained : (captured.get : BaseIO _) c = ⟨some response, d⟩)
+    (monitor : (captured.get >>= fun
+      | some value => (viaGrpc (fun _ _ _ => pure value) scope).send h cmd
+      | none => pure (.error (.unobserved why))) c =
+      ⟨.ok reply, f⟩) :
+    let interrupted := viaGrpc (fun service method bytes => do
+      captured.set (some (← call service method bytes))
+      throw why) scope
+    interrupted.send h cmd a = ⟨.error (.unobserved why), c⟩ ∧
+    Refusal.RoundTrip ⟨h, cmd⟩ scope ∧
+    ∃ body status, l.runIn mode (encodeRequest ⟨h, cmd⟩ scope) s =
+      .ok (body, status) t ∧ status.code = .ok ∧
+      Accepts scope reply ⟨h, cmd⟩ body := by
+  have step {α β : Type} (act : BaseIO α) (k : α → BaseIO β) :
+      (act >>= k) c = k (act c).val (act c).state := rfl
+  simp only [step, retained] at monitor
+  have codec := viaGrpc_request monitor
+  obtain ⟨result, read, ok, accepted, _⟩ := viaGrpc_answered monitor
+  change (pure response : IO _) d = .ok result f at read
+  cases read
+  obtain ⟨status, ran, same⟩ := paired _ returned
+  refine ⟨viaGrpc_cut codec ?_, codec, _, _, ran, same.trans ok, accepted⟩
+  change EST.bind _ _ a = _
+  simp only [EST.bind, returned]
+  change EST.bind (captured.set (some response) : IO Unit)
+    (fun _ => (throw why : IO _root_.Grpc.CallResult)) b = _
+  simp only [EST.bind, recorded]
   rfl
 
 /-- A monitor checks the response retained before the caller's transport
@@ -172,22 +206,74 @@ theorem Paired.masked_commit {response : _root_.Grpc.CallResult} {why : IO.Error
     Refusal.RoundTrip ⟨h, .complete e⟩ scope ∧
     ∃ body status, l.runIn mode (encodeRequest ⟨h, .complete e⟩ scope) s =
       .ok (body, status) t ∧ status.code = .ok ∧
-      Accepts scope (.completion (.decided .committed)) ⟨h, .complete e⟩ body := by
-  have step {α β : Type} (act : BaseIO α) (k : α → BaseIO β) :
-      (act >>= k) c = k (act c).val (act c).state := rfl
-  simp only [step, retained] at monitor
-  have codec := viaGrpc_request monitor
-  obtain ⟨result, read, ok, accepted, _⟩ := viaGrpc_answered monitor
-  change (pure response : IO _) d = .ok result f at read
-  cases read
-  obtain ⟨status, ran, same⟩ := paired _ returned
-  refine ⟨viaGrpc_cut codec ?_, codec, _, _, ran, same.trans ok, accepted⟩
-  change EST.bind _ _ a = _
-  simp only [EST.bind, returned]
-  change EST.bind (captured.set (some response) : IO Unit)
-    (fun _ => (throw why : IO _root_.Grpc.CallResult)) b = _
-  simp only [EST.bind, recorded]
-  rfl
+      Accepts scope (.completion (.decided .committed)) ⟨h, .complete e⟩ body :=
+  paired.masked_answer returned recorded retained monitor
+
+/-- The transport returned a response and a separate monitor decoded
+the captured bytes before we attribute the hidden Start to a listener.
+The monitor is evidence for the proof, unavailable to the caller. -/
+def MonitoredStart (l : Listener) (call : Call) (h : DispatchHandle) (scope : String)
+    (why : IO.Error) (captured : IO.Ref (Option _root_.Grpc.CallResult)) (a c s t : Token) : Prop :=
+  ∃ b response d f,
+    Paired l call ⟨h, .start⟩ scope a b s t .named ∧
+    call serviceName methodName (encodeRequest ⟨h, .start⟩ scope) a = .ok response b ∧
+    (captured.set (some response) : IO Unit) b = .ok () c ∧
+    (captured.get : BaseIO _) c = ⟨some response, d⟩ ∧
+    (captured.get >>= fun
+      | some value => (viaGrpc (fun _ _ _ => pure value) scope).send h .start
+      | none => pure (.error (.unobserved why))) c = ⟨.ok (.start .started), f⟩
+
+/-- Both clients return the same failure. Only the second call has a
+paired, independently checked emission from the named worker. -/
+def StartCuts (call : Call) (h : DispatchHandle) (scope : String) (why : IO.Error)
+    (captured : IO.Ref (Option _root_.Grpc.CallResult)) (a c : Token) : Prop :=
+  let interrupted := viaGrpc (fun service method bytes => do
+    captured.set (some (← call service method bytes))
+    throw why) scope
+  (viaGrpc (fun _ _ _ => throw why) scope).send h .start a = ⟨.error (.unobserved why), a⟩ ∧
+    interrupted.send h .start a = ⟨.error (.unobserved why), c⟩
+
+/-- Invert the masked named Start through the scoped method and its
+interpreter. The error itself supplies no evidence that the handler ran. -/
+theorem MonitoredStart.started {why captured c}
+    (seen : MonitoredStart l call h scope why captured a c s t)
+    (nonempty : scope.isEmpty = false) :
+    StartCuts call h scope why captured a c ∧
+      ∃ u, Permitted l scope h s u ∧ l.worker.start h u = .ok .started t := by
+  obtain ⟨_, _, _, _, paired, returned, recorded, retained, monitor⟩ := seen
+  obtain ⟨lost, codec, _, _, ran, good, checked⟩ :=
+    paired.masked_answer returned recorded retained monitor
+  obtain ⟨u, actual, allowed, command, encoded⟩ := invoked nonempty codec ran good
+  have decoded := (checked_reply encoded).2
+  unfold Accepts at decoded checked
+  cases Except.ok.inj (checked.symm.trans decoded)
+  exact ⟨⟨viaGrpc_cut codec rfl, lost⟩, u, allowed, command.start (nix := l.nix) (read := l.read)⟩
+
+/-- An exact retry after the masked response has its own route check.
+An active cache answers from its own action, independently of whether
+the first listener still holds its original task. -/
+theorem MonitoredStart.retried {why captured c} {again : Call} {z : Token}
+    {result : WorkerExecution.StartResult}
+    (seen : MonitoredStart l call h scope why captured a c s t)
+    (nonempty : scope.isEmpty = false)
+    (paired : Paired retry again ⟨h, .start⟩ scope c z x y .named)
+    (heard : (viaGrpc again scope).send h .start c = ⟨.ok (.start result), z⟩) :
+    let q : Request := ⟨h, .start⟩
+    StartCuts call h scope why captured a c ∧
+    (Hydra.Protocol.AuthorityCall.caller q (fun answer =>
+      (viaGrpc again scope).send h .start c = ⟨.ok answer, z⟩)).MTr .ready
+        [.call q, .cut q, .call q, .response q (.start result)] (.answered (.start result)) ∧
+    ∃ u v, Permitted l scope h s u ∧ l.worker.start h u = .ok .started t ∧
+      Permitted retry scope h x v ∧ retry.worker.start h v = .ok result y ∧
+      ∀ present, retry.worker.StartRead h v .active → retry.worker.StartAction h v present →
+        result = if present then .existing else .unavailable := by
+  obtain ⟨cuts, u, first, started⟩ := seen.started nonempty
+  obtain ⟨v, later, command⟩ := paired.interpreted heard nonempty
+  have invoked := command.start (nix := retry.nix) (read := retry.read)
+  refine ⟨cuts, ?_, u, v, first, started, later, invoked,
+    fun _ => ExecutionAuthority.Worker.active_retry invoked⟩
+  exact .stepL ⟨.request, rfl⟩ (.stepL ⟨.transportCut, rfl⟩
+    (.stepL ⟨.retry, rfl⟩ (.stepL ⟨.response _ heard, rfl⟩ .refl)))
 
 /-- The same caller failure can precede submission or follow a checked
 commit. In the latter run, retry exactly this request after the protected

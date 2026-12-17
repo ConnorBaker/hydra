@@ -153,6 +153,7 @@ import HydraElasticityLaws.WarmPool.Kubernetes.Rebind
 import HydraElasticityKubernetes.WarmPool.Readiness
 import HydraElasticity.WarmPool.Pressure
 import HydraElasticityLaws.WarmPool.Postgres.Supervisor
+import HydraElasticityLaws.WarmPool.Postgres.Start
 import HydraElasticityLaws.WarmPool.Pressure.Verified
 import HydraElasticityPostgres.WarmPool
 import HydraElasticityPostgres.Managed
@@ -1512,10 +1513,18 @@ Trace the permission back to its issue in the prefix ending just before use. At 
 In `NamedAuthority.lean`, two caches bind one grant at the same instance through independently opened SQLite handles. After a lost outer Start reply, the original cache returns `existing` and its peer refuses a second Start. Replace the instance and start a second generation with identical dispatch fields. Both controlled actions pause. With two earlier holds, the four CPU charges exclude a further grant. Settling the first generation leaves the second busy and charged until its own confirmation and settlement.
 :::
 
-:::theorem "remote-executor-correspondence" (parent := "worker-control-implementation") (uses := "remote-launch-charges, remote-executor-retirement, operator-executor-registration, named-staged-task, managed-warm-ordered-entry") (tags := "open-obligation")
+:::theorem "postgres-masked-start" (parent := "worker-control-implementation") (uses := "worker-control-start-retry, postgres-managed-supervisor-effects") (lean := "Hydra.Controller.WorkerDispatch.Client.Completion.MonitoredStart, Hydra.Controller.WorkerDispatch.Client.Completion.StartCuts, Hydra.Controller.WorkerDispatch.Client.Completion.MonitoredStart.started, Hydra.Controller.WorkerDispatch.Client.Completion.MonitoredStart.retried, Hydra.Controller.WarmPool.Postgres.Managed.Effects.interrupted_start, Hydra.Controller.WarmPool.Postgres.Managed.Effects.recovered_start")
+A named Start can give the caller the same error before submission and after acceptance. In the second case, pair the call with the serving listener and independently decode its hidden reply. A fresh acceptance on the installed PostgreSQL supervisor requires the current dispatch, a successful launch check, the worker instance’s acquisition of that occurrence and handoff to a task. An immediate retry checks its own route. An active cache answers according to whether it has the action.
+
+Recover the original proposal before the call. If a replacement reads the same winning assignment for that proposal after the cut, it recovers the same generation, operation, claimant, assignment and descriptor. Under the supervisor’s retained admission history, a successful permission read for that dispatch identifies the original occurrence.
+
+The ManagedWarmStart loopback fixture gates a synthetic action. It observes no claim before submission, reopens the journal after the hidden acceptance and checks the charge and occurrence without a join. A different operation can share the numeric occurrence and still fail both Start and permission lookup. Retrying the original finds one active task. Peer attribution, continuity across writer changes and physical execution remain separate obligations.
+:::
+
+:::theorem "remote-executor-correspondence" (parent := "worker-control-implementation") (uses := "remote-launch-charges, remote-executor-retirement, operator-executor-registration, named-staged-task, managed-warm-ordered-entry, postgres-masked-start") (tags := "open-obligation")
 *Open obligation.* Bind grant to run before Start. Arbitrate across aliases. Register routes before granting authority. Charge independent overlapping runs separately. Authenticate scoped samples covering delegated work and delayed starts. Preserve fences through replacement. Claims leave activity uncertain. Hold through drain and durable confirmation. Recover by full binding after lost replies or cleanup.
 
-The {bpref "managed-warm-ordered-entry"}[completed executor path] orders a successful admission read before the manager call. Derive the {bpref "remote-launch-history"}[history] from actual effects. Prove the protected association existed before use. A retained record alone cannot date its creation. Require one serialized authority across aliases. Copies with identical pins can each issue independently. Establish registration at issue and justify the route through use. A directory update can leave earlier work running at a replaced endpoint.
+The {bpref "postgres-masked-start"}[accepted Start] reaches task handoff even when the reply is lost. The {bpref "managed-warm-ordered-entry"}[completed executor path] orders a successful admission read before the manager call. Derive the {bpref "remote-launch-history"}[history] from actual effects. Prove the protected association existed before use. A retained record alone cannot date its creation. Require one serialized authority across aliases. Copies with identical pins can each issue independently. Establish registration at issue and justify the route through use. A directory update can leave earlier work running at a replaced endpoint.
 :::
 
 ### What evidence can remote adapters supply?

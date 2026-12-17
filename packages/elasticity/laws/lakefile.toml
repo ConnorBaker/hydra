@@ -88,6 +88,10 @@ path = "../../worker/recovery/core"
 name = "hydra-lib-worker-recovery-sqlite"
 path = "../../worker/implementations/recovery/sqlite"
 
+[[require]]
+name = "hydra-lib-worker-rpc-laws"
+path = "../../worker/implementations/grpc-laws"
+
 [[lean_lib]]
 globs = [ "HydraElasticityLaws.+" ]
 name  = "HydraElasticityLaws"
