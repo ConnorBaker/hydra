@@ -12,6 +12,7 @@ import HydraExecutionLaws.JobPublication.Fencing
 import HydraExecutionLaws.Promotion.PartitionFence
 import HydraExecutionLaws.Promotion.SharedWriter
 import HydraExecutionLaws.Promotion.SharedWriter.Supervisor
+import HydraExecutionLaws.Promotion.SharedWriter.Replay
 import HydraCompletionPostgres.PromotionRoute
 import HydraCompletionLaws.PromotionRoute
 import HydraCompletionLaws.TerminalHandoff
@@ -260,7 +261,21 @@ Compare every retained fence with the cut from its own closed gate. Apply the ac
 
 In `PromotionRoute.lean` the inventory comparison accepts a projected pair. The supervisor refuses it when only the first SQLite store has a reservation and again when the second store has a reservation but its simulated gate protects position 140 instead of 120. With both cuts correct, publishing the first leaves the second pending. Reopening both stores recovers separate receipts and positions. The fixture supplies process pins, exclusion and replay. `PromotionPartitionFence.lean` also substitutes a pin after consumption and loses a commit reply in separate runs. Neither invokes the sender.
 
-:::theorem "shared-writer-deployment-refinement" (parent := "deployment-refinement") (uses := "shared-writer-supervisor") (tags := "open-obligation")
+:::theorem "shared-writer-replay" (parent := "authority-promotion") (uses := "shared-writer-supervisor") (lean := "Hydra.Completion.Promotion.SharedWriter.Batch, Hydra.Completion.Promotion.SharedWriter.through, Hydra.Completion.Promotion.SharedWriter.project, Hydra.Completion.Promotion.SharedWriter.project_eq, Hydra.Completion.Promotion.SharedWriter.project_prefix, Hydra.Completion.Promotion.SharedWriter.Stream, Hydra.Completion.Promotion.SharedWriter.Replay, Hydra.Completion.Promotion.SharedWriter.Replay.Closed, Hydra.Completion.Promotion.SharedWriter.Replay.covers, Hydra.Completion.Promotion.SharedWriter.Replay.publish, Hydra.Completion.Promotion.SharedWriter.short_fork, Hydra.Completion.Promotion.SharedWriter.reordered")
+For a consumed switch, interpret one complete stream of committed transactions per pinned incarnation. Each transaction gives its ordered journal effects by scope and the position at which the whole transaction becomes visible. Commit positions strictly increase. The source and candidate agree on all transactions through a common position covering every frozen gate on the same lineage. Their later histories may differ.
+
+Each route is fenced at its expected epoch. Its protected log equals its projection of the source at its own gate cutoff. Interpret the retained standby observations and any later writer confirmation on the same candidate stream within its applied extent.
+
+Every retained route then meets the journal precondition for promotion at its standby observation. After exact confirmation, a route can publish its candidate projection. If a protected read extends to that same closed state by legal handoff steps, the candidate’s applied journal and all later authorized snapshots preserve the read. The closed epoch stays excluded.
+:::
+
+:::proof "shared-writer-replay"
+Filtering the common prefix again at a gate cutoff selects exactly the complete transactions through that cutoff, including when it falls between commit positions. On an ordered stream, raising a cutoff can only append transactions. Projecting each transaction’s effects in order preserves this prefix. Apply the supervisor laws first to all prepared routes and then to a confirmation with the same candidate pin.
+
+A sibling can agree through byte 16, reproduce the first route and flush through byte 64 while missing the second route’s protected commit at byte 32. Even on one stream, listing 64 before 32 would prepend an effect to a journal as the cutoff rises.
+:::
+
+:::theorem "shared-writer-deployment-refinement" (parent := "deployment-refinement") (uses := "shared-writer-supervisor, shared-writer-replay") (tags := "open-obligation")
 *Open obligation.* Bind the retained inventory to one physical promotion and candidate. Freeze membership through activation, exclude old commits and new reply authorizations throughout, and verify coverage against that successor. Independent routes can publish separately after the switch. Protect cross-scope observations at their own scope.
 
 Supply authenticated per-route observations to the {bpref "shared-writer-supervisor"}[supervisor guard]. Commit the comparison and consumption together under the membership lock. The supervisor must bind names to the exact physical incarnations, mediate all membership edits through activation, serialize retries and deduplicate the physical effect across crashes. Retain the preparation and command cell across restarts without rollback. Every sender must consume its own generation through the same supervisor. A lost sender can leave the cell consumed before sending. Standby status alone cannot establish that no delayed sender or command remains. Authenticate the pinned process and its applied history through confirmation. Two promoted siblings can share a cluster identifier and direct parent timeline. If the supervisor loses the command outcome and cannot verify the writer, keep the route pending. Verify that each route uses confirmation from that same switch. With an extensible gate, the manager can admit a new scope on a live writer after closing the first scope. The gate manager must also participate in the membership freeze.
@@ -270,6 +285,8 @@ The {ref "partition-fence-fixture"}[two-database fixture] has one aggregate comp
 To apply `activation_covers`, each projected journal must be fenced at the expected epoch, its protected log must equal its journal at the retained cut, and its prefix must survive through the reported applied position. The fixture assumes exclusive control over membership and process identity between the projection and dispatch. The supervisor rechecks the preparation, incarnation and applied snapshot on consumption.
 
 Append `--consumed-before-send` to the `PostgresPartition.py` invocation in `lean-tests/default.nix` to stop the sender just after consumption commits. Two fresh coordinators retry activation. Each must receive an unknown answer and observe the same pending request. The supervisor must retain the consumed generation without a confirmation. The candidate must remain a standby with no `pg_promote` statement in its log. The ordinary run instead interrupts after the command and checks for exactly one such statement on the pinned candidate through receipt recovery. The controls distinguish these executions for the test. A replacement coordinator cannot infer from the standby role that an earlier sender cannot resume.
+
+The {bpref "shared-writer-replay"}[ordered replay law] still needs authenticated, complete transaction streams and a faithful interpretation of their scope effects. The {ref "check-loss-commands"}[Patroni jobset run] checked both replicas against a saved publication and verified that the promoted writer’s direct fork and flush covered the cut. These observations alone cannot establish agreement on all intervening transactions or fence a partitioned writer.
 :::
 
 :::theorem "partition-promotion-cut" (parent := "authority-promotion") (uses := "fenced-route-refinement") (lean := "Hydra.Completion.Promotion.PartitionFence.Acknowledgements.close_freezes, Hydra.Completion.Promotion.PartitionFence.Acknowledgements.cut_covers_authorized, Hydra.Completion.Promotion.PartitionFence.Sources.fence, Hydra.Completion.Promotion.PartitionFence.missing_exclusion, Hydra.Completion.Promotion.PartitionFence.verified_promotion_covers_authorized")
