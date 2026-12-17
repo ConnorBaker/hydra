@@ -26,7 +26,9 @@ local instance : LawfulMonad IO := LawfulMonad.mk' _
 
 private theorem mapped {α β : Type} {f : α → IO β} {xs : List α} {ys : List β}
     {s t : Token} {y : β} (run : xs.mapM f s = .ok ys t) (mem : y ∈ ys) :
-    ∃ x ∈ xs, ∃ a b, f x a = .ok y b := by
+    ∃ x ∈ xs, ∃ a b, f x a = .ok y b ∧ ∃ left right prior later,
+      xs = left ++ x :: right ∧ ys = prior ++ y :: later ∧
+      left.mapM f s = .ok prior a ∧ right.mapM f b = .ok later t := by
   induction xs generalizing s ys with
   | nil =>
     rw [List.mapM_nil] at run
@@ -38,9 +40,12 @@ private theorem mapped {α β : Type} {f : α → IO β} {xs : List α} {ys : Li
     obtain ⟨zs, v, tail, done⟩ := EST.bind_ok.mp rest
     cases done
     rcases List.mem_cons.mp mem with rfl | later
-    · exact ⟨x, by simp, _, _, called⟩
-    · obtain ⟨a, found, witnessed⟩ := ih tail later
-      exact ⟨a, List.mem_cons_of_mem _ found, witnessed⟩
+    · exact ⟨x, by simp, _, _, called, [], xs, [], zs, rfl, rfl, by rw [List.mapM_nil]; rfl, tail⟩
+    · obtain ⟨row, found, a, b, call, left, right, prior, after, rows, replies, first, last⟩ := ih tail later
+      refine ⟨row, List.mem_cons_of_mem _ found, a, b, call, x :: left, right, z :: prior,
+        after, by simp [rows], by simp [replies], ?_, last⟩
+      rw [List.mapM_cons]
+      exact EST.bind_ok.mpr ⟨_, _, called, EST.bind_ok.mpr ⟨_, _, first, rfl⟩⟩
 
 variable {Output : Type} {worker : Worker UInt64 UInt64 String Output}
     {journal : ManagedJournal UInt64 UInt64 String}
@@ -147,6 +152,35 @@ public def ManagedSource (worker : Worker UInt64 UInt64 String Output)
     (boundary : ManagedExecution UInt64 UInt64 String Output) : Prop :=
   worker.managed = some (journal, boundary)
 
+private theorem page_binding {Decision : Type}
+    {current : Worker UInt64 UInt64 String Output Decision}
+    {after next : Option ManagedCursor} {limit : Nat} {results}
+    (run : current.reconcileManagedPage after limit s = .ok (next, results) t)
+    (settled : (h, .ok (.settled released)) ∈ results) :
+    ∃ journal boundary bindings u, current.managed = some (journal, boundary) ∧
+      journal.unsettled boundary.scope { after, limit := some limit } s = .ok bindings u ∧
+      ∃ binding ∈ bindings, ∃ a b, current.recoverBinding journal boundary binding true a =
+        .ok (h, .ok (.settled released)) b ∧
+        ∃ left right prior later,
+          bindings.toList = left ++ binding :: right ∧
+          results.toList = prior ++ (h, .ok (.settled released)) :: later ∧
+          left.mapM (fun row => current.recoverBinding journal boundary row true) u = .ok prior a ∧
+          right.mapM (fun row => current.recoverBinding journal boundary row true) b = .ok later t := by
+  unfold reconcileManagedPage at run
+  cases managed : current.managed <;> rw [managed] at run
+  case none => cases run; simp at settled
+  rename_i pair
+  obtain ⟨journal, boundary⟩ := pair
+  obtain ⟨bindings, u, listed, rest⟩ := EST.bind_ok.mp run
+  obtain ⟨outcomes, v, visited, done⟩ := EST.bind_ok.mp rest
+  cases done
+  rw [Array.mapM_eq_mapM_toList, ← bind_pure_comp] at visited
+  obtain ⟨answers, w, scan, found⟩ := EST.bind_ok.mp visited
+  cases found
+  obtain ⟨binding, member, a, b, called⟩ := mapped scan (by simpa using settled)
+  exact ⟨journal, boundary, bindings, u, rfl, listed, binding, by simpa using member,
+    a, b, by simpa using called⟩
+
 /-- Extract the actual inventory and matching handler for one returned
 settlement. The dispatch test is local to that handler, before retirement.
 A repeated settlement need not release a hold. Positive callback answers
@@ -159,22 +193,8 @@ public theorem terminal_page {after next : Option ManagedCursor} {limit : Nat} {
       journal.unsettled boundary.scope { after, limit := some limit } s = .ok bindings u ∧
       ∃ binding ∈ bindings, ∃ a b, (worker.withTerminalJoinedFailure claimant).TerminalRow
         journal boundary binding h claimant released a b := by
-  unfold reconcileManagedPage at run
-  let configured := worker.withTerminalJoinedFailure claimant
-  have eq : configured.managed = worker.managed := rfl
-  cases managed : worker.managed <;> rw [show (worker.withTerminalJoinedFailure claimant).managed =
-      worker.managed from eq, managed] at run
-  case none => cases run; simp at settled
-  rename_i pair
-  obtain ⟨journal, boundary⟩ := pair
-  obtain ⟨bindings, u, listed, rest⟩ := EST.bind_ok.mp run
-  obtain ⟨outcomes, v, visited, done⟩ := EST.bind_ok.mp rest
-  cases done
-  rw [Array.mapM_eq_mapM_toList, ← bind_pure_comp] at visited
-  obtain ⟨answers, w, scan, found⟩ := EST.bind_ok.mp visited
-  cases found
-  obtain ⟨binding, member, a, b, called⟩ := mapped scan (by simpa using settled)
-  exact ⟨journal, boundary, bindings, u, managed, listed, binding, by simpa using member,
-    a, b, row rfl called⟩
+  obtain ⟨journal, boundary, bindings, u, managed, listed, binding, member, a, b, called, _⟩ :=
+    page_binding run settled
+  exact ⟨journal, boundary, bindings, u, managed, listed, binding, member, a, b, row rfl called⟩
 
 end Hydra.Agent.ExecutionAuthority.Worker

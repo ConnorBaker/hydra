@@ -261,14 +261,41 @@ private def recoverPaged (sqlite db : System.FilePath) : IO Unit := do
   seedCold sqlite db
   let store ← ReservedSQLite.openStore sqlite db "managed-recovery" 8
   let journal ← openSQLite sqlite db
-  let available ← IO.mkRef false
+  let available ← IO.mkRef true
   let executor := boundary fun execution => do
     if execution.occurrence.startsWith "1:" && !(← available.get) then
       throw (IO.userError "the old physical occurrence is temporarily unavailable")
     if execution.occurrence.startsWith "2:" then
       throw (IO.userError "an unretired current claim reached the boundary")
     return some (evidence execution)
-  let worker ← openManagedWorker store journal executor
+  let some managed := journal.managed | throw (IO.userError "expected a managed journal")
+  let #[old] ← managed.unsettled scope { after := none, limit := some 1 }
+    | throw (IO.userError "expected the superseded claim on the first page")
+  let original : Held := ⟨old.key, old.dispatch⟩
+  let successor ← load store
+  require (old.key == oldKey && old.dispatch.operation == 20 && successor.dispatch.operation == 21)
+    "wrong original or successor on the protected ledger"
+  let check := fun (_ : Held) => (throw (IO.userError "recovery checked a new launch") : IO Bool)
+  let attempts ← IO.mkRef 0
+  let replay := fun (observed : String) => do
+    let delayed := { managed with
+      unsettled := fun _ _ => pure #[{old with occurrence := observed}]
+      retireUnsettled := fun key dispatch execution => do
+        attempts.modify (· + 1)
+        managed.retireUnsettled key dispatch execution }
+    let stale ← openManagedWorker store { journal with managed := some delayed } executor
+    let checked := stale.withLaunchCheck check
+    let (_, answers) ← checked.reconcileManagedPage none 1
+    return answers
+  let crossed ← replay "crossed"
+  require ((← store.held).contains (old.key, old.dispatch.assignment))
+    "a changed occurrence released the original hold"
+  let refused ← checkSweep crossed 1 20 .unknown
+  require (refused.dispatch == original.dispatch && (← attempts.get) == 0)
+    "a changed occurrence reached the retirement authority"
+
+  available.set false
+  let worker := (← openManagedWorker store journal executor).withLaunchCheck check
   let (first, path) ← worker.reconcileManagedPage none 2
   let some first := first | throw (IO.userError "expected a full first recovery page")
   require (path.size == 2 && first.key.request == 2) "the recovery page exceeded or skipped its bound"
@@ -285,7 +312,7 @@ private def recoverPaged (sqlite db : System.FilePath) : IO Unit := do
   require (wrapped.isNone && tail.isEmpty) "the end of the scope did not wrap the scan"
 
   available.set true
-  let peer ← openManagedWorker store journal executor
+  let peer := (← openManagedWorker store journal executor).withLaunchCheck check
   let retry ← IO.asTask (prio := .dedicated) (worker.reconcileManagedPage wrapped 2)
   let concurrent ← IO.asTask (prio := .dedicated) (peer.reconcileManagedPage wrapped 2)
   let a ← IO.ofExcept (← IO.wait retry)
@@ -294,13 +321,25 @@ private def recoverPaged (sqlite db : System.FilePath) : IO Unit := do
     match result with
     | .ok (.settled true) => handle.key == oldKey
     | _ => false
-  require (releases.size == 1) "two workers did not settle the recovered hold exactly once"
+  let #[(winner, _)] := releases
+    | throw (IO.userError "two workers did not settle the recovered hold exactly once")
+  require (winner.dispatch == original.dispatch) "recovery released a different assignment"
+  let some prior ← managed.read old.key old.dispatch | throw (IO.userError "missing retained evidence")
+  require (decide (prior.identity = identity original) &&
+      prior.quiescence == some (evidence (identity original)).evidence)
+    "the recovered hold lost its exact closure observation"
+  let late ← checkSweep (← replay old.occurrence) 1 20 (.settled false)
+  let some kept ← managed.read old.key old.dispatch | throw (IO.userError "late retry erased the receipt")
+  require (late.dispatch == original.dispatch && (← attempts.get) == 1 &&
+      decide (prior.identity = kept.identity) && prior.quiescence == kept.quiescence &&
+      !(← store.held).contains (old.key, old.dispatch.assignment))
+    "late retry changed the original settlement"
   require (decide ((← journal.read current.key current.dispatch) = .claimed))
     "the sweeps retired an unretired current claim"
   require ((← store.held).contains (current.key, current.dispatch.assignment))
     "the sweeps released an unretired current claim"
-  let some successor ← store.dispatch oldKey | throw (IO.userError "recovery lost the successor dispatch")
-  require (successor.operation == 21 && (← store.held).contains (oldKey, successor.assignment))
+  require ((← store.dispatch oldKey) == some successor.dispatch &&
+      (← store.held).contains (oldKey, successor.dispatch.assignment))
     "recovery of a superseded assignment changed its successor's hold"
   IO.println "Bounded recovery continued past a failed occurrence, wrapped, and settled exactly once on concurrent retry."
 

@@ -22,6 +22,7 @@ import HydraWorkerLaws.ExecutionAuthority.Launch
 import HydraWorker.ExecutionAuthority.Observation
 import HydraWorkerLaws.ExecutionAuthority.Origin
 import HydraWorkerLaws.ExecutionAuthority.Prelaunch
+import HydraWorkerLaws.ExecutionAuthority.Reconciliation
 import HydraWorkerLaws.ExecutionAuthority.Retirement
 import HydraWorkerLaws.ExecutionAuthority.Settlement
 import HydraWorkerLaws.ExecutionAuthority.Terminal
@@ -1524,6 +1525,16 @@ nix-grpc-store inventories running builds and expected starts. Admission and rev
 From startup, page through held managed claims in one protected scope. Each committed snapshot supplies exact grants and occurrences. Recheck them before retiring retired, superseded or resolved work. Current unretired dispatches require verified joined command failure. Exact durable quiescence permits at most one release. Ordinary and unused permissions lack managed bindings.
 
 Inventory failure preserves the cursor. A failed observation preserves its hold without blocking the page. After exhaustion, revisit active work if the authority and boundary recover and the scan reaches it.
+:::
+
+:::theorem "managed-reconciled-settlement" (parent := "worker-control-implementation") (uses := "scoped-worker-recovery-sweep, worker-settlement-effect, managed-worker-recovery-traces") (lean := "Hydra.Agent.ExecutionAuthority.Worker.PagePosition, Hydra.Agent.ExecutionAuthority.Worker.Reconciled, Hydra.Agent.ExecutionAuthority.Worker.reconciled_page, Hydra.Agent.ExecutionAuthority.Worker.Reconciled.retained")
+Open a managed worker and install its launch check. A positive release in a successful sweep identifies a row in the selected journal, the preceding and following calls on the page, and the full dispatch with its matching occurrence. Retirement returned true or a joined failure was recovered after retirement returned false. Binding succeeded, confirmation returned and the verified settlement invoked the installed release callback with that dispatch. Confirmation alone need not have supplied the quiescence evidence.
+
+Supply one ordered recovery history for the full handle, boundary, occurrence and epoch. Pair this callback at its exact input and output with its settlement transition. Every finite continuation retains the same exact quiescence evidence and excludes another fresh release or Start, even across supervisor loss. The deployment must establish this pairing, including any provider projection to key and assignment, arbitration across aliases, complete inventory and physical closure. A surviving supervisor still needs access to the authority, repeated service and a responsive boundary.
+:::
+
+:::proof "managed-reconciled-settlement"
+The local SQLite control in `lean-tests/ManagedWorkerRecovery.lean` changes only the occurrence on a superseded row. The worker refuses it before retirement. Two workers retry the original after a boundary fault and release once. A delayed copy of the old page observes an already released hold. The exact evidence and the successor's distinct charge survive.
 :::
 
 :::definition "postgres-managed-worker-launches" (parent := "worker-control-implementation") (uses := "sql-unit-reserved-grants, scoped-worker-recovery-sweep, launch-recovery-journal-interface") (lean := "Hydra.Agent.RecoveryPostgres.openWith, Hydra.Agent.RecoveryPostgres.openService, Hydra.Agent.RecoveryPostgres.readClaim")
