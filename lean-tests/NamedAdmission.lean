@@ -1830,6 +1830,28 @@ private def cacheRecovery (tools : ManagedTools) (directory : System.FilePath)
     check (absent.exitCode != 0 && !(← pins.pathExists) && (← lookup).isNone)
       "recreated an absent receiver registry"
     IO.FS.createDir pins
+    if garage then
+      -- Reject ambiguous or expandable selectors before opening the receiving store.
+      let options := Json.mkObj [("bucket", "localhost"), ("region", "garage")]
+      let privateCache := fun value => localOnly.setObjVal! "privateS3Cache" value
+      let reject := fun profile (reason : String) => do
+        let refused ← recover profile
+        check (refused.exitCode != 0 && refused.stderr.contains reason)
+          s!"expected cache policy refusal: {reason}"
+      for profile in [localOnly, cfg.setObjVal! "privateS3Cache" options,
+          cfg.setObjVal! "privateS3Cache" .null, (privateCache options).setObjVal! "cache" .null] do
+        reject profile "expected exactly one receiver cache policy"
+      reject ((privateCache options).setObjVal! "groupedManaged" true) "expected a single placement journal"
+      reject (privateCache (options.setObjVal! "profile" "other")) "unexpected private S3 cache field"
+      reject (privateCache (options.setObjVal! "bucket" "a..b")) "invalid provisioned S3 bucket"
+      reject (privateCache (options.setObjVal! "region" "garage&scheme=http")) "invalid provisioned S3 region"
+      for endpoint in ["file:///tmp", "http://:3900", "http://user@localhost", "https://localhost/cache",
+          "http://localhost?profile=other", "http://localhost#fragment"] do
+        reject (privateCache (options.setObjVal! "endpoint" endpoint)) "S3 endpoint"
+      -- A valid private route still needs the original receiving directory.
+      let valid := privateCache (options.setObjVal! "endpoint" "http://127.0.0.1:3900")
+      reject (valid.setObjVal! "directory" (toJson host)) "wrong named publication issue"
+      check ((← lookup).isNone && !(← cold.pathExists)) "cache policy refusal opened the store"
     let changed ← recover (cfg.setObjVal! "directory" (toJson host))
     check (changed.exitCode != 0 && changed.stderr.contains "wrong named publication issue" &&
       (← lookup).isNone && !(← cold.pathExists)) "accepted another receiver"

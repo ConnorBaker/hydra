@@ -10,6 +10,7 @@ import HydraQueueNix.NamedPlacement.Offer
 import HydraQueuePostgres.NamedEvaluationMaterialization.ScheduledConfig
 import HydraSqlPostgres.Service
 import HydraWorker.ReservationScope.Core
+import Std.Http.Data.URI
 
 /-! A local issuer on the original managed worker. The policy supplies the
 worker configuration and receiver. Only the protected trigger registry
@@ -66,6 +67,56 @@ private structure Endpoint where
   maxBytes : Nat
   deadlineMs : Nat
   deriving FromJson
+
+-- The receiver's service identity supplies AWS credentials. This policy
+-- pins the read target and cannot embed credentials or arbitrary Nix options.
+private structure PrivateS3Cache where
+  bucket : String
+  region : String
+  endpoint : Option String := none
+  deriving FromJson
+
+private def lowerAlphaNum (c : Char) : Bool :=
+  ('a' ≤ c && c ≤ 'z') || ('0' ≤ c && c ≤ '9')
+
+private def s3EndpointOption (endpoint : String) : Except String String := do
+  unless (endpoint.startsWith "https://" || endpoint.startsWith "http://") &&
+      binaryCacheSelector endpoint &&
+      endpoint.all (fun c => lowerAlphaNum c || ('A' ≤ c && c ≤ 'Z') || ":/.-[]".contains c) do
+    throw "expected a provisioned S3 endpoint origin"
+  let some uri := Std.Http.URI.parse? endpoint | throw "invalid S3 endpoint origin"
+  let some authority := uri.authority | throw "missing S3 endpoint authority"
+  unless authority.userInfo.isNone && uri.path.segments.isEmpty do
+    throw "S3 endpoint must be an origin without user info"
+  let scheme := if endpoint.startsWith "https://" then "https" else "http"
+  return s!"&endpoint={endpoint}&scheme={scheme}"
+
+private def PrivateS3Cache.selector (cache : PrivateS3Cache) : Except String String := do
+  let name := cache.bucket
+  unless 3 ≤ name.length && name.length ≤ 63 &&
+      name.all (fun c => lowerAlphaNum c || c == '-' || c == '.') &&
+      (name.splitOn ".").all (fun label =>
+        label.toList.head?.any lowerAlphaNum && label.toList.getLast?.any lowerAlphaNum) do
+    throw "invalid provisioned S3 bucket"
+  unless !cache.region.isEmpty && cache.region.all (fun c => lowerAlphaNum c || c == '-') do
+    throw "invalid provisioned S3 region"
+  let endpoint ← cache.endpoint.mapM s3EndpointOption
+  return s!"s3://{name}?region={cache.region}{endpoint.getD ""}"
+
+private def receivingCache (json : Json) : Except String String := do
+  let fields ← json.getObj?
+  match fields.get? "cache", fields.get? "privateS3Cache" with
+  | some value, none =>
+    let cache ← (fromJson? value : Except String String)
+    unless binaryCacheSelector cache do throw "expected a provisioned binary cache URL"
+    return cache
+  | none, some value =>
+    let options ← value.getObj?
+    unless options.toList.all (fun (key, _) => ["bucket", "region", "endpoint"].contains key) do
+      throw "unexpected private S3 cache field"
+    let cache ← (fromJson? value : Except String PrivateS3Cache)
+    cache.selector
+  | _, _ => throw "expected exactly one receiver cache policy"
 
 private inductive Action where
   | reserve (order : System.FilePath)
@@ -143,8 +194,7 @@ private def shared (psql file : System.FilePath) (token : String) (action : Acti
     throw (IO.userError "invalid shared publication policy")
   let call ← match action with
     | .recover nix nixStore => do
-      let cache ← IO.ofExcept (json.getObjValAs? String "cache")
-      unless binaryCacheSelector cache do throw (IO.userError "expected a provisioned binary cache URL")
+      let cache ← IO.ofExcept (receivingCache json)
       pure (cacheReceiver nix nixStore p.directory cache)
     | _ => do
       let endpoint : Endpoint ← IO.ofExcept (fromJson? json)
