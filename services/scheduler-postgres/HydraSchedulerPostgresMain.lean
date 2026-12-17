@@ -18,10 +18,13 @@ import HydraPlacementRpc.Grpc
 import HydraPlacementRpcConfig.RemotePlanner
 import HydraQueue.NamedRealizationConsumer.Route
 import HydraQueueNix.DurableQueue.RealizationEligibility
+import HydraQueueNix.NamedPlacement.Offer
+import HydraQueuePostgres.NamedEvaluationMaterialization.ScheduledConfig
 import HydraQueuePostgres.NamedRealizationConsumer.ManagedWarm
 import HydraQueuePostgres.NamedRealizationConsumer.Round
 import HydraQueuePostgres.RegistrationAdmission.Identity
 import HydraQueuePostgres.RegistrationAdmission.ManagedWarm
+import HydraQueuePostgres.RegistrationAdmission.ManagedWarm.Group
 import HydraSqlPostgres.Service
 import HydraTransport.Grpc
 import HydraWorkerRpc.Grpc.RouteCheck
@@ -689,8 +692,122 @@ private def advertiseWarm (psql file : System.FilePath) (once : Bool) : IO Unit 
     else if once then IO.println "unchanged"
   if once then pass else poll "managed warm advertisement" interval pass
 
+private structure GroupConfig where
+  groupedManaged : Bool
+  project : String
+  jobset : String
+  managedWarmQueue : NamedEvaluationMaterialization.Postgres.ScheduledConfig.Config
+  routes : Array Route
+  admissionBatch : Nat
+  realizationBatch : Nat
+  interval : Option Nat := none
+  remotePlanner : Option Hydra.Scheduler.RemotePlanner := none
+  deriving FromJson
+
+private def GroupConfig.read (raw : Json) : Except String GroupConfig := do
+  let c : GroupConfig ← fromJson? raw
+  let check (j : Json) (fields : List String) : Except String Unit := do
+    for (k, v) in (← j.getObj?).toList do
+      unless fields.contains k && v != .null do throw s!"unsupported managed group field: {k}"
+  check raw ["groupedManaged", "project", "jobset", "host", "port", "scalerElection",
+    "managedWarmQueue", "routes", "admissionBatch", "realizationBatch", "interval", "remotePlanner"]
+  let queue ← raw.getObjVal? "managedWarmQueue"
+  check queue ["evaluator", "destination", "wireHistory", "scope", "evaluationPlacement", "rule"]
+  for name in ["evaluator", "destination"] do
+    check (← queue.getObjVal? name) ["registry", "ledger", "evaluationOrigin", "realizationOrigin",
+      "ledgerHistory", "pool", "resourceLimits"]
+  for route in (← (← raw.getObjVal? "routes").getArr?) do
+    check route ["claimant", "host", "port", "timeoutMs"]
+  let q := c.managedWarmQueue
+  let d := q.destination
+  unless c.groupedManaged && !c.project.isEmpty && !c.jobset.isEmpty &&
+      0 < c.interval.getD 1000 && c.interval.getD 1000 < UInt32.size &&
+      0 < c.admissionBatch && c.admissionBatch ≤ 256 &&
+      d.registry.service == d.ledger.service && d.registry.serviceFile == d.ledger.serviceFile do
+    throw "invalid grouped managed configuration"
+  unless c.routes.size > 1 && c.routes.map (·.claimant) == q.rule.placements.map (·.claimant) &&
+      c.routes.all (fun r => r.valid && Hydra.Transport.Grpc.validClientHost r.host) &&
+      q.rule.storeDir == "/nix/store" && q.rule.originStore == "local" &&
+      q.rule.placements.all (fun p => p.targetStore == "local" &&
+        Hydra.Agent.LaunchDescriptor.validProfile p.profile) do
+    throw "expected ordered live managed worker routes"
+  discard <| NamedEvaluationMaterialization.PlacementSet.validate q.rule
+  NamedPlacement.validate d.resourceLimits q.rule.storeDir q.rule.originStore
+    q.rule.output q.rule.placements
+  return c
+
+private def groupOwner (tx : Postgres.Transaction) (fleet : WarmPool.Postgres.Config)
+    (nixStore : System.FilePath) (profile : String) (r : Route) : IO ManagedWarm.Owner := do
+  let managed ← WarmPool.Postgres.Managed.reopen tx fleet r.claimant
+  let id : ExecutorDirectory.Identity := ⟨"hydra_resource_reserved", fleet.wireHistory, fleet.scope⟩
+  let directory ← ExecutorDirectory.Postgres.openWith tx id
+  let launch : Hydra.Agent.LaunchScope.Scope :=
+    ⟨profile, ⟨nixStore, "local"⟩, ⟨nixStore, "local"⟩, "/nix/store", #[]⟩
+  let endpoint : Hydra.Transport.Grpc.Endpoint := ⟨r.host, r.port.toUInt16, r.timeoutMs.getD 5000⟩
+  let route := fleet.route r.claimant
+  let serving := do
+    let gate ← WarmPool.Postgres.Managed.admitted tx fleet r.claimant
+    return if routeState id r gate (← directory.read) == .serving then gate else none
+  let live : IO (Option Hydra.Agent.WorkerInstance) := do
+    let some actor ← serving | return none
+    unless ← Hydra.Agent.Grpc.RouteCheck.clientInstance endpoint route actor do return none
+    return if (← serving) == some actor then some actor else none
+  return {
+    writer := tx, pool := fleet.pool, limits := fleet.limits, store := managed.store
+    claimant := r.claimant, scope := fleet.scope
+    supports work := decide (Hydra.Agent.LaunchScope.acceptsRoute launch work)
+    challenge := return (← live).isSome
+    verify row := do
+      let some actor ← live | throw (IO.userError "unconfirmed managed group actor")
+      let h := ManagedObservation.dispatch row.call row.assignment
+      match ← managed.journal.read h.key h.dispatch with
+      | .unrecorded => pure ()
+      | .claimed =>
+        let some j := managed.journal.managed | throw (IO.userError "missing managed journal")
+        let some claim ← j.read h.key h.dispatch | throw (IO.userError "missing managed claim")
+        unless (← managed.readLaunchableAt route actor h.key h.dispatch claim.identity).isSome do
+          throw (IO.userError "changed managed execution")
+      | _ => throw (IO.userError "retired managed execution")
+    transport := WorkerDispatch.ScopedTransport.viaGrpc (WorkerDispatch.ScopedTransport.endpointCall endpoint)
+    accept handle bytes := (Hydra.Agent.NativeResult.read handle bytes .named).isSome }
+
+private def runGroup (c : GroupConfig) (psql nixStore : System.FilePath) : IO Unit := do
+  ManagedWarm.validateInventoryBatch c.realizationBatch
+  let q := c.managedWarmQueue
+  let scope := (Lean.toJson (c.project, c.jobset)).compress
+  let e ← q.evaluator.open psql #[scope] .ordinary
+  let d ← q.destination.open psql #[] .managedWarm
+  let writer := fixedWriter (q.destination.ledger.connection psql)
+  let tx : Postgres.Transaction := fun sql ro => writer (WarmPool.Postgres.Managed.plainGuard ++ sql) ro
+  let link : NamedEvaluationMaterialization.Postgres.ManagedWarm.GroupLink :=
+    ⟨⟨fun sql _ => e.source sql, fun sql _ => e.ledger sql, e.config⟩, ⟨tx, tx, d.config⟩,
+      ⟨q.wireHistory, q.scope⟩, q.rule⟩
+  let fleet : WarmPool.Postgres.Config :=
+    ⟨d.config.pin.identity, q.wireHistory, d.config.pool, d.config.limits, q.scope,
+      c.routes.map (·.claimant)⟩
+  let some first := c.routes[0]? | throw (IO.userError "missing managed group")
+  let owners ← (c.routes.zip q.rule.placements).mapM fun (r, p) => groupOwner tx fleet nixStore p.profile r
+  let g : DurableQueue.PostgresAdmission.ManagedWarm.Group := {
+    writer := tx, config := d.config, history := q.wireHistory, scope := q.scope, rule := q.rule, owners
+    verifyPolicy := NamedEvaluationMaterialization.Postgres.ScheduledObservation.verifyGroup link
+    authenticate := DurableQueue.PostgresAdmission.ManagedWarm.Group.authenticateTransfer
+      link (NamedPlacement.encodeOffer d.config.limits) scope q.evaluationPlacement
+    attach guarded := do
+      let pool ← WarmPool.Postgres.Managed.reopen guarded fleet first.claimant
+      return (pool.store, pool.capacity) }
+  g.verify c.realizationBatch
+  runBoth (do
+    let adviser ← c.remotePlanner.mapM Hydra.Scheduler.Grpc.configuredPlanner
+    g.admit c.admissionBatch (fun snapshot => do
+      if let some request := adviser then
+        unless snapshot.requests.isEmpty do return ← request snapshot
+      return snapshot.plan) (fun events => do
+        for event in events do
+          if let some cause := event.unavailable then throw cause))
+    fun _ => g.visitPage c.realizationBatch
+
 private def usage :=
-  "usage: hydra-scheduler-postgres (reconcile | execute-realizations | visit-managed-warm) CONFIG --once | schedule-managed-warm CONFIG [--once] | " ++
+  "usage: hydra-scheduler-postgres (reconcile | execute-realizations | visit-managed-warm) CONFIG --once | schedule-managed-warm-group CONFIG [--once] | schedule-managed-warm CONFIG [--once] | " ++
   "refresh-managed-warm CONFIG REVISION INSTANCE | advertise-managed-warm CONFIG [--once] | " ++
   "(install-managed-host | inspect-managed-host) CONFIG | reconcile-managed-host CONFIG VERSION --once | " ++
   "(transfer-managed-host | confirm-managed-host) CONFIG VERSION NEXT_HOLDER"
@@ -726,6 +843,14 @@ def main : List String → IO UInt32
     let config : WarmConfig ← IO.ofExcept (Json.parse (← IO.FS.readFile file) >>= fromJson?)
     ManagedWarm.validateInventoryBatch config.realizationBatch
     runWarm config psql nixStore none
+    return 0
+  | [psql, _, nixStore, "schedule-managed-warm-group", file] => do
+    let c ← IO.ofExcept (Json.parse (← IO.FS.readFile file) >>= GroupConfig.read)
+    poll "managed group" (c.interval.getD 1000) (runGroup c psql nixStore)
+    return 0
+  | [psql, _, nixStore, "schedule-managed-warm-group", file, "--once"] => do
+    let c ← IO.ofExcept (Json.parse (← IO.FS.readFile file) >>= GroupConfig.read)
+    runGroup c psql nixStore
     return 0
   | [psql, nix, nixStore, "schedule-managed-warm", file] => do
     let json ← IO.ofExcept (Json.parse (← IO.FS.readFile file))

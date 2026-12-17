@@ -18,6 +18,7 @@ import HydraCompletionSQLite.ResourceReserved
 import HydraCompletionSQLite.Evidence
 import HydraDirect.Controller
 import HydraQueue.NamedEvaluationMaterialization.PlacementSet
+import HydraQueuePostgres.RegistrationAdmission.ManagedWarm.Group
 import HydraQueuePostgres.RegistrationAdmission.PlacementSet
 import HydraQueuePostgres.NamedRealizationConsumer.ManagedObservation.PlacementSet
 import HydraQueuePostgres.NamedRealizationConsumer.ManagedObservation.Result
@@ -550,6 +551,18 @@ Supply the independently authenticated intent and key, the original managed hist
 Follow the grouped read to the unique enrolled call. Without success the read ends there. Otherwise the same read-only port rechecks the winning decision, then reads the receipt and applies the dispatch decoder. A missing success or invalid receipt fails the read. These are separate observations. Historical attribution requires immutable terminal records on the protected history.
 
 In `PlacementSetObservationPostgres.lean` the second alternative succeeds. The reader returns its synthetic evidence before and after release. The fixture crosses the dispatch, assignment and expected bytes and changes a terminal decision between reads. This adapter does not authenticate a producer, identify a running process or change the gateway configuration.
+:::
+
+:::theorem "managed-group-admission" (parent := "jobset-web-implementation") (uses := "managed-warm-group-transfer, postgres-placement-set-observation") (lean := "Hydra.Controller.DurableQueue.PostgresAdmission.ManagedWarm.Group, Hydra.Controller.DurableQueue.PostgresAdmission.ManagedWarm.Group.authenticateTransfer, Hydra.Controller.DurableQueue.PostgresAdmission.ManagedWarm.Group.eligible, Hydra.Controller.DurableQueue.PostgresAdmission.ManagedWarm.Group.granted, Hydra.Controller.DurableQueue.PostgresAdmission.ManagedWarm.Group.visitPage")
+Each grant through grouped admission requires the protected registration point check and a successful eligibility check for that call after reservation. The {bpref "managed-warm-group-transfer"}[original ordered group] remains enrolled even when only one route can serve.
+:::
+
+:::proof "managed-group-admission"
+Factor the guarded grant into the two checks followed by the same store call. The installed scheduler recovers the original trigger by invocation and checks the evaluator checkpoint, child key and complete enrollment. A live alternative requires the admitted actor, matching non-draining directory address and an instance challenge. The scheduler assumes authenticated endpoints. These are separate observations. The worker still enforces activation and derivation compatibility at launch.
+
+For a plain installation pass the grouped setup receipt with `routes` in original placement order, `admissionBatch` and `realizationBatch` to `schedule-managed-warm-group CONFIG [--once]`. Each route supplies `claimant`, `host` and `port`. The bounded held pass runs even after advice fails. It rechecks the charged winner and, for an existing claim, the occurrence on the current actor before sending commands. It cannot transfer a claim to a replacement.
+
+`ManagedWarmGroup.lean` changes the second actor after reservation, retries the same pending operation, loses its committed reply and recovers it while that actor is unavailable. It checks that one unreachable hold leaves the other observable. This PostgreSQL fixture substitutes the listener and evaluator callbacks.
 :::
 
 :::theorem "postgres-retired-placement" (parent := "jobset-web-implementation") (uses := "postgres-placement-result, managed-warm-assigned-issuer") (lean := "Hydra.Controller.NamedDelivery.Postgres.Managed.RetiredPlacement, Hydra.Controller.NamedDelivery.Postgres.Managed.originalFleet, Hydra.Controller.NamedDelivery.Postgres.Managed.readRetiredPlacement, Hydra.Controller.NamedDelivery.Postgres.Managed.retiredPlacement_read")

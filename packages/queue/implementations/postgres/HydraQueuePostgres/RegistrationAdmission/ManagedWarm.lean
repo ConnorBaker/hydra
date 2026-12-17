@@ -85,6 +85,29 @@ public theorem Target.granted {target : Target} {source writer c limit}
   exact ⟨by simpa using accepted, item, u, v, ready, w, saved, by simpa using worker, point,
     route, by assumption, sent⟩
 
+-- Both admission profiles recover the same protected caller before
+-- attaching the fleet-wide store and reading its resource vector.
+private def runAttached (source writer : Tx) (c : Identity.Config)
+    (attach : Tx → IO (ReservedEvidenceStore UInt64 UInt64 String ByteArray ×
+      IO (Array ResourceReservation.Load)))
+    (service : RegistrationAdmission.Port) (routes : IO (LiveAdmission.Routes UInt64 UInt64 String))
+    (id : String) (planner : Hydra.Scheduler.Snapshot → IO (Except String Hydra.Scheduler.Snapshot.Plan))
+    (observe : Array (AdmissionLoop.Observation UInt64 UInt64 String) → IO Unit)
+    (eligibility : Option RegistrationAdmission.Eligibility) : IO AdmissionLoop.Exit := do
+  let s := Identity.scope source writer c .managedWarm
+  let tx := Identity.ledger writer s
+  let guarded := Enrollment.ledger tx s
+  s.binding.verify
+  discard <| PostgresRegistration.Cursor.observe tx s
+  let journal ← PostgresGrantProposalJournal.recoverWith guarded (journalName s)
+  let (authority, capacity) ← attach guarded
+  let some pin := authority.lineage | throw (IO.userError "missing managed warm history")
+  unless pin.identity == c.pin.identity && pin.domain == c.pin.domain do
+    throw (IO.userError "changed managed warm history")
+  pin.verify
+  RegistrationAdmission.runUsing service journal authority (Capacity.observeLoads capacity)
+    routes id planner observe eligibility
+
 /-- Read one bounded registration page and recover pending calls from the
 same protected caller. Both fresh and resumed grants recheck the retained
 worker, exact source entry and availability after reserve. An observation
@@ -100,22 +123,10 @@ public def runOnce (source writer : Tx) (c : Identity.Config) (target : Target)
   unless c.scopes.isEmpty && 0 < limit && limit ≤ 256 && !id.trimAscii.isEmpty &&
       !target.worker.trimAscii.isEmpty do
     throw (IO.userError "invalid managed warm admission scope")
-  let s := Identity.scope source writer c .managedWarm
-  let tx := Identity.ledger writer s
-  let guarded := Enrollment.ledger tx s
-  s.binding.verify
-  discard <| PostgresRegistration.Cursor.observe tx s
-  let journal ← PostgresGrantProposalJournal.recoverWith guarded (journalName s)
-  let (authority, capacity) ← target.attach guarded
-  let some pin := authority.lineage | throw (IO.userError "missing managed warm history")
-  unless pin.identity == c.pin.identity && pin.domain == c.pin.domain do
-    throw (IO.userError "changed managed warm history")
-  pin.verify
   let service := target.port source writer c limit
   let routes := do
     let ready ← target.available
     return fun call => ready call && target.accepts call
-  RegistrationAdmission.runUsing service journal authority (Capacity.observeLoads capacity)
-    routes id planner observe eligibility
+  runAttached source writer c target.attach service routes id planner observe eligibility
 
 end Hydra.Controller.DurableQueue.PostgresAdmission.ManagedWarm

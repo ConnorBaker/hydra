@@ -704,6 +704,8 @@ pkgs.runCommand "hydra-lean-laws" { passthru = { inherit tests; }; } ''
       "$pg_bin/psql" "$TMPDIR/warm-interrupted"
     "$pg_bin/createdb" managed_admission_rpc
     PGDATABASE=managed_admission_rpc PATH=${pkgs.gzip}/bin check_lean --run ${./ManagedAdmissionGrpc.lean} "$pg_bin/psql"
+    "$pg_bin/createdb" managed_group_admission
+    PGDATABASE=managed_group_admission check_lean --run ${./ManagedWarmGroup.lean} "$pg_bin/psql"
     "$pg_bin/createdb" managed_warm_entry
     PGDATABASE=managed_warm_entry HYDRA_WARM_ENTRY_DIR="$TMPDIR/warm-entry" PATH=${pkgs.gzip}/bin \
       check_lean --run ${./ManagedWarmEntry.lean} "$pg_bin/psql" ${pkgs.lib.getExe packagedWorker} \
