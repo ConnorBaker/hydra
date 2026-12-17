@@ -127,6 +127,7 @@ import HydraWeb.Jobsets.ReadDetail
 import HydraWebLaws.Jobsets.ReadObservation
 import HydraWeb.Jobsets.Recovery
 import HydraWeb.Jobsets.Remote
+import HydraWeb.Jobsets.Scoped
 import HydraQueuePostgres.NamedEvaluationMaterialization.Reconcile
 import HydraQueuePostgres.NamedEvaluationMaterialization.Roster
 import HydraQueuePostgres.NamedEvaluationMaterialization.Roster.Comparison
