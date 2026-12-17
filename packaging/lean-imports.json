@@ -1123,7 +1123,7 @@
   "packages/sql/core/HydraSql/Identifier.lean":{"external":["Init","Init.System.IO"],"local":[],"module":"HydraSql.Identifier"},
   "packages/sql/implementations/postgres/HydraSqlPostgres/Service.lean":{"external":["Init","Lean.Data.Json.FromToJson.Basic"],"local":["packages/sql/implementations/postgres/HydraSqlPostgres/Transaction.lean"],"module":"HydraSqlPostgres.Service"},
   "packages/sql/implementations/postgres/HydraSqlPostgres/Transaction.lean":{"external":["Init","Init.System.IO"],"local":["packages/sql/core/HydraSql/Batch.lean"],"module":"HydraSqlPostgres.Transaction"},
-  "packages/sql/implementations/sqlite/HydraSqlSQLite/Client.lean":{"external":["Init","Init.System.IO"],"local":["packages/sql/core/HydraSql/Batch.lean"],"module":"HydraSqlSQLite.Client"},
+  "packages/sql/implementations/sqlite/HydraSqlSQLite/Client.lean":{"external":["Init","Init.System.IO","Init.System.ST"],"local":["packages/sql/core/HydraSql/Batch.lean"],"module":"HydraSqlSQLite.Client"},
   "packages/sql/implementations/sqlite/HydraSqlSQLite/Lineage.lean":{"external":["Init"],"local":["packages/sql/core/HydraSql/Batch.lean","packages/sql/implementations/sqlite/HydraSqlSQLite/Client.lean"],"module":"HydraSqlSQLite.Lineage"},
   "packages/store/api/HydraStoreApi/AddressedClosure.lean":{"external":["Init"],"local":["packages/store/api/HydraStoreApi/Availability.lean"],"module":"HydraStoreApi.AddressedClosure"},
   "packages/store/api/HydraStoreApi/AdmissibleRealization.lean":{"external":["Init","Mathlib.Data.List.Forall2","Mathlib.Data.Set.Finite.Lattice"],"local":["packages/store/api/HydraStoreApi/Demand.lean","packages/store/api/HydraStoreApi/Evaluation.lean","packages/store/api/HydraStoreApi/Publication.lean"],"module":"HydraStoreApi.AdmissibleRealization"},

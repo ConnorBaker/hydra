@@ -2,6 +2,8 @@ module
 
 public import Init.System.IO
 import HydraSql.Batch
+import all Init.System.IO
+import all Init.System.ST
 
 /-! Shared SQLite command execution for journals and registries. -/
 
@@ -57,6 +59,45 @@ public def queryLines (executable database : System.FilePath) (sql : String)
   unless output.endsWith ("\n" ++ marker) do
     throw (IO.userError "SQLite batch missing completion marker")
   return (output.dropEnd (marker.length + 1)).toString.trimAscii.toString
+
+/-- The exact stdin exchange for an existing file, including the final
+statement whose output distinguishes success from premature EOF. -/
+public def linesInput (exe db : System.FilePath) (sql : String) : IO String :=
+  let marker := "hydra-batch-finished"
+  let busyMs := 5000
+  let setup := ""
+  Sql.runInput exe #["-batch", "-bail", "-init", "/dev/null", "-noheader", "-list",
+    "-cmd", s!".timeout {busyMs}", "-ifexists", "--", db.toString]
+    ("PRAGMA synchronous = EXTRA; PRAGMA foreign_keys = ON;\n" ++ setup ++ "\n" ++
+      String.intercalate "\n" [sql ++ s!"\nSELECT '{marker}';\n"]) (rejectStderr := true)
+
+/-- The final marker follows a distinct, ASCII-trimmed reply. -/
+public def markedReply (output text : String) : Prop :=
+  let marker := "hydra-batch-finished"
+  output ≠ marker ∧ output.endsWith ("\n" ++ marker) = true ∧
+    (output.dropEnd (marker.length + 1)).toString.trimAscii.toString = text
+
+/-- A nonempty reply from an existing file requires both the result and the
+trailing completion marker in one successful exchange. -/
+public theorem queryLines_returned_iff (exe db : System.FilePath) (sql text : String)
+    (nonempty : text ≠ "") (s t : ST.Internal.Void IO.RealWorld) :
+    queryLines exe db sql false s = .ok text t ↔
+      ∃ output, linesInput exe db sql s = .ok output t ∧
+        markedReply output text := by
+  unfold queryLines markedReply
+  change EST.bind (linesInput exe db sql) _ s = _ ↔ _
+  unfold EST.bind
+  cases h : linesInput exe db sql s with
+  | error => simp
+  | ok output u =>
+    have pure_ok (x : String) : (pure x : IO String) u = .ok x u := rfl
+    have failed (e : IO.Error) (f : Unit → IO String) :
+        ((throw e : IO Unit) >>= f) u = .error e u := rfl
+    simp only [EST.Out.ok.injEq, and_assoc, exists_eq_left']
+    split
+    · rename_i bare
+      simp [bare, Ne.symm nonempty, pure_ok]
+    · split <;> simp_all [and_comm]
 
 /-- Resolve a relative database path against the process's working directory. -/
 public def absoluteDatabasePath (database : System.FilePath) : IO System.FilePath := do

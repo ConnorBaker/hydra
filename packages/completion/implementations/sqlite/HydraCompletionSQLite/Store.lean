@@ -4,6 +4,7 @@ public import HydraAuthority.Discovery
 public import HydraCompletionApi.Store
 public import HydraCompletionSql.Codec
 public import HydraCompletionSQLite.History
+import all HydraCompletionSql.Codec
 import all HydraCompletionSQLite.History
 import all Init.System.IO
 import all Init.System.ST
@@ -197,6 +198,44 @@ public theorem resolution_query {exe db : System.FilePath} {store : RecoverableS
     simp only [resolveRecoverable, resolveRecoverableUsing, resolveUsing, resolutionBatch]
     rw [pure_then]
   · contradiction
+
+/-- Text required for each guarded result from SQLite. -/
+public def resolutionToken : Authorized.ResolveResult → String
+  | .committed => "committed"
+  | .alreadyCommitted => "already-committed"
+  | .conflict => "conflict"
+  | .stale => "stale"
+  | .unknown => "unknown"
+
+private theorem parse_iff (text : String) (s t : ST.Internal.Void IO.RealWorld)
+    (answer : Authorized.ResolveResult) :
+    Sql.parseAuthorizedResolveResult text s = .ok answer t ↔
+      text = resolutionToken answer ∧ s = t := by
+  have pure_ok (x : Authorized.ResolveResult) :
+      (pure x : IO Authorized.ResolveResult) s = .ok x s := rfl
+  have failed (e : IO.Error) :
+      (throw e : IO Authorized.ResolveResult) s = .error e s := rfl
+  unfold Sql.parseAuthorizedResolveResult
+  split <;> cases answer <;> simp_all [resolutionToken]
+
+/-- Each typed resolution on an opened store requires the exact input
+exchange on the initialized file, including the marker after COMMIT. -/
+public theorem resolve_returned_iff {exe db : System.FilePath} {store : RecoverableStore}
+    {start opened : ST.Internal.Void IO.RealWorld}
+    (init : openRecoverableStore exe db start = .ok store opened) :
+    ∃ path, initializeStoreLines exe db (recoverableSchema "hydra_recoverable") start = .ok path opened ∧
+      ∀ (k : Key) (who : UInt64) (a : Authorized.Assignment) (d : Outcome)
+        (s t : ST.Internal.Void IO.RealWorld) (answer : Authorized.ResolveResult),
+        store.resolve k who a d s = .ok answer t ↔
+          ∃ output, Hydra.Sql.SQLite.linesInput exe path (resolutionBatch k who a d) s = .ok output t ∧
+            Hydra.Sql.SQLite.markedReply output (resolutionToken answer) := by
+  obtain ⟨path, openedPath, eq⟩ := resolution_query init
+  refine ⟨path, openedPath, ?_⟩
+  intro k who a d s t answer
+  rw [eq, ← Hydra.Sql.SQLite.queryLines_returned_iff _ _ _ _ (by cases answer <;> decide)]
+  change EST.bind _ _ s = _ ↔ _
+  unfold EST.bind
+  split <;> simp_all [parse_iff]
 
 /-- The opened ordinary store validates the descriptor before sending
 the grant batch to the initialized file, then decodes its receipt. -/

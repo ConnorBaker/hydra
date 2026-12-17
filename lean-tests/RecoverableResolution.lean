@@ -166,6 +166,34 @@ private def recover (store : RecoverableStore) (observed : System.FilePath) : IO
   let .committed ← store.resolve adjacent 7 1 .cancelled | throw (IO.userError "adjacent decision")
   let .terminal .succeeded ← store.read key | throw (IO.userError "decision overwritten")
 
+-- The SELECT emits the same token on either side of COMMIT. Stop the
+-- CLI successfully before the final marker. Use a separate file for the
+-- raw exchange so observing it cannot change the checked retry.
+private def cutSQLite (exe db : String) : IO Unit := do
+  let batch := SQLite.resolutionBatch key 7 1 .succeeded
+  let [body, ""] := batch.splitOn "COMMIT;" | throw (IO.userError "unexpected resolution batch")
+  for committed in [false, true] do
+    let sql := (if committed then batch else body) ++ "\n.quit\n"
+    let path := s!"{db}.cut-{committed}"
+    prepare (← SQLite.openRecoverableStore exe path)
+    let copy := path ++ ".raw"
+    IO.FS.writeBinFile copy (← IO.FS.readBinFile path)
+    let "committed" ← Hydra.Sql.SQLite.linesInput exe copy sql
+      | throw (IO.userError "interrupted resolution did not expose the precommit token")
+    let .error e ← (Hydra.Sql.SQLite.queryLines exe path sql).toBaseIO
+      | throw (IO.userError "accepted a resolution without the completion marker")
+    unless e.toString == "SQLite batch missing completion marker" do throw e
+    let store ← SQLite.openRecoverableStore exe path
+    if committed then
+      let .terminal .succeeded ← store.read key | throw (IO.userError "lost the committed decision")
+      let .alreadyCommitted ← store.resolve key 7 1 .succeeded | throw (IO.userError "lost replay")
+    else
+      let .pending ← store.read key | throw (IO.userError "failed to roll back the interrupted write")
+      let .committed ← store.resolve key 7 1 .succeeded | throw (IO.userError "failed to retry")
+    let .stale ← store.resolve key 7 0 .failed | throw (IO.userError "accepted superseded assignment")
+    let .conflict ← store.resolve key 7 1 .failed | throw (IO.userError "changed decision")
+    let .pending ← store.read adjacent | throw (IO.userError "changed adjacent generation")
+
 private def checkSQLite (exe db : String) (store : RecoverableStore) : IO Unit := do
   let sql := fun statement => discard (SQLiteHistory.query exe db statement)
   let table := "hydra_recoverable_requests"
@@ -513,6 +541,7 @@ def main (args : List String) : IO Unit := do
     seedPeers (← Postgres.openStore psql) (← Postgres.openStore psql) (fun _ b => b)
     let localStore ← sqlite
     earlyFork exe db
+    cutSQLite exe db
     interrupted localStore (← SQLite.openStore exe db)
       (fun statement => discard (SQLiteHistory.query exe db statement)) true
     prepare localStore
