@@ -764,7 +764,7 @@
           hydra-managed-warm-setup-postgres = {
             type = "app";
             program = pkgs.lib.getExe packages.${system}.hydra-managed-warm-setup-postgres;
-            meta.description = "Provision one scheduled evaluator and one controlled managed worker on fresh PostgreSQL databases";
+            meta.description = "Provision one scheduled evaluator and one managed worker on fresh PostgreSQL databases";
           };
           hydra-managed-warm-issuer-postgres = {
             type = "app";
