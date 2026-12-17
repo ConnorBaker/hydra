@@ -414,8 +414,10 @@ Pair that send with the installed gRPC callback in the same reservation history.
 Two distinct histories can both pass the local check for the same scope and claimant. Supply the common history and exact delivery independently. The worker checks the charged launch. The {bpref "named-realization-producer-citation"}[producer comparison] takes place during admission where the registration also supplies evaluator work.
 :::
 
-:::theorem "named-realization-eligibility-correspondence" (parent := "queue-admission-implementation") (uses := "registered-worker-start") (tags := "open-obligation")
+:::theorem "named-realization-eligibility-correspondence" (parent := "queue-admission-implementation") (uses := "registered-worker-start, postgres-placement-set-observation") (tags := "open-obligation")
 *Open obligation.* Authenticate the registration for the key, its cited evaluator grant and report, and the metadata used for the worker origin. Supply binding continuity between admission and grant recovery, and tie the paired callback to the physical worker. Establish stable capabilities through commit, fresh authorization across replans and retention from receipt to use. A successful check alone cannot guarantee reachability or build features.
+
+For a {bpref "postgres-placement-set-observation"}[grouped PostgreSQL read], authenticate the full selected intent and link the observed operation to the grant used at dispatch.
 :::
 
 ## From proposals to durable grants
