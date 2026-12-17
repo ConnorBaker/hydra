@@ -16,8 +16,11 @@ open Hydra.Agent (WorkerInstance)
 
 /-- A successful transition of the retained actuator state. -/
 public inductive Step : State → State → Prop where
+  /-- Compare the current stable version and install its successor owner. -/
   | handoff (accepted : replace before expected = some after) : Step before after
+  /-- Record the requested effect against its exact retained version. -/
   | reserve (accepted : beginWrite before request = some after) : Step before after
+  /-- Validate a completion observation against the pending request. -/
   | acknowledge (accepted : Lifecycle.acknowledge request actor = some after) :
       Step (.pending request) after
 

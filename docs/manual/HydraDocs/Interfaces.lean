@@ -1,4 +1,5 @@
 import HydraDirectoryApi.ExecutorDirectory
+import HydraElasticity.HostCapacity
 import HydraWorker.NamedAuthority
 import HydraAuthority.Discovery
 import HydraCompletionApi.Evidence
@@ -442,6 +443,14 @@ Across accepted changes in one history, each role keeps its revision and entire 
 :::
 
 In `lean-tests/ExecutorDirectory.lean`, a second provider reuses the history identifier and revision with a different worker at the same address. The address still passes the roster, while a policy requiring the original worker rejects it. The reset provider then accepts an old drain. Providers must preserve the history behind each comparison.
+
+:::definition "host-capacity-intent" (parent := "executor-directory-contracts") (lean := "Hydra.Controller.HostCapacity.Intent, Hydra.Controller.HostCapacity.State, Hydra.Controller.HostCapacity.State.acknowledge, Hydra.Controller.HostCapacity.Member, Hydra.Controller.HostCapacity.State.verify")
+A capacity intent binds a pool, target and revision. Acknowledgment establishes that the provider accepted that intent. Membership separately attests one host incarnation for the current intent. Registration compares that intent again at commit. Executor readiness, launch permission and work retirement have their own authorities.
+:::
+
+:::theorem "superseded-host-capacity" (parent := "executor-directory-contracts") (uses := "host-capacity-intent") (lean := "Hydra.Controller.HostCapacity.State.Step, Hydra.Controller.HostCapacity.State.verify_outstanding, Hydra.Controller.HostCapacity.State.verify_current, Hydra.Controller.HostCapacity.State.superseded")
+Updating a target consumes the old intent, including when the desired count repeats. Every subsequent state in the retained history refuses old acknowledgments and old membership attestations. A known host can qualify again with fresh authorization for an acknowledged positive intent. The provider supplies the attestation and guards external effects separately.
+:::
 
 ## Realization registration
 %%%

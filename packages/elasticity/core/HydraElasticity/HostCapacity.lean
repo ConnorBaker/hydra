@@ -11,25 +11,33 @@ pool history. Controller ownership and fencing external provider writes
 require their own authority, even when the desired intent is unchanged.
 -/
 
-namespace Hydra.Controller.WarmPool.Capacity
+namespace Hydra.Controller.HostCapacity
 
 /-- One desired capacity of a provisioned pool. The pool key identifies the
 installation; the revision identifies an intent in its retained history. -/
 public structure Intent (Pool : Type*) where
+  /-- Provisioned pool whose capacity may change. -/
   pool : Pool
+  /-- Intent revision within that pool's protected history. -/
   revision : Nat
+  /-- Desired host count, including zero. -/
   desired : Nat
   deriving DecidableEq
 
 /-- Provider acknowledgment concerns the desired capacity. The number of
 verified members can differ from that target. -/
 public inductive Status where
+  /-- The provider has yet to confirm the desired capacity. -/
   | outstanding
+  /-- The provider confirmed the exact intent. -/
   | acknowledged
   deriving DecidableEq
 
+/-- The retained desired capacity intent and its acknowledgment status. -/
 public structure State (Pool : Type*) where
+  /-- Current desired capacity. -/
   intent : Intent Pool
+  /-- Status of the matching provider acknowledgment. -/
   status : Status
 
 /-- An attested authorization for one incarnation to belong to an intent's
@@ -38,7 +46,9 @@ launched the host. A provider may reauthorize a known host for a later intent
 after checking its retained identity and disposition. A previously unknown
 host needs positive evidence of its association with the current intent. -/
 public structure Member (Pool Host : Type*) where
+  /-- Intent under which membership was authorized. -/
   authorization : Intent Pool
+  /-- Independently identified host incarnation. -/
   host : Host
 
 namespace State
@@ -100,8 +110,10 @@ public theorem verify_current {s : State Pool} (acknowledged : s.status = .ackno
 /-- Each state update supersedes an intent or acknowledges one. Host discovery
 does not alter the authoritative desired capacity. -/
 public inductive Step : State Pool → State Pool → Prop where
+  /-- Supersede the retained intent with a new revision. -/
   | replace {before after : State Pool} {ticket : Intent Pool} {desired : Nat}
       (ok : before.replace ticket desired = some after) : Step before after
+  /-- Record a provider receipt for the retained intent. -/
   | acknowledge {before after : State Pool} {ticket : Intent Pool}
       (ok : before.acknowledge ticket = some after) : Step before after
 
@@ -150,4 +162,4 @@ public theorem superseded {before next after : State Pool} {ticket : Intent Pool
   simp [acknowledge, verify, stale, Ne.symm stale]
 
 end State
-end Hydra.Controller.WarmPool.Capacity
+end Hydra.Controller.HostCapacity

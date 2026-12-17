@@ -192,8 +192,10 @@ public import HydraRegistrySQLite.JobsetRunRegistry
 public import HydraRegistrySQLite.RealizationRegistration
 public import HydraRegistry.StandingEvaluation
 public import HydraElasticityScheduler.WarmPool.Command
+public import HydraElasticity.HostCapacity
 public import HydraElasticity.WarmPool.Fleet
 public import HydraElasticityLaws.WarmPool.History
+public import HydraElasticityLaws.WarmPool.Lifecycle
 public import HydraElasticity.WarmPool.Lifecycle
 public import HydraElasticitySystemd.WarmPool
 public import HydraElasticity.WarmPool.Inspection
