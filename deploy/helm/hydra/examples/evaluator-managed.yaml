@@ -1,0 +1,9 @@
+# Separate release for two host services sharing one protected PostgreSQL journal.
+# Export only peers verified by the operator. Start with no routes.
+managedEvaluator:
+  port: 20060
+  peers:
+    - address: 192.0.2.10
+      ready: false
+    - address: 192.0.2.11
+      ready: false

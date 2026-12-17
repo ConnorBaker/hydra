@@ -1,0 +1,45 @@
+{{- with .Values.managedEvaluator }}
+{{- if $.Values.evaluator.enabled }}
+  {{- fail "managedEvaluator cannot share a Service with evaluator Pods" }}
+{{- end }}
+{{- $endpoints := list }}
+{{- $seen := dict }}
+{{- range .peers }}
+  {{- if hasKey $seen .address }}
+    {{- fail "Duplicate managed evaluator address" }}
+  {{- end }}
+  {{- $_ := set $seen .address true }}
+  {{- if .ready }}
+    {{- $endpoints = append $endpoints (dict "addresses" (list .address) "conditions" (dict "ready" true)) }}
+  {{- end }}
+{{- end }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: hydra-evaluator
+  namespace: {{ $.Release.Namespace | quote }}
+spec:
+  ipFamilies: [IPv4]
+  ports:
+    - name: grpc
+      port: {{ .port }}
+      targetPort: {{ .port }}
+      protocol: TCP
+      appProtocol: kubernetes.io/h2c
+---
+apiVersion: discovery.k8s.io/v1
+kind: EndpointSlice
+metadata:
+  name: hydra-evaluator-hosts
+  namespace: {{ $.Release.Namespace | quote }}
+  labels:
+    kubernetes.io/service-name: hydra-evaluator
+    endpointslice.kubernetes.io/managed-by: hydra.helm
+addressType: IPv4
+ports:
+  - name: grpc
+    port: {{ .port }}
+    protocol: TCP
+    appProtocol: kubernetes.io/h2c
+endpoints: {{ $endpoints | toJson }}
+{{- end }}

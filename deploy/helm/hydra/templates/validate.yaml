@@ -1,4 +1,4 @@
-{{- if not (or .Values.evaluator.enabled .Values.builders .Values.workers .Values.web.enabled .Values.managedWarmGateway .Values.managedWarmCoordinators .Values.managedWarmScaler) }}
+{{- if not (or .Values.managedEvaluator .Values.evaluator.enabled .Values.builders .Values.workers .Values.web.enabled .Values.managedWarmGateway .Values.managedWarmCoordinators .Values.managedWarmScaler) }}
   {{- fail "Enable the evaluator, configure builders or workers or enable web" }}
 {{- end }}
 {{- $services := dict }}

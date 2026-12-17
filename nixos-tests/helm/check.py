@@ -239,7 +239,8 @@ def reject(package, values, reason, *flags):
 def check(chart, directory, fixture):
     backend, web, fleet = (chart / "examples" / name for name in ("backend.yaml", "web.yaml", "workers.yaml"))
     shared = chart / "examples/evaluator-postgres.yaml"
-    for profile in (backend, web, fleet, shared):
+    managed = chart / "examples/evaluator-managed.yaml"
+    for profile in (backend, web, fleet, shared, managed):
         subprocess.run(["helm", "lint", "--strict", chart, "-f", profile], check=True)
     subprocess.run(["helm", "package", chart, "--destination", directory], check=True)
     package, = Path(directory).glob("hydra-*.tgz")
@@ -278,6 +279,30 @@ def check(chart, directory, fixture):
         reject(package, {"evaluator": evaluator | {"postgresJournal": pg | bad}}, next(iter(bad)))
     for field in ("state", "hostname"):
         reject(package, {"evaluator": {k: v for k, v in values["evaluator"].items() if k != field}}, field)
+    pair = yaml.safe_load(managed.read_text())["managedEvaluator"]
+    peers = pair["peers"]
+    assert not any(peer["ready"] for peer in peers)
+    port = {"name": "grpc", "port": pair["port"], "protocol": "TCP", "appProtocol": "kubernetes.io/h2c"}
+    for active_peers in ([], [0], [1], [0, 1]):
+        # Helm --set replaces the entire list, so supply the complete verified pair.
+        selected = [peer | {"ready": i in active_peers} for i, peer in enumerate(peers)]
+        flags = ["--set-json", "managedEvaluator.peers=" + json.dumps(selected)] if active_peers else []
+        routes = render("managed", managed, *flags, example=None if flags else managed.name)
+        assert routes.pop(("Service", "hydra-evaluator"))["spec"] == {
+            "ipFamilies": ["IPv4"], "ports": [port | {"targetPort": pair["port"]}],
+        }
+        endpoints = routes.pop(("EndpointSlice", "hydra-evaluator-hosts"))
+        assert not routes and endpoints["addressType"] == "IPv4" and endpoints["ports"] == [port]
+        assert endpoints["metadata"]["labels"]["kubernetes.io/service-name"] == "hydra-evaluator"
+        assert endpoints["endpoints"] == [
+            {"addresses": [peers[i]["address"]], "conditions": {"ready": True}} for i in active_peers
+        ]
+    for peer in ({"ready": "true"}, {"address": "127.0.0.1"}, {"address": "224.0.0.1"}, {"journal": "/tmp/db"}):
+        reject(package, {"managedEvaluator": pair | {"peers": [peers[0] | peer, peers[1]]}}, next(iter(peer)))
+    reject(package, {"managedEvaluator": pair | {"peers": peers[:1]}}, "peers")
+    reject(package, {"managedEvaluator": pair | {"peers": [peers[0], peers[0] | {"ready": True}]}}, "Duplicate")
+    for local in (values["evaluator"], evaluator):
+        reject(package, {"managedEvaluator": pair, "evaluator": local}, "cannot share")
     builders = render("backend", backend, "--set", "evaluator.enabled=false")
     check_backend(builders, values, builders_only=True)
     check_web(render("web", web, example="web.yaml"), frontend, concurrent=False)
@@ -622,7 +647,10 @@ def check(chart, directory, fixture):
     ]:
         config = cold["config"] | {"namedAuthority": route | override}
         reject(package, {"workers": [warm, cold | {"config": config}]}, reason)
-    assert set(examples) == {"backend.yaml", "evaluator-postgres.yaml", "web.yaml", "web-concurrent.yaml", "workers.yaml"}
+    assert set(examples) == {
+        "backend.yaml", "evaluator-postgres.yaml", "evaluator-managed.yaml",
+        "web.yaml", "web-concurrent.yaml", "workers.yaml",
+    }
     return examples
 
 

@@ -1,0 +1,15 @@
+{
+  "postgresJournal": {
+    "service": "evaluator",
+    "serviceFile": "/etc/hydra/evaluator.conf",
+    "epoch": 0
+  },
+  "reportAdmissionBytes": 1048576,
+  "managedIets": {"directory": "/var/lib/hydra-evaluator/capture"},
+  "profiles": [{
+    "key": "consumer",
+    "source": "/srv/hydra/jobs.nix",
+    "evaluationArgs": ["--workers", "1", "--force-recurse"],
+    "bindingDescriptor": {"managedExecution": "systemd-cgroup-v2"}
+  }]
+}

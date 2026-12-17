@@ -9,6 +9,27 @@
   },
   "then": {"properties": {"evaluator": {"required": ["postgresJournal"]}}},
   "properties": {
+    "managedEvaluator": {
+      "type": "object", "additionalProperties": false,
+      "required": ["port", "peers"],
+      "properties": {
+        "port": {"$ref": "#/definitions/port"},
+        "peers": {
+          "type": "array", "minItems": 2, "maxItems": 2,
+          "items": {
+            "type": "object", "additionalProperties": false,
+            "required": ["address", "ready"],
+            "properties": {
+              "address": {"allOf": [
+                {"$ref": "#/definitions/ip"},
+                {"not": {"pattern": "^(22[4-9]|2[3-5][0-9])[.]"}}
+              ]},
+              "ready": {"type": "boolean"}
+            }
+          }
+        }
+      }
+    },
     "managedWarmScaler": {
       "type": "object",
       "additionalProperties": false,

@@ -11,6 +11,7 @@ The chart alone does not provision a production system.
 | --- | --- | --- |
 | [Browser and backend](#prepare-the-browser-and-backend-releases) | Install `hydra-backend` first, then `hydra-web` | Kubernetes runs the evaluator and gateways. Services route builds to host-managed workers. |
 | [Shared evaluator](#share-one-postgresql-journal-between-two-evaluator-pods) | Install `hydra-shared` separately | Two evaluator Pods serve one protected PostgreSQL journal. |
+| [Managed evaluator](#route-managed-evaluation-to-two-systemd-hosts) | Install `hydra-managed` separately | A stable Service routes to two managed evaluator hosts sharing one protected PostgreSQL journal. |
 | [Reusable workers](#scale-reusable-realization-workers) | Install `hydra-workers` separately | Kubernetes runs the workers. The scheduler and scaler on the ledger host control admission and replica counts. |
 | [Scheduled gateway](#serve-a-scheduled-managed-warm-jobset) | Install the host worker Service first, then the gateway | A gateway Pod accepts triggers. Separate host processes supervise evaluation and warm realization. |
 
@@ -31,8 +32,8 @@ ls "$examples"
 cat "$examples/web-concurrent.yaml"
 ```
 
-The output contains `backend.yaml`, `evaluator-postgres.yaml`, `web.yaml`, `web-concurrent.yaml` and
-`workers.yaml`. The two web manifests are alternatives for one release.
+The output contains `backend.yaml`, `evaluator-postgres.yaml`, `evaluator-managed.yaml`,
+`web.yaml`, `web-concurrent.yaml` and `workers.yaml`. The two web manifests are alternatives for one release.
 For installation, customize the input values linked below.
 
 With Helm available, render individual profiles from your checkout.
@@ -41,6 +42,7 @@ With Helm available, render individual profiles from your checkout.
 chart=deploy/helm/hydra
 helm template hydra-backend "$chart" -n hydra -f "$chart/examples/backend.yaml"
 helm template hydra-shared "$chart" -n hydra -f "$chart/examples/evaluator-postgres.yaml"
+helm template hydra-managed "$chart" -n hydra -f "$chart/examples/evaluator-managed.yaml"
 helm template hydra-web "$chart" -n hydra -f "$chart/examples/web.yaml"
 helm template hydra-web "$chart" -n hydra -f "$chart/examples/web.yaml" --set web.concurrent=true
 helm template hydra-workers "$chart" -n hydra -f "$chart/examples/workers.yaml"
@@ -90,6 +92,86 @@ preserve acknowledged commits before advancing an epoch. gRPC readiness
 alone cannot verify the current epoch. A lost producer may leave an open
 attempt that still needs authorized recovery. The offline chart check
 covers rendering and schema validation. Cluster failover remains untested.
+
+### Route managed evaluation to two systemd hosts
+
+[Evaluator-managed values](examples/evaluator-managed.yaml) install only a
+selectorless IPv4 Service and its EndpointSlice. Use a fresh release and a
+namespace without another `hydra-evaluator` or slices for that Service.
+Keep [backend.yaml](examples/backend.yaml) for the original single local
+evaluator. The PostgreSQL Pod example above runs direct profiles. Managed
+Iets starts transient services on Linux systemd hosts with cgroup v2.
+
+1. Prepare two trusted hosts with the same pinned `hydra-evaluator-worker`,
+   Iets, daemon and source closures. Create a private persistent
+   `/var/lib/hydra-evaluator/capture` on **each** host for local supervision.
+   Only PostgreSQL holds the accepted journal. Configure a protected
+   `[evaluator]` libpq service at `/etc/hydra/evaluator.conf` on both hosts,
+   pointing to the same fenced writer and dedicated evaluator database.
+   Give the detached capture services access too. Keep credentials out of
+   Helm, the store and the gateway. Restrict h2c traffic to trusted callers.
+2. Customize the [managed evaluator configuration](../../../examples/managed-warm-helm/evaluator-postgres.json)
+   outside the checkout. For separate builder stores configure
+   [signed publication before append](../../../docs/manual/HydraDocs/Deployment/Evaluators.lean)
+   on **both** hosts for the selected outputs. Set `derivationPublication`
+   and `publishBeforeAppend: true` together. Ensure builders can retrieve
+   verified inputs from either producer. The sample alone omits cache export.
+3. Follow [journal provisioning and grants](../../../docs/manual/HydraDocs/Deployment/Evaluators.lean).
+   Run the first block once under exclusive custody in a protected directory.
+   After a lost reply inspect the original writer before proceeding.
+
+```sh
+set -euC
+umask 077
+authority=$(hydra-evaluator-worker --provision-journal evaluator-postgres.json)
+jq -e --arg id "$authority" '.prelaunchAuthority = $id' evaluator-postgres.json > evaluator.json
+```
+
+Distribute that identical `evaluator.json` to both hosts at
+`/etc/hydra/evaluator.json`. Preserve the service name and absolute service
+file path, epoch, admission limit and profile. Run under systemd on each
+host with its own private IPv4 address and restricted database credentials.
+
+```sh
+hydra-evaluator-worker --serve-postgres /etc/hydra/evaluator.json "$host_ip:20060"
+```
+
+Install the route from the checkout with both hosts initially disabled.
+Set `work` to the protected working directory. Replace the sample addresses
+with two distinct routable host addresses outside the Service range.
+
+```sh
+chart=deploy/helm/hydra
+cp "$chart/examples/evaluator-managed.yaml" "$work/route.yaml"
+helm install hydra-managed "$chart" -n hydra -f "$work/route.yaml"
+kubectl -n hydra get service hydra-evaluator -o jsonpath='{.spec.clusterIP}'
+```
+
+Verify the writer epoch, profile and a protected journal read against each
+host directly. A health response alone is insufficient. Set `ready: true`
+only for verified peers in `route.yaml`. Apply the complete pair after
+every change.
+
+```sh
+helm upgrade hydra-managed "$chart" -n hydra -f "$work/route.yaml"
+kubectl -n hydra get endpointslice hydra-evaluator-hosts -o yaml
+```
+
+For [managed warm setup](../../../examples/managed-warm-helm/README.md),
+set `setup.json` fields `host` and `port` to the Service ClusterIP and
+`20060` before installation. Set `rule.authority` to the original
+`prelaunchAuthority`. Keep that Service and its address for both gateway
+and reconciler. Both must reach the cluster network. Copy the profile’s
+source and argument array into `site.json` under `source`. Managed Iets
+adds `--eval-store daemon` itself. Set `iets` to the exact producer path.
+
+The operator owns readiness. Disable a suspect peer and upgrade promptly.
+The slice omits disabled peers, including both when neither qualifies.
+Check propagation and fence old processes and writers independently.
+Removing an endpoint cannot stop existing connections or authorize a
+replacement for an abandoned Begin. Avoid rollback to stale ready flags.
+This example leaves automatic health checks, replaceable managed evaluator
+Pods, autoscaling and cluster failover unverified.
 
 ### Render two evaluators and two builders
 
