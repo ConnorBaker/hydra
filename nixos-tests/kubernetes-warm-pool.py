@@ -9,6 +9,7 @@ registrations = f"{queue_root}/registrations.sqlite"
 queue_file = "/run/queue.json"
 pool_file = "/run/pool.json"
 browser = "evaluator" in tools
+all_cold = tools["allCold"]
 grant_only = not browser and "collector" not in tools
 # Keep both endpoints available while the transfer test rotates the
 # publication profile and evaluates a third job with no worker slot held.
@@ -122,12 +123,12 @@ def identity(index):
     return uid, container
 
 
-def cold():
-    return (get("deployment/" + names[1])["spec"]["replicas"] == 0
-            and admitted_uid(1) is None and not pods(1))
+def cold(index=1):
+    return (get("deployment/" + names[index])["spec"]["replicas"] == 0
+            and admitted_uid(index) is None and not pods(index))
 
 
-with subtest("Install a baseline worker and an elastic worker at zero on the same named ledger"):
+with subtest("Install both worker routes on one named ledger"):
     config(queue_file, queue)
     once()
     pins = json.loads(queue_host.succeed(shlex.join([tools["scheduler"], "named-pins", queue_file]), timeout=timeout))
@@ -149,7 +150,7 @@ with subtest("Install a baseline worker and an elastic worker at zero on the sam
         if trusted is not None:
             scope["derivationCache"] = tools["cache"]
         workers.append({
-            "name": name, "warm": i == 0, "hostname": worker_nodes[i], "port": port,
+            "name": name, "warm": i == 0 and not all_cold, "hostname": worker_nodes[i], "port": port,
             "image": tools["imageRef"], "executable": "/bin/hydra-realization-worker", "config": {
                 "nix": "/bin/nix", "nixStore": "/bin/nix-store",
                 "namedAuthority": pins | {"warmPool": True, "host": tools["server"], "port": authority_port,
@@ -178,24 +179,29 @@ with subtest("Install a baseline worker and an elastic worker at zero on the sam
     config(pool_file, pins | {
         "sqlite": tools["sqlite"], "ledger": ledger, "intervalMs": 1000, "graceMs": grace * 1000,
         "kubernetes": {"k3s": tools["k3s"], "kubeconfig": "/etc/rancher/k3s/k3s.yaml", "namespace": "hydra"},
-        "workers": [{"name": name, "uid": deployments[i], "claimant": claimants[i], "baseline": i == 0}
-                    for i, name in enumerate(names)],
+        "workers": [{"name": name, "uid": deployments[i], "claimant": claimants[i],
+                     "baseline": worker["warm"]}
+                    for i, (name, worker) in enumerate(zip(names, workers, strict=True))],
     })
     scaler = [tools["scheduler"], "warm-pool", pool_file]
-    queue_host.succeed("k3s kubectl -n hydra rollout status deployment/" + names[0] + " --timeout=120s")
-
-    if grant_only:
-        # Enrollment requests one replica even for an already ready baseline.
-        initial_baseline = pod_identity(0)
-        initial_deployment = get("deployment/" + names[0])
-
-    def initialized():
+    if all_cold:
         queue_host.wait_until_succeeds(shlex.join([*scaler, "--once"]), timeout=timeout)
-        return ready(0)
+        assert all(cold(i) for i in range(len(names)))
+    else:
+        queue_host.succeed("k3s kubectl -n hydra rollout status deployment/" + names[0] + " --timeout=120s")
 
-    until(initialized)
-    assert cold() and ready(0)
-    baseline = identity(0)
+        if grant_only:
+            # Enrollment requests one replica even for an already ready baseline.
+            initial_baseline = pod_identity(0)
+            initial_deployment = get("deployment/" + names[0])
+
+        def initialized():
+            queue_host.wait_until_succeeds(shlex.join([*scaler, "--once"]), timeout=timeout)
+            return ready(0)
+
+        until(initialized)
+        assert cold() and ready(0)
+        baseline = identity(0)
     for guest in hosts:
         guest.succeed(f"mkdir {gates} && touch {gates}/started && chmod 0666 {gates}/started")
 

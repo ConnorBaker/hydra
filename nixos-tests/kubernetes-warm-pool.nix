@@ -4,6 +4,7 @@
   leanPrograms,
   worker,
   image,
+  allCold ? false,
   pressure ? false,
   directory ? false,
   staleDownscale ? false,
@@ -22,6 +23,7 @@ assert !terminatingPod || (directory && !staleDownscale);
 assert !staleDownscale || directory;
 assert !directory || (!pressure && jobset == null);
 assert !pressure || jobset == null;
+assert !allCold || (!pressure && !directory && jobset == null);
 assert !transfer || jobset != null;
 assert !locality || transfer;
 assert !queueRelocation || !queueReboot;
@@ -58,6 +60,8 @@ let
       "hydra-kubernetes-warm-directory"
     else if pressure then
       "hydra-kubernetes-warm-pressure"
+    else if allCold then
+      "hydra-kubernetes-warm-pool-all-cold"
     else
       "hydra-kubernetes-warm-pool";
   gates = "/run/warm-builds";
@@ -346,6 +350,7 @@ in
     let
       tools = {
         inherit
+          allCold
           authorityPort
           imageRef
           system
@@ -499,6 +504,8 @@ in
             ./kubernetes-warm-pressure.py
           else if directory then
             ./kubernetes-warm-directory.py
+          else if allCold then
+            ./kubernetes-warm-all-cold.py
           else
             ./kubernetes-warm-demand.py
         )
