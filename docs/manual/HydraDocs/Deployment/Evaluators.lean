@@ -153,6 +153,8 @@ Use the {bpref "postgres-protected-evaluation-journal"}[protected PostgreSQL jou
 }
 ```
 
+For replicas use `hydra-evaluator-worker --serve-postgres CONFIG HOST:PORT`. This command rejects SQLite configuration before opening a local journal. The ordinary positional command continues to accept either backend.
+
 Protect the libpq service file, credentials and network route. Point the service at one writable history. Provision once at epoch zero and distribute the returned `prelaunchAuthority` before starting listeners. Keep `reportAdmissionBytes` identical to provisioning, including omission. After an ambiguous provisioning reply have the database administrator verify the writer and inspect the UTF-8 identity bytes in `hydra_evaluation_journal.authority` before publishing the identity. Repeating provisioning cannot adopt an existing schema.
 
 Reserve schema ownership and epoch updates for administrators. Give trusted adapter writers schema usage, function execution, reads on all three tables, inserts on `attempts` and `reports`, and updates on `attempts`. PostgreSQL also needs `UPDATE (singleton)` on `authority` for the shared row lock. Grant only that update column to writers. Keep credentials away from untrusted SQL clients.

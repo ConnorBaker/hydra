@@ -12,7 +12,7 @@ private def check (condition : Bool) (message : String) : IO Unit := do
 private def reject (io : IO α) : IO Unit := do
   if (← io.toBaseIO).isOk then throw (IO.userError "unexpected evaluator operation")
 
-private def serverAt (program file : String)
+private def serverAt (program file : String) (requirePostgres : Bool)
     (run : Grpc.Endpoint → IO.Process.Child {} → IO Unit) : IO Unit := do
   let socket ← TCP.Socket.Server.mk
   let port ← try
@@ -20,8 +20,9 @@ private def serverAt (program file : String)
     pure (← socket.getSockName).port
   finally socket.close
   let address : Grpc.Endpoint := ⟨"127.0.0.1", port, 5000⟩
+  let flags := if requirePostgres then #["--serve-postgres"] else #[]
   let server ← IO.Process.spawn {
-    cmd := program, args := #[file, s!"127.0.0.1:{port}"],
+    cmd := program, args := flags ++ #[file, s!"127.0.0.1:{port}"],
     env := #[("HYDRA_EVALUATOR_SQLITE", none)]}
   try run address server
   finally
@@ -30,16 +31,16 @@ private def serverAt (program file : String)
 
 private def startupRefused (program file : String) (config : Json) : IO Unit := do
   IO.FS.writeFile file config.compress
-  serverAt program file fun _ server => do
+  serverAt program file true fun _ server => do
     for _ in [:400] do
       if let some code ← server.tryWait then
         return ← check (code != 0) "unexpected successful startup"
       IO.sleep 50
     throw (IO.userError "started on missing or stale authority")
 
-private def endpoint (program file : String) (id : JournalAuthority.Id)
+private def endpoint (program file : String) (id : JournalAuthority.Id) (requirePostgres : Bool)
     (run : Grpc.Endpoint → IO Unit) : IO Unit := do
-  serverAt program file fun address server => do
+  serverAt program file requirePostgres fun address server => do
     for _ in [:400] do
       if (← server.tryWait).isSome then throw (IO.userError "evaluator exited early")
       if let .ok .unknown ← ((Grpc.readerAtAuthority address id).reader.readPage ⟨999, 0⟩ 0 1).toBaseIO then
@@ -113,14 +114,18 @@ private def peers (exe : String) (dir : System.FilePath) (id : JournalAuthority.
   check (win.value == .created && replay.value == .replayed) "prelaunch was not shared"
 
 def main (args : List String) : IO Unit := IO.FS.withTempDir fun dir => do
-  let [psql, serviceFile, loseAppend, loseSeal, program, producer] := args
-    | throw (IO.userError "expected psql, services, two fault clients, evaluator and producer")
+  let [psql, serviceFile, loseAppend, loseSeal, program, producer, sqlite] := args
+    | throw (IO.userError "expected psql, services, two fault clients, evaluator, producer and sqlite3")
   let target : PostgresJournal.Config := ⟨"evaluator", serviceFile, 0⟩
   let cap := 65536
   let file := (dir / "service.json").toString
   let config := Json.mkObj [("psql",toJson psql), ("postgresJournal",toJson target),
     ("profiles", toJson #[profile dir]), ("iets",toJson producer), ("reportAdmissionBytes", toJson cap)]
   startupRefused program file (config.setObjVal! "prelaunchAuthority" (toJson (← JournalAuthority.fresh).val))
+  let fresh := dir / "unexpected.sqlite"
+  startupRefused program file (Json.mkObj [("sqlite",toJson sqlite), ("journal",toJson fresh),
+    ("profiles", toJson #[profile dir]), ("iets",toJson producer)])
+  check (!(← fresh.pathExists)) "replica opened a local journal"
   let localFile := dir / "previous.sqlite"
   IO.FS.writeFile localFile "untouched"
   reject (command program (config.setObjVal! "journal" (toJson localFile)) file "--provision-journal")
@@ -130,7 +135,7 @@ def main (args : List String) : IO Unit := IO.FS.withTempDir fun dir => do
   let config := config.setObjVal! "prelaunchAuthority" (toJson raw)
   IO.FS.writeFile file config.compress
   check ((← h.store.begin ⟨14,0⟩ "open".toUTF8) == .created) "missing open attempt"
-  endpoint program file id fun a => endpoint program file id fun b => do
+  endpoint program file id true fun a => endpoint program file id false fun b => do
     peers producer dir id a b
     check ((← command program config file "--advance-journal-epoch") == "1") "wrong new epoch"
     reject ((Grpc.readerAtAuthority a id).reader.readPage ⟨11,0⟩ 0 1)

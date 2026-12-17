@@ -774,7 +774,7 @@ pkgs.runCommand "hydra-lean-laws" { passthru = { inherit tests; }; } ''
       "$PGHOST" "$PGPORT" "$PGUSER" > "$TMPDIR/evaluator-peers.conf"
     check_lean --run ${./PostgresEvaluator.lean} "$pg_bin/psql" "$TMPDIR/evaluator-peers.conf" \
       ${dropPostgresReply "appended"} ${dropPostgresReply "sealed"} \
-      ${leanLibrary}/bin/hydra-lean-evaluator ${earlyReportProducer}
+      ${leanLibrary}/bin/hydra-lean-evaluator ${earlyReportProducer} ${pkgs.sqlite.bin}/bin/sqlite3
     echo "Checking disjoint SQLite and PostgreSQL registry allocations across restart"
     "$pg_bin/createdb" invocation_ranges_used
     "$pg_bin/createdb" invocation_ranges

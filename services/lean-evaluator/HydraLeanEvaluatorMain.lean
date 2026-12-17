@@ -35,6 +35,7 @@ private structure Config where
   deriving FromJson
 
 private def usage (program : String) : String := s!"usage: {program} CONFIG [HOST:PORT] (default 127.0.0.1:50060)\n" ++
+  s!"       {program} --serve-postgres CONFIG HOST:PORT\n" ++
   s!"       {program} --estimate-input CONFIG PROFILE\n" ++
   s!"       {program} --provision-journal CONFIG\n" ++
   s!"       {program} --advance-journal-epoch CONFIG\n" ++
@@ -252,15 +253,19 @@ private def servePostgres (host : String) (port : UInt16) (config : Config) (iet
   let server := Hydra.Evaluator.Grpc.Start.register server worker (some (id, h.prelaunch))
   H2.Server.listen { host, port } (Hydra.Evaluator.Grpc.Start.handlerFor server)
 
-private def serve (file bind : String) : IO Unit := do
+private def serve (file bind : String) (requirePostgres := false) : IO Unit := do
   let (host, port) ← address bind
   let (config, backend) ← readConfig file
   let iets ← tool config.iets "HYDRA_EVALUATOR_IETS"
   match backend with
-  | .sqlite sqlite path => serveLocal host port config iets sqlite path
+  | .sqlite sqlite path =>
+    if requirePostgres then throw (IO.userError "--serve-postgres requires postgresJournal")
+    serveLocal host port config iets sqlite path
   | .postgres psql target => servePostgres host port config iets psql target
 
 private def runCommand (usage : String) : List String → IO Unit
+  | ["--serve-postgres", file, bind] => serve file bind (requirePostgres := true)
+  | "--serve-postgres" :: _ => throw (IO.userError usage)
   | ["--repair-publication", file, citation] => repair file citation
   | ["--estimate-input", file, key] => estimateInput file key
   | ["--provision-journal", file] => provision file
