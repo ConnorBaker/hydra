@@ -1427,6 +1427,39 @@ theorem RemoteService.operations_roster {service : RemoteService} {evaluators : 
   refine ⟨_, ?_, rfl, by simpa using unique, fun k => (keys k).symm⟩
   simp [(operations_queue read).1, scheduled, NamedQueue.Config.realizationRoutes, disclosed]
 
+/-- With the opened gateway installed for the same configuration, any
+reported holds preserve the provider's ordered response, including zeros.
+The list, worker checks and resource reading retain their own IO steps. -/
+theorem RemoteService.operations_routeHolds {service : RemoteService} {evaluators : Array Machine}
+    {sqlite database : System.FilePath} {queue : NamedQueue.Config} {gateway : NamedQueue.Gateway}
+    {registry : JobsetRunRegistry.Registry ByteArray ByteArray ByteArray ByteArray}
+    {encode : String → Array (String × Option String) → ByteArray}
+    {lineage : Hydra.Completion.LedgerLineage} {identity : String}
+    {u v s t : ST.Internal.Void IO.RealWorld} {status : Operations} {rows : Array RouteHold}
+    (opened : NamedQueue.openSQLiteWithIdentity sqlite database queue registry encode u =
+      .ok (gateway, lineage, identity) v)
+    (configured : service.remote.namedQueue = some queue)
+    (installed : service.scheduled = some gateway)
+    (read : service.operations evaluators s = .ok status t)
+    (reported : status.realizationHolds = some rows) :
+    queue.checkRoster database = .ok () ∧ queue.readRouteHolds = true ∧
+    status.realizationRoutes = some (rows.map (·.claimant)) ∧
+    queue.realizationRoutes = some (rows.map (·.claimant)) ∧
+    ∃ a b c d, service.list a = .ok status.jobsets b ∧
+      gateway.routeChecks b = .ok status.realizationChecks c ∧
+      Hydra.Completion.ResourceReservedSQLite.scopedHeldCounts sqlite queue.ledger lineage identity queue.pool
+        DurableQueue.firstRealization DurableQueue.lastRealization (rows.map (·.claimant)) c =
+          .ok (rows.map (fun row => (row.claimant, row.held))) d ∧
+      gateway.resources d = .ok status.resources t := by
+  obtain ⟨checked, bound⟩ := NamedQueue.openSQLiteWithIdentity_holds opened
+  obtain ⟨routes, a, b, c, d, listed, checks, holds, resources⟩ := operations_queue read
+  rw [configured] at routes
+  rw [installed] at checks holds resources
+  change gateway.routeHolds c = _ at holds
+  rw [bound, reported] at holds
+  obtain ⟨enabled, ids, counts⟩ := NamedQueue.readRouteHolds_exact holds
+  exact ⟨checked, enabled, routes.trans ids, ids, a, b, c, d, listed, checks, counts, resources⟩
+
 private def RemoteService.withPolling (service : RemoteService) (use : IO α) : IO α :=
   let scopes := service.targets.map fun jobset => (jobset.project, jobset.name)
   let submit := fun run => service.reconcile run (automatic := true)

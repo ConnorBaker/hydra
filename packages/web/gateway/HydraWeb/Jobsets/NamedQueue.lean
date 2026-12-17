@@ -465,4 +465,70 @@ def openSQLite (sqlite database : System.FilePath) (config : Config)
     (encode : String → Array (String × Option String) → ByteArray) : IO Gateway := do
   return (← openSQLiteWithIdentity sqlite database config registry encode).1
 
+/-- A reported count vector comes from the enabled reader, with exactly
+the configured claimants and the complete provider response in order. -/
+theorem readRouteHolds_exact {sqlite : System.FilePath} {config : Config}
+    {lineage : LedgerLineage} {identity : String} {rows : Array RouteHold}
+    {s t : ST.Internal.Void IO.RealWorld}
+    (read : readRouteHolds sqlite config lineage identity s = .ok (some rows) t) :
+    config.readRouteHolds = true ∧ config.realizationRoutes = some (rows.map (·.claimant)) ∧
+    ResourceReservedSQLite.scopedHeldCounts sqlite config.ledger lineage identity config.pool
+      DurableQueue.firstRealization DurableQueue.lastRealization (rows.map (·.claimant)) s =
+        .ok (rows.map (fun row => (row.claimant, row.held))) t := by
+  unfold readRouteHolds at read
+  cases enabled : config.readRouteHolds with
+  | false => rw [enabled] at read; cases read
+  | true =>
+    simp only [enabled, ↓reduceIte] at read
+    cases roster : config.realizationRoutes with
+    | none => rw [roster] at read; cases read
+    | some routes =>
+      rw [roster] at read
+      let query := ResourceReservedSQLite.scopedHeldCounts sqlite config.ledger lineage identity
+        config.pool DurableQueue.firstRealization DurableQueue.lastRealization routes
+      obtain ⟨answer, _, raw, done⟩ := EST.bind_ok.mp read
+      change EST.Out.ok (query.toBaseIO s).val (query.toBaseIO s).state = _ at raw
+      unfold EIO.toBaseIO at raw
+      cases call : query s with
+      | error => rw [call] at raw; cases raw; cases done
+      | ok counts =>
+        rw [call] at raw
+        cases raw
+        change EST.Out.ok (checkedHolds routes counts) _ = _ at done
+        obtain ⟨ok, rfl⟩ := EST.Out.ok.inj done
+        obtain ⟨ids, values⟩ := checkedHolds_exact ok
+        rw [ids, values]
+        exact ⟨rfl, rfl, call⟩
+
+set_option maxRecDepth 2048 in
+/-- Opening a named queue checks the roster and installs the hold reader
+with the lineage and worker scope returned by this same open. -/
+theorem openSQLiteWithIdentity_holds {sqlite database : System.FilePath} {config : Config}
+    {registry : JobsetRunRegistry.Registry ByteArray ByteArray ByteArray ByteArray}
+    {encode : String → Array (String × Option String) → ByteArray}
+    {gateway : Gateway} {lineage : LedgerLineage} {identity : String}
+    {s t : ST.Internal.Void IO.RealWorld}
+    (opened : openSQLiteWithIdentity sqlite database config registry encode s =
+      .ok (gateway, lineage, identity) t) :
+    config.checkRoster database = .ok () ∧
+    gateway.routeHolds = readRouteHolds sqlite config lineage identity := by
+  unfold openSQLiteWithIdentity at opened
+  split at opened
+  case isFalse => cases opened
+  obtain ⟨_, _, valid, opened⟩ := EST.bind_ok.mp opened
+  constructor
+  · cases check : config.checkRoster database <;> rw [check] at valid; cases valid
+  · dsimp only at opened
+    iterate 5
+      apply EST.bind_ok.mp at opened
+      obtain ⟨_, _, _, opened⟩ := opened
+    obtain ⟨store, _, _, opened⟩ := EST.bind_ok.mp opened
+    iterate 6
+      obtain ⟨_, _, _, opened⟩ := EST.bind_ok.mp opened
+    cases pin : store.authority.lineage <;> rw [pin] at opened
+    case none => cases opened
+    obtain ⟨_, _, _, opened⟩ := EST.bind_ok.mp opened
+    cases opened
+    rfl
+
 end Hydra.Web.Jobsets.NamedQueue
