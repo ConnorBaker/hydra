@@ -2,6 +2,7 @@
   hydra,
   writerLoss ? false,
   managedJournal ? false,
+  workerReboot ? false,
   system ? "x86_64-linux",
 }:
 let
@@ -66,7 +67,8 @@ let
   };
   virtualIP = "192.168.1.240";
 in
-assert managedJournal -> writerLoss;
+assert workerReboot -> managedJournal;
+assert managedJournal -> (writerLoss != workerReboot);
 pkgs.testers.runNixOSTest (
   { nodes, ... }:
   let
@@ -157,7 +159,9 @@ pkgs.testers.runNixOSTest (
   in
   {
     name =
-      if managedJournal then
+      if workerReboot then
+        "hydra-nixos-ha-patroni-managed-worker-reboot"
+      else if managedJournal then
         "hydra-nixos-ha-patroni-managed"
       else
         "hydra-nixos-ha-patroni-replicas${lib.optionalString writerLoss "-writer-loss"}";
@@ -199,6 +203,7 @@ pkgs.testers.runNixOSTest (
                   };
                 }
               ];
+          virtualisation.writableStoreUseTmpfs = lib.mkIf workerReboot false;
           # Block only the original cold output. Neither command is wrapped.
           systemd.services.hold-output = {
             path = [ pkgs.util-linux ];
@@ -227,11 +232,14 @@ pkgs.testers.runNixOSTest (
     + builtins.readFile ./cluster.py
     + ''
       managed_journal = ${if managedJournal then "True" else "False"}
+      worker_reboot = ${if workerReboot then "True" else "False"}
       writer_loss = ${if writerLoss then "True" else "False"}
       session = "${lib.optionalString writerLoss (toString (import ./stale.nix { inherit pkgs; }))}"
-      etcdctl = "${lib.optionalString writerLoss "${pkgs.etcd}/bin/etcdctl"}"
+      etcdctl = "${lib.optionalString (writerLoss || workerReboot) "${pkgs.etcd}/bin/etcdctl"}"
     ''
     + builtins.readFile ./replicas_writer_loss.py
+    + "\n\n"
+    + builtins.readFile ./replicas_worker_reboot.py
     + "\n\n"
     + builtins.readFile ./replicas.py;
   }

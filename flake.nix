@@ -435,6 +435,11 @@
             writerLoss = true;
             managedJournal = true;
           };
+          nixos-ha-patroni-managed-worker-reboot = import ./examples/nixos-ha/automatic/replicas.nix {
+            hydra = self;
+            workerReboot = true;
+            managedJournal = true;
+          };
           nixos-ha-patroni-dcs-loss = import ./examples/nixos-ha/automatic/test.nix {
             hydra = self;
             dcsLoss = true;

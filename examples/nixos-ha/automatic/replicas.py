@@ -230,10 +230,10 @@ frontend = ("keepalived", "haproxy", "hydra-browser", gateway_service)
 stack = (*frontend, "hydra-reconciler")
 
 
-def ready_to_submit():
+def cohort():
     # A reboot or early promotion invalidates this run. Never let a probe
     # boot a missing machine or rediscover a different original primary.
-    for node in (*dbs.values(), *apps, worker, evaluator):
+    for node in (*dbs.values(), *apps, evaluator):
         assert node.is_up() and node.process is not None and node.process.poll() is None
     databases = []
     for name, node in dbs.items():
@@ -242,13 +242,18 @@ def ready_to_submit():
     assert one(dbs, "primary") == leader and one(dbs, "sync") == synced
     assert query(leader, f"SELECT {sync_sql} AND (SELECT count(*){streaming}) = 2") == "t"
     lease = None
-    if writer_loss:
+    if writer_loss or worker_reboot:
         cluster, record = leader_key(leader)
         lease = (cluster, record["lease"], record["create_revision"])
     first.succeed(owns)
     second.fail(owns)
     return (databases, lease, active(first, *frontend), active(second, *frontend),
-            active(evaluator, *evaluator_stack), active(worker, worker_service, "haproxy"))
+            active(evaluator, *evaluator_stack))
+
+
+def ready_to_submit():
+    assert worker.is_up() and worker.process is not None and worker.process.poll() is None
+    return cohort(), active(worker, worker_service, "haproxy")
 
 
 def surviving():
@@ -355,7 +360,7 @@ with subtest("Lose the committed redirect and let the answering host drive the f
         descriptor=blob(grant["descriptor"]).decode(), decision="admitted-bound-join")
 
 
-with subtest("Both reconcilers observe the one held assignment before the answering host powers off"):
+with subtest("Both reconcilers observe the same held assignment on the original writer"):
     second.succeed("systemctl start hydra-reconciler")
     observed_pending(second, grant)
     prior = capture_writer() if writer_loss else None
@@ -373,22 +378,26 @@ with subtest("Both reconcilers observe the one held assignment before the answer
     second.fail(owns)
     first.succeed(redirect)
     second.fail(redirect)
-    started = time.monotonic()
-    first.crash()
-    assert not first.booted and first.process is not None and first.process.poll() is not None
-    if prior is not None:
-        leader, sync_sql = promote(prior, cut)
-        lifetime = recovered(lifetime, prior)
-    second.wait_until_succeeds(owns, timeout=timeout)
-    evaluator.wait_until_succeeds(detail("original"), timeout=timeout)
-    signal("retry")
-    assert response("retried") == registered["invocation"]
-    second.wait_until_succeeds(redirect, timeout=timeout)
-    registration = receipt("original", token)
-    assert registration["runId"] == registered["invocation"]
-    receipt("original", token | {"force": True}, conflict=True)
-    assert held() == original and surviving() == lifetime
-    print(f"Original registration replayed via {browser} after {time.monotonic() - started:.2f}s")
+    if worker_reboot:
+        retained_worker, unchanged, registration = reboot_joined_worker()
+        lifetime = surviving()
+    else:
+        started = time.monotonic()
+        first.crash()
+        assert not first.booted and first.process is not None and first.process.poll() is not None
+        if prior is not None:
+            leader, sync_sql = promote(prior, cut)
+            lifetime = recovered(lifetime, prior)
+        second.wait_until_succeeds(owns, timeout=timeout)
+        evaluator.wait_until_succeeds(detail("original"), timeout=timeout)
+        signal("retry")
+        assert response("retried") == registered["invocation"]
+        second.wait_until_succeeds(redirect, timeout=timeout)
+        registration = receipt("original", token)
+        assert registration["runId"] == registered["invocation"]
+        receipt("original", token | {"force": True}, conflict=True)
+        assert held() == original and surviving() == lifetime
+        print(f"Original registration replayed via {browser} after {time.monotonic() - started:.2f}s")
 
 
 def settled(name, count):
@@ -480,8 +489,9 @@ def verify(records, name, trigger, registration):
     return request_id, entry, build
 
 
-with subtest("The surviving reconciler settles the original work without issuing a second launch"):
-    worker.succeed("touch /run/release-output")
+with subtest("Settle the original work without issuing a second launch"):
+    if not worker_reboot:
+        worker.succeed("touch /run/release-output")
     saved = settled("original", 1)
     assert saved[:6] == initial[:6] and saved[6] == [charge | {"held": False}]
     assert saved[7] == [launch | {"state": "retired-claimed", "quiet_evidence": "\\x" + b"whole-action-joined".hex()}]
@@ -493,6 +503,9 @@ with subtest("The surviving reconciler settles the original work without issuing
         assert joined_history(original[1]) == first_join
     original_result = verify(saved, "original", token, registration)
     assert original_result[0] == rid and surviving() == lifetime
+    if worker_reboot:
+        assert recovered_worker() == retained_worker and unaffected() == unchanged
+        execution_starts(units, [])
 
 
 with subtest("Serve a distinct cold build and replay both submissions through the same address"):
@@ -515,9 +528,14 @@ with subtest("Serve a distinct cold build and replay both submissions through th
     assert verify(complete, "original", token, registration) == original_result
     assert verify(complete, "fresh", new_token, fresh) == fresh_result
     assert snapshot(2) == complete and surviving() == lifetime
-    second.succeed(owns)
-    assert not first.booted
-    print(f"Surviving replica settled requests {rid} and {fresh_result[0]} on the same worker")
+    if worker_reboot:
+        assert recovered_worker() == retained_worker and unaffected() == unchanged
+        fresh_units = [unit.removesuffix(occurrence + ".service") + f"{fresh_result[0]}-0-0.service" for unit in units]
+        execution_starts(units + fresh_units, fresh_units)
+    else:
+        second.succeed(owns)
+        assert not first.booted
+    print(f"Settled requests {rid} and {fresh_result[0]} on the same worker")
 
 
 if prior is not None:

@@ -294,6 +294,27 @@ The evaluator epoch stays fixed. The evaluator, cache and build worker must
 remain available. This drill does not exercise their replacement, a managed
 worker roster, scaling or output publication to a separate receiver.
 
+## Worker reboot before settlement
+
+Run `nix build -L --no-link .#checks.x86_64-linux.nixos-ha-patroni-managed-worker-reboot`
+to exercise the same managed roles with only the worker host powered off.
+Both browser stacks, reconcilers, the evaluator and all three database hosts
+must stay live. The worker listener stops while the detached build is still
+blocked. The driver lets that build finish and checks the local join and
+output before cutting power. PostgreSQL must still show the original charge
+and no release. The browser retries the lost redirect at the same virtual
+address while the worker is off.
+
+After reboot the driver checks the execution boundary, decision, join and
+output on the same disk and restores the guest's volatile cache trust.
+It checks the charge again before starting the existing service. Recovery
+must release that charge once and build the other revision from cold inputs.
+PID 1 start records must show one executor and build for the original
+occurrence on the first boot, neither on the second, and one pair for the
+fresh occurrence. This cut assumes a completed local join and intact disk.
+A power failure during the command or loss of its durable evidence needs
+separate recovery evidence.
+
 ## Limits
 
 In the power-loss case, stopping the VM excludes the old writer.
