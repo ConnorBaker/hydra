@@ -97,6 +97,7 @@ in
       cachePort
     ];
     systemd.services.hydra-release-worker.serviceConfig = {
+      EnvironmentFile = "${runtime}/worker.env";
       Type = "exec";
       ExecStart = "${pkgs.lib.getExe leanPrograms.hydra-worker} ${runtime}/worker.json 127.0.0.1:${toString workerPort}";
     };
@@ -161,6 +162,26 @@ in
     ]), timeout=rpc_timeout)
 
     evaluator.succeed("mkdir -p /var/lib/${stateDirectory} ${runtime}")
+    nix = "${pkgs.nix}/bin/nix"
+    with subtest("Trust the preseeded worker closure independently of signed transfers"):
+        # VM registration drops signatures. Sign only this explicit seed and
+        # its references before capture. The receiving guests never use this key.
+        seed = "${pkgs.coreutils}"
+        seed_key = "${runtime}/seed.key"
+        evaluator.succeed(f"umask 077; {nix} key generate-secret --key-name release-seed > {seed_key}")
+        seed_public = evaluator.succeed(f"{nix} key convert-secret-to-public < {seed_key}").strip()
+        evaluator.succeed(f"{nix} --store daemon store sign --recursive --key-file {seed_key} -- {seed}")
+        evaluator.succeed(f"unlink {seed_key}")
+        env_file = "${runtime}/worker.env"
+        env_line = f'NIX_CONFIG="extra-trusted-public-keys = {seed_public}"'
+        evaluator.succeed(shlex.join(["printf", "%s", env_line]) + " > " + env_file)
+        paths = "${runtime}/seed.paths"
+        evaluator.succeed(f"{nix} --store daemon path-info --recursive -- {seed} > {paths}")
+        verify_seed = f"{nix} --store daemon store verify --stdin < {paths}"
+        status, reason = evaluator.execute(verify_seed + " 2>&1", timeout=timeout)
+        assert status == 2 and "is untrusted" in reason, reason
+        evaluator.succeed(f"set -a; source {env_file}; {verify_seed}", timeout=timeout)
+
     config = {"sqlite": "${sqlite}", "journal": "${database}", "iets": iets, "profiles": []}
 
     def write_config(name, data):
@@ -404,7 +425,6 @@ in
         assert status != 0 and "release inventory mismatch" in message, message
         controller.succeed(shlex.join([*standing, offer_for(later)]), timeout=rpc_timeout)
 
-    nix = "${pkgs.nix}/bin/nix"
     source = "http://${nodes.evaluator.networking.primaryIPAddress}:${toString cachePort}"
     cache = "${cache}"
     key = "${runtime}/release.key"
@@ -484,9 +504,31 @@ in
         assert json.loads(evaluator.succeed(shlex.join(stock), timeout=timeout)) == [drv, output]
         if package == "hello":
             assert invalid_derivations([output]) == (set() if rebuild else {output})
-        dispatched = json.loads(evaluator.succeed(shlex.join([
-            *family_command("dispatch"), str(assigned["request"]),
-        ]), timeout=timeout))
+        request = assigned["request"]
+        status, reply = evaluator.execute(shlex.join([
+            *family_command("dispatch"), str(request),
+        ]), timeout=timeout)
+        if status != 0:
+            # Inspect the failed attempt without driving it again. Keep the
+            # descriptors, release inputs and receipt payloads out of the log.
+            query = """
+                SELECT r.request_id, r.generation, g.operation, g.assignment, g.slot_held,
+                       l.state AS launch, r.state AS outcome, r.winning_operation,
+                       length(r.success_reference) AS receipt_bytes
+                  FROM hydra_reserved_evidenced_requests r
+                  LEFT JOIN hydra_reserved_evidenced_grants g USING (request_id, generation)
+                  LEFT JOIN hydra_evidenced_worker_launches l USING (request_id, generation, assignment)
+                 ORDER BY r.request_id, r.generation, g.operation
+            """
+            for command in [
+                shlex.join(["${sqlite}", "-readonly", "-header", ledger, query]),
+                "journalctl -u hydra-release-worker -n 20 --no-pager -o cat | cut -c1-240",
+                f"set -a; source {env_file}; {nix} --store daemon store verify --recursive -- {shlex.quote(output)}",
+            ]:
+                code, detail = evaluator.execute(command + " 2>&1", timeout=rpc_timeout)
+                print(f"Dispatch {request} diagnostics ({code}): {detail}", flush=True)
+            raise AssertionError(f"Release dispatch {request} failed with exit code {status}")
+        dispatched = json.loads(reply)
         assert dispatched == assigned
         successes[assigned["request"]] = dispatched
         if rebuild:
