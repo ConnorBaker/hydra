@@ -139,6 +139,17 @@ Use an absolute temporary path containing letters, digits or `/._-`. Other path 
 
 Before claiming, the worker observes the cached derivation, copies its closure, compares both stores’ metadata to that observation and checks local graph, output and system. Establish the cache’s correspondence to the evaluator independently and preserve inputs through execution.
 
+## Run a managed PostgreSQL worker in a Pod
+%%%
+tag := "postgres-managed-pod-deployment"
+%%%
+
+Run `hydra-managed-warm-worker-postgres-pod CONFIG` in an image with its own writable, initialized Nix store, stock Linux Nix, and a configured `nixbld` group. Keep its companion executables and Nix settings in the image. Prepare the exact derivation and closure in that store. The {bpref "managed-warm-local-build"}[local process manager] joins the build and all descendants. Keep all execution in the Pod’s private process namespace and exclude daemon sockets, external builders, and mounts that delegate process custody.
+
+Set `HYDRA_WORKER_INSTANCE` from Downward API `metadata.uid`. Give `CONFIG.directory` a private, precreated parent on `emptyDir`. The launcher creates the execution directory for that UID exactly once. A failed supervisor requires Pod replacement. The volume survives a container restart and is removed when the Pod is deleted. Preserve original boundary records before deletion when possible. Missing local evidence leaves an unsettled charge in place.
+
+Use the {bpref "postgres-warm-scaler-command"}[PostgreSQL scaler] with the same retained fleet and claimant. For an independently supervised plain fleet, use {bpref "managed-warm-automatic-advertisement"}[automatic advertisement] to check the admitted UID at the fixed Service address. For {bpref "managed-warm-directory-refresh"}[operator refresh], first confirm that the exact Pod is the sole ready endpoint and supply its UID and the observed directory revision. A ready socket supplies no launch authority. Preserve the {bpref "managed-warm-pod-worker"}[original occurrence and charge] until the protected worker confirms settlement or unused retirement.
+
 ## Serve one static named selection per grant
 
 Start a dedicated Linux worker with `nix run .#hydra-realization-worker -- --serve-joint CONFIG 127.0.0.1:50080`. Only the {bpref "joint-worker-command"}[joint worker protocol] and health service run on this listener. Keep it on an authenticated, trusted route. The packaged worker supplies SQLite, local Nix, systemd and its build helper.

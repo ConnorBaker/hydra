@@ -28,6 +28,30 @@ let
           ${manager} ${lib.getExe detachedWorker} "$@"
       '';
     };
+  scoped =
+    name: profile:
+    {
+      lib,
+      writeShellApplication,
+      postgresql_17,
+      nix,
+      processManager,
+      gzip,
+      detachedWorker,
+    }:
+    worker {
+      inherit
+        lib
+        writeShellApplication
+        postgresql_17
+        nix
+        gzip
+        detachedWorker
+        name
+        profile
+        ;
+      manager = lib.getExe processManager;
+    };
 in
 program
 // {
@@ -54,27 +78,6 @@ program
       profile = "";
       manager = "${systemd}/bin/systemd-run";
     };
-  wrapLocal =
-    {
-      lib,
-      writeShellApplication,
-      postgresql_17,
-      nix,
-      processManager,
-      gzip,
-      detachedWorker,
-    }:
-    worker {
-      inherit
-        lib
-        writeShellApplication
-        postgresql_17
-        nix
-        gzip
-        detachedWorker
-        ;
-      name = "hydra-managed-warm-worker-postgres-local";
-      profile = "--scoped";
-      manager = lib.getExe processManager;
-    };
+  wrapLocal = scoped "hydra-managed-warm-worker-postgres-local" "--scoped";
+  wrapPod = scoped "hydra-managed-warm-worker-postgres-pod" "--pod";
 }

@@ -472,6 +472,22 @@ in
     leanRuntime = leanRuntimeFor "x86_64-linux";
   };
 
+  kubernetes-warm-postgres-execution.x86_64-linux = import ./kubernetes-warm-postgres-execution.nix {
+    inherit nixpkgs;
+    system = "x86_64-linux";
+    leanRuntime = leanRuntimeFor "x86_64-linux";
+    detachedWorker = managedWarmExecutorFor "x86_64-linux";
+  };
+
+  kubernetes-warm-postgres-jobset.x86_64-linux = import ./kubernetes-warm-postgres-jobset.nix {
+    inherit nixpkgs;
+    system = "x86_64-linux";
+    leanRuntime = leanRuntimeFor "x86_64-linux";
+    detachedWorker = managedWarmExecutorFor "x86_64-linux";
+    evaluator = evaluatorWorkerFor "x86_64-linux";
+    iets = ietsFor "x86_64-linux";
+  };
+
   kubernetes-warm-pool.x86_64-linux = kubernetesWarm { };
   kubernetes-warm-pool-all-cold.x86_64-linux = kubernetesWarm { allCold = true; };
   kubernetes-warm-directory.x86_64-linux = kubernetesWarm { directory = true; };

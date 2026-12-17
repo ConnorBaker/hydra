@@ -699,6 +699,12 @@
                 detachedWorker = packages.${system}.hydra-managed-warm-executor;
                 processManager = packages.${system}.hydra-local-build-manager;
               };
+          hydra-managed-warm-worker-postgres-pod =
+            pkgs.callPackage programs.hydra-managed-warm-worker-postgres.wrapPod
+              {
+                detachedWorker = packages.${system}.hydra-managed-warm-executor;
+                processManager = packages.${system}.hydra-local-build-manager;
+              };
         }
         // nixpkgs.lib.optionalAttrs (system == "x86_64-linux") {
           hydra-realization-worker-image = programs.hydra-worker.image {
@@ -862,6 +868,11 @@
             type = "app";
             program = pkgs.lib.getExe packages.${system}.hydra-managed-warm-worker-postgres-local;
             meta.description = "Serve one managed warm realization worker with a local Linux process join";
+          };
+          hydra-managed-warm-worker-postgres-pod = {
+            type = "app";
+            program = pkgs.lib.getExe packages.${system}.hydra-managed-warm-worker-postgres-pod;
+            meta.description = "Serve one Pod UID as a managed warm realization worker";
           };
           hydra-phase-collect = {
             type = "app";

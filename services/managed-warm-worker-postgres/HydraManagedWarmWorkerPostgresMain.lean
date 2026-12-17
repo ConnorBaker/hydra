@@ -80,13 +80,39 @@ private def Config.scopes (config : Config) (nixStore : System.FilePath) :
     scopes := scopes.insert key {scope with cache := .direct ⟨nixStore, selector⟩}
   return scopes
 
+private inductive Profile where
+  | systemd
+  | local
+  | pod
+  deriving DecidableEq
+
+private def Profile.manager : Profile → NixExecutionBoundary.ProcessManager
+  | .systemd => .systemd
+  | .local | .pod => .scoped
+
 private structure Tools where
   psql : System.FilePath
   nix : System.FilePath
   nixStore : System.FilePath
   manager : System.FilePath
   executor : System.FilePath
-  profile : NixExecutionBoundary.ProcessManager := .systemd
+  profile : Profile
+
+private def podExecutionDirectory (parent : System.FilePath)
+    (actor : WorkerInstance) : IO System.FilePath := do
+  let .dir := (← parent.symlinkMetadata).type
+    | throw (IO.userError "expected a private managed warm Pod execution directory")
+  -- The retained directory is a one-shot startup marker for this Pod UID.
+  -- An interrupted initialization leaves the marker and fails closed.
+  let directory := parent / s!"pod-{actor.text}"
+  try
+    discard <| ExecutionBoundary.Boundary.openNew directory
+  catch error =>
+    match error with
+    | .alreadyExists .. =>
+      throw (IO.userError "managed warm Pod UID already started; replace the Pod")
+    | _ => throw error
+  return directory
 
 private def reconcile (worker : Worker UInt64 UInt64 String Store.Realization.Bundle
     (Evidenced.Decision ByteArray)) : IO Unit := do
@@ -121,7 +147,7 @@ private def serve (tools : Tools) (file : System.FilePath) : IO Unit := do
   let some stated ← IO.getEnv "HYDRA_WORKER_INSTANCE"
     | throw (IO.userError "managed warm worker requires HYDRA_WORKER_INSTANCE")
   let actor ← IO.ofExcept (WorkerInstance.parse stated)
-  if let .scoped := tools.profile then
+  if let .scoped := tools.profile.manager then
     let probe ← IO.Process.output {
       cmd := tools.manager.toString, args := #["check"], inheritEnv := false }
     unless probe.exitCode == 0 && probe.stdout == "local-descendants-v1\n" do
@@ -133,18 +159,26 @@ private def serve (tools : Tools) (file : System.FilePath) : IO Unit := do
     let some selection := select descriptor
       | throw (IO.userError "managed warm worker scope or exact selection did not match")
     pure selection
-  let _ ← ExecutionBoundary.Boundary.reopen config.directory
-  IO.FS.withFile (config.directory / "supervisor.lock") .append fun lock => do
+  let tx := (config.postgres.connection tools.psql).transaction
+  let reopenPool := Controller.WarmPool.Postgres.Managed.reopenScoped tx config.fleet config.claimant
+  let (directory, reopenPool) ← if tools.profile = .pod then
+      -- A writer outage before initial validation should not consume the UID.
+      let pool ← reopenPool
+      pure (← podExecutionDirectory config.directory actor, pure pool)
+    else
+      -- Legacy supervisors validate and lock the original boundary first.
+      discard <| ExecutionBoundary.Boundary.reopen config.directory
+      pure (config.directory, reopenPool)
+  IO.FS.withFile (directory / "supervisor.lock") .append fun lock => do
     unless ← lock.tryLock do throw (IO.userError "managed warm boundary already has a supervisor")
     try
-      let tx := (config.postgres.connection tools.psql).transaction
-      let pool ← Controller.WarmPool.Postgres.Managed.reopenScoped tx config.fleet config.claimant
+      let pool ← reopenPool
       let route := openedRoute pool
       let launch := NixExecutionBoundary.Admitted.Ledger.remoteNamed route.history route.scope
         route.claimant detachedHost config.port 5000
       let attachment ← NixExecutionBoundary.Admitted.openExecution
-        ⟨config.directory, tools.nix, tools.manager, tools.executor, launch⟩ resolve actor tools.profile
-      let owner : InputRetention := ⟨config.directory, route.history, route.scope, attachment⟩
+        ⟨directory, tools.nix, tools.manager, tools.executor, launch⟩ resolve actor tools.profile.manager
+      let owner : InputRetention := ⟨directory, route.history, route.scope, attachment⟩
       let supervisor ← pool.openWorker actor (owner.managed tools.nix scopes)
       let worker := supervisor.worker.withLaunchCheck (owner.preflight tools.nix scopes)
       let authority : Grpc.RouteAuthority :=
@@ -153,7 +187,12 @@ private def serve (tools : Tools) (file : System.FilePath) : IO Unit := do
       let server := Grpc.registerEvidenced base worker supervisor.read tools.nix
         (fun descriptor => (select descriptor).isSome) (some authority) (mode := .named)
       let server := Grpc.RouteCheck.registerInstance server worker.ledgerIdentity authority actor
-      let readback := {pool.admission with claim := fun _ _ _ => pure .refused}
+      let admission := pool.admission
+      let readback := {admission with
+        claim := fun _ _ _ => pure .refused
+        readLaunchable := fun requested handle occurrence =>
+          if tools.profile = .pod ∧ requested ≠ actor then pure none
+          else admission.readLaunchable requested handle occurrence }
       let server := NamedAuthority.ManagedAdmission.Grpc.register server readback
       let upkeep ← IO.asTask (reconcile worker) (prio := .dedicated)
       try
@@ -191,24 +230,31 @@ private def retryInputs (psql nix nixStore file : System.FilePath)
   | .missing => throw (IO.userError "missing input binding")
   | .mismatch => throw (IO.userError "input attachment mismatch")
 
-private def usage (manager : NixExecutionBoundary.ProcessManager) : String :=
-  let (name, note) := match manager with
-    | .systemd => ("hydra-managed-warm-worker-postgres", "")
-    | .scoped => ("hydra-managed-warm-worker-postgres-local",
+private def usage (profile : Profile) : String :=
+  let retry := " [--retry-inputs PROFILE REQUEST GENERATION ASSIGNMENT]"
+  let (name, args, note) := match profile with
+    | .systemd => ("hydra-managed-warm-worker-postgres", retry, "")
+    | .local => ("hydra-managed-warm-worker-postgres-local", retry,
         "\nRequires isolated, nondelegating local Nix builds. No process reattachment or freezer.")
-  s!"Usage: {name} CONFIG [--retry-inputs PROFILE REQUEST GENERATION ASSIGNMENT]\n" ++
+    | .pod => ("hydra-managed-warm-worker-postgres-pod", "",
+        "\nSet HYDRA_WORKER_INSTANCE from metadata.uid. Configure an exclusive per-Pod execution volume and isolated local Nix store.")
+  s!"Usage: {name} CONFIG{args}\n" ++
     "Serve one managed warm worker against its existing protected PostgreSQL pool." ++ note
 
 def main (args : List String) : IO UInt32 := do
-  let (profile, args) := match args with
-    | "--scoped" :: rest => (NixExecutionBoundary.ProcessManager.scoped, rest)
+  let (profile, args) : Profile × List String := match args with
+    | "--scoped" :: rest => (.local, rest)
+    | "--pod" :: rest => (.pod, rest)
     | rest => (.systemd, rest)
   match args with
   | [_, _, _, _, _, "--help"] | [_, _, _, _, _, "-h"] =>
     IO.println (usage profile)
     return 0
-  | [psql, nix, nixStore, _, _, config, "--retry-inputs", profile, request, generation, assignment] =>
-    retryInputs psql nix nixStore config profile request generation assignment
+  | [psql, nix, nixStore, _, _, config, "--retry-inputs", scope, request, generation, assignment] =>
+    if profile = .pod then
+      IO.eprintln (usage profile)
+      return 1
+    retryInputs psql nix nixStore config scope request generation assignment
     return 0
   | [psql, nix, nixStore, manager, executor, config] =>
     serve ⟨psql, nix, nixStore, manager, executor, profile⟩ config

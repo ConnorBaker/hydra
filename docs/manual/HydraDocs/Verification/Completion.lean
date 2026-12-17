@@ -260,9 +260,27 @@ The K3s scenarios verify ConfigMaps and `HYDRA_WORKER_INSTANCE` from `metadata.u
 
 The trusted driver presents the old UID. A UID neither authenticates workers nor distinguishes container restarts. Container identity is checked separately. Preinstalled derivations exclude cache failure. No delayed physical deletion is injected. Earlier daemon work may survive rebinding.
 
+## Build from an open PostgreSQL evaluation
+%%%
+tag := "check-postgres-cold-jobset"
+%%%
+
+Run the one-guest K3s check on x86-64 Linux. It passed at `97c94a75d` with PostgreSQL 17.12, packaged Iets and HiGHS, and stock Nix in a privileged Pod with its own store.
+
+```
+nix build -L --no-link .#hydraJobs.nixosTests.kubernetes-warm-postgres-jobset.x86_64-linux
+```
+
+1. Submit a trigger at the gateway. Retain an {bpref "open-report-citation"}[Iets report] under the original invocation while the evaluator journal is open and charged.
+2. With the {bpref "unary-placement-client"}[planner] unreachable, require an unchanged admission cursor, no grant and zero worker replicas. Start HiGHS and require one {bpref "managed-warm-registration-admission"}[cold grant]. Stop HiGHS before visiting the held grant.
+3. Admit the Pod and {bpref "managed-warm-directory-refresh"}[refresh its Service route] with the observed UID. Run the stock Nix build and compare the {bpref "named-native-evidenced-result"}[receipt] with the verified artifact path, NAR hash and size. The evaluator journal remains open and charged after {bpref "worker-control-verified-settlement"}[worker settlement].
+4. Wait for zero replicas. Restart the gateway at the original address, replay the trigger and read the {bpref "postgres-scheduled-history-observation"}[historical build result]. Require identical retained receipt bytes, preserve the original run and reject changed trigger input. Unblock Iets and reconcile its terminal result before releasing evaluator capacity.
+
+The guest uses prepositioned build inputs, a guarded operator route refresh and one database writer. The passing revision predates the instance-aware listener. Rerun the check with that listener to verify the composed deployment. Replay establishes the historical result. Remote input staging, retained publication and failover need separate evidence.
+
 ## Compare enrollment and launch permission
 
-Run the {ref "warm-worker-refresh"}[directory] variant on the same three guests. PostgreSQL runs on the K3s server and accepts local socket connections. The grant ledger stays in SQLite.
+Run the {ref "warm-worker-refresh"}[directory] variant on the three-guest warm-pool topology. PostgreSQL runs on the K3s server and accepts local socket connections. The grant ledger stays in SQLite.
 
 ```
 nix build -L --no-link .#hydraJobs.nixosTests.kubernetes-warm-directory.x86_64-linux
