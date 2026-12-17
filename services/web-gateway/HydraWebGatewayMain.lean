@@ -119,9 +119,8 @@ def openConfig (json : Json) (managed : Option Jobsets.RemoteConfig) : IO Receiv
       if remaining == 0 then return .unavailable
       let deadline := (← IO.monoMsNow) + min remaining config.deadlineMs
       let run : Hydra.Sql.Postgres.Transaction := fun sql readOnly => do
-        let budget := deadline - (← IO.monoMsNow)
-        unless readOnly && budget > 0 do throw (IO.userError "publication read unavailable")
-        service.transaction s!"SET LOCAL statement_timeout = {min budget 2147483647};\n{sql}" true
+        unless readOnly do throw (IO.userError "publication journal requires a read-only query")
+        service.readUntil deadline sql
       let shared : Postgres.Journal := ⟨run, journal.identity⟩
       Publication.reader (shared.lookup journal.directory root)
         (indexedCall (client expected) deadline) query

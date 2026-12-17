@@ -159,6 +159,27 @@ let
     esac
     exec ${pkgs.sqlite.bin}/bin/sqlite3 "$@" <<<"$input"
   '';
+  deadlineClient = pkgs.writeShellScript "postgres-read-deadline-client" ''
+    set -eu
+    if [[ $1 == probe ]]; then kill -0 "$2" 2>/dev/null; exit 0; fi
+    test "$1" = --dbname
+    name=''${2#service=}
+    echo "$$" > "$PGSERVICEFILE.$name"
+    case "$name" in
+      blocked) exec ${pkgs.coreutils}/bin/sleep 8 ;;
+      duplex) printf '%1048576s' ' '; printf '%1048576s' ' ' >&2 ;;
+    esac
+    while IFS= read -r line; do :; done
+    printf 'ok\n'
+    case "$name" in
+      delayed) exec ${pkgs.coreutils}/bin/sleep 8 ;;
+      warning) echo 'uncertain output' >&2 ;;
+      failed) exit 27 ;;
+      invalid) printf '\377' ;;
+      duplex) ;;
+      *) exit 28 ;;
+    esac
+  '';
   dropPostgresReply =
     expected:
     pkgs.writeShellScript "drop-postgres-${expected}-reply" ''
@@ -552,6 +573,10 @@ pkgs.runCommand "hydra-lean-laws" { passthru = { inherit tests; }; } ''
       "" "$PGHOST" "$PGPORT" >> "$PGDATA/postgresql.conf"
     trap '${pkgs.coreutils}/bin/timeout --kill-after=5s 25s "$pg_bin/pg_ctl" -w -m immediate stop || true' EXIT
     ${pkgs.coreutils}/bin/timeout --kill-after=5s 30s "$pg_bin/pg_ctl" -w -l "$TMPDIR/postgres.log" start
+    "$pg_bin/createdb" deadline
+    printf '[deadline]\nhost=%s\nport=%s\nuser=%s\ndbname=deadline\n' \
+      "$PGHOST" "$PGPORT" "$PGUSER" > "$TMPDIR/deadline.conf"
+    check_lean --run ${./PostgresReadDeadline.lean} "$pg_bin/psql" "$TMPDIR/deadline.conf" ${deadlineClient}
     "$pg_bin/createdb" notifications
     mkdir "$TMPDIR/notifications"
     printf '[notifications]\nhost=%s\nport=%s\nuser=%s\ndbname=notifications\n' \

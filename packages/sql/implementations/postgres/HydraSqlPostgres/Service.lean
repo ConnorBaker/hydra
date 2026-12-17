@@ -56,4 +56,9 @@ process carries only the explicit service configuration. -/
 public def Service.transaction (service : Service) : Postgres.Transaction := fun command readOnly => do
   Postgres.transactionOn (← service.client) command readOnly
 
+/-- Read from the configured service before the absolute `IO.monoMsNow`
+deadline. The caller supplies trusted read-only adapter SQL. -/
+public def Service.readUntil (service : Service) (deadline : Nat) (sql : String) : IO String := do
+  readUntilOn (← service.client) deadline sql
+
 end Hydra.Sql.Postgres
