@@ -366,6 +366,19 @@ that producer's exit as quiescence with `trustDirectSuccess`.
 
 ### Run concurrent managed coordinators
 
+If the same release enables the evaluator, `managedWarmCoordinators`
+requires `evaluator.postgresJournal`. The standalone evaluator still supports
+a local journal. For an external evaluator, leave `evaluator.enabled` false
+and verify its protected history separately.
+
+Helm cannot check the contents of the Secrets or connect the two roles
+automatically. Configure both coordinators with the evaluator Service's
+IPv4 address, port and provisioned journal authority. Match the gateway
+profile to the evaluator. The PostgreSQL Pod example uses direct evaluation.
+Only set `trustDirectSuccess` in the roster configuration if successful
+exit proves that all work has stopped. A managed Iets profile requires
+a capture host and a verified join.
+
 Provision the managed histories and worker first. Use a dedicated evaluator
 roster for this jobset. Run
 `hydra-evaluation-reconciler-postgres --install-roster reconcile.json`

@@ -228,9 +228,9 @@ def check_web(resources, web, *, concurrent):
     assert not configs and not resources, resources.keys()
 
 
-def reject(package, values, reason):
+def reject(package, values, reason, *flags):
     result = subprocess.run(
-        ["helm", "template", "hydra", package, "--namespace", "hydra", "-f", "-"],
+        ["helm", "template", "hydra", package, "--namespace", "hydra", "-f", "-", *flags],
         input=json.dumps(values), text=True, capture_output=True,
     )
     assert result.returncode > 0 and reason in result.stderr, (reason, result.stderr)
@@ -455,6 +455,10 @@ def check(chart, directory, fixture):
     controllers = {"image": gateway["image"], "scheduler": "/bin/scheduler",
                    "reconciler": "/bin/reconciler", "secret": "coordinator-settings"}
     pair = {"managedWarmCoordinators": controllers}
+    local_pair = pair | {"evaluator": values["evaluator"]}
+    reject(package, local_pair, "missing property 'postgresJournal'")
+    reject(package, local_pair, "managedWarmCoordinators requires evaluator.postgresJournal",
+           "--skip-schema-validation")
     prefix = "hydra-managed-warm-coordinator"
     for changes in ({}, {"replicas": 3, "spreadZones": True, "imagePullPolicy": "IfNotPresent"}):
         def render_pair(**options):
@@ -462,6 +466,7 @@ def check(chart, directory, fixture):
             return render("coordinators", test_web)
 
         resources = render_pair()
+        assert render("coordinators", test_web, "-f", shared) == resources | render("shared", shared)
         assert render_pair(advertisePlainRoute=False) == resources
         replica = check_replicas(resources, prefix, changes)
         assert not resources

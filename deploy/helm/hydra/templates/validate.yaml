@@ -22,6 +22,9 @@
   {{- end }}
 {{- end }}
 {{- with .Values.managedWarmCoordinators }}
+  {{- if and $.Values.evaluator.enabled (not $.Values.evaluator.postgresJournal) }}
+    {{- fail "managedWarmCoordinators requires evaluator.postgresJournal when evaluator.enabled is true" }}
+  {{- end }}
   {{- $_ := set $services "hydra-managed-warm-coordinator" true }}
 {{- end }}
 {{- if .Values.managedWarmGateway }}

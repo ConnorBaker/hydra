@@ -3,6 +3,11 @@
   "type": "object",
   "additionalProperties": false,
   "required": ["evaluator", "builders", "web", "workers"],
+  "if": {
+    "required": ["managedWarmCoordinators"],
+    "properties": {"evaluator": {"properties": {"enabled": {"const": true}}}}
+  },
+  "then": {"properties": {"evaluator": {"required": ["postgresJournal"]}}},
   "properties": {
     "managedWarmScaler": {
       "type": "object",
