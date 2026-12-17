@@ -535,6 +535,39 @@ public def retryAfterRestart (store : Store) (k : Key) (d other : Outcome) :
 
 local notation "World" => ST.Internal.Void IO.RealWorld
 
+private theorem runProbe {store : Store} {k : Key} {d other : Outcome}
+    {u a b c v : World} {seen last : Observation} {r next : ResolveResult}
+    (initialRead : store.read k u = .ok seen a) (repeated : store.resolve k d a = .ok r b)
+    (changed : store.resolve k other b = .ok next c) (terminalRead : store.read k c = .ok last v) :
+    retryAfterRestart store k d other u = .ok (seen, r, next, last) v := by
+  unfold retryAfterRestart
+  change EST.bind _ _ u = _
+  unfold EST.bind
+  rw [initialRead]
+  change EST.bind _ _ a = _
+  unfold EST.bind
+  rw [repeated]
+  change EST.bind _ _ b = _
+  unfold EST.bind
+  rw [changed]
+  change EST.bind _ _ c = _
+  unfold EST.bind
+  rw [terminalRead]
+  rfl
+
+/-- The four consecutive callbacks on the reopened handle, starting at
+the retained history of this provider. -/
+public def Reopened (engine : Persistence.Sql.Engine) (reopened : Store)
+    (retained : History) (k : Key) (d other : Outcome) (u v : World) : Prop :=
+  let act := Persistence.Sql.basic engine
+  let again := act retained (.resolve k d)
+  let changed := act again.2 (.resolve k other)
+  ∃ a b c r otherReply,
+    reopened.read k u = .ok (retained.read k) a ∧
+    again.1 = .resolved r ∧ reopened.resolve k d a = .ok r b ∧
+    changed.1 = .resolved otherReply ∧ reopened.resolve k other b = .ok otherReply c ∧
+    reopened.read k c = .ok (changed.2.read k) v
+
 /-- Interpret consecutive callbacks in one retained history. The caller
 may reopen a different handle. There is no intervening write to this key.
 Each transaction's answer belongs to its own read or comparison. -/
@@ -544,15 +577,9 @@ public def Restart (engine : Persistence.Sql.Engine) (original reopened : Store)
   let act := Persistence.Sql.basic engine
   let first := act initial (.resolve k d)
   let retained := if applied then first.2 else initial
-  let again := act retained (.resolve k d)
-  let changed := act again.2 (.resolve k other)
   (applied = true → ∃ t result, first.1 = .resolved result ∧
     original.resolve k d s = .ok result t) ∧
-  ∃ a b c r otherReply,
-    reopened.read k u = .ok (retained.read k) a ∧
-    again.1 = .resolved r ∧ reopened.resolve k d a = .ok r b ∧
-    changed.1 = .resolved otherReply ∧ reopened.resolve k other b = .ok otherReply c ∧
-    reopened.read k c = .ok (changed.2.read k) v
+  Reopened engine reopened retained k d other u v
 
 /-- Either engine gives the same error and the same four observations
 for a given interruption point. Only the post-commit case needs a policy
@@ -568,7 +595,7 @@ public theorem Restart.observed {engine : Persistence.Sql.Engine} {original reop
     (∀ loss, [(.resolve k d, none), (.read k, some (.observed seen))] ∈
       observations (attempts direct Set.univ loss) initial ↔ (applied → loss)) := by
   intro seen receipt
-  unfold Restart at calls
+  unfold Restart Reopened at calls
   rw [Persistence.Sql.basic_step] at calls
   obtain ⟨first, a, b, c, r, otherReply, read, exactReply, repeated, comparison, changed, final⟩ := calls
   have committed : initial.resolve k d = (.committed, Function.update initial k (.terminal d)) := by
@@ -596,20 +623,7 @@ public theorem Restart.observed {engine : Persistence.Sql.Engine} {original reop
       unfold EST.bind
       rw [call]
       rfl
-  · unfold retryAfterRestart
-    change EST.bind _ _ u = _
-    unfold EST.bind
-    rw [initialRead]
-    change EST.bind _ _ a = _
-    unfold EST.bind
-    rw [repeated]
-    change EST.bind _ _ b = _
-    unfold EST.bind
-    rw [changed]
-    change EST.bind _ _ c = _
-    unfold EST.bind
-    rw [terminalRead]
-    rfl
+  · exact runProbe initialRead repeated changed terminalRead
   · intro loss
     cases applied with
     | true =>
@@ -641,5 +655,120 @@ public theorem Restart.paired {x y x' y' : Store} {h h' : History} {k : Key}
   refine ⟨lost, lost', ?_⟩
   rw [a, b]
   cases left <;> cases right <;> simp
+
+/-- The original attempt and an optional peer use two handles to the same
+generation in one authority. The second comparison follows the interruption
+and precedes the reopen. No other effects intervene on this generation. -/
+public def PeerRestart (engine : Persistence.Sql.Engine) (original peer reopened : Store)
+    (initial : History) (k : Key) (d other : Outcome) (applied : Bool) (proposal : Option Outcome)
+    (s t w u v : World) : Prop :=
+  let act := Persistence.Sql.basic engine
+  let first := act initial (.resolve k d)
+  let prior := if applied then first.2 else initial
+  let retained := match proposal with
+    | none => prior
+    | some p => (act prior (.resolve k p)).2
+  (if applied then ∃ r, first.1 = .resolved r ∧ original.resolve k d s = .ok r t else s = t) ∧
+  (match proposal with
+   | none => t = w
+   | some p => ∃ r, (act prior (.resolve k p)).1 = .resolved r ∧ peer.resolve k p t = .ok r w) ∧
+  Reopened engine reopened retained k d other u v
+
+namespace PeerRestart
+
+/-- A committed original survives a later comparison. Without it the peer
+can decide the generation. Without either effect the generation is pending. -/
+public def retained (d : Outcome) (applied : Bool) (proposal : Option Outcome) : Option Outcome :=
+  if applied then some d else proposal
+
+private def observeDecision : Option Outcome → Observation
+  | none => .pending
+  | some d => .terminal d
+
+/-- The first read, both comparison receipts and the final read. -/
+public def answers (d other : Outcome) (decision : Option Outcome) :
+    Observation × ResolveResult × ResolveResult × Observation :=
+  let final := decision.getD d
+  (observeDecision decision,
+    if decision.isNone then .committed else if d = final then .alreadyCommitted else .conflict,
+    if other = final then .alreadyCommitted else .conflict, .terminal final)
+
+private theorem probe {engine : Persistence.Sql.Engine} {store : Store} {h : History} {k : Key}
+    {d other : Outcome} {u v : World} {decision : Option Outcome}
+    (calls : Reopened engine store h k d other u v)
+    (seen : h.read k = observeDecision decision) :
+    retryAfterRestart store k d other u = .ok (answers d other decision) v := by
+  unfold Reopened at calls
+  rw [Persistence.Sql.basic_step] at calls
+  obtain ⟨a, b, c, r, next, read, one, exactCall, two, changedCall, last⟩ := calls
+  have recorded : History.read (Function.update h k (.terminal d)) k = .terminal d :=
+    Function.update_self ..
+  rw [runProbe read exactCall changedCall last]
+  cases decision <;>
+    simp [observeDecision, step, History.resolve, seen, recorded, answers] at one two seen ⊢ <;>
+    exact ⟨one.symm, two.symm⟩
+
+/-- The peer's own receipt can distinguish who committed, even when
+the four observations of the recovering caller cannot. -/
+public theorem observed {engine : Persistence.Sql.Engine} {x peer y : Store} {h : History} {k : Key}
+    {d other : Outcome} {applied : Bool} {proposal : Option Outcome} {s t w u v : World}
+    (calls : PeerRestart engine x peer y h k d other applied proposal s t w u v)
+    (pending : h.read k = .pending) (cause : IO.Error) :
+    interrupt x k d applied cause s = .error cause t ∧
+    (∀ p ∈ proposal, peer.resolve k p t = .ok
+      (if applied then if p = d then .alreadyCommitted else .conflict else .committed) w) ∧
+    retryAfterRestart y k d other u = .ok (answers d other (retained d applied proposal)) v := by
+  unfold PeerRestart at calls
+  rw [Persistence.Sql.basic_step] at calls
+  obtain ⟨first, second, rest⟩ := calls
+  have recorded : History.read (Function.update h k (.terminal d)) k = .terminal d :=
+    Function.update_self ..
+  refine ⟨?_, ?_, probe rest ?_⟩
+  · cases applied with
+    | false => simp at first; subst t; rfl
+    | true =>
+      simp [step, History.resolve, pending] at first
+      unfold interrupt
+      simp only [↓reduceIte]
+      change EST.bind _ _ s = _
+      unfold EST.bind
+      rw [first]
+      rfl
+  · rintro p rfl
+    cases applied <;> simpa [step, History.resolve, pending, recorded] using second
+  · cases applied <;> cases proposal <;>
+      simp [step, History.resolve, pending, recorded, retained, observeDecision]
+    exact Function.update_self ..
+
+/-- Compare only the recovering caller. The two services keep independent
+histories and need agree initially only on this pending key. Identical cold
+answers characterize the retained decision, even with different peer calls. -/
+public theorem paired {x peer y x' peer' y' : Store} {h h' : History} {k : Key}
+    {d other : Outcome} {left right : Bool} {p q : Option Outcome}
+    {s t w u v s' t' w' u' v' : World}
+    (one : PeerRestart .sqlite x peer y h k d other left p s t w u v)
+    (two : PeerRestart .postgres x' peer' y' h' k d other right q s' t' w' u' v')
+    (pending : h.read k = .pending) (pending' : h'.read k = .pending) (cause : IO.Error) :
+    interrupt x k d left cause s = .error cause t ∧
+    interrupt x' k d right cause s' = .error cause t' ∧
+    ((∃ result, retryAfterRestart y k d other u = .ok result v ∧
+      retryAfterRestart y' k d other u' = .ok result v') ↔
+        retained d left p = retained d right q) := by
+  obtain ⟨lost, _, a⟩ := one.observed pending cause
+  obtain ⟨lost', _, b⟩ := two.observed pending' cause
+  refine ⟨lost, lost', ?_⟩
+  rw [a, b]
+  constructor
+  · rintro ⟨_, first, second⟩
+    have same := congrArg Prod.fst ((EST.Out.ok.inj first).1.trans (EST.Out.ok.inj second).1.symm)
+    change observeDecision (retained d left p) = observeDecision (retained d right q) at same
+    have injective : Function.Injective observeDecision := by
+      rintro (_ | p) (_ | q) eq <;> cases eq <;> rfl
+    exact injective same
+  · intro same
+    rw [same]
+    exact ⟨_, rfl, rfl⟩
+
+end PeerRestart
 
 end Hydra.BackendSubstitution.CompletionContext

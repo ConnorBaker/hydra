@@ -253,27 +253,44 @@ private def interrupted (store : RecoverableStore) (basic : Store)
     | throw (IO.userError "lost historical grant")
   let some ⟨3, 7, 1, "build"⟩ ← store.dispatch k | throw (IO.userError "replay changed winner")
 
-open Hydra.BackendSubstitution.CompletionContext (interrupt retryAfterRestart Restart)
+open Hydra.BackendSubstitution.CompletionContext (interrupt retryAfterRestart Restart Reopened PeerRestart)
 
 local notation "World" => ST.Internal.Void IO.RealWorld
 
 -- The transaction evidence is supplied by the provider. No Store answers
 -- are assumed here. Preserve the initialized file on each SQLite open.
+private def coldAnswers (engine : Hydra.Persistence.Sql.Engine) (retained : History)
+    (k : Key) (d other : Outcome) (u v : World)
+    (readQuery : IO String) (resolveQuery : Outcome → IO String) : Prop :=
+  let act := Hydra.Persistence.Sql.basic engine
+  let again := act retained (.resolve k d)
+  let changed := act again.2 (.resolve k other)
+  ∃ a b c r next,
+    readQuery u = .ok (Sql.observationToken (retained.read k)) a ∧
+    again.1 = .resolved r ∧ resolveQuery d a = .ok (Sql.resolutionToken r) b ∧
+    changed.1 = .resolved next ∧ resolveQuery other b = .ok (Sql.resolutionToken next) c ∧
+    readQuery c = .ok (Sql.observationToken (changed.2.read k)) v
+
+private theorem decodeCold {engine : Hydra.Persistence.Sql.Engine} {retained : History}
+    {k : Key} {d other : Outcome} {u v : World}
+    {readQuery : IO String} {resolveQuery : Outcome → IO String} {reopened : Store}
+    (read : reopened.read k = (readQuery >>= Sql.parseObservation))
+    (resolve : ∀ outcome, reopened.resolve k outcome = (resolveQuery outcome >>= Sql.parseResolveResult))
+    (tokens : coldAnswers engine retained k d other u v readQuery resolveQuery) :
+    Reopened engine reopened retained k d other u v := by
+  obtain ⟨a, b, c, r, next, seen, one, repeated, two, changed, final⟩ := tokens
+  exact ⟨a, b, c, r, next, Sql.read_token read seen, one, Sql.resolve_token (resolve d) repeated,
+    two, Sql.resolve_token (resolve other) changed, Sql.read_token read final⟩
+
 private def answers (engine : Hydra.Persistence.Sql.Engine) (initial : History)
     (k : Key) (d other : Outcome) (applied : Bool) (s u v : World)
     (firstQuery readQuery : IO String) (resolveQuery : Outcome → IO String) : Prop :=
   let act := Hydra.Persistence.Sql.basic engine
   let first := act initial (.resolve k d)
   let retained := if applied then first.2 else initial
-  let again := act retained (.resolve k d)
-  let changed := act again.2 (.resolve k other)
   (applied = true → ∃ t result, first.1 = .resolved result ∧
     firstQuery s = .ok (Sql.resolutionToken result) t) ∧
-  ∃ a b c r next,
-    readQuery u = .ok (Sql.observationToken (retained.read k)) a ∧
-    again.1 = .resolved r ∧ resolveQuery d a = .ok (Sql.resolutionToken r) b ∧
-    changed.1 = .resolved next ∧ resolveQuery other b = .ok (Sql.resolutionToken next) c ∧
-    readQuery c = .ok (Sql.observationToken (changed.2.read k)) v
+  coldAnswers engine retained k d other u v readQuery resolveQuery
 
 private theorem decodeRestart {engine : Hydra.Persistence.Sql.Engine} {initial : History}
     {k : Key} {d other : Outcome} {applied : Bool} {s u v : World}
@@ -284,9 +301,8 @@ private theorem decodeRestart {engine : Hydra.Persistence.Sql.Engine} {initial :
     (resolve : ∀ outcome, reopened.resolve k outcome = (resolveQuery outcome >>= Sql.parseResolveResult))
     (tokens : answers engine initial k d other applied s u v firstQuery readQuery resolveQuery) :
     Restart engine original reopened initial k d other applied s u v := by
-  obtain ⟨before, a, b, c, r, next, seen, one, repeated, two, changed, final⟩ := tokens
-  refine ⟨?_, a, b, c, r, next, Sql.read_token read seen, one, Sql.resolve_token (resolve d) repeated,
-    two, Sql.resolve_token (resolve other) changed, Sql.read_token read final⟩
+  obtain ⟨before, cold⟩ := tokens
+  refine ⟨?_, decodeCold read resolve cold⟩
   intro committed
   obtain ⟨t, result, eq, transaction⟩ := before committed
   exact ⟨t, result, eq, Sql.resolve_token first transaction⟩
@@ -321,7 +337,138 @@ example {exe : System.FilePath} {a b c e s u v : World} {original reopened : Sto
   obtain ⟨read, resolve⟩ := Postgres.basic_queries again
   exact decodeRestart ((Postgres.basic_queries opened).2 k d) (read k) (resolve k) tokens
 
+-- Before reopen, the peer uses a separate handle into this same history.
+-- Its token describes the comparison after the original possible commit.
+private def peerAnswers (engine : Hydra.Persistence.Sql.Engine) (initial : History)
+    (k : Key) (d other : Outcome) (applied : Bool) (proposal : Option Outcome) (s t w u v : World)
+    (firstQuery : IO String) (peerQuery : Outcome → IO String)
+    (readQuery : IO String) (resolveQuery : Outcome → IO String) : Prop :=
+  let act := Hydra.Persistence.Sql.basic engine
+  let first := act initial (.resolve k d)
+  let prior := if applied then first.2 else initial
+  let retained := match proposal with
+    | none => prior
+    | some p => (act prior (.resolve k p)).2
+  (if applied then ∃ r, first.1 = .resolved r ∧ firstQuery s = .ok (Sql.resolutionToken r) t else s = t) ∧
+  (match proposal with
+   | none => t = w
+   | some p => ∃ r, (act prior (.resolve k p)).1 = .resolved r ∧
+       peerQuery p t = .ok (Sql.resolutionToken r) w) ∧
+  coldAnswers engine retained k d other u v readQuery resolveQuery
+
+private theorem decodePeer {engine : Hydra.Persistence.Sql.Engine} {initial : History}
+    {k : Key} {d other : Outcome} {applied : Bool} {proposal : Option Outcome} {s t w u v : World}
+    {firstQuery readQuery : IO String} {peerQuery resolveQuery : Outcome → IO String}
+    {original peer reopened : Store}
+    (first : original.resolve k d = (firstQuery >>= Sql.parseResolveResult))
+    (second : ∀ p, peer.resolve k p = (peerQuery p >>= Sql.parseResolveResult))
+    (read : reopened.read k = (readQuery >>= Sql.parseObservation))
+    (resolve : ∀ outcome, reopened.resolve k outcome = (resolveQuery outcome >>= Sql.parseResolveResult))
+    (tokens : peerAnswers engine initial k d other applied proposal s t w u v
+      firstQuery peerQuery readQuery resolveQuery) :
+    PeerRestart engine original peer reopened initial k d other applied proposal s t w u v := by
+  obtain ⟨before, between, cold⟩ := tokens
+  refine ⟨?_, ?_, decodeCold read resolve cold⟩
+  · split
+    · rename_i active
+      rw [ite_eq_left active] at before
+      obtain ⟨r, eq, sent⟩ := before
+      exact ⟨r, eq, Sql.resolve_token first sent⟩
+    · rename_i inactive
+      rw [ite_eq_right inactive] at before
+      exact before
+  · cases proposal with
+    | none => exact between
+    | some p =>
+      obtain ⟨r, eq, sent⟩ := between
+      exact ⟨r, eq, Sql.resolve_token (second p) sent⟩
+
+example {exe file : System.FilePath} {a b c e f g s t w u v : World} {original peer reopened : Store}
+    {initial : History} {k : Key} {d other : Outcome} {applied : Bool} {proposal : Option Outcome}
+    (opened : SQLite.openStore exe file a = .ok original b)
+    (another : SQLite.openStore exe file c = .ok peer e)
+    (again : SQLite.openStore exe file f = .ok reopened g)
+    (tokens : ∀ old shared path,
+      Hydra.Sql.SQLite.initializeStoreLines exe file SQLite.basicSchema a = .ok old b →
+      Hydra.Sql.SQLite.initializeStoreLines exe file SQLite.basicSchema c = .ok shared e →
+      Hydra.Sql.SQLite.initializeStoreLines exe file SQLite.basicSchema f = .ok path g →
+      peerAnswers .sqlite initial k d other applied proposal s t w u v
+        (Hydra.Sql.SQLite.queryLines exe old (SQLite.basicResolution k d))
+        (fun p => Hydra.Sql.SQLite.queryLines exe shared (SQLite.basicResolution k p))
+        (Hydra.Sql.SQLite.query exe path (SQLite.readStatement k))
+        (fun o => Hydra.Sql.SQLite.queryLines exe path (SQLite.basicResolution k o))) :
+    PeerRestart .sqlite original peer reopened initial k d other applied proposal s t w u v := by
+  obtain ⟨old, init, _, first⟩ := SQLite.basic_queries opened
+  obtain ⟨shared, connected, _, second⟩ := SQLite.basic_queries another
+  obtain ⟨path, restored, read, resolve⟩ := SQLite.basic_queries again
+  exact decodePeer (first k d) (second k) (read k) (resolve k)
+    (tokens old shared path init connected restored)
+
+example {exe : System.FilePath} {a b c e f g s t w u v : World} {original peer reopened : Store}
+    {initial : History} {k : Key} {d other : Outcome} {applied : Bool} {proposal : Option Outcome}
+    (opened : Postgres.openStore exe a = .ok original b)
+    (another : Postgres.openStore exe c = .ok peer e)
+    (again : Postgres.openStore exe f = .ok reopened g)
+    (tokens :
+      let query := fun sql => Hydra.Sql.Postgres.commandTransaction { cmd := exe.toString } sql false
+      let resolve := fun o => query (Postgres.basicResolution k o)
+      peerAnswers .postgres initial k d other applied proposal s t w u v
+        (resolve d) resolve (query (Postgres.readStatement k)) resolve) :
+    PeerRestart .postgres original peer reopened initial k d other applied proposal s t w u v := by
+  obtain ⟨read, resolve⟩ := Postgres.basic_queries again
+  exact decodePeer ((Postgres.basic_queries opened).2 k d) ((Postgres.basic_queries another).2 k)
+    (read k) (resolve k) tokens
+
 private def generation (n : UInt64) : Key := ⟨8124, n⟩
+
+-- One generation per comparison. Leave generation 4 untouched as a
+-- collateral-write control. Each side runs on its own original database.
+private structure Rival where
+  applied : Bool
+  proposal : Outcome
+  receipt : ResolveResult
+  winner : Outcome
+
+private def pairs : List (UInt64 × Rival × Rival) := [
+  -- Same decision, different committing calls.
+  (5, ⟨true, .succeeded, .alreadyCommitted, .succeeded⟩, ⟨false, .succeeded, .committed, .succeeded⟩),
+  -- Both peers win after an unsent proposal.
+  (6, ⟨false, .failed, .committed, .failed⟩, ⟨false, .failed, .committed, .failed⟩),
+  -- Both original retries conflict. Only one changed proposal replays.
+  (7, ⟨false, .failed, .committed, .failed⟩, ⟨false, .cancelled, .committed, .cancelled⟩),
+  -- A competing proposal cannot replace a hidden original commit.
+  (8, ⟨true, .failed, .conflict, .succeeded⟩, ⟨true, .cancelled, .conflict, .succeeded⟩)]
+
+private def seedPeers (store peer : Store) (selectSide : Rival → Rival → Rival) : IO Unit := do
+  for (n, left, right) in pairs do
+    let k := generation n
+    let test := selectSide left right
+    let .unknown ← store.read k | throw (IO.userError "peer generation already in use")
+    store.reserve k
+    let .pending ← peer.read k | throw (IO.userError "peer missed reservation")
+    let .error (.userError "unavailable resolution") ←
+        (interrupt store k .succeeded test.applied (IO.userError "unavailable resolution")).toBaseIO
+      | throw (IO.userError "expected an interrupted resolution")
+    unless (← peer.resolve k test.proposal) == test.receipt do
+      throw (IO.userError s!"wrong peer comparison for generation {n}")
+
+private def comparePeers (sqlite postgres : Store) : IO Unit := do
+  let observe := fun (store : Store) (n : UInt64) (test : Rival) => do
+    let actual ← retryAfterRestart store (generation n) .succeeded .failed
+    let expected := match test.winner with
+      | .succeeded => (Observation.terminal .succeeded, ResolveResult.alreadyCommitted,
+          ResolveResult.conflict, Observation.terminal .succeeded)
+      | .failed => (.terminal .failed, .conflict, .alreadyCommitted, .terminal .failed)
+      | .cancelled => (.terminal .cancelled, .conflict, .conflict, .terminal .cancelled)
+    let decision := PeerRestart.retained .succeeded test.applied (some test.proposal)
+    unless actual == expected && actual == PeerRestart.answers .succeeded .failed decision do
+      throw (IO.userError s!"wrong observations after peer resolution for generation {n}")
+    return actual
+  for (n, left, right) in pairs do
+    let first ← observe sqlite n left
+    let second ← observe postgres n right
+    unless (first == second) == (left.winner == right.winner) do
+      throw (IO.userError s!"provider comparison lost the retained decision for generation {n}")
 
 private def seedBasic (store peer : Store) : IO Unit := do
   for n in [1, 2, 3] do
@@ -345,10 +492,14 @@ private def compareBasic (sqlite postgres : Store) : IO Unit := do
     unless first == second do throw (IO.userError "backend changed the restart observations")
     let before := if n == 2 then Observation.pending else .terminal .succeeded
     let receipt := if n == 2 then ResolveResult.committed else .alreadyCommitted
-    unless first == (before, receipt, .conflict, .terminal .succeeded) do
+    let decision := PeerRestart.retained .succeeded (n == 1) (if n == 3 then some .succeeded else none)
+    unless first == (before, receipt, .conflict, .terminal .succeeded) &&
+        first == PeerRestart.answers .succeeded .failed decision do
       throw (IO.userError s!"unexpected completion history for generation {n}")
+  comparePeers sqlite postgres
   for store in [sqlite, postgres] do
     let .unknown ← store.read (generation 4) | throw (IO.userError "unexpected collateral write")
+  IO.println "SQLite and PostgreSQL retry observations distinguished retained decisions after peer comparisons"
 
 def main (args : List String) : IO Unit := do
   let [phase, psql, exe, db] := args | throw (IO.userError "expected phase psql sqlite file")
@@ -358,6 +509,8 @@ def main (args : List String) : IO Unit := do
   | "seed" =>
     seedBasic (← SQLite.openStore exe db) (← SQLite.openStore exe db)
     seedBasic (← Postgres.openStore psql) (← Postgres.openStore psql)
+    seedPeers (← SQLite.openStore exe db) (← SQLite.openStore exe db) (fun a _ => a)
+    seedPeers (← Postgres.openStore psql) (← Postgres.openStore psql) (fun _ b => b)
     let localStore ← sqlite
     earlyFork exe db
     interrupted localStore (← SQLite.openStore exe db)
