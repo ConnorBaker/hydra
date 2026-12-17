@@ -1542,10 +1542,13 @@ private def eventually (observe : IO Bool) (message : String) : IO Unit := do
 private def ManagedTools.service (tools : ManagedTools) (name : String) :=
   toJson (⟨name, tools.services⟩ : Hydra.Sql.Postgres.ServiceTarget)
 
-private def ManagedTools.history (tools : ManagedTools) (registry ledger : String) (c : Config) :=
-  Json.mkObj [("registry", tools.service registry), ("ledger", tools.service ledger),
+private def historyConfig (services : System.FilePath) (registry ledger : String) (c : Config) :=
+  let service := fun name => toJson (⟨name, services⟩ : Hydra.Sql.Postgres.ServiceTarget)
+  Json.mkObj [("registry", service registry), ("ledger", service ledger),
     ("evaluationOrigin", toJson c.origin.evaluation), ("realizationOrigin", toJson c.origin.realization),
     ("ledgerHistory", toJson c.pin.identity), ("pool", toJson c.pool), ("resourceLimits", toJson c.limits)]
+
+private def ManagedTools.history (tools : ManagedTools) := historyConfig tools.services
 
 open NamedEvaluationMaterialization.Postgres in
 private def withManagedWork (tools : ManagedTools) (directory : System.FilePath)
@@ -2038,7 +2041,8 @@ private def managedHttp (tools : ManagedTools) (directory : System.FilePath)
 -- destination. Only an immutable registration receipt crosses these writers.
 open NamedEvaluationMaterialization.Postgres NamedEvaluationMaterialization.Postgres.ManagedWarm in
 def managed (target source ledger : Postgres.Transaction) (seed : Bool)
-    (sqlite directory evaluator : System.FilePath) (exe : String) (http : Option ManagedTools := none) (later := false) : IO Unit := do
+    (sqlite directory evaluator : System.FilePath) (exe : String) (http : Option ManagedTools := none)
+    (later := false) (recoveryServices : Option System.FilePath := none) : IO Unit := do
   let scope := ("project", "scheduled")
   let encoded := (toJson scope).compress
   let c ← fixedIdentity target source ledger seed encoded
@@ -2260,6 +2264,26 @@ def managed (target source ledger : Postgres.Transaction) (seed : Bool)
           let answer ← target sql ro
           if sql.contains "register_intent(" then throw (IO.userError "lost child acknowledgement")
           return answer
+        if let some services := recoveryServices then
+          -- The first trigger lost acceptance before registration. The next
+          -- lost registration before append. The last has only a diagnostic.
+          rejectPage (Scheduled.deliver {link with destination.source := lose} render next endpoint)
+          let some registered ← lookup | throw (IO.userError "missing interrupted registration")
+          check (registered.origin.attempt == next.run.attempt) "wrong interrupted attempt"
+          let config := Json.mkObj [("evaluator", historyConfig services "source" "ledger" c),
+            ("destination", historyConfig services "managed" "managed" dest),
+            ("wireHistory", toJson fleet.wireHistory), ("scope", toJson fleet.scope),
+            ("evaluationPlacement", toJson placement), ("rule", toJson link.rule)]
+          let cfg := Json.mkObj [("project", "project"), ("jobset", "scheduled"), ("managedWarmQueue", config)]
+          IO.FS.writeFile (directory / "recover.json") cfg.compress
+          IO.FS.writeBinFile (directory / "citation") original.evidence
+          -- Exercise the underlying named authority. The dedicated retry
+          -- command for empty selections is not a source of this grant.
+          let descriptor ← IO.ofExcept (Binding.encode ⟨"other", #[⟨"io", 1⟩]⟩)
+          let .grant (.recorded (.granted 1)) ← store.authority.grant g.call.key 9 ⟨4, some 0, descriptor⟩
+            | throw (IO.userError "missing replacement")
+          rejectPage (observe first)
+          return
         rejectPage (Scheduled.deliver {link with destination.source := lose} render first endpoint)
         check (decide ((← lookup) = some original)) "missing committed warm child"
         rejectPage (recoverChild link g child)
@@ -2386,9 +2410,81 @@ def managed (target source ledger : Postgres.Transaction) (seed : Bool)
       (← PostgresRealizationRegistration.byAttemptUsing (read source c) fastWork.attempt).isEmpty &&
       (← pool.store.held).isEmpty) "transfer registered an ordinary child or charged a worker"
 
+-- No evaluator process, endpoint, journal or producer executable is provided.
+def recoverSelection (psql services cli : String) (directory : System.FilePath) : IO Unit := do
+  let tx := fun name => (Hydra.Sql.Postgres.Service.mk psql services name).transaction
+  let ledger := tx "ledger"
+  let target := tx "managed"
+  let config := (directory / "recover.json").toString
+  let invoke := fun token => IO.Process.output {cmd := cli, args := #["--recover-selection", config, token]}
+  let recover := fun token => do
+    let result ← invoke token
+    check (result.exitCode == 0 && result.stdout == "recovered\n") s!"selection recovery failed: {result.stderr}"
+  let inventory := target "SELECT count(*) FROM hydra_realization_registration.bindings" true
+  let holdings := ledger "SELECT json_agg(s ORDER BY s.request_id,s.generation,s.operation)
+    FROM hydra_resource_reserved.slot_grants s" true
+  let decisions := ledger "SELECT json_agg(r ORDER BY r.request_id,r.generation)
+    FROM hydra_resource_reserved.recoverable_requests r" true
+  let initial ← holdings
+  let winners ← decisions
+  let cursor := "hydra_resource_reserved.report_cursor"
+  let prior := "request_id IN (SELECT request_id FROM hydra_resource_reserved.recoverable_requests
+    WHERE winning_operation = 9)"
+  check ((← inventory) == "1" &&
+    (← ledger s!"SELECT count(*) FROM {cursor} WHERE {prior} AND pending IS NOT NULL AND frontier=2" true) == "1")
+    "wrong initial pending selection"
+  for token in ["missing", "fast", ""] do
+    check ((← invoke token).exitCode != 0) "unaccepted selection recovered"
+  let evidence := Hydra.Sql.encodeBlob (← IO.FS.readBinFile (directory / "citation"))
+  let cfg ← IO.ofExcept (Json.parse (← IO.FS.readFile config))
+  let queue ← IO.ofExcept (cfg.getObjVal? "managedWarmQueue")
+  let placement ← IO.ofExcept (queue.getObjVal? "evaluationPlacement")
+  let altered := queue.setObjVal! "evaluationPlacement" (placement.setObjVal! "operation" (toJson (99 : UInt64)))
+  let changed := (directory / "wrong.json").toString
+  IO.FS.writeFile changed (cfg.setObjVal! "managedWarmQueue" altered).compress
+  let wrong ← IO.Process.output {cmd := cli, args := #["--recover-selection", changed, "first"]}
+  check (wrong.exitCode != 0 && wrong.stderr.contains "changed scheduled evaluation placement")
+    "changed evaluation operation recovered the selection"
+  let original ← ledger s!"SELECT encode(pending,'hex') FROM {cursor} WHERE {prior}" true
+  discard <| ledger s!"UPDATE {cursor} SET pending=convert_to(
+    replace(convert_from(pending,'UTF8'),'{evidence}','00'),'UTF8') WHERE {prior}" false
+  let crossed ← invoke "first"
+  check (crossed.exitCode != 0 && crossed.stderr.contains "changed selection or predecessor" &&
+    (← inventory) == "1") "changed canonical citation reached registration"
+  discard <| ledger s!"UPDATE {cursor} SET pending=decode('{original}','hex') WHERE {prior}" false
+  discard <| ledger s!"UPDATE {cursor} SET pending=pending || decode('20','hex') WHERE {prior}" false
+  check ((← invoke "first").exitCode != 0 && (← inventory) == "1") "noncanonical selection reached registration"
+  discard <| ledger s!"UPDATE {cursor} SET pending=substr(pending,1,length(pending)-1) WHERE {prior}" false
+  -- Interrupt between clearing the ticket and retaining the enrollment.
+  discard <| target "CREATE FUNCTION public.cut() RETURNS trigger LANGUAGE plpgsql AS $$
+    BEGIN RAISE EXCEPTION 'lost enrollment'; END $$;
+    CREATE TRIGGER cut BEFORE INSERT ON hydra_resource_reserved.proposal_enrollment
+      FOR EACH ROW EXECUTE FUNCTION public.cut()" false
+  let interrupted ← invoke "first"
+  check (interrupted.exitCode != 0 && interrupted.stderr.contains "lost enrollment" &&
+    (← ledger s!"SELECT frontier FROM {cursor} WHERE {prior} AND pending IS NULL AND total IS NULL" true) == "3")
+    s!"lost completed selection: {interrupted.stderr}"
+  discard <| target "DROP TRIGGER cut ON hydra_resource_reserved.proposal_enrollment" false
+  check ((← target s!"SELECT count(*) FROM hydra_realization_registration.bindings
+    WHERE evidence=decode('{evidence}','hex') AND ordinal='2'" true) == "1") "changed original citation"
+  recover "first"
+  recover "next"
+  recover "first"
+  check ((← inventory) == "2" && (← holdings) == initial && (← decisions) == winners &&
+    (← target "SELECT count(*) FROM hydra_resource_reserved.proposal_enrollment" true) == "2" &&
+    (← target "SELECT count(*) FROM hydra_resource_reserved.slot_grants" true) == "0")
+    "recovery changed grants, charges, decisions or child count"
+  IO.println "Recovered pending and completed selections offline with an independent replacement held"
+
 end Delivery
 
 def main (args : List String) : IO Unit := do
+  if let ["recover-selection", psql, services, cli, directory] := args then
+    return ← Delivery.recoverSelection psql services cli directory
+  if let ["seed", "managed-recovery", psql, services, sqlite, directory, evaluator, exe] := args then
+    let tx := fun name => (Hydra.Sql.Postgres.Service.mk psql services name).transaction
+    return ← Delivery.managed (tx "managed") (tx "source") (tx "ledger") true
+      sqlite directory evaluator exe (later := true) (recoveryServices := some services)
   if let ["managed-receiver", directory, nix, store, port] := args then
     let some n := port.toNat? | throw (IO.userError "expected receiver port")
     return ← Delivery.serveReceipt directory nix store n.toUInt16

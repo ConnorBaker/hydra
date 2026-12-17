@@ -49,6 +49,106 @@ variable {l : ManagedWarm.Link} {render : Render} {scope : String} {token : Byte
   {placement : EvaluationEnrollment.Placement} {id : JournalAuthority.Id} {route : Protected ε id}
   {decode : ExecutionDecoder} {quiescent : Seal → IO Bool} {s t : Token}
 
+open Hydra.Completion
+
+/-- Reconstruct only assignment zero. A newer winner is compatible
+with this receipt but confers no authority to consume further reports. -/
+public def originalGrant (l : ManagedWarm.Link) (trigger : Scheduled.Trigger)
+    (id : JournalAuthority.Id) (claimant : UInt64) : IO Grant := do
+  let (call, original) ← Scheduled.proposalAt l trigger id claimant
+  let e := l.evaluator
+  let c := e.config
+  let view ← ResourceReservedPostgres.Decision.read l.tx c.pin c.pool c.limits call
+  unless view.receipt = some (.recorded (.granted 0)) ∧
+      (← PostgresAdmission.Identity.checkedEnrollment e.source e.writer c call) = some original do
+    throw (IO.userError "missing original evaluator grant or enrollment")
+  return ⟨call, 0, id.val⟩
+
+/-- Successful recovery of the original grant checks the trigger proposal,
+its independent enrollment and a receipt that is either current or strictly
+older than the winner. Neither grant needs to remain held. -/
+public theorem original_granted {trigger claimant grant}
+    (ok : originalGrant l trigger id claimant s = .ok grant t) :
+    let e := l.evaluator
+    let c := e.config
+    grant.assignment = 0 ∧ grant.authority = id.val ∧
+    ∃ original u view v winner,
+      Scheduled.proposalAt l trigger id claimant s = .ok (grant.call, original) u ∧
+      ResourceReservedPostgres.Decision.read (Early.ledger e.source e.writer c) c.pin c.pool c.limits grant.call .ordinary u = .ok view v ∧
+      PostgresAdmission.Identity.checkedEnrollment e.source e.writer c grant.call v = .ok (some original) t ∧
+      view.receipt = some (.recorded (.granted 0)) ∧ view.winner = some winner ∧
+      ((winner.row.call = grant.call ∧ winner.row.assignment = 0) ∨
+        (winner.row.call.operation ≠ grant.call.operation ∧ 0 < winner.row.assignment)) := by
+  unfold originalGrant at ok
+  obtain ⟨⟨_, _⟩, _, proposed, ok⟩ := Hydra.EST.bind_ok.mp ok
+  obtain ⟨_, _, seen, ok⟩ := Hydra.EST.bind_ok.mp ok
+  obtain ⟨_, _, enrolled, ok⟩ := Hydra.EST.bind_ok.mp ok
+  split at ok
+  case isFalse => contradiction
+  rename_i same
+  cases ok
+  rw [same.2] at enrolled
+  obtain ⟨_, winner, _, state⟩ := ResourceReservedPostgres.Decision.granted
+    (ResourceReservedPostgres.Decision.read_consistent seen) same.1
+  refine ⟨rfl, rfl, _, _, _, _, _, proposed, seen, enrolled, same.1, winner, ?_⟩
+  exact state.imp (fun h => ⟨h.1, h.2.1.symm⟩) (fun h => ⟨h.1, h.2.1⟩)
+
+private def restore (l : ManagedWarm.Link) (render : Render) (g : Grant) : IO Unit := do
+  let work ← IO.ofExcept g.work
+  let d := l.destination
+  let pending ← pendingSelection l.tx l.policy g
+  let page ← match pending with
+    | some (r, _) => pure r.page
+    | none => do
+      let sql ← IO.ofExcept (latestStatement l.policy g)
+      let snapshot ← IO.ofExcept (parse (← l.tx sql true))
+      IO.ofExcept (ManagedWarm.lastPage work snapshot)
+  let item ← IO.ofExcept (ManagedWarm.classify l render g page)
+  let offer ← Early.validateOffer d.config l.rule item
+  let before ← ManagedWarm.appendFrom l g item page
+  let existing ← match (← ManagedWarm.inventory l work).toList with
+    | [] => pure none
+    | [(saved, key)] => do
+      unless saved = item && firstRealization ≤ key.request && key.request ≤ lastRealization &&
+          key.generation == 0 do throw (IO.userError "changed selection registration")
+      pure (some key)
+    | _ => throw (IO.userError "ambiguous selection registration")
+  let key ← match pending with
+    | some (r, citation) => do
+      unless before = some r.before ∧ citation = item.evidence do
+        throw (IO.userError "changed selection or predecessor")
+      checkPending l.tx l.policy g r item.evidence
+      let key ← Early.confirm d.source d.config item
+      unless existing.all (· == key) do throw (IO.userError "changed managed child key")
+      finish l.tx l.policy g (some r.before) page item.evidence
+      pure key
+    | none => do
+      let some key := existing | throw (IO.userError "missing registered child")
+      unless before.isNone do throw (IO.userError "missing completed checkpoint")
+      pure key
+  unless (← readback l.tx l.policy g ⟨⟨page.start, none⟩, page⟩).isSome do
+    throw (IO.userError "missing recovered report")
+  let child := ManagedWarm.proposal key offer
+  PostgresAdmission.Identity.retainUsing .managedWarm d.source d.writer d.config child
+    (ManagedWarm.expected item offer)
+
+/-- Recover one previously accepted transfer. No producer endpoint, launch
+permission, new evaluation admission or observation of a fresh row is needed. -/
+public def recoverSelection (l : ManagedWarm.Link) (render : Render) (scope : String)
+    (token : ByteArray) (placement : EvaluationEnrollment.Placement) (id : JournalAuthority.Id) :
+    IO Unit := do
+  l.verify
+  ScheduledObservation.verifyTransfer l
+  let registry ← Scheduled.registry l.evaluator
+  let some run ← registry.lookup scope.toUTF8 token | throw (IO.userError "missing scheduled trigger")
+  let some text := String.fromUTF8? run.binding | throw (IO.userError "invalid scheduled binding")
+  let .single enrolled ← IO.ofExcept (Lean.Json.parse text >>= EvaluationEnrollment.Schedule.decode)
+    | throw (IO.userError "expected one scheduled evaluator")
+  unless Lean.toJson enrolled == Lean.toJson placement do
+    throw (IO.userError "changed scheduled evaluation placement")
+  let grant ← originalGrant l ⟨scope, token, run⟩ id placement.claimant
+  restore l render grant
+
 /-- Advancing without a child requires an unrelated row at the exact
 frontier, an empty destination and a compatible prior answer. The
 append is then acknowledged and the original range read back. -/

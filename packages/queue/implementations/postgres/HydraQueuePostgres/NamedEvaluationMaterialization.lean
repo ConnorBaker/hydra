@@ -158,10 +158,13 @@ private def winner (g : Grant) :=
 
 -- The cursor binds the grant, policy and predecessor. Store the exact
 -- selection bytes, original reports and marker, independently of the child key.
-private def ticket (page : Page) (citation : ByteArray) :=
+private def ticketBytes (page : Page) (citation : ByteArray) :=
   let rows := page.reports.map fun row => (row.ordinal, row.report.2)
   let terminalBytes := page.terminal.map fun m => (m.reportCount, Sql.encodeBlob (IetsJournal.encodeTerminal m.outcome))
-  blob (Lean.toJson ("selected-report-v1", page.start, rows, terminalBytes, Sql.encodeBlob citation)).compress.toUTF8
+  (Lean.toJson ("selected-report-v1", page.start, rows, terminalBytes, Sql.encodeBlob citation)).compress.toUTF8
+
+private def ticket (page : Page) (citation : ByteArray) :=
+  blob (ticketBytes page citation)
 
 /-- Recover an open selection across a later seal. Compare the full open
 ticket before dropping that marker. Missing columns on old, read-only
@@ -317,6 +320,56 @@ public def parse (reply : String) : Except String Snapshot := do
     let some bytes := Sql.decodeBlob (← fromJson? text) | throw "invalid report bytes"
     return (← number (← fromJson? ordinal), bytes)
   return ⟨p, rows⟩
+
+-- Decode exactly the single original selection. Re-encoding catches
+-- noncanonical JSON, blob encodings and changes to the ticket version.
+private def decodePending (g : Grant) (before : Position) (bytes : ByteArray) :
+    Except String (Range × ByteArray) := do
+  let work ← g.work
+  let some text := String.fromUTF8? bytes | throw "invalid selection ticket"
+  let (_, start, rows, terminal, evidence) ← fromJson?
+    (α := String × Nat × Array (Nat × String) × Option (Nat × String) × String) (← Json.parse text)
+  let #[(ordinal, line)] := rows | throw "expected a single accepted report"
+  let row ← IetsJournal.decodeReport line.toUTF8
+  let some citation := Sql.decodeBlob evidence | throw "invalid accepted citation"
+  let marker ← terminal.mapM fun pair => do
+    let some encoded := Sql.decodeBlob pair.2 | throw "invalid accepted marker"
+    return Journal.Terminal.mk pair.1 (← IetsJournal.decodeTerminal encoded)
+  let page : Page := ⟨work.attempt, work.source, start, #[⟨ordinal, row⟩], marker⟩
+  let r : Range := ⟨before, page⟩
+  validate g r
+  unless ticketBytes page citation == bytes do throw "noncanonical selection ticket"
+  return (r, citation)
+
+/-- Recover one accepted row and its predecessor in one snapshot. The
+caller must still reconstruct the selected intent under the installed
+policy. No ticket means no permission to register a child. -/
+public def pendingSelection (tx : Tx) (scope : Scope) (g : Grant) :
+    IO (Option (Range × ByteArray)) := do
+  let guard ← IO.ofExcept (exact scope g)
+  let reply ← tx s!"SELECT json_build_array(json_build_array(c.frontier::text,
+      c.total::text, encode(c.outcome,'hex'), '[]'::json), encode(c.pending,'hex'))
+    FROM {table}.report_cursor c WHERE {atKey g "c"} AND {guard}" true
+  let #[cursor, value] ← IO.ofExcept (Json.parse reply >>= Json.getArr?)
+    | throw (IO.userError "missing selection cursor")
+  let snapshot ← IO.ofExcept (parse cursor.compress)
+  if value == .null then return none
+  let some bytes := Sql.decodeBlob (← IO.ofExcept (fromJson? value))
+    | throw (IO.userError "invalid pending bytes")
+  return some (← IO.ofExcept (decodePending g snapshot.position bytes))
+
+/-- Check the reconstructed selection against the protected writer.
+Unlike acceptance this comparison cannot install or replace a ticket. -/
+public def checkPending (tx : Tx) (scope : Scope) (g : Grant) (r : Range) (citation : ByteArray) :
+    IO Unit := do
+  preflight tx scope g true
+  let guard ← IO.ofExcept (exact scope g)
+  let (prior, previous) := marker r.before
+  let result ← tx s!"SELECT 'matched' FROM {table}.report_cursor c
+    WHERE {atKey g "c"} AND c.frontier = {r.before.next}
+      AND c.total IS NOT DISTINCT FROM {prior} AND c.outcome IS NOT DISTINCT FROM {previous}
+      AND c.pending = {ticket r.page citation} AND {guard} FOR UPDATE" false
+  unless result == "matched" do throw (IO.userError "changed pending selection")
 
 /-- Read the frontier without retrieving the producer history. -/
 public def position (tx : Tx) (scope : Scope) (g : Grant) : IO Position := do

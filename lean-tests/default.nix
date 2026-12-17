@@ -663,6 +663,14 @@ pkgs.runCommand "hydra-lean-laws" { passthru = { inherit tests; }; } ''
     PGDATABASE=managed_prefix check_lean --run ${./NamedAdmission.lean} seed managed-prefix "$pg_bin/psql" \
       managed_prefix_source managed_prefix_ledger ${pkgs.sqlite.bin}/bin/sqlite3 "$TMPDIR/managed-prefix" \
       ${leanLibrary}/bin/hydra-lean-evaluator ${prefixReportProducer}
+    for role in source ledger managed; do
+      "$pg_bin/createdb" "recovery_$role"
+      printf '[%s]\nhost=%s\nport=%s\ndbname=recovery_%s\nuser=%s\n' \
+        "$role" "$PGHOST" "$PGPORT" "$role" "$PGUSER" >> "$TMPDIR/selection-services.conf"
+    done
+    check_lean --run ${./NamedAdmission.lean} seed managed-recovery "$pg_bin/psql" \
+      "$TMPDIR/selection-services.conf" ${pkgs.sqlite.bin}/bin/sqlite3 "$TMPDIR/managed-recovery" \
+      ${leanLibrary}/bin/hydra-lean-evaluator ${prefixReportProducer}
     "$pg_bin/createdb" issuer_source
     "$pg_bin/createdb" issuer_ledger
     "$pg_bin/createdb" issuer_worker
@@ -721,6 +729,9 @@ pkgs.runCommand "hydra-lean-laws" { passthru = { inherit tests; }; } ''
     PGDATABASE=managed_prefix check_lean --run ${./NamedAdmission.lean} recover managed-prefix "$pg_bin/psql" \
       managed_prefix_source managed_prefix_ledger ${pkgs.sqlite.bin}/bin/sqlite3 "$TMPDIR/managed-prefix" \
       ${leanLibrary}/bin/hydra-lean-evaluator ${prefixReportProducer}
+    check_lean --run ${./NamedAdmission.lean} recover-selection "$pg_bin/psql" \
+      "$TMPDIR/selection-services.conf" ${leanLibrary}/bin/hydra-evaluation-reconciler-postgres \
+      "$TMPDIR/managed-recovery"
     check_lean --run ${./NamedReconcile.lean} recover ${leanLibrary}/bin/hydra-scheduler-postgres \
       "$pg_bin/psql" ${loseNamedGrant} "$TMPDIR" \
       ${leanLibrary}/bin/hydra-worker ${issuerNix} ${managedWorkerSystemd}

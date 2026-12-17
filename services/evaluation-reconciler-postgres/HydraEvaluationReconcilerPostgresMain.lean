@@ -206,15 +206,19 @@ private inductive Visit where
 private def reconcile (args : List String) : IO Unit := do
   let usage := String.intercalate "\n" [
     "usage: hydra-evaluation-reconciler-postgres CONFIG TRIGGER_ID | --install-roster CONFIG | --visit-roster CONFIG",
+    "       hydra-evaluation-reconciler-postgres --recover-selection CONFIG TRIGGER_ID",
     "       hydra-evaluation-reconciler-postgres (--retry-evaluation | --visit-retry-successor | --cancel-retry-successor) CONFIG REQUEST"]
-  let (psql, path, command) ← match args with
-    | [psql, "--install-roster", path] => pure (psql, path, none)
-    | [psql, "--visit-roster", path] => pure (psql, path, some Visit.scan)
+  let (psql, path, command, recovery) ← match args with
+    | [psql, "--recover-selection", path, token] =>
+      if token.isEmpty then throw (IO.userError "missing scheduled trigger")
+      pure (psql, path, none, some token)
+    | [psql, "--install-roster", path] => pure (psql, path, none, none)
+    | [psql, "--visit-roster", path] => pure (psql, path, some Visit.scan, none)
     | [psql, path, token] =>
-      if ["--retry-evaluation", "--visit-retry-successor", "--cancel-retry-successor"].contains path then
+      if ["--recover-selection", "--retry-evaluation", "--visit-retry-successor", "--cancel-retry-successor"].contains path then
         throw (IO.userError usage)
       if token.isEmpty then throw (IO.userError "missing scheduled trigger")
-      pure (psql, path, some (Visit.exact token))
+      pure (psql, path, some (Visit.exact token), none)
     | _ => throw (IO.userError usage)
   let json ← IO.ofExcept (Json.parse (← IO.FS.readFile path))
   let cfg : Config ← IO.ofExcept (fromJson? json)
@@ -235,11 +239,14 @@ private def reconcile (args : List String) : IO Unit := do
   let e ← ledger psql c.evaluator #[scope] .ordinary
   let d ← ledger psql c.destination #[] .managedWarm
   let link : ManagedWarm.Link := ⟨e, d, ⟨c.wireHistory, c.scope, worker.claimant⟩, c.rule⟩
+  let render := NamedPlacement.encodeOffer d.config.limits
+  if let some token := recovery then
+    Reconcile.recoverSelection link render scope token.toUTF8 c.evaluationPlacement id
+    return ← IO.println "recovered"
   let trust := cfg.trustDirectSuccess.getD false
   let roster : Roster.Config := ⟨link, scope, c.evaluationPlacement, trust⟩
   let some (action, address, budget) := visit? | return ← Roster.install roster
   let route := Protected.grpc id c.evaluationPlacement.claimant address budget
-  let render := NamedPlacement.encodeOffer d.config.limits
   let visit := fun bytes => Reconcile.runOnce link render scope bytes
     c.evaluationPlacement route Evaluator.IetsInventoryProfile.executionDecoder (·.quiescent trust)
   let report := fun (done : Bool) => IO.println (if done then "transferred" else "pending")
