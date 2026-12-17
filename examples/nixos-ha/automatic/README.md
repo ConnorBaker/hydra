@@ -294,6 +294,38 @@ The evaluator epoch stays fixed. The evaluator, cache and build worker must
 remain available. This drill does not exercise their replacement, a managed
 worker roster, scaling or output publication to a separate receiver.
 
+## Losing the coordinator that granted a live build
+
+The two checks below use the same seven managed roles and keep the writer,
+evaluator and worker online. Run each independently from the repository root
+with the temporary directory above.
+
+```sh
+nix build -L --no-link .#checks.x86_64-linux.nixos-ha-patroni-managed-coordinator-first
+nix build -L --no-link .#checks.x86_64-linux.nixos-ha-patroni-managed-coordinator-second
+```
+
+Here a coordinator is the `hydra-reconciler` service running
+`hydra-web-gateway --reconcile`. Its colocated HTTP listener registers
+requests and serves reads. Both reconcilers start before the first form
+submission. The test delays two SQL calls before they open connections,
+so one reconciler commits the pending realization request and the other
+grants that same request. PostgreSQL triggers record the actual inserts
+with the client address and a test tag carrying the service invocation ID.
+The driver compares those records with the held assignment on the writer
+and both standbys. This controlled ordering checks that both processes can
+write to the same ledger. It makes no prediction about how often either
+one wins without the delays.
+
+With both delays removed and the original action running, the driver
+powers off the host whose reconciler committed the grant. Losing `first`
+also moves the browser address. Losing `second` leaves the original
+ingress in place. The same surviving reconciler must observe the held
+assignment in a new session. The browser retries its original form at the
+unchanged address. Only the worker releases the charge after the join.
+The surviving reconciler must commit both the reservation and grant for
+the next cold build.
+
 ## Worker reboot before settlement
 
 Run `nix build -L --no-link .#checks.x86_64-linux.nixos-ha-patroni-managed-worker-reboot`

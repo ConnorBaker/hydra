@@ -440,6 +440,16 @@
             workerReboot = true;
             managedJournal = true;
           };
+          nixos-ha-patroni-managed-coordinator-first = import ./examples/nixos-ha/automatic/replicas.nix {
+            hydra = self;
+            managedJournal = true;
+            loseGrantor = "first";
+          };
+          nixos-ha-patroni-managed-coordinator-second = import ./examples/nixos-ha/automatic/replicas.nix {
+            hydra = self;
+            managedJournal = true;
+            loseGrantor = "second";
+          };
           nixos-ha-patroni-dcs-loss = import ./examples/nixos-ha/automatic/test.nix {
             hydra = self;
             dcsLoss = true;

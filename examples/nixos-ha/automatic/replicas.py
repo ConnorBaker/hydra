@@ -12,6 +12,8 @@ selection = dict(name=["ci", "job"], output="out")
 curl = [tools["curl"], "-sS", "--max-time", "15"]
 build_schema = "hydra_reserved_evidenced"
 apps = (first, second)
+competing = lose_grantor != ""
+victim, survivor = (second, first) if lose_grantor == "second" else (first, second)
 gateway_service = "hydra-managed-gateway" if managed_journal else "listener"
 worker_service = "hydra-managed-worker" if managed_journal else "worker"
 evaluator_service = "hydra-managed-evaluator" if managed_journal else "evaluator"
@@ -158,7 +160,7 @@ def response(event, limit=timeout):
 
 def receipt(name, trigger, conflict=False):
     url = f"http://127.0.0.1:18090/api/v1/jobsets/demo/{name}/trigger"
-    result = second.succeed(shlex.join(curl + ["--json", json.dumps(trigger), "-w", "\\n%{http_code}", url]))
+    result = survivor.succeed(shlex.join(curl + ["--json", json.dumps(trigger), "-w", "\\n%{http_code}", url]))
     body, code = result.strip().rsplit("\n", 1)
     parsed = json.loads(body)
     if conflict:
@@ -242,7 +244,7 @@ def cohort():
     assert one(dbs, "primary") == leader and one(dbs, "sync") == synced
     assert query(leader, f"SELECT {sync_sql} AND (SELECT count(*){streaming}) = 2") == "t"
     lease = None
-    if writer_loss or worker_reboot:
+    if writer_loss or worker_reboot or competing:
         cluster, record = leader_key(leader)
         lease = (cluster, record["lease"], record["create_revision"])
     first.succeed(owns)
@@ -261,7 +263,7 @@ def surviving():
     # A hot standby can retain a checkpoint from the previous timeline.
     timeline = ("CASE WHEN pg_is_in_recovery() THEN (SELECT received_tli FROM pg_stat_wal_receiver) "
                 "ELSE timeline_id END" if writer_loss else "timeline_id")
-    return (active(second, *stack), active(evaluator, *evaluator_stack),
+    return (active(survivor, *stack), active(evaluator, *evaluator_stack),
             active(worker, worker_service, "haproxy"),
             [query(name, f"SELECT system_identifier, {timeline}, pg_postmaster_start_time(), pg_is_in_recovery() "
                          "FROM pg_control_system(), pg_control_checkpoint()") for name in dbs])
@@ -302,23 +304,7 @@ def held():
 redirect = "journalctl -u haproxy -o cat | grep -F 'status=303 method=POST path=/jobset/demo/original'"
 
 
-with subtest("Render the original form and verify both application hosts and the original database roles"):
-    baseline = ready_to_submit()
-    evaluator.succeed(f"systemd-run --unit=forms {tools['client']} {browser} --preflight")
-    rendered = response("rendered", timedelta(seconds=35))
-    assert ready_to_submit() == baseline, "original cohort changed while rendering the form"
-
-
-with subtest("Lose the committed redirect and let the answering host drive the first claim"):
-    signal("submit-original")
-    token = response("submitted")
-    assert token == rendered
-    first.wait_until_succeeds(redirect, timeout=timeout)
-    second.fail(redirect)
-    registered = json.loads(query(leader, rows))
-    assert blob(registered["trigger_id"]).decode() == token["triggerId"]
-    signal("discard")
-    assert response("discarded")
+def audit_releases():
     query(leader, f"""
         CREATE TABLE public.releases (prior json);
         GRANT INSERT ON public.releases TO hydra_registry;
@@ -331,7 +317,36 @@ with subtest("Lose the committed redirect and let the answering host drive the f
         CREATE TRIGGER release_history AFTER UPDATE OF held ON {build_schema}.slot_grants
           FOR EACH ROW WHEN (OLD.held AND NOT NEW.held) EXECUTE FUNCTION public.record_release();
     """)
-    first.succeed("systemctl start hydra-reconciler")
+
+
+if competing:
+    with subtest("Start both reconcilers before accepting any trigger"):
+        audit_releases()
+        coordinators = start_coordinators()
+
+
+with subtest("Render the original form and verify both application hosts and the original database roles"):
+    baseline = ready_to_submit()
+    evaluator.succeed(f"systemd-run --unit=forms {tools['client']} {browser} --preflight")
+    rendered = response("rendered", timedelta(seconds=35))
+    assert ready_to_submit() == baseline, "original cohort changed while rendering the form"
+
+
+with subtest("Lose the committed redirect and wait for the original claim"):
+    signal("submit-original")
+    token = response("submitted")
+    assert token == rendered
+    first.wait_until_succeeds(redirect, timeout=timeout)
+    second.fail(redirect)
+    registered = json.loads(query(leader, rows))
+    assert blob(registered["trigger_id"]).decode() == token["triggerId"]
+    signal("discard")
+    assert response("discarded")
+    if competing:
+        split_progress()
+    else:
+        audit_releases()
+        first.succeed("systemctl start hydra-reconciler")
     until(leader, f"EXISTS (SELECT FROM {build_schema}.launches WHERE state='claimed')")
     until(leader, "EXISTS (SELECT FROM hydra_reserved_evaluation.slot_grants WHERE NOT held)")
     initial = snapshot(1)
@@ -351,6 +366,9 @@ with subtest("Lose the committed redirect and let the answering host drive the f
     units = ["hydra-" + role + "-" + suffix for role in ("executor", "build")]
     for unit in units:
         worker.wait_until_succeeds(f"systemctl is-active --quiet {unit}", timeout=timeout)
+    if competing:
+        verify_writes(leader, initial)
+        survivor.succeed(f"unlink {state}/barrier")
     observed_pending(first, grant)
     original = held()
     assert original[0] == initial and len(original[1]) == 1
@@ -361,7 +379,8 @@ with subtest("Lose the committed redirect and let the answering host drive the f
 
 
 with subtest("Both reconcilers observe the same held assignment on the original writer"):
-    second.succeed("systemctl start hydra-reconciler")
+    if not competing:
+        second.succeed("systemctl start hydra-reconciler")
     observed_pending(second, grant)
     prior = capture_writer() if writer_loss else None
     cut = query(leader, "SELECT pg_current_wal_flush_lsn()")
@@ -370,6 +389,8 @@ with subtest("Both reconcilers observe the same held assignment on the original 
         assert json.loads(query(name, inventory)) == initial
         if managed_journal:
             assert reports(name) == original[1]
+        if competing:
+            verify_writes(name, initial)
     lifetime = surviving()
     form_client = active(evaluator, "forms")
     assert held() == original
@@ -383,16 +404,21 @@ with subtest("Both reconcilers observe the same held assignment on the original 
         lifetime = surviving()
     else:
         started = time.monotonic()
-        first.crash()
-        assert not first.booted and first.process is not None and first.process.poll() is not None
+        if competing:
+            before_cut()
+        victim.crash()
+        assert not victim.booted and victim.process is not None and victim.process.poll() is not None
+        if competing:
+            after_cut()
         if prior is not None:
             leader, sync_sql = promote(prior, cut)
             lifetime = recovered(lifetime, prior)
-        second.wait_until_succeeds(owns, timeout=timeout)
+        survivor.wait_until_succeeds(owns, timeout=timeout)
         evaluator.wait_until_succeeds(detail("original"), timeout=timeout)
         signal("retry")
         assert response("retried") == registered["invocation"]
-        second.wait_until_succeeds(redirect, timeout=timeout)
+        replay_trace = redirect + (" | wc -l | grep -x 2" if survivor is first else "")
+        survivor.wait_until_succeeds(replay_trace, timeout=timeout)
         registration = receipt("original", token)
         assert registration["runId"] == registered["invocation"]
         receipt("original", token | {"force": True}, conflict=True)
@@ -478,7 +504,7 @@ def verify(records, name, trigger, registration):
     worker.succeed(f"{nix_store} --store local --verify-path {output} {dependency}")
     assert worker.succeed(f"cat {output}") == f"{name} with {dependency}\n"
     assert worker.succeed(f"cat {dependency}") == name
-    assert invalid(second, [output]) == invalid(evaluator, [output]) == {output}
+    assert invalid(survivor, [output]) == invalid(evaluator, [output]) == {output}
     latest = json.loads(evaluator.succeed(detail(name)))["latest"]
     assert latest["id"] == invocation and latest["source"] == jobs[name] and latest["status"] == "succeeded"
     assert latest["evaluation"]["status"] == "succeeded"
@@ -503,6 +529,8 @@ with subtest("Settle the original work without issuing a second launch"):
         assert joined_history(original[1]) == first_join
     original_result = verify(saved, "original", token, registration)
     assert original_result[0] == rid and surviving() == lifetime
+    if competing:
+        check_survivor(saved)
     if worker_reboot:
         assert recovered_worker() == retained_worker and unaffected() == unchanged
         execution_starts(units, [])
@@ -533,8 +561,10 @@ with subtest("Serve a distinct cold build and replay both submissions through th
         fresh_units = [unit.removesuffix(occurrence + ".service") + f"{fresh_result[0]}-0-0.service" for unit in units]
         execution_starts(units + fresh_units, fresh_units)
     else:
-        second.succeed(owns)
-        assert not first.booted
+        survivor.succeed(owns)
+        assert not victim.booted
+        if competing:
+            check_survivor(complete)
     print(f"Settled requests {rid} and {fresh_result[0]} on the same worker")
 
 

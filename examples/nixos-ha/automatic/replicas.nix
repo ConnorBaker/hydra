@@ -3,6 +3,7 @@
   writerLoss ? false,
   managedJournal ? false,
   workerReboot ? false,
+  loseGrantor ? null,
   system ? "x86_64-linux",
 }:
 let
@@ -50,13 +51,38 @@ let
       file=${roles.state}/after-promotion/poll-$$
     fi
   '';
+  competition = loseGrantor != null;
+  # Interleave two real SQL calls before psql opens a connection. Neither
+  # branch modifies the batch, the transaction boundaries or its reply.
+  interleave = lib.optionalString competition ''
+    cd ${roles.state}
+    ${pkgs.gnugrep}/bin/grep -Eq '/hydra-reconciler[.]service$' /proc/self/cgroup
+    export PGAPPNAME="hydra-reconciler-$(<reconciler-id)"
+    if test -d after-cut; then file=${roles.state}/after-cut/poll-$$; fi
+    if test -e barrier; then
+      ${pkgs.coreutils}/bin/cat > "$file.batch"
+      exec < "$file.batch"
+      if { test -e delay-reserve &&
+           ${pkgs.gnugrep}/bin/grep -Fq 'DO $$ DECLARE applied boolean; BEGIN' "$file.batch" &&
+           ${pkgs.gnugrep}/bin/grep -Fq 'INSERT INTO hydra_reserved_evidenced.recoverable_requests' "$file.batch"; } ||
+         { test -e delay-grant &&
+           ${pkgs.gnugrep}/bin/grep -Fq 'SELECT hydra_reserved_evidenced.reserve_slot_grant(' "$file.batch"; }; then
+        : > waiting
+        for ((i=0; i<2400; i++)); do
+          test -e barrier || break
+          ${pkgs.coreutils}/bin/sleep 0.1
+        done
+        if test -e barrier; then : > timed-out; exit 1; fi
+      fi
+    fi
+  '';
   # Only the deployed reconciler uses this client. Preserve stdout, stderr
   # and failures. A completed file witnesses psql returning successfully.
   trace = pkgs.writeShellScript "reconciler-psql" ''
     set -eu
     umask 077
     file=${roles.state}/poll-$$
-    ${selectTrace}${roles.tools.psql} --log-file="$file" "$@"
+    ${interleave}${selectTrace}${roles.tools.psql} --log-file="$file" "$@"
     ${pkgs.coreutils}/bin/mv "$file" "$file.done"
   '';
   tools = (if managedJournal then removeAttrs roles.tools [ "sqlite" ] else roles.tools) // {
@@ -67,8 +93,24 @@ let
   };
   virtualIP = "192.168.1.240";
 in
+assert
+  !competition
+  || (
+    builtins.elem loseGrantor [
+      "first"
+      "second"
+    ]
+    && managedJournal
+  );
 assert workerReboot -> managedJournal;
-assert managedJournal -> (writerLoss != workerReboot);
+assert
+  managedJournal
+  ->
+    lib.count lib.id [
+      writerLoss
+      workerReboot
+      competition
+    ] == 1;
 pkgs.testers.runNixOSTest (
   { nodes, ... }:
   let
@@ -129,6 +171,7 @@ pkgs.testers.runNixOSTest (
       systemd.services.hydra-reconciler = {
         serviceConfig.Restart = "no";
         preStart = lib.mkAfter ''
+          ${lib.optionalString competition ''printf '%s' "$INVOCATION_ID" > ${roles.state}/reconciler-id''}
           file=${roles.state}/reconciler.json
           ${pkgs.jq}/bin/jq --arg psql ${trace} '.remote.registry.executable = $psql' "$file" > "$file.tmp"
           mv "$file.tmp" "$file"
@@ -159,7 +202,9 @@ pkgs.testers.runNixOSTest (
   in
   {
     name =
-      if workerReboot then
+      if competition then
+        "hydra-nixos-ha-patroni-managed-coordinator-${loseGrantor}"
+      else if workerReboot then
         "hydra-nixos-ha-patroni-managed-worker-reboot"
       else if managedJournal then
         "hydra-nixos-ha-patroni-managed"
@@ -232,14 +277,19 @@ pkgs.testers.runNixOSTest (
     + builtins.readFile ./cluster.py
     + ''
       managed_journal = ${if managedJournal then "True" else "False"}
+      lose_grantor = "${if competition then loseGrantor else ""}"
       worker_reboot = ${if workerReboot then "True" else "False"}
       writer_loss = ${if writerLoss then "True" else "False"}
       session = "${lib.optionalString writerLoss (toString (import ./stale.nix { inherit pkgs; }))}"
-      etcdctl = "${lib.optionalString (writerLoss || workerReboot) "${pkgs.etcd}/bin/etcdctl"}"
+      etcdctl = "${
+        lib.optionalString (writerLoss || workerReboot || competition) "${pkgs.etcd}/bin/etcdctl"
+      }"
     ''
     + builtins.readFile ./replicas_writer_loss.py
     + "\n\n"
     + builtins.readFile ./replicas_worker_reboot.py
+    + "\n\n"
+    + builtins.readFile ./replicas_coordinators.py
     + "\n\n"
     + builtins.readFile ./replicas.py;
   }
