@@ -1186,7 +1186,7 @@ The loopback test in `lean-tests/PlacementUpload.lean` releases a completed uplo
 
 * Without that history, {bpref "placement-upload-recovery"}[recovery] still needs independent evidence for a zero count. A false zero hides nonempty advice. Copies may arrive after Release. To establish {bpref "placement-upload-cleanup"}[removal], pair the cleanup attempt with a successful handler on the same generation. For a {bpref "placement-release-ownership"}[delayed Release], establish the selected registration, reservation order and correspondence to committed allocations.
 
-* The {bpref "remote-queue-placement"}[queue caller] bounds owned connections by the invocation deadline. Serialize calls on each {bpref "unary-reused-connection"}[reused connection]. Match the {bpref "placement-channel-reply"}[expected stream] to its actual allocation, framing and handler visit before attributing a reply. Distinguish local size refusals from service replies and attribute any caller retries separately.
+* The {bpref "remote-queue-placement"}[queue caller] bounds owned connections by the invocation deadline. Serialize calls on each {bpref "unary-reused-connection"}[reused connection]. For each {bpref "placement-channel-reply"}[checked stream allocation and decoded reply], establish the connection history and match the stream to the listener’s handler visit before attributing the reply. Distinguish local size refusals from service replies and attribute any caller retries separately.
 
 The {bpref "reserved-grant-planner-session"}[grant exchange] separately checks eligibility, assignment and capacity.
 :::

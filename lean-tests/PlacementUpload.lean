@@ -614,11 +614,12 @@ private def refused (rpc : Rpc) (method : String) (data : ByteArray)
   | .ok _ => throw (IO.userError s!"{method} unexpectedly exposed a response")
 
 private def serve (listener : TCP.Socket.Server) (handler : H2.StreamHandler)
-    (cut : IO.Ref Bool) : IO Unit := do
+    (cut : IO.Ref Bool) (accepted : TCP.Socket.Client → IO Unit := fun _ => pure ()) : IO Unit := do
   repeat
     if ← IO.checkCanceled then return
     let socket ← listener.accept.block
     try
+      accepted socket
       let tcp := H2.tcpTransportAsync socket
       let transport : H2.AsyncByteTransport := { tcp with
         send := fun bytes => do unless ← cut.get do tcp.send bytes
@@ -882,7 +883,8 @@ private def withServer (expected : Snapshot)
     (active : Nat := 1) (standalone := false)
     (observe : UInt32 → IO Unit := fun _ => pure ())
     (solve : Nat → Snapshot → IO (Except Grpc.Status Snapshot.Plan) :=
-      fun _ => Hydra.Scheduler.Grpc.firstFitPlanner) : IO Unit := do
+      fun _ => Hydra.Scheduler.Grpc.firstFitPlanner)
+    (accepted : TCP.Socket.Client → IO Unit := fun _ => pure ()) : IO Unit := do
   let calls ← IO.mkRef (0 : Nat)
   let planner : Snapshot → IO (Except Grpc.Status Snapshot.Plan) := fun snapshot => do
       expect (decide (snapshot = expected)) "the planner received a different logical snapshot"
@@ -907,13 +909,66 @@ private def withServer (expected : Snapshot)
     let flag ← match cut with
       | some flag => pure flag
       | none => IO.mkRef false
-    let peer ← IO.asTask (prio := .dedicated) (serve listener handler flag)
+    let peer ← IO.asTask (prio := .dedicated) (serve listener handler flag accepted)
     try
       exercise address calls
     finally
       IO.cancel peer
   finally
     listener.close
+
+-- The peer port identifies the socket only during this controlled loopback
+-- run. The listener also records each accept, since stream one is reused.
+open Hydra.Scheduler.Grpc in
+private def checkChannelLifetime : IO Unit := do
+  let input : Snapshot := ⟨"reconnect", #[], #[]⟩
+  let peers ← IO.mkRef (#[] : Array SocketAddress)
+  let visits ← IO.mkRef (#[] : Array (Nat × UInt32))
+  let accepted := fun (socket : TCP.Socket.Client) => do
+    let peer ← socket.getPeerName
+    peers.modify (·.push peer)
+  let observe := fun stream => do
+    let n := (← peers.get).size
+    visits.modify (·.push (n, stream))
+  withServer input (standalone := true) (accepted := accepted) (observe := observe) fun address calls => do
+    let sent ← IO.mkRef (#[] : Array SocketAddress)
+    for index in [:2] do
+      let socket ← TCP.Socket.Client.mk
+      try
+        (socket.connect (.v4 address)).block
+        let localAddress ← socket.getSockName
+        sent.modify (·.push localAddress)
+        let tcp := H2.tcpTransportAsync socket
+        let writes ← IO.mkRef (0 : Nat)
+        let connection ← (H2.Client.connectTransportAsync { tcp with send := fun bytes => do
+          writes.modify (· + 1)
+          tcp.send bytes }).block
+        let call := planOn ⟨connection, "127.0.0.1"⟩ input
+        let submit := do
+          let .ok result ← call | throw (IO.userError "valid Plan stream failed")
+          expect (result == ⟨input.id, #[]⟩) "changed empty Plan reply"
+        submit
+        if index == 0 then submit
+        else
+          let state ← connection.state.get
+          let refuse := do
+            let count ← writes.get
+            let .error (.transport cause) ← call | throw (IO.userError "accepted invalid stream")
+            expect (cause.toString.contains "unused odd 31-bit" && (← writes.get) == count)
+              "stream preflight emitted bytes or failed for the wrong reason"
+          -- One already belongs to this connection. Zero and two are reserved.
+          for stream in #[0, 1, 2, 0xffffffff] do
+            connection.state.set { state with nextClientStreamId := stream }
+            refuse
+          connection.state.set { state with nextClientStreamId := 0x7fffffff }
+          submit
+          expect ((← connection.state.get).nextClientStreamId == 0x80000001) "unexpected stream advance"
+          refuse
+      finally socket.close
+    let #[a, b] ← sent.get | throw (IO.userError "expected two connections")
+    expect (a != b && (← peers.get) == #[a, b] && (← calls.get) == 4 &&
+      (← visits.get) == #[(1, 1), (1, 3), (2, 1), (2, 0x7fffffff)])
+      "caller sockets and accepted Plan stream history differ"
 
 -- Submit identical bytes on separate connections and on two streams of one channel.
 -- Preserve both handler results before substituting a stale reply.
@@ -1367,6 +1422,7 @@ def main : IO Unit := do
   checkWindow
   checkUnaryReply
   checkRepeatedPlan
+  checkChannelLifetime
   checkCrossedBegin
   checkForecastReplay
   checkUploadError

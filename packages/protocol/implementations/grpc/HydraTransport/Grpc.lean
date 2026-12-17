@@ -245,15 +245,10 @@ def Endpoint.withConnectionBefore [Inhabited α] (endpoint : Endpoint) (deadline
 -- framing and control traffic. The message decoder still checks its own limit.
 private def defaultUnaryWireBytes : Nat := 2 * _root_.Grpc.Message.defaultMaxMsgSize
 
--- Only a caller-owned channel uses the library's default receive loop.
 -- Examine the complete response before projecting to a CallResult.
-private def callUnary (connection : H2.ClientConn) (maxReceivedWireBytes : Option Nat)
+private def callUnary (connection : H2.ClientConn) (maxReceivedWireBytes : Nat)
     (service method authority : String) (request : ByteArray) : Async _root_.Grpc.CallResult := do
-  let response ← match maxReceivedWireBytes with
-    | some budget => boundedUnaryResponse connection budget service method authority request
-    | none => do
-      let (stream, timeout) ← startUnary connection service method authority request
-      H2.Client.awaitUnaryAsync connection stream timeout
+  let response ← boundedUnaryResponse connection maxReceivedWireBytes service method authority request
   unaryResult _root_.Grpc.Message.defaultMaxMsgSize response
 
 /-- A caller-owned h2c connection for sequential unary calls. The caller
@@ -271,16 +266,25 @@ def UnaryChannel.call (channel : UnaryChannel) (service method : String)
     (request : ByteArray) : IO _root_.Grpc.CallResult := do
   if request.size > _root_.Grpc.Message.defaultMaxMsgSize then
     return ⟨.resourceExhausted "message too large", ByteArray.empty, #[], #[]⟩
-  if (← channel.connection.state.get).wentAway then
+  let state ← channel.connection.state.get
+  if state.wentAway then
     throw (IO.userError "unary call after HTTP/2 GOAWAY")
-  (callUnary channel.connection none service method channel.authority request).block
+  let expected := state.nextClientStreamId
+  unless expected.toNat < 2^31 ∧ expected.toNat % 2 = 1 ∧ (state.getStream expected).isNone = true do
+    throw (IO.userError "expected an unused odd 31-bit HTTP/2 client stream")
+  let (stream, timeout) ← (startUnary channel.connection service method channel.authority request).block
+  -- The send has already run. Discard a crossed channel without retrying.
+  unless stream = expected do
+    throw (IO.userError "unexpected HTTP/2 stream allocation")
+  let response ← H2.Client.awaitUnary channel.connection stream timeout
+  unaryResult _root_.Grpc.Message.defaultMaxMsgSize response
 
 /-- Send one unary call using the configured HTTP authority. The 8 MiB
 receive budget includes the handshake, HTTP/2 framing and control traffic. -/
 def Endpoint.callBefore (endpoint : Endpoint) (deadline : Nat) (service method : String)
     (request : ByteArray) (resolve : AddressResolver := systemResolve) : IO _root_.Grpc.CallResult :=
-  let budget := some defaultUnaryWireBytes
-  endpoint.withConnectionBefore deadline (maxReceivedWireBytes := budget) (resolve := resolve) fun connection =>
+  let budget := defaultUnaryWireBytes
+  endpoint.withConnectionBefore deadline (maxReceivedWireBytes := some budget) (resolve := resolve) fun connection =>
     callUnary connection budget service method endpoint.authority request
 
 /-- Use an existing IPv4 address under the same socket ownership and
@@ -294,8 +298,8 @@ The receive budget defaults to 8 MiB including all HTTP/2 traffic. -/
 def callBefore (host : String) (address : SocketAddressV4) (deadline : Nat)
     (service method : String) (request : ByteArray)
     (maxReceivedWireBytes : Option Nat := none) : IO _root_.Grpc.CallResult :=
-  let budget := some (maxReceivedWireBytes.getD defaultUnaryWireBytes)
-  withConnectionBefore address deadline (maxReceivedWireBytes := budget) fun connection =>
+  let budget := maxReceivedWireBytes.getD defaultUnaryWireBytes
+  withConnectionBefore address deadline (maxReceivedWireBytes := some budget) fun connection =>
     callUnary connection budget service method host request
 
 open Hydra.Protocol.AuthorityCall (Received received_iff receive? receive_none_iff)
