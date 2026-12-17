@@ -1,3 +1,4 @@
+import Batteries.Tactic.OpenPrivate
 import HydraEvaluation.DerivationPublication
 import HydraEvaluationApi.Capture
 
@@ -61,6 +62,7 @@ private def transferCut (config : Config) (root : System.FilePath) (raw : ByteAr
   require ((← IO.FS.readFile (root / "receiver" / (input.drop 1).toString)) == "fixture")
     "wrong payload in the replacement store"
 
+open private Hydra.Evaluator.DerivationPublication.run from HydraEvaluation.DerivationPublication in
 def main (args : List String) : IO Unit := do
   let [nix, nixStore, system, root] := args
     | throw (IO.userError "expected NIX NIX-STORE SYSTEM DIRECTORY")
@@ -72,6 +74,15 @@ def main (args : List String) : IO Unit := do
     nix, originStore := store, storeDir := "/nix/store", cacheDirectory := cache
     secretKey := root / "key", signer := "producer-1"
     profile := "jobs", selections := #[⟨["selected"], "out"⟩] }
+  -- Control only the final observation. Even an already finished process
+  -- with all stdout available must be refused at the deadline.
+  let deadline := (← IO.monoMsNow) + config.timeoutMs
+  let completed := fun observed => Hydra.Evaluator.DerivationPublication.run config deadline #["--version"] (pure observed)
+  require (!(← completed (deadline - 1)).isEmpty) "missing timely command output"
+  for observed in [deadline, deadline + 1] do
+    let .error failure ← (completed observed).toBaseIO
+      | throw (IO.userError "accepted late command output")
+    require (failure.toString == "derivation publication deadline expired") "wrong deadline refusal"
   let expression := r#"
     let job = derivation {
       name = "publication";

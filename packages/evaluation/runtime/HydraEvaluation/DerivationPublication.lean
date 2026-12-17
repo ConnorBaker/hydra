@@ -62,7 +62,8 @@ public def Config.validate (config : Config) : IO Unit := do
 
 /-- Poll a local stock Nix client under the report's common deadline. A
 timeout can leave partial cache effects. Join the child before returning. -/
-private def run (config : Config) (deadline : Nat) (args : Array String) : IO String := do
+private def run (config : Config) (deadline : Nat) (args : Array String)
+    (acceptanceTime : IO Nat := IO.monoMsNow) : IO String := do
   let timeout := IO.userError "derivation publication deadline expired"
   if (← IO.monoMsNow) ≥ deadline then throw timeout
   let child ← IO.Process.spawn {
@@ -79,6 +80,8 @@ private def run (config : Config) (deadline : Nat) (args : Array String) : IO St
           IO.sleep 10
         let text ← IO.ofExcept (← IO.wait output)
         unless code == 0 do throw (IO.userError s!"Nix publication command exited with code {code}")
+        -- Both polls can succeed immediately after a long scheduling delay.
+        if (← acceptanceTime) ≥ deadline then throw timeout
         return text
       if (← IO.monoMsNow) ≥ deadline then throw timeout
       IO.sleep 10
