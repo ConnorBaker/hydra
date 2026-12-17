@@ -1,6 +1,7 @@
 module
 
-public import HydraQueueNix.DurableQueue.RealizationEligibility
+public import HydraAdmission.GrantProposalJournal
+public import HydraQueueNix.DurableQueue.RealizationEligibility.Config
 public import HydraQueue.Planning.WorkerLocality.Config
 public import HydraPlacementRpcConfig.RemotePlanner
 public import HydraCompletionApi.ResourceReservation.Json

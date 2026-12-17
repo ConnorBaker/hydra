@@ -17,7 +17,7 @@ import HydraAdmission.EvaluationEnrollment
 import HydraTransport.Grpc
 import HydraJobsetApi.Service.Types
 import HydraQueueNix.NamedPlacement.Offer
-import HydraQueueNix.DurableQueue.RealizationEligibility
+import HydraQueueNix.DurableQueue.RealizationEligibility.Registration
 import HydraQueuePostgres.NamedEvaluationMaterialization.ScheduledObservation
 
 /-! One installation under exclusive custody of three fresh databases on

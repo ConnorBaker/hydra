@@ -1,6 +1,9 @@
 module
 
-public import HydraNixExecution.LaunchScope
+public import HydraQueueNix.DurableQueue.RealizationEligibility.Config
+import all HydraQueueNix.DurableQueue.RealizationEligibility.Config
+public import HydraQueueNix.DurableQueue.RealizationEligibility.Registration
+import all HydraQueueNix.DurableQueue.RealizationEligibility.Registration
 public import HydraAdmission.AdmissionLoop
 public import HydraWorker.LaunchDescriptor.NamedCapacity
 import all HydraWorker.LaunchDescriptor.NamedCapacity
@@ -9,11 +12,6 @@ import all HydraCompletionApi.ResourceReservation.Json
 import all Batteries.Data.Except
 import all Init.System.IO
 import all Init.System.ST
-public import HydraQueue.NamedRealizationConsumer.Route
-public import HydraQueue.DurableQueue.RegistrationAdmission
-public import Std.Data.HashMap
-import Std.Data.HashSet.Basic
-public import Lean.Data.Json
 
 /-! Check the realization system on the scheduler's trusted view of the
 origin. Worker-side preparation remains mandatory. The configured routes
@@ -22,103 +20,8 @@ and systems must remain valid through the grant and at dispatch. -/
 namespace Hydra.Controller.DurableQueue.RealizationEligibility
 
 open Hydra.Agent
-open Lean (Json FromJson fromJson?)
+open Lean (Json)
 open Hydra.GrantProposal (Call)
-
-private structure Launch where
-  key : String
-  originStore : String
-  targetStore : String
-  storeDir : System.FilePath
-  metadataStore : Option String := none
-  systems : Array String
-  deriving FromJson
-
-private structure Worker where
-  claimant : UInt64
-  host : String
-  port : Nat
-  footprintScope : Option String := none
-  launchScopes : Array Launch
-  deriving FromJson
-
-private structure Config where
-  nix : System.FilePath
-  nixStore : System.FilePath
-  workers : Array Worker
-  deriving FromJson
-
-/-- A successful observation includes the checked derivation and the system
-membership for this exact route and request. -/
-public abbrev Resolver := {scope : LaunchScope.Scope} → {expected : LaunchDescriptor.Expected} →
-  LaunchScope.Launch scope expected → (source : Hydra.Store.Nix.Client) →
-  IO (LaunchScope.Prepared scope expected source)
-
-/-- A trusted map of routes and systems, indexed by the claimant and
-profile present in the exact grant. A planner's worker label is insufficient. -/
-public structure Policy where
-  private mk ::
-  /-- Consumer endpoints already matched to the configured workers. -/
-  routes : Array (NamedRealizationConsumer.Route × Option String)
-  /-- One uncached final check. -/
-  resolve : Resolver
-  /-- One observation of the offered work. -/
-  private offers : IO Resolver
-  scopes : Std.HashMap (UInt64 × String) (LaunchScope.Scope × Hydra.Store.Nix.Client)
-
-/-- Replace just the metadata observation while retaining the route checks. -/
-public def Policy.withResolver (policy : Policy) (resolve : Resolver) : Policy :=
-  { policy with resolve, offers := pure resolve }
-
-private def supportedStore (store : String) : Bool :=
-  !store.trimAscii.isEmpty && !store.startsWith "-" && !store.startsWith "ssh://" &&
-    !store.startsWith "ssh-ng://" && !store.contains '\x00'
-
-private def configure (config : Config) (routes : Array NamedRealizationConsumer.Route) :
-    Except String Policy := do
-  unless config.nix.isAbsolute && config.nixStore.isAbsolute && !config.workers.isEmpty &&
-      routes.size == config.workers.size do
-    throw "realizationEligibility requires absolute tools and one entry per realization worker"
-  let mut scopes : Std.HashMap (UInt64 × String) (LaunchScope.Scope × Hydra.Store.Nix.Client) := {}
-  let mut matched := #[]
-  let mut claimants : Std.HashSet UInt64 := {}
-  let mut endpoints : Std.HashSet (String × Nat) := {}
-  for worker in config.workers do
-    unless !worker.host.trimAscii.isEmpty && 0 < worker.port && worker.port < UInt16.size &&
-        !worker.launchScopes.isEmpty && !claimants.contains worker.claimant &&
-        !endpoints.contains (worker.host, worker.port) do
-      throw "realizationEligibility requires distinct claimants and matching provisioned endpoints"
-    let some route := routes.find? (fun route => route.claimant == worker.claimant && route.host == worker.host &&
-        route.port == worker.port && 0 < route.timeoutMs.getD 5000)
-      | throw "realizationEligibility requires distinct claimants and matching provisioned endpoints"
-    matched := matched.push (route, worker.footprintScope)
-    claimants := claimants.insert worker.claimant
-    endpoints := endpoints.insert (worker.host, worker.port)
-    for launch in worker.launchScopes do
-      let key := (worker.claimant, launch.key)
-      unless LaunchDescriptor.validProfile launch.key && !scopes.contains key &&
-          launch.storeDir.isAbsolute && supportedStore launch.originStore &&
-          supportedStore launch.targetStore && launch.metadataStore.all supportedStore &&
-          !launch.systems.isEmpty &&
-          launch.systems.all (fun system => !system.trimAscii.isEmpty) do
-        throw "invalid or duplicate realizationEligibility launch scope"
-      let scope : LaunchScope.Scope := ⟨launch.key, ⟨config.nixStore, launch.originStore⟩,
-        ⟨config.nixStore, launch.targetStore⟩, launch.storeDir, launch.systems⟩
-      scopes := scopes.insert key (scope, ⟨config.nixStore, launch.metadataStore.getD launch.originStore⟩)
-  let offers : IO Resolver := do
-    let read ← readDerivationBatch config.nix
-    return fun launch source => launch.inspectUsing read source
-  return ⟨matched, fun launch source => launch.inspect config.nix source, offers, scopes⟩
-
-
-/-- Read a policy only when requested. Its endpoints must match the
-realization consumer's routes in this configuration. Missing or ambiguous
-provisioning must not turn the policy off. -/
-public def read (queue : Json) : Except String (Option Policy) := do
-  let some config := (← queue.getObj?).get? "realizationEligibility" | return none
-  let config : Config ← fromJson? config
-  let routes ← queue.getObjValAs? (Array NamedRealizationConsumer.Route) "realizationWorkers"
-  some <$> configure config routes
 
 /-- Managed admission either checks eligibility locally or also requires
 the installed registration policy. Only the checked configuration can
@@ -127,26 +30,6 @@ public structure Managed where
   private mk ::
   policy : Policy
   registration : Option RegistrationAdmission.ManagedPolicy
-
-private def registration (fields : Json) (worker : String) (claimant : UInt64)
-    (profile : String) : Except String RegistrationAdmission.ManagedPolicy := do
-  let origin ← fields.getObjValAs? String "metadataOrigin"
-  let systems ← fields.getObjValAs? (Array String) "systems"
-  let policy : RegistrationAdmission.ManagedPolicy :=
-    ⟨worker, claimant, profile, RegistrationAdmission.canonicalSystems systems, origin⟩
-  unless LaunchDescriptor.validProfile profile && policy.valid do
-    throw "invalid managed registration policy"
-  return policy
-
-/-- Provision only the logical policy. The metadata store address is local
-to a scheduler and may change without changing the admission decision. -/
-public def provisionManaged (json : Json) (worker : String) (claimant : UInt64)
-    (profile : String) : Except String (Option RegistrationAdmission.ManagedPolicy) := do
-  let some fields := (← json.getObj?).get? "realizationEligibility" | return none
-  for (key, _) in (← fields.getObj?).toList do
-    unless key == "systems" || key == "metadataOrigin" do
-      throw s!"unsupported managed registration policy field: {key}"
-  some <$> registration fields worker claimant profile
 
 /-- The exact placement fixes the local launch route. A named metadata
 origin selects a bound policy. Missing or malformed fields in this variant
