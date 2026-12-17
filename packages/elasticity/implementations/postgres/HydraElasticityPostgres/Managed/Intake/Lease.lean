@@ -1,5 +1,6 @@
 module
 
+public import Lean.Data.Json
 public import HydraElasticityPostgres.Managed.Intake
 import all HydraElasticityPostgres.Managed.Intake
 import all HydraElasticityPostgres.Managed
@@ -34,6 +35,33 @@ public structure Term where
   /-- Monotone handoffs, independent of per-turn scaler epochs. -/
   number : Nat
   deriving BEq, Repr
+
+/-- The operator supplies fresh identities before provisioning the fleet. -/
+public structure Issue where
+  /-- Stable protected installation, independent of controller handoffs. -/
+  installation : String
+  /-- Original controller identity. -/
+  holder : String
+  deriving Lean.FromJson
+
+/-- Preflight both identities before creating protected histories. -/
+public def Issue.valid (i : Issue) : Bool :=
+  Agent.ReservationScope.valid i.installation && Agent.ReservationScope.valid i.holder
+
+-- Decimal strings survive JSON processors without floating point rounding.
+public instance : Lean.ToJson Term where
+  toJson t := Lean.Json.mkObj [("history", t.history), ("installation", t.installation),
+    ("claimant", Lean.toJson t.claimant), ("holder", t.holder), ("number", toString t.number)]
+
+public instance : Lean.FromJson Term where
+  fromJson? j := do
+    let raw : String ← j.getObjValAs? String "number"
+    let some n := raw.toNat? | throw "expected decimal holder term"
+    unless toString n == raw && n < 2^63 do throw "expected canonical nonnegative bigint holder term"
+    let t : Term := ⟨← j.getObjValAs? String "history", ← j.getObjValAs? String "installation",
+      ← j.getObjValAs? UInt64 "claimant", ← j.getObjValAs? String "holder", n⟩
+    unless (Issue.mk t.installation t.holder).valid do throw "invalid managed controller identity"
+    return t
 
 /-- Expected successor for comparison and readback, without granting it. -/
 public def Term.next (prior : Term) (holder : String) : Term :=

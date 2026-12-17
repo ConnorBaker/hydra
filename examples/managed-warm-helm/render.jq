@@ -1,11 +1,14 @@
-# Render data only. The operator retains and authenticates all three inputs.
+# Render data only. The operator retains and authenticates each input.
 def require($p; $why): if $p then . else error($why) end;
 def ipv4:
-  type == "string" and (split(".") | length == 4 and all(.[]; test("^(0|[1-9][0-9]{0,2})$") and tonumber <= 255));
+  type == "string" and (split(".") | length == 4 and all(.[]; test("\\A(0|[1-9][0-9]{0,2})\\z") and tonumber <= 255));
 def absolute: type == "string" and startswith("/");
-def hex($n): type == "string" and length == $n and test("^[0-9a-f]+$");
+def hex($n): type == "string" and length == $n and test("\\A[0-9a-f]+\\z");
 
 require(length == 3; "expected setup, installed pins and site") |
+$ARGS.named as $options |
+require($options == {} or (($options | keys) == ["receipt"] and
+        ($options.receipt | type == "array" and length == 1)); "expected exactly one successor receipt") |
 .[0] as $setup | .[1] as $pins | .[2] as $site |
 $pins.managedWarmQueue as $q | $q.rule as $r | $r.placements[0] as $w |
 require(($setup | {host, port, project, jobset}) == ($pins | {host, port, project, jobset})
@@ -27,6 +30,26 @@ require(($site.installation | hex(64)) and ($site.builderService | ipv4)
         and all($site | (.source.source, .execution, .journal, .systemctl, .ss, .psql, .iets,
                          .profiles.reconciler, .profiles.scheduler, .profiles.worker, .profiles.host); absolute);
         "missing site identity or absolute paths") |
+# The optional receipt file is a separately authenticated positive reply.
+# It replaces only the controller role fields. Never rewrite initial pins.
+require(($q | has("controllerTerm") | not); "controller term in shared queue") |
+(if $setup.issue == null then
+   require($options == {} and ($pins | has("controllerTerm") | not); "unexpected controller term") | {}
+ else
+   $pins.controllerTerm as $initial |
+   require(($setup.issue.holder | hex(64)) and $setup.issue.installation == $site.installation
+           and $initial == {history:$q.destination.ledgerHistory, installation:$site.installation,
+                            claimant:$w.claimant, holder:$setup.issue.holder, number:"0"};
+           "wrong initial controller term") |
+   if $options == {} then {controllerTerm:$initial}
+   else
+     $options.receipt[0] as $t |
+     require($t == ($initial + {holder:$t.holder, number:$t.number}) and ($t.holder | hex(64))
+             and ($t.number | type == "string" and test("\\A[1-9][0-9]{0,18}\\z")
+                  and (length < 19 or . <= "9223372036854775807")); "invalid controller receipt") |
+     {controllerTerm:$t}
+   end
+ end) as $controller |
 def service($role; $name): {service:$name, serviceFile:$site.profiles[$role]};
 def queue($role):
   (if $role == "gateway" then "_ro" else "" end) as $suffix |
@@ -53,7 +76,7 @@ def fleet($role): {
     } + (if $site.namedPublication then {namedPublication:$site.namedPublication} else {} end))
   },
   reconciler:($key + $evaluator + {managedWarmQueue:queue("reconciler")}),
-  scheduler:(fleet("scheduler") + $visitor + {
+  scheduler:(fleet("scheduler") + $visitor + $controller + {
     registry:service("scheduler";"managed"), worker:$w.worker,
     evaluationOrigin:$q.destination.evaluationOrigin, realizationOrigin:$q.destination.realizationOrigin,
     controlledIntake:true, admissionBatch:1, interval:500
@@ -63,7 +86,7 @@ def fleet($role): {
     launchScopes:[{key:$w.profile, systems:[$site.system]}],
     advertisedDerivationCaches:{($w.profile):$site.cache}
   }),
-  host:(fleet("host") + $visitor + {
+  host:(fleet("host") + $visitor + $controller + {
     ss:$site.ss, actuator:(($site | {unit, systemctl, installation, journal}) + {claimant:$w.claimant})
   })
 }

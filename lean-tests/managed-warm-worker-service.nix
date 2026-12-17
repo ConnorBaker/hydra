@@ -63,7 +63,11 @@ let
           while [ "$#" -gt 1 ] && [ "$1" != --out-link ]; do shift; done
           test "$#" -gt 1 || exit 31
           printf '%s\n' "$*" >> "$fixture/entered"
-          for ((attempt = 0; attempt < 500; ++attempt)); do
+          # The native lease probe deliberately leaves this action running
+          # through an interrupted transfer and several new CLI processes.
+          attempts=500
+          if test -f "$fixture/lease-wait"; then attempts=15000; fi
+          for ((attempt = 0; attempt < attempts; ++attempt)); do
             if [ -e "$fixture/finish-build" ]; then
               if test -f "$fixture/selected"; then
                 # Keep a real indirect GC root until handover by the issuer.

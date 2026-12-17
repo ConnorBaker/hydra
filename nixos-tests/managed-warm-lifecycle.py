@@ -7,7 +7,8 @@ from datetime import timedelta
 state = settings["state"]
 stock = settings["stock"]
 scheduler = settings["scheduler"]
-host = state + "/host.json"
+leased = settings["mode"] == "leased"
+host = state + ("/successor.json" if leased else "/host.json")
 unit = str(stock["unit"])
 
 
@@ -35,7 +36,7 @@ with subtest("Interrupt the controller during a charged build and reconcile thro
     file = state + "/stock.json"
     machine.succeed("printf %s " + shlex.quote(json.dumps(stock | {"derivation": drv, "output": output})) +
                     " > " + file)
-    text = machine.succeed(shlex.join([*shlex.split(settings["driver"]), "lifecycle", file, scheduler]),
+    text = machine.succeed(shlex.join([*shlex.split(settings["driver"]), settings["mode"], file, scheduler]),
                            timeout=timedelta(seconds=240))
     assert "Managed host settled one stock occurrence and replayed it after withdrawal and reactivation" in text
     pair = ["start " + unit, "stop " + unit]
@@ -55,7 +56,15 @@ with subtest("An unresolved manager effect prevents a new epoch, directory updat
     before = authority()
     assert before.endswith(":t:t:6:t:0"), before
     machine.succeed(f"rm {state}/cut-after; echo running >{state}/journal.desired")
-    for command in [turn, shlex.join([scheduler, "inspect-managed-host", host])]:
+    commands = [turn, shlex.join([scheduler, "inspect-managed-host", host])]
+    if leased:
+        term = json.loads(machine.succeed("cat " + host))["controllerTerm"]
+        assert term["number"] == "1" and term["holder"] == "e" * 64
+        intent = json.dumps({"fromTerm": term, "toHolder": "d" * 64})
+        machine.succeed("printf %s " + shlex.quote(intent) + " >" + state + "/journal.desired")
+        commands.extend(shlex.join([scheduler, verb, host, version, "d" * 64])
+                        for verb in ("transfer-managed-host", "confirm-managed-host"))
+    for command in commands:
         status, text = machine.execute(command + " 2>&1")
         assert status != 0 and "unresolved worker journal" in text, text
     assert authority() == before

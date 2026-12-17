@@ -1,5 +1,5 @@
 import HydraDirectoryPostgres.ExecutorDirectory
-import HydraElasticityPostgres.Managed.Intake
+import HydraElasticityPostgres.Managed.Intake.Lease
 import HydraElasticityPostgres.Managed.Worker
 import HydraNixExecution.NativeResult
 import HydraNixExecution.NixExecutionBoundary.SystemdUnit
@@ -755,18 +755,105 @@ private def stock (file : System.FilePath) : IO Unit := do
     "the cold completion visit added activity to the original managed units"
   IO.println "Stock Nix and systemd completed one managed warm occurrence and replayed it after replacement"
 
+-- Keep both controllers fenced, including while an orphaned psql may
+-- still commit. Only the exact positive comparison permits a new mount.
+private def transferHost (service : Hydra.Sql.Postgres.Service) (state scheduler : System.FilePath)
+    (fields : Json) (prior : Managed.Intake.Lease.Term) : IO System.FilePath := do
+  let original := (state / "host.json").toString
+  let wanted := String.ofList (List.replicate 64 'e')
+  let desired := state / "journal.desired"
+  let tx := service.transaction
+  let run := fun args => IO.Process.run {cmd := scheduler.toString, args}
+  let inspect := do return (← run #["inspect-managed-host", original]).trimAscii.toString
+  let failed := fun args (why : String) => do
+    let result ← IO.Process.output {cmd := scheduler.toString, args}
+    require (result.exitCode != 0 && result.stderr.contains why) s!"expected {why}, got {result.stderr}"
+  let command := fun name holder => do return #[name, original, ← inspect, holder]
+  let confirm := command "confirm-managed-host" wanted
+  let transfer := command "transfer-managed-host" wanted
+  let epoch := tx "SELECT epoch FROM hydra_resource_reserved.warm_fleet" true
+  let before ← epoch
+  IO.FS.writeFile desired (Json.mkObj [("fromTerm", toJson prior), ("toHolder", wanted)]).compress
+  failed (← confirm) "unconfirmed managed handoff"
+  failed (← command "transfer-managed-host" prior.holder) "different managed handoff intent"
+  let client ← service.client
+  let block ← IO.Process.spawn {client with
+    args := client.args ++ #["-XqAtw", "-v", "ON_ERROR_STOP=1"],
+    stdin := .piped, stdout := .piped}
+  try
+    block.stdin.putStrLn "BEGIN; LOCK TABLE hydra_resource_reserved.warm_lease IN ACCESS EXCLUSIVE MODE;
+      SELECT pg_backend_pid();"
+    block.stdin.flush
+    let some pid := (← block.stdout.getLine).trimAscii.toString.toNat?
+      | throw (IO.userError "missing handoff blocker")
+    let child ← IO.Process.spawn {cmd := scheduler.toString, args := ← transfer}
+    try
+      await (do return (← tx s!"SELECT EXISTS (SELECT FROM pg_locks WHERE NOT granted
+        AND {pid}=ANY(pg_blocking_pids(pid)))" true) == "t") "missing delayed transfer"
+    finally
+      if (← child.tryWait).isNone then child.kill
+    require ((← child.wait) != 0) "issuer survived the interruption"
+    require ((← epoch) == before) "controller already transferred"
+  finally
+    block.stdin.putStrLn "ROLLBACK;\n\\q"
+    block.stdin.flush
+    require ((← block.wait) == 0) "failed to release handoff blocker"
+  -- The server may commit or roll back after the issuer dies. A negative
+  -- answer permits retrying this exact request while fenced, never resuming.
+  failed #["reconcile-managed-host", original, ← inspect, "--once"] "expected running or stopped"
+  let check ← IO.Process.output {cmd := scheduler.toString, args := ← confirm}
+  if check.exitCode != 0 then
+    require (check.stderr.contains "unconfirmed managed handoff") check.stderr
+    discard <| run (← transfer)
+  let reply ← run (← confirm)
+  let issued : Managed.Intake.Lease.Term ← IO.ofExcept ((Json.parse reply).bind Lean.fromJson?)
+  require (issued == prior.next wanted && (← epoch).toNat? == before.toNat?.map (· + 1))
+    "wrong handoff receipt or epoch"
+  let next := state / "successor.json"
+  IO.FS.writeFile next (fields.setObjVal! "controllerTerm" (toJson issued)).compress
+  failed #["reconcile-managed-host", next.toString, ← inspect, "--once"] "expected running or stopped"
+  IO.FS.writeFile desired "stopped"
+  let after ← epoch
+  let crossed := (state / "crossed.json").toString
+  let reject := fun (t : Managed.Intake.Lease.Term) why => do
+    IO.FS.writeFile crossed (fields.setObjVal! "controllerTerm" (toJson t)).compress
+    failed #["inspect-managed-host", crossed] why
+  reject {issued with installation := prior.holder} "expected one fixed managed host"
+  reject {issued with claimant := 20} "crossed managed holder assignment"
+  failed #["reconcile-managed-host", original, ← inspect, "--once"] "missing or stale managed holder term"
+  let missing := state / "unleased.json"
+  IO.FS.writeFile missing fields.compress
+  failed #["reconcile-managed-host", missing.toString, ← inspect, "--once"] "missing or stale managed holder term"
+  require ((← epoch) == after) "stale or unstamped controller reached the writer"
+  return next
+
+private inductive LifecycleMode where
+  | stock
+  | leased
+  | nativeLease
+  deriving BEq
+
 -- The operator changes the durable goal only between invocations.
 -- The scheduler owns all post-installation directory, gate and unit writes.
-private def lifecycle (file scheduler : System.FilePath) : IO Unit := do
+private def lifecycle (file scheduler : System.FilePath) (mode : LifecycleMode) : IO Unit := do
   let json ← IO.ofExcept (Json.parse (← IO.FS.readFile file))
   let c : StockConfig ← IO.ofExcept (Lean.fromJson? json)
   let state := c.directory
   let dir := state / "execution"
-  let boundary ← Boundary.reopen dir
+  let boundary ← if mode == .nativeLease then do
+    IO.FS.writeFile (state / "lease-wait") ""
+    Boundary.openNew dir
+  else Boundary.reopen dir
   let pg : Hydra.Sql.Postgres.ServiceTarget := ⟨"fixture", c.profile⟩
   let tx := (pg.connection c.psql).transaction
-  let fleet ← Managed.Intake.provision tx ⟨"", String.ofList (List.replicate 64 'c'), "warm",
+  let fresh : Config := ⟨"", String.ofList (List.replicate 64 'c'), "warm",
     #[⟨"cpu", 2⟩], String.ofList (List.replicate 64 'a'), #[19]⟩
+  let actuator ← IO.ofExcept (json.getObjVal? "actuator")
+  let (fleet, term) ← if mode != .stock then do
+    let installation ← IO.ofExcept (actuator.getObjValAs? String "installation")
+    let (f, t) ← Managed.Intake.Lease.provision tx fresh installation (String.ofList (List.replicate 64 'd'))
+    pure (f, some t)
+  else do pure (← Managed.Intake.provision tx fresh, none)
   let pool ← Managed.reopen tx fleet 19
   let id : Controller.ExecutorDirectory.Identity := ⟨"hydra_resource_reserved", fleet.wireHistory, fleet.scope⟩
   Controller.ExecutorDirectory.Postgres.provision tx id
@@ -782,14 +869,16 @@ private def lifecycle (file scheduler : System.FilePath) : IO Unit := do
   IO.FS.writeFile (state / "worker.json") (settings pg fleet dir port c.system).compress
   let config := state / "host.json"
   let fields := (schedulerConfig pg fleet port (some origin)).setObjVal! "controlledIntake" true
-  let fields := fields.setObjVal! "actuator" (← IO.ofExcept (json.getObjVal? "actuator"))
-  IO.FS.writeFile config (fields.setObjVal! "ss" (← IO.ofExcept (json.getObjVal? "ss"))).compress
+  let fields := (fields.setObjVal! "actuator" actuator).setObjVal! "ss" (← IO.ofExcept (json.getObjVal? "ss"))
+  IO.FS.writeFile config (term.elim fields fun t => fields.setObjVal! "controllerTerm" (toJson t)).compress
   let run := fun args => IO.Process.run {cmd := scheduler.toString, args}
   let inspect := do return (← run #["inspect-managed-host", config.toString]).trimAscii.toString
   let args := fun version => #["reconcile-managed-host", config.toString, version, "--once"]
-  let turn := fun expected => do
-    let text ← run (args (← inspect))
+  let step := fun (host : System.FilePath) expected => do
+    let version := (← run #["inspect-managed-host", host.toString]).trimAscii.toString
+    let text ← run #["reconcile-managed-host", host.toString, version, "--once"]
     require ((text.trimAscii.toString.splitOn "\n").getLast? == some expected) s!"unexpected host turn: {text}"
+  let turn := step config
   let epoch := tx "SELECT epoch FROM hydra_resource_reserved.warm_fleet" true
   let suspended := tx "SELECT instance IS NULL FROM hydra_resource_reserved.warm_intake" true
   let checkActive := fun (actor : WorkerInstance) (revision : Nat) => do
@@ -815,7 +904,10 @@ private def lifecycle (file scheduler : System.FilePath) : IO Unit := do
   turn "running"
   checkActive actor 1
   discard <| run #["schedule-managed-warm", config.toString, "--once"]
-  let gate ← c.buildGate build
+  let gate ← if mode == .nativeLease then do
+    await (state / "entered").pathExists "mock build missed the handoff gate"
+    pure (state / "finish-build")
+  else c.buildGate build
   let props := #["show", "--property=InvocationID,MainPID,ActiveState", c.unit, executor, build]
   let units ← c.systemd props
   let live := do
@@ -825,7 +917,8 @@ private def lifecycle (file scheduler : System.FilePath) : IO Unit := do
       (← pool.readInstance handle.key handle.dispatch identity) == some actor &&
       (← boundary.observesUnjoinedAdmission binding) &&
       (← pool.store.held) == #[(handle.key, handle.dispatch.assignment)] &&
-      (← c.systemd props) == units && (← c.buildGate build) == gate &&
+      (← c.systemd props) == units &&
+      (← if mode == .nativeLease then do pure !(← gate.pathExists) else do pure ((← c.buildGate build) == gate)) &&
       !(← (System.FilePath.mk c.output).pathExists)) "busy worker or exact occurrence changed"
   live
   IO.FS.writeFile desired "stopped"
@@ -836,10 +929,22 @@ private def lifecycle (file scheduler : System.FilePath) : IO Unit := do
     await (state / "probing").pathExists "coordinator missed the suspension cut"
     require ((← suspended) == "t") "coordinator reached cut before suspending"
     live
+    if let some t := term then
+      let blocked ← IO.Process.output {
+        cmd := scheduler.toString,
+        args := #["transfer-managed-host", config.toString, before, t.holder]}
+      require (blocked.exitCode != 0 && blocked.stderr.contains "worker actuator busy")
+        "transfer reached a live turn"
   finally
     if (← child.tryWait).isNone then child.kill
     IO.FS.removeFile (state / "pause-probe")
   require ((← child.wait) != 0) "coordinator survived the interruption"
+  let turn ← match term with
+    | none => pure turn
+    | some t => do
+      let next ← transferHost (pg.connection c.psql) state scheduler fields t
+      live
+      pure (step next)
   let originalEpoch ← epoch
   turn "pending"
   require ((← epoch).toNat? == (originalEpoch.toNat?.map (· + 1)) && (← suspended) == "t")
@@ -852,11 +957,16 @@ private def lifecycle (file scheduler : System.FilePath) : IO Unit := do
   IO.FS.writeFile gate "release\n"
   let echo : Evidence := ⟨c.derivation, "out", c.output⟩
   let (original, receipt) ← completeHeld pool boundary handle call echo (some (turn "pending"))
-  let client : Store.Nix.Client := ⟨c.nixStore, "local"⟩
-  let (artifact, _) ← Store.PublicationEvidence.captureAt c.nix client
-    ⟨"local", "stock-warm-worker-fixture", "/nix/store"⟩ c.output
-  require (receipt.result.artifact == artifact && (← IO.FS.readFile c.output) == c.contents)
-    "wrong managed host receipt or realized output"
+  if mode == .nativeLease then
+    require (receipt.result.narHash == "sha256-warm-fixture" &&
+      ((← IO.FS.readFile (state / "entered")).splitOn "\n").length == 2)
+      "wrong mock build receipt or duplicate launch"
+  else
+    let client : Store.Nix.Client := ⟨c.nixStore, "local"⟩
+    let (artifact, _) ← Store.PublicationEvidence.captureAt c.nix client
+      ⟨"local", "stock-warm-worker-fixture", "/nix/store"⟩ c.output
+    require (receipt.result.artifact == artifact && (← IO.FS.readFile c.output) == c.contents)
+      "wrong managed host receipt or realized output"
   checkActive actor 1
   turn "stopped"
   let tombstone ← directory.read
@@ -876,10 +986,15 @@ private def lifecycle (file scheduler : System.FilePath) : IO Unit := do
   require (!observed.1.isEmpty && !observed.2.isEmpty && (← c.unitJournal executor build) == observed &&
     (← pool.readInstance handle.key handle.dispatch identity) == some actor)
     "replay changed the original execution"
-  IO.println "Managed host settled one stock occurrence and replayed it after withdrawal and reactivation"
+  if mode == .nativeLease then
+    IO.println "Transferred controller responsibility across one gated mock build and replayed its receipt"
+  else
+    IO.println "Managed host settled one stock occurrence and replayed it after withdrawal and reactivation"
 
 def main : List String → IO Unit
-  | ["lifecycle", file, scheduler] => lifecycle file scheduler
+  | ["leased-native", file, scheduler] => lifecycle file scheduler .nativeLease
+  | ["leased", file, scheduler] => lifecycle file scheduler .leased
+  | ["lifecycle", file, scheduler] => lifecycle file scheduler .stock
   | ["stock", file] => stock file
   | ["controlled", psql, service, profile, directory, scheduler] =>
     exercise psql service profile directory (some scheduler) none true

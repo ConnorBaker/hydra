@@ -5,8 +5,10 @@
   managedWorker,
   detachedWorker,
   lifecycle ? false,
+  leased ? false,
 }:
 
+assert leased -> lifecycle;
 let
   pkgs = nixpkgs.legacyPackages.${system};
   inherit (pkgs) lib;
@@ -52,7 +54,7 @@ let
     cut after
   '';
   config = host.settings // {
-    installation = "stock-installation-1";
+    installation = if leased then lib.concatStrings (lib.replicate 64 "b") else "stock-installation-1";
     journal = "${state}/journal";
     claimant = "19";
     systemctl = manager;
@@ -80,6 +82,7 @@ let
         inherit (host) driver job prepareUnit;
         inherit state;
         scheduler = lib.getExe scheduler;
+        mode = if leased then "leased" else "lifecycle";
         stock = host.settings // {
           connectHost = "127.0.0.1";
           ss = probe;
@@ -99,7 +102,13 @@ let
       };
 in
 (import (nixpkgs + "/nixos/lib/testing-python.nix") { inherit system; }).simpleTest {
-  name = if lifecycle then "hydra-managed-warm-lifecycle" else "hydra-managed-warm-actuator";
+  name =
+    if leased then
+      "hydra-managed-warm-lease"
+    else if lifecycle then
+      "hydra-managed-warm-lifecycle"
+    else
+      "hydra-managed-warm-actuator";
   nodes.machine = {
     imports = [ host.node ];
     systemd.services.actuator-sentinel.serviceConfig = {

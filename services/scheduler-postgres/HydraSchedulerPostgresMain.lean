@@ -9,7 +9,7 @@ import HydraElasticity.WarmPool
 import HydraElasticity.WarmPool.Host
 import HydraElasticitySystemd.WarmPool
 import HydraElasticityPostgres.Managed
-import HydraElasticityPostgres.Managed.Intake
+import HydraElasticityPostgres.Managed.Intake.Lease
 import HydraNixExecution.LaunchScope
 import HydraNixExecution.NativeResult
 import HydraPlacement.Snapshot
@@ -152,6 +152,7 @@ private structure WarmConfig where
   route : Route
   profile : String
   realizationBatch : Nat
+  controllerTerm : Option WarmPool.Postgres.Managed.Intake.Lease.Term := none
   deriving FromJson
 
 private structure AdmissionFields where
@@ -181,12 +182,17 @@ private def AdmissionConfig.read (json : Json) : IO AdmissionConfig := do
 private def WarmConfig.validate (c : WarmConfig) : IO Unit := do
   unless Hydra.Agent.LaunchDescriptor.validProfile c.profile do throw (IO.userError "invalid warm profile")
   let r := c.route
+  if let some t := c.controllerTerm then
+    unless c.claimants == #[t.claimant] && t.claimant == r.claimant && t.history == c.history do
+      throw (IO.userError "crossed managed holder assignment")
   unless r.valid && (Hydra.Transport.Grpc.ipv4Address? r.host).isSome do
     throw (IO.userError "expected a managed warm IPv4 endpoint")
 
 private def runWarm (c : WarmConfig) (psql nixStore : System.FilePath)
     (admission : Option AdmissionConfig) : IO Unit := do
   c.validate
+  if c.controllerTerm.isSome && admission.any (fun a => !(a.controlledIntake.getD false)) then
+    throw (IO.userError "expected controlled intake for a managed holder")
   -- Check the configured route here. The worker checks the derivation system at launch.
   let launch : Hydra.Agent.LaunchScope.Scope :=
     ⟨c.profile, ⟨nixStore, "local"⟩, ⟨nixStore, "local"⟩, "/nix/store", #[]⟩
@@ -231,6 +237,8 @@ private def runWarm (c : WarmConfig) (psql nixStore : System.FilePath)
   let target : DurableQueue.PostgresAdmission.ManagedWarm.Target := {
     worker := config.worker, claimant := owner.claimant, supports := owner.supports, available
     attach guarded := do
+      if let some t := c.controllerTerm then
+        return ← WarmPool.Postgres.Managed.Intake.Lease.attach guarded fleet t
       if config.controlledIntake.getD false then
         return ← WarmPool.Postgres.Managed.Intake.attach guarded fleet r.claimant
       let pool ← WarmPool.Postgres.Managed.reopen guarded fleet r.claimant
@@ -260,6 +268,7 @@ private def HostConfig.read (path : System.FilePath) : IO HostConfig := do
   let c : HostConfig ← IO.ofExcept ((Json.parse (← IO.FS.readFile path)).bind fromJson?)
   c.validate
   unless c.claimants == #[c.route.claimant] && c.actuator.claimant == c.route.claimant &&
+      c.controllerTerm.all (fun t => t.installation == c.actuator.installation) &&
       !c.actuator.installation.isEmpty && c.ss.isAbsolute &&
       0 < c.realizationBatch && c.realizationBatch ≤ 1024 do
     throw (IO.userError "expected one fixed managed host and claimant")
@@ -267,10 +276,13 @@ private def HostConfig.read (path : System.FilePath) : IO HostConfig := do
     c.scope, c.pool, c.route.host, toString c.route.port, c.profile]).compress
   return {c with actuator.installation := identity}
 
-private def HostConfig.desired (c : HostConfig) : IO Bool := do
+private def HostConfig.intent (c : HostConfig) : IO String := do
   let path := System.FilePath.mk (c.actuator.journal.toString ++ ".desired")
   unless (← path.symlinkMetadata).type == .file do throw (IO.userError "expected protected host intent")
-  match (← IO.FS.readFile path).trimAscii.toString with
+  return (← IO.FS.readFile path).trimAscii.toString
+
+private def HostConfig.desired (c : HostConfig) : IO Bool := do
+  match ← c.intent with
   | "running" => return true
   | "stopped" => return false
   | _ => throw (IO.userError "expected running or stopped")
@@ -316,13 +328,36 @@ private theorem hostReply_stopped {o desired actor s t decision effect}
   · obtain ⟨rfl, _, rfl, stopped⟩ := WarmPool.Host.stop run
     exact ⟨rfl, stopped, reply.symm⟩
 
+open WarmPool.Postgres.Managed.Intake in
+private def HostConfig.acquire (c : HostConfig) (psql : System.FilePath) :=
+  let tx := (c.postgres.connection psql).transaction
+  match c.controllerTerm with
+  | none => WarmPool.Postgres.Managed.Intake.acquire tx c.fleet
+  | some t => Lease.acquire tx c.fleet t
+
+-- Only a separately authorized operator may install the handoff intent
+-- and run these commands. Retain it until the exact positive receipt.
+open WarmPool.Postgres.Managed.Intake in
+private def handoff (c : HostConfig) (psql : System.FilePath)
+    (expected holder : String) (confirm : Bool) : IO String :=
+  WarmPool.Systemd.turn c.actuator expected fun _ => do
+    let some t := c.controllerTerm | throw (IO.userError "missing managed holder assignment")
+    let intent ← IO.ofExcept (Json.parse (← c.intent))
+    let prior : Lease.Term ← IO.ofExcept (intent.getObjValAs? Lease.Term "fromTerm")
+    let target ← IO.ofExcept (intent.getObjValAs? String "toHolder")
+    unless prior == t && target == holder do throw (IO.userError "different managed handoff intent")
+    let tx := (c.postgres.connection psql).transaction
+    if !confirm then discard <| Lease.transfer tx c.fleet t holder
+    unless ← Lease.confirmed tx c.fleet t holder do throw (IO.userError "unconfirmed managed handoff")
+    return (none, (Lean.toJson (t.next holder)).compress)
+
 -- Each invocation consumes the preceding host observation. Do not put
 -- directory reads or writer enrollment before the protected comparison.
 private def hostTurn (c : HostConfig) (psql nixStore : System.FilePath) (expected : String) :
     IO String :=
   WarmPool.Systemd.turn c.actuator expected fun observed => do
     let desired ← c.desired
-    let owner ← WarmPool.Postgres.Managed.Intake.acquire (c.postgres.connection psql).transaction c.fleet
+    let owner ← c.acquire psql
     let directory ← ExecutorDirectory.Postgres.openWith owner.ordered c.directoryId
     return hostReply (← WarmPool.Host.decide (c.controls psql nixStore owner directory) desired observed.actor)
 
@@ -339,8 +374,11 @@ private theorem hostTurn_stopped {c : HostConfig} {psql nixStore expected s t}
       Systemd.Comparison c.actuator expected v d u ∧ Systemd.encode v = expected ∧
       v.claimant = c.route.claimant ∧
       c.desired u = .ok false p ∧
-      Postgres.Managed.Intake.acquire (c.postgres.connection psql).transaction c.fleet p =
-        .ok owner q ∧
+      (match c.controllerTerm with
+       | none => Postgres.Managed.Intake.acquire (c.postgres.connection psql).transaction c.fleet p =
+          .ok owner q
+       | some term => Postgres.Managed.Intake.Lease.Enrollment
+          (c.postgres.connection psql).transaction c.fleet term owner p q) ∧
       ExecutorDirectory.Postgres.openWith owner.ordered c.directoryId q = .ok directory r ∧
       Host.Stopped (c.controls psql nixStore owner directory) v.actor r w ∧
       (match v.actor with
@@ -361,7 +399,11 @@ private theorem hostTurn_stopped {c : HostConfig} {psql nixStore expected s t}
   subst token
   obtain ⟨rfl, stopped, branch⟩ := hostReply_stopped run label
   refine ⟨h, a, b, d, v, u, p, owner, q, directory, r, effect, w, e, checkedFile, file, lock, comparison,
-    comparison.version.1, comparison.version.2.2.trans installed, intent, epoch, opened, stopped, ?_, unlock⟩
+    comparison.version.1, comparison.version.2.2.trans installed, intent, ?_, opened, stopped, ?_, unlock⟩
+  · unfold HostConfig.acquire at epoch
+    cases assigned : c.controllerTerm <;> rw [assigned] at epoch
+    · exact epoch
+    · exact Postgres.Managed.Intake.Lease.acquired epoch
   cases live : v.actor with
   | none =>
     have no : effect = none := by simpa [live] using branch
@@ -404,7 +446,8 @@ private def pollWarm (c : WarmConfig) (config : AdmissionConfig) (psql nixStore 
 
 private def usage :=
   "usage: hydra-scheduler-postgres (reconcile | execute-realizations | visit-managed-warm) CONFIG --once | schedule-managed-warm CONFIG [--once] | " ++
-  "(install-managed-host | inspect-managed-host) CONFIG | reconcile-managed-host CONFIG VERSION --once"
+  "(install-managed-host | inspect-managed-host) CONFIG | reconcile-managed-host CONFIG VERSION --once | " ++
+  "(transfer-managed-host | confirm-managed-host) CONFIG VERSION NEXT_HOLDER"
 
 def main : List String → IO UInt32
   | [_, _, _, "--help"] | [_, _, _, "-h"] => IO.println usage *> pure 0
@@ -413,6 +456,12 @@ def main : List String → IO UInt32
     return 0
   | [_, _, _, "inspect-managed-host", file] => do
     IO.println (← WarmPool.Systemd.inspect (← HostConfig.read file).actuator)
+    return 0
+  | [psql, _, _, "transfer-managed-host", file, expected, holder] => do
+    IO.println (← handoff (← HostConfig.read file) psql expected holder false)
+    return 0
+  | [psql, _, _, "confirm-managed-host", file, expected, holder] => do
+    IO.println (← handoff (← HostConfig.read file) psql expected holder true)
     return 0
   | [psql, _, nixStore, "reconcile-managed-host", file, expected, "--once"] => do
     IO.println (← hostTurn (← HostConfig.read file) psql nixStore expected)

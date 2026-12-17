@@ -574,6 +574,18 @@ in
     }
   );
 
+  managed-warm-lease = forEachSystem (
+    system:
+    import ./managed-warm-actuator.nix {
+      inherit system nixpkgs;
+      lifecycle = true;
+      leased = true;
+      leanRuntime = leanRuntimeFor system;
+      managedWorker = managedWarmWorkerPostgresFor system;
+      detachedWorker = managedWarmExecutorFor system;
+    }
+  );
+
   managed-warm-worker-stock = forEachSystem (
     system:
     import ./managed-warm-worker-postgres.nix {

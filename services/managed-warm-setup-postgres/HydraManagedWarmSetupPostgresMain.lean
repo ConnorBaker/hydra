@@ -4,7 +4,7 @@ import HydraSqlPostgres.Service
 import HydraQueuePostgres.RegistrationAdmission.Identity
 import HydraQueuePostgres.NamedEvaluationConsumer
 import HydraQueuePostgres.NamedEvaluationMaterialization.ManagedWarm
-import HydraElasticityPostgres.Managed.Intake
+import HydraElasticityPostgres.Managed.Intake.Lease
 import HydraAdmissionRpc.RemoteEvaluationWork.Grpc
 import HydraQueuePostgres.HeldRound.Cursor
 import HydraCompletionPostgres.ResourceReserved
@@ -39,11 +39,13 @@ private structure Setup where
   port : Nat
   evaluationPlacement : EvaluationEnrollment.Placement
   rule : NamedEvaluationMaterialization.Rule
+  issue : Option WarmPool.Postgres.Managed.Intake.Lease.Issue := none
   deriving Lean.FromJson
 
 private def limits : Array ResourceReservation.Limit := #[⟨"cpu", 1⟩]
 
 private def validate (c : Setup) : IO NamedPlacement := do
+  unless c.issue.all (·.valid) do throw (IO.userError "invalid initial controller identity")
   let #[offer] := c.rule.placements | throw (IO.userError "expected one managed placement")
   let one : Array ResourceReservation.Charge := #[⟨"cpu", 1⟩]
   let component := fun (name : String) =>
@@ -102,9 +104,14 @@ private def install (c : Setup) (source ledger managed : Tx) : IO Json := do
   let e : Config := ⟨pin, ← freshOrigin, "evaluation", limits, #[scope]⟩
   installHistory source ledger e .ordinary
   let who := offer.claimant
-  let fleet ← WarmPool.Postgres.Managed.Intake.provision managed
+  let fresh : WarmPool.Postgres.Config :=
     ⟨"", Hydra.Sql.encodeBlob (← IO.getRandomBytes 32), "warm", limits,
       Hydra.Sql.encodeBlob (← IO.getRandomBytes 32), #[who]⟩
+  let (fleet, term) ← match c.issue with
+    | none => pure (← WarmPool.Postgres.Managed.Intake.provision managed fresh, none)
+    | some i => do
+      let (f, t) ← WarmPool.Postgres.Managed.Intake.Lease.provision managed fresh i.installation i.holder
+      pure (f, some t)
   let pool ← WarmPool.Postgres.Managed.reopen managed fleet who
   let some destination := pool.store.lineage | throw (IO.userError "missing destination pin")
   let d : Config := ⟨destination, ← freshOrigin, "warm", limits, #[]⟩
@@ -123,14 +130,20 @@ private def install (c : Setup) (source ledger managed : Tx) : IO Json := do
   discard <| HeldRound.Postgres.Cursor.openSource managed ⟨role, d.pin, d.pool, limits, .managedWarm⟩ 1
   let directory ← ExecutorDirectory.Postgres.openWith managed directoryId
   let view ← directory.read
-  let owner ← WarmPool.Postgres.Managed.Intake.acquire managed fleet
+  let owner ← match term with
+    | none => WarmPool.Postgres.Managed.Intake.acquire managed fleet
+    | some t => WarmPool.Postgres.Managed.Intake.Lease.acquire managed fleet t
   let demand ← owner.ledger.observe who
   unless view.revision (.realization who) == 0 && (view.lookup (.realization who)).isNone &&
       !demand.charged && !demand.openForLaunch && (← owner.read who) == ⟨0, none⟩ do
     throw (IO.userError "expected a closed, suspended and unregistered worker")
-  return Json.mkObj [("evaluator", history e), ("destination", history d),
+  let pins := Json.mkObj [("evaluator", history e), ("destination", history d),
     ("wireHistory", toJson fleet.wireHistory), ("scope", toJson fleet.scope),
     ("evaluationPlacement", toJson c.evaluationPlacement), ("rule", toJson c.rule)]
+
+  let result := Json.mkObj [("project", toJson c.project), ("jobset", toJson c.jobset),
+    ("host", toJson c.host), ("port", toJson c.port), ("managedWarmQueue", pins)]
+  return term.elim result (fun t => result.setObjVal! "controllerTerm" (toJson t))
 
 def main (args : List String) : IO Unit := do
   let [psql, path] := args | throw (IO.userError "usage: hydra-managed-warm-setup-postgres CONFIG")
@@ -144,5 +157,4 @@ def main (args : List String) : IO Unit := do
     report "ledger" (tx c.ledger)
     report "managed" (tx c.managed)
     throw (IO.userError s!"Installation unconfirmed. Inspect all three databases before recovery. {error}")
-  IO.println (Json.mkObj [("project", toJson c.project), ("jobset", toJson c.jobset),
-    ("host", toJson c.host), ("port", toJson c.port), ("managedWarmQueue", pins)]).compress
+  IO.println pins.compress

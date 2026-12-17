@@ -22,6 +22,7 @@ reject() {
   test ! -s out
   grep -F "$2" log
 }
+reject '.issue={installation:"short",holder:("d"*64)}' 'invalid initial controller identity'
 reject '.ledger.service="alias"' 'three distinct fresh'
 for change in '.project="a/b"' '.rule.output="*"' '.rule.originStore="daemon"' \
               '.rule.placements[0].targetStore="daemon"' '.rule.storeDir="/alternative"'; do
@@ -37,6 +38,34 @@ jq -e '.scheduler.controlledIntake and .scheduler.history == .worker.history and
   and .worker.claimant == "19"' roles
 jq '.managedWarmQueue.evaluator = .managedWarmQueue.destination' pins >crossed
 if jq -esf "$example/render.jq" plan crossed site; then exit 1; fi
+
+# A different fresh set issues a term solely to the scheduler and host.
+for name in leased_source leased_ledger leased_managed; do
+  createdb "$name"
+  printf '[%s]\nhost=%s\nuser=postgres\ndbname=%s\n' "$name" "$PGHOST" "$name" >>services.conf
+done
+jq '(.source,.ledger,.managed).service |= "leased_"+. |
+  .issue={installation:("b"*64),holder:("d"*64)}' plan >leased
+"$setup" leased >issued
+jq -esf "$example/render.jq" leased issued site >initial
+jq -e '.host.controllerTerm == .scheduler.controllerTerm and .host.controllerTerm.number == "0"
+       and ([.. | objects | .controllerTerm? // empty] | length == 2)' initial
+jq '.controllerTerm + {number:"9007199254740993", holder:("e"*64)}' issued >receipt
+successor() {
+  jq --slurpfile receipt "$1" -esf "$example/render.jq" leased issued site
+}
+successor receipt >changed
+jq -e '.host.controllerTerm == .scheduler.controllerTerm and .host.controllerTerm.number == "9007199254740993"
+       and .host.controllerTerm.holder == ("e"*64)' changed
+for change in '.installation=("e"*64)' '.claimant="20"' '.number="0"' '.number=1' '.number="1\n"' '.history=("0"*32)'; do
+  jq "$change" receipt >invalid
+  if successor invalid; then exit 1; fi
+done
+if successor /dev/null; then exit 1; fi
+cat receipt receipt >twice
+if successor twice; then exit 1; fi
+jq '.installation="f"*64' site >wrong
+if jq -esf "$example/render.jq" leased issued wrong; then exit 1; fi
 
 # A later protected write fails. Earlier schemas stay visible and prevent retry.
 createuser restricted

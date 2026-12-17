@@ -82,3 +82,35 @@ nix run .#hydra-scheduler-postgres -- schedule-managed-warm /run/hydra/scheduler
 To retire, fence concurrent host controllers, atomically replace `journal.desired` with a protected file containing `stopped` and repeat `reconcile_host`. Suspension bars new grants. Pending turns continue existing assignments through joined settlement. Only an idle turn can withdraw and stop the worker. A lost manager result blocks further effects until an operator resolves it. This protocol covers controller process interruption on a retained host. It assumes no reboot, storage rollback, competing unit management or detached manager jobs. Reuse the existing installation to request `running` again.
 
 The [six-guest test](../../nixos-tests/kubernetes-managed-warm-lifecycle.py) consumes these same role configurations with its own routes and optional publication endpoints. To exercise just installation and rendering, run `bash examples/managed-warm-helm/check.sh "$(nix build --no-link --print-out-paths .#hydra-managed-warm-setup-postgres)/bin/hydra-managed-warm-setup-postgres"` as an unprivileged user with PostgreSQL tools, jq and a short private TMPDIR.
+
+## Optional controller handoff on the same builder
+
+Choose this mode **before initial installation**. Add `issue` to `setup.json` with `installation` equal to the site nonce and `holder` a separate retained `openssl rand -hex 32` value. The renderer puts the issued `controllerTerm` only in the scheduler and host configurations. Keep the original pins. Give each controller its own immutable files. The worker, evaluator and gateway never need the assignment.
+
+Only the trusted operator may install a handoff intent and issue a successor. Restrict both the journal directory and the database clients accordingly. Keep the same authoritative writer, host, lock, worker and supervisor. Fence the previous controller, scheduler, manager commands and any independent writers before changing intent. Verify outstanding external effects have settled. A process exit or timeout cannot establish this. Leave the worker and its execution units serving existing grants.
+
+On the builder, use the predecessor’s host file and a fresh successor identity. Retain the exact intent and keep both controllers fenced until a positive receipt.
+
+```sh
+set -euC
+umask 077
+next=$(openssl rand -hex 32)
+jq -e --arg next "$next" '{fromTerm:.controllerTerm,toHolder:$next}' "$host" > "$state/handoff.new"
+mv "$state/handoff.new" "$state/journal.desired"
+version=$(hydra-scheduler-postgres inspect-managed-host "$host")
+hydra-scheduler-postgres transfer-managed-host "$host" "$version" "$next" > "$work/receipt.json"
+```
+
+On interruption leave the marker in place. Recover `next` from `journal.desired` and inspect a fresh version. Use `confirm-managed-host` with the same arguments, retaining positive output in a fresh protected file. Only an exact positive readback permits issuance. An earlier SQL client could still commit after a negative observation. Retry only the identical transfer while fenced. Resolve any pending manager journal independently.
+
+Render from the original inputs and authenticated receipt. The renderer checks identity and shape offline. It cannot tell whether an old receipt is still current.
+
+```sh
+jq --slurpfile receipt "$work/receipt.json" -esf "$example/render.jq" \
+  "$work/setup.json" "$work/pins.json" "$work/site.json" > "$work/successor.json"
+for role in host scheduler; do
+  jq -e --arg key "$role" '.[$key]' "$work/successor.json" > "$work/$role-next.json"
+done
+```
+
+Install only those two files for the successor. Atomically replace `journal.desired` with `running` or `stopped`, set `host` to the new host file and resume finite turns under that assignment. Resume scheduling with the new scheduler file after readiness. The handoff suspends intake while preserving existing charges. It has no automatic expiry or cross-host takeover.
