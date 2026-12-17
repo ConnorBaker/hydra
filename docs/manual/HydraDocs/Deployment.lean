@@ -558,7 +558,7 @@ Compose the four scoped replies and the Start check using the worker client's ch
 
 After the foreign activation refusal in `NamedReconcile.lean`, the held scan reaches another installed worker listener with the original activation. A controlled `build --no-link` command waits while the test matches the live claim to the filesystem admission and checks both holds. Settlement fails before the join. After the worker commits its reply, a rejecting receipt policy still leaves the named grant pending and charged. Subsequent scans verify the accepted receipt, the same joined occurrence, both releases and one build entry through replay.
 
-The worker uses loopback gRPC with simulated Nix and service management. These checks sample protected histories at specific points. They do not establish continuous charging, physical isolation, a real Nix result or eventual service.
+The `01db64242` fixture passed on PostgreSQL 17.12 with the packaged scheduler from `1e8aa68f8` and a packaged worker. The worker uses loopback gRPC with simulated Nix and service management. Continuous charging, physical isolation, real Nix results and eventual service require independent evidence.
 :::
 
 :::theorem "recoverable-dispatch-refinement" (parent := "deployment-refinement") (uses := "recoverable-dispatch, replay-unacknowledged-delivery, authority-and-capacity, named-held-retirement, named-dispatch-retry, recurring-named-start, postgres-recovered-start, named-start-grant-interval") (tags := "open-obligation")
