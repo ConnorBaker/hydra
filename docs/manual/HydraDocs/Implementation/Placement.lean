@@ -108,6 +108,8 @@ import HydraPlacementRpc.Grpc.Upload.Transaction
 import HydraForecast.HeldLoad
 import HydraPlacementLaws.HeldLoad
 import HydraPlacementLaws.PhaseCollection
+import HydraPlacementLaws.PhaseCollection.Recording
+import HydraWorkerLaws.RealizationTelemetry
 import HydraPlacementHighs.Highs
 import HydraForecast.Locality
 import HydraPlacementLaws.Locality.Coverage
@@ -996,6 +998,16 @@ The operator preserves the independent launch evidence across retries. This chec
 
 :::proof "pinned-realization-recording"
 In `RealizationTelemetry.lean`, the manager retains one invocation and path as the directory changes between readings of 70 and 165 microseconds. The unpinned command reports an apparent increase of 95. The pinned command rejects the replacement, a retry on the new directory and replacement after one good interval. With the original directory restored, charges of 3 and 0 survive. A changed start, a missing counter or a decrease prevents output. This exercises the adapter with fixture files.
+:::
+
+:::theorem "pinned-realization-cpu" (parent := "forecast-implementation") (uses := "native-phase-collection, pinned-realization-recording, recording-selection") (lean := "Hydra.Usage.PhaseAccounting.Recorded, Hydra.Usage.PhaseAccounting.recorded, Hydra.Usage.PhaseAccounting.Recorded.cpu, Hydra.Usage.PhaseAccounting.split_total, Hydra.Agent.RealizationTelemetry.Pin.collect_cpu")
+For one successful pinned build recording, the CPU microseconds returned by `cpuFor` for the target occurrence, worker, work key and scope equal the meter increase from the first retained reading to the last. Every reading comes from the attached source at or after the checked launch. The interval durations sum to the elapsed time between those readings. Splitting the points into any two nonempty consecutive parts preserves the sum of their charges.
+
+If the scheduler selects that recording from history, its selection identifies the same execution and invocation. Passing the selection’s metadata to `cpuFor` at the pinned scope gives the same measured charge. This requires the original recording to reach the history intact. The charge measures the cgroup over this window. It does not establish owner shares, cover time before the first reading or after the last, or justify adding separate recordings that could overlap.
+:::
+
+:::proof "pinned-realization-cpu"
+Follow the recorder’s offset bookkeeping back to the source read. Recover the chronological polls from the sampler and use the known CPU increments to relate the two counter endpoints. The selection check preserves the metadata used by `cpuFor`. In `lean-tests/RealizationTelemetry.lean` the observed increments of 3 and 0 microseconds give 3 in total. Reusing the same points under another worker, work key, occurrence or scope fails the charge check. Changing only the invocation preserves the numeric charge but fails selection under the original citation. Duplicating the citation makes selection ambiguous.
 :::
 
 :::theorem "meter-population-cpu" (parent := "forecast-implementation") (uses := "consecutive-phase-accounting, usage-provider-partitions, usage-owner-attribution") (lean := "Hydra.Usage.PhaseRecording.CpuWindow, Hydra.Usage.PhaseRecording.CpuWindow.charge, Hydra.Usage.PhaseRecording.CpuWindow.charge_iff, Hydra.Usage.PhaseRecording.CpuWindow.total, Hydra.Usage.PhaseRecording.CpuWindow.total_iff, Hydra.Usage.PhaseRecording.CpuWindow.reconcile, Hydra.Usage.PhaseRecording.CpuWindow.omit_zero")

@@ -1,4 +1,5 @@
 import HydraForecast.HeldLoad
+import HydraMetering.ProfileCharge
 import HydraNixExecution.RealizationTelemetry
 import HydraPlanningSystemd.SystemdBaseline
 
@@ -280,6 +281,32 @@ private def checkPinnedCommand (root tools : System.FilePath) (collector : Strin
   let measured : Hydra.Usage.PhaseRecording.Recording ← IO.ofExcept (Json.parse active.stdout >>= fromJson?)
   expect (active.exitCode == 0 && measured.profile.scope == some scope &&
     measured.profile.points.map (·.cpuUsec) == #[some 3, some 0]) "lost complete positive and zero increments"
+  -- The same retained bytes give a measured increment only for the named
+  -- scope and occurrence. The scheduler additionally checks the citation.
+  let p := measured.profile
+  let selected : Hydra.Usage.PhaseRecording.Selection :=
+    ⟨target.worker, target.workKey, .realization, p.citation,
+      ⟨target.identity.boundary, target.attempt, target.identity.occurrence⟩, .launch, 0⟩
+  let cut := p.citation.recordedAtMs
+  let charge := fun (s : Hydra.Usage.PhaseRecording.Selection) meter =>
+    p.cpuFor meter .elapsed s.execution s.kind s.worker s.workKey
+  let #[a, b] := p.points | throw (IO.userError "expected two measured intervals")
+  let total := Hydra.Usage.PhaseAccounting.cpuTotal
+  expect ((selected.select #[measured] cut).isOk && charge selected scope == some 3 &&
+    total [a] == some 3 && total [b] == some 0 && total [] == none)
+    "selected CPU charge disagrees with the two measured intervals"
+  for wrong in [{selected with worker := "worker-b"}, {selected with workKey := "another recipe"},
+      {selected with execution.occurrence := "7-1-5"}] do
+    expect (!(wrong.select #[measured] cut).isOk && (charge wrong scope).isNone)
+      "the unchanged CPU series paid for another worker, workload or occurrence"
+  expect ((charge selected {scope with identity := "replacement"}).isNone &&
+    !(selected.select #[measured, measured] cut).isOk &&
+    !(({selected with reference := .postSpawn}).select #[measured] cut).isOk)
+    "accepted a different meter, repeated citation or changed reference"
+  let other := {measured with profile.citation.build := "11111111111111111111111111111111"}
+  expect (other.profile.cpuFor scope .elapsed selected.execution selected.kind
+    selected.worker selected.workKey == some 3 && !(selected.select #[other] cut).isOk)
+    "the original citation selected a different invocation"
   let bare ← IO.Process.output {cmd := collector, args := #[file.toString]}
   expect (bare.exitCode != 0 && bare.stdout.isEmpty) "bare mode ignored the recording pin"
   setCpu path 100
