@@ -182,6 +182,8 @@ with subtest("Provision PostgreSQL capture, queue histories and an empty worker 
     for database in ("source", "ledger", "managed"):
         sql(database, f"ALTER DEFAULT PRIVILEGES FOR ROLE {database} GRANT USAGE ON SCHEMAS TO reader; "
                       f"ALTER DEFAULT PRIVILEGES FOR ROLE {database} GRANT SELECT ON TABLES TO reader")
+    if "publication" in hooks:
+        hooks["publication"].prepare()
     source = {"source": tools["jobs"],
               "evaluationArgs": ["--impure", "--workers", "1", "--force-recurse", "--eval-store", "daemon"]}
     run("mkfifo", "-m", "0600", state + "/release.nix")
@@ -342,7 +344,12 @@ def wait_sandbox(pod):
 def release_sandbox(pod, fifo, out):
     pod_exec(pod, "/bin/sh", "-ec", 'test -p "$1" && printf "release\n" > "$1"', "build", fifo)
     kube1.wait_until_succeeds(shlex.join([*kube, "exec", pod, "--", "/bin/test", "-f", out]), timeout=timeout)
-    assert pod_exec(pod, "/bin/cat", out) == tools["contents"]
+    contents = pod_exec(pod, "/bin/cat", out)
+    if "publication" in hooks:
+        content, dependency = contents.splitlines()
+        assert content + "\n" == tools["contents"] and dependency.startswith("/nix/store/"), contents
+    else:
+        assert contents == tools["contents"]
     info = json.loads(pod_exec(pod, tools["nix"] + "/nix", "--store", "local", "path-info", "--json", out))
     metadata = info[out] if isinstance(info, dict) else info[0]
     kube1.fail("test -e " + quote(out))

@@ -3,6 +3,8 @@
   leanRuntime,
   detachedWorker,
   fresh ? false,
+  publicationClosure ? false,
+  extraContents ? [ ],
 }:
 let
   inherit (pkgs) lib;
@@ -14,22 +16,38 @@ let
   contents = "realized by the Kubernetes warm worker\n";
   jobFor =
     suffix:
-    pkgs.writeText "managed-warm-pod-job${suffix}.nix" ''
-      derivation {
-        name = "hydra-managed-warm-pod-output${suffix}";
-        system = "${system}";
-        builder = builtins.storePath "${pkgs.bash}" + "/bin/bash";
-        coreutils = builtins.storePath "${pkgs.coreutils}";
-        allowSubstitutes = false;
-        args = [ "-ec" ${builtins.toJSON ''
-          "$coreutils/bin/mkfifo" "$PWD/release"
-          exec 4<> "$PWD/release"
-          IFS= read -r -t 180 signal <&4
-          test "$signal" = release
-          printf '%s' ${lib.escapeShellArg contents} > "$out"
-        ''} ];
-      }
-    '';
+    pkgs.writeText "managed-warm-pod-job${suffix}.nix" (
+      lib.optionalString publicationClosure ''
+        let
+          dependency = derivation {
+            name = "hydra-managed-private-publication-leaf";
+            system = "${system}";
+            builder = builtins.storePath "${pkgs.bash}" + "/bin/bash";
+            allowSubstitutes = false;
+            args = [ "-ec" "printf 'private publication dependency\\n' > \"$out\"" ];
+          };
+        in
+      ''
+      + ''
+        derivation {
+          name = "hydra-managed-warm-pod-output${suffix}";
+          system = "${system}";
+          builder = builtins.storePath "${pkgs.bash}" + "/bin/bash";
+          coreutils = builtins.storePath "${pkgs.coreutils}";
+          allowSubstitutes = false;${lib.optionalString publicationClosure "\n  inherit dependency;"}
+          args = [ "-ec" ${builtins.toJSON ''
+            "$coreutils/bin/mkfifo" "$PWD/release"
+            exec 4<> "$PWD/release"
+            IFS= read -r -t 180 signal <&4
+            test "$signal" = release
+            printf '%s' ${lib.escapeShellArg contents} > "$out"${lib.optionalString publicationClosure ''
+
+              printf '%s\n' "$dependency" >> "$out"
+            ''}
+          ''} ];
+        }
+      ''
+    );
   job = jobFor "";
   freshJob = jobFor "-fresh";
   stage = pkgs.writeShellScriptBin "managed-warm-pod-entry" ''
@@ -56,12 +74,13 @@ let
   # The worker has a private local store in its writable container layer.
   workerImage = pkgs.dockerTools.buildLayeredImage {
     name = "hydra-managed-warm-stock-pod";
-    tag = "fixture";
+    tag = if publicationClosure then "publication" else "fixture";
     contents = [
       pkgs.busybox
       stage
       gate
-    ];
+    ]
+    ++ extraContents;
     includeNixDB = true;
     extraCommands = ''
       mkdir -p etc/nix root tmp

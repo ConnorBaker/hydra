@@ -70,6 +70,9 @@ with subtest("The held visitor starts exactly the Pod admitted by the retained g
     if tools["elected"] or tools["promotion"]:
         hooks["during_build"]()
         assert serving(None) and managed_grant() == active and wait_sandbox(pod) == fifo
+    if "publication" in hooks:
+        hooks["publication"].retain_worker()
+        assert serving(None) and managed_grant() == active and wait_sandbox(pod) == fifo
     metadata = release_sandbox(pod, fifo, out)
 
 
@@ -82,6 +85,8 @@ with subtest("Complete the exact NAR receipt before the evaluator seals"):
     assert_one_grant("managed")
     assert sql("managed", "SELECT count(*) FROM hydra_resource_reserved.launches") == "1"
     assert solver_reports() == [planner_report]
+    if "publication" in hooks:
+        hooks["publication"].recover(pod, actor, config, terminal, receipt)
     retry(cold, timeout=timeout)
 
 

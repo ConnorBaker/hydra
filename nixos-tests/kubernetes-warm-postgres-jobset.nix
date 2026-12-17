@@ -7,12 +7,14 @@
   iets,
   elected ? false,
   promotion ? false,
+  publication ? false,
   grouped ? false,
   managedWorker ? null,
   routeProbe ? null,
 }:
 assert !(elected && promotion);
 assert !grouped || (!elected && !promotion && managedWorker != null && routeProbe != null);
+assert !publication || (!grouped && !elected && !promotion);
 let
   pkgs = nixpkgs.legacyPackages.${system};
   inherit (pkgs) lib;
@@ -21,14 +23,17 @@ let
   evaluatorPort = 20060;
   plannerPort = 20080;
   gatewayPort = 18080;
-  command = name: lib.getExe (pkgs.callPackage leanRuntime.programs.${name}.wrap { });
+  receiverPort = 18081;
+  package = name: pkgs.callPackage leanRuntime.programs.${name}.wrap { };
+  command = name: lib.getExe (package name);
+  reconciler = package "hydra-evaluation-reconciler-postgres";
   programs = {
     gateway = lib.getExe leanRuntime.programs.hydra-web-gateway;
     evaluator = lib.getExe evaluator;
     setup = command "hydra-managed-warm-setup-postgres";
     scaler = command "hydra-managed-warm-scaler-postgres";
     scheduler = command "hydra-scheduler-postgres";
-    reconciler = command "hydra-evaluation-reconciler-postgres";
+    reconciler = lib.getExe reconciler;
     planner = command "hydra-scheduler-highs";
   };
   fresh = elected || promotion || grouped;
@@ -45,6 +50,24 @@ let
     psql = pulse;
   };
   scalerRef = "${scalerImage.imageName}:${scalerImage.imageTag}";
+  garage = import ./kubernetes/private-publication-cache.nix { inherit pkgs state; };
+  issuer = pkgs.callPackage leanRuntime.programs.hydra-managed-warm-issuer-postgres.wrap { };
+  sender = pkgs.callPackage leanRuntime.programs.hydra-worker.wrap { };
+  receiverSource = pkgs.writeText "KubernetesWarmPostgresJobsetPublication.lean" (
+    builtins.readFile ./KubernetesWarmPostgresJobsetPublication.lean
+  );
+  receiver = leanRuntime.interpreterFor [
+    "nixos-tests/KubernetesWarmPostgresJobsetPublication.lean"
+  ];
+  publisher = pkgs.writeShellApplication {
+    name = "managed-publication-upload";
+    inheritPath = false;
+    runtimeInputs = [
+      pkgs.nix
+      pkgs.coreutils
+    ];
+    text = builtins.readFile ./kubernetes/managed-publication-upload.sh;
+  };
   pod = import ./kubernetes/managed-warm-stock-pod.nix {
     inherit
       pkgs
@@ -52,6 +75,12 @@ let
       detachedWorker
       fresh
       ;
+    publicationClosure = publication;
+    extraContents = lib.optionals publication [
+      issuer
+      sender
+      publisher
+    ];
   };
   cluster = import ./kubernetes/cluster.nix {
     inherit pkgs;
@@ -99,6 +128,14 @@ let
   );
   kube1 = {
     imports = [ cluster.nodes.kube1 ] ++ lib.optional grouped host.node;
+    system.extraDependencies = lib.optionals publication [
+      issuer
+      reconciler
+      jobs
+      services
+      receiver
+      receiverSource
+    ];
     virtualisation = {
       memorySize = lib.mkForce 5120;
       diskSize = lib.mkForce 12288;
@@ -118,7 +155,7 @@ let
         experimental-features = [ "nix-command" ];
       };
     };
-    networking.firewall.allowedTCPPorts = [ 5432 ];
+    networking.firewall.allowedTCPPorts = [ 5432 ] ++ lib.optional publication receiverPort;
     services.postgresql = {
       enable = true;
       package = pg;
@@ -135,6 +172,7 @@ let
         local all all trust
         host managed managed 10.42.0.0/16 ${if elected then "scram-sha-256" else "trust"}
         ${lib.optionalString elected "host managed managed 192.168.1.0/24 scram-sha-256"}
+        ${lib.optionalString publication "host source,ledger,managed reader 10.42.0.0/16 trust"}
       '';
     };
     systemd.services = {
@@ -172,12 +210,14 @@ in
     "hydra-kubernetes-warm-postgres-jobset"
     + lib.optionalString elected "-election"
     + lib.optionalString promotion "-promotion"
-    + lib.optionalString grouped "-grouped";
+    + lib.optionalString grouped "-grouped"
+    + lib.optionalString publication "-private-cache";
   nodes = {
     inherit kube1;
   }
   // lib.optionalAttrs elected { kube2 = cluster.nodes.kube2; }
-  // lib.optionalAttrs promotion promotionSetup.nodes;
+  // lib.optionalAttrs promotion promotionSetup.nodes
+  // lib.optionalAttrs publication { cache = garage.node; };
   testScript =
     { nodes, ... }:
     let
@@ -224,7 +264,23 @@ in
             "${./KubernetesManagedWarm.lean}"
           ];
         }
-        // lib.optionalAttrs promotion (promotionSetup.tools nodes);
+        // lib.optionalAttrs promotion (promotionSetup.tools nodes)
+        // lib.optionalAttrs publication {
+          privateCache = garage.tools;
+          publication = {
+            issuer = lib.getExe issuer;
+            sender = lib.getExe sender;
+            uploader = lib.getExe publisher;
+            cacheHost = nodes.cache.networking.primaryIPAddress;
+            inherit receiverPort;
+            listener = [
+              (lib.getExe receiver)
+              "-DwarningAsError=true"
+              "--run"
+              "${receiverSource}"
+            ];
+          };
+        };
     in
     cluster.setup
     + lib.optionalString elected (
@@ -246,6 +302,13 @@ in
       builtins.readFile ./kubernetes-warm-postgres-jobset-promotion.py
       + ''
         hooks.update(before_provision=before_provision, managed_sql=managed_sql, during_build=during_build, after_replay=after_replay)
+      ''
+    )
+    + lib.optionalString publication (
+      garage.script
+      + builtins.readFile ./kubernetes-warm-postgres-jobset-publication.py
+      + ''
+        hooks["publication"] = publication
       ''
     )
     + builtins.readFile ./kubernetes-warm-postgres-jobset.py
