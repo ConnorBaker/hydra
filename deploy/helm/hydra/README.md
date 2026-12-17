@@ -337,8 +337,14 @@ Choose exactly one placement mode under `managedWarmGateway`.
   `spreadZones: true` to prefer a balanced zone distribution. The rollout
   permits one unavailable replica and no surge so it can proceed on two
   hosts for two replicas. During that rollout only one gateway may be
-  Ready. Avoid concurrent drains and check any site disruption budget.
-  The chart does not install a PodDisruptionBudget.
+  Ready. Avoid concurrent drains. With three replicas and only two
+  eligible hosts, the third Pod stays pending even with zone spreading.
+
+The chart does not install a PodDisruptionBudget. To manage voluntary
+evictions separately, create one in the gateway namespace with
+`spec.selector.matchLabels.app: hydra-managed-warm-gateway`. This selects
+all gateway Pods in that namespace. Check the budget against the number
+of Ready replicas before draining a host.
 
 The gateway and proxy share the image and `imagePullPolicy`. The default
 `Never` requires preloading on every eligible host. For a registry image
