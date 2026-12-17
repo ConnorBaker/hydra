@@ -320,7 +320,11 @@ Assigning a silent shard the second name leaves just the first job in evidence. 
 :::
 
 :::theorem "distributed-evaluator-refinement" (parent := "distributed-evaluator-correspondence") (uses := "shard-positive-refinement, shard-assembly-with-history, common-discovery-reference, discovery-repartition, evaluation-shard-publication, evaluation-replacement-reports") (tags := "open-obligation")
-*Open obligation.* Establish a common interpretation for actual evaluator results, including inventory scopes, provisioning, immutable reads and replay. Check authority at admission despite late reports. Historical grants cannot resolve replacement races. A checked candidate may lack a committed seal. Positive facts retain segmented names, normalized derivations and outputs. Prove absence, diagnostic agreement, exhaustive coverage and aggregate correctness separately, including ancestor failures and unresolved shards.
+*Open obligation.* Establish a common interpretation for actual evaluator results, including inventory scopes, provisioning, immutable reads and replay. Check authority at first admission despite late reports. Relate any completion of accepted predecessor bytes to that admission and preserve the original attribution. A historical grant alone cannot resolve a replacement race. A checked candidate may lack a committed seal. Positive facts retain segmented names, normalized derivations and outputs. Prove absence, diagnostic agreement, exhaustive coverage and aggregate correctness separately, including ancestor failures and unresolved shards.
+:::
+
+:::proof "distributed-evaluator-refinement" (uses := "sqlite-report-admission, postgres-first-report-admission, managed-warm-selection-recovery, shard-joint-recovery")
+*Proof plan.* Relate the two guarded admissions and the explicit managed selection repair to real journal and registry histories. Establish that joint shard recovery preserves the same attribution and accounts for every assigned scope before interpreting a seal. A compatible successor must recover the original citation and key when reusing a reported fact.
 :::
 
 :::theorem "scoped-shard-frontier" (parent := "distributed-discovery") (uses := "scoped-discovery-coverage") (lean := "Hydra.Evaluation.ShardAuthority.State.perform_accounted, Hydra.Evaluation.ShardAuthority.State.settle_installs, Hydra.Evaluation.ShardAuthority.State.stale_settlement_refused, Hydra.Evaluation.ShardAuthority.State.perform_replay, Hydra.Evaluation.ShardAuthority.State.readyToSeal_iff")
