@@ -20,6 +20,14 @@ path = "../grpc"
 name = "hydra-lib-sessions"
 path = "../../../protocol/sessions"
 
+[[require]]
+name = "hydra-lib-worker"
+path = "../../../worker/core"
+
+[[require]]
+name = "hydra-lib-worker-rpc-laws"
+path = "../../../worker/implementations/grpc-laws"
+
 [[lean_lib]]
 globs = [ "HydraElasticityRpcLaws.+" ]
 name  = "HydraElasticityRpcLaws"
