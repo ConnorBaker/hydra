@@ -408,6 +408,23 @@ Both times start before the removal sequence’s initial checks. The driver remo
 
 The script took 593.88 seconds and cleanup finished at 596.26 seconds. The result was `/nix/store/nny80293q3a4r9jn798i3k1r491q2mxs-vm-test-run-hydra-kubernetes-managed-warm-gateways`.
 
+## Lose the writer and replace a gateway in one managed run
+%%%
+tag := "check-helm-managed-gateways-writer-loss"
+%%%
+
+```
+nix build -L --no-link .#hydraJobs.nixosTests.kubernetes-managed-warm-gateways-writer-loss.x86_64-linux
+```
+
+The six-guest run is pending. Five K3s guests use 4 GiB each and the evaluator uses 2 GiB, for 22 GiB of guest RAM before host overhead.
+
+1. Keep both Helm gateways off the initial CloudNativePG writer host. After partial input transfer, cut power to that host before any execution claim. Require promotion on another host, replay through the same Service and reject a conflicting retry while the old VM is down. Compare the original registration, charges, cursors and worker identity. Restart the old host and require its former writer to replay both database receipts and reject a direct insert as read-only.
+2. Delete the Pod that did not acknowledge the trigger. Require a new UID in the same Deployment and replay directly through it. With input metadata still missing, another scheduler visit must leave the existing grant held without a launch.
+3. Restore the signed metadata. Kill the host coordinator during the charged stock Nix build. Run a new coordinator turn, reject the stale turn and preserve the live worker through settlement. After publication, remove the answering Pod. Only the new Pod may serve the original Service. Require publication replay, idle withdrawal, a fresh worker identity and a distinct cold build.
+
+The driver tests sequential faults with an operator-controlled host worker. Pod autoscaling, partition fencing and loss of the evaluator journal remain separate checks.
+
 # Warming a standby before the next grant
 %%%
 tag := "warm-pressure-checks"
