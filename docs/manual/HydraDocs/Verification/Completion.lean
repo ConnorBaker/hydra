@@ -425,6 +425,23 @@ The six-guest run is pending. Five K3s guests use 4 GiB each and the evaluator u
 
 The driver tests sequential faults with an operator-controlled host worker. Pod autoscaling, partition fencing and loss of the evaluator journal remain separate checks.
 
+## Replace the coordinator that granted a running build
+%%%
+tag := "check-helm-managed-coordinators"
+%%%
+
+```
+nix build -L --no-link .#hydraJobs.nixosTests.kubernetes-managed-warm-coordinators.x86_64-linux
+```
+
+The six-guest VM run is pending. This variant extends the writer-loss and gateway replacement sequence on the same protected histories. Its final phase runs both scheduler and evaluator reconciliation in each of two Helm Pods on distinct hosts.
+
+1. Stop the host-side scheduler and install the jobset’s trigger cursor once. Give both Pods the same immutable Secret with the source reader, ledger and managed writers, placement and service routes. Require committed trigger and registration cursor advances from each Pod IP before submitting new work. This observation requires the database to see untranslated, distinct client addresses.
+2. Block a fresh stock build. Attribute the winning grant by a transaction-local audit of its receipt. The launch and cursor comparisons can have different winners. Cordon the grant writer’s host and delete that Pod. Keep its replacement pending. Require the survivor’s original Pod and container identities, newer cursor writes including the held grant scan, the same charged occurrence and the same running worker, executor and build.
+3. Release the build and verify joined settlement by the worker, evaluator release by the survivor and one start per execution unit. Require the same surviving pair of processes to admit another revision and recover both receipts. Allow scheduling on a third host and require the pending Pod to join without another install. Check progress from both current Pods and replay the earlier histories.
+
+This injection exercises Pod deletion under a scheduling constraint. Physical node loss, partition fencing and automatic detection of stalled processes remain open. The host actuator, evaluator journal, publication archive and receiver keep their original custody.
+
 # Warming a standby before the next grant
 %%%
 tag := "warm-pressure-checks"

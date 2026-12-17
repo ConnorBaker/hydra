@@ -32,8 +32,10 @@ in
       live = json.loads(kube.succeed(shlex.join([
           "k3s", "kubectl", "-n", namespace, "get", *expected, "-o", "json",
       ]), timeout=timeout))
-      assert len(live["items"]) == len(expected), expected
-      for item in live["items"]:
+      # kubectl emits the resource directly for a single named object.
+      items = [live] if len(expected) == 1 else live["items"]
+      assert len(items) == len(expected), expected
+      for item in items:
           meta = item["metadata"]
           assert meta["annotations"]["meta.helm.sh/release-name"] == release, meta["name"]
           assert meta["annotations"]["meta.helm.sh/release-namespace"] == namespace, meta["name"]

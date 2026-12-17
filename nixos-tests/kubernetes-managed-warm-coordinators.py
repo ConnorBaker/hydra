@@ -1,0 +1,231 @@
+
+
+# No token-based visits or one-shot scheduler after this point. Observe only
+# committed writes. A translated or ambiguous client address fails attribution.
+coordinator = "hydra-managed-warm-coordinator"
+coordinator_secret = "managed-coordinators"
+boundary_scope = bytes.fromhex(receipt.split("|")[10]).decode()
+streams = [("ledger", "trigger_cursor"), ("managed", "registration_cursor"), ("managed", "held_cursor")]
+
+
+def audit_coordinators(db):
+    cursors = "".join(f"""
+        CREATE TRIGGER advanced AFTER UPDATE ON hydra_resource_reserved.{table}
+          FOR EACH ROW WHEN (NEW.revision > OLD.revision) EXECUTE FUNCTION public.record_controller()
+    ;""" for database, table in streams if db == database)
+    admin(db, f"""
+        CREATE TABLE public.controller_writes (action text, peer inet NOT NULL, row_id numeric);
+        GRANT INSERT ON public.controller_writes TO {db};
+        CREATE FUNCTION public.record_controller() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN
+          INSERT INTO public.controller_writes VALUES (TG_TABLE_NAME, inet_client_addr(),
+            CASE WHEN TG_TABLE_NAME LIKE '%_cursor' THEN (to_jsonb(NEW)->>'revision')::numeric
+                 ELSE (to_jsonb(NEW)->>'request_id')::numeric END);
+          RETURN NEW;
+        END $$;
+        {cursors}
+        CREATE TRIGGER granted AFTER INSERT ON hydra_resource_reserved.recoverable_grants
+          FOR EACH ROW WHEN (NEW.assignment IS NOT NULL) EXECUTE FUNCTION public.record_controller();
+        CREATE TRIGGER released AFTER UPDATE ON hydra_resource_reserved.slot_grants
+          FOR EACH ROW WHEN (OLD.held AND NOT NEW.held) EXECUTE FUNCTION public.record_controller()
+    """)
+
+
+def controller_peers(db, action, selector):
+    return admin(db, f"""
+        SELECT host(peer) FROM public.controller_writes WHERE action='{action}' AND row_id {selector}
+    """).splitlines()
+
+
+def revisions():
+    return [int(admin(db, f"SELECT revision FROM hydra_resource_reserved.{table}")) for db, table in streams]
+
+
+def active_controllers(previous, ips, *, charged=False):
+    for (db, table), revision in zip(streams, previous, strict=True):
+        # A fresh empty held round never advances its cursor.
+        if table == "held_cursor" and not charged:
+            continue
+        seen = set(controller_peers(db, table, f"> {revision}"))
+        assert seen <= ips, (db, table, seen, ips)
+        if seen != ips:
+            return False
+    return True
+
+
+def controller_pods():
+    return get("pods", "-l", "app=" + coordinator)["items"]
+
+
+def controllers():
+    live = {}
+    for pod in controller_pods():
+        meta, status, spec = pod["metadata"], pod["status"], pod["spec"]
+        assert "deletionTimestamp" not in meta
+        if "nodeName" not in spec:
+            assert status["phase"] == "Pending"
+            continue
+        volume, = spec["volumes"]
+        assert volume["secret"]["secretName"] == coordinator_secret and spec["automountServiceAccountToken"] is False
+        current = status["containerStatuses"]
+        assert len(current) == 2 and all(c["ready"] and c["restartCount"] == 0 for c in current)
+        processes = {c["name"]: c["containerID"] for c in current}
+        assert set(processes) == {"scheduler", "reconciler"} and status["podIP"] not in live
+        live[status["podIP"]] = (meta["name"], meta["uid"], spec["nodeName"], processes)
+    return live
+
+
+def coordinator_submit(text):
+    write(origin, state + "/revision", text + "\n")
+    request = {"triggerId": secrets.token_hex(16), "force": True}
+    answer = http("/trigger", request, 202)
+    run = answer["runId"]
+    assert not answer["replayed"] and run > fresh_id
+    registration = trigger_row(run)
+    assert json.loads(registration)["token"] == request["triggerId"]
+    retry(lambda _: child(run) != "", timeout=timeout)
+    return run, request, answer, registration, text
+
+
+def assignment_for(run):
+    row = admin("managed", f"""
+        SELECT g.request_id,g.generation,g.assignment,encode(g.descriptor,'hex'),s.charges
+          FROM hydra_realization_registration.bindings b
+          JOIN hydra_resource_reserved.recoverable_grants g USING (request_id)
+          JOIN hydra_resource_reserved.slot_grants s USING (request_id,generation,operation)
+         WHERE b.invocation={int(run)} AND g.assignment IS NOT NULL
+    """)
+    assert len(row.splitlines()) == 1
+    request, generation, assignment, descriptor, charges = row.split("|")
+    assert charges == "{1}" and descriptor
+    peer, = controller_peers("managed", "recoverable_grants", "= " + request)
+    return "-".join((request, generation, assignment)), peer, row
+
+
+def execution_for(occurrence):
+    suffix = "-".join(map(str, json.loads(boundary_scope))) + "-" + occurrence + ".service"
+    return ["hydra-" + role + "-" + suffix for role in ("executor", "build")]
+
+
+def finish_coordinated(submission, grant, count):
+    run, request, answer, registration, text = submission
+    occurrence, _, _ = grant
+    identity = boundary_scope.encode().hex() + "|" + occurrence.encode().hex()
+    prefix = f"{run}|0|0|81|19|f|succeeded|{successor}|retired-claimed|t|{identity}|"
+    retry(lambda _: child(run).startswith(prefix), timeout=timeout)
+    final = child(run)
+    assert len(final.splitlines()) == 1 and final.removeprefix(prefix)
+    assert assignment_for(run) == grant and owner() == successor
+    assert admin("managed", f"""
+        SELECT convert_from(quiet_evidence,'UTF8') FROM hydra_resource_reserved.launches
+         WHERE occurrence=convert_to('{occurrence}','UTF8')
+    """) == "whole-action-joined"
+    units = execution_for(occurrence)
+    events = run_on(kube1, "journalctl", "-b", "-q", "-o", "json", "--output-fields=UNIT", "_PID=1",
+                    "MESSAGE_ID=39f53479d3a045ac8e11786248231fbf", *["UNIT=" + name for name in units])
+    assert sorted(json.loads(line)["UNIT"] for line in events.splitlines()) == sorted(units)
+    where = f" WHERE invocation='{run}'"
+    assert journal(attempt + where) == f"{run}|0|1|1"
+    result = json.loads(journal("SELECT CAST(report AS TEXT) FROM hydra_eval_reports" + where))["outputs"]["out"]
+    assert result not in (output, new_output) and run_on(kube1, "cat", result) == text + "\n"
+    run_on(kube1, nix_store, "--store", "daemon", "--verify-path", result)
+    origin.succeed(f"""printf '%s\\n' '"release"' > {state}/release.nix""", timeout=timeout)
+    retry(lambda _: journal(attempt + where) == f"{run}|0|1|0", timeout=timeout)
+    retry(lambda _: controller_peers("ledger", "slot_grants", f"= {run}") == [remaining_ip], timeout=timeout)
+    for db in ("ledger", "managed"):
+        assert grants(db) == str(count)
+        assert admin(db, "SELECT count(*) FROM hydra_resource_reserved.slot_grants WHERE held") == "0"
+    assert admin("managed", "SELECT count(*) FROM hydra_resource_reserved.launches") == str(count)
+    run_epoch = json.loads(json.loads(registration)["binding"])["producer"]["historyEpoch"]
+    path = f"/runs/{run_epoch}/{run}"
+    retry(lambda _: http(path)["run"]["status"] == "succeeded", timeout=timeout)
+    build, = http(path)["run"]["builds"]
+    assert build["status"] == "succeeded" and build["outputPath"] == result
+    assert http("/trigger", request, 202) == answer | {"replayed": True}
+    http("/trigger", request | {"force": False}, 409)
+    assert trigger_row(run) == registration and child(run) == final
+    assert controllers() == remaining
+    return final
+
+
+with subtest("Install one trigger roster and observe committed cursor advances from both coordinator Pods"):
+    kube2.fail("systemctl is-active --quiet survivor-builds scheduled-builds")
+    run_on(kube2, tools["reconciler"], "--install-roster", reconcile_file)
+    for database in ("ledger", "managed"):
+        audit_coordinators(database)
+    start_revisions = revisions()
+    assert tools["profile"] == settings + "/pg_service.conf"
+    write(kube2, settings + "/controller.conf", pg_profile("source_ro", "ledger", "managed"))
+    kubectl("create", "secret", "generic", coordinator_secret, "--from-file=" + schedule,
+            "--from-file=" + reconcile_file, "--from-file=pg_service.conf=" + settings + "/controller.conf")
+    kubectl("patch", "secret", coordinator_secret, "--type=merge", "-p", '{"immutable":true}')
+    hosts = set(tools["web"]["hostnames"])
+    excluded = sorted({f"kube{i}" for i in range(1, 6)} - hosts)
+    kubectl("cordon", *excluded)
+    values = {"image": tools["web"]["image"], "scheduler": tools["scheduler"],
+              "reconciler": tools["reconciler"], "secret": coordinator_secret}
+    deployment = "deployment/" + coordinator
+    install_hydra(kube2, "coordinators", {"managedWarmCoordinators": values}, timeout, [deployment])
+    kubectl("rollout", "status", deployment, "--timeout=150s")
+    pair = controllers()
+    assert len(pair) == 2 and {pod[2] for pod in pair.values()} == hosts
+    retry(lambda _: active_controllers(start_revisions, set(pair)), timeout=timeout)
+    assert controllers() == pair
+
+
+with subtest("Delete the coordinator that committed the third grant under an active charged stock build"):
+    interrupted = coordinator_submit("coordinator interrupted")
+    third = interrupted[0]
+    current_grant = assignment_for(third)
+    occurrence, granting_ip, _ = current_grant
+    lost_name, lost_uid, lost_node, _ = pair[granting_ip]
+    remaining = {ip: item for ip, item in pair.items() if ip != granting_ip}
+    remaining_ip, = remaining
+    executor, build_unit = execution_for(occurrence)
+    locate = shlex.join([tools["locateFIFO"], build_unit])
+    fifo = kube1.wait_until_succeeds(locate, timeout=timeout).strip()
+    identities = [active_id(kube1, u) for u in (unit, executor, build_unit)]
+    charged = child(third)
+    assert charged == (f"{third}|0|0|81|19|t|pending|{successor}|claimed|f|"
+                       f"{boundary_scope.encode().hex()}|{occurrence.encode().hex()}|")
+    assert controllers() == pair
+    kubectl("cordon", lost_node)
+    kubectl("delete", "pod/" + lost_name, "--timeout=100s")
+    retry(lambda _: len(controller_pods()) == 2 and all(
+        p["metadata"]["uid"] != lost_uid for p in controller_pods()), timeout=timeout)
+    assert controllers() == remaining
+    waiting, = [p for p in controller_pods() if "nodeName" not in p["spec"]]
+    assert waiting["status"]["phase"] == "Pending"
+    cut = revisions()
+    retry(lambda _: active_controllers(cut, {remaining_ip}, charged=True), timeout=timeout)
+    assert controllers() == remaining and assignment_for(third) == current_grant
+    assert child(third) == charged and trigger_row(third) == interrupted[3] and owner() == successor
+    assert identities == [active_id(kube1, u) for u in (unit, executor, build_unit)]
+    assert kube1.succeed(locate).strip() == fifo
+    write(kube1, fifo, "release\n")
+    third_receipt = finish_coordinated(interrupted, current_grant, 3)
+
+
+with subtest("The unchanged peer admits a fresh run alone before automatic replacement on another host"):
+    alone = coordinator_submit("coordinator survivor")
+    fourth = alone[0]
+    fourth_grant = assignment_for(fourth)
+    assert fourth > third and fourth_grant[0] != occurrence and fourth_grant[1] == remaining_ip
+    assert controller_peers("ledger", "recoverable_grants", f"= {fourth}") == [remaining_ip]
+    fourth_receipt = finish_coordinated(alone, fourth_grant, 4)
+    spare = excluded[-1]
+    kubectl("uncordon", spare)
+    kubectl("rollout", "status", deployment, "--timeout=150s")
+    restored = controllers()
+    assert len(restored) == 2 and restored[remaining_ip] == remaining[remaining_ip]
+    replacement, = set(restored) - {remaining_ip}
+    assert restored[replacement][1:3] == (waiting["metadata"]["uid"], spare)
+    restarted = revisions()
+    retry(lambda _: active_controllers(restarted, set(restored)), timeout=timeout)
+    kubectl("uncordon", lost_node, *excluded[:-1])
+    assert controllers() == restored
+    assert trigger_row(invocation) == original and trigger_row(fresh_id) == new_record
+    assert child(invocation) == receipt and child(fresh_id) == settled
+    assert child(third) == third_receipt and child(fourth) == fourth_receipt
+    assert grants("managed") == grants("ledger") == "4" and len(replicas.inserts()) == 4
+    replicas.unchanged()

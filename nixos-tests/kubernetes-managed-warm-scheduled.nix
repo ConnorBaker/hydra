@@ -12,7 +12,9 @@
   advertised ? false,
   writerLoss ? false,
   gateways ? false,
+  coordinators ? false,
 }:
+assert !coordinators || (gateways && writerLoss);
 assert !gateways || (advertised && !archive);
 assert !archive || (publication && !separateEvaluator);
 assert !writerLoss || advertised;
@@ -40,7 +42,11 @@ let
       pkgs.gzip
       pkgs.dockerTools.fakeNss
     ]
-    ++ lib.optional gateways trace;
+    ++ lib.optional gateways trace
+    ++ lib.optionals coordinators [
+      scheduler
+      reconciler
+    ];
     config.Env = [ "PATH=/bin" ];
   };
   imageRef = "${image.imageName}:${image.imageTag}";
@@ -128,7 +134,7 @@ let
                     coreutils = builtins.storePath "${pkgs.coreutils}";
                     args = [ "-ec" ${builtins.toJSON ''
                       IFS= read -r text < "$input"
-                      if test "$text" = "managed scheduled result"; then
+                      if test "$text" = "managed scheduled result"${lib.optionalString coordinators '' || test "$text" = "coordinator interrupted"''}; then
                         "$coreutils/bin/mkfifo" "$PWD/release"
                         exec 4<> "$PWD/release"
                         IFS= read -r -t 360 release <&4
@@ -175,7 +181,9 @@ in
   name =
     "hydra-kubernetes-managed-warm-"
     + (
-      if gateways then
+      if coordinators then
+        "coordinators"
+      else if gateways then
         "gateways"
       else if advertised then
         "advertised"
@@ -188,7 +196,7 @@ in
       else
         "scheduled"
     )
-    + lib.optionalString writerLoss "-writer-loss";
+    + lib.optionalString (writerLoss && !coordinators) "-writer-loss";
   nodes = {
     kube1 = {
       imports = [
@@ -448,6 +456,7 @@ in
     + lib.optionalString remoteArchive (builtins.readFile ./kubernetes-managed-warm-archive-rpc.py)
     + lib.optionalString archive (builtins.readFile ./kubernetes-managed-warm-archive.py)
     + lib.optionalString gateways (builtins.readFile ./kubernetes-managed-warm-gateways.py)
+    + lib.optionalString coordinators (builtins.readFile ./kubernetes-managed-warm-coordinators.py)
     + lib.optionalString separateEvaluator ''
       transfer.absent(kube2, transfer.drv, transfer.input)
       transfer.absent(origin, output)

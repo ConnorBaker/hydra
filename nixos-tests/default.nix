@@ -363,6 +363,15 @@ in
     writerLoss = true;
   };
 
+  kubernetes-managed-warm-coordinators.x86_64-linux = scheduledWarm {
+    publication = true;
+    separateEvaluator = true;
+    advertised = true;
+    gateways = true;
+    writerLoss = true;
+    coordinators = true;
+  };
+
   kubernetes-managed-builders = forEachSystem (
     system:
     import ./kubernetes-managed-builders.nix {
