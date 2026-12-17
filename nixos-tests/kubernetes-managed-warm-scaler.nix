@@ -7,16 +7,7 @@
 let
   pkgs = nixpkgs.legacyPackages.${system};
   inherit (pkgs) lib;
-  image = pkgs.dockerTools.buildLayeredImage {
-    name = "hydra-managed-warm-scaler";
-    tag = "fixture";
-    contents = [
-      scaler
-      pkgs.kubectl
-      pkgs.dockerTools.fakeNss
-    ];
-    config.Env = [ "PATH=/bin" ];
-  };
+  image = import ./kubernetes/managed-warm-scaler-image.nix { inherit pkgs leanRuntime; };
   imageRef = "${image.imageName}:${image.imageTag}";
   cluster = import ./kubernetes/cluster.nix {
     inherit pkgs;

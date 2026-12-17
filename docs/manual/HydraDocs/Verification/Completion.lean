@@ -278,6 +278,16 @@ nix build -L --no-link .#hydraJobs.nixosTests.kubernetes-warm-postgres-jobset.x8
 
 The guest uses prepositioned build inputs, a guarded operator route refresh and one database writer. The passing revision predates the instance-aware listener. Rerun the check with that listener to verify the composed deployment. Replay establishes the historical result. Remote input staging, retained publication and failover need separate evidence.
 
+### Replace an elected scaler while a stock Pod is building
+
+```
+nix build -L --no-link .#hydraJobs.nixosTests.kubernetes-warm-postgres-jobset-election.x86_64-linux
+```
+
+This two-guest variant keeps the PostgreSQL writer, gateway and stock worker live. It deletes the active Helm scaler while the worker’s sandbox waits on its FIFO. The original standby must take the next epoch and advance the progress counter again while the replacement is pending. The same worker instance, container, Bash process, grant and launch must survive. A synthetic scale-to-zero request uses server-side dry runs to check the old Deployment version before and after takeover. A live hold prevents the scaler itself from requesting zero.
+
+The driver checks the first receipt against the Pod’s NAR metadata, waits for contraction, then submits a new trigger selecting a distinct derivation. It requires a second cold grant and a fresh Pod through the retained Service, verifies the second receipt and replays both runs without another scaler election. The integrated guest run remains pending. This case does not fail the database or recover a lost build process.
+
 ## Compare enrollment and launch permission
 
 Run the {ref "warm-worker-refresh"}[directory] variant on the three-guest warm-pool topology. PostgreSQL runs on the K3s server and accepts local socket connections. The grant ledger stays in SQLite.

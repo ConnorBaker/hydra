@@ -2,6 +2,7 @@
   pkgs,
   leanRuntime,
   detachedWorker,
+  fresh ? false,
 }:
 let
   inherit (pkgs) lib;
@@ -11,26 +12,30 @@ let
     inherit detachedWorker processManager;
   };
   contents = "realized by the Kubernetes warm worker\n";
-  job = pkgs.writeText "managed-warm-pod-job.nix" ''
-    derivation {
-      name = "hydra-managed-warm-pod-output";
-      system = "${system}";
-      builder = builtins.storePath "${pkgs.bash}" + "/bin/bash";
-      coreutils = builtins.storePath "${pkgs.coreutils}";
-      allowSubstitutes = false;
-      args = [ "-ec" ${builtins.toJSON ''
-        "$coreutils/bin/mkfifo" "$PWD/release"
-        exec 4<> "$PWD/release"
-        IFS= read -r -t 180 signal <&4
-        test "$signal" = release
-        printf '%s' ${lib.escapeShellArg contents} > "$out"
-      ''} ];
-    }
-  '';
+  jobFor =
+    suffix:
+    pkgs.writeText "managed-warm-pod-job${suffix}.nix" ''
+      derivation {
+        name = "hydra-managed-warm-pod-output${suffix}";
+        system = "${system}";
+        builder = builtins.storePath "${pkgs.bash}" + "/bin/bash";
+        coreutils = builtins.storePath "${pkgs.coreutils}";
+        allowSubstitutes = false;
+        args = [ "-ec" ${builtins.toJSON ''
+          "$coreutils/bin/mkfifo" "$PWD/release"
+          exec 4<> "$PWD/release"
+          IFS= read -r -t 180 signal <&4
+          test "$signal" = release
+          printf '%s' ${lib.escapeShellArg contents} > "$out"
+        ''} ];
+      }
+    '';
+  job = jobFor "";
+  freshJob = jobFor "-fresh";
   stage = pkgs.writeShellScriptBin "managed-warm-pod-entry" ''
     set -eu
     ${pkgs.coreutils}/bin/chmod 0700 /execution
-    ${pkgs.nix}/bin/nix-instantiate --store local ${job}
+    ${pkgs.nix}/bin/nix-instantiate --store local ${job}${lib.optionalString fresh "; ${pkgs.nix}/bin/nix-instantiate --store local ${freshJob}"}
     exec ${lib.getExe worker} /config/worker.json
   '';
   # Resolve the FIFO only in a live non-root sandbox in this Pod.
@@ -94,6 +99,7 @@ in
     stage
     gate
     job
+    freshJob
     contents
     ;
 }

@@ -479,6 +479,16 @@ in
     detachedWorker = managedWarmExecutorFor "x86_64-linux";
   };
 
+  kubernetes-warm-postgres-jobset-election.x86_64-linux = import ./kubernetes-warm-postgres-jobset.nix {
+    inherit nixpkgs;
+    elected = true;
+    system = "x86_64-linux";
+    leanRuntime = leanRuntimeFor "x86_64-linux";
+    detachedWorker = managedWarmExecutorFor "x86_64-linux";
+    evaluator = evaluatorWorkerFor "x86_64-linux";
+    iets = ietsFor "x86_64-linux";
+  };
+
   kubernetes-warm-postgres-jobset.x86_64-linux = import ./kubernetes-warm-postgres-jobset.nix {
     inherit nixpkgs;
     system = "x86_64-linux";

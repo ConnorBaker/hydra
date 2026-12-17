@@ -5,7 +5,10 @@
   detachedWorker,
   evaluator,
   iets,
+  elected ? false,
+  promotion ? false,
 }:
+assert !(elected && promotion);
 let
   pkgs = nixpkgs.legacyPackages.${system};
   inherit (pkgs) lib;
@@ -24,14 +27,24 @@ let
     reconciler = command "hydra-evaluation-reconciler-postgres";
     planner = command "hydra-scheduler-highs";
   };
+  fresh = elected || promotion;
+  promotionSetup = import ./kubernetes-warm-postgres-jobset-promotion.nix { inherit pkgs; };
+  scalerImage = import ./kubernetes/managed-warm-scaler-image.nix { inherit pkgs leanRuntime; };
+  scalerRef = "${scalerImage.imageName}:${scalerImage.imageTag}";
   pod = import ./kubernetes/managed-warm-stock-pod.nix {
-    inherit pkgs leanRuntime detachedWorker;
+    inherit
+      pkgs
+      leanRuntime
+      detachedWorker
+      fresh
+      ;
   };
   cluster = import ./kubernetes/cluster.nix {
     inherit pkgs;
     servers = [ "kube1" ];
-    images = [ pod.workerImage ];
-    imageRefs = [ pod.image ];
+    agents = lib.optional elected "kube2";
+    images = [ pod.workerImage ] ++ lib.optional elected scalerImage;
+    imageRefs = [ pod.image ] ++ lib.optional elected "docker.io/library/${scalerRef}";
     imageImportSeconds = 360;
   };
   databases = [
@@ -42,7 +55,7 @@ let
   ];
   jobs = pkgs.writeText "managed-warm-pod-jobset.nix" ''
     {
-      ci.job = import ${pod.job};
+      ci.job = ${lib.optionalString fresh "if builtins.pathExists \"${state}/fresh\" then import ${pod.freshJob} else "}import ${pod.job};
       ci.waitForVerification = assert import ${state}/release.nix == "release"; { };
     }
   '';
@@ -52,7 +65,7 @@ let
       host=/run/postgresql
       dbname=${database}
       user=${database}
-    '') databases
+    '') (lib.filter (db: !promotion || db != "managed") databases)
     +
       lib.concatMapStrings
         (database: ''
@@ -61,17 +74,16 @@ let
           dbname=${database}
           user=reader
         '')
-        [
-          "source"
-          "ledger"
-          "managed"
-        ]
+        (
+          [
+            "source"
+            "ledger"
+          ]
+          ++ lib.optional (!promotion) "managed"
+        )
+    + lib.optionalString promotion promotionSetup.services
   );
-in
-(import (nixpkgs + "/nixos/lib/testing-python.nix") { inherit system; }).simpleTest {
-  name = "hydra-kubernetes-warm-postgres-jobset";
-
-  nodes.kube1 = {
+  kube1 = {
     imports = [ cluster.nodes.kube1 ];
     virtualisation = {
       memorySize = lib.mkForce 5120;
@@ -104,7 +116,8 @@ in
       authentication = lib.mkForce ''
         local all postgres peer
         local all all trust
-        host managed managed 10.42.0.0/16 trust
+        host managed managed 10.42.0.0/16 ${if elected then "scram-sha-256" else "trust"}
+        ${lib.optionalString elected "host managed managed 192.168.1.0/24 scram-sha-256"}
       '';
     };
     systemd.services = {
@@ -136,39 +149,71 @@ in
     };
   };
 
+in
+(import (nixpkgs + "/nixos/lib/testing-python.nix") { inherit system; }).simpleTest {
+  name =
+    "hydra-kubernetes-warm-postgres-jobset"
+    + lib.optionalString elected "-election"
+    + lib.optionalString promotion "-promotion";
+  nodes = {
+    inherit kube1;
+  }
+  // lib.optionalAttrs elected { kube2 = cluster.nodes.kube2; }
+  // lib.optionalAttrs promotion promotionSetup.nodes;
   testScript =
     { nodes, ... }:
     let
-      tools = programs // {
-        inherit
-          services
-          jobs
-          state
-          system
-          evaluatorPort
-          plannerPort
-          gatewayPort
-          ;
-        inherit (pod) image contents;
-        stage = lib.getExe pod.stage;
-        gate = lib.getExe pod.gate;
-        database = nodes.kube1.networking.primaryIPAddress;
-        k3s = "${nodes.kube1.services.k3s.package}/bin/k3s";
-        runuser = "${pkgs.util-linux}/bin/runuser";
-        psql = "${pg}/bin/psql";
-        nix = "${pkgs.nix}/bin";
-        curl = lib.getExe pkgs.curl;
-        iets = lib.getExe iets;
-        setupTemplate = builtins.fromJSON (builtins.readFile ../examples/managed-warm-helm/setup.json);
-      };
+      tools =
+        programs
+        // {
+          inherit
+            services
+            elected
+            promotion
+            jobs
+            state
+            system
+            evaluatorPort
+            plannerPort
+            gatewayPort
+            ;
+          inherit (pod) image contents;
+          stage = lib.getExe pod.stage;
+          gate = lib.getExe pod.gate;
+          database = nodes.kube1.networking.primaryIPAddress;
+          k3s = "${nodes.kube1.services.k3s.package}/bin/k3s";
+          runuser = "${pkgs.util-linux}/bin/runuser";
+          psql = "${pg}/bin/psql";
+          nix = "${pkgs.nix}/bin";
+          curl = lib.getExe pkgs.curl;
+          iets = lib.getExe iets;
+          setupTemplate = builtins.fromJSON (builtins.readFile ../examples/managed-warm-helm/setup.json);
+        }
+        // lib.optionalAttrs elected { inherit scalerRef; }
+        // lib.optionalAttrs promotion (promotionSetup.tools nodes);
     in
     cluster.setup
+    + lib.optionalString elected (
+      import ./kubernetes/helm.nix {
+        inherit pkgs;
+        builders = [ ];
+      }
+    )
     + ''
       import json
       import shlex
       import secrets
 
+      hooks: dict = {}
       tools = json.loads(${builtins.toJSON (builtins.toJSON tools)})
     ''
-    + builtins.readFile ./kubernetes-warm-postgres-jobset.py;
+    + lib.optionalString elected (builtins.readFile ./kubernetes-warm-postgres-jobset-election.py)
+    + lib.optionalString promotion (
+      builtins.readFile ./kubernetes-warm-postgres-jobset-promotion.py
+      + ''
+        hooks.update(before_provision=before_provision, managed_sql=managed_sql, during_build=during_build, after_replay=after_replay)
+      ''
+    )
+    + builtins.readFile ./kubernetes-warm-postgres-jobset.py
+    + lib.optionalString fresh (builtins.readFile ./kubernetes-warm-postgres-jobset-fresh.py);
 }

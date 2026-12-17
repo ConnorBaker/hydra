@@ -44,6 +44,8 @@ def service(name):
 
 
 def sql(database, query):
+    if tools["promotion"] and database == "managed":
+        return hooks["managed_sql"](query)
     args = [tools["runuser"], "-u", "postgres", "--", tools["psql"], "-XqAtw",
             "-v", "ON_ERROR_STOP=1", "-d", database, "-c", query]
     return kube1.succeed("cd / && " + shlex.join(args), timeout=timeout).strip()
@@ -95,11 +97,11 @@ def serving(_):
     return targets == [status["admitted"]]
 
 
-def trigger_row():
-    return sql("source", """
+def trigger_row(run_id=None):
+    return sql("source", f"""
         SELECT json_build_object('id', invocation, 'scope', convert_from(scope,'UTF8'),
                'token', convert_from(trigger_id,'UTF8'), 'submission', encode(submission,'hex'),
-               'binding', convert_from(binding,'UTF8')) FROM hydra_jobset_run_registry.runs
+               'binding', convert_from(binding,'UTF8')) FROM hydra_jobset_run_registry.runs WHERE invocation={int(invocation if run_id is None else run_id)}
     """)
 
 
@@ -116,7 +118,11 @@ def read_run():
 
 
 def reconcile(path):
-    reply = run(tools["reconciler"], path, intent["triggerId"]).strip()
+    return reconcile_request(path, intent)
+
+
+def reconcile_request(path, request):
+    reply = run(tools["reconciler"], path, request["triggerId"]).strip()
     assert reply in ("pending", "transferred"), reply
     return reply == "transferred"
 
@@ -132,8 +138,8 @@ def evaluation_held():
     return sql("ledger", "SELECT held FROM hydra_resource_reserved.slot_grants")
 
 
-def managed_grant():
-    row = sql("managed", """
+def managed_grant(run_id=None):
+    row = sql("managed", f"""
         SELECT json_build_object(
           'run', b.invocation, 'attempt', b.attempt, 'report', b.ordinal::numeric,
           'request', g.request_id, 'generation', g.generation, 'operation', g.operation,
@@ -146,7 +152,7 @@ def managed_grant():
           JOIN hydra_resource_reserved.recoverable_requests r USING (request_id,generation)
           JOIN hydra_resource_reserved.slot_grants s USING (request_id,generation,operation)
           LEFT JOIN hydra_resource_reserved.launches l USING (request_id,generation,assignment)
-         WHERE g.operation=r.winning_operation
+         WHERE g.operation=r.winning_operation AND b.invocation={int(invocation if run_id is None else run_id)}
     """)
     return json.loads(row) if row else None
 
@@ -168,6 +174,8 @@ start_kubernetes()
 with subtest("Provision PostgreSQL capture, queue histories and an empty worker Deployment"):
     kube1.wait_for_unit("postgresql-setup.service", timeout=timeout)
     run("install", "-d", "-m", "0700", state, state + "/planner")
+    if tools["promotion"]:
+        hooks["before_provision"]()
     sql("postgres", "ALTER ROLE reader SET default_transaction_read_only=on")
     for database in ("source", "ledger", "managed"):
         sql(database, f"ALTER DEFAULT PRIVILEGES FOR ROLE {database} GRANT USAGE ON SCHEMAS TO reader; "
@@ -185,10 +193,13 @@ with subtest("Provision PostgreSQL capture, queue histories and an empty worker 
     kube1.wait_for_open_port(tools["evaluatorPort"], addr="127.0.0.1", timeout=timeout)
 
     setup = tools["setupTemplate"] | evaluator_route | {"reserveWhileCold": True}
+    if tools["elected"]:
+        setup["scalerElection"] = True
     setup.update({key: service(key) for key in ("source", "ledger", "managed")})
     setup["rule"] = setup["rule"] | {"authority": authority}
     installed = json.loads(run(tools["setup"], write("setup.json", setup)))
     assert installed["reserveWhileCold"] and "controllerTerm" not in installed
+    assert installed.get("scalerElection", False) == tools["elected"]
     queue = installed["managedWarmQueue"]
     origins = {key: queue["destination"][key] for key in ("evaluationOrigin", "realizationOrigin")}
     assert queue["destination"]["ledgerHistory"] != queue["evaluator"]["ledgerHistory"]
@@ -199,8 +210,17 @@ with subtest("Provision PostgreSQL capture, queue histories and an empty worker 
                         "directory": "/execution", "launchScopes": [{"key": "ci", "systems": [tools["system"]]}],
                         "postgres": {"service": "managed", "serviceFile": "/config/pg_service.conf"}}
     worker_config = write("worker.json", config)
+    primary = "target_session_attrs=primary\n" if tools["promotion"] else ""
     worker_pg = write("pg_service.conf", f"[managed]\nhost={tools['database']}\ndbname=managed\n"
-                                         "user=managed\nconnect_timeout=4\n")
+                                         "user=managed\nconnect_timeout=4\n" + primary)
+    if tools["elected"]:
+        # A Pod on the second host can reach the writer through a translated address.
+        kube1.succeed(
+            "set -euo pipefail; password=$(cat /proc/sys/kernel/random/uuid); "
+            "printf \"ALTER ROLE managed PASSWORD '%s';\\n\" \"$password\" | " +
+            shlex.join([tools["psql"], "-U", "managed", "-d", "managed", "-Xqw", "-v", "ON_ERROR_STOP=1"]) +
+            "; printf 'password=%s\\n' \"$password\" >> " + quote(worker_pg)
+        )
     kubectl("create", "secret", "generic", worker, "--from-file=" + worker_config, "--from-file=" + worker_pg)
     container = {
         "name": "worker", "image": tools["image"], "imagePullPolicy": "Never", "command": [tools["stage"]],
@@ -214,6 +234,8 @@ with subtest("Provision PostgreSQL capture, queue histories and an empty worker 
     workload = {"containers": [container], "automountServiceAccountToken": False,
                 "volumes": [{"name": "config", "secret": {"secretName": worker}},
                             {"name": "execution", "emptyDir": {}}]}
+    if tools["elected"]:
+        workload["nodeSelector"] = {"kubernetes.io/hostname": "kube1"}
     install({"apiVersion": "apps/v1", "kind": "Deployment",
              "metadata": {"name": worker, "labels": labels,
                           "annotations": {"hydra.io/history": binding["wireHistory"], "hydra.io/scope": binding["scope"]}},
@@ -307,17 +329,8 @@ with subtest("An unreachable planner preserves the cursor; HiGHS then chooses on
     run("systemctl", "stop", "warm-jobset-planner.service")
 
 
-with subtest("The held visitor starts exactly the Pod admitted by the retained grant"):
-    run("systemctl", "start", "warm-jobset-scaler.service")
-    retry(serving, timeout=timeout)
-    live, = pods()
-    pod, actor = live["metadata"]["name"], live["metadata"]["uid"]
-    assert live["spec"]["nodeName"] == "kube1" and live["status"]["containerStatuses"][0]["restartCount"] == 0
-    assert pod_exec(pod, "/bin/printenv", "HYDRA_WORKER_INSTANCE").strip() == actor
-    assert pod_exec(pod, tools["nix"] + "/nix-store", "--store", "local", "--query", "--outputs", drv).strip() == out
-    pod_exec(pod, "/bin/test", "!", "-e", out)
-
-    refresh = [tools["scheduler"], "refresh-managed-warm", visitor_config, "0", actor]
+def confirm_route(uid, revision):
+    refresh = [tools["scheduler"], "refresh-managed-warm", visitor_config, str(revision), uid]
 
     def refresh_route(last):
         code, stdout = kube1.execute(shlex.join(refresh) + " 2>&1", timeout=timeout)
@@ -328,10 +341,10 @@ with subtest("The held visitor starts exactly the Pod admitted by the retained g
 
     retry(refresh_route, timeout=timeout)
     assert sql("managed", "SELECT revision || ':' || convert_from(worker,'UTF8') "
-                          "FROM hydra_executor_directory.roles") == f"1:{actor}"
-    assert managed_grant() == grant
-    visit = [tools["scheduler"], "visit-managed-warm", visitor_config, "--once"]
-    run(*visit)
+                          "FROM hydra_executor_directory.roles") == f"{revision+1}:{uid}"
+
+
+def wait_sandbox(pod):
     gated: list[str] = []
 
     def sandbox(_):
@@ -343,17 +356,46 @@ with subtest("The held visitor starts exactly the Pod admitted by the retained g
     retry(sandbox, timeout=timeout)
     fifo, = gated
     assert fifo.startswith("/proc/") and fifo.endswith("/root/build/release")
-    active = managed_grant()
-    assert active == grant | {"actor": actor, "launch": "claimed"}, active
-    assert_one_grant("managed")
-    assert journal_state() == open_attempt and evaluation_held() == "t" and fleet()["charged"]
-    assert solver_reports() == [planner_report]
+    return fifo
+
+
+def release_sandbox(pod, fifo, out):
     pod_exec(pod, "/bin/sh", "-ec", 'test -p "$1" && printf "release\n" > "$1"', "build", fifo)
     kube1.wait_until_succeeds(shlex.join([*kube, "exec", pod, "--", "/bin/test", "-f", out]), timeout=timeout)
     assert pod_exec(pod, "/bin/cat", out) == tools["contents"]
     info = json.loads(pod_exec(pod, tools["nix"] + "/nix", "--store", "local", "path-info", "--json", out))
     metadata = info[out] if isinstance(info, dict) else info[0]
     kube1.fail("test -e " + quote(out))
+    return metadata
+
+
+with subtest("The held visitor starts exactly the Pod admitted by the retained grant"):
+    if tools["elected"]:
+        hooks["start_scaler"]()
+    else:
+        run("systemctl", "start", "warm-jobset-scaler.service")
+    retry(serving, timeout=timeout)
+    live, = pods()
+    pod, actor = live["metadata"]["name"], live["metadata"]["uid"]
+    assert live["spec"]["nodeName"] == "kube1" and live["status"]["containerStatuses"][0]["restartCount"] == 0
+    assert pod_exec(pod, "/bin/printenv", "HYDRA_WORKER_INSTANCE").strip() == actor
+    assert pod_exec(pod, tools["nix"] + "/nix-store", "--store", "local", "--query", "--outputs", drv).strip() == out
+    pod_exec(pod, "/bin/test", "!", "-e", out)
+
+    confirm_route(actor, 0)
+    assert managed_grant() == grant
+    visit = [tools["scheduler"], "visit-managed-warm", visitor_config, "--once"]
+    run(*visit)
+    fifo = wait_sandbox(pod)
+    active = managed_grant()
+    assert active == grant | {"actor": actor, "launch": "claimed"}, active
+    assert_one_grant("managed")
+    assert journal_state() == open_attempt and evaluation_held() == "t" and fleet()["charged"]
+    assert solver_reports() == [planner_report]
+    if tools["elected"] or tools["promotion"]:
+        hooks["during_build"]()
+        assert serving(None) and managed_grant() == active and wait_sandbox(pod) == fifo
+    metadata = release_sandbox(pod, fifo, out)
 
 
 def check_build(result, receipt):
@@ -362,16 +404,16 @@ def check_build(result, receipt):
     assert build["worker"] == f"claimant {receipt['binding']['claimant']}" and build["publication"] is None, build
 
 
-with subtest("Complete the exact NAR receipt before the evaluator seals"):
+def settle(run_id, grant, actor, drv, out, metadata):
     def settled(_):
-        current = managed_grant()
+        current = managed_grant(run_id)
         if current["held"]:
             run(*visit)
-            current = managed_grant()
+            current = managed_grant(run_id)
         return current["state"] == "succeeded" and not current["held"] and current["quiet"]
 
     retry(settled, timeout=timeout)
-    terminal = managed_grant()
+    terminal = managed_grant(run_id)
     assert terminal["actor"] == actor and terminal["launch"] == "retired-claimed"
     assert terminal == grant | {"actor": actor, "launch": "retired-claimed", "state": "succeeded",
                                "held": False, "quiet": True, "receipt": terminal["receipt"]}
@@ -382,6 +424,11 @@ with subtest("Complete the exact NAR receipt before the evaluator seals"):
     artifact = receipt["result"]
     assert (artifact["derivationPath"], artifact["outputName"], artifact["path"]) == (drv, "out", out), artifact
     assert artifact["narHash"] == metadata["narHash"] and artifact["narSize"] == metadata["narSize"], artifact
+    return terminal, receipt
+
+
+with subtest("Complete the exact NAR receipt before the evaluator seals"):
+    terminal, receipt = settle(invocation, grant, actor, drv, out, metadata)
     before = read_run()
     check_build(before, receipt)
     assert before["evaluation"]["status"] == "pending" and before["status"] != "succeeded", before
@@ -392,13 +439,16 @@ with subtest("Complete the exact NAR receipt before the evaluator seals"):
     retry(cold, timeout=timeout)
 
 
-with subtest("Replay trigger and result through replacement ingress with the worker absent"):
+replace_gateway = not (tools["elected"] or tools["promotion"])
+with subtest("Replay trigger and result with the worker absent"):
+
     unit = "warm-jobset-gateway.service"
     old_gateway = run("systemctl", "show", unit, "-p", "InvocationID", "--value").strip()
-    run("systemctl", "restart", unit)
+    if replace_gateway:
+        run("systemctl", "restart", unit)
     wait_gateway()
     successor = run("systemctl", "show", unit, "-p", "InvocationID", "--value").strip()
-    assert old_gateway and successor and old_gateway != successor
+    assert old_gateway and successor and (old_gateway != successor) == replace_gateway
     replay_trigger()
     http("/trigger", intent | {"force": False}, 409)
     observed = read_run()
