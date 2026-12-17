@@ -134,7 +134,7 @@ import HydraQueuePostgres.NamedEvaluationMaterialization.Reconcile
 import HydraQueuePostgres.NamedEvaluationMaterialization.Roster
 import HydraQueuePostgres.NamedEvaluationMaterialization.Roster.Comparison
 import HydraQueuePostgres.NamedEvaluationMaterialization.ScheduledObservation
-import HydraQueuePostgres.NamedEvaluationMaterialization.Successor
+import HydraQueuePostgres.NamedEvaluationMaterialization.Successor.Visit
 import HydraWeb.Jobsets.SQLiteMode
 import HydraWebLaws.Jobsets.ScheduledRead
 import HydraWeb.Jobsets.SharedResult
@@ -543,7 +543,17 @@ Assume faithful read-committed transactions, durable protected histories, authen
 
 In the `managed-recovery` fixture a committed diagnostic advances the prefix during replacement. The stale request fails. Other controls cover lost capacity, cancellation, a missing predecessor charge, a pending ticket and a failed receipt insert. Losing the successful reply preserves both holds. A stale predecessor cannot append a report or seal. After cancelling the successor and removing its journal, replay returns the original lines without restoring dispatch.
 
-The ordinary held sweep and report checkpoint still require assignment zero. The scheduled command does not issue this reservation. Starting a successor requires a fresh dispatch check. Consuming its own reports from zero, reconciling the two attempts, registering one child and settling both producers remain open.
+The ordinary held sweep and report checkpoint still require assignment zero. The scheduled command does not issue this reservation. Use the {bpref "managed-warm-successor-visit"}[explicit successor visit] to start the replacement and compare the two prefixes.
+:::
+
+:::theorem "managed-warm-successor-visit" (parent := "jobset-web-implementation") (uses := "managed-warm-successor-reservation, managed-start-recovery, replacement-report-prefix-comparison") (lean := "Hydra.Controller.NamedEvaluationMaterialization.Postgres.Successor.Row, Hydra.Controller.NamedEvaluationMaterialization.Postgres.Successor.Comparison, Hydra.Controller.NamedEvaluationMaterialization.Postgres.Successor.Visit, Hydra.Controller.NamedEvaluationMaterialization.Postgres.Successor.visit, Hydra.Controller.NamedEvaluationMaterialization.Postgres.Successor.expected, Hydra.Controller.NamedEvaluationMaterialization.Postgres.Successor.restricted, Hydra.Controller.NamedEvaluationMaterialization.Postgres.Successor.dispatched, Hydra.Controller.NamedEvaluationMaterialization.Postgres.Successor.skipped_assignment, Hydra.Controller.NamedEvaluationMaterialization.Postgres.Successor.Recovered, Hydra.Controller.NamedEvaluationMaterialization.Postgres.Successor.matched")
+Supply one held row from the original roster, the retained replacement intent and the protected successor endpoint. The visitor skips assignments other than one before any I/O. It checks the full proposal, original enrollment, saved predecessor lines and exact transfer receipt without allocating work. The dispatch read inside {bpref "managed-start-recovery"}[Begin] can return only the pending, held successor on the pinned evaluator ledger. The dispatch can change between this observation and physical Start. An interrupted reply requires retry with the same attempt and token.
+
+After a fresh or replayed admission, {bpref "replacement-report-prefix-comparison"}[compare the successor reports] from ordinal zero. Each report must reproduce the ordinal and complete raw line. A match retains the original page and the new page with their own attempts and sources. The visitor rechecks dispatch before returning a match. An empty open page defers to another visit. The result distinguishes a rejected observation from deferral. A matching prefix alone says nothing about successful completion or the right to register a later child.
+
+The `managed-successor` fixture uses PostgreSQL and two protected evaluator processes with separate SQLite journals. It loses a fresh Start reply and observes an existing admission on replay. Both prior diagnostics match, both charges remain and neither attempt registers a child. A changed assignment, operation, descriptor, authority or missing transfer receipt cannot start a replacement. Cancellation during the replay withholds the match and prevents the next Start.
+
+The scheduled sweep still needs to route these visits fairly. Accepting a successor suffix, registering a single child and settling each producer under independent quiescence evidence remain open.
 :::
 
 :::theorem "managed-warm-scheduled-publication" (parent := "jobset-web-implementation") (uses := "managed-warm-scheduled-gateway, named-publication-read, named-publication-archive") (lean := "Hydra.Controller.NamedDelivery.Publication.Managed.query, Hydra.Controller.NamedDelivery.Publication.Managed.permits, Hydra.Controller.NamedDelivery.Publication.Managed.permits_iff, Hydra.Controller.NamedDelivery.Publication.Managed.received")

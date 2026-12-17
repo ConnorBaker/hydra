@@ -16,7 +16,7 @@ import HydraWorkerRpc.WorkerDispatch.Grpc
 import HydraQueuePostgres.RegistrationAdmission.Identity
 import HydraQueuePostgres.NamedEvaluationConsumer
 import HydraQueuePostgres.NamedEvaluationMaterialization.Scheduled
-import HydraQueuePostgres.NamedEvaluationMaterialization.Successor
+import HydraQueuePostgres.NamedEvaluationMaterialization.Successor.Visit
 import HydraQueuePostgres.NamedEvaluationMaterialization.ScheduledObservation
 import HydraWeb.Jobsets.Durable
 import HydraElasticityPostgres.Managed
@@ -618,14 +618,15 @@ private def profile (dir : System.FilePath) : Profiles.Profile :=
   {key := "consumer", source := (dir / "release.nix").toString}
 
 private def serve (seed : Bool) (sqlite directory evaluator : System.FilePath) (exe : String)
-    (checkRoute : JournalAuthority.Id → Hydra.Evaluator.Grpc.Endpoint → IO Unit) : IO Unit := do
+    (checkRoute : JournalAuthority.Id → Hydra.Evaluator.Grpc.Endpoint → IO Unit)
+    (sourceDirectory : Option System.FilePath := none) : IO Unit := do
   IO.FS.createDirAll directory
   let db := directory / "evaluation.sqlite"
   let id ← if seed then JournalAuthority.SQLite.provision sqlite db else do
     IO.ofExcept (JournalAuthority.parse (← IO.FS.readFile (directory / "authority")))
   let config := directory / "evaluation.json"
   IO.FS.writeFile config (Json.mkObj [("journal", toJson db), ("sqlite", toJson sqlite),
-    ("iets", toJson exe), ("profiles", toJson #[profile directory]), ("prelaunchAuthority", toJson id.val)]).compress
+    ("iets", toJson exe), ("profiles", toJson #[profile (sourceDirectory.getD directory)]), ("prelaunchAuthority", toJson id.val)]).compress
   let socket ← TCP.Socket.Server.mk
   let listener ← try
     socket.bind (.v4 ⟨IPv4Addr.ofParts 127 0 0 1, 0⟩)
@@ -2137,16 +2138,90 @@ private def replacePrefix (link : Link) (trigger : Scheduled.Trigger)
     "historical recovery reauthorized a cancelled grant"
   IO.println "Reserved a successor with both charges and recovered the exact predecessor reports"
 
+-- Keep the original profile (including its absolute source path) on a
+-- second protected journal. The second listener cannot inherit its answers.
+open NamedEvaluationMaterialization.Postgres NamedEvaluationMaterialization.Postgres.ManagedWarm in
+private def visitSuccessor (link : Link) (trigger : Scheduled.Trigger)
+    {id : JournalAuthority.Id} (old : Protected Hydra.Evaluator.Grpc.Start.Error id)
+    (sqlite directory evaluator : System.FilePath) (exe : String) : IO Unit := do
+  Successor.install link
+  let e := link.evaluator
+  let c := e.config
+  let tx := Early.ledger e.source e.writer c
+  let store ← ResourceReservedPostgres.reopen tx c.pool c.limits c.pin.identity
+  let intent : Successor.Intent := ⟨trigger, id, 2, 1, 11, ← IO.getRandomBytes 32⟩
+  serve true sqlite (directory / "successor") evaluator exe (sourceDirectory := some directory) fun target address => do
+    let remote := Protected.grpc target old.claimant address
+    let saved ← Successor.reserve link intent remote
+    let work ← IO.ofExcept (NamedCapacity.interpret saved.successor.request.descriptor)
+    let role : HeldRound.Role := .evaluation lastEvaluation #[(id.val, toString remote.claimant)]
+    let cursor ← HeldRound.Postgres.Cursor.openSource tx ⟨role, c.pin, c.pool, c.limits, .ordinary⟩ 8
+    let (rows, _) ← cursor.read none
+    let some row := rows.find? (·.call == saved.successor)
+      | throw (IO.userError "missing held successor")
+    let starts ← IO.mkRef 0
+    let counted := {remote with start := fun req binding token => do
+      starts.modify (· + 1)
+      remote.start req binding token}
+    let skip := fun (action : IO Successor.Visit) => do
+      let .skipped ← action | throw (IO.userError "expected successor deferral")
+    let visit := Successor.visit link intent counted
+    skip (visit {row with assignment := 0})
+    skip (visit {row with call.operation := 12})
+    skip (visit {row with call.request.descriptor := saved.original.call.request.descriptor})
+    rejectPage (Successor.visit link intent old ⟨row.call, row.assignment⟩)
+    let hidden : Postgres.Transaction := fun sql ro => do
+      if sql.contains "SELECT EXISTS (SELECT FROM hydra_resource_reserved.report_successors" then return "f"
+      e.writer sql ro
+    skip (Successor.visit {link with evaluator.writer := hidden} intent counted row)
+    check ((← starts.get) == 0) "an unconfirmed successor reached Start"
+    let lose := {counted with start := fun req binding token => do
+      let .ok answer ← counted.start req binding token | throw (IO.userError "failed fresh successor")
+      check (answer.value == .admitted) "unexpected existing successor"
+      throw (IO.userError "lost successor Start")}
+    let .error (.userError "lost successor Start") ← (Successor.visit link intent lose row).toBaseIO
+      | throw (IO.userError "expected interruption after a fresh Begin")
+    let read := Remote.pollFresh (IetsJournal.reader remote.reader.reader) work.attempt work.source 2 none 1
+    eventually (do
+      let .ok page ← read | return false
+      return page.reports.size == 1 && page.terminal.isNone) "missing live successor suffix"
+    let .matched result ← visit row | throw (IO.userError "missing compared prefix")
+    let page := result.confirmed.page
+    check (result.admission == .existing && page.attempt == work.attempt && page.source == work.source &&
+      page.attempt != saved.retained.attempt && page.source != saved.retained.source &&
+      page.start == 0 && page.reports.size == 2 &&
+      page.reports.map (fun r => (r.ordinal, r.report.2)) == saved.retained.reports.map (fun r => (r.ordinal, r.report.2)))
+      "successor replay crossed a producer or consumed the next report"
+    let d := link.destination
+    let registered := PostgresRealizationRegistration.byAttemptUsing (PostgresAdmission.Identity.read d.source d.config)
+    let holds := store.authority.held
+    check ((← holds).contains (row.call.key, 0) && (← holds).contains (row.call.key, 1) &&
+      (← registered page.attempt).isEmpty && (← registered saved.retained.attempt).isEmpty)
+      "prefix comparison released a hold or registered a child"
+    let cancel := {counted with start := fun req binding token => do
+      let answer ← counted.start req binding token
+      let .committed ← store.authority.resolve row.call.key old.claimant 1 .cancelled
+        | throw (IO.userError "failed to invalidate a live successor")
+      return answer}
+    skip (Successor.visit link intent cancel row)
+    skip (visit row)
+    check ((← starts.get) == 3 && (← holds).contains (row.call.key, 1)) "cancelled successor started or released"
+    IO.FS.writeFile (directory / "release.nix") "ready"
+    eventually (do
+      let .ok page ← read | return false
+      return page.terminal.isSome) "successor did not finish"
+    IO.println "Matched the original prefix on a second protected evaluator after losing Start"
+
 -- Use an independent pair of evaluator histories and a fresh managed
 -- destination. Only an immutable registration receipt crosses these writers.
 open NamedEvaluationMaterialization.Postgres NamedEvaluationMaterialization.Postgres.ManagedWarm in
 def managed (target source ledger : Postgres.Transaction) (seed : Bool)
     (sqlite directory evaluator : System.FilePath) (exe : String) (http : Option ManagedTools := none)
-    (later := false) (recoveryServices : Option System.FilePath := none) : IO Unit := do
+    (later := false) (recoveryServices : Option System.FilePath := none) (successor := false) : IO Unit := do
   let scope := ("project", "scheduled")
   let encoded := (toJson scope).compress
   let c ← fixedIdentity target source ledger seed encoded
-    (if recoveryServices.isSome then #[⟨"io", 1⟩, ⟨"cpu", 4⟩] else limits)
+    (if recoveryServices.isSome || successor then #[⟨"io", 1⟩, ⟨"cpu", 4⟩] else limits)
   let plan : WarmPool.Postgres.Config :=
     ⟨"", String.ofList (List.replicate 64 'b'), "warm", limits, String.ofList (List.replicate 64 'c'), #[19]⟩
   if seed then
@@ -2309,6 +2384,9 @@ def managed (target source ledger : Postgres.Transaction) (seed : Bool)
           let step := fun l grant => deliverIfReady l render grant endpoint
           check ((← step link g).isNone && (← step link fresh).isNone && (← step link late).isNone)
             "diagnostic advanced to a child"
+          if successor then
+            check (← step link late).isNone "second diagnostic registered a child"
+            return ← visitSuccessor link fast endpoint sqlite directory evaluator exe
           let corrupt := fun (selector : String) (rows : Lean.Json) => do
             let reached ← IO.mkRef false
             let altered : Postgres.Transaction := fun sql ro => do
@@ -2629,6 +2707,10 @@ end Delivery
 def main (args : List String) : IO Unit := do
   if let ["recover-selection", psql, services, cli, directory] := args then
     return ← Delivery.recoverSelection psql services cli directory
+  if let ["seed", "managed-successor", psql, services, sqlite, directory, evaluator, exe] := args then
+    let tx := fun name => (Hydra.Sql.Postgres.Service.mk psql services name).transaction
+    return ← Delivery.managed (tx "managed") (tx "source") (tx "ledger") true
+      sqlite directory evaluator exe (later := true) (successor := true)
   if let ["seed", "managed-recovery", psql, services, sqlite, directory, evaluator, exe] := args then
     let tx := fun name => (Hydra.Sql.Postgres.Service.mk psql services name).transaction
     return ← Delivery.managed (tx "managed") (tx "source") (tx "ledger") true

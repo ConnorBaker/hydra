@@ -671,6 +671,14 @@ pkgs.runCommand "hydra-lean-laws" { passthru = { inherit tests; }; } ''
     check_lean --run ${./NamedAdmission.lean} seed managed-recovery "$pg_bin/psql" \
       "$TMPDIR/selection-services.conf" ${pkgs.sqlite.bin}/bin/sqlite3 "$TMPDIR/managed-recovery" \
       ${leanLibrary}/bin/hydra-lean-evaluator ${prefixReportProducer}
+    for role in source ledger managed; do
+      "$pg_bin/createdb" "successor_$role"
+      printf '[%s]\nhost=%s\nport=%s\ndbname=successor_%s\nuser=%s\n' \
+        "$role" "$PGHOST" "$PGPORT" "$role" "$PGUSER" >> "$TMPDIR/successor-services.conf"
+    done
+    check_lean --run ${./NamedAdmission.lean} seed managed-successor "$pg_bin/psql" \
+      "$TMPDIR/successor-services.conf" ${pkgs.sqlite.bin}/bin/sqlite3 "$TMPDIR/managed-successor" \
+      ${leanLibrary}/bin/hydra-lean-evaluator ${prefixReportProducer}
     "$pg_bin/createdb" issuer_source
     "$pg_bin/createdb" issuer_ledger
     "$pg_bin/createdb" issuer_worker
