@@ -569,6 +569,16 @@ The loopback test in `lean-tests/JobsetPlacement.lean` compares the full snapsho
 An OK Finish encodes the count of a retained success or a fresh result. In the fresh case the planner produced a validated plan for the assembled snapshot and the handler published its encoded rows before replying. Identifying the invocation that reached the caller and connecting later reads to this upload generation remain {bpref "grpc-placement-session-refinement"}[open].
 :::
 
+:::theorem "native-plan-callback" (parent := "planner-rpc-implementation") (uses := "native-placement-routes, snapshot-placement-service, unary-request-cardinality") (lean := "Hydra.Scheduler.Grpc.Routes.requestPath, Hydra.Scheduler.Grpc.Routes.plan_callback")
+Consider the native listener with or without uploads. At peer half-close, before sending response headers, the pinned server uses the last `:path` header for dispatch. Suppose it selects Plan and the HTTP/2 callback returns the canonical OK trailers.
+
+The gRPC decoder returned exactly one request. The registered handler called the planner on the decoded snapshot, validated its answer and encoded one reply into the finished response. These observations give the {bpref "snapshot-placement-service"}[service exchange] for that snapshot and the planner’s actual entry and return states.
+
+In `lean-tests/PlacementUpload.lean` two listeners receive the same request on stream 1 and return identical payloads. The fixture records both socket addresses at each accept, compares them with the client’s observations and checks the callback’s stream, request bytes and reply. The first accept cannot account for the second call. On each connection, two request messages sent in separate DATA frames on stream 3 produce a refusal without another planner invocation.
+
+The callback ignores the stream number and sees no socket identity. Matching the incoming stream to an accepted connection and listener, then establishing delivery to the client, remain {bpref "grpc-placement-session-refinement"}[transport obligations].
+:::
+
 In `lean-tests/PlacementUpload.lean`, a planner reports failure with status OK. Finish, its retry and Read all return an internal error after one planner call.
 
 :::theorem "placement-upload-recovery" (parent := "planner-rpc-implementation") (uses := "placement-upload-handler, placement-upload-conversation") (lean := "Hydra.Scheduler.Grpc.Upload.Server.recovery_iff, Hydra.Scheduler.Grpc.Upload.Server.false_zero, Hydra.Scheduler.Grpc.Upload.Client.Submitted.session, Hydra.Scheduler.Grpc.Upload.Client.run_correspondence")

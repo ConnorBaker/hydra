@@ -884,7 +884,9 @@ private def withServer (expected : Snapshot)
     (observe : UInt32 → IO Unit := fun _ => pure ())
     (solve : Nat → Snapshot → IO (Except Grpc.Status Snapshot.Plan) :=
       fun _ => Hydra.Scheduler.Grpc.firstFitPlanner)
-    (accepted : TCP.Socket.Client → IO Unit := fun _ => pure ()) : IO Unit := do
+    (accepted : TCP.Socket.Client → IO Unit := fun _ => pure ())
+    (record : UInt32 → Array Hpack.HeaderField → ByteArray → H2.StreamResponse → IO Unit :=
+      fun _ _ _ _ => pure ()) : IO Unit := do
   let calls ← IO.mkRef (0 : Nat)
   let planner : Snapshot → IO (Except Grpc.Status Snapshot.Plan) := fun snapshot => do
       expect (decide (snapshot = expected)) "the planner received a different logical snapshot"
@@ -900,7 +902,9 @@ private def withServer (expected : Snapshot)
       pure (Hydra.Scheduler.Grpc.Upload.handler (decorate server) .default)
   let handler : H2.StreamHandler := fun stream headers body ended sent => do
     if ended then observe stream
-    next stream headers body ended sent
+    let reply ← next stream headers body ended sent
+    if ended then record stream headers body reply
+    return reply
   let listener ← TCP.Socket.Server.mk
   try
     listener.bind (.v4 ⟨IPv4Addr.ofParts 127 0 0 1, 0⟩)
@@ -969,6 +973,64 @@ private def checkChannelLifetime : IO Unit := do
     expect (a != b && (← peers.get) == #[a, b] && (← calls.get) == 4 &&
       (← visits.get) == #[(1, 1), (1, 3), (2, 1), (2, 0x7fffffff)])
       "caller sockets and accepted Plan stream history differ"
+
+-- Distinguish two concurrently registered listeners on loopback. The server
+-- observes the sockets on accept and the complete input and output at half-close.
+open Hydra.Scheduler.Grpc in
+private def checkPlanListeners : IO Unit := do
+  let input : Snapshot := ⟨"same", #[], #[]⟩
+  let frame := Grpc.Message.encodeId (encodeRequest input)
+  let path := Grpc.Metadata.path "hydra.scheduler.v1.Scheduler" "Plan"
+  let receipts ← IO.mkRef (#[] : Array (SocketAddress × SocketAddress × UInt32 × ByteArray))
+  let listen := fun standalone (use : SocketAddressV4 → IO Unit) => do
+    let endpoints ← IO.mkRef (none : Option (SocketAddress × SocketAddress))
+    let accepted := fun (socket : TCP.Socket.Client) => do
+      endpoints.set (some (← socket.getSockName, ← socket.getPeerName))
+    let record := fun stream (headers : Array Hpack.HeaderField) data (reply : H2.StreamResponse) => do
+      let some (server, client) ← endpoints.get | throw (IO.userError "missing accepted socket")
+      let paths := headers.filterMap fun h => if h.name == path.name then some h.value else none
+      expect (paths == #[path.value] && reply.finished) "unexpected Plan path or unfinished reply"
+      let status := Grpc.Client.statusFromHeaders reply.headers reply.trailers
+      if stream == 1 then
+        expect (data == frame && status.code == .ok) "changed request or rejected Plan"
+        let payload ← Hydra.Transport.Grpc.unaryBody "Plan" Grpc.Message.defaultMaxMsgSize
+          { headers := reply.headers, trailers := reply.trailers, data := reply.body }
+        receipts.modify (·.push (server, client, stream, payload))
+      else
+        expect (stream == 3 && data == frame ++ frame && status.code == .invalidArgument)
+          "multi-message Plan reached a successful callback"
+    withServer input (standalone := standalone) (accepted := accepted) (record := record)
+        fun address calls => do
+      use address
+      expect ((← calls.get) == 1) "expected exactly one planner invocation per listener"
+  let submit := fun (address : SocketAddressV4) => do
+    let socket ← TCP.Socket.Client.mk
+    try
+      (socket.connect (.v4 address)).block
+      let connection ← (H2.Client.connectTransportAsync (H2.tcpTransportAsync socket)).block
+      let stream := (← connection.state.get).nextClientStreamId
+      let .ok advice ← planOn ⟨connection, "127.0.0.1"⟩ input
+        | throw (IO.userError "valid Plan request failed")
+      expect (advice == ⟨input.id, #[]⟩) "unexpected advice"
+      -- Send two whole gRPC messages on successive DATA frames of one stream.
+      let headers := #[Grpc.Metadata.methodPost, Grpc.Metadata.schemeHttp,
+        ⟨Grpc.Metadata.ascii ":authority", Grpc.Metadata.ascii "127.0.0.1"⟩,
+        path, Grpc.Metadata.contentTypeGrpc, Grpc.Metadata.teTrailers]
+      let second ← (H2.Client.startRequestAsync connection headers frame false).block
+      (H2.sendFramesAsync connection.transport #[H2.Frame.data second frame true]).block
+      let refused ← H2.Client.awaitUnary connection second
+      let status := Grpc.Client.statusFromHeaders refused.headers refused.trailers
+      expect (status.code == .invalidArgument && status.message == "expected one request message")
+        "multi-message request did not fail at the cardinality check"
+      return (← socket.getPeerName, ← socket.getSockName, stream)
+    finally socket.close
+  listen true fun plain => listen false fun uploads => do
+    let first ← submit plain
+    let second ← submit uploads
+    let #[(a, x, i, p), (b, y, j, q)] ← receipts.get | throw (IO.userError "missing Plan callback")
+    expect (a != b && i == 1 && i == j && p == q &&
+      (a, x, i) == first && (b, y, j) == second && (a, x, i) != second)
+      "equal replies on separate listeners lost their socket identity"
 
 -- Submit identical bytes on separate connections and on two streams of one channel.
 -- Preserve both handler results before substituting a stale reply.
@@ -1423,6 +1485,7 @@ def main : IO Unit := do
   checkUnaryReply
   checkRepeatedPlan
   checkChannelLifetime
+  checkPlanListeners
   checkCrossedBegin
   checkForecastReplay
   checkUploadError
