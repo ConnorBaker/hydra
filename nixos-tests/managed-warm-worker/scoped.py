@@ -20,6 +20,9 @@ def check(builder, fifo, worker, unit, supervisor, executor, manager, helper, ni
     uid = fifo.stat().st_uid
     if uid == 0 or not pwd.getpwuid(uid).pw_name.startswith("nixbld"):
         return False
+    status = (builder / "status").read_text().splitlines()
+    if not any(line.split()[:3] == ["Uid:", str(uid), str(uid)] for line in status):
+        return False
     if (builder / "ns/mnt").samefile(worker / "ns/mnt"):
         return False
 
@@ -27,7 +30,7 @@ def check(builder, fifo, worker, unit, supervisor, executor, manager, helper, ni
     # before testing the immediate links back to the supervisor.
     command = parent(builder)
     while command.name not in ("0", "1") and command != worker:
-        if (command / "exe").samefile(nix):
+        if (command / "exe").samefile(nix) and (parent(command) / "exe").samefile(helper):
             args = argv(command)
             if args[1:3] == ["--store", "local"] and "build" in args:
                 break

@@ -39,7 +39,9 @@ public def retryRouteExitStatus : UInt32 := 75
 /-- A scoped executor has no service lifetime, reattachment, freezer or
 cgroup telemetry. Its build manager must still join all nondelegated work. -/
 public inductive ProcessManager where
+  /-- Start separate transient services and wait for the build cgroup. -/
   | systemd
+  /-- Start the executor directly and delegate descendant joins to the local manager. -/
   | scoped
 
 /-- Local execution authority endpoints. All paths are supplied by the operator
