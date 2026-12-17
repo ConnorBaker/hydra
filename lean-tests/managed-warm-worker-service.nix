@@ -16,6 +16,7 @@ let
       "lean-tests/ManagedWarmAdmission.lean"
       "lean-tests/NamedAdmission.lean"
       "lean-tests/ScheduledRoster.lean"
+      "lean-tests/GroupedRoster.lean"
       "lean-tests/ScopedManagedGateway.lean"
     ]
   );
@@ -287,6 +288,16 @@ pkgs.runCommand "hydra-managed-warm-worker-service" { } ''
     ${lean} -DwarningAsError=true --run ${./ScheduledRoster.lean} \
       "$pg/psql" "$TMPDIR/roster.conf" ${pkgs.lib.getExe reconciler} "$TMPDIR/roster" \
       ${pkgs.sqlite.bin}/bin/sqlite3 ${pkgs.lib.getExe leanRuntime.programs.hydra-lean-evaluator} ${producer}
+  for name in evaluation destination; do
+    "$pg/createdb" "grouped_$name"
+    printf '[%s]\nhost=%s\nport=%s\nuser=%s\ndbname=grouped_%s\n' \
+      "$name" "$PGHOST" "$PGPORT" "$PGUSER" "$name" >> "$TMPDIR/grouped-roster.conf"
+  done
+  for phase in seed resume; do
+    ${timeout} --kill-after=5s 90s \
+      ${lean} -DwarningAsError=true --run ${./GroupedRoster.lean} \
+        "$phase" "$pg/psql" "$TMPDIR/grouped-roster.conf" "$TMPDIR/grouped-roster-pins"
+  done
   scopedGateway="$TMPDIR/scoped-gateway"
   mkdir "$scopedGateway"
   for project in alpha beta; do

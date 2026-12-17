@@ -17,7 +17,7 @@ public theorem interval_initial {c source after through} {saved : WindowCursor} 
     (empty : saved.after = none)
     (ran : interval c saved source s = .ok (after, through) t) :
     after = 0 := by
-  unfold interval at ran
+  unfold interval Traversal.interval at ran
   rw [empty] at ran
   obtain ⟨_, _, initial, ran⟩ := EST.bind_ok.mp ran
   cases initial
@@ -47,12 +47,12 @@ public theorem interval_saved {c source raw after through} {saved : WindowCursor
     ∃ previous cut, raw = marker c (previous, cut) ∧
       ((previous < cut ∧ after = previous ∧ through = cut ∧ s = t) ∨
         (previous = cut ∧ after = 0 ∧ cut ≤ through)) := by
-  unfold interval at ran
+  unfold interval Traversal.interval at ran
   rw [present] at ran
   obtain ⟨⟨previous, cut⟩, u, parsed, ran⟩ := EST.bind_ok.mp ran
   obtain ⟨decoded, rfl⟩ := PostgresCursor.ofExcept_ok.mp parsed
   have valid : marker c (previous, cut) = raw ∧ 0 < previous ∧ previous ≤ cut := by
-    unfold decode at decoded
+    unfold Traversal.decode at decoded
     simp only [bind, Except.bind] at decoded
     split at decoded
     · cases decoded
@@ -146,7 +146,7 @@ public theorem comparison {c : Config} {visit : ByteArray → IO Bool} {turn : T
     cases visit turn.trigger.token b <;> rfl
   intro sql formed t
   have called : (liftM (visit turn.trigger.token).toBaseIO : IO _) b = .ok result.val result.state := rfl
-  unfold runOnce attempt
+  unfold runOnce Traversal.runOnce Traversal.attempt
   constructor
   · intro won
     refine EST.bind_ok.mpr ⟨_, a, seen, EST.bind_ok.mpr ⟨_, t, ?_, rfl⟩⟩

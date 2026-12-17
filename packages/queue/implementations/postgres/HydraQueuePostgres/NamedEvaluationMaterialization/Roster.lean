@@ -37,29 +37,46 @@ private def key (c : Config) :=
     (toJson ("scheduled-trigger-v2", c.scope, policy, c.placement,
       c.trustDirectSuccess, target.val, repair)).compress
 
-/-- Include the complete cursor identity in each saved position. -/
-public def marker (c : Config) (position : UInt64 × UInt64) :=
-  (toJson (key c, position)).compress
-
-private def decode (c : Config) (text : String) : Except String (UInt64 × UInt64) := do
-  let (_, p) : String × UInt64 × UInt64 ← fromJson? (← Json.parse text)
-  unless marker c p == text && 0 < p.1 && p.1 ≤ p.2 && p.2 ≤ lastEvaluation do
-    throw "invalid scheduled trigger cursor"
-  return p
-
-/-- Original trigger stream and validated ledger scope for one installation. -/
-public def cursor (c : Config) : PostgresCursor.Scope :=
-  let e := c.link.evaluator
-  let s := PostgresAdmission.Identity.scope e.source e.writer e.config
-  ⟨.trigger, e.config.pin, s.cursor.binding, (key c).toUTF8,
-   s.valid && e.config.scopes == #[c.scope], fun m => discard (decode c m)⟩
-
 /-- Check both protected histories and the original report policy. -/
 public def verify (c : Config) : IO Unit := do
   discard <| IO.ofExcept (JournalAuthority.parse c.link.rule.authority)
   if c.successor.any (fun pair => pair.1.val == c.link.rule.authority) then
     throw (IO.userError "expected a distinct successor authority")
   ScheduledObservation.verifyTransfer c.link
+
+-- The transfer policy supplies the immutable key and the live verification.
+-- Keep the cursor format, bounded traversal and comparison common to both modes.
+private structure Traversal where
+  evaluator : ManagedWarm.Ledger
+  scope : String
+  key : String
+  verify : IO Unit
+
+private def traversal (c : Config) : Traversal :=
+  ⟨c.link.evaluator, c.scope, key c, verify c⟩
+
+/-- Include the complete cursor identity in each saved position. -/
+private def Traversal.marker (c : Traversal) (position : UInt64 × UInt64) :=
+  (toJson (c.key, position)).compress
+
+private def Traversal.decode (c : Traversal) (text : String) : Except String (UInt64 × UInt64) := do
+  let (_, p) : String × UInt64 × UInt64 ← fromJson? (← Json.parse text)
+  unless c.marker p == text && 0 < p.1 && p.1 ≤ p.2 && p.2 ≤ lastEvaluation do
+    throw "invalid scheduled trigger cursor"
+  return p
+
+/-- Original trigger stream and validated ledger scope for one installation. -/
+private def Traversal.cursor (c : Traversal) : PostgresCursor.Scope :=
+  let e := c.evaluator
+  let s := PostgresAdmission.Identity.scope e.source e.writer e.config
+  ⟨.trigger, e.config.pin, s.cursor.binding, c.key.toUTF8,
+   s.valid && e.config.scopes == #[c.scope], fun m => discard (c.decode m)⟩
+
+/-- Include the complete cursor identity in each saved position. -/
+public def marker (c : Config) (position : UInt64 × UInt64) := (traversal c).marker position
+
+/-- Original trigger stream and validated ledger scope for one installation. -/
+public def cursor (c : Config) : PostgresCursor.Scope := (traversal c).cursor
 
 /-- Install once with operator authority. Neither a read nor a failed
 comparison provisions or resets this independent ledger table. -/
@@ -100,12 +117,12 @@ public structure Turn where
   trigger : Scheduled.Trigger
 
 /-- Read an upper key at a round boundary and preserve an unfinished cut. -/
-public def interval (c : Config) (saved : WindowCursor)
+private def Traversal.interval (c : Traversal) (saved : WindowCursor)
     (source : JobsetRunRegistry.Registry ByteArray ByteArray ByteArray ByteArray) :
     IO (UInt64 × UInt64) := do
   let (previous, retained) ← match saved.after with
     | none => pure (0, 0)
-    | some raw => IO.ofExcept (decode c raw)
+    | some raw => IO.ofExcept (c.decode raw)
   let latest ← if freshCut previous retained then do
       match ← source.latest c.scope.toUTF8 with
       | none => pure 0
@@ -119,18 +136,26 @@ public def interval (c : Config) (saved : WindowCursor)
 
 /-- Never move an unfinished cut. Refresh it only on first use or after
 the last key, rejecting regression even at the wrap. -/
-public def next (c : Config) : IO (Option Turn) := do
-  verify c
-  let e := c.link.evaluator
-  let saved ← PostgresCursor.observe e.writer (cursor c)
+private def Traversal.next (c : Traversal) : IO (Option Turn) := do
+  c.verify
+  let e := c.evaluator
+  let saved ← PostgresCursor.observe e.writer c.cursor
   let source ← Scheduled.registry e
-  let (after, through) ← interval c saved source
+  let (after, through) ← c.interval saved source
   if through == 0 then return none
   let (least, rows) ← PostgresJobsetRunRegistry.firstThroughUsing
     (PostgresAdmission.Identity.read e.source e.config) c.scope.toUTF8 after through
   let (token, run) ← IO.ofExcept (select after through rows)
   unless run.attempt.invocation = least do throw (IO.userError "skipped scheduled registration")
   return some ⟨saved, through, c.scope, token, run⟩
+
+/-- Read an upper key at a round boundary and preserve an unfinished cut. -/
+public def interval (c : Config) (saved : WindowCursor)
+    (source : JobsetRunRegistry.Registry ByteArray ByteArray ByteArray ByteArray) :
+    IO (UInt64 × UInt64) := (traversal c).interval saved source
+
+/-- Select one row in the authenticated jobset's protected window. -/
+public def next (c : Config) : IO (Option Turn) := (traversal c).next
 
 /-- A lost comparison does not erase the visit or certify its effects. -/
 public structure Result where
@@ -143,23 +168,27 @@ public structure Result where
 
 /-- Keep per-trigger failures visible and give the next trigger a turn.
 Failures to authenticate the page, policy or point read do not advance it. -/
-private def attempt (c : Config) (turn : Turn)
+private def Traversal.attempt (c : Traversal) (turn : Turn)
     (visit : ByteArray → IO Bool) : IO Result := do
   let t := turn.trigger
-  let _ ← Scheduled.lookup c.link.evaluator t
+  let _ ← Scheduled.lookup c.evaluator t
   let outcome ← (visit t.token).toBaseIO
-  verify c
-  let _ ← Scheduled.lookup c.link.evaluator t
+  c.verify
+  let _ ← Scheduled.lookup c.evaluator t
   let n := t.run.attempt.invocation
-  let advanced ← turn.saved.advance (marker c (n, turn.through))
+  let advanced ← turn.saved.advance (c.marker (n, turn.through))
   return ⟨n, outcome, advanced⟩
 
 /-- Attempt the single row selected from this scope, if any. Supply the
 exact reconciler for this same configuration and protected history. -/
-public def runOnce (c : Config) (visit : ByteArray → IO Bool) :
+private def Traversal.runOnce (c : Traversal) (visit : ByteArray → IO Bool) :
     IO (Option Result) := do
-  let some turn ← next c | return none
-  return some (← attempt c turn visit)
+  let some turn ← c.next | return none
+  return some (← c.attempt turn visit)
+
+/-- Run the supplied reconciler once on the next original token. -/
+public def runOnce (c : Config) (visit : ByteArray → IO Bool) :
+    IO (Option Result) := (traversal c).runOnce visit
 
 local notation "Token" => ST.Internal.Void IO.RealWorld
 /-- The callback's turn uses this jobset's registry and a width-one read.
@@ -180,7 +209,7 @@ public theorem next_selected {c turn} {s t : Token}
       (turn.trigger.token, turn.trigger.run) ∈ rows ∧
       after < turn.trigger.run.attempt.invocation ∧
       turn.trigger.run.attempt.invocation ≤ turn.through := by
-  unfold next at ok
+  unfold next Traversal.next at ok
   obtain ⟨⟨⟩, _, verified, ok⟩ := EST.bind_ok.mp ok
   obtain ⟨_, _, saved, ok⟩ := EST.bind_ok.mp ok
   obtain ⟨_, _, opened, ok⟩ := EST.bind_ok.mp ok
@@ -216,13 +245,13 @@ public theorem attempted {c visit result} {s t : Token}
       result.invocation = turn.trigger.run.attempt.invocation ∧
       turn.saved.advance (marker c (result.invocation, turn.through)) f =
         .ok result.advanced t := by
-  unfold runOnce at ok
+  unfold runOnce Traversal.runOnce at ok
   obtain ⟨_ | turn, _, seen, ok⟩ := EST.bind_ok.mp ok
   · cases ok
   dsimp only at ok
   obtain ⟨_, _, tried, ok⟩ := EST.bind_ok.mp ok
   cases ok
-  unfold attempt at tried
+  unfold Traversal.attempt at tried
   obtain ⟨_, _, pre, tried⟩ := EST.bind_ok.mp tried
   obtain ⟨first, _⟩ := Scheduled.lookedUp pre
   subst_vars
