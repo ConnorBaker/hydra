@@ -49,14 +49,15 @@ def main (args : List String) : IO Unit := do
       pure true
     | .error _ => throw (IO.userError s!"{phase} Start failed")
   let reader := (Grpc.readerAtAuthority endpoint id 65536).reader
-  for _ in [:200] do
+  let polls := if settings.getObjVal? "derivationPublication" |>.isOk then 900 else 200
+  for _ in [:polls] do
     let observed ← reader.readPage attempt 0 2
     if let .unknown := observed then
       expect uncertain "missing admitted attempt"
       IO.sleep 100
       continue
     let .page page := observed | throw (IO.userError "missing journal prefix")
-    expect (page.source == source) "crossed source"
+    expect (page.attempt == attempt && page.start == 0 && page.source == source) "crossed page"
     if page.reports.isEmpty && page.terminal.isNone then
       IO.sleep 100
       continue
@@ -66,6 +67,7 @@ def main (args : List String) : IO Unit := do
       let .ok receipt ← start id operation | throw (IO.userError "uncertain Start did not replay")
       expect (decide (receipt.value = .existing)) "uncertain Start launched again"
     let #[row] := page.reports | throw (IO.userError "expected exactly one report")
+    expect (row.ordinal == 0) "wrong report ordinal"
     let (report, _) ← IO.ofExcept (IetsJournal.decodeReport row.report)
     let .ok job := report.result | throw (IO.userError "expected a positive job")
     let #[("out", some output)] := job.outputs | throw (IO.userError "expected one concrete output")
@@ -77,6 +79,7 @@ def main (args : List String) : IO Unit := do
     if phase == "start" || phase == "replay" then
       expect page.terminal.isNone "sealed before gate"
       if phase == "start" then IO.FS.writeBinFile witness row.report
+      IO.println (Json.mkObj [("drv", toJson job.drvPath), ("output", toJson output)]).compress
       return
     let some terminal := page.terminal | do
       IO.sleep 100

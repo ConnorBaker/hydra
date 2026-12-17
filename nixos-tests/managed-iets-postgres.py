@@ -3,8 +3,8 @@ import re
 import shlex
 from datetime import timedelta
 
-# Both listeners use the same provisioned journal. The capture owner and
-# command are separate transient services on the surviving original host.
+# Both listeners use one provisioned journal. Capture and command start as
+# separate transient services on the original evaluator.
 state = settings["state"]
 original = f"{state}/original"
 replacement = f"{state}/replacement"
@@ -13,41 +13,55 @@ timeout = timedelta(seconds=120)
 port = 50060
 host = "127.0.0.1"
 machine.start()
-machine.wait_for_unit("postgresql-setup.service", timeout=timeout)
+if database is not machine:
+    database.start()
+database.wait_for_unit("postgresql-setup.service", timeout=timeout)
 machine.succeed(f"install -d -m 0700 {state} {original} && mkfifo -m 0600 {gate}")
 
 
-def configure(directory, authority=None):
+policy = json.loads(settings["config"]).get("derivationPublication")
+if policy:
+    cache = policy["cacheDirectory"]
+    secret = policy["secretKey"]
+    for guest in (machine, database):
+        guest.succeed("mountpoint -q /tmp/shared && test ! -e /tmp/shared/closures")
+    machine.succeed(f"umask 077; mkdir {cache} && nix-store --generate-binary-cache-key producer {secret} {state}/public")
+    public_key = machine.succeed(f"cat {state}/public").strip()
+    assert public_key.startswith("producer:")
+    machine.succeed(shlex.join(["systemctl", "set-environment", f"NIX_CONFIG=trusted-public-keys = {public_key}"]))
+
+
+def configure(directory, authority=None, guest=machine):
     config = json.loads(settings["config"])
     config["managedIets"] = {"directory": directory, "systemdRun": settings["manager"]}
     if authority is not None:
         config["prelaunchAuthority"] = authority
     path = f"{directory}.json"
-    machine.succeed(f"printf '%s\\n' {shlex.quote(json.dumps(config))} > {path}")
+    guest.succeed(f"printf '%s\\n' {shlex.quote(json.dumps(config))} > {path}")
     return path
 
 
-def listen(name, config):
-    machine.succeed(shlex.join([
+def listen(name, config, guest=machine):
+    guest.succeed(shlex.join([
         settings["manager"], "--unit", name, "--property=Type=exec",
         f"--setenv=TMPDIR={state}", settings["evaluator"], config, f"{host}:{port}",
     ]), timeout=timeout)
-    machine.wait_for_open_port(port, addr=host, timeout=timeout)
-    return identity(f"{name}.service")
+    guest.wait_for_open_port(port, addr=host, timeout=timeout)
+    return identity(f"{name}.service", guest)
 
 
-def identity(unit):
-    fields = machine.succeed(f"systemctl show -p MainPID,InvocationID,ControlGroup {unit}")
+def identity(unit, guest=machine):
+    fields = guest.succeed(f"systemctl show -p MainPID,InvocationID,ControlGroup {unit}")
     values = dict(line.split("=", 1) for line in fields.splitlines())
     pid, invocation, group = int(values["MainPID"]), values["InvocationID"], values["ControlGroup"]
     assert pid > 0 and re.fullmatch("[a-f0-9]{32}", invocation) and int(invocation, 16), fields
     assert group.endswith("/" + unit), fields
-    assert machine.succeed(f"cat /proc/{pid}/cgroup").strip() == "0::" + group
+    assert guest.succeed(f"cat /proc/{pid}/cgroup").strip() == "0::" + group
     return pid, invocation, group
 
 
-def observe(phase, config, owner, other):
-    return machine.succeed(shlex.join([
+def observe(phase, config, owner, other, guest=machine):
+    return guest.succeed(shlex.join([
         settings["driver"], "--run", settings["client"], phase, config, host, str(port),
         f"{state}/first-report", owner, other,
     ]), timeout=timeout)
@@ -77,7 +91,7 @@ with subtest("Observe the protected prefix and the independent services before l
     authority = machine.succeed(shlex.join([settings["evaluator"], "--provision-journal", provision])).strip()
     first = configure(original, authority)
     old = listen("first-listener", first)
-    observe("start", first, original, replacement)
+    recorded = json.loads(observe("start", first, original, replacement))
     before = launches()
     assert len(before) == 1, before
     producer, helper = map(int, before[0].split())
@@ -95,30 +109,32 @@ with subtest("Observe the protected prefix and the independent services before l
     capture_id = identity(capture)
     assert len({old[1], command_id[1], capture_id[1]}) == 3
 
-with subtest("Replace only the listener and replay without copying any local execution state"):
-    machine.succeed("systemctl kill --kill-whom=main --signal=SIGKILL first-listener")
-    machine.wait_until_succeeds(f"test ! -e /proc/{old[0]}", timeout=timeout)
-    machine.succeed(f"mkdir -m 0700 {replacement}")
-    second = configure(replacement, authority)
-    assert listen("second-listener", second)[1] != old[1]
-    observe("replay", second, original, replacement)
-    assert launches() == before
-    assert identity(capture) == capture_id and identity(unit) == command_id
-    assert machine.succeed(f"cat /proc/{producer}/cgroup").strip() == group
-    assert not machine.succeed(f"find {replacement} -type f").strip()
 
-with subtest("Observe the original join through PostgreSQL and keep its archive local"):
-    machine.succeed(f"printf '\"release\"\\n' > {gate}", timeout=timeout)
-    retained = json.loads(observe("sealed", second, original, replacement))
-    assert retained["unit"] == unit
-    check_exit(retained, original)
-    machine.wait_until_succeeds(f"! systemctl is-active --quiet {capture}", timeout=timeout)
-    assert launches() == before
+def listener_loss():
+    with subtest("Replace only the listener and replay without copying any local execution state"):
+        machine.succeed("systemctl kill --kill-whom=main --signal=SIGKILL first-listener")
+        machine.wait_until_succeeds(f"test ! -e /proc/{old[0]}", timeout=timeout)
+        machine.succeed(f"mkdir -m 0700 {replacement}")
+        second = configure(replacement, authority)
+        assert listen("second-listener", second)[1] != old[1]
+        observe("replay", second, original, replacement)
+        assert launches() == before
+        assert identity(capture) == capture_id and identity(unit) == command_id
+        assert machine.succeed(f"cat /proc/{producer}/cgroup").strip() == group
+        assert not machine.succeed(f"find {replacement} -type f").strip()
 
-with subtest("Start and join a distinct evaluation from the cold listener"):
-    fresh = json.loads(observe("fresh", second, replacement, original))
-    assert fresh["unit"] != unit and fresh["attempt"] != retained["attempt"]
-    check_exit(fresh, replacement)
-    assert json.loads(observe("sealed", second, original, replacement)) == retained
-    after = launches()
-    assert len(after) == 2 and after[:1] == before, after
+    with subtest("Observe the original join through PostgreSQL and keep its archive local"):
+        machine.succeed(f"printf '\"release\"\\n' > {gate}", timeout=timeout)
+        retained = json.loads(observe("sealed", second, original, replacement))
+        assert retained["unit"] == unit
+        check_exit(retained, original)
+        machine.wait_until_succeeds(f"! systemctl is-active --quiet {capture}", timeout=timeout)
+        assert launches() == before
+
+    with subtest("Start and join a distinct evaluation from the cold listener"):
+        fresh = json.loads(observe("fresh", second, replacement, original))
+        assert fresh["unit"] != unit and fresh["attempt"] != retained["attempt"]
+        check_exit(fresh, replacement)
+        assert json.loads(observe("sealed", second, original, replacement)) == retained
+        after = launches()
+        assert len(after) == 2 and after[:1] == before, after
