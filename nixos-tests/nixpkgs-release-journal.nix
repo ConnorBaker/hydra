@@ -611,7 +611,19 @@ in
             return [dict(row, narSize=row["narSize"] + 1) if row["path"] == roots[0] else row
                     for row in table]
 
+        # Keep both roots, all edges and every worker receipt. The assembly
+        # sees only paths and references, so the copy check must catch this.
+        dependencies = sorted({
+            ref for row in evidence["received"] if row["path"] in roots
+            for ref in row["references"] if ref not in roots
+        })
+        assert dependencies, actual
+        changed_dependency = [
+            dict(row, narSize=row["narSize"] + 1) if row["path"] == dependencies[0] else row
+            for row in evidence["received"]
+        ]
         for changed, reason in [
+            (dict(evidence, received=changed_dependency), "joint closure mismatch"),
             (dict(evidence, origin=altered_root(evidence["origin"]), received=altered_root(evidence["received"])),
              "worker and receiver artifacts disagree"),
             (dict(evidence, builds=builds[:3] + [builds[1]]), "build is not the original assigned result"),
