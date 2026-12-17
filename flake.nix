@@ -228,6 +228,8 @@
           realizationWorkerFor = system: packages.${system}.hydra-realization-worker;
           managedWarmExecutorFor = system: packages.${system}.hydra-managed-warm-executor;
           managedWarmWorkerPostgresFor = system: packages.${system}.hydra-managed-warm-worker-postgres;
+          managedWarmWorkerPostgresLocalFor =
+            system: packages.${system}.hydra-managed-warm-worker-postgres-local;
           grpcStoreRealizationWorkerFor = system: packages.${system}.hydra-realization-worker-grpc-store;
           triggerRegistryFor = system: backend: packages.${system}."hydra-trigger-registry-${backend}";
         };
@@ -357,6 +359,7 @@
           managed-nix-worker = hydraJobs.nixosTests.managed-nix-worker.${system};
           managed-warm-actuator = hydraJobs.nixosTests.managed-warm-actuator.${system};
           managed-warm-worker-stock = hydraJobs.nixosTests.managed-warm-worker-stock.${system};
+          managed-warm-worker-local-stock = hydraJobs.nixosTests.managed-warm-worker-local-stock.${system};
           managed-warm-worker-promotion = hydraJobs.nixosTests.managed-warm-worker-promotion.${system};
           managed-nix-evidence = hydraJobs.nixosTests.managed-nix-evidence.${system};
           nixpkgs-release-journal = hydraJobs.nixosTests.nixpkgs-release-journal.${system};

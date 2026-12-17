@@ -21,6 +21,7 @@
   evaluatorWorkerFor,
   realizationWorkerFor,
   managedWarmWorkerPostgresFor,
+  managedWarmWorkerPostgresLocalFor,
   managedWarmExecutorFor,
   realizationWorkerImageFor,
   grpcStoreRealizationWorkerFor,
@@ -593,6 +594,17 @@ in
       inherit system nixpkgs;
       leanRuntime = leanRuntimeFor system;
       managedWorker = managedWarmWorkerPostgresFor system;
+      detachedWorker = managedWarmExecutorFor system;
+    }
+  );
+
+  managed-warm-worker-local-stock = forEachSystem (
+    system:
+    import ./managed-warm-worker-postgres.nix {
+      inherit system nixpkgs;
+      scoped = true;
+      leanRuntime = leanRuntimeFor system;
+      managedWorker = managedWarmWorkerPostgresLocalFor system;
       detachedWorker = managedWarmExecutorFor system;
     }
   );
