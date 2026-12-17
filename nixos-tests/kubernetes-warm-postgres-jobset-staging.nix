@@ -77,12 +77,12 @@ in
               ssl = true;
             }
           ];
-          sslCertificate = "${state}/cache.crt";
-          sslCertificateKey = "${state}/cache.key";
+          sslCertificate = "${cache}/tls.crt";
+          sslCertificateKey = "${cache}/tls.key";
           locations."/" = {
             root = "${cache}/published";
             basicAuthFile = "${cache}/readers";
-            extraConfig = "access_log ${cache}/access.jsonl hydra_staging;";
+            extraConfig = "access_log /var/log/nginx/hydra-staging.jsonl hydra_staging;";
           };
         };
       };

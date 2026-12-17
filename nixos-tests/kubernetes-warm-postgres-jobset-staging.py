@@ -44,8 +44,10 @@ class LiveStaging:
         evaluate("chmod", "0640", self.cache + "/readers")
         evaluate(self.settings["openssl"], "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
                  "-subj", "/CN=" + self.host, "-addext", "subjectAltName=IP:" + self.host,
-                 "-keyout", state + "/cache.key", "-out", state + "/cache.crt")
-        write("ca.crt", evaluate("cat", state + "/cache.crt"))
+                 "-keyout", self.cache + "/tls.key", "-out", self.cache + "/tls.crt")
+        evaluate("chgrp", "nginx", self.cache + "/tls.key", self.cache + "/tls.crt")
+        evaluate("chmod", "0640", self.cache + "/tls.key", self.cache + "/tls.crt")
+        write("ca.crt", evaluate("cat", self.cache + "/tls.crt"))
 
         nix = tools["nix"] + "/nix"
         self.key = state + "/signing.key"
@@ -115,7 +117,7 @@ class LiveStaging:
         """)
 
     def _records(self):
-        return [json.loads(line) for line in evaluate("cat", self.cache + "/access.jsonl").splitlines()]
+        return [json.loads(line) for line in evaluate("cat", "/var/log/nginx/hydra-staging.jsonl").splitlines()]
 
     def _blocked(self, object_name, status, *invalid):
         before = len(self._records())
