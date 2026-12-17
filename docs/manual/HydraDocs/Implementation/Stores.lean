@@ -7,6 +7,7 @@ import HydraDelivery.ManagedPublication
 import HydraDeliveryLaws.ManagedPublication.Reclaim
 import HydraDelivery.NamedDelivery
 import HydraDelivery.NamedDelivery.Command
+import HydraDeliveryPostgres.NamedDelivery.Journal
 import HydraDelivery.NamedDelivery.Direct
 import HydraDelivery.NamedDelivery.Direct.Command
 import HydraDeliverySQLite.NamedDelivery.Direct
@@ -798,6 +799,16 @@ Preserve one protected ACK history per occurrence and receiver. Keep the lock, b
 :::theorem "named-publication-index-read" (parent := "retained-publication-implementation") (uses := "named-publication-index, named-delivery-confirmation") (lean := "Hydra.Controller.NamedDelivery.Publication.ReadAck, Hydra.Controller.NamedDelivery.Publication.loadAck_read")
 A successful lookup reads the event and the ACK under one shared lock. The event supplies the issued occurrence, registered launch and worker observation. The ACK supplies the report. Their orders compare equal and the event’s order checks that report. The lock is released before any receiving call. This observation of protected files relies on preservation of the first confirmation.
 :::
+
+:::theorem "named-publication-postgres" (parent := "retained-publication-implementation") (uses := "named-publication-read, named-delivery-issuance, named-delivery-command") (lean := "Hydra.Controller.NamedDelivery.Postgres.Journal.provision, Hydra.Controller.NamedDelivery.Postgres.Journal.reserve, Hydra.Controller.NamedDelivery.Postgres.Journal.load, Hydra.Controller.NamedDelivery.Postgres.Journal.State.bound, Hydra.Controller.NamedDelivery.Postgres.Journal.retry_confirmed, Hydra.Controller.NamedDelivery.Postgres.Journal.lookup")
+For attempt zero, supply the original protected issue, an independently authenticated query with the complete registration and winning path, the receiving directory and the terminal artifact. Reserve the issue in one provisioned PostgreSQL history before sending. Keep its identity outside the sender. The occurrence and logical receiver select the slot. Repeating the reservation requires the same canonical issue bytes.
+
+A loaded reservation matches the occurrence, receiver, directory, dispatch, path and checked root. The citation, evidence, registration and recorded winner pass their executable comparisons. A newly confirmed retry read a pending reservation, delivered its order and completed the conditional write and readback for the returned report. Another sender may have committed first. With faithful transactions on one fenced history, the first report remains fixed and a competing write must agree on its receiving reference. Protect the issuer, writers, database schema and history against substitution and rollback.
+
+Pass the journal lookup to the {bpref "named-publication-read"}[publication reader] for a fresh observation. A historical skip makes no receiving call. The file sender and archive still use their own protected paths. This adapter leaves service wiring, peer authentication and signed cache deployment open.
+:::
+
+`NamedPublicationJournal.lean` interleaves PostgreSQL clients with a synthetic receiver. It loses an installation reply and a commit reply, accepts a later tag for the first reference and rejects a different reference. A canonical local ACK cannot resolve another selection. After deleting sender files, the reader recovers the first report, challenges its receiver and honors a fresh refusal.
 
 :::theorem "named-publication-archive" (parent := "retained-publication-implementation") (uses := "named-publication-index-read") (lean := "Hydra.Controller.NamedDelivery.Archive.Request, Hydra.Controller.NamedDelivery.Archive.handle, Hydra.Controller.NamedDelivery.Archive.lookup, Hydra.Controller.NamedDelivery.Archive.decodeReply_exact, Hydra.Controller.NamedDelivery.Archive.handled")
 The read-only gRPC method `PublicationArchive.Lookup` asks for the original registration namespace, project, jobset, trigger, invocation, segmented job and output at one receiver. The caller supplies a fresh 32-byte challenge. A present reply must echo the request exactly and carry an entry for that selection and receiver.

@@ -676,6 +676,8 @@ pkgs.runCommand "hydra-lean-laws" { passthru = { inherit tests; }; } ''
     PGDATABASE=named_decision check_lean --run ${./NamedDecision.lean} seed "$pg_bin/psql"
     PGDATABASE=held_page check_lean --run ${./HeldPage.lean} seed "$pg_bin/psql" \
       ${pkgs.sqlite.bin}/bin/sqlite3 "$TMPDIR/held-page.sqlite"
+    "$pg_bin/createdb" named_publication_journal
+    PGDATABASE=named_publication_journal check_lean --run ${./NamedPublicationJournal.lean} "$pg_bin/psql"
     echo "Checking named admission recovery with separate registration histories"
     "$pg_bin/createdb" named_admission
     "$pg_bin/createdb" named_source

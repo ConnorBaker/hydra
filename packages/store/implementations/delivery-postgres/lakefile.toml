@@ -28,6 +28,14 @@ path = "../../../nix/implementations/execution"
 name = "hydra-lib-queue-postgres"
 path = "../../../queue/implementations/postgres"
 
+[[require]]
+name = "hydra-lib-sql"
+path = "../../../sql/core"
+
+[[require]]
+name = "hydra-lib-sql-postgres"
+path = "../../../sql/implementations/postgres"
+
 [[lean_lib]]
 globs = [ "HydraDeliveryPostgres.+" ]
 name  = "HydraDeliveryPostgres"
