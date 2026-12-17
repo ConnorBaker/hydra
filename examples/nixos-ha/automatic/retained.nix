@@ -1,8 +1,10 @@
 {
   hydra,
   applicationLoss ? false,
+  workerReboot ? false,
   system ? "x86_64-linux",
 }:
+assert !(applicationLoss && workerReboot);
 let
   pkgs = hydra.inputs.nixpkgs.legacyPackages.${system};
   inherit (pkgs) lib;
@@ -113,6 +115,8 @@ pkgs.testers.runNixOSTest (
     name =
       if applicationLoss then
         "hydra-nixos-ha-patroni-application-loss"
+      else if workerReboot then
+        "hydra-nixos-ha-patroni-worker-reboot"
       else
         "hydra-nixos-ha-patroni-retained";
     nodes =
@@ -128,6 +132,7 @@ pkgs.testers.runNixOSTest (
       // {
         inherit (roles) evaluator;
         worker = {
+          virtualisation.writableStoreUseTmpfs = lib.mkIf workerReboot false;
           imports = [
             roles.worker
             proxy
@@ -179,6 +184,13 @@ pkgs.testers.runNixOSTest (
     )
     + builtins.readFile ./retained.py
     + "\n"
-    + builtins.readFile (if applicationLoss then ./application_loss.py else ./writer_loss.py);
+    + builtins.readFile (
+      if applicationLoss then
+        ./application_loss.py
+      else if workerReboot then
+        ./worker_reboot.py
+      else
+        ./writer_loss.py
+    );
   }
 )
