@@ -3,6 +3,7 @@ module
 public import HydraQueuePostgres.NamedEvaluationMaterialization.Successor.Visit
 public import HydraQueue.NamedEvaluationMaterialization.Successor.Selection
 import all HydraQueuePostgres.NamedEvaluationMaterialization.Successor
+import all HydraQueuePostgres.NamedEvaluationMaterialization.Group
 import all HydraQueuePostgres.NamedEvaluationMaterialization.ManagedWarm
 import all HydraQueuePostgres.NamedEvaluationMaterialization
 import all HydraCompletionPostgres.ResourceReserved
@@ -19,7 +20,7 @@ namespace Hydra.Controller.NamedEvaluationMaterialization.Postgres.Successor.Sel
 
 open Hydra.Evaluator Hydra.Completion DurableQueue RemoteEvaluationWork Checkpoint
 open RealizationHandoff (SelectedIntent)
-open ManagedWarm (Link)
+open ManagedWarm (Link GroupLink Transfer)
 open Lean (toJson fromJson? Json)
 
 local notation "Call" => Hydra.GrantProposal.Call UInt64 UInt64 String
@@ -27,9 +28,8 @@ local notation "Token" => ST.Internal.Void IO.RealWorld
 
 /-- Provision explicitly on an evaluator ledger already supporting transfers.
 The second immutable record distinguishes completed delivery from repair. -/
-public def install (l : Link) : IO Unit := do
-  l.verify
-  ScheduledObservation.verifyTransfer l
+public def install (l : Transfer grouped) : IO Unit := do
+  let _ ← verified l
   let reply ← l.tx "
     CREATE TABLE hydra_resource_reserved.successor_selection (
       request_id numeric(20,0), generation numeric(20,0), ticket bytea NOT NULL,
@@ -84,7 +84,7 @@ private structure Ticket where
   deriving Lean.ToJson, Lean.FromJson
 
 /-- Canonical ticket bytes for the two journal observations and selected continuation. -/
-public def encode (l : Link) (i : Intent) (r : Receipt) (compared suffix : Page)
+public def encode (l : Transfer grouped) (i : Intent) (r : Receipt) (compared suffix : Page)
     (item : SelectedIntent) : ByteArray :=
   let t := i.trigger
   let prior := r.original.call
@@ -96,14 +96,14 @@ public def encode (l : Link) (i : Intent) (r : Receipt) (compared suffix : Page)
   (toJson ticket).compress.toUTF8
 
 /-- Reconstruct the selection using the configured policy and Iets decoder. -/
-public def propose (l : Link) (render : Render) (r : Receipt) (compared suffix : Page) :=
+public def propose (l : Transfer grouped) (render : Render) (r : Receipt) (compared suffix : Page) :=
   SuccessorSelection.propose IetsJournal.decodeReport render l.policy.policy l.rule
     r.original r.successor r.retained compared suffix
 
 -- The assignment-zero cursor cannot extend past this frozen open prefix.
 -- Match every ordinal, original raw line and indexed name independently.
 /-- SQL predicate for the original transfer, both grants, policy and frozen checkpoint. -/
-public def bound (l : Link) (i : Intent) (r : Receipt) : Except String String := do
+public def bound (l : Transfer grouped) (i : Intent) (r : Receipt) : Except String String := do
   let g := r.original
   let next := r.successor
   let guard ← exact l.policy g
@@ -128,7 +128,7 @@ public def bound (l : Link) (i : Intent) (r : Receipt) : Except String String :=
 
 -- Lock in the same order as turnover. Use separate READ COMMITTED statements
 -- so the final comparison sees a competing acceptance or settlement.
-private def commit (l : Link) (i : Intent) (r : Receipt) (bytes : ByteArray) : IO Unit := do
+private def commit (l : Transfer grouped) (i : Intent) (r : Receipt) (bytes : ByteArray) : IO Unit := do
   let guard ← IO.ofExcept (bound l i r)
   let c := l.evaluator.config
   let limits ← ResourceReservedPostgres.ordered c.pool c.limits
@@ -153,9 +153,8 @@ private def commit (l : Link) (i : Intent) (r : Receipt) (bytes : ByteArray) : I
       AND ticket = {blob bytes} AND {guard}" false
   unless answer == "accepted" do throw (IO.userError "stale or conflicting successor selection")
 
-/-- Poll one successor row after the checked prefix. A short, open journal
-defers. Acceptance alone never issues a child registration or releases a hold. -/
-public def accept (l : Link) (render : Render) (i : Intent) {id : JournalAuthority.Id}
+private def acceptUsing (l : Transfer grouped) (validate : SelectedIntent → IO α)
+    (render : Render) (i : Intent) {id : JournalAuthority.Id}
     (route : Protected ε id) (row : Row l i route.claimant) : IO Bool := do
   let v ← visit l i route row
   if let .rejected _ := v then throw (IO.userError "invalid successor prefix")
@@ -166,10 +165,23 @@ public def accept (l : Link) (render : Render) (i : Intent) {id : JournalAuthori
     | throw (IO.userError "invalid successor continuation")
   if page.reports.isEmpty && page.terminal.isNone then return false
   let item ← IO.ofExcept (propose l render m.receipt compared page)
-  let _ ← Early.validateOffer l.destination.config l.rule item.registered
+  let _ ← validate item.registered
   unless (← ManagedWarm.inventory l m.work).isEmpty do throw (IO.userError "existing successor child")
   commit l i m.receipt (encode l i m.receipt compared page item.registered)
   return true
+
+/-- Poll one successor row after the checked prefix. A short, open journal
+defers. Acceptance alone never issues a child registration or releases a hold. -/
+public def accept (l : Link) (render : Render) (i : Intent) {id : JournalAuthority.Id}
+    (route : Protected ε id) (row : Row l i route.claimant) : IO Bool :=
+  acceptUsing l (Early.validateOffer l.destination.config l.rule) render i route row
+
+/-- Require the complete installed group at acceptance. Inventory reads
+use the verified destination writer, including its fleet guard. -/
+public def acceptGroup (l : GroupLink) (render : Render) (i : Intent) {id : JournalAuthority.Id}
+    (route : Protected ε id) (row : Row l i route.claimant) : IO Bool := do
+  let link ← verifiedGroup l
+  acceptUsing link (ManagedWarm.validateGroup link) render i route ⟨row.call, row.assignment⟩
 
 /-- Accepted ticket reconstructed under the supplied trigger and policy. -/
 public structure Decoded where
@@ -188,7 +200,7 @@ public structure Decoded where
 
 /-- Decode without a producer call. Supply the authoritative original grant
 and trigger and separately verify the transfer and checkpoint with `bound`. -/
-public def decode (l : Link) (render : Render) (trigger : Scheduled.Trigger) (g : Grant)
+public def decode (l : Transfer grouped) (render : Render) (trigger : Scheduled.Trigger) (g : Grant)
     (bytes : ByteArray) : Except String Decoded := do
   let some text := String.fromUTF8? bytes | throw "invalid successor selection"
   let ticket : Ticket ← fromJson? (← Json.parse text)
@@ -207,7 +219,7 @@ public def decode (l : Link) (render : Render) (trigger : Scheduled.Trigger) (g 
       trigger.run.attempt = item.registered.origin.attempt do throw "changed successor ticket"
   return ⟨i, target, r, compared, suffix, item⟩
 
-private def delivered (l : Link) (i : Intent) (r : Receipt) (bytes : ByteArray)
+private def delivered (l : Transfer grouped) (i : Intent) (r : Receipt) (bytes : ByteArray)
     (finish : Option UInt64) : IO (Option UInt64) := do
   let guard ← IO.ofExcept (bound l i r)
   let matchesTicket := s!"{parent r} AND ticket = {blob bytes} AND {guard}"
@@ -225,7 +237,7 @@ private def delivered (l : Link) (i : Intent) (r : Receipt) (bytes : ByteArray)
   unless toString child.toUInt64 == reply do throw (IO.userError "invalid delivered key")
   return some child.toUInt64
 
-private def inventory (l : Link) (d : Decoded) : IO (Option Key) := do
+private def inventory (l : Transfer grouped) (d : Decoded) : IO (Option Key) := do
   let old ← IO.ofExcept d.receipt.original.work
   let next ← IO.ofExcept (NamedCapacity.interpret d.receipt.successor.request.descriptor)
   unless (← ManagedWarm.inventory l next).isEmpty do throw (IO.userError "crossed successor registration")
@@ -238,14 +250,10 @@ private def inventory (l : Link) (d : Decoded) : IO (Option Key) := do
     return some key
   | _ => throw (IO.userError "ambiguous logical child")
 
-/-- Recover the exact accepted ticket. Never revisit a producer, allocate a
-new evaluator or consult live dispatch. A completed delivery must already
-have its original child and enrollment. Before that receipt, only an exact
-retry of the selected intent is permitted. -/
-public def repair (l : Link) (render : Render) (i : Intent) (id : JournalAuthority.Id)
-    (claimant : UInt64) : IO (SelectedIntent × Call) := do
-  l.verify
-  ScheduledObservation.verifyTransfer l
+private def repairUsing (l : Transfer grouped) (validate : SelectedIntent → IO α)
+    (deliver : SelectedIntent → Key → α → Bool → IO β)
+    (render : Render) (i : Intent) (id : JournalAuthority.Id)
+    (claimant : UInt64) : IO (SelectedIntent × β) := do
   let g ← Reconcile.originalGrant l i.trigger i.original claimant
   let (_, call) ← IO.ofExcept (candidate i g id)
   let text ← l.tx s!"SELECT encode(ticket, 'hex') FROM hydra_resource_reserved.successor_selection
@@ -256,7 +264,7 @@ public def repair (l : Link) (render : Render) (i : Intent) (id : JournalAuthori
     throw (IO.userError "changed replacement")
   let item := d.selection.registered
   let dest := l.destination
-  let offer ← Early.validateOffer dest.config l.rule item
+  let offer ← validate item
   let completed ← delivered l i d.receipt bytes none
   let existing ← inventory l d
   let key ← match completed with
@@ -266,23 +274,53 @@ public def repair (l : Link) (render : Render) (i : Intent) (id : JournalAuthori
       pure key
     | none => do
       let key ← Early.confirm dest.source dest.config item
-      unless existing.all (· == key) && (← inventory l d) == some key do
+      unless existing.all (· == key) && decide ((← inventory l d) = some key) do
         throw (IO.userError "unconfirmed successor child")
       pure key
-  let child := ManagedWarm.proposal key offer
-  let expected := ManagedWarm.expected item offer
-  if completed.isNone then
-    PostgresAdmission.Identity.retainUsing .managedWarm dest.source dest.writer dest.config child expected
-  ManagedWarm.check l child expected
+  let child ← deliver item key offer completed.isNone
   if completed.isNone then
     unless (← delivered l i d.receipt bytes (some key.request)) == some key.request do
       throw (IO.userError "unconfirmed successor delivery")
   return (item, child)
 
-/-- Each accepted selection follows the recorded assignment-one Start and a
-fresh successor suffix read. The protected writer receives that same proposal
-with its unchanged citation under the original parent. -/
-public def Accepted (l : Link) (render : Render) (i : Intent) {id : JournalAuthority.Id}
+private def single (l : Link) (item : SelectedIntent) (key : Key)
+    (offer : LiveAdmission.Placement UInt64 UInt64 String) (pending : Bool) : IO Call := do
+  let dest := l.destination
+  let child := ManagedWarm.proposal key offer
+  let expected := ManagedWarm.expected item offer
+  if pending then
+    PostgresAdmission.Identity.retainUsing .managedWarm dest.source dest.writer dest.config child expected
+  ManagedWarm.check l child expected
+  return child
+
+/-- Recover the exact accepted ticket. Never revisit a producer, allocate a
+new evaluator or consult live dispatch. A completed delivery must already
+have its original child and enrollment. Before that receipt, only an exact
+retry of the selected intent is permitted. -/
+public def repair (l : Link) (render : Render) (i : Intent) (id : JournalAuthority.Id)
+    (claimant : UInt64) : IO (SelectedIntent × Call) := do
+  l.verify
+  ScheduledObservation.verifyTransfer l
+  repairUsing l (Early.validateOffer l.destination.config l.rule) (single l) render i id claimant
+
+private def group (l : GroupLink) (item : SelectedIntent) (key : Key) (_ : Unit)
+    (pending : Bool) : IO Key := do
+  let d := l.destination
+  if pending then
+    let _ ← PostgresAdmission.Enrollment.retainRegistered d.writer d.config l.rule item key
+  let _ ← NamedRealizationConsumer.Postgres.ManagedObservation.observe (d.writer · true) d.config
+    l.route.history l.route.scope l.rule item key
+  return key
+
+/-- Return one logical child after checking all its enrolled alternatives.
+Replaying a completed delivery can neither register nor re-enroll it. -/
+public def repairGroup (l : GroupLink) (render : Render) (i : Intent) (id : JournalAuthority.Id)
+    (claimant : UInt64) : IO (SelectedIntent × Key) := do
+  let link ← verifiedGroup l
+  repairUsing link (ManagedWarm.validateGroup link) (group link) render i id claimant
+
+private def AcceptedUsing (l : Transfer grouped) (validate : SelectedIntent → IO α)
+    (render : Render) (i : Intent) {id : JournalAuthority.Id}
     (route : Protected ε id) (row : Row l i route.claimant) (s t : Token) : Prop :=
     row.assignment = 1 ∧
       ∃ m page item offer a b c d e,
@@ -292,17 +330,17 @@ public def Accepted (l : Link) (render : Render) (i : Intent) {id : JournalAutho
         propose l render m.receipt m.confirmed.page page = .ok item ∧
         item.registered.origin.attempt = SuccessorSelection.parent m.receipt.original ∧
         item.registered.evidence = item.producer.evidence ∧
-        Early.validateOffer l.destination.config l.rule item.registered b = .ok offer c ∧
+        validate item.registered b = .ok offer c ∧
         ManagedWarm.inventory l m.work c = .ok #[] d ∧
         commit l i m.receipt (encode l i m.receipt m.confirmed.page page item.registered)
           d = .ok () e ∧ e = t
 
 /-- A successful acceptance witnesses those ordered checks. -/
-public theorem accepted {l : Link} {render : Render} {i : Intent} {id : JournalAuthority.Id}
+private theorem acceptedUsing {l : Transfer grouped} {validate : SelectedIntent → IO α} {render : Render} {i : Intent} {id : JournalAuthority.Id}
     {route : Protected ε id} {row : Row l i route.claimant} {s t : Token}
-    (ok : accept l render i route row s = .ok true t) :
-    Accepted l render i route row s t := by
-  unfold accept at ok
+    (ok : acceptUsing l validate render i route row s = .ok true t) :
+    AcceptedUsing l validate render i route row s t := by
+  unfold acceptUsing at ok
   obtain ⟨v, a, first, ok⟩ := Hydra.EST.bind_ok.mp ok
   cases v <;> try cases ok
   rename_i m
@@ -328,9 +366,38 @@ public theorem accepted {l : Link} {render : Render} {i : Intent} {id : JournalA
     exact ⟨assignment, m, page, item, offer, a, b, c, d, _, first, winner, read, formed,
       parent, citation, offered, missing ▸ inspected, saved, rfl⟩
 
+/-- Each accepted selection follows the recorded assignment-one Start and a
+fresh successor suffix read. The protected writer receives that same proposal
+with its unchanged citation under the original parent. -/
+public def Accepted (l : Link) (render : Render) (i : Intent) {id : JournalAuthority.Id}
+    (route : Protected ε id) (row : Row l i route.claimant) (s t : Token) : Prop :=
+  AcceptedUsing l (Early.validateOffer l.destination.config l.rule) render i route row s t
+
+/-- A successful singleton acceptance witnesses those ordered checks. -/
+public theorem accepted {l : Link} {render : Render} {i : Intent} {id : JournalAuthority.Id}
+    {route : Protected ε id} {row : Row l i route.claimant} {s t : Token}
+    (ok : accept l render i route row s = .ok true t) :
+    Accepted l render i route row s t := acceptedUsing ok
+
+/-- The same prefix, suffix, attribution and commit checks run against
+the installed group with all ordered placements validated. -/
+public def AcceptedGroup (l : GroupLink) (render : Render) (i : Intent) {id : JournalAuthority.Id}
+    (route : Protected ε id) (row : Row l i route.claimant) (s t : Token) : Prop :=
+    ∃ link a, verifiedGroup l s = .ok link a ∧
+      AcceptedUsing link (ManagedWarm.validateGroup link) render i route ⟨row.call, row.assignment⟩ a t
+
+/-- The actual successful grouped acceptance has this trace. -/
+public theorem acceptedGroup {l : GroupLink} {render : Render} {i : Intent} {id : JournalAuthority.Id}
+    {route : Protected ε id} {row : Row l i route.claimant} {s t : Token}
+    (ok : acceptGroup l render i route row s = .ok true t) :
+    AcceptedGroup l render i route row s t := by
+  unfold acceptGroup at ok
+  obtain ⟨link, _, checked, ok⟩ := Hydra.EST.bind_ok.mp ok
+  exact ⟨_, _, checked, acceptedUsing ok⟩
+
 /-- Parsing a ticket recomputes the attribution and recovers the same
 canonical bytes. The stored citation alone cannot authorize a different job. -/
-public theorem decoded {l : Link} {render trigger g bytes result}
+public theorem decoded {l : Transfer grouped} {render trigger g bytes result}
     (ok : decode l render trigger g bytes = .ok result) :
     result.receipt.original = g ∧ result.intent.trigger = trigger ∧
     propose l render result.receipt result.compared result.suffix = .ok result.selection ∧
@@ -376,6 +443,7 @@ public theorem repaired {l : Link} {render i id claimant item child s t}
   unfold repair at ok
   obtain ⟨_, _, verified, ok⟩ := Hydra.EST.bind_ok.mp ok
   obtain ⟨_, _, policy, ok⟩ := Hydra.EST.bind_ok.mp ok
+  unfold repairUsing at ok
   obtain ⟨g, _, grant, ok⟩ := Hydra.EST.bind_ok.mp ok
   obtain ⟨⟨work, call⟩, _, formed, ok⟩ := Hydra.EST.bind_ok.mp ok
   obtain ⟨proposal, rfl⟩ := PostgresCursor.ofExcept_ok.mp formed
@@ -398,10 +466,13 @@ public theorem repaired {l : Link} {render i id claimant item child s t}
     obtain ⟨_, _, verifiedKey, ok⟩ := Hydra.EST.bind_ok.mp ok
     split at ok
     case isFalse => contradiction
-    obtain ⟨_, _, same, ok⟩ := Hydra.EST.bind_ok.mp ok
-    cases same
-    obtain ⟨_, _, enrolled, ok⟩ := Hydra.EST.bind_ok.mp ok
-    obtain ⟨_, _, inspected, ok⟩ := Hydra.EST.bind_ok.mp ok
+    obtain ⟨_, _, chosen, ok⟩ := Hydra.EST.bind_ok.mp ok
+    cases chosen
+    obtain ⟨_, _, applied, ok⟩ := Hydra.EST.bind_ok.mp ok
+    unfold single at applied
+    obtain ⟨_, _, same, applied⟩ := Hydra.EST.bind_ok.mp applied
+    obtain ⟨_, _, inspected, applied⟩ := Hydra.EST.bind_ok.mp applied
+    cases applied
     obtain ⟨saved, _, recorded, ok⟩ := Hydra.EST.bind_ok.mp ok
     split at ok
     case isFalse => contradiction
@@ -422,12 +493,116 @@ public theorem repaired {l : Link} {render i id claimant item child s t}
       rename_i equal
       have eq := eq_of_beq equal
       subst childKey
-      obtain ⟨_, _, same, ok⟩ := Hydra.EST.bind_ok.mp ok
-      cases same
-      obtain ⟨_, _, inspected, ok⟩ := Hydra.EST.bind_ok.mp ok
+      obtain ⟨_, _, chosen, ok⟩ := Hydra.EST.bind_ok.mp ok
+      cases chosen
+      obtain ⟨_, _, applied, ok⟩ := Hydra.EST.bind_ok.mp ok
+      unfold single at applied
+      obtain ⟨_, _, inspected, applied⟩ := Hydra.EST.bind_ok.mp applied
+      cases applied
       cases ok
       exact ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, verified, policy, grant, read,
         parsed, decoded, valid.2.2, valid.2.1, ⟨_, proposal⟩, rfl, offered, status, found, rfl,
         inspected, .inl ⟨rfl, rfl, rfl, rfl⟩⟩
+
+/-- The ticket and both producer identities are checked before the first
+child effect. Pending delivery confirms and enrolls the original logical
+child. Completed delivery rechecks the entire protected enrollment. -/
+public def RepairedGroup (l : GroupLink) (render : Render) (i : Intent) (id : JournalAuthority.Id)
+    (claimant : UInt64) (item : SelectedIntent) (key : Key) (s t : Token) : Prop :=
+  ∃ link a g c text bytes d h j completed k prior m n o decision,
+    verifiedGroup l s = .ok link a ∧
+    Reconcile.originalGrant link i.trigger i.original claimant a = .ok g c ∧
+    link.tx s!"SELECT encode(ticket, 'hex') FROM hydra_resource_reserved.successor_selection
+    WHERE request_id = {g.call.key.request} AND generation = {g.call.key.generation}" true c =
+      .ok text h ∧ Sql.decodeBlob text = some bytes ∧
+    decode link render i.trigger g bytes = .ok d ∧
+    d.target = id ∧ d.intent.frontier = i.frontier ∧
+    (∃ work, candidate i g id = .ok (work, d.receipt.successor)) ∧
+    item = d.selection.registered ∧
+    ManagedWarm.validateGroup link item h = .ok () j ∧
+    delivered link i d.receipt bytes none j = .ok completed k ∧
+    inventory link d k = .ok prior m ∧
+    NamedRealizationConsumer.Postgres.ManagedObservation.Observed (link.destination.writer · true)
+      link.destination.config link.route.history link.route.scope link.rule item key decision n o ∧
+    ((completed = some key.request ∧ prior = some key ∧ m = n ∧ o = t) ∨
+      (completed = none ∧ ∃ u v rows,
+        Early.confirm link.destination.source link.destination.config item m = .ok key u ∧
+        inventory link d u = .ok (some key) v ∧
+        PostgresAdmission.Enrollment.RetainedGroup link.destination.writer link.destination.config
+          link.rule item key rows v n ∧
+        delivered link i d.receipt bytes (some key.request) o = .ok (some key.request) t))
+
+/-- Repair returns the key used by the full grouped observation. A recorded
+delivery cannot stand in for absent registrations or missing alternatives. -/
+public theorem repairedGroup {l : GroupLink} {render i id claimant item child s t}
+    (ok : repairGroup l render i id claimant s = .ok (item, child) t) :
+    RepairedGroup l render i id claimant item child s t := by
+  unfold repairGroup at ok
+  obtain ⟨link, _, verified, ok⟩ := Hydra.EST.bind_ok.mp ok
+  unfold repairUsing at ok
+  obtain ⟨g, _, grant, ok⟩ := Hydra.EST.bind_ok.mp ok
+  obtain ⟨⟨work, call⟩, _, formed, ok⟩ := Hydra.EST.bind_ok.mp ok
+  obtain ⟨proposal, rfl⟩ := PostgresCursor.ofExcept_ok.mp formed
+  obtain ⟨text, _, read, ok⟩ := Hydra.EST.bind_ok.mp ok
+  cases parsed : Sql.decodeBlob text <;> simp only [parsed] at ok
+  · contradiction
+  rename_i bytes
+  obtain ⟨d, _, checked, ok⟩ := Hydra.EST.bind_ok.mp ok
+  obtain ⟨decoded, rfl⟩ := PostgresCursor.ofExcept_ok.mp checked
+  split at ok
+  case isFalse => contradiction
+  rename_i valid
+  obtain ⟨⟨⟩, _, offered, ok⟩ := Hydra.EST.bind_ok.mp ok
+  obtain ⟨completed, _, status, ok⟩ := Hydra.EST.bind_ok.mp ok
+  obtain ⟨prior, _, found, ok⟩ := Hydra.EST.bind_ok.mp ok
+  rw [← valid.1] at proposal
+  cases completed with
+  | none =>
+    obtain ⟨key, _, ensured, ok⟩ := Hydra.EST.bind_ok.mp ok
+    obtain ⟨after, _, verifiedKey, ok⟩ := Hydra.EST.bind_ok.mp ok
+    split at ok
+    case isFalse => contradiction
+    rename_i checkedKey
+    simp only [Bool.and_eq_true, decide_eq_true_eq] at checkedKey
+    have sameKey : after = some key := checkedKey.2
+    subst after
+    obtain ⟨_, _, chosen, ok⟩ := Hydra.EST.bind_ok.mp ok
+    cases chosen
+    obtain ⟨_, _, applied, ok⟩ := Hydra.EST.bind_ok.mp ok
+    unfold group at applied
+    obtain ⟨_, _, retained, applied⟩ := Hydra.EST.bind_ok.mp applied
+    obtain ⟨_, _, inspected, applied⟩ := Hydra.EST.bind_ok.mp applied
+    cases applied
+    obtain ⟨saved, _, recorded, ok⟩ := Hydra.EST.bind_ok.mp ok
+    split at ok
+    case isFalse => contradiction
+    rename_i equal
+    have eq := eq_of_beq equal
+    subst saved
+    cases ok
+    exact ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, verified, grant, read,
+      parsed, decoded, valid.2.2, valid.2.1, ⟨_, proposal⟩, rfl, offered, status, found,
+      NamedRealizationConsumer.Postgres.ManagedObservation.observedGroup inspected,
+      .inr ⟨rfl, _, _, _, ensured, verifiedKey, PostgresAdmission.Enrollment.retainedGroup retained, recorded⟩⟩
+  | some childKey =>
+    cases prior with
+    | none => contradiction
+    | some key =>
+      dsimp only at ok
+      split at ok
+      case isFalse => contradiction
+      rename_i equal
+      have eq := eq_of_beq equal
+      subst childKey
+      obtain ⟨_, _, chosen, ok⟩ := Hydra.EST.bind_ok.mp ok
+      cases chosen
+      obtain ⟨_, _, applied, ok⟩ := Hydra.EST.bind_ok.mp ok
+      unfold group at applied
+      obtain ⟨_, _, inspected, applied⟩ := Hydra.EST.bind_ok.mp applied
+      cases applied
+      cases ok
+      exact ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, verified, grant, read,
+        parsed, decoded, valid.2.2, valid.2.1, ⟨_, proposal⟩, rfl, offered, status, found,
+        NamedRealizationConsumer.Postgres.ManagedObservation.observedGroup inspected, .inl ⟨rfl, rfl, rfl, rfl⟩⟩
 
 end Hydra.Controller.NamedEvaluationMaterialization.Postgres.Successor.Selection

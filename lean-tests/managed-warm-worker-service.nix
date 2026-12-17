@@ -41,6 +41,9 @@ let
           else
             printf '%s\n' "$row"
           fi
+          if test -f "$arg.successor"; then
+            printf '%s\n' '{"attrPath":["later"],"drvPath":"/nix/store/22222222222222222222222222222222-selected.drv","outputs":{"out":null}}'
+          fi
           for ((i=0; i<waitSteps; i++)); do
             if test -f "$arg"; then exit 0; fi
             ${pkgs.coreutils}/bin/sleep 0.1
@@ -181,15 +184,19 @@ let
 in
 pkgs.runCommand "hydra-managed-warm-worker-service" { } ''
   export TMPDIR="$PWD/warm-worker-tmp"
-  mkdir -p "$TMPDIR/pgsock"
-  export PGDATA="$TMPDIR/data" PGHOST="$TMPDIR/pgsock" PGPORT=55432
-  export PGDATABASE=postgres PGUSER=hydra_fixture
-  ${timeout} --kill-after=5s 30s ${postgres}/bin/initdb \
-    --no-locale --encoding=UTF8 --auth=trust --username="$PGUSER"
-  trap '${timeout} --kill-after=5s 15s ${postgres}/bin/pg_ctl -w -m immediate stop || true' EXIT
-  printf "listen_addresses = '%s'\nunix_socket_directories = '%s'\nport = %s\n" \
-    "" "$PGHOST" "$PGPORT" >> "$PGDATA/postgresql.conf"
-  ${timeout} --kill-after=5s 20s ${postgres}/bin/pg_ctl -w -l "$TMPDIR/postgres.log" start
+  startWarmCluster() {
+    local root=$1
+    mkdir -p "$root/pgsock"
+    export PGDATA="$root/data" PGHOST="$root/pgsock" PGPORT=55432
+    export PGDATABASE=postgres PGUSER=hydra_fixture
+    ${timeout} --kill-after=5s 30s ${postgres}/bin/initdb \
+      --no-locale --encoding=UTF8 --auth=trust --username="$PGUSER"
+    trap '${timeout} --kill-after=5s 15s ${postgres}/bin/pg_ctl -w -m immediate stop || true' EXIT
+    printf "listen_addresses = '%s'\nunix_socket_directories = '%s'\nport = %s\n" \
+      "" "$PGHOST" "$PGPORT" >> "$PGDATA/postgresql.conf"
+    ${timeout} --kill-after=5s 20s ${postgres}/bin/pg_ctl -w -l "$root/postgres.log" start
+  }
+  startWarmCluster "$TMPDIR"
   for role in plain protected; do
     ${postgres}/bin/createdb "$role"
     printf '[%s]\nhost=%s\nport=%s\nuser=%s\ndbname=%s\n' \
@@ -284,18 +291,25 @@ pkgs.runCommand "hydra-managed-warm-worker-service" { } ''
       ${pkgs.lib.getExe scheduler}
   pg=${postgres}/bin
   capacity="$TMPDIR/evaluation-capacity"
-  mkdir -p "$capacity"
-  for policy in single overlap grouped; do
-    for name in source ledger managed original successor; do
-      "$pg/createdb" "capacity-$policy-$name"
-      printf '[%s]\nhost=%s\nport=%s\nuser=%s\ndbname=capacity-%s-%s\n' \
-        "$name" "$PGHOST" "$PGPORT" "$PGUSER" "$policy" "$name" >> "$capacity/$policy.conf"
+  # Restart only the separate evaluator-capacity databases.
+  (
+    startWarmCluster "$capacity"
+    for policy in single overlap grouped; do
+      for name in source ledger managed original successor; do
+        "$pg/createdb" "capacity-$policy-$name"
+        printf '[%s]\nhost=%s\nport=%s\nuser=%s\ndbname=capacity-%s-%s\n' \
+          "$name" "$PGHOST" "$PGPORT" "$PGUSER" "$policy" "$name" >> "$capacity/$policy.conf"
+      done
     done
-  done
-  PATH=${pkgs.gzip}/bin ${timeout} --kill-after=5s 180s \
-    ${lean} -DwarningAsError=true --run ${./ManagedEvaluationCapacity.lean} \
-      "$pg/psql" ${pkgs.lib.getExe setup} ${pkgs.lib.getExe reconciler} \
-      ${pkgs.lib.getExe leanRuntime.programs.hydra-lean-evaluator} ${producer} "$capacity"
+    PATH=${pkgs.gzip}/bin ${timeout} --kill-after=5s 180s \
+      ${lean} -DwarningAsError=true --run ${./ManagedEvaluationCapacity.lean} \
+        "$pg/psql" ${pkgs.lib.getExe setup} ${pkgs.lib.getExe reconciler} \
+        ${pkgs.lib.getExe leanRuntime.programs.hydra-lean-evaluator} ${producer} "$capacity"
+    ${timeout} --kill-after=5s 30s "$pg/pg_ctl" -w -m fast -l "$capacity/postgres.log" restart
+    ${timeout} --kill-after=5s 60s \
+      ${lean} -DwarningAsError=true --run ${./ManagedEvaluationCapacity.lean} recover \
+        "$pg/psql" "$capacity/grouped"
+  )
   "$pg/psql" -c 'CREATE ROLE group_reader LOGIN; ALTER ROLE group_reader SET default_transaction_read_only=on'
   installManagedGroup() {
     local suite=$1

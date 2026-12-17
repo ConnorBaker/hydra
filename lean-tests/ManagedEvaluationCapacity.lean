@@ -1,3 +1,6 @@
+import HydraQueueNix.NamedPlacement.Offer
+import HydraQueuePostgres.NamedEvaluationMaterialization.Successor.Selection
+import HydraQueuePostgres.NamedEvaluationMaterialization.Successor.Discovery
 import HydraAdmissionRpc.RemoteEvaluationWork.Grpc
 import HydraWeb.Jobsets.Durable
 import HydraQueuePostgres.NamedEvaluationMaterialization.ScheduledConfig
@@ -46,6 +49,113 @@ private def withProducer (evaluator : String) (p : Producer) (use : IO Unit) : I
   finally
     if (← child.tryWait).isNone then child.kill
     discard child.wait
+
+private def scope := (toJson ("demo", "ci")).compress
+
+private def groupLink (psql : String) (c : ScheduledConfig.Config) : IO ManagedWarm.GroupLink := do
+  let e ← c.evaluator.open psql #[scope] .ordinary
+  let d ← c.destination.open psql #[] .managedWarm
+  let writer := (c.destination.ledger.connection psql).transaction
+  return ⟨⟨(c.evaluator.registry.connection psql).transaction,
+    (c.evaluator.ledger.connection psql).transaction, e.config⟩,
+    ⟨writer, writer, d.config⟩, ⟨c.wireHistory, c.scope⟩, c.rule⟩
+
+private def transfer (link : ManagedWarm.GroupLink) (placement : EvaluationEnrollment.Placement)
+    (id : JournalAuthority.Id) : IO Successor.Discovery := do
+  let old ← IO.ofExcept (JournalAuthority.parse link.rule.authority)
+  let some found ← Successor.discover link scope placement old id "ready".toUTF8
+    | throw (IO.userError "missing grouped transfer")
+  check (found.active && found.receipt.original.assignment == 0 &&
+    found.receipt.successor.operation == 9 && found.decision.receipt == some (.recorded (.granted 1)))
+    "changed grouped successor grant"
+  return found
+
+private def selectChild (link : ManagedWarm.GroupLink) (placement : EvaluationEnrollment.Placement)
+    (next : Producer) : IO Unit := do
+  let d ← transfer link placement next.authority
+  let render := NamedPlacement.encodeOffer link.destination.config.limits
+  let address : Hydra.Evaluator.Grpc.Endpoint := ⟨"127.0.0.1", next.port, 5000⟩
+  let route := RemoteEvaluationWork.Protected.grpc next.authority placement.claimant address
+  let accept := fun l => Successor.Selection.acceptGroup l render d.intent route ⟨d.receipt.successor, 1⟩
+  let e := link.evaluator
+  let flip := {link with rule.placements := link.rule.placements.reverse}
+  let tickets := e.writer "SELECT count(*) FROM hydra_resource_reserved.successor_selection" true
+  check ((← (accept flip).toBaseIO).toOption.isNone && (← tickets) == "0") "accepted a reordered policy"
+  let interrupt : Sql.Postgres.Transaction := fun sql ro => do
+    let answer ← e.writer sql ro
+    if sql.contains "INSERT INTO hydra_resource_reserved.successor_selection" then
+      throw (IO.userError "lost grouped ticket reply")
+    return answer
+  let .error (.userError "lost grouped ticket reply") ←
+      (accept {link with evaluator.writer := interrupt}).toBaseIO
+    | throw (IO.userError "missing successor continuation")
+  check (← accept link) "ticket replay failed"
+  check ((← tickets) == "1") "expected one accepted successor selection"
+
+-- Run without a listener on either authority. The second pass reopens
+-- every provider after PostgreSQL itself has restarted.
+private def repairChild (psql : String) (dir : System.FilePath) (restart : Bool) : IO Unit := do
+  let json ← IO.ofExcept (Json.parse (← IO.FS.readFile (dir / "fresh" / "config.json")))
+  let c : ScheduledConfig.Config ← IO.ofExcept (json.getObjValAs? _ "managedWarmQueue")
+  let peer ← IO.ofExcept (json.getObjVal? "managedSuccessor")
+  let id ← IO.ofExcept (peer.getObjValAs? String "authority" >>= JournalAuthority.parse)
+  let link ← groupLink psql c
+  let d ← transfer link c.evaluationPlacement id
+  let render := NamedPlacement.encodeOffer link.destination.config.limits
+  let repair := fun l target => Successor.Selection.repairGroup l render d.intent target
+    c.evaluationPlacement.claimant
+  let e := link.evaluator.writer
+  let dest := link.destination.writer
+  let children := dest "SELECT count(*) FROM hydra_realization_registration.bindings" true
+  let delivered := e "SELECT child FROM hydra_resource_reserved.successor_delivery" true
+  -- The evaluator checks its original enrollment under a row lock.
+  -- No new delivery receipt or destination write is needed on replay.
+  let ledger : Sql.Postgres.Transaction := fun sql ro => do
+    if sql.contains "INSERT INTO" then throw (IO.userError "unexpected delivery write")
+    e sql ro
+  let checked := {link with evaluator.writer := ledger, destination.writer := fun sql _ => dest sql true}
+  if !restart then
+    check ((← (repair link d.intent.original).toBaseIO).toOption.isNone &&
+      (← (repair link (← JournalAuthority.fresh)).toBaseIO).toOption.isNone &&
+      (← (repair {link with rule.placements := c.rule.placements.reverse} id).toBaseIO).toOption.isNone &&
+      (← children) == "0") "crossed recovery registered a child"
+    let interrupt : Sql.Postgres.Transaction := fun sql ro => do
+      if sql.contains "DO $enroll$" then throw (IO.userError "before enrollment")
+      dest sql ro
+    let .error (.userError "before enrollment") ←
+        (repair {link with destination.writer := interrupt} id).toBaseIO
+      | throw (IO.userError "missed registration cut")
+    check ((← children) == "1" && (← delivered).isEmpty) "registration sealed delivery"
+  else
+    -- Leave the actual immutable enrollment intact. Present a missing
+    -- second alternative in this isolated PostgreSQL fixture only.
+    discard <| dest "ALTER TABLE hydra_resource_reserved.proposal_enrollment RENAME TO saved;
+      CREATE VIEW hydra_resource_reserved.proposal_enrollment AS
+        SELECT * FROM hydra_resource_reserved.saved WHERE operation <> 82" false
+    try
+      check (← (repair checked id).toBaseIO).toOption.isNone "delivery masked a missing alternative"
+    finally
+      discard <| dest "DROP VIEW hydra_resource_reserved.proposal_enrollment;
+        ALTER TABLE hydra_resource_reserved.saved RENAME TO proposal_enrollment" false
+  let (item, key) ← repair (if restart then checked else link) id
+  let text ← e "SELECT encode(ticket,'hex') FROM hydra_resource_reserved.successor_selection" true
+  let some bytes := Sql.decodeBlob text | throw (IO.userError "missing ticket")
+  let saved ← IO.ofExcept (Successor.Selection.decode link render d.intent.trigger d.receipt.original bytes)
+  let observation ← NamedRealizationConsumer.Postgres.ManagedObservation.observe
+    (dest · true) link.destination.config c.wireHistory c.scope c.rule item key
+  let offers := Array.ofFn fun i => ((observation.inputs i).call.operation, (observation.inputs i).call.request.claimant)
+  check (decide (item = saved.selection.registered) && item.ordinal == 1 &&
+    item.origin.attempt == d.intent.trigger.run.attempt && saved.selection.producer.origin.attempt == d.producer.attempt &&
+    item.evidence == saved.selection.producer.evidence && offers == #[(81, 19), (82, 20)] &&
+    (← children) == "1" && (← delivered) == toString key.request &&
+    (← dest "SELECT count(*) FROM hydra_resource_reserved.recoverable_grants" true) == "0" &&
+    (← e "SELECT count(*) FROM hydra_resource_reserved.recoverable_grants" true) == "2")
+    "lost original, successor attribution or complete alternatives"
+  let proof := (toJson (text, key.request, key.generation)).compress
+  if restart then
+    check ((← IO.FS.readFile (dir / "expected")) == proof) "restart changed grouped delivery"
+    IO.println "Recovered one child with the same grouped assignment-one ticket after PostgreSQL restart"
+  else IO.FS.writeFile (dir / "expected") proof
 
 private def run (overlap grouped : Bool) (psql services setup exe evaluator producer : String)
     (directory : System.FilePath) : IO Unit := do
@@ -161,6 +271,9 @@ private def run (overlap grouped : Bool) (psql services setup exe evaluator prod
           !(← Hydra.Evaluator.Grpc.readPageAtAuthority address old.authority trigger.attempt 0 1).isOk)
           "obsolete listener supplied a report"
     IO.FS.removeFile old.file
+    if grouped then
+      Successor.Selection.install (← groupLink psql c)
+      IO.FS.writeFile (directory / "release.nix.successor") "emit"
     withProducer evaluator next do
       let reserve := invoke #["--reserve-managed-successors", path, request.toString]
       let reply ← reserve
@@ -213,12 +326,15 @@ private def run (overlap grouped : Bool) (psql services setup exe evaluator prod
         (← sql "ledger" "SELECT count(*) FROM hydra_resource_reserved.report_cursor WHERE frontier=1") == "1" &&
         (← attempts) == "1" && (← held) == original ++ ",9:" ++ charges && (← transfers) == "1")
         s!"fresh process did not confirm both charges and one replacement: {again}"
+      if grouped then selectChild (← groupLink psql c) placement next
     check ((← sql "managed" "SELECT count(*) FROM hydra_realization_registration.bindings") == "0")
       "reservation or prefix comparison selected a child"
   finally
     IO.FS.writeFile release "done"
+  if grouped then repairChild psql directory false
 
 def main (args : List String) : IO Unit := do
+  if let ["recover", psql, dir] := args then return ← repairChild psql dir true
   let [psql, setup, exe, evaluator, producer, dir] := args
     | throw (IO.userError "expected psql setup reconciler evaluator producer directory")
   for (mode, overlap) in [("single", false), ("overlap", true), ("grouped", true)] do
