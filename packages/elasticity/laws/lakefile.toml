@@ -49,6 +49,10 @@ name = "hydra-lib-elasticity-kubernetes"
 path = "../implementations/kubernetes"
 
 [[require]]
+name = "hydra-lib-elasticity-postgres"
+path = "../implementations/postgres"
+
+[[require]]
 name = "hydra-lib-elasticity-scheduler"
 path = "../implementations/scheduler"
 
