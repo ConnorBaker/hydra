@@ -183,6 +183,9 @@ private structure AdmissionConfig extends AdmissionSource where
 -- to the configured adviser or fail before that advancement.
 private def AdmissionConfig.read (c : WarmConfig) (json : Json) : IO AdmissionConfig := do
   let fields : AdmissionFields ← IO.ofExcept (fromJson? json)
+  unless 0 < fields.admissionBatch && fields.admissionBatch ≤ 256 &&
+      !fields.worker.trimAscii.isEmpty do
+    throw (IO.userError "invalid managed warm admission scope")
   let mode : IntakeMode ← match fields.controlledIntake.getD false, fields.reserveWhileCold.getD false with
     | false, false => pure .live
     | false, true => pure .cold
@@ -268,6 +271,31 @@ private theorem serving_iff {id r gate snapshot} :
   cases h : snapshot.lookup (.realization r.claimant) <;> cases gate <;>
     simp [routeState, h] <;> split_ifs <;> simp_all <;> grind
 
+-- A failed offer does not release the duty to visit existing holds.
+-- Returning an error never implies that neither pass made progress.
+private def runBoth (admit : IO Unit) (visit : Bool → IO Unit) : IO Unit := do
+  match ← admit.toBaseIO with
+  | .ok () => visit false
+  | .error cause =>
+    match ← (visit true).toBaseIO with
+    | .ok () => throw cause
+    | .error other => throw (IO.userError s!"admission: {cause}\nheld visit: {other}")
+
+private theorem runBoth_admission_error {admit : IO Unit} {visit : Bool → IO Unit}
+    {s u t cause} (failed : admit s = .error cause u) (visited : visit true u = .ok () t) :
+    runBoth admit visit s = .error cause t := by
+  have outcome (x : IO Unit) (k : Except IO.Error Unit → IO Unit) (w : ST.Internal.Void IO.RealWorld) :
+      (liftM x.toBaseIO >>= k) w = (match x w with
+        | .ok a v => k (.ok a) v
+        | .error e v => k (.error e) v) := by
+    change (match (x.toBaseIO.toEIO : IO _) w with
+      | .ok result v => k result v
+      | .error cause v => EST.Out.error cause v) = _
+    unfold BaseIO.toEIO EIO.toBaseIO
+    cases x w <;> rfl
+  simp only [runBoth, outcome, failed, visited]
+  rfl
+
 private def runWarm (c : WarmConfig) (psql nixStore : System.FilePath)
     (admission : Option AdmissionConfig) : IO Unit := do
   c.validate
@@ -331,20 +359,30 @@ private def runWarm (c : WarmConfig) (psql nixStore : System.FilePath)
         let enabled := (← state) != .disabled
         return fun call => enabled && ExecutorDirectory.Role.ofCall call == some (.realization r.claimant)}
     else target
-  let .stopped ← DurableQueue.PostgresAdmission.ManagedWarm.runOnce source tx roster offers
-      config.admissionBatch "managed-warm" config.planner (fun events => do
-        for event in events do
-          if let some cause := event.unavailable then throw cause)
-    | throw (IO.userError "interrupted managed warm admission")
-  if config.mode == .cold then
-    unless (← state) == .serving do return
-  -- A later pass can find a grant made by a different scheduler. Recheck
-  -- the original placement and current route before opening the client
-  -- and again before each command. The standalone visitor has no registry.
-  let port := target.port source tx roster config.admissionBatch
-  ManagedWarm.runPage {owner with verify := fun row => do
-    unless ← port.check row.call do
-      throw (IO.userError "unconfirmed managed warm placement or route")} c.realizationBatch
+  let admit : IO Unit := do
+    let .stopped ← DurableQueue.PostgresAdmission.ManagedWarm.runOnce source tx roster offers
+        config.admissionBatch "managed-warm" config.planner (fun events => do
+          for event in events do
+            if let some cause := event.unavailable then throw cause)
+      | throw (IO.userError "interrupted managed warm admission")
+    pure ()
+  runBoth admit fun failed => do
+    if config.mode == .cold then
+      unless (← state) == .serving do return
+    if failed then
+      -- Admission might have failed before validating the protected
+      -- source or attaching the configured controller. Require both.
+      let scope := DurableQueue.PostgresAdmission.Identity.scope source tx roster .managedWarm
+      scope.binding.verify
+      let ledger := DurableQueue.PostgresAdmission.Identity.ledger tx scope
+      discard <| target.attach (DurableQueue.PostgresAdmission.Enrollment.ledger ledger scope)
+    -- A later pass can find a grant made by a different scheduler. Recheck
+    -- the original placement and current route before opening the client
+    -- and again before each command. The standalone visitor has no registry.
+    let port := target.port source tx roster config.admissionBatch
+    ManagedWarm.runPage {owner with verify := fun row => do
+      unless ← port.check row.call do
+        throw (IO.userError "unconfirmed managed warm placement or route")} c.realizationBatch
 
 -- One fixed unit owns the entire one-claimant fleet and its directory.
 -- Keep operator intent separate from the immutable installation. Change

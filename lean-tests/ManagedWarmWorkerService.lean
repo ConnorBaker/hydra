@@ -573,14 +573,26 @@ private def exercise (psql service profile directory : System.FilePath)
 -- The same retained proposal must reach dispatch only on an admitted
 -- instance at the configured address. Exercise a never-registered role
 -- and a previously advertised Service retained through contraction.
+open Hydra.Controller Hydra.Controller.DurableQueue PostgresAdmission.Identity in
+private def enrollAnother (tx : Hydra.Sql.Postgres.Transaction) (query : HistoricalQuery) :
+    IO Hydra.Completion.Key := do
+  let registry ← PostgresRealizationRegistration.openWith tx firstRealization lastRealization
+  let item := {query.item with origin := {query.item.origin with name := ["another"]}}
+  let .registered key ← registry.ensure item | throw (IO.userError "missing second registration")
+  require (key != query.call.key) "registration did not allocate a new request"
+  retainUsing .managedWarm tx tx query.reader.config {query.call with key}
+    ⟨.realization item, "local", "worker"⟩
+  return key
+
 private def cold (psql service profile directory scheduler : System.FilePath) (retained : Bool) : IO Unit := do
   IO.FS.createDirAll directory
   let dir := directory / "execution"
   let boundary ← Boundary.openNew dir
   let postgres : Hydra.Sql.Postgres.ServiceTarget := ⟨"fixture", profile⟩
   let tx := (postgres.connection psql).transaction
+  let limit := if retained then 2 else 1
   let fleet ← Managed.provision tx ⟨"", String.ofList (List.replicate 64 'c'), "warm",
-    #[⟨"cpu", 1⟩], String.ofList (List.replicate 64 'a'), #[19]⟩
+    #[⟨"cpu", limit⟩], String.ofList (List.replicate 64 'a'), #[19]⟩
   let pool ← Managed.reopen tx fleet 19
   let scaler ← Managed.openLedger tx fleet
   let (handle, origin, query) ← enroll tx pool fleet
@@ -614,13 +626,13 @@ private def cold (psql service profile directory scheduler : System.FilePath) (r
   let receipt := pool.store.lookupGrantReceipt handle.key query.call.operation query.call.request
   let withheld := do
     unspent
-    require ((← receipt).isNone && (← pool.store.held).isEmpty && (← pool.capacity) == #[⟨"cpu", 1, 0⟩])
+    require ((← receipt).isNone && (← pool.store.held).isEmpty && (← pool.capacity) == #[⟨"cpu", limit, 0⟩])
       "unexpected cold reservation"
   let held := do
     unspent
     require ((← receipt) == some (.recorded (.granted 0)) &&
       (← pool.store.held) == #[(handle.key, handle.dispatch.assignment)] &&
-      (← pool.capacity) == #[⟨"cpu", 1, 1⟩] &&
+      (← pool.capacity) == #[⟨"cpu", limit, 1⟩] &&
       (← tx "SELECT count(*) FROM hydra_resource_reserved.recoverable_grants" true) == "1")
       "expected one exact cold reservation and charge"
   let term : Managed.Intake.Lease.Term := ⟨fleet.history, fleet.scope, 19, fleet.wireHistory, 0⟩
@@ -666,6 +678,8 @@ private def cold (psql service profile directory scheduler : System.FilePath) (r
   withWorker (startArgs service worker directory actor) do
     await (Grpc.RouteCheck.client endpoint (fleet.route 19)) "missing cold worker listener"
     scaler.reopen 19 actor
+    let next ← if retained then some <$> enrollAnother tx query else pure none
+    -- The fresh cut wraps to the first request while the actor still disagrees.
     run enabled
     held
     unless retained do
@@ -673,12 +687,48 @@ private def cold (psql service profile directory scheduler : System.FilePath) (r
       run enabled
       held
     update (if retained then 4 else 1) (.register actor address)
-    run enabled
+    let visit ← if let some second := next then do
+        for bad in #[enabled.setObjVal! "admissionBatch" (toJson (0 : Nat)),
+            enabled.setObjVal! "worker" " "] do
+          let result ← attempt bad #["--once"]
+          require (result.exitCode != 0 && result.stderr.contains "invalid managed warm admission scope")
+            "invalid scheduler attempted a held visit"
+          held
+        let crossed := (enabled.setObjVal! "evaluationOrigin" (toJson origin.realization)).setObjVal!
+          "realizationOrigin" (toJson origin.evaluation)
+        let refused ← attempt crossed #["--once"]
+        require (refused.exitCode != 0 && refused.stderr.contains "missing or changed registration source" &&
+          refused.stderr.contains "held visit:") "crossed origin did not fail the protected recheck"
+        held
+        let config := query.reader.config
+        let scope := Controller.DurableQueue.PostgresAdmission.Identity.scope tx tx config .managedWarm
+        let page ← Controller.DurableQueue.PostgresRegistration.Cursor.page tx scope
+          (Controller.DurableQueue.PostgresAdmission.Identity.read tx config) 1
+        require (page.work.map (·.key) == #[second]) "planner did not face the second request"
+        let previous ← registration
+        let planner := (remote (← unusedPort)).setObjVal! "requestBytes" (toJson (1 : Nat))
+        let blocked := enabled.setObjVal! "remotePlanner" planner
+        let tryVisit := fun fields both => do
+          let before ← heldCursor
+          let result ← attempt fields #["--once"]
+          require (result.exitCode != 0 && result.stderr.contains "scheduler request is too large" &&
+            result.stderr.contains "held visit:" == both && result.stderr.contains "admission:" == both &&
+            (← registration) == previous &&
+            (← heldCursor) != before &&
+            (← pool.store.lookupGrantReceipt second query.call.operation query.call.request).isNone)
+            s!"unexpected independent scheduler outcome: {result.stdout} {result.stderr}"
+        tryVisit (blocked.setObjVal! "worker" "crossed") true
+        require (!(← entered.pathExists) &&
+          (← tx "SELECT count(*) FROM hydra_resource_reserved.launches" true) == "0")
+          "a failed planner bypassed the original worker check"
+        pure (tryVisit blocked false)
+      else pure (run enabled)
+    visit
     await entered.pathExists "the newly admitted route never started the held assignment"
     IO.FS.writeFile (directory / "finish-build") ""
     let call := readReply endpoint fleet.scope handle
     let echo : Evidence := ⟨derivation, "out", output⟩
-    let (original, _) ← completeHeld pool boundary handle call echo (some (run enabled))
+    let (original, _) ← completeHeld pool boundary handle call echo (some visit)
     replay pool handle call echo original
   require (((← IO.FS.readFile entered).splitOn "\n").length == 2 &&
     (← receipt) == some (.recorded (.granted 0)) && (← scaler.closeIdle 19 1))
