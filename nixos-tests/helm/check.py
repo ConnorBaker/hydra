@@ -457,8 +457,12 @@ def check(chart, directory, fixture):
     pair = {"managedWarmCoordinators": controllers}
     prefix = "hydra-managed-warm-coordinator"
     for changes in ({}, {"replicas": 3, "spreadZones": True, "imagePullPolicy": "IfNotPresent"}):
-        test_web.write_text(json.dumps({"managedWarmCoordinators": controllers | changes}))
-        resources = render("coordinators", test_web)
+        def render_pair(**options):
+            test_web.write_text(json.dumps({"managedWarmCoordinators": controllers | changes | options}))
+            return render("coordinators", test_web)
+
+        resources = render_pair()
+        assert render_pair(advertisePlainRoute=False) == resources
         replica = check_replicas(resources, prefix, changes)
         assert not resources
         assert replica["volumes"] == [{"name": "settings", "secret": {
@@ -471,7 +475,14 @@ def check(chart, directory, fixture):
         for container in replica["containers"]:
             assert container["image"] == controllers["image"] and container["securityContext"]["readOnlyRootFilesystem"]
             assert container["volumeMounts"] == [{"name": "settings", "mountPath": "/run/hydra", "readOnly": True}]
-    for bad in ({"hostnames": hosts}, {"replicas": 1}, {"password": "x"},
+
+        advertised = render_pair(advertisePlainRoute=True)
+        enabled = check_replicas(advertised, prefix, changes)
+        observer = scheduler | {"name": "observer", "command": [
+            controllers["scheduler"], "advertise-managed-warm", "/run/hydra/schedule.json"]}
+        assert not advertised and enabled == replica | {"containers": [scheduler, reconciler, observer]}
+    for bad in ({"advertisePlainRoute": "true"}, {"advertisePlainRoute": 1},
+                {"hostnames": hosts}, {"replicas": 1}, {"password": "x"},
                 {"scheduler": "relative"}, {"reconciler": ""}, {"imagePullPolicy": "sometimes"}):
         reject(package, {"managedWarmCoordinators": controllers | bad}, next(iter(bad)))
     reject(package, pair | {"workers": [workers[0] | {"name": prefix}]}, "Duplicate worker Service")

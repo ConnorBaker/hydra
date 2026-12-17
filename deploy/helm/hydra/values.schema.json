@@ -48,6 +48,7 @@
         "imagePullPolicy": {"enum": ["Never", "IfNotPresent", "Always"]},
         "scheduler": {"$ref": "#/definitions/path"},
         "reconciler": {"$ref": "#/definitions/path"},
+        "advertisePlainRoute": {"type": "boolean", "default": false},
         "secret": {"$ref": "#/definitions/service"}
       }
     },

@@ -19,18 +19,23 @@ spec:
       automountServiceAccountToken: false
       {{- include "hydra.replicaPlacement" (dict "app" "hydra-managed-warm-coordinator" "spreadZones" $config.spreadZones) | trim | nindent 6 }}
       containers:
-        {{- range $role := list "scheduler" "reconciler" }}
+        {{- $roles := list "scheduler" "reconciler" }}
+        {{- if $config.advertisePlainRoute }}
+        {{- $roles = append $roles "observer" }}
+        {{- end }}
+        {{- range $role := $roles }}
         - name: {{ $role }}
           image: {{ $config.image | quote }}
           imagePullPolicy: {{ default "Never" $config.imagePullPolicy }}
           command:
-            - {{ index $config $role | quote }}
-            {{- if eq $role "scheduler" }}
-            - schedule-managed-warm
-            - /run/hydra/schedule.json
-            {{- else }}
+            {{- if eq $role "reconciler" }}
+            - {{ $config.reconciler | quote }}
             - --poll-roster
             - /run/hydra/reconcile.json
+            {{- else }}
+            - {{ $config.scheduler | quote }}
+            - {{ ternary "advertise-managed-warm" "schedule-managed-warm" (eq $role "observer") }}
+            - /run/hydra/schedule.json
             {{- end }}
           env:
             - name: LEAN_NUM_THREADS

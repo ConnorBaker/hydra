@@ -102,6 +102,8 @@ tag := "kubernetes-failure-checks"
 
 `nix build -L --no-link .#checks.x86_64-linux.helm-chart` lints and packages the {ref "kubernetes-helm-deployment"}[Hydra chart] without a cluster. Render backend with and without evaluator, primary with stopped replacement and two active frontends. Check that a complete `evaluatorRoute` overrides only its lane. Reject incomplete routes, empty release, duplicate builders and shared frontend hostname.
 
+For managed coordinators, compare the default pair and three replicas spread across zones. Omitting `advertisePlainRoute` and setting it to false must render identical resources. Enabling it adds exactly one {bpref "managed-warm-automatic-advertisement"}[plain route observer] per Pod using the scheduler executable and the same read-only settings. Reject string and numeric flags. The offline check covers the Pod specification. The controlled host fixture below leaves the observer disabled.
+
 Offline K3s installs local `hydra-backend`. Browser tests supply its Service addresses to `hydra-web`. Require `deployed` and Helm ownership of live resources in each release’s namespace.
 
 * `kubernetes-managed-builders` installs only builder endpoints. A Pod probes both {bpref "kubernetes-managed-builder-endpoints"}[Services]. A native client presents preassigned grants to wrong then correct workers on separate guests with independent SQLite authorities. Wrong routes refuse. With pinned matching binaries and production wrapper, each worker staged signed derivations from a third guest, ran `nix build` once and produced output only locally. Charges survived Nix exit until gated descendants drained and exact join and slot release were recorded.

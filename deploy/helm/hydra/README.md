@@ -405,6 +405,26 @@ Secret name for coordinated changes and fence incompatible writers
 before changing policy. These replicas do not replace the exclusive
 worker host controller or the archive and receiver.
 
+For a plain fleet with a fixed worker Service, set
+`managedWarmCoordinators.advertisePlainRoute: true` to run
+`advertise-managed-warm /run/hydra/schedule.json` in every coordinator
+Pod alongside scheduling and reconciliation. The default is false.
+Use an instance-aware `hydra-managed-warm-worker-postgres` listener.
+The chart’s ordinary `hydra-realization-worker` lacks this check. Authenticate the
+listener and bind its instance identifier to the admitted worker.
+
+Each observer reads the configured claimant and route from the same
+Secret. After verifying the listener’s instance it can enroll an unused
+role or refresh the same active address. PostgreSQL compares admission
+and directory revision under lock. Competing observers retry from fresh
+reads. Losing a Pod leaves no directory state to recover from its disk.
+
+Leave this option off for controlled intake and leased host management.
+Helm cannot inspect the existing Secret. At startup the observer rejects
+`controlledIntake: true` or a configured `controllerTerm`. Even if the
+Secret omits the mode, the writer rejects a plain update on a controlled
+installation. Pod readiness does not establish route registration.
+
 ### Run elected PostgreSQL scaler replicas
 
 Use a separate release in the worker namespace. Start with a fresh
