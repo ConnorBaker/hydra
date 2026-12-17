@@ -39,6 +39,9 @@ def main (args : List String) : IO Unit := do
   let g ← grant 1
   let empty ← grant 2
   let early ← grant 3
+  let prior ← grant 4
+  let selected ← batch prior ⟨0, none⟩ [raw] none
+  let citation := "original citation".toUTF8
   let start : Position := ⟨0, none⟩
   let mark : Option (Journal.Terminal IetsJournal.TerminalOutcome) := some ⟨2, .completed⟩
   let first ← batch g start [raw] none
@@ -82,12 +85,39 @@ def main (args : List String) : IO Unit := do
       | throw (IO.userError "expected the interruption after commit")
     for record in [g, empty] do
       expect (← store.authority.release record.call.key record.assignment) "missing physical hold"
+    let call := prior.call
+    store.authority.reserve call.key
+    let .grant (.recorded (.granted 0)) ← store.authority.grant call.key call.operation call.request
+      | throw (IO.userError "missing predecessor")
+    Postgres.accept tx scope prior (some start) selected.page citation
+    reject (Postgres.append tx scope prior selected)
+    let .grant (.recorded (.granted 1)) ← store.authority.grant call.key 18 {call.request with expected := some 0}
+      | throw (IO.userError "missing successor")
+    expect (← store.authority.release call.key 1) "missing successor hold"
     store.authority.reserve early.call.key
     let .grant (.recorded (.granted 0)) ← store.authority.grant early.call.key early.call.operation early.call.request
       | throw (IO.userError "missing early seal grant")
     Postgres.append tx scope early prefixPage
     reject (Postgres.append tx scope early {suffixPage with page.terminal := none})
   else if phase == "recover" then
+    -- The old operation still holds a slot. Its sole surviving permission
+    -- is the exact open selection accepted before the new assignment.
+    let closed := {selected.page with terminal := some ⟨1, .completed⟩}
+    let attempt := Postgres.accept tx scope prior (some start)
+    reject (attempt closed citation)
+    reject (attempt selected.page "changed".toUTF8)
+    reject (attempt (← batch prior start [raw ++ " "] none).page citation)
+    let replay ← Postgres.originalPage tx scope prior closed citation
+    expect replay.terminal.isNone "retry accepted a stale seal"
+    attempt replay citation
+    reject (Postgres.finish tx scope prior (some start) closed citation)
+    Postgres.finish tx scope prior (some start) replay citation
+    let suffix ← batch prior selected.after [raw] none
+    reject (Postgres.accept tx scope prior (some selected.after) suffix.page citation)
+    reject (Postgres.append tx scope prior suffix)
+    reject (Postgres.append tx scope prior (← batch prior selected.after [] closed.terminal))
+    expect (decide ((← Postgres.readback tx scope prior selected) = some selected.after))
+      "rejected predecessor changed the accepted row or seal"
     expect (decide ((← Postgres.position tx scope early) = prefixPage.after)) "lost an early marker"
     Postgres.append tx scope early suffixPage
     expect (decide ((← Postgres.readback tx scope early prefixPage) = some suffixPage.after))

@@ -53,7 +53,7 @@ public def provision (tx : Tx) (scope : Scope) : IO Unit := do
       lineage uuid NOT NULL, binding bytea NOT NULL, policy bytea NOT NULL);
     CREATE TABLE {table}.report_cursor (
       request_id numeric(20,0), generation numeric(20,0), operation numeric(20,0),
-      frontier numeric NOT NULL DEFAULT 0, total numeric, outcome bytea,
+      frontier numeric NOT NULL DEFAULT 0, total numeric, outcome bytea, pending bytea,
       CHECK (frontier >= 0 AND scale(frontier) = 0),
       CHECK ((total IS NULL) = (outcome IS NULL)),
       CHECK (total >= frontier AND scale(total) = 0),
@@ -118,6 +118,11 @@ public def writerStatement (scope : Scope) (g : Grant) : Except String String :=
   let guard ← exact scope g
   return s!"SELECT 'appendable' WHERE {guard}
     AND current_setting('transaction_read_only') = 'off'
+    AND EXISTS (SELECT FROM pg_attribute
+      WHERE attrelid = '{table}.report_cursor'::regclass AND NOT attisdropped
+        AND attname = 'pending' AND atttypid = 'bytea'::regtype AND attgenerated = ''
+        AND NOT attnotnull AND has_column_privilege(attrelid, attnum, 'SELECT')
+        AND has_column_privilege(attrelid, attnum, 'UPDATE'))
     AND (SELECT count(*) = 6 FROM pg_attribute
       WHERE attrelid = '{table}.report_cursor'::regclass AND NOT attisdropped
         AND attgenerated = '' AND has_column_privilege(attrelid, attnum, 'SELECT')
@@ -144,8 +149,70 @@ public def preflight (tx : Tx) (scope : Scope) (g : Grant) (needed : Bool) : IO 
     unless (← tx sql false) == "appendable" do
       throw (IO.userError "unsupported report checkpoint writer")
 
-/-- Guarded SQL for exactly one predecessor and its original evidence. -/
-public def update (scope : Scope) (g : Grant) (r : Range) : Except String String := do
+-- Serialize with record_grant_request and turnover on this generation.
+-- The winner survives settlement. A slot hold is neither required nor sufficient.
+private def winner (g : Grant) :=
+  s!"PERFORM FROM {table}.recoverable_requests
+       WHERE request_id = {g.call.key.request} AND generation = {g.call.key.generation}
+         AND winning_operation = {g.call.operation} FOR UPDATE;"
+
+-- The cursor binds the grant, policy and predecessor. Store the exact
+-- selection bytes, original reports and marker, independently of the child key.
+private def ticket (page : Page) (citation : ByteArray) :=
+  let rows := page.reports.map fun row => (row.ordinal, row.report.2)
+  let terminalBytes := page.terminal.map fun m => (m.reportCount, Sql.encodeBlob (IetsJournal.encodeTerminal m.outcome))
+  blob (Lean.toJson ("selected-report-v1", page.start, rows, terminalBytes, Sql.encodeBlob citation)).compress.toUTF8
+
+/-- Recover an open selection across a later seal. Compare the full open
+ticket before dropping that marker. Missing columns on old, read-only
+histories give no ticket. This observation alone never authorizes a write. -/
+public def originalPage (tx : Tx) (scope : Scope) (g : Grant) (page : Page)
+    (citation : ByteArray) : IO Page := do
+  if page.terminal.isNone then return page
+  let guard ← IO.ofExcept (exact scope g)
+  let earlier := {page with terminal := none}
+  let sql := s!"SELECT 'open' FROM {table}.report_cursor c WHERE {atKey g "c"} AND {guard}
+    AND c.frontier = {page.start} AND c.total IS NULL AND c.outcome IS NULL
+    AND to_jsonb(c)->'pending' = to_jsonb({ticket earlier citation})"
+  return if (← tx sql true) == "open" then earlier else page
+
+/-- Accept before external registration. Only the current winner can
+create a ticket. An existing ticket admits only its exact replay, even
+when the producer has since been replaced. The frontier stays put. -/
+public def acceptStatement (scope : Scope) (g : Grant) (r : Range)
+    (citation : ByteArray) : Except String String := do
+  validate g r
+  let guard ← exact scope g
+  let (prior, previous) := marker r.before
+  let value := ticket r.page citation
+  return s!"
+    DO $accept$ DECLARE current_producer boolean; BEGIN
+      {winner g}
+      current_producer := FOUND;
+      INSERT INTO {table}.report_cursor (request_id, generation, operation)
+        SELECT {key g} WHERE current_producer AND {guard} ON CONFLICT DO NOTHING;
+      UPDATE {table}.report_cursor c SET pending = {value}
+        WHERE {atKey g "c"} AND c.frontier = {r.before.next}
+          AND c.total IS NOT DISTINCT FROM {prior} AND c.outcome IS NOT DISTINCT FROM {previous}
+          AND ((current_producer AND c.pending IS NULL) OR c.pending = {value})
+          AND {guard};
+      IF NOT FOUND THEN RAISE EXCEPTION 'stale or conflicting report selection'; END IF;
+    END $accept$; SELECT 'accepted'"
+
+/-- A completed replay needs only the existing receipt and readback. -/
+public def accept (tx : Tx) (scope : Scope) (g : Grant) (before : Option Position)
+    (page : Page) (citation : ByteArray) : IO Unit := do
+  preflight tx scope g before.isSome
+  if let some p := before then
+    let sql ← IO.ofExcept (acceptStatement scope g ⟨p, page⟩ citation)
+    unless (← tx sql false) == "accepted" do throw (IO.userError "unconfirmed report acceptance")
+
+private def updateWith (scope : Scope) (g : Grant) (r : Range)
+    (citation : Option ByteArray) : Except String String := do
+  let (fence, pending) := match citation with
+    | none => (s!"{winner g}
+        IF NOT FOUND THEN RAISE EXCEPTION 'stale report producer'; END IF;", "c.pending IS NULL")
+    | some bytes => ("", s!"c.pending = {ticket r.page bytes}")
   let guard ← exact scope g
   let (prior, previous) := marker r.before
   let (total, outcome) := marker r.after
@@ -158,15 +225,29 @@ public def update (scope : Scope) (g : Grant) (r : Range) : Except String String
     IF inserted <> {values.length} THEN RAISE EXCEPTION 'missing report rows'; END IF;"
   return s!"
     DO $append$ DECLARE inserted bigint; BEGIN
+      {fence}
       INSERT INTO {table}.report_cursor (request_id, generation, operation)
         SELECT {key g} WHERE {guard} ON CONFLICT DO NOTHING;
-      UPDATE {table}.report_cursor c SET frontier = {r.after.next}, total = {total}, outcome = {outcome}
+      UPDATE {table}.report_cursor c SET pending = NULL, frontier = {r.after.next}, total = {total}, outcome = {outcome}
         WHERE {atKey g "c"} AND c.frontier = {r.before.next}
           AND c.total IS NOT DISTINCT FROM {prior} AND c.outcome IS NOT DISTINCT FROM {previous}
-          AND {guard};
+          AND {pending} AND {guard};
       IF NOT FOUND THEN RAISE EXCEPTION 'stale or unauthorized checkpoint'; END IF;
       {insert}
     END $append$; SELECT 'advanced'"
+
+/-- Unselected reports and marker-only updates require the live winner. -/
+public def update (scope : Scope) (g : Grant) (r : Range) : Except String String :=
+  updateWith scope g r none
+
+/-- Consume the exact accepted ticket after the destination receipt. -/
+public def finish (tx : Tx) (scope : Scope) (g : Grant) (before : Option Position)
+    (page : Page) (citation : ByteArray) : IO Unit := do
+  if let some p := before then
+    let r : Range := ⟨p, page⟩
+    IO.ofExcept (validate g r)
+    let sql ← IO.ofExcept (updateWith scope g r (some citation))
+    unless (← tx sql false) == "advanced" do throw (IO.userError "unconfirmed selected report")
 
 /-- Compare the entire predecessor, insert every original line and publish
 the frontier in one transaction. The caller must have obtained the required
@@ -291,6 +372,26 @@ public theorem preflight_checked {needed : Bool}
   · rename_i skip
     cases ok
     rw [ite_eq_right skip]
+
+/-- A fresh or interrupted selection cannot proceed to registration on
+a preflight alone. Its exact range and citation have an affirmative
+writer acknowledgement after that check. SQL durability remains a
+provider assumption. -/
+public theorem accepted {p page citation}
+    (ok : accept tx scope g (some p) page citation s = .ok () t) :
+    ∃ u sql, preflight tx scope g true s = .ok () u ∧
+      acceptStatement scope g ⟨p, page⟩ citation = .ok sql ∧ tx sql false u = .ok "accepted" t := by
+  unfold accept at ok
+  obtain ⟨⟨⟩, _, ready, ok⟩ := Hydra.EST.bind_ok.mp ok
+  obtain ⟨_, _, formed, ok⟩ := Hydra.EST.bind_ok.mp ok
+  obtain ⟨query, rfl⟩ := ofExcept_ok.mp formed
+  obtain ⟨_, _, reply, ok⟩ := Hydra.EST.bind_ok.mp ok
+  split at ok
+  case isFalse => contradiction
+  rename_i yes
+  cases ok
+  rw [eq_of_beq yes] at reply
+  exact ⟨_, _, ready, query, reply⟩
 
 /-- A successful append requires the original producer coordinates and
 a returned acknowledgement from the exact compare-and-append transaction.

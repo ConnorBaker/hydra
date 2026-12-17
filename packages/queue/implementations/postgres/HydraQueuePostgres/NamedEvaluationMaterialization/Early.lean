@@ -144,10 +144,8 @@ public def needsAppend (source writer : Tx) (c : Config) (rule : Rule) (g : Gran
     (item : SelectedIntent) (page : Page) : IO Bool :=
   needsAppendUsing (ledger source writer c) (policy c rule) source c g item page
 
-private def record (source writer : Tx) (c : Config) (rule : Rule) (g : Grant)
-    (page : Page) (needed : Bool) : IO Unit :=
-  if needed then append (ledger source writer c) (policy c rule) g ⟨⟨0, none⟩, page⟩
-  else pure ()
+private def predecessor (needed : Bool) : Option Position :=
+  if needed then some ⟨0, none⟩ else none
 
 /-- Read back the exact original bytes of the first row. This deliberately
 asks only about that row, independently of any later terminal marker. -/
@@ -165,10 +163,11 @@ public def deliver (source writer : Tx) (c : Config) (rule : Rule) (render : Ren
     | throw (IO.userError "failed first report lookup")
   let item ← IO.ofExcept (classify g rule render page)
   let offer ← validateOffer c rule item
+  let page ← originalPage (ledger source writer c) (policy c rule) g page item.evidence
   let needed ← needsAppend source writer c rule g item page
-  preflight (ledger source writer c) (policy c rule) g needed
+  accept (ledger source writer c) (policy c rule) g (predecessor needed) page item.evidence
   let key ← confirm source c item
-  record source writer c rule g page needed
+  finish (ledger source writer c) (policy c rule) g (predecessor needed) page item.evidence
   unless (← retained source writer c rule g page).isSome do
     throw (IO.userError "unconfirmed first report")
   let call : Call := ⟨key, offer.operation, ⟨offer.claimant, none, offer.descriptor⟩⟩
@@ -181,9 +180,9 @@ local notation "Token" => ST.Internal.Void IO.RealWorld
 operation immediately following it appends only for an empty predecessor. -/
 public def Recorded (source writer : Tx) (c : Config) (rule : Rule) (g : Grant)
     (page : Page) (item : SelectedIntent) (key : Key) (needed : Bool) (s t : Token) : Prop :=
-  ∃ v u, preflight (ledger source writer c) (policy c rule) g needed s = .ok () v ∧
+  ∃ v u, accept (ledger source writer c) (policy c rule) g (predecessor needed) page item.evidence s = .ok () v ∧
     ensure source c item v = .ok (.registered key) u ∧
-    record source writer c rule g page needed u = .ok () t
+    finish (ledger source writer c) (policy c rule) g (predecessor needed) page item.evidence u = .ok () t
 
 private theorem confirmed {source : Tx} {c item key a b}
     (ok : confirm source c item a = .ok key b) :
@@ -201,13 +200,14 @@ intent, followed by exact first-row readback and retained enrollment. -/
 public theorem delivered {source writer : Tx} {c rule render g} {id : JournalAuthority.Id}
     {route : Protected ε id} {a item child b}
     (ok : deliver source writer c rule render g route a = .ok (item, child) b) :
-    ∃ work u page v offer w needed x y p z,
+    ∃ work u observedPage v offer w page q needed x y p z,
       prepare source writer c rule g route a = .ok work u ∧
       Remote.pollFresh (IetsJournal.reader route.reader.reader) work.attempt work.source
-        0 none 1 u = .ok (.ok page) v ∧
-      classify g rule render page = .ok item ∧
+        0 none 1 u = .ok (.ok observedPage) v ∧
+      classify g rule render observedPage = .ok item ∧
       validateOffer c rule item v = .ok offer w ∧
-      needsAppend source writer c rule g item page w = .ok needed x ∧
+      originalPage (ledger source writer c) (policy c rule) g observedPage item.evidence w = .ok page q ∧
+      needsAppend source writer c rule g item page q = .ok needed x ∧
       Recorded source writer c rule g page item child.key needed x y ∧
       retained source writer c rule g page y = .ok (some p) z ∧
       child = ⟨child.key, offer.operation, ⟨offer.claimant, none, offer.descriptor⟩⟩ ∧
@@ -221,6 +221,7 @@ public theorem delivered {source writer : Tx} {c rule render g} {id : JournalAut
   obtain ⟨_, _, name, ok⟩ := Hydra.EST.bind_ok.mp ok
   obtain ⟨selected, rfl⟩ := PostgresCursor.ofExcept_ok.mp name
   obtain ⟨_, _, valid, ok⟩ := Hydra.EST.bind_ok.mp ok
+  obtain ⟨_, _, original, ok⟩ := Hydra.EST.bind_ok.mp ok
   obtain ⟨_, _, needed, ok⟩ := Hydra.EST.bind_ok.mp ok
   obtain ⟨⟨⟩, _, readyWriter, ok⟩ := Hydra.EST.bind_ok.mp ok
   obtain ⟨_, _, receipt, ok⟩ := Hydra.EST.bind_ok.mp ok
@@ -231,7 +232,7 @@ public theorem delivered {source writer : Tx} {c rule render g} {id : JournalAut
   simp only [Option.isSome_some, ↓reduceIte] at ok
   obtain ⟨⟨⟩, _, enrolled, done⟩ := Hydra.EST.bind_ok.mp ok
   cases done
-  exact ⟨_, _, _, _, _, _, _, _, _, _, _, ready, poll, selected, valid, needed,
+  exact ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, ready, poll, selected, valid, original, needed,
     ⟨_, _, readyWriter, confirmed receipt, saved⟩, check, rfl, enrolled⟩
 
 /-- Pair the original registered attempt with the protected endpoint,

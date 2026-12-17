@@ -301,10 +301,11 @@ public def deliverIfReady (l : Link) (render : Render) (g : Grant) {id : Journal
   let item ← IO.ofExcept (classify l render g page)
   let d := l.destination
   let offer ← Early.validateOffer d.config l.rule item
+  let page ← originalPage l.tx l.policy g page item.evidence
   let before ← appendFrom l g item page
-  preflight l.tx l.policy g before.isSome
+  accept l.tx l.policy g before page item.evidence
   let key ← Early.confirm d.source d.config item
-  if let some p := before then append l.tx l.policy g ⟨p, page⟩
+  finish l.tx l.policy g before page item.evidence
   unless (← readback l.tx l.policy g ⟨⟨page.start, none⟩, {page with terminal := none}⟩).isSome do
     throw (IO.userError "unconfirmed managed first report")
   let child := proposal key offer

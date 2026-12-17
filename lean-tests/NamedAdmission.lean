@@ -2233,6 +2233,29 @@ def managed (target source ledger : Postgres.Transaction) (seed : Bool)
             throw (IO.userError "incompatible diagnostic advanced the cursor")
           check ((← step link g).isNone && (← step link fresh).isNone && (← lookup).isNone)
             "compatible duplicate registered a child"
+          -- Remove the winner after preflight in the acceptance transaction.
+          -- The rejected comparison rolls that change back with the ticket.
+          let stale : Postgres.Transaction := fun sql ro => do
+            unless sql.contains "DO $accept$" do return ← ledger sql ro
+            ledger (s!"UPDATE hydra_resource_reserved.recoverable_requests SET winning_operation = NULL
+              WHERE request_id = {g.call.key.request} AND generation = {g.call.key.generation};" ++ sql) ro
+          let tried ← IO.mkRef false
+          let watched : Postgres.Transaction := fun sql ro => do
+            if sql.contains "register_intent(" then tried.set true
+            target sql ro
+          let guarded := {link with evaluator.writer := stale, destination.source := watched}
+          let .error (.userError reason) ← (step guarded g).toBaseIO
+            | throw (IO.userError "stale producer selected a child")
+          check (reason.contains "stale or conflicting report selection" && !(← tried.get) &&
+            (← lookup).isNone) "stale producer reached the registration writer"
+          let loseAcceptance : Postgres.Transaction := fun sql ro => do
+            let result ← ledger sql ro
+            if result == "accepted" then throw (IO.userError "lost acceptance")
+            return result
+          let .error (.userError "lost acceptance") ←
+              (step {guarded with evaluator.writer := loseAcceptance} g).toBaseIO
+            | throw (IO.userError "expected lost selection acknowledgement")
+          check (!(← tried.get) && (← lookup).isNone) "uncertain selection reached registration"
         let lose : Postgres.Transaction := fun sql ro => do
           let answer ← target sql ro
           if sql.contains "register_intent(" then throw (IO.userError "lost child acknowledgement")
@@ -2258,6 +2281,11 @@ def managed (target source ledger : Postgres.Transaction) (seed : Bool)
       rejectPage (inspect queries first)
       let saved ← Scheduled.deliver link render first endpoint
       check (decide (saved.1 = original) && saved.2.key == child) "changed warm child after restart"
+      if later then
+        let frontier ← ledger s!"SELECT frontier FROM hydra_resource_reserved.report_cursor
+          WHERE request_id = {g.call.key.request} AND generation = {g.call.key.generation}
+            AND operation = {g.call.operation} AND total IS NULL AND pending IS NULL" true
+        check (frontier == "3") "retry attached a later seal to an open acceptance"
       visit true
       check (← store.authority.held).isEmpty "producer remained held"
       let complete ← poll fastWork true
@@ -2302,11 +2330,12 @@ def managed (target source ledger : Postgres.Transaction) (seed : Bool)
         before.terminal == (if later then complete.terminal else none))
         "rejected pages changed the frontier or destination"
       unless later do
-        -- Hide the two new columns in this isolated fixture. The old
+        -- Hide the indexed columns and pending field in this fixture. The old
         -- five-column projection still suffices for the retained child.
         let rename := fun (src dst : String) =>
           s!"ALTER TABLE hydra_resource_reserved.report_rows RENAME COLUMN {src} TO {dst};"
-        discard <| ledger (rename "name" "hidden_name" ++ rename "previous" "hidden_previous") false
+        let hide := "ALTER TABLE hydra_resource_reserved.report_cursor RENAME COLUMN pending TO hidden_pending;"
+        discard <| ledger (hide ++ rename "name" "hidden_name" ++ rename "previous" "hidden_previous") false
         try
           let attempted ← IO.mkRef false
           let watched : Postgres.Transaction := fun sql ro => do
@@ -2321,7 +2350,8 @@ def managed (target source ledger : Postgres.Transaction) (seed : Bool)
           check (decide ((← deliver link render g endpoint) = saved) &&
             decide ((← recoverChild link g child) = saved)) "legacy replay lost the original child"
         finally
-          discard <| ledger (rename "hidden_name" "name" ++ rename "hidden_previous" "previous") false
+          let restore := "ALTER TABLE hydra_resource_reserved.report_cursor RENAME COLUMN hidden_pending TO pending;"
+          discard <| ledger (restore ++ rename "hidden_name" "name" ++ rename "hidden_previous" "previous") false
       let transferred ← Scheduled.deliver resumed render fast endpoint
       check ((← stepped.get) == (if later then #[1, 2] else #[0]) &&
         decide (transferred.1 = expected) && transferred.2.key != child &&
