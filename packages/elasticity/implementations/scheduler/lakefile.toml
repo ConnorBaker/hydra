@@ -5,10 +5,6 @@ name           = "hydra-lib-elasticity-scheduler"
 warningAsError = true
 
 [[require]]
-name = "hydra-lib-completion-sqlite"
-path = "../../../completion/implementations/sqlite"
-
-[[require]]
 name = "hydra-lib-elasticity"
 path = "../../core"
 
@@ -19,10 +15,6 @@ path = "../files"
 [[require]]
 name = "hydra-lib-elasticity-kubernetes"
 path = "../kubernetes"
-
-[[require]]
-name = "hydra-lib-elasticity-sqlite"
-path = "../sqlite"
 
 [[require]]
 name = "hydra-lib-planning"

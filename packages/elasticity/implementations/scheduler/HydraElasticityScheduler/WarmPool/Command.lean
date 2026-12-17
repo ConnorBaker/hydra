@@ -1,19 +1,18 @@
 module
 
-public import HydraElasticityScheduler.WarmPool.Config
-import all HydraElasticityScheduler.WarmPool.Config
-import HydraElasticitySQLite.WarmPool
-import HydraElasticitySQLite.WarmPool.Inspection
+public import HydraElasticityScheduler.WarmPool.Settings
 import HydraElasticity.WarmPool.Inspection
 public import HydraElasticity.WarmPool.Fleet
+public import HydraElasticity.WarmPool.Storage
 public import HydraPlanning.Planning.Baseline.Json
 public import HydraElasticityFiles.WarmPool.Pressure
 public import HydraElasticity.WarmPool.Pressure.Observe
 import all HydraElasticity.WarmPool.Pressure.Observe
 import Std.Sync.Mutex
-import HydraCompletionSQLite.History
 
-/-! The opt-in scheduler command for a single trusted warm pool operator. -/
+/-! Kubernetes reconciliation and inspection. The caller binds both storage
+operations to the ordered claimants in the validated settings and supplies
+the corresponding wire history and activation scope. -/
 
 namespace Hydra.Controller.WarmPool
 
@@ -89,23 +88,14 @@ private def supervise (jobs : Array (IO Unit)) : IO Unit := do
     for task in tasks do IO.cancel task
     for task in tasks do discard <| IO.wait task
 
-private def Config.prepare (config : Config) :
-    IO (System.FilePath × Array Fleet.Descriptor × Completion.LedgerLineage ×
-      (UInt64 → IO (Option Planning.Baseline.Pair))) := do
-  let some sqlite ← (match config.sqlite with
-    | some path => pure (some path)
-    | none => return (← IO.getEnv "HYDRA_SCHEDULER_SQLITE").map System.FilePath.mk)
-    | throw (IO.userError "configure sqlite or set HYDRA_SCHEDULER_SQLITE")
-  unless sqlite.isAbsolute && config.ledger.isAbsolute && !sqlite.toString.contains '\x00' &&
-      !config.ledger.toString.contains '\x00' do
-    throw (IO.userError "expected absolute sqlite and ledger paths")
-  let sources := Pressure.fileSources (config.pressure.getD #[])
-  let roster ← config.workers.mapM fun target => do
-    let provider ← Kubernetes.provider config.kubernetes config.history config.scope target
+private def Settings.prepare (settings : Settings) (history scope : String) :
+    IO (Array Fleet.Descriptor × (UInt64 → IO (Option Planning.Baseline.Pair))) := do
+  let sources := Pressure.fileSources (settings.pressure.getD #[])
+  let roster ← settings.workers.mapM fun target => do
+    let provider ← Kubernetes.provider settings.kubernetes history scope target
     let link := (sources target.claimant).map Prod.fst
     return (⟨⟨target.claimant, target.baseline⟩, target.name, provider, link⟩ : Fleet.Descriptor)
-  let lineage := Completion.SQLiteHistory.atIdentity "hydra_resource_reserved" config.history sqlite config.ledger
-  return (sqlite, roster, lineage, fun standby => ((sources standby).map Prod.snd).getD (pure none))
+  return (roster, fun standby => ((sources standby).map Prod.snd).getD (pure none))
 
 private def providerJson (observation : Option (View × Bool)) : Json :=
   match observation with
@@ -115,7 +105,7 @@ private def providerJson (observation : Option (View × Bool)) : Json :=
       ("ready", toJson view.ready), ("serving", toJson (view.serving.map (·.text))),
       ("matched", toJson matched)]
 
-private def pressureJson (read : IO (Option Planning.Baseline.Pair)) (snapshot : Array (UInt64 × Nat × Demand))
+private def pressureJson (read : IO (Option Planning.Baseline.Pair)) (snapshot : Array Observation)
     (worker : Worker) (rule : Pressure.Rule) : IO Json := do
   let sample : IO Json := do
     let some (_, _, source) := snapshot.find? (·.1 == rule.source) | return .null
@@ -130,10 +120,10 @@ private def pressureJson (read : IO (Option Planning.Baseline.Pair)) (snapshot :
 /-- Inspect an already enrolled roster without acquiring a scaler epoch.
 A failed provider read preserves the ledger observation and yields a
 nonzero exit after the pass. Pressure is optional. -/
-public def inspectFile (file : System.FilePath) : IO UInt32 := do
-  let config ← IO.ofExcept ((Json.parse (← IO.FS.readFile file)).bind parseConfig)
-  let (sqlite, roster, lineage, read) ← config.prepare
-  let snapshot ← SQLite.inspect sqlite config.ledger lineage config.scope (config.workers.map (·.claimant))
+public def inspectPrepared (storage : Storage) (settings : Settings) (wireHistory scope : String) :
+    IO UInt32 := do
+  let (roster, read) ← settings.prepare wireHistory scope
+  let snapshot ← storage.inspect
   unless snapshot.map Prod.fst == roster.map (·.worker.claimant) do
     throw (IO.userError "unexpected warm pool inspection roster")
   let mut failed := false
@@ -155,13 +145,13 @@ public def inspectFile (file : System.FilePath) : IO UInt32 := do
 /-- The operator preserves a single writer, the same route and worker
 bindings, and one continuous monotonic clock per process. Failed turns and
 restarts discard idle evidence. A single sweep never waits for convergence. -/
-public def runFile (file : System.FilePath) (once : Bool) : IO UInt32 := do
-  let config ← IO.ofExcept ((Json.parse (← IO.FS.readFile file)).bind parseConfig)
+public def runPrepared (storage : Storage) (settings : Settings) (wireHistory scope : String)
+    (once : Bool) : IO UInt32 := do
   -- Never reuse a reading from before this process. Pressure requires
   -- synchronized clocks and a UTC cut that cannot regress across restarts.
-  let started ← if config.pressure.isSome then utcMs else pure none
-  let (sqlite, roster, lineage, read) ← config.prepare
-  let ledger ← SQLite.openLedger sqlite config.ledger lineage config.scope (config.workers.map (·.claimant))
+  let started ← if settings.pressure.isSome then utcMs else pure none
+  let (roster, read) ← settings.prepare wireHistory scope
+  let ledger ← storage.openLedger
   let out ← IO.getStdout
   let err ← IO.getStderr
   let lock ← Std.Mutex.new ()
@@ -169,8 +159,8 @@ public def runFile (file : System.FilePath) (once : Bool) : IO UInt32 := do
     let stream := if failed then err else out
     stream.putStrLn line
     stream.flush
-  let lanes := Fleet.lanes (if once then 1 else config.parallelism) roster
-  let run := runLane ledger config.graceMs config.intervalMs started read write once
+  let lanes := Fleet.lanes (if once then 1 else settings.parallelism) roster
+  let run := runLane ledger settings.graceMs settings.intervalMs started read write once
   if let #[lane] := lanes then return ← run lane
   supervise (lanes.map fun lane => discard (run lane))
   return 0

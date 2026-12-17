@@ -213,7 +213,7 @@ The warm pool model and caller contracts retain their `HydraElasticity` imports.
 * `HydraElasticity.Planning.Baseline.Relay.File` moved to `HydraElasticityFiles.Planning.Baseline.Relay`.
 * `HydraElasticity.WarmPool.Command` moved to `HydraElasticityScheduler.WarmPool.Command`.
 
-For example, select `[ "HydraElasticityScheduler.WarmPool.Config" ]` to read the pinned target with `Hydra.Controller.WarmPool.readTarget` without importing SQLite. The directory command also reads the queue and can bring in its storage adapter. The scaler command combines the SQLite ledger, Kubernetes provider and optional file samples. A client supplying its own readings can import `HydraElasticity.WarmPool.Pressure.Observe` for `checkPressure`.
+For example, select `[ "HydraElasticityScheduler.WarmPool.Config" ]` to read the pinned target with `Hydra.Controller.WarmPool.readTarget` without importing SQLite. The directory command also reads the queue and can bring in its storage adapter. The scheduler executable binds the SQLite ledger and passes its opening and inspection operations to the Kubernetes scaler. The scaler can also read optional file samples. A client supplying its own readings can import `HydraElasticity.WarmPool.Pressure.Observe` for `checkPressure`.
 
 ## Service packages
 %%%

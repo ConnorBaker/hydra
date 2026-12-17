@@ -191,6 +191,7 @@ public import HydraAdmissionSQLite.GrantProposalJournal
 public import HydraRegistrySQLite.JobsetRunRegistry
 public import HydraRegistrySQLite.RealizationRegistration
 public import HydraRegistry.StandingEvaluation
+public import HydraElasticityScheduler.WarmPool.Config
 public import HydraElasticityScheduler.WarmPool.Command
 public import HydraElasticity.WarmPool.Fleet
 public import HydraElasticityLaws.WarmPool.History
