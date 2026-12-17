@@ -132,6 +132,7 @@ import HydraQueuePostgres.NamedEvaluationMaterialization.Reconcile
 import HydraQueuePostgres.NamedEvaluationMaterialization.Roster
 import HydraQueuePostgres.NamedEvaluationMaterialization.Roster.Comparison
 import HydraQueuePostgres.NamedEvaluationMaterialization.ScheduledObservation
+import HydraQueuePostgres.NamedEvaluationMaterialization.Successor
 import HydraWeb.Jobsets.SQLiteMode
 import HydraWebLaws.Jobsets.ScheduledRead
 import HydraWeb.Jobsets.SharedResult
@@ -527,6 +528,20 @@ A retained assignment-zero receipt that has lost to a later assignment permits o
 Ordinary visits still require a valid endpoint configuration. The repair itself uses the protected registries and ledgers. In `NamedAdmission.lean` exact and roster commands recover interrupted transfers after PostgreSQL restart without connecting to a listening socket. A malformed citation blocks the exact visit. Interruption after the checkpoint permits enrollment repair, but hiding the confirmed registration prevents it. Evaluator charges and decisions stay unchanged. A roster of superseded triggers can repeatedly confirm the same selections without advancing held work.
 
 The routing observation and live action are separate. A concurrent acceptance or replacement can require another visit. Fresh registration still requires {bpref "postgres-first-report-admission"}[protected acceptance]. The command neither issues a successor evaluation nor reconciles a successor’s outputs.
+:::
+
+:::theorem "managed-warm-successor-reservation" (parent := "jobset-web-implementation") (uses := "managed-warm-selection-recovery, evaluation-replacement-grant, evaluation-replacement-reports, postgres-first-report-admission") (lean := "Hydra.Controller.NamedEvaluationMaterialization.Postgres.Successor.Intent, Hydra.Controller.NamedEvaluationMaterialization.Postgres.Successor.install, Hydra.Controller.NamedEvaluationMaterialization.Postgres.Successor.reserve, Hydra.Controller.NamedEvaluationMaterialization.Postgres.Successor.Qualified, Hydra.Controller.NamedEvaluationMaterialization.Postgres.Successor.reserved, Hydra.Controller.NamedEvaluationMaterialization.Postgres.Successor.replacement, Hydra.Controller.NamedEvaluationMaterialization.Postgres.Successor.retained")
+The PostgreSQL library can reserve a successor for a scheduled trigger when the original journal is unavailable. A successful return checks the original enrollment, a saved transfer receipt and an assignment-one grant. The proposal preserves the request, generation, claimant, resource demand and profile binding. It changes the protected journal, raises the attempt number within the invocation and uses a distinct operation and producer token. The returned reports retain the original attempt, source and consecutive raw lines from ordinal zero. None names the selected child. A later assignment can already have superseded this grant.
+
+Install the optional receipt table on the pinned ordinary evaluator ledger. The operator authorizes overlap and allocates fresh identities across all writers. This adapter accepts an open prefix of one through 256 reports so it can compare the entire range in one transaction. A selected row or pending ticket could already have registered a child. Use {bpref "managed-warm-selection-recovery"}[original recovery] for that case.
+
+For a new grant, check both destination inventories and query the new journal for an unused attempt. Lock the pool, freeze the caller inventory, then lock the request and checkpoint. Recheck the old pending winner and charge, the inventory, exact reports, frontier and absence of a ticket or seal. Reserve spare capacity and insert the transfer receipt in the same transaction. Both charges remain held. Retry the same intent after an uncertain reply. Only the recorded transfer can recover the grant without contacting either journal.
+
+Assume faithful read-committed transactions, durable protected histories, authenticated journals and exclusive allocation. Every registration writer must first accept the selection on this ledger. Exclude outstanding registrations from older writers before enabling replacement. The separate inventory reads cannot exclude such races. The transfer gives no evidence of physical quiescence.
+
+In the `managed-recovery` fixture a committed diagnostic advances the prefix during replacement. The stale request fails. Other controls cover lost capacity, cancellation, a missing predecessor charge, a pending ticket and a failed receipt insert. Losing the successful reply preserves both holds. A stale predecessor cannot append a report or seal. After cancelling the successor and removing its journal, replay returns the original lines without restoring dispatch.
+
+The ordinary held sweep and report checkpoint still require assignment zero. The scheduled command does not issue this reservation. Starting a successor requires a fresh dispatch check. Consuming its own reports from zero, reconciling the two attempts, registering one child and settling both producers remain open.
 :::
 
 :::theorem "managed-warm-scheduled-publication" (parent := "jobset-web-implementation") (uses := "managed-warm-scheduled-gateway, named-publication-read, named-publication-archive") (lean := "Hydra.Controller.NamedDelivery.Publication.Managed.query, Hydra.Controller.NamedDelivery.Publication.Managed.permits, Hydra.Controller.NamedDelivery.Publication.Managed.permits_iff, Hydra.Controller.NamedDelivery.Publication.Managed.received")

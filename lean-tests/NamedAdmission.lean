@@ -16,6 +16,7 @@ import HydraWorkerRpc.WorkerDispatch.Grpc
 import HydraQueuePostgres.RegistrationAdmission.Identity
 import HydraQueuePostgres.NamedEvaluationConsumer
 import HydraQueuePostgres.NamedEvaluationMaterialization.Scheduled
+import HydraQueuePostgres.NamedEvaluationMaterialization.Successor
 import HydraQueuePostgres.NamedEvaluationMaterialization.ScheduledObservation
 import HydraWeb.Jobsets.Durable
 import HydraElasticityPostgres.Managed
@@ -517,8 +518,8 @@ private def admissionTurn (ledger source : Postgres.Transaction) (seed : Bool) (
 -- key. Store the expected pair and ledger pin in the third database.
 open PostgresAdmission.Identity in
 private def fixedIdentity (config source alternate : Postgres.Transaction)
-    (seed : Bool) (served : String := "consumer") : IO PostgresAdmission.Identity.Config := do
-  let store ← ResourceReservedPostgres.openWith alternate "paired" limits
+    (seed : Bool) (served : String := "consumer") (quota := limits) : IO PostgresAdmission.Identity.Config := do
+  let store ← ResourceReservedPostgres.openWith alternate "paired" quota
   let some pin := store.authority.lineage | throw (IO.userError "missing named authority")
   if seed then
     let roles ← freshOrigin
@@ -527,7 +528,7 @@ private def fixedIdentity (config source alternate : Postgres.Transaction)
   let [id, evaluation, realization] ← (·.splitOn ":") <$> config "SELECT value FROM public.fixture_pins" true
     | throw (IO.userError "missing fixture pins")
   check (pin.identity == id) "changed independent ledger"
-  let c : Config := ⟨pin, ⟨evaluation, realization⟩, "paired", limits, #[served], none⟩
+  let c : Config := ⟨pin, ⟨evaluation, realization⟩, "paired", quota, #[served], none⟩
   if seed then
     for tx in [source, alternate] do
       discard <| PostgresJobsetRunRegistry.openWith tx
@@ -2049,6 +2050,93 @@ private def managedHttp (tools : ManagedTools) (directory : System.FilePath)
   IO.println "HTTP Force reached a named managed result before evaluator seal and survived gateway replacement"
   IO.println "The issued closure survived source and receiver GC and lost upload and installation replies"
 
+open NamedEvaluationMaterialization.Postgres NamedEvaluationMaterialization.Postgres.ManagedWarm in
+private def replacePrefix (link : Link) (trigger : Scheduled.Trigger)
+    {id : JournalAuthority.Id} (endpoint : Protected Hydra.Evaluator.Grpc.Start.Error id)
+    (sqlite directory : System.FilePath) (advance : IO Unit) : IO Unit := do
+  Successor.install link
+  let ledger := link.evaluator.writer
+  let c := link.evaluator.config
+  let store ← ResourceReservedPostgres.reopen ledger c.pool c.limits c.pin.identity
+  let path := directory / "successor.sqlite"
+  let target ← JournalAuthority.SQLite.provision sqlite path
+  let route : Protected Unit target :=
+    ⟨endpoint.claimant, fun _ _ _ => throw (IO.userError "unexpected Start"),
+      ← SQLiteJournal.openReader sqlite path target, fun _ => throw (IO.userError "unexpected prelaunch")⟩
+  let intent : Successor.Intent := ⟨trigger, id, 1, 1, 11, ← IO.getRandomBytes 32⟩
+  let reserve := fun writer i => Successor.reserve {link with evaluator.writer := writer} i route
+  rejectPage (Successor.reserve link intent endpoint)
+  rejectPage (reserve ledger {intent with attempt := 0})
+  let table := "hydra_resource_reserved.report_successors"
+  let count := ledger s!"SELECT count(*) FROM {table}" true
+  let fail := fun (action : IO Successor.Receipt) (why : String) => do
+    let .error (.userError reason) ← action.toBaseIO | throw (IO.userError "unexpected reservation")
+    check (reason.contains why && (← count) == "0") s!"expected {why}, got {reason}"
+  let racing : Postgres.Transaction := fun sql ro => do
+    if sql.contains "DO $eligible$" then advance
+    ledger sql ro
+  fail (reserve racing intent) "ineligible predecessor"
+  let intent := {intent with frontier := 2}
+  let change := fun (stmt : String) => fun sql ro =>
+    ledger (if sql.contains "DO $eligible$" then stmt ++ sql else sql) ro
+  let key := s!"request_id = {trigger.run.attempt.invocation} AND generation = {trigger.run.attempt.number}"
+  let holds := s!"hydra_resource_reserved.slot_grants WHERE {key}"
+  fail (reserve (change s!"UPDATE hydra_resource_reserved.slot_grants SET held=false WHERE {key};") intent)
+    "ineligible predecessor"
+  fail (reserve (change s!"UPDATE hydra_resource_reserved.recoverable_requests SET state='cancelled' WHERE {key};") intent)
+    "inactive predecessor"
+  fail (reserve (change s!"UPDATE hydra_resource_reserved.report_cursor SET pending=decode('00','hex') WHERE {key};") intent)
+    "ineligible predecessor"
+  fail (reserve (change s!"CREATE FUNCTION public.deny() RETURNS trigger LANGUAGE plpgsql AS $$
+    BEGIN RAISE EXCEPTION 'blocked receipt'; END $$;
+    CREATE TRIGGER deny BEFORE INSERT ON {table} FOR EACH ROW EXECUTE FUNCTION public.deny();") intent)
+    "blocked receipt"
+  check ((← ledger s!"SELECT count(*) FROM {holds} AND held" true) == "1") "leaked a second charge"
+  let extra : Key := ⟨99, 0⟩
+  store.authority.reserve extra
+  let dummy ← IO.ofExcept (Binding.encode ⟨"busy", #[⟨"cpu", 1⟩]⟩)
+  let .grant (.recorded (.granted 0)) ← store.authority.grant extra 1 ⟨4, none, dummy⟩
+    | throw (IO.userError "could not occupy spare capacity")
+  fail (reserve ledger intent) "successor reservation refused"
+  check (← store.authority.release extra 0) "missing spare capacity"
+  let lose : Postgres.Transaction := fun sql ro => do
+    let answer ← ledger sql ro
+    if sql.contains "DO $eligible$" then throw (IO.userError "lost successor reply")
+    return answer
+  let .error (.userError "lost successor reply") ← (reserve lose intent).toBaseIO
+    | throw (IO.userError "missing lost successor reply")
+  check ((← count) == "1" && (← ledger s!"SELECT count(*) FROM {holds} AND held" true) == "2")
+    "lost receipt or either charge"
+  -- A raw grant, even identical, cannot stand in for the transfer receipt.
+  let hidden : Postgres.Transaction := fun sql ro => do
+    if sql.contains s!"SELECT EXISTS (SELECT FROM {table}" then return "f"
+    ledger sql ro
+  rejectPage (reserve hidden intent)
+  let saved ← reserve ledger intent
+  let work ← IO.ofExcept (NamedCapacity.interpret saved.successor.request.descriptor)
+  let original ← IO.ofExcept saved.original.work
+  check (saved.retained.attempt == original.attempt && saved.retained.source == original.source &&
+    saved.retained.reports.size == 2 && work.authority == target.val &&
+    work.attempt.number == intent.attempt && work.operation == intent.token &&
+    work.profileBinding == original.profileBinding && saved.successor.request.expected == some 0)
+    "wrong successor or reattributed prefix"
+  rejectPage (reserve ledger {intent with token := ← IO.getRandomBytes 32})
+  rejectPage advance
+  let scope := Successor.checkpoint link
+  let marker : NamedEvaluationMaterialization.Checkpoint.Page :=
+    ⟨original.attempt, original.source, 2, #[], some ⟨2, .completed⟩⟩
+  let .error (.userError reason) ← (append ledger scope saved.original ⟨⟨2, none⟩, marker⟩).toBaseIO
+    | throw (IO.userError "stale predecessor seal was accepted")
+  check (reason.contains "stale report producer") s!"unexpected seal refusal: {reason}"
+  let .committed ← store.authority.resolve saved.successor.key endpoint.claimant 1 .cancelled
+    | throw (IO.userError "failed to retire unused successor")
+  IO.FS.removeFile path
+  let repeated ← reserve ledger intent
+  check (saved.retained.reports.map (·.report.2) == repeated.retained.reports.map (·.report.2) && saved.successor == repeated.successor &&
+    (← store.authority.dispatch saved.successor.key).isNone && (← count) == "1")
+    "historical recovery reauthorized a cancelled grant"
+  IO.println "Reserved a successor with both charges and recovered the exact predecessor reports"
+
 -- Use an independent pair of evaluator histories and a fresh managed
 -- destination. Only an immutable registration receipt crosses these writers.
 open NamedEvaluationMaterialization.Postgres NamedEvaluationMaterialization.Postgres.ManagedWarm in
@@ -2058,6 +2146,7 @@ def managed (target source ledger : Postgres.Transaction) (seed : Bool)
   let scope := ("project", "scheduled")
   let encoded := (toJson scope).compress
   let c ← fixedIdentity target source ledger seed encoded
+    (if recoveryServices.isSome then #[⟨"io", 1⟩, ⟨"cpu", 4⟩] else limits)
   let plan : WarmPool.Postgres.Config :=
     ⟨"", String.ofList (List.replicate 64 'b'), "warm", limits, String.ofList (List.replicate 64 'c'), #[19]⟩
   if seed then
@@ -2295,6 +2384,7 @@ def managed (target source ledger : Postgres.Transaction) (seed : Bool)
           let .grant (.recorded (.granted 1)) ← store.authority.grant g.call.key 9 ⟨4, some 0, descriptor⟩
             | throw (IO.userError "missing replacement")
           rejectPage (observe first)
+          replacePrefix link fast endpoint sqlite directory (discard (deliverIfReady link render late endpoint))
           return
         rejectPage (Scheduled.deliver {link with destination.source := lose} render first endpoint)
         check (decide ((← lookup) = some original)) "missing committed warm child"
