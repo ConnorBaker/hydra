@@ -17,6 +17,7 @@ import HydraCompletionApi.Reserved
 import HydraCompletionSQLite.ResourceReserved
 import HydraCompletionSQLite.Evidence
 import HydraDirect.Controller
+import HydraQueue.NamedEvaluationMaterialization.PlacementSet
 import HydraQueueSQLite.DurableQueue
 import HydraQueueSQLite.DurableQueue.Capacity
 import HydraQueueSQLite.DurableQueue.Identity
@@ -496,6 +497,18 @@ An unknown scope has no registration or Operations action. A failing action leav
 `ScopedJobsetService.lean` blocks one opener while another returns its own registration. It also exercises equal trigger tokens, invocation numbers and claimant IDs across scopes, failure followed by recovery, and missing, repeated or crossed rows. The {ref "managed-jobset-portfolio"}[portfolio listener] selects log and restart capabilities from the exact service. The fixture checks both directions with one log reader and a separate restart provider.
 
 In `ScopedManagedGateway.lean`, the gateway opens two separate PostgreSQL history pairs on demand. With the first registration table locked, a second readiness request shares the blocked probe. The other scope supplies a registration summary and replays its trigger while the lock remains held. When neither registry is reachable, the readiness probe fails. This exercises one local gateway and independent databases. Cross-zone failover and writer fencing remain open.
+:::
+
+:::theorem "selected-placement-set" (parent := "jobset-web-implementation") (uses := "named-realization-citation-check") (lean := "Hydra.Controller.NamedEvaluationMaterialization.PlacementSet.validate, Hydra.Controller.NamedEvaluationMaterialization.PlacementSet.discover, Hydra.Controller.NamedEvaluationMaterialization.PlacementSet.Discovery.covers, Hydra.Controller.NamedEvaluationMaterialization.PlacementSet.Discovery.launch, Hydra.Controller.NamedEvaluationMaterialization.PlacementSet.Discovery.inputs, Hydra.Controller.NamedEvaluationMaterialization.PlacementSet.Discovery.enrolled, Hydra.Controller.NamedEvaluationMaterialization.PlacementSet.Discovery.separate")
+For one selected output, supply an independently reconstructed intent and its retained registration. The placement check requires equal intents including the evidence bytes. It compares every decoded alternative in preference order before filtering. Each launch agrees with the report citation, worker profile, stores and canonical resource demand.
+
+A first-generation realization key yields one enrollment input per index. All inputs share that key and retain the original intent. Different indices have distinct placement identifiers, operations, worker names and claimants. This policy requires a nonempty roster.
+
+The caller still authenticates the report and binds the allocated key to the intent. These checks establish neither capacity ownership nor atomic enrollment. The deployed managed transfer still accepts one placement.
+:::
+
+:::proof "selected-placement-set"
+Use length equality to recover a rule index for every decoded offer. At that index, unpack the launch check and apply the {bpref "named-realization-citation-check"}[exact offer criterion] to the first proposal. Distinct indices select separate identities by the roster invariant. `PlacementSet.lean` exercises the existing renderer and enrollment decoder on one and two alternatives, including changed evidence, omitted or reordered offers and a changed charge.
 :::
 
 :::definition "managed-warm-scheduled-gateway" (parent := "jobset-web-implementation") (uses := "postgres-scheduled-history-observation, managed-warm-historical-observation") (lean := "Hydra.Web.Jobsets.openScheduledGateway, Hydra.Controller.NamedEvaluationMaterialization.Postgres.ScheduledObservation.Reader.verifyPolicy, Hydra.Controller.NamedEvaluationMaterialization.Postgres.ScheduledObservation.Reader.heldCounts")
