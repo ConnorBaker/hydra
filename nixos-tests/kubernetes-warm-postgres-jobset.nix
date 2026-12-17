@@ -7,8 +7,12 @@
   iets,
   elected ? false,
   promotion ? false,
+  grouped ? false,
+  managedWorker ? null,
+  routeProbe ? null,
 }:
 assert !(elected && promotion);
+assert !grouped || (!elected && !promotion && managedWorker != null && routeProbe != null);
 let
   pkgs = nixpkgs.legacyPackages.${system};
   inherit (pkgs) lib;
@@ -27,7 +31,13 @@ let
     reconciler = command "hydra-evaluation-reconciler-postgres";
     planner = command "hydra-scheduler-highs";
   };
-  fresh = elected || promotion;
+  fresh = elected || promotion || grouped;
+  host = import ./managed-warm-worker/host.nix {
+    inherit pkgs leanRuntime managedWorker detachedWorker;
+    unit = "grouped-b";
+    port = 20071;
+    remoteProfile = services;
+  };
   promotionSetup = import ./kubernetes-warm-postgres-jobset-promotion.nix { inherit pkgs; };
   pulse = import ./kubernetes/managed-warm-scaler-pulse.nix { inherit pkgs; };
   scalerImage = import ./kubernetes/managed-warm-scaler-image.nix {
@@ -88,7 +98,7 @@ let
     + lib.optionalString promotion promotionSetup.services
   );
   kube1 = {
-    imports = [ cluster.nodes.kube1 ];
+    imports = [ cluster.nodes.kube1 ] ++ lib.optional grouped host.node;
     virtualisation = {
       memorySize = lib.mkForce 5120;
       diskSize = lib.mkForce 12288;
@@ -99,11 +109,14 @@ let
         pkgs.coreutils
       ];
     };
-    nix.package = pkgs.nix;
-    nix.distributedBuilds = false;
-    nix.settings = {
-      substitute = false;
-      experimental-features = [ "nix-command" ];
+    # The imported stock host module supplies these settings in grouped mode.
+    nix = lib.mkIf (!grouped) {
+      package = pkgs.nix;
+      distributedBuilds = false;
+      settings = {
+        substitute = false;
+        experimental-features = [ "nix-command" ];
+      };
     };
     networking.firewall.allowedTCPPorts = [ 5432 ];
     services.postgresql = {
@@ -158,7 +171,8 @@ in
   name =
     "hydra-kubernetes-warm-postgres-jobset"
     + lib.optionalString elected "-election"
-    + lib.optionalString promotion "-promotion";
+    + lib.optionalString promotion "-promotion"
+    + lib.optionalString grouped "-grouped";
   nodes = {
     inherit kube1;
   }
@@ -197,6 +211,19 @@ in
           inherit scalerRef;
           pulse = lib.getExe pulse;
         }
+        // lib.optionalAttrs grouped {
+          inherit (host) prepareUnit;
+          inherit (host.settings) unit directory port locateFIFO;
+          issuer = command "hydra-managed-warm-issuer-postgres";
+          ss = "${pkgs.iproute2}/bin/ss";
+          probe = lib.getExe routeProbe;
+          authorize = [
+            (lib.getExe (leanRuntime.interpreterFor [ "nixos-tests/KubernetesManagedWarm.lean" ]))
+            "-DwarningAsError=true"
+            "--run"
+            "${./KubernetesManagedWarm.lean}"
+          ];
+        }
         // lib.optionalAttrs promotion (promotionSetup.tools nodes);
     in
     cluster.setup
@@ -222,5 +249,11 @@ in
       ''
     )
     + builtins.readFile ./kubernetes-warm-postgres-jobset.py
-    + lib.optionalString fresh (builtins.readFile ./kubernetes-warm-postgres-jobset-fresh.py);
+    + (
+      if grouped then
+        builtins.readFile ./kubernetes-warm-postgres-jobset-grouped.py
+      else
+        builtins.readFile ./kubernetes-warm-postgres-jobset-single.py
+        + lib.optionalString fresh (builtins.readFile ./kubernetes-warm-postgres-jobset-fresh.py)
+    );
 }

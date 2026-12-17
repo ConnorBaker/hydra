@@ -80,10 +80,33 @@ private def admit (managed : Tx) (pin wire scope actor address : String) : IO Un
   let scaler ← WarmPool.Postgres.Managed.openLedger managed fleet
   scaler.reopen 19 worker
 
+-- One operator serializes these turns for the mixed Pod and systemd fleet.
+-- The driver checks the exact listener and provider identity before opening.
+-- Only the installed observer publishes a route. Never issue grants here.
+private def gate (managed : Tx) (pin wire scope : String) (who : UInt64)
+    (action actor : String) : IO Unit := do
+  let fleet : WarmPool.Postgres.Config := ⟨pin, wire, "warm", limits, scope, #[19, 20]⟩
+  let worker ← IO.ofExcept (Hydra.Agent.WorkerInstance.parse actor)
+  let ledger ← WarmPool.Postgres.Managed.openLedger managed fleet
+  let before ← ledger.observe who
+  match action with
+  | "open" =>
+    unless before.admitted.isNone && !before.charged do throw (IO.userError "expected idle closed gate")
+    ledger.reopen who worker
+    unless (← ledger.observe who).admitted == some worker do throw (IO.userError "unconfirmed activation")
+  | "close" =>
+    unless before.admitted == some worker do throw (IO.userError "unexpected admitted actor")
+    unless ← ledger.closeIdle who before.generation do throw (IO.userError "busy worker")
+    unless (← ledger.observe who).admitted.isNone do throw (IO.userError "unconfirmed closure")
+  | _ => throw (IO.userError "unknown gate command")
+
 def main (args : List String) : IO Unit := do
   let psql :: file :: rest := args | throw (IO.userError "expected psql and service file")
   let tx := fun name => ((⟨name, file⟩ : Hydra.Sql.Postgres.ServiceTarget).connection psql).transaction
   match rest with
+  | ["gate", pin, wire, scope, who, action, actor] =>
+    unless who == "19" || who == "20" do throw (IO.userError "invalid claimant")
+    gate (tx "managed") pin wire scope (if who == "19" then 19 else 20) action actor
   | ["install", authority, host] => install (tx "source") (tx "ledger") (tx "managed") authority host
   | ["admit", pin, wire, scope, actor, address] => admit (tx "managed") pin wire scope actor address
   | _ => throw (IO.userError "expected fixture installation or admission")

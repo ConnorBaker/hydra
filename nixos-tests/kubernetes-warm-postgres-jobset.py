@@ -1,4 +1,6 @@
-"""Submit one real jobset to the cold PostgreSQL worker fleet through HTTP."""
+"""Submit a real jobset through HTTP and leave its first Iets report open."""
+
+grouped = "authorize" in tools
 
 timeout = timedelta(seconds=120)
 state = tools["state"]
@@ -192,13 +194,25 @@ with subtest("Provision PostgreSQL capture, queue histories and an empty worker 
     run("systemctl", "start", "warm-jobset-evaluator.service")
     kube1.wait_for_open_port(tools["evaluatorPort"], addr="127.0.0.1", timeout=timeout)
 
-    setup = tools["setupTemplate"] | evaluator_route | {"reserveWhileCold": True}
+    setup = tools["setupTemplate"] | evaluator_route
+    if grouped:
+        setup["groupedManaged"] = True
+        first, = setup["rule"]["placements"]
+        setup["rule"]["placements"] = [first, first | {"id": "alternative", "worker": "alternate",
+                                                       "operation": "82", "claimant": "20"}]
+    else:
+        setup["reserveWhileCold"] = True
     if tools["elected"]:
         setup["scalerElection"] = True
     setup.update({key: service(key) for key in ("source", "ledger", "managed")})
     setup["rule"] = setup["rule"] | {"authority": authority}
     installed = json.loads(run(tools["setup"], write("setup.json", setup)))
-    assert installed["reserveWhileCold"] and "controllerTerm" not in installed
+    assert "controllerTerm" not in installed
+    if grouped:
+        assert installed["groupedManaged"] and not installed.get("reserveWhileCold", False)
+        assert installed["managedWarmQueue"]["rule"]["placements"] == setup["rule"]["placements"]
+    else:
+        assert installed["reserveWhileCold"]
     assert installed.get("scalerElection", False) == tools["elected"]
     queue = installed["managedWarmQueue"]
     origins = {key: queue["destination"][key] for key in ("evaluationOrigin", "realizationOrigin")}
@@ -206,7 +220,8 @@ with subtest("Provision PostgreSQL capture, queue histories and an empty worker 
     binding = {"history": queue["destination"]["ledgerHistory"], "wireHistory": queue["wireHistory"],
                "scope": queue["scope"], "pool": queue["destination"]["pool"],
                "resourceLimits": queue["destination"]["resourceLimits"]}
-    config = binding | {"claimants": ["19"], "claimant": "19", "host": "0.0.0.0", "port": worker_port,
+    claimants = ["19", "20"] if grouped else ["19"]
+    config = binding | {"claimants": claimants, "claimant": "19", "host": "0.0.0.0", "port": worker_port,
                         "directory": "/execution", "launchScopes": [{"key": "ci", "systems": [tools["system"]]}],
                         "postgres": {"service": "managed", "serviceFile": "/config/pg_service.conf"}}
     worker_config = write("worker.json", config)
@@ -246,17 +261,19 @@ with subtest("Provision PostgreSQL capture, queue histories and an empty worker 
     endpoint = get("service/" + worker)
     address, service_uid = endpoint["spec"]["clusterIP"], endpoint["metadata"]["uid"]
     deployment = get("deployment/" + worker)["metadata"]["uid"]
-    write("scaler.json", binding | {"postgres": service("managed"), "intervalMs": 500, "graceMs": 5000,
-                                   "kubernetes": {"k3s": tools["k3s"], "namespace": "hydra",
-                                                  "kubeconfig": "/etc/rancher/k3s/k3s.yaml"},
-                                   "workers": [{"name": worker, "claimant": "19", "uid": deployment, "baseline": False}]})
+    if not grouped:
+        write("scaler.json", binding | {"postgres": service("managed"), "intervalMs": 500, "graceMs": 5000,
+                                       "kubernetes": {"k3s": tools["k3s"], "namespace": "hydra",
+                                                      "kubeconfig": "/etc/rancher/k3s/k3s.yaml"},
+                                       "workers": [{"name": worker, "claimant": "19", "uid": deployment, "baseline": False}]})
     worker_route = {"host": address, "port": worker_port, "claimant": "19"}
-    visitor = binding | {"postgres": service("managed"), "claimants": ["19"], "profile": "ci",
+    visitor = binding | {"postgres": service("managed"), "claimants": claimants, "profile": "ci",
                          "realizationBatch": 2, "route": worker_route}
     visitor_config = write("visitor.json", visitor)
-    schedule = write("schedule.json", visitor | origins | {"registry": service("managed"), "worker": "builder",
-                     "admissionBatch": 1, "reserveWhileCold": True, "remotePlanner": planner_route})
-    assert cursor() == "0:" and cold(None) and fleet()["epoch"] == 0
+    if not grouped:
+        schedule = write("schedule.json", visitor | origins | {"registry": service("managed"), "worker": "builder",
+                         "admissionBatch": 1, "reserveWhileCold": True, "remotePlanner": planner_route})
+        assert cursor() == "0:" and cold(None) and fleet()["epoch"] == 0
 
 
 def history(read_only):
@@ -274,8 +291,10 @@ with subtest("Register a saved HTTP trigger and transfer an open Iets report"):
     remote = {"registry": {"backend": "postgres", "executable": tools["psql"], "postgres": service("source")},
               "profiles": [profile], "evaluator": evaluator_route | {"authority": authority, "iets": tools["iets"]},
               "managedWarmQueue": history(True)}
-    write("gateway.json", {"jobsets": [job], "remote": remote})
+    mode = {"groupedManaged": True} if grouped else {}
+    write("gateway.json", {"jobsets": [job], "remote": remote} | mode)
     reconcile_fields = evaluator_route | {"project": project, "jobset": jobset, "managedWarmQueue": history(False)}
+    reconcile_fields.update(mode)
     reconcile_config = write("reconcile.json", reconcile_fields)
     run("systemctl", "start", "warm-jobset-gateway.service")
     wait_gateway()
@@ -305,52 +324,6 @@ with subtest("Register a saved HTTP trigger and transfer an open Iets report"):
     assert sql("managed", "SELECT count(*) FROM hydra_realization_registration.bindings") == "1"
 
 
-with subtest("An unreachable planner preserves the cursor; HiGHS then chooses one cold grant"):
-    command = [tools["scheduler"], "schedule-managed-warm", schedule, "--once"]
-    kube1.fail("systemctl is-active --quiet warm-jobset-planner.service", timeout=timeout)
-    error = kube1.fail(shlex.join(command) + " 2>&1", timeout=timeout)
-    assert "connection refused" in error.casefold() or "econnrefused" in error.casefold(), error
-    assert managed_grant() is None and cursor() == "0:" and cold(None)
-    assert sql("managed", "SELECT count(*) FROM hydra_resource_reserved.recoverable_grants") == "0"
-
-    run("systemctl", "start", "warm-jobset-planner.service")
-    kube1.wait_for_open_port(tools["plannerPort"], addr="127.0.0.1", timeout=timeout)
-    assert run(*command).strip() == "managed warm admission pass finished"
-    planner_report, = solver_reports()
-    assert planner_report["selected"] == 1 and planner_report["snapshot"], planner_report
-    grant = managed_grant()
-    assert (grant["run"], grant["attempt"], grant["report"], grant["operation"],
-            grant["claimant"], grant["generation"], grant["assignment"]) == (invocation, 0, 0, 81, 19, 0, 0)
-    assert grant["held"] and grant["charges"] == [1] and grant["state"] == "pending"
-    assert grant["launch"] is None and grant["actor"] is None and grant["receipt"] is None
-    assert cursor().startswith("1:") and len(cursor()) > 2
-    assert cold(None) and fleet()["charged"] and fleet()["epoch"] == 0
-    assert_one_grant("managed")
-    advertise = [tools["scheduler"], "advertise-managed-warm", visitor_config, "--once"]
-    assert run(*advertise).strip() == "unchanged"
-    assert sql("managed", "SELECT count(*) FROM hydra_executor_directory.roles") == "0"
-    assert managed_grant() == grant
-    run("systemctl", "stop", "warm-jobset-planner.service")
-
-
-def confirm_route(uid, revision):
-    # Only the assertion knows the expected Pod UID and directory revision.
-    def observe(last):
-        code, stdout = kube1.execute(shlex.join(advertise) + " 2>&1", timeout=timeout)
-        if code and "unconfirmed managed worker instance" in stdout and not last:
-            return False
-        assert code == 0 and stdout.strip() == "advertised", (code, stdout)
-        return True
-
-    retry(observe, timeout=timeout)
-    assert run(*advertise).strip() == "unchanged"
-    assert sql("managed", """
-        SELECT claimant, octet_length(journal), draining::int, revision,
-               convert_from(worker,'UTF8'), convert_from(host,'UTF8'), port
-          FROM hydra_executor_directory.roles
-    """) == f"19|0|0|{revision+1}|{uid}|{address}|{worker_port}"
-
-
 def wait_sandbox(pod):
     gated: list[str] = []
 
@@ -374,35 +347,6 @@ def release_sandbox(pod, fifo, out):
     metadata = info[out] if isinstance(info, dict) else info[0]
     kube1.fail("test -e " + quote(out))
     return metadata
-
-
-with subtest("The held visitor starts exactly the Pod admitted by the retained grant"):
-    if tools["elected"]:
-        hooks["start_scaler"]()
-    else:
-        run("systemctl", "start", "warm-jobset-scaler.service")
-    retry(serving, timeout=timeout)
-    live, = pods()
-    pod, actor = live["metadata"]["name"], live["metadata"]["uid"]
-    assert live["spec"]["nodeName"] == "kube1" and live["status"]["containerStatuses"][0]["restartCount"] == 0
-    assert pod_exec(pod, "/bin/printenv", "HYDRA_WORKER_INSTANCE").strip() == actor
-    assert pod_exec(pod, tools["nix"] + "/nix-store", "--store", "local", "--query", "--outputs", drv).strip() == out
-    pod_exec(pod, "/bin/test", "!", "-e", out)
-
-    confirm_route(actor, 0)
-    assert managed_grant() == grant
-    visit = [tools["scheduler"], "visit-managed-warm", visitor_config, "--once"]
-    run(*visit)
-    fifo = wait_sandbox(pod)
-    active = managed_grant()
-    assert active == grant | {"actor": actor, "launch": "claimed"}, active
-    assert_one_grant("managed")
-    assert journal_state() == open_attempt and evaluation_held() == "t" and fleet()["charged"]
-    assert solver_reports() == [planner_report]
-    if tools["elected"] or tools["promotion"]:
-        hooks["during_build"]()
-        assert serving(None) and managed_grant() == active and wait_sandbox(pod) == fifo
-    metadata = release_sandbox(pod, fifo, out)
 
 
 def check_build(result, receipt):
@@ -434,44 +378,30 @@ def settle(run_id, grant, actor, drv, out, metadata):
     return terminal, receipt
 
 
-with subtest("Complete the exact NAR receipt before the evaluator seals"):
-    terminal, receipt = settle(invocation, grant, actor, drv, out, metadata)
-    before = read_run()
-    check_build(before, receipt)
-    assert before["evaluation"]["status"] == "pending" and before["status"] != "succeeded", before
-    assert journal_state() == open_attempt and evaluation_held() == "t"
-    assert_one_grant("managed")
-    assert sql("managed", "SELECT count(*) FROM hydra_resource_reserved.launches") == "1"
-    assert solver_reports() == [planner_report]
-    retry(cold, timeout=timeout)
+def submit_fresh():
+    write("fresh", "next")
+    second_intent = {"triggerId": secrets.token_hex(16), "force": True}
+    write("second-trigger.json", second_intent)
+    second_response = http("/trigger", second_intent, 202)
+    second_id = second_response["runId"]
+    assert second_id > invocation and not second_response["replayed"]
+    second_record = json.loads(trigger_row(second_id))
+    assert second_record["id"] == second_id and second_record["token"] == second_intent["triggerId"]
+    second_epoch = json.loads(second_record["binding"])["producer"]["historyEpoch"]
+    second_path = f"/runs/{second_epoch}/{second_id}"
+    retry(lambda _: reconcile_request(reconcile_config, second_intent), timeout=timeout)
+    second_report = json.loads(sql("evaluator", f"""
+        SELECT convert_from(report,'UTF8') FROM hydra_evaluation_journal.reports
+         WHERE invocation={int(second_id)} AND number=0
+    """))
+    second_drv, second_out = second_report["drvPath"], second_report["outputs"]["out"]
+    assert second_report["attrPath"] == ["ci", "job"] and second_drv != drv and second_out != out
+    return second_intent, second_id, second_path, second_drv, second_out
 
 
-replace_gateway = not (tools["elected"] or tools["promotion"])
-with subtest("Replay trigger and result with the worker absent"):
-
-    unit = "warm-jobset-gateway.service"
-    old_gateway = run("systemctl", "show", unit, "-p", "InvocationID", "--value").strip()
-    if replace_gateway:
-        run("systemctl", "restart", unit)
-    wait_gateway()
-    successor = run("systemctl", "show", unit, "-p", "InvocationID", "--value").strip()
-    assert old_gateway and successor and (old_gateway != successor) == replace_gateway
-    replay_trigger()
-    http("/trigger", intent | {"force": False}, 409)
-    observed = read_run()
-    check_build(observed, receipt)
-    assert observed["evaluation"]["status"] == "pending" and cold(None)
-    assert managed_grant() == terminal and journal_state() == open_attempt
-
+def finish_fresh(second_intent, second_path, second_receipt):
     kube1.succeed(f"printf '%s\\n' '\"release\"' > {quote(state + '/release.nix')}", timeout=timeout)
-    retry(lambda _: journal_state() == f"{invocation}|0|1|f|f", timeout=timeout)
-    # This dedicated direct evaluator accepts a successful exit as proof of its own quiescence.
-    assert reconcile(reconcile_config) and evaluation_held() == "t"
-    trusted = write("reconcile-success.json", reconcile_fields | {"trustDirectSuccess": True})
-    retry(lambda _: reconcile(trusted) and evaluation_held() == "f", timeout=timeout)
-    retry(lambda _: read_run()["status"] == "succeeded", timeout=timeout)
-    check_build(read_run(), receipt)
-    replay_trigger()
-    assert_one_grant("ledger")
-    assert_one_grant("managed")
-    assert managed_grant() == terminal and cold(None) and not fleet()["charged"]
+    retry(lambda _: reconcile_request(trusted, second_intent) and
+          sql("ledger", "SELECT count(*) FROM hydra_resource_reserved.slot_grants WHERE held") == "0", timeout=timeout)
+    retry(lambda _: http(second_path)["run"]["status"] == "succeeded", timeout=timeout)
+    check_build(http(second_path)["run"], second_receipt)

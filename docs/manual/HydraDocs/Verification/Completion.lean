@@ -278,6 +278,23 @@ nix build -L --no-link .#hydraJobs.nixosTests.kubernetes-warm-postgres-jobset.x8
 
 The guest uses prepositioned build inputs, one-shot route observations and one database writer. The prior passing revision used an operator refresh. The integrated observer run remains pending. Replay establishes the historical result. Remote input staging, retained publication and failover need separate evidence.
 
+### Choose between two live worker roles
+%%%
+tag := "check-postgres-grouped-jobset"
+%%%
+
+The one-guest Linux run is pending. It uses one PostgreSQL writer for the Iets journal, trigger registry and both queue histories. The first worker runs in a Pod with a private store. The second runs under systemd on the guest.
+
+```
+nix build -L --no-link .#hydraJobs.nixosTests.kubernetes-warm-postgres-jobset-grouped.x86_64-linux
+```
+
+1. Enroll both placements for one open {bpref "open-report-citation"}[report]. Check that two reachable listeners with closed gates yield no grant. Admit only the second actor and {bpref "managed-warm-automatic-advertisement"}[advertise its route]. Require one HiGHS selection, one charge and a real stock Nix build under that actor. Refuse idle closure during the build.
+2. Check the joined occurrence, {bpref "named-native-evidenced-result"}[NAR receipt] and charge release. Issue a local order and preserve its retention root. Replace the supervisor on the same execution directory and admit the new instance. Delete only the exported order. Reject the replacement identity and reissue identical bytes using the retired identity. Restart the gateway and replay the saved trigger while the evaluator remains charged.
+3. Seal the evaluation and release its grant. Close the second gate while its listener stays up. Admit the Pod and require a fresh report, distinct derivation and second receipt. Check that each output exists only in its intended store and that the original trigger still replays.
+
+The test operator serializes gate changes and checks the Pod UID and supervisor invocation. Build inputs are prepositioned. Supervisor replacement preserves the original store and journal. Disk loss, remote delivery, automatic scaling and provider fencing require separate evidence.
+
 ### Replace an elected scaler while a stock Pod is building
 %%%
 tag := "check-postgres-cold-jobset-election"
