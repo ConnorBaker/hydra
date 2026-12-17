@@ -116,7 +116,7 @@ public def PayloadInput (payload : String) (route : Ledger) (binding : Binding) 
 actor. The matched occurrence enters the shared local decision and writes
 a protected join. -/
 public theorem completed_entry {request report : String} {s t : Token} {endpoint : AdmissionEndpoint}
-    (done : execute request endpoint s = .ok (.completed report) t) :
+    (done : execute request endpoint .systemd s = .ok (.completed report) t) :
     ∃ (payload : String) (worker : WorkerInstance) (occurrence : Recovery.ExecutionIdentity)
       (originalRoute : Ledger) (originalBinding : Binding) (dir : Boundary)
       (binding : Binding) (path : System.FilePath)

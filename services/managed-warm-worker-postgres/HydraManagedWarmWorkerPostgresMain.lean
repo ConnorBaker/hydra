@@ -86,6 +86,7 @@ private structure Tools where
   nixStore : System.FilePath
   manager : System.FilePath
   executor : System.FilePath
+  profile : NixExecutionBoundary.ProcessManager := .systemd
 
 private def reconcile (worker : Worker UInt64 UInt64 String Store.Realization.Bundle
     (Evidenced.Decision ByteArray)) : IO Unit := do
@@ -120,6 +121,11 @@ private def serve (tools : Tools) (file : System.FilePath) : IO Unit := do
   let some stated ← IO.getEnv "HYDRA_WORKER_INSTANCE"
     | throw (IO.userError "managed warm worker requires HYDRA_WORKER_INSTANCE")
   let actor ← IO.ofExcept (WorkerInstance.parse stated)
+  if let .scoped := tools.profile then
+    let probe ← IO.Process.output {
+      cmd := tools.manager.toString, args := #["check"], inheritEnv := false }
+    unless probe.exitCode == 0 && probe.stdout == "local-descendants-v1\n" do
+      throw (IO.userError s!"managed warm local process manager unavailable: {probe.stderr}")
   let scopes ← config.scopes tools.nixStore
   let work := fun descriptor => (·.1) <$> LaunchDescriptor.NamedCapacity.interpret descriptor
   let select := selectWork {} scopes work
@@ -137,7 +143,7 @@ private def serve (tools : Tools) (file : System.FilePath) : IO Unit := do
       let launch := NixExecutionBoundary.Admitted.Ledger.remoteNamed route.history route.scope
         route.claimant detachedHost config.port 5000
       let attachment ← NixExecutionBoundary.Admitted.openExecution
-        ⟨config.directory, tools.nix, tools.manager, tools.executor, launch⟩ resolve actor
+        ⟨config.directory, tools.nix, tools.manager, tools.executor, launch⟩ resolve actor tools.profile
       let owner : InputRetention := ⟨config.directory, route.history, route.scope, attachment⟩
       let supervisor ← pool.openWorker actor (owner.managed tools.nix scopes)
       let worker := supervisor.worker.withLaunchCheck (owner.preflight tools.nix scopes)
@@ -190,6 +196,9 @@ private def usage : String :=
     "Serve one managed warm worker against its existing protected PostgreSQL pool."
 
 def main (args : List String) : IO UInt32 := do
+  let (profile, args) := match args with
+    | "--scoped" :: rest => (NixExecutionBoundary.ProcessManager.scoped, rest)
+    | rest => (.systemd, rest)
   match args with
   | [_, _, _, _, _, "--help"] | [_, _, _, _, _, "-h"] =>
     IO.println usage
@@ -198,7 +207,7 @@ def main (args : List String) : IO UInt32 := do
     retryInputs psql nix nixStore config profile request generation assignment
     return 0
   | [psql, nix, nixStore, manager, executor, config] =>
-    serve ⟨psql, nix, nixStore, manager, executor⟩ config
+    serve ⟨psql, nix, nixStore, manager, executor, profile⟩ config
     return 0
   | _ =>
     IO.eprintln usage

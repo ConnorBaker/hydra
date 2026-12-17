@@ -225,6 +225,15 @@ pkgs.runCommand "hydra-managed-warm-worker-service" { } ''
         ${postgres}/bin/psql ${pkgs.lib.getExe worker} "$TMPDIR/$role.conf" "$TMPDIR/$role" \
         ${pkgs.lib.getExe scheduler}
   done
+  ${import ./managed-warm-local.nix {
+    inherit
+      pkgs
+      leanRuntime
+      lean
+      detachedWorker
+      fixtureNix
+      ;
+  }}
   ${postgres}/bin/createdb controlled
   printf '[fixture]\nhost=%s\nport=%s\nuser=%s\ndbname=controlled\n' \
     "$PGHOST" "$PGPORT" "$PGUSER" > "$TMPDIR/controlled.conf"

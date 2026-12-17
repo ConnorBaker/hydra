@@ -10,8 +10,8 @@ import all HydraNixExecution.NixExecutionBoundary.Retained
 
 /-!
 A Linux execution boundary for a prepared local Nix store. The worker hands an
-exact consumed claim to an independent systemd service. That service owns
-the boundary decision and waits for the separate build service's whole cgroup.
+exact consumed claim to an executor. That executor owns the boundary decision
+and waits for the configured manager to join the entire local build.
 The deployment trusts the local system manager, the configured executable paths,
 the protected authority directory, and the isolation of the Nix builders.
 -/
@@ -36,11 +36,18 @@ public inductive ExecutionDisposition where
 /-- Process status requesting a restart of the same owned detached unit. -/
 public def retryRouteExitStatus : UInt32 := 75
 
+/-- A scoped executor has no service lifetime, reattachment, freezer or
+cgroup telemetry. Its build manager must still join all nondelegated work. -/
+public inductive ProcessManager where
+  | systemd
+  | scoped
+
 /-- Local execution authority endpoints. All paths are supplied by the operator
 or the Nix package, and must be absolute. -/
 public structure ExecutionConfig (Ledger : Type) where
   directory : System.FilePath
   nix : System.FilePath
+  /-- Historical wire name. The scoped profile pins its join helper here. -/
   systemdRun : System.FilePath
   worker : System.FilePath
   launches : Ledger
@@ -89,14 +96,26 @@ private def Handoff.identity (handoff : Handoff Ledger) : Recovery.ExecutionIden
   let binding : Binding := ⟨handoff.handle.key, handoff.handle.dispatch⟩
   ⟨handoff.scope, binding.occurrence⟩
 
-private def ExecutionConfig.runService (config : ExecutionConfig Ledger) (role unit : String) (options : Array String)
+private inductive ProcessRole where
+  | executor
+  | build
+
+private def ExecutionConfig.runService (config : ExecutionConfig Ledger) (manager : ProcessManager)
+    (role : ProcessRole) (unit : String) (options : Array String)
     (program : System.FilePath) (arguments : Array String) : IO String := do
-  let result ← IO.Process.output {
-    cmd := config.systemdRun.toString
-    args := #["--quiet", "--wait", "--pipe", "--collect", "--property=Type=exec",
-      s!"--unit={unit}"] ++ options ++ #["--", program.toString] ++ arguments
-    env := #[("PGPASSWORD", none)]
-  }
+  let spawn : IO.Process.SpawnArgs := match manager, role with
+    | .systemd, _ => {
+        cmd := config.systemdRun.toString
+        args := #["--quiet", "--wait", "--pipe", "--collect", "--property=Type=exec",
+          s!"--unit={unit}"] ++ options ++ #["--", program.toString] ++ arguments
+        env := #[("PGPASSWORD", none)] }
+    | .scoped, .executor => { cmd := program.toString, args := arguments, inheritEnv := false }
+    | .scoped, .build => {
+        cmd := config.systemdRun.toString
+        args := #["join", program.toString] ++ arguments
+        inheritEnv := false }
+  let result ← IO.Process.output spawn
+  let role := match role with | .executor => "executor" | .build => "build"
   unless result.exitCode == 0 do
     throw (IO.userError s!"managed Nix {role} did not complete (exit {result.exitCode})\n{result.stderr}")
   return result.stdout
@@ -139,7 +158,8 @@ private def packagedBuildHelper : Option System.FilePath := none
 caller checks the installable against the full authority before calling. -/
 public def ExecutionConfig.joinBuild (config : ExecutionConfig Ledger) (identity : Recovery.ExecutionIdentity)
     (installable : String)
-    (mode : BuildMode) (outLink : Option System.FilePath) : IO CommandExit := do
+    (mode : BuildMode) (outLink : Option System.FilePath)
+    (manager : ProcessManager := .systemd) : IO CommandExit := do
   let unit := buildUnitName identity
   let helper := match mode, outLink with
     | .standard, none => "--run-managed-nix-build"
@@ -148,7 +168,7 @@ public def ExecutionConfig.joinBuild (config : ExecutionConfig Ledger) (identity
     | .floating, some _ => "--run-managed-nix-rooted-ca-build"
   let args := #[helper, config.nix.toString, unit, installable] ++
     (outLink.map (fun base => #[base.toString])).getD #[]
-  let reply ← config.runService "build" unit
+  let reply ← config.runService manager .build unit
     #["--property=ExitType=cgroup", "--property=KillMode=control-group",
       "--property=ProtectControlGroups=yes", "--property=PrivateNetwork=yes",
       "--property=NoNewPrivileges=yes",
@@ -208,7 +228,7 @@ durable claim before entering the separate local gate. The retry disposition
 is available only before admission. Ambiguous executor or manager failure
 after admission retains the hold. -/
 private def executeWith [FromJson Ledger] [ToJson Ledger] (request : String)
-    (ops : LedgerOperations Ledger) : IO ExecutionDisposition := do
+    (ops : LedgerOperations Ledger) (manager : ProcessManager := .systemd) : IO ExecutionDisposition := do
   let json ← IO.ofExcept (Json.parse request)
   let (handoff, nixStore) ←
     if (json.getObjVal? "handoff").isOk || (json.getObjVal? "nixStore").isOk then do
@@ -243,7 +263,7 @@ private def executeWith [FromJson Ledger] [ToJson Ledger] (request : String)
     let .ok captured ← (Agent.observeDerivation config.nix selected.target request).toBaseIO
       | return (.error (IO.userError "managed Nix derivation could not be checked"), none)
     let outLink ← nixStore.mapM fun _ => OutputRoot.reserve config.directory claim.identity
-    let observed ← config.joinBuild handoff.identity installable (.ofDeclaration captured.observation.declaration) outLink
+    let observed ← config.joinBuild handoff.identity installable (.ofDeclaration captured.observation.declaration) outLink manager
     if observed.exitCode != 0 then
       let failure : JoinedFailure := ⟨1, handoff.work, observed.exitCode⟩
       return (.error (IO.userError s!"managed Nix command exited {observed.exitCode}"),
@@ -264,7 +284,8 @@ private def executeWith [FromJson Ledger] [ToJson Ledger] (request : String)
 
 private def openExecutionWith [ToJson Ledger] (ops : LedgerOperations Ledger)
     (config : ExecutionConfig Ledger) (resolve : String → IO NixSelection)
-    (protectOutput : Bool) (admitted : Option WorkerInstance) :
+    (protectOutput : Bool) (admitted : Option WorkerInstance)
+    (manager : ProcessManager := .systemd) :
     IO (ManagedExecution UInt64 UInt64 String Store.Realization.Bundle) := do
   config.validate ops.validate
   let boundary ← Boundary.reopen config.directory
@@ -294,10 +315,13 @@ private def openExecutionWith [ToJson Ledger] (ops : LedgerOperations Ledger)
         handle.dispatch.descriptor, Work.ofSelection selected⟩
       let options := #["--property=UnsetEnvironment=PGPASSWORD"] ++ ops.executorOptions config.launches
       let rooted : ProtectedHandoff Ledger := ⟨handoff, selected.target.executable⟩
+      let admittedCommand := match manager with
+        | .systemd => "--execute-managed-warm-nix"
+        | .scoped => "--execute-scoped-warm-nix"
       let (command, payload) := match admitted with
-        | some worker => ("--execute-managed-warm-nix", toJson (⟨worker.text, rooted⟩ : AdmittedHandoff Ledger))
+        | some worker => (admittedCommand, toJson (⟨worker.text, rooted⟩ : AdmittedHandoff Ledger))
         | none => ("--execute-managed-nix", if protectOutput then toJson rooted else toJson handoff)
-      discard <| config.runService "executor" (executorUnitName expected) options config.worker
+      discard <| config.runService manager .executor (executorUnitName expected) options config.worker
         #[command, payload.compress]
       let some recovered ← recoverResult expected handle
         | throw (IO.userError "managed Nix executor returned without an exact checked result")

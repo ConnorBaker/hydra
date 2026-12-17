@@ -148,7 +148,7 @@ public theorem ManagerReply.child {config : ExecutionConfig Ledger} {unit instal
 
 public theorem manager_reply {config : ExecutionConfig Ledger} {identity : Recovery.ExecutionIdentity} {installable : String} {mode : BuildMode}
     {link : Option System.FilePath} {observed : CommandExit} {s t : Token}
-    (ok : config.joinBuild identity installable mode link s = .ok observed t) :
+    (ok : config.joinBuild identity installable mode link .systemd s = .ok observed t) :
     ManagerReply config (buildUnitName identity) installable mode link
       observed s t := by
   unfold ExecutionConfig.joinBuild at ok
@@ -294,7 +294,7 @@ claim before its exclusive admission. The resulting manager report and
 terminal write belong to that same decoded handoff. -/
 private theorem completed_admission_using [FromJson Ledger] [ToJson Ledger]
     {request report : String} {s t : Token} {ops : LedgerOperations Ledger}
-    (ok : executeWith request ops s = .ok (.completed report) t) :
+    (ok : executeWith request ops .systemd s = .ok (.completed report) t) :
     ∃ config scope binding installable mode, ∃ link : Option System.FilePath,
     ∃ observed u v a b, ∃ dir : Boundary,
       Boundary.reopen config.directory a = .ok dir b ∧

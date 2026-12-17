@@ -540,6 +540,17 @@ private def exercise (psql service profile directory : System.FilePath)
       (← pool.store.held) == #[(handle.key, handle.dispatch.assignment)])
       "running occurrence lacked its exact held charge"
     require ((← call .start) == .start .existing) "another Start executed the same permission"
+    if ← (directory / "interrupt").pathExists then
+      await (directory / "interrupted").pathExists "did not interrupt the build manager"
+      IO.FS.writeFile release ""
+      await (directory / "executor-failed").pathExists "interrupted manager reported completion"
+      let some pending ← journal.read handle.key handle.dispatch
+        | throw (IO.userError "interrupted manager lost the launch permission")
+      require ((← boundary.observesUnjoinedAdmission binding) && (← boundary.retire binding).isNone &&
+        pending.identity == identity && pending.quiescence.isNone &&
+        (← pool.store.held) == #[(handle.key, handle.dispatch.assignment)])
+        "manager loss allowed retirement or lost the original hold"
+      return
     IO.FS.writeFile release ""
     let (bytes, receipt) ← completeHeld pool boundary handle call echo
       (scheduler.map fun _ => visit true "0 active, 1 evidenced")
@@ -547,6 +558,7 @@ private def exercise (psql service profile directory : System.FilePath)
     require (receipt.result.narHash == "sha256-warm-fixture") "retained fixture evidence changed"
     IO.FS.writeBinFile (directory / "original-receipt") bytes
 
+  if ← (directory / "interrupt").pathExists then return
   if let some owner := intake then
     require ((← owner.read 19).actor.isNone && (← scaler.closeIdle 19 1))
       "joined occurrence did not close under suspended intake"

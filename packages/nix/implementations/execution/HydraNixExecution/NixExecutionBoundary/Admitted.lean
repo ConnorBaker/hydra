@@ -38,19 +38,21 @@ private def operations (read : RemoteReader) : LedgerOperations Ledger where
   executorOptions _ := #[]
 
 /-- Read back the original actor and occurrence before entering the local gate. -/
-public def execute (request : String) (endpoint : AdmissionEndpoint) : IO ExecutionDisposition := do
+public def execute (request : String) (endpoint : AdmissionEndpoint)
+    (manager : ProcessManager := .systemd) : IO ExecutionDisposition := do
   let json ← IO.ofExcept (Json.parse request)
   let admitted : AdmittedHandoff Ledger ← IO.ofExcept (fromJson? json)
   unless toJson admitted == json do throw (IO.userError "invalid instance-bound execution handoff")
   let worker ← IO.ofExcept (WorkerInstance.parse admitted.workerInstance)
   let rooted := admitted.execution
-  executeWith (toJson rooted).compress (operations (admittedRead worker rooted.handoff.identity endpoint))
+  executeWith (toJson rooted).compress (operations (admittedRead worker rooted.handoff.identity endpoint)) manager
 
 /-- Configure the detached command and retained result reader after the
 original supervisor acquired the claim. -/
 public def openExecution (config : Configuration) (resolve : String → IO NixSelection)
-    (worker : WorkerInstance) : IO (ManagedExecution UInt64 UInt64 String Store.Realization.Bundle) :=
+    (worker : WorkerInstance) (manager : ProcessManager := .systemd) :
+    IO (ManagedExecution UInt64 UInt64 String Store.Realization.Bundle) :=
   openExecutionWith (operations fun _ _ _ _ _ _ _ =>
-    throw (IO.userError "missing managed launch authority client")) config resolve true (some worker)
+    throw (IO.userError "missing managed launch authority client")) config resolve true (some worker) manager
 
 end Hydra.Agent.NixExecutionBoundary.Admitted
