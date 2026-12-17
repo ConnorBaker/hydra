@@ -30,6 +30,7 @@ import HydraEvaluationRpcLaws.ReportRanges.Fallback
 import HydraEvaluationRpcLaws.ReportRanges.Serving
 import HydraEvaluationRpcLaws.ReportRanges.Terminal
 import HydraEvaluationRpcLaws.ReportRanges.Origin
+import HydraEvaluationRpcLaws.ReportRanges.Coverage
 import HydraEvaluationRpcLaws.ReportRanges.OpenSource
 import HydraEvaluationLaws.Remote.JournalPrefix
 import HydraQueueLaws.ReportMaterialization.Derivation.Query
@@ -730,7 +731,15 @@ A mismatch raises an IO error after the read and before the cursor can merge an 
 In `EvaluatorReportChunks.lean` the same five terminal ranges carry the same label and split, with the final byte changed. The independently expected outcome stops the poll. In a separate resumed read the cursor already has a marker. A writable copy returns an open page with a different report. Change just the expected report or just the expected seal and both polls fail. Matching open evidence permits the usual marker reuse. Retrying against the original journal with its own expected page recovers the original report and outcome.
 :::
 
-:::theorem "grpc-evaluation-large-record-transport" (parent := "journal-evaluator-implementation") (uses := "postgres-journal-range-progress, qualified-page-evidence, qualified-report-byte-coverage, qualified-record-retry, native-record-origin, native-record-range-calls, grpc-evaluation-record-admission, unbound-start-page-budget, sqlite-journal-range-reads, protected-range-poll, native-evaluation-range-fallback, qualified-terminal-route, qualified-record-serving, qualified-open-source-page, sqlite-open-source-slices, sqlite-record-component-slices, qualified-range-serving, managed-restart-producer") (tags := "open-obligation")
+:::theorem "native-record-byte-coverage" (parent := "journal-evaluator-implementation") (uses := "native-record-range-calls, native-record-origin") (lean := "Hydra.Evaluator.Grpc.RecordRange.Component.sequence, Hydra.Evaluator.Grpc.RecordRange.Calls.assembled, Hydra.Evaluator.Grpc.RecordRange.Sequence.byte, Hydra.Evaluator.Grpc.RecordRange.Pull.byte_coverage")
+A successful native pull assembles each record field from its accepted replies in call order. Each byte in the result belongs to exactly one accepted occurrence at that field’s offset, even when several replies carry equal bytes. With the matched callback premise, that occurrence also identifies the supplied component slice.
+:::
+
+:::proof "native-record-byte-coverage"
+Filter the original call trace by field. Each accepted transition starts at the length accumulated so far. Induction gives both ordered assembly and the unique covering occurrence. `EvaluatorRecordCoverage.lean` checks repeated chunks, a late seal, and a sealed empty outcome.
+:::
+
+:::theorem "grpc-evaluation-large-record-transport" (parent := "journal-evaluator-implementation") (uses := "native-record-byte-coverage, postgres-journal-range-progress, qualified-page-evidence, qualified-report-byte-coverage, qualified-record-retry, native-record-origin, native-record-range-calls, grpc-evaluation-record-admission, unbound-start-page-budget, sqlite-journal-range-reads, protected-range-poll, native-evaluation-range-fallback, qualified-terminal-route, qualified-record-serving, qualified-open-source-page, sqlite-open-source-slices, sqlite-record-component-slices, qualified-range-serving, managed-restart-producer") (tags := "open-obligation")
 *Open obligation.* The {bpref "qualified-page-evidence"}[optional reader check] requires independent evidence that ordinary evaluator routes do not supply automatically. Establish the deployment premises of {bpref "grpc-evaluation-record-admission"}[bounded reconstruction]. Verify compatible reader routes and range methods or an alternative covering every admitted record. Connect physical calls and codec behavior to {bpref "qualified-range-serving"}[report delivery] and {bpref "qualified-open-source-page"}[open pages]. Justify the {bpref "native-record-origin"}[slice and identity assumptions]. Establish raw row, snapshot and history correspondence for {bpref "sqlite-open-source-slices"}[open SQLite reads], {bpref "sqlite-record-component-slices"}[component query fields] and {bpref "qualified-terminal-route"}[terminal reconstruction]. Connect {bpref "native-record-range-calls"}[successful record reads] to physical delivery, including legacy methods, and show that each observed seal describes that journal’s retained terminal. The source and report digest alone cannot bind a terminal. Connect {bpref "qualified-terminal-refusal"}[interruption], malformed replies and recovery on fresh calls to physical delivery.
 :::
 
