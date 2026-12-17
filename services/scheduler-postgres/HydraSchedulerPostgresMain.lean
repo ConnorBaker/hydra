@@ -10,6 +10,7 @@ import HydraElasticity.WarmPool.Host
 import HydraElasticitySystemd.WarmPool
 import HydraElasticityPostgres.Managed
 import HydraElasticityPostgres.Managed.Intake.Lease
+import HydraElasticityPostgres.Managed.Registration
 import HydraNixExecution.LaunchScope
 import HydraNixExecution.NativeResult
 import HydraPlacement.Snapshot
@@ -205,6 +206,31 @@ private def WarmConfig.validate (c : WarmConfig) : IO Unit := do
       throw (IO.userError "crossed managed holder assignment")
   unless r.valid && (Hydra.Transport.Grpc.ipv4Address? r.host).isSome do
     throw (IO.userError "expected a managed warm IPv4 endpoint")
+
+-- The trusted producer supplies a worker observation and the revision it
+-- compared. The listener confirms the wire route only. Keep the supplied
+-- instance through the final locked comparison even if the gate changes.
+private def refreshWarm (psql : System.FilePath) (json : Json) (revision actor : String) : IO Unit := do
+  let c : WarmConfig ← IO.ofExcept (fromJson? json)
+  c.validate
+  let fields ← IO.ofExcept json.getObj?
+  let controlled : Option Bool ← IO.ofExcept ((fields.get? "controlledIntake").mapM fromJson?)
+  if c.controllerTerm.isSome || controlled.getD false then
+    throw (IO.userError "managed refresh requires the intake owner")
+  let some expected := revision.toNat? | throw (IO.userError "invalid directory revision")
+  unless toString expected == revision do throw (IO.userError "invalid directory revision")
+  let worker ← IO.ofExcept (Hydra.Agent.WorkerInstance.parse actor)
+  let r := c.route
+  let fleet : WarmPool.Postgres.Config :=
+    ⟨c.history, c.wireHistory, c.pool, c.resourceLimits, c.scope, c.claimants⟩
+  let tx := (c.postgres.connection psql).transaction
+  unless (← WarmPool.Postgres.Managed.admitted tx fleet r.claimant) == some worker do
+    throw (IO.userError "managed worker is not admitted")
+  let endpoint : Hydra.Transport.Grpc.Endpoint := ⟨r.host, r.port.toUInt16, r.timeoutMs.getD 5000⟩
+  unless ← Hydra.Agent.Grpc.RouteCheck.client endpoint (fleet.route r.claimant) do
+    throw (IO.userError "unconfirmed managed worker route")
+  unless ← WarmPool.Postgres.Managed.refreshPlain tx fleet r.claimant expected worker ⟨r.host, r.port⟩ do
+    throw (IO.userError "managed directory comparison failed")
 
 -- A configured reservation can wake a worker. A closed gate conveys
 -- no dispatch permission. Contraction retains the Service, withdrawal
@@ -590,6 +616,7 @@ private def pollWarm (c : WarmConfig) (config : AdmissionConfig) (psql nixStore 
 
 private def usage :=
   "usage: hydra-scheduler-postgres (reconcile | execute-realizations | visit-managed-warm) CONFIG --once | schedule-managed-warm CONFIG [--once] | " ++
+  "refresh-managed-warm CONFIG REVISION INSTANCE | " ++
   "(install-managed-host | inspect-managed-host) CONFIG | reconcile-managed-host CONFIG VERSION --once | " ++
   "(transfer-managed-host | confirm-managed-host) CONFIG VERSION NEXT_HOLDER"
 
@@ -609,6 +636,10 @@ def main : List String → IO UInt32
     return 0
   | [psql, _, nixStore, "reconcile-managed-host", file, expected, "--once"] => do
     IO.println (← hostTurn (← HostConfig.read file) psql nixStore expected)
+    return 0
+  | [psql, _, _, "refresh-managed-warm", file, revision, actor] => do
+    refreshWarm psql (← IO.ofExcept (Json.parse (← IO.FS.readFile file))) revision actor
+    IO.println "confirmed"
     return 0
   | [psql, _, _, "reconcile", file, "--once"] => do
     let json ← IO.ofExcept (Json.parse (← IO.FS.readFile file))

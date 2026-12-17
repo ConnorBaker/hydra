@@ -9,6 +9,7 @@ let
   timeout = "${pkgs.coreutils}/bin/timeout";
   lean = pkgs.lib.getExe (
     leanRuntime.interpreterFor [
+      "lean-tests/ManagedWarmRefresh.lean"
       "lean-tests/ManagedWarmWorkerService.lean"
       "lean-tests/ManagedWarmAdmission.lean"
       "lean-tests/NamedAdmission.lean"
@@ -180,6 +181,14 @@ pkgs.runCommand "hydra-managed-warm-worker-service" { } ''
   printf "listen_addresses = '%s'\nunix_socket_directories = '%s'\nport = %s\n" \
     "" "$PGHOST" "$PGPORT" >> "$PGDATA/postgresql.conf"
   ${timeout} --kill-after=5s 20s ${postgres}/bin/pg_ctl -w -l "$TMPDIR/postgres.log" start
+  for role in plain protected; do
+    ${postgres}/bin/createdb "$role"
+    printf '[%s]\nhost=%s\nport=%s\nuser=%s\ndbname=%s\n' \
+      "$role" "$PGHOST" "$PGPORT" "$PGUSER" "$role" >> "$TMPDIR/refresh.conf"
+  done
+  PATH=${pkgs.gzip}/bin ${timeout} --kill-after=5s 90s \
+    ${lean} -DwarningAsError=true --run ${./ManagedWarmRefresh.lean} \
+      ${postgres}/bin/psql ${pkgs.lib.getExe scheduler} "$TMPDIR/refresh.conf"
   printf '[fixture]\nhost=%s\nport=%s\nuser=%s\ndbname=%s\n' \
     "$PGHOST" "$PGPORT" "$PGUSER" "$PGDATABASE" > "$TMPDIR/service.conf"
   if ! PATH=${pkgs.gzip}/bin ${timeout} --kill-after=5s 75s \
