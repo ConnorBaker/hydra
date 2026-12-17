@@ -440,6 +440,11 @@
             workerReboot = true;
             managedJournal = true;
           };
+          nixos-ha-patroni-managed-gateway-stall = import ./examples/nixos-ha/automatic/replicas.nix {
+            hydra = self;
+            managedJournal = true;
+            gatewayStall = true;
+          };
           nixos-ha-patroni-managed-coordinator-first = import ./examples/nixos-ha/automatic/replicas.nix {
             hydra = self;
             managedJournal = true;

@@ -139,6 +139,7 @@ let
             priority = if firstHost then 150 else 100;
           };
           probePath = "/static/css/hydra.css";
+          probeGateway = true;
         })
       ];
       config = lib.mkMerge [

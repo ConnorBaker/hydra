@@ -307,7 +307,13 @@ systemctl start hydra-managed-gateway hydra-reconciler
 
 After verifying service health, enable `startAtBoot` on all hosts.
 From the authorized caller open `http://10.20.0.6:3003/jobset/demo/sample`.
-A successful static browser probe alone says nothing about writer availability.
+In this managed profile Keepalived checks both the local browser’s static
+asset and the loopback Lean gateway. The gateway must answer a GET on
+`/api/v2/jobsets/attempt-logs` within one second with HTTP 200 and its
+boolean capability. Either value is valid. The handler reads local
+configuration. It does not query the shared writer, so a writer outage
+alone need not withdraw both frontends. Use `/api/v1/ready` separately to
+check the gateway’s registration reads.
 
 Run `nix build -L --no-link .#checks.x86_64-linux.nixos-ha-patroni-managed`
 with the temporary directory above. This variant of the seven-guest drill
@@ -319,6 +325,20 @@ cold build and read-only rejoin. Physical power-off excludes the old writer.
 The evaluator epoch stays fixed. The evaluator, cache and build worker must
 remain available. This drill does not exercise their replacement, a managed
 worker roster, scaling or output publication to a separate receiver.
+
+## Stalling the active gateway
+
+```sh
+nix build -L --no-link .#checks.x86_64-linux.nixos-ha-patroni-managed-gateway-stall
+```
+
+With a build charged and blocked, this drill sends `SIGSTOP` to the
+preferred gateway alone. Its browser must still serve the static asset.
+The other host must acquire the address, accept the retry of the original
+form and serve a fresh build. Both reconcilers stay active. After both
+receipts replay, `SIGCONT` must restore the preferred host’s address
+without replacing either gateway. This checks a process stall on a
+connected LAN. It does not establish partition fencing.
 
 ## Losing the coordinator that granted a live build
 

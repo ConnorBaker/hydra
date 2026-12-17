@@ -8,8 +8,10 @@
   virtualIP,
   election ? null,
   probePath ? null,
+  probeGateway ? false,
   logRequests ? false,
 }:
+assert probeGateway -> builtins.match "http://127[.]0[.]0[.]1:[0-9]+" gateway != null;
 {
   systemd.services.hydra-browser = {
     after = [ "network-online.target" ];
@@ -53,6 +55,7 @@
   };
   imports = lib.optional (election != null) (
     let
+      localCurl = "${pkgs.curl}/bin/curl" + lib.optionalString probeGateway " -q --noproxy '*'";
       inherit (election)
         local
         peer
@@ -74,11 +77,21 @@
           user = "hydra-vrrp";
           script = toString (
             pkgs.writeShellScript "hydra-browser-active" ''
+              ${lib.optionalString probeGateway ''
+                # This capability is answered by the local Lean handler. Unlike
+                # /api/v1/ready it does not read the shared registration history.
+                reply=$(${localCurl} -fsS --max-time 1 --max-filesize 64 \
+                  -w '%{http_code}' ${lib.escapeShellArg "${gateway}/api/v2/jobsets/attempt-logs"}) || exit 1
+                case "$reply" in
+                  '{"enabled":true}200'|'{"enabled":false}200') ;;
+                  *) exit 1 ;;
+                esac
+              ''}
               ${pkgs.systemd}/bin/systemctl is-active --quiet haproxy.service &&
                 ${
                   if probePath != null then
                     ''
-                      ${pkgs.curl}/bin/curl -fsS --max-time 3 -o /dev/null \
+                      ${localCurl} -fsS --max-time 3 -o /dev/null \
                         -H "Host: ${virtualIP}:3003" http://127.0.0.1:3004${lib.escapeShellArg probePath}
                     ''
                   else

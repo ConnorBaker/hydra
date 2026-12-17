@@ -416,8 +416,12 @@ with subtest("Both reconcilers observe the same held assignment on the original 
         started = time.monotonic()
         if competing:
             before_cut()
-        victim.crash()
-        assert not victim.booted and victim.process is not None and victim.process.poll() is not None
+        if gateway_stall:
+            with subtest("Stop the active gateway process while its browser still serves static assets"):
+                original_processes = stall_gateway()
+        else:
+            victim.crash()
+            assert not victim.booted and victim.process is not None and victim.process.poll() is not None
         if competing:
             after_cut()
         if prior is not None:
@@ -433,6 +437,8 @@ with subtest("Both reconcilers observe the same held assignment on the original 
         assert registration["runId"] == registered["invocation"]
         receipt("original", token | {"force": True}, conflict=True)
         assert held() == original and surviving() == lifetime
+        if gateway_stall:
+            stalled_gateway(original_processes)
         print(f"Original registration replayed via {browser} after {time.monotonic() - started:.2f}s")
 
 
@@ -570,6 +576,10 @@ with subtest("Serve a distinct cold build and replay both submissions through th
         assert recovered_worker() == retained_worker and unaffected() == unchanged
         fresh_units = [unit.removesuffix(occurrence + ".service") + f"{fresh_result[0]}-0-0.service" for unit in units]
         execution_starts(units + fresh_units, fresh_units)
+    elif gateway_stall:
+        with subtest("Resume the same preferred gateway only after the peer serves both builds"):
+            resume_gateway(original_processes)
+            assert snapshot(2) == complete and surviving() == lifetime
     else:
         survivor.succeed(owns)
         assert not victim.booted

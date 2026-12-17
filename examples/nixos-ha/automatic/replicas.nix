@@ -3,6 +3,7 @@
   writerLoss ? false,
   managedJournal ? false,
   workerReboot ? false,
+  gatewayStall ? false,
   loseGrantor ? null,
   system ? "x86_64-linux",
 }:
@@ -111,6 +112,7 @@ assert
     ]
     && managedJournal
   );
+assert gatewayStall -> managedJournal;
 assert workerReboot -> managedJournal;
 assert
   managedJournal
@@ -118,6 +120,7 @@ assert
     lib.count lib.id [
       writerLoss
       workerReboot
+      gatewayStall
       competition
     ] == 1;
 pkgs.testers.runNixOSTest (
@@ -214,6 +217,8 @@ pkgs.testers.runNixOSTest (
     name =
       if competition then
         "hydra-nixos-ha-patroni-managed-coordinator-${loseGrantor}"
+      else if gatewayStall then
+        "hydra-nixos-ha-patroni-managed-gateway-stall"
       else if workerReboot then
         "hydra-nixos-ha-patroni-managed-worker-reboot"
       else if managedJournal then
@@ -288,6 +293,7 @@ pkgs.testers.runNixOSTest (
     + ''
       managed_journal = ${if managedJournal then "True" else "False"}
       lose_grantor = "${if competition then loseGrantor else ""}"
+      gateway_stall = ${if gatewayStall then "True" else "False"}
       worker_reboot = ${if workerReboot then "True" else "False"}
       writer_loss = ${if writerLoss then "True" else "False"}
       session = "${lib.optionalString writerLoss (toString (import ./stale.nix { inherit pkgs; }))}"
@@ -298,6 +304,8 @@ pkgs.testers.runNixOSTest (
     + builtins.readFile ./replicas_writer_loss.py
     + "\n\n"
     + builtins.readFile ./replicas_worker_reboot.py
+    + "\n\n"
+    + builtins.readFile ./replicas_gateway_stall.py
     + "\n\n"
     + builtins.readFile ./replicas_coordinators.py
     + "\n\n"
