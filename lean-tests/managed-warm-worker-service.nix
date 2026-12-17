@@ -42,6 +42,12 @@ let
             printf '%s\n' "$row"
           fi
           if test -f "$arg.successor"; then
+            for ((i=0; i<1200; i++)); do
+              if ! test -f "$arg.pause"; then break; fi
+              if test -f "$arg"; then exit 0; fi
+              ${pkgs.coreutils}/bin/sleep 0.1
+            done
+            test ! -f "$arg.pause" || exit 3
             printf '%s\n' '{"attrPath":["later"],"drvPath":"/nix/store/22222222222222222222222222222222-selected.drv","outputs":{"out":null}}'
           fi
           for ((i=0; i<waitSteps; i++)); do
@@ -311,7 +317,7 @@ pkgs.runCommand "hydra-managed-warm-worker-service" { } ''
     ${timeout} --kill-after=5s 30s "$pg/pg_ctl" -w -m fast -l "$capacity/postgres.log" restart
     ${timeout} --kill-after=5s 60s \
       ${lean} -DwarningAsError=true --run ${./ManagedEvaluationCapacity.lean} recover \
-        "$pg/psql" "$capacity/grouped"
+        "$pg/psql" ${pkgs.lib.getExe reconciler} "$capacity/grouped"
   )
   "$pg/psql" -c 'CREATE ROLE group_reader LOGIN; ALTER ROLE group_reader SET default_transaction_read_only=on'
   installManagedGroup() {

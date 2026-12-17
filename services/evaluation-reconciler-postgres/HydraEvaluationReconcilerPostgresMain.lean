@@ -207,7 +207,12 @@ private def ledger (psql : System.FilePath) (h : ScheduledConfig.History)
 
 namespace ManagedSuccessors
 
+private inductive Delivery where
+  | select
+  | repair
+
 private inductive Action where
+  | delivery (action : Delivery) (token : String)
   | resumeGroup (token : String)
   | installSelection
   | install
@@ -303,10 +308,28 @@ private def run (cfg : Config) (json : Json) (action : Action) (link : ManagedWa
     IO.ofExcept (Json.parse (← IO.FS.readFile file) >>= validate cfg destination name)
   match action with
   | .installSelection =>
-    match grouped, link with
-    | true, _ => throw (IO.userError "unsupported grouped selection")
-    | false, single => Successor.Selection.install single
+    Successor.Selection.install link
     IO.println "installed"
+  | .delivery action token =>
+    match grouped, link with
+    | false, _ => throw (IO.userError "expected grouped recovery")
+    | true, group =>
+      let some d ← Successor.discover group scope placement original id token.toUTF8
+        | return ← IO.println "missing"
+      let render := NamedPlacement.encodeOffer group.destination.config.limits
+      -- Check the selection tables before contacting a producer. A ticket
+      -- hint alone cannot authorize delivery or stand in for acceptance.
+      let selected ← Successor.ticket group true d.receipt
+      match action with
+      | .select =>
+        let accepted ← Successor.selectGroup group render route d
+        IO.println (if accepted then "accepted" else "pending")
+      | .repair =>
+        unless selected do
+          unless d.active do throw (IO.userError "inactive grouped successor")
+          return ← IO.println "pending"
+        let (_, key) ← Successor.Selection.repairGroup group render d.intent id placement.claimant
+        IO.println s!"repaired {key.request} {key.generation}"
   | .resumeGroup token =>
     match grouped, link with
     | false, _ => throw (IO.userError "expected grouped recovery")
@@ -416,7 +439,6 @@ private def groupedConfig (command : _root_.Command) (json : Json) (c : Schedule
   let some value := obj.get? "groupedManaged" | return false
   unless ← fromJson? (α := Bool) value do return false
   let extra ← match command with
-    | .successors .installSelection => throw "unsupported grouped selection"
     | .successors _ => pure ["managedSuccessor"]
     | _ => pure []
   fields json (extra ++ ["project", "jobset", "host", "port", "deadlineMs", "reportReconstructionBytes",
@@ -447,12 +469,19 @@ private def reconcile (args : List String) : IO Unit := do
     "       hydra-evaluation-reconciler-postgres --recover-selection CONFIG TRIGGER_ID",
     "       hydra-evaluation-reconciler-postgres (--install-managed-successors | --install-managed-successor-selection) CONFIG",
     "       hydra-evaluation-reconciler-postgres --resume-grouped-successor CONFIG TRIGGER",
+    "       hydra-evaluation-reconciler-postgres (--select-grouped-successor | --repair-grouped-successor) CONFIG TRIGGER",
     "       hydra-evaluation-reconciler-postgres (--reserve-managed-successors | --visit-managed-successors) CONFIG REQUESTS",
     "       hydra-evaluation-reconciler-postgres (--retry-evaluation | --visit-retry-successor | --cancel-retry-successor) CONFIG REQUEST"]
   let (psql, path, command) ← match args with
     | [psql, "--install-managed-successor-selection", path] =>
       pure (psql, path, Command.successors .installSelection)
     | [psql, "--install-managed-successors", path] => pure (psql, path, Command.successors .install)
+    | [psql, "--select-grouped-successor", path, token] =>
+      if token.isEmpty then throw (IO.userError "missing scheduled trigger")
+      pure (psql, path, Command.successors (.delivery .select token))
+    | [psql, "--repair-grouped-successor", path, token] =>
+      if token.isEmpty then throw (IO.userError "missing scheduled trigger")
+      pure (psql, path, Command.successors (.delivery .repair token))
     | [psql, "--resume-grouped-successor", path, token] =>
       if token.isEmpty then throw (IO.userError "missing scheduled trigger")
       pure (psql, path, Command.successors (.resumeGroup token))
@@ -467,7 +496,8 @@ private def reconcile (args : List String) : IO Unit := do
     | [psql, "--poll-roster", path] => pure (psql, path, Command.visit .poll)
     | [psql, "--visit-roster", path] => pure (psql, path, Command.visit .scan)
     | [psql, path, token] =>
-      if ["--resume-grouped-successor", "--reserve-managed-successors", "--visit-managed-successors", "--recover-selection",
+      if ["--resume-grouped-successor", "--select-grouped-successor", "--repair-grouped-successor",
+          "--reserve-managed-successors", "--visit-managed-successors", "--recover-selection",
           "--retry-evaluation", "--visit-retry-successor", "--cancel-retry-successor"].contains path then
         throw (IO.userError usage)
       if token.isEmpty then throw (IO.userError "missing scheduled trigger")
@@ -482,6 +512,7 @@ private def reconcile (args : List String) : IO Unit := do
     throw (IO.userError "invalid scheduled evaluator or route")
   let grouped ← IO.ofExcept (groupedConfig command json c)
   unless grouped do
+    if let .successors (.delivery ..) := command then throw (IO.userError "expected grouped recovery")
     if let .successors (.resumeGroup _) := command then throw (IO.userError "expected grouped recovery")
     unless c.rule.placements.size == 1 do throw (IO.userError "expected one managed placement")
   let id ← IO.ofExcept (Evaluator.JournalAuthority.parse c.rule.authority)

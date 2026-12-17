@@ -71,7 +71,7 @@ private def transfer (link : ManagedWarm.GroupLink) (placement : EvaluationEnrol
   return found
 
 private def selectChild (link : ManagedWarm.GroupLink) (placement : EvaluationEnrollment.Placement)
-    (next : Producer) : IO Unit := do
+    (next : Producer) (select : IO String) : IO Unit := do
   let d ← transfer link placement next.authority
   let render := NamedPlacement.encodeOffer link.destination.config.limits
   let address : Hydra.Evaluator.Grpc.Endpoint := ⟨"127.0.0.1", next.port, 5000⟩
@@ -81,6 +81,7 @@ private def selectChild (link : ManagedWarm.GroupLink) (placement : EvaluationEn
   let flip := {link with rule.placements := link.rule.placements.reverse}
   let tickets := e.writer "SELECT count(*) FROM hydra_resource_reserved.successor_selection" true
   check ((← (accept flip).toBaseIO).toOption.isNone && (← tickets) == "0") "accepted a reordered policy"
+  check ((← select) == "accepted\n" && (← tickets) == "1") "command failed to accept first ticket"
   let interrupt : Sql.Postgres.Transaction := fun sql ro => do
     let answer ← e.writer sql ro
     if sql.contains "INSERT INTO hydra_resource_reserved.successor_selection" then
@@ -89,12 +90,12 @@ private def selectChild (link : ManagedWarm.GroupLink) (placement : EvaluationEn
   let .error (.userError "lost grouped ticket reply") ←
       (accept {link with evaluator.writer := interrupt}).toBaseIO
     | throw (IO.userError "missing successor continuation")
-  check (← accept link) "ticket replay failed"
+  check ((← select) == "accepted\n") "ticket replay failed"
   check ((← tickets) == "1") "expected one accepted successor selection"
 
 -- Run without a listener on either authority. The second pass reopens
 -- every provider after PostgreSQL itself has restarted.
-private def repairChild (psql : String) (dir : System.FilePath) (restart : Bool) : IO Unit := do
+private def repairChild (psql exe : String) (dir : System.FilePath) (restart : Bool) : IO Unit := do
   let json ← IO.ofExcept (Json.parse (← IO.FS.readFile (dir / "fresh" / "config.json")))
   let c : ScheduledConfig.Config ← IO.ofExcept (json.getObjValAs? _ "managedWarmQueue")
   let peer ← IO.ofExcept (json.getObjVal? "managedSuccessor")
@@ -104,6 +105,9 @@ private def repairChild (psql : String) (dir : System.FilePath) (restart : Bool)
   let render := NamedPlacement.encodeOffer link.destination.config.limits
   let repair := fun l target => Successor.Selection.repairGroup l render d.intent target
     c.evaluationPlacement.claimant
+  let repairCommand := IO.Process.run {
+    cmd := exe,
+    args := #["--repair-grouped-successor", (dir / "fresh" / "config.json").toString, "ready"]}
   let e := link.evaluator.writer
   let dest := link.destination.writer
   let children := dest "SELECT count(*) FROM hydra_realization_registration.bindings" true
@@ -126,6 +130,9 @@ private def repairChild (psql : String) (dir : System.FilePath) (restart : Bool)
         (repair {link with destination.writer := interrupt} id).toBaseIO
       | throw (IO.userError "missed registration cut")
     check ((← children) == "1" && (← delivered).isEmpty) "registration sealed delivery"
+    let result ← repairCommand
+    let child ← delivered
+    check (!child.isEmpty && result == s!"repaired {child} 0\n") "command missed interrupted delivery"
   else
     -- Leave the actual immutable enrollment intact. Present a missing
     -- second alternative in this isolated PostgreSQL fixture only.
@@ -151,6 +158,8 @@ private def repairChild (psql : String) (dir : System.FilePath) (restart : Bool)
     (← dest "SELECT count(*) FROM hydra_resource_reserved.recoverable_grants" true) == "0" &&
     (← e "SELECT count(*) FROM hydra_resource_reserved.recoverable_grants" true) == "2")
     "lost original, successor attribution or complete alternatives"
+  check ((← repairCommand) == s!"repaired {key.request} {key.generation}\n" && (← children) == "1")
+    "command failed to recover the same logical child"
   let proof := (toJson (text, key.request, key.generation)).compress
   if restart then
     check ((← IO.FS.readFile (dir / "expected")) == proof) "restart changed grouped delivery"
@@ -221,9 +230,14 @@ private def run (overlap grouped : Bool) (psql services setup exe evaluator prod
   discard <| command #["--install-managed-successors", path]
   discard <| command #["--install-roster", regular]
   if grouped then
-    check ((← invoke #["--install-managed-successor-selection", path]).exitCode != 0)
-      "grouped replacement selection enabled"
+    check ((← command #["--install-managed-successor-selection", path]) == "installed\n")
+      "grouped replacement selection missing"
     check ((← invoke #["--visit-roster", path]).exitCode != 0) "ordinary roster accepted replacement route"
+  let delivery := #["--select-grouped-successor", "--repair-grouped-successor"]
+  if !grouped then
+    for action in delivery do
+      check ((← invoke #[action, path, "ready"]).stderr.contains "expected grouped recovery")
+        "single-placement configuration enabled grouped delivery"
   let source ← PostgresJobsetRunRegistry.recoverWith ((service "source").connection psql).transaction
   let job : Hydra.Web.Jobsets.Jobset := {
     project := "demo", name := "ci", source := profile.source
@@ -265,6 +279,8 @@ private def run (overlap grouped : Bool) (psql services setup exe evaluator prod
       if grouped then
         check ((← command #["--resume-grouped-successor", path, "ready"]) == "missing\n")
           "unreserved group appeared active"
+        for action in delivery do
+          check ((← command #[action, path, "ready"]) == "missing\n") "missing transfer touched a producer"
         let epoch ← IO.Process.run {cmd := evaluator, args := #["--advance-journal-epoch", old.file.toString]}
         let address : Hydra.Evaluator.Grpc.Endpoint := ⟨"127.0.0.1", old.port, 5000⟩
         check (epoch.trimAscii == "1" &&
@@ -272,7 +288,7 @@ private def run (overlap grouped : Bool) (psql services setup exe evaluator prod
           "obsolete listener supplied a report"
     IO.FS.removeFile old.file
     if grouped then
-      Successor.Selection.install (← groupLink psql c)
+      IO.FS.writeFile (directory / "release.nix.pause") "wait"
       IO.FS.writeFile (directory / "release.nix.successor") "emit"
     withProducer evaluator next do
       let reserve := invoke #["--reserve-managed-successors", path, request.toString]
@@ -287,16 +303,22 @@ private def run (overlap grouped : Bool) (psql services setup exe evaluator prod
       check ((← reserve).exitCode == 0) "exact reservation replay failed"
       if grouped then
         let alt := (directory / "crossed.json").toString
+        IO.FS.writeFile alt (client.setObjVal! "managedSuccessorPolling" "visit").compress
+        for action in delivery do
+          check ((← invoke #[action, alt, "ready"]).exitCode != 0) "mixed operator and polling configuration"
         let placements := rule.placements
         let some second := placements[1]? | throw (IO.userError "missing second placement")
         for changed in [placements.reverse, placements.set! 1 {second with operation := 83},
             placements.take 1] do
           let crossed := bound.setObjVal! "rule" (toJson {rule with placements := changed})
           IO.FS.writeFile alt (client.setObjVal! "managedWarmQueue" crossed).compress
-          check ((← invoke #["--resume-grouped-successor", alt, "ready"]).exitCode != 0)
-            "crossed group policy confirmed"
+          for action in delivery.push "--resume-grouped-successor" do
+            check ((← invoke #[action, alt, "ready"]).exitCode != 0) "crossed group policy confirmed"
         IO.FS.writeFile alt (client.setObjVal! "managedSuccessor"
           (endpoint.setObjVal! "authority" (toJson (← JournalAuthority.fresh).val))).compress
+        for action in delivery do
+          check ((← invoke #[action, alt, "ready"]).exitCode != 0 &&
+            (← invoke #[action, path, "other"]).exitCode != 0) "crossed delivery command"
         let conflict ← invoke #["--resume-grouped-successor", alt, "ready"]
         check (conflict.exitCode != 0 && conflict.stderr.contains "crossed successor grant")
           s!"crossed authority returned absence: {conflict.stderr}"
@@ -326,15 +348,27 @@ private def run (overlap grouped : Bool) (psql services setup exe evaluator prod
         (← sql "ledger" "SELECT count(*) FROM hydra_resource_reserved.report_cursor WHERE frontier=1") == "1" &&
         (← attempts) == "1" && (← held) == original ++ ",9:" ++ charges && (← transfers) == "1")
         s!"fresh process did not confirm both charges and one replacement: {again}"
-      if grouped then selectChild (← groupLink psql c) placement next
+      if grouped then
+        for action in delivery do
+          check ((← command #[action, restored, "ready"]) == "pending\n")
+            "an open continuation gap selected or delivered a child"
+        check ((← sql "ledger" "SELECT count(*) FROM hydra_resource_reserved.successor_selection") == "0")
+          "open prefix accepted a selection"
+        IO.FS.removeFile (directory / "release.nix.pause")
+        let reports := sql "successor" "SELECT count(*) FROM hydra_evaluation_journal.reports"
+        for _ in [:100] do
+          if (← reports) == "2" then break
+          IO.sleep 50
+        check ((← reports) == "2") "missing grouped successor continuation"
+        selectChild (← groupLink psql c) placement next (command #["--select-grouped-successor", restored, "ready"])
     check ((← sql "managed" "SELECT count(*) FROM hydra_realization_registration.bindings") == "0")
       "reservation or prefix comparison selected a child"
   finally
     IO.FS.writeFile release "done"
-  if grouped then repairChild psql directory false
+  if grouped then repairChild psql exe directory false
 
 def main (args : List String) : IO Unit := do
-  if let ["recover", psql, dir] := args then return ← repairChild psql dir true
+  if let ["recover", psql, exe, dir] := args then return ← repairChild psql exe dir true
   let [psql, setup, exe, evaluator, producer, dir] := args
     | throw (IO.userError "expected psql setup reconciler evaluator producer directory")
   for (mode, overlap) in [("single", false), ("overlap", true), ("grouped", true)] do

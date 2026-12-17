@@ -158,6 +158,8 @@ private def acceptUsing (l : Transfer grouped) (validate : SelectedIntent → IO
     (route : Protected ε id) (row : Row l i route.claimant) : IO Bool := do
   let v ← visit l i route row
   if let .rejected _ := v then throw (IO.userError "invalid successor prefix")
+  if let .skipped := v then
+    if grouped then throw (IO.userError "stale grouped successor dispatch") else return false
   let .matched m := v | return false
   let compared := m.confirmed.page
   let .ok page ← Remote.pollFresh (IetsJournal.reader route.reader.reader)
@@ -343,6 +345,7 @@ private theorem acceptedUsing {l : Transfer grouped} {validate : SelectedIntent 
   unfold acceptUsing at ok
   obtain ⟨v, a, first, ok⟩ := Hydra.EST.bind_ok.mp ok
   cases v <;> try cases ok
+  case skipped => cases grouped <;> cases ok
   rename_i m
   obtain ⟨assignment, winner, _⟩ := matched first
   obtain ⟨reply, b, read, ok⟩ := Hydra.EST.bind_ok.mp ok

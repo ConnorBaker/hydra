@@ -29,7 +29,9 @@ public inductive Poll where
   /-- Confirmed registration and enrollment of an already accepted ticket. -/
   | repaired
 
-private def ticket (l : ManagedWarm.Link) (enabled : Bool) (r : Receipt) : IO Bool := do
+/-- Test ticket presence for the original parent, rejecting an orphan
+delivery. A positive answer still requires full decoding at repair. -/
+public def ticket (l : ManagedWarm.Transfer grouped) (enabled : Bool) (r : Receipt) : IO Bool := do
   if !enabled then return false
   let key := r.original.call.key
   let parent := s!"request_id = {key.request} AND generation = {key.generation}"
@@ -41,6 +43,23 @@ private def ticket (l : ManagedWarm.Link) (enabled : Bool) (r : Receipt) : IO Bo
   | "accepted" => return true
   | "absent" => return false
   | _ => throw (IO.userError "invalid successor ticket observation")
+
+/-- Check a live discovery before asking for selection. The provider
+rechecks assignment one and the frozen prefix before accepting a row. -/
+public def selectGroup (l : ManagedWarm.GroupLink) (render : Render) {id : JournalAuthority.Id}
+    (route : Protected ε id) (d : Discovery) : IO Bool := do
+  unless d.active do throw (IO.userError "inactive grouped successor")
+  Selection.acceptGroup l render d.intent route ⟨d.receipt.successor, 1⟩
+
+/-- A positive grouped selection uses exactly the supplied call, with
+a fresh comparison and the installed group checks at the original intent. -/
+public theorem selectedGroup {l render} {id : JournalAuthority.Id} {route : Protected ε id}
+    {d : Discovery} {s t : Token} (ok : selectGroup l render route d s = .ok true t) :
+    d.active ∧ Selection.AcceptedGroup l render d.intent route ⟨d.receipt.successor, 1⟩ s t := by
+  unfold selectGroup at ok
+  split at ok
+  case isFalse => cases ok
+  exact ⟨by assumption, Selection.acceptedGroup ok⟩
 
 /-- Route one registered token using the authority and repair policy pinned
 in this roster. Never create an evaluator grant or accept a new selection. -/
