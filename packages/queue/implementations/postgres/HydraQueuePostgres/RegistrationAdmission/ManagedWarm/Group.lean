@@ -55,15 +55,15 @@ public def authenticateTransfer (link : Postgres.ManagedWarm.GroupLink)
   let e := link.evaluator
   let n := item.origin.attempt.invocation
   unless n > 0 do throw (IO.userError "invalid grouped invocation")
-  let #[(token, run)] ← PostgresJobsetRunRegistry.pageThroughUsing
-      (Identity.read e.source e.config) scope.toUTF8 (n - 1) n 1
+  let [(token, run)] := (← PostgresJobsetRunRegistry.pageThroughUsing
+      (Identity.read e.source e.config) scope.toUTF8 (n - 1) n 1).toList
     | throw (IO.userError "missing grouped trigger")
-  unless run.attempt == item.origin.attempt do throw (IO.userError "changed grouped attempt")
+  unless run.attempt = item.origin.attempt do throw (IO.userError "changed grouped attempt")
   let id ← IO.ofExcept (Hydra.Evaluator.JournalAuthority.parse link.rule.authority)
   let some (_, some (expected, address)) ←
       ScheduledObservation.inspectGroup link render scope token placement id
     | throw (IO.userError "missing grouped transfer")
-  unless expected == item && address == key do throw (IO.userError "changed grouped transfer")
+  unless expected = item ∧ address = key do throw (IO.userError "changed grouped transfer")
 
 
 private def role (g : Group) : HeldRound.Role :=
@@ -128,6 +128,11 @@ private def current (g : Group) (row : HeldPage.Row) : IO Unit := do
       v.charged == some true && v.receipt == some (.recorded (.granted 0)) do
     throw (IO.userError "changed held placement")
 
+/-- Install the same enrolled-winner check on connection and on every
+worker command. The underlying owner still verifies the serving actor. -/
+public def checkedOwner (g : Group) (owner : Consumer) : Consumer :=
+  {owner with verify := fun held => g.current held *> owner.verify held}
+
 private def visit (g : Group) (grant : HeldRound.Grant g.role g.config.pin) : IO Unit := do
   let owner ← g.ownerFor grant.call
   let window := HeldPage.window g.config.pin g.config.pool g.config.limits
@@ -136,8 +141,7 @@ private def visit (g : Group) (grant : HeldRound.Grant g.role g.config.pin) : IO
   let row : HeldPage.Row := ⟨grant.call, grant.assignment, charges⟩
   -- Verify the terminal fast path too, without requiring a live route.
   g.current row
-  let checked := {owner with verify := fun held => g.current held *> owner.verify held}
-  discard <| NamedRealizationConsumer.Postgres.ManagedWarm.visit checked g.config.pin row
+  discard <| NamedRealizationConsumer.Postgres.ManagedWarm.visit (g.checkedOwner owner) g.config.pin row
 
 /-- Refuse a missing shared observer before making a fresh proposal. -/
 public def verify (g : Group) (batch : Nat) : IO Unit := do

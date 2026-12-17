@@ -91,6 +91,7 @@ import HydraQueuePostgres.RegistrationPage
 import HydraQueuePostgres.RegistrationPage.Cursor
 import HydraQueuePostgres.RegistrationAdmission.Identity
 import HydraQueuePostgres.RegistrationAdmission.ManagedWarm
+import HydraQueuePostgres.RegistrationAdmission.ManagedWarm.Dispatch
 import HydraQueuePostgres.NamedEvaluationConsumer
 import HydraQueuePostgres.NamedEvaluationMaterialization.Early
 import HydraQueuePostgres.NamedEvaluationMaterialization.ManagedWarm
@@ -415,10 +416,20 @@ Pair that send with the installed gRPC callback in the same reservation history.
 Two distinct histories can both pass the local check for the same scope and claimant. Supply the common history and exact delivery independently. The worker checks the charged launch. The {bpref "named-realization-producer-citation"}[producer comparison] takes place during admission where the registration also supplies evaluator work.
 :::
 
-:::theorem "named-realization-eligibility-correspondence" (parent := "queue-admission-implementation") (uses := "registered-worker-start, postgres-placement-set-observation") (tags := "open-obligation")
+:::theorem "managed-group-dispatch" (parent := "queue-admission-implementation") (uses := "managed-group-admission, postgres-placement-set-observation") (lean := "Hydra.Controller.DurableQueue.PostgresAdmission.ManagedWarm.Group.checkedOwner, Hydra.Controller.DurableQueue.PostgresAdmission.ManagedWarm.Group.Winner, Hydra.Controller.DurableQueue.PostgresAdmission.ManagedWarm.Group.transfer, Hydra.Controller.DurableQueue.PostgresAdmission.ManagedWarm.Group.Delivered, Hydra.Controller.DurableQueue.PostgresAdmission.ManagedWarm.Group.command_checked, Hydra.Controller.DurableQueue.PostgresAdmission.ManagedWarm.Group.Delivered.scheduled, Hydra.Controller.DurableQueue.PostgresAdmission.ManagedWarm.Group.Active, Hydra.Controller.DurableQueue.PostgresAdmission.ManagedWarm.Group.active_dispatch")
+When a {bpref "managed-group-admission"}[grouped visitor] reports active work, it recovered the original grant receipt and sent a bind for the winning operation at assignment zero. Each command that returns a worker reply checks the original registration, placement identifier and worker name again. With the scheduled callback installed, the evaluator inspection returned the same selected intent and child key as the {bpref "postgres-placement-set-observation"}[grouped read]. Exactly one enrolled alternative has the dispatched operation.
+:::
+
+:::proof "managed-group-dispatch"
+Follow the grant lookup through the completion read and connection to the bind. For each answered command, follow the enrollment read through authentication and the grouped comparison. Match the charged row to the unique winning index, then follow the owner check and a separate pending winner read to the transport. Terminal shortcuts and superseded holds need no bind.
+
+In `ManagedWarmGroup.lean`, both charged winners reach the simulated listener. After connection, changing the operation, actor or execution occurrence blocks the next command before transport. Restoring the original values lets it through. The test uses PostgreSQL launch permissions and substitutes the evaluator and listener. Separate calls can see different actors. The proof does not authenticate a network peer or establish physical execution.
+:::
+
+:::theorem "named-realization-eligibility-correspondence" (parent := "queue-admission-implementation") (uses := "registered-worker-start, managed-group-dispatch") (tags := "open-obligation")
 *Open obligation.* Authenticate the registration for the key, its cited evaluator grant and report, and the metadata used for the worker origin. Supply binding continuity between admission and grant recovery, and tie the paired callback to the physical worker. Establish stable capabilities through commit, fresh authorization across replans and retention from receipt to use. A successful check alone cannot guarantee reachability or build features.
 
-For a {bpref "postgres-placement-set-observation"}[grouped PostgreSQL read], authenticate the full selected intent and link the observed operation to the grant used at dispatch.
+For {bpref "managed-group-dispatch"}[grouped PostgreSQL dispatch], establish that the evaluator inspection and the destination reads refer to the protected histories at deployment. Relate the checked command to the actual serving instance and its launch claim, including attempts that lose their replies.
 :::
 
 ## From proposals to durable grants

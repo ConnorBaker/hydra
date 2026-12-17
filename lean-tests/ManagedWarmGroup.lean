@@ -136,3 +136,49 @@ def main (args : List String) : IO Unit := do
   let all ← sends.get
   check (all.size == 2 && all.contains (dispatch b 0) && all.contains (dispatch next.row.call 0))
     "shared held cursor omitted a winner"
+
+  -- The endpoint is a fixture. The launch permission, actor, occurrence,
+  -- grant and comparison all come from the protected writer.
+  let worker ← Managed.reopen tx fleet 20
+  let route := fleet.route 20
+  let h := dispatch b 0
+  let occurrence : Agent.Recovery.ExecutionIdentity := ⟨"group", "held"⟩
+  let .acquired ← worker.claimAt route original h.key h.dispatch occurrence
+    | throw (IO.userError "missing grouped launch permission")
+  let serving ← IO.mkRef (original, occurrence)
+  let answering := fun (id : UInt64) => {owner id with
+    verify := fun row => do
+      check (row.call.request.claimant == id) "crossed claimant"
+      if id == 20 then
+        let (actor, identity) ← serving.get
+        let actual := dispatch row.call row.assignment
+        check (← worker.readLaunchableAt route actor actual.key actual.dispatch identity).isSome
+          "unconfirmed held launch"
+    transport := ⟨fun _ target command => do
+      sends.modify (·.push target)
+      match command with
+      | .bind => return .ok (.binding .bound)
+      | .observe => return .ok (.observation (some ⟨.active, none⟩))
+      | _ => return .error (.unobserved (IO.userError "unexpected command"))⟩}
+  let active := {g with owners := #[answering 19, answering 20]}
+  sends.set #[]
+  active.visitPage 8
+  let actual ← sends.get
+  check (actual.size == 4 && (actual.filter (· == h)).size == 2 &&
+    (actual.filter (· == dispatch next.row.call 0)).size == 2) "changed active dispatch"
+  let checked := active.checkedOwner (answering 20)
+  let client ← checked.connect pin win.row h
+  sends.set #[]
+  let denied := fun target => do
+    let .error (.unobserved _) ← client.send target .observe
+      | throw (IO.userError "changed dispatch reached the listener")
+    check (← sends.get).isEmpty "unexpected transport after refusal"
+  denied {h with dispatch.operation := a.operation}
+  serving.set (replacement, occurrence)
+  denied h
+  serving.set (original, {occurrence with occurrence := "other"})
+  denied h
+  serving.set (original, occurrence)
+  let .ok (.observation (some ⟨.active, none⟩)) ← client.send h .observe
+    | throw (IO.userError "lost exact worker observation")
+  check ((← sends.get) == #[h]) "replayed another dispatch"
