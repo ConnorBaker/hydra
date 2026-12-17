@@ -119,6 +119,30 @@ let
         )
       )
     );
+    assert require "managed warm local process manager" (
+      (p ? hydra-local-build-manager) == linux
+      && (p ? hydra-managed-warm-worker-postgres-local) == linux
+      && (apps ? hydra-managed-warm-worker-postgres-local) == linux
+      && (
+        !linux
+        || (
+          let
+            local = p.hydra-managed-warm-worker-postgres-local;
+            managed = p.hydra-managed-warm-worker-postgres;
+            worker = lib.getExe programs.hydra-managed-warm-worker-postgres;
+            executor = lib.getExe p.hydra-managed-warm-executor;
+            manager = lib.getExe p.hydra-local-build-manager;
+          in
+          apps.hydra-managed-warm-worker-postgres-local.program == lib.getExe local
+          && contains "exec ${worker} --scoped " local.text
+          && contains manager local.text
+          && contains executor local.text
+          && !(contains "/systemd-run" local.text)
+          && contains "${pkgs.systemd}/bin/systemd-run" managed.text
+          && !(contains manager managed.text)
+        )
+      )
+    );
     assert require "direct gateway" (
       apps.hydra-direct-gateway.program == lib.getExe p.hydra-direct-gateway
       && p.hydra-direct-gateway.system == system

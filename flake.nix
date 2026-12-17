@@ -664,11 +664,20 @@
           hydra-web-grpc-store = web { nixTools = grpcNix; };
         }
         // nixpkgs.lib.optionalAttrs (builtins.elem system linuxSystems) {
+          hydra-local-build-manager =
+            pkgs.callPackage ./packages/nix/implementations/linux-process/package.nix
+              { };
           hydra-managed-warm-executor = pkgs.callPackage programs.hydra-managed-warm-executor.wrap { };
           hydra-managed-warm-worker-postgres =
             pkgs.callPackage programs.hydra-managed-warm-worker-postgres.wrap
               {
                 detachedWorker = packages.${system}.hydra-managed-warm-executor;
+              };
+          hydra-managed-warm-worker-postgres-local =
+            pkgs.callPackage programs.hydra-managed-warm-worker-postgres.wrapLocal
+              {
+                detachedWorker = packages.${system}.hydra-managed-warm-executor;
+                processManager = packages.${system}.hydra-local-build-manager;
               };
         }
         // nixpkgs.lib.optionalAttrs (system == "x86_64-linux") {
@@ -823,6 +832,11 @@
             type = "app";
             program = pkgs.lib.getExe packages.${system}.hydra-managed-warm-worker-postgres;
             meta.description = "Serve one managed warm realization worker against PostgreSQL";
+          };
+          hydra-managed-warm-worker-postgres-local = {
+            type = "app";
+            program = pkgs.lib.getExe packages.${system}.hydra-managed-warm-worker-postgres-local;
+            meta.description = "Serve one managed warm realization worker with a local Linux process join";
           };
           hydra-phase-collect = {
             type = "app";
