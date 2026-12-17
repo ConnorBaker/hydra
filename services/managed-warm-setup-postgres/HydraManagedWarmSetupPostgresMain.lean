@@ -63,7 +63,7 @@ private def groupedSetup (c : Setup) (raw : Json) : Except String Bool := do
   for (key, v) in fields.toList do
     match key with
     | "source" | "ledger" | "managed" | "project" | "jobset" | "host" | "port"
-    | "evaluationPlacement" | "rule" | "groupedManaged" | "scalerElection" => pure ()
+    | "evaluationPlacement" | "evaluationResourceLimits" | "rule" | "groupedManaged" | "scalerElection" => pure ()
     | "reserveWhileCold" | "controlledIntake" =>
       if ← Lean.fromJson? (α := Bool) v then throw s!"incompatible grouped setup field: {key}"
     | _ => throw s!"unsupported grouped setup field: {key}"
@@ -88,6 +88,23 @@ private def mode (c : Setup) (election grouped : Bool) : IO Mode := do
   unless c.issue.all (·.valid) do throw (IO.userError "invalid initial controller identity")
   return if elastic then .elastic election else .controlled c.issue
 
+-- Each evaluator grant charges the full placement until settlement. An
+-- authorized replacement may overlap its predecessor without releasing it.
+private def evaluatorLimits (c : Setup) (input : Option Json) :
+    IO (Array ResourceReservation.Limit) := do
+  let demand := c.evaluationPlacement.demand
+  let some value := input | do
+    unless demand == #[⟨"cpu", 1⟩] do throw (IO.userError "expected one CPU for the evaluator")
+    return limits
+  let configured : Array ResourceReservation.Limit ← IO.ofExcept (Lean.fromJson? value)
+  unless toJson configured == value do throw (IO.userError "expected named evaluation resource limits")
+  ResourceReservedPostgres.validateLimits "evaluation" configured
+  discard <| IO.ofExcept (ResourceReservation.Binding.encode ⟨"", demand⟩)
+  unless demand.all (fun charge =>
+      configured.any (fun bound => charge.name == bound.name && charge.units ≤ bound.maximum)) do
+    throw (IO.userError "evaluation placement exceeds configured limits")
+  return configured.qsort (fun a b => a.name < b.name)
+
 private def validate (c : Setup) (grouped : Bool) : IO NamedPlacement := do
   unless grouped || c.rule.placements.size == 1 do throw (IO.userError "expected one managed placement")
   let some offer := c.rule.placements[0]? | throw (IO.userError "missing managed placement")
@@ -99,9 +116,8 @@ private def validate (c : Setup) (grouped : Bool) : IO NamedPlacement := do
       c.rule.originStore == "local" && c.rule.storeDir == "/nix/store" &&
       Hydra.Evaluator.Profiles.validKey c.rule.profile &&
       Hydra.Transport.Grpc.validClientHost c.host && 0 < c.port && c.port < UInt16.size &&
-      c.evaluationPlacement.demand == one &&
       c.rule.placements.all (fun p => p.targetStore == "local" && p.demand == one) do
-    throw (IO.userError "expected one named job, evaluator route, local Nix stores and one CPU per role")
+    throw (IO.userError "expected one named job, evaluator route, local Nix stores and one CPU per worker")
   IO.ofExcept (EvaluationEnrollment.Schedule.validate (.single c.evaluationPlacement))
   IO.ofExcept (NamedPlacement.validate limits c.rule.storeDir c.rule.originStore c.rule.output c.rule.placements)
   return offer
@@ -144,6 +160,7 @@ private def prepare (c : Setup) (raw : Json) : IO (Tx → Tx → Tx → IO Json)
   let election ← IO.ofExcept ((fields.get? "scalerElection").mapM (Lean.fromJson? (α := Bool)))
   let policy ← mode c (election.getD false) grouped
   let offer ← validate c grouped
+  let capacity ← evaluatorLimits c (fields.get? "evaluationResourceLimits")
   let admission ← IO.ofExcept (RealizationEligibility.provisionManaged
     raw offer.worker offer.claimant offer.profile)
   let id ← IO.ofExcept (Hydra.Evaluator.JournalAuthority.parse c.rule.authority)
@@ -153,10 +170,10 @@ private def prepare (c : Setup) (raw : Json) : IO (Tx → Tx → Tx → IO Json)
     let databases ← [source, ledger, managed].mapM inspect
     unless (databases.map Prod.fst).eraseDups.length == 3 && databases.all (!·.2) do
       throw (IO.userError "expected three distinct fresh databases without Hydra schemas")
-    let evaluator ← ResourceReservedPostgres.openWith ledger "evaluation" limits
+    let evaluator ← ResourceReservedPostgres.openWith ledger "evaluation" capacity
     let some pin := evaluator.authority.lineage | throw (IO.userError "missing evaluator pin")
     let scope := (toJson (c.project, c.jobset)).compress
-    let e : Config := ⟨pin, ← freshOrigin, "evaluation", limits, #[scope], none⟩
+    let e : Config := ⟨pin, ← freshOrigin, "evaluation", capacity, #[scope], none⟩
     installHistory source ledger e .ordinary
     let claimants := c.rule.placements.map (·.claimant)
     let who := offer.claimant
@@ -192,7 +209,7 @@ private def prepare (c : Setup) (raw : Json) : IO (Tx → Tx → Tx → IO Json)
     ExecutorDirectory.Postgres.provision managed directoryId
     verify
     discard <| HeldRound.Postgres.Cursor.openSource ledger
-      ⟨NamedEvaluationConsumer.Postgres.role routes, e.pin, e.pool, limits, .ordinary⟩ 1
+      ⟨NamedEvaluationConsumer.Postgres.role routes, e.pin, e.pool, e.limits, .ordinary⟩ 1
     discard <| HeldRound.Postgres.Cursor.openSource managed ⟨role, d.pin, d.pool, limits, .managedWarm⟩ 1
     let directory ← ExecutorDirectory.Postgres.openWith managed directoryId
     let view ← directory.read

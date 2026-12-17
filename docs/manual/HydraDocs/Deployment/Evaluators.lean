@@ -167,6 +167,10 @@ nix run .#hydra-evaluator-worker -- --advance-journal-epoch ./evaluator.json
 
 Set `postgresJournal.epoch` to the returned number on each peer and restart. After a lost reply check the stored epoch before proceeding. Reads already in progress may finish on their earlier snapshot. New operations from stale handles fail. A writable copy can retain the same identity and epoch. The database guard cannot fence that copy or stop a running evaluator process. An abandoned Begin still needs authorized replacement. Changing the epoch does not grant permission to rerun it.
 
+When provisioning fresh scheduled work with `hydra-managed-warm-setup-postgres`, use `evaluationResourceLimits` for the evaluator pool and `evaluationPlacement.demand` for each grant. Omitting the limits keeps a one-CPU pool and requires a demand of one CPU. To permit two overlapping grants, for example, set the limits to `[{"name":"cpu","maximum":2}]` and the demand to `[{"name":"cpu","units":1}]`. Preserve the returned evaluator limits on every reader and writer. The managed realization pool is independent.
+
+For a single realization placement, explicit successor authorization requires a different protected journal and enough spare capacity in every charged dimension. The predecessor may still be running and keeps its full charge. Other work can consume that capacity first. A larger limit grants no permission to start a replacement. Grouped worker placements do not support this recovery command. In `ManagedEvaluationCapacity.lean` the default pool refuses overlap. A larger pool admits both charges and a new coordinator verifies the retained prefix without the operator request file.
+
 Direct and detached managed capture support this journal. Detached capture can {ref "producer-cache-deployment"}[publish selected derivations before append]. Input quotes, managed telemetry and publication repair require SQLite. The local `PostgresEvaluator.lean` fixture races two listeners, reads an open report and its seal across both, and retires the old epoch. Hosted database failover and physical fencing remain deployment obligations.
 
 ## Recording managed evaluation phases

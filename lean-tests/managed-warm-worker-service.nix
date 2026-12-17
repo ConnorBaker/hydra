@@ -16,6 +16,7 @@ let
       "lean-tests/ManagedWarmScalerTakeover.lean"
       "lean-tests/ManagedWarmWorkerService.lean"
       "lean-tests/ManagedWarmAdmission.lean"
+      "lean-tests/ManagedEvaluationCapacity.lean"
       "lean-tests/NamedAdmission.lean"
       "lean-tests/ScheduledRoster.lean"
       "lean-tests/GroupedRoster.lean"
@@ -282,6 +283,19 @@ pkgs.runCommand "hydra-managed-warm-worker-service" { } ''
       ${postgres}/bin/psql ${pkgs.lib.getExe worker} "$TMPDIR/poll.conf" "$TMPDIR/poll" \
       ${pkgs.lib.getExe scheduler}
   pg=${postgres}/bin
+  capacity="$TMPDIR/evaluation-capacity"
+  mkdir -p "$capacity"
+  for policy in single overlap; do
+    for name in source ledger managed original successor; do
+      "$pg/createdb" "capacity-$policy-$name"
+      printf '[%s]\nhost=%s\nport=%s\nuser=%s\ndbname=capacity-%s-%s\n' \
+        "$name" "$PGHOST" "$PGPORT" "$PGUSER" "$policy" "$name" >> "$capacity/$policy.conf"
+    done
+  done
+  PATH=${pkgs.gzip}/bin ${timeout} --kill-after=5s 180s \
+    ${lean} -DwarningAsError=true --run ${./ManagedEvaluationCapacity.lean} \
+      "$pg/psql" ${pkgs.lib.getExe setup} ${pkgs.lib.getExe reconciler} \
+      ${pkgs.lib.getExe leanRuntime.programs.hydra-lean-evaluator} ${producer} "$capacity"
   "$pg/psql" -c 'CREATE ROLE group_reader LOGIN; ALTER ROLE group_reader SET default_transaction_read_only=on'
   installManagedGroup() {
     local suite=$1
