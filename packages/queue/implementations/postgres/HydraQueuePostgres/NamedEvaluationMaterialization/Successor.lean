@@ -86,7 +86,9 @@ private def candidate (i : Intent) (g : Grant) (target : JournalAuthority.Id) :
 /-- Exact provisioned checkpoint scope of this managed pair. -/
 public def checkpoint (l : Link) : Scope := l.policy
 
-private def retainedPage (l : Link) (i : Intent) (g : Grant) : IO Page := do
+-- A repair can follow a committed child registration. Only new reservations
+-- and visits require the additional empty parent inventory below.
+private def frozenPage (l : Link) (i : Intent) (g : Grant) : IO Page := do
   unless 0 < i.frontier && i.frontier ≤ 256 do throw (IO.userError "expected one nonempty prefix page")
   let work ← IO.ofExcept g.work
   let sql ← IO.ofExcept (statement (checkpoint l) g 0 i.frontier)
@@ -100,8 +102,13 @@ private def retainedPage (l : Link) (i : Intent) (g : Grant) : IO Page := do
   unless r.valid work ∧ r.rows = saved.rows ∧ r.page.reports.size = i.frontier ∧
       ∀ row ∈ r.page.reports, row.report.1.name ≠ l.rule.name do
     throw (IO.userError "expected unrelated predecessor reports")
-  unless (← ManagedWarm.inventory l work).isEmpty do throw (IO.userError "existing predecessor child")
   return r.page
+
+private def retainedPage (l : Link) (i : Intent) (g : Grant) : IO Page := do
+  let page ← frozenPage l i g
+  let work ← IO.ofExcept g.work
+  unless (← ManagedWarm.inventory l work).isEmpty do throw (IO.userError "existing predecessor child")
+  return page
 
 private def evidence (l : Link) (i : Intent) (r : Receipt) :=
   let t := i.trigger
@@ -309,6 +316,13 @@ public theorem retained {l : Link} {i : Intent} {id : JournalAuthority.Id}
       (⟨⟨0, none⟩, r.retained⟩ : Range).rows = saved.rows := by
   obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, found, _⟩ := reserved ok
   unfold retainedPage at found
+  obtain ⟨_, _, found, gate⟩ := Hydra.EST.bind_ok.mp found
+  obtain ⟨_, _, _, gate⟩ := Hydra.EST.bind_ok.mp gate
+  obtain ⟨_, _, _, gate⟩ := Hydra.EST.bind_ok.mp gate
+  split at gate
+  case isFalse => contradiction
+  cases gate
+  unfold frozenPage at found
   split at found
   case isFalse => contradiction
   obtain ⟨old, _, parsed, found⟩ := Hydra.EST.bind_ok.mp found
@@ -324,9 +338,6 @@ public theorem retained {l : Link} {i : Intent} {id : JournalAuthority.Id}
   split at found
   case isFalse => contradiction
   rename_i valid
-  obtain ⟨_, _, _, found⟩ := Hydra.EST.bind_ok.mp found
-  split at found
-  case isFalse => contradiction
   change @EST.Out.ok IO.Error IO.RealWorld Page (⟨old.attempt, old.source, 0, rows.toArray, none⟩ : Page) _ =
     EST.Out.ok r.retained _ at found
   injection found with same

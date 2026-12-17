@@ -17,7 +17,9 @@ import HydraQueuePostgres.RegistrationAdmission.Identity
 import HydraQueuePostgres.NamedEvaluationConsumer
 import HydraQueuePostgres.NamedEvaluationMaterialization.Scheduled
 import HydraQueuePostgres.NamedEvaluationMaterialization.Roster
+import HydraQueuePostgres.NamedEvaluationMaterialization.Successor.Discovery
 import HydraQueuePostgres.NamedEvaluationMaterialization.Successor.Observation
+import HydraQueuePostgres.NamedEvaluationMaterialization.Successor.Selection
 import HydraWeb.Jobsets.Remote
 import HydraQueuePostgres.NamedEvaluationMaterialization.ScheduledObservation
 import HydraWeb.Jobsets.Durable
@@ -2387,6 +2389,15 @@ private def repairSuccessor (link : Link) (intent : Successor.Intent) (id : Jour
   let d := link.destination
   let render := NamedPlacement.encodeOffer d.config.limits
   let recover := fun l i => Successor.Selection.repair l render i id claimant
+  let recoverDiscovered := fun l => do
+    let placement : EvaluationEnrollment.Placement := ⟨"eval", 3, claimant, #[⟨"cpu", 1⟩]⟩
+    let some found ← Successor.discover link intent.trigger.scope placement intent.original id intent.trigger.token
+      | throw (IO.userError "lost transfer during delivery")
+    check (!found.active && found.receipt.successor == saved.successor &&
+      found.intent.token == intent.token && found.intent.operation == intent.operation &&
+      found.receipt.retained.reports.map (·.report.2) == saved.retained.reports.map (·.report.2))
+      "discovery lost the cancelled producer after registration"
+    recover l found.intent
   rejectPage (recover link {intent with operation := intent.operation + 1})
   rejectPage (recover link {intent with frontier := intent.frontier + 1})
   rejectPage (recover link {intent with trigger.token := ← IO.getRandomBytes 32})
@@ -2397,13 +2408,13 @@ private def repairSuccessor (link : Link) (intent : Successor.Intent) (id : Jour
   for (attempt, completed) in [({link with destination.source := lose d.source "register_intent("}, false),
       ({link with destination.writer := lose d.writer "INSERT INTO hydra_resource_reserved.proposal_enrollment"}, false),
       ({link with evaluator.writer := lose link.evaluator.writer "INSERT INTO hydra_resource_reserved.successor_delivery"}, true)] do
-    let .error (.userError "interrupted successor delivery") ← (recover attempt intent).toBaseIO
+    let .error (.userError "interrupted successor delivery") ← (recoverDiscovered attempt).toBaseIO
       | throw (IO.userError "successor delivery missed interruption")
     let some (_, found) ← readSuccessor link intent claimant
       | throw (IO.userError "lost accepted ticket")
     check (found.isSome == completed)
       "unexpected successor snapshot"
-  let (item, child) ← recover link intent
+  let (item, child) ← recoverDiscovered link
   let registered := PostgresRealizationRegistration.byAttemptUsing (PostgresAdmission.Identity.read d.source d.config)
   let work ← IO.ofExcept (NamedCapacity.interpret saved.successor.request.descriptor)
   check (item.origin.attempt == saved.retained.attempt && item.ordinal == intent.frontier &&

@@ -805,6 +805,10 @@ pkgs.runCommand "hydra-lean-laws" { passthru = { inherit tests; }; } ''
       "$TMPDIR/successor-cli.conf" ${leanLibrary}/bin/hydra-evaluation-reconciler-postgres \
       ${pauseSuccessor} ${pkgs.sqlite.bin}/bin/sqlite3 "$TMPDIR/managed-successor-cli" \
       ${leanLibrary}/bin/hydra-lean-evaluator ${prefixReportProducer}
+    mkdir "$TMPDIR/fresh-coordinator"
+    mv "$TMPDIR/managed-successor-cli/client.json" "$TMPDIR/fresh-coordinator/config.json"
+    rm "$TMPDIR/managed-successor-cli/"{operator,reservation,instructions}.json
+    check_lean --run ${./ManagedSuccessorDiscovery.lean} "$pg_bin/psql" "$TMPDIR/fresh-coordinator/config.json"
     check_lean --run ${./NamedReconcile.lean} recover ${leanLibrary}/bin/hydra-scheduler-postgres \
       "$pg_bin/psql" ${loseNamedGrant} "$TMPDIR" \
       ${leanLibrary}/bin/hydra-worker ${issuerNix} ${managedWorkerSystemd}
