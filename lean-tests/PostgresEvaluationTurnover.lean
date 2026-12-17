@@ -781,8 +781,9 @@ private def checkCli (source writer : Tx) (sqlite dir : System.FilePath) (psql r
   let some host ← IO.getEnv "PGHOST" | throw (IO.userError "missing fixture PGHOST")
   let port := (← IO.getEnv "PGPORT").getD "5432"
   let some ledgerName ← IO.getEnv "PGDATABASE" | throw (IO.userError "missing fixture PGDATABASE")
+  let some user ← IO.getEnv "PGUSER" | throw (IO.userError "missing fixture PGUSER")
   let services := dir / "services"
-  IO.FS.writeFile services s!"[source]\nhost={host}\nport={port}\ndbname={registry}\n[writer]\nhost={host}\nport={port}\ndbname={ledgerName}\n"
+  IO.FS.writeFile services s!"[source]\nhost={host}\nport={port}\ndbname={registry}\nuser={user}\n[writer]\nhost={host}\nport={port}\ndbname={ledgerName}\nuser={user}\n"
   let service := fun name => Json.mkObj [("service", toJson name), ("serviceFile", toJson services)]
   let history := Json.mkObj [("registry", service ("source" : String)), ("ledger", service ("writer" : String)),
     ("evaluationOrigin", toJson c.origin.evaluation), ("realizationOrigin", toJson c.origin.realization),

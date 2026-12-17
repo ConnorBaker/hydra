@@ -126,7 +126,7 @@ let
   driver = pkgs.writeShellScript "managed-iets-retry" ''
     set -eu
     install -d -m 0700 ${state}
-    export TMPDIR=${state} PGHOST=/run/postgresql PGDATABASE=retry_ledger
+    export TMPDIR=${state} PGHOST=/run/postgresql PGDATABASE=retry_ledger PGUSER=root
     exec ${pkgs.lib.getExe retryInterpreter} -DwarningAsError=true --run \
       ${../lean-tests/PostgresEvaluationTurnover.lean} stock \
       ${postgres}/bin/psql retry_registry ${pkgs.sqlite.bin}/bin/sqlite3 ${state} \
