@@ -667,6 +667,12 @@ private def pollWarm (c : WarmConfig) (config : AdmissionConfig) (psql nixStore 
   (config.registry.connection psql).validate
   poll "managed warm pass" interval (runWarm c psql nixStore (some config))
 
+private def advertiseRoute (tx : Postgres.Transaction) (fleet : WarmPool.Postgres.Config) (r : Route) :
+    IO (Option Hydra.Agent.WorkerInstance) :=
+  let endpoint : Hydra.Transport.Grpc.Endpoint := ⟨r.host, r.port.toUInt16, r.timeoutMs.getD 5000⟩
+  WarmPool.Postgres.Managed.advertise tx fleet r.claimant ⟨r.host, r.port⟩
+    (Hydra.Agent.Grpc.RouteCheck.clientInstance endpoint (fleet.route r.claimant))
+
 -- The instance comes from the protected gate. The serving listener must
 -- confirm that particular instance before the directory can change.
 private def advertiseWarm (psql file : System.FilePath) (once : Bool) : IO Unit := do
@@ -684,10 +690,8 @@ private def advertiseWarm (psql file : System.FilePath) (once : Bool) : IO Unit 
     ⟨c.history, c.wireHistory, c.pool, c.resourceLimits, c.scope, c.claimants⟩
   let service := c.postgres.connection psql
   service.validate
-  let endpoint : Hydra.Transport.Grpc.Endpoint := ⟨r.host, r.port.toUInt16, r.timeoutMs.getD 5000⟩
   let pass : IO Unit := do
-    let changed ← WarmPool.Postgres.Managed.advertise service.transaction fleet r.claimant ⟨r.host, r.port⟩
-      (Hydra.Agent.Grpc.RouteCheck.clientInstance endpoint (fleet.route r.claimant))
+    let changed ← advertiseRoute service.transaction fleet r
     if changed.isSome then IO.println "advertised"
     else if once then IO.println "unchanged"
   if once then pass else poll "managed warm advertisement" interval pass
@@ -771,7 +775,8 @@ private def groupOwner (tx : Postgres.Transaction) (fleet : WarmPool.Postgres.Co
     transport := WorkerDispatch.ScopedTransport.viaGrpc (WorkerDispatch.ScopedTransport.endpointCall endpoint)
     accept handle bytes := (Hydra.Agent.NativeResult.read handle bytes .named).isSome }
 
-private def runGroup (c : GroupConfig) (psql nixStore : System.FilePath) : IO Unit := do
+private def GroupConfig.openLink (c : GroupConfig) (psql : System.FilePath) :
+    IO (NamedEvaluationMaterialization.Postgres.ManagedWarm.GroupLink × WarmPool.Postgres.Config) := do
   ManagedWarm.validateInventoryBatch c.realizationBatch
   let q := c.managedWarmQueue
   let scope := (Lean.toJson (c.project, c.jobset)).compress
@@ -785,6 +790,29 @@ private def runGroup (c : GroupConfig) (psql nixStore : System.FilePath) : IO Un
   let fleet : WarmPool.Postgres.Config :=
     ⟨d.config.pin.identity, q.wireHistory, d.config.pool, d.config.limits, q.scope,
       c.routes.map (·.claimant)⟩
+  return (link, fleet)
+
+-- Compare the complete installation before any publication. An unavailable
+-- listener cannot suppress a later role. Each successful comparison stands
+-- independently, even if another observer wins a concurrent directory write.
+private def advertiseGroup (c : GroupConfig) (psql : System.FilePath) (once : Bool) : IO Unit := do
+  let (link, fleet) ← c.openLink psql
+  NamedEvaluationMaterialization.Postgres.ScheduledObservation.verifyGroup link
+  let mut failures := #[]
+  for r in c.routes do
+    match ← (advertiseRoute link.destination.writer fleet r).toBaseIO with
+    | .ok changed =>
+      if once || changed.isSome then
+        IO.println s!"claimant {r.claimant}: {if changed.isSome then "advertised" else "unchanged"}"
+    | .error err => failures := failures.push s!"claimant {r.claimant}: {err}"
+  unless failures.isEmpty do throw (IO.userError (String.intercalate "\n" failures.toList))
+
+private def runGroup (c : GroupConfig) (psql nixStore : System.FilePath) : IO Unit := do
+  let (link, fleet) ← c.openLink psql
+  let d := link.destination
+  let tx := d.writer
+  let q := c.managedWarmQueue
+  let scope := (Lean.toJson (c.project, c.jobset)).compress
   let some first := c.routes[0]? | throw (IO.userError "missing managed group")
   let owners ← (c.routes.zip q.rule.placements).mapM fun (r, p) => groupOwner tx fleet nixStore p.profile r
   let g : DurableQueue.PostgresAdmission.ManagedWarm.Group := {
@@ -809,6 +837,7 @@ private def runGroup (c : GroupConfig) (psql nixStore : System.FilePath) : IO Un
 private def usage :=
   "usage: hydra-scheduler-postgres (reconcile | execute-realizations | visit-managed-warm) CONFIG --once | schedule-managed-warm-group CONFIG [--once] | schedule-managed-warm CONFIG [--once] | " ++
   "refresh-managed-warm CONFIG REVISION INSTANCE | advertise-managed-warm CONFIG [--once] | " ++
+  "advertise-managed-warm-group CONFIG [--once] | " ++
   "(install-managed-host | inspect-managed-host) CONFIG | reconcile-managed-host CONFIG VERSION --once | " ++
   "(transfer-managed-host | confirm-managed-host) CONFIG VERSION NEXT_HOLDER"
 
@@ -843,6 +872,14 @@ def main : List String → IO UInt32
     let config : WarmConfig ← IO.ofExcept (Json.parse (← IO.FS.readFile file) >>= fromJson?)
     ManagedWarm.validateInventoryBatch config.realizationBatch
     runWarm config psql nixStore none
+    return 0
+  | [psql, _, _, "advertise-managed-warm-group", file] => do
+    let c ← IO.ofExcept (Json.parse (← IO.FS.readFile file) >>= GroupConfig.read)
+    poll "managed group advertisement" (c.interval.getD 1000) (advertiseGroup c psql false)
+    return 0
+  | [psql, _, _, "advertise-managed-warm-group", file, "--once"] => do
+    let c ← IO.ofExcept (Json.parse (← IO.FS.readFile file) >>= GroupConfig.read)
+    advertiseGroup c psql true
     return 0
   | [psql, _, nixStore, "schedule-managed-warm-group", file] => do
     let c ← IO.ofExcept (Json.parse (← IO.FS.readFile file) >>= GroupConfig.read)

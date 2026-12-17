@@ -1,6 +1,7 @@
 import HydraCompletionApi.ResourceReservation.Json
 import HydraDirectoryPostgres.ExecutorDirectory
 import HydraElasticityPostgres.Managed.Intake
+import HydraQueuePostgres.NamedEvaluationMaterialization.ScheduledConfig
 import HydraSqlPostgres.Service
 import HydraWorkerRpc.Grpc.RouteCheck
 
@@ -199,7 +200,120 @@ private def exercise (psql scheduler profile : System.FilePath) (controlled : Bo
     require ((← pool.store.held) == #[(key, assignment)] &&
       (← pool.journal.read key ⟨3, 19, assignment, descriptor⟩) == .unrecorded) "spent held work"
 
+-- Reuse the protected group installation. This observer has neither a
+-- planner nor launch authority. Leave the pending child for the gateway.
+private def grouped (psql scheduler path : System.FilePath) : IO Unit := do
+  let receipt ← IO.ofExcept (Json.parse (← IO.FS.readFile path))
+  let queue ← IO.ofExcept (receipt.getObjVal? "managedWarmQueue")
+  let c : NamedEvaluationMaterialization.Postgres.ScheduledConfig.Config ← IO.ofExcept (Lean.fromJson? queue)
+  let d := c.destination
+  let tx := (d.ledger.connection psql).transaction
+  let fleet : WarmPool.Postgres.Config :=
+    ⟨d.ledgerHistory, c.wireHistory, d.pool, d.resourceLimits, c.scope, #[19, 20]⟩
+  let id : ExecutorDirectory.Identity := ⟨"hydra_resource_reserved", fleet.wireHistory, fleet.scope⟩
+  let directory ← ExecutorDirectory.Postgres.openWith tx id
+  let ledger ← Managed.openLedger tx fleet
+  let protectedState := tx "SELECT json_build_array(
+    (SELECT row_to_json(c) FROM hydra_resource_reserved.registration_cursor c),
+    (SELECT row_to_json(c) FROM hydra_resource_reserved.held_cursor c),
+    (SELECT count(*) FROM hydra_grant_proposals.calls),
+    (SELECT count(*) FROM hydra_resource_reserved.recoverable_grants),
+    (SELECT count(*) FROM hydra_resource_reserved.launches))" true
+  let before ← protectedState
+  let a ← IO.ofExcept (WorkerInstance.parse "worker-a")
+  let b ← IO.ofExcept (WorkerInstance.parse "worker-b")
+  let next ← IO.ofExcept (WorkerInstance.parse "worker-a-new")
+  let otherScope := String.ofList (List.replicate 64 (if fleet.scope.startsWith "f" then 'e' else 'f'))
+  let scope ← IO.mkRef fleet.scope
+  let actor ← IO.mkRef a
+  let arrived ← IO.Promise.new (α := Unit)
+  let release ← IO.Promise.new (α := Unit)
+  let handler := fun (who : UInt64) => do
+    let route : Agent.Grpc.RouteAuthority := ⟨do
+      -- Pause the first observer inside the successful UID challenge.
+      -- The second must install the replacement without the first.
+      if who == 19 && (← actor.get) == next && !(← arrived.isResolved) then
+        arrived.resolve ()
+        IO.wait release.result!
+      let visible ← if who == 19 then scope.get else pure fleet.scope
+      return (fleet.wireHistory, some visible), who⟩
+    let worker ← if who == 19 then actor.get else pure b
+    return (Agent.Grpc.RouteCheck.registerInstance _root_.Grpc.Server.empty
+      (some fleet.wireHistory) route worker).handlerFor
+  serve (handler 19) fun left => serve (handler 20) fun right => do
+    let route := fun (who : UInt64) (port : UInt16) => Json.mkObj [
+      ("claimant", toJson who), ("host", "127.0.0.1"), ("port", toJson port.toNat), ("timeoutMs", toJson 30000)]
+    let config := (((receipt.setObjVal! "routes" (.arr #[route 19 left, route 20 right])).setObjVal!
+      "admissionBatch" (toJson 1)).setObjVal! "realizationBatch" (toJson 2)).setObjVal! "interval" (toJson 150)
+    let file := path.addExtension "observer"
+    let args := #["advertise-managed-warm-group", file.toString]
+    let pass := fun (input : Json) (expected : Except String String) => do
+      IO.FS.writeFile file input.compress
+      let result ← IO.Process.output { cmd := scheduler.toString, args := args.push "--once" }
+      let ok := match expected with
+        | .ok text => result.exitCode == 0 && result.stdout == text
+        | .error why => result.exitCode != 0 && result.stderr.contains why
+      require ok s!"unexpected advertisement {result.exitCode}: {result.stdout} {result.stderr}"
+    let verify := fun who port revision worker => do
+      let view ← directory.read
+      let role := ExecutorDirectory.Role.realization who
+      require (view.revision role == revision && (view.lookup role).any (fun e =>
+        !e.draining && e.worker == worker && e.route == ⟨"127.0.0.1", UInt16.toNat port⟩))
+        s!"unexpected published route for {who}"
+    let unchanged := Except.ok "claimant 19: unchanged\nclaimant 20: unchanged\n"
+    pass config unchanged
+    ledger.reopen 19 a
+    ledger.reopen 20 b
+    pass (config.setObjVal! "routes" (.arr #[route 20 right, route 19 left]))
+      (.error "expected ordered live managed worker routes")
+    pass (config.setObjVal! "managedWarmQueue" (queue.setObjVal! "scope" (toJson otherScope)))
+      (.error "changed managed placement fleet")
+    pass (config.setObjVal! "routes" (.arr #[route 19 right, route 20 left]))
+      (.error "claimant 20:")
+    for who in fleet.claimants do
+      require ((← directory.read).revision (.realization who) == 0) "published a crossed route"
+    -- Wrong scope on the first listener cannot suppress the healthy peer.
+    scope.set otherScope
+    pass config (.error "claimant 19: unconfirmed managed worker instance")
+    verify 20 right 1 b
+    require ((← directory.read).revision (.realization 19) == 0) "accepted wrong listener scope"
+    scope.set fleet.scope
+    pass config (.ok "claimant 19: advertised\nclaimant 20: unchanged\n")
+    ledger.reopen 19 next
+    pass config (.error "claimant 19: unconfirmed managed worker instance")
+    verify 19 left 1 a
+    actor.set next
+    let start := IO.Process.spawn {cmd := scheduler.toString, args, stdout := .null}
+    let first ← start
+    try
+      for _ in [:240] do
+        if ← arrived.isResolved then break
+        IO.sleep 100
+      require (← arrived.isResolved) "observer did not reach the replacement listener"
+      verify 19 left 1 a
+      let second ← start
+      try
+        for _ in [:240] do
+          if (← directory.read).revision (.realization 19) == 2 then break
+          IO.sleep 100
+        verify 19 left 2 next
+        verify 20 right 1 b
+      finally
+        second.kill
+        discard second.wait
+    finally
+      release.resolve ()
+      first.kill
+      discard first.wait
+    pass config unchanged
+    verify 19 left 2 next
+    verify 20 right 1 b
+    for who in fleet.claimants do
+      require (← ledger.closeIdle who (← ledger.observe who).generation) "observer consumed work"
+    require ((← protectedState) == before) "advertisement advanced a cursor or changed work"
+
 def main : List String → IO Unit
+  | ["group", psql, scheduler, path] => grouped psql scheduler path
   | [psql, scheduler, profile] => do
     exercise psql scheduler profile false
     exercise psql scheduler profile true

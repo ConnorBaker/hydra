@@ -304,6 +304,9 @@ pkgs.runCommand "hydra-managed-warm-worker-service" { } ''
   }
   installManagedGroup group
   ${timeout} --kill-after=5s 120s \
+    ${lean} -DwarningAsError=true --run ${./ManagedWarmRefresh.lean} group \
+      "$pg/psql" ${pkgs.lib.getExe scheduler} "$TMPDIR/group/receipt.json"
+  ${timeout} --kill-after=5s 120s \
     ${lean} -DwarningAsError=true --run ${./ManagedGroupGateway.lean} \
       "$pg/psql" ${pkgs.lib.getExe leanRuntime.programs.hydra-web-gateway} ${pkgs.lib.getExe pkgs.curl} \
       "$TMPDIR/group" "$TMPDIR/group-reader.conf" ${producer}
