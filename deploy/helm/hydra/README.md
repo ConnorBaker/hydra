@@ -302,7 +302,7 @@ PostgreSQL promotion or publication to a receiver.
    Give each of `evaluator` and `destination` read-only `registry` and
    `ledger` services in `/run/hydra/pg_service.conf`. Only the source
    registry needs a gateway writer. Keep controller credentials separate.
-3. Preload a gateway image with the gateway, psql, gzip, curl and socat.
+3. Use an image with the gateway, psql, gzip, curl and socat.
    Set these values to match the node and image. The gateway must be able
    to read root-owned files with mode 0400. Only its container mounts the
    two Secret keys. The HTTP probe checks the jobset list after startup.
@@ -324,21 +324,35 @@ kubectl -n hydra create secret generic scheduled-gateway \
 helm install scheduled deploy/helm/hydra -n hydra -f scheduled.yaml
 ```
 
-For a fresh multi-host release, replace the single `hostname` field with
-`hostnames: [kube2, kube5]`. Supply at least two distinct Kubernetes hostname
-labels and preload the same image on every selected node. Each list entry
-creates a one-Pod Deployment named `hydra-managed-warm-gateway-INDEX`,
-starting at zero. Required Pod anti-affinity keeps the gateways on separate
-nodes. One `hydra-managed-warm-gateway` Service selects all Ready replicas
-on port 8080. All replicas mount the same Secret and use the same source
-writer, protected histories and evaluator authority.
+Choose exactly one placement mode under `managedWarmGateway`.
 
-Install this topology in a clean namespace. Changing between single and
-multi-host mode in place can overlap selectors. Keep the hostname order
-stable. Each Deployment uses Recreate, so a simultaneous image update can
-interrupt all replicas. Check the Service endpoints after installation.
+- `hostname: kube2` pins one Pod to a fixed host. Only this mode accepts
+  `acknowledgementClaim`.
+- `hostnames: [kube2, kube5]` pins one Pod per distinct host. Each list
+  entry creates a Deployment named `hydra-managed-warm-gateway-INDEX`,
+  starting at zero. Keep the list order stable. Each Deployment uses
+  Recreate, so a simultaneous image update can interrupt all replicas.
+- `replicas: 2` creates one Deployment without node pins. Choose at least
+  two replicas and provide an eligible host per replica. Optionally set
+  `spreadZones: true` to prefer a balanced zone distribution. The rollout
+  permits one unavailable replica and no surge so it can proceed on two
+  hosts for two replicas. During that rollout only one gateway may be
+  Ready. Avoid concurrent drains and check any site disruption budget.
+  The chart does not install a PodDisruptionBudget.
 
-Multi-host mode excludes `acknowledgementClaim`. To observe retained
+The gateway and proxy share the image and `imagePullPolicy`. The default
+`Never` requires preloading on every eligible host. For a registry image
+use an immutable digest, configure pull access and choose `IfNotPresent`
+or `Always`.
+
+Both replicated modes require separate hosts through Pod anti-affinity.
+One `hydra-managed-warm-gateway` Service selects all Ready replicas on port
+8080. All replicas mount the same Secret and use the same source writer,
+protected histories and evaluator authority. Use a clean namespace when
+changing placement modes to avoid overlapping selectors. Check the Service
+endpoints before directing clients to it.
+
+To observe retained
 publication, configure the same `remote.namedPublication.archive` and
 receiver endpoints for every replica. Keep the sender's acknowledgement
 and its publication record together under the sender's lock. The

@@ -11,8 +11,10 @@ metadata:
   name: hydra-managed-warm-gateway{{ if .hostnames }}-{{ $index }}{{ end }}
   namespace: {{ $.Release.Namespace | quote }}
 spec:
-  replicas: 1
-  {{- if .hostnames }}
+  replicas: {{ int (default 1 .replicas) }}
+  {{- if .replicas }}
+  {{- include "hydra.replicaStrategy" . | nindent 2 }}
+  {{- else if .hostnames }}
   strategy:
     type: Recreate
   {{- end }}
@@ -31,21 +33,17 @@ spec:
         {{- end }}
     spec:
       automountServiceAccountToken: false
+      {{- if not .replicas }}
       nodeSelector:
         kubernetes.io/hostname: {{ $hostname | quote }}
-      {{- if .hostnames }}
-      affinity:
-        podAntiAffinity:
-          requiredDuringSchedulingIgnoredDuringExecution:
-            - labelSelector:
-                matchLabels:
-                  app: hydra-managed-warm-gateway
-              topologyKey: kubernetes.io/hostname
+      {{- end }}
+      {{- if or .replicas .hostnames }}
+      {{- include "hydra.replicaPlacement" (dict "app" "hydra-managed-warm-gateway" "spreadZones" .spreadZones) | trim | nindent 6 }}
       {{- end }}
       containers:
         - name: gateway
           image: {{ .image | quote }}
-          imagePullPolicy: Never
+          imagePullPolicy: {{ default "Never" .imagePullPolicy }}
           command:
             - {{ .executable | quote }}
             - /run/hydra/gateway.json
@@ -75,7 +73,7 @@ spec:
             {{- end }}
         - name: proxy
           image: {{ .image | quote }}
-          imagePullPolicy: Never
+          imagePullPolicy: {{ default "Never" .imagePullPolicy }}
           command:
             - {{ .socat | quote }}
             - TCP4-LISTEN:8080,reuseaddr,fork

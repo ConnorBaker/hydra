@@ -392,6 +392,28 @@ def check(chart, directory, fixture):
     reject(package, {"managedWarmGateway": multi, "builders": [first | {"name": name + "-1"}]},
            "Duplicate builder name")
 
+    movable = {k: v for k, v in gateway.items() if k != "hostname"} | {"replicas": 2}
+    for changes in ({}, {"replicas": 3, "spreadZones": True, "imagePullPolicy": "IfNotPresent"},
+                    {"replicas": 2147483647, "spreadZones": False, "imagePullPolicy": "Always"}):
+        options = movable | changes
+        test_web.write_text(json.dumps({"managedWarmGateway": options}))
+        resources = render("scheduled", test_web)
+        replica = check_replicas(resources, name, options)
+        assert resources.pop(("Service", name))["spec"] == service and not resources
+        expected = dict(spec)
+        expected.pop("nodeSelector")
+        expected["containers"] = [c | {"imagePullPolicy": options.get("imagePullPolicy", "Never")}
+                                  for c in spec["containers"]]
+        assert {k: v for k, v in replica.items() if k not in ("affinity", "topologySpreadConstraints")} == expected
+    for bad in ({"hostname": "kube2"}, {"hostnames": hosts}, {"acknowledgementClaim": claim},
+                {"spreadZones": 1}, {"imagePullPolicy": "sometimes"}, {"replicas": 0}, {"replicas": 1},
+                {"replicas": 2.5}, {"replicas": 2147483648}):
+        reject(package, {"managedWarmGateway": movable | bad}, "managedWarmGateway")
+    for fixed in (gateway, multi):
+        reject(package, {"managedWarmGateway": fixed | {"spreadZones": False}}, "managedWarmGateway")
+    reject(package, {"managedWarmGateway": {k: v for k, v in movable.items() if k != "replicas"}},
+           "managedWarmGateway")
+
     workers = yaml.safe_load(fleet.read_text())["workers"]
     check_workers(render("workers", fleet, example="workers.yaml"), workers)
     scaler_name = "hydra-managed-warm-scaler"

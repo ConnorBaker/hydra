@@ -83,10 +83,18 @@
       "additionalProperties": false,
       "required": ["image", "executable", "curl", "socat", "secret"],
       "oneOf": [
-        {"required": ["hostname"], "not": {"required": ["hostnames"]}},
-        {"required": ["hostnames"], "not": {"anyOf": [{"required": ["hostname"]}, {"required": ["acknowledgementClaim"]}]}}
+        {"required": ["hostname"]},
+        {"required": ["hostnames"]},
+        {"required": ["replicas"]}
       ],
+      "dependencies": {
+        "acknowledgementClaim": ["hostname"],
+        "spreadZones": ["replicas"]
+      },
       "properties": {
+        "replicas": {"type": "integer", "minimum": 2, "maximum": 2147483647},
+        "spreadZones": {"type": "boolean"},
+        "imagePullPolicy": {"enum": ["Never", "IfNotPresent", "Always"]},
         "hostname": {"$ref": "#/definitions/nodeLabel"},
         "hostnames": {
           "type": "array", "minItems": 2, "uniqueItems": true,
