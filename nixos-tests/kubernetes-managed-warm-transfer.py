@@ -45,7 +45,7 @@ class InputTransfer:
         evidence = json.loads(raw)
         assert evidence["headlessReport"] == {
             "authority": authority, "invocation": str(invocation), "attempt": "0", "ordinal": "0",
-            "binding": journal("SELECT lower(hex(source)) FROM hydra_eval_attempts"),
+            "binding": journal(source_query),
             "operation": "3", "assignment": "0", "name": ["ci", "job"], "output": "out",
             "derivation": self.drv, "outputs": [["out", output]], "originStore": "local",
         }
@@ -86,9 +86,12 @@ class InputTransfer:
     def inventory(self):
         self.drv = report["drvPath"]
         self.enrolled = self.registration()
-        capture = "journalctl -u 'hydra-iets-capture-*.service' --no-pager -o cat"
-        verified = f"verified derivation publication for {invocation}/0 report 0"
-        origin.wait_until_succeeds(capture + " | grep -Fx " + quote(verified), timeout=timeout)
+        # PostgreSQL requires verified publication before append. Only the
+        # SQLite path publishes afterwards and emits a separate log line.
+        if not postgres_evaluator:
+            capture = "journalctl -u 'hydra-iets-capture-*.service' --no-pager -o cat"
+            verified = f"verified derivation publication for {invocation}/0 report 0"
+            origin.wait_until_succeeds(capture + " | grep -Fx " + quote(verified), timeout=timeout)
         info = json.loads(origin.succeed(shlex.join([tools["nix"], "--store", "daemon", "path-info",
                                                      "--recursive", "--json", "--json-format", "1", "--", self.drv])))
         expected = {path: {k: meta[k] for k in ("narHash", "narSize", "references")} for path, meta in info.items()}
@@ -133,7 +136,7 @@ class InputTransfer:
         assert owner() == actor and child() == receipt
 
     def retire(self):
-        terminal = json.loads(journal("SELECT CAST(outcome AS TEXT) FROM hydra_eval_attempts"))
+        terminal = json.loads(journal(outcome_query))
         assert terminal["managedIets"] == 1 and terminal["invocation"] == str(invocation)
         assert "trustDirectSuccess" not in config
         retry(lambda _: reconcile() and held() == charge + "f", timeout=timeout)

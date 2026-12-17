@@ -126,7 +126,7 @@ def finish_coordinated(submission, grant, count):
     assert sorted(json.loads(line)["UNIT"] for line in events.splitlines()) == sorted(units)
     where = f" WHERE invocation='{run}'"
     assert journal(attempt + where) == f"{run}|0|1|1"
-    result = json.loads(journal("SELECT CAST(report AS TEXT) FROM hydra_eval_reports" + where))["outputs"]["out"]
+    result = json.loads(journal(report_query + where))["outputs"]["out"]
     assert result not in (output, new_output) and run_on(kube1, "cat", result) == text + "\n"
     run_on(kube1, nix_store, "--store", "daemon", "--verify-path", result)
     origin.succeed(f"""printf '%s\\n' '"release"' > {state}/release.nix""", timeout=timeout)
@@ -229,3 +229,7 @@ with subtest("The unchanged peer admits a fresh run alone before automatic repla
     assert child(third) == third_receipt and child(fourth) == fourth_receipt
     assert grants("managed") == grants("ledger") == "4" and len(replicas.inserts()) == 4
     replicas.unchanged()
+    assert postgres_evaluator
+    replication.check_evaluator()
+    assert journal(attempt + " ORDER BY invocation") == "\n".join(
+        f"{run}|0|1|0" for run in (invocation, fresh_id, third, fourth))

@@ -92,7 +92,7 @@ with subtest("Admit a new managed execution from a second Iets report with cold 
     retry(lambda _: visit_fresh(), timeout=timeout)
     where = f" WHERE invocation='{fresh_id}'"
     assert journal(attempt + where) == f"{fresh_id}|0|1|1"
-    fresh_report = json.loads(journal("SELECT CAST(report AS TEXT) FROM hydra_eval_reports" + where))
+    fresh_report = json.loads(journal(report_query + where))
     assert fresh_report["attrPath"] == ["ci", "job"]
     new_drv, new_output = fresh_report["drvPath"], fresh_report["outputs"]["out"]
     assert new_drv != transfer.drv and new_output != output

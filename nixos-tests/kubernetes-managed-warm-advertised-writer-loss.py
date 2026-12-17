@@ -23,7 +23,52 @@ class ReplicatedHistories:
         assert host and host not in (tools["database"], worker_ip, evaluation_ip)
         return host
 
+    def install_evaluator(self):
+        # The evaluator is outside K3s. Follow the same primary selector via
+        # either of two node addresses, independently of coordinator placement.
+        selector = get("service/hydra-db-rw")["spec"]["selector"]
+        assert selector
+        port = tools["journalPort"]
+        manifest = settings + "/journal-service.json"
+        write(kube2, manifest, {
+            "apiVersion": "v1", "kind": "Service", "metadata": {"name": "evaluation-writer"},
+            "spec": {"type": "NodePort", "selector": selector, "externalTrafficPolicy": "Cluster",
+                     "ports": [{"port": 5432, "nodePort": port}]}})
+        kubectl("create", "-f", manifest)
+        password = secrets.token_hex(24)
+        self.admin("postgres", f"CREATE ROLE evaluator LOGIN PASSWORD '{password}'")
+        self.admin("postgres", "CREATE DATABASE evaluator OWNER evaluator")
+        self.journal_file = state + "/pg_service.conf"
+        write(evaluation_host, self.journal_file,
+              f"[evaluator]\nhost={worker_ip},{tools['database']}\nport={port}\n"
+              f"dbname=evaluator\nuser=evaluator\npassword={password}\nconnect_timeout=5\ntarget_session_attrs=primary\n")
+        self.check_evaluator_route()
+        return {"postgresJournal": {"service": "evaluator", "serviceFile": self.journal_file, "epoch": 0},
+                "psql": tools["psql"], "publishBeforeAppend": True}
+
+    def check_evaluator_route(self):
+        expected = postgres_writer_ip(kube2, self.writer)
+        command = shlex.join(["env", "PGSERVICEFILE=" + self.journal_file, tools["psql"],
+                              "-XqAtw", "-d", "service=evaluator", "-c",
+                              "SELECT host(inet_server_addr()), current_database(), current_user, "
+                              "pg_is_in_recovery(), current_setting('transaction_read_only')"])
+        evaluation_host.wait_until_succeeds(
+            f'test "$({command})" = {quote(f"{expected}|evaluator|evaluator|f|off")}', timeout=timeout)
+
+    def check_evaluator(self):
+        evaluation_host.succeed("test ! -e " + quote(state + "/reports.sqlite"))
+        assert "--serve-postgres" in evaluation_host.succeed("systemctl show -P ExecStart scheduled-evaluator")
+        assert authority.startswith("hydra-journal-v1:") and len(authority.split(":")[1]) == 64
+        pin = json.loads(self.admin("evaluator", """
+            SELECT json_build_array(convert_from(identity,'UTF8'), convert_from(target,'UTF8')::json, epoch)
+              FROM hydra_evaluation_journal.authority WHERE singleton
+        """))
+        assert pin == [authority, ["evaluator", self.journal_file], 0]
+
     def check_profiles(self):
+        if postgres_evaluator:
+            self.check_evaluator_route()
+            self.check_evaluator()
         assert get("service/hydra-db-rw")["spec"]["clusterIP"] == pg_host
         expected = postgres_writer_ip(kube2, self.writer)
         for guest, names in ((kube1, ("managed",)), (kube2, dbs)):
@@ -69,6 +114,15 @@ class ReplicatedHistories:
         """))
         assert directory["route"] == [1, actor, route, 20070, False]
         assert directory["registration"]["revision"] > 0 and directory["held"]["revision"] > 0
+        if postgres_evaluator:
+            row = self.admin("evaluator", """
+                SELECT a.invocation, a.number, a.next_ordinal, a.outcome IS NULL, a.prelaunch,
+                       r.ordinal, encode(a.source,'hex'), encode(r.report,'hex')
+                  FROM hydra_evaluation_journal.attempts a
+                  JOIN hydra_evaluation_journal.reports r USING (invocation, number)
+            """)
+            assert len(row.splitlines()) == 1 and row.startswith(f"{invocation}|0|1|t|f|0|")
+            histories.append(row)
         return worker_pid, histories, directory
 
     def recover(self, staging):

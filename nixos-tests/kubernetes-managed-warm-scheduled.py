@@ -12,6 +12,7 @@ evaluation_host = transfer.guest if transfer is not None else kube1
 evaluation_ip = tools["origin"] if transfer is not None else worker_ip
 unit = tools["unit"]
 dbs = ("source", "ledger", "managed")
+postgres_evaluator = "journalPort" in tools
 gateway = "hydra-managed-warm-gateway"
 token_file = state + "/trigger.json"
 
@@ -54,7 +55,21 @@ def pg_profile(*names):
     return "\n".join(lines) + "\n"
 
 
+if postgres_evaluator:
+    attempt = "SELECT invocation,number,next_ordinal,(outcome IS NULL)::int FROM hydra_evaluation_journal.attempts"
+    report_query = "SELECT convert_from(report,'UTF8') FROM hydra_evaluation_journal.reports"
+    source_query = "SELECT encode(source,'hex') FROM hydra_evaluation_journal.attempts"
+    outcome_query = "SELECT convert_from(outcome,'UTF8') FROM hydra_evaluation_journal.attempts"
+else:
+    attempt = "SELECT invocation,number,next_ordinal,outcome IS NULL FROM hydra_eval_attempts"
+    report_query = "SELECT CAST(report AS TEXT) FROM hydra_eval_reports"
+    source_query = "SELECT lower(hex(source)) FROM hydra_eval_attempts"
+    outcome_query = "SELECT CAST(outcome AS TEXT) FROM hydra_eval_attempts"
+
+
 def journal(query):
+    if postgres_evaluator:
+        return admin("evaluator", query)
     return evaluation_host.succeed(shlex.join([tools["sqlite"], "-readonly", "-cmd", ".timeout 5000",
                                     state + "/reports.sqlite", query])).strip()
 
@@ -81,18 +96,24 @@ with subtest("Install the host worker Service and pin three empty PostgreSQL dat
     write(kube1, tools["profile"], pg_profile("managed"))
     source = {"source": tools["jobs"],
               "evaluationArgs": ["--impure", "--workers", "1", "--force-recurse", "--eval-store", "daemon"]}
-    producer = {"journal": state + "/reports.sqlite", "sqlite": tools["sqlite"], "iets": tools["iets"],
-                "profiles": [source | {"key": "consumer"}]}
+    producer = {"iets": tools["iets"], "profiles": [source | {"key": "consumer"}]}
     if transfer is not None:
         transfer.configure(producer)
         if replicas is not None:
             write(evaluation_host, state + "/revision", "managed scheduled result\n")
+    if postgres_evaluator:
+        assert replication is not None and "derivationPublication" in producer and "managedIets" in producer
+        producer.update(replication.install_evaluator())
+    else:
+        producer.update({"journal": state + "/reports.sqlite", "sqlite": tools["sqlite"]})
     evaluator_file = state + "/evaluator.json"
     evaluation_host.succeed("mkfifo " + state + "/release.nix")
     write(evaluation_host, evaluator_file, producer)
     authority = evaluation_host.succeed(shlex.join([tools["evaluator"], "--provision-journal", evaluator_file])).strip()
     write(evaluation_host, evaluator_file, producer | {"prelaunchAuthority": authority})
     evaluation_host.succeed("systemctl start scheduled-evaluator")
+    if postgres_evaluator:
+        replication.check_evaluator()
     kube1.succeed("systemctl start " + tools["prepareUnit"])
     kube2.wait_for_open_port(20060, addr=evaluation_ip, timeout=timeout)
     if lifecycle is None:
@@ -301,14 +322,13 @@ with subtest("Register a saved intent and reject an unknown supervisor token wit
     assert observe()["builds"] == [] and grants("ledger") == grants("managed") == "0"
 
 
-attempt = "SELECT invocation,number,next_ordinal,outcome IS NULL FROM hydra_eval_attempts"
 charge = f"{invocation}|3|4|{{1}}|"
 
 
 with subtest("Transfer the first live journal report without releasing the evaluator"):
     retry(lambda _: reconcile(), timeout=timeout)
     assert journal(attempt) == f"{invocation}|0|1|1" and held() == charge + "t"
-    report = json.loads(journal("SELECT CAST(report AS TEXT) FROM hydra_eval_reports"))
+    report = json.loads(journal(report_query))
     assert report["attrPath"] == ["ci", "job"]
     output = report["outputs"]["out"]
     evaluation_host.succeed("test -e " + quote(report["drvPath"]) + " && test ! -e " + quote(output))

@@ -71,6 +71,7 @@ let
     images = [ image ] ++ lib.optionals replicated db.images;
     imageRefs = [ "docker.io/library/${imageRef}" ] ++ lib.optionals replicated db.imageRefs;
     imageImportSeconds = 360;
+    nodePorts = lib.optional coordinators journalPort;
   };
   host = import ./managed-warm-worker/host.nix {
     inherit
@@ -83,6 +84,7 @@ let
     port = 20070;
   };
   cachePort = 50061;
+  journalPort = 30543;
   cacheClient = {
     nix.extraOptions = "!include /var/lib/scheduled/store-trust.conf";
     nix.settings = {
@@ -98,7 +100,7 @@ let
       environment.IETS_CACHE = "false";
       serviceConfig = {
         Type = "exec";
-        ExecStart = "${lib.getExe evaluator} /var/lib/scheduled/evaluator.json 0.0.0.0:20060";
+        ExecStart = "${lib.getExe evaluator} ${lib.optionalString coordinators "--serve-postgres "}/var/lib/scheduled/evaluator.json 0.0.0.0:20060";
       };
     };
   };
@@ -308,7 +310,11 @@ in
       virtualisation = {
         memorySize = 2048;
         writableStore = true;
-        additionalPaths = [ pkgs.bash ] ++ lib.optional gateways pkgs.coreutils;
+        additionalPaths = [
+          pkgs.bash
+        ]
+        ++ lib.optional gateways pkgs.coreutils
+        ++ lib.optional coordinators pg;
       };
       nix.package = pkgs.nix;
       nix.distributedBuilds = false;
@@ -352,7 +358,6 @@ in
         ];
         evaluator = lib.getExe evaluator;
         iets = lib.getExe iets;
-        sqlite = lib.getExe pkgs.sqlite;
         curl = lib.getExe pkgs.curl;
         web = {
           image = imageRef;
@@ -373,6 +378,7 @@ in
             { hostname = "kube2"; }
         );
       }
+      // (if coordinators then { inherit journalPort; } else { sqlite = lib.getExe pkgs.sqlite; })
       // lib.optionalAttrs separateEvaluator {
         inherit cachePort;
         origin = nodes.origin.networking.primaryIPAddress;
