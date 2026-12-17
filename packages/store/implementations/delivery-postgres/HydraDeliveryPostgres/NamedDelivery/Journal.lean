@@ -4,6 +4,7 @@ public import HydraDelivery.NamedDelivery.Command
 import all HydraDelivery.NamedDelivery.Command
 public import HydraDelivery.NamedDelivery.Publication.Managed
 public import HydraSqlPostgres.Transaction
+public import HydraQueuePostgres.NamedEvaluationMaterialization.Successor.Observation
 import all HydraDelivery.NamedDelivery.Acknowledgement
 import HydraSql.Batch
 import HydraFoundation.EST
@@ -17,7 +18,7 @@ Neither delivery nor a fresh receiver read holds a database transaction. -/
 
 namespace Hydra.Controller.NamedDelivery.Postgres
 
-open Lean Sql Publication
+open Lean Sql Hydra.Controller.NamedDelivery.Publication
 
 /-- One writer history pinned independently of the current connection. -/
 public structure Journal where
@@ -36,6 +37,85 @@ public structure Scope where
   directory : String
   /-- Full artifact from the protected terminal result. -/
   artifact : Store.PublicationEvidence.Artifact
+
+open NamedEvaluationMaterialization.Postgres NamedRealizationConsumer.Postgres
+
+/-- Derive the logical publication query from the actual original or
+ticketed evaluator and the initial realization assignment. This read
+needs neither the issuing worker nor a writer lock on the fleet. -/
+public def scheduled (reader : ScheduledObservation.Reader) (project jobset token : String)
+    (placement : EvaluationEnrollment.Placement) (target : Issue.Target) : IO Scope := do
+  reader.verifyPolicy
+  let scope := (toJson (project, jobset)).compress
+  let e := reader.evaluator
+  let registry ← Scheduled.registry ⟨fun sql _ => e.source sql, fun sql _ => e.ledger sql, e.config⟩
+  let some run ← registry.lookup scope.toUTF8 token.toUTF8
+    | throw (IO.userError "missing scheduled trigger")
+  let some text := String.fromUTF8? run.binding | throw (IO.userError "invalid scheduled binding")
+  let registration ← IO.ofExcept (Json.parse text)
+  let .single enrolled ← IO.ofExcept (EvaluationEnrollment.Schedule.decode registration)
+    | throw (IO.userError "expected one scheduled evaluator")
+  unless toJson enrolled == toJson placement do throw (IO.userError "changed evaluation placement")
+  let trigger : Scheduled.Trigger := ⟨scope, token.toUTF8, run⟩
+  let some (_, some (item, call)) ← Successor.Observation.inspect reader trigger
+    | throw (IO.userError "missing scheduled managed realization")
+  let some receipt ← ManagedObservation.readResult (fun h b => Agent.NativeResult.read h b .named)
+      reader.results item call 0 | throw (IO.userError "missing successful managed terminal receipt")
+  let q ← IO.ofExcept (Publication.Managed.query reader.evaluator.config.origin.evaluation
+    project jobset token target.receiver reader.route registration item receipt)
+  return ⟨q, target.directory, receipt.result.artifact⟩
+
+/-- Recovery uses the actual scheduled producer and the linked child's
+initial assignment. Its scope contains exactly the resulting query and
+the artifact decoded from that same terminal result. -/
+public theorem scheduled_read {reader project jobset token placement target s selected t}
+    (ok : scheduled reader project jobset token placement target s = .ok selected t) :
+    ∃ a registry b run c text registration enrolled producer item call receipt u v,
+      reader.verifyPolicy s = .ok () a ∧
+      Scheduled.registry ⟨fun sql _ => reader.evaluator.source sql,
+        fun sql _ => reader.evaluator.ledger sql, reader.evaluator.config⟩ a = .ok registry b ∧
+      registry.lookup (toJson (project, jobset)).compress.toUTF8 token.toUTF8 b = .ok (some run) c ∧
+      String.fromUTF8? run.binding = some text ∧ Json.parse text = .ok registration ∧
+      EvaluationEnrollment.Schedule.decode registration = .ok (.single enrolled) ∧
+      (toJson enrolled == toJson placement) = true ∧
+      Successor.Observation.Associated reader
+        ⟨(toJson (project, jobset)).compress, token.toUTF8, run⟩ producer item call u v ∧
+      ManagedObservation.Recorded (fun h b => Agent.NativeResult.read h b .named)
+        reader.results item call 0 v receipt t ∧
+      Publication.Managed.query reader.evaluator.config.origin.evaluation project jobset token
+        target.receiver reader.route registration item receipt = .ok selected.query ∧
+      selected.directory = target.directory ∧ selected.artifact = receipt.result.artifact := by
+  unfold scheduled at ok
+  obtain ⟨⟨⟩, _, valid, ok⟩ := EST.bind_ok.mp ok
+  dsimp only at ok
+  obtain ⟨registry, _, opened, ok⟩ := EST.bind_ok.mp ok
+  obtain ⟨_ | run, _, looked, ok⟩ := EST.bind_ok.mp ok
+  · contradiction
+  dsimp only at ok
+  cases decoded : String.fromUTF8? run.binding <;> rw [decoded] at ok
+  · contradiction
+  dsimp only at ok
+  obtain ⟨registration, _, parsed, ok⟩ := EST.bind_ok.mp ok
+  obtain ⟨placement1 | _, _, schedule, ok⟩ := EST.bind_ok.mp ok
+  case alternatives => contradiction
+  dsimp only at ok
+  by_cases eq : (toJson placement1 == toJson placement) = true
+  case neg => rw [ite_eq_right eq] at ok; contradiction
+  rw [ite_eq_left eq] at ok
+  obtain ⟨_ | ⟨g, _ | ⟨i, c⟩⟩, _, seen, ok⟩ := EST.bind_ok.mp ok
+  · contradiction
+  · contradiction
+  dsimp only at ok
+  obtain ⟨_ | r, _, read, ok⟩ := EST.bind_ok.mp ok
+  · contradiction
+  dsimp only at ok
+  obtain ⟨q, _, got, ok⟩ := EST.bind_ok.mp ok
+  obtain ⟨query, rfl⟩ := DurableQueue.PostgresCursor.ofExcept_ok.mp got
+  cases ok
+  exact ⟨_, registry, _, run, _, _, registration, placement1, _, _, _, _, _, _, valid, opened, looked,
+    decoded, (DurableQueue.PostgresCursor.ofExcept_ok.mp parsed).1,
+    (DurableQueue.PostgresCursor.ofExcept_ok.mp schedule).1, eq, Successor.Observation.inspected seen,
+    ManagedObservation.recorded read, query, rfl, rfl⟩
 
 /-- Provision exactly once. Reads and retries never create a new history. -/
 public def provision (run : Sql.Postgres.Transaction) : IO String := do
@@ -107,6 +187,21 @@ INSERT INTO hydra_named_publication.issues
 SELECT encode(event, 'hex') FROM hydra_named_publication.issues
   WHERE slot = {key} AND EXISTS (SELECT 1 {history j})" false
   unless saved == data do throw (IO.userError "named publication reservation changed")
+
+/-- Read the protected issuer pair under the issuer lock, then reserve
+the exact issue. Never import a local sender confirmation. -/
+public def reserveFile (j : Journal) (scope : Scope) (file : System.FilePath) : IO Unit := do
+  unless file.isAbsolute do throw (IO.userError "expected absolute managed order path")
+  let event ← Command.withLock file do
+    let binding := System.FilePath.mk (file.toString ++ ".issuance")
+    unless (← Command.regular binding) && (← Command.regular file) &&
+        !(← Command.regular (file.toString ++ ".direct")) do
+      throw (IO.userError "missing managed issuance pair")
+    let issued : Issuance.Stored ← Command.readExact binding
+    unless (← Command.readExact file) == issued.order do
+      throw (IO.userError "managed export differs from issuance")
+    pure issued
+  j.reserve scope event
 
 /-- The validated reservation and its optional first confirmation. -/
 public structure State (scope : Scope) where

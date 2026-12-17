@@ -1,6 +1,8 @@
 import HydraAdmission.EvaluationEnrollment
 import HydraCompletionApi.ResourceReservation.Json
+import HydraDeliveryPostgres.NamedDelivery.Journal
 import HydraDeliveryPostgres.NamedDelivery.Managed
+import HydraDeliveryRpc.NamedDelivery.Grpc
 import HydraElasticityPostgres.Managed
 import HydraNixExecution.LaunchScope.Preparation
 import HydraQueueNix.NamedPlacement.Offer
@@ -45,9 +47,86 @@ private structure Policy where
   destination : NamedDelivery.Issue.Target
   deriving FromJson
 
+-- A replacement sender needs only shared history and the independently
+-- provisioned receiver. There is deliberately no publisher on this route.
+private structure Shared where
+  postgres : Hydra.Sql.Postgres.ServiceTarget
+  identity : String
+  project : String
+  jobset : String
+  managedWarmQueue : ScheduledConfig.Config
+  receiver : String
+  directory : String
+  host : String
+  port : Nat
+  maxBytes : Nat
+  deadlineMs : Nat
+  deriving FromJson
+
+private inductive Action where
+  | reserve (order : System.FilePath)
+  | resume
+  | observe
+
+private def openReader (psql : System.FilePath) (c : ScheduledConfig.Config)
+    (project jobset : String) (claimant : UInt64) : IO ScheduledObservation.Reader := do
+  let authority ← IO.ofExcept (Evaluator.JournalAuthority.parse c.rule.authority)
+  IO.ofExcept (EvaluationEnrollment.Schedule.validate (.single c.evaluationPlacement))
+  IO.ofExcept (NamedPlacement.validate c.destination.resourceLimits c.rule.storeDir c.rule.originStore
+    c.rule.output c.rule.placements)
+  let scope := (toJson (project, jobset)).compress
+  let e ← c.evaluator.open psql #[scope] .ordinary
+  let d ← c.destination.open psql #[] .managedWarm
+  return ⟨e, d, authority, c.evaluationPlacement.claimant,
+    ⟨c.wireHistory, c.scope, claimant⟩, c.rule, NamedPlacement.encodeOffer d.config.limits⟩
+
+private def shared (psql file : System.FilePath) (token : String) (action : Action) : IO Unit := do
+  let p : Shared ← IO.ofExcept (Json.parse (← IO.FS.readFile file) >>= fromJson?)
+  let c := p.managedWarmQueue
+  unless !token.isEmpty && !p.project.isEmpty && !p.jobset.isEmpty &&
+      !p.receiver.trimAscii.isEmpty && p.directory.startsWith "/" &&
+      !p.host.isEmpty && !p.host.contains '\x00' && p.port > 0 && p.port < UInt16.size &&
+      p.maxBytes > 0 && p.maxBytes < UInt32.size && p.deadlineMs > 0 &&
+      ReservationScope.valid c.wireHistory && ReservationScope.valid c.scope &&
+      c.evaluator.ledgerHistory != c.destination.ledgerHistory do
+    throw (IO.userError "invalid shared publication policy")
+  let #[offer] := c.rule.placements | throw (IO.userError "expected one managed offer")
+  let reader ← openReader psql c p.project p.jobset offer.claimant
+  let j : NamedDelivery.Postgres.Journal := ⟨(p.postgres.connection psql).transaction, p.identity⟩
+  let selected ← NamedDelivery.Postgres.Journal.scheduled reader p.project p.jobset token
+    c.evaluationPlacement ⟨p.receiver, p.directory⟩
+  let call := NamedDelivery.Grpc.client ⟨p.host, p.port.toUInt16, p.deadlineMs⟩ p.maxBytes
+  match action with
+  | .reserve order => j.reserveFile selected order
+  | .resume =>
+    match ← j.retry selected call (fun _ => throw (IO.userError "publication requires original uploader")) with
+    | .confirmed => IO.println "confirmed"
+    | .skipped => IO.println "skipped"
+  | .observe =>
+    let .observed root ← NamedDelivery.Publication.reader
+        (j.lookup p.directory selected.artifact) call selected.query
+      | throw (IO.userError "no current receiving observation")
+    IO.println (Json.mkObj [("path", toJson root.path), ("narHash", toJson root.narHash),
+      ("narSize", toJson root.narSize)]).compress
+
+private def usage := "usage: hydra-managed-warm-issuer-postgres POLICY TRIGGER_ID ORDER\n" ++
+  "       hydra-managed-warm-issuer-postgres --provision-publication SERVICE\n" ++
+  "       hydra-managed-warm-issuer-postgres --reserve-publication PROFILE TRIGGER_ID ORDER\n" ++
+  "       hydra-managed-warm-issuer-postgres (--resume-publication | --observe-publication) PROFILE TRIGGER_ID"
+
 def main (args : List String) : IO Unit := do
+  match args with
+  | [psql, _, _, "--provision-publication", file] =>
+    let target : Hydra.Sql.Postgres.ServiceTarget ← IO.ofExcept (Json.parse (← IO.FS.readFile file) >>= fromJson?)
+    IO.println (← NamedDelivery.Postgres.Journal.provision (target.connection psql).transaction)
+    return
+  | [psql, _, _, "--reserve-publication", file, token, order] => return ← shared psql file token (.reserve order)
+  | [psql, _, _, "--resume-publication", file, token] => return ← shared psql file token .resume
+  | [psql, _, _, "--observe-publication", file, token] => return ← shared psql file token .observe
+  | _ => pure ()
   let [psql, nix, nixStore, file, token, order] := args
-    | throw (IO.userError "usage: hydra-managed-warm-issuer-postgres POLICY TRIGGER_ID ORDER")
+    | throw (IO.userError usage)
+  if file.startsWith "--" then throw (IO.userError usage)
   let policy : Policy ← IO.ofExcept (Json.parse (← IO.FS.readFile file) >>= fromJson?)
   let c := policy.managedWarmQueue
   unless !token.isEmpty && !policy.project.isEmpty && !policy.jobset.isEmpty &&
@@ -67,18 +146,9 @@ def main (args : List String) : IO Unit := do
     | throw (IO.userError "missing unique worker launch scope")
   unless !profile.systems.isEmpty && profile.systems.all (!·.trimAscii.isEmpty) do
     throw (IO.userError "invalid worker launch scope")
-  let authority ← IO.ofExcept (Evaluator.JournalAuthority.parse c.rule.authority)
-  IO.ofExcept (EvaluationEnrollment.Schedule.validate (.single c.evaluationPlacement))
-  IO.ofExcept (NamedPlacement.validate c.destination.resourceLimits c.rule.storeDir c.rule.originStore
-    c.rule.output c.rule.placements)
-  let scope := (toJson (policy.project, policy.jobset)).compress
-  let e ← c.evaluator.open psql #[scope] .ordinary
-  let d ← c.destination.open psql #[] .managedWarm
+  let reader ← openReader psql c policy.project policy.jobset w.claimant
   let fleet : WarmPool.Postgres.Config :=
     ⟨w.history, w.wireHistory, w.pool, w.resourceLimits, w.scope, w.claimants⟩
-  let route := fleet.route w.claimant
-  let reader : ScheduledObservation.Reader := ⟨e, d, authority, c.evaluationPlacement.claimant,
-    route, c.rule, NamedPlacement.encodeOffer d.config.limits⟩
   -- Fleet locking needs the guarded writer. The two scheduled histories
   -- above are read through their distinct read-only service targets.
   let pool ← WarmPool.Postgres.Managed.reopen (w.postgres.connection psql).transaction fleet w.claimant

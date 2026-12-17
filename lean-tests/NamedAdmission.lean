@@ -1980,10 +1980,49 @@ private def managedHttp (tools : ManagedTools) (directory : System.FilePath)
       (← source.lookup trigger.scope.toUTF8 "disallowed".toUTF8).isNone) "gateway bypassed offline writer"
     eventually (successful runPath epoch true false) "settled result lost after gateway replacement"
     let checkCompletion ← issue tools directory config queries trigger pool d.writer
+    let profile := directory / "shared-publication.json"
+    let journal := tools.service "managed"
+    IO.FS.writeFile profile journal.compress
+    let invoke := fun action args => IO.Process.output {
+      cmd := tools.issuer.toString, args := #[action, profile.toString] ++ args }
+    let provision ← invoke "--provision-publication" #[]
+    check (provision.exitCode == 0) s!"publication provisioning failed: {provision.stderr}"
+    let policy := Json.mkObj [("postgres", journal), ("identity", toJson provision.stdout.trimAscii.toString),
+      ("project", "project"), ("jobset", "scheduled"), ("managedWarmQueue", config),
+      ("receiver", "receiver"), ("directory", toJson (directory / "receiver-pins")),
+      ("host", "127.0.0.1"), ("port", toJson receiverPort.toNat), ("maxBytes", toJson 1048576),
+      ("deadlineMs", toJson 15000)]
+    IO.FS.writeFile profile policy.compress
+    let reserve := invoke "--reserve-publication" #["managed-web", (directory / "order").toString]
+    let binding := directory / "order.issuance"
+    let issued : NamedDelivery.Issuance.Stored ← NamedDelivery.Command.readExact binding
+    NamedDelivery.Command.save binding {issued with evidence := toJson "different producer"}
+    try
+      let denied ← reserve
+      check (denied.exitCode != 0 && denied.stderr.contains "wrong named publication issue")
+        s!"mismatched producer evidence reached journal: {denied.stderr}"
+    finally NamedDelivery.Command.save binding issued
+    let reserved ← reserve
+    check (reserved.exitCode == 0) s!"publication reservation failed: {reserved.stderr}"
+    let resume := invoke "--resume-publication" #["managed-web"]
+    let current := invoke "--observe-publication" #["managed-web"]
+    let probe := (toJson NamedDelivery.Action.probe).compress ++ "\n"
     let receiver : IO.Process.SpawnArgs := {cmd := tools.lean.toString, args := #["-DwarningAsError=true",
       "--run", tools.fixture.toString, "managed-receiver", directory.toString,
       tools.nix.toString, tools.nixStore.toString, toString receiverPort]}
     withProcess receiver do
+      eventually (do
+        let socket ← TCP.Socket.Client.mk
+        try
+          (socket.connect (.v4 ⟨IPv4Addr.ofParts 127 0 0 1, receiverPort⟩)).block
+          return true
+        catch _ => return false
+        finally socket.close) "shared publication receiver unavailable"
+      let need ← resume
+      check (need.exitCode != 0 && need.stderr.contains "publication requires original uploader" &&
+        (← IO.FS.readFile (directory / "observations")) == probe && !(← (directory / "pushes").pathExists))
+        s!"pending delivery installed without uploader: {need.stderr}"
+      IO.FS.rename (directory / "observations") (directory / "pending-probe")
       let observe ← transfer tools directory receiverPort (successful runPath epoch true false)
       checkCompletion
       let calls := IO.FS.readFile (directory / "observations")
@@ -2048,6 +2087,36 @@ private def managedHttp (tools : ManagedTools) (directory : System.FilePath)
           let stopped ← calls
           check ((← confirmed left false) && (← confirmed right false) && (← calls) == stopped)
             "a cold reader cached publication after archive loss"
+      -- Keep the receiver running while both sender paths and the worker
+      -- configuration disappear. Each journal call is a separate process.
+      let legacyAck ← IO.FS.readBinFile ack
+      for name in ["order", "order.issuance", "sender", "ack", "ack.publication", "worker.json", "issuer.json"] do
+        IO.FS.removeFile (directory / name)
+      let prior ← calls
+      IO.FS.writeFile profile (policy.setObjVal! "identity" "other-history").compress
+      let crossed ← resume
+      check (crossed.exitCode != 0 && crossed.stderr.contains "wrong named publication history" &&
+        (← calls) == prior) "crossed history contacted receiver"
+      IO.FS.writeFile profile policy.compress
+      let recovered ← resume
+      let skipped ← resume
+      check (recovered.exitCode == 0 && recovered.stdout == "confirmed\n" &&
+        skipped.exitCode == 0 && skipped.stdout == "skipped\n" && (← calls) == prior ++ probe)
+        s!"shared recovery did not reuse installation: {recovered.stderr} {skipped.stderr}"
+      let fresh ← current
+      let root := (← IO.ofExcept issued.order.check).root
+      let expected := (Json.mkObj [("path", toJson root.path), ("narHash", toJson root.narHash),
+        ("narSize", toJson root.narSize)]).compress
+      check (fresh.exitCode == 0 && fresh.stdout.trimAscii.toString == expected &&
+        (← calls) == prior ++ probe ++ observe) s!"missing journal observation: {fresh.stderr}"
+      -- Restore the file reader's history so its independent outage check
+      -- cannot pass just because the local ACK was missing.
+      IO.FS.writeBinFile ack legacyAck
+      NamedDelivery.Command.save file saved
+      check (← NamedDelivery.Publication.loadAck ack).isSome "lost legacy publication"
+    let stale ← current
+    check (stale.exitCode != 0 && stale.stderr.contains "no current receiving observation")
+      "journal confirmation became current during receiver outage"
     check (← successful runPath epoch true false) "receiver outage changed history or preserved a stale badge"
     check (((← IO.FS.readFile (directory / "entered")).splitOn "\n").length == 2 &&
       (← PostgresRealizationRegistration.byAttemptUsing (read e.source e.config) trigger.run.attempt).isEmpty)

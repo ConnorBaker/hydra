@@ -805,10 +805,25 @@ For attempt zero, supply the original protected issue, an independently authenti
 
 A loaded reservation matches the occurrence, receiver, directory, dispatch, path and checked root. The citation, evidence, registration and recorded winner pass their executable comparisons. A newly confirmed retry read a pending reservation, delivered its order and completed the conditional write and readback for the returned report. Another sender may have committed first. With faithful transactions on one fenced history, the first report remains fixed and a competing write must agree on its receiving reference. Protect the issuer, writers, database schema and history against substitution and rollback.
 
-Pass the journal lookup to the {bpref "named-publication-read"}[publication reader] for a fresh observation. A historical skip makes no receiving call. The file sender and archive still use their own protected paths. This adapter leaves service wiring, peer authentication and signed cache deployment open.
+Pass the journal lookup to the {bpref "named-publication-read"}[publication reader] for a fresh observation. A historical skip makes no receiving call. The file sender and archive still use their own protected paths. Journal recovery is opt-in. Gateway integration, peer authentication and signed cache deployment remain open.
 :::
 
 `NamedPublicationJournal.lean` interleaves PostgreSQL clients with a synthetic receiver. It loses an installation reply and a commit reply, accepts a later tag for the first reference and rejects a different reference. A canonical local ACK cannot resolve another selection. After deleting sender files, the reader recovers the first report, challenges its receiver and honors a fresh refusal.
+
+:::theorem "managed-publication-journal" (parent := "retained-publication-implementation") (uses := "named-publication-postgres, managed-warm-assigned-issuer, managed-warm-successor-observation") (lean := "Hydra.Controller.NamedDelivery.Postgres.Journal.scheduled, Hydra.Controller.NamedDelivery.Postgres.Journal.scheduled_read, Hydra.Controller.NamedDelivery.Postgres.Journal.reserveFile")
+The managed recovery command derives its {bpref "named-publication-postgres"}[journal query] from the protected trigger registration, its associated child and the child's recorded terminal result. The {bpref "managed-warm-successor-observation"}[producer check] distinguishes the original evaluator from a delivered replacement. The logical occurrence and child's assignment zero remain fixed. The recovered query uses that same registration and receipt, including the full terminal artifact.
+:::
+
+Run `hydra-managed-warm-issuer-postgres` with one of these argument lists.
+
+* `--provision-publication SERVICE` creates a fresh journal and prints its identity. Supply a JSON service target with `service` and absolute `serviceFile`. Keep the identity outside the sender.
+* `--reserve-publication PROFILE TRIGGER ORDER` reads the {bpref "managed-warm-assigned-issuer"}[issued order] and its protected companion under the issuer lock. Reserve before delivery. Loss before this step may still require the original issuer.
+* `--resume-publication PROFILE TRIGGER` skips a saved confirmation or probes an already installed receiver and records its confirmation. If the receiver needs an upload, recovery fails pending without installation. Use the original uploader to supply the missing closure.
+* `--observe-publication PROFILE TRIGGER` prints the root path, NAR hash and size as JSON only after a fresh observation at the first confirmed reference.
+
+The JSON profile contains `postgres` (the service target), `identity`, `project`, `jobset`, the issuer's `managedWarmQueue` with read access to both scheduled histories, and the authorized receiver's `receiver`, `directory`, `host`, `port`, `maxBytes` and `deadlineMs`. Keep this mapping and the original issue protected. The last two commands require no worker configuration, order or ACK path. The commands neither release pins nor recover unavailable source bytes.
+
+The managed HTTP fixture uses the original evaluator. A changed producer citation fails reservation. Before upload the recovery command sends only a probe. After installation, the fixture deletes sender files and worker configuration, then starts separate processes for confirmation, historical replay and observation. A different journal identity fails before contacting the receiver. Receiver outage withholds the current result.
 
 :::theorem "named-publication-archive" (parent := "retained-publication-implementation") (uses := "named-publication-index-read") (lean := "Hydra.Controller.NamedDelivery.Archive.Request, Hydra.Controller.NamedDelivery.Archive.handle, Hydra.Controller.NamedDelivery.Archive.lookup, Hydra.Controller.NamedDelivery.Archive.decodeReply_exact, Hydra.Controller.NamedDelivery.Archive.handled")
 The read-only gRPC method `PublicationArchive.Lookup` asks for the original registration namespace, project, jobset, trigger, invocation, segmented job and output at one receiver. The caller supplies a fresh 32-byte challenge. A present reply must echo the request exactly and carry an entry for that selection and receiver.
