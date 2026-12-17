@@ -155,25 +155,43 @@ private structure WarmConfig where
   controllerTerm : Option WarmPool.Postgres.Managed.Intake.Lease.Term := none
   deriving FromJson
 
-private structure AdmissionFields where
+private structure AdmissionSource where
   registry : Hydra.Sql.Postgres.ServiceTarget
   evaluationOrigin : String
   realizationOrigin : String
   worker : String
   admissionBatch : Nat
+
+private structure AdmissionFields extends AdmissionSource where
   controlledIntake : Option Bool := none
+  reserveWhileCold : Option Bool := none
   remotePlanner : Option Hydra.Scheduler.RemotePlanner := none
   deriving FromJson
 
-private structure AdmissionConfig extends AdmissionFields where
+private inductive IntakeMode where
+  | live
+  | cold
+  | controlled
+  deriving BEq
+
+private structure AdmissionConfig extends AdmissionSource where
+  mode : IntakeMode
   planner : Hydra.Scheduler.Snapshot → IO (Except String Hydra.Scheduler.Snapshot.Plan)
 
 -- The cursor advances over the whole considered page. Send every offer
 -- to the configured adviser or fail before that advancement.
-private def AdmissionConfig.read (json : Json) : IO AdmissionConfig := do
+private def AdmissionConfig.read (c : WarmConfig) (json : Json) : IO AdmissionConfig := do
   let fields : AdmissionFields ← IO.ofExcept (fromJson? json)
+  let mode : IntakeMode ← match fields.controlledIntake.getD false, fields.reserveWhileCold.getD false with
+    | false, false => pure .live
+    | false, true => pure .cold
+    | true, false => pure .controlled
+    | true, true => throw (IO.userError "controlledIntake conflicts with reserveWhileCold")
+  if c.controllerTerm.isSome && mode != .controlled then
+    throw (IO.userError "expected controlled intake for a managed holder")
   let adviser ← fields.remotePlanner.mapM Hydra.Scheduler.Grpc.configuredPlanner
-  return { fields with
+  return { fields.toAdmissionSource with
+    mode
     planner := fun snapshot => do
       if let some request := adviser then
         unless snapshot.requests.isEmpty do return ← request snapshot
@@ -188,11 +206,45 @@ private def WarmConfig.validate (c : WarmConfig) : IO Unit := do
   unless r.valid && (Hydra.Transport.Grpc.ipv4Address? r.host).isSome do
     throw (IO.userError "expected a managed warm IPv4 endpoint")
 
+-- A configured reservation can wake a worker. A closed gate conveys
+-- no dispatch permission. Contraction retains the Service, withdrawal
+-- leaves a nonzero revision. The admission port also checks the pinned
+-- registration, worker enrollment, claimant and launch policy.
+private inductive RouteState where
+  | disabled
+  | dormant
+  | serving
+  deriving BEq
+
+private def routeState (id : ExecutorDirectory.Identity) (r : Route)
+    (gate : Option Hydra.Agent.WorkerInstance)
+    (snapshot : ExecutorDirectory.Snapshot ExecutorDirectory.Address) : RouteState := Id.run do
+  if snapshot.identity != id then return .disabled
+  let role := ExecutorDirectory.Role.realization r.claimant
+  match snapshot.lookup role with
+  | none =>
+    return if gate.isNone && snapshot.revision role == 0 then .dormant else .disabled
+  | some entry =>
+    if entry.draining || entry.route != ⟨r.host, r.port⟩ then return .disabled
+    let some actor := gate | return .dormant
+    return if entry.worker == actor then .serving else .disabled
+
+private theorem withdrawn_disabled {id r gate snapshot}
+    (gone : snapshot.lookup (.realization r.claimant) = none)
+    (changed : snapshot.revision (.realization r.claimant) ≠ 0) :
+    routeState id r gate snapshot = .disabled := by
+  simp [routeState, gone, changed]
+
+private theorem serving_iff {id r gate snapshot} :
+    routeState id r gate snapshot = .serving ↔
+      snapshot.identity = id ∧ ∃ entry, snapshot.lookup (.realization r.claimant) = some entry ∧
+        entry.draining = false ∧ entry.route = ⟨r.host, r.port⟩ ∧ gate = some entry.worker := by
+  cases h : snapshot.lookup (.realization r.claimant) <;> cases gate <;>
+    simp [routeState, h] <;> split_ifs <;> simp_all <;> grind
+
 private def runWarm (c : WarmConfig) (psql nixStore : System.FilePath)
     (admission : Option AdmissionConfig) : IO Unit := do
   c.validate
-  if c.controllerTerm.isSome && admission.any (fun a => !(a.controlledIntake.getD false)) then
-    throw (IO.userError "expected controlled intake for a managed holder")
   -- Check the configured route here. The worker checks the derivation system at launch.
   let launch : Hydra.Agent.LaunchScope.Scope :=
     ⟨c.profile, ⟨nixStore, "local"⟩, ⟨nixStore, "local"⟩, "/nix/store", #[]⟩
@@ -212,6 +264,9 @@ private def runWarm (c : WarmConfig) (psql nixStore : System.FilePath)
       | throw (IO.userError "managed warm gate is closed")
     return (← directory.read).routes id fun role entry =>
       decide (role = .realization r.claimant ∧ entry.route = address ∧ entry.worker = actor)
+  let state := do
+    let gate ← WarmPool.Postgres.Managed.admitted tx fleet r.claimant
+    return routeState id r gate (← directory.read)
   let owner : ManagedWarm.Owner := {
     writer := tx, pool := fleet.pool, limits := fleet.limits, store := managed.store
     claimant := r.claimant, scope := fleet.scope
@@ -239,16 +294,25 @@ private def runWarm (c : WarmConfig) (psql nixStore : System.FilePath)
     attach guarded := do
       if let some t := c.controllerTerm then
         return ← WarmPool.Postgres.Managed.Intake.Lease.attach guarded fleet t
-      if config.controlledIntake.getD false then
+      if config.mode == .controlled then
         return ← WarmPool.Postgres.Managed.Intake.attach guarded fleet r.claimant
       let pool ← WarmPool.Postgres.Managed.reopen guarded fleet r.claimant
       return (pool.store, pool.capacity) }
-  let .stopped ← DurableQueue.PostgresAdmission.ManagedWarm.runOnce source tx roster target
+  -- Only admission sees dormant routes. The visitor below always uses
+  -- the original live port, including its per-command recheck.
+  let offers := if config.mode == .cold then
+      {target with available := do
+        let enabled := (← state) != .disabled
+        return fun call => enabled && ExecutorDirectory.Role.ofCall call == some (.realization r.claimant)}
+    else target
+  let .stopped ← DurableQueue.PostgresAdmission.ManagedWarm.runOnce source tx roster offers
       config.admissionBatch "managed-warm" config.planner (fun events => do
         for event in events do
           if let some cause := event.unavailable then throw cause)
     | throw (IO.userError "interrupted managed warm admission")
-  -- A cold pass can find a grant made by a different scheduler. Recheck
+  if config.mode == .cold then
+    unless (← state) == .serving do return
+  -- A later pass can find a grant made by a different scheduler. Recheck
   -- the original placement and current route before opening the client
   -- and again before each command. The standalone visitor has no registry.
   let port := target.port source tx roster config.admissionBatch
@@ -558,13 +622,17 @@ def main : List String → IO UInt32
     let json ← IO.ofExcept (Json.parse (← IO.FS.readFile file))
     let fields ← IO.ofExcept json.getObj?
     let interval : Option Nat ← IO.ofExcept ((fields.get? "interval").mapM fromJson?)
-    pollWarm (← IO.ofExcept (fromJson? json)) (← AdmissionConfig.read json)
+    let c ← IO.ofExcept (fromJson? json)
+    pollWarm c (← AdmissionConfig.read c json)
       psql nixStore (interval.getD 1000)
     return 0
   | [psql, _, nixStore, "schedule-managed-warm", file, "--once"] => do
     let json ← IO.ofExcept (Json.parse (← IO.FS.readFile file))
-    runWarm (← IO.ofExcept (fromJson? json)) psql nixStore (some (← AdmissionConfig.read json))
-    IO.println "managed warm admission and held visit finished"
+    let c ← IO.ofExcept (fromJson? json)
+    let config ← AdmissionConfig.read c json
+    runWarm c psql nixStore (some config)
+    if config.mode == .cold then IO.println "managed warm admission pass finished"
+    else IO.println "managed warm admission and held visit finished"
     return 0
   | [psql, nix, nixStore, "execute-realizations", file, "--once"] => do
     let config ← IO.ofExcept (Json.parse (← IO.FS.readFile file) >>= fromJson?)

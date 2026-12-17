@@ -565,6 +565,121 @@ private def exercise (psql service profile directory : System.FilePath)
       "visit changed the superseded or foreign assignment"
   IO.println "Managed warm worker ran one scoped occurrence, retained evidence, released it and replayed after replacement"
 
+-- The same retained proposal must reach dispatch only on an admitted
+-- instance at the configured address. Exercise a never-registered role
+-- and a previously advertised Service retained through contraction.
+private def cold (psql service profile directory scheduler : System.FilePath) (retained : Bool) : IO Unit := do
+  IO.FS.createDirAll directory
+  let dir := directory / "execution"
+  let boundary ← Boundary.openNew dir
+  let postgres : Hydra.Sql.Postgres.ServiceTarget := ⟨"fixture", profile⟩
+  let tx := (postgres.connection psql).transaction
+  let fleet ← Managed.provision tx ⟨"", String.ofList (List.replicate 64 'c'), "warm",
+    #[⟨"cpu", 1⟩], String.ofList (List.replicate 64 'a'), #[19]⟩
+  let pool ← Managed.reopen tx fleet 19
+  let scaler ← Managed.openLedger tx fleet
+  let (handle, origin, query) ← enroll tx pool fleet
+  let id : Controller.ExecutorDirectory.Identity := ⟨"hydra_resource_reserved", fleet.wireHistory, fleet.scope⟩
+  Controller.ExecutorDirectory.Postgres.provision tx id
+  let routes ← Controller.ExecutorDirectory.Postgres.openWith tx id
+  let role := Controller.ExecutorDirectory.Role.realization 19
+  let update := fun revision change => do
+    require (← routes.update id role revision change) "cold directory comparison failed"
+  let old ← IO.ofExcept (WorkerInstance.parse "old-worker")
+  let actor ← IO.ofExcept (WorkerInstance.parse "admitted-worker")
+  let port ← unusedPort
+  let address : Controller.ExecutorDirectory.Address := ⟨"127.0.0.1", port.toNat⟩
+  let live := schedulerConfig postgres fleet port (some origin)
+  let enabled := live.setObjVal! "reserveWhileCold" true
+  let file := directory / "scheduler.json"
+  let attempt := fun fields flags => do
+    IO.FS.writeFile file (Json.compress fields)
+    IO.Process.output {
+      cmd := scheduler.toString, args := #["schedule-managed-warm", file.toString] ++ flags}
+  let run := fun fields => do
+    let result ← attempt fields #["--once"]
+    require (result.exitCode == 0) s!"cold admission failed: {result.stdout}{result.stderr}"
+  let heldCursor := tx "SELECT revision FROM hydra_resource_reserved.held_cursor" true
+  let registration := tx "SELECT revision FROM hydra_resource_reserved.registration_cursor" true
+  let entered := directory / "entered"
+  let unspent := do
+    require ((← heldCursor) == "0" && !(← entered.pathExists) &&
+      (← tx "SELECT count(*) FROM hydra_resource_reserved.launches" true) == "0")
+      "an unusable route advanced the held cursor or consumed a launch"
+  let receipt := pool.store.lookupGrantReceipt handle.key query.call.operation query.call.request
+  let withheld := do
+    unspent
+    require ((← receipt).isNone && (← pool.store.held).isEmpty && (← pool.capacity) == #[⟨"cpu", 1, 0⟩])
+      "unexpected cold reservation"
+  let held := do
+    unspent
+    require ((← receipt) == some (.recorded (.granted 0)) &&
+      (← pool.store.held) == #[(handle.key, handle.dispatch.assignment)] &&
+      (← pool.capacity) == #[⟨"cpu", 1, 1⟩] &&
+      (← tx "SELECT count(*) FROM hydra_resource_reserved.recoverable_grants" true) == "1")
+      "expected one exact cold reservation and charge"
+  let term : Managed.Intake.Lease.Term := ⟨fleet.history, fleet.scope, 19, fleet.wireHistory, 0⟩
+  for (config, reason) in #[
+      (enabled.setObjVal! "controlledIntake" true, "conflicts with reserveWhileCold"),
+      (enabled.setObjVal! "controllerTerm" (toJson term), "expected controlled intake")] do
+    for flags in #[#["--once"], #[]] do
+      let bad ← attempt config flags
+      require (bad.exitCode != 0 && bad.stderr.contains reason && (← registration) == "0")
+        "incompatible policy did not fail at startup"
+      withheld
+  run live
+  withheld
+  if retained then
+    update 0 (.register old address)
+    run (enabled.setObjVal! "route" ((← IO.ofExcept (enabled.getObjVal? "route")).setObjVal!
+      "host" "127.0.0.2"))
+    withheld
+    update 1 .drain
+    run enabled
+    withheld
+    update 2 .withdraw
+    run enabled
+    withheld
+    update 3 (.register old address)
+    scaler.reopen 19 actor
+    run enabled
+    withheld
+    scaler.reopen 19 old
+    require (← scaler.closeIdle 19 0) "idle closure failed"
+    require ((← routes.read).revision role == 4) "contraction changed the advertised Service"
+  let before ← registration
+  run enabled
+  held
+  require ((← registration) != before) "cold reservation did not advance registration"
+  run enabled
+  held
+  require ((← Managed.admitted tx fleet 19).isNone &&
+    (← routes.read).revision role == (if retained then 4 else 0)) "reservation changed the gate or directory"
+  let worker := directory / "worker.json"
+  IO.FS.writeFile worker (settings postgres fleet dir port "fixture-system").compress
+  let endpoint : Hydra.Transport.Grpc.Endpoint := ⟨address.host, port, 2000⟩
+  withWorker (startArgs service worker directory actor) do
+    await (Grpc.RouteCheck.client endpoint (fleet.route 19)) "missing cold worker listener"
+    scaler.reopen 19 actor
+    run enabled
+    held
+    unless retained do
+      update 0 (.register old address)
+      run enabled
+      held
+    update (if retained then 4 else 1) (.register actor address)
+    run enabled
+    await entered.pathExists "the newly admitted route never started the held assignment"
+    IO.FS.writeFile (directory / "finish-build") ""
+    let call := readReply endpoint fleet.scope handle
+    let echo : Evidence := ⟨derivation, "out", output⟩
+    let (original, _) ← completeHeld pool boundary handle call echo (some (run enabled))
+    replay pool handle call echo original
+  require (((← IO.FS.readFile entered).splitOn "\n").length == 2 &&
+    (← receipt) == some (.recorded (.granted 0)) && (← scaler.closeIdle 19 1))
+    "cold replay changed the occurrence, lost its receipt or blocked idle closure"
+  IO.println "Cold reservation reached one joined execution after active route confirmation"
+
 private structure StockConfig where
   psql : System.FilePath
   profile : System.FilePath
@@ -996,6 +1111,10 @@ def main : List String → IO Unit
   | ["leased", file, scheduler] => lifecycle file scheduler .leased
   | ["lifecycle", file, scheduler] => lifecycle file scheduler .stock
   | ["stock", file] => stock file
+  | ["cold", psql, service, profile, directory, scheduler] =>
+    cold psql service profile directory scheduler false
+  | ["retained", psql, service, profile, directory, scheduler] =>
+    cold psql service profile directory scheduler true
   | ["controlled", psql, service, profile, directory, scheduler] =>
     exercise psql service profile directory (some scheduler) none true
   | ["poll", psql, service, profile, directory, scheduler] => polling psql service profile directory scheduler

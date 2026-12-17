@@ -177,6 +177,15 @@ pkgs.runCommand "hydra-managed-warm-worker-service" { } ''
     done
     exit 1
   fi
+  for role in cold retained; do
+    ${postgres}/bin/createdb "$role"
+    printf '[fixture]\nhost=%s\nport=%s\nuser=%s\ndbname=%s\n' \
+      "$PGHOST" "$PGPORT" "$PGUSER" "$role" > "$TMPDIR/$role.conf"
+    PATH=${pkgs.gzip}/bin ${timeout} --kill-after=5s 120s \
+      ${lean} -DwarningAsError=true --run ${./ManagedWarmWorkerService.lean} "$role" \
+        ${postgres}/bin/psql ${pkgs.lib.getExe worker} "$TMPDIR/$role.conf" "$TMPDIR/$role" \
+        ${pkgs.lib.getExe scheduler}
+  done
   ${postgres}/bin/createdb controlled
   printf '[fixture]\nhost=%s\nport=%s\nuser=%s\ndbname=controlled\n' \
     "$PGHOST" "$PGPORT" "$PGUSER" > "$TMPDIR/controlled.conf"
