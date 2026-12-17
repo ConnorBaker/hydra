@@ -514,26 +514,35 @@ Restrict access to trusted reader and writer. Use same-directory replacement onl
 
 The {ref "warm-pressure-checks"}[K3s test] meters a dedicated daemon. The {ref "cpu-arbitration-deployment"}[local arbiter] needs separate managed execution boundaries. The scaler cannot pause builds.
 
-# Could the worker pool run on AWS?
+# Elastic hosts on AWS
 %%%
 tag := "eks-worker-design"
 %%%
 
-One possible adaptation of the {ref "warm-worker-deployment"}[direct worker pool] uses Amazon EKS with a dedicated EC2 managed node group. This design has no AWS deployment test.
+{ref "warm-worker-deployment"}[Workload scaling] requests an executor. Host scaling supplies machines on which executors can run. An executor still needs a verified lifetime, compatible store and launch scope, and a protected grant. Multiple coordinators can handle different work concurrently. Their exclusive effects need a current owner at the receiver.
 
-:::table +header
-* * Decision
-  * Proposed deployment
-* * Address
-  * For a separate web UI, use an [Application Load Balancer](https://docs.aws.amazon.com/eks/latest/userguide/aws-load-balancer-controller.html). Match the public origin to its [DNS name](https://docs.aws.amazon.com/elasticloadbalancing/latest/application/application-load-balancers.html) or a domain alias. Dispatch privately to the selected claimant’s Service.
-* * Membership
-  * Use a [launch template](https://docs.aws.amazon.com/eks/latest/userguide/launch-templates.html) to provision trusted Linux hosts with Nix. New nodes do not enroll claimants. Configure each builder’s daemon mounts, input source, offer, route and {bpref "warm-worker-launch-gate"}[launch gate]. Keep {ref "remote-evaluator-deployment"}[evaluators] with persistent journals outside this group.
-* * Shared work
-  * Run {ref "queue-loops-deployment"}[scheduler loops] against one protected ledger on a stable host with Service access. Charge shared limits there, including host builds outside Pod limits. Retry dispatch of the same held assignment after reconnecting. Give one Hydra scaler control of worker replica counts.
-* * More machines
-  * A grant can wake a worker Pod. [Cluster Autoscaler](https://docs.aws.amazon.com/eks/latest/best-practices/cas.html) can add nodes for unschedulable Pods. A fresh hostname cannot satisfy the chart’s pin to a departed host. Automatic attachment would need compatible selectors and verified worker and store bindings.
-* * Fewer machines
-  * Pause admission, drain attempts, stop the scaler and fence old workers before planned removal. [EKS scale-in](https://docs.aws.amazon.com/eks/latest/userguide/managed-node-groups.html) can terminate nodes despite disruption budgets. A missing [heartbeat](https://kubernetes.io/docs/concepts/architecture/leases/) leaves daemon activity uncertain. {ref "worker-loss-deployment"}[Retain the charge] while it remains uncertain.
-:::
+## Host capacity and identity
 
-Without Kubernetes, an adapter could use [EC2 Auto Scaling](https://docs.aws.amazon.com/autoscaling/ec2/userguide/as-scale-based-on-demand.html) for host counts and [Cloud Map](https://docs.aws.amazon.com/cloud-map/latest/dg/what-is-cloud-map.html) to discover candidates. Hydra would still need to verify eligibility and grant permission. A termination [lifecycle hook](https://docs.aws.amazon.com/autoscaling/ec2/userguide/lifecycle-hooks.html) can expire before the worker drains.
+Keep three observations separate: an accepted capacity request, a discovered host, and an admitted executor. Name a host capacity request by its pool, holder term, revision and target. Retain its first receipt across retry. A lost or delayed reply leaves the request uncertain until the actuator reconciles it. Discover an immutable host incarnation, then verify a distinct executor lifetime and its advertised capabilities before registration. A hostname or healthy endpoint alone cannot supply that binding. {ref "executor-directory-interface"}[Executor directory]
+
+* *EKS.* Hydra controls workload replicas. Cluster Autoscaler can increase a node group's capacity when a Pod cannot be scheduled. Give the autoscaler ownership of the node group and keep worker admission with Hydra. A Spot group can supply burst capacity alongside an On-Demand floor. A matching Pod still needs verified store and worker bindings. [Cluster Autoscaler responsibilities](https://docs.aws.amazon.com/eks/latest/best-practices/cas.html)
+* *EC2 outside Kubernetes.* Auto Scaling groups can supply capacity and Cloud Map can discover candidates. The Cloud Map revision tracks registration changes and omits health changes. Check the instance's group, incarnation and trusted executor endpoint before using the protected directory. [Cloud Map discovery revision](https://docs.aws.amazon.com/cloud-map/latest/api/API_DiscoverInstancesRevision.html)
+* *Provider effects.* An ASG desired-capacity request takes a count and can trigger termination according to the group's policy. It carries no expected-version comparison. Use a protected actuator that serializes exact requests and reconciles uncertain effects before takeover, or isolate effects to immutable group generations. Require a provider fence before the new holder advertises ownership. A read of the database term followed by an independent ASG write leaves delayed effects possible. [SetDesiredCapacity](https://docs.aws.amazon.com/autoscaling/ec2/APIReference/API_SetDesiredCapacity.html)
+
+## Retirement, replan, and takeover
+
+For a host that never joins, keep the exact capacity intent and reservation recoverable after a lost reply. Either attach the first eligible executor to the original unused reservation or fence and retire that reservation before granting a replacement. Delay the old host's registration across that retirement. Its arrival must confer no launch permission. A scheduling timeout gives a reason to replan. The reservation authority supplies the proof that its old permission is unused or can no longer be consumed.
+
+For planned removal, close admission and take responsibility for every evaluation and build on the incarnation, including outstanding starts and delegated processes. Keep exact settlement available to the original actor. Release charges only after unused retirement or evidence of whole-attempt quiescence. A separate launch fence is required when drain must prevent new starts immediately while keeping settlement available.
+
+For Spot, test reclamation with no warning as well as orderly draining. A Spot notice or lifecycle hook can wake reconciliation. Hooks are best effort and may outlive the available grace period. Keep the original charge while work may survive, including work delegated to another process or host. Replan through the protected claim and staging contracts after verified retirement. Recover the original input closure and publish only from the attributed result. [Termination and lifecycle limits](https://docs.aws.amazon.com/autoscaling/ec2/userguide/gracefully-handle-instance-termination.html)
+
+Nominate a replacement coordinator independently of granting authority. Transfer the {bpref "managed-warm-holder-transfer"}[exact holder term] on the protected writer, recover a lost transfer reply by readback, and require each exclusive effect receiver to install the successor fence before serving. Preserve committed receipts and let a valid running worker settle. Delayed launch, directory and scale commands from the predecessor must have no new effect. The current holder adapter covers one claimant and preserves a charged actor. Its controlled grant requires an admitted instance. A cold reservation that must wake its first executor needs a separately checked transition.
+
+## What the example profiles can consume
+
+* `nixos-ha`, `managed`, and `eks` run `hydra-web --reconcile CONFIG` with fixed evaluation and realization hosts, using `hydra-evaluator-worker CONFIG HOST:PORT` and `hydra-realization-worker CONFIG HOST:PORT`. They can reuse the existing PostgreSQL execution boundaries. Give the first two an EC2 host actuator and give the EKS profile separately scheduled workers with verified registration. Executor and coordinator replacement each require their own deployment path.
+* `eks-fleet` uses the pinned SQLite queue, `hydra-scheduler warm-pool CONFIG`, named worker authority and a HiGHS planner. Scaling workload Pods can drive an EKS node group including a Spot burst pool. A zero-builder setting still needs safe recovery for a requested host that never joins. This profile still has one coordinator.
+* On the current design branch, `hydra-scheduler-postgres install-managed-host CONFIG`, `inspect-managed-host CONFIG` and `reconcile-managed-host CONFIG VERSION --once` manage one local systemd execution boundary. The PostgreSQL Kubernetes review adds `provision-warm-pool`, `warm-pool`, `refresh-warm-worker` and `install-managed-warm-held`. The holder-term operations are available as a Lean interface. A plain EC2 actuator and automatic coordinator election and promotion remain open. [PostgreSQL review branch](https://github.com/ConnorBaker/hydra/tree/vibe-coding/eks-warm-postgres-upstream)
+
+See {ref "completion-checklist"}[managed-cloud acceptance] for the required failures across all profiles.
