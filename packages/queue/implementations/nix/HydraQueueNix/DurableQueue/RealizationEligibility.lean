@@ -10,6 +10,7 @@ import all Batteries.Data.Except
 import all Init.System.IO
 import all Init.System.ST
 public import HydraQueue.NamedRealizationConsumer.Route
+public import HydraQueue.DurableQueue.RegistrationAdmission
 public import Std.Data.HashMap
 import Std.Data.HashSet.Basic
 public import Lean.Data.Json
@@ -119,24 +120,57 @@ public def read (queue : Json) : Except String (Option Policy) := do
   let routes ← queue.getObjValAs? (Array NamedRealizationConsumer.Route) "realizationWorkers"
   some <$> configure config routes
 
-/-- A managed worker has a fixed local launch route. Admission can inspect
-the exact derivation in a separately provisioned store even when the worker
-is cold. The operator identifies that metadata with the worker's origin and
-keeps the supported systems aligned. Omission retains route-only admission. -/
-public def readManagedWarm (json : Json) (route : NamedRealizationConsumer.Route)
-    (profile : String) (nix nixStore : System.FilePath) : Except String (Option Policy) := do
+/-- Managed admission either checks eligibility locally or also requires
+the installed registration policy. Only the checked configuration can
+supply this pair to the service. -/
+public structure Managed where
+  private mk ::
+  policy : Policy
+  registration : Option RegistrationAdmission.ManagedPolicy
+
+private def registration (fields : Json) (worker : String) (claimant : UInt64)
+    (profile : String) : Except String RegistrationAdmission.ManagedPolicy := do
+  let origin ← fields.getObjValAs? String "metadataOrigin"
+  let systems ← fields.getObjValAs? (Array String) "systems"
+  let policy : RegistrationAdmission.ManagedPolicy :=
+    ⟨worker, claimant, profile, RegistrationAdmission.canonicalSystems systems, origin⟩
+  unless LaunchDescriptor.validProfile profile && policy.valid do
+    throw "invalid managed registration policy"
+  return policy
+
+/-- Provision only the logical policy. The metadata store address is local
+to a scheduler and may change without changing the admission decision. -/
+public def provisionManaged (json : Json) (worker : String) (claimant : UInt64)
+    (profile : String) : Except String (Option RegistrationAdmission.ManagedPolicy) := do
   let some fields := (← json.getObj?).get? "realizationEligibility" | return none
   for (key, _) in (← fields.getObj?).toList do
-    unless key == "systems" || key == "metadataStore" do
+    unless key == "systems" || key == "metadataOrigin" do
+      throw s!"unsupported managed registration policy field: {key}"
+  some <$> registration fields worker claimant profile
+
+/-- The exact placement fixes the local launch route. A named metadata
+origin selects a bound policy. Missing or malformed fields in this variant
+cannot revert to a process-local check. -/
+public def readManagedWarm (json : Json) (route : NamedRealizationConsumer.Route)
+    (worker profile : String) (nix nixStore : System.FilePath) : Except String (Option Managed) := do
+  let some fields := (← json.getObj?).get? "realizationEligibility" | return none
+  let object ← fields.getObj?
+  for (key, _) in object.toList do
+    unless key == "systems" || key == "metadataStore" || key == "metadataOrigin" do
       throw s!"unsupported managed realizationEligibility field: {key}"
-  let systems ← fields.getObjValAs? (Array String) "systems"
+  let bound ← if object.contains "metadataOrigin" then
+      some <$> registration fields worker route.claimant profile
+    else pure none
+  let systems ← match bound with
+    | some p => pure p.systems
+    | none => fields.getObjValAs? (Array String) "systems"
   let metadata ← fields.getObjValAs? String "metadataStore"
   let launch : Launch := {
     key := profile, originStore := "local", targetStore := "local", storeDir := "/nix/store"
     metadataStore := some metadata, systems }
-  let worker : Worker := {
+  let configured : Worker := {
     claimant := route.claimant, host := route.host, port := route.port, launchScopes := #[launch] }
-  some <$> configure ⟨nix, nixStore, #[worker]⟩ #[route]
+  return some ⟨← configure ⟨nix, nixStore, #[configured]⟩ #[route], bound⟩
 
 /-- The exact reserved work and checked route selected before an origin read. -/
 public structure Selection (policy : Policy) (call : Call UInt64 UInt64 String) where
@@ -215,6 +249,11 @@ public def Policy.forOffers (policy : Policy) (first : UInt64) :
   let batch := policy.withResolver (← policy.offers)
   return batch.allows first
 
+/-- Both readers use the same policy whose identity the registration
+writer will compare. This port admits realizations only, with no exempt keys. -/
+public def Managed.eligibility (m : Managed) : RegistrationAdmission.Eligibility :=
+  ⟨m.policy.forOffers 0, m.policy.allows 0, m.registration⟩
+
 local notation "Token" => ST.Internal.Void IO.RealWorld
 
 private theorem lift_bind {α β : Type} (x : BaseIO α) (f : α → IO β) (s : Token) :
@@ -247,5 +286,22 @@ public theorem Policy.allows_iff (policy : Policy) {first : UInt64}
       simp [lift_bind, EIO.toBaseIO, observed, pure_run]
     | error reason u =>
       simp [lift_bind, lifted, EIO.toBaseIO, observed, withheld_false]
+
+/-- In the managed service the post-reserve check selects the exact call
+and observes its derivation before invoking the guarded grant. The resolver
+returns evidence at the configured metadata client. The worker checks Start. -/
+public theorem Managed.granted {m : Managed} {port : RegistrationAdmission.Port}
+    {store : Hydra.Completion.ReservedStore UInt64 UInt64 String Decision Read}
+    {call : Call UInt64 UInt64 String} {s t result}
+    (ok : ((port.admission m.eligibility).guardedUsing store).grant
+      call.key call.operation call.request s = .ok result t) :
+    ∃ u v, ∃ selected : Selection m.policy call, ∃ prepared, port.check call s = .ok true u ∧
+      m.policy.select call = .ok selected ∧
+      m.policy.resolve selected.launch selected.source u = .ok prepared v ∧
+      store.grant call.key call.operation call.request v = .ok result t := by
+  obtain ⟨u, v, checked, allowed, grant⟩ := RegistrationAdmission.Port.grantedEligible (call := call) ok
+  obtain ⟨selected, found, prepared, observed⟩ :=
+    (m.policy.allows_iff (call := call) (first := 0) (by simp [UInt64.lt_iff_toNat_lt]) u v).mp allowed
+  exact ⟨u, v, selected, prepared, checked, found, observed, grant⟩
 
 end Hydra.Controller.DurableQueue.RealizationEligibility

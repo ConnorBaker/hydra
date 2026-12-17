@@ -246,7 +246,7 @@ private def registrationTurns (tx source : Postgres.Transaction) (pin : LedgerLi
     ⟨⟨pair, some activation⟩, pinned, pure ⟨pair, some activation⟩, pure ⟨pair, some activation⟩⟩
   let guard := binding origin "route" true
   let s : PostgresRegistration.Cursor.Scope :=
-    ⟨pin, "pool", limits, #["side", "project", "empty"], guard, .ordinary⟩
+    ⟨pin, "pool", limits, #["side", "project", "empty"], guard, .ordinary, none⟩
   let read := fun sql => source sql true
   let observe := PostgresRegistration.Cursor.observe tx
   let page := fun writer => PostgresRegistration.Cursor.page writer s read 1
@@ -339,7 +339,7 @@ private def admissionTurn (ledger source : Postgres.Transaction) (seed : Bool) (
   let origin : RegistrationOrigin := ⟨"original-runs", "original-intents"⟩
   let guard : RegistrationBinding :=
     ⟨⟨origin, some "route"⟩, true, pure ⟨origin, some "route"⟩, pure ⟨origin, some "route"⟩⟩
-  let s : PostgresRegistration.Cursor.Scope := ⟨pin, "paged", limits, #[], guard, .ordinary⟩
+  let s : PostgresRegistration.Cursor.Scope := ⟨pin, "paged", limits, #[], guard, .ordinary, none⟩
   let intent : RealizationHandoff.SelectedIntent :=
     ⟨⟨⟨1, 0⟩, ["build"], "out"⟩, 0, (enrollment 1 true).compress.toUTF8⟩
   let original : PostgresAdmission.Expected := ⟨.realization intent, "build", "worker"⟩
@@ -527,7 +527,7 @@ private def fixedIdentity (config source alternate : Postgres.Transaction)
   let [id, evaluation, realization] ← (·.splitOn ":") <$> config "SELECT value FROM public.fixture_pins" true
     | throw (IO.userError "missing fixture pins")
   check (pin.identity == id) "changed independent ledger"
-  let c : Config := ⟨pin, ⟨evaluation, realization⟩, "paired", limits, #[served]⟩
+  let c : Config := ⟨pin, ⟨evaluation, realization⟩, "paired", limits, #[served], none⟩
   if seed then
     for tx in [source, alternate] do
       discard <| PostgresJobsetRunRegistry.openWith tx
@@ -2054,7 +2054,7 @@ def managed (target source ledger : Postgres.Transaction) (seed : Bool)
   let fleet := {plan with history}
   let pool ← WarmPool.Postgres.Managed.reopen target fleet 19
   let some pin := pool.store.lineage | throw (IO.userError "missing managed history")
-  let dest : Config := ⟨pin, ⟨evaluation, realization⟩, fleet.pool, limits, #[]⟩
+  let dest : Config := ⟨pin, ⟨evaluation, realization⟩, fleet.pool, limits, #[], none⟩
   if seed then
     discard <| PostgresJobsetRunRegistry.openWith target
     discard <| PostgresRealizationRegistration.openWith target firstRealization lastRealization

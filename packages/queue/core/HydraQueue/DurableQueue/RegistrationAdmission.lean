@@ -72,11 +72,33 @@ public def Port.guardedUsing (port : Port) (store : ReservedStore UInt64 UInt64 
 public def Port.guarded (port : Port) (store : ReservedStore) : ReservedStore :=
   port.guardedUsing store
 
+/-- Stable admission policy for one managed claimant with local origin and
+target under /nix/store. The operator names the logical metadata authority.
+Its connection, worker address and planner may vary independently. -/
+public structure ManagedPolicy where
+  worker : String
+  claimant : UInt64
+  profile : String
+  systems : Array String
+  metadataOrigin : String
+  deriving Lean.ToJson, Lean.FromJson, DecidableEq
+
+/-- The allowlist is a set. Only its sorted, duplicate-free representation
+belongs in a registration key. -/
+public def canonicalSystems (systems : Array String) : Array String :=
+  (systems.qsort (· < ·)).toList.eraseDups.toArray
+
+public def ManagedPolicy.valid (p : ManagedPolicy) : Bool :=
+  !p.worker.trimAscii.isEmpty && !p.profile.trimAscii.isEmpty && !p.metadataOrigin.trimAscii.isEmpty &&
+    !p.systems.isEmpty && p.systems.all (!·.trimAscii.isEmpty) && p.systems == canonicalSystems p.systems
+
 /-- Offer capture may share a reader for one planning batch. Authorization
 and the post-reserve grant check must each make a fresh observation. -/
 public structure Eligibility where
   offers : IO (Call → IO Bool)
   allows : Call → IO Bool
+  /-- Absent for an unbound, per-process check. -/
+  policy : Option ManagedPolicy
 
 /-- Restrict new grants and retries without changing the port used by
 visitors to existing assignments. -/

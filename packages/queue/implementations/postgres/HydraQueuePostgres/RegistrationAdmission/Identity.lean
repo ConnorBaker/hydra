@@ -34,6 +34,8 @@ public structure Config where
   limits : Array ResourceReservation.Limit
   /-- Complete evaluation roster for this scheduler. -/
   scopes : Array String
+  /-- Optional admission policy bound to the sole managed registration cursor. -/
+  policy : Option RegistrationAdmission.ManagedPolicy
 
 /-- Allocate independent role identifiers once, before installation. -/
 public def freshOrigin : IO RegistrationOrigin := do
@@ -107,7 +109,7 @@ private def observe (tx : Tx) (c : Config) : IO RegistrationSourceView := do
   return ⟨c.origin, none⟩
 
 private def roster (source : Tx) (c : Config) (mode : Mode) (authorize : IO RegistrationAuthorization) : Scope :=
-  ⟨c.pin, c.pool, c.limits, c.scopes, ⟨expected c, false, observe source c, authorize⟩, mode⟩
+  ⟨c.pin, c.pool, c.limits, c.scopes, ⟨expected c, false, observe source c, authorize⟩, mode, c.policy⟩
 
 /-- The local transaction setting distinguishes this assembly from callers
 which supply their own registration reader. It carries no privilege. -/

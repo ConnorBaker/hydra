@@ -76,7 +76,7 @@ private def reconcile (c : ReconcileConfig) (psql : System.FilePath) : IO Unit :
   let store ← ResourceReservedPostgres.reopen writer c.pool c.resourceLimits c.ledgerHistory
   let some pin := store.authority.lineage | throw (IO.userError "missing named history")
   let roster : DurableQueue.PostgresAdmission.Identity.Config :=
-    ⟨pin, ⟨c.evaluationOrigin, c.realizationOrigin⟩, c.pool, c.resourceLimits, c.evaluationScopes⟩
+    ⟨pin, ⟨c.evaluationOrigin, c.realizationOrigin⟩, c.pool, c.resourceLimits, c.evaluationScopes, none⟩
   let report ← AdmissionReport.Session.open c.ledgerHistory c.pool .inline
   let .stopped ← DurableQueue.PostgresAdmission.Identity.runOnce source writer roster
       c.admissionBatch "ordinary" (fun snapshot => pure snapshot.plan) (fun events => do
@@ -136,7 +136,7 @@ private def run (c : Config) (psql nix nixStore : System.FilePath) : IO Unit := 
   let pool ← Postgres.Evidence.reopenManagedPool authority c.workerPool c.workerSlots.toUInt64 c.workerHistory
   let round : Round :=
     ⟨source, writer, ⟨pin, ⟨c.evaluationOrigin, c.realizationOrigin⟩, c.pool, c.resourceLimits,
-      c.evaluationScopes⟩, ⟨c.workerHistory, c.token, c.worker, c.route.claimant⟩, pool,
+      c.evaluationScopes, none⟩, ⟨c.workerHistory, c.token, c.worker, c.route.claimant⟩, pool,
       c.policy nix nixStore, WorkerDispatch.ScopedTransport.viaGrpc
         (WorkerDispatch.ScopedTransport.endpointCall endpoint)⟩
   round.runOnce c.realizationBatch
@@ -185,8 +185,9 @@ private structure AdmissionConfig extends AdmissionSource where
 -- to the configured adviser or fail before that advancement.
 private def AdmissionConfig.read (c : WarmConfig) (json : Json) (nix nixStore : System.FilePath) :
     IO AdmissionConfig := do
-  let policy ← IO.ofExcept (DurableQueue.RealizationEligibility.readManagedWarm json c.route c.profile nix nixStore)
   let fields : AdmissionFields ← IO.ofExcept (fromJson? json)
+  let policy ← IO.ofExcept (DurableQueue.RealizationEligibility.readManagedWarm
+    json c.route fields.worker c.profile nix nixStore)
   unless 0 < fields.admissionBatch && fields.admissionBatch ≤ 256 &&
       !fields.worker.trimAscii.isEmpty do
     throw (IO.userError "invalid managed warm admission scope")
@@ -200,8 +201,7 @@ private def AdmissionConfig.read (c : WarmConfig) (json : Json) (nix nixStore : 
   let adviser ← fields.remotePlanner.mapM Hydra.Scheduler.Grpc.configuredPlanner
   return { fields.toAdmissionSource with
     mode
-    -- This port only admits realizations. No request range is exempt.
-    eligibility := policy.map fun p => ⟨p.forOffers 0, p.allows 0⟩
+    eligibility := policy.map (·.eligibility)
     planner := fun snapshot => do
       if let some request := adviser then
         unless snapshot.requests.isEmpty do return ← request snapshot
@@ -348,7 +348,8 @@ private def runWarm (c : WarmConfig) (psql nixStore : System.FilePath)
     ⟨ManagedWarm.role r.claimant, pin, fleet.pool, fleet.limits, .managedWarm⟩ c.realizationBatch
   let source := (config.registry.connection psql).transaction
   let roster : DurableQueue.PostgresAdmission.Identity.Config :=
-    ⟨pin, ⟨config.evaluationOrigin, config.realizationOrigin⟩, fleet.pool, fleet.limits, #[]⟩
+    ⟨pin, ⟨config.evaluationOrigin, config.realizationOrigin⟩, fleet.pool, fleet.limits, #[],
+      config.eligibility.bind (·.policy)⟩
   let target : DurableQueue.PostgresAdmission.ManagedWarm.Target := {
     worker := config.worker, claimant := owner.claimant, supports := owner.supports, available
     attach guarded := do

@@ -94,6 +94,9 @@ public def runOnce (source writer : Tx) (c : Identity.Config) (target : Target)
     (planner : Hydra.Scheduler.Snapshot → IO (Except String Hydra.Scheduler.Snapshot.Plan))
     (observe : Array (AdmissionLoop.Observation UInt64 UInt64 String) → IO Unit)
     (eligibility : Option RegistrationAdmission.Eligibility := none) : IO AdmissionLoop.Exit := do
+  unless c.policy = eligibility.bind (·.policy) ∧
+      c.policy.all (fun p => p.worker == target.worker && p.claimant == target.claimant) do
+    throw (IO.userError "managed admission check differs from registration policy")
   unless c.scopes.isEmpty && 0 < limit && limit ≤ 256 && !id.trimAscii.isEmpty &&
       !target.worker.trimAscii.isEmpty do
     throw (IO.userError "invalid managed warm admission scope")

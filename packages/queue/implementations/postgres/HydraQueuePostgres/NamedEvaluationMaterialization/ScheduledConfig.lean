@@ -17,6 +17,7 @@ public structure History where
   ledgerHistory : String
   pool : String
   resourceLimits : Array ResourceReservation.Limit
+  admissionPolicy : Option RegistrationAdmission.ManagedPolicy := none
   deriving FromJson
 
 public structure Config where
@@ -42,7 +43,7 @@ public def History.open (h : History) (psql : System.FilePath) (scopes : Array S
       page.history page.binding page.rows)
   let config : PostgresAdmission.Identity.Config :=
     ⟨⟨"hydra_resource_reserved", h.ledgerHistory, verify⟩,
-      ⟨h.evaluationOrigin, h.realizationOrigin⟩, h.pool, h.resourceLimits, scopes⟩
+      ⟨h.evaluationOrigin, h.realizationOrigin⟩, h.pool, h.resourceLimits, scopes, h.admissionPolicy⟩
   config.pin.verify
   return ⟨(source · true), (ledger · true), config⟩
 

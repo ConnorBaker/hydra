@@ -2,6 +2,7 @@ module
 
 public import HydraQueuePostgres.RegistrationPage
 public import HydraQueuePostgres.Cursor
+public import HydraQueue.DurableQueue.RegistrationAdmission
 import HydraFoundation.EST
 import all Init.System.IO
 import all Init.System.ST
@@ -27,6 +28,8 @@ public structure Scope where
   binding : RegistrationBinding
   /-- The immutable reservation and launch binding. -/
   mode : Mode := .ordinary
+  /-- Present only for a dedicated managed realization roster. -/
+  policy : Option RegistrationAdmission.ManagedPolicy
 
 /-- The logical identity serialized into the cursor row and every marker. -/
 public structure Identity where
@@ -48,6 +51,8 @@ public structure Identity where
   activation : Option String
   /-- Whether the source required this activation at startup. -/
   pinned : Bool
+  /-- Omission preserves the original serialized scope and journal name. -/
+  policy? : Option RegistrationAdmission.ManagedPolicy
   deriving FromJson, ToJson, DecidableEq
 
 private def Scope.poolBinding (s : Scope) :=
@@ -56,9 +61,10 @@ private def Scope.poolBinding (s : Scope) :=
 /-- Bind the same order as the common registration reader. -/
 public def Scope.identity (s : Scope) : Identity :=
   let auth := s.binding.expected
-  ⟨"registration-v1", s.pin.identity, Sql.encodeBlob s.poolBinding, s.scopes.qsort (· < ·),
+  let stream := if s.policy.isSome then "managed-realization-v2" else "registration-v1"
+  ⟨stream, s.pin.identity, Sql.encodeBlob s.poolBinding, s.scopes.qsort (· < ·),
    (firstRealization, lastRealization), auth.origin.evaluation, auth.origin.realization,
-   auth.activation, s.binding.pinned⟩
+   auth.activation, s.binding.pinned, s.policy⟩
 
 /-- Full key bytes. The database digest alone never identifies a roster. -/
 public def Scope.key (s : Scope) := (toJson s.identity).compress.toUTF8
@@ -69,7 +75,8 @@ private def decodeIdentity (bytes : ByteArray) : Except String Identity := do
 
 /-- Require a canonical round trip and a duplicate-free roster. -/
 public def Scope.valid (s : Scope) : Bool :=
-  s.scopes.toList.eraseDups.length == s.scopes.size && s.identity.evaluations.size == s.scopes.size &&
+  s.policy.all (fun p => s.mode == .managedWarm && s.scopes.isEmpty && p.valid) &&
+    s.scopes.toList.eraseDups.length == s.scopes.size && s.identity.evaluations.size == s.scopes.size &&
     decide ((decodeIdentity s.key).toOption = some s.identity)
 
 /-- Equal accepted keys fix both authorized histories, sorted roster,
@@ -78,6 +85,12 @@ public theorem Scope.same {a b : Scope} (ha : a.valid) (hb : b.valid)
     (key : a.key = b.key) : a.identity = b.identity := by
   simp only [valid, Bool.and_eq_true, decide_eq_true_eq] at ha hb
   exact Option.some.inj (ha.2.symm.trans ((congrArg (fun k => (decodeIdentity k).toOption) key).trans hb.2))
+
+/-- A previously installed valid scope cannot be reopened as an unbound
+roster or under a different managed admission policy using the same key. -/
+public theorem Scope.same_policy {a b : Scope} (ha : a.valid) (hb : b.valid)
+    (key : a.key = b.key) : a.policy = b.policy :=
+  congrArg Identity.policy? (Scope.same ha hb key)
 
 private def inRole (evaluation : Bool) (key : UInt64) : Bool :=
   key == 0 || (isEvaluationRequest key == evaluation)
@@ -144,7 +157,7 @@ public theorem Scope.roster {a b : Scope} (ha : a.valid) (hb : b.valid)
     a.scopes.size = b.scopes.size := by
   have h := Scope.same ha hb key
   simp only [identity, Identity.mk.injEq] at h
-  obtain ⟨_, _, _, sorted, _, evaluation, realization, activation, pin⟩ := h
+  obtain ⟨_, _, _, sorted, _, evaluation, realization, activation, pin, _⟩ := h
   simp only [valid, Bool.and_eq_true, beq_iff_eq] at ha hb
   refine ⟨sorted, ?_, pin, ha.1.2.symm.trans ((congrArg Array.size sorted).trans hb.1.2)⟩
   generalize a.binding.expected = x at *

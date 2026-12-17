@@ -16,6 +16,7 @@ import HydraAdmission.EvaluationEnrollment
 import HydraTransport.Grpc
 import HydraJobsetApi.Service.Types
 import HydraQueueNix.NamedPlacement.Offer
+import HydraQueueNix.DurableQueue.RealizationEligibility
 import HydraQueuePostgres.NamedEvaluationMaterialization.ScheduledObservation
 
 /-! One installation under exclusive custody of three fresh databases on
@@ -94,9 +95,12 @@ private def report (role : String) (tx : Tx) : IO Unit := do
     IO.eprintln s!"{role}: unknown database state"
 
 private def history (c : Config) : Json :=
-  Json.mkObj [("evaluationOrigin", toJson c.origin.evaluation),
+  let fields := Json.mkObj [("evaluationOrigin", toJson c.origin.evaluation),
     ("realizationOrigin", toJson c.origin.realization), ("ledgerHistory", toJson c.pin.identity),
     ("pool", toJson c.pool), ("resourceLimits", toJson c.limits)]
+  match c.policy with
+  | none => fields
+  | some policy => fields.setObjVal! "admissionPolicy" (toJson policy)
 
 private def installHistory (source writer : Tx) (c : Config)
     (mode : ResourceReservedPostgres.Mode) : IO Unit := do
@@ -107,9 +111,11 @@ private def installHistory (source writer : Tx) (c : Config)
   provisionCaller source writer c mode
   provisionEnrollment source writer c mode
 
-private def install (c : Setup) (source ledger managed : Tx) : IO Json := do
+private def install (c : Setup) (raw : Json) (source ledger managed : Tx) : IO Json := do
   let policy ← mode c
   let offer ← validate c
+  let admission ← IO.ofExcept (RealizationEligibility.provisionManaged
+    raw offer.worker offer.claimant offer.profile)
   let id ← IO.ofExcept (Hydra.Evaluator.JournalAuthority.parse c.rule.authority)
   let endpoint := Protected.grpc id c.evaluationPlacement.claimant ⟨c.host, c.port.toUInt16, 10000⟩
   let routes := #[Endpoint.bound endpoint]
@@ -119,7 +125,7 @@ private def install (c : Setup) (source ledger managed : Tx) : IO Json := do
   let evaluator ← ResourceReservedPostgres.openWith ledger "evaluation" limits
   let some pin := evaluator.authority.lineage | throw (IO.userError "missing evaluator pin")
   let scope := (toJson (c.project, c.jobset)).compress
-  let e : Config := ⟨pin, ← freshOrigin, "evaluation", limits, #[scope]⟩
+  let e : Config := ⟨pin, ← freshOrigin, "evaluation", limits, #[scope], none⟩
   installHistory source ledger e .ordinary
   let who := offer.claimant
   let fresh : WarmPool.Postgres.Config :=
@@ -133,7 +139,7 @@ private def install (c : Setup) (source ledger managed : Tx) : IO Json := do
       pure (f, some t)
   let pool ← WarmPool.Postgres.Managed.reopen managed fleet who
   let some destination := pool.store.lineage | throw (IO.userError "missing destination pin")
-  let d : Config := ⟨destination, ← freshOrigin, "warm", limits, #[]⟩
+  let d : Config := ⟨destination, ← freshOrigin, "warm", limits, #[], admission⟩
   installHistory managed managed d .managedWarm
   let link : NamedEvaluationMaterialization.Postgres.ManagedWarm.Link :=
     ⟨⟨source, ledger, e⟩, ⟨managed, managed, d⟩, fleet.route who, c.rule⟩
@@ -179,7 +185,7 @@ def main (args : List String) : IO Unit := do
   let c : Setup ← IO.ofExcept (Lean.fromJson? raw)
   let tx := fun (target : ServiceTarget) => (target.connection psql).transaction
   let pins ← try
-    install c (tx c.source) (tx c.ledger) (tx c.managed)
+    install c raw (tx c.source) (tx c.ledger) (tx c.managed)
   catch error =>
     report "source" (tx c.source)
     report "ledger" (tx c.ledger)
