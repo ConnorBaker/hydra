@@ -17,7 +17,7 @@ import HydraNotificationsSQLite.SQLite
 import HydraNotificationsPostgres.Postgres
 import HydraDelivery.NamedDelivery.Acknowledgement
 import HydraDelivery.NamedDelivery.Publication.Managed
-import HydraDeliveryPostgres.NamedDelivery.Journal
+import HydraDeliveryPostgres.NamedDelivery.Journal.Read
 import HydraDeliveryRpc.NamedDelivery.Archive
 
 open Lean Hydra.Web Std.Async
