@@ -13,6 +13,8 @@ import HydraQueuePostgres.NamedEvaluationMaterialization.Successor.ScheduledRese
 import HydraSqlPostgres.Service
 import HydraTransport.Grpc
 import HydraWorker.ReservationScope.Core
+import Std.Async.Signal
+import Std.Async.Timer
 
 private structure Route where
   host : String
@@ -315,7 +317,34 @@ private def run (cfg : Config) (json : Json) (action : Action) (link : ManagedWa
 
 end ManagedSuccessors
 
+-- One poller holds no private position. Each attempt reopens the installed
+-- cursor and rechecks the immutable transfer before moving the shared marker.
+open Std.Async in
+private def pollRoster (roster : Roster.Config) (interval : Nat) (scan : IO Unit) : IO Unit := do
+  unless 0 < interval && interval < UInt32.size do
+    throw (IO.userError "expected a positive uint32 roster interval")
+  Roster.verify roster
+  discard <| DurableQueue.PostgresCursor.observe roster.link.evaluator.writer (Roster.cursor roster)
+  let terminate ← Signal.Waiter.mk .sigterm false
+  let interrupt ← Signal.Waiter.mk .sigint false
+  let stop : Array (Selectable Bool) := #[
+    .case terminate.selector fun () => pure true,
+    .case interrupt.selector fun () => pure true]
+  try
+    discard terminate.wait
+    discard interrupt.wait
+    repeat
+      if (← IO.checkCanceled) || (← (Selectable.tryOne stop).block).isSome then return
+      try scan
+      catch cause => IO.eprintln s!"hydra-evaluation-reconciler-postgres: roster visit: {cause}"
+      let delay ← (Selector.sleep (.ofNat interval)).block
+      if ← (Selectable.one (stop.push (.case delay fun () => pure false))).block then return
+  finally
+    terminate.stop
+    interrupt.stop
+
 private inductive Visit where
+  | poll
   | scan
   | exact (token : String)
 
@@ -328,6 +357,7 @@ private inductive Command where
 private def reconcile (args : List String) : IO Unit := do
   let usage := String.intercalate "\n" [
     "usage: hydra-evaluation-reconciler-postgres CONFIG TRIGGER_ID | --install-roster CONFIG | --visit-roster CONFIG",
+    "       hydra-evaluation-reconciler-postgres --poll-roster CONFIG",
     "       hydra-evaluation-reconciler-postgres --recover-selection CONFIG TRIGGER_ID",
     "       hydra-evaluation-reconciler-postgres --install-managed-successors CONFIG",
     "       hydra-evaluation-reconciler-postgres (--reserve-managed-successors | --visit-managed-successors) CONFIG REQUESTS",
@@ -342,6 +372,7 @@ private def reconcile (args : List String) : IO Unit := do
       if token.isEmpty then throw (IO.userError "missing scheduled trigger")
       pure (psql, path, Command.recover token)
     | [psql, "--install-roster", path] => pure (psql, path, Command.install)
+    | [psql, "--poll-roster", path] => pure (psql, path, Command.visit .poll)
     | [psql, "--visit-roster", path] => pure (psql, path, Command.visit .scan)
     | [psql, path, token] =>
       if ["--reserve-managed-successors", "--visit-managed-successors", "--recover-selection",
@@ -382,14 +413,19 @@ private def reconcile (args : List String) : IO Unit := do
     let visit := fun bytes => Reconcile.visit link render scope bytes
       c.evaluationPlacement route Evaluator.IetsInventoryProfile.executionDecoder (·.quiescent trust)
     let report := fun (done : Bool) => IO.println (if done then "transferred" else "pending")
-    match action with
-    | .scan =>
+    let scan : IO Unit := do
       let some result ← Roster.runOnce roster visit | return ← IO.println "empty"
       let status := if result.advanced then "advanced" else "superseded"
       IO.println s!"invocation {result.invocation} {status}"
       match result.outcome with
       | .ok value => report value
       | .error cause => throw (IO.userError s!"visit failed ({status}): {cause}")
+    match action with
+    | .scan => scan
+    | .poll =>
+      let fields ← IO.ofExcept json.getObj?
+      let interval : Option Nat ← IO.ofExcept ((fields.get? "interval").mapM fromJson?)
+      pollRoster roster (interval.getD 1000) scan
     | .exact token => report (← visit token.toUTF8)
 
 

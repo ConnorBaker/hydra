@@ -26,7 +26,10 @@ def pod(resources, name, host, count, pull_policy="Never"):
     template = deployment["template"]
     assert deployment["selector"]["matchLabels"] == template["metadata"]["labels"]
     spec = template["spec"]
-    assert spec["nodeSelector"]["kubernetes.io/hostname"] == host
+    if host is None:
+        assert "nodeSelector" not in spec
+    else:
+        assert spec["nodeSelector"]["kubernetes.io/hostname"] == host
     assert spec["automountServiceAccountToken"] is False
     assert all(c["imagePullPolicy"] == pull_policy for c in spec["containers"])
     return template["metadata"]["labels"], spec
@@ -340,6 +343,41 @@ def check(chart, directory, fixture):
 
     workers = yaml.safe_load(fleet.read_text())["workers"]
     check_workers(render("workers", fleet, example="workers.yaml"), workers)
+    controllers = {"image": gateway["image"], "scheduler": "/bin/scheduler",
+                   "reconciler": "/bin/reconciler", "secret": "coordinator-settings"}
+    pair = {"managedWarmCoordinators": controllers}
+    prefix = "hydra-managed-warm-coordinator"
+    for changes in ({}, {"replicas": 3, "spreadZones": True, "imagePullPolicy": "IfNotPresent"}):
+        test_web.write_text(json.dumps({"managedWarmCoordinators": controllers | changes}))
+        resources = render("coordinators", test_web)
+        assert resources["Deployment", prefix]["spec"]["strategy"] == {
+            "type": "RollingUpdate", "rollingUpdate": {"maxSurge": 0, "maxUnavailable": 1},
+        }
+        selected, replica = pod(resources, prefix, None, changes.get("replicas", 2), changes.get("imagePullPolicy", "Never"))
+        assert not resources and selected == {"app": prefix}
+        rule, = replica["affinity"]["podAntiAffinity"]["requiredDuringSchedulingIgnoredDuringExecution"]
+        assert rule == {"labelSelector": {"matchLabels": {"app": prefix}}, "topologyKey": "kubernetes.io/hostname"}
+        assert replica["volumes"] == [{"name": "settings", "secret": {
+            "secretName": controllers["secret"], "defaultMode": 0o400,
+            "items": [{"key": k, "path": k} for k in ("schedule.json", "reconcile.json", "pg_service.conf")],
+        }}]
+        scheduler, reconciler = replica["containers"]
+        assert scheduler["command"] == [controllers["scheduler"], "schedule-managed-warm", "/run/hydra/schedule.json"]
+        assert reconciler["command"] == [controllers["reconciler"], "--poll-roster", "/run/hydra/reconcile.json"]
+        for container in replica["containers"]:
+            assert container["image"] == controllers["image"] and container["securityContext"]["readOnlyRootFilesystem"]
+            assert container["volumeMounts"] == [{"name": "settings", "mountPath": "/run/hydra", "readOnly": True}]
+        if changes:
+            assert replica["topologySpreadConstraints"] == [{
+                "maxSkew": 1, "topologyKey": "topology.kubernetes.io/zone",
+                "whenUnsatisfiable": "ScheduleAnyway", "labelSelector": {"matchLabels": selected},
+            }]
+        else:
+            assert "topologySpreadConstraints" not in replica
+    for bad in ({"hostnames": hosts}, {"replicas": 1}, {"password": "x"},
+                {"scheduler": "relative"}, {"reconciler": ""}, {"imagePullPolicy": "sometimes"}):
+        reject(package, {"managedWarmCoordinators": controllers | bad}, next(iter(bad)))
+    reject(package, pair | {"workers": [workers[0] | {"name": prefix}]}, "Duplicate worker Service")
     warm, cold = workers
     reject(package, managed | {"workers": [warm | {"name": name}]}, "Duplicate worker Service")
     for worker in workers:

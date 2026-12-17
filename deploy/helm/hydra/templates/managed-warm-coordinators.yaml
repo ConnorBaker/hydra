@@ -1,0 +1,74 @@
+{{- with .Values.managedWarmCoordinators }}
+{{- $config := . }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: hydra-managed-warm-coordinator
+  namespace: {{ $.Release.Namespace | quote }}
+spec:
+  replicas: {{ default 2 $config.replicas }}
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 0
+      maxUnavailable: 1
+  selector:
+    matchLabels:
+      app: hydra-managed-warm-coordinator
+  template:
+    metadata:
+      labels:
+        app: hydra-managed-warm-coordinator
+    spec:
+      automountServiceAccountToken: false
+      {{- if $config.spreadZones }}
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: topology.kubernetes.io/zone
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              app: hydra-managed-warm-coordinator
+      {{- end }}
+      affinity:
+        podAntiAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - labelSelector:
+                matchLabels:
+                  app: hydra-managed-warm-coordinator
+              topologyKey: kubernetes.io/hostname
+      containers:
+        {{- range $role := list "scheduler" "reconciler" }}
+        - name: {{ $role }}
+          image: {{ $config.image | quote }}
+          imagePullPolicy: {{ default "Never" $config.imagePullPolicy }}
+          command:
+            - {{ index $config $role | quote }}
+            {{- if eq $role "scheduler" }}
+            - schedule-managed-warm
+            - /run/hydra/schedule.json
+            {{- else }}
+            - --poll-roster
+            - /run/hydra/reconcile.json
+            {{- end }}
+          env:
+            - name: LEAN_NUM_THREADS
+              value: "2"
+          securityContext:
+            readOnlyRootFilesystem: true
+          volumeMounts:
+            - name: settings
+              mountPath: /run/hydra
+              readOnly: true
+        {{- end }}
+      volumes:
+        - name: settings
+          secret:
+            secretName: {{ $config.secret | quote }}
+            defaultMode: 256
+            items:
+              {{- range $file := list "schedule.json" "reconcile.json" "pg_service.conf" }}
+              - key: {{ $file }}
+                path: {{ $file }}
+              {{- end }}
+{{- end }}

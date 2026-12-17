@@ -4,6 +4,20 @@
   "additionalProperties": false,
   "required": ["evaluator", "builders", "web", "workers"],
   "properties": {
+    "managedWarmCoordinators": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["image", "scheduler", "reconciler", "secret"],
+      "properties": {
+        "replicas": {"type": "integer", "minimum": 2, "maximum": 2147483647},
+        "spreadZones": {"type": "boolean"},
+        "image": {"type": "string", "pattern": "^\\S+$"},
+        "imagePullPolicy": {"enum": ["Never", "IfNotPresent", "Always"]},
+        "scheduler": {"$ref": "#/definitions/path"},
+        "reconciler": {"$ref": "#/definitions/path"},
+        "secret": {"$ref": "#/definitions/service"}
+      }
+    },
     "managedWarmGateway": {
       "type": "object",
       "additionalProperties": false,

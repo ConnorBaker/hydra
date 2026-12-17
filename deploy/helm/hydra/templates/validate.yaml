@@ -1,7 +1,10 @@
-{{- if not (or .Values.evaluator.enabled .Values.builders .Values.workers .Values.web.enabled .Values.managedWarmGateway) }}
+{{- if not (or .Values.evaluator.enabled .Values.builders .Values.workers .Values.web.enabled .Values.managedWarmGateway .Values.managedWarmCoordinators) }}
   {{- fail "Enable the evaluator, configure builders or workers or enable web" }}
 {{- end }}
 {{- $services := dict }}
+{{- with .Values.managedWarmCoordinators }}
+  {{- $_ := set $services "hydra-managed-warm-coordinator" true }}
+{{- end }}
 {{- if .Values.managedWarmGateway }}
   {{- $_ := set $services "hydra-managed-warm-gateway" true }}
 {{- range $index, $_ := .Values.managedWarmGateway.hostnames }}

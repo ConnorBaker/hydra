@@ -317,6 +317,47 @@ through the original run URL while evaluation remains open. Successful
 direct evaluation still holds capacity until the operator explicitly trusts
 that producer's exit as quiescence with `trustDirectSuccess`.
 
+### Run concurrent managed coordinators
+
+Provision the managed histories and worker first. Use a dedicated evaluator
+roster for this jobset. Run
+`hydra-evaluation-reconciler-postgres --install-roster reconcile.json`
+once with the exact project, jobset, histories, placement and trust policy.
+Give each coordinator the same evaluator endpoint, worker Service and
+authoritative database routes. Protect one immutable Secret containing
+`reconcile.json`, `schedule.json` and `pg_service.conf`, with all service
+file references set to `/run/hydra/pg_service.conf`. Include the source
+reader and the ledger and managed writers. Keep trigger submission,
+host actuation and publication credentials separate.
+
+```yaml
+managedWarmCoordinators:
+  replicas: 2
+  spreadZones: true
+  image: hydra-scheduled:fixture
+  scheduler: /bin/hydra-scheduler-postgres
+  reconciler: /bin/hydra-evaluation-reconciler-postgres
+  secret: coordinator-settings
+```
+
+The default pair requires distinct hosts. Kubernetes can replace either
+Pod on another eligible host. Optional `spreadZones` favors balanced
+placement across labeled zones. Rolling updates replace one Pod at a
+time without requiring an extra eligible host. Pod readiness alone does
+not establish that either role advanced its cursor.
+
+Preload the same image on all eligible hosts or set `imagePullPolicy` and use
+a pinned registry image. Each Deployment runs `--poll-roster` and
+`schedule-managed-warm` concurrently. Polling requires an installed
+cursor. Its optional `interval` is a positive uint32 in milliseconds
+(default 1000). A visit error is reported and retried from the shared
+cursor on later passes. Each Pod has a read-only root filesystem and
+needs no private token file. Keep database histories and evaluator
+journal authority available independently of either Pod. Use a new
+Secret name for coordinated changes and fence incompatible writers
+before changing policy. These replicas do not replace the exclusive
+worker host controller or the archive and receiver.
+
 ### Observe managed publication
 
 Set `managedWarmGateway.acknowledgementClaim` to the name of an existing
