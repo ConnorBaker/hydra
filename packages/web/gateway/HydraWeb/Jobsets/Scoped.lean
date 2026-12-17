@@ -91,6 +91,14 @@ Unavailability and a successful observation of zero remain distinct. -/
 public def Portfolio.operations (portfolio : Portfolio) (project name : String) : Option (IO Operations) :=
   (resolve portfolio.lanes project name).map Lane.operations
 
+/-- The installed single-jobset service for each exact key, including
+that service's log and restart capabilities. Use only after matching both
+names. Its list and Operations reads enforce the same scope as aggregates. -/
+public def Portfolio.members (portfolio : Portfolio) : Array (String × String × IO Service) :=
+  portfolio.lanes.map fun lane => (lane.project, lane.jobset, do
+    let service ← lane.acquire
+    return {service with list := do return #[← lane.summary], operations := lane.operations })
+
 private def aggregate (lanes : Array Lane) : IO Operations := do
   let mut machines := #[]
   let mut summaries := #[]

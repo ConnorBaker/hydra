@@ -425,7 +425,7 @@ pkgs.runCommand "hydra-lean-laws" { passthru = { inherit tests; }; } ''
   ''}
   echo "Checking jobset registration and evaluator journal recovery across processes"
   check_lean --run ${./ControllerLifecycle.lean}
-  check_lean --run ${./ScopedJobsetService.lean}
+  check_lean --run ${./ScopedJobsetService.lean} ${pkgs.lib.getExe pkgs.curl}
   check_lean --run ${./JobsetGateway.lean} ${pkgs.lib.getExe pkgs.curl}
   (
     root=$(mktemp -d "$TMPDIR/jobset-attempts.XXXXXX")

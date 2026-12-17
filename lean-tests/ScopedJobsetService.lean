@@ -1,4 +1,5 @@
 import HydraWeb.Jobsets.Scoped
+import HydraWebLocal.Http
 
 open Hydra.Jobset Hydra.Web.Jobsets.Scoped
 
@@ -52,7 +53,45 @@ private def independentOpens (a b : Lane) : IO Unit := do
   let right ← IO.ofExcept (← IO.wait other)
   check (left.project == "a" && right.project == "b") "concurrent registration reads crossed"
 
-def main : IO Unit := do
+private def capabilities (curl : String) : IO Unit := do
+  let effects ← IO.mkRef #[]
+  let opened ← IO.mkRef (#[] : Array String)
+  let lane := fun project (logs restart : Bool) => Lane.mk project "release" do
+    opened.modify (·.push project)
+    let base := service effects project 0
+    return {base with
+      read := fun p n => pure (some ⟨p, n, true, "source", #[], none, none⟩)
+      logReader := if logs then some fun _ => pure none else none
+      restart := if restart then some fun _ _ _ _ => pure .disabled else none }
+  let group ← compose #[lane "a" true false, lane "b" false true]
+  let routes ← Hydra.Web.Http.Routes.create group.members 300
+  let request := fun (port : UInt16) (path method code : String) => do
+    let result ← IO.Process.output {cmd := curl, args := #["-q", "-s", "--max-time", "4", "-X", method,
+      "-w", "\n%{http_code}", s!"http://127.0.0.1:{port}/api/v1/{path}"]}
+    let [body, status] := result.stdout.trimAscii.toString.splitOn "\n"
+      | throw (IO.userError s!"missing HTTP response for {path}")
+    check (result.exitCode == 0 && status == code) s!"unexpected HTTP {status} for {path}"
+    IO.ofExcept (Lean.Json.parse body)
+  Hydra.Web.Http.withServer group.service 0 (routes := some routes) fun server => do
+    let some (.v4 address) := server.localAddr | throw (IO.userError "missing listener")
+    let fetch := request address.port
+    discard <| fetch "jobsets/a/release/operations" "POST" "405"
+    discard <| fetch "jobsets/a/release/other" "GET" "404"
+    discard <| fetch "jobsets/c/release" "GET" "404"
+    check (← opened.get).isEmpty "invalid request opened a scope"
+    for (project, logs, restart) in [("a", true, false), ("b", false, true)] do
+      let response ← fetch s!"jobsets/{project}/release" "GET" "200"
+      let detail ← IO.ofExcept (response.getObjVal? "jobset")
+      check ((detail.getObjVal? "logsEnabled").toOption == (if logs then some (.bool true) else none) &&
+        (detail.getObjVal? "restartEnabled").toOption == (if restart then some (.bool true) else none))
+        "advertised another scope's capability"
+  Hydra.Web.Http.withServer {group.service with list := pure #[]} 0 fun server => do
+    let some (.v4 address) := server.localAddr | throw (IO.userError "missing plain listener")
+    discard <| request address.port "ready" "GET" "200"
+
+def main (args : List String) : IO Unit := do
+  let [curl] := args | throw (IO.userError "expected curl")
+  capabilities curl
   let effects ← IO.mkRef #[]
   let opened ← IO.mkRef (#[] : Array String)
   let offline ← IO.mkRef true

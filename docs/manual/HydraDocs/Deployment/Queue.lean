@@ -138,6 +138,31 @@ Use two protected libpq services on fixed writable primaries. Supply absolute se
 * *Scope.* Match the original pool, limits and complete evaluation roster. An empty roster visits realizations only. Set `admissionBatch` from 1 through 256. Each pass recovers pending proposals independently of its fresh registration page. Keep both histories authenticated, unforked and stable through every effect. A copied history can carry the same identifiers.
 * *Results.* Read the {ref "scheduler-reports-deployment"}[admission events] on stdout. A policy deferral reports `deferred`. A recorded assignment reports `grantReceipt` with stage `submission` or `recovery`. Neither a zero exit code nor a receipt establishes execution. After an uncertain result, repeat the pass against the original histories. Preserve the journal even if the page has advanced.
 
+## Serving independently scheduled PostgreSQL jobsets
+%%%
+tag := "managed-jobset-portfolio"
+%%%
+
+Use one gateway for several {bpref "scoped-scheduled-jobsets"}[independently scheduled jobsets]. Provision each jobset as in `deploy/helm/hydra/README.md`. Use distinct evaluator authorities, registration origins, ledger histories and worker wire histories. Separate databases on the same PostgreSQL server are sufficient. Keep each reconciler and scheduler on its original protected histories. Claimant IDs, trigger tokens and invocation numbers can repeat across jobsets.
+
+Put each jobset’s `registry`, `profiles`, `evaluator` and `managedWarmQueue` under its own inner `remote`. Include any `namedPublication` or `reportReconstructionBytes` there. To combine two single-jobset configurations, run
+
+```
+jq -s 'if any(.[]; (.jobsets | length) != 1) then error("expected one jobset per file")
+       else {jobsets: map(.jobsets[0]),
+             remote: {readinessBudgetMs: 300,
+                      managedWarmQueues: map({project: .jobsets[0].project,
+                                              jobset: .jobsets[0].name, remote})}}
+       end' alpha.json beta.json > gateway.json
+nix run .#hydra-web -- ./gateway.json
+```
+
+The gateway checks static configuration and exact scope coverage before listening. On first use of a scope it opens that scope’s histories and checks the installed transfer policy. A failed open can be retried by a later request to the same scope. Keep the original policy, histories and identities immutable after a successful open.
+
+The launcher and managed Helm gateway probe `GET /api/v1/ready`. A portfolio returns HTTP 200 when at least one scope supplies its own registration summary within `remote.readinessBudgetMs` (default 300 ms). Otherwise it returns 503. Keep the positive budget below the caller’s timeout. The launcher allows 500 ms and the chart allows four seconds. A pending registration probe can be shared with a later request. The budget bounds waiting for probe results. It does not cancel a database query. A gateway without a portfolio requires a successful jobset listing, which may be empty.
+
+Use `GET /api/v1/jobsets/PROJECT/JOBSET/ready` to probe one configured scope and `GET /api/v1/jobsets/PROJECT/JOBSET/operations` for its Operations response. Unknown scopes return 404. A successful registration read establishes no writer, evaluator or worker availability. Enable `readRouteHolds` on an individual managed queue only when every reader may see its whole destination count. The combined list, steps and Operations require every scope and therefore can fail while healthy jobsets continue to accept requests.
+
 # Scheduling a browser trigger
 %%%
 tag := "named-queue-deployment"

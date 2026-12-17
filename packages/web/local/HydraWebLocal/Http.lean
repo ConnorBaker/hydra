@@ -345,6 +345,49 @@ def bindingsRequest (reader : Option Reader) (project name epoch id selection st
 
 end Attempt
 
+/-- The HTTP adapter owns the probe deadline and shares unfinished
+registration probes across requests. No completed result is cached. -/
+structure Routes where
+  private mk ::
+  private lanes : Array (String × String × IO Jobset.Service × IO (Task Bool))
+  private budgetMs : Nat
+
+/-- Keep at most one outstanding readiness read per configured jobset.
+A successful probe sees one registration summary at its exact scope. -/
+def Routes.create (members : Array (String × String × IO Jobset.Service)) (budgetMs : Nat) : IO Routes := do
+  unless budgetMs > 0 && !members.isEmpty do throw (IO.userError "expected routes and a positive readiness budget")
+  let lanes ← members.mapM fun (p, n, acquire) => do
+    let pending ← Std.Mutex.new (none : Option (Task Bool))
+    let probe : IO (Task Bool) := pending.atomically do
+      if let some task ← get then
+        unless ← IO.hasFinished task do return task
+      let task ← BaseIO.asTask (prio := .dedicated) do
+        let .ok service ← acquire.toBaseIO | return false
+        let .ok #[row] ← service.list.toBaseIO | return false
+        return row.project == p && row.name == n
+      set (some task)
+      return task
+    return (p, n, acquire, probe)
+  return ⟨lanes, budgetMs⟩
+
+private def readiness (ready : Bool) : ContextAsync (Response Body.Full) :=
+  jsonResponse (if ready then .ok else .serviceUnavailable) (Json.mkObj [("ready", toJson ready)])
+
+private def probeAny (probes : Array (IO (Task Bool))) (budgetMs : Nat) :
+    ContextAsync (Response Body.Full) := do
+  let deadline := (← IO.monoMsNow) + budgetMs
+  let tasks ← (probes.mapM id : IO (Array (Task Bool)))
+  repeat
+    let mut pending := false
+    for task in tasks do
+      if ← IO.hasFinished task then
+        if task.get then return ← readiness true
+      else pending := true
+    let remaining := deadline - (← IO.monoMsNow)
+    if !pending || remaining == 0 then return ← readiness false
+    Std.Async.sleep (.ofNat (min 10 remaining))
+  readiness false
+
 private def route (service : Jobset.Service) (request : Request Body.Stream)
     (attempts : Option Jobset.AttemptLogs.Reader := none) :
     ContextAsync (Response Body.Full) := do
@@ -366,6 +409,10 @@ private def route (service : Jobset.Service) (request : Request Body.Stream)
     catalog service width none
   | #["api", "v1", "catalog", "page", width, before, scope], .get =>
     catalog service width (some (before, scope))
+  | #["api", "v1", "ready"], .get =>
+    let .observed _ ← dispatch service .list | readiness false
+    readiness true
+  | #["api", "v1", "ready"], _ => errorResponse .methodNotAllowed "expected GET" (some "GET")
   | #["api", "v1", "operations"], .get =>
     let .observed status ← dispatch service .operations | unavailable
     jsonResponse .ok (Json.mkObj [("operations", toJson status)])
@@ -433,8 +480,43 @@ private def route (service : Jobset.Service) (request : Request Body.Stream)
     errorResponse .methodNotAllowed "expected POST" (some "POST")
   | _, _ => errorResponse .notFound "unknown route"
 
+private def routePortfolio (service : Jobset.Service) (routes : Routes) (request : Request Body.Stream) :
+    ContextAsync (Response Body.Full) := do
+  let .originForm path _ := request.line.uri | return ← route service request
+  let some parts := path.segments.mapM URI.EncodedSegment.decode | return ← route service request
+  let method := request.line.method
+  if parts == #["api", "v1", "ready"] && method == .get then
+    return ← probeAny (routes.lanes.map (·.2.2.2)) routes.budgetMs
+  let "api" :: "v1" :: "jobsets" :: p :: n :: tail := parts.toList | return ← route service request
+  let extra := tail == ["ready"] || tail == ["operations"]
+  if extra && method != .get then return ← errorResponse .methodNotAllowed "expected GET" (some "GET")
+  let scopedMethod : Bool := match tail with
+    | ["trigger"] | ["restart"] => method == .post
+    | [] | ["ready"] | ["operations"] | ["runs"] | ["runs", _, _]
+    | ["inputs", _, _, _] | ["logs", _, _, _] | ["logs", _, _, _, _]
+    | ["jobs", _, "page", _, "first"] | ["jobs", _, "page", _, _, _] | ["jobs", _, "page", _, _, _, _]
+    | ["runs", "page", _, "first"] | ["runs", "page", _, _, _] | ["runs", "page", _, _, _, _] => method == .get
+    | _ => false
+  unless scopedMethod do return ← route service request
+  let some (_, _, acquire, probe) := routes.lanes.find? (fun lane => lane.1 == p && lane.2.1 == n)
+    | return ← errorResponse .notFound "unknown jobset" (code := some "unknown_jobset")
+  if tail == ["ready"] then return ← probeAny #[probe] routes.budgetMs
+  let .ok lane ← acquire.toBaseIO
+    | return ← errorResponse .serviceUnavailable "jobset unavailable"
+  if tail == ["operations"] then
+    let .observed status ← dispatch lane .operations
+      | return ← errorResponse .serviceUnavailable "jobset unavailable"
+    return ← jsonResponse .ok (Json.mkObj [("operations", toJson status)])
+  route lane request
+
+-- Keep a blocked opener or aggregate read off the shared HTTP task pool.
+private def isolated (action : ContextAsync α) : ContextAsync α := fun ctx => do
+  let task ← (action ctx).asTask (prio := .dedicated)
+  EAsync.ofTask task
+
 private inductive Gateway where
   | mk (service : Jobset.Service)
+  | portfolio (service : Jobset.Service) (routes : Routes)
   | withAttempts (service : Jobset.Service) (reader : Jobset.AttemptLogs.Reader)
 
 private instance : Server.Handler Gateway where
@@ -443,6 +525,7 @@ private instance : Server.Handler Gateway where
     try
       match gateway with
       | .mk service => route service request
+      | .portfolio service routes => isolated (routePortfolio service routes request)
       | .withAttempts service reader => route service request (some reader)
     catch error =>
       discard (reportFailure error).toBaseIO
@@ -451,9 +534,12 @@ private instance : Server.Handler Gateway where
 /-- Listen for the lifetime of the callback. The web application supplies operator
 authorization before invoking jobset actions on this loopback endpoint. -/
 def withServer (service : Jobset.Service) (port : UInt16) (use : Server → IO α)
-    (attempts : Option Jobset.AttemptLogs.Reader := none) : IO α := do
+    (attempts : Option Jobset.AttemptLogs.Reader := none) (routes : Option Routes := none) : IO α := do
   let address := Std.Net.IPv4Addr.ofParts 127 0 0 1
-  let gateway := attempts.elim (Gateway.mk service) (Gateway.withAttempts service)
+  let gateway ← match routes, attempts with
+    | none, _ => pure (attempts.elim (Gateway.mk service) (Gateway.withAttempts service))
+    | some r, none => pure (Gateway.portfolio service r)
+    | some _, some _ => throw (IO.userError "a portfolio cannot share an attempt log reader")
   let server ← (Server.serve (.v4 ⟨address, port⟩) gateway
     { maxBodySize := maxRequestBytes }).block
   try

@@ -157,7 +157,7 @@ pkgs.writeShellApplication {
         break
       fi
       if curl --noproxy '*' --fail --silent --max-time 0.5 \
-          "$HYDRA_JOBSET_GATEWAY_ENDPOINT/api/v1/jobsets" >/dev/null; then
+          "$HYDRA_JOBSET_GATEWAY_ENDPOINT/api/v1/ready" >/dev/null; then
         ready=true
         break
       fi

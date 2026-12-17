@@ -1495,14 +1495,9 @@ private def RemoteService.withGateway (service : RemoteService) (poll : IO α �
         jobPage := service.durable.jobPage service.targets
         run := service.durable.readHistory service.targets service.readRun }
 
-/-- A caller-supplied scheduled gateway owns trigger registration and
-observations. No direct completion store, evaluator Start or reconciliation
-driver is opened. Supply one evaluator and its complete profile roster.
-An optional hold reader must return exactly the disclosed claimant. -/
-def openScheduledGateway (jobsets : Array Jobset) (remote : RemoteConfig)
-    (registry : JobsetRunRegistry.Registry ByteArray ByteArray ByteArray ByteArray)
-    (scheduled : NamedQueue.Gateway) (publication : Option NamedPublication.Observer := none)
-    (holdReader : Option (UInt64 × IO (Array (UInt64 × Nat))) := none) : IO Hydra.Jobset.Service := do
+/-- Validate the static route and launch bindings before a scheduled
+gateway attempts to open any of its protected histories. -/
+def validateScheduledGateway (jobsets : Array Jobset) (remote : RemoteConfig) : IO RemoteEvaluator := do
   validateJobsets jobsets
   let some route := remote.evaluator | throw (IO.userError "missing scheduled evaluator")
   unless !route.authority.trimAscii.isEmpty && (Std.Net.IPv4Addr.ofString route.host).isSome &&
@@ -1512,10 +1507,22 @@ def openScheduledGateway (jobsets : Array Jobset) (remote : RemoteConfig)
       remote.namedQueue.isNone && remote.realizationWorker.isNone && remote.evaluationAdmission.isNone &&
       !remote.headlessReconciliation && !remote.plannedRealization && !remote.readGrants do
     throw (IO.userError "expected one exclusive scheduled gateway and IPv4 evaluator")
+  for job in jobsets do
+    discard <| profileBinding (← configuredProfile remote job) route none
+  return route
+
+/-- A caller-supplied scheduled gateway owns trigger registration and
+observations. No direct completion store, evaluator Start or reconciliation
+driver is opened. Supply one evaluator and its complete profile roster.
+An optional hold reader must return exactly the disclosed claimant. -/
+def openScheduledGateway (jobsets : Array Jobset) (remote : RemoteConfig)
+    (registry : JobsetRunRegistry.Registry ByteArray ByteArray ByteArray ByteArray)
+    (scheduled : NamedQueue.Gateway) (publication : Option NamedPublication.Observer := none)
+    (holdReader : Option (UInt64 × IO (Array (UInt64 × Nat))) := none) : IO Hydra.Jobset.Service := do
+  let route ← validateScheduledGateway jobsets remote
   let resolve := fun job => do
     let profile ← configuredProfile remote job
     return (profile.key, ← profileBinding profile route none)
-  for job in jobsets do discard <| resolve job
   let durable ← openDurable jobsets registry fun job => do
     let (profile, journalSource) ← resolve job
     return {

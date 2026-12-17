@@ -295,7 +295,7 @@ def check(chart, directory, fixture):
     listener, proxy = spec["containers"]
     assert listener["command"] == [gateway["executable"], "/run/hydra/gateway.json", "8089"]
     probe = listener["readinessProbe"]["exec"]["command"]
-    assert probe[0] == gateway["curl"] and probe[-1] == "http://127.0.0.1:8089/api/v1/jobsets" and "--fail" in probe
+    assert probe[0] == gateway["curl"] and probe[-1] == "http://127.0.0.1:8089/api/v1/ready" and "--fail" in probe
     assert proxy["command"] == [gateway["socat"], "TCP4-LISTEN:8080,reuseaddr,fork", "TCP4:127.0.0.1:8089"]
     assert "volumeMounts" not in proxy
     assert listener["volumeMounts"] == [{"name": "settings", "mountPath": "/run/hydra", "readOnly": True}]

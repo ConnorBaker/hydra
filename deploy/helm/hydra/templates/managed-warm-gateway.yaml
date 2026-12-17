@@ -61,7 +61,7 @@ spec:
                 - --silent
                 - --max-time
                 - "4"
-                - http://127.0.0.1:8089/api/v1/jobsets
+                - http://127.0.0.1:8089/api/v1/ready
             periodSeconds: 3
             timeoutSeconds: 5
           volumeMounts:
