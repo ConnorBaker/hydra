@@ -1,3 +1,4 @@
+import HydraWorkerRpc.NamedAuthority.ManagedAdmission
 import HydraWorkerRpcLaws.WorkerDispatch.Grpc.Completion
 import HydraWorkerLaws.WorkerDispatch.RecoveredReport
 import HydraWorkerLaws.ExecutionAuthority.CompletionSession
@@ -248,5 +249,64 @@ theorem Paired.interrupted_retry {store : Authority} {g : Grant}
   refine ⟨viaGrpc_cut codec rfl, lost, receipt, v, u, guard, done, read, ?_⟩
   exact .stepL ⟨.request, rfl⟩ (.stepL ⟨.transportCut, rfl⟩
     (.stepL ⟨.retry, rfl⟩ (.stepL ⟨.response reply ⟨received, checked.2⟩, rfl⟩ .refl)))
+
+open Hydra.Transport.Grpc (oneRequest oneRequest_ok)
+open Hydra.Transport.Grpc.Routes (lookup requestPath)
+
+/-- The final server dispatches the entire Control batch through this
+evidenced listener’s singleton check. -/
+def Listener.Mounted (l : Listener) (mode : NativeResult.DescriptorMode)
+    (server : _root_.Grpc.Server) : Prop :=
+  lookup server "/hydra.worker.v1.RealizationWorker/Control" =
+    some (.clientStream (oneRequest (l.runIn mode)))
+
+/-- Direct evidenced workers install health and optional footprint probes
+before the exact Control interpreter. -/
+theorem Listener.direct (l : Listener) :
+    let base := Agent.Grpc.Routes.base l.probes l.probeClaimant l.probeScope l.scalar l.batch
+    l.Mounted .exact
+      (Agent.Grpc.registerEvidenced base l.worker l.read l.nix l.allowed (some l.route)) := by
+  unfold Mounted runIn
+  cases l.probes <;> rfl
+
+/-- The managed warm worker adds instance checks and admission readback
+after named Control. Neither can replace its registered interpreter. -/
+theorem Listener.warm (l : Listener) (actor : WorkerInstance) {route : NamedAuthority.Route}
+    (admission : NamedAuthority.ManagedAdmission.At route) :
+    let base := _root_.Grpc.Health.register _root_.Grpc.Server.empty
+    let control := Agent.Grpc.registerEvidenced base l.worker l.read l.nix l.allowed (some l.route) .named
+    let checked := Agent.Grpc.RouteCheck.registerInstance control l.worker.ledgerIdentity l.route actor
+    l.Mounted .named (NamedAuthority.ManagedAdmission.Grpc.register checked
+      {admission with claim := fun _ _ _ => pure .refused}) := by
+  unfold Mounted runIn
+  cases l.probes <;> rfl
+
+/-- Invert the successful half-close at the final table. Relate an actual
+client return to this invocation by matching its request and decoded
+reply at the two codec boundaries. The transport must identify the peer
+and the occurrence. Matching bytes cannot supply that attribution. -/
+theorem Listener.Mounted.callback {server : _root_.Grpc.Server} {stream : UInt32}
+    {headers : Array Hpack.HeaderField} {wire : ByteArray} {response : H2.StreamResponse}
+    (mounted : l.Mounted mode server)
+    (path : requestPath headers = "/hydra.worker.v1.RealizationWorker/Control")
+    (ran : server.handlerFor none false stream headers wire true false s = .ok response t)
+    (ok : response.trailers = _root_.Grpc.Metadata.statusHeaders .ok) :
+    ∃ input output status entered exited reqAlg respAlg,
+      _root_.Grpc.Message.decodeAllIO (Bytes.Slice.ofByteArray wire) true reqAlg server.maxMsgSize
+        s = .ok (.ok #[input]) entered ∧
+      l.runIn mode input entered = .ok (output, status) exited ∧ status.code = .ok ∧
+      _root_.Grpc.Message.encodeIO output respAlg exited = .ok response.body t ∧
+      response.finished = true ∧
+      ∀ (q : Request) scope (call : Call) (result : _root_.Grpc.CallResult) a b,
+        call serviceName methodName (encodeRequest q scope) a = .ok result b →
+        input = encodeRequest q scope → output = result.message → result.status.code = .ok →
+        Paired l call q scope a b entered exited mode := by
+  obtain ⟨messages, output, status, entered, exited, reqAlg, respAlg, decoded, handled, good, encoded,
+    finished⟩ := Transport.Grpc.Routes.callback path mounted ran ok
+  obtain ⟨input, rfl, dispatched⟩ := oneRequest_ok handled good
+  refine ⟨_, _, _, _, _, _, _, decoded, dispatched, good, encoded, finished, ?_⟩
+  intro q scope call result a b returned sent received success actual observed
+  cases returned.symm.trans observed
+  exact ⟨status, by rw [← sent, ← received]; exact dispatched, good.trans success.symm⟩
 
 end Hydra.Controller.WorkerDispatch.Client.Completion

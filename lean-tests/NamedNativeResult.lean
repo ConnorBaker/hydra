@@ -5,6 +5,8 @@ import HydraNixExecution.LaunchDescriptor
 import HydraNixExecution.NativeResult
 import HydraWorkerRecoverySQLite.ReservationScope
 import HydraWorker.WorkerDispatch.Grant
+import HydraWorkerRpc.Grpc.RouteCheck
+import HydraWorkerRpc.NamedAuthority.ManagedAdmission
 import HydraWorkerRpc.WorkerDispatch.Grpc
 import HydraWorkerServer.Grpc
 
@@ -19,7 +21,7 @@ open Hydra.Controller.WorkerDispatch (recover)
 private def require (test : Bool) (message : String) : IO Unit := do
   unless test do throw (IO.userError message)
 
-private def withListener (server : _root_.Grpc.Server) (run : UInt16 → IO Unit) : IO Unit := do
+private def withListener (handler : H2.StreamHandler) (run : UInt16 → IO Unit) : IO Unit := do
   let listener ← TCP.Socket.Server.mk
   try
     listener.bind (.v4 ⟨IPv4Addr.ofParts 127 0 0 1, 0⟩)
@@ -29,16 +31,16 @@ private def withListener (server : _root_.Grpc.Server) (run : UInt16 → IO Unit
       let next ← listener.accept.asTask
       let socket ← next.block
       try
-        (H2.serveTransportAsync (H2.tcpTransportAsync socket) server.handlerFor).block
+        (H2.serveTransportAsync (H2.tcpTransportAsync socket) handler).block
       finally
         socket.close
     try run address.port finally IO.cancel peer
   finally
     listener.close
 
-private def withChannel (server : _root_.Grpc.Server)
+private def withChannel (handler : H2.StreamHandler)
     (run : Hydra.Transport.Grpc.UnaryChannel → IO Unit) : IO Unit :=
-  withListener server fun port => do
+  withListener handler fun port => do
     let channel ← _root_.Grpc.Channel.connectH2c "127.0.0.1" port
     try
       run ⟨← channel.get, channel.host⟩
@@ -47,12 +49,30 @@ private def withChannel (server : _root_.Grpc.Server)
 
 private def withClient (scope : String) (server : _root_.Grpc.Server) (handle : DispatchHandle)
     (run : (Command → IO Reply) → IO Unit) : IO Unit :=
-  withChannel server fun client => do
+  withChannel server.handlerFor fun client => do
     let typed := Hydra.Controller.WorkerDispatch.Client.viaGrpc client.call scope
     run fun command => do
       let .ok reply ← typed.send handle command
         | throw (IO.userError "test worker did not return a checked reply")
       return reply
+
+-- Submit one command to the real channel, duplicating its complete frame
+-- at the half-close callback. Even the first message must stay unprocessed.
+private def duplicateBatch (scope : String) (server : _root_.Grpc.Server) (handle : DispatchHandle)
+    (echo : Evidence) : IO Unit := do
+  let duplicate : H2.StreamHandler := fun stream headers wire closed sent =>
+    (server.handlerFor : H2.StreamHandler) stream headers (if closed then wire ++ wire else wire) closed sent
+  withChannel duplicate fun client => do
+    let captured ← IO.mkRef (none : Option _root_.Grpc.CallResult)
+    let typed := Hydra.Controller.WorkerDispatch.Client.viaGrpc (fun service method bytes => do
+      let result ← client.call service method bytes
+      captured.set (some result)
+      return result) scope
+    let .error (.unobserved _) ← typed.send handle (.complete echo)
+      | throw (IO.userError "two messages reached the completion interpreter")
+    let some response ← captured.get | throw (IO.userError "batch did not return a status")
+    require (response.status.code == .invalidArgument && response.message.isEmpty)
+      "wrong status for duplicate Complete"
 
 private def lostReply : IO.Error := IO.userError "discard completion response"
 
@@ -60,7 +80,7 @@ private def lostReply : IO.Error := IO.userError "discard completion response"
 -- where this cut fell, without issuing a second request to the worker.
 private def loseCommit (scope : String) (server : _root_.Grpc.Server) (handle : DispatchHandle)
     (echo : Evidence) : IO Unit :=
-  withChannel server fun client => do
+  withChannel server.handlerFor fun client => do
     let captured ← IO.mkRef (none : Option _root_.Grpc.CallResult)
     let interrupted := Hydra.Controller.WorkerDispatch.Client.viaGrpc (fun service method bytes => do
       captured.set (some (← client.call service method bytes))
@@ -159,6 +179,18 @@ private def exercise (sqlite nix nixStore directory : System.FilePath) : IO Unit
   let serve := fun (authority : ReservedEvidenceStore UInt64 UInt64 String ByteArray) executor mode =>
     Hydra.Agent.Grpc.registerEvidenced (_root_.Grpc.Health.register _root_.Grpc.Server.empty)
       executor authority.read nix (fun _ => true) (some route) mode
+  let actor ← IO.ofExcept (WorkerInstance.parse "completion-fixture")
+  let audience : NamedAuthority.Route := ⟨pin.identity, scope, 9⟩
+  let reads ← IO.mkRef 0
+  let warm := fun (authority : ReservedEvidenceStore UInt64 UInt64 String ByteArray) executor =>
+    let observed := {route with read := do reads.modify (· + 1); route.read}
+    let base := _root_.Grpc.Health.register _root_.Grpc.Server.empty
+    let control := Hydra.Agent.Grpc.registerEvidenced base executor authority.read nix
+      (fun _ => true) (some observed) .named
+    let checked := Hydra.Agent.Grpc.RouteCheck.registerInstance control executor.ledgerIdentity observed actor
+    let readback : NamedAuthority.ManagedAdmission.At audience :=
+      ⟨fun _ _ _ => pure .refused, fun _ _ _ => pure none⟩
+    NamedAuthority.ManagedAdmission.Grpc.register checked readback
   let server := serve store
   withClient scope (server worker .exact) handle fun call => do
     require ((← call .bind) == .binding .bound) "the original binding was refused"
@@ -179,7 +211,12 @@ private def exercise (sqlite nix nixStore directory : System.FilePath) : IO Unit
   require (why.toString == lostReply.toString) "unexpected pre-submission failure"
   let .pending ← store.read key | throw (IO.userError "pre-submission cut changed the decision")
   require ((← store.dispatch key) == some original.handle.dispatch) "missing dispatch after early cut"
-  loseCommit scope (server worker .named) original.handle echo
+  duplicateBatch scope (warm store worker) original.handle echo
+  require ((← reads.get) == 0) "duplicate Complete entered the route guard"
+  let .pending ← store.read key | throw (IO.userError "duplicate Complete changed the decision")
+  require ((← store.dispatch key) == some original.handle.dispatch) "lost dispatch after duplicate"
+  loseCommit scope (warm store worker) original.handle echo
+  require ((← reads.get) == 1) "single Complete did not enter the expected guard once"
   let store ← ReservedSQLite.openEvidenceStore sqlite database "named-mode" 1
   require (store.lineage.map (·.identity) == some pin.identity && (← store.dispatch key).isNone)
     "replacement lost the history or still advertised the completed dispatch"
@@ -203,11 +240,21 @@ private def exercise (sqlite nix nixStore directory : System.FilePath) : IO Unit
     "a terminal receipt crossed descriptor modes"
   let cold ← openWorker store (fun _ => throw (IO.userError "historical read attempted to launch"))
     (fun _ => pure false)
-  withClient scope (server cold .named) restored.handle fun call => do
+  withClient scope (warm store cold) restored.handle fun call => do
     require ((← call (.complete echo)) == .completion (.decided .alreadyCommitted))
       "the empty worker cache could not replay the named result"
     require ((← call (.complete {echo with outputName := "elsewhere"})) == .completion (.decided .conflict))
       "a different output received the historical success"
+  require ((← reads.get) == 3) "cold confirmation and conflict did not each enter the route guard"
+  -- Distinguish the instance-aware registration from ordinary WorkerRoute.Check.
+  let challenge := fun instanceId =>
+    withListener (warm store cold).handlerFor fun port => do
+      let accepted ← Hydra.Agent.Grpc.RouteCheck.clientInstance ⟨"127.0.0.1", port, 5000⟩ audience instanceId
+      require (accepted == (instanceId == actor)) "unexpected worker instance challenge result"
+  challenge (← IO.ofExcept (WorkerInstance.parse "other-worker"))
+  require ((← reads.get) == 3) "wrong worker instance entered the route guard"
+  challenge actor
+  require ((← reads.get) == 4) "matching worker instance did not check the route once"
   withClient scope (server cold .named) crossed fun call => do
     require ((← call (.complete echo)) == .completion .unknown)
       "a different demand replayed the original receipt"

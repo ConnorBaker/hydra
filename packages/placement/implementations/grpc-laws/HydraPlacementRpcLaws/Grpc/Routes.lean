@@ -1,3 +1,4 @@
+import HydraTransport.Grpc.Routes
 import HydraPlacementRpcLaws.Grpc.Unary
 import HydraPlacementRpc.Grpc.Upload
 import HydraPlacementRpcLaws.Grpc.Upload.Provenance
@@ -49,27 +50,8 @@ theorem plan_route
   simp only [Ran, found, Option.some.injEq, _root_.Grpc.MethodHandler.clientStream.injEq,
     exists_eq_left']
 
-private theorem statusCode {status : _root_.Grpc.Status}
-    (ok : _root_.Grpc.Metadata.statusHeaders status = _root_.Grpc.Metadata.statusHeaders .ok) :
-    status.code = .ok := by
-  have first : _root_.Grpc.Metadata.ascii (toString status.code.toUInt32) =
-      _root_.Grpc.Metadata.ascii "0" := by
-    have h := congrArg (fun headers => headers[0]?.map (·.value)) ok
-    unfold _root_.Grpc.Metadata.statusHeaders at h
-    dsimp only at h
-    split at h <;> split at h <;> split at h
-    all_goals exact Option.some.inj h
-  cases code : status.code
-  · rfl
-  all_goals rw [code] at first; exact absurd first (by decide)
-
-open private headerAscii in _root_.Grpc.Server.handlerFor
-
-/-- The pinned dispatcher retains the last path at half-close. Its earlier
-first-path lookup concerns incremental bidirectional calls. -/
-def requestPath (headers : Array Hpack.HeaderField) : String :=
-  headers.toList.foldl (fun path h =>
-    if (headerAscii h).1 == ":path" then (headerAscii h).2 else path) ""
+/-- The final method path selected by the shared half-close dispatcher. -/
+abbrev requestPath := Hydra.Transport.Grpc.Routes.requestPath
 
 open private Hydra.Scheduler.Grpc.encodeReply from HydraPlacementRpc.Grpc
 open Hydra.Scheduler.Grpc (encodeReply)
@@ -106,69 +88,13 @@ theorem plan_callback {stream : UInt32} {headers : Array Hpack.HeaderField}
       exact plain
     · simp only [Upload.handler, Hydra.Transport.Grpc.limitUnaryRequest] at upload
       split_ifs at upload <;> first | exact upload | (cases upload; contradiction)
-  simp only [_root_.Grpc.Server.handlerFor, Bool.not_true, Bool.false_and, Bool.false_eq_true,
-    ↓reduceIte] at run
-  obtain ⟨fields, t, parsed, rest⟩ := EST.bind_ok.mp run
-  have selected : fields.1 = requestPath headers ∧ a = t := by
-    clear * - parsed
-    unfold requestPath
-    rw [← Array.forIn_toList] at parsed
-    generalize headers.toList = xs at *
-    generalize init : ("", "", "", "identity", "identity") = initial at parsed
-    rw [show "" = initial.1 from congrArg Prod.fst init]
-    clear init
-    induction xs generalizing initial a with
-    | nil => rw [List.forIn_nil] at parsed; cases parsed; exact ⟨rfl, rfl⟩
-    | cons x xs ih =>
-      rw [List.forIn_cons] at parsed
-      obtain ⟨step, _, first, tail⟩ := EST.bind_ok.mp parsed
-      rw [List.foldl_cons]
-      split at first
-      · rename_i yes
-        simp only [yes, ↓reduceIte]
-        split_ifs at first <;> cases first <;> (have saved := ih _ tail; exact saved)
-      · rename_i no
-        simp only [no]
-        split_ifs at first <;> cases first <;> (have saved := ih _ tail; exact saved)
-  obtain ⟨selected, rfl⟩ := selected
-  rw [selected, path, planHandler registered] at rest
-  dsimp only at rest
-  split at rest
-  · cases rest; contradiction
-  cases clock : _root_.Grpc.Metadata.parseTimeoutMs fields.2.2.1 <;> rw [clock] at rest <;> dsimp only at rest
-  case' some =>
-    split at rest
-    · cases rest; contradiction
-  all_goals
-    split at rest
-    · cases rest; dsimp only at ok; have := statusCode ok; contradiction
-    obtain ⟨decoded, afterDecode, read, continuation⟩ := EST.bind_ok.mp rest
-    cases decoded with
-    | error reason =>
-      cases continuation
-      dsimp only at ok
-      have rejected := statusCode ok
-      split at rejected <;> contradiction
-    | ok messages =>
-      obtain ⟨_, _, pureStep, dispatch⟩ := EST.bind_ok.mp continuation
-      cases pureStep
-      split at dispatch
-      all_goals
-        obtain ⟨⟨payload, status⟩, afterPlanner, handled, reply⟩ := EST.bind_ok.mp dispatch
-        split at reply
-        · rename_i failed
-          cases reply
-          have good := statusCode (status := status) ok
-          rw [good] at failed
-          contradiction
-        obtain ⟨body, last, encoded, final⟩ := EST.bind_ok.mp reply
-        cases final
-        have good := statusCode (status := status) ok
-        obtain ⟨input, snapshot, plan, rfl, parsedInput, produced, valid, rfl⟩ :=
-          Unary.handler_produced handled good
-        exact ⟨input, snapshot, plan, _, _, _, _, read, parsedInput,
-          ⟨status, (plan_route registered).mpr handled, good⟩, produced, encoded, rfl,
-          (Placement.Service.exchange_iff ..).mpr ⟨produced, (snapshot.validate_iff _).mp valid⟩⟩
+  obtain ⟨messages, payload, status, entered, exited, reqAlg, respAlg, read, handled, good, encoded, done⟩ :=
+    Hydra.Transport.Grpc.Routes.callback path (planHandler registered) run ok
+  obtain ⟨input, snapshot, plan, rfl, parsedInput, produced, valid, rfl⟩ :=
+    Unary.handler_produced handled good
+  exact ⟨input, snapshot, plan, _, _, _, _, read, parsedInput,
+    ⟨status, (plan_route registered).mpr handled, good⟩, produced, encoded, done,
+    (Placement.Service.exchange_iff ..).mpr ⟨produced, (snapshot.validate_iff _).mp valid⟩⟩
 
 variable {call : ByteArray → IO (Except String _root_.Grpc.CallResult)}
   {s : Snapshot} {p : Snapshot.Plan} {before after : World} {clientLimits : Limits}

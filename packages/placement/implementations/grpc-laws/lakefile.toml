@@ -25,6 +25,10 @@ path = "../grpc"
 name = "hydra-lib-placement-session"
 path = "../../session"
 
+[[require]]
+name = "hydra-lib-transport"
+path = "../../../protocol/implementations/grpc"
+
 [[lean_lib]]
 globs = [ "HydraPlacementRpcLaws.+" ]
 name  = "HydraPlacementRpcLaws"

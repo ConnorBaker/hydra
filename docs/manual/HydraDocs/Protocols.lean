@@ -1357,7 +1357,19 @@ Invert the paired call and exclude historical replay using the pending read. The
 The same call cannot explain a different result or assignment. The wire fixture rejects a crossed assignment but accepts a fabricated replay code with the original echo. Authentication, invocation pairing and the protected order of effects remain adapter obligations.
 :::
 
-:::theorem "worker-recovered-commit-retry" (parent := "protocols") (uses := "worker-guarded-reply-session, recovered-evidenced-session") (lean := "Hydra.Controller.WorkerDispatch.Client.Completion.Paired.recovered_retry, Hydra.Controller.WorkerDispatch.Client.Completion.classify_retry, Hydra.Controller.WorkerDispatch.Client.Completion.Paired.masked_commit, Hydra.Controller.WorkerDispatch.Client.Completion.Paired.interrupted_retry")
+:::theorem "worker-completion-dispatch" (parent := "protocols") (uses := "grpc-method-lookup, unary-request-cardinality, worker-native-completion") (lean := "Hydra.Transport.Grpc.Routes.requestPath, Hydra.Transport.Grpc.Routes.callback, Hydra.Controller.WorkerDispatch.Client.Completion.Listener.Mounted, Hydra.Controller.WorkerDispatch.Client.Completion.Listener.direct, Hydra.Controller.WorkerDispatch.Client.Completion.Listener.warm, Hydra.Controller.WorkerDispatch.Client.Completion.Listener.Mounted.callback")
+At client half-close, take a successful buffered HTTP/2 callback on the final Control path with no prior response headers and the exact OK trailers. The direct evidenced table retains exact Control with or without footprint probes. The managed warm table retains named Control after adding an instance-aware route check and admission readback.
+
+The dispatcher decodes exactly one message, runs the registered Control interpreter’s wrapper and encodes its response in that order. Identify the successful underlying client call for this invocation. Matching the decoded request and returned payload gives the pairing used for a masked commit or a delivered retry. The transport must still establish that association and preserve both payloads.
+:::
+
+:::proof "worker-completion-dispatch"
+Follow the last path header through the pinned dispatcher. Invert the actual decode, handler and encode actions. A successful singleton handler excludes an empty or multiple-message batch. The observed client return fixes the result at those caller boundaries.
+
+The SQLite fixture mounts the managed method table with an inert admission port. A loopback peer duplicates the complete message at half-close. The dispatcher returns invalid argument without entering the route check. The decision stays pending and the original dispatch remains runnable. A single message reaches the guard once, and a cold worker confirms the masked commit. A separate route challenge for a different worker instance fails before reading the route. The configured instance succeeds with one read.
+:::
+
+:::theorem "worker-recovered-commit-retry" (parent := "protocols") (uses := "worker-completion-dispatch, worker-guarded-reply-session, recovered-evidenced-session") (lean := "Hydra.Controller.WorkerDispatch.Client.Completion.Paired.recovered_retry, Hydra.Controller.WorkerDispatch.Client.Completion.classify_retry, Hydra.Controller.WorkerDispatch.Client.Completion.Paired.masked_commit, Hydra.Controller.WorkerDispatch.Client.Completion.Paired.interrupted_retry")
 Recover a grant by its original proposal. Suppose the scoped listener emits a checked commit for this dispatch, even if the caller loses the reply. Pair a later, delivered Complete for the same generation with a listener under the same reservation pin and activation. Place the lookup, installed guard and later read in order in one reachable history.
 
 The terminal session retains the recovered dispatch and the guard’s exact bytes. A replacement that reads the grant receipt at that cut recovers the same grant. The retry ends at the terminal read even if the cache or descriptor policy changes. If the original encoding reads back, a different dispatch receives unknown. A recognized receipt confirms matching evidence and conflicts with changed evidence. An unrecognized receipt yields unknown.
