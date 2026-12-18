@@ -3,6 +3,7 @@ module
 public import HydraEvaluationApi.Profiles.Binding
 public import HydraEvaluation.IetsGeometry
 import Std.Net.Addr
+import Std.Http.Data.URI.Basic
 
 /-! A fixed Iets partition retained with the original web trigger. -/
 
@@ -88,7 +89,10 @@ public def Plan.validate (plan : Plan) : Except String Unit := do
   let mut previous : Array Worker := #[]
   for worker in plan.workers do
     unless !worker.authority.trimAscii.isEmpty && !worker.originStore.trimAscii.isEmpty &&
-        (Std.Net.IPv4Addr.ofString worker.host).isSome && 0 < worker.port && worker.port < UInt16.size &&
+        (!worker.host.contains '\x00' &&
+          ((Std.Net.IPv4Addr.ofString worker.host).isSome ||
+            (Std.Http.URI.DomainName.ofString? worker.host).isSome)) &&
+        0 < worker.port && worker.port < UInt16.size &&
         Profiles.validKey worker.profile do
       throw "invalid sharded evaluator endpoint, origin store, or profile"
     for prior in previous do

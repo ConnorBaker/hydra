@@ -1202,9 +1202,9 @@ private def configureRemoteService (jobsets : Array Jobset) (remote : RemoteConf
   unless routeNames.toList.eraseDups.length == routeNames.size do
     throw (IO.userError "configure one endpoint per evaluator authority")
   for evaluator in routes do
-    unless !evaluator.authority.trimAscii.isEmpty && (Std.Net.IPv4Addr.ofString evaluator.host).isSome &&
+    unless !evaluator.authority.trimAscii.isEmpty && Hydra.Transport.Grpc.validClientHost evaluator.host &&
         evaluator.port > 0 && evaluator.port < UInt16.size do
-      throw (IO.userError "configure a remote evaluator authority, IPv4 address, and valid port")
+      throw (IO.userError "configure a remote evaluator authority, IPv4 or DNS host, and valid port")
   let single := remote.evaluator
   if remote.namedQueue.isNone then
     if let some evaluator := single then

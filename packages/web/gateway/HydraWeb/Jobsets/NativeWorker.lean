@@ -126,7 +126,7 @@ def Policy.binding (policy : Policy) (route : ByteArray) : ByteArray :=
       ("worker", worker)]).compress.toUTF8
 
 private def Endpoint.valid (endpoint : Endpoint) : Bool :=
-  (Std.Net.IPv4Addr.ofString endpoint.host).isSome && 0 < endpoint.port && endpoint.port < UInt16.size
+  Hydra.Transport.Grpc.validClientHost endpoint.host && 0 < endpoint.port && endpoint.port < UInt16.size
 
 private def Profile.expected (profile : Profile) (tools : Tools) : LaunchDescriptor.Expected :=
   {
@@ -141,7 +141,7 @@ private def Profile.expected (profile : Profile) (tools : Tools) : LaunchDescrip
 
 def Config.validate (config : Config) (tools : Tools) : IO Unit := do
   unless !config.name.trimAscii.isEmpty && Endpoint.valid ⟨config.host, config.port⟩ do
-    throw (IO.userError "configure a named realization worker and IPv4 endpoint")
+    throw (IO.userError "configure a named realization worker and IPv4 or DNS endpoint")
   if let some scope := config.dynamicScope then
     unless config.profiles.isEmpty && config.movableEndpoint != some true && config.previousEndpoint.isNone do
       throw (IO.userError "dynamicScope requires a fixed endpoint without legacy profiles")

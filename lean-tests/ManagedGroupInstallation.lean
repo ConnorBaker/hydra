@@ -207,9 +207,15 @@ private def coldBurst (psql services setup exe scheduler adviser gateway curl di
       ("remote", Json.mkObj [
         ("registry", Json.mkObj [("backend", "postgres"), ("executable", toJson psql), ("postgres", toJson src)]),
         ("managedWarmQueue", queue),
-        ("evaluator", Json.mkObj [("authority", toJson id.val), ("host", "127.0.0.1"),
+        ("evaluator", Json.mkObj [("authority", toJson id.val), ("host", "localhost"),
           ("port", toJson port.toNat), ("iets", toJson producer)]),
         ("profiles", Json.arr #[Json.mkObj [("project", "demo"), ("jobset", "ci"), ("profile", "source")]])])]
+    let badRemote := (← IO.ofExcept (gwConfig.getObjVal? "remote")).setObjVal! "evaluator"
+      (Json.mkObj [("authority", toJson id.val), ("host", "eval..svc"),
+        ("port", toJson port.toNat), ("iets", toJson producer)])
+    IO.FS.writeFile gwFile (gwConfig.setObjVal! "remote" badRemote).compress
+    let badGw ← IO.Process.output {cmd := gateway, args := #[gwFile, toString gwPort.toNat]}
+    check (badGw.exitCode != 0) "web-gateway accepted malformed evaluator DNS host"
     IO.FS.writeFile gwFile gwConfig.compress
     let gwProc ← IO.Process.spawn {
       cmd := gateway, args := #[gwFile, toString gwPort.toNat],
