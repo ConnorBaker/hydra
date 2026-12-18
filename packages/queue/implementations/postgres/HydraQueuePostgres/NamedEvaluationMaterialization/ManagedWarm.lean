@@ -162,7 +162,7 @@ public def Confirmed (l : Link) (render : Render) (g : Grant) {id : JournalAutho
     classify l render g page = .ok item ∧ Early.validateOffer l.destination.config l.rule item u = .ok offer v ∧
     child = proposal child.key offer ∧
     PostgresAdmission.Enrollment.recover (writer l) l.target child v = .ok (some (expected item offer)) w ∧
-    PostgresEnrollment.lookup (PostgresAdmission.atKey read child) child.key w =
+    PostgresEnrollment.lookup (PostgresAdmission.atKey read child) child.key none w =
       .ok (some (.realization item)) x ∧
     ∃ offers y, (PostgresEnrollment.Entry.realization item).offers l.target.limits x = .ok offers y ∧
       (∃ p ∈ offers, p.id = offer.id ∧ p.worker = offer.worker ∧ p.operation = child.operation ∧

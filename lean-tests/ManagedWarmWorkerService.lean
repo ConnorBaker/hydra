@@ -157,7 +157,7 @@ private def enroll (tx : Hydra.Sql.Postgres.Transaction) (pool : Managed.Pool)
   let origin ← match installed with
     | some origin => pure origin
     | none => freshOrigin
-  let c : PostgresAdmission.Identity.Config := ⟨pin, origin, fleet.pool, fleet.limits, #[], none⟩
+  let c : PostgresAdmission.Identity.Config := ⟨pin, origin, fleet.pool, fleet.limits, #[], none, none⟩
   discard <| PostgresJobsetRunRegistry.openWith tx
   let registry ← PostgresRealizationRegistration.openWith tx firstRealization lastRealization
   if installed.isNone then

@@ -310,7 +310,7 @@ private def setup (source ledger : Postgres.Transaction) (dir : System.FilePath)
   let store ← ResourceReservedPostgres.openWith ledger "ordinary" limits
   let some pin := store.authority.lineage | throw (IO.userError "missing history")
   let origin ← freshOrigin
-  let config : Config := ⟨pin, origin, "ordinary", limits, #[], none⟩
+  let config : Config := ⟨pin, origin, "ordinary", limits, #[], none, none⟩
   discard <| PostgresJobsetRunRegistry.openWith source
   let registry ← PostgresRealizationRegistration.openWith source firstRealization lastRealization
   provisionSource source config

@@ -127,7 +127,7 @@ public theorem comparison {c : Config} {visit : ByteArray → IO Bool} {turn : T
       interval c turn.saved source x = .ok (after, turn.through) y ∧
       PostgresJobsetRunRegistry.firstThroughUsing
         (PostgresAdmission.Identity.read c.link.evaluator.source c.link.evaluator.config)
-        c.scope.toUTF8 after turn.through y = .ok (n, rows) a ∧
+        c.scope.toUTF8 after turn.through c.link.evaluator.config.allocation y = .ok (n, rows) a ∧
       turn.trigger.scope = c.scope ∧ (turn.trigger.token, turn.trigger.run) ∈ rows ∧
       after < n ∧ n ≤ turn.through ∧
       Visited visit turn.trigger.token b d outcome ∧ verify c d = .ok () e ∧

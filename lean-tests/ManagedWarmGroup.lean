@@ -39,7 +39,7 @@ def main (args : List String) : IO Unit := do
     limits, String.ofList (List.replicate 64 'a'), #[20, 19]⟩
   let pool ← Managed.reopen tx fleet 19
   let some pin := pool.store.lineage | throw (IO.userError "missing ledger")
-  let c : Identity.Config := ⟨pin, ← freshOrigin, fleet.pool, limits, #[], none⟩
+  let c : Identity.Config := ⟨pin, ← freshOrigin, fleet.pool, limits, #[], none, none⟩
   discard <| PostgresJobsetRunRegistry.openWith tx
   let registry ← PostgresRealizationRegistration.openWith tx firstRealization lastRealization
   provisionSource tx c

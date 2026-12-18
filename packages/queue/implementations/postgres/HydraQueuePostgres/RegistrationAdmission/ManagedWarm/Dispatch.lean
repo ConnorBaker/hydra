@@ -93,7 +93,7 @@ public theorem transfer {link : Postgres.ManagedWarm.GroupLink} {render : Render
     ∃ token run u id v grant,
       PostgresJobsetRunRegistry.pageThroughUsing
         (Identity.read link.evaluator.source link.evaluator.config) scope.toUTF8
-        (item.origin.attempt.invocation - 1) item.origin.attempt.invocation 1 s =
+        (item.origin.attempt.invocation - 1) item.origin.attempt.invocation 1 link.evaluator.config.allocation s =
           .ok #[(token, run)] u ∧ run.attempt = item.origin.attempt ∧
       IO.ofExcept (Hydra.Evaluator.JournalAuthority.parse link.rule.authority) u = .ok id v ∧
       ScheduledObservation.inspectGroup link render scope token placement id v =

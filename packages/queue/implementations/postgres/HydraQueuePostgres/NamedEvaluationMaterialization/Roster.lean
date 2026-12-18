@@ -144,7 +144,7 @@ private def Traversal.next (c : Traversal) : IO (Option Turn) := do
   let (after, through) ← c.interval saved source
   if through == 0 then return none
   let (least, rows) ← PostgresJobsetRunRegistry.firstThroughUsing
-    (PostgresAdmission.Identity.read e.source e.config) c.scope.toUTF8 after through
+    (PostgresAdmission.Identity.read e.source e.config) c.scope.toUTF8 after through e.config.allocation
   let (token, run) ← IO.ofExcept (select after through rows)
   unless run.attempt.invocation = least do throw (IO.userError "skipped scheduled registration")
   return some ⟨saved, through, c.scope, token, run⟩
@@ -203,7 +203,7 @@ public theorem next_selected {c turn} {s t : Token}
       interval c turn.saved source b = .ok (after, turn.through) d ∧
       PostgresJobsetRunRegistry.firstThroughUsing
         (PostgresAdmission.Identity.read c.link.evaluator.source c.link.evaluator.config)
-        c.scope.toUTF8 after turn.through d =
+        c.scope.toUTF8 after turn.through c.link.evaluator.config.allocation d =
           .ok (turn.trigger.run.attempt.invocation, rows) t ∧
       turn.trigger.scope = c.scope ∧
       (turn.trigger.token, turn.trigger.run) ∈ rows ∧

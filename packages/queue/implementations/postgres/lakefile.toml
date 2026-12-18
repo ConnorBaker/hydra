@@ -33,6 +33,10 @@ name = "hydra-lib-queue"
 path = "../../core"
 
 [[require]]
+name = "hydra-lib-registry"
+path = "../../../registry/core"
+
+[[require]]
 name = "hydra-lib-registry-postgres"
 path = "../../../registry/implementations/storage/postgres"
 

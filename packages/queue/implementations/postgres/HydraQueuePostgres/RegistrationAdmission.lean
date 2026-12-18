@@ -50,7 +50,7 @@ public def port (tx : Tx) (s : Scope) (read : String → IO String) (limit : Nat
   check := fun call => do
     let some item := expected call | return false
     unless item.served s do return false
-    PostgresEnrollment.check (atKey read call) s.binding s.limits item.entry item.id item.worker call
+    PostgresEnrollment.check (atKey read call) s.binding s.limits item.entry item.id item.worker call s.allocation
 
 /-- Lock the exact roster and ledger authorization row for each journal
 or store transaction. The pool writer still acquires its own grant lock.
@@ -103,7 +103,7 @@ public theorem granted {tx : Tx} {s : Scope} {read limit expected store}
     (ok : ((port tx s read limit expected).guarded store).grant
       call.key call.operation call.request a = .ok result b) :
     ∃ item u offers v view w x, expected call = some item ∧ item.served s ∧
-      PostgresEnrollment.lookup (atKey read call) call.key a = .ok (some item.entry) u ∧
+      PostgresEnrollment.lookup (atKey read call) call.key s.allocation a = .ok (some item.entry) u ∧
       item.entry.offers s.limits u = .ok offers v ∧ call.request.expected = none ∧
       (∃ p ∈ offers, p.id = item.id ∧ p.worker = item.worker ∧ p.operation = call.operation ∧
         p.claimant = call.request.claimant ∧ p.descriptor = call.request.descriptor) ∧

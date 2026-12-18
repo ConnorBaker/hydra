@@ -25,6 +25,7 @@ import HydraQueuePostgres.NamedRealizationConsumer.Round
 import HydraQueuePostgres.RegistrationAdmission.Identity
 import HydraQueuePostgres.RegistrationAdmission.ManagedWarm
 import HydraQueuePostgres.RegistrationAdmission.ManagedWarm.Group
+import HydraQueuePostgres.RegistrationAdmission.ManagedWarm.Shared
 import HydraSqlPostgres.Service
 import HydraTransport.Grpc
 import HydraWorkerRpc.Grpc.RouteCheck
@@ -79,7 +80,7 @@ private def reconcile (c : ReconcileConfig) (psql : System.FilePath) : IO Unit :
   let store ← ResourceReservedPostgres.reopen writer c.pool c.resourceLimits c.ledgerHistory
   let some pin := store.authority.lineage | throw (IO.userError "missing named history")
   let roster : DurableQueue.PostgresAdmission.Identity.Config :=
-    ⟨pin, ⟨c.evaluationOrigin, c.realizationOrigin⟩, c.pool, c.resourceLimits, c.evaluationScopes, none⟩
+    ⟨pin, ⟨c.evaluationOrigin, c.realizationOrigin⟩, c.pool, c.resourceLimits, c.evaluationScopes, none, none⟩
   let report ← AdmissionReport.Session.open c.ledgerHistory c.pool .inline
   let .stopped ← DurableQueue.PostgresAdmission.Identity.runOnce source writer roster
       c.admissionBatch "ordinary" (fun snapshot => pure snapshot.plan) (fun events => do
@@ -139,7 +140,7 @@ private def run (c : Config) (psql nix nixStore : System.FilePath) : IO Unit := 
   let pool ← Postgres.Evidence.reopenManagedPool authority c.workerPool c.workerSlots.toUInt64 c.workerHistory
   let round : Round :=
     ⟨source, writer, ⟨pin, ⟨c.evaluationOrigin, c.realizationOrigin⟩, c.pool, c.resourceLimits,
-      c.evaluationScopes, none⟩, ⟨c.workerHistory, c.token, c.worker, c.route.claimant⟩, pool,
+      c.evaluationScopes, none, none⟩, ⟨c.workerHistory, c.token, c.worker, c.route.claimant⟩, pool,
       c.policy nix nixStore, WorkerDispatch.ScopedTransport.viaGrpc
         (WorkerDispatch.ScopedTransport.endpointCall endpoint)⟩
   round.runOnce c.realizationBatch
@@ -359,7 +360,7 @@ private def runWarm (c : WarmConfig) (psql nixStore : System.FilePath)
   let source := (config.registry.connection psql).transaction
   let roster : DurableQueue.PostgresAdmission.Identity.Config :=
     ⟨pin, ⟨config.evaluationOrigin, config.realizationOrigin⟩, fleet.pool, fleet.limits, #[],
-      config.eligibility.bind (·.policy)⟩
+      config.eligibility.bind (·.policy), none⟩
   let target : DurableQueue.PostgresAdmission.ManagedWarm.Target := {
     worker := config.worker, claimant := owner.claimant, supports := owner.supports, available
     attach guarded := do
@@ -726,9 +727,10 @@ private def GroupConfig.read (raw : Json) : Except String GroupConfig := do
     "interval", "remotePlanner"]
   let queue ← raw.getObjVal? "managedWarmQueue"
   check queue ["evaluator", "destination", "wireHistory", "scope", "evaluationPlacement", "rule"]
-  for name in ["evaluator", "destination"] do
-    check (← queue.getObjVal? name) ["registry", "ledger", "evaluationOrigin", "realizationOrigin",
-      "ledgerHistory", "pool", "resourceLimits"]
+  check (← queue.getObjVal? "evaluator") ["registry", "ledger", "evaluationOrigin", "realizationOrigin",
+    "ledgerHistory", "pool", "resourceLimits", "invocationRange"]
+  check (← queue.getObjVal? "destination") ["registry", "ledger", "evaluationOrigin", "realizationOrigin",
+    "ledgerHistory", "pool", "resourceLimits"]
   for route in (← (← raw.getObjVal? "routes").getArr?) do
     check route ["claimant", "host", "port", "timeoutMs"]
   let q := c.managedWarmQueue
@@ -861,8 +863,123 @@ private def runGroup (c : GroupConfig) (psql nixStore : System.FilePath) : IO Un
           if let some cause := event.unavailable then throw cause))
     fun _ => g.visitPage c.realizationBatch
 
+private structure SharedLaneConfig where
+  project : String
+  jobset : String
+  managedWarmQueue : NamedEvaluationMaterialization.Postgres.ScheduledConfig.Config
+  deriving FromJson
+
+private structure SharedGroupConfig where
+  groupedManaged : Bool
+  reserveWhileCold : Option Bool := none
+  lanes : Array SharedLaneConfig
+  routes : Array Route
+  admissionBatch : Nat
+  realizationBatch : Nat
+  interval : Option Nat := none
+  remotePlanner : Option Hydra.Scheduler.RemotePlanner := none
+  deriving FromJson
+
+private def SharedGroupConfig.read (raw : Json) : Except String SharedGroupConfig := do
+  let c : SharedGroupConfig ← fromJson? raw
+  let check (j : Json) (fields : List String) : Except String Unit := do
+    for (k, v) in (← j.getObj?).toList do
+      unless fields.contains k && v != .null do throw s!"unsupported shared managed group field: {k}"
+  check raw ["groupedManaged", "reserveWhileCold", "lanes", "routes", "admissionBatch",
+    "realizationBatch", "interval", "remotePlanner"]
+  unless c.groupedManaged && c.lanes.size ≥ 2 &&
+      0 < c.interval.getD 1000 && c.interval.getD 1000 < UInt32.size &&
+      0 < c.admissionBatch && c.admissionBatch ≤ 256 &&
+      c.routes.size > 1 && c.routes.all (fun r => r.valid && Hydra.Transport.Grpc.validClientHost r.host) do
+    throw "invalid shared grouped managed configuration"
+  let claimants := c.routes.map (·.claimant)
+  let some first := c.lanes[0]? | throw "missing shared group lane"
+  let fq := first.managedWarmQueue
+  let fd := fq.destination
+  unless fd.registry.service == fd.ledger.service && fd.registry.serviceFile == fd.ledger.serviceFile do
+    throw "shared grouped destination requires co-located registry and ledger"
+  let scopes := c.lanes.map fun l => (l.project, l.jobset)
+  unless scopes.toList.eraseDups.length == scopes.size do
+    throw "shared grouped lanes require distinct jobsets"
+  let evalIds := c.lanes.map (·.managedWarmQueue.evaluator.ledgerHistory)
+  unless evalIds.toList.eraseDups.length == evalIds.size do
+    throw "shared grouped lanes require distinct evaluator ledgers"
+  for lane in c.lanes do
+    let q := lane.managedWarmQueue
+    let d := q.destination
+    unless !lane.project.isEmpty && !lane.jobset.isEmpty &&
+        d.ledgerHistory == fd.ledgerHistory && d.evaluationOrigin == fd.evaluationOrigin &&
+        d.realizationOrigin == fd.realizationOrigin && d.pool == fd.pool &&
+        d.resourceLimits == fd.resourceLimits && d.registry.service == fd.registry.service &&
+        d.registry.serviceFile == fd.registry.serviceFile && d.ledger.service == fd.ledger.service &&
+        d.ledger.serviceFile == fd.ledger.serviceFile &&
+        q.wireHistory == fq.wireHistory && q.scope == fq.scope &&
+        q.rule.placements.map (·.claimant) == claimants &&
+        q.rule.storeDir == "/nix/store" && q.rule.originStore == "local" &&
+        q.rule.placements.all (fun p => p.targetStore == "local" &&
+          Hydra.Agent.LaunchDescriptor.validProfile p.profile) do
+      throw "shared grouped lanes must bind to the exact same destination fleet and route order"
+    discard <| NamedEvaluationMaterialization.PlacementSet.validate q.rule
+    NamedPlacement.validate d.resourceLimits q.rule.storeDir q.rule.originStore
+      q.rule.output q.rule.placements
+  return c
+
+private def runSharedGroup (c : SharedGroupConfig) (psql nixStore : System.FilePath) : IO Unit := do
+  ManagedWarm.validateInventoryBatch c.realizationBatch
+  let some firstLane := c.lanes[0]? | throw (IO.userError "missing shared group lane")
+  let fq := firstLane.managedWarmQueue
+  let dHist ← fq.destination.open psql #[] .managedWarm
+  let writer := fixedWriter (fq.destination.ledger.connection psql)
+  let tx : Postgres.Transaction := fun sql ro => writer (WarmPool.Postgres.Managed.plainGuard ++ sql) ro
+  let claimants := c.routes.map (·.claimant)
+  let fleet : WarmPool.Postgres.Config :=
+    ⟨dHist.config.pin.identity, fq.wireHistory, dHist.config.pool, dHist.config.limits, fq.scope, claimants⟩
+  let some firstClaimant := claimants[0]? | throw (IO.userError "missing shared group claimant")
+  let owners ← (c.routes.zip fq.rule.placements).mapM fun (r, p) => groupOwner tx fleet nixStore p.profile r
+  let routeOf (claimant : UInt64) : IO Route := do
+    let some r := c.routes.find? (·.claimant == claimant)
+      | throw (IO.userError "unconfigured managed group route")
+    return r
+  let lanes ← c.lanes.mapM fun lane => do
+    let q := lane.managedWarmQueue
+    let scope := (Lean.toJson (lane.project, lane.jobset)).compress
+    let e ← q.evaluator.open psql #[scope] .ordinary
+    let link : NamedEvaluationMaterialization.Postgres.ManagedWarm.GroupLink :=
+      ⟨⟨fun sql _ => e.source sql, fun sql _ => e.ledger sql, e.config⟩, ⟨tx, tx, dHist.config⟩,
+        ⟨q.wireHistory, q.scope⟩, q.rule⟩
+    return ({
+      rule := q.rule
+      policyBytes := NamedEvaluationMaterialization.Postgres.ScheduledObservation.groupPolicyBytes link
+      verifyPolicy := NamedEvaluationMaterialization.Postgres.ScheduledObservation.verifyGroup link
+      authenticate := DurableQueue.PostgresAdmission.ManagedWarm.Group.authenticateTransfer
+        link (NamedPlacement.encodeOffer dHist.config.limits) scope q.evaluationPlacement
+    } : DurableQueue.PostgresAdmission.ManagedWarm.SharedLane)
+  let cold := c.reserveWhileCold.getD false
+  let shared : DurableQueue.PostgresAdmission.ManagedWarm.Shared := {
+    writer := tx, config := dHist.config, history := fq.wireHistory, scope := fq.scope
+    claimants, owners, lanes
+    attach guarded := do
+      let pool ← WarmPool.Postgres.Managed.reopen guarded fleet firstClaimant
+      return (pool.store, pool.capacity)
+    admissible := if cold then some fun claimant => do
+      return (← groupRouteState tx fleet (← routeOf claimant)) != .disabled
+      else none
+    deferCold := if cold then some fun claimant => do
+      return (← groupRouteState tx fleet (← routeOf claimant)) == .dormant
+      else none }
+  shared.verify c.realizationBatch
+  runBoth (do
+    let adviser ← c.remotePlanner.mapM Hydra.Scheduler.Grpc.configuredPlanner
+    shared.admit c.admissionBatch (fun snapshot => do
+      if let some request := adviser then
+        unless snapshot.requests.isEmpty do return ← request snapshot
+      return snapshot.plan) (fun events => do
+        for event in events do
+          if let some cause := event.unavailable then throw cause))
+    fun _ => shared.visitPage c.realizationBatch
+
 private def usage :=
-  "usage: hydra-scheduler-postgres (reconcile | execute-realizations | visit-managed-warm) CONFIG --once | schedule-managed-warm-group CONFIG [--once] | schedule-managed-warm CONFIG [--once] | " ++
+  "usage: hydra-scheduler-postgres (reconcile | execute-realizations | visit-managed-warm) CONFIG --once | schedule-managed-warm-group CONFIG [--once] | schedule-managed-warm-shared-group CONFIG [--once] | schedule-managed-warm CONFIG [--once] | " ++
   "refresh-managed-warm CONFIG REVISION INSTANCE | advertise-managed-warm CONFIG [--once] | " ++
   "advertise-managed-warm-group CONFIG [--once] | " ++
   "(install-managed-host | inspect-managed-host) CONFIG | reconcile-managed-host CONFIG VERSION --once | " ++
@@ -915,6 +1032,14 @@ def main : List String → IO UInt32
   | [psql, _, nixStore, "schedule-managed-warm-group", file, "--once"] => do
     let c ← IO.ofExcept (Json.parse (← IO.FS.readFile file) >>= GroupConfig.read)
     runGroup c psql nixStore
+    return 0
+  | [psql, _, nixStore, "schedule-managed-warm-shared-group", file] => do
+    let c ← IO.ofExcept (Json.parse (← IO.FS.readFile file) >>= SharedGroupConfig.read)
+    poll "managed shared group" (c.interval.getD 1000) (runSharedGroup c psql nixStore)
+    return 0
+  | [psql, _, nixStore, "schedule-managed-warm-shared-group", file, "--once"] => do
+    let c ← IO.ofExcept (Json.parse (← IO.FS.readFile file) >>= SharedGroupConfig.read)
+    runSharedGroup c psql nixStore
     return 0
   | [psql, nix, nixStore, "schedule-managed-warm", file] => do
     let json ← IO.ofExcept (Json.parse (← IO.FS.readFile file))

@@ -172,31 +172,37 @@ $pin$;"
 private def checkAllocation (expected : String) : String :=
   s!"DO $$ BEGIN PERFORM hydra_jobset_run_registry.check_allocation({expected}); END $$;"
 
+private def expectedAllocation (allocation : Option Assignment) : String :=
+  (allocation.map fun a => blob a.binding).getD "NULL"
+
 /-- Read only the high water mark of a dedicated scope. The caller
 guards the original registration history in each read transaction. -/
-public def latestInvocationUsing (read : String → IO String) (scope : ByteArray) :
+public def latestInvocationUsing (read : String → IO String) (scope : ByteArray)
+    (allocation : Option Assignment := none) :
     IO (Option UInt64) := do
   let sql := s!"SELECT invocation FROM hydra_jobset_run_registry.runs
     WHERE {equalBytes "scope" scope} ORDER BY invocation DESC LIMIT 1;"
-  let reply ← read (checkAllocation "NULL" ++ sql)
+  let reply ← read (checkAllocation (expectedAllocation allocation) ++ sql)
   if reply.isEmpty then return none
   some <$> Hydra.Sql.decodeUInt64 reply
 
 /-- Read the bounded suffix of one dedicated scope without decoding
 registrations made above the retained cut. -/
 public def pageThroughUsing (read : String → IO String) (scope : ByteArray)
-    (after through : UInt64) (limit : Nat) : IO (Array (ByteArray × Run ByteArray ByteArray)) := do
+    (after through : UInt64) (limit : Nat) (allocation : Option Assignment := none) :
+    IO (Array (ByteArray × Run ByteArray ByteArray)) := do
   let sql := s!"SELECT {entryColumns} FROM hydra_jobset_run_registry.runs
     WHERE {equalBytes "scope" scope} AND invocation > {after} AND invocation <= {through}
     ORDER BY invocation LIMIT {min limit maxPageSize};"
-  parseInventory (← read (checkAllocation "NULL" ++ sql))
+  parseInventory (← read (checkAllocation (expectedAllocation allocation) ++ sql))
 
 /-- Observe a candidate and the least eligible invocation independently
 in one statement on a dedicated scope. The inclusive cut must still
 exist, so a missing row cannot stand for exhaustion. The caller pins
 the original history and compares the witness with the decoded row. -/
 public def firstThroughUsing (read : String → IO String) (scope : ByteArray)
-    (after through : UInt64) : IO (UInt64 × Array (ByteArray × Run ByteArray ByteArray)) := do
+    (after through : UInt64) (allocation : Option Assignment := none) :
+    IO (UInt64 × Array (ByteArray × Run ByteArray ByteArray)) := do
   let table := "hydra_jobset_run_registry.runs"
   let exactScope := equalBytes "scope" scope
   let eligible := s!"{exactScope} AND invocation > {after} AND invocation <= {through}"
@@ -206,17 +212,18 @@ public def firstThroughUsing (read : String → IO String) (scope : ByteArray)
       ORDER BY invocation LIMIT 1) candidate
     WHERE EXISTS (SELECT FROM {table} WHERE {exactScope} AND invocation = {through})
       AND ({after} = 0 OR EXISTS (SELECT FROM {table} WHERE {exactScope} AND invocation = {after}));"
-  let [least, payload] := (← read (checkAllocation "NULL" ++ sql)).splitOn "|"
+  let [least, payload] := (← read (checkAllocation (expectedAllocation allocation) ++ sql)).splitOn "|"
     | throw (IO.userError "missing scheduled registration witness")
   return (← Hydra.Sql.decodeUInt64 least, ← parseInventory payload)
 
 /-- Recover the exact scope and original launch in a dedicated invocation
 namespace. The caller checks the source history in this transaction. -/
-public def byInvocationUsing (read : String → IO String) (invocation : UInt64) :
+public def byInvocationUsing (read : String → IO String) (invocation : UInt64)
+    (allocation : Option Assignment := none) :
     IO (Option (ByteArray × Run ByteArray ByteArray)) := do
   let sql := s!"SELECT encode(scope, 'hex') || ':' || {runColumns}
     FROM hydra_jobset_run_registry.runs WHERE invocation = {invocation};"
-  parseLatest (← read (checkAllocation "NULL" ++ sql))
+  parseLatest (← read (checkAllocation (expectedAllocation allocation) ++ sql))
 
 private def openConfigured (execute : Transaction) (allocation : Option Assignment) (bootstrap := true) :
     IO (Registry ByteArray ByteArray ByteArray ByteArray) := do

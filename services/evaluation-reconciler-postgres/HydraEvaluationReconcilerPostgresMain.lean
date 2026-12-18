@@ -458,8 +458,9 @@ private def groupedConfig (command : _root_.Command) (json : Json) (c : Schedule
   fields queue ["evaluator", "destination", "scope", "wireHistory", "evaluationPlacement", "rule"]
   for key in ["evaluator", "destination"] do
     let history ← queue.getObjVal? key
-    fields history ["registry", "ledger", "evaluationOrigin", "realizationOrigin", "ledgerHistory",
-      "pool", "resourceLimits"]
+    let extraHist := if key == "evaluator" then ["invocationRange"] else []
+    fields history (extraHist ++ ["registry", "ledger", "evaluationOrigin", "realizationOrigin", "ledgerHistory",
+      "pool", "resourceLimits"])
     for role in ["registry", "ledger"] do
       fields (← history.getObjVal? role) ["service", "serviceFile"]
   unless c.rule.placements.size > 1 && toJson c.destination.registry == toJson c.destination.ledger &&

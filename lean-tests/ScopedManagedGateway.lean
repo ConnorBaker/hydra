@@ -40,14 +40,14 @@ private def install (psql sqlite dir : System.FilePath) (project : String) (wire
   let store ← ResourceReservedPostgres.openWith tx "evaluation" evalLimits
   let some ep := store.authority.lineage | throw (IO.userError "missing evaluation ledger")
   let scope := (toJson (project, "ci")).compress
-  let e : Config := ⟨ep, ← freshOrigin, "evaluation", evalLimits, #[scope], none⟩
+  let e : Config := ⟨ep, ← freshOrigin, "evaluation", evalLimits, #[scope], none, none⟩
   prepare tx e .ordinary
   let pin := fun c => String.ofList (List.replicate 64 c)
   let claimants : Array UInt64 := if grouped then #[19, 20] else #[19]
   let fleet ← WarmPool.Postgres.Managed.provision target ⟨"", pin wire, "warm", destLimits, pin 'c', claimants⟩
   let pool ← WarmPool.Postgres.Managed.reopen target fleet 19
   let some dp := pool.store.lineage | throw (IO.userError "missing destination ledger")
-  let d : Config := ⟨dp, ← freshOrigin, "warm", destLimits, #[], none⟩
+  let d : Config := ⟨dp, ← freshOrigin, "warm", destLimits, #[], none, none⟩
   prepare target d .managedWarm
   let placements : Array NamedPlacement :=
     if grouped then #[

@@ -1,6 +1,7 @@
 module
 
 public import HydraQueuePostgres.NamedEvaluationMaterialization.ScheduledObservation
+public import HydraRegistry.JobsetRunRegistry.Allocation
 public import HydraSqlPostgres.Service
 import HydraCompletionPostgres.ResourceReserved.HeldPage
 
@@ -8,6 +9,17 @@ namespace Hydra.Controller.NamedEvaluationMaterialization.Postgres.ScheduledConf
 
 open Lean Hydra.Completion DurableQueue
 open Hydra.Sql.Postgres (ServiceTarget)
+
+/-- Pinned invocation range assignment for a trigger source registry participating
+in a shared evaluator journal or shared realization fleet. -/
+public structure RangePin where
+  owner : String
+  ranges : Array JobsetRunRegistry.InvocationRange
+  deriving FromJson, ToJson
+
+public def RangePin.assignment (pin : RangePin) : Except String JobsetRunRegistry.Assignment := do
+  let alloc ← JobsetRunRegistry.Allocation.reserve pin.owner pin.ranges
+  return ⟨alloc, none⟩
 
 public structure History where
   registry : ServiceTarget
@@ -18,6 +30,7 @@ public structure History where
   pool : String
   resourceLimits : Array ResourceReservation.Limit
   admissionPolicy : Option RegistrationAdmission.ManagedPolicy := none
+  invocationRange : Option RangePin := none
   deriving FromJson
 
 public structure Config where
@@ -41,9 +54,11 @@ public def History.open (h : History) (psql : System.FilePath) (scopes : Array S
     let page ← ResourceReservedPostgres.HeldPage.query ledger window none 1
     discard <| IO.ofExcept (ResourceReservedPostgres.HeldPage.checked window none 1
       page.history page.binding page.rows)
+  let allocation ← IO.ofExcept (h.invocationRange.mapM RangePin.assignment)
   let config : PostgresAdmission.Identity.Config :=
     ⟨⟨"hydra_resource_reserved", h.ledgerHistory, verify⟩,
-      ⟨h.evaluationOrigin, h.realizationOrigin⟩, h.pool, h.resourceLimits, scopes, h.admissionPolicy⟩
+      ⟨h.evaluationOrigin, h.realizationOrigin⟩, h.pool, h.resourceLimits, scopes,
+      h.admissionPolicy, allocation⟩
   config.pin.verify
   return ⟨(source · true), (ledger · true), config⟩
 

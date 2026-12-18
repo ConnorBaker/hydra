@@ -64,7 +64,7 @@ public def authenticateTransfer (link : Postgres.ManagedWarm.GroupLink)
   let n := item.origin.attempt.invocation
   unless n > 0 do throw (IO.userError "invalid grouped invocation")
   let [(token, run)] := (← PostgresJobsetRunRegistry.pageThroughUsing
-      (Identity.read e.source e.config) scope.toUTF8 (n - 1) n 1).toList
+      (Identity.read e.source e.config) scope.toUTF8 (n - 1) n 1 e.config.allocation).toList
     | throw (IO.userError "missing grouped trigger")
   unless run.attempt = item.origin.attempt do throw (IO.userError "changed grouped attempt")
   let id ← IO.ofExcept (Hydra.Evaluator.JournalAuthority.parse link.rule.authority)

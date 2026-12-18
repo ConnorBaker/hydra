@@ -97,7 +97,7 @@ private def exercise (tx : Hydra.Sql.Postgres.Transaction) (nix nixStore : Syste
   let installed ← IO.ofExcept (RealizationEligibility.provisionManaged setup "worker" 19 "fixture")
   check installed.isSome "missing setup policy"
   let c : PostgresAdmission.Identity.Config :=
-    ⟨pin, ← freshOrigin, fleet.pool, fleet.limits, #[], if strict then installed else none⟩
+    ⟨pin, ← freshOrigin, fleet.pool, fleet.limits, #[], if strict then installed else none, none⟩
   discard <| PostgresJobsetRunRegistry.openWith tx
   let registry ← PostgresRealizationRegistration.openWith tx firstRealization lastRealization
   provisionSource tx c

@@ -114,7 +114,7 @@ public def RetainedGroup (tx : Tx) (c : Identity.Config) (r : Rule) (item : Sele
     (key : Key) (rows : Fin r.placements.size → Input) (u v : ST.Internal.Void IO.RealWorld) : Prop :=
     let s := Identity.scope tx tx c .managedWarm
     ∃ d : PlacementSet.Discovery r c.limits item item, ∃ a sql,
-      PostgresEnrollment.lookup (Identity.read tx c) key u = .ok (some (.realization item)) a ∧
+      PostgresEnrollment.lookup (Identity.read tx c) key none u = .ok (some (.realization item)) a ∧
       PlacementSet.discover r c.limits item item = .ok d ∧ d.inputs key = .ok rows ∧
       (groupStatement s r item key rows >>= Identity.command c) = .ok sql ∧
       ledger (Identity.ledger tx s) s sql false a = .ok "retained" v

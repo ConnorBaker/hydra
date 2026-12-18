@@ -209,7 +209,7 @@ public theorem checked (ok : check source writer c t call item a = .ok () b) :
     ∃ intent u v view, item.entry = .realization intent ∧ item.worker = t.worker ∧
       PostgresAdmission.Identity.recover source writer c call a = .ok (some item) u ∧
       PostgresEnrollment.check (PostgresAdmission.atKey (PostgresAdmission.Identity.read source c) call)
-        s.binding c.limits item.entry item.id t.worker call u = .ok true v ∧
+        s.binding c.limits item.entry item.id t.worker call none u = .ok true v ∧
       decision source writer c t call v = .ok view b ∧
       view.entry = .pending (some 0) ∧ view.receipt = some (.recorded (.granted 0)) ∧
       view.charged = some true := by

@@ -238,7 +238,185 @@ private def coldBurst (psql services setup exe scheduler adviser gateway curl di
     discard <| plannerProc.wait
   IO.println "Cold grouped burst admitted both dormant workers via HiGHS and passed gateway readiness"
 
+private def sharedBurst (psql services setup exe scheduler adviser gateway curl dir evaluator producer : String) : IO Unit := do
+  let directory := System.FilePath.mk dir
+  IO.FS.createDirAll directory
+  let release := directory / "release.nix"
+  let profileA : Profiles.Profile := {key := "lane-a", source := release.toString}
+  let profileB : Profiles.Profile := {key := "lane-b", source := release.toString}
+  let serviceTarget := fun name => (⟨name, services⟩ : Sql.Postgres.ServiceTarget)
+  let journal := Json.mkObj [("service", "journal"), ("serviceFile", toJson services), ("epoch", toJson 0)]
+  let evalCfg := Json.mkObj [("postgresJournal", journal), ("psql", toJson psql),
+    ("iets", toJson producer), ("profiles", toJson #[profileA, profileB])]
+  let evalFile := (directory / "eval-init.json").toString
+  IO.FS.writeFile evalFile evalCfg.compress
+  let raw ← IO.Process.run {
+    cmd := evaluator, args := #["--provision-journal", evalFile],
+    env := #[("HYDRA_EVALUATOR_SQLITE", none)]}
+  let id ← IO.ofExcept (JournalAuthority.parse raw.trimAscii.toString)
+  let port ← unusedPort
+  let ranges := Json.arr #[
+    Json.mkObj [("authority", "lane-a"), ("first", toJson 1), ("last", toJson 1000)],
+    Json.mkObj [("authority", "lane-b"), ("first", toJson 1001), ("last", toJson 2000)]]
+  let rangePin := fun owner => Json.mkObj [("owner", toJson owner), ("ranges", ranges)]
+  let oneCpu : Array ResourceReservation.Charge := #[⟨"cpu", 1⟩]
+  let first : NamedPlacement := ⟨"on-demand", "worker-a", 81, 19, "ci", "local", #[⟨"on-demand", 1⟩]⟩
+  let other : NamedPlacement := ⟨"spot", "worker-b", 82, 20, "ci", "local", #[⟨"spot", 1⟩]⟩
+  let destLimits : Array ResourceReservation.Limit := #[⟨"on-demand", 1⟩, ⟨"spot", 1⟩]
+  let ruleFor := fun prof => ({
+    authority := id.val, profile := prof, name := ["early"], output := "out"
+    originStore := "local", placements := #[first, other] } : NamedEvaluationMaterialization.Rule)
+  let placement : EvaluationEnrollment.Placement := ⟨"eval", 3, 4, oneCpu⟩
+  let managed := serviceTarget "managed"
+  -- 1. Provision demo/a with fresh source_a, ledger_a, and shared managed fleet.
+  let cfgA := Json.mkObj [
+    ("source", toJson (serviceTarget "source_a")), ("ledger", toJson (serviceTarget "ledger_a")),
+    ("managed", toJson managed), ("host", "localhost"), ("port", toJson port.toNat),
+    ("evaluationPlacement", toJson placement), ("realizationResourceLimits", toJson destLimits),
+    ("rule", toJson (ruleFor "lane-a")), ("groupedManaged", true), ("reserveWhileCold", true),
+    ("scalerElection", true), ("invocationRange", rangePin "lane-a"),
+    ("project", "demo"), ("jobset", "a")]
+  let setupA := (directory / "setup-a.json").toString
+  IO.FS.writeFile setupA cfgA.compress
+  let outA ← IO.Process.output {cmd := setup, args := #[setupA]}
+  check (outA.exitCode == 0) s!"setup demo/a failed: {outA.stderr}"
+  let receiptA ← IO.ofExcept (Json.parse outA.stdout)
+  let pathA := (directory / "receipt-a.json").toString
+  IO.FS.writeFile pathA receiptA.compress
+  let queueA ← IO.ofExcept (receiptA.getObjVal? "managedWarmQueue")
+  let destA ← IO.ofExcept (queueA.getObjVal? "destination")
+  -- 2. Attach demo/b onto the EXACT SAME managed fleet database!
+  let existingManaged := Json.mkObj [
+    ("evaluationOrigin", ← IO.ofExcept (destA.getObjVal? "evaluationOrigin")),
+    ("realizationOrigin", ← IO.ofExcept (destA.getObjVal? "realizationOrigin")),
+    ("ledgerHistory", ← IO.ofExcept (destA.getObjVal? "ledgerHistory")),
+    ("pool", ← IO.ofExcept (destA.getObjVal? "pool")),
+    ("resourceLimits", ← IO.ofExcept (destA.getObjVal? "resourceLimits")),
+    ("wireHistory", ← IO.ofExcept (queueA.getObjVal? "wireHistory")),
+    ("scope", ← IO.ofExcept (queueA.getObjVal? "scope"))]
+  let cfgB := Json.mkObj [
+    ("source", toJson (serviceTarget "source_b")), ("ledger", toJson (serviceTarget "ledger_b")),
+    ("managed", toJson managed), ("host", "localhost"), ("port", toJson port.toNat),
+    ("evaluationPlacement", toJson placement), ("rule", toJson (ruleFor "lane-b")),
+    ("groupedManaged", true), ("reserveWhileCold", true), ("scalerElection", true),
+    ("invocationRange", rangePin "lane-b"), ("existingManaged", existingManaged),
+    ("project", "demo"), ("jobset", "b")]
+  let setupB := (directory / "setup-b.json").toString
+  IO.FS.writeFile setupB cfgB.compress
+  let outB ← IO.Process.output {cmd := setup, args := #["--attach-group", setupB]}
+  check (outB.exitCode == 0) s!"attach demo/b failed: {outB.stderr}"
+  let receiptB ← IO.ofExcept (Json.parse outB.stdout)
+  let pathB := (directory / "receipt-b.json").toString
+  IO.FS.writeFile pathB receiptB.compress
+  let queueB ← IO.ofExcept (receiptB.getObjVal? "managedWarmQueue")
+  -- Install rosters for both lanes.
+  check ((← IO.Process.output {cmd := exe, args := #["--install-roster", pathA]}).exitCode == 0) "roster A"
+  check ((← IO.Process.output {cmd := exe, args := #["--install-roster", pathB]}).exitCode == 0) "roster B"
+  -- 3. Start ONE web-gateway portfolio serving BOTH demo/a and demo/b sharing managed!
+  let gwPort ← unusedPort
+  let memberFor := fun (jobset prof srcSvc : String) (q : Json) => Json.mkObj [
+    ("project", "demo"), ("jobset", toJson jobset),
+    ("groupedManaged", true), ("reserveWhileCold", true),
+    ("remote", Json.mkObj [
+      ("registry", Json.mkObj [("backend", "postgres"), ("executable", toJson psql),
+        ("postgres", toJson (serviceTarget srcSvc))]),
+      ("managedWarmQueue", q),
+      ("evaluator", Json.mkObj [("authority", toJson id.val), ("host", "localhost"),
+        ("port", toJson port.toNat), ("iets", toJson producer)]),
+      ("profiles", Json.arr #[Json.mkObj [("project", "demo"), ("jobset", toJson jobset), ("profile", toJson prof)]])])]
+  let jobObj := fun (name : String) => Json.mkObj [("project", "demo"), ("name", toJson name),
+    ("source", toJson release.toString),
+    ("selections", Json.arr #[Json.mkObj [("name", toJson (["early"] : List String)), ("output", "out")]])]
+  let gwCfg := Json.mkObj [
+    ("jobsets", Json.arr #[jobObj "a", jobObj "b"]),
+    ("remote", Json.mkObj [
+      ("managedWarmQueues", Json.arr #[memberFor "a" "lane-a" "source_a" queueA,
+        memberFor "b" "lane-b" "source_b" queueB]),
+      ("readinessBudgetMs", toJson 300)])]
+  let gwFile := (directory / "gateway.json").toString
+  IO.FS.writeFile gwFile gwCfg.compress
+  let gwProc ← IO.Process.spawn {
+    cmd := gateway, args := #[gwFile, toString gwPort.toNat],
+    stdin := .null, stdout := .piped, stderr := .piped }
+  try
+    let mut ready := false
+    for _ in [:50] do
+      let r ← IO.Process.output {cmd := curl, args := #["-fsS", s!"http://127.0.0.1:{gwPort.toNat}/api/v1/ready"]}
+      if r.exitCode == 0 then ready := true; break
+      IO.sleep 100
+    check ready "shared portfolio gateway did not become ready"
+    let trig := fun (name tid : String) => do
+      let r ← IO.Process.output {cmd := curl, args := #["-fsS", "--json",
+        (Json.mkObj [("triggerId", toJson tid), ("force", true)]).compress,
+        s!"http://127.0.0.1:{gwPort.toNat}/api/v1/jobsets/demo/{name}/trigger"]}
+      check (r.exitCode == 0) s!"trigger {name} failed: {r.stderr}"
+      let body ← IO.ofExcept (Json.parse r.stdout)
+      IO.ofExcept (body.getObjValAs? Nat "runId")
+    let runA ← trig "a" "shared-a"
+    let runB ← trig "b" "shared-b"
+    check (runA == 1 && runB == 1001) s!"expected disjoint invocation ranges (1, 1001), got ({runA}, {runB})"
+  finally
+    gwProc.kill
+    discard <| gwProc.wait
+  -- 4. Reconcile BOTH jobsets into the SAME managed database.
+  IO.FS.writeFile (directory / "release.nix.report") "ready"
+  let evalDir := directory / "eval"
+  try
+    listen evaluator evalCfg id evalDir port fun address => do
+      for (recJson, recName, tok) in #[(receiptA, "rec-a.json", "shared-a"), (receiptB, "rec-b.json", "shared-b")] do
+        let recFile := (evalDir / recName).toString
+        IO.FS.writeFile recFile (recJson.setObjVal! "port" (toJson address.port.toNat)).compress
+        let mut ok := false
+        for _ in [:25] do
+          let r ← IO.Process.output {cmd := exe, args := #[recFile, tok]}
+          check (r.exitCode == 0) s!"reconcile {tok} failed: {r.stderr}"
+          if r.stdout == "transferred\n" then ok := true; break
+          IO.sleep 100
+        check ok s!"failed to transfer {tok}"
+  finally
+    IO.FS.writeFile release "ready"
+  -- 5. Schedule BOTH jobsets together via schedule-managed-warm-shared-group + HiGHS over DNS!
+  let plannerPort ← unusedPort
+  let plannerProc ← IO.Process.spawn {
+    cmd := adviser, args := #[s!"127.0.0.1:{plannerPort.toNat}"],
+    stdin := .null, stdout := .piped, stderr := .piped }
+  try
+    let mut ready := false
+    for _ in [:50] do
+      IO.sleep 100
+      let probe ← IO.Process.output {cmd := curl, args := #["--http2-prior-knowledge", "-s",
+        s!"http://127.0.0.1:{plannerPort.toNat}/"]}
+      if probe.exitCode != 7 then ready := true; break
+    check ready "HiGHS planner did not listen"
+    let w1 ← unusedPort
+    let w2 ← unusedPort
+    let sharedCfg := Json.mkObj [
+      ("groupedManaged", true), ("reserveWhileCold", true),
+      ("lanes", Json.arr #[
+        Json.mkObj [("project", "demo"), ("jobset", "a"), ("managedWarmQueue", queueA)],
+        Json.mkObj [("project", "demo"), ("jobset", "b"), ("managedWarmQueue", queueB)]]),
+      ("routes", Json.arr #[
+        Json.mkObj [("claimant", "19"), ("host", "localhost"), ("port", toJson w1.toNat)],
+        Json.mkObj [("claimant", "20"), ("host", "localhost"), ("port", toJson w2.toNat)]]),
+      ("admissionBatch", toJson 2), ("realizationBatch", toJson 2),
+      ("remotePlanner", Json.mkObj [("host", "localhost"), ("port", toJson plannerPort.toNat)])]
+    let schedFile := (directory / "shared-schedule.json").toString
+    IO.FS.writeFile schedFile sharedCfg.compress
+    let res ← IO.Process.output {cmd := scheduler, args := #["schedule-managed-warm-shared-group", schedFile, "--once"]}
+    check (res.exitCode == 0) s!"shared group schedule failed: {res.stderr}"
+    let tx := (managed.connection psql).transaction
+    let held ← tx "SELECT g.claimant::text FROM hydra_resource_reserved.recoverable_grants g JOIN hydra_resource_reserved.slot_grants s USING (request_id, generation, operation) WHERE s.held ORDER BY g.claimant" true
+    check (held == "19\n20") s!"expected both cold workers charged across demo/a and demo/b, got: {held}"
+  finally
+    plannerProc.kill
+    discard <| plannerProc.wait
+  IO.println "Shared cold grouped fleet placed demo/a and demo/b concurrently via HiGHS"
+
 def main (args : List String) : IO Unit := do
+  if let ("shared" :: rest) := args then
+    let [psql, services, setup, exe, scheduler, adviser, gateway, curl, dir, evaluator, producer] := rest
+      | throw (IO.userError "usage: ManagedGroupInstallation shared ...")
+    return ← sharedBurst psql services setup exe scheduler adviser gateway curl dir evaluator producer
   if let ("cold" :: rest) := args then
     let [psql, services, setup, exe, scheduler, adviser, gateway, curl, dir, evaluator, producer] := rest
       | throw (IO.userError "usage: ManagedGroupInstallation cold PSQL SERVICES SETUP RECONCILER SCHEDULER ADVISER GATEWAY CURL DIR EVALUATOR PRODUCER")

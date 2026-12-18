@@ -2,6 +2,7 @@ module
 
 public import HydraQueue.DurableQueue.RegistrationPage
 public import HydraQueue.DurableQueue.RegistrationBinding
+public import HydraRegistry.JobsetRunRegistry.Allocation
 import HydraRegistryPostgres.JobsetRunRegistry
 import HydraRegistryPostgres.RealizationRegistration
 import HydraFoundation.EST
@@ -15,10 +16,12 @@ open Hydra.Completion
 /-- Read from a dedicated invocation namespace and the scheduler's fixed
 realization interval. The supplied reader must pin the authorized histories
 in each transaction, including high-water and empty-page observations. -/
-public def reader (read : String → IO String) : RegistrationReader :=
+public def reader (read : String → IO String)
+    (allocation : Option JobsetRunRegistry.Assignment := none) : RegistrationReader :=
   let selections := PostgresRealizationRegistration.inRange read firstRealization lastRealization
-  { latestInvocation := PostgresJobsetRunRegistry.latestInvocationUsing read
-    evaluationPage := PostgresJobsetRunRegistry.pageThroughUsing read
+  { latestInvocation := fun scope => PostgresJobsetRunRegistry.latestInvocationUsing read scope allocation
+    evaluationPage := fun scope after through limit =>
+      PostgresJobsetRunRegistry.pageThroughUsing read scope after through limit allocation
     lastRequest := PostgresRealizationRegistration.lastRequestUsing selections
     realizationPage := PostgresRealizationRegistration.pageThroughUsing selections }
 
@@ -27,20 +30,21 @@ The caller owns a revision cursor for this exact roster and authorization.
 Reading neither advances that cursor nor authorizes a submission. -/
 public def page (read : String → IO String) (binding : RegistrationBinding)
     (limits : Array ResourceReservation.Limit) (scopes : Array String)
-    (limit : Nat) (observe : IO WindowCursor) : IO RegistrationPage := do
+    (limit : Nat) (observe : IO WindowCursor)
+    (allocation : Option JobsetRunRegistry.Assignment := none) : IO RegistrationPage := do
   unless scopes.toList.eraseDups.length == scopes.size && 0 < limit && limit ≤ 256 do
     throw (IO.userError "invalid registration scope roster or page size")
-  let found ← registrationPage observe ((reader read).sources (.named limits) scopes limit)
+  let found ← registrationPage observe ((reader read allocation).sources (.named limits) scopes limit)
   binding.verify
   return found
 
 /-- The returned page is exactly the shared scheduler read at this turn,
 followed by the source and ledger checks at their actual IO states. -/
-public theorem checked {read binding limits scopes limit observe found u v}
-    (ok : page read binding limits scopes limit observe u = .ok found v) :
+public theorem checked {read binding limits scopes limit observe allocation found u v}
+    (ok : page read binding limits scopes limit observe allocation u = .ok found v) :
     0 < limit ∧ limit ≤ 256 ∧ scopes.toList.eraseDups.length = scopes.size ∧
     ∃ a b source,
-      registrationPage observe ((reader read).sources (.named limits) scopes limit) u = .ok found a ∧
+      registrationPage observe ((reader read allocation).sources (.named limits) scopes limit) u = .ok found a ∧
       binding.observe a = .ok source b ∧ binding.permitted source ∧
       binding.authorize b = .ok binding.expected v := by
   unfold page at ok

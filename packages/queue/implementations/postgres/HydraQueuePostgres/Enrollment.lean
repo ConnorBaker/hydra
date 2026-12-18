@@ -4,6 +4,7 @@ public import HydraQueue.DurableQueue.EnrollmentPlacements
 public import HydraQueue.DurableQueue.RegistrationBinding
 public import HydraQueue.DurableQueue.RequestRange
 public import HydraQueue.NamedEvaluationConsumer
+public import HydraRegistry.JobsetRunRegistry.Allocation
 import HydraRegistryPostgres.JobsetRunRegistry
 import HydraRegistryPostgres.RealizationRegistration
 import all HydraQueue.DurableQueue.RealizationEnrollment
@@ -32,9 +33,10 @@ public inductive Entry where
 
 /-- Observe at most one row in the corresponding protected history. The
 reader must check that history in the same transaction as the query. -/
-public def lookup (read : String → IO String) (key : Key) : IO (Option Entry) := do
+public def lookup (read : String → IO String) (key : Key)
+    (allocation : Option JobsetRunRegistry.Assignment := none) : IO (Option Entry) := do
   if isEvaluationRequest key.request then
-    let some (scope, run) ← PostgresJobsetRunRegistry.byInvocationUsing read key.request
+    let some (scope, run) ← PostgresJobsetRunRegistry.byInvocationUsing read key.request allocation
       | return none
     unless run.attempt.invocation == key.request && run.attempt.number == key.generation do
       return none
@@ -93,9 +95,10 @@ authorization must stay fixed through any subsequent effect. This check
 does not establish that the grant won or that a worker can start. -/
 public def check (read : String → IO String) (binding : RegistrationBinding)
     (limits : Array ResourceReservation.Limit) (expected : Entry)
-    (id worker : String) (call : Call) : IO Bool := do
+    (id worker : String) (call : Call)
+    (allocation : Option JobsetRunRegistry.Assignment := none) : IO Bool := do
   unless compatible expected call do return false
-  unless (← lookup read call.key) = some expected do return false
+  unless (← lookup read call.key allocation) = some expected do return false
   unless matchesOffer (← expected.offers limits) id worker call do return false
   binding.verify
   return true
@@ -104,9 +107,10 @@ public def check (read : String → IO String) (binding : RegistrationBinding)
 and both ordered rechecks. A different worker cannot supply the charges. -/
 public theorem checked {read : String → IO String} {binding : RegistrationBinding}
     {limits : Array ResourceReservation.Limit} {expected : Entry}
-    {id worker : String} {call : Call} {s t : ST.Internal.Void IO.RealWorld}
-    (ok : check read binding limits expected id worker call s = .ok true t) :
-    ∃ u offers v source w, lookup read call.key s = .ok (some expected) u ∧
+    {id worker : String} {call : Call} {allocation : Option JobsetRunRegistry.Assignment}
+    {s t : ST.Internal.Void IO.RealWorld}
+    (ok : check read binding limits expected id worker call allocation s = .ok true t) :
+    ∃ u offers v source w, lookup read call.key allocation s = .ok (some expected) u ∧
       expected.offers limits u = .ok offers v ∧ call.request.expected = none ∧
       (∃ p ∈ offers, p.id = id ∧ p.worker = worker ∧ p.operation = call.operation ∧
         p.claimant = call.request.claimant ∧ p.descriptor = call.request.descriptor) ∧
@@ -138,10 +142,10 @@ public theorem checked {read : String → IO String} {binding : RegistrationBind
 and placement decoder. The same evidence supplies the accepted placement
 and any independent producer comparison, before the ledger recheck. -/
 public theorem checkedRealization {read binding limits intent id worker}
-    {call : Call} {s t}
-    (ok : check read binding limits (.realization intent) id worker call s = .ok true t) :
+    {call : Call} {allocation} {s t}
+    (ok : check read binding limits (.realization intent) id worker call allocation s = .ok true t) :
     ∃ u text json rows report,
-      lookup read call.key s = .ok (some (.realization intent)) u ∧
+      lookup read call.key allocation s = .ok (some (.realization intent)) u ∧
       String.fromUTF8? intent.evidence = some text ∧ Lean.Json.parse text = .ok json ∧
       (Capacity.Mode.named limits).decodePlacements json = .ok rows ∧
       RealizationEnrollment.citation json = .ok report ∧ RealizationEnrollment.Attributed json ∧
@@ -183,8 +187,8 @@ public theorem checkedRealization {read binding limits intent id worker}
 /-- A successful evaluation comparison binds the work to this registration
 attempt even when the stored placement was supplied explicitly. -/
 public theorem checkedEvaluation {read binding limits scope request producer attempt id worker}
-    {call : Call} {s t}
-    (ok : check read binding limits (.evaluation scope request producer attempt) id worker call s
+    {call : Call} {allocation} {s t}
+    (ok : check read binding limits (.evaluation scope request producer attempt) id worker call allocation s
       = .ok true t) :
     ∃ work, evaluationWork call = .ok work ∧ work.attempt = attempt := by
   unfold check at ok

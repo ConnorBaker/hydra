@@ -34,7 +34,7 @@ private def readPins (source writer : Tx) (dir : System.FilePath) (seed : Bool) 
     | throw (IO.userError "invalid fixture pins")
   let store ← ResourceReservedPostgres.reopen writer pool limits identity
   let some pin := store.authority.lineage | throw (IO.userError "missing reopened ledger identity")
-  let c : Config := ⟨pin, ⟨evaluation, realization⟩, pool, limits, #[scopeName], none⟩
+  let c : Config := ⟨pin, ⟨evaluation, realization⟩, pool, limits, #[scopeName], none, none⟩
   if seed then
     discard <| PostgresJobsetRunRegistry.openWith source
     discard <| PostgresRealizationRegistration.openWith source firstRealization lastRealization

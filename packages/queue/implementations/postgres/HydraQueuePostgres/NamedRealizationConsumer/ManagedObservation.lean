@@ -71,7 +71,7 @@ public def Confirmed (r : Reader) (item : SelectedIntent) (call : Decision.Call)
     (∃ original u v, r.enrollment call s = .ok (some original) u ∧
       original.entry = .realization item ∧
       PostgresEnrollment.check (r.registration call) r.scope.binding r.config.limits
-        (.realization item) original.id original.worker call u = .ok true v ∧
+        (.realization item) original.id original.worker call none u = .ok true v ∧
       Decision.read r.tx r.config.pin r.config.pool r.config.limits call .managedWarm v = .ok view t) ∧
     (view.winner = none ∨
       (view.winner.map (·.row.call) = some call ∧

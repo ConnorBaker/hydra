@@ -30,6 +30,8 @@ public structure Scope where
   mode : Mode := .ordinary
   /-- Present only for a dedicated managed realization roster. -/
   policy : Option RegistrationAdmission.ManagedPolicy
+  /-- Optional pinned invocation range on the trigger source registry. -/
+  allocation : Option JobsetRunRegistry.Assignment := none
 
 /-- The logical identity serialized into the cursor row and every marker. -/
 public structure Identity where
@@ -146,7 +148,7 @@ public def observe (tx : Tx) (s : Scope) : IO WindowCursor := do
 /-- One bounded turn using the original ledger, binding, roster and limits.
 The supplied reader must guard the source histories in each transaction. -/
 public def page (tx : Tx) (s : Scope) (read : String → IO String) (limit : Nat) : IO RegistrationPage :=
-  PostgresRegistration.page read s.binding s.limits s.scopes limit (observe tx s)
+  PostgresRegistration.page read s.binding s.limits s.scopes limit (observe tx s) s.allocation
 
 /-- Equal valid row keys force the same physical source order and
 registration origins. The last column is always the realization source. -/

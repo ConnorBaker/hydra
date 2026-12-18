@@ -37,7 +37,7 @@ private def replica (psql services : String) (pins : String × String) : IO Rost
   let openLedger := fun name history a b scopes mode => do
     let target : Sql.Postgres.ServiceTarget := ⟨name, services⟩
     let source : ScheduledConfig.History :=
-      ⟨target, target, pin a, pin b, history, name, limits, none⟩
+      ⟨target, target, pin a, pin b, history, name, limits, none, none⟩
     let saved ← source.open psql scopes mode
     let tx := (target.connection psql).transaction
     return (⟨tx, tx, saved.config⟩ : ManagedWarm.Ledger)

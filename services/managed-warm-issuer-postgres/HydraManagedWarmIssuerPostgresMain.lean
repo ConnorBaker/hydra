@@ -134,8 +134,9 @@ private def checkGroupQueue (json : Json) (c : ScheduledConfig.Config) : Except 
   onlyFields queue ["evaluator", "destination", "scope", "wireHistory", "evaluationPlacement", "rule"]
   for key in ["evaluator", "destination"] do
     let history ← queue.getObjVal? key
-    onlyFields history ["registry", "ledger", "evaluationOrigin", "realizationOrigin", "ledgerHistory",
-      "pool", "resourceLimits"]
+    let extraHist := if key == "evaluator" then ["invocationRange"] else []
+    onlyFields history (extraHist ++ ["registry", "ledger", "evaluationOrigin", "realizationOrigin", "ledgerHistory",
+      "pool", "resourceLimits"])
     for role in ["registry", "ledger"] do
       onlyFields (← history.getObjVal? role) ["service", "serviceFile"]
   unless (← queue.getObjVal? "rule") == toJson c.rule &&

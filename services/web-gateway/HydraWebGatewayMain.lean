@@ -465,14 +465,51 @@ private def distinct (ids : Array String) : Bool := Id.run do
 
 /-- Each lane uses a separate protected producer, allocator and managed
 destination. A native ledger holds a single retained transfer policy. -/
+private def sameDestination (a b : Member) : Bool :=
+  a.grouped && b.grouped &&
+    a.config.destination.ledgerHistory == b.config.destination.ledgerHistory &&
+    a.config.destination.evaluationOrigin == b.config.destination.evaluationOrigin &&
+    a.config.destination.realizationOrigin == b.config.destination.realizationOrigin &&
+    a.config.destination.pool == b.config.destination.pool &&
+    a.config.destination.resourceLimits == b.config.destination.resourceLimits &&
+    a.config.wireHistory == b.config.wireHistory &&
+    a.config.scope == b.config.scope
+
+private def disjointRanges (a b : Member) : Bool :=
+  match a.config.evaluator.invocationRange, b.config.evaluator.invocationRange with
+  | some ra, some rb =>
+    ra.owner != rb.owner && toJson ra.ranges == toJson rb.ranges &&
+      ra.assignment.isOk && rb.assignment.isOk
+  | _, _ => false
+
+private def validPortfolioMembers (members : Array Member) : Bool := Id.run do
+  let evalIds := members.map (·.config.evaluator.ledgerHistory)
+  if !distinct evalIds then return false
+  let evalOrigins := members.flatMap fun m =>
+    #[m.config.evaluator.evaluationOrigin, m.config.evaluator.realizationOrigin]
+  if !distinct evalOrigins then return false
+  for m in members do
+    if evalIds.contains m.config.destination.ledgerHistory then return false
+    if evalOrigins.contains m.config.destination.evaluationOrigin ||
+        evalOrigins.contains m.config.destination.realizationOrigin then return false
+  for i in [:members.size] do
+    for j in [i + 1 : members.size] do
+      let some a := members[i]? | continue
+      let some b := members[j]? | continue
+      if a.config.rule.authority == b.config.rule.authority && !disjointRanges a b then
+        return false
+      let sharesDest :=
+        a.config.destination.ledgerHistory == b.config.destination.ledgerHistory ||
+        a.config.destination.evaluationOrigin == b.config.destination.evaluationOrigin ||
+        a.config.destination.realizationOrigin == b.config.destination.realizationOrigin ||
+        a.config.wireHistory == b.config.wireHistory
+      if sharesDest then
+        if !(sameDestination a b && disjointRanges a b) then return false
+  return true
+
 def openPortfolio (jobs : Array Jobset) (members : Array Member) : IO Scoped.Portfolio := do
   validateJobsets jobs
-  unless !jobs.isEmpty && jobs.size == members.size &&
-      distinct (members.map (·.config.rule.authority)) &&
-      distinct (members.map (·.config.evaluator.ledgerHistory) ++ members.map (·.config.destination.ledgerHistory)) &&
-      distinct (members.flatMap fun m => #[m.config.evaluator.evaluationOrigin,
-        m.config.evaluator.realizationOrigin, m.config.destination.evaluationOrigin, m.config.destination.realizationOrigin]) &&
-      distinct (members.map (·.config.wireHistory)) do
+  unless !jobs.isEmpty && jobs.size == members.size && validPortfolioMembers members do
     throw (IO.userError "managed jobset routes require distinct protected histories and exact scope coverage")
   let routes ← jobs.mapM fun job => do
     let #[member] := members.filter fun member =>

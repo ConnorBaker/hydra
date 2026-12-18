@@ -37,8 +37,11 @@ pinned pair and allocation in every source transaction, including Ensure.
 A working ledger is required when opening the handle. -/
 public def registry (e : Ledger) : IO Registry := do
   (PostgresAdmission.Identity.scope e.source e.writer e.config).binding.verify
-  let stored ← PostgresJobsetRunRegistry.recoverWith fun sql ro => do
+  let guarded : Hydra.Sql.Postgres.Transaction := fun sql ro => do
     e.source (← IO.ofExcept (PostgresAdmission.Identity.command e.config sql)) ro
+  let stored ← match e.config.allocation with
+    | none => PostgresJobsetRunRegistry.recoverWith guarded
+    | some assignment => PostgresJobsetRunRegistry.recoverAssigned guarded assignment
   return {stored with ensure := fun scope token request launch => do
     unless e.config.scopes.any (·.toUTF8 == scope) do throw (IO.userError "unserved trigger scope")
     stored.ensure scope token request launch}

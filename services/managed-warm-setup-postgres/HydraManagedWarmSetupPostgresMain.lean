@@ -21,6 +21,7 @@ import HydraJobsetApi.Service.Types
 import HydraQueueNix.NamedPlacement.Offer
 import HydraQueueNix.DurableQueue.RealizationEligibility.Registration
 import HydraQueuePostgres.NamedEvaluationMaterialization.ScheduledObservation
+import HydraQueuePostgres.NamedEvaluationMaterialization.ScheduledConfig
 
 /-! One installation under exclusive custody of three fresh databases on
 the same protected writer. Each database transaction commits separately.
@@ -47,6 +48,7 @@ private structure Setup where
   controlledIntake : Option Bool := none
   controllerTerm : Option Json := none
   issue : Option WarmPool.Postgres.Managed.Intake.Lease.Issue := none
+  invocationRange : Option NamedEvaluationMaterialization.Postgres.ScheduledConfig.RangePin := none
   deriving Lean.FromJson
 
 private def limits : Array ResourceReservation.Limit := #[⟨"cpu", 1⟩]
@@ -64,7 +66,7 @@ private def groupedSetup (c : Setup) (raw : Json) : Except String Bool := do
     match key with
     | "source" | "ledger" | "managed" | "project" | "jobset" | "host" | "port"
     | "evaluationPlacement" | "evaluationResourceLimits" | "realizationResourceLimits"
-    | "rule" | "groupedManaged" | "reserveWhileCold" | "scalerElection" => pure ()
+    | "rule" | "groupedManaged" | "reserveWhileCold" | "scalerElection" | "invocationRange" => pure ()
     | "controlledIntake" =>
       if ← Lean.fromJson? (α := Bool) v then throw s!"incompatible grouped setup field: {key}"
     | _ => throw s!"unsupported grouped setup field: {key}"
@@ -156,17 +158,23 @@ private def report (role : String) (tx : Tx) : IO Unit := do
   catch _ =>
     IO.eprintln s!"{role}: unknown database state"
 
-private def history (c : Config) : Json :=
+private def history (c : Config)
+    (range : Option NamedEvaluationMaterialization.Postgres.ScheduledConfig.RangePin := none) : Json :=
   let fields := Json.mkObj [("evaluationOrigin", toJson c.origin.evaluation),
     ("realizationOrigin", toJson c.origin.realization), ("ledgerHistory", toJson c.pin.identity),
     ("pool", toJson c.pool), ("resourceLimits", toJson c.limits)]
-  match c.policy with
+  let fields := match c.policy with
+    | none => fields
+    | some policy => fields.setObjVal! "admissionPolicy" (toJson policy)
+  match range with
   | none => fields
-  | some policy => fields.setObjVal! "admissionPolicy" (toJson policy)
+  | some pin => fields.setObjVal! "invocationRange" (toJson pin)
 
 private def installHistory (source writer : Tx) (c : Config)
     (mode : ResourceReservedPostgres.Mode) : IO Unit := do
-  discard <| PostgresJobsetRunRegistry.openWith source
+  match c.allocation with
+  | none => discard <| PostgresJobsetRunRegistry.openWith source
+  | some a => discard <| PostgresJobsetRunRegistry.openAssigned source a
   discard <| PostgresRealizationRegistration.openWith source firstRealization lastRealization
   provisionSource source c
   provisionLedger source writer c mode
@@ -193,7 +201,8 @@ private def prepare (c : Setup) (raw : Json) : IO (Tx → Tx → Tx → IO Json)
     let evaluator ← ResourceReservedPostgres.openWith ledger "evaluation" capacity
     let some pin := evaluator.authority.lineage | throw (IO.userError "missing evaluator pin")
     let scope := (toJson (c.project, c.jobset)).compress
-    let e : Config := ⟨pin, ← freshOrigin, "evaluation", capacity, #[scope], none⟩
+    let alloc ← IO.ofExcept (c.invocationRange.mapM (·.assignment))
+    let e : Config := ⟨pin, ← freshOrigin, "evaluation", capacity, #[scope], none, alloc⟩
     installHistory source ledger e .ordinary
     let claimants := c.rule.placements.map (·.claimant)
     let who := offer.claimant
@@ -209,7 +218,7 @@ private def prepare (c : Setup) (raw : Json) : IO (Tx → Tx → Tx → IO Json)
         pure (f, some t)
     let pool ← WarmPool.Postgres.Managed.reopen managed fleet who
     let some destination := pool.store.lineage | throw (IO.userError "missing destination pin")
-    let d : Config := ⟨destination, ← freshOrigin, "warm", destLimits, #[], admission⟩
+    let d : Config := ⟨destination, ← freshOrigin, "warm", destLimits, #[], admission, none⟩
     installHistory managed managed d .managedWarm
     let verify ← if grouped then do
       let link : NamedEvaluationMaterialization.Postgres.ManagedWarm.GroupLink :=
@@ -250,12 +259,12 @@ private def prepare (c : Setup) (raw : Json) : IO (Tx → Tx → Tx → IO Json)
       let demand ← owner.ledger.observe who
       unless !demand.charged && !demand.openForLaunch && (← owner.read who) == ⟨0, none⟩ do
         throw (IO.userError "expected a closed, suspended and uncharged worker")
-    let receipt := fun config registry writer =>
-      if grouped then ((history config).setObjVal! "registry" (toJson (registry : ServiceTarget))).setObjVal!
+    let receipt := fun config registry writer range =>
+      if grouped then ((history config range).setObjVal! "registry" (toJson (registry : ServiceTarget))).setObjVal!
         "ledger" (toJson (writer : ServiceTarget))
-      else history config
-    let pins := Json.mkObj [("evaluator", receipt e c.source c.ledger),
-      ("destination", receipt d c.managed c.managed),
+      else history config range
+    let pins := Json.mkObj [("evaluator", receipt e c.source c.ledger c.invocationRange),
+      ("destination", receipt d c.managed c.managed none),
       ("wireHistory", toJson fleet.wireHistory), ("scope", toJson fleet.scope),
       ("evaluationPlacement", toJson c.evaluationPlacement), ("rule", toJson c.rule)]
 
@@ -270,8 +279,90 @@ private def prepare (c : Setup) (raw : Json) : IO (Tx → Tx → Tx → IO Json)
       return if election then pins.setObjVal! "scalerElection" true else pins
     return term.elim result (fun t => result.setObjVal! "controllerTerm" (toJson t))
 
+private structure ExistingManaged where
+  evaluationOrigin : String
+  realizationOrigin : String
+  ledgerHistory : String
+  pool : String
+  resourceLimits : Array ResourceReservation.Limit
+  wireHistory : String
+  scope : String
+  deriving Lean.FromJson
+
+private def attachGroup (psql path : System.FilePath) : IO Unit := do
+  let raw ← IO.ofExcept (Json.parse (← IO.FS.readFile path))
+  let c : Setup ← IO.ofExcept (Lean.fromJson? raw)
+  let fields ← IO.ofExcept raw.getObj?
+  let grouped ← IO.ofExcept (Lean.fromJson? (α := Bool) (fields.getD "groupedManaged" (toJson false)))
+  unless grouped do throw (IO.userError "attach-group requires groupedManaged")
+  if c.controlledIntake.getD false || c.controllerTerm.isSome || c.issue.isSome then
+    throw (IO.userError "attach-group conflicts with controlled intake")
+  let some pin := c.invocationRange
+    | throw (IO.userError "attach-group requires a disjoint invocationRange")
+  let alloc ← IO.ofExcept pin.assignment
+  let existing : ExistingManaged ← IO.ofExcept (raw.getObjVal? "existingManaged" >>= Lean.fromJson?)
+  let destLimits := existing.resourceLimits.qsort (fun a b => a.name < b.name)
+  ResourceReservedPostgres.validateLimits existing.pool destLimits
+  let _ ← validate c true destLimits
+  discard <| IO.ofExcept (NamedEvaluationMaterialization.PlacementSet.validate c.rule)
+  unless c.rule.placements.size > 1 do throw (IO.userError "expected multiple grouped placements")
+  let capacity ← evaluatorLimits c (fields.get? "evaluationResourceLimits")
+  let id ← IO.ofExcept (Hydra.Evaluator.JournalAuthority.parse c.rule.authority)
+  let endpoint := Protected.grpc id c.evaluationPlacement.claimant ⟨c.host, c.port.toUInt16, 10000⟩
+  let routes := #[Endpoint.bound endpoint]
+  let tx := fun (target : ServiceTarget) => (target.connection psql).transaction
+  let source := tx c.source
+  let ledger := tx c.ledger
+  let managed := tx c.managed
+  let databases ← [source, ledger, managed].mapM inspect
+  unless (databases.map Prod.fst).eraseDups.length == 3 && !databases[0]!.2 &&
+      !databases[1]!.2 && databases[2]!.2 do
+    throw (IO.userError "expected two fresh evaluator databases and one existing managed fleet database")
+  let claimants := c.rule.placements.map (·.claimant)
+  let fleet : WarmPool.Postgres.Config :=
+    ⟨existing.ledgerHistory, existing.wireHistory, existing.pool, destLimits, existing.scope, claimants⟩
+  let some firstClaimant := claimants[0]? | throw (IO.userError "missing grouped claimant")
+  let pool ← WarmPool.Postgres.Managed.reopen managed fleet firstClaimant
+  let some destPin := pool.store.lineage | throw (IO.userError "missing destination pin")
+  let d : Config := ⟨destPin, ⟨existing.evaluationOrigin, existing.realizationOrigin⟩,
+    existing.pool, destLimits, #[], none, none⟩
+  (PostgresAdmission.Identity.scope managed managed d .managedWarm).binding.verify
+  let role := HeldRound.Role.realization firstRealization lastRealization claimants
+  discard <| HeldRound.Postgres.Cursor.openSource managed ⟨role, d.pin, d.pool, destLimits, .managedWarm⟩ 1
+  let directoryId : ExecutorDirectory.Identity := ⟨"hydra_resource_reserved", fleet.wireHistory, fleet.scope⟩
+  discard <| (← ExecutorDirectory.Postgres.openWith managed directoryId).read
+  let evaluator ← ResourceReservedPostgres.openWith ledger "evaluation" capacity
+  let some evalPin := evaluator.authority.lineage | throw (IO.userError "missing evaluator pin")
+  let scope := (toJson (c.project, c.jobset)).compress
+  let e : Config := ⟨evalPin, ← freshOrigin, "evaluation", capacity, #[scope], none, some alloc⟩
+  installHistory source ledger e .ordinary
+  let link : NamedEvaluationMaterialization.Postgres.ManagedWarm.GroupLink :=
+    ⟨⟨source, ledger, e⟩, ⟨managed, managed, d⟩, ⟨fleet.wireHistory, fleet.scope⟩, c.rule⟩
+  NamedEvaluationMaterialization.Postgres.ManagedWarm.installGroup link
+  NamedEvaluationMaterialization.Postgres.ScheduledObservation.verifyGroup link
+  NamedEvaluationConsumer.Postgres.provision source ledger e routes
+  discard <| HeldRound.Postgres.Cursor.openSource ledger
+    ⟨NamedEvaluationConsumer.Postgres.role routes, e.pin, e.pool, e.limits, .ordinary⟩ 1
+  let receipt := fun config registry writer range =>
+    ((history config range).setObjVal! "registry" (toJson (registry : ServiceTarget))).setObjVal!
+      "ledger" (toJson (writer : ServiceTarget))
+  let pins := Json.mkObj [("evaluator", receipt e c.source c.ledger c.invocationRange),
+    ("destination", receipt d c.managed c.managed none),
+    ("wireHistory", toJson fleet.wireHistory), ("scope", toJson fleet.scope),
+    ("evaluationPlacement", toJson c.evaluationPlacement), ("rule", toJson c.rule)]
+  let election ← IO.ofExcept ((fields.get? "scalerElection").mapM (Lean.fromJson? (α := Bool)))
+  let result := (Json.mkObj [("project", toJson c.project), ("jobset", toJson c.jobset),
+    ("host", toJson c.host), ("port", toJson c.port), ("managedWarmQueue", pins)]).setObjVal!
+    "groupedManaged" true
+  let result := if c.reserveWhileCold.getD false then result.setObjVal! "reserveWhileCold" true else result
+  let result := if election.getD false then result.setObjVal! "scalerElection" true else result
+  IO.println result.compress
+
 def main (args : List String) : IO Unit := do
-  let [psql, path] := args | throw (IO.userError "usage: hydra-managed-warm-setup-postgres CONFIG")
+  if let [psql, "--attach-group", path] := args then
+    return ← attachGroup psql path
+  let [psql, path] := args
+    | throw (IO.userError "usage: hydra-managed-warm-setup-postgres [--attach-group] CONFIG")
   let raw ← IO.ofExcept (Json.parse (← IO.FS.readFile path))
   let c : Setup ← IO.ofExcept (Lean.fromJson? raw)
   let install ← prepare c raw

@@ -202,7 +202,7 @@ public def Observed (read : String → IO String) (c : Identity.Config) (history
   let w := HeldPage.window c.pin c.pool c.limits k.request k.request .managedWarm
   ∃ d : PlacementSet.Discovery rule c.limits expected expected,
   ∃ inputs, ∃ formed : d.inputs k = .ok inputs, ∃ a sql b text z views,
-    PostgresEnrollment.lookup (Identity.read tx c) k u = .ok (some (.realization expected)) a ∧
+    PostgresEnrollment.lookup (Identity.read tx c) k none u = .ok (some (.realization expected)) a ∧
     PlacementSet.discover rule c.limits expected expected = .ok d ∧
     statement c s w history scope expected k (Array.ofFn inputs) a = .ok sql b ∧
     read sql b = .ok text z ∧ parse (r := rule) w inputs text z = .ok views v ∧

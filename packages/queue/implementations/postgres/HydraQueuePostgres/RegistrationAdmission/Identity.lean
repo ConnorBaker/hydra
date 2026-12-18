@@ -1,6 +1,7 @@
 module
 
 public import HydraQueuePostgres.RegistrationAdmission.Enrollment
+public import HydraRegistry.JobsetRunRegistry.Allocation
 import all HydraQueuePostgres.RegistrationAdmission.Enrollment
 import all HydraQueuePostgres.RegistrationAdmission
 import all HydraQueuePostgres.Enrollment
@@ -36,6 +37,8 @@ public structure Config where
   scopes : Array String
   /-- Optional admission policy bound to the sole managed registration cursor. -/
   policy : Option RegistrationAdmission.ManagedPolicy
+  /-- Optional pinned invocation range assignment on the trigger source registry. -/
+  allocation : Option JobsetRunRegistry.Assignment := none
 
 /-- Allocate independent role identifiers once, before installation. -/
 public def freshOrigin : IO RegistrationOrigin := do
@@ -51,7 +54,11 @@ private def triple (c : Config) : Except String String := do
     throw "wrong ledger or duplicate registration role"
   return s!"({← blob c.origin.evaluation 32}, {← blob c.origin.realization 32}, {← blob c.pin.identity 16})"
 
-private def interval := s!"PERFORM hydra_jobset_run_registry.check_allocation(NULL);
+private def intervalFor (c : Config) : String :=
+  let expected := match c.allocation with
+    | none => "NULL"
+    | some a => s!"decode('{Sql.encodeBlob a.binding}', 'hex')"
+  s!"PERFORM hydra_jobset_run_registry.check_allocation({expected});
   PERFORM FROM hydra_realization_registration.allocator
     WHERE singleton AND first_request = {firstRealization} AND last_request = {lastRealization};
   IF NOT FOUND THEN RAISE EXCEPTION 'wrong registration interval'; END IF;"
@@ -66,7 +73,7 @@ public def provisionSource (tx : Tx) (c : Config) : IO Unit := do
     PERFORM pg_advisory_xact_lock(hashtext('hydra_realization_registration.schema'));
     LOCK TABLE hydra_jobset_run_registry.runs, hydra_realization_registration.allocator,
       hydra_realization_registration.bindings IN SHARE MODE;
-    {interval}
+    {intervalFor c}
     IF EXISTS (SELECT FROM hydra_jobset_run_registry.runs)
         OR EXISTS (SELECT FROM hydra_jobset_run_registry.invocations WHERE is_called OR last_value <> 1)
         OR EXISTS (SELECT FROM hydra_realization_registration.bindings)
@@ -90,7 +97,7 @@ public def provisionSource (tx : Tx) (c : Config) : IO Unit := do
 even when the requested row or bounded suffix is absent. -/
 public def command (c : Config) (sql : String) : Except String String := do
   return s!"DO $source$ BEGIN
-    {interval}
+    {intervalFor c}
     PERFORM FROM hydra_jobset_run_registry.queue_origin
       WHERE singleton AND (evaluation, realization, ledger) = {← triple c};
     IF NOT FOUND THEN RAISE EXCEPTION 'missing or changed registration source'; END IF;
@@ -109,7 +116,7 @@ private def observe (tx : Tx) (c : Config) : IO RegistrationSourceView := do
   return ⟨c.origin, none⟩
 
 private def roster (source : Tx) (c : Config) (mode : Mode) (authorize : IO RegistrationAuthorization) : Scope :=
-  ⟨c.pin, c.pool, c.limits, c.scopes, ⟨expected c, false, observe source c, authorize⟩, mode, c.policy⟩
+  ⟨c.pin, c.pool, c.limits, c.scopes, ⟨expected c, false, observe source c, authorize⟩, mode, c.policy, c.allocation⟩
 
 /-- The local transaction setting distinguishes this assembly from callers
 which supply their own registration reader. It carries no privilege. -/
@@ -274,7 +281,7 @@ public theorem authorized {source writer : Tx} {c : Config} {a b reply}
 
 /-- A returned enrollment requires a guarded query for its role. -/
 public theorem point {source : Tx} {c : Config} {call : Call} {a row b}
-    (ok : PostgresEnrollment.lookup (atKey (read source c) call) call.key a = .ok (some row) b) :
+    (ok : PostgresEnrollment.lookup (atKey (read source c) call) call.key c.allocation a = .ok (some row) b) :
     ∃ sql guarded answer u, command c sql = .ok guarded ∧ source guarded true a = .ok answer u := by
   unfold PostgresEnrollment.lookup at ok
   split at ok
@@ -303,7 +310,7 @@ public theorem granted {source writer : Tx} {c : Config} {limit store} {call : C
       call.key call.operation call.request a = .ok result b) :
     ∃ item u v sql guarded answer t w x y,
       recover source writer c call a = .ok (some item) u ∧
-      PostgresEnrollment.lookup (atKey (read source c) call) call.key u = .ok (some item.entry) v ∧
+      PostgresEnrollment.lookup (atKey (read source c) call) call.key c.allocation u = .ok (some item.entry) v ∧
       command c sql = .ok guarded ∧ source guarded true u = .ok answer t ∧
       read source c "SELECT 'verified'" w = .ok "verified" x ∧
       (scope source writer c).binding.authorize x = .ok ⟨c.origin, none⟩ y ∧
