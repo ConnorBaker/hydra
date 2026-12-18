@@ -91,12 +91,13 @@ private def ownerFor (g : Group) (call : Call) : IO Consumer := do
 private def comparison (g : Group) (call : Call) : IO (Option Decision.View) := do
   let c := g.config
   let s := Identity.scope g.writer g.writer c .managedWarm
-  let some expected ← Enrollment.recover (Identity.ledger g.writer s) s call | return none
+  let orig := ManagedObservation.originalCall call
+  let some expected ← Enrollment.recover (Identity.ledger g.writer s) s orig | return none
   let .realization item := expected.entry | throw (IO.userError "expected a realization")
   g.authenticate item call.key
   let o ← ManagedObservation.observe (g.writer · true) c g.history g.scope g.rule item call.key
   let some i := Fin.find? (n := g.rule.placements.size)
-      (fun i => decide ((o.inputs i).call = call)) | throw (IO.userError "unknown placement")
+      (fun i => decide ((o.inputs i).call.operation = call.operation)) | throw (IO.userError "unknown placement")
   unless (o.inputs i).id == expected.id && (o.inputs i).worker == expected.worker do
     throw (IO.userError "changed managed alternative")
   return some (o.views i)
@@ -134,8 +135,7 @@ public theorem granted {g : Group} {call : Call} {limit a b result}
 
 private def current (g : Group) (row : HeldPage.Row) : IO Unit := do
   let some v ← g.comparison row.call | throw (IO.userError "missing held enrollment")
-  unless row.assignment == 0 && decide (v.winner = some ⟨row, true⟩) &&
-      v.charged == some true && v.receipt == some (.recorded (.granted 0)) do
+  unless v.entry == .pending (some row.assignment) && decide (v.winner = some ⟨row, true⟩) do
     throw (IO.userError "changed held placement")
 
 /-- Install the same enrolled-winner check on connection and on every

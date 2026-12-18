@@ -26,18 +26,31 @@ open RealizationHandoff (SelectedIntent)
 local notation "Input" => PlacementSet.Discovery.Input
 local notation "Scope" => PostgresRegistration.Cursor.Scope
 
+/-- Construct the exact call for an enrolled alternative at `assignment`.
+Assignment 0 has `expected = none`; replacement assignment `n + 1` has `expected = some n`. -/
+@[expose] public def callAt (call : Decision.Call) : Authorized.Assignment → Decision.Call
+  | 0 => {call with request.expected := none}
+  | n + 1 => {call with request.expected := some n}
+
 /-- A durable refusal can precede even the first reservation. -/
 public abbrev Unchosen (view : Decision.View) :=
   (view.receipt = none ∨ view.receipt = some (.recorded .rejected)) ∧ view.charged = none
 
-/-- At most one exact initial operation can be the current assignment.
-Logical completion does not imply the charge has settled. -/
-public abbrev AtIndex (view : Decision.View) (input : Input) (grant : Decision.Grant) :=
-  grant.row.call = input.call ∧ grant.row.assignment = 0 ∧
-  view.receipt = some (.recorded (.granted 0)) ∧ view.charged = some grant.held
+/-- A non-winning alternative is either unchosen or holds a strictly older
+superseded assignment (e.g., retired unused before replanning). -/
+public abbrev PriorOrUnchosen (view : Decision.View) (winning : Authorized.Assignment) :=
+  Unchosen view ∨
+    ∃ prev, prev < winning ∧ view.receipt = some (.recorded (.granted prev)) ∧ view.charged.isSome
 
-/-- All comparisons in rule order, including unanswered and refused calls.
-The unassigned cases retain the distinction between unknown and pending. -/
+/-- The winning operation matches the enrolled offer at its exact assignment.
+For assignment 0 the enrolled view also carries the direct receipt and hold. -/
+public abbrev AtIndex (view : Decision.View) (input : Input) (grant : Decision.Grant) :=
+  grant.row.call = callAt input.call grant.row.assignment ∧
+  (grant.row.assignment = 0 →
+    view.receipt = some (.recorded (.granted 0)) ∧ view.charged = some grant.held)
+
+/-- All comparisons in rule order, including unanswered, refused, and earlier
+superseded assignments. -/
 public structure Observation (r : Rule) (limits : Array ResourceReservation.Limit)
     (item : SelectedIntent) (key : Key) where
   discovery : PlacementSet.Discovery r limits item item
@@ -50,26 +63,36 @@ public structure Observation (r : Rule) (limits : Array ResourceReservation.Limi
     Decision.consistent (inputs i).call (views i) = true
   selected : match (generalizing := false) winner with
     | none => entry.assignment = none ∧ ∀ i, Unchosen (views i)
-    | some (i, g) => entry.assignment = some 0 ∧ AtIndex (views i) (inputs i) g ∧
-        ∀ j, j ≠ i → Unchosen (views j)
+    | some (i, g) => entry.assignment = some g.row.assignment ∧ AtIndex (views i) (inputs i) g ∧
+        ∀ j, j ≠ i → PriorOrUnchosen (views j) g.row.assignment
 
 variable {r : Rule} {limits : Array ResourceReservation.Limit} {item : SelectedIntent} {key : Key}
 
-/-- A returned winner occupies exactly one registered index. No competing
-alternative can have the same operation, even after release. -/
+/-- A returned winner occupies exactly one registered index at its exact
+assignment. No competing alternative can have the same operation, even after
+retirement and replanning. -/
 public theorem Observation.unique (o : Observation r limits item key) {i grant}
     (chosen : o.winner = some (i, grant)) :
-    grant.row.call = (o.inputs i).call ∧ grant.row.call.key = key ∧
-    (o.inputs i).intent = item ∧ grant.row.assignment = 0 ∧
-    (o.views i).charged = some grant.held ∧
+    grant.row.call = callAt (o.inputs i).call grant.row.assignment ∧
+    grant.row.call.key = key ∧
+    (o.inputs i).intent = item ∧
+    grant.row.call.operation = (o.inputs i).call.operation ∧
+    grant.row.call.request.claimant = (o.inputs i).call.request.claimant ∧
+    (grant.row.assignment = 0 → (o.views i).charged = some grant.held) ∧
     ∀ j, (o.inputs j).call.operation = grant.row.call.operation ↔ j = i := by
   have selected := o.selected
   rw [chosen] at selected
-  obtain ⟨_, ⟨same, first, _, held⟩, _⟩ := selected
+  obtain ⟨_, ⟨same, atZero⟩, _⟩ := selected
   obtain ⟨_, _, exact, _, _, atKey, _⟩ := o.discovery.enrolled o.original i
-  refine ⟨same, by rw [same, atKey], exact, first, held, ?_⟩
+  have keyEq : grant.row.call.key = key := by
+    rw [same]; cases grant.row.assignment <;> simp [callAt, atKey]
+  have opEq : grant.row.call.operation = (o.inputs i).call.operation := by
+    rw [same]; cases grant.row.assignment <;> simp [callAt]
+  have clEq : grant.row.call.request.claimant = (o.inputs i).call.request.claimant := by
+    rw [same]; cases grant.row.assignment <;> simp [callAt]
+  refine ⟨same, keyEq, exact, opEq, clEq, fun h0 => (atZero h0).2, ?_⟩
   intro j
-  rw [same]
+  rw [opEq]
   exact ⟨fun equal => Classical.byContradiction fun different =>
     (o.discovery.separate o.original different).2.1 equal, fun e => by rw [e]⟩
 
@@ -90,7 +113,8 @@ private def classify (d : PlacementSet.Discovery r limits item item)
   let winner ← match first.winner with
     | none => pure none
     | some grant => do
-      let some i := Fin.find? (n := r.placements.size) (fun i => decide ((inputs i).call = grant.row.call))
+      let some i := Fin.find? (n := r.placements.size)
+          (fun i => decide ((inputs i).call.operation = grant.row.call.operation))
         | throw "unregistered managed winner"
       pure (some (i, grant))
   if coherent : ∀ i, (views i).entry = first.entry ∧ (views i).winner = winner.map Prod.snd ∧
@@ -100,8 +124,8 @@ private def classify (d : PlacementSet.Discovery r limits item item)
       if ok : first.entry.assignment = none ∧ ∀ i, Unchosen (views i) then
         return ⟨d, inputs, original, first.entry, none, views, by rw [which] at coherent; exact coherent, ok⟩
     | some (i, g) =>
-      if ok : first.entry.assignment = some 0 ∧ AtIndex (views i) (inputs i) g ∧
-          ∀ j, j ≠ i → Unchosen (views j) then
+      if ok : first.entry.assignment = some g.row.assignment ∧ AtIndex (views i) (inputs i) g ∧
+          ∀ j, j ≠ i → PriorOrUnchosen (views j) g.row.assignment then
         return ⟨d, inputs, original, first.entry, some (i, g), views, by rw [which] at coherent; exact coherent, ok⟩
   throw "inconsistent placement decisions"
 

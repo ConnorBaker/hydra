@@ -53,7 +53,7 @@ public theorem ofPlacement_checked {origin project jobset token history scope ta
       .ok selected.query ∧ selected.directory = target.directory ∧
     selected.artifact = result.evidence.result.artifact ∧
     selected.query.citation.offers = Array.ofFn (Managed.placementOffer o) ∧
-    selected.query.winner = dispatch (o.inputs result.index).call 0 := by
+    selected.query.winner = dispatch result.grant.row.call result.grant.row.assignment := by
   unfold ofPlacement at ok
   cases query : Managed.placementQuery origin project jobset token target.receiver history scope
       registration result <;> rw [query] at ok

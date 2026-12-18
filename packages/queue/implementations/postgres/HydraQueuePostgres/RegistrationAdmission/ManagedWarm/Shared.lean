@@ -125,13 +125,14 @@ private def ownerFor (s : Shared) (call : Call) : IO Consumer := do
 private def comparison (s : Shared) (call : Call) : IO (Option Decision.View) := do
   let c := s.config
   let sc := Identity.scope s.writer s.writer c .managedWarm
-  let some expected ← Enrollment.recover (Identity.ledger s.writer sc) sc call | return none
+  let orig := ManagedObservation.originalCall call
+  let some expected ← Enrollment.recover (Identity.ledger s.writer sc) sc orig | return none
   let .realization item := expected.entry | throw (IO.userError "expected a realization")
   let lane ← IO.ofExcept (laneFor s.lanes item)
   lane.authenticate item call.key
   let o ← ManagedObservation.observe (s.writer · true) c s.history s.scope lane.rule item call.key
   let some i := Fin.find? (n := lane.rule.placements.size)
-      (fun i => decide ((o.inputs i).call = call)) | throw (IO.userError "unknown placement")
+      (fun i => decide ((o.inputs i).call.operation = call.operation)) | throw (IO.userError "unknown placement")
   unless (o.inputs i).id == expected.id && (o.inputs i).worker == expected.worker do
     throw (IO.userError "changed managed alternative")
   return some (o.views i)
@@ -169,8 +170,7 @@ public theorem granted {s : Shared} {call : Call} {limit a b result}
 
 private def current (s : Shared) (row : HeldPage.Row) : IO Unit := do
   let some v ← s.comparison row.call | throw (IO.userError "missing held enrollment")
-  unless row.assignment == 0 && decide (v.winner = some ⟨row, true⟩) &&
-      v.charged == some true && v.receipt == some (.recorded (.granted 0)) do
+  unless v.entry == .pending (some row.assignment) && decide (v.winner = some ⟨row, true⟩) do
     throw (IO.userError "changed held placement")
 
 /-- Recheck the originating jobset lane's enrollment, authentication, grouped
@@ -182,17 +182,18 @@ public def checkedOwner (s : Shared) (owner : Consumer) : Consumer :=
 before contacting the worker endpoint. -/
 @[expose] public def Winner (s : Shared) (row : HeldPage.Row) (a b : Token) : Prop :=
   let sc := Identity.scope s.writer s.writer s.config .managedWarm
-  row.assignment = 0 ∧ ∃ item lane u v,
+  ∃ item lane u v,
     ∃ o : ManagedObservation.Observation lane.rule s.config.limits item row.call.key,
     ∃ i : Fin lane.rule.placements.size,
-      Enrollment.recover (Identity.ledger s.writer sc) sc row.call a =
+      Enrollment.recover (Identity.ledger s.writer sc) sc (ManagedObservation.originalCall row.call) a =
         .ok (some ⟨.realization item, (o.inputs i).id, (o.inputs i).worker⟩) u ∧
       laneFor s.lanes item = .ok lane ∧
       lane.authenticate item row.call.key u = .ok () v ∧
       ManagedObservation.Observed (s.writer · true) s.config s.history s.scope lane.rule
         item row.call.key o v b ∧
       o.winner = some (i, ⟨row, true⟩) ∧
-      (o.inputs i).intent = item ∧ (o.inputs i).call = row.call ∧
+      (o.inputs i).intent = item ∧
+      row.call = ManagedObservation.callAt (o.inputs i).call row.assignment ∧
       ∀ j, (o.inputs j).call.operation = row.call.operation ↔ j = i
 
 private theorem winner {s : Shared} {row : HeldPage.Row} {a b : Token}
@@ -206,7 +207,7 @@ private theorem winner {s : Shared} {row : HeldPage.Row} {a b : Token}
   rename_i good
   cases finish
   simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at good
-  obtain ⟨⟨⟨zero, won⟩, _⟩, _⟩ := good
+  obtain ⟨_, won⟩ := good
   unfold comparison at cmp
   obtain ⟨_ | expected, u, recovered, rest⟩ := EST.bind_ok.mp cmp
   · cases rest
@@ -224,7 +225,7 @@ private theorem winner {s : Shared} {row : HeldPage.Row} {a b : Token}
       obtain ⟨o, _, grouped, rest⟩ := EST.bind_ok.mp rest
       dsimp only at rest
       cases found : Fin.find? (n := lane.rule.placements.size)
-          (fun i => decide ((o.inputs i).call = row.call)) with
+          (fun i => decide ((o.inputs i).call.operation = row.call.operation)) with
       | none => rw [found] at rest; cases rest
       | some i =>
         rw [found] at rest
@@ -242,41 +243,38 @@ private theorem winner {s : Shared} {row : HeldPage.Row} {a b : Token}
           obtain ⟨j, grant⟩ := result
           rw [selected] at wEq
           obtain rfl : grant = ⟨row, true⟩ := Option.some.inj wEq
-          obtain ⟨_, _, intent, _, _, unique⟩ := o.unique selected
-          have callEq := of_decide_eq_true (Fin.find?_eq_some_iff.mp found).1
-          have eq := (unique i).mp (congrArg (·.operation) callEq)
+          obtain ⟨callAtEq, _, intent, _, _, _, unique⟩ := o.unique selected
+          have opEq := of_decide_eq_true (Fin.find?_eq_some_iff.mp found).1
+          have eq := (unique i).mp opEq
           subst j
-          exact ⟨zero, item, lane, u, v, o, i, recovered, hlane, authenticated,
-            ManagedObservation.observedGroup grouped, selected, intent, callEq, unique⟩
+          exact ⟨item, lane, u, v, o, i, recovered, hlane, authenticated,
+            ManagedObservation.observedGroup grouped, selected, intent, callAtEq, unique⟩
 
 /-- Every answered worker command through `checkedOwner` rechecked the unique
-originating lane's enrollment, authentication, winner decision, and live worker
-verification. -/
+originating lane's enrollment, authentication, winner decision at `row.assignment`,
+and live worker verification. -/
 public theorem command_checked {s : Shared} {owner : Consumer} {row : HeldPage.Row}
     {handle h : Control.DispatchHandle} {client : WorkerDispatch.Client}
     {p q a b : Token} {cmd : Control.Command} {reply : Control.Reply}
     (connected : (s.checkedOwner owner).connect s.config.pin row handle p = .ok client q)
     (sent : WorkerDispatch.Sent client h cmd reply a b) :
     h = handle ∧
-    h = ⟨row.call.key, row.call.operation, row.call.request.claimant, 0, row.call.request.descriptor⟩ ∧
+    h = ⟨row.call.key, row.call.operation, row.call.request.claimant, row.assignment, row.call.request.descriptor⟩ ∧
     row.call.request.claimant = owner.claimant ∧
     ∃ x y z view, s.Winner row a x ∧ owner.verify row x = .ok () y ∧
       Decision.read owner.writer s.config.pin owner.pool owner.limits row.call .managedWarm y =
-        .ok view z ∧ view.entry = .pending (some 0) ∧ view.winner = some ⟨row, true⟩ ∧
-      view.receipt = some (.recorded (.granted 0)) ∧ view.charged = some true ∧
+        .ok view z ∧ view.entry = .pending (some row.assignment) ∧ view.winner = some ⟨row, true⟩ ∧
+      view.receipt = some (.recorded (.granted row.assignment)) ∧ view.charged = some true ∧
       (owner.transport.send owner.scope h cmd).toIO z = .ok (.ok reply) b := by
   obtain ⟨_, rfl, same, address, y, z, view, checked, decided, pending, won, recorded, held, out⟩ :=
     NamedRealizationConsumer.Postgres.ManagedWarm.Owner.command_checked connected sent
   change (s.current row *> owner.verify row) a = .ok () y at checked
   obtain ⟨⟨⟩, x, curr, accepted⟩ := EST.bind_ok.mp checked
   have obs := winner curr
-  have first := obs.1
   change row.call.request.claimant = owner.claimant at same
-  refine ⟨rfl, ?_, same, x, y, z, view, obs, accepted, decided, ?_, won, ?_, held, out⟩
-  · rw [same, ← first]
-    exact address
-  · rwa [← first]
-  · rwa [← first]
+  refine ⟨rfl, ?_, same, x, y, z, view, obs, accepted, decided, pending, won, recorded, held, out⟩
+  rw [same]
+  exact address
 
 private def visit (s : Shared) (grant : HeldRound.Grant s.role s.config.pin) : IO Unit := do
   let owner ← s.ownerFor grant.call

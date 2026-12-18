@@ -81,7 +81,8 @@ public def issueGroup (link : ManagedWarm.GroupLink) (render : Render)
   let selected ← readGroup link render (toJson (project, jobset)).compress token.toUTF8 placement id
   let r := selected.retired
   let index := r.result.index
-  let call := (r.group.inputs index).call
+  let call := r.result.grant.row.call
+  let assignment := r.result.grant.row.assignment
   let d := link.destination.config
   let fleet := originalFleet d link.route.history link.route.scope r.group
   unless fleet.claimants == claimants && call.request.claimant == claimant && r.actor == assigned do
@@ -90,7 +91,7 @@ public def issueGroup (link : ManagedWarm.GroupLink) (render : Render)
     destination.receiver link.route.history link.route.scope selected.registration r.result)
   let launch := resolve link.rule.placements[index].profile
   discard <| launch call.request.descriptor
-  let original : Original := ⟨selected.item, call, r.result.evidence, r.actor, r.quiet⟩
+  let original : Original := ⟨selected.item, call, assignment, r.result.evidence, r.actor, r.quiet⟩
   exportOriginal original q (placementOffer r.group index) d.pin.domain d.pin.verify
     selected.registration launch
     directory worker destination file
@@ -108,7 +109,8 @@ public theorem issueGroup_checked
         .ok selected u ∧
       let r := selected.retired
       let i := r.result.index
-      let call := (r.group.inputs i).call
+      let call := r.result.grant.row.call
+      let assignment := r.result.grant.row.assignment
       let pin := link.destination.config.pin
       (originalFleet link.destination.config link.route.history link.route.scope r.group).claimants =
         claimants ∧ call.request.claimant = claimant ∧ r.actor = assigned ∧
@@ -116,7 +118,7 @@ public theorem issueGroup_checked
         link.route.history link.route.scope selected.registration r.result = .ok q ∧
       ∃ work v, resolve link.rule.placements[i].profile call.request.descriptor u = .ok work v ∧
         ∃ retained w, NamedRetention.retainOriginal
-          ⟨⟨pin.domain, q.citation.history, q.citation.scope⟩, call, 0⟩ r.quiet
+          ⟨⟨pin.domain, q.citation.history, q.citation.scope⟩, call, assignment⟩ r.quiet
           (NixExecutionBoundary.readProtected directory (pin.domain, q.citation.history)
             (resolve link.rule.placements[i].profile))
           pin.verify worker directory r.result.evidence.result.artifact v = .ok retained w := by

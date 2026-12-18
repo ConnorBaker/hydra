@@ -46,21 +46,30 @@ private def Reader.registration (r : Reader) (call : Decision.Call) :=
 private def Reader.enrollment (r : Reader) (call : Decision.Call) : IO (Option Expected) := do
   Identity.observeEnrollment r.source r.ledger r.config .managedWarm call
 
+/-- Expected assignment number for a call's `expected` predecessor stamp. -/
+@[expose] public def expectedAssignment (call : Decision.Call) : Authorized.Assignment :=
+  call.request.expected.elim 0 Nat.succ
+
+/-- Original enrollment call (always stored with `expected = none`). -/
+@[expose] public def originalCall (call : Decision.Call) : Decision.Call :=
+  {call with request.expected := none}
+
 /-- Return the unmodified authority observation after checking the exact
 selection and enrollment. Reject another winner even for identical work.
 No winner is an observation, never permission to make a comparison. -/
 public def progress (r : Reader) (item : SelectedIntent) (call : Decision.Call) :
     IO Decision.View := do
-  let some original ← r.enrollment call
+  let orig := originalCall call
+  let some original ← r.enrollment orig
     | throw (IO.userError "missing managed enrollment")
   unless original.entry = .realization item do throw (IO.userError "changed managed selection")
-  unless ← PostgresEnrollment.check (r.registration call) r.scope.binding r.config.limits
-      (.realization item) original.id original.worker call do
+  unless ← PostgresEnrollment.check (r.registration orig) r.scope.binding r.config.limits
+      (.realization item) original.id original.worker orig do
     throw (IO.userError "unconfirmed managed selection")
   let view ← Decision.read r.tx r.config.pin r.config.pool r.config.limits call .managedWarm
   unless view.winner = none ∨
       (view.winner.map (·.row.call) = some call ∧
-       view.receipt = some (.recorded (.granted 0))) do
+       view.receipt = some (.recorded (.granted (expectedAssignment call)))) do
     throw (IO.userError "changed managed winner")
   return view
 
@@ -68,14 +77,15 @@ public def progress (r : Reader) (item : SelectedIntent) (call : Decision.Call) 
 placement, then reads the managed decision under that same roster. -/
 public def Confirmed (r : Reader) (item : SelectedIntent) (call : Decision.Call)
     (s : Token) (view : Decision.View) (t : Token) : Prop :=
-    (∃ original u v, r.enrollment call s = .ok (some original) u ∧
+    let orig := originalCall call
+    (∃ original u v, r.enrollment orig s = .ok (some original) u ∧
       original.entry = .realization item ∧
-      PostgresEnrollment.check (r.registration call) r.scope.binding r.config.limits
-        (.realization item) original.id original.worker call none u = .ok true v ∧
+      PostgresEnrollment.check (r.registration orig) r.scope.binding r.config.limits
+        (.realization item) original.id original.worker orig none u = .ok true v ∧
       Decision.read r.tx r.config.pin r.config.pool r.config.limits call .managedWarm v = .ok view t) ∧
     (view.winner = none ∨
       (view.winner.map (·.row.call) = some call ∧
-       view.receipt = some (.recorded (.granted 0))))
+       view.receipt = some (.recorded (.granted (expectedAssignment call)))))
 
 /-- The progress reader confirms the original selection and comparison. -/
 public theorem observed {r : Reader} {item call s view t}
@@ -101,7 +111,8 @@ public theorem winner {r : Reader} {item call s view t assignment}
     (ok : progress r item call s = .ok view t)
     (success : view.entry = .terminal assignment .succeeded) :
     ∃ grant, view.winner = some grant ∧ grant.row.call = call ∧
-      grant.row.assignment = assignment ∧ assignment = 0 ∧ view.charged = some grant.held := by
+      grant.row.assignment = assignment ∧ assignment = expectedAssignment call ∧
+      view.charged = some grant.held := by
   obtain ⟨⟨_, _, _, _, _, _, read⟩, matched⟩ := observed ok
   have valid := Decision.read_consistent read
   rcases matched with absent | ⟨same, receipt⟩

@@ -38,12 +38,11 @@ public theorem placementQuery_checked {origin project jobset trigger receiver hi
     (ok : placementQuery origin project jobset trigger receiver history scope registration result =
       .ok q) :
     q.citation.offers = Array.ofFn (placementOffer o) ∧
-    q.winner = dispatch (o.inputs result.index).call 0 ∧ q.winner.key = key ∧
+    q.winner = dispatch result.grant.row.call result.grant.row.assignment ∧ q.winner.key = key ∧
     q.registration = some registration ∧ q.receiver = receiver ∧
     q.citation.history = history ∧ q.citation.scope = scope ∧
     ∀ i, (placementOffer o i).operation = q.winner.dispatch.operation ↔ i = result.index := by
-  obtain ⟨same, atKey, _, _, _, unique⟩ := o.unique result.chosen
-  rw [same] at atKey unique
+  obtain ⟨_, atKey, _, _, _, _, unique⟩ := o.unique result.chosen
   simp only [placementQuery, Publication.Managed.query, bind, Except.bind, pure, Except.pure,
     throw, throwThe, MonadExceptOf.throw] at ok
   split at ok <;> try contradiction

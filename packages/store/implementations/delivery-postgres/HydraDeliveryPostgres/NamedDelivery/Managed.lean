@@ -72,10 +72,12 @@ public structure Original where
   private mk ::
   /-- Complete enrolled report and placement. -/
   item : RealizationHandoff.SelectedIntent
-  /-- Original charged comparison. -/
+  /-- Winning charged comparison. -/
   proposal : Proposal
-  /-- The scheduled transfer admits only the initial assignment. -/
-  receipt : NativeResult.Receipt (ManagedObservation.dispatch proposal 0) .named
+  /-- Winning assignment number (0 initially, or successor after unused retirement). -/
+  assignment : Authorized.Assignment
+  /-- Checked receipt indexed by the exact winning dispatch. -/
+  receipt : NativeResult.Receipt (ManagedObservation.dispatch proposal assignment) .named
   /-- Worker assigned to that exact managed occurrence. -/
   actor : WorkerInstance
   /-- Quiescence recorded on retirement. -/
@@ -90,16 +92,17 @@ public def original (reader : ScheduledObservation.Reader) (trigger : Scheduled.
   let some receipt ← ManagedObservation.readResult (fun h b => NativeResult.read h b .named)
       reader.results item call 0 | throw (IO.userError "missing successful managed terminal receipt")
   let (actor, quiet) ← retired pool (ManagedObservation.dispatch call 0)
-  return ⟨item, call, receipt, actor, quiet⟩
+  return ⟨item, call, 0, receipt, actor, quiet⟩
 
 /-- Tie the original scheduled trigger, enrolled child and exact terminal
 receipt to retirement on the same key, generation, assignment and offer. -/
 public theorem original_read {reader trigger pool s o t}
     (ok : original reader trigger pool s = .ok o t) :
+    o.assignment = 0 ∧
     ∃ g u v, Successor.Observation.Associated reader trigger g o.item o.proposal s u ∧
       ManagedObservation.Recorded (fun h b => NativeResult.read h b .named)
-        reader.results o.item o.proposal 0 u o.receipt v ∧
-      retired pool (ManagedObservation.dispatch o.proposal 0) v = .ok (o.actor, o.quiet) t := by
+        reader.results o.item o.proposal o.assignment u o.receipt v ∧
+      retired pool (ManagedObservation.dispatch o.proposal o.assignment) v = .ok (o.actor, o.quiet) t := by
   unfold original at ok
   obtain ⟨_ | ⟨g, _ | ⟨i, c⟩⟩, _, seen, ok⟩ := EST.bind_ok.mp ok
   · contradiction
@@ -110,7 +113,7 @@ public theorem original_read {reader trigger pool s o t}
   dsimp only at ok
   obtain ⟨⟨actor, quiet⟩, _, got, ok⟩ := EST.bind_ok.mp ok
   cases ok
-  exact ⟨_, _, _, Successor.Observation.inspected seen, ManagedObservation.recorded read, got⟩
+  exact ⟨rfl, _, _, _, Successor.Observation.inspected seen, ManagedObservation.recorded read, got⟩
 
 -- Both entry points recover only the original protected occurrence. The
 -- caller has already joined the offer to the checked receipt and worker.
@@ -120,7 +123,7 @@ private def exportOriginal (o : Original) (q : Publication.Query) (offer : Issue
     (directory : System.FilePath) (worker : Retention.Registry) (destination : Issue.Target)
     (file : System.FilePath) : IO Unit := do
   let target : NamedRetention.Target :=
-    ⟨⟨domain, q.citation.history, q.citation.scope⟩, o.proposal, 0⟩
+    ⟨⟨domain, q.citation.history, q.citation.scope⟩, o.proposal, o.assignment⟩
   let recover := NixExecutionBoundary.readProtected directory (domain, q.citation.history) resolve
   let retained ← NamedRetention.retainOriginal target o.quiet recover verify worker directory
     o.receipt.result.artifact

@@ -1,4 +1,5 @@
 import HydraQueuePostgres.RegistrationAdmission.ManagedWarm.Group
+import HydraQueuePostgres.RegistrationAdmission.ManagedWarm.Replan
 import HydraPlacement.Snapshot
 import HydraElasticityPostgres.Managed
 import HydraQueueNix.NamedPlacement.Offer
@@ -245,3 +246,58 @@ def main (args : List String) : IO Unit := do
   let woke ← sends.get
   check (woke.size == 2 && woke.all (· == dispatch liveGrant 0))
     "partial wake-up did not visit solely the admitted worker"
+
+  -- Item #3: Spot no-show -> unused retirement & On-Demand replanning (assignment 1)!
+  -- Claimant 20 holds a cold unlaunched grant (assignment 0) from the burst above.
+  let (spotItem, spotKey, spotWin) :=
+    if w3.row.call.request.claimant == 20 then (third, key3, w3) else (fourth, key4, w4)
+  -- Release claimant 19's prior hold so On-Demand (claimant 19) has free capacity for fallback.
+  let (odKey, odCall) :=
+    if w3.row.call.request.claimant == 19 then (key3, w3.row.call) else (key4, w4.row.call)
+  settleHeld (dispatch odCall 0) 19
+  let d19b ← gate.observe 19
+  check (← gate.closeIdle 19 d19b.generation) "close idle 19 before replan"
+  let openPool (who : UInt64) := do
+    let p ← Managed.reopen tx fleet who
+    return (p.journal, p.store)
+  -- Disabled fallback refuses to grant replacement (only retires unused); here fallback 19 is admissible!
+  let replanned ← PostgresAdmission.ManagedWarm.Replan.retireAndReplan
+    tx c fleet.wireHistory fleet.scope rule spotItem spotKey 20 (some 19) (fun _ => pure true) openPool
+  check (replanned == .replanned 19 81 1) s!"expected replanned to claimant 19 op 81 assignment 1, got {repr replanned}"
+  -- Late Spot Pod trying to claim retired-unused assignment 0 MUST be refused!
+  gate.reopen 20 original
+  let spotPool ← Managed.reopen tx fleet 20
+  let lateSpot ← spotPool.claimAt (fleet.route 20) original spotKey
+    ⟨spotWin.row.call.operation, 20, 0, spotWin.row.call.request.descriptor⟩ ⟨"group", "late-spot"⟩
+  check (lateSpot == .refused) s!"late Spot claim on retired-unused assignment 0 was not refused: {repr lateSpot}"
+  -- Spot worker 20 is no longer charged (scaler can drain to 0), while On-Demand 19 IS charged!
+  check (!(← gate.observe 20).charged && (← gate.observe 19).charged) "wrong charges after replan"
+  -- Wake On-Demand 19, verify coldGroup dispatches assignment 1, claim, settle, and readPlacementResult!
+  gate.reopen 19 original
+  let obsAfterReplan ← seen spotItem spotKey
+  let some (winIdx1, winGrant1) := obsAfterReplan.winner | throw (IO.userError "missing replacement winner")
+  check (winIdx1.val == 0 && winGrant1.row.assignment == 1 && winGrant1.held &&
+    winGrant1.row.call.request.claimant == 19) "unexpected replacement observation"
+  -- Claim assignment 1 on On-Demand 19, then verify replan refuses an already-claimed grant!
+  let odPool ← Managed.reopen tx fleet 19
+  let h1 := dispatch winGrant1.row.call 1
+  let .acquired ← odPool.claimAt (fleet.route 19) original h1.key h1.dispatch ⟨"group", "od-repl"⟩
+    | throw (IO.userError "failed to claim replacement assignment 1")
+  let claimedRes ← PostgresAdmission.ManagedWarm.Replan.retireAndReplan
+    tx c fleet.wireHistory fleet.scope rule spotItem spotKey 19 (some 20) (fun _ => pure true) openPool
+  check (claimedRes == .claimed) s!"replan touched already-claimed assignment 1: {repr claimedRes}"
+  -- Complete and settle assignment 1, and verify readPlacementResult decodes dispatch at assignment 1!
+  let receiptBytes := "repl-assignment-1".toUTF8
+  discard <| odPool.journal.retire h1.key h1.dispatch
+  let some odManaged := odPool.journal.managed | throw (IO.userError "missing managed journal")
+  check (← odManaged.recordQuiet h1.key h1.dispatch ⟨⟨"group", "od-repl"⟩, "whole-action-joined"⟩) "quiet 1"
+  discard <| pool.store.resolve h1.key 19 1 (.succeeded receiptBytes)
+  discard <| pool.store.release h1.key 1
+  let decode1 : (h : Agent.Control.DispatchHandle) → ByteArray → Option ByteArray :=
+    fun target b => if target == h1 && b == receiptBytes then some b else none
+  let ⟨_, some decoded1⟩ ← readPlacementResult decode1
+    read c fleet.wireHistory fleet.scope rule spotItem spotKey
+    | throw (IO.userError "readPlacementResult missed settled assignment 1")
+  check (decoded1.index.val == 0 && decoded1.grant.row.assignment == 1 &&
+    decoded1.evidence == receiptBytes) "wrong decoded assignment 1 result"
+  IO.println "Spot no-show retired unused, fenced late Spot claim, replanned assignment 1 onto On-Demand, and settled"

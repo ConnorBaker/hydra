@@ -271,7 +271,7 @@ private def groupedQueue (link : ManagedWarm.GroupLink) (lookup : Lookup)
     | _ => none
     else none
   let matchesQuery := fun (q : NamedResult.Query) =>
-    q.key == key && q.assignment == 0 && q.selection.name == item.origin.name &&
+    q.key == key && o.entry.assignment == some q.assignment && q.selection.name == item.origin.name &&
       q.selection.output == item.origin.selection && q.derivationPath == drv && q.outputs == outputs
   -- Use the same original observation for the scope and the displayed
   -- result. Only historical reads can invoke this optional receiver.
@@ -280,11 +280,12 @@ private def groupedQueue (link : ManagedWarm.GroupLink) (lookup : Lookup)
     let endpoint ← receiver
     let directory ← endpoint.journalDirectory
     let r ← result
+    let winningHandle := ManagedObservation.dispatch r.grant.row.call r.grant.row.assignment
     return {
       deadlineMs := endpoint.deadlineMs
       read receipt producer intent q seen deadline := do
         unless receipt == run && grant == producer && intent = projected && matchesQuery q &&
-            seen.recorded && seen.handle == ManagedObservation.dispatch (o.inputs r.index).call 0 &&
+            seen.recorded && seen.handle == winningHandle &&
             seen.evidence == r.evidence.result.evidence do return none
         let .ok scope := NamedDelivery.Postgres.Journal.ofPlacement link.evaluator.config.origin.evaluation
           run.scope.1 run.scope.2 run.triggerId link.route.history link.route.scope
@@ -304,7 +305,7 @@ private def groupedQueue (link : ManagedWarm.GroupLink) (lookup : Lookup)
       unless matchesQuery q do
         throw (IO.userError "changed grouped result request")
       let some r := result | throw (IO.userError "missing grouped result")
-      let handle := ManagedObservation.dispatch (o.inputs r.index).call 0
+      let handle := ManagedObservation.dispatch r.grant.row.call r.grant.row.assignment
       let some accepted := NamedResult.recorded q handle r.evidence.result.evidence none
         | throw (IO.userError "grouped result differs from report")
       return some accepted }

@@ -26,6 +26,7 @@ import HydraQueuePostgres.RegistrationAdmission.Identity
 import HydraQueuePostgres.RegistrationAdmission.ManagedWarm
 import HydraQueuePostgres.RegistrationAdmission.ManagedWarm.Group
 import HydraQueuePostgres.RegistrationAdmission.ManagedWarm.Shared
+import HydraQueuePostgres.RegistrationAdmission.ManagedWarm.Replan
 import HydraSqlPostgres.Service
 import HydraTransport.Grpc
 import HydraWorkerRpc.Grpc.RouteCheck
@@ -978,8 +979,39 @@ private def runSharedGroup (c : SharedGroupConfig) (psql nixStore : System.FileP
           if let some cause := event.unavailable then throw cause))
     fun _ => shared.visitPage c.realizationBatch
 
+private def replanUnusedGroup (c : GroupConfig) (psql : System.FilePath)
+    (triggerId : String) (targetClaimant : UInt64) (fallback : Option UInt64) : IO Unit := do
+  let (link, fleet) ← c.openLink psql
+  let d := link.destination
+  let tx := d.writer
+  let q := c.managedWarmQueue
+  let scope := (Lean.toJson (c.project, c.jobset)).compress
+  let id ← IO.ofExcept (Hydra.Evaluator.JournalAuthority.parse q.rule.authority)
+  let some (_, some (item, key)) ← NamedEvaluationMaterialization.Postgres.ScheduledObservation.inspectGroup
+      link (NamedPlacement.encodeOffer d.config.limits) scope triggerId.toUTF8 q.evaluationPlacement id
+    | throw (IO.userError "missing grouped realization for trigger")
+  let routeOf (claimant : UInt64) : IO Route := do
+    let some r := c.routes.find? (·.claimant == claimant)
+      | throw (IO.userError "unconfigured managed group route")
+    return r
+  let cold := c.reserveWhileCold.getD false
+  let admissible : UInt64 → IO Bool := fun claimant => do
+    let state ← groupRouteState tx fleet (← routeOf claimant)
+    return if cold then state != .disabled else state == .serving
+  let openPool (claimant : UInt64) := do
+    let pool ← WarmPool.Postgres.Managed.reopen tx fleet claimant
+    return (pool.journal, pool.store)
+  let outcome ← DurableQueue.PostgresAdmission.ManagedWarm.Replan.retireAndReplan
+    tx d.config q.wireHistory q.scope q.rule item key targetClaimant fallback admissible openPool
+  match outcome with
+  | .claimed => IO.println "claimed"
+  | .retiredUnused => IO.println "retired-unused"
+  | .replanned who op assign =>
+    IO.println (Json.mkObj [("action", "replanned"), ("claimant", Lean.toJson (toString who)),
+      ("operation", Lean.toJson (toString op)), ("assignment", Lean.toJson assign)]).compress
+
 private def usage :=
-  "usage: hydra-scheduler-postgres (reconcile | execute-realizations | visit-managed-warm) CONFIG --once | schedule-managed-warm-group CONFIG [--once] | schedule-managed-warm-shared-group CONFIG [--once] | schedule-managed-warm CONFIG [--once] | " ++
+  "usage: hydra-scheduler-postgres (reconcile | execute-realizations | visit-managed-warm) CONFIG --once | schedule-managed-warm-group CONFIG [--once] | schedule-managed-warm-shared-group CONFIG [--once] | replan-unused-managed-warm-group CONFIG TRIGGER_ID CLAIMANT [FALLBACK_CLAIMANT] | schedule-managed-warm CONFIG [--once] | " ++
   "refresh-managed-warm CONFIG REVISION INSTANCE | advertise-managed-warm CONFIG [--once] | " ++
   "advertise-managed-warm-group CONFIG [--once] | " ++
   "(install-managed-host | inspect-managed-host) CONFIG | reconcile-managed-host CONFIG VERSION --once | " ++
@@ -1060,5 +1092,16 @@ def main : List String → IO UInt32
   | [psql, nix, nixStore, "execute-realizations", file, "--once"] => do
     let config ← IO.ofExcept (Json.parse (← IO.FS.readFile file) >>= fromJson?)
     run config psql nix nixStore
+    return 0
+  | [psql, _, _, "replan-unused-managed-warm-group", file, triggerId, claimant] => do
+    let c ← IO.ofExcept (Json.parse (← IO.FS.readFile file) >>= GroupConfig.read)
+    let some who := claimant.toNat? | throw (IO.userError "invalid target claimant")
+    replanUnusedGroup c psql triggerId who.toUInt64 none
+    return 0
+  | [psql, _, _, "replan-unused-managed-warm-group", file, triggerId, claimant, fallback] => do
+    let c ← IO.ofExcept (Json.parse (← IO.FS.readFile file) >>= GroupConfig.read)
+    let some who := claimant.toNat? | throw (IO.userError "invalid target claimant")
+    let some fb := fallback.toNat? | throw (IO.userError "invalid fallback claimant")
+    replanUnusedGroup c psql triggerId who.toUInt64 (some fb.toUInt64)
     return 0
   | _ => throw (IO.userError usage)

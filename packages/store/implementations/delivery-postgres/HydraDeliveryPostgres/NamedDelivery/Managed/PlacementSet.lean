@@ -49,26 +49,26 @@ public def readRetiredPlacement (tx : Tx) (c : Identity.Config) (history scope :
     IO (Option (RetiredPlacement r c.limits item key)) := do
   let ⟨group, some result⟩ ← readPlacementResult (fun h b => NativeResult.read h b .named)
       (fun sql => tx sql true) c history scope r item key | return none
-  let call := (group.inputs result.index).call
+  let call := result.grant.row.call
+  let a := result.grant.row.assignment
   let pool ← WarmPool.Postgres.Managed.reopen tx (originalFleet c history scope group)
     call.request.claimant
-  let (actor, quiet) ← retired pool (dispatch call 0)
+  let (actor, quiet) ← retired pool (dispatch call a)
   return some ⟨group, result, actor, quiet⟩
 
 /-- The winning dispatch indexes both the checked receipt and the original
-retired launch. The journal reads the actor for the same occurrence for
-which it supplied quiescence. These observations assume one immutable
-claim and terminal decision across the ordered transactions. -/
+retired launch, including after unused retirement and replanning. -/
 public theorem retiredPlacement_read {tx c history scope r item key o s t}
     (ok : readRetiredPlacement tx c history scope r item key s = .ok (some o) t) :
-    let call := (o.group.inputs o.result.index).call
-    let h := dispatch call 0
+    let call := o.result.grant.row.call
+    let a := o.result.grant.row.assignment
+    let h := dispatch call a
     let read := fun sql => tx sql true
     ∃ u v pool w x journal claim y,
       Observed read c history scope r item key o.group s u ∧
-      o.result.grant.row.call = call ∧ call.key = key ∧ o.result.grant.row.assignment = 0 ∧
+      call = callAt (o.group.inputs o.result.index).call a ∧ call.key = key ∧
       Recorded (fun h b => NativeResult.read h b .named) (resultReader read c)
-        item call 0 u o.result.evidence v ∧
+        item call a u o.result.evidence v ∧
       WarmPool.Postgres.Managed.reopen tx (originalFleet c history scope o.group)
         call.request.claimant v = .ok pool w ∧
       pool.journal.read h.key h.dispatch w = .ok .retiredClaimed x ∧
@@ -81,10 +81,10 @@ public theorem retiredPlacement_read {tx c history scope r item key o s t}
   obtain ⟨pool, w, reopened, ok⟩ := EST.bind_ok.mp ok
   obtain ⟨⟨actor, quiet⟩, _, retiredOk, ok⟩ := EST.bind_ok.mp ok
   cases ok
-  obtain ⟨u, observed, same, address, first, _, receipt⟩ := placementResult_read read
+  obtain ⟨u, observed, same, address, _, _, receipt⟩ := placementResult_read read
   obtain ⟨x, journal, claim, y, state, managed, seen, identity, evidence, instanceId⟩ :=
     retired_read retiredOk
-  exact ⟨u, v, pool, w, x, journal, claim, y, observed, same, same ▸ address, first,
+  exact ⟨u, v, pool, w, x, journal, claim, y, observed, same, address,
     receipt, reopened, state, managed, seen, identity, evidence, instanceId⟩
 
 end Hydra.Controller.NamedDelivery.Postgres.Managed
