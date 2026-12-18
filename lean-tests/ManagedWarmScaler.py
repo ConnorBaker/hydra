@@ -79,7 +79,7 @@ def exercise(scaler, profile):
     path.write_text(json.dumps(dict(apiVersion="apps/v1", kind="Deployment", metadata=metadata, spec=spec,
                                     status=dict(observedGeneration=1))))
     before = run("--inspect")
-    assert before["charged"] and before["admitted"] == "original", before
+    assert before["charged"] and before["admitted"] == "replacement", before
     assert json.loads(path.read_text())["metadata"] == metadata
     (state / "lose").touch()
     run("--once", "Kubernetes command failed with exit code 3")
