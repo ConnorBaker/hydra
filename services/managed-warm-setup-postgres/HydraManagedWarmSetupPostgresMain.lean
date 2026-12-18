@@ -63,8 +63,9 @@ private def groupedSetup (c : Setup) (raw : Json) : Except String Bool := do
   for (key, v) in fields.toList do
     match key with
     | "source" | "ledger" | "managed" | "project" | "jobset" | "host" | "port"
-    | "evaluationPlacement" | "evaluationResourceLimits" | "rule" | "groupedManaged" | "scalerElection" => pure ()
-    | "reserveWhileCold" | "controlledIntake" =>
+    | "evaluationPlacement" | "evaluationResourceLimits" | "realizationResourceLimits"
+    | "rule" | "groupedManaged" | "reserveWhileCold" | "scalerElection" => pure ()
+    | "controlledIntake" =>
       if ← Lean.fromJson? (α := Bool) v then throw s!"incompatible grouped setup field: {key}"
     | _ => throw s!"unsupported grouped setup field: {key}"
   for (key, expected) in [("source", toJson c.source), ("ledger", toJson c.ledger),
@@ -105,10 +106,28 @@ private def evaluatorLimits (c : Setup) (input : Option Json) :
     throw (IO.userError "evaluation placement exceeds configured limits")
   return configured.qsort (fun a b => a.name < b.name)
 
-private def validate (c : Setup) (grouped : Bool) : IO NamedPlacement := do
+-- A grouped fleet can declare per-worker or shared named limits so
+-- independent workers can run concurrently. Single-worker and default setups
+-- keep the one-CPU limit.
+private def realizationLimits (c : Setup) (input : Option Json) (grouped : Bool) :
+    IO (Array ResourceReservation.Limit) := do
+  let one : Array ResourceReservation.Charge := #[⟨"cpu", 1⟩]
+  let some value := input | do
+    unless c.rule.placements.all (·.demand == one) do
+      throw (IO.userError "expected one CPU per worker")
+    return limits
+  unless grouped do
+    throw (IO.userError "realizationResourceLimits requires groupedManaged")
+  let configured : Array ResourceReservation.Limit ← IO.ofExcept (Lean.fromJson? value)
+  unless toJson configured == value do
+    throw (IO.userError "expected named realization resource limits")
+  ResourceReservedPostgres.validateLimits "warm" configured
+  return configured.qsort (fun a b => a.name < b.name)
+
+private def validate (c : Setup) (grouped : Bool) (destLimits : Array ResourceReservation.Limit) :
+    IO NamedPlacement := do
   unless grouped || c.rule.placements.size == 1 do throw (IO.userError "expected one managed placement")
   let some offer := c.rule.placements[0]? | throw (IO.userError "missing managed placement")
-  let one : Array ResourceReservation.Charge := #[⟨"cpu", 1⟩]
   let component := fun (name : String) =>
     !name.trimAscii.isEmpty && name != "." && name != ".." && !name.contains '/'
   unless component c.project && component c.jobset &&
@@ -116,10 +135,10 @@ private def validate (c : Setup) (grouped : Bool) : IO NamedPlacement := do
       c.rule.originStore == "local" && c.rule.storeDir == "/nix/store" &&
       Hydra.Evaluator.Profiles.validKey c.rule.profile &&
       Hydra.Transport.Grpc.validClientHost c.host && 0 < c.port && c.port < UInt16.size &&
-      c.rule.placements.all (fun p => p.targetStore == "local" && p.demand == one) do
-    throw (IO.userError "expected one named job, evaluator route, local Nix stores and one CPU per worker")
+      c.rule.placements.all (fun p => p.targetStore == "local") do
+    throw (IO.userError "expected one named job, evaluator route and local Nix stores")
   IO.ofExcept (EvaluationEnrollment.Schedule.validate (.single c.evaluationPlacement))
-  IO.ofExcept (NamedPlacement.validate limits c.rule.storeDir c.rule.originStore c.rule.output c.rule.placements)
+  IO.ofExcept (NamedPlacement.validate destLimits c.rule.storeDir c.rule.originStore c.rule.output c.rule.placements)
   return offer
 
 -- Inspect the actual targets, including aliases in different service files.
@@ -159,7 +178,8 @@ private def prepare (c : Setup) (raw : Json) : IO (Tx → Tx → Tx → IO Json)
   let fields ← IO.ofExcept raw.getObj?
   let election ← IO.ofExcept ((fields.get? "scalerElection").mapM (Lean.fromJson? (α := Bool)))
   let policy ← mode c (election.getD false) grouped
-  let offer ← validate c grouped
+  let destLimits ← realizationLimits c (fields.get? "realizationResourceLimits") grouped
+  let offer ← validate c grouped destLimits
   let capacity ← evaluatorLimits c (fields.get? "evaluationResourceLimits")
   let admission ← IO.ofExcept (RealizationEligibility.provisionManaged
     raw offer.worker offer.claimant offer.profile)
@@ -178,7 +198,7 @@ private def prepare (c : Setup) (raw : Json) : IO (Tx → Tx → Tx → IO Json)
     let claimants := c.rule.placements.map (·.claimant)
     let who := offer.claimant
     let fresh : WarmPool.Postgres.Config :=
-      ⟨"", Hydra.Sql.encodeBlob (← IO.getRandomBytes 32), "warm", limits,
+      ⟨"", Hydra.Sql.encodeBlob (← IO.getRandomBytes 32), "warm", destLimits,
         Hydra.Sql.encodeBlob (← IO.getRandomBytes 32), claimants⟩
     let (fleet, term) ← match policy with
       | .elastic true => pure (← WarmPool.Postgres.Managed.Election.provision managed fresh, none)
@@ -189,7 +209,7 @@ private def prepare (c : Setup) (raw : Json) : IO (Tx → Tx → Tx → IO Json)
         pure (f, some t)
     let pool ← WarmPool.Postgres.Managed.reopen managed fleet who
     let some destination := pool.store.lineage | throw (IO.userError "missing destination pin")
-    let d : Config := ⟨destination, ← freshOrigin, "warm", limits, #[], admission⟩
+    let d : Config := ⟨destination, ← freshOrigin, "warm", destLimits, #[], admission⟩
     installHistory managed managed d .managedWarm
     let verify ← if grouped then do
       let link : NamedEvaluationMaterialization.Postgres.ManagedWarm.GroupLink :=
@@ -204,13 +224,13 @@ private def prepare (c : Setup) (raw : Json) : IO (Tx → Tx → Tx → IO Json)
     NamedEvaluationConsumer.Postgres.provision source ledger e routes
     let role := if grouped then HeldRound.Role.realization firstRealization lastRealization claimants
       else NamedRealizationConsumer.Postgres.ManagedWarm.role who
-    HeldRound.Postgres.Cursor.provision managed d.pin fleet.pool limits #[role] .managedWarm
+    HeldRound.Postgres.Cursor.provision managed d.pin fleet.pool destLimits #[role] .managedWarm
     let directoryId : ExecutorDirectory.Identity := ⟨"hydra_resource_reserved", fleet.wireHistory, fleet.scope⟩
     ExecutorDirectory.Postgres.provision managed directoryId
     verify
     discard <| HeldRound.Postgres.Cursor.openSource ledger
       ⟨NamedEvaluationConsumer.Postgres.role routes, e.pin, e.pool, e.limits, .ordinary⟩ 1
-    discard <| HeldRound.Postgres.Cursor.openSource managed ⟨role, d.pin, d.pool, limits, .managedWarm⟩ 1
+    discard <| HeldRound.Postgres.Cursor.openSource managed ⟨role, d.pin, d.pool, destLimits, .managedWarm⟩ 1
     let directory ← ExecutorDirectory.Postgres.openWith managed directoryId
     let view ← directory.read
     for claimant in claimants do
@@ -242,7 +262,11 @@ private def prepare (c : Setup) (raw : Json) : IO (Tx → Tx → Tx → IO Json)
     let result := Json.mkObj [("project", toJson c.project), ("jobset", toJson c.jobset),
       ("host", toJson c.host), ("port", toJson c.port), ("managedWarmQueue", pins)]
     if let .elastic election := policy then
-      let pins := result.setObjVal! (if grouped then "groupedManaged" else "reserveWhileCold") true
+      let pins :=
+        if grouped then
+          let g := result.setObjVal! "groupedManaged" true
+          if c.reserveWhileCold.getD false then g.setObjVal! "reserveWhileCold" true else g
+        else result.setObjVal! "reserveWhileCold" true
       return if election then pins.setObjVal! "scalerElection" true else pins
     return term.elim result (fun t => result.setObjVal! "controllerTerm" (toJson t))
 

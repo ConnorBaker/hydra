@@ -182,3 +182,66 @@ def main (args : List String) : IO Unit := do
   let .ok (.observation (some ⟨.active, none⟩)) ← client.send h .observe
     | throw (IO.userError "lost exact worker observation")
   check ((← sends.get) == #[h]) "replayed another dispatch"
+
+  -- Cold grouped reservations: release both prior holds and close both gates,
+  -- then verify disabled refusal, concurrent cold admission across distinct
+  -- per-worker limits, dormant deferral without transport, and partial wake-up.
+  let settleHeld (target : Agent.Control.DispatchHandle) (claimant : UInt64) := do
+    let w ← Managed.reopen tx fleet claimant
+    let st ← w.journal.read target.key target.dispatch
+    match st with
+    | .unrecorded =>
+      discard <| w.journal.retire target.key target.dispatch
+    | .claimed =>
+      discard <| w.journal.retire target.key target.dispatch
+      let some m := w.journal.managed | throw (IO.userError "missing managed journal")
+      let some perm ← m.read target.key target.dispatch | throw (IO.userError "missing managed claim")
+      let ok ← m.recordQuiet target.key target.dispatch ⟨perm.identity, "whole-action-joined"⟩
+      check ok "failed to record quiescence"
+    | _ => pure ()
+    discard <| pool.store.resolve target.key claimant 0 (.succeeded "ok".toUTF8)
+    discard <| pool.store.release target.key 0
+  settleHeld h 20
+  settleHeld (dispatch next.row.call 0) 19
+  let d19 ← gate.observe 19
+  let d20 ← gate.observe 20
+  check (← gate.closeIdle 19 d19.generation) "failed to close idle claimant 19"
+  check (← gate.closeIdle 20 d20.generation) "failed to close idle claimant 20"
+
+  let (third, key3) ← register 3
+  let (fourth, key4) ← register 4
+  let seen3 := seen third key3
+  let seen4 := seen fourth key4
+  let c3a := ((← seen3).inputs ⟨0, by decide⟩).call
+  let c3b := ((← seen3).inputs ⟨1, by decide⟩).call
+  -- With both gates closed and no cold admission, neither alternative is eligible.
+  check (!(← g.eligible c3a) && !(← g.eligible c3b)) "live group admitted closed workers"
+
+  -- Disabled claimant is refused even in cold mode; dormant claimants are admitted.
+  let disabled : IO.Ref (Array UInt64) ← IO.mkRef #[19]
+  let coldGroup : PostgresAdmission.ManagedWarm.Group := {
+    g with
+    owners := #[answering 19, answering 20]
+    admissible := some fun id => do return !(← disabled.get).contains id
+    deferCold := some fun id => do
+      return !(← disabled.get).contains id && (← Managed.admitted tx fleet id).isNone }
+  check (!(← coldGroup.eligible c3a) && (← coldGroup.eligible c3b)) "cold disabled claimant admitted"
+  disabled.set #[]
+  -- Admit both cold invocations concurrently across distinct per-worker limits (a=1, b=1).
+  pass coldGroup
+  pass coldGroup
+  let some (w3i, w3) := (← seen3).winner | throw (IO.userError "missing first cold grouped grant")
+  let some (w4i, w4) := (← seen4).winner | throw (IO.userError "missing second cold grouped grant")
+  check (w3.held && w4.held && w3i != w4i) "expected concurrent cold grants on distinct workers"
+  -- Visiting while both winners are dormant defers cleanly with zero transport calls.
+  sends.set #[]
+  coldGroup.visitPage 8
+  check (← sends.get).isEmpty "dormant cold grant reached worker transport"
+  -- Opening only claimant 19 wakes and visits its grant while still deferring dormant claimant 20.
+  gate.reopen 19 original
+  let liveGrant := if w3.row.call.request.claimant == 19 then w3.row.call else w4.row.call
+  sends.set #[]
+  coldGroup.visitPage 8
+  let woke ← sends.get
+  check (woke.size == 2 && woke.all (· == dispatch liveGrant 0))
+    "partial wake-up did not visit solely the admitted worker"

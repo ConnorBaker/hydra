@@ -151,7 +151,7 @@ private def grouped (json : Json) (policy : Policy) : Except String Bool := do
     | "worker" | "workerInstance" | "project" | "jobset" | "managedWarmQueue"
     | "registry" | "destination" | "groupedManaged" | "host" | "port" => pure ()
     | "reserveWhileCold" | "controlledIntake" | "scalerElection" =>
-      if (← fromJson? (α := Bool) v) && key != "scalerElection" then
+      if (← fromJson? (α := Bool) v) && key == "controlledIntake" then
         throw s!"incompatible grouped issuer field: {key}"
     | _ => throw s!"unsupported grouped issuer field: {key}"
   checkGroupQueue json policy.managedWarmQueue
@@ -209,8 +209,8 @@ private def shared (psql file : System.FilePath) (token : String) (action : Acti
       | .recover .. => ["cache", "privateS3Cache"]
       | _ => ["host", "port", "maxBytes", "deadlineMs"]
     IO.ofExcept do
-      onlyFields json (["groupedManaged", "postgres", "identity", "project", "jobset",
-        "managedWarmQueue", "receiver", "directory"] ++ route)
+      onlyFields json (["groupedManaged", "reserveWhileCold", "postgres", "identity", "project",
+        "jobset", "managedWarmQueue", "receiver", "directory"] ++ route)
       onlyFields (← json.getObjVal? "postgres") ["service", "serviceFile"]
       checkGroupQueue json c
   let call ← match action with

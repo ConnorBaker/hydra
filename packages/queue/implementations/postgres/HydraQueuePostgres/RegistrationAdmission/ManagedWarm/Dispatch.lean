@@ -231,4 +231,89 @@ public theorem active_dispatch (ok : g.Active owner row s t) :
   exact ⟨grant, client, _, _, _, d, e, seen, receipt, read, connected, delivered,
     fun _ _ _ _ _ sent => command_checked connected sent⟩
 
+/-- In cold grouped mode (`g.admissible = some check`), accepting an offer for
+admission still recovers the original realization enrollment, authenticates the
+evaluator transfer, observes an undecided grouped placement, verifies that the
+configured owner supports the work, and requires `check owner.claimant` to
+return `true`. Live dispatch (`active_dispatch`) still requires `checkedOwner`
+and `owner.challenge`. -/
+public theorem eligible_cold {g : Group} {check : UInt64 → IO Bool} {call : Decision.Call}
+    {s t : Token} (cold : g.admissible = some check) (ok : g.eligible call s = .ok true t) :
+    call.request.expected.isNone ∧ ¬isEvaluationRequest call.key.request ∧
+    ∃ item u v w,
+    ∃ o : ManagedObservation.Observation g.rule g.config.limits item call.key,
+    ∃ i : Fin g.rule.placements.size, ∃ owner : Consumer, ∃ desc work,
+      let scope := Identity.scope g.writer g.writer g.config .managedWarm
+      Enrollment.recover (Identity.ledger g.writer scope) scope call s =
+        .ok (some ⟨.realization item, (o.inputs i).id, (o.inputs i).worker⟩) u ∧
+      g.authenticate item call.key u = .ok () v ∧
+      ManagedObservation.Observed (g.writer · true) g.config g.history g.scope g.rule
+        item call.key o v w ∧
+      (o.inputs i).call = call ∧
+      (o.views i).winner.isNone ∧ (o.views i).receipt.isNone ∧
+      g.owners.find? (·.claimant == call.request.claimant) = some owner ∧
+      Hydra.Agent.LaunchDescriptor.NamedCapacity.interpret call.request.descriptor = .ok (desc, work) ∧
+      owner.supports work = true ∧
+      check owner.claimant w = .ok true t := by
+  unfold Group.eligible at ok
+  split at ok
+  case isTrue => cases ok
+  rename_i valid
+  simp only [Bool.or_eq_true, not_or, Bool.not_eq_true] at valid
+  have expNone : call.request.expected.isNone := by
+    cases h : call.request.expected <;> simp_all
+  have notEval : ¬isEvaluationRequest call.key.request := by
+    intro h; rw [h] at valid; cases valid.2
+  obtain ⟨_ | view, w, cmp, ok⟩ := EST.bind_ok.mp ok
+  · cases ok
+  dsimp only at ok
+  split at ok
+  case isFalse => cases ok
+  rename_i undecided
+  simp only [Bool.and_eq_true] at undecided
+  obtain ⟨owner, x, foundOwner, ok⟩ := EST.bind_ok.mp ok
+  cases interp : Hydra.Agent.LaunchDescriptor.NamedCapacity.interpret call.request.descriptor with
+  | error _ => rw [interp] at ok; cases ok
+  | ok pair =>
+    rcases pair with ⟨desc, work⟩
+    rw [interp] at ok
+    dsimp only at ok
+    split at ok
+    case isFalse => cases ok
+    rename_i supp
+    rw [cold] at ok
+    unfold Group.ownerFor at foundOwner
+    cases hfind : g.owners.find? (·.claimant == call.request.claimant) with
+    | none => rw [hfind] at foundOwner; cases foundOwner
+    | some foundOwn =>
+      rw [hfind] at foundOwner
+      cases foundOwner
+      unfold Group.comparison at cmp
+      obtain ⟨_ | expected, u, recovered, rest⟩ := EST.bind_ok.mp cmp
+      · cases rest
+      obtain ⟨entry, id, worker⟩ := expected
+      cases entry with
+      | evaluation => cases rest
+      | realization item =>
+        obtain ⟨⟨⟩, v, authenticated, rest⟩ := EST.bind_ok.mp rest
+        obtain ⟨o, w1, grouped, rest⟩ := EST.bind_ok.mp rest
+        dsimp only at rest
+        cases found : Fin.find? (n := g.rule.placements.size)
+            (fun i => decide ((o.inputs i).call = call)) with
+        | none => rw [found] at rest; cases rest
+        | some i =>
+          rw [found] at rest
+          dsimp only at rest
+          split at rest
+          case isFalse => cases rest
+          rename_i same
+          cases rest
+          simp only [Bool.and_eq_true, beq_iff_eq] at same
+          obtain ⟨rfl, rfl⟩ := same
+          have callEq := of_decide_eq_true (Fin.find?_eq_some_iff.mp found).1
+          exact ⟨expNone, notEval, item, u, v, w, o, i, owner, desc, work,
+            recovered, authenticated, ManagedObservation.observedGroup grouped,
+            callEq, by simp [undecided.1], by simp [undecided.2], rfl, rfl, supp, ok⟩
+
 end Hydra.Controller.DurableQueue.PostgresAdmission.ManagedWarm.Group
+

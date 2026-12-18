@@ -505,12 +505,12 @@ private def readConfig (config : Json) : IO Gateway := do
       pure (some (← IO.ofExcept (Hydra.Evaluator.JournalAuthority.parse authority)))
   if grouped then
     let remote ← IO.ofExcept (config.getObjVal? "remote" >>= Json.getObj?)
+    let _ : Bool ← IO.ofExcept (fromJson? (fields.getD "reserveWhileCold" (toJson false)))
     unless remote.contains "managedWarmQueue" && !remote.contains "managedWarmQueues" &&
         (remote.get? "namedPublication").all (fun p => p == .null ||
           (p.getObjVal? "journal").toOption.any (· != .null)) &&
-        fields.getD "reserveWhileCold" (toJson false) == toJson false &&
         fields.getD "controlledIntake" (toJson false) == toJson false do
-      throw (IO.userError "groupedManaged requires one managedWarmQueue without cold intake and with only journal-backed publication")
+      throw (IO.userError "groupedManaged requires one managedWarmQueue without controlled intake and with only journal-backed publication")
   if fields.contains "managedWarmQueue" || fields.contains "managedWarmQueues" then
     throw (IO.userError "set managedWarmQueue or managedWarmQueues inside remote")
   if fields.contains "readinessBudgetMs" then

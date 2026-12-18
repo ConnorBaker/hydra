@@ -19,6 +19,7 @@ import HydraCompletionSQLite.Evidence
 import HydraDirect.Controller
 import HydraQueue.NamedEvaluationMaterialization.PlacementSet
 import HydraQueuePostgres.RegistrationAdmission.ManagedWarm.Group
+import HydraQueuePostgres.RegistrationAdmission.ManagedWarm.Dispatch
 import HydraQueuePostgres.RegistrationAdmission.PlacementSet
 import HydraQueuePostgres.NamedRealizationConsumer.ManagedObservation.PlacementSet
 import HydraQueuePostgres.NamedRealizationConsumer.ManagedObservation.Result
@@ -558,14 +559,14 @@ Follow the grouped read to the unique enrolled call. Without success the read en
 In `PlacementSetObservationPostgres.lean` the second alternative succeeds. The reader returns its synthetic evidence before and after release. The fixture crosses the dispatch, assignment and expected bytes and changes a terminal decision between reads. This adapter does not authenticate a producer, identify a running process or change the gateway configuration.
 :::
 
-:::theorem "managed-group-admission" (parent := "jobset-web-implementation") (uses := "managed-warm-group-transfer, postgres-placement-set-observation") (lean := "Hydra.Controller.DurableQueue.PostgresAdmission.ManagedWarm.Group, Hydra.Controller.DurableQueue.PostgresAdmission.ManagedWarm.Group.authenticateTransfer, Hydra.Controller.DurableQueue.PostgresAdmission.ManagedWarm.Group.eligible, Hydra.Controller.DurableQueue.PostgresAdmission.ManagedWarm.Group.granted, Hydra.Controller.DurableQueue.PostgresAdmission.ManagedWarm.Group.visitPage")
+:::theorem "managed-group-admission" (parent := "jobset-web-implementation") (uses := "managed-warm-group-transfer, postgres-placement-set-observation") (lean := "Hydra.Controller.DurableQueue.PostgresAdmission.ManagedWarm.Group, Hydra.Controller.DurableQueue.PostgresAdmission.ManagedWarm.Group.authenticateTransfer, Hydra.Controller.DurableQueue.PostgresAdmission.ManagedWarm.Group.eligible, Hydra.Controller.DurableQueue.PostgresAdmission.ManagedWarm.Group.eligible_cold, Hydra.Controller.DurableQueue.PostgresAdmission.ManagedWarm.Group.granted, Hydra.Controller.DurableQueue.PostgresAdmission.ManagedWarm.Group.visitPage")
 Each grant through grouped admission requires the protected registration point check and a successful eligibility check for that call after reservation. The {bpref "managed-warm-group-transfer"}[original ordered group] remains enrolled even when only one route can serve.
 :::
 
 :::proof "managed-group-admission"
 Factor the guarded grant into the two checks followed by the same store call. The installed scheduler recovers the original trigger by invocation and checks the evaluator checkpoint, child key and complete enrollment. A live alternative requires the admitted actor, matching non-draining directory address and an instance challenge. The scheduler assumes authenticated endpoints. These are separate observations. The worker still enforces activation and derivation compatibility at launch.
 
-For a plain installation pass the grouped setup receipt with `routes` in original placement order, `admissionBatch` and `realizationBatch` to `schedule-managed-warm-group CONFIG [--once]`. Each route supplies `claimant`, `host` and `port`. The bounded held pass runs even after advice fails. It rechecks the charged winner and, for an existing claim, the occurrence on the current actor before sending commands. It cannot transfer a claim to a replacement.
+For a plain installation pass the grouped setup receipt with `routes` in original placement order, `admissionBatch` and `realizationBatch` to `schedule-managed-warm-group CONFIG [--once]`. Each route supplies `claimant`, `host` and `port`. Set `reserveWhileCold` to `true` (with optional `realizationResourceLimits`) to allow non-disabled dormant claimants to receive cold reservations while keeping the live actor verification and route challenge on every dispatched command. The bounded held pass runs even after advice fails. It rechecks the charged winner and, for an existing claim, the occurrence on the current actor before sending commands. It cannot transfer a claim to a replacement.
 
 `ManagedWarmGroup.lean` changes the second actor after reservation, retries the same pending operation, loses its committed reply and recovers it while that actor is unavailable. It checks that one unreachable hold leaves the other observable. This PostgreSQL fixture substitutes the listener and evaluator callbacks.
 :::

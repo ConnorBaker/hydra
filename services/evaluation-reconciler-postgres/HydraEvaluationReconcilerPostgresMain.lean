@@ -452,7 +452,7 @@ private def groupedConfig (command : _root_.Command) (json : Json) (c : Schedule
     "controlledIntake", "reserveWhileCold"])
   for key in ["controlledIntake", "reserveWhileCold", "scalerElection"] do
     if let some v := obj.get? key then
-      if (← fromJson? (α := Bool) v) && key != "scalerElection" then
+      if (← fromJson? (α := Bool) v) && key == "controlledIntake" then
         throw s!"incompatible grouped field: {key}"
   let queue ← json.getObjVal? "managedWarmQueue"
   fields queue ["evaluator", "destination", "scope", "wireHistory", "evaluationPlacement", "rule"]

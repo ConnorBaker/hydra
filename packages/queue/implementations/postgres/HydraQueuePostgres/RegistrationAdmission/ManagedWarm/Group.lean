@@ -42,6 +42,14 @@ public structure Group where
   /-- Open reservation and capacity operations through the guarded writer. -/
   attach : Tx → IO (ReservedEvidenceStore UInt64 UInt64 String ByteArray ×
     IO (Array ResourceReservation.Load))
+  /-- Optional admission-only availability check per claimant. When `none`,
+  admission requires the live `owner.challenge`. Cold grouped fleets supply a
+  non-disabled route check here while dispatch keeps live verification. -/
+  admissible : Option (UInt64 → IO Bool) := none
+  /-- Optional dormant-route predicate for cold grouped visits. When `some p`,
+  a pending held grant whose claimant satisfies `p` is deferred without
+  failing the pass or contacting the worker; terminal grants still settle. -/
+  deferCold : Option (UInt64 → IO Bool) := none
 
 namespace Group
 
@@ -103,7 +111,9 @@ public def eligible (g : Group) (call : Call) : IO Bool := do
   let .ok (_, work) := Hydra.Agent.LaunchDescriptor.NamedCapacity.interpret call.request.descriptor
     | return false
   unless owner.supports work do return false
-  owner.challenge
+  match g.admissible with
+  | none => owner.challenge
+  | some check => check owner.claimant
 
 public def eligibility (g : Group) : RegistrationAdmission.Eligibility :=
   ⟨pure g.eligible, g.eligible, none⟩
@@ -141,6 +151,9 @@ private def visit (g : Group) (grant : HeldRound.Grant g.role g.config.pin) : IO
   let row : HeldPage.Row := ⟨grant.call, grant.assignment, charges⟩
   -- Verify the terminal fast path too, without requiring a live route.
   g.current row
+  if let some isDormant := g.deferCold then
+    if let .pending ← owner.store.read row.call.key then
+      if ← isDormant owner.claimant then return
   discard <| NamedRealizationConsumer.Postgres.ManagedWarm.visit (g.checkedOwner owner) g.config.pin row
 
 /-- Refuse a missing shared observer before making a fresh proposal. -/

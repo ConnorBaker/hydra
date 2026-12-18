@@ -273,6 +273,13 @@ private theorem withdrawn_disabled {id r gate snapshot}
     routeState id r gate snapshot = .disabled := by
   simp [routeState, gone, changed]
 
+private theorem draining_disabled {id r gate snapshot entry}
+    (present : snapshot.lookup (.realization r.claimant) = some entry)
+    (draining : entry.draining = true) :
+    routeState id r gate snapshot = .disabled := by
+  unfold routeState
+  split_ifs <;> simp_all
+
 private theorem serving_iff {id r gate snapshot} :
     routeState id r gate snapshot = .serving ↔
       snapshot.identity = id ∧ ∃ entry, snapshot.lookup (.realization r.claimant) = some entry ∧
@@ -698,6 +705,7 @@ private def advertiseWarm (psql file : System.FilePath) (once : Bool) : IO Unit 
 
 private structure GroupConfig where
   groupedManaged : Bool
+  reserveWhileCold : Option Bool := none
   project : String
   jobset : String
   managedWarmQueue : NamedEvaluationMaterialization.Postgres.ScheduledConfig.Config
@@ -713,8 +721,9 @@ private def GroupConfig.read (raw : Json) : Except String GroupConfig := do
   let check (j : Json) (fields : List String) : Except String Unit := do
     for (k, v) in (← j.getObj?).toList do
       unless fields.contains k && v != .null do throw s!"unsupported managed group field: {k}"
-  check raw ["groupedManaged", "project", "jobset", "host", "port", "scalerElection",
-    "managedWarmQueue", "routes", "admissionBatch", "realizationBatch", "interval", "remotePlanner"]
+  check raw ["groupedManaged", "reserveWhileCold", "project", "jobset", "host", "port",
+    "scalerElection", "managedWarmQueue", "routes", "admissionBatch", "realizationBatch",
+    "interval", "remotePlanner"]
   let queue ← raw.getObjVal? "managedWarmQueue"
   check queue ["evaluator", "destination", "wireHistory", "scope", "evaluationPlacement", "rule"]
   for name in ["evaluator", "destination"] do
@@ -807,6 +816,13 @@ private def advertiseGroup (c : GroupConfig) (psql : System.FilePath) (once : Bo
     | .error err => failures := failures.push s!"claimant {r.claimant}: {err}"
   unless failures.isEmpty do throw (IO.userError (String.intercalate "\n" failures.toList))
 
+private def groupRouteState (tx : Postgres.Transaction) (fleet : WarmPool.Postgres.Config)
+    (r : Route) : IO RouteState := do
+  let id : ExecutorDirectory.Identity := ⟨"hydra_resource_reserved", fleet.wireHistory, fleet.scope⟩
+  let directory ← ExecutorDirectory.Postgres.openWith tx id
+  let gate ← WarmPool.Postgres.Managed.admitted tx fleet r.claimant
+  return routeState id r gate (← directory.read)
+
 private def runGroup (c : GroupConfig) (psql nixStore : System.FilePath) : IO Unit := do
   let (link, fleet) ← c.openLink psql
   let d := link.destination
@@ -815,6 +831,11 @@ private def runGroup (c : GroupConfig) (psql nixStore : System.FilePath) : IO Un
   let scope := (Lean.toJson (c.project, c.jobset)).compress
   let some first := c.routes[0]? | throw (IO.userError "missing managed group")
   let owners ← (c.routes.zip q.rule.placements).mapM fun (r, p) => groupOwner tx fleet nixStore p.profile r
+  let routeOf (claimant : UInt64) : IO Route := do
+    let some r := c.routes.find? (·.claimant == claimant)
+      | throw (IO.userError "unconfigured managed group route")
+    return r
+  let cold := c.reserveWhileCold.getD false
   let g : DurableQueue.PostgresAdmission.ManagedWarm.Group := {
     writer := tx, config := d.config, history := q.wireHistory, scope := q.scope, rule := q.rule, owners
     verifyPolicy := NamedEvaluationMaterialization.Postgres.ScheduledObservation.verifyGroup link
@@ -822,7 +843,13 @@ private def runGroup (c : GroupConfig) (psql nixStore : System.FilePath) : IO Un
       link (NamedPlacement.encodeOffer d.config.limits) scope q.evaluationPlacement
     attach guarded := do
       let pool ← WarmPool.Postgres.Managed.reopen guarded fleet first.claimant
-      return (pool.store, pool.capacity) }
+      return (pool.store, pool.capacity)
+    admissible := if cold then some fun claimant => do
+      return (← groupRouteState tx fleet (← routeOf claimant)) != .disabled
+      else none
+    deferCold := if cold then some fun claimant => do
+      return (← groupRouteState tx fleet (← routeOf claimant)) == .dormant
+      else none }
   g.verify c.realizationBatch
   runBoth (do
     let adviser ← c.remotePlanner.mapM Hydra.Scheduler.Grpc.configuredPlanner

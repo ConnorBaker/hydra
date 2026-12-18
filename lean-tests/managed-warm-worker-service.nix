@@ -370,6 +370,17 @@ pkgs.runCommand "hydra-managed-warm-worker-service" { } ''
         "$TMPDIR/$suite" ${pkgs.lib.getExe leanRuntime.programs.hydra-lean-evaluator} ${producer}
   }
   installManagedGroup group
+  for name in source ledger managed journal; do
+    "$pg/createdb" "group-cold-$name"
+    printf '[%s]\nhost=%s\nport=%s\nuser=%s\ndbname=group-cold-%s\n' \
+      "$name" "$PGHOST" "$PGPORT" "$PGUSER" "$name" >> "$TMPDIR/group-cold.conf"
+  done
+  PATH=${pkgs.gzip}/bin ${timeout} --kill-after=5s 180s \
+    ${lean} -DwarningAsError=true --run ${./ManagedGroupInstallation.lean} cold \
+      "$pg/psql" "$TMPDIR/group-cold.conf" ${pkgs.lib.getExe setup} ${pkgs.lib.getExe reconciler} \
+      ${pkgs.lib.getExe scheduler} ${pkgs.lib.getExe adviser} \
+      ${pkgs.lib.getExe leanRuntime.programs.hydra-web-gateway} ${pkgs.lib.getExe pkgs.curl} \
+      "$TMPDIR/group-cold" ${pkgs.lib.getExe leanRuntime.programs.hydra-lean-evaluator} ${producer}
   ${timeout} --kill-after=5s 120s \
     ${lean} -DwarningAsError=true --run ${./ManagedWarmRefresh.lean} group \
       "$pg/psql" ${pkgs.lib.getExe scheduler} "$TMPDIR/group/receipt.json"

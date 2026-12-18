@@ -78,7 +78,165 @@ private def openPage (address : Hydra.Evaluator.Grpc.Endpoint) (id : JournalAuth
     IO.sleep 50
   throw (IO.userError "missing retained open report")
 
+private def coldBurst (psql services setup exe scheduler adviser gateway curl dir evaluator producer : String) : IO Unit := do
+  let directory := System.FilePath.mk dir
+  IO.FS.createDirAll directory
+  let file := (directory / "setup.json").toString
+  let release := directory / "release.nix"
+  let profile : Profiles.Profile := {key := "source", source := release.toString}
+  let journal := Json.mkObj [("service", "journal"), ("serviceFile", toJson services), ("epoch", toJson 0)]
+  let evaluatorConfig := Json.mkObj [("postgresJournal", journal), ("psql", toJson psql),
+    ("iets", toJson producer), ("profiles", toJson #[profile])]
+  IO.FS.writeFile file evaluatorConfig.compress
+  let raw ← IO.Process.run {
+    cmd := evaluator, args := #["--provision-journal", file],
+    env := #[("HYDRA_EVALUATOR_SQLITE", none)]}
+  let id ← IO.ofExcept (JournalAuthority.parse raw.trimAscii.toString)
+  let port ← unusedPort
+  let serviceTarget := fun name => (⟨name, services⟩ : Sql.Postgres.ServiceTarget)
+  let src := serviceTarget "source"
+  let ledger := serviceTarget "ledger"
+  let managed := serviceTarget "managed"
+  let tx := (managed.connection psql).transaction
+  let oneCpu : Array ResourceReservation.Charge := #[⟨"cpu", 1⟩]
+  let first : NamedPlacement := ⟨"on-demand", "worker-a", 81, 19, "ci", "local", #[⟨"on-demand", 1⟩]⟩
+  let other : NamedPlacement := ⟨"spot", "worker-b", 82, 20, "ci", "local", #[⟨"spot", 1⟩]⟩
+  let destLimits : Array ResourceReservation.Limit := #[⟨"on-demand", 1⟩, ⟨"spot", 1⟩]
+  let rule : NamedEvaluationMaterialization.Rule :=
+    { authority := id.val, profile := profile.key, name := ["early"], output := "out"
+      originStore := "local", placements := #[first, other] }
+  let evalLimits : Array ResourceReservation.Limit := #[⟨"cpu", 2⟩]
+  let placement : EvaluationEnrollment.Placement := ⟨"eval", 3, 4, oneCpu⟩
+  let config := Json.mkObj [("source", toJson src), ("ledger", toJson ledger),
+    ("managed", toJson managed), ("host", "127.0.0.1"), ("port", toJson port.toNat),
+    ("evaluationPlacement", toJson placement), ("evaluationResourceLimits", toJson evalLimits),
+    ("realizationResourceLimits", toJson destLimits), ("rule", toJson rule),
+    ("groupedManaged", true), ("reserveWhileCold", true), ("scalerElection", true),
+    ("project", "demo"), ("jobset", "ci")]
+  IO.FS.writeFile file config.compress
+  let installed ← IO.Process.output {cmd := setup, args := #[file]}
+  check (installed.exitCode == 0) installed.stderr
+  let receipt ← IO.ofExcept (Json.parse installed.stdout)
+  let path := (directory / "receipt.json").toString
+  IO.FS.writeFile path receipt.compress
+  check ((← IO.ofExcept (receipt.getObjValAs? Bool "groupedManaged")) &&
+    (← IO.ofExcept (receipt.getObjValAs? Bool "reserveWhileCold")) &&
+    (← IO.ofExcept (receipt.getObjValAs? Bool "scalerElection")))
+    "cold grouped setup did not preserve flags"
+  let queue ← IO.ofExcept (receipt.getObjVal? "managedWarmQueue")
+  let c : ScheduledConfig.Config ← IO.ofExcept (fromJson? queue)
+  check (c.destination.resourceLimits == destLimits) "setup did not preserve realizationResourceLimits"
+  check ((← IO.Process.output {cmd := exe, args := #["--install-roster", path]}).exitCode == 0)
+    "install-roster failed on cold grouped receipt"
+  let source ← PostgresJobsetRunRegistry.recoverWith (src.connection psql).transaction
+  let job : Hydra.Web.Jobsets.Jobset := {
+    project := "demo", name := "ci", source := profile.source
+    selections := #[⟨rule.name, rule.output⟩] }
+  let service ← Hydra.Web.Jobsets.openDurable #[job] source fun _ => do
+    return {profile := profile.key, journalSource := profile.binding producer,
+            authority := some id.val, operation := some (← IO.getRandomBytes 32)
+            historyEpoch := some (← Hydra.Web.Jobsets.freshEpoch true)}
+  let registered := service.withField "evaluationPlacement" (toJson placement) fun json =>
+    discard (EvaluationEnrollment.Schedule.decode json)
+  let .accepted _ false ← registered.register ("demo", "ci") "burst-1" false
+    | throw (IO.userError "first cold trigger registration failed")
+  let .accepted _ false ← registered.register ("demo", "ci") "burst-2" false
+    | throw (IO.userError "second cold trigger registration failed")
+  IO.FS.writeFile (directory / "release.nix.report") "ready"
+  let evalDir := directory / "eval"
+  try
+    listen evaluator evaluatorConfig id evalDir port fun address => do
+      let recFile := (evalDir / "reconcile.json").toString
+      IO.FS.writeFile recFile (receipt.setObjVal! "port" (toJson address.port.toNat)).compress
+      for tok in #["burst-1", "burst-2"] do
+        let mut transferred := false
+        for _ in [:20] do
+          let r ← IO.Process.output {cmd := exe, args := #[recFile, tok]}
+          check (r.exitCode == 0) r.stderr
+          if r.stdout == "transferred\n" then
+            transferred := true
+            break
+          IO.sleep 100
+        check transferred s!"failed to transfer {tok}"
+  finally
+    IO.FS.writeFile release "ready"
+  -- Start HiGHS planner and run schedule-managed-warm-group --once while BOTH
+  -- worker Pods are completely cold (0 replicas, gates closed, unregistered).
+  let plannerPort ← unusedPort
+  let plannerProc ← IO.Process.spawn {
+    cmd := adviser, args := #[s!"127.0.0.1:{plannerPort.toNat}"],
+    stdin := .null, stdout := .piped, stderr := .piped }
+  try
+    let mut ready := false
+    for _ in [:50] do
+      if (← plannerProc.tryWait).isSome then
+        throw (IO.userError "HiGHS planner exited early")
+      IO.sleep 100
+      let probe ← IO.Process.output {cmd := curl, args := #["--http2-prior-knowledge", "-s",
+        s!"http://127.0.0.1:{plannerPort.toNat}/"]}
+      if probe.exitCode != 7 then
+        ready := true
+        break
+    check ready "HiGHS planner did not listen"
+    let workerPort1 ← unusedPort
+    let workerPort2 ← unusedPort
+    let routes := Json.arr #[
+      Json.mkObj [("claimant", "19"), ("host", "127.0.0.1"), ("port", toJson workerPort1.toNat)],
+      Json.mkObj [("claimant", "20"), ("host", "127.0.0.1"), ("port", toJson workerPort2.toNat)]]
+    let schedConfig := receipt
+      |>.setObjVal! "routes" routes
+      |>.setObjVal! "admissionBatch" (toJson 2)
+      |>.setObjVal! "realizationBatch" (toJson 2)
+      |>.setObjVal! "remotePlanner" (Json.mkObj [("host", "127.0.0.1"), ("port", toJson plannerPort.toNat)])
+    let schedFile := (directory / "schedule.json").toString
+    IO.FS.writeFile schedFile schedConfig.compress
+    let r1 ← IO.Process.output {cmd := scheduler, args := #["schedule-managed-warm-group", schedFile, "--once"]}
+    check (r1.exitCode == 0) s!"cold group schedule failed: {r1.stderr}"
+    let held ← tx "SELECT g.claimant::text FROM hydra_resource_reserved.recoverable_grants g JOIN hydra_resource_reserved.slot_grants s USING (request_id, generation, operation) WHERE s.held ORDER BY g.claimant" true
+    check (held == "19\n20") s!"expected both cold workers charged concurrently, got: {held}"
+    let gates ← tx "SELECT claimant::text || ':' || coalesce(convert_from(instance,'UTF8'),'') FROM hydra_resource_reserved.warm_workers ORDER BY claimant" true
+    check (gates == "19:\n20:") s!"expected both worker gates still closed while cold, got: {gates}"
+    -- Verify web-gateway accepts groupedManaged + reserveWhileCold and serves /api/v1/ready.
+    let gwPort ← unusedPort
+    let gwFile := (directory / "gateway.json").toString
+    let gwConfig := Json.mkObj [
+      ("groupedManaged", true), ("reserveWhileCold", true),
+      ("jobsets", Json.arr #[Json.mkObj [("project", "demo"), ("name", "ci"),
+        ("source", toJson profile.source),
+        ("selections", Json.arr #[Json.mkObj [("name", toJson rule.name), ("output", toJson rule.output)]])]]),
+      ("remote", Json.mkObj [
+        ("registry", Json.mkObj [("backend", "postgres"), ("executable", toJson psql), ("postgres", toJson src)]),
+        ("managedWarmQueue", queue),
+        ("evaluator", Json.mkObj [("authority", toJson id.val), ("host", "127.0.0.1"),
+          ("port", toJson port.toNat), ("iets", toJson producer)]),
+        ("profiles", Json.arr #[Json.mkObj [("project", "demo"), ("jobset", "ci"), ("profile", "source")]])])]
+    IO.FS.writeFile gwFile gwConfig.compress
+    let gwProc ← IO.Process.spawn {
+      cmd := gateway, args := #[gwFile, toString gwPort.toNat],
+      stdin := .null, stdout := .piped, stderr := .piped }
+    try
+      let mut gwReady := false
+      for _ in [:50] do
+        let resp ← IO.Process.output {cmd := curl, args := #["-fsS",
+          s!"http://127.0.0.1:{gwPort.toNat}/api/v1/ready"]}
+        if resp.exitCode == 0 then
+          gwReady := true
+          break
+        IO.sleep 100
+      check gwReady "web-gateway did not serve /api/v1/ready for cold grouped config"
+    finally
+      gwProc.kill
+      discard <| gwProc.wait
+  finally
+    plannerProc.kill
+    discard <| plannerProc.wait
+  IO.println "Cold grouped burst admitted both dormant workers via HiGHS and passed gateway readiness"
+
 def main (args : List String) : IO Unit := do
+  if let ("cold" :: rest) := args then
+    let [psql, services, setup, exe, scheduler, adviser, gateway, curl, dir, evaluator, producer] := rest
+      | throw (IO.userError "usage: ManagedGroupInstallation cold PSQL SERVICES SETUP RECONCILER SCHEDULER ADVISER GATEWAY CURL DIR EVALUATOR PRODUCER")
+    return ← coldBurst psql services setup exe scheduler adviser gateway curl dir evaluator producer
   let [psql, services, setup, exe, dir, evaluator, producer] := args
     | throw (IO.userError "expected psql services setup reconciler directory evaluator producer")
   let directory := System.FilePath.mk dir
@@ -117,7 +275,9 @@ def main (args : List String) : IO Unit := do
   let replace := fun offers => toJson {rule with placements := offers}
   for bad in [config.setObjVal! "issue" .null, config.setObjVal! "controllerTerm" .null,
       config.setObjVal! "realizationEligibility" (.mkObj []), config.setObjVal! "controlledIntake" true,
-      config.setObjVal! "reserveWhileCold" true, config.setObjVal! "groupedManaged" false,
+      config.setObjVal! "reserveWhileCold" "true", config.setObjVal! "groupedManaged" false,
+      config.setObjVal! "realizationResourceLimits" (.arr #[]),
+      config.setObjVal! "realizationResourceLimits" (.arr #[.mkObj [("name", "a"), ("maximum", 1)]]),
       config.setObjVal! "groupedManaged" "true", config.setObjVal! "rule" (replace #[first]),
       config.setObjVal! "rule" (replace #[first, other, first]),
       config.setObjVal! "rule" (replace #[first, { other with claimant := 19 }]),
