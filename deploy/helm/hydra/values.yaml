@@ -14,3 +14,6 @@ web:
 # Let only the scheduler change replicas after install. Quiesce the pool
 # and stop reconciliation before Helm upgrades, rollbacks or removal.
 workers: []
+
+# managedWarmWorkers generates install-once PostgreSQL worker manifests.
+# Extract each bootstrap record and create the worker resources separately.

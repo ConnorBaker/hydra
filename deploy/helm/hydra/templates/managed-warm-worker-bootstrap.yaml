@@ -1,0 +1,171 @@
+{{- define "hydra.managedWarmWorkerManifest" -}}
+{{- $worker := .worker }}
+{{- $name := $worker.name }}
+{{- $labels := dict "hydra.io/worker" $name "hydra.io/claimant" $worker.claimant "hydra.io/autoscale" "true" }}
+{{- $config := merge (dict "claimant" $worker.claimant "port" (int $worker.port) "host" "0.0.0.0" "directory" "/execution" "launchScopes" $worker.launchScopes "postgres" (dict "service" "managed" "serviceFile" "/run/hydra/postgres/pg_service.conf")) .binding }}
+{{- with $worker.advertisedDerivationCaches }}
+  {{- $_ := set $config "advertisedDerivationCaches" . }}
+{{- end }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $name | quote }}
+  namespace: {{ .namespace | quote }}
+immutable: true
+data:
+  worker.json: {{ mustToJson $config | quote }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name | quote }}
+  namespace: {{ .namespace | quote }}
+  labels: {{- $labels | toYaml | nindent 4 }}
+  annotations:
+    hydra.io/history: {{ .binding.wireHistory | quote }}
+    hydra.io/scope: {{ .binding.scope | quote }}
+spec:
+  replicas: 0
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels: {{- $labels | toYaml | nindent 6 }}
+  template:
+    metadata:
+      labels: {{- $labels | toYaml | nindent 8 }}
+    spec:
+      automountServiceAccountToken: false
+      {{- with $worker.imagePullSecrets }}
+      imagePullSecrets:
+        {{- range . }}
+        - name: {{ . | quote }}
+        {{- end }}
+      {{- end }}
+      {{- with $worker.nodeSelector }}
+      nodeSelector: {{- . | toYaml | nindent 8 }}
+      {{- end }}
+      {{- with $worker.tolerations }}
+      tolerations: {{- . | toYaml | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: worker
+          image: {{ $worker.image | quote }}
+          imagePullPolicy: {{ default "Never" $worker.imagePullPolicy | quote }}
+          command:
+            - /bin/sh
+            - -ec
+            - chmod 0700 /execution && exec /bin/hydra-managed-warm-worker-postgres-pod /run/hydra/worker/worker.json
+          securityContext:
+            privileged: true
+            runAsUser: 0
+          ports:
+            - name: grpc
+              containerPort: {{ $worker.port }}
+          readinessProbe:
+            grpc:
+              port: {{ $worker.port }}
+            periodSeconds: 1
+          env:
+            - name: HYDRA_WORKER_INSTANCE
+              valueFrom:
+                fieldRef:
+                  apiVersion: v1
+                  fieldPath: metadata.uid
+            {{- with $worker.advertisedDerivationCaches }}
+            - name: NIX_CONFIG
+              value: |-
+                substitute = false
+                substituters =
+                require-sigs = true
+                trusted-public-keys = {{ join " " $worker.trustedPublicKeys }}
+                narinfo-cache-negative-ttl = 0
+                narinfo-cache-positive-ttl = 0
+                {{- if $worker.cacheSecret }}
+                netrc-file = /run/hydra/cache/netrc
+                {{- end }}
+                {{- if $worker.cacheCASecret }}
+                ssl-cert-file = /run/hydra/cache-ca/ca.crt
+                {{- end }}
+            {{- end }}
+          volumeMounts:
+            - name: worker
+              mountPath: /run/hydra/worker
+              readOnly: true
+            - name: postgres
+              mountPath: /run/hydra/postgres
+              readOnly: true
+            - name: execution
+              mountPath: /execution
+            {{- if $worker.cacheSecret }}
+            - name: cache
+              mountPath: /run/hydra/cache
+              readOnly: true
+            {{- end }}
+            {{- if $worker.cacheCASecret }}
+            - name: cache-ca
+              mountPath: /run/hydra/cache-ca
+              readOnly: true
+            {{- end }}
+      volumes:
+        - name: worker
+          configMap:
+            name: {{ $name | quote }}
+        - name: postgres
+          secret:
+            secretName: {{ $worker.postgresSecret | quote }}
+            defaultMode: 256
+        - name: execution
+          emptyDir: {}
+        {{- with $worker.cacheSecret }}
+        - name: cache
+          secret:
+            secretName: {{ . | quote }}
+            defaultMode: 256
+            items: [{key: netrc, path: netrc}]
+        {{- end }}
+        {{- with $worker.cacheCASecret }}
+        - name: cache-ca
+          secret:
+            secretName: {{ . | quote }}
+            items: [{key: ca.crt, path: ca.crt}]
+        {{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name | quote }}
+  namespace: {{ .namespace | quote }}
+spec:
+  selector: {{- $labels | toYaml | nindent 4 }}
+  ports:
+    - name: grpc
+      port: {{ $worker.port }}
+      targetPort: grpc
+      appProtocol: kubernetes.io/h2c
+{{- end }}
+
+{{- with .Values.managedWarmWorkers }}
+{{- $limits := list }}
+{{- range .resourceLimits }}
+  {{- $limits = append $limits (dict "name" .name "maximum" (int64 .maximum)) }}
+{{- end }}
+{{- $claimants := list }}
+{{- range .workers }}
+  {{- $claimants = append $claimants .claimant }}
+{{- end }}
+{{- $binding := merge (dict "claimants" $claimants "resourceLimits" $limits) (pick . "history" "wireHistory" "scope" "pool") }}
+{{- range .workers }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ printf "%s.managed-worker-bootstrap" .name | quote }}
+  namespace: {{ $.Release.Namespace | quote }}
+  labels:
+    app.kubernetes.io/component: managed-warm-worker-bootstrap
+data:
+  workers.yaml: |-
+    {{- include "hydra.managedWarmWorkerManifest" (dict "worker" . "binding" $binding "namespace" $.Release.Namespace) | nindent 4 }}
+{{- end }}
+{{- end }}

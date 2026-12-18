@@ -14,6 +14,7 @@ The chart alone does not provision a production system.
 | [Managed evaluator](#route-managed-evaluation-to-two-systemd-hosts) | Install `hydra-managed` separately | A stable Service routes to two managed evaluator hosts sharing one protected PostgreSQL journal. |
 | [Reusable workers](#scale-reusable-realization-workers) | Install `hydra-workers` separately | Kubernetes runs the workers. The scheduler and scaler on the ledger host control admission and replica counts. |
 | [Scheduled gateway](#serve-a-scheduled-managed-warm-jobset) | Install the host worker Service first, then the gateway | A gateway Pod accepts triggers. Separate host processes supervise evaluation and warm realization. |
+| [Managed worker Pods](#bootstrap-managed-postgresql-worker-pods) | Render and create each worker once, then install the scaler | Each worker builds in its own local Nix store and claims through the managed PostgreSQL fleet. |
 
 Enable at least one role.
 Resource names are fixed, so install each role only once per namespace.
@@ -557,6 +558,62 @@ compares that role’s directory revision. An unchanged registration gives
 no fresh evidence of listener health. A failed comparison leaves other
 successful registrations in place. Verify each role separately. When the
 observer is disabled, supply verified directory routes independently.
+
+### Bootstrap managed PostgreSQL worker Pods
+
+Start with the protected destination from `hydra-managed-warm-setup-postgres`.
+Copy its native `history`, `wireHistory`, `scope`, `pool` and `resourceLimits`
+into [`managedWarmWorkers`](examples/managed-warm-workers.yaml). Supply one
+named worker for every claimant in that fleet. Use canonical decimal strings
+for claimants and quote resource maxima above 9007199254740991. A worker's
+history annotation uses the wire history. Its JSON also carries the native
+PostgreSQL history and the complete claimant roster.
+
+Use a versioned, immutable PostgreSQL Secret per worker. Its `pg_service.conf`
+defines the `[managed]` writer service. The worker mounts it and any referenced
+certificate files at `/run/hydra/postgres`. When fetching inputs, give each
+launch scope a fixed HTTP(S) binary cache and provision its trusted Nix public
+key. Optional `cacheSecret` and `cacheCASecret` supply `netrc` and `ca.crt`
+respectively. Keep cache credentials, database credentials and any registry
+pull Secrets separate. Without an advertised cache, provide the exact
+derivation closure in the worker store before allowing Start.
+
+Build the stock worker image with `nix build .#hydra-managed-warm-worker-postgres-pod-image`.
+The result is an OCI archive tagged `stock` for the selected Linux system.
+It contains `/bin/hydra-managed-warm-worker-postgres-pod`, `/bin/sh`, `chmod`,
+and stock Nix with an initialized writable local store and `nixbld` users.
+The chart runs it as root in a privileged Linux Pod with private process and
+mount namespaces. Derivation inputs and site credentials come from the
+deployment. Use a registry reference and set `imagePullPolicy` to
+`IfNotPresent` or `Always` to pull the image. The default is `Never` for a
+preloaded image.
+
+Render the bootstrap records and create their contents once. Use a tools
+environment with Helm, `yq` and `kubectl`.
+
+```sh
+helm template workers deploy/helm/hydra -n hydra -f site-workers.yaml \
+  --show-only templates/managed-warm-worker-bootstrap.yaml \
+  | yq -r '.data["workers.yaml"]' \
+  | kubectl -n hydra create -f -
+```
+
+Each Helm result holds manifests for one worker in a bootstrap ConfigMap.
+The worker Deployment, immutable settings and Service are created outside the
+Helm release. A later render or upgrade changes only the bootstrap records.
+If the create is interrupted, inspect the existing objects and create only
+the missing resources. Record the actual Deployment UIDs for the scaler
+roster. Every Deployment starts at zero with `Recreate`. After bootstrap the
+scaler controls replicas and ownership labels. Use a protected drain and fence
+the current scaler before replacing a worker or changing its configuration.
+
+The Pod binds its supervisor to the Downward API UID. Its private execution
+volume holds the one-shot startup marker until deletion. A restarted
+container under the same UID cannot launch a second supervisor. Deleting a
+Pod supplies no join evidence for an outstanding charge. The gRPC readiness
+probe checks the listener. The managed route observer separately challenges
+the admitted UID through the stable worker Service before publishing it to
+the directory. Grant access to that route only to the configured callers.
 
 ### Run elected PostgreSQL scaler replicas
 

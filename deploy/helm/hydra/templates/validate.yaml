@@ -1,4 +1,16 @@
-{{- if not (or .Values.managedEvaluator .Values.evaluator.enabled .Values.builders .Values.workers .Values.web.enabled .Values.managedWarmGateway .Values.managedWarmCoordinators .Values.managedWarmScaler) }}
+{{- define "hydra.validateResourceLimits" }}
+  {{- $names := dict }}
+  {{- range . }}
+    {{- if hasKey $names .name }}
+      {{- fail "Duplicate resourceLimits name" }}
+    {{- end }}
+    {{- $_ := set $names .name true }}
+    {{- if and (kindIs "string" .maximum) (ne .maximum (toString (int64 .maximum))) }}
+      {{- fail "resourceLimits maximum exceeds the PostgreSQL signed 64-bit range" }}
+    {{- end }}
+  {{- end }}
+{{- end }}
+{{- if not (or .Values.managedEvaluator .Values.evaluator.enabled .Values.builders .Values.workers .Values.web.enabled .Values.managedWarmGateway .Values.managedWarmCoordinators .Values.managedWarmScaler .Values.managedWarmWorkers) }}
   {{- fail "Enable the evaluator, configure builders or workers or enable web" }}
 {{- end }}
 {{- $services := dict }}
@@ -10,16 +22,7 @@
   {{- if ne (hasKey . "pool") (hasKey . "resourceLimits") }}
     {{- fail "Supply both pool and resourceLimits for the managed scaler" }}
   {{- end }}
-  {{- $names := dict }}
-  {{- range .resourceLimits }}
-    {{- if hasKey $names .name }}
-      {{- fail "Duplicate resourceLimits name" }}
-    {{- end }}
-    {{- $_ := set $names .name true }}
-    {{- if and (kindIs "string" .maximum) (ne .maximum (toString (int64 .maximum))) }}
-      {{- fail "resourceLimits maximum exceeds the PostgreSQL signed 64-bit range" }}
-    {{- end }}
-  {{- end }}
+  {{- include "hydra.validateResourceLimits" .resourceLimits }}
   {{- $seen := dict }}
   {{- range $worker := .workers }}
     {{- if or (eq .name "hydra-managed-warm-scaler") (and (eq (len .claimant) 20) (gt .claimant "18446744073709551615")) }}
@@ -118,5 +121,58 @@
       {{- fail (printf "Duplicate worker claimant or authority %s" $key) }}
     {{- end }}
     {{- $_ := set $routes $key true }}
+  {{- end }}
+{{- end }}
+{{- with .Values.managedWarmWorkers }}
+  {{- include "hydra.validateResourceLimits" .resourceLimits }}
+  {{- $claimants := dict }}
+  {{- range .workers }}
+    {{- if or (eq .name "hydra-evaluator" "hydra-web" "hydra-managed-warm-scaler" "hydra-managed-warm-coordinator" "hydra-managed-warm-gateway") (hasPrefix "hydra-web-" .name) }}
+      {{- fail (printf "Reserved managed worker name %s" .name) }}
+    {{- end }}
+    {{- if hasKey $services .name }}
+      {{- fail (printf "Duplicate worker Service %s" .name) }}
+    {{- end }}
+    {{- $_ := set $services .name true }}
+    {{- if and (eq (len .claimant) 20) (gt .claimant "18446744073709551615") }}
+      {{- fail "Managed worker claimant exceeds UInt64" }}
+    {{- end }}
+    {{- if hasKey $claimants .claimant }}
+      {{- fail (printf "Duplicate managed worker claimant %s" .claimant) }}
+    {{- end }}
+    {{- $_ := set $claimants .claimant true }}
+    {{- $scopes := dict }}
+    {{- range .launchScopes }}
+      {{- if or (hasKey $scopes .key) (hasPrefix "hydra-realization:" .key) (gt (len .key) 256) }}
+        {{- fail "Invalid or duplicate managed worker launch scope" }}
+      {{- end }}
+      {{- $_ := set $scopes .key true }}
+    {{- end }}
+    {{- range $profile, $cache := .advertisedDerivationCaches }}
+      {{- if not (hasKey $scopes $profile) }}
+        {{- fail (printf "No managed worker launch scope for advertised cache %s" $profile) }}
+      {{- end }}
+      {{- $authority := regexFind "^https?://[^/]+" $cache }}
+      {{- with regexFind ":[0-9]+$" $authority }}
+        {{- $port := atoi (trimPrefix ":" .) }}
+        {{- if or (lt $port 1) (gt $port 65535) }}
+          {{- fail "Managed advertised cache port must be between 1 and 65535" }}
+        {{- end }}
+      {{- end }}
+    {{- end }}
+    {{- if and .advertisedDerivationCaches (not .trustedPublicKeys) }}
+      {{- fail "Managed advertised caches require trustedPublicKeys" }}
+    {{- end }}
+    {{- if and (or .cacheSecret .cacheCASecret .trustedPublicKeys) (not .advertisedDerivationCaches) }}
+      {{- fail "Managed cache trust and credentials require advertisedDerivationCaches" }}
+    {{- end }}
+    {{- $signers := dict }}
+    {{- range .trustedPublicKeys }}
+      {{- $signer := first (splitList ":" .) }}
+      {{- if hasKey $signers $signer }}
+        {{- fail "Duplicate managed worker public key name" }}
+      {{- end }}
+      {{- $_ := set $signers $signer true }}
+    {{- end }}
   {{- end }}
 {{- end }}

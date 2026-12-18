@@ -277,6 +277,11 @@
         // (nixpkgs.lib.optionalAttrs (builtins.elem system linuxSystems) {
           cpu-policy = packages.${system}.hydra-cpu-policy.tests.unit;
           cpu-arbitration = packages.${system}.hydra-cpu-arbitration.tests.unit;
+          managed-warm-worker-image = import ./nixos-tests/managed-warm-worker-image.nix {
+            inherit pkgs;
+            image = packages.${system}.hydra-managed-warm-worker-postgres-pod-image;
+            worker = packages.${system}.hydra-managed-warm-worker-postgres-pod;
+          };
           build-ingress = packages.${system}.hydra-headless-example.tests.build-ingress;
           completion-failover = hydraJobs.nixosTests.completion-failover.${system};
           completion-history = hydraJobs.nixosTests.completion-history.${system};
@@ -719,6 +724,12 @@
               {
                 detachedWorker = packages.${system}.hydra-managed-warm-executor;
                 processManager = packages.${system}.hydra-local-build-manager;
+              };
+          hydra-managed-warm-worker-postgres-pod-image =
+            import ./services/managed-warm-worker-postgres/image.nix
+              {
+                inherit pkgs;
+                worker = packages.${system}.hydra-managed-warm-worker-postgres-pod;
               };
         }
         // nixpkgs.lib.optionalAttrs (system == "x86_64-linux") {
