@@ -1010,8 +1010,53 @@ private def replanUnusedGroup (c : GroupConfig) (psql : System.FilePath)
     IO.println (Json.mkObj [("action", "replanned"), ("claimant", Lean.toJson (toString who)),
       ("operation", Lean.toJson (toString op)), ("assignment", Lean.toJson assign)]).compress
 
+
+private def replanLostGroup (c : GroupConfig) (psql : System.FilePath) (triggerId : String)
+    (targetClaimant : UInt64) (vanishedText : String) (fallback : Option UInt64) : IO Unit := do
+  let vanishedActor ← IO.ofExcept (Hydra.Agent.WorkerInstance.parse vanishedText)
+  let evidence := s!"pod-terminated:{vanishedActor.text}"
+  let q := c.managedWarmQueue
+  let scope := (Lean.toJson (c.project, c.jobset)).compress
+  let e ← q.evaluator.open psql #[scope] .ordinary
+  let d ← q.destination.open psql #[] .managedWarm
+  let tx := (q.destination.ledger.connection psql).transaction
+  let claimants := q.rule.placements.map (·.claimant)
+  let fleet : WarmPool.Postgres.Config :=
+    ⟨q.destination.ledgerHistory, q.wireHistory, q.destination.pool,
+      q.destination.resourceLimits, q.scope, claimants⟩
+  let readOnly := fun (read : String → IO String) (sql : String) (ro : Bool) => do
+    unless ro do throw (IO.userError "write during claimed-loss replanning observation")
+    read sql
+  let link : NamedEvaluationMaterialization.Postgres.ManagedWarm.GroupLink :=
+    ⟨⟨readOnly e.source, readOnly e.ledger, e.config⟩, ⟨tx, tx, d.config⟩, ⟨q.wireHistory, q.scope⟩, q.rule⟩
+  let id ← IO.ofExcept (Hydra.Evaluator.JournalAuthority.parse q.rule.authority)
+  let some (_, some (item, key)) ← NamedEvaluationMaterialization.Postgres.ScheduledObservation.inspectGroup
+      link (NamedPlacement.encodeOffer d.config.limits) scope triggerId.toUTF8 q.evaluationPlacement id
+    | throw (IO.userError "missing grouped realization for trigger")
+  let routeOf (claimant : UInt64) : IO Route := do
+    let some r := c.routes.find? (·.claimant == claimant)
+      | throw (IO.userError "unconfigured managed group route")
+    return r
+  let cold := c.reserveWhileCold.getD false
+  let admissible : UInt64 → IO Bool := fun claimant => do
+    let state ← groupRouteState tx fleet (← routeOf claimant)
+    return if cold then state != .disabled else state == .serving
+  let openPool (claimant : UInt64) := do
+    let pool ← WarmPool.Postgres.Managed.reopen tx fleet claimant
+    return (pool.journal, pool.store, pool.readInstance)
+  let outcome ← DurableQueue.PostgresAdmission.ManagedWarm.Replan.retireClaimedAndReplan
+    tx d.config q.wireHistory q.scope q.rule item key targetClaimant vanishedActor evidence
+    fallback admissible openPool
+  match outcome with
+  | .unrecorded => IO.println "unrecorded"
+  | .wrongActor => throw (IO.userError "recorded launch belongs to a different worker instance")
+  | .retiredClaimed => IO.println "retired-claimed"
+  | .replanned who op assign =>
+    IO.println (Json.mkObj [("action", "replanned"), ("claimant", Lean.toJson (toString who)),
+      ("operation", Lean.toJson (toString op)), ("assignment", Lean.toJson assign)]).compress
+
 private def usage :=
-  "usage: hydra-scheduler-postgres (reconcile | execute-realizations | visit-managed-warm) CONFIG --once | schedule-managed-warm-group CONFIG [--once] | schedule-managed-warm-shared-group CONFIG [--once] | replan-unused-managed-warm-group CONFIG TRIGGER_ID CLAIMANT [FALLBACK_CLAIMANT] | schedule-managed-warm CONFIG [--once] | " ++
+  "usage: hydra-scheduler-postgres (reconcile | execute-realizations | visit-managed-warm) CONFIG --once | schedule-managed-warm-group CONFIG [--once] | schedule-managed-warm-shared-group CONFIG [--once] | replan-unused-managed-warm-group CONFIG TRIGGER_ID CLAIMANT [FALLBACK_CLAIMANT] | replan-lost-managed-warm-group CONFIG TRIGGER_ID CLAIMANT VANISHED_ACTOR [FALLBACK_CLAIMANT] | schedule-managed-warm CONFIG [--once] | " ++
   "refresh-managed-warm CONFIG REVISION INSTANCE | advertise-managed-warm CONFIG [--once] | " ++
   "advertise-managed-warm-group CONFIG [--once] | " ++
   "(install-managed-host | inspect-managed-host) CONFIG | reconcile-managed-host CONFIG VERSION --once | " ++
@@ -1103,5 +1148,16 @@ def main : List String → IO UInt32
     let some who := claimant.toNat? | throw (IO.userError "invalid target claimant")
     let some fb := fallback.toNat? | throw (IO.userError "invalid fallback claimant")
     replanUnusedGroup c psql triggerId who.toUInt64 (some fb.toUInt64)
+    return 0
+  | [psql, _, _, "replan-lost-managed-warm-group", file, triggerId, claimant, actor] => do
+    let c ← IO.ofExcept (Json.parse (← IO.FS.readFile file) >>= GroupConfig.read)
+    let some who := claimant.toNat? | throw (IO.userError "invalid target claimant")
+    replanLostGroup c psql triggerId who.toUInt64 actor none
+    return 0
+  | [psql, _, _, "replan-lost-managed-warm-group", file, triggerId, claimant, actor, fallback] => do
+    let c ← IO.ofExcept (Json.parse (← IO.FS.readFile file) >>= GroupConfig.read)
+    let some who := claimant.toNat? | throw (IO.userError "invalid target claimant")
+    let some fb := fallback.toNat? | throw (IO.userError "invalid fallback claimant")
+    replanLostGroup c psql triggerId who.toUInt64 actor (some fb.toUInt64)
     return 0
   | _ => throw (IO.userError usage)

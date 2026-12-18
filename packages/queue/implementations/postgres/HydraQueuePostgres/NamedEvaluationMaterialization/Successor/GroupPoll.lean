@@ -2,6 +2,7 @@ module
 
 public import HydraQueue.NamedEvaluationMaterialization.Successor.Reconciliation
 public import HydraQueuePostgres.NamedEvaluationMaterialization.Successor.Poll
+public import HydraQueuePostgres.NamedEvaluationMaterialization.Successor.AutoRoute
 public import HydraQueuePostgres.NamedEvaluationMaterialization.Roster.Group
 import all HydraQueuePostgres.NamedEvaluationMaterialization.Group
 import all HydraQueuePostgres.NamedEvaluationMaterialization.Roster
@@ -24,6 +25,9 @@ public structure Config where
   group : Roster.Group.Config
   /-- The sole replacement journal on this traversal. -/
   target : JournalAuthority.Id
+  /-- Automatically reserve an in-flight assignment-1 successor when the
+  original evaluator is unreachable after committing prefix reports. -/
+  autoRoute : Bool := false
 
 private def verify (c : Config) : IO Unit := do
   Roster.Group.verify c.group
@@ -87,7 +91,7 @@ public def runOnce (c : Config) (render : Render) {original target : JournalAuth
       source.claimant == g.placement.claimant && replacement.claimant == g.placement.claimant do
     throw (IO.userError "crossed grouped evaluator route")
   (traversal c).runOnce fun token =>
-    Reconciliation.run {
+    let runReconcile := Reconciliation.run {
       discover := discover l g.scope g.placement original target token
       ordinary := Reconcile.visitGroupUsing l render g.scope token g.placement source
         (originals l source decode quiescent)
@@ -95,5 +99,12 @@ public def runOnce (c : Config) (render : Render) {original target : JournalAuth
       active := Discovery.active
       accept := selectGroup l render replacement
       repair := fun d => discard <| Selection.repairGroup l render d.intent target replacement.claimant }
+    if !c.autoRoute then runReconcile
+    else do
+      try runReconcile
+      catch originalErr =>
+        match ← AutoRoute.reserveInFlight l g.scope g.placement original replacement token with
+        | .ineligible => throw originalErr
+        | .existing _ | .reserved _ => runReconcile
 
 end Hydra.Controller.NamedEvaluationMaterialization.Postgres.Successor.GroupPoll

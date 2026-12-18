@@ -73,7 +73,7 @@ def main (args : List String) : IO Unit := do
   let base := Json.mkObj [("source", toJson (service "source")), ("ledger", toJson (service "ledger")),
     ("managed", toJson (service "managed")), ("host", "127.0.0.1"), ("port", toJson old.port.toNat),
     ("evaluationPlacement", toJson placement), ("rule", toJson rule), ("groupedManaged", true),
-    ("evaluationResourceLimits", toJson (#[⟨"cpu", 3⟩] : Array ResourceReservation.Limit)),
+    ("evaluationResourceLimits", toJson (#[⟨"cpu", 5⟩] : Array ResourceReservation.Limit)),
     ("project", "demo"), ("jobset", "ci")]
   let file := directory / "setup.json"
   IO.FS.writeFile file base.compress
@@ -209,6 +209,47 @@ def main (args : List String) : IO Unit := do
       check (observed && (← children) == "2" && (← held) == "2" && (← attempts) == "1" &&
         (← tickets) == "1" && (← delivery) == saved)
         "ordinary visit lost progress or touched the transferred holds"
+    -- Item #5B: Automatic in-flight Iets successor routing ("auto-select-group")!
+    -- Install an auto-select-group roster while the original evaluator is still healthy,
+    -- let a new trigger commit its prefix report (frontier = 1), then kill the original
+    -- evaluator and verify the reconciler automatically reserves, verifies, and delivers
+    -- the successor onto the surviving authority without any manual request file.
+    let autoRoster := (directory / "auto-roster.json").toString
+    let rosterJson ← IO.ofExcept (Json.parse (← IO.FS.readFile roster))
+    IO.FS.writeFile autoRoster
+      (rosterJson.setObjVal! "managedSuccessorPolling" (toJson "auto-select-group")).compress
+    let autoScan := command #["--visit-roster", autoRoster]
+    IO.FS.removeFile (directory / "release.nix.successor")
+    withProducer evaluator old do
+      let .accepted autoTrig false ← registered.register ("demo", "ci") "auto" false
+        | throw (IO.userError "third registration failed")
+      let autoInv := autoTrig.attempt.invocation
+      let autoCheckpoint := sql "ledger"
+        s!"SELECT count(*) FROM hydra_resource_reserved.report_cursor WHERE request_id = {autoInv} AND frontier = 1"
+      for _ in [:8] do
+        discard <| autoScan
+        if (← autoCheckpoint) == "1" then break
+      check ((← autoCheckpoint) == "1" && (← children) == "2")
+        "missing in-flight prefix report on original evaluator for auto-route trigger"
+    -- Original evaluator is now DEAD (host + disk lost mid-evaluation!).
+    -- Without any manual request.json or --reserve-managed-successors, auto-select-group
+    -- automatically derives the deterministic assignment-1 successor on `next`, verifies
+    -- the retained prefix, accepts the selection, and enrolls child #3!
+    IO.FS.writeFile (directory / "release.nix.successor") "ready"
+    withProducer evaluator next do
+      let mut delivered := false
+      for _ in [:10] do
+        let res ← invoke #["--visit-roster", autoRoster]
+        if res.exitCode == 0 && res.stdout.endsWith "transferred\n" && (← children) == "3" then
+          delivered := true
+          break
+      check (delivered && (← children) == "3" && (← attempts) == "2" && (← tickets) == "2")
+        "auto-select-group did not automatically route in-flight evaluation to surviving successor"
+      -- Re-invoking --auto-route-successor is strictly idempotent ("existing").
+      let idem ← command #["--auto-route-successor", path, "auto"]
+      check (idem.trimAscii.toString == "existing")
+        s!"expected idempotent existing from --auto-route-successor, got {repr idem}"
   finally
     IO.FS.writeFile release "done"
-  IO.println "Grouped roster repaired an accepted transfer offline and served the next original trigger"
+  IO.println "Grouped roster repaired an accepted transfer offline, served the next original trigger, and auto-routed an in-flight failure to its successor"
+

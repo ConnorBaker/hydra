@@ -301,3 +301,71 @@ def main (args : List String) : IO Unit := do
   check (decoded1.index.val == 0 && decoded1.grant.row.assignment == 1 &&
     decoded1.evidence == receiptBytes) "wrong decoded assignment 1 result"
   IO.println "Spot no-show retired unused, fenced late Spot claim, replanned assignment 1 onto On-Demand, and settled"
+
+  -- Item #5A: Charged worker Pod loss before durable join -> external Pod-loss
+  -- retirement unblocks activationGuard, releases held capacity, and replans assignment 1!
+  let vanishedPod ← IO.ofExcept (Agent.WorkerInstance.parse "vanished-spot-pod-uid")
+  let freshPod ← IO.ofExcept (Agent.WorkerInstance.parse "fresh-replacement-pod-uid")
+  let d19c ← gate.observe 19
+  check (← gate.closeIdle 19 d19c.generation) "close idle 19 before lost-pod test"
+  let d20c ← gate.observe 20
+  check (← gate.closeIdle 20 d20c.generation) "close idle 20 before lost-pod test"
+  gate.reopen 19 vanishedPod
+  let (fifth, key5) ← register 5
+  let seen5 := seen fifth key5
+  -- Schedule fifth onto claimant 19 (only 19 is open; 20 is disabled for this pass)
+  disabled.set #[20]
+  pass coldGroup
+  disabled.set #[]
+  let some (w5i, w5) := (← seen5).winner | throw (IO.userError "missing fifth grant")
+  check (w5i.val == 0 && w5.row.assignment == 0 && w5.held && w5.row.call.request.claimant == 19)
+    "expected fifth grant on claimant 19"
+  let h5 := dispatch w5.row.call 0
+  let p19 ← Managed.reopen tx fleet 19
+  let .acquired ← p19.claimAt (fleet.route 19) vanishedPod h5.key h5.dispatch ⟨"group", "lost-pod-occ"⟩
+    | throw (IO.userError "vanishedPod failed to claim fifth grant")
+  -- Close gate while vanishedPod still holds unquieted claim; freshPod MUST be blocked by activationGuard!
+  reject (gate.reopen 19 freshPod)
+  let openPoolInst (who : UInt64) := do
+    let p ← Managed.reopen tx fleet who
+    return (p.journal, p.store, p.readInstance)
+  -- Wrong actor attestation MUST fail closed (.wrongActor)!
+  let wrongRes ← PostgresAdmission.ManagedWarm.Replan.retireClaimedAndReplan
+    tx c fleet.wireHistory fleet.scope rule fifth key5 19 freshPod "pod-terminated:wrong"
+    (some 20) (fun _ => pure true) openPoolInst
+  check (wrongRes == .wrongActor) s!"expected wrongActor, got {repr wrongRes}"
+  -- Exact vanishedPod attestation fences retired-claimed, records quiet_evidence, releases slot,
+  -- unblocks activationGuard, and replans assignment 1 onto fallback claimant 20!
+  let lostReplanned ← PostgresAdmission.ManagedWarm.Replan.retireClaimedAndReplan
+    tx c fleet.wireHistory fleet.scope rule fifth key5 19 vanishedPod
+    s!"pod-terminated:{vanishedPod.text}" (some 20) (fun _ => pure true) openPoolInst
+  check (lostReplanned == .replanned 20 82 1)
+    s!"expected replanned to claimant 20 op 82 assignment 1, got {repr lostReplanned}"
+  -- Now activationGuard is UNBLOCKED for claimant 19!
+  gate.reopen 19 freshPod
+  check ((← Managed.admitted tx fleet 19) == some freshPod) "freshPod not admitted after external vanished-Pod retirement"
+  check (!(← gate.observe 19).charged && (← gate.observe 20).charged)
+    "wrong charges after claimed-loss replan"
+  -- Fallback claimant 20 wakes, claims assignment 1, settles, and decodes cleanly!
+  gate.reopen 20 original
+  let obs5 ← seen fifth key5
+  let some (w5bi, w5b) := obs5.winner | throw (IO.userError "missing fallback winner for fifth")
+  check (w5bi.val == 1 && w5b.row.assignment == 1 && w5b.held && w5b.row.call.request.claimant == 20)
+    "unexpected fallback observation for fifth"
+  let h5b := dispatch w5b.row.call 1
+  let p20 ← Managed.reopen tx fleet 20
+  let .acquired ← p20.claimAt (fleet.route 20) original h5b.key h5b.dispatch ⟨"group", "fallback-5"⟩
+    | throw (IO.userError "fallback 20 failed to claim assignment 1")
+  let receipt5 := "lost-pod-recovered-assignment-1".toUTF8
+  discard <| p20.journal.retire h5b.key h5b.dispatch
+  let some m20 := p20.journal.managed | throw (IO.userError "missing managed journal 20")
+  check (← m20.recordQuiet h5b.key h5b.dispatch ⟨⟨"group", "fallback-5"⟩, "whole-action-joined"⟩) "quiet 5"
+  discard <| pool.store.resolve h5b.key 20 1 (.succeeded receipt5)
+  discard <| pool.store.release h5b.key 1
+  let decode5 : (h : Agent.Control.DispatchHandle) → ByteArray → Option ByteArray :=
+    fun target b => if target == h5b && b == receipt5 then some b else none
+  let ⟨_, some decoded5⟩ ← readPlacementResult decode5 read c fleet.wireHistory fleet.scope rule fifth key5
+    | throw (IO.userError "readPlacementResult missed settled lost-pod fallback")
+  check (decoded5.index.val == 1 && decoded5.grant.row.assignment == 1 && decoded5.evidence == receipt5)
+    "wrong decoded lost-pod fallback result"
+  IO.println "Vanished claimed Pod retired with external quiescence, unblocked activationGuard, replanned assignment 1 onto fallback, and settled"

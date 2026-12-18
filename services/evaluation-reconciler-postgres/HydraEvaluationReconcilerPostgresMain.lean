@@ -11,6 +11,7 @@ import HydraQueuePostgres.NamedEvaluationMaterialization.Roster
 import HydraQueuePostgres.NamedEvaluationMaterialization.Roster.Group
 import HydraQueuePostgres.NamedEvaluationMaterialization.Group
 import HydraQueuePostgres.NamedEvaluationMaterialization.ScheduledConfig
+import HydraQueuePostgres.NamedEvaluationMaterialization.Successor.AutoRoute
 import HydraQueuePostgres.NamedEvaluationMaterialization.Successor.GroupPoll
 import HydraQueuePostgres.NamedEvaluationMaterialization.Successor.Poll
 import HydraQueuePostgres.NamedEvaluationMaterialization.Successor.ScheduledReserve
@@ -219,6 +220,7 @@ private inductive Action where
   | install
   | reserve (file : System.FilePath)
   | visit (file : System.FilePath)
+  | autoRoute (token : String)
 
 private structure Destination extends Route where
   authority : String
@@ -374,6 +376,18 @@ private def run (cfg : Config) (json : Json) (action : Action) (link : ManagedWa
         failed := failed || !ok
         IO.println s!"invocation {request.request} {status}"
     if failed then throw (IO.userError "one or more managed successor visits failed")
+  | .autoRoute token =>
+    match ← Successor.AutoRoute.reserveInFlight link scope placement original route token.toUTF8 with
+    | .existing _ => IO.println "existing"
+    | .ineligible => IO.println "ineligible"
+    | .reserved r =>
+      IO.println (Json.mkObj [
+        ("status", "reserved"),
+        ("request", toJson (toString r.successor.key.request)),
+        ("generation", toJson (toString r.successor.key.generation)),
+        ("operation", toJson (toString r.successor.operation)),
+        ("frontier", toJson r.retained.reports.size)
+      ]).compress
 
 end ManagedSuccessors
 
@@ -444,7 +458,7 @@ private def groupedConfig (command : _root_.Command) (json : Json) (c : Schedule
     | .install | .visit .scan | .visit .poll =>
       match obj.get? "managedSuccessorPolling" with
       | none => pure []
-      | some (.str "select-group") => pure ["managedSuccessorPolling", "managedSuccessor"]
+      | some (.str "select-group") | some (.str "auto-select-group") => pure ["managedSuccessorPolling", "managedSuccessor"]
       | _ => throw "invalid grouped successor polling mode"
     | _ => pure []
   fields json (extra ++ ["project", "jobset", "host", "port", "deadlineMs", "reportReconstructionBytes",
@@ -478,6 +492,7 @@ private def reconcile (args : List String) : IO Unit := do
     "       hydra-evaluation-reconciler-postgres --resume-grouped-successor CONFIG TRIGGER",
     "       hydra-evaluation-reconciler-postgres (--select-grouped-successor | --repair-grouped-successor) CONFIG TRIGGER",
     "       hydra-evaluation-reconciler-postgres (--reserve-managed-successors | --visit-managed-successors) CONFIG REQUESTS",
+    "       hydra-evaluation-reconciler-postgres --auto-route-successor CONFIG TRIGGER",
     "       hydra-evaluation-reconciler-postgres (--retry-evaluation | --visit-retry-successor | --cancel-retry-successor) CONFIG REQUEST"]
   let (psql, path, command) ← match args with
     | [psql, "--install-managed-successor-selection", path] =>
@@ -496,6 +511,9 @@ private def reconcile (args : List String) : IO Unit := do
       pure (psql, path, Command.successors (.reserve requests))
     | [psql, "--visit-managed-successors", path, requests] =>
       pure (psql, path, Command.successors (.visit requests))
+    | [psql, "--auto-route-successor", path, token] =>
+      if token.isEmpty then throw (IO.userError "missing scheduled trigger")
+      pure (psql, path, Command.successors (.autoRoute token))
     | [psql, "--recover-selection", path, token] =>
       if token.isEmpty then throw (IO.userError "missing scheduled trigger")
       pure (psql, path, Command.recover token)
@@ -504,7 +522,7 @@ private def reconcile (args : List String) : IO Unit := do
     | [psql, "--visit-roster", path] => pure (psql, path, Command.visit .scan)
     | [psql, path, token] =>
       if ["--resume-grouped-successor", "--select-grouped-successor", "--repair-grouped-successor",
-          "--reserve-managed-successors", "--visit-managed-successors", "--recover-selection",
+          "--reserve-managed-successors", "--visit-managed-successors", "--auto-route-successor", "--recover-selection",
           "--retry-evaluation", "--visit-retry-successor", "--cancel-retry-successor"].contains path then
         throw (IO.userError usage)
       if token.isEmpty then throw (IO.userError "missing scheduled trigger")
@@ -534,9 +552,9 @@ private def reconcile (args : List String) : IO Unit := do
   if grouped then
     let link : ManagedWarm.GroupLink := ⟨e, d, ⟨c.wireHistory, c.scope⟩, c.rule⟩
     let roster : Roster.Group.Config := ⟨link, scope, c.evaluationPlacement, trust⟩
-    if (json.getObjVal? "managedSuccessorPolling").isOk then
+    if let .ok (.str pollMode) := json.getObjVal? "managedSuccessorPolling" then
       let (_, target, peer, limit) ← ManagedSuccessors.endpoint json id
-      let policy : Successor.GroupPoll.Config := ⟨roster, target⟩
+      let policy : Successor.GroupPoll.Config := ⟨roster, target, pollMode == "auto-select-group"⟩
       match command with
       | .install => return ← Successor.GroupPoll.install policy
       | .visit action =>
