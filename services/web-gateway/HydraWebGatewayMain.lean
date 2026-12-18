@@ -417,11 +417,27 @@ structure Member where
   config : Config
   readRouteHolds : Bool
   publication : Option HydraWebGateway.NamedPublication.Receiver
+  grouped : Bool := false
+  successor : Option Evaluator.JournalAuthority.Id := none
 
 def Member.read (json : Json) : IO Member := do
-  unless (← IO.ofExcept json.getObj?).toList.all (fun (key, _) =>
-      ["project", "jobset", "remote"].contains key) do
+  let top ← IO.ofExcept json.getObj?
+  unless top.toList.all (fun (key, _) =>
+      ["project", "jobset", "remote", "groupedManaged", "reserveWhileCold",
+       "managedSuccessor"].contains key) do
     throw (IO.userError "unexpected managed jobset route field")
+  let grouped : Bool ← IO.ofExcept (fromJson? (top.getD "groupedManaged" (toJson false)))
+  let _ : Bool ← IO.ofExcept (fromJson? (top.getD "reserveWhileCold" (toJson false)))
+  let successor ← match top.get? "managedSuccessor" with
+    | none => pure none
+    | some peer => do
+      unless grouped do throw (IO.userError "managedSuccessor requires groupedManaged")
+      let options ← IO.ofExcept peer.getObj?
+      unless options.toList.all (fun (k, _) => ["authority", "host", "port", "maxConcurrent",
+          "deadlineMs", "reportReconstructionBytes"].contains k) do
+        throw (IO.userError "unexpected managedSuccessor field")
+      let authority ← IO.ofExcept (peer.getObjValAs? String "authority")
+      pure (some (← IO.ofExcept (Evaluator.JournalAuthority.parse authority)))
   let value ← IO.ofExcept (json.getObjVal? "remote")
   let fields ← IO.ofExcept value.getObj?
   unless fields.toList.all (fun (key, _) => ["registry", "profiles", "evaluator", "managedWarmQueue",
@@ -429,11 +445,16 @@ def Member.read (json : Json) : IO Member := do
     throw (IO.userError "expected one exclusive managed PostgreSQL route per jobset")
   let remote : RemoteConfig ← IO.ofExcept (fromJson? value)
   let (config, holds) ← readQueue (← IO.ofExcept (value.getObjVal? "managedWarmQueue"))
+  if grouped then
+    unless !holds && (fields.get? "namedPublication").all (fun p => p == .null ||
+        (p.getObjVal? "journal").toOption.any (· != .null)) do
+      throw (IO.userError "groupedManaged portfolio route requires no holds and only journal-backed publication")
   let publication ← match fields.get? "namedPublication" with
     | none | some .null => pure none
     | some spec => some <$> HydraWebGateway.NamedPublication.openConfig spec (some remote)
   return ⟨← IO.ofExcept (json.getObjValAs? String "project"),
-    ← IO.ofExcept (json.getObjValAs? String "jobset"), remote, config, holds, publication⟩
+    ← IO.ofExcept (json.getObjValAs? String "jobset"), remote, config, holds, publication,
+    grouped, successor⟩
 
 private def distinct (ids : Array String) : Bool := Id.run do
   let mut seen : Std.HashSet String := {}
@@ -459,7 +480,7 @@ def openPortfolio (jobs : Array Jobset) (members : Array Member) : IO Scoped.Por
       | throw (IO.userError s!"expected one managed route for {job.project}/{job.name}")
     return (job, member)
   let lanes ← routes.mapM fun (job, member) => do
-    let service ← prepare #[job] member.remote member.config member.readRouteHolds member.publication
+    let service ← prepare #[job] member.remote member.config member.readRouteHolds member.publication member.grouped member.successor
     return ⟨job.project, job.name, service⟩
   Scoped.compose lanes
 

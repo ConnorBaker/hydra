@@ -2,6 +2,7 @@ import Std.Async
 import HydraEvaluationSQLite.JournalAuthority
 import HydraElasticityPostgres.Managed
 import HydraQueuePostgres.NamedEvaluationMaterialization.Roster
+import HydraQueuePostgres.NamedEvaluationMaterialization.Group
 import HydraRegistryPostgres.RealizationRegistration
 import HydraSqlPostgres.Service
 
@@ -27,35 +28,49 @@ private def history (service : Sql.Postgres.ServiceTarget) (c : Config) :=
     ("ledgerHistory", toJson c.pin.identity), ("pool", toJson c.pool), ("resourceLimits", toJson c.limits)]
 
 private def install (psql sqlite dir : System.FilePath) (project : String) (wire : Char)
-    (holds : Bool) : IO (Json × Json) := do
+    (holds grouped : Bool) : IO (Json × Json) := do
   let services := dir / s!"{project}.conf"
   let id ← JournalAuthority.SQLite.provision sqlite (dir / s!"{project}.sqlite")
   let service := fun name => (⟨name, services⟩ : Sql.Postgres.ServiceTarget)
   let tx := ((service "evaluation").connection psql).transaction
   let target := ((service "destination").connection psql).transaction
-  let limits : Array ResourceReservation.Limit := #[⟨"cpu", 1⟩]
-  let store ← ResourceReservedPostgres.openWith tx "evaluation" limits
+  let evalLimits : Array ResourceReservation.Limit := #[⟨"cpu", 1⟩]
+  let destLimits : Array ResourceReservation.Limit :=
+    if grouped then #[⟨"on-demand", 1⟩, ⟨"spot", 1⟩] else #[⟨"cpu", 1⟩]
+  let store ← ResourceReservedPostgres.openWith tx "evaluation" evalLimits
   let some ep := store.authority.lineage | throw (IO.userError "missing evaluation ledger")
   let scope := (toJson (project, "ci")).compress
-  let e : Config := ⟨ep, ← freshOrigin, "evaluation", limits, #[scope], none⟩
+  let e : Config := ⟨ep, ← freshOrigin, "evaluation", evalLimits, #[scope], none⟩
   prepare tx e .ordinary
   let pin := fun c => String.ofList (List.replicate 64 c)
-  let fleet ← WarmPool.Postgres.Managed.provision target ⟨"", pin wire, "warm", limits, pin 'c', #[19]⟩
+  let claimants : Array UInt64 := if grouped then #[19, 20] else #[19]
+  let fleet ← WarmPool.Postgres.Managed.provision target ⟨"", pin wire, "warm", destLimits, pin 'c', claimants⟩
   let pool ← WarmPool.Postgres.Managed.reopen target fleet 19
   let some dp := pool.store.lineage | throw (IO.userError "missing destination ledger")
-  let d : Config := ⟨dp, ← freshOrigin, "warm", limits, #[], none⟩
+  let d : Config := ⟨dp, ← freshOrigin, "warm", destLimits, #[], none⟩
   prepare target d .managedWarm
+  let placements : Array NamedPlacement :=
+    if grouped then #[
+      { id := "on-demand", worker := "builder-a", operation := 81, claimant := 19, profile := "ci",
+        targetStore := "local", demand := #[⟨"on-demand", 1⟩] },
+      { id := "spot", worker := "builder-b", operation := 82, claimant := 20, profile := "ci",
+        targetStore := "local", demand := #[⟨"spot", 1⟩] }]
+    else #[
+      { id := "early", worker := "builder", operation := 81, claimant := 19, profile := "ci",
+        targetStore := "local", demand := #[⟨"cpu", 1⟩] }]
   let rule : NamedEvaluationMaterialization.Rule :=
     { authority := id.val, profile := "source", name := ["early"], output := "out"
-      originStore := "local", placements := #[{
-        id := "early", worker := "builder", operation := 81, claimant := 19, profile := "ci",
-        targetStore := "local", demand := #[⟨"cpu", 1⟩] }] }
-  let link : ManagedWarm.Link := ⟨⟨tx, tx, e⟩, ⟨target, target, d⟩, fleet.route 19, rule⟩
-  ManagedWarm.install link
-  let c : Roster.Config := ⟨link, scope, ⟨"eval", 3, 4, #[⟨"cpu", 1⟩]⟩, false, none⟩
+      originStore := "local", placements }
+  let placement : EvaluationEnrollment.Placement := ⟨"eval", 3, 4, #[⟨"cpu", 1⟩]⟩
+  if grouped then
+    let glink : ManagedWarm.GroupLink := ⟨⟨tx, tx, e⟩, ⟨target, target, d⟩, ⟨fleet.wireHistory, fleet.scope⟩, rule⟩
+    ManagedWarm.installGroup glink
+  else
+    let link : ManagedWarm.Link := ⟨⟨tx, tx, e⟩, ⟨target, target, d⟩, fleet.route 19, rule⟩
+    ManagedWarm.install link
   let queue := Json.mkObj [("evaluator", history (service "evaluation") e),
     ("destination", history (service "destination") d), ("wireHistory", toJson fleet.wireHistory),
-    ("scope", toJson fleet.scope), ("evaluationPlacement", toJson c.placement), ("rule", toJson rule)]
+    ("scope", toJson fleet.scope), ("evaluationPlacement", toJson placement), ("rule", toJson rule)]
   let job := Json.mkObj [("project", toJson project), ("name", "ci"), ("source", toJson (dir / "release.nix")),
     ("selections", .arr #[.mkObj [("name", toJson rule.name), ("output", "out")]])]
   let remote := Json.mkObj [
@@ -65,7 +80,11 @@ private def install (psql sqlite dir : System.FilePath) (project : String) (wire
     ("evaluator", .mkObj [("authority", toJson id.val), ("host", "127.0.0.1"),
       ("port", toJson 50060), ("iets", toJson (dir / "iets"))]),
     ("profiles", .arr #[.mkObj [("project", toJson project), ("jobset", "ci"), ("profile", "source")]])]
-  return (job, .mkObj [("project", toJson project), ("jobset", "ci"), ("remote", remote)])
+  let member := Json.mkObj [("project", toJson project), ("jobset", "ci"), ("remote", remote)]
+  let member := if grouped then
+      (member.setObjVal! "groupedManaged" true).setObjVal! "reserveWhileCold" true
+    else member
+  return (job, member)
 
 private def eventually (test : IO Bool) (message : String) : IO Unit := do
   for _ in [:200] do
@@ -92,8 +111,8 @@ def main (args : List String) : IO Unit := do
   let [psql, sqlite, gateway, curl, directory] := args
     | throw (IO.userError "expected psql sqlite gateway curl directory")
   let dir := System.FilePath.mk directory
-  let (ja, a) ← install psql sqlite dir "alpha" 'a' false
-  let (jb, b) ← install psql sqlite dir "beta" 'b' true
+  let (ja, a) ← install psql sqlite dir "alpha" 'a' false true
+  let (jb, b) ← install psql sqlite dir "beta" 'b' true false
   let file := dir / "gateway.json"
   let settings := fun (members : Array Json) => Json.mkObj [
     ("jobsets", toJson #[ja, jb]), ("remote", .mkObj [
