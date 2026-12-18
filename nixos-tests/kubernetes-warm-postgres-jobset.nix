@@ -8,6 +8,7 @@
   elected ? false,
   promotion ? false,
   publication ? false,
+  liveStaging ? false,
   grouped ? false,
   managedWorker ? null,
   routeProbe ? null,
@@ -15,6 +16,7 @@
 assert !(elected && promotion);
 assert !grouped || (!elected && !promotion && managedWorker != null && routeProbe != null);
 assert !publication || (!grouped && !elected && !promotion);
+assert !liveStaging || (!publication && !grouped && !elected && !promotion);
 let
   pkgs = nixpkgs.legacyPackages.${system};
   inherit (pkgs) lib;
@@ -38,7 +40,12 @@ let
   };
   fresh = elected || promotion || grouped;
   host = import ./managed-warm-worker/host.nix {
-    inherit pkgs leanRuntime managedWorker detachedWorker;
+    inherit
+      pkgs
+      leanRuntime
+      managedWorker
+      detachedWorker
+      ;
     unit = "grouped-b";
     port = 20071;
     remoteProfile = services;
@@ -76,6 +83,7 @@ let
       fresh
       ;
     publicationClosure = publication;
+    liveInputDirectory = if liveStaging then state else null;
     extraContents = lib.optionals publication [
       issuer
       sender
@@ -102,6 +110,17 @@ let
       ci.waitForVerification = assert import ${state}/release.nix == "release"; { };
     }
   '';
+  staging = import ./kubernetes-warm-postgres-jobset-staging.nix {
+    inherit
+      pkgs
+      state
+      jobs
+      programs
+      evaluatorPort
+      leanRuntime
+      pg
+      ;
+  };
   services = pkgs.writeText "managed-warm-jobset-service.conf" (
     lib.concatMapStrings (database: ''
       [${database}]
@@ -211,12 +230,14 @@ in
     + lib.optionalString elected "-election"
     + lib.optionalString promotion "-promotion"
     + lib.optionalString grouped "-grouped"
+    + lib.optionalString liveStaging "-live-staging"
     + lib.optionalString publication "-private-cache";
   nodes = {
     inherit kube1;
   }
   // lib.optionalAttrs elected { kube2 = cluster.nodes.kube2; }
   // lib.optionalAttrs promotion promotionSetup.nodes
+  // lib.optionalAttrs liveStaging { origin = staging.node; }
   // lib.optionalAttrs publication { cache = garage.node; };
   testScript =
     { nodes, ... }:
@@ -253,7 +274,12 @@ in
         }
         // lib.optionalAttrs grouped {
           inherit (host) prepareUnit;
-          inherit (host.settings) unit directory port locateFIFO;
+          inherit (host.settings)
+            unit
+            directory
+            port
+            locateFIFO
+            ;
           issuer = command "hydra-managed-warm-issuer-postgres";
           ss = "${pkgs.iproute2}/bin/ss";
           probe = lib.getExe routeProbe;
@@ -265,6 +291,7 @@ in
           ];
         }
         // lib.optionalAttrs promotion (promotionSetup.tools nodes)
+        // lib.optionalAttrs liveStaging { staging = staging.tools nodes; }
         // lib.optionalAttrs publication {
           privateCache = garage.tools;
           publication = {
@@ -309,6 +336,12 @@ in
       + builtins.readFile ./kubernetes-warm-postgres-jobset-publication.py
       + ''
         hooks["publication"] = publication
+      ''
+    )
+    + lib.optionalString liveStaging (
+      builtins.readFile ./kubernetes-warm-postgres-jobset-staging.py
+      + ''
+        hooks["staging"] = LiveStaging(tools["staging"])
       ''
     )
     + builtins.readFile ./kubernetes-warm-postgres-jobset.py
