@@ -22,6 +22,10 @@ name = "hydra-lib-nix-execution"
 path = "../../packages/nix/implementations/execution"
 
 [[require]]
+name = "hydra-lib-store"
+path = "../../packages/store/implementations/nix"
+
+[[require]]
 name = "hydra-lib-sql-postgres"
 path = "../../packages/sql/implementations/postgres"
 

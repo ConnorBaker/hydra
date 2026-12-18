@@ -175,7 +175,7 @@ public def ExecutionConfig.joinBuild (config : ExecutionConfig Ledger) (identity
       "--property=ProtectControlGroups=yes", "--property=PrivateNetwork=yes",
       "--property=NoNewPrivileges=yes",
       "--property=InaccessiblePaths=-/nix/var/nix/daemon-socket -/run/dbus/system_bus_socket",
-      "--property=UnsetEnvironment=PGPASSWORD NIX_CONFIG NIX_REMOTE NIX_STORE_DIR NIX_STATE_DIR NIX_USER_CONF_FILES NIX_CONF_DIR"]
+      "--property=UnsetEnvironment=PGPASSWORD NIX_CONFIG NIX_REMOTE NIX_STORE_DIR NIX_STATE_DIR NIX_USER_CONF_FILES NIX_CONF_DIR AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN AWS_SHARED_CREDENTIALS_FILE AWS_CONFIG_FILE AWS_PROFILE AWS_DEFAULT_PROFILE AWS_CONTAINER_CREDENTIALS_FULL_URI AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE AWS_WEB_IDENTITY_TOKEN_FILE AWS_ROLE_ARN"]
     (packagedBuildHelper.getD config.worker) args
   let observed : CommandExit ← IO.ofExcept ((Json.parse reply).bind fromJson?)
   unless observed.unit == unit && observed.exitCode < UInt32.size do
@@ -315,7 +315,7 @@ private def openExecutionWith [ToJson Ledger] (ops : LedgerOperations Ledger)
         handle.key.request, handle.key.generation,
         handle.dispatch.operation, handle.dispatch.claimant, handle.dispatch.assignment,
         handle.dispatch.descriptor, Work.ofSelection selected⟩
-      let options := #["--property=UnsetEnvironment=PGPASSWORD"] ++ ops.executorOptions config.launches
+      let options := #["--property=UnsetEnvironment=PGPASSWORD AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN AWS_SHARED_CREDENTIALS_FILE AWS_CONFIG_FILE AWS_PROFILE AWS_DEFAULT_PROFILE AWS_CONTAINER_CREDENTIALS_FULL_URI AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE AWS_WEB_IDENTITY_TOKEN_FILE AWS_ROLE_ARN"] ++ ops.executorOptions config.launches
       let rooted : ProtectedHandoff Ledger := ⟨handoff, selected.target.executable⟩
       let admittedCommand := match manager with
         | .systemd => "--execute-managed-warm-nix"

@@ -160,7 +160,7 @@ theorem observed_group {link render project jobset token placement id target a}
         (scope.query.citation == state.event.citation) = true ∧
         (some registration == state.event.registration?) = true ∧
         state.event.order.receiver = target.receiver ∧ state.event.order.directory = target.directory ∧
-        handle state.winner = dispatch (o.inputs result.index).call 0 ∧
+        handle state.winner = dispatch result.grant.row.call result.grant.row.assignment ∧
         state.event.order.checkReport first = .ok reference ∧
         state.event.order.check = .ok claim ∧ claim.root = root ∧
         observe state.event.order reference call u = .ok (.observed root) t ∧

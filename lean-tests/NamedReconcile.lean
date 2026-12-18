@@ -403,7 +403,7 @@ def main (args : List String) : IO Unit := do
     let row ← event skipped "authorization" "deferred"
     check (row.getObjValAs? String "reason" == .ok "policy" &&
       (← store.authority.held).isEmpty && (← pending) == "0") "unenrolled call was prepared or granted"
-    retain source ledger ⟨pin, ⟨evaluation, realization⟩, "ordinary", limits, #[], none⟩ call
+    retain source ledger ⟨pin, ⟨evaluation, realization⟩, "ordinary", limits, #[], none, none⟩ call
       ⟨.realization (item inner), "build", "builder"⟩
     let dropped ← run config lost
     check (dropped.exitCode != 0 && (← pending) == "1") "lost reply was treated as settled"
@@ -424,5 +424,5 @@ def main (args : List String) : IO Unit := do
     (← store.capacity).map (·.held) == #[2]) "changed assignment, dispatch or charges"
   check ((← ledger "SELECT to_regclass('hydra_resource_reserved.launches') IS NULL" true) == "t")
     "ordinary admission installed a launch ledger"
-  dispatchRecovery source ledger ⟨pin, ⟨evaluation, realization⟩, "ordinary", limits, #[], none⟩
+  dispatchRecovery source ledger ⟨pin, ⟨evaluation, realization⟩, "ordinary", limits, #[], none, none⟩
     dir psql worker inner seed call

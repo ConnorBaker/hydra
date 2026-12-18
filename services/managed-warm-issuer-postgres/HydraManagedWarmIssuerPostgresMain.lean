@@ -10,8 +10,8 @@ import HydraNixExecution.LaunchScope.Preparation
 import HydraQueueNix.NamedPlacement.Offer
 import HydraQueuePostgres.NamedEvaluationMaterialization.ScheduledConfig
 import HydraSqlPostgres.Service
+import HydraStore.DurablePublication
 import HydraWorker.ReservationScope.Core
-import Std.Http.Data.URI
 
 /-! A local issuer on the original managed worker. The policy supplies the
 worker configuration and receiver. Only the protected trigger registry
@@ -69,55 +69,23 @@ private structure Endpoint where
   deadlineMs : Nat
   deriving FromJson
 
--- The receiver's service identity supplies AWS credentials. This policy
--- pins the read target and cannot embed credentials or arbitrary Nix options.
-private structure PrivateS3Cache where
-  bucket : String
-  region : String
-  endpoint : Option String := none
-  deriving FromJson
-
-private def lowerAlphaNum (c : Char) : Bool :=
-  ('a' ≤ c && c ≤ 'z') || ('0' ≤ c && c ≤ '9')
-
-private def s3EndpointOption (endpoint : String) : Except String String := do
-  unless (endpoint.startsWith "https://" || endpoint.startsWith "http://") &&
-      binaryCacheSelector endpoint &&
-      endpoint.all (fun c => lowerAlphaNum c || ('A' ≤ c && c ≤ 'Z') || ":/.-[]".contains c) do
-    throw "expected a provisioned S3 endpoint origin"
-  let some uri := Std.Http.URI.parse? endpoint | throw "invalid S3 endpoint origin"
-  let some authority := uri.authority | throw "missing S3 endpoint authority"
-  unless authority.userInfo.isNone && uri.path.segments.isEmpty do
-    throw "S3 endpoint must be an origin without user info"
-  let scheme := if endpoint.startsWith "https://" then "https" else "http"
-  return s!"&endpoint={endpoint}&scheme={scheme}"
-
-private def PrivateS3Cache.selector (cache : PrivateS3Cache) : Except String String := do
-  let name := cache.bucket
-  unless 3 ≤ name.length && name.length ≤ 63 &&
-      name.all (fun c => lowerAlphaNum c || c == '-' || c == '.') &&
-      (name.splitOn ".").all (fun label =>
-        label.toList.head?.any lowerAlphaNum && label.toList.getLast?.any lowerAlphaNum) do
-    throw "invalid provisioned S3 bucket"
-  unless !cache.region.isEmpty && cache.region.all (fun c => lowerAlphaNum c || c == '-') do
-    throw "invalid provisioned S3 region"
-  let endpoint ← cache.endpoint.mapM s3EndpointOption
-  return s!"s3://{name}?region={cache.region}{endpoint.getD ""}"
-
 private def receivingCache (json : Json) : Except String String := do
-  let fields ← json.getObj?
-  match fields.get? "cache", fields.get? "privateS3Cache" with
-  | some value, none =>
-    let cache ← (fromJson? value : Except String String)
-    unless binaryCacheSelector cache do throw "expected a provisioned binary cache URL"
-    return cache
-  | none, some value =>
-    let options ← value.getObj?
-    unless options.toList.all (fun (key, _) => ["bucket", "region", "endpoint"].contains key) do
-      throw "unexpected private S3 cache field"
-    let cache ← (fromJson? value : Except String PrivateS3Cache)
-    cache.selector
-  | _, _ => throw "expected exactly one receiver cache policy"
+  let policy ← match Store.DurablePublication.CachePolicy.fromJsonFields json with
+    | .ok p => pure p
+    | .error "expected exactly one binary cache policy" => throw "expected exactly one receiver cache policy"
+    | .error e => throw e
+  policy.readSelector
+
+/-- Cold recovery policy for a closure already durably published by the
+worker Pod before terminal PostgreSQL commit. Needs no worker Pod access. -/
+private structure PublishedRecovery where
+  project : String
+  jobset : String
+  managedWarmQueue : ScheduledConfig.Config
+  receiver : String
+  directory : String
+  trustedPublicKey : Option String := none
+  deriving FromJson
 
 private inductive Action where
   | reserve (order : System.FilePath)
@@ -288,10 +256,107 @@ private def issueGroup (psql nix : System.FilePath) (client : Store.Nix.Client)
     c.evaluationPlacement authority policy.project policy.jobset token w.claimants w.claimant assigned
     resolve w.directory worker policy.destination order
 
+
+private def recoverPublished (psql nix nixStore file : System.FilePath) (token : String) : IO Unit := do
+  let json ← IO.ofExcept (Json.parse (← IO.FS.readFile file))
+  let fields ← IO.ofExcept json.getObj?
+  let grouped ← IO.ofExcept (fromJson? (α := Bool) (fields.getD "groupedManaged" (toJson false)))
+  IO.ofExcept do
+    onlyFields json ["groupedManaged", "reserveWhileCold", "project", "jobset",
+      "managedWarmQueue", "receiver", "directory", "trustedPublicKey", "cache", "privateS3Cache"]
+  let p : PublishedRecovery ← IO.ofExcept (fromJson? json)
+  let c := p.managedWarmQueue
+  unless !token.isEmpty && !p.project.isEmpty && !p.jobset.isEmpty &&
+      !p.receiver.trimAscii.isEmpty && p.directory.startsWith "/" &&
+      ReservationScope.valid c.wireHistory && ReservationScope.valid c.scope &&
+      c.evaluator.ledgerHistory != c.destination.ledgerHistory do
+    throw (IO.userError "invalid published cache recovery policy")
+  let cacheSel ← IO.ofExcept (receivingCache json)
+  unless (← IO.FS.realPath p.directory).toString == p.directory do
+    throw (IO.userError "expected canonical receiving registry directory")
+  let scopeStr := (toJson (p.project, p.jobset)).compress
+  let (req, gen, assignment, artifact, expectedSha256) ← if grouped then do
+    unless c.rule.placements.size > 1 && toJson c.destination.registry == toJson c.destination.ledger do
+      throw (IO.userError "expected a grouped placement configuration")
+    IO.ofExcept (checkGroupQueue json c)
+    let (authority, e, d) ← openHistories psql c p.project p.jobset
+    let readOnly := fun (read : String → IO String) (sql : String) (ro : Bool) => do
+      unless ro do throw (IO.userError "write during published recovery observation")
+      read sql
+    let link : ManagedWarm.GroupLink :=
+      ⟨⟨readOnly e.source, readOnly e.ledger, e.config⟩, ⟨readOnly d.ledger, readOnly d.ledger, d.config⟩,
+        ⟨c.wireHistory, c.scope⟩, c.rule⟩
+    let some (_, some (item, key)) ← ScheduledObservation.inspectGroup link
+        (NamedPlacement.encodeOffer d.config.limits) scopeStr token.toUTF8 c.evaluationPlacement authority
+      | throw (IO.userError "missing grouped realization")
+    let ⟨_, some result⟩ ← NamedRealizationConsumer.Postgres.ManagedObservation.readPlacementResult
+        (fun h b => Agent.NativeResult.read h b .named)
+        (readOnly d.ledger · true)
+        d.config c.wireHistory c.scope c.rule item key
+      | throw (IO.userError "missing successful grouped realization receipt")
+    let row := result.grant.row
+    pure (row.call.key.request, row.call.key.generation, row.assignment,
+      result.evidence.result.artifact, result.evidence.closureSha256?)
+  else do
+    let #[offer] := c.rule.placements | throw (IO.userError "expected one managed offer")
+    let reader ← openReader psql c p.project p.jobset offer.claimant
+    reader.verifyPolicy
+    let e := reader.evaluator
+    let registry ← Scheduled.registry ⟨fun sql _ => e.source sql, fun sql _ => e.ledger sql, e.config⟩
+    let some run ← registry.lookup scopeStr.toUTF8 token.toUTF8
+      | throw (IO.userError "missing scheduled trigger")
+    let some text := String.fromUTF8? run.binding | throw (IO.userError "invalid scheduled binding")
+    let registration ← IO.ofExcept (Json.parse text)
+    let .single enrolled ← IO.ofExcept (EvaluationEnrollment.Schedule.decode registration)
+      | throw (IO.userError "expected one scheduled evaluator")
+    unless toJson enrolled == toJson c.evaluationPlacement do
+      throw (IO.userError "changed evaluation placement")
+    let trigger : Scheduled.Trigger := ⟨scopeStr, token.toUTF8, run⟩
+    let some (_, some (item, call)) ← Successor.Observation.inspect reader trigger
+      | throw (IO.userError "missing scheduled managed realization")
+    let some receipt ← NamedRealizationConsumer.Postgres.ManagedObservation.readResult (fun h b => Agent.NativeResult.read h b .named)
+        reader.results item call 0
+      | throw (IO.userError "missing successful managed terminal receipt")
+    pure (call.key.request, call.key.generation, (0 : Authorized.Assignment),
+      receipt.result.artifact, receipt.closureSha256?)
+  let key := s!"published-{c.wireHistory}-{req}-{gen}-{assignment}"
+  let localClient : Store.Nix.Client := ⟨nixStore, "local"⟩
+  let (registry, _) ← Store.Retention.openLocal nix localClient p.directory p.receiver "/nix/store"
+  let (status, retained) ← match ← registry.lookupReference key with
+    | some ref =>
+      match ← registry.observeReference ref "published-recover" with
+      | .retained current =>
+        unless current.observation.roots == #[artifact] &&
+            expectedSha256.all (· == Store.PublicationEvidence.closureSha256 current.observation.table) do
+          throw (IO.userError "retained local closure does not match the recorded PostgreSQL receipt")
+        pure ("skipped", current)
+      | .pending =>
+        let received ← Store.DurablePublication.recover nix ⟨nixStore, cacheSel⟩ localClient
+          ⟨p.receiver, key, "/nix/store"⟩ artifact expectedSha256 p.trustedPublicKey
+        pure ("confirmed", ← registry.ensure key received)
+      | .missing | .released =>
+        throw (IO.userError "receiving retention binding is no longer active")
+    | none =>
+      let received ← Store.DurablePublication.recover nix ⟨nixStore, cacheSel⟩ localClient
+        ⟨p.receiver, key, "/nix/store"⟩ artifact expectedSha256 p.trustedPublicKey
+      pure ("confirmed", ← registry.ensure key received)
+  let some reference := String.fromUTF8? retained.handle.reference
+    | throw (IO.userError "invalid receiving retention reference")
+  let digest := Store.PublicationEvidence.closureSha256 retained.observation.table
+  IO.println (Json.mkObj [
+    ("status", toJson status),
+    ("path", toJson artifact.path),
+    ("narHash", toJson artifact.narHash),
+    ("narSize", toJson artifact.narSize),
+    ("closureSha256", toJson digest),
+    ("reference", toJson reference)
+  ]).compress
+
 private def usage := "usage: hydra-managed-warm-issuer-postgres POLICY TRIGGER_ID ORDER\n" ++
   "       hydra-managed-warm-issuer-postgres --provision-publication SERVICE\n" ++
   "       hydra-managed-warm-issuer-postgres --reserve-publication PROFILE TRIGGER_ID ORDER\n" ++
   "       hydra-managed-warm-issuer-postgres --recover-publication-from-cache PROFILE TRIGGER_ID\n" ++
+  "       hydra-managed-warm-issuer-postgres --recover-published-from-cache PROFILE TRIGGER_ID\n" ++
   "       hydra-managed-warm-issuer-postgres (--resume-publication | --observe-publication) PROFILE TRIGGER_ID"
 
 def main (args : List String) : IO Unit := do
@@ -303,6 +368,8 @@ def main (args : List String) : IO Unit := do
   | [psql, _, _, "--reserve-publication", file, token, order] => return ← shared psql file token (.reserve order)
   | [psql, nix, nixStore, "--recover-publication-from-cache", file, token] =>
     return ← shared psql file token (.recover nix nixStore)
+  | [psql, nix, nixStore, "--recover-published-from-cache", file, token] =>
+    return ← recoverPublished psql nix nixStore file token
   | [psql, _, _, "--resume-publication", file, token] => return ← shared psql file token .resume
   | [psql, _, _, "--observe-publication", file, token] => return ← shared psql file token .observe
   | _ => pure ()

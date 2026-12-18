@@ -194,6 +194,34 @@ def registerEvidenced (server : _root_.Grpc.Server) (worker : NixWorker (Evidenc
     (interpret worker fun handle echo => completeEvidenced worker read nix handle echo mode)
     launchAllowed authority
 
+private def completePublished (worker : NixWorker (Evidenced.Decision ByteArray))
+    (read : Key → IO (Evidenced.Observation ByteArray)) (nix : System.FilePath)
+    {mode : NativeResult.DescriptorMode} (publish : Completion.PublicationGate mode)
+    (handle : DispatchHandle) (echo : Evidence) :
+    IO CompletionReply := do
+  let history ← read handle.key
+  match history with
+  | .terminal (.succeeded bytes) =>
+    let some receipt := NativeResult.read handle bytes mode | return .unknown
+    return .decided (if receipt.result.evidence = echo then .alreadyCommitted else .conflict)
+  | .terminal .failed => return .unknown
+  | _ =>
+    completionReply (← worker.complete handle
+      (Completion.publishedClassifier mode nix publish handle echo))
+
+/-- Register an evidenced native worker that must complete durable publication
+custody on the freshly captured closure before committing terminal success.
+Historical replays read the retained receipt without re-uploading. -/
+def registerPublishedEvidenced (server : _root_.Grpc.Server)
+    (worker : NixWorker (Evidenced.Decision ByteArray))
+    (read : Key → IO (Evidenced.Observation ByteArray)) (nix : System.FilePath)
+    (launchAllowed : String → Bool) (authority : Option RouteAuthority := none)
+    (mode : NativeResult.DescriptorMode := .exact)
+    (publish : Completion.PublicationGate mode) : _root_.Grpc.Server :=
+  registerControl server worker.ledgerIdentity
+    (interpret worker fun handle echo => completePublished worker read nix publish handle echo)
+    launchAllowed authority
+
 section Completion
 
 local notation "Token" => ST.Internal.Void IO.RealWorld
@@ -289,6 +317,62 @@ theorem interpreted_completion {worker : Native}
         cases returned
         obtain ⟨checked, same, _, fresh⟩ := Completion.fresh_proposal_in submitted
         exact ⟨checked, same, .inr ⟨_, _, first, by simp, fresh⟩⟩
+/-- The interpreter returned a guard status through the published-completion
+callback installed by . -/
+def InterpretedPublishedCompletion (worker : Native)
+    (read : Key → IO (Evidenced.Observation ByteArray)) (nix : System.FilePath)
+    {mode : NativeResult.DescriptorMode} (publish : Completion.PublicationGate mode)
+    (handle : DispatchHandle) (echo : Evidence) (result : Authorized.ResolveResult)
+    (s t : Token) : Prop :=
+  interpret worker (fun h e => completePublished worker read nix publish h e)
+    ⟨handle, .complete echo⟩ s = .ok (.completion (.decided result)) t
+
+/-- Every positive completion from  is either an
+exact historical replay or a fresh commit that completed the configured durable
+publication gate on the captured closure before entering the reservation guard. -/
+theorem interpreted_published_completion {worker : Native}
+    {read : Key → IO (Evidenced.Observation ByteArray)}
+    {nix : System.FilePath} {mode : NativeResult.DescriptorMode}
+    {publish : Completion.PublicationGate mode}
+    {handle : DispatchHandle} {echo : Evidence}
+    {result : Authorized.ResolveResult} {s t : Token}
+    (called : InterpretedPublishedCompletion worker read nix publish handle echo result s t)
+    (positive : result = .committed ∨ result = .alreadyCommitted) :
+    Completion.PublishedSource worker read nix publish handle echo result s t := by
+  simp only [InterpretedPublishedCompletion, interpret] at called
+  change (completePublished worker read nix publish handle echo >>= fun x =>
+    pure (.completion x : Reply)) s = .ok (.completion (.decided result)) t at called
+  obtain ⟨_, _, returned, ret⟩ := EST.bind_ok.mp called
+  cases ret
+  unfold completePublished at returned
+  obtain ⟨history, u, first, rest⟩ := EST.bind_ok.mp returned
+  cases history
+  case' terminal decision =>
+    cases decision
+    case failed => cases rest
+    case succeeded bytes =>
+      cases decoded : NativeResult.read handle bytes mode with
+      | none => simp only [decoded] at rest; cases rest
+      | some receipt =>
+        simp only [decoded] at rest
+        split at rest
+        · rename_i same
+          cases rest
+          refine ⟨receipt, same, .inl ⟨rfl, ?_, ?_⟩⟩ <;>
+            rwa [Completion.read_encode decoded]
+        · cases rest; simp at positive
+  all_goals
+    obtain ⟨proposed, v, submitted, returned⟩ := EST.bind_ok.mp rest
+    cases proposed with
+    | unknown | noReply | abstained => cases returned
+    | proposed decision receipt =>
+      cases receipt with
+      | error => cases returned
+      | ok result =>
+        cases returned
+        obtain ⟨checked, same, _, fresh⟩ := Completion.fresh_published_proposal_in submitted
+        exact ⟨checked, same, .inr ⟨_, _, first, by simp, fresh⟩⟩
+
 end Completion
 
 end Hydra.Agent.Grpc

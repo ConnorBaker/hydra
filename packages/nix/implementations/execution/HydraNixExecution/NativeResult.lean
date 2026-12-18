@@ -110,11 +110,10 @@ public structure Receipt (handle : Dispatch) (mode : DescriptorMode := .exact) w
 
 private def version (digest : Option String) : Nat := if digest.isSome then 2 else 1
 
-private def validDigest (mode : DescriptorMode) (digest : Option String) : Bool :=
-  match mode, digest with
-  | _, none => true
-  | .named, some _ => false
-  | .exact, some hash => hash.length == 64 && hash.toList.all ("0123456789abcdef".contains ·)
+private def validDigest (_mode : DescriptorMode) (digest : Option String) : Bool :=
+  match digest with
+  | none => true
+  | some hash => hash.length == 64 && hash.toList.all ("0123456789abcdef".contains ·)
 
 /-- Read an accepted terminal receipt for one exact historical grant.
 This check consults no files or live store metadata. -/
@@ -194,12 +193,13 @@ public theorem evidenceOf_exact {bundle : Store.Realization.Bundle} {evidence : 
     exact ⟨rfl, congrArg Array.toList outputs⟩
   · contradiction
 
-/-- Form the evidence-bearing success after receiving the exact result.
-Ask Nix to verify the named artifact and its closure while reading its NAR
-identity. A deployment must establish that the store supplies a coherent
-observation for that checked build. This operation grants no retention. -/
-public def captureIn (mode : DescriptorMode) (nix : System.FilePath) (handle : Dispatch)
-    (echo : Evidence) (bundle : Store.Realization.Bundle) : IO (Option (Receipt handle mode)) := do
+/-- Form the evidence-bearing success together with the exact local closure
+observation so a worker can durably publish that exact closure before
+committing terminal success. Both exact and named receipts commit to the
+full closure SHA-256 digest (version 2). -/
+public def captureWithClosureIn (mode : DescriptorMode) (nix : System.FilePath) (handle : Dispatch)
+    (echo : Evidence) (bundle : Store.Realization.Bundle) :
+    IO (Option (Receipt handle mode × Store.PublicationEvidence.Receipt)) := do
   unless evidenceOf bundle = some echo do return none
   let scope : Store.PublicationEvidence.Scope :=
     ⟨bundle.client.store, s!"{handle.key.request}/{handle.key.generation}/{handle.dispatch.assignment}",
@@ -208,12 +208,19 @@ public def captureIn (mode : DescriptorMode) (nix : System.FilePath) (handle : D
   let result := ⟨echo.derivationPath, echo.outputName, bundle.client.store, bundle.storeDir.toString,
     root.path, root.narHash, root.narSize⟩
   if accepted : accepts handle result mode = true then
-    let digest := match mode with
-      | .exact => some (Store.PublicationEvidence.closureSha256 captured.table)
-      | .named => none
-    return some ⟨result, accepted, digest⟩
+    let digest := some (Store.PublicationEvidence.closureSha256 captured.table)
+    return some (⟨result, accepted, digest⟩, captured)
   else
     return none
+
+/-- Form the evidence-bearing success after receiving the exact result.
+Ask Nix to verify the named artifact and its closure while reading its NAR
+identity. A deployment must establish that the store supplies a coherent
+observation for that checked build. This operation grants no retention. -/
+public def captureIn (mode : DescriptorMode) (nix : System.FilePath) (handle : Dispatch)
+    (echo : Evidence) (bundle : Store.Realization.Bundle) : IO (Option (Receipt handle mode)) := do
+  let some (receipt, _) ← captureWithClosureIn mode nix handle echo bundle | return none
+  return some receipt
 
 /-- Capture a success whose dispatch uses an exact Nix descriptor. -/
 public def capture (nix : System.FilePath) (handle : Dispatch) (echo : Evidence)

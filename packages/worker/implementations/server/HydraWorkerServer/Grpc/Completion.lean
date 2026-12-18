@@ -111,6 +111,31 @@ private theorem captured_path {client : Store.Nix.Client} {scope : Store.Publica
     cases ret
     exact Store.PublicationEvidence.resolve_path found
 
+/-- A successful capture with closure checks the bundle's sole output against
+the echo, binds the receipt to that exact store observation, and commits to
+its full closure SHA-256 digest in both exact and named descriptor modes. -/
+public theorem capture_with_closure_in {bundle : Store.Realization.Bundle}
+    {mode : NativeResult.DescriptorMode} {receipt : NativeResult.Receipt handle mode}
+    {captured : Store.PublicationEvidence.Receipt}
+    (checked : NativeResult.captureWithClosureIn mode nix handle echo bundle s =
+      .ok (some (receipt, captured)) t) :
+    NativeResult.evidenceOf bundle = some echo ∧
+    receipt.result.evidence = echo ∧
+    (∃ scope, Store.PublicationEvidence.captureAt nix bundle.client scope echo.outputPath s =
+      .ok (receipt.result.artifact, captured) t) ∧
+    receipt.closureSha256? = some (Store.PublicationEvidence.closureSha256 captured.table) := by
+  unfold NativeResult.captureWithClosureIn at checked
+  split at checked
+  · rename_i expected
+    obtain ⟨⟨root, proof⟩, _, obs, rest⟩ := EST.bind_ok.mp checked
+    simp only at rest
+    split at rest
+    · cases rest
+      exact ⟨expected, by simp [NativeResult.Result.evidence, captured_path obs],
+        ⟨_, obs⟩, rfl⟩
+    · cases rest
+  · cases checked
+
 /-- A successful capture checks the bundle's sole output against the
 echo and binds the receipt to that address. Physical store coherence
 and availability are separate obligations. -/
@@ -119,15 +144,13 @@ public theorem capture_in_echo {bundle : Store.Realization.Bundle} {mode : Nativ
     (checked : NativeResult.captureIn mode nix handle echo bundle s = .ok (some receipt) t) :
     NativeResult.evidenceOf bundle = some echo ∧ receipt.result.evidence = echo := by
   unfold NativeResult.captureIn at checked
-  split at checked
-  · rename_i expected
-    obtain ⟨⟨root, proof⟩, _, captured, rest⟩ := EST.bind_ok.mp checked
-    simp only at rest
-    split at rest
-    · cases rest
-      exact ⟨expected, by simp [NativeResult.Result.evidence, captured_path captured]⟩
-    · cases rest
-  · cases checked
+  obtain ⟨res, _, cap, rest⟩ := EST.bind_ok.mp checked
+  cases res with
+  | none => cases rest
+  | some pair =>
+    cases rest
+    have h := capture_with_closure_in cap
+    exact ⟨h.1, h.2.1⟩
 
 /-- Capture in exact descriptor mode binds the same echo. -/
 public theorem capture_echo {bundle : Store.Realization.Bundle}
@@ -135,6 +158,24 @@ public theorem capture_echo {bundle : Store.Realization.Bundle}
     (checked : NativeResult.capture nix handle echo bundle s = .ok (some receipt) t) :
     NativeResult.evidenceOf bundle = some echo ∧ receipt.result.evidence = echo :=
   capture_in_echo checked
+
+/-- A fresh receipt in either exact or named descriptor mode commits to the
+metadata of the same store observation that supplied the output identity. -/
+public theorem capture_in_closure {bundle : Store.Realization.Bundle}
+    {mode : NativeResult.DescriptorMode} {receipt : NativeResult.Receipt handle mode}
+    (checked : NativeResult.captureIn mode nix handle echo bundle s = .ok (some receipt) t) :
+    ∃ scope captured, Store.PublicationEvidence.captureAt nix bundle.client scope echo.outputPath s =
+        .ok (receipt.result.artifact, captured) t ∧
+      receipt.closureSha256? = some (Store.PublicationEvidence.closureSha256 captured.table) := by
+  unfold NativeResult.captureIn at checked
+  obtain ⟨res, _, cap, rest⟩ := EST.bind_ok.mp checked
+  cases res with
+  | none => cases rest
+  | some pair =>
+    cases rest
+    have h := capture_with_closure_in cap
+    obtain ⟨scope, obs⟩ := h.2.2.1
+    exact ⟨scope, pair.2, obs, h.2.2.2⟩
 
 /-- A fresh exact receipt commits to the metadata of the same store
 observation that supplied the output identity. This never upgrades a
@@ -144,14 +185,8 @@ public theorem capture_closure {bundle : Store.Realization.Bundle}
     (checked : NativeResult.capture nix handle echo bundle s = .ok (some receipt) t) :
     ∃ scope captured, Store.PublicationEvidence.captureAt nix bundle.client scope echo.outputPath s =
         .ok (receipt.result.artifact, captured) t ∧
-      receipt.closureSha256? = some (Store.PublicationEvidence.closureSha256 captured.table) := by
-  unfold NativeResult.capture NativeResult.captureIn at checked
-  split at checked
-  case isFalse => cases checked
-  obtain ⟨⟨root, proof⟩, _, captured, rest⟩ := EST.bind_ok.mp checked
-  simp only at rest
-  split at rest <;> cases rest
-  exact ⟨_, proof, captured, rfl⟩
+      receipt.closureSha256? = some (Store.PublicationEvidence.closureSha256 captured.table) :=
+  capture_in_closure checked
 
 /-- The precise observation, capture and guarded proposal in the fresh
 branch. The observed success may itself be recovered by the worker.
@@ -277,5 +312,84 @@ public theorem Source.agrees_with_commit
       exact retained suffix (positive_read (returned.symm ▸ positive))
   rw [original] at same
   exact (Evidenced.Decision.succeeded.inj (Evidenced.Observation.terminal.inj same)).symm
+
+/-- Worker-side durable publication hook executed on the freshly captured
+local closure before committing terminal success to the reservation store. -/
+public abbrev PublicationGate (mode : NativeResult.DescriptorMode) :=
+  (handle : DispatchHandle) → Store.Realization.Bundle →
+    NativeResult.Receipt handle mode → Store.PublicationEvidence.Receipt → IO Unit
+
+/-- Fresh completion with durable publication custody: observation, exact
+closure capture, successful publication of that exact closure, and only then
+the guarded resolve call, in strict sequential order. -/
+@[expose] public def PublishedFresh (worker : Native) (nix : System.FilePath)
+    {mode : NativeResult.DescriptorMode} (publish : PublicationGate mode)
+    (handle : DispatchHandle) (echo : Evidence) (receipt : NativeResult.Receipt handle mode)
+    (result : Authorized.ResolveResult) (s t : Token) : Prop :=
+  ∃ phase bundle captured u v w,
+    worker.observe handle s = .ok (some ⟨phase, some (.ok bundle)⟩) u ∧
+    (∃ rows, worker.CacheRead s rows ∧ (handle, phase) ∈ rows) ∧
+    NativeResult.evidenceOf bundle = some echo ∧
+    NativeResult.captureWithClosureIn mode nix handle echo bundle u =
+      .ok (some (receipt, captured)) v ∧
+    receipt.closureSha256? = some (Store.PublicationEvidence.closureSha256 captured.table) ∧
+    publish handle bundle receipt captured v = .ok () w ∧
+    worker.Guard handle (.succeeded receipt.encode) result w t
+
+/-- Either an exact historical replay from the reservation authority, or a
+fresh proposal that completed durable publication before entering the guard. -/
+@[expose] public def PublishedSource (worker : Native)
+    (read : Key → IO (Evidenced.Observation ByteArray)) (nix : System.FilePath)
+    {mode : NativeResult.DescriptorMode} (publish : PublicationGate mode)
+    (handle : DispatchHandle) (echo : Evidence) (result : Authorized.ResolveResult)
+    (s t : Token) : Prop :=
+  ∃ receipt : NativeResult.Receipt handle mode, receipt.result.evidence = echo ∧
+    ((result = .alreadyCommitted ∧
+      read handle.key s = .ok (.terminal (.succeeded receipt.encode)) t ∧
+      NativeResult.read handle receipt.encode mode = some receipt) ∨
+    ∃ history u, read handle.key s = .ok history u ∧
+      (history = .unknown ∨ history = .pending ∨ history = .terminal .cancelled) ∧
+      PublishedFresh worker nix publish handle echo receipt result u t)
+
+/-- Classifier that captures the exact local closure, runs the configured
+durable publication gate on it, and only then returns the evidenced success
+decision for the reservation guard. -/
+public def publishedClassifier (mode : NativeResult.DescriptorMode) (nix : System.FilePath)
+    (publish : PublicationGate mode) (handle : DispatchHandle) (echo : Evidence)
+    (reply : Except IO.Error Store.Realization.Bundle) :
+    IO (Option (Evidenced.Decision ByteArray)) := do
+  let .ok bundle := reply | return none
+  let some (receipt, captured) ← NativeResult.captureWithClosureIn mode nix handle echo bundle
+    | return none
+  publish handle bundle receipt captured
+  return some (.succeeded receipt.encode)
+
+/-- Any fresh proposal from the published-completion classifier completed the
+configured publication gate on the exact captured closure before invoking the
+reservation guard. -/
+public theorem fresh_published_proposal_in {decision : Evidenced.Decision ByteArray}
+    {result : Authorized.ResolveResult} {mode : NativeResult.DescriptorMode}
+    {publish : PublicationGate mode}
+    (returned : worker.complete handle (publishedClassifier mode nix publish handle echo) s =
+        .ok (.proposed decision (.ok result)) t) :
+    ∃ receipt : NativeResult.Receipt handle mode, receipt.result.evidence = echo ∧
+      decision = .succeeded receipt.encode ∧
+      PublishedFresh worker nix publish handle echo receipt result s t := by
+  obtain ⟨⟨phase, localReply⟩, reply, u, v, obs, cached, matched, classifier, guard⟩ :=
+    Worker.complete_proposed returned
+  change localReply = some reply at matched
+  subst localReply
+  cases reply with
+  | error => cases classifier
+  | ok bundle =>
+    obtain ⟨res, w₁, checked, rest⟩ := EST.bind_ok.mp classifier
+    cases res with
+    | none => cases rest
+    | some pair =>
+      obtain ⟨_, w₂, published, ret⟩ := EST.bind_ok.mp rest
+      cases ret
+      have h := capture_with_closure_in checked
+      exact ⟨pair.1, h.2.1, rfl, phase, bundle, pair.2, u, w₁, v, obs, cached, h.1,
+        checked, h.2.2.2, published, guard⟩
 
 end Hydra.Agent.Grpc.Completion

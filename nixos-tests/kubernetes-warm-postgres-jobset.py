@@ -396,7 +396,7 @@ def settle(run_id, grant, actor, drv, out, metadata):
     assert terminal == grant | {"actor": actor, "launch": "retired-claimed", "state": "succeeded",
                                "held": False, "quiet": True, "receipt": terminal["receipt"]}
     receipt = json.loads(bytes.fromhex(terminal["receipt"]))
-    assert receipt["version"] == 1, receipt
+    assert receipt["version"] == 2 and receipt.get("closureSha256"), receipt
     assert all(str(receipt["binding"][key]) == str(grant[key]) for key in
                ("request", "generation", "operation", "claimant", "assignment", "descriptor")), receipt
     artifact = receipt["result"]

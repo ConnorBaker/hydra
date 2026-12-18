@@ -4,6 +4,7 @@ import HydraElasticityPostgres.Managed.Worker
 import HydraNixExecution.LaunchScope.InputRetention
 import HydraNixExecution.NixExecutionBoundary.Admitted
 import HydraSqlPostgres.Service
+import HydraStore.DurablePublication
 import HydraTransport.Grpc
 import HydraWorkerRecovery.WorkerInstance
 import HydraWorkerRpc.Grpc.RouteCheck
@@ -37,6 +38,7 @@ private structure Config where
   directory : System.FilePath
   launchScopes : Array LocalScope
   advertisedDerivationCaches : Json
+  publicationCache : Option Json := none
   deriving FromJson
 
 private def Config.fleet (config : Config) : Controller.WarmPool.Postgres.Config :=
@@ -45,7 +47,8 @@ private def Config.fleet (config : Config) : Controller.WarmPool.Postgres.Config
 private def Config.read (path : System.FilePath) : IO Config := do
   let json ← IO.ofExcept (Json.parse (← IO.FS.readFile path))
   let allowed := ["postgres", "history", "wireHistory", "scope", "pool", "resourceLimits",
-    "claimants", "claimant", "host", "port", "directory", "launchScopes", "advertisedDerivationCaches"]
+    "claimants", "claimant", "host", "port", "directory", "launchScopes", "advertisedDerivationCaches",
+    "publicationCache"]
   for (key, _) in ← IO.ofExcept json.getObj? do
     unless allowed.contains key do throw (IO.userError s!"unexpected managed warm worker field {key}")
   for scope in ← IO.ofExcept (json.getObjValAs? (Array Json) "launchScopes") do
@@ -54,6 +57,8 @@ private def Config.read (path : System.FilePath) : IO Config := do
         throw (IO.userError s!"unexpected managed warm launch scope field {key}")
   -- Older supervisors reject this top-level field. Omission keeps the
   -- prepositioned input policy, while an explicit null is invalid.
+  if let .ok .null := json.getObjVal? "publicationCache" then
+    throw (IO.userError "publicationCache cannot be null; omit it to disable durable cache publication")
   let configured := if (json.getObjVal? "advertisedDerivationCaches").isOk then json
     else json.setObjVal! "advertisedDerivationCaches" (.mkObj [])
   IO.ofExcept (Lean.fromJson? configured)
@@ -152,6 +157,13 @@ private def serve (tools : Tools) (file : System.FilePath) : IO Unit := do
       cmd := tools.manager.toString, args := #["check"], inheritEnv := false }
     unless probe.exitCode == 0 && probe.stdout == "local-descendants-v1\n" do
       throw (IO.userError s!"managed warm local process manager unavailable: {probe.stderr}")
+  let publicationTarget ← match config.publicationCache with
+    | none => pure none
+    | some pubJson => do
+      let target ← IO.ofExcept (Store.DurablePublication.Target.fromJsonStrict pubJson)
+      -- Fail closed at startup if the signing key is missing, unreadable, or invalid.
+      discard <| target.publicKey tools.nix
+      pure (some target)
   let scopes ← config.scopes tools.nixStore
   let work := fun descriptor => (·.1) <$> LaunchDescriptor.NamedCapacity.interpret descriptor
   let select := selectWork {} scopes work
@@ -184,8 +196,15 @@ private def serve (tools : Tools) (file : System.FilePath) : IO Unit := do
       let authority : Grpc.RouteAuthority :=
         ⟨supervisor.verify *> pure (route.history, some route.scope), route.claimant⟩
       let base := _root_.Grpc.Health.register _root_.Grpc.Server.empty
-      let server := Grpc.registerEvidenced base worker supervisor.read tools.nix
-        (fun descriptor => (select descriptor).isSome) (some authority) (mode := .named)
+      let server := match publicationTarget with
+        | none =>
+          Grpc.registerEvidenced base worker supervisor.read tools.nix
+            (fun descriptor => (select descriptor).isSome) (some authority) (mode := .named)
+        | some target =>
+          Grpc.registerPublishedEvidenced base worker supervisor.read tools.nix
+            (fun descriptor => (select descriptor).isSome) (some authority) (mode := .named)
+            fun _ bundle _ captured =>
+              discard <| Store.DurablePublication.publish tools.nix bundle.client captured target
       let server := Grpc.RouteCheck.registerInstance server worker.ledgerIdentity authority actor
       let admission := pool.admission
       let readback := {admission with
