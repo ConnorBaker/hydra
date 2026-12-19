@@ -33,6 +33,10 @@ name = "hydra-lib-elasticity-systemd"
 path = "../systemd"
 
 [[require]]
+name = "hydra-lib-foundation"
+path = "../../../../foundation/core"
+
+[[require]]
 name = "hydra-lib-nix-execution"
 path = "../../../../compute/worker/implementations/nix-execution"
 

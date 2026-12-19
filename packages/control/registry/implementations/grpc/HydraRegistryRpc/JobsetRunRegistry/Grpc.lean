@@ -261,11 +261,9 @@ def receive (authority : ByteArray) (endpoint : IO Endpoint) (resolve : Hydra.Tr
   unless !authority.isEmpty && request.size ≤ maxRequestBytes do
     throw (IO.userError "empty trigger registry authority or oversized request")
   let ep ← endpoint
-  ep.withConnectionBefore (← ep.deadline)
-    (maxReceivedWireBytes := some maxReceivedWireBytes) (resolve := resolve) fun connection => do
-      let response ← Hydra.Transport.Grpc.boundedUnaryResponse connection maxReceivedWireBytes
-        service command.method.name ep.authority request
-      Hydra.Transport.Grpc.unaryBody "trigger registry" maxReplyBytes response
+  Hydra.Transport.Grpc.UnaryEndpoint.callBodyBefore
+    ⟨service, command.method.name, "trigger registry", maxReplyBytes, maxReceivedWireBytes⟩
+    ep (← ep.deadline) request resolve
 
 def call (authority : ByteArray) (endpoint : IO Endpoint) (resolve : Hydra.Transport.Grpc.AddressResolver)
     (scope : ByteArray) (command : Command) :

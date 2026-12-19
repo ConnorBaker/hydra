@@ -91,16 +91,10 @@ private structure ManagedNixConfig where
   protection to the durable registry. Preserve this setting across restarts. -/
   retentionDirectory : Option System.FilePath := none
 
-private def allowFields (fields : Hydra.Config.JsonObj) (allowed : Array String) :
-    Hydra.Config.Validate String Unit :=
-  fields.foldl (init := .ok ()) fun acc key _ =>
-    if allowed.contains key then acc else acc *> .fail s!"unexpected field {key}"
-
 private instance : FromJson ManagedNixConfig where
   fromJson? value := Hydra.Config.decodeObj value fun fields =>
-    let allowed := #["directory", "systemdRun", "retentionDirectory"]
-    let unknown := fields.foldl (init := .ok ()) fun acc key _ =>
-      if allowed.contains key then acc else acc *> .fail s!"unknown managedNix field {key}"
+    let unknown := Hydra.Config.rejectUnknownFields fields
+      #["directory", "systemdRun", "retentionDirectory"]
     let retention := Hydra.Config.optField (α := System.FilePath) fields "retentionDirectory" |>.andThen
       fun optPath => match optPath with
         | none => .ok none
@@ -185,7 +179,8 @@ private def namedRouteFields (fields : Hydra.Config.JsonObj) (claimant : UInt64)
 private def checkRoute (file : String) : IO UInt32 := do
   let (host, port, timeoutMs, claimant, route) ← Hydra.Cli.readJsonWith file fun json =>
     Hydra.Config.decodeObj json fun fields =>
-      let topCheck := allowFields fields #["host", "port", "timeoutMs", "history", "scope", "claimant"]
+      let topCheck := Hydra.Config.rejectUnknownFields fields
+        #["host", "port", "timeoutMs", "history", "scope", "claimant"]
       let hostPortTimeout :=
         ((fun h p t => (h, p, t)) <$>
             Hydra.Config.field (α := String) fields "host" <*>
@@ -228,14 +223,14 @@ private def claimSource (warm : Bool) (presented : Option String) :
 
 private def remoteConfig (json : Json) (presented : Option String) : Except String RemoteConfig :=
   Hydra.Config.decodeObj json fun top =>
-    let topAllowed := allowFields top #["namedAuthority", "managedNix", "nix", "nixStore",
+    let topAllowed := Hydra.Config.rejectUnknownFields top #["namedAuthority", "managedNix", "nix", "nixStore",
       "profiles", "launchScopes", "footprintScope", "enableRouteCheck", "recordActivities",
       "activityCacheEntries", "retainObservations"]
     let authCheck := Hydra.Config.fieldWith top "namedAuthority" fun raw =>
       match raw.getObj? with
       | .error err => .fail err
       | .ok fields =>
-        let authAllowed := allowFields fields #["host", "port", "timeoutMs", "history",
+        let authAllowed := Hydra.Config.rejectUnknownFields fields #["host", "port", "timeoutMs", "history",
           "scope", "claimant", "trustDirectSuccess", "warmPool"]
         let route := (Hydra.Config.field (α := UInt64) fields "claimant").andThen
           (namedRouteFields fields)
@@ -304,12 +299,13 @@ private def serveNamedAuthority (file bind : String) : IO Unit := do
   let (host, port) ← listenAddress bind
   let (warm, ledger, managedTarget) ← Hydra.Cli.readJsonWith file fun json =>
     Hydra.Config.decodeObj json fun fields =>
-      let topCheck := allowFields fields #["ledger", "history", "scope", "warmPool", "managedIngress", "destination"]
+      let topCheck := Hydra.Config.rejectUnknownFields fields
+        #["ledger", "history", "scope", "warmPool", "managedIngress", "destination"]
       let ledgerCheck := Hydra.Config.fieldWith fields "ledger" fun raw =>
         match raw.getObj? with
         | .error err => .fail err
         | .ok ledgerFields =>
-          allowFields ledgerFields #["backend", "executable", "database", "pool",
+          Hydra.Config.rejectUnknownFields ledgerFields #["backend", "executable", "database", "pool",
             "resourceLimits", "claimant", "durableLaunches"] *>
           Hydra.Config.Validate.ofExcept (fromJson? (α := LedgerConfig) raw)
       let routeCheck := ledgerCheck.andThen fun ledger =>

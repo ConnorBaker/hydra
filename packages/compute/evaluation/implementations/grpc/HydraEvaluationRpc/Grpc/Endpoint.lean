@@ -21,6 +21,14 @@ structure Endpoint where
 def Endpoint.deadline (endpoint : Endpoint) : BaseIO Nat := do
   return (← IO.monoMsNow) + endpoint.timeoutMs
 
+/-- Normalize `localhost` to `127.0.0.1` for dialing while preserving the
+original host as the HTTP `:authority`. -/
+def Endpoint.route (endpoint : Endpoint) : IO Hydra.Transport.Grpc.Endpoint := do
+  unless Hydra.Transport.Grpc.validClientHost endpoint.host do
+    throw (IO.userError "expected an evaluator IPv4 address or DNS name")
+  let host := if endpoint.host == "localhost" then "127.0.0.1" else endpoint.host
+  return ⟨host, endpoint.port, endpoint.timeoutMs⟩
+
 /-- Resolve once for each physical call, including each range of a report.
 Keep the original host as the HTTP authority and retain the local IPv4 alias.
 The same wire budget covers the handshake, receive loop and response. -/
@@ -28,14 +36,20 @@ def Endpoint.withResponseBefore [Inhabited α] (endpoint : Endpoint) (deadline :
     (service method : String) (request : ByteArray) (wireBytes : Nat)
     (consume : H2.Response → Std.Async.Async α)
     (resolve : Hydra.Transport.Grpc.AddressResolver := Hydra.Transport.Grpc.systemResolve) : IO α := do
-  unless Hydra.Transport.Grpc.validClientHost endpoint.host do
-    throw (IO.userError "expected an evaluator IPv4 address or DNS name")
-  let host := if endpoint.host == "localhost" then "127.0.0.1" else endpoint.host
-  let route : Hydra.Transport.Grpc.Endpoint := ⟨host, endpoint.port, endpoint.timeoutMs⟩
+  let route ← endpoint.route
   route.withConnectionBefore deadline (maxReceivedWireBytes := some wireBytes) (resolve := resolve)
       fun connection => do
     consume (← Hydra.Transport.Grpc.boundedUnaryResponse connection wireBytes
       service method endpoint.host request)
+
+/-- Send one unary request on an owned connection before `deadline`,
+verifying response framing and preserving `Framed` evidence across the race. -/
+def Endpoint.callCheckedBefore (endpoint : Endpoint) (spec : Hydra.Transport.Grpc.UnaryEndpoint)
+    (deadline : Nat) (request : ByteArray)
+    (resolve : Hydra.Transport.Grpc.AddressResolver := Hydra.Transport.Grpc.systemResolve) :
+    IO (Except String _root_.Grpc.CallResult) := do
+  let route ← endpoint.route
+  spec.callCheckedBefore route deadline request (authority := endpoint.host) (resolve := resolve)
 
 /-- Dial, perform the HTTP/2 handshake, and make one native unary call before
 the absolute monotonic deadline. Closing the owned socket interrupts pending

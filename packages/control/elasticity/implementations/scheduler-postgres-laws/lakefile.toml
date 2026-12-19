@@ -25,6 +25,10 @@ name = "hydra-lib-elasticity-systemd-laws"
 path = "../systemd-laws"
 
 [[require]]
+name = "hydra-lib-foundation"
+path = "../../../../foundation/core"
+
+[[require]]
 name = "hydra-lib-foundation-proof"
 path = "../../../../foundation/proof"
 

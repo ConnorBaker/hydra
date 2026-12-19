@@ -158,7 +158,10 @@ public def readOnlyQuery (client : PersistentClient) (sql : String)
   client.withTransaction (readOnly := true) fun c => do
     if timeoutMs > 0 then
       c.exec s!"SET LOCAL statement_timeout = {min timeoutMs 2147483647};"
-    c.queryLinesParams sql params
+    if params.isEmpty then
+      c.queryLines sql
+    else
+      c.queryLinesParams sql params
 
 /-- Read trusted SQL before the absolute `IO.monoMsNow` deadline using the
 persistent connection and a transaction-local `statement_timeout`. -/

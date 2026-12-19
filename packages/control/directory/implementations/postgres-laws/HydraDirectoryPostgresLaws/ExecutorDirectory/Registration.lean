@@ -1,6 +1,9 @@
 module
 
 import HydraFoundationProof.WP
+import HydraFoundation.Config
+import all Lean.Data.Json.Basic
+import all Lean.Data.Json.FromToJson.Basic
 public import HydraDirectorySession.Protocol.ExecutorRegistration
 public import HydraDirectoryScheduler.ExecutorDirectory.Command
 public import HydraDirectoryScheduler.ExecutorDirectory.Admission
@@ -97,6 +100,30 @@ public def Registration.Checked (r : Registration) (queue : Json) (provider : Pr
 variable {s t : Token} {provider : Provider Address} {queue : Json}
   {path : System.FilePath} {instanceName host port : String}
 
+private theorem role_field_ok {doc : Json} {raw : List String}
+    (ok : Hydra.Config.decodeObj doc (Hydra.Config.field (α := List String) · "role") = .ok raw) :
+    doc.getObjValAs? (List String) "role" = .ok raw := by
+  unfold Hydra.Config.decodeObj at ok
+  cases doc with
+  | null | bool _ | num _ | str _ | arr _ =>
+    simp [Json.getObj?, Bind.bind, Except.bind] at ok
+  | obj fields =>
+    simp only [Json.getObj?, pure, Except.pure, Bind.bind, Except.bind,
+      Hydra.Config.Validate.toExceptString,
+      Hydra.Config.Validate.toExcept, Hydra.Config.field, Hydra.Config.fieldWith,
+      Hydra.Config.Validate.ofExcept, Hydra.Config.Validate.mapErrors,
+      Hydra.Config.Validate.fail] at ok
+    cases hGet : fields.get? "role" with
+    | none => simp [hGet] at ok
+    | some val =>
+      cases hJson : fromJson? (α := List String) val with
+      | error => simp [hGet, hJson] at ok
+      | ok res =>
+        simp [hGet, hJson] at ok
+        subst ok
+        simp [Json.getObjValAs?, Json.getObjValD, Json.getObjVal?, pure, Except.pure,
+          Except.toOption, Option.getD, hGet, hJson]
+
 private theorem submitted
     (done : change queue provider path ["register", instanceName, host, port] s = .ok () t) :
     ∃ (r : Registration) (x y : Token), r.Checked queue provider path instanceName host port s x ∧
@@ -109,6 +136,13 @@ private theorem submitted
   obtain ⟨command, c, parsedChange, fromCommand⟩ := eioBindOk fromRole
   obtain ⟨current, x, fresh, rest⟩ := eioBindOk fromCommand
   obtain ⟨roleOk, rfl⟩ := lifted parsedRole
+  have roleOk : (saved.getObjValAs? (List String) "role" >>= parseRole) = .ok role := by
+    cases hRaw : Hydra.Config.decodeObj saved (Hydra.Config.field (α := List String) · "role") with
+    | error => simp [hRaw, Bind.bind, Except.bind] at roleOk
+    | ok raw =>
+      simp only [hRaw, Bind.bind, Except.bind] at roleOk ⊢
+      rw [role_field_ok hRaw]
+      exact roleOk
   obtain ⟨commandOk, rfl⟩ := lifted parsedChange
   obtain ⟨worker, n, fixed, workerOk, nOk, roster, allowed, rfl⟩ := parsed commandOk
   dsimp only at rest

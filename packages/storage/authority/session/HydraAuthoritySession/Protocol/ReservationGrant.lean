@@ -4,6 +4,8 @@ public import Cslib.Languages.Mech.Choreography.Basic
 public import Cslib.Languages.StatefulProcesses.Network
 public import HydraAuthority.GrantProposal
 public import HydraAuthority.Protocol.ReservationGrant
+public import HydraSessions.EndpointSteps
+public import HydraSessions.RequestReplyChoreo
 
 /-!
 A planner sends one immutable proposal to reservation authority. A reservation
@@ -158,15 +160,15 @@ public inductive Value (Input : Type) where
 
 /-- Local signature for each participant in `ReservationGrant`. -/
 public abbrev localSig (Input : Type) : Mech.LocalSig :=
-  ⟨Unit, fun _ => Value Input⟩
+  Hydra.Sessions.RequestReplyChoreo.localSig (Value Input)
 
 /-- Network signature for `ReservationGrant`. -/
 public abbrev sig (Input : Type) : Mech.Sig Role :=
-  fun _ => localSig Input
+  Hydra.Sessions.RequestReplyChoreo.sig Role (Value Input)
 
 /-- The single local state variable of each participant. -/
 public abbrev cell {Input : Type} : (localSig Input).Var (Value Input) :=
-  ⟨(), rfl⟩
+  Hydra.Sessions.RequestReplyChoreo.cell
 
 /-- The authority operation in the choreography. -/
 public inductive Operation where
@@ -183,26 +185,16 @@ public inductive Operation where
 from the proposal it receives. -/
 public def exchange (Observed : Input → Result → Prop) :
     Languages.Mech.Choreography Role (sig Input) Empty Empty :=
-  .pre (.com .planner (.var cell) .authority cell)
-    (.pre (.com .authority (.call (replyRel Observed) (.var cell)) .planner cell) .nil)
+  Hydra.Sessions.RequestReplyChoreo.exchange .planner .authority (by intro h; cases h)
+    (replyRel Observed)
 
 /-- A role-local program for the synchronous call. -/
 public abbrev Endpoint (Input : Type) := Process Role (localSig Input) Empty Empty
 
-private def project (role : Role) :
-    Languages.Mech.Choreography Role (sig Input) Empty Empty → Option (Endpoint Input)
-  | .nil => some .nil
-  | .pre (.com sender expression receiver target) rest => do
-    if sender = receiver then none else
-      let next ← project role rest
-      if role = sender then pure (.pre (.sendValue receiver expression) next)
-      else if role = receiver then pure (.pre (.recvValue sender target) next)
-      else pure next
-  | _ => none
-
 /-- Project the exchange to its planner and authority roles. -/
 public def endpoints (Observed : Input → Result → Prop) (role : Role) : Endpoint Input :=
-  (project role (exchange Observed)).get (by cases role <;> rfl)
+  Hydra.Sessions.RequestReplyChoreo.endpoints .planner .authority (by intro h; cases h)
+    (replyRel Observed) role
 
 /-- The synchronous network configurations for the call. -/
 public abbrev Configuration (Input : Type) := Cfg Role (sig Input) Empty Empty
@@ -219,22 +211,6 @@ public def initial (Observed : Input → Result → Prop) (proposal : Input)
     (authorityValue : Value Input) : Configuration Input :=
   ⟨endpoints Observed, fun | .planner, _ => .proposal proposal | .authority, _ => authorityValue⟩
 
-private def requested (Observed : Input → Result → Prop) (proposal : Input) : Configuration Input :=
-  ⟨fun | .planner => .pre (.recvValue .authority cell) .nil
-       | .authority => .pre (.sendValue .planner (.call (replyRel Observed) (.var cell))) .nil,
-    fun _ _ => .proposal proposal⟩
-
-private theorem request_step (Observed : Input → Result → Prop) (proposal : Input)
-    (authorityValue : Value Input) :
-    (endpointLts (Input := Input)).Tr (initial Observed proposal authorityValue)
-      (.com .planner .authority (.proposal proposal : Value Input))
-      (requested Observed proposal) := by
-  refine .com (.com .pre .pre ?_) (.var cell) ?_
-  · funext role
-    cases role <;> rfl
-  · funext role variableName
-    cases role <;> cases variableName <;> rfl
-
 /-- A valid authoritative reply has a synchronous trace. In this trace the
 planner receives the reply computed from its actual proposal, irrespective of
 the authority's initial local value. -/
@@ -245,12 +221,10 @@ public theorem exchange_trace (Observed : Input → Result → Prop) (proposal :
         [.com .planner .authority (.proposal proposal : Value Input),
          .com .authority .planner (.response answer : Value Input)] final ∧
       final.store .planner () = .response answer ∧ ∀ role, final.net role = .nil := by
-  let final : Configuration Input :=
-    ⟨fun _ => .nil, (requested Observed proposal).store[⟨Role.planner, cell⟩ := (Value.response answer : Value Input)]⟩
-  have reply : (endpointLts (Input := Input)).Tr (requested Observed proposal)
-      (.com .authority .planner (.response answer : Value Input)) final := by
-    refine .com (.com .pre .pre (by funext role; cases role <;> rfl)) ?_ rfl
-    exact .call (.var cell) heard
-  exact ⟨final, .stepL (request_step Observed proposal authorityValue) (.stepL reply .refl), rfl, fun _ => rfl⟩
+  obtain ⟨final, htrace, hplanner, _, hdone⟩ := Hydra.Sessions.RequestReplyChoreo.trace
+    Role.planner Role.authority (by intro h; cases h) (replyRel Observed)
+    (req := .proposal proposal) (resp := .response answer) heard
+    (fun | Role.planner, _ => .proposal proposal | Role.authority, _ => authorityValue) rfl
+  exact ⟨final, htrace, hplanner, hdone⟩
 
 end Hydra.Protocol.ReservationGrant

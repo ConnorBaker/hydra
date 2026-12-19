@@ -78,6 +78,7 @@ typedef struct {
 
 static int buf_append(str_buf *b, const char *s, size_t n) {
   if (n == 0) return 1;
+  if (n > ((size_t)-1) - b->len - 1) return 0;
   if (b->len + n + 1 > b->cap) {
     size_t ncap = b->cap == 0 ? 256 : b->cap;
     while (ncap < b->len + n + 1) {
@@ -197,35 +198,42 @@ lean_obj_res hydra_pg_close(b_lean_obj_arg conn_obj, lean_obj_arg w) {
   return lean_io_result_mk_ok(lean_box(0));
 }
 
-static lean_obj_res format_pg_tuples(const PGresult *res) {
+static int append_pg_tuples(const PGresult *res, str_buf *out, int *any_row) {
   int nrows = PQntuples(res);
   int ncols = PQnfields(res);
-  str_buf out = { NULL, 0, 0 };
   for (int r = 0; r < nrows; ++r) {
-    if (r > 0) {
-      if (!buf_append(&out, "\n", 1)) {
-        free(out.data);
-        return mk_user_error("out of memory formatting PostgreSQL rows");
+    if (*any_row) {
+      if (!buf_append(out, "\n", 1)) {
+        return 0;
       }
     }
+    *any_row = 1;
     for (int col = 0; col < ncols; ++col) {
       if (col > 0) {
-        if (!buf_append(&out, "|", 1)) {
-          free(out.data);
-          return mk_user_error("out of memory formatting PostgreSQL columns");
+        if (!buf_append(out, "|", 1)) {
+          return 0;
         }
       }
       if (!PQgetisnull(res, r, col)) {
         const char *val = PQgetvalue(res, r, col);
         int len = PQgetlength(res, r, col);
         if (val && len > 0) {
-          if (!buf_append(&out, val, (size_t)len)) {
-            free(out.data);
-            return mk_user_error("out of memory formatting PostgreSQL value");
+          if (!buf_append(out, val, (size_t)len)) {
+            return 0;
           }
         }
       }
     }
+  }
+  return 1;
+}
+
+static lean_obj_res format_pg_tuples(const PGresult *res) {
+  str_buf out = { NULL, 0, 0 };
+  int any_row = 0;
+  if (!append_pg_tuples(res, &out, &any_row)) {
+    free(out.data);
+    return mk_user_error("out of memory formatting PostgreSQL rows");
   }
   lean_obj_res s = buf_to_trimmed_lean_string(&out);
   free(out.data);
@@ -274,35 +282,98 @@ static lean_obj_res run_pg_impl(b_lean_obj_arg conn_obj, b_lean_obj_arg sql_obj,
   }
   c->saw_warning = 0;
 
-  PGresult *res = (params_obj != NULL)
-    ? PQexecParams(c->conn, sql, (int)nparams, NULL, param_values, NULL, NULL, 0)
-    : PQexec(c->conn, sql);
+  if (params_obj != NULL) {
+    PGresult *res = PQexecParams(c->conn, sql, (int)nparams, NULL, param_values, NULL, NULL, 0);
+    int warning = c->saw_warning;
+    pthread_mutex_unlock(&c->mu);
+    free((void *)param_values);
+
+    if (!res) {
+      return mk_user_error("PostgreSQL query returned null result");
+    }
+    ExecStatusType status = PQresultStatus(res);
+    if (status != PGRES_COMMAND_OK && status != PGRES_TUPLES_OK) {
+      lean_obj_res err = mk_pg_result_error("PostgreSQL query failed", res);
+      PQclear(res);
+      return err;
+    }
+    if (warning) {
+      PQclear(res);
+      return mk_user_error("PostgreSQL reported an uncertain operation warning");
+    }
+    if (!collect_rows) {
+      PQclear(res);
+      return lean_io_result_mk_ok(lean_box(0));
+    }
+    lean_obj_res out = (status == PGRES_TUPLES_OK)
+      ? format_pg_tuples(res)
+      : lean_io_result_mk_ok(lean_mk_string(""));
+    PQclear(res);
+    return out;
+  }
+
+  if (!PQsendQuery(c->conn, sql)) {
+    const char *msg = PQerrorMessage(c->conn);
+    char err_buf[512];
+    if (msg && *msg) {
+      snprintf(err_buf, sizeof(err_buf), "PostgreSQL query send failed: %s", msg);
+    } else {
+      snprintf(err_buf, sizeof(err_buf), "PostgreSQL query send failed");
+    }
+    pthread_mutex_unlock(&c->mu);
+    return mk_user_error(err_buf);
+  }
+
+  str_buf out = { NULL, 0, 0 };
+  int any_row = 0;
+  int seen_result = 0;
+  lean_obj_res err_obj = NULL;
+  PGresult *res = NULL;
+
+  /* Always drain PQgetResult to NULL before unlocking or returning an error
+   * so PGconn never remains in busy state for subsequent statements. */
+  while ((res = PQgetResult(c->conn)) != NULL) {
+    seen_result = 1;
+    if (err_obj != NULL) {
+      PQclear(res);
+      continue;
+    }
+    ExecStatusType status = PQresultStatus(res);
+    if (status != PGRES_COMMAND_OK && status != PGRES_TUPLES_OK) {
+      err_obj = mk_pg_result_error("PostgreSQL query failed", res);
+      PQclear(res);
+      continue;
+    }
+    if (collect_rows && status == PGRES_TUPLES_OK) {
+      if (!append_pg_tuples(res, &out, &any_row)) {
+        err_obj = mk_user_error("out of memory formatting PostgreSQL rows");
+      }
+    }
+    PQclear(res);
+  }
+
   int warning = c->saw_warning;
   pthread_mutex_unlock(&c->mu);
-  free((void *)param_values);
 
-  if (!res) {
+  if (err_obj != NULL) {
+    free(out.data);
+    return err_obj;
+  }
+  if (!seen_result) {
+    free(out.data);
     return mk_user_error("PostgreSQL query returned null result");
   }
-  ExecStatusType status = PQresultStatus(res);
-  if (status != PGRES_COMMAND_OK && status != PGRES_TUPLES_OK) {
-    lean_obj_res err = mk_pg_result_error("PostgreSQL query failed", res);
-    PQclear(res);
-    return err;
-  }
   if (warning) {
-    PQclear(res);
+    free(out.data);
     return mk_user_error("PostgreSQL reported an uncertain operation warning");
   }
   if (!collect_rows) {
-    PQclear(res);
+    free(out.data);
     return lean_io_result_mk_ok(lean_box(0));
   }
-  lean_obj_res out = (status == PGRES_TUPLES_OK)
-    ? format_pg_tuples(res)
-    : lean_io_result_mk_ok(lean_mk_string(""));
-  PQclear(res);
-  return out;
+  lean_obj_res s = buf_to_trimmed_lean_string(&out);
+  free(out.data);
+  return lean_io_result_mk_ok(s);
 }
 
 lean_obj_res hydra_pg_exec(b_lean_obj_arg conn_obj, b_lean_obj_arg sql_obj, lean_obj_arg w) {

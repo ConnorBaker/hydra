@@ -3,6 +3,7 @@ module
 import HydraQueueSQLite.DurableQueue.Pins
 import HydraDirectoryScheduler.ExecutorDirectory.Admission
 import HydraDirectoryPostgres.ExecutorDirectory
+import HydraFoundation.Config
 import Lean.Data.Json
 
 /-! Operator changes to a shared executor directory. Read the named pins
@@ -65,7 +66,8 @@ matching revision. The provider compares again atomically at the write. -/
 private def change (queue : Json) (provider : Provider Address) (file : System.FilePath)
     (args : List String) : IO Unit := do
   let saved ← readJson file
-  let role ← IO.ofExcept (saved.getObjValAs? (List String) "role" >>= parseRole)
+  let role ← IO.ofExcept
+    ((Hydra.Config.decodeObj saved (Hydra.Config.field (α := List String) · "role")) >>= parseRole)
   let request ← IO.ofExcept (parseChange queue role args)
   let current ← provider.read
   unless saved == observation current role do

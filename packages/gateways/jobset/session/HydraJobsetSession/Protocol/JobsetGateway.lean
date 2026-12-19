@@ -3,6 +3,8 @@ module
 public import Cslib.Languages.Mech.Choreography.Basic
 public import Cslib.Languages.StatefulProcesses.Network
 public import HydraJobsetApi.Protocol.JobsetGateway.Core
+public import HydraSessions.EndpointSteps
+public import HydraSessions.RequestReplyChoreo
 import all HydraJobsetApi.Protocol.JobsetGateway.Core
 
 /-! One logical caller request to an already selected jobset authority.
@@ -114,42 +116,31 @@ public inductive Value where
 
 /-- Local signature for each participant in the gateway exchange. -/
 public abbrev localSig : Mech.LocalSig :=
-  ⟨Unit, fun _ => Value⟩
+  Hydra.Sessions.RequestReplyChoreo.localSig Value
 
 /-- Network signature for the gateway exchange. -/
 public abbrev sig : Mech.Sig Role :=
-  fun _ => localSig
+  Hydra.Sessions.RequestReplyChoreo.sig Role Value
 
 /-- The single local state variable of each participant. -/
 public abbrev cell : localSig.Var Value :=
-  ⟨(), rfl⟩
+  Hydra.Sessions.RequestReplyChoreo.cell
 
-private def anyResult : Value → Value → Prop
+/-- Gateway reply relation lifted to `Value`. -/
+@[expose] public def anyResult : Value → Value → Prop
   | .command requested, .result returned _ => returned = requested
   | _, _ => False
 
 /-- The gateway sends its observation of the command delivered to it. -/
 public def exchange : Languages.Mech.Choreography Role sig Empty Empty :=
-  .pre (.com .caller (.var cell) .gateway cell)
-    (.pre (.com .gateway (.call anyResult (.var cell)) .caller cell) .nil)
+  Hydra.Sessions.RequestReplyChoreo.exchange .caller .gateway (by intro h; cases h) anyResult
 
 /-- A role-local program for the request and reply. -/
 public abbrev Endpoint := Process Role localSig Empty Empty
 
-private def project (role : Role) :
-    Languages.Mech.Choreography Role sig Empty Empty → Option Endpoint
-  | .nil => some .nil
-  | .pre (.com sender value receiver target) rest => do
-    if sender = receiver then none else
-      let next ← project role rest
-      if role = sender then pure (.pre (.sendValue receiver value) next)
-      else if role = receiver then pure (.pre (.recvValue sender target) next)
-      else pure next
-  | _ => none
-
 /-- Project the two communication prefixes to the caller and gateway. -/
-public def endpoints (role : Role) : Endpoint :=
-  (project role exchange).get (by cases role <;> rfl)
+@[expose] public def endpoints (role : Role) : Endpoint :=
+  Hydra.Sessions.RequestReplyChoreo.endpoints .caller .gateway (by intro h; cases h) anyResult role
 
 /-- A configuration of the synchronous exchange. -/
 public abbrev Configuration := Cfg Role sig Empty Empty
@@ -162,28 +153,13 @@ public abbrev Observes := (request : Command) → Result request → Prop
 
 /-- The native synchronous network, with results constrained by the supplied
 gateway observation relation on the command actually received. -/
-public def endpointLts (observes : Observes) : LTS Configuration Label :=
+@[expose] public def endpointLts (observes : Observes) : LTS Configuration Label :=
   ⟨fun cfg l cfg' => Cfg.Tr cfg l cfg' ∧
     ∀ req ans, l = .com .gateway .caller (Value.result req ans) → observes req ans⟩
 
 /-- The caller retains the command. The gateway's local cell may carry any value. -/
-public def initial (request : Command) (gatewayValue : Value) : Configuration :=
+@[expose] public def initial (request : Command) (gatewayValue : Value) : Configuration :=
   ⟨endpoints, fun | .caller, _ => .command request | .gateway, _ => gatewayValue⟩
-
-private def afterRequest (request : Command) : Configuration :=
-  ⟨fun | .caller => .pre (.recvValue .gateway cell) .nil
-        | .gateway => .pre (.sendValue .caller (.call anyResult (.var cell))) .nil,
-    fun _ _ => .command request⟩
-
-private theorem requestStep (observes : Observes) (request : Command) (gatewayValue : Value) :
-    (endpointLts observes).Tr (initial request gatewayValue) (.com .caller .gateway (Value.command request))
-      (afterRequest request) := by
-  change Cfg.Tr _ _ _ ∧ _
-  refine ⟨.com (.com .pre .pre ?_) (.var cell) ?_, fun _ _ h => by cases h⟩
-  · funext role
-    cases role <;> rfl
-  · funext role variableName
-    cases role <;> cases variableName <;> rfl
 
 /-- For a supplied gateway observation, the projected endpoints admit a
 complete synchronous trace. The caller retains the response for the command
@@ -194,17 +170,20 @@ public theorem exchange_trace (observes : Observes) (request : Command) (gateway
       (endpointLts observes).MTr (initial request gatewayValue)
         [.com .caller .gateway (Value.command request), .com .gateway .caller (Value.result request answer)] final ∧
       final.store .caller () = .result request answer ∧ ∀ role, final.net role = .nil := by
-  let final : Configuration :=
-    ⟨fun _ => .nil, (afterRequest request).store[⟨Role.caller, cell⟩ := Value.result request answer]⟩
-  have received : (endpointLts observes).Tr (afterRequest request)
-      (.com .gateway .caller (Value.result request answer)) final := by
-    change Cfg.Tr _ _ _ ∧ _
-    refine ⟨.com (.com .pre .pre (by funext role; cases role <;> rfl)) ?_ rfl, ?_⟩
-    · exact .call (.var cell) rfl
-    · intro _ _ h
-      cases h
-      exact observed
-  exact ⟨final, .stepL (requestStep observes request gatewayValue) (.stepL received .refl), rfl, fun _ => rfl⟩
+  obtain ⟨final, htrace, hcaller, _, hdone⟩ := Hydra.Sessions.RequestReplyChoreo.trace
+    Role.caller Role.gateway (by intro h; cases h) anyResult
+    (req := .command request) (resp := .result request answer) rfl
+    (fun | Role.caller, _ => .command request | Role.gateway, _ => gatewayValue) rfl
+  refine ⟨final, ?_, hcaller, hdone⟩
+  cases htrace with
+  | stepL s1 rest =>
+    cases rest with
+    | stepL s2 tail =>
+      cases tail with
+      | refl =>
+        refine .stepL ⟨s1, fun _ _ h => by cases h⟩ (.stepL ⟨s2, fun _ _ h => ?_⟩ .refl)
+        cases h
+        exact observed
 
 /-- The bridge exposes the original detail exactly when both names match. -/
 public theorem checkedRead_observed_iff (capabilities : DetailCapabilities) (project name : String)

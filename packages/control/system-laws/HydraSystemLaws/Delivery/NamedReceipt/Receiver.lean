@@ -10,6 +10,7 @@ import all HydraSystemLaws.Store.NamedReceipt.Recovery
 import all HydraStore.NamedReceipt
 import all HydraStore.Retention
 import HydraFoundationProof.WP
+import HydraFoundation.Config
 import all Lean.Data.Json.Basic
 import all Lean.Data.Json.FromToJson.Basic
 
@@ -121,10 +122,44 @@ private theorem withOrder_action {α : Type} {act : System.FilePath → Option S
       | error => simp [hRaw, Bind.bind, Except.bind] at hp
       | ok doc =>
         simp only [hRaw, bind, Except.bind] at hp ⊢
-        obtain ⟨o, hOrder, hp⟩ := except_bind_ok hp
-        obtain ⟨r, hRep, hp⟩ := except_bind_ok hp
-        cases hp
-        exact hRep
+        change Hydra.Config.decodeObj doc (fun fields =>
+          OrderRecord.mk <$> Hydra.Config.field fields "order" <*>
+            Hydra.Config.field fields "report") = .ok stored at hp
+        unfold Hydra.Config.decodeObj at hp
+        cases doc with
+        | null | bool _ | num _ | str _ | arr _ =>
+          simp [Json.getObj?, Bind.bind, Except.bind] at hp
+        | obj fields =>
+          simp only [Json.getObj?, pure, Except.pure, Bind.bind, Except.bind,
+            Hydra.Config.Validate.toExceptString,
+            Hydra.Config.Validate.toExcept, Hydra.Config.field, Hydra.Config.fieldWith,
+            Hydra.Config.Validate.ofExcept, Hydra.Config.Validate.mapErrors,
+            Functor.map, Hydra.Config.Validate.map, Seq.seq, Hydra.Config.Validate.seq,
+            Hydra.Config.Validate.fail] at hp
+          cases hOrd : fields.get? "order" with
+          | none =>
+            cases hRep : fields.get? "report" with
+            | none => simp [hOrd, hRep] at hp
+            | some repVal =>
+              cases jRep : fromJson? (α := Json) repVal <;> simp [hOrd, hRep, jRep] at hp
+          | some ordVal =>
+            cases hRep : fields.get? "report" with
+            | none =>
+              cases jOrd : fromJson? (α := Order) ordVal <;> simp [hOrd, hRep, jOrd] at hp
+            | some repVal =>
+              cases jOrd : fromJson? (α := Order) ordVal with
+              | error =>
+                cases jRep : fromJson? (α := Json) repVal <;> simp [hOrd, hRep, jOrd, jRep] at hp
+              | ok ord =>
+                cases jRep : fromJson? (α := Json) repVal with
+                | error => simp [hOrd, hRep, jOrd, jRep] at hp
+                | ok rep =>
+                  simp [hOrd, hRep, jOrd, jRep] at hp
+                  cases hp
+                  have hRepVal : repVal = rep := by
+                    change Except.ok repVal = .ok rep at jRep
+                    exact Except.ok.inj jRep
+                  simp [Json.getObjVal?, pure, Except.pure, hRep, hRepVal]
     split at h
     case isFalse => obtain ⟨_, _, bad, _⟩ := eio_bind_ok h; exact (eio_throw_ok bad).elim
     rename_i valid

@@ -2,11 +2,11 @@ module
 
 public import HydraWebGatewayLaws.Http.Historical
 public import HydraWebGatewayLaws.Jobsets.NativeAttribution.Start
+import HydraFoundationProof.WP
+import HydraWebGatewayLaws.Http.AsyncBridge
 import all HydraWebLocal.Http
 import all HydraWeb.Jobsets.Gateway
 import all HydraWebGatewayLaws.Http.Historical
-import HydraFoundationProof.WP
-import all Std.Async.Basic
 
 /-! The ordinary POST continuation installed by the gateway and its direct
 evaluator Start. The caller pairs a body read with an invocation of that
@@ -17,6 +17,7 @@ namespace Hydra.Web.Http.Observation
 
 open Lean Std Async Std.Http
 open Hydra.Protocol.JobsetGateway
+open Hydra.Web.Http.AsyncBridge
 open Hydra.Web.Jobsets
 
 local notation "Token" => ST.Internal.Void IO.RealWorld
@@ -65,18 +66,13 @@ private theorem accepted_submission {initial : DurableService} {wake} {ctx : Can
     ∃ id replayed, payload = (Trigger.reply (.registered id replayed)).2 ∧
       Trigger.submit front p n body s = .ok (Trigger.reply (.registered id replayed))
         (((liftM (EAsync.lift (Trigger.submit front p n body)) : ContextAsync _) ctx s).state) := by
-  have liftEq {α : Type} (x : IO α) (w0 : Token) :
-      EAsync.lift x w0 = ⟨.pure (x.toBaseIO w0).val, (x.toBaseIO w0).state⟩ := by
-    unfold EAsync.lift BaseAsync.lift
-    change (x.toBaseIO >>= (pure ∘ pure : _ → BaseIO _)) w0 = _
-    rw [Hydra.WP.BaseIO.bind_eq]
-    exact Hydra.WP.BaseIO.pure_eq _ _
   have lifted : (liftM (EAsync.lift (Trigger.submit front p n body)) : ContextAsync _) ctx s =
       ⟨.pure ((Trigger.submit front p n body).toBaseIO s).val,
         ((Trigger.submit front p n body).toBaseIO s).state⟩ :=
-    liftEq (Trigger.submit front p n body) s
+    lift_easync_eq (Trigger.submit front p n body) s
   rw [lifted] at taken ⊢
   dsimp only [ST.Out.val, ST.Out.state] at taken ⊢
+  rw [maybeTask_pure_get] at taken
   cases submitted : Trigger.submit front p n body s with
   | ok res w =>
     rw [Hydra.WP.EIO.toBaseIO_eq_ok.mpr submitted] at taken ⊢

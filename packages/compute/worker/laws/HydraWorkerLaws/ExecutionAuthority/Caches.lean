@@ -2,7 +2,6 @@ module
 
 public import HydraWorkerLaws.ExecutionAuthority.Launch
 public import HydraWorkerSession.Protocol.WorkerControl.Exchange
-import all HydraWorkerSession.Protocol.WorkerControl.Exchange
 import all HydraAuthority.WorkerExecution
 
 /-! A phase belongs to one worker cache. A launch claim belongs to the
@@ -112,24 +111,21 @@ those absent from the controller's reply stream. -/
 @[expose] public def log (events : List Event) : List (Command × Phase) :=
   events.map fun e => (e.action.command, e.action.after)
 
-private theorem realize {p : Phase} {s : Exchange.Store} {events : List Event}
-    (verified : Origin → Prop) (history : Continuous worker o p events)
-    (old : Option (Phase × Command))
-    (stored : s .worker .state = .state o old p)
-    (agreed : old ≠ none → s .controller .state = .state o old p) :
+private theorem realize {p : Phase} {events : List Event}
+    (verified : Origin → Prop) (history : Continuous worker o p events) :
     ∃ finish, Exchange.network.MTr
-        ⟨Exchange.endpoints verified o ((log events).map Prod.fst), s⟩
+        (Exchange.initial verified o o p ((log events).map Prod.fst))
         (Exchange.labels o p (log events)) finish ∧
       Exchange.completed o (((log events).map Prod.snd).getLastD p) finish := by
-  induction events generalizing p s old with
-  | nil => exact ⟨_, .refl, (fun _ => rfl), old, stored, agreed⟩
-  | cons e es ih =>
-    obtain ⟨run, rfl, tail⟩ := history
-    obtain ⟨finish, rest, done⟩ := ih tail (some (e.action.before, e.action.command))
-      (s := Exchange.returned o e.action.before e.action.command e.action.after s) rfl (fun _ => rfl)
-    refine ⟨finish, .stepL Exchange.request_step (.stepL
-      (Exchange.compute_step stored (Event.step (worker := worker) (o := o) (e := e) run (verified o))) (.stepL Exchange.response_step rest)), ?_⟩
-    simpa only [log, List.map_cons, List.getLastD_cons] using done
+  have chain : ((Command.observe, p) :: log events).IsChain fun a b =>
+      Step (verified o) a.2 b.1 b.2 := by
+    induction events generalizing p with
+    | nil => simp [log]
+    | cons e es ih =>
+      obtain ⟨run, rfl, tail⟩ := history
+      exact List.isChain_cons_cons.mpr ⟨Event.step run (verified o),
+        List.isChain_cons.mpr (List.isChain_cons.mp (ih tail))⟩
+  exact Exchange.realizes_log verified chain
 
 /-- Exact synchronous explanation of all completed handlers at one cache.
 The logical labels include replies lost on the way to the client. The
@@ -142,8 +138,7 @@ public theorem projection {p : Phase} {events : List Event}
     Trace (verified o) p commands final ∧
     ∃ finish, Exchange.network.MTr (Exchange.initial verified o o p commands)
       (Exchange.labels o p entries) finish ∧ Exchange.completed o final finish := by
-  obtain ⟨finish, run, done⟩ :=
-    realize (s := fun _ _ => .state o none p) verified history none rfl (fun bad => (bad rfl).elim)
+  obtain ⟨finish, run, done⟩ := realize verified history
   refine ⟨?_, finish, run, done⟩
   obtain ⟨q, trace, ⟨_, _, eq, _⟩, _⟩ :=
     Exchange.sound (o := o) (p := p) (cs := (log events).map Prod.fst) run done.1

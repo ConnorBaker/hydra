@@ -5,6 +5,7 @@ public import HydraAuthority.GrantProposal
 import all HydraCompletionSQLite.Reserved
 import HydraCompletionSQLite.History
 import HydraCompletionSql.Codec
+import HydraSqlApi.Identifier
 import HydraFoundation.Distinct
 import Std.Data.HashSet.Basic
 
@@ -372,8 +373,8 @@ private def tuple (key : Key) (operation : UInt64) : String :=
 private def decodeAnchor (anchor : String) : IO (Key × UInt64) := do
   let [request, generation, operation] := anchor.splitOn ":"
     | throw (IO.userError "malformed named reservation inventory anchor")
-  let key : Key := ⟨← ReservedSQLite.decodeUInt64 request, ← ReservedSQLite.decodeUInt64 generation⟩
-  let operation ← ReservedSQLite.decodeUInt64 operation
+  let key : Key := ⟨← Sql.decodeUInt64 request, ← Sql.decodeUInt64 generation⟩
+  let operation ← Sql.decodeUInt64 operation
   return (key, operation)
 
 public def afterCondition (after : Option String) : IO String := do
@@ -385,10 +386,10 @@ public def decodeRecordedGrant (line : String) : IO RecordedGrant := do
   let invalid := IO.userError "unexpected named reservation inventory row"
   let row ← IO.ofExcept (Json.parse line >>= Json.getArr?)
   let #[request, generation, operation, claimant, expected, descriptor, assignment] := row | throw invalid
-  let key : Key := ⟨← ReservedSQLite.decodeUInt64 (← IO.ofExcept (fromJson? request)),
-    ← ReservedSQLite.decodeUInt64 (← IO.ofExcept (fromJson? generation))⟩
-  let operation ← ReservedSQLite.decodeUInt64 (← IO.ofExcept (fromJson? operation))
-  let claimant ← ReservedSQLite.decodeUInt64 (← IO.ofExcept (fromJson? claimant))
+  let key : Key := ⟨← Sql.decodeUInt64 (← IO.ofExcept (fromJson? request)),
+    ← Sql.decodeUInt64 (← IO.ofExcept (fromJson? generation))⟩
+  let operation ← Sql.decodeUInt64 (← IO.ofExcept (fromJson? operation))
+  let claimant ← Sql.decodeUInt64 (← IO.ofExcept (fromJson? claimant))
   let expected : Option String ← IO.ofExcept (fromJson? expected)
   let expected ← expected.mapM fun digits => do
     let some expected := digits.toNat? | throw invalid
@@ -463,7 +464,7 @@ public def lastRequest (execute : String → IO String) (condition : String)
        AND length(request_id) < {maximum.length}
        ORDER BY length(request_id) DESC, request_id DESC LIMIT 1));"
   if row.isEmpty then return none
-  return some (← ReservedSQLite.decodeUInt64 row)
+  return some (← Sql.decodeUInt64 row)
 
 -- Held and unfinished report scans have different membership predicates.
 -- Both save the last tuple and fixed request bound in one cursor revision.

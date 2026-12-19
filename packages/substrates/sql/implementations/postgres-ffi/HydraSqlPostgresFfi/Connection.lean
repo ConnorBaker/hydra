@@ -41,11 +41,13 @@ public def «open» (serviceFile : System.FilePath) (service : String)
 @[extern "hydra_pg_close"]
 public opaque close (conn : @& Connection) : IO Unit
 
-/-- Execute trusted SQL via `PQexec`, rejecting errors and unexpected warnings. -/
+/-- Execute trusted SQL via `PQsendQuery` (supporting multi-statement batches),
+rejecting errors and unexpected warnings. -/
 @[extern "hydra_pg_exec"]
 public opaque exec (conn : @& Connection) (sql : @& String) : IO Unit
 
-/-- Execute trusted SQL via `PQexec` and return trimmed `|`-delimited rows. -/
+/-- Execute trusted SQL via `PQsendQuery` (supporting multi-statement batches)
+and return trimmed `|`-delimited rows. -/
 @[extern "hydra_pg_query_lines"]
 public opaque queryLines (conn : @& Connection) (sql : @& String) : IO String
 
@@ -120,7 +122,10 @@ public def readOnlyQuery (conn : Connection) (sql : String)
   conn.withTransaction (readOnly := true) fun c => do
     if timeoutMs > 0 then
       c.exec s!"SET LOCAL statement_timeout = {min timeoutMs 2147483647};"
-    c.queryLinesParams sql params
+    if params.isEmpty then
+      c.queryLines sql
+    else
+      c.queryLinesParams sql params
 
 end Connection
 

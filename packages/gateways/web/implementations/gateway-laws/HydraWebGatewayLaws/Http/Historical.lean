@@ -5,6 +5,7 @@ public import HydraWebGatewayLaws.Http.StdHttpBridge
 public import HydraWebLocal.Http
 import HydraFoundationProof.WP
 import HydraFoundationProof.Mutex
+import HydraWebGatewayLaws.Http.AsyncBridge
 import all HydraJobsetApi.Protocol.JobsetGateway.Core
 import all HydraJobsetApi.Service
 import all HydraJobsetApi.Service.Types
@@ -12,7 +13,6 @@ import all HydraWebGatewayLaws.Http.Endpoint
 import all HydraWebGatewayLaws.Http.StdHttpBridge
 import all HydraWebLocal.Http
 import all Lean.Data.Json.Printer
-import all Std.Async.Basic
 import all Std.Http.Data.Body.Full
 import all Std.Http.Data.Body.Stream
 import all Std.Http.Data.Response
@@ -24,6 +24,7 @@ namespace Hydra.Web.Http.Observation
 
 open Lean Std Async Std.Http
 open Hydra.Protocol.JobsetGateway
+open Hydra.Web.Http.AsyncBridge
 
 local notation "Token" => ST.Internal.Void IO.RealWorld
 
@@ -49,119 +50,6 @@ private theorem routed
   rw [parts, method]
   rfl
 
-private theorem baseAsync_pure_eq {α : Type} (a : α) (s : Token) :
-    BaseAsync.pure a s = ⟨.pure a, s⟩ := by
-  unfold BaseAsync.pure
-  exact Hydra.WP.BaseIO.pure_eq _ s
-
-private theorem bindBase {α β : Type} {action : BaseAsync α} {x : α}
-    (done : action s = ⟨.pure x, t⟩) (f : α → BaseAsync β) :
-    BaseAsync.bind action f .default false s = f x t := by
-  unfold BaseAsync.bind
-  change ((action.toRawBaseIO : BaseIO (MaybeTask α)) >>= fun t =>
-    (BaseAsync.bind.bindAsyncTask Task.Priority.default false t f).toRawBaseIO) s = _
-  rw [Hydra.WP.BaseIO.bind_eq]
-  change (BaseAsync.bind.bindAsyncTask Task.Priority.default false (action s).val f).toRawBaseIO
-    (action s).state = _
-  rw [done]
-  rfl
-
-private theorem bindEAsync {α β : Type} {x : EAsync IO.Error α} {a : α}
-    (done : x s = ⟨.pure (.ok a), t⟩) (f : α → EAsync IO.Error β) :
-    (x >>= f) s = f a t := by
-  change EAsync.bind x f s = _
-  unfold EAsync.bind
-  exact bindBase done _
-
-private theorem easync_pure_def {α : Type} (a : α) (s : Token) :
-    (EAsync.pure a : Async α) s = ⟨.pure (.ok a), s⟩ :=
-  baseAsync_pure_eq _ s
-
-private theorem easync_pure_eq {α : Type} (a : α) (s : Token) :
-    (pure a : Async α) s = ⟨.pure (.ok a), s⟩ :=
-  baseAsync_pure_eq _ s
-
-private theorem easync_pure_bind {α β : Type} (a : α) (f : α → Async β) (s : Token) :
-    ((pure a : Async α) >>= f) s = f a s := by
-  change EAsync.bind (EAsync.pure a) f s = _
-  unfold EAsync.bind EAsync.pure
-  exact bindBase (baseAsync_pure_eq _ s) _
-
-private theorem easync_bind_left {α β γ : Type} {x : Async α} {f : α → Async β} {g : β → Async γ}
-    {a : α} (done : x s = ⟨.pure (.ok a), t⟩) :
-    ((x >>= f) >>= g) s = (f a >>= g) t := by
-  change EAsync.bind (EAsync.bind x f) g s = EAsync.bind (f a) g t
-  unfold EAsync.bind BaseAsync.bind
-  change (((x.toRawBaseIO : BaseIO (MaybeTask (Except IO.Error α))) >>= _) >>= _) s =
-    ((f a).toRawBaseIO >>= _) t
-  rw [bind_assoc, Hydra.WP.BaseIO.bind_eq]
-  change ((BaseAsync.bind.bindAsyncTask Task.Priority.default false (x s).val _).toRawBaseIO >>= _)
-    (x s).state = _
-  rw [done]
-  rfl
-
-private theorem easync_bind_left2 {α β γ δ : Type} {x : Async α} {f : α → Async β}
-    {g : β → Async γ} {h : γ → Async δ} {a : α} (done : x s = ⟨.pure (.ok a), t⟩) :
-    (((x >>= f) >>= g) >>= h) s = ((f a >>= g) >>= h) t := by
-  change EAsync.bind (EAsync.bind (EAsync.bind x f) g) h s =
-    EAsync.bind (EAsync.bind (f a) g) h t
-  unfold EAsync.bind BaseAsync.bind
-  change ((((x.toRawBaseIO : BaseIO (MaybeTask (Except IO.Error α))) >>= _) >>= _) >>= _) s =
-    (((f a).toRawBaseIO >>= _) >>= _) t
-  rw [bind_assoc, bind_assoc, Hydra.WP.BaseIO.bind_eq]
-  unfold BaseAsync.toRawBaseIO
-  rw [done]
-  dsimp only [BaseAsync.bind.bindAsyncTask, BaseAsync.mk]
-  change ((f a).toRawBaseIO >>= fun x => _) t = (((f a).toRawBaseIO >>= _) >>= _) t
-  rw [← bind_assoc]
-
-private theorem easync_pure_bind_left {α β γ : Type} (a : α) (f : α → Async β)
-    (g : β → Async γ) (s : Token) :
-    (((pure a : Async α) >>= f) >>= g) s = (f a >>= g) s :=
-  easync_bind_left (easync_pure_eq a s)
-
-private theorem easync_tryFinally_pure {α β : Type} {x : Async α} {c : Option α → Async β}
-    {a : α} {b : β} {u : Token}
-    (hx : x s = ⟨.pure (.ok a), u⟩) (hc : c (some a) u = ⟨.pure (.ok b), t⟩) :
-    EAsync.tryFinally' x c .default false s = ⟨.pure (.ok (a, b)), t⟩ := by
-  let x' : BaseAsync (Except IO.Error α) := x
-  have hx' : x' s = ⟨.pure (.ok a), u⟩ := hx
-  let c' : BaseAsync (Except IO.Error β) := c (some a)
-  have hc' : c' u = ⟨.pure (.ok b), t⟩ := hc
-  unfold EAsync.tryFinally' BaseAsync.mk
-  change BaseAsync.bind x' _ .default false s = _
-  rw [bindBase hx']
-  dsimp only
-  change BaseAsync.bind c' _ .default false u = _
-  rw [bindBase hc']
-  exact baseAsync_pure_eq _ _
-
-private theorem lift_baseIO_async {α : Type} (x : BaseIO α) (s : Token) :
-    (liftM x : Async α) s = ⟨.pure (.ok (x s).val), (x s).state⟩ := by
-  change BaseAsync.mk (BaseAsync.map Except.ok (BaseAsync.lift x)) s = _
-  unfold BaseAsync.map BaseAsync.lift BaseAsync.toRawBaseIO
-  change (((fun x => MaybeTask.map Except.ok .default false x) <$>
-    ((x : BaseIO α) >>= (pure ∘ pure : α → BaseIO (MaybeTask α)))) : BaseIO _) s = _
-  rw [Hydra.WP.BaseIO.map_eq, Hydra.WP.BaseIO.bind_eq]
-  dsimp only [Function.comp_def]
-  rw [Hydra.WP.BaseIO.pure_eq]
-  rfl
-
-private theorem lift_easync_eq {α : Type} (x : IO α) (s : Token) :
-    EAsync.lift x s = ⟨.pure (x.toBaseIO s).val, (x.toBaseIO s).state⟩ := by
-  unfold EAsync.lift BaseAsync.lift
-  change (x.toBaseIO >>= (pure ∘ pure : _ → BaseIO _)) s = _
-  rw [Hydra.WP.BaseIO.bind_eq]
-  exact Hydra.WP.BaseIO.pure_eq _ _
-
-private theorem ofIOTask_eq {α : Type} (x : IO (Task α)) (s : Token) :
-    Async.ofIOTask x s =
-      (match (x.toBaseIO s).val with
-       | .ok task => Async.ofAsyncTask (task.map Except.ok)
-       | .error err => pure (f := BaseIO) (MaybeTask.pure (Except.error err))) (x.toBaseIO s).state := by
-  unfold Async.ofIOTask
-  exact bindEAsync (lift_baseIO_async x.toBaseIO s) _
-
 /-- The direct lift preserves the result (including IO errors) and final IO state
 of the default lift. It avoids a task for an already computed result.
 This comparison does not cover scheduling or cancellation of continuations. -/
@@ -186,9 +74,9 @@ public theorem direct_lift {α : Type} (action : IO α) (ctx : CancellationConte
       rw [map_eq_pure_bind, Hydra.WP.EIO.bind_of_ok _ done]
       exact Hydra.WP.EIO.pure_eq _ _
     rw [Hydra.WP.EIO.toBaseIO_eq_ok.mpr h1, Hydra.WP.EIO.toBaseIO_eq_ok.mpr done]
-    dsimp only [Async.ofAsyncTask]
-    rw [Hydra.WP.BaseIO.pure_eq]
-    exact ⟨rfl, rfl⟩
+    dsimp only
+    rw [ofAsyncTask_eq]
+    exact ⟨by dsimp only; rw [maybeTask_ofTask_get, maybeTask_pure_get]; rfl, rfl⟩
   | error e u =>
     have h1 : (Task.pure <$> action) s = .error e u := by
       rw [map_eq_pure_bind, Hydra.WP.EIO.bind_of_error _ done]
@@ -196,20 +84,6 @@ public theorem direct_lift {α : Type} (action : IO α) (ctx : CancellationConte
     dsimp only
     rw [Hydra.WP.BaseIO.pure_eq]
     exact ⟨rfl, rfl⟩
-
-private theorem bindIO {α β : Type} {action : IO α} {x : α}
-    (done : action s = .ok x t) (f : α → ContextAsync β) (ctx : CancellationContext) :
-    ((liftM (EAsync.lift action) : ContextAsync α) >>= f) ctx s = f x ctx t := by
-  have lifted : EAsync.lift action s = ⟨.pure (.ok x), t⟩ := by
-    rw [lift_easync_eq, Hydra.WP.EIO.toBaseIO_eq_ok.mpr done]
-  exact bindEAsync lifted (fun a => f a ctx)
-
-private theorem catchOk {α : Type} {action : ContextAsync α} {x : α} {ctx : CancellationContext}
-    (done : action ctx s = ⟨.pure (.ok x), t⟩) (f : IO.Error → ContextAsync α) :
-    (tryCatch action f) ctx s = ⟨.pure (.ok x), t⟩ := by
-  change BaseAsync.bind _ _ .default false s = _
-  rw [bindBase done]
-  exact baseAsync_pure_eq _ _
 
 private theorem jsonDone (status : Status) (payload : Json) (ctx : CancellationContext) (s : Token) :
     ∃ response t, jsonResponse status payload none ctx s = ⟨.pure (.ok response), t⟩ ∧
@@ -783,7 +657,7 @@ public theorem pending_event {σ β : Type} [Handler σ] [Body β]
   | none =>
     dsimp only
     rw [easync_pure_bind_left, easync_pure_bind_left, easync_pure_bind]
-    exact ⟨_, _, baseAsync_pure_eq _ _, rfl, rfl, rfl⟩
+    exact ⟨_, _, easync_pure_eq _ _, rfl, rfl, rfl⟩
   | some size =>
     have hset : ∃ u, Body.Stream.setKnownSize state.requestStream (some size) s = ⟨.pure (.ok ()), u⟩ := by
       unfold Body.Stream.setKnownSize
@@ -808,22 +682,11 @@ public theorem pending_event {σ β : Type} [Handler σ] [Body β]
         ⟨_, easync_tryFinally_pure (c := fun _ => liftM state.requestStream.state.mutex.unlock)
           hx (lift_baseIO_async _ u1)⟩
       obtain ⟨u2, htf⟩ := htf
-      have hmap : ∀ (y : EAsync IO.Error (Unit × Unit)) (w v : Token) (ab : Unit × Unit),
-          y w = ⟨.pure (.ok ab), v⟩ →
-          (Prod.fst <$> y) w = ⟨.pure (.ok ab.1), v⟩ := by
-        intro y w v ab hy
-        unfold Functor.map EAsync.instFunctor EAsync.map BaseAsync.map
-        change ((fun t => MaybeTask.map (Except.map Prod.fst) .default false t) <$>
-          (y.toRawBaseIO : BaseIO _)) w = _
-        rw [Hydra.WP.BaseIO.map_eq]
-        unfold BaseAsync.toRawBaseIO
-        rw [hy]
-        rfl
-      exact ⟨u2, hmap _ s u2 ((), ()) htf⟩
+      exact ⟨u2, easync_map_eq Prod.fst htf⟩
     obtain ⟨u, hset⟩ := hset
     dsimp only [Body.setKnownSize]
     rw [easync_bind_left2 hset, easync_pure_bind_left, easync_pure_bind_left, easync_pure_bind]
-    exact ⟨_, u, baseAsync_pure_eq _ _, rfl, rfl, rfl⟩
+    exact ⟨_, u, easync_pure_eq _ _, rfl, rfl, rfl⟩
 
 /-- Any `processH1Events` execution for `#[.endHeaders head, .needAnswer]` preserves
 `ConnState.machine` even on the stream-sized branch. -/
@@ -871,18 +734,7 @@ public theorem pending_event_machine {σ β : Type} [Handler σ] [Body β]
         ⟨_, easync_tryFinally_pure (c := fun _ => liftM state.requestStream.state.mutex.unlock)
           hx (lift_baseIO_async _ u1)⟩
       obtain ⟨u2, htf⟩ := htf
-      have hmap : ∀ (y : EAsync IO.Error (Unit × Unit)) (w v : Token) (ab : Unit × Unit),
-          y w = ⟨.pure (.ok ab), v⟩ →
-          (Prod.fst <$> y) w = ⟨.pure (.ok ab.1), v⟩ := by
-        intro y w v ab hy
-        unfold Functor.map EAsync.instFunctor EAsync.map BaseAsync.map
-        change ((fun t => MaybeTask.map (Except.map Prod.fst) .default false t) <$>
-          (y.toRawBaseIO : BaseIO _)) w = _
-        rw [Hydra.WP.BaseIO.map_eq]
-        unfold BaseAsync.toRawBaseIO
-        rw [hy]
-        rfl
-      exact ⟨u2, hmap _ s u2 ((), ()) htf⟩
+      exact ⟨u2, easync_map_eq Prod.fst htf⟩
     obtain ⟨u, hset⟩ := hset
     dsimp only [Body.setKnownSize] at done
     rw [easync_bind_left2 hset, easync_pure_bind_left, easync_pure_bind_left, easync_pure_bind,

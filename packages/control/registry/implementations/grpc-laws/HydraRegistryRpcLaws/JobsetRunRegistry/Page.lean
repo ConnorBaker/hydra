@@ -291,7 +291,8 @@ private theorem Delivered.failed {response : H2.Response}
   obtain ⟨size, named, _⟩ := admitted
   unfold request at size
   unfold receive
-  simp only [named, size, Bool.not_false, decide_true, Bool.and_self, ite_true]
+  simp only [named, size, Bool.not_false, decide_true, Bool.and_self, ite_true, Command.method,
+    Method.name, service, Hydra.Transport.Grpc.UnaryEndpoint.callBodyBefore_eq]
   exact eio_bind_error_of_ok selected (eio_bind_error_of_ok time forwarded)
 
 /-- Delivery of the refusal code gives the exact error, using the

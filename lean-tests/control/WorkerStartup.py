@@ -109,7 +109,7 @@ def reject(settings, message, *options, instance=None):
         raise AssertionError(f"expected {message}, got {process.stderr}")
 
 
-reject(dict(direct, ledger={}), "unexpected field ledger")
+reject(dict(direct, ledger={}), "unexpected field 'ledger'")
 remote_boundary = {"directory": str(root), "retentionDirectory": str(root / "results")}
 reject(dict(direct, managedNix={"directory": str(root)}), "remote managed execution requires retention")
 reject(dict(direct, managedNix=remote_boundary, namedAuthority=dict(remote, trustDirectSuccess=True)),
@@ -117,7 +117,7 @@ reject(dict(direct, managedNix=remote_boundary, namedAuthority=dict(remote, trus
 reject(dict(direct, namedAuthority=dict(remote, scope="")), "64 lowercase hexadecimal")
 reject(dict(direct, namedAuthority=dict(remote, port=65536)), "port in 1 through 65535")
 reject(dict(direct, namedAuthority=dict(remote, trustDirectSucess=True)), "unexpected field")
-reject(dict(pins, ledger={"trustDirectSuccess": True}), "unexpected field trustDirectSuccess",
+reject(dict(pins, ledger={"trustDirectSuccess": True}), "unexpected field 'trustDirectSuccess'",
        "--serve-named-authority")
 # For workers the invalid address is parsed after claim mode. It also
 # prevents accidentally starting a server if a negative case regresses.
@@ -129,8 +129,8 @@ for bad in ("", " ", "x/y", "pod\n", "a" * 129):
     reject(warm, "invalid worker instance", instance=bad)
 for bad in (None, "true", 1):
     reject(dict(direct, namedAuthority=dict(remote, warmPool=bad)), "Bool", instance=uid)
-reject(dict(direct, namedAuthority=dict(remote, warmPool=True, instance=uid)), "unexpected field instance")
-reject(dict(direct, warmPool=True), "unexpected field warmPool")
+reject(dict(direct, namedAuthority=dict(remote, warmPool=True, instance=uid)), "unexpected field 'instance'")
+reject(dict(direct, warmPool=True), "unexpected field 'warmPool'")
 reject(direct, "requires namedAuthority.warmPool", instance=uid)
 reject(dict(direct, namedAuthority=dict(remote, warmPool=False)), "requires namedAuthority.warmPool", instance=uid)
 reject({"ledger": {"warmPool": True}}, "require namedAuthority.warmPool")

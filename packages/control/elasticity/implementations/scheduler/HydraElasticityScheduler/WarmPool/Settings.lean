@@ -2,6 +2,7 @@ module
 
 public import HydraElasticityKubernetes.WarmPool
 public import HydraElasticityFiles.WarmPool.Pressure
+import HydraFoundation.Config
 
 /-! Kubernetes roster, lane policy and optional pressure inputs for a warm pool. -/
 
@@ -26,21 +27,28 @@ public structure Settings where
   pressure : Option (Array Pressure.FileRule) := none
   deriving FromJson
 
-private def onlyFields (json : Json) (allowed : List String) : Except String Unit := do
-  for (key, _) in ← json.getObj? do
-    unless allowed.contains key do throw s!"unexpected warm pool field {key}"
+private def checkObjFields (allowed : Array String) (json : Json) :
+    Hydra.Config.Validate String Hydra.Config.JsonObj :=
+  match json.getObj? with
+  | .error err => .fail err
+  | .ok obj => Hydra.Config.rejectUnknownFields obj allowed *> .ok obj
 
-private def checkFieldObj (obj : Std.TreeMap.Raw String Json compare) (key : String)
-    (allowed : List String) : Except String (Std.TreeMap.Raw String Json compare) := do
-  let some raw := obj.get? key | throw s!"property not found: {key}"
-  onlyFields raw allowed
-  raw.getObj?
+private def checkObj [FromJson α] (allowed : Array String) (json : Json) :
+    Hydra.Config.Validate String α :=
+  (checkObjFields allowed json).andThen fun _ => Hydra.Config.Validate.ofExcept (fromJson? json)
 
-private structure SettingsEnvelope where
-  kubernetes : Kubernetes.Config
-  workers : Array Json
-  pressure : Option (Array Json) := none
-  deriving FromJson
+private def checkRule (json : Json) : Hydra.Config.Validate String Pressure.FileRule :=
+  (checkObjFields #["source", "standby", "meter", "cpuMilli", "minIntervalUsec"] json).andThen
+    fun ruleObj =>
+      let meterCheck := Hydra.Config.fieldWith ruleObj "meter" fun raw =>
+        (checkObjFields #["sample", "expected", "maxAgeUsec", "persistUsec"] raw).andThen
+          fun meterObj =>
+            Hydra.Config.fieldWith meterObj "expected" fun expRaw =>
+              (checkObjFields #["worker", "scope", "clockId", "incarnation"] expRaw).andThen
+                fun expObj =>
+                  Hydra.Config.fieldWith expObj "scope"
+                    (checkObjFields #["provider", "identity", "domain", "memoryBasis"])
+      meterCheck *> Hydra.Config.Validate.ofExcept (fromJson? json)
 
 private def validateRule (workers : List Kubernetes.Target) (rule : Pressure.FileRule) : Except String Unit := do
   let some source := workers.find? (·.claimant == rule.source)
@@ -61,19 +69,24 @@ private def validateRule (workers : List Kubernetes.Target) (rule : Pressure.Fil
 /-- Read provider and policy fields. The calling adapter checks its
 own top-level field inventory and storage binding. -/
 public def parseSettings (json : Json) : Except String Settings := do
-  let obj ← json.getObj?
-  discard <| checkFieldObj obj "kubernetes" ["k3s", "kubectl", "kubeconfig", "namespace"]
-  let envelope : SettingsEnvelope ← fromJson? json
-  for worker in envelope.workers do
-    onlyFields worker ["name", "uid", "claimant", "baseline"]
-  if let some rules := obj.get? "pressure" then
-    for rule in ← rules.getArr? do
-      onlyFields rule ["source", "standby", "meter", "cpuMilli", "minIntervalUsec"]
-      let meterObj ← checkFieldObj (← rule.getObj?) "meter" ["sample", "expected", "maxAgeUsec", "persistUsec"]
-      let expectedObj ← checkFieldObj meterObj "expected" ["worker", "scope", "clockId", "incarnation"]
-      discard <| checkFieldObj expectedObj "scope" ["provider", "identity", "domain", "memoryBasis"]
-  let config : Settings ← fromJson? <|
-    if obj.contains "parallelism" then json else json.setObjVal! "parallelism" (toJson 1)
+  let config : Settings ← Hydra.Config.decodeObj json fun obj =>
+    let kubernetes := Hydra.Config.fieldWith obj "kubernetes"
+      (checkObj (α := Kubernetes.Config) #["k3s", "kubectl", "kubeconfig", "namespace"])
+    let workers := Hydra.Config.fieldWith obj "workers" fun raw =>
+      Hydra.Config.decodeArray raw
+        (checkObj (α := Kubernetes.Target) #["name", "uid", "claimant", "baseline"])
+    let pressure := match obj.get? "pressure" with
+      | none => .ok none
+      | some raw =>
+        (some <$> Hydra.Config.decodeArray raw checkRule).mapErrors fun err => s!"pressure: {err}"
+    (fun parallelism intervalMs graceMs kubernetes workers pressure =>
+        { parallelism, intervalMs, graceMs, kubernetes, workers, pressure }) <$>
+      Hydra.Config.fieldD obj "parallelism" 1 <*>
+      Hydra.Config.field obj "intervalMs" <*>
+      Hydra.Config.field obj "graceMs" <*>
+      kubernetes <*>
+      workers <*>
+      pressure
   unless 0 < config.intervalMs && config.intervalMs < UInt32.size && 0 < config.graceMs do
     throw "expected a positive uint32 intervalMs and positive graceMs"
   unless 0 < config.parallelism do throw "expected positive warm pool parallelism"

@@ -20,11 +20,16 @@ public def parseUInt64 (digits : String) : Option UInt64 :=
 public def decodeUInt64 (digits : String) : IO UInt64 :=
   IO.ofExcept (identifier digits)
 
+/-- `decodeUInt64` is a pure `IO.ofExcept` conversion. -/
+public theorem decodeUInt64_eq_ofExcept (digits : String) :
+    ∃ e : Except String UInt64, decodeUInt64 digits = IO.ofExcept e :=
+  ⟨identifier digits, rfl⟩
+
 end Hydra.Sql
 
 -- Compatibility for callers using the original completion namespace.
 namespace Hydra.Completion.Sql
 
-export Hydra.Sql (parseUInt64 decodeUInt64)
+export Hydra.Sql (parseUInt64 decodeUInt64 decodeUInt64_eq_ofExcept)
 
 end Hydra.Completion.Sql

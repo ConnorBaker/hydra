@@ -7,6 +7,7 @@ public import HydraQueueSQLite.DurableQueue.Pins
 import HydraQueue.NamedEvaluationConsumer.Route
 import HydraQueue.NamedRealizationConsumer.Route
 import HydraEvaluationApi.JournalAuthority
+import HydraFoundation.Config
 import Std.Net.Addr
 
 /-! Admission uses the consumers' configured destinations. Changing a
@@ -19,29 +20,36 @@ open Lean (Json fromJson?)
 
 /-- Only omission disables the directory. Use the same PostgreSQL
 connection environment as the management commands. -/
-public def psql (json : Json) : Except String (Option System.FilePath) := do
-  let some field := (← json.getObj?).get? "executorDirectory" | return none
-  let path ← field.getObjValAs? System.FilePath "psql"
-  unless (← field.getObj?).size == 1 && path.isAbsolute && !path.toString.contains '\x00' do
-    throw "executorDirectory expects only an absolute psql path"
-  return some path
+public def psql (json : Json) : Except String (Option System.FilePath) :=
+  Hydra.Config.decodeObj json fun top =>
+    match top.get? "executorDirectory" with
+    | none => .ok none
+    | some raw =>
+      Hydra.Config.Validate.ofExcept <| Hydra.Config.decodeObj raw fun dir =>
+        let pathCheck := (Hydra.Config.field (α := System.FilePath) dir "psql").andThen fun path =>
+          Hydra.Config.Validate.ensure (path.isAbsolute && !path.toString.contains '\x00')
+            "executorDirectory expects only an absolute psql path" (some path)
+        Hydra.Config.rejectUnknownFields dir #["psql"] *> pathCheck
 
 private def check (row : Json) (claimant : UInt64) (host : String) (port : Nat)
-    (timeout : Option Nat) : Except String Unit := do
-  unless (← row.getObjValAs? String "claimant") == toString claimant &&
-      !host.trimAscii.isEmpty && !host.contains '\x00' && 0 < port && port < UInt16.size &&
-      0 < timeout.getD 5000 do
-    throw "expected canonical claimant, host, valid port and positive timeout"
+    (timeout : Option Nat) : Except String Unit :=
+  Hydra.Config.decodeObj row fun obj =>
+    (Hydra.Config.field (α := String) obj "claimant").andThen fun rawClaimant =>
+      Hydra.Config.Validate.guard
+        (rawClaimant == toString claimant && !host.trimAscii.isEmpty &&
+          !host.contains '\x00' && 0 < port && port < UInt16.size && 0 < timeout.getD 5000)
+        "expected canonical claimant, host, valid port and positive timeout"
 
 /-- Each journal has one evaluator claimant. Each realization claimant
 has one endpoint. A missing family admits no work of that kind. -/
 public def roster (json : Json) : Except String (Std.HashMap Role Address) := do
-  let fields ← json.getObj?
-  let rows := fun name => do
-    return (← (fields.get? name).mapM (fromJson? (α := Array Json))).getD #[]
+  let (evaluators, workers) ← Hydra.Config.decodeObj json fun fields =>
+    Prod.mk <$>
+      Hydra.Config.fieldD (α := Array Json) fields "evaluators" #[] <*>
+      Hydra.Config.fieldD (α := Array Json) fields "realizationWorkers" #[]
   let mut fixed := {}
   let mut journals : Std.HashSet String := {}
-  for row in ← rows "evaluators" do
+  for row in evaluators do
     let route ← fromJson? (α := NamedEvaluationConsumer.Route) row
     check row route.claimant route.host route.port route.timeoutMs
     unless !route.authority.trimAscii.isEmpty && !journals.contains route.authority &&
@@ -53,7 +61,7 @@ public def roster (json : Json) : Except String (Std.HashMap Role Address) := do
       throw "enable prelaunch for a protected evaluator"
     journals := journals.insert route.authority
     fixed := fixed.insert (.evaluation route.claimant route.authority) ⟨route.host, route.port⟩
-  for row in ← rows "realizationWorkers" do
+  for row in workers do
     let route ← fromJson? (α := NamedRealizationConsumer.Route) row
     check row route.claimant route.host route.port route.timeoutMs
     let role := Role.realization route.claimant

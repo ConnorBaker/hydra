@@ -1,7 +1,7 @@
 module
 
 public import HydraElasticityScheduler.WarmPool.Settings
-import all HydraElasticityScheduler.WarmPool.Settings
+import HydraFoundation.Config
 import HydraWorker.ReservationScope.Core
 
 /-! The directory observer and the SQLite scheduler read the same flat file.
@@ -26,15 +26,25 @@ public structure Config where
 
 /-- Read the original SQLite command format, also used by the directory
 observer to check the scheduler's retained binding. -/
-public def parseConfig (json : Json) : Except String Config := do
-  onlyFields json ["sqlite", "ledger", "history", "scope", "parallelism", "intervalMs", "graceMs",
-    "kubernetes", "workers", "pressure"]
-  let history : String ← json.getObjValAs? String "history"
-  let scope : String ← json.getObjValAs? String "scope"
-  unless Agent.ReservationScope.valid history && Agent.ReservationScope.valid scope do
-    throw "expected retained warm pool history and scope"
-  return ⟨← json.getObjValAs? (Option System.FilePath) "sqlite",
-    ← json.getObjValAs? System.FilePath "ledger", history, scope, ← parseSettings json⟩
+public def parseConfig (json : Json) : Except String Config :=
+  Hydra.Config.decodeObj json fun obj =>
+    let allowed := Hydra.Config.rejectUnknownFields obj
+      #["sqlite", "ledger", "history", "scope", "parallelism", "intervalMs", "graceMs",
+        "kubernetes", "workers", "pressure"]
+    let scopeAndHistory :=
+      (Prod.mk <$>
+          Hydra.Config.field (α := String) obj "history" <*>
+          Hydra.Config.field (α := String) obj "scope").andThen fun (history, scope) =>
+        Hydra.Config.Validate.ensure
+          (Agent.ReservationScope.valid history && Agent.ReservationScope.valid scope)
+          "expected retained warm pool history and scope"
+          (history, scope)
+    allowed *>
+      ((fun sqlite ledger (history, scope) settings => ⟨sqlite, ledger, history, scope, settings⟩) <$>
+        Hydra.Config.optField (α := System.FilePath) obj "sqlite" <*>
+        Hydra.Config.field (α := System.FilePath) obj "ledger" <*>
+        scopeAndHistory <*>
+        Hydra.Config.Validate.ofExcept (parseSettings json))
 
 /-- Select one pinned Kubernetes target for an independent observer.
 Parsing the scaler configuration acquires no epoch and opens no gates. -/

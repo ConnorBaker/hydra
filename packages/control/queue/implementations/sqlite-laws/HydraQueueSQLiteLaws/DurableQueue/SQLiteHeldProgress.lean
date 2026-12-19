@@ -5,7 +5,7 @@ public import HydraRegistryLaws.JobsetRunRegistry.HeldRevisits
 import all HydraRegistryLaws.JobsetRunRegistry.HeldRevisits
 import all HydraRegistryLaws.JobsetRunRegistry.Recovery
 import all HydraCompletionSQLite.ResourceReserved
-import all HydraCompletionSQLite.Reserved
+import HydraSqlApi.Identifier
 import HydraFoundationProof.WP
 import Mathlib.Data.Fintype.Prod
 import Mathlib.Data.Fintype.OfMap
@@ -87,7 +87,7 @@ private theorem pure_ok {α : Type} {x y : α} {s t : Token}
   rw [pure_apply] at h
   exact EST.Out.ok.inj h
 
-private theorem parsed_ok {e : Except String Round} {r : Round} {s t : Token}
+private theorem parsed_ok {α : Type} {e : Except String α} {r : α} {s t : Token}
     (h : IO.ofExcept e s = .ok r t) : e = .ok r ∧ s = t := by
   cases e with
   | error => rw [io_ofExcept_error, throw_apply] at h; cases h
@@ -96,16 +96,10 @@ private theorem parsed_ok {e : Except String Round} {r : Round} {s t : Token}
 private theorem anchor_token {s t : Token} {a : String} {key : Key × UInt64}
     (ok : decodeAnchor a s = .ok key t) : s = t := by
   have same {x : String} {v : UInt64} {b c : Token}
-      (h : ReservedSQLite.decodeUInt64 x b = .ok v c) : b = c := by
-    unfold ReservedSQLite.decodeUInt64 at h
-    cases e : x.toNat? with
-    | none => rw [e] at h; dsimp only at h; rw [throw_apply] at h; cases h
-    | some v =>
-      rw [e] at h
-      dsimp only at h
-      split at h
-      · exact (pure_ok h).2
-      · rw [throw_apply] at h; cases h
+      (h : Hydra.Sql.decodeUInt64 x b = .ok v c) : b = c := by
+    obtain ⟨_, eq⟩ := Hydra.Sql.decodeUInt64_eq_ofExcept x
+    rw [eq] at h
+    exact (parsed_ok h).2
   unfold decodeAnchor at ok
   generalize a.splitOn ":" = xs at ok
   match xs with

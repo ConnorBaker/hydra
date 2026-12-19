@@ -9,6 +9,10 @@ name = "hydra-lib-elasticity-files"
 path = "../files"
 
 [[require]]
+name = "hydra-lib-foundation"
+path = "../../../../foundation/core"
+
+[[require]]
 name = "hydra-lib-elasticity-kubernetes"
 path = "../kubernetes"
 

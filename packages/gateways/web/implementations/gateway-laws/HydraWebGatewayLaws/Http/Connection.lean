@@ -5,6 +5,7 @@ public import HydraWebGatewayLaws.Http.AttemptLogs
 public import HydraWebGatewayLaws.Http.Historical
 public import HydraWebGatewayLaws.Http.StdHttpBridge
 import HydraFoundationProof.WP
+import HydraWebGatewayLaws.Http.AsyncBridge
 import all HydraJobsetApi.Protocol.JobsetGateway.Core
 import all HydraSessions.AuthorityCall
 import all HydraWebLocal.Http
@@ -13,7 +14,6 @@ import all HydraWebGatewayLaws.Http.Endpoint
 import all HydraWebGatewayLaws.Http.Historical
 import all HydraWebGatewayLaws.Http.StdHttpBridge
 import all Lean.Data.Json.Printer
-import all Std.Async.Basic
 import all Std.Http.Data.Body.Full
 import all Std.Http.Data.Body.Stream
 import all Std.Http.Data.Response
@@ -27,6 +27,7 @@ namespace Hydra.Web.Http.Observation.Serial
 
 open Lean Std Async Std.Http Std.Http.Protocol Std.Http.Server
 open Hydra.Protocol.JobsetGateway
+open Hydra.Web.Http.AsyncBridge
 
 local notation "Token" => ST.Internal.Void IO.RealWorld
 
@@ -234,30 +235,6 @@ public theorem invalidRun (ok : check m index #["api", "v1", "jobsets", p, n, "r
 section AttemptBindings
 
 open Hydra.Jobset.AttemptLogs Hydra.Protocol.AuthorityCall
-
-private theorem baseAsync_pure_eq {α : Type} (a : α) (s : Token) :
-    BaseAsync.pure a s = ⟨.pure a, s⟩ := by
-  unfold BaseAsync.pure
-  exact Hydra.WP.BaseIO.pure_eq _ s
-
-private theorem bindBase {α β : Type} {action : BaseAsync α} {x : α} {s t : Token}
-    (done : action s = ⟨.pure x, t⟩) (f : α → BaseAsync β) :
-    BaseAsync.bind action f .default false s = f x t := by
-  unfold BaseAsync.bind
-  change ((action.toRawBaseIO : BaseIO (MaybeTask α)) >>= fun t =>
-    (BaseAsync.bind.bindAsyncTask Task.Priority.default false t f).toRawBaseIO) s = _
-  rw [Hydra.WP.BaseIO.bind_eq]
-  change (BaseAsync.bind.bindAsyncTask Task.Priority.default false (action s).val f).toRawBaseIO
-    (action s).state = _
-  rw [done]
-  rfl
-
-private theorem catchOk {α : Type} {action : ContextAsync α} {x : α} {ctx : CancellationContext}
-    {s t : Token} (done : action ctx s = ⟨.pure (.ok x), t⟩) (f : IO.Error → ContextAsync α) :
-    (tryCatch action f) ctx s = ⟨.pure (.ok x), t⟩ := by
-  change BaseAsync.bind _ _ .default false s = _
-  rw [bindBase done]
-  exact baseAsync_pure_eq _ _
 
 private theorem discoveryReturns (reader : Option Reader) (key : Discovery.StepKey) (s : Token) :
     ∃ answer t, Discovery.observe reader key s = .ok answer t := by

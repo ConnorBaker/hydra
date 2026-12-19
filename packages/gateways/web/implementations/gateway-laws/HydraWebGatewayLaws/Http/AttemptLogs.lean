@@ -6,13 +6,13 @@ public import HydraWebGatewayLaws.Http.Historical
 public import HydraWebGatewayLaws.Http.StdHttpBridge
 public import HydraWebLocal.Http
 import HydraFoundationProof.WP
+import HydraWebGatewayLaws.Http.AsyncBridge
 import all HydraJobsetApi.AttemptLogs
 import all HydraSessions.AuthorityCall
 import all HydraWebLocal.Http
 import all HydraWebGatewayLaws.Http.Historical
 import all HydraWebGatewayLaws.Http.StdHttpBridge
 import all Lean.Data.Json.Printer
-import all Std.Async.Basic
 import all Std.Http.Data.Body.Full
 import all Std.Http.Data.Response
 import all Std.Http.Server.Connection
@@ -22,6 +22,7 @@ import all Std.Http.Server.Connection
 namespace Hydra.Web.Http.Attempt
 
 open Lean Std Async Std.Http Hydra.Jobset Hydra.Jobset.AttemptLogs
+open Hydra.Web.Http.AsyncBridge
 
 local notation "Token" => ST.Internal.Void IO.RealWorld
 
@@ -40,83 +41,6 @@ public noncomputable instance : Server.Handler AttemptGateway where
   ResponseBody := Body.Full
   responseBodyInstance := inferInstance
   onRequest := attemptOnRequest
-
-private theorem baseAsync_pure_eq {α : Type} (a : α) (s : Token) :
-    BaseAsync.pure a s = ⟨.pure a, s⟩ := by
-  unfold BaseAsync.pure
-  exact Hydra.WP.BaseIO.pure_eq _ s
-
-private theorem bindBase {α β : Type} {action : BaseAsync α} {x : α} {s t : Token}
-    (done : action s = ⟨.pure x, t⟩) (f : α → BaseAsync β) :
-    BaseAsync.bind action f .default false s = f x t := by
-  unfold BaseAsync.bind
-  change ((action.toRawBaseIO : BaseIO (MaybeTask α)) >>= fun t =>
-    (BaseAsync.bind.bindAsyncTask Task.Priority.default false t f).toRawBaseIO) s = _
-  rw [Hydra.WP.BaseIO.bind_eq]
-  change (BaseAsync.bind.bindAsyncTask Task.Priority.default false (action s).val f).toRawBaseIO
-    (action s).state = _
-  rw [done]
-  rfl
-
-private theorem easync_pure_def {α : Type} (a : α) (s : Token) :
-    (EAsync.pure a : Async α) s = ⟨.pure (.ok a), s⟩ :=
-  baseAsync_pure_eq _ s
-
-private theorem easync_pure_eq {α : Type} (a : α) (s : Token) :
-    (pure a : Async α) s = ⟨.pure (.ok a), s⟩ :=
-  baseAsync_pure_eq _ s
-
-private theorem bindEAsync {α β : Type} {x : EAsync IO.Error α} {a : α}
-    (done : x s = ⟨.pure (.ok a), t⟩) (f : α → EAsync IO.Error β) :
-    (x >>= f) s = f a t := by
-  change EAsync.bind x f s = _
-  unfold EAsync.bind
-  exact bindBase done _
-
-private theorem easync_bind_left {α β γ : Type} {x : Async α} {f : α → Async β} {g : β → Async γ}
-    {a : α} (done : x s = ⟨.pure (.ok a), t⟩) :
-    ((x >>= f) >>= g) s = (f a >>= g) t := by
-  change EAsync.bind (EAsync.bind x f) g s = EAsync.bind (f a) g t
-  unfold EAsync.bind BaseAsync.bind
-  change (((x.toRawBaseIO : BaseIO (MaybeTask (Except IO.Error α))) >>= _) >>= _) s =
-    ((f a).toRawBaseIO >>= _) t
-  rw [bind_assoc, Hydra.WP.BaseIO.bind_eq]
-  change ((BaseAsync.bind.bindAsyncTask Task.Priority.default false (x s).val _).toRawBaseIO >>= _)
-    (x s).state = _
-  rw [done]
-  rfl
-
-private theorem lift_baseIO_async {α : Type} (x : BaseIO α) (s : Token) :
-    (liftM x : Async α) s = ⟨.pure (.ok (x s).val), (x s).state⟩ := by
-  change BaseAsync.mk (BaseAsync.map Except.ok (BaseAsync.lift x)) s = _
-  unfold BaseAsync.map BaseAsync.lift BaseAsync.toRawBaseIO
-  change (((fun x => MaybeTask.map Except.ok .default false x) <$>
-    ((x : BaseIO α) >>= (pure ∘ pure : α → BaseIO (MaybeTask α)))) : BaseIO _) s = _
-  rw [Hydra.WP.BaseIO.map_eq, Hydra.WP.BaseIO.bind_eq]
-  dsimp only [Function.comp_def]
-  rw [Hydra.WP.BaseIO.pure_eq]
-  rfl
-
-private theorem lift_easync_eq {α : Type} (x : IO α) (s : Token) :
-    EAsync.lift x s = ⟨.pure (x.toBaseIO s).val, (x.toBaseIO s).state⟩ := by
-  unfold EAsync.lift BaseAsync.lift
-  change (x.toBaseIO >>= (pure ∘ pure : _ → BaseIO _)) s = _
-  rw [Hydra.WP.BaseIO.bind_eq]
-  exact Hydra.WP.BaseIO.pure_eq _ _
-
-private theorem bindIO {α β : Type} {action : IO α} {x : α} {s t : Token}
-    (done : action s = .ok x t) (f : α → ContextAsync β) (ctx : CancellationContext) :
-    ((liftM (EAsync.lift action) : ContextAsync α) >>= f) ctx s = f x ctx t := by
-  have lifted : EAsync.lift action s = ⟨.pure (.ok x), t⟩ := by
-    rw [lift_easync_eq, Hydra.WP.EIO.toBaseIO_eq_ok.mpr done]
-  exact bindEAsync lifted (fun a => f a ctx)
-
-private theorem catchOk {α : Type} {action : ContextAsync α} {x : α} {ctx : CancellationContext}
-    {s t : Token} (done : action ctx s = ⟨.pure (.ok x), t⟩) (f : IO.Error → ContextAsync α) :
-    (tryCatch action f) ctx s = ⟨.pure (.ok x), t⟩ := by
-  change BaseAsync.bind _ _ .default false s = _
-  rw [bindBase done]
-  exact baseAsync_pure_eq _ _
 
 private theorem jsonDone (status : Std.Http.Status) (payload : Json) (ctx : CancellationContext) (s : Token) :
     ∃ response t, jsonResponse status payload none ctx s = ⟨.pure (.ok response), t⟩ ∧

@@ -1,6 +1,7 @@
 module
 
 public import HydraPlanning.PhaseTelemetry.Projection
+public import HydraFoundation.Config
 import HydraSql.Batch
 import Std.Time
 
@@ -79,20 +80,24 @@ public structure Config where
   validUntilMs : Option Nat := none
 
 public instance : FromJson Config where
-  fromJson? json := do
-    if (← json.getObj?).contains "recordings" then throw "use the aligned recording configuration"
-    let grid ← json.getObjValAs? Grid "grid"
-    let declared ← ForecastGuard.parse json (some grid.originMs)
-    return {
-      sqlite := ← fromJson? (json.getObjValD "sqlite")
-      database := ← fromJson? (json.getObjValD "database")
-      profiles := ← fromJson? (json.getObjValD "profiles")
-      history := ← json.getObjValAs? String "history"
-      grid
-      offers := ← json.getObjValAs? (Array Offer) "offers"
+  fromJson? json := Hydra.Config.decodeObj json fun obj =>
+    let noRecordings := Hydra.Config.Validate.guard (!obj.contains "recordings")
+      "use the aligned recording configuration"
+    let gridAndGuard := (Hydra.Config.field (α := Grid) obj "grid").andThen fun grid =>
+      (Hydra.Config.Validate.ofExcept (ForecastGuard.parse json (some grid.originMs))).map
+        fun declared => (grid, declared)
+    (fun () sqlite database profiles history (grid, declared) offers => {
+      sqlite, database, profiles, history, grid, offers
       snapshotId := declared.snapshotId
       validUntilMs := declared.validUntilMs
-    }
+    }) <$>
+      noRecordings <*>
+      Hydra.Config.optField obj "sqlite" <*>
+      Hydra.Config.optField obj "database" <*>
+      Hydra.Config.optField obj "profiles" <*>
+      Hydra.Config.field obj "history" <*>
+      gridAndGuard <*>
+      Hydra.Config.field obj "offers"
 
 private def readProfiles (file : System.FilePath) (offers : Array Offer) :
     IO (Array (Offer × Except String Profile)) := do

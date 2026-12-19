@@ -124,12 +124,8 @@ def client (endpoint : Hydra.Transport.Grpc.Endpoint) (maxBytes : Nat) : Call :=
   let bytes := encodeRequest q
   unless decodeRequest maxBytes bytes == some q do
     throw (IO.userError "invalid or oversized delivery request")
-  let budget := 2 * maxBytes + 65536
-  let result ← endpoint.withConnectionBefore deadline (maxReceivedWireBytes := some budget)
-      fun connection => do
-    let response ← Hydra.Transport.Grpc.boundedUnaryResponse connection budget
-      service method endpoint.authority bytes
-    Hydra.Transport.Grpc.unaryBody "delivery" maxBytes response
+  let result ← Hydra.Transport.Grpc.UnaryEndpoint.callBodyBefore
+    ⟨service, method, "delivery", maxBytes, 2 * maxBytes + 65536⟩ endpoint deadline bytes
   let some reply := decodeReply maxBytes q result
     | throw (IO.userError "unconfirmed delivery reply")
   if (← IO.monoMsNow) ≥ deadline then throw (IO.userError "delivery deadline expired")

@@ -4,6 +4,7 @@ public import HydraCompletionApi.ReservedEvidence
 import HydraCompletionSQLite.Evidence.History
 import HydraCompletionSQLite.History
 import HydraCompletionSql.Codec
+import HydraSqlApi.Identifier
 
 /-! Atomic unit-slot grants in a local SQLite ledger. This history has its own
 table namespace, separate from SQLite's unreserved history. -/
@@ -142,12 +143,6 @@ private def authority (execute : String → IO String) (tablePrefix : String) (k
     IO Authorized.Entry := do
   Sql.parseAuthorityEntry (← execute (authorityQuery tablePrefix key))
 
-private def decodeUInt64 (text : String) : IO UInt64 := do
-  let error := IO.userError "invalid completion key in SQLite held slots"
-  let some value := text.toNat? | throw error
-  if fits : value < UInt64.size then return UInt64.ofNatLT value fits
-  throw error
-
 private def held (execute : String → IO String) (tablePrefix : String) :
     IO (Array (Key × Authorized.Assignment)) := do
   let sql := s!"SELECT request_id || ':' || generation || ':' || assignment
@@ -158,7 +153,7 @@ private def held (execute : String → IO String) (tablePrefix : String) :
     let error := IO.userError "invalid held slot from SQLite"
     let [request, generation, assignment] := row.splitOn ":" | throw error
     let some assignment := assignment.toNat? | throw error
-    return (⟨← decodeUInt64 request, ← decodeUInt64 generation⟩, assignment)
+    return (⟨← Sql.decodeUInt64 request, ← Sql.decodeUInt64 generation⟩, assignment)
 
 private def openAt (executable database : System.FilePath) (pool tablePrefix : String)
     (slots : UInt64) (requestColumns : String)

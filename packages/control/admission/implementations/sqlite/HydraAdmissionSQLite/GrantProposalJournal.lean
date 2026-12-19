@@ -42,7 +42,7 @@ private def selectEntries : String := "
 SELECT json_array(request_id, generation, operation, claimant, expected,
   CAST(descriptor AS TEXT), receipt) FROM hydra_grant_proposals"
 
-private def decodeUInt64 (json : Json) : IO UInt64 := do
+private def decodeJsonUInt64 (json : Json) : IO UInt64 := do
   let digits : String ← IO.ofExcept (fromJson? json)
   Sql.decodeUInt64 digits
 
@@ -57,8 +57,8 @@ private def parseEntry (row : String) : IO State := do
     return stamp
   let descriptor : String ← IO.ofExcept (fromJson? descriptor)
   let call : Call :=
-    ⟨⟨← decodeUInt64 request, ← decodeUInt64 generation⟩,
-      ← decodeUInt64 operation, ⟨← decodeUInt64 claimant, expected, descriptor⟩⟩
+    ⟨⟨← decodeJsonUInt64 request, ← decodeJsonUInt64 generation⟩,
+      ← decodeJsonUInt64 operation, ⟨← decodeJsonUInt64 claimant, expected, descriptor⟩⟩
   let receipt : Option String ← IO.ofExcept (fromJson? receipt)
   match receipt with
   | none => return .pending call

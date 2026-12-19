@@ -24,6 +24,7 @@ public import HydraWorkerRpc.Grpc.RouteCheck
 public import HydraWorkerRpc.WorkerDispatch.Grpc
 public import HydraPlacementRpc.Grpc
 public import HydraWorker.Control
+import HydraFoundation.Config
 
 @[expose] public section
 
@@ -112,11 +113,12 @@ def WarmConfig.validate (c : WarmConfig) : IO Unit := do
 -- compared. The listener confirms the wire route only. Keep the supplied
 -- instance through the final locked comparison even if the gate changes.
 def refreshWarm (psql : System.FilePath) (json : Json) (revision actor : String) : IO Unit := do
-  let c : WarmConfig ← IO.ofExcept (fromJson? json)
+  let (c, controlled) ← IO.ofExcept <| Hydra.Config.decodeObj json fun fields =>
+    Prod.mk <$>
+      Hydra.Config.Validate.ofExcept (fromJson? (α := WarmConfig) json) <*>
+      Hydra.Config.fieldD fields "controlledIntake" false
   c.validate
-  let fields ← IO.ofExcept json.getObj?
-  let controlled : Option Bool ← IO.ofExcept ((fields.get? "controlledIntake").mapM fromJson?)
-  if c.controllerTerm.isSome || controlled.getD false then
+  if c.controllerTerm.isSome || controlled then
     throw (IO.userError "managed refresh requires the intake owner")
   let some expected := revision.toNat? | throw (IO.userError "invalid directory revision")
   unless toString expected == revision do throw (IO.userError "invalid directory revision")
@@ -331,8 +333,10 @@ def handoff (c : HostConfig) (psql : System.FilePath)
   WarmPool.Systemd.turn c.actuator expected fun _ => do
     let some t := c.controllerTerm | throw (IO.userError "missing managed holder assignment")
     let intent ← IO.ofExcept (Json.parse (← c.intent))
-    let prior : Lease.Term ← IO.ofExcept (intent.getObjValAs? Lease.Term "fromTerm")
-    let target ← IO.ofExcept (intent.getObjValAs? String "toHolder")
+    let (prior, target) ← IO.ofExcept <| Hydra.Config.decodeObj intent fun fields =>
+      Prod.mk <$>
+        Hydra.Config.field (α := Lease.Term) fields "fromTerm" <*>
+        Hydra.Config.field (α := String) fields "toHolder"
     unless prior == t && target == holder do throw (IO.userError "different managed handoff intent")
     let tx := (c.postgres.connection psql).transaction
     if !confirm then discard <| Lease.transfer tx c.fleet t holder

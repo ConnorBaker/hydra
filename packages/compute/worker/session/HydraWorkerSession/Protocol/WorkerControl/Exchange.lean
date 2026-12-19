@@ -307,23 +307,49 @@ private theorem reports_nil : reports verified o p [] [] p :=
   ⟨[], rfl, rfl, rfl, by simp⟩
 
 /-- Both participants agree on the last observation, when there is one. -/
-public def completed (o : Origin) (q : Phase) (finish : Configuration) : Prop :=
+@[expose] public def completed (o : Origin) (q : Phase) (finish : Configuration) : Prop :=
   (∀ r, finish.net r = .nil) ∧ ∃ prior,
     finish.store .worker .state = .state o prior q ∧
     (prior ≠ none → finish.store .controller .state = .state o prior q)
+
+private theorem forward_log {log : List (Command × Phase)}
+    (chain : ((Command.observe, p) :: log).IsChain fun a b => Step (verified o) a.2 b.1 b.2)
+    (stored : s .worker .state = .state o old p)
+    (agreed : old ≠ none → s .controller .state = .state o old p) :
+    ∃ finish, network.MTr ⟨endpoints verified o (log.map Prod.fst), s⟩ (labels o p log) finish ∧
+      completed o ((log.map Prod.snd).getLastD p) finish := by
+  induction log generalizing p s old with
+  | nil => exact ⟨_, .refl, fun _ => rfl, _, stored, agreed⟩
+  | cons entry tail ih =>
+    obtain ⟨c, mid⟩ := entry
+    obtain ⟨step, rest⟩ := List.isChain_cons_cons.mp chain
+    have tailChain : ((Command.observe, mid) :: tail).IsChain fun a b =>
+        Step (verified o) a.2 b.1 b.2 :=
+      List.isChain_cons.mpr (List.isChain_cons.mp rest)
+    obtain ⟨finish, run, done⟩ :=
+      ih tailChain (s := returned o p c mid s) (old := some (p, c)) rfl (fun _ => rfl)
+    refine ⟨finish, .stepL request_step (.stepL (compute_step stored step) (.stepL response_step run)), ?_⟩
+    simpa only [labels, List.map_cons, List.getLastD_cons] using done
+
+private theorem trace_log (h : Trace (verified o) p cs q) :
+    ∃ log : List (Command × Phase), log.map Prod.fst = cs ∧
+      (log.map Prod.snd).getLastD p = q ∧
+      ((Command.observe, p) :: log).IsChain fun a b => (session (verified o)).Tr a.2 b.1 b.2 := by
+  induction h with
+  | nil => exact ⟨[], rfl, rfl, by simp⟩
+  | @cons p c mid cs q step _ ih =>
+    obtain ⟨log, rfl, rfl, ok⟩ := ih
+    refine ⟨(c, mid) :: log, rfl, List.getLastD_cons, List.isChain_cons_cons.mpr ⟨step, ?_⟩⟩
+    exact List.isChain_cons.mpr (List.isChain_cons.mp ok)
 
 private theorem forward (h : Trace (verified o) p cs q)
     (stored : s .worker .state = .state o old p)
     (agreed : old ≠ none → s .controller .state = .state o old p) :
     ∃ events finish, network.MTr ⟨endpoints verified o cs, s⟩ events finish ∧
       completed o q finish ∧ reports verified o p cs events q := by
-  induction h generalizing s old with
-  | nil => exact ⟨_, _, .refl, ⟨fun _ => rfl, _, stored, agreed⟩, reports_nil⟩
-  | @cons p c mid cs q step _ ih =>
-    obtain ⟨events, finish, run, done, obs⟩ :=
-      ih (s := returned o p c mid s) (old := some (p,c)) rfl (fun _ => rfl)
-    exact ⟨_, _, .stepL request_step (.stepL (compute_step stored step)
-      (.stepL response_step run)), done, reports_cons step obs⟩
+  obtain ⟨log, rfl, rfl, chain⟩ := trace_log h
+  obtain ⟨finish, run, done⟩ := forward_log chain stored agreed
+  exact ⟨labels o p log, finish, run, done, log, rfl, rfl, rfl, chain⟩
 
 private theorem round_trip {owner : Origin} {events : List Label} {finish : Configuration}
     (stored : s .worker .state = .state owner old p)
@@ -374,6 +400,14 @@ public theorem realizes (trace : Trace (verified o) p cs q) :
     ∃ events finish, network.MTr (initial verified o o p cs) events finish ∧
       completed o q finish ∧ reports verified o p cs events q :=
   forward (s := fun _ _ => .state o none p) (old := none) trace rfl (fun h => (h rfl).elim)
+
+/-- Every valid command-phase log can run to completion with its exact labels. -/
+public theorem realizes_log {log : List (Command × Phase)}
+    (verified : Origin → Prop)
+    (chain : ((Command.observe, p) :: log).IsChain fun a b => Step (verified o) a.2 b.1 b.2) :
+    ∃ finish, network.MTr (initial verified o o p (log.map Prod.fst)) (labels o p log) finish ∧
+      completed o ((log.map Prod.snd).getLastD p) finish :=
+  forward_log (s := fun _ _ => .state o none p) (old := none) chain rfl (fun h => (h rfl).elim)
 
 /-- Empty residual programs alone suffice to recover a continuous local trace,
 including both message payloads and the phase at each step. -/

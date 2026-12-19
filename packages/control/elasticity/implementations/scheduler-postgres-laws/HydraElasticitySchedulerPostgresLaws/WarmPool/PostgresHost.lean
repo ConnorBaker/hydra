@@ -5,6 +5,9 @@ import HydraElasticityLaws.WarmPool.Host
 import HydraElasticitySystemdLaws.WarmPool
 import HydraElasticityPostgresLaws.Managed.Intake.Lease
 import HydraFoundationProof.WP
+import HydraFoundation.Config
+import all Lean.Data.Json.Basic
+import all Lean.Data.Json.FromToJson.Basic
 import all HydraElasticitySchedulerPostgres.WarmPool.PostgresHost
 import all HydraElasticityPostgresLaws.Managed.Intake.Lease
 import all HydraElasticityPostgres.Managed.Intake.Lease
@@ -102,6 +105,44 @@ private theorem sameTerm {a b : Term} (ok : (a == b) = true) : a = b := by
   cases a; cases b
   simpa [BEq.beq, instBEqTerm.beq] using ok
 
+private theorem decoded_pair {α β : Type} [FromJson α] [FromJson β]
+    {doc : Json} {k1 k2 : String} {v1 : α} {v2 : β}
+    (ok : Hydra.Config.decodeObj doc (fun fields =>
+      Prod.mk <$> Hydra.Config.field fields k1 <*> Hydra.Config.field fields k2) = .ok (v1, v2)) :
+    doc.getObjValAs? α k1 = .ok v1 ∧ doc.getObjValAs? β k2 = .ok v2 := by
+  unfold Hydra.Config.decodeObj at ok
+  cases doc with
+  | null | bool _ | num _ | str _ | arr _ =>
+    simp [Json.getObj?, Bind.bind, Except.bind] at ok
+  | obj fields =>
+    simp only [Json.getObj?, pure, Except.pure, Bind.bind, Except.bind,
+      Hydra.Config.Validate.toExceptString,
+      Hydra.Config.Validate.toExcept, Hydra.Config.field, Hydra.Config.fieldWith,
+      Hydra.Config.Validate.ofExcept, Hydra.Config.Validate.mapErrors,
+      Functor.map, Hydra.Config.Validate.map, Seq.seq, Hydra.Config.Validate.seq,
+      Hydra.Config.Validate.fail] at ok
+    cases h1 : fields[k1]? with
+    | none =>
+      cases h2 : fields[k2]? with
+      | none => simp [h1, h2] at ok
+      | some r2 => cases jf2 : fromJson? (α := β) r2 <;> simp [h1, h2, jf2] at ok
+    | some r1 =>
+      cases h2 : fields[k2]? with
+      | none =>
+        cases jf1 : fromJson? (α := α) r1 <;> simp [h1, h2, jf1] at ok
+      | some r2 =>
+        cases jf1 : fromJson? (α := α) r1 with
+        | error =>
+          cases jf2 : fromJson? (α := β) r2 <;> simp [h1, h2, jf1, jf2] at ok
+        | ok a1 =>
+          cases jf2 : fromJson? (α := β) r2 with
+          | error => simp [h1, h2, jf1, jf2] at ok
+          | ok a2 =>
+            simp [h1, h2, jf1, jf2] at ok
+            obtain ⟨rfl, rfl⟩ := ok
+            simp [Json.getObjValAs?, Json.getObjValD, Json.getObjVal?, pure, Except.pure,
+              Except.toOption, Option.getD, h1, h2, jf1, jf2]
+
 -- Invert the exact result returned for stdout. The operator owns the
 -- mounted files. Neither interrupted command nor negative readback
 -- grants permission to restore an ordinary host intent.
@@ -135,11 +176,10 @@ private theorem handoff_ok {c : HostConfig} {psql expected holder confirm s t re
     rw [mounted] at callback
     obtain ⟨text, p, read, rest⟩ := eioBindOk callback
     obtain ⟨intent, i, json, rest⟩ := eioBindOk rest
-    obtain ⟨fromTerm, j, fromValue, rest⟩ := eioBindOk rest
-    obtain ⟨target, k, toValue, rest⟩ := eioBindOk rest
+    obtain ⟨⟨fromTerm, target⟩, j, fieldsOk, rest⟩ := eioBindOk rest
     obtain ⟨decoded, rfl⟩ := parsed json
-    obtain ⟨predecessor, rfl⟩ := parsed fromValue
-    obtain ⟨successor, rfl⟩ := parsed toValue
+    obtain ⟨decodedFields, rfl⟩ := parsed fieldsOk
+    obtain ⟨predecessor, successor⟩ := decoded_pair decodedFields
     by_cases valid : (fromTerm == prior && target == holder) = true
     · simp only [valid, ↓reduceIte] at rest
       obtain ⟨same, target_eq⟩ := Bool.and_eq_true_iff.mp valid

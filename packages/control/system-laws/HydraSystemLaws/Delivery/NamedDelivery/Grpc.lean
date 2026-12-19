@@ -9,6 +9,7 @@ public import HydraSystemLaws.Delivery.NamedDelivery.Publication
 public import HydraSystemLaws.Delivery.NamedReceipt.Receiver
 public import HydraSystemLaws.Store.PublicationRefinement.Joint.Retention
 import HydraFoundationProof.WP
+import HydraTransportLaws.Grpc.Unary
 import all HydraDelivery.NamedDelivery
 import all HydraDeliveryNix.Store.NamedReceipt.Receiver
 import all HydraDeliveryRpc.NamedDelivery.Grpc
@@ -163,6 +164,7 @@ public theorem client_received {endpoint : Transport.Grpc.Endpoint} {reply : Rep
   split at rest
   case isFalse => obtain ⟨_, _, bad, _⟩ := eio_bind_ok rest; exact (eio_throw_ok bad).elim
   obtain ⟨bytes, v, received, rest⟩ := eio_bind_ok rest
+  rw [Hydra.Transport.Grpc.UnaryEndpoint.callBodyBefore_eq] at received
   cases decoded : decodeReply limit q bytes with
   | none => rw [decoded] at rest; exact (eio_throw_ok rest).elim
   | some answer =>

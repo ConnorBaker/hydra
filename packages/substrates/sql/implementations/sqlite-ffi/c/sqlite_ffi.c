@@ -162,6 +162,7 @@ static int run_sql_impl(sqlite3 *db, const char *sql, b_lean_obj_arg params_obj,
                         int collect_rows, str_buf *out, char **err_out) {
   const char *tail = sql;
   int stmt_count = 0;
+  int any_row = 0;
 
   while (tail && *tail) {
     sqlite3_stmt *stmt = NULL;
@@ -193,13 +194,14 @@ static int run_sql_impl(sqlite3 *db, const char *sql, b_lean_obj_arg params_obj,
     int ncols = sqlite3_column_count(stmt);
     while ((rc = sqlite3_step(stmt)) == SQLITE_ROW) {
       if (!collect_rows) continue;
-      if (out->len > 0) {
+      if (any_row) {
         if (!buf_append(out, "\n", 1)) {
           sqlite3_finalize(stmt);
           *err_out = strdup("out of memory");
           return 0;
         }
       }
+      any_row = 1;
       for (int c = 0; c < ncols; ++c) {
         if (c > 0) {
           if (!buf_append(out, "|", 1)) {

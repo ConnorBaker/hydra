@@ -75,23 +75,29 @@ def Legacy.encode (request : Request) (binding operation : Option ByteArray) : B
   StartRequest.encode ⟨toString request.attempt.invocation, toString request.attempt.number,
     request.profile, binding.getD ByteArray.empty, operation.getD ByteArray.empty⟩
 
+private def legacySpec : Hydra.Transport.Grpc.UnaryEndpoint :=
+  ⟨Wire.serviceName, Wire.methodName, "evaluation start", maxReplyBytes, 2 * maxRequestBytes⟩
+
 /-- Bound the complete response, allowing HTTP/2 framing overhead separately
 from the 512-byte decoded payload. -/
-def Legacy.receive (endpoint : Endpoint) (deadline : Nat) (bytes : ByteArray) :=
-  endpoint.responseBefore deadline Wire.serviceName Wire.methodName bytes (2 * maxRequestBytes)
+def Legacy.receive (endpoint : Endpoint) (deadline : Nat) (bytes : ByteArray) :
+    IO (Except String _root_.Grpc.CallResult) :=
+  endpoint.callCheckedBefore legacySpec deadline bytes
+
+private def receiveChecked (call : IO (Except String _root_.Grpc.CallResult))
+    (decode : ByteArray → Except String α) : IO (Except Error α) := do
+  match ← call.toBaseIO with
+  | .error cause => return .error (.transport cause)
+  | .ok (.error cause) => return .error (.invalidReply cause)
+  | .ok (.ok result) =>
+    unless result.status.code == .ok do return .error (.status result.status)
+    return (decode result.message).mapError .invalidReply
 
 private def send (endpoint : Endpoint) (request : Request)
     (bytes : ByteArray) (operation : Option ByteArray) :
     IO (Except Error Admission) := do
   let deadline ← endpoint.deadline
-  match ← (Legacy.receive endpoint deadline bytes).toBaseIO with
-  | .error cause => return .error (.transport cause)
-  | .ok response =>
-    match ← (Hydra.Transport.Grpc.unaryResult maxReplyBytes response).toBaseIO with
-    | .error cause => return .error (.invalidReply cause.toString)
-    | .ok result =>
-      unless result.status.code == .ok do return .error (.status result.status)
-      return (Legacy.decodeReply request operation result.message).mapError .invalidReply
+  receiveChecked (Legacy.receive endpoint deadline bytes) (Legacy.decodeReply request operation)
 
 private def call (endpoint : Endpoint) (request : Request) (binding : Option ByteArray) :
     IO (Except Error Admission) := ExceptT.run do
@@ -205,20 +211,17 @@ private def decodePrelaunchReply (authority : JournalAuthority.Id) (request : Pr
     throw "prelaunch reply does not match the exact request and canonical encoding"
   JournalAuthority.Wire.checked authority wire.authority result
 
+private def mutationSpec (method : String) : Hydra.Transport.Grpc.UnaryEndpoint :=
+  ⟨Wire.serviceName, method, "evaluator", maxAuthorityReplyBytes, 2 * maxAuthorityReplyBytes⟩
+
 private def callMutation (endpoint : Endpoint) (authority : JournalAuthority.Id) (method : String) (request : Prelaunch.Request)
     (bytes : ByteArray) (decode : (id : JournalAuthority.Id) → Prelaunch.Request → ByteArray → Except String (JournalAuthority.Receipt id α)) :
     IO (Except Error (JournalAuthority.Receipt authority α)) := do
   if bytes.size > Wire.maxAuthorityRequestBytes then return .error (.invalidRequest "oversized evaluator request")
   if let .error cause := request.validate then return .error (.invalidRequest cause)
-  let call := endpoint.responseBefore (← endpoint.deadline) Wire.serviceName method bytes (2 * maxAuthorityReplyBytes)
-  let response ← match ← call.toBaseIO with
-    | .error cause => return .error (.transport cause)
-    | .ok response => pure response
-  match ← (Hydra.Transport.Grpc.unaryResult maxAuthorityReplyBytes response).toBaseIO with
-  | .error cause => return .error (.invalidReply cause.toString)
-  | .ok result =>
-    unless result.status.code == .ok do return .error (.status result.status)
-    return (decode authority request result.message).mapError .invalidReply
+  let deadline ← endpoint.deadline
+  receiveChecked (endpoint.callCheckedBefore (mutationSpec method) deadline bytes)
+    (decode authority request)
 
 /-- Exact request body used at the selected authority. -/
 def Authority.encode (id : JournalAuthority.Id) (q : Prelaunch.Request) : ByteArray :=

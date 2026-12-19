@@ -5,6 +5,10 @@ name = "hydra-lib-planning-files"
 warningAsError = true
 
 [[require]]
+name = "hydra-lib-foundation"
+path = "../../../../foundation/core"
+
+[[require]]
 name = "hydra-lib-planning"
 path = "../../core"
 

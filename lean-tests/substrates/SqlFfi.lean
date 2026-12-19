@@ -75,6 +75,20 @@ def main : IO Unit := do
       require (rows == "10|1|deadbeef\n11|1|")
         s!"unexpected parameterized query rows: {rows}"
 
+      -- Multi-SELECT batch and empty/NULL-column row separators.
+      let multi ← conn.queryLines "SELECT 1, 'a'; SELECT 2, 'b';"
+      require (multi == "1|a\n2|b") s!"unexpected multi-SELECT result: {multi}"
+      let emptyMid ← conn.queryLines "SELECT 'before'; SELECT ''; SELECT 'after';"
+      require (emptyMid == "before\n\nafter") s!"unexpected empty-middle row separator result: {emptyMid}"
+      let nullFirst ← conn.queryLines "SELECT NULL, 'x'; SELECT 'y';"
+      require (nullFirst == "|x\ny") s!"unexpected null-first row separator result: {nullFirst}"
+      let nullMid ← conn.queryLines "SELECT 'a'; SELECT NULL, NULL; SELECT 'b';"
+      require (nullMid == "a\n|\nb") s!"unexpected null-middle row separator result: {nullMid}"
+      let emptyLead ← conn.queryLines "SELECT ''; SELECT 'after';"
+      require (emptyLead == "after") s!"unexpected empty-lead row result: {emptyLead}"
+      let emptyThenNull ← conn.queryLines "SELECT ''; SELECT NULL, 'a';"
+      require (emptyThenNull == "|a") s!"unexpected empty-then-null row result: {emptyThenNull}"
+
       -- Committed transaction persists data on the same connection.
       conn.withTransaction fun tx => do
         tx.execParams "INSERT INTO parents (id, label) VALUES (?, ?);"

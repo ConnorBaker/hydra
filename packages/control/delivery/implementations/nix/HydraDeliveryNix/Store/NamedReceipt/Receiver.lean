@@ -4,6 +4,7 @@ public import HydraDelivery.NamedDelivery
 public import HydraDeliveryFiles.NamedDelivery.Acknowledgement
 import HydraDeliveryFiles.NamedDelivery.Files
 public import HydraStore.NamedReceipt.Probe
+import HydraFoundation.Config
 import HydraStore.NamedReceipt
 import HydraStore.Retention
 
@@ -20,10 +21,10 @@ private structure OrderRecord where
   report : Json
 
 private instance : FromJson OrderRecord where
-  fromJson? json := do
-    let order ← json.getObjValAs? Order "order"
-    let report ← json.getObjVal? "report"
-    pure ⟨order, report⟩
+  fromJson? json := Hydra.Config.decodeObj json fun fields =>
+    OrderRecord.mk <$>
+      Hydra.Config.field fields "order" <*>
+      Hydra.Config.field fields "report"
 
 private def record (order : Order) (report : Json) : String :=
   (Json.mkObj [("order", toJson order), ("report", report)]).compress

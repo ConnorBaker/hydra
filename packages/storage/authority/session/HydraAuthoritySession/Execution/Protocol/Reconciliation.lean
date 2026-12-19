@@ -4,6 +4,7 @@ public import Cslib.Languages.Mech.Choreography.Basic
 public import Cslib.Languages.StatefulProcesses.Network
 public import HydraAuthority.DispatchDiscovery
 public import HydraAuthoritySession.Execution.Protocol.CompletionSession
+public import HydraSessions.Transcript
 
 /-!
 One finite reconciliation exchange. Discovery and dispatch consult separate authority
@@ -242,16 +243,16 @@ public def Cycle.messages [DecidableEq Claimant] (cycle : Cycle OperationId Clai
 
 /-- Local signature for each participant in `Reconciliation`. -/
 public abbrev localSig (OperationId Claimant Descriptor : Type) : Mech.LocalSig :=
-  ⟨Unit, fun _ => Payload OperationId Claimant Descriptor⟩
+  Hydra.Sessions.Transcript.localSig (Payload OperationId Claimant Descriptor)
 
 /-- Network signature for `Reconciliation`. -/
 public abbrev sig (OperationId Claimant Descriptor : Type) : Mech.Sig Role :=
-  fun _ => localSig OperationId Claimant Descriptor
+  Hydra.Sessions.Transcript.sig Role (Payload OperationId Claimant Descriptor)
 
 /-- The single local cell of each participant. -/
 public abbrev cell {OperationId Claimant Descriptor : Type} :
     (localSig OperationId Claimant Descriptor).Var (Payload OperationId Claimant Descriptor) :=
-  ⟨(), rfl⟩
+  Hydra.Sessions.Transcript.cell
 
 /-- The global language of the CSLib reconciliation example. -/
 public abbrev Choreography (OperationId Claimant Descriptor : Type) :=
@@ -260,8 +261,7 @@ public abbrev Choreography (OperationId Claimant Descriptor : Type) :=
 /-- Interpret a finite message list as literal global communications in CSLib. -/
 public def payloadChoreography (messages : List (Payload OperationId Claimant Descriptor)) :
     Choreography OperationId Claimant Descriptor :=
-  messages.foldr (fun message rest =>
-    .pre (.com message.roles.1 (.val message) message.roles.2 cell) rest) .nil
+  Hydra.Sessions.Transcript.exchange Payload.roles Payload.roles_distinct messages
 
 /-- A concrete global exchange in CSLib. A `Cycle` selects one permitted finite
 branch and supplies its observations, including an empty dispatch if eligibility changed. -/
@@ -272,46 +272,22 @@ public def Cycle.exchange [DecidableEq Claimant] (cycle : Cycle OperationId Clai
 public abbrev Endpoint (OperationId Claimant Descriptor : Type) :=
   Process Role (localSig OperationId Claimant Descriptor) Empty Empty
 
-private def localCommunication (role sender receiver : Role)
-    (message : Payload OperationId Claimant Descriptor)
-    (rest : Endpoint OperationId Claimant Descriptor) : Endpoint OperationId Claimant Descriptor :=
-  if role = sender then .pre (.sendValue receiver (.val message)) rest
-  else if role = receiver then .pre (.recvValue sender cell) rest
-  else rest
-
-private def endpoints (messages : List (Payload OperationId Claimant Descriptor))
-    (role : Role) : Endpoint OperationId Claimant Descriptor :=
-  messages.foldr (fun message => localCommunication role message.roles.1 message.roles.2 message) .nil
-
 /-- Project literal communications between distinct roles in this finite fragment. -/
-public def project (role : Role) :
-    Choreography OperationId Claimant Descriptor → Option (Endpoint OperationId Claimant Descriptor)
-  | .nil => some .nil
-  | .pre (.com sender (.val message) receiver ⟨_, rfl⟩) rest =>
-    if sender = receiver then none
-    else (project role rest).map (localCommunication role sender receiver message)
-  | _ => none
-
-private theorem project_payloadChoreography (messages : List (Payload OperationId Claimant Descriptor))
-    (role : Role) : project role (payloadChoreography messages) = some (endpoints messages role) := by
-  induction messages with
-  | nil => rfl
-  | cons message rest ih =>
-    change project role (.pre (.com message.roles.1 (.val message) message.roles.2 cell)
-      (payloadChoreography rest)) = some (localCommunication role message.roles.1 message.roles.2 message
-        (endpoints rest role))
-    simp [project, message.roles_distinct, ih]
+public abbrev project (role : Role) :
+    Choreography OperationId Claimant Descriptor → Option (Endpoint OperationId Claimant Descriptor) :=
+  Hydra.Sessions.StraightLine.project role
 
 /-- The local program induced by the communication prefixes of `exchange`. -/
 public def Cycle.endpoint [DecidableEq Claimant]
     (cycle : Cycle OperationId Claimant Descriptor) (role : Role) :
-    Endpoint OperationId Claimant Descriptor := endpoints cycle.messages role
+    Endpoint OperationId Claimant Descriptor :=
+  Hydra.Sessions.Transcript.endpoint Payload.roles Payload.roles_distinct cycle.messages role
 
 /-- Projecting the global syntax gives each role its corresponding local program. -/
 public theorem Cycle.endpoint_projection [DecidableEq Claimant]
     (cycle : Cycle OperationId Claimant Descriptor) (role : Role) :
     project role cycle.exchange = some (cycle.endpoint role) :=
-  project_payloadChoreography cycle.messages role
+  Hydra.Sessions.Transcript.endpoint_projection Payload.roles Payload.roles_distinct cycle.messages role
 
 /-- A configuration of the synchronous role programs. -/
 public abbrev Configuration (OperationId Claimant Descriptor : Type) :=
@@ -328,39 +304,8 @@ public def endpointLts (OperationId Claimant Descriptor : Type) :
 
 /-- Interpret a payload as its synchronous observation. -/
 public def Payload.label (message : Payload OperationId Claimant Descriptor) :
-    Label OperationId Claimant Descriptor := .com message.roles.1 message.roles.2 message
-
-private theorem headStep (message : Payload OperationId Claimant Descriptor)
-    (tail : List (Payload OperationId Claimant Descriptor))
-    (store : (sig OperationId Claimant Descriptor).Store) :
-    (endpointLts OperationId Claimant Descriptor).Tr ⟨endpoints (message :: tail), store⟩ message.label
-      ⟨endpoints tail, store[⟨message.roles.2, cell⟩ := message]⟩ := by
-  refine .com (Network.Tr.com (prP := endpoints tail message.roles.1)
-    (prQ := endpoints tail message.roles.2) ?_ ?_ ?_) (.val message) rfl
-  · simp only [endpoints, List.foldr_cons, localCommunication]
-    exact .pre
-  · simp only [endpoints, List.foldr_cons, localCommunication, ite_eq_right (Ne.symm message.roles_distinct)]
-    exact .pre
-  · funext role
-    change endpoints tail role =
-      (Function.update (Function.update (endpoints (message :: tail)) message.roles.1
-        (endpoints tail message.roles.1)) message.roles.2 (endpoints tail message.roles.2)) role
-    by_cases receiver : role = message.roles.2
-    · subst role
-      rw [Function.update_self]
-    by_cases sender : role = message.roles.1
-    · rw [Function.update_of_ne receiver, sender, Function.update_self]
-    · simp [Function.update_of_ne, receiver, sender, endpoints, localCommunication]
-
-private theorem messagesTrace (messages : List (Payload OperationId Claimant Descriptor))
-    (store : (sig OperationId Claimant Descriptor).Store) :
-    ∃ final, (endpointLts OperationId Claimant Descriptor).MTr
-      ⟨endpoints messages, store⟩ (messages.map Payload.label) final ∧ ∀ role, final.net role = .nil := by
-  induction messages generalizing store with
-  | nil => exact ⟨_, .refl, fun _ => rfl⟩
-  | cons message tail ih =>
-    obtain ⟨final, trace, terminated⟩ := ih (store[⟨message.roles.2, cell⟩ := message])
-    exact ⟨final, .stepL (headStep message tail store) trace, terminated⟩
+    Label OperationId Claimant Descriptor :=
+  Hydra.Sessions.Transcript.label Payload.roles message
 
 /-- Project and deliver a supplied list of messages in the synchronous network.
 This lemma is about delivery of the given messages. A typed path or authority
@@ -372,8 +317,11 @@ public theorem payloadsExchangeTrace (messages : List (Payload OperationId Claim
       (endpointLts OperationId Claimant Descriptor).MTr
         ⟨programs, fun _ _ => .requestKeys⟩ (messages.map Payload.label) final ∧
       ∀ role, final.net role = .nil := by
-  obtain ⟨final, trace, halted⟩ := messagesTrace messages (fun _ _ => .requestKeys)
-  exact ⟨endpoints messages, final, project_payloadChoreography messages, trace, halted⟩
+  obtain ⟨final, trace, _, halted⟩ := Hydra.Sessions.Transcript.trace Payload.roles
+    Payload.roles_distinct messages (fun _ _ => .requestKeys)
+  exact ⟨Hydra.Sessions.Transcript.endpoint Payload.roles Payload.roles_distinct messages, final,
+    Hydra.Sessions.Transcript.endpoint_projection Payload.roles Payload.roles_distinct messages,
+    trace, halted⟩
 
 /-- The endpoint network can deliver the observations of any finite successful cycle in order.
 All its local programs terminate after the last rendezvous. -/
@@ -381,7 +329,9 @@ public theorem Cycle.exchangeTrace [DecidableEq Claimant]
     (cycle : Cycle OperationId Claimant Descriptor) :
     ∃ final, (endpointLts OperationId Claimant Descriptor).MTr
       ⟨cycle.endpoint, fun _ _ => .requestKeys⟩ (cycle.messages.map Payload.label) final ∧
-      ∀ role, final.net role = .nil :=
-  messagesTrace cycle.messages (fun _ _ => .requestKeys)
+      ∀ role, final.net role = .nil := by
+  obtain ⟨final, trace, _, halted⟩ := Hydra.Sessions.Transcript.trace Payload.roles
+    Payload.roles_distinct cycle.messages (fun _ _ => .requestKeys)
+  exact ⟨final, trace, halted⟩
 
 end Hydra.Protocol.Reconciliation

@@ -91,12 +91,8 @@ def lookup (endpoint : Hydra.Transport.Grpc.Endpoint) (limit deadline : Nat)
   let request := encodeRequest q
   unless limit < UInt32.size && decide (decodeRequest limit request = some q) do
     throw (IO.userError "invalid or oversized archive request")
-  let budget := 2 * limit + 65536
-  let result ← endpoint.withConnectionBefore stop
-      (maxReceivedWireBytes := some budget) fun connection => do
-    let response ← Hydra.Transport.Grpc.boundedUnaryResponse connection budget
-      service method endpoint.authority request
-    Hydra.Transport.Grpc.unaryBody "publication archive" limit response
+  let result ← Hydra.Transport.Grpc.UnaryEndpoint.callBodyBefore
+    ⟨service, method, "publication archive", limit, 2 * limit + 65536⟩ endpoint stop request
   let some event := decodeReply limit q result
     | throw (IO.userError "unconfirmed archive reply")
   if (← IO.monoMsNow) ≥ stop then throw (IO.userError "publication deadline expired")

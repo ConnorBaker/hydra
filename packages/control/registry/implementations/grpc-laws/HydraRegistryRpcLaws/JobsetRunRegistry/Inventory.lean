@@ -135,7 +135,11 @@ public theorem receive_eq (authority scope : ByteArray) (endpoint : IO Grpc.Endp
         (maxReceivedWireBytes := some maxReceivedWireBytes) (resolve := resolve) fun connection => do
           let response ← Hydra.Transport.Grpc.boundedUnaryResponse connection maxReceivedWireBytes
             "hydra.registry.v1.JobsetRunRegistry" "Inventory" ep.authority bytes
-          Hydra.Transport.Grpc.unaryBody "trigger registry" maxReplyBytes response) := by rfl
+          Hydra.Transport.Grpc.unaryBody "trigger registry" maxReplyBytes response) := by
+  unfold receive
+  simp only [request, Command.method, Method.name, service,
+    Hydra.Transport.Grpc.UnaryEndpoint.callBodyBefore_eq]
+  rfl
 
 private theorem returned
     (received : receive authority endpoint resolve scope Grpc.Command.inventory s = .ok body t)

@@ -49,24 +49,17 @@ def Legacy.handleOne (worker : Service) (bytes : ByteArray) : IO (ByteArray × _
   beginReply worker request expectedBinding operation (fun answer => Legacy.encodeReply request answer operation)
 
 /-- Legacy Start accepts exactly one request before invoking the service. -/
-def Legacy.handle (worker : Service) (frames : Array ByteArray) :
-    IO (ByteArray × _root_.Grpc.Status) := do
-  let #[bytes] := frames
-    | return (ByteArray.empty, .invalidArgument "expected one evaluator request")
-  Legacy.handleOne worker bytes
+def Legacy.handle (worker : Service) : _root_.Grpc.Stream.ClientStreamHandler :=
+  Hydra.Transport.Grpc.oneRequest (Legacy.handleOne worker)
 
 private def registerStart (server : _root_.Grpc.Server) (worker : Service) : _root_.Grpc.Server :=
-  server.registerClientStream Wire.serviceName Wire.methodName (Legacy.handle worker)
+  Hydra.Transport.Grpc.registerUnary server Wire.serviceName Wire.methodName (Legacy.handleOne worker)
 
 /-- Check the submitted identity and current profile before a journal mutation. -/
-def handleMutation (worker : Service) (authority : String)
+def handleMutationOne (worker : Service) (authority : String)
     (decode : ByteArray → Except String (String × Prelaunch.Request))
-    (apply : Prelaunch.Request → IO (ByteArray × _root_.Grpc.Status))
-    (frames : Array ByteArray) : IO (ByteArray × _root_.Grpc.Status) := do
-  -- The pinned unary handler discards all but the first request frame.
-  -- Check the entire half-closed request before touching the journal.
-  let #[bytes] := frames
-    | return (ByteArray.empty, .invalidArgument "expected one evaluator request")
+    (apply : Prelaunch.Request → IO (ByteArray × _root_.Grpc.Status)) :
+    _root_.Grpc.UnaryHandler := fun bytes => do
   unless bytes.size ≤ Wire.maxAuthorityRequestBytes do
     return (ByteArray.empty, .resourceExhausted "oversized evaluator request")
   let .ok (expected, request) := decode bytes
@@ -81,11 +74,23 @@ def handleMutation (worker : Service) (authority : String)
     return (ByteArray.empty, { code := .failedPrecondition, message := "wrong evaluator profile binding" })
   apply request
 
-/-- The callback registered for StartAtAuthority. -/
-def Authority.handle (worker : Service) (id : JournalAuthority.Id) :=
-  handleMutation worker id.val Authority.decodeRequest fun request =>
+/-- Check the submitted identity and current profile before a journal mutation. -/
+def handleMutation (worker : Service) (authority : String)
+    (decode : ByteArray → Except String (String × Prelaunch.Request))
+    (apply : Prelaunch.Request → IO (ByteArray × _root_.Grpc.Status)) :
+    _root_.Grpc.Stream.ClientStreamHandler :=
+  Hydra.Transport.Grpc.oneRequest (handleMutationOne worker authority decode apply)
+
+/-- The unary callback registered for StartAtAuthority. -/
+def Authority.handleOne (worker : Service) (id : JournalAuthority.Id) : _root_.Grpc.UnaryHandler :=
+  handleMutationOne worker id.val Authority.decodeRequest fun request =>
     beginReply worker ⟨request.attempt, request.profile⟩ (some request.profileBinding) (some request.operation)
       (Authority.encodeReply id.val request)
+
+/-- The callback registered for StartAtAuthority. -/
+def Authority.handle (worker : Service) (id : JournalAuthority.Id) :
+    _root_.Grpc.Stream.ClientStreamHandler :=
+  Hydra.Transport.Grpc.oneRequest (Authority.handleOne worker id)
 
 /-- Install exactly one Start policy. A provisioned authority requires the
 authority-qualified method for every start and serves Prelaunch at the same
@@ -100,9 +105,10 @@ def register (server : _root_.Grpc.Server) (worker : Service)
   | none => registerStart server worker
   | some (id, decideUnused) =>
     let authority := id.val
-    let server := server.registerClientStream Wire.serviceName Wire.authorityMethod (Authority.handle worker id)
-    server.registerClientStream Wire.serviceName Wire.prelaunchMethod <|
-      handleMutation worker authority Wire.decodePrelaunch fun request => do
+    let server := Hydra.Transport.Grpc.registerUnary server Wire.serviceName Wire.authorityMethod
+      (Authority.handleOne worker id)
+    Hydra.Transport.Grpc.registerUnary server Wire.serviceName Wire.prelaunchMethod <|
+      handleMutationOne worker authority Wire.decodePrelaunch fun request => do
         match ← (Prelaunch.apply decideUnused request).toBaseIO with
         | .ok result => return (Wire.encodePrelaunchReply authority request result, .ok)
         | .error _ => return (ByteArray.empty, .unavailable "prelaunch decision could not be confirmed")

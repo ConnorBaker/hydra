@@ -3,6 +3,8 @@ module
 public import Cslib.Languages.Mech.Choreography.Basic
 public import Cslib.Languages.StatefulProcesses.Network
 public import HydraCompletionApi.Completion
+public import HydraSessions.EndpointSteps
+public import HydraSessions.StraightLine
 import all HydraCompletionApi.Completion
 
 /-!
@@ -43,54 +45,42 @@ public inductive Signal where
 
 /-- Local signature for each participant in `CompletionRecovery`. -/
 public abbrev localSig : Mech.LocalSig.{0, 0} :=
-  ⟨Variable, fun _ => Value⟩
+  EndpointSteps.uniformLocalSig Variable Value
 
 /-- Network signature for `CompletionRecovery`. -/
 public abbrev sig : Mech.Sig.{0, 0, 0} Role :=
-  fun _ => localSig
+  EndpointSteps.uniformSig Role Variable Value
 
 /-- Key variable in the local signature. -/
-public abbrev keyVar : localSig.Var Value := ⟨.key, rfl⟩
+public abbrev keyVar : localSig.Var Value := EndpointSteps.uniformVar .key
 
 /-- Answer variable in the local signature. -/
-public abbrev answerVar : localSig.Var Value := ⟨.answer, rfl⟩
+public abbrev answerVar : localSig.Var Value := EndpointSteps.uniformVar .answer
 
 /-- Authority read relation lifted to `Value`. -/
 @[expose] public def readRel (history : History) : Value → Value → Prop
   | .generation key, value => value = .observation (history.read key)
   | _, _ => False
 
+private def steps (history : History) (wake : Bool) :
+    List (Hydra.Sessions.StraightLine.Step Role sig Signal) :=
+  let read : List (Hydra.Sessions.StraightLine.Step Role sig Signal) :=
+    [.com .caller (.var keyVar) .authority keyVar (by intro h; cases h),
+     .com .authority (.call (readRel history) (.var keyVar)) .caller answerVar (by intro h; cases h)]
+  if wake then .sel .notifier .caller .wake (by intro h; cases h) :: read else read
+
 /-- The caller may start the read independently or following an advisory
 wake-up. In both cases the request and reply exchange is the same. -/
 public def exchange (history : History) (wake : Bool) :
     Languages.Mech.Choreography Role sig Signal Empty :=
-  let read := Languages.Mech.Choreography.pre (.com .caller (.var keyVar) .authority keyVar)
-    (.pre (.com .authority (.call (readRel history) (.var keyVar)) .caller answerVar) .nil)
-  if wake then .pre (.sel .notifier .caller .wake) read else read
+  Hydra.Sessions.StraightLine.toChoreo (steps history wake)
 
 /-- A role's program in CSLib's synchronous process calculus. -/
 public abbrev Endpoint := Process Role localSig Signal Empty
 
-private def project (role : Role) :
-    Languages.Mech.Choreography Role sig Signal Empty → Option Endpoint
-  | .nil => some .nil
-  | .pre (.com sender expr receiver target) tail => do
-      if sender = receiver then none else
-        let next ← project role tail
-        if role = sender then some (.pre (.sendValue receiver expr) next)
-        else if role = receiver then some (.pre (.recvValue sender target) next)
-        else some next
-  | .pre (.sel sender receiver signal) tail => do
-      if sender = receiver then none else
-        let next ← project role tail
-        if role = sender then some (.pre (.sendLabel receiver signal) next)
-        else if role = receiver then some (.recvLabel sender [(signal, next)])
-        else some next
-  | _ => none
-
 /-- Project the communication and selection prefixes of the two branches. -/
 public def endpoints (history : History) (wake : Bool) (role : Role) : Endpoint :=
-  (project role (exchange history wake)).get (by cases wake <;> cases role <;> rfl)
+  Hydra.Sessions.StraightLine.endpoint (steps history wake) role
 
 /-- Configuration of the three local programs and their stores. -/
 public abbrev Configuration := Cfg Role sig Signal Empty
@@ -115,36 +105,6 @@ public def readLabels (wake : Bool) (key : Key) (answer : Observation) : List La
     .com .authority .caller (.observation answer : Value)]
   if wake then .sel .notifier .caller .wake :: labels else labels
 
-private def afterRequest (history : History) (key : Key) : Configuration where
-  net := fun
-    | .caller => .pre (.recvValue .authority answerVar) .nil
-    | .authority => .pre (.sendValue .caller (.call (readRel history) (.var keyVar))) .nil
-    | .notifier => .nil
-  store := (initial history false key).store[⟨Role.authority, keyVar⟩ := Value.generation key]
-
-private def afterReply (history : History) (key : Key) (answer : Observation) : Configuration where
-  net := fun _ => .nil
-  store := (afterRequest history key).store[⟨Role.caller, answerVar⟩ := Value.observation answer]
-
-private theorem requestStep (history : History) (key : Key) :
-    endpointLts.Tr (initial history false key) (.com .caller .authority (.generation key : Value))
-      (afterRequest history key) := by
-  refine .com (.com .pre .pre ?_) (.var keyVar) rfl
-  funext role
-  cases role <;> rfl
-
-private theorem replyStep (history : History) (key : Key) :
-    endpointLts.Tr (afterRequest history key)
-      (.com .authority .caller (.observation (history.read key) : Value))
-      (afterReply history key (history.read key)) := by
-  refine .com (.com .pre .pre (by funext role; cases role <;> rfl)) ?_ rfl
-  exact .call (.var keyVar) rfl
-
-private theorem wakeStep (history : History) (key : Key) :
-    endpointLts.Tr (initial history true key) (.sel .notifier .caller .wake)
-      (initial history false key) :=
-  .sel (.sel .pre (.recvLabel (List.mem_cons_self ..)) (by funext role; cases role <;> rfl)) rfl
-
 /-- Both variants admit a complete run. The caller receives the observation obtained
 by evaluating the read on its actual key in the authoritative history. -/
 public theorem readTrace (history : History) (key : Key) (wake : Bool) :
@@ -152,11 +112,25 @@ public theorem readTrace (history : History) (key : Key) (wake : Bool) :
       endpointLts.MTr (initial history wake key) (readLabels wake key (history.read key)) final ∧
       final.store .caller .answer = .observation (history.read key) ∧
       ∀ role, final.net role = .nil := by
-  have direct := LTS.MTr.stepL (requestStep history key) (.stepL (replyStep history key) .refl)
-  refine ⟨afterReply history key (history.read key), ?_, rfl, fun _ => rfl⟩
+  let s₀ := (initial history wake key).store
+  let s₁ := s₀[⟨Role.authority, keyVar⟩ := Value.generation key]
+  let s₂ := s₁[⟨Role.caller, answerVar⟩ := Value.observation (history.read key)]
+  have step1 : Hydra.Sessions.StraightLine.Step.Enabled (SelLabel := Signal)
+      (.com .caller (.var keyVar) .authority keyVar (by intro h; cases h))
+      s₀ (.com .caller .authority (.generation key : Value)) s₁ :=
+    .com (by intro h; cases h) (.var keyVar) rfl rfl
+  have step2 : Hydra.Sessions.StraightLine.Step.Enabled (SelLabel := Signal)
+      (.com .authority (.call (readRel history) (.var keyVar)) .caller answerVar (by intro h; cases h))
+      s₁ (.com .authority .caller (.observation (history.read key) : Value)) s₂ :=
+    .com (by intro h; cases h) (.call (.var keyVar) rfl) rfl rfl
+  have direct : Hydra.Sessions.StraightLine.GlobalTrace (steps history false) s₀
+      (readLabels false key (history.read key)) s₂ :=
+    .cons step1 (.cons step2 (.nil s₂))
+  refine ⟨⟨Hydra.Sessions.StraightLine.endpoint [], s₂⟩, ?_, rfl, fun _ => rfl⟩
   cases wake
-  · exact direct
-  · exact .stepL (wakeStep history key) direct
+  · exact Hydra.Sessions.StraightLine.trace_sound direct
+  · exact Hydra.Sessions.StraightLine.trace_sound
+      (.cons (.sel (by intro h; cases h) rfl rfl) direct)
 
 /-- A read after an advisory wake-up and one after recovery admit traces that
 return the same committed result if the authoritative history preserves the decision. -/
