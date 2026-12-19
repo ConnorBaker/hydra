@@ -149,8 +149,8 @@ private theorem managed (profileRead : Lean.Json.parse work.profileBinding = .ok
   rw [enabledDesc]
   cases outcome with
   | prelaunchRejected reason => exact (command reason rfl).elim
-  | completed => exact pure_apply _ w
-  | commandFailed _ _ => exact pure_apply _ w
+  | completed => rw [EIO.bind_of_ok _ (ofExcept_ok true w)]; exact pure_apply _ w
+  | commandFailed _ _ => rw [EIO.bind_of_ok _ (ofExcept_ok true w)]; exact pure_apply _ w
 
 /-- A delayed or lost Start answer permits a new observation of the exact
 receipt and an attributed first page. For an ordinary managed command,
@@ -207,9 +207,11 @@ public theorem Sent.command (sent : Sent store route call work assignment answer
       erw [h]
       dsimp only
       erw [bind_apply, bind_apply]
-      cases store.authority.release call.key assignment z <;> rfl
-  · simp only [joined]
-    exact pure_apply _ w
+      cases hrel : store.authority.release call.key assignment z with
+      | ok released u' => simp only [evidence, pure_apply]
+      | error e u' => rfl
+  · have bf : (false = true) = False := by decide
+    simp only [joined, bf, ↓reduceIte, evidence, pure_apply]
 
 open Hydra.Protocol.EvaluationPrelaunch
 

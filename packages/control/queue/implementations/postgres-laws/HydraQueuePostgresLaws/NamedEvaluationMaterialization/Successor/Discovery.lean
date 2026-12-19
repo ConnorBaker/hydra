@@ -54,12 +54,15 @@ A hint alone cannot supply a new intent. -/
 public theorem identified {l : Transfer grouped} {scope placement original target token d s t}
     (ok : discover l scope placement original target token s = .ok (some d) t) :
     Identified l scope placement original target token d s t := by
-  apply Triple.of_ok ok
-  unfold discover
+  unfold discover at ok
+  apply Triple.of_OptionT_some ok
   vcgen
+  all_goals simp only [OptionT.lift_some_iff, IO.ofExcept_ok_iff, EIO.throw_eq] at *
   all_goals try (exfalso; grind)
+  obtain ⟨hwork, rfl⟩ := (by assumption : NamedCapacity.interpret _ = .ok _ ∧ _)
+  obtain ⟨hcand, rfl⟩ := (by assumption : candidate _ _ _ = .ok _ ∧ _)
   subst_vars
-  obtain rfl := Option.some.inj (by assumption : some _ = some d)
+  dsimp only [OptionT.mk, OptionT.run] at *
   obtain ⟨hcall, hprod, hdesc⟩ := (by assumption : _ ∧ _ ∧ _)
   clear ok
   obtain ⟨scopeEq, tokenEq⟩ :=
@@ -122,12 +125,13 @@ public theorem resumed_group {l : ManagedWarm.GroupLink} {scope placement origin
     (ok : resumeGroup l scope placement original route token s = .ok (some (.matched result)) t) :
     ∃ d a, Identified l scope placement original id token d s a ∧ d.active ∧
       visitScheduled l scope placement original route d.request a = .ok (.matched result) t := by
-  apply Triple.of_ok ok
-  unfold resumeGroup
+  unfold resumeGroup at ok
+  apply Triple.of_OptionT_some ok
   vcgen
+  all_goals try simp only [OptionT.lift_some_iff] at *
   all_goals try (exfalso; grind)
   subst_vars
-  obtain rfl := Option.some.inj (by assumption : some _ = some (Visit.matched result))
+  dsimp only [OptionT.mk, OptionT.run] at *
   exact ⟨_, _, identified (by assumption), by assumption, by assumption⟩
 
 end Hydra.Controller.NamedEvaluationMaterialization.Postgres.Successor

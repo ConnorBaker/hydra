@@ -10,7 +10,7 @@ import all HydraAuthority.AuthorityPromotion
 import all HydraEvaluationSession.Protocol.EvaluationPages
 import all HydraIngestion.Remote
 import all HydraRegistryLaws.StandingEvaluation
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 import all HydraRegistryLaws.StandingEvaluation.Release
 
 /-! Recover direct release citations from a completed evaluator cursor.
@@ -63,6 +63,40 @@ public def project : Option Seal :=
       orderedOutputs m.selection inspect direct cursor.received.toList⟩
   else none
 
+private structure CheckedWitness {S J R O : Type} [DecidableEq S] [DecidableEq J] [DecidableEq O]
+    (m : Manifest) (p : Preview S J) (inspect : R → Path × Option J)
+    (direct : J → String → Option (String × String)) (success : O)
+    (cursor : Remote.Cursor S R O) (s : Seal) : Prop where
+  done : cursor.outcome = some success
+  attempt : (cursor.attempt.invocation.toNat, cursor.attempt.number.toNat) = p.attempt.2
+  source : (m.candidates.lookup p.attempt).map Prod.fst = some p.source
+  binding : cursor.source = p.binding
+  distinct : (names m).Nodup
+  preview : (p.jobs.map Prod.fst).Nodup
+  covers : ∀ n, n ∈ names m ↔ n ∈ p.jobs.map Prod.fst
+  unique : ((inventory m inspect cursor.received.toList).map Prod.fst).Nodup
+  jobs : ∀ n j, (n, j) ∈ inventory m inspect cursor.received.toList ↔
+    (n, j) ∈ p.jobs.map fun (name, job) => (name, some job)
+  cut : s.cut = p.cut
+  sAttempt : s.attempt = p.attempt
+  sSource : s.source = p.source
+  count : s.count = cursor.received.size
+  reports : s.reports = cursor.received.toList.map (citation m inspect direct)
+
+private theorem projectCheckedWitness {s : Seal}
+    (ok : project m p inspect direct success cursor = some s) :
+    CheckedWitness m p inspect direct success cursor s := by
+  unfold project at ok
+  split at ok
+  · rename_i checks
+    obtain ⟨done, attempt, source, compared⟩ := checks
+    obtain ⟨binding, distinct, preview, unique, covers, jobs⟩ := (matchesInventory_iff ..).mp compared
+    cases ok
+    refine ⟨done, attempt, source, binding, distinct, ?_, ?_, unique, jobs, rfl, rfl, rfl, rfl, rfl⟩
+    · simpa [Function.comp_def] using preview
+    · simpa [Function.comp_def] using covers
+  · cases ok
+
 /-- A projected seal matches the manifest and independent preview, retaining
 every position of the successful cursor, including unselected reports. -/
 public theorem project_checked {s : Seal}
@@ -77,16 +111,9 @@ public theorem project_checked {s : Seal}
       (n, j) ∈ p.jobs.map fun (name, job) => (name, some job)) ∧
     s.cut = p.cut ∧ s.attempt = p.attempt ∧ s.source = p.source ∧
     s.count = cursor.received.size ∧ s.reports = cursor.received.toList.map (citation m inspect direct) := by
-  unfold project at ok
-  split at ok
-  · rename_i checks
-    obtain ⟨done, attempt, source, compared⟩ := checks
-    obtain ⟨binding, distinct, preview, unique, covers, jobs⟩ := (matchesInventory_iff ..).mp compared
-    cases ok
-    refine ⟨done, attempt, source, binding, distinct, ?_, ?_, unique, jobs, rfl, rfl, rfl, rfl, rfl⟩
-    · simpa [Function.comp_def] using preview
-    · simpa [Function.comp_def] using covers
-  · cases ok
+  have w := projectCheckedWitness m p inspect direct success cursor ok
+  exact ⟨w.done, w.attempt, w.source, w.binding, w.distinct, w.preview, w.covers,
+    w.unique, w.jobs, w.cut, w.sAttempt, w.sSource, w.count, w.reports⟩
 
 /-- Each report returned by polling occupies its original ordinal in the
 projection. The successful terminal declares the entire retained length,
@@ -96,10 +123,9 @@ public theorem project_positions [DecidableEq R] {s : Seal} {start u rows v}
     (ok : project m p inspect direct success cursor = some s) :
     cursor.terminal = some ⟨s.count, success⟩ ∧ s.count = s.reports.length ∧
     ∀ row ∈ rows, s.reports[row.ordinal]? = some (citation m inspect direct row.report) := by
-  obtain ⟨done, _, _, _, _, _, _, _, _, _, _, _, count, reports⟩ :=
-    project_checked m p inspect direct success cursor ok
-  obtain ⟨marker, _, indexed⟩ := (calls.complete_iff done cursor.received.toList).mp rfl
-  rw [count, reports]
+  have w := projectCheckedWitness m p inspect direct success cursor ok
+  obtain ⟨marker, _, indexed⟩ := (calls.complete_iff w.done cursor.received.toList).mp rfl
+  rw [w.count, w.reports]
   refine ⟨?_, ?_, ?_⟩
   · simpa using marker
   · simp
@@ -119,17 +145,16 @@ public theorem project_citations_iff {s : Seal}
         cursor.received.toList[row.2.job.ordinal]? = some report ∧
         citation m inspect direct report =
           some (row.1, row.2.job.derivation, row.2.job.output, row.2.artifact) := by
-  obtain ⟨_, _, _, _, _, _, _, _, _, cut, attempt, source, count, reports⟩ :=
-    project_checked m p inspect direct success cursor ok
+  have w := projectCheckedWitness m p inspect direct success cursor ok
   rw [citations_iff]
-  simp [Cited, fixed, cut, attempt, source, count, reports, List.getElem?_map, Option.map_eq_some_iff]
+  simp [Cited, fixed, w.cut, w.sAttempt, w.sSource, w.count, w.reports,
+    List.getElem?_map, Option.map_eq_some_iff]
 
 namespace Replay
 
 open Remote.PageHistory
 
 local notation "Raw" => Remote.Cursor ByteArray ByteArray ByteArray
-local notation "Token" => ST.Internal.Void IO.RealWorld
 local notation "State" => AuthorityPromotion.State Entry
 
 private def pull {id : JournalAuthority.Id} (handle : JournalAuthority.Reader id)
@@ -191,29 +216,9 @@ public def readFull (full : Inventory J) (m : Manifest) (p : Preview ByteArray J
   readWith (full.agrees decode) m p decode direct success encode run producer epoch handle limit fuel
 
 variable {run : JobsetRunRegistry.Run Submission ByteArray} {handle : JournalAuthority.Reader id}
-    {state : State} {limit fuel : Nat} {s t : Token}
+    {state : State} {limit fuel : Nat} {s t : World}
 
-section
-set_option experimental.vcgen true
-
-private theorem pure_apply {ε α : Type} (x : α) (s : Token) :
-    (pure x : EIO ε α) s = .ok x s := by
-  apply Triple.ok_of
-  vcgen
-
-private theorem bind_ok {ε α β : Type} {x : EIO ε α} {f : α → EIO ε β} {b : β} {s t : Token} :
-    (x >>= f) s = .ok b t ↔ ∃ a u, x s = .ok a u ∧ f a u = .ok b t := by
-  constructor
-  · intro h
-    apply Triple.of_ok h
-    vcgen
-    grind
-  · rintro ⟨a, u, hx, hf⟩
-    rw [EIO.bind_of_ok _ hx, hf]
-
-end
-
-private theorem pulled {cursor last : Raw} {rows : List (Journal.ReportAt ByteArray)} {initial : Token}
+private theorem pulled {cursor last : Raw} {rows : List (Journal.ReportAt ByteArray)} {initial : World}
     (storage : ∀ offset u v page, handle.reader.readPage run.attempt offset limit u =
       .ok (.page page) v → CoveredPage state page)
     (prior : Reads state (.initial run.attempt run.binding) initial rows cursor s)
@@ -223,22 +228,22 @@ private theorem pulled {cursor last : Raw} {rows : List (Journal.ReportAt ByteAr
   induction fuel generalizing cursor rows s with
   | zero =>
     rw [pull] at read
-    rw [pure_apply] at read
+    rw [EIO.pure_eq] at read
     cases read
     exact ⟨_, prior⟩
   | succ fuel ih =>
     rw [pull] at read
     split at read
-    · rw [pure_apply] at read
+    · rw [EIO.pure_eq] at read
       cases read
       exact ⟨_, prior⟩
     rename_i active
     have openCursor : cursor.outcome = none := by simpa using active
-    obtain ⟨reply, u, poll, next⟩ := bind_ok.mp read
+    obtain ⟨reply, u, poll, next⟩ := EIO.bind_ok read
     cases reply with
     | error =>
       dsimp only at next
-      rw [pure_apply] at next
+      rw [EIO.pure_eq] at next
       cases next
     | ok page =>
       obtain ⟨_, raw, _, _, _, _, step⟩ := Remote.Poll.observed openCursor poll
@@ -258,16 +263,16 @@ private theorem firstBinding {raw : Raw} {success : ByteArray}
   cases fuel with
   | zero =>
     rw [pull] at read
-    rw [pure_apply] at read
+    rw [EIO.pure_eq] at read
     cases read
     cases done
   | succ n =>
     rw [pull, ite_eq_right (by intro h; cases h)] at read
-    obtain ⟨result, u, poll, rest⟩ := bind_ok.mp read
+    obtain ⟨result, u, poll, rest⟩ := EIO.bind_ok read
     cases result with
     | error =>
       dsimp only at rest
-      rw [pure_apply] at rest
+      rw [EIO.pure_eq] at rest
       cases rest
     | ok page =>
       obtain ⟨_, first, got, good, _⟩ := Remote.Poll.observed rfl poll
@@ -297,55 +302,56 @@ private theorem checked (check : List ByteArray → Bool) {p : Preview ByteArray
   unfold readWith at read
   split at read
   case isFalse =>
-    rw [pure_apply] at read
+    rw [EIO.pure_eq] at read
     cases read
   rename_i route
   obtain ⟨cut, owner, pin⟩ := route
-  obtain ⟨result, u, poll, accept⟩ := bind_ok.mp read
+  obtain ⟨result, u, poll, accept⟩ := EIO.bind_ok read
   cases result
   · dsimp only at accept
-    rw [pure_apply] at accept
+    rw [EIO.pure_eq] at accept
     cases accept
   rename_i raw
   dsimp only at accept
   split at accept
   case isFalse =>
-    rw [pure_apply] at accept
+    rw [EIO.pure_eq] at accept
     cases accept
   rename_i valid
   split at accept
   case isFalse =>
-    rw [pure_apply] at accept
+    rw [EIO.pure_eq] at accept
     cases accept
   rename_i exactRows
-  rw [pure_apply] at accept
+  rw [EIO.pure_eq] at accept
   obtain ⟨projected, rfl⟩ := EST.Out.ok.inj accept
-  obtain ⟨done, key, candidate, binding, distinct, preview, members, unique, jobs, acut, attempt, source, count, reports⟩ :=
-    project_checked m p _ direct success raw projected
+  have cw := projectCheckedWitness m p _ direct success raw projected
   obtain ⟨rows, calls⟩ := pulled storage .start rfl poll
   obtain ⟨trace, identity, original, protectedRows, marker⟩ :=
-    calls.replay (firstBinding storage poll done)
+    calls.replay (firstBinding storage poll cw.done)
       (by simp [CoveredMarker, Remote.Cursor.initial])
   have applied : Served state run.attempt snap := ⟨state, epoch, .refl, served⟩
+  have done := cw.done
   have seen : raw.terminal.isSome := by
     cases eq : raw.terminal <;>
       simp [Remote.Cursor.outcome, Remote.Cursor.completedMarker, eq] at done ⊢
   obtain ⟨allRows, terminal⟩ := replay_complete trace protectedRows done (marker seen) applied
+  have key := cw.attempt
   change raw.attempt = run.attempt at identity
   rw [identity] at key
-  rw [attempt, source, count, reports, allRows]
-  refine ⟨allRows ▸ exactRows, rfl, acut.trans cut, served.1, Prod.ext owner key.symm, candidate, pin,
-    binding.symm.trans original, (replay_prefix trace protectedRows applied).1, terminal, ?_, ?_, ?_, rfl⟩
+  rw [cw.sAttempt, cw.sSource, cw.count, cw.reports, allRows]
+  refine ⟨allRows ▸ exactRows, rfl, cw.cut.trans cut, served.1, Prod.ext owner key.symm, cw.source, pin,
+    cw.binding.symm.trans original, (replay_prefix trace protectedRows applied).1, terminal, ?_, ?_, ?_, rfl⟩
   · rw [← allRows]; simp
   · rw [← allRows]
     intro row mem
     obtain ⟨i, inside, rfl⟩ := Array.mem_iff_getElem.mp (Array.mem_toList_iff.mp mem)
     exact Array.all_eq_true.mp valid i inside
   · rw [← allRows, matchesInventory_iff]
-    refine ⟨(replay_prefix trace protectedRows applied).1.trans (binding.symm.trans original).symm,
-      distinct, ?_, unique, ?_, jobs⟩
-    · simpa [Function.comp_def] using preview
-    · simpa [Function.comp_def] using members
+    refine ⟨(replay_prefix trace protectedRows applied).1.trans (cw.binding.symm.trans original).symm,
+      cw.distinct, ?_, cw.unique, ?_, cw.jobs⟩
+    · simpa [Function.comp_def] using cw.preview
+    · simpa [Function.comp_def] using cw.covers
 
 /-- Successful bounded replay preserves the registered attempt and the
 whole order of a served journal at the independently assigned epoch.
@@ -396,25 +402,25 @@ public theorem full_inventory {full : Inventory J} {p : Preview ByteArray J}
     unfold readSeal readWith
     split at read
     case isFalse =>
-      rw [pure_apply] at read
+      rw [EIO.pure_eq] at read
       cases read
     rename_i route
     rw [ite_eq_left route]
-    obtain ⟨result, u, poll, rest⟩ := bind_ok.mp read
+    obtain ⟨result, u, poll, rest⟩ := EIO.bind_ok read
     rw [EIO.bind_of_ok _ poll]
     cases result
     · dsimp only at rest
-      rw [pure_apply] at rest
+      rw [EIO.pure_eq] at rest
       cases rest
     dsimp only at rest ⊢
     split at rest
     case isFalse =>
-      rw [pure_apply] at rest
+      rw [EIO.pure_eq] at rest
       cases rest
     rename_i valid
     split at rest
     case isFalse =>
-      rw [pure_apply] at rest
+      rw [EIO.pure_eq] at rest
       cases rest
     simpa only [valid, ↓reduceIte] using rest
   · unfold Inventory.agrees matchesInventory at agree
@@ -498,14 +504,14 @@ public theorem accepted_positions [DecidableEq Submission]
   cases accepted : restore original.request with
   | none =>
     simp only [accepted] at read
-    rw [pure_apply] at read
+    rw [EIO.pure_eq] at read
     cases read
   | some submitted =>
     obtain ⟨source, selected, jobs⟩ := submitted
     simp only [accepted] at read
     split at read
     case isFalse =>
-      rw [pure_apply] at read
+      rw [EIO.pure_eq] at read
       cases read
     rename_i compare
     obtain ⟨rfl, selection, perm⟩ := compare

@@ -59,7 +59,7 @@ public theorem routed {c render original} {id : JournalAuthority.Id}
     (ok : poll c render original route token s = .ok result t) :
     Routed c render original route token result s t := by
   apply Triple.of_ok ok
-  unfold poll
+  unfold poll NamedEvaluationMaterialization.Successor.pollM
   cases enabled : c.successor
   · vcgen
   rename_i pair

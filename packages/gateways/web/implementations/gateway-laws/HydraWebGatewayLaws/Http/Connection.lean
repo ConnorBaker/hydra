@@ -18,9 +18,6 @@ import all Std.Http.Data.Body.Full
 import all Std.Http.Data.Body.Stream
 import all Std.Http.Data.Response
 import all Std.Http.Server.Connection
-import all Std.Sync.Mutex
-import all Init.Control.StateRef
--- `Std.Sync.Mutex` internals kept via `import all Std.Sync.Mutex` above.
 
 /-! Serial GET observations on one HTTP/1 connection. Replay uses the installed
 machine on recorded reads and the full response from the installed callback.
@@ -98,13 +95,8 @@ public theorem schedule (got : receive m chunks = some (before, head))
     Ingress.pending_event (Attempt.attemptGateway service attempts)
       config ctx state head s
   refine ⟨pending, t, done, ?_, ?_⟩
-  · unfold StdHttpBridge.ConnState at state pending
-    unfold StdHttpBridge.ConnState.machine at advanced ⊢
-    unfold StdHttpBridge.processH1Events Connection.processH1Events at done
-    rw [← Array.forIn_toList] at done
-    simp only [List.forIn_cons, List.forIn_nil] at done
-    cases size : H1.Message.Head.getSize (dir := .receiving) head true <;>
-      rw [size] at done <;> cases done <;> exact advanced
+  · exact (Ingress.pending_event_machine (Attempt.attemptGateway service attempts)
+      config ctx state head done).trans advanced
   rw [Ingress.dispatch_pending (Attempt.attemptGateway service attempts)
     extensions ctx pending head found, stream, channel]
 
@@ -234,7 +226,7 @@ public theorem invalidRun (ok : check m index #["api", "v1", "jobsets", p, n, "r
       .ok (.badRequest, payload) s := by
     change id.repr ≠ segment at invalid
     simp [Historical.read, parsed, invalid]
-    exact ⟨_, rfl⟩
+    exact ⟨_, Hydra.WP.EIO.pure_eq _ s⟩
   obtain ⟨reason, rejected⟩ := rejected
   cases rejected.symm.trans read
   exact ⟨_, rejected, code, body⟩
@@ -243,10 +235,20 @@ section AttemptBindings
 
 open Hydra.Jobset.AttemptLogs Hydra.Protocol.AuthorityCall
 
+private theorem baseAsync_pure_eq {α : Type} (a : α) (s : Token) :
+    BaseAsync.pure a s = ⟨.pure a, s⟩ := by
+  unfold BaseAsync.pure
+  exact Hydra.WP.BaseIO.pure_eq _ s
+
 private theorem bindBase {α β : Type} {action : BaseAsync α} {x : α} {s t : Token}
     (done : action s = ⟨.pure x, t⟩) (f : α → BaseAsync β) :
     BaseAsync.bind action f .default false s = f x t := by
-  change BaseAsync.bind.bindAsyncTask .default false (action s).val f (action s).state = _
+  unfold BaseAsync.bind
+  change ((action.toRawBaseIO : BaseIO (MaybeTask α)) >>= fun t =>
+    (BaseAsync.bind.bindAsyncTask Task.Priority.default false t f).toRawBaseIO) s = _
+  rw [Hydra.WP.BaseIO.bind_eq]
+  change (BaseAsync.bind.bindAsyncTask Task.Priority.default false (action s).val f).toRawBaseIO
+    (action s).state = _
   rw [done]
   rfl
 
@@ -255,7 +257,7 @@ private theorem catchOk {α : Type} {action : ContextAsync α} {x : α} {ctx : C
     (tryCatch action f) ctx s = ⟨.pure (.ok x), t⟩ := by
   change BaseAsync.bind _ _ .default false s = _
   rw [bindBase done]
-  rfl
+  exact baseAsync_pure_eq _ _
 
 private theorem discoveryReturns (reader : Option Reader) (key : Discovery.StepKey) (s : Token) :
     ∃ answer t, Discovery.observe reader key s = .ok answer t := by

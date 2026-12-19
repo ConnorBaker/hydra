@@ -14,7 +14,7 @@ import all HydraPlanning.HeldLoad
 import all HydraSystemLaws.Placement.RecordingForecast.Selection
 import all HydraPlanning.PhaseAdvice
 import all HydraPlanningFiles.Planning.RecordingFile
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 import all Init.Data.Stream
 
 /-! Recover the manifest, its checked bindings and the generated report from
@@ -26,76 +26,38 @@ namespace Hydra.Controller.Planning.RecordingFile
 open Hydra.Scheduler Hydra.Completion Lean
 open Hydra.WP Std.WP
 
-local notation "Token" => ST.Internal.Void IO.RealWorld
-
-private theorem eio_bind_ok {ε α β : Type} {x : EIO ε α} {f : α → EIO ε β}
-    {b : β} {s t : Token} (h : (x >>= f) s = .ok b t) :
-    ∃ a u, x s = .ok a u ∧ f a u = .ok b t := by
-  apply Triple.of_ok h
-  set_option experimental.vcgen true in vcgen
-  subst_vars
-  apply Exists.intro; apply Exists.intro; constructor <;> assumption
-
-private theorem eio_pure_ok {ε α : Type} {a b : α} {s t : Token}
-    (h : (pure a : EIO ε α) s = .ok b t) : a = b ∧ s = t := by
-  apply Triple.of_ok h
-  set_option experimental.vcgen true in vcgen <;> assumption
-
-private theorem eio_throw_ok {ε α : Type} {e : ε} {b : α} {s t : Token}
-    (h : (throw e : EIO ε α) s = .ok b t) : False := by
-  apply Triple.of_ok h
-  set_option experimental.vcgen true in vcgen
-
-private theorem tryCatch_ok {ε α : Type} {x : EIO ε α} {handle : ε → EIO ε α}
-    {a : α} {s t : Token} (h : tryCatch x handle s = .ok a t) :
-    x s = .ok a t ∨ ∃ e u, x s = .error e u ∧ handle e u = .ok a t := by
-  apply Triple.of_ok h
-  set_option experimental.vcgen true in vcgen <;> subst_vars
-  · left; assumption
-  · right; exact ⟨_, _, by assumption, by assumption⟩
-
 variable {offers : Offers UInt64 UInt64 String} {incumbent : Snapshot.Plan}
   {advice : PhaseAdvice.Advice offers.snapshot incumbent} {clock : IO Nat}
   {file : System.FilePath} {lineage : Option LedgerLineage} {pool : String}
-  {planner : Snapshot → IO (Except String Snapshot.Plan)} {s t : Token}
+  {planner : Snapshot → IO (Except String Snapshot.Plan)} {s t : World}
 
-private theorem caught {α : Type} {action : IO (Except α α)} {a b : α} {r : Except α α} {u : Token}
+private theorem caught {α : Type} {action : IO (Except α α)} {a b : α} {r : Except α α} {u : World}
     (ok : (tryCatch action fun _ => pure (.error b)) s = .ok r t)
     (done : (EarlyReturn.runK r (fun x => pure x) (fun x => pure x) : IO α) t = .ok a u)
     (ne : a ≠ b) :
     ∃ result, action s = .ok result u ∧ EarlyReturn.runK result id id = a := by
-  rcases tryCatch_ok ok with hx | ⟨_, _, _, hCatch⟩
+  have htry : action s = .ok r t ∨ ∃ e v, action s = .error e v ∧
+      (pure (.error b) : IO (Except α α)) v = .ok r t := by
+    apply Triple.of_ok ok
+    set_option experimental.vcgen true in vcgen <;> subst_vars
+    · left; assumption
+    · right; exact ⟨_, _, by assumption, EIO.pure_eq _ _⟩
+  rcases htry with hx | ⟨_, _, _, hCatch⟩
   · cases r with
     | ok v =>
-      obtain ⟨rfl, rfl⟩ := eio_pure_ok done
+      obtain ⟨rfl, rfl⟩ := EIO.pure_ok done
       exact ⟨_, hx, rfl⟩
     | error v =>
-      obtain ⟨rfl, rfl⟩ := eio_pure_ok done
+      obtain ⟨rfl, rfl⟩ := EIO.pure_ok done
       exact ⟨_, hx, rfl⟩
-  · have hEq := (eio_pure_ok hCatch).1
+  · have hEq := (EIO.pure_ok hCatch).1
     subst hEq
-    exact absurd (eio_pure_ok done).1.symm ne
-
-private theorem parsed {α : Type} {x : Except String α} {a : α}
-    (ok : IO.ofExcept x s = .ok a t) : x = .ok a ∧ s = t := by
-  cases x with
-  | error e =>
-    exfalso
-    apply Triple.of_ok ok
-    set_option experimental.vcgen true in vcgen
-    contradiction
-  | ok v =>
-    have ⟨h1, h2⟩ : v = a ∧ s = t := by
-      apply Triple.of_ok ok
-      set_option experimental.vcgen true in vcgen
-      · rename_i _ heq _ _; cases heq; assumption
-      · assumption
-    exact ⟨congrArg Except.ok h1, h2⟩
+    exact absurd (EIO.pure_ok done).1.symm ne
 
 /-- Which reader produced this report from the parsed manifest and when
 the caller acquired it. Baseline acquisition uses the report cut. -/
 public def Generated (clock : IO Nat) (raw : Json) (feed : RecordingForecast.Report)
-    (acquired : Nat) (s t : Token) : Prop :=
+    (acquired : Nat) (s t : World) : Prop :=
   ∃ obj, raw.getObj? = .ok obj ∧
     if obj.contains "baseline" then
       Baseline.generate clock raw s = .ok feed t ∧ acquired = feed.cutMs
@@ -131,43 +93,43 @@ public theorem changed_manifest
   unfold refine at action
   dsimp only at action
   split at action
-  · subst io; obtain ⟨hEq, _⟩ := eio_pure_ok run; cases hEq; exfalso; exact changed (by simp [PhaseAdvice.Advice.result])
+  · subst io; obtain ⟨hEq, _⟩ := EIO.pure_ok run; cases hEq; exfalso; exact changed (by simp [PhaseAdvice.Advice.result])
   split at action
   swap
-  · subst io; obtain ⟨hEq, _⟩ := eio_pure_ok run; cases hEq; contradiction
+  · subst io; obtain ⟨hEq, _⟩ := EIO.pure_ok run; cases hEq; contradiction
   rename_i authority
   subst io
-  obtain ⟨_, _, attempted, finished⟩ := eio_bind_ok run
+  obtain ⟨_, _, attempted, finished⟩ := EIO.bind_ok run
   obtain ⟨result, body, done⟩ := caught attempted finished unavailable
-  obtain ⟨_, u, verified, body⟩ := eio_bind_ok body
-  obtain ⟨text, v, read, body⟩ := eio_bind_ok body
-  obtain ⟨raw, _, json, body⟩ := eio_bind_ok body
-  obtain ⟨parse, rfl⟩ := parsed json
+  obtain ⟨_, u, verified, body⟩ := EIO.bind_ok body
+  obtain ⟨text, v, read, body⟩ := EIO.bind_ok body
+  obtain ⟨raw, _, json, body⟩ := EIO.bind_ok body
+  obtain ⟨parse, rfl⟩ := IO.ofExcept_ok json
   cases coverage : RecordingForecast.Coverage.parse raw <;> rw [coverage] at body <;> dsimp only at body
-  · obtain ⟨_, _, _, body⟩ := eio_bind_ok body
-    cases (eio_pure_ok body).1; exact absurd done.symm unavailable
+  · obtain ⟨_, _, _, body⟩ := EIO.bind_ok body
+    cases (EIO.pure_ok body).1; exact absurd done.symm unavailable
   rename_i mode
-  obtain ⟨_, _, same, body⟩ := eio_bind_ok body
-  obtain ⟨rfl, rfl⟩ := eio_pure_ok same
+  obtain ⟨_, _, same, body⟩ := EIO.bind_ok body
+  obtain ⟨rfl, rfl⟩ := EIO.pure_ok same
   cases listed : raw.getObjValAs? (Array Expected) "offers" <;> rw [listed] at body <;> dsimp only at body
-  · cases (eio_pure_ok body).1; exact absurd done.symm unavailable
+  · cases (EIO.pure_ok body).1; exact absurd done.symm unavailable
   rename_i calls
   split at body
   swap
-  · cases (eio_pure_ok body).1; exact absurd done.symm unavailable
+  · cases (EIO.pure_ok body).1; exact absurd done.symm unavailable
   rename_i accepted
-  obtain ⟨obj, _, objOk, body⟩ := eio_bind_ok body
-  obtain ⟨object, rfl⟩ := parsed objOk
+  obtain ⟨obj, _, objOk, body⟩ := EIO.bind_ok body
+  obtain ⟨object, rfl⟩ := IO.ofExcept_ok objOk
   simp only [Bool.and_eq_true, beq_iff_eq, and_assoc] at accepted
   obtain ⟨domain, ledger, scope, snapshot, expiry, bound⟩ := accepted
   refine ⟨authority, text, raw, mode, calls, u, v, ?_⟩
   split at body
   · rename_i baseline
-    obtain ⟨feed, w, generated, body⟩ := eio_bind_ok body
-    obtain ⟨_, _, pair, body⟩ := eio_bind_ok body
-    obtain ⟨rfl, rfl⟩ := eio_pure_ok pair
-    obtain ⟨_, _, compared, body⟩ := eio_bind_ok body
-    obtain ⟨hEq, rfl⟩ := eio_pure_ok body
+    obtain ⟨feed, w, generated, body⟩ := EIO.bind_ok body
+    obtain ⟨_, _, pair, body⟩ := EIO.bind_ok body
+    obtain ⟨rfl, rfl⟩ := EIO.pure_ok pair
+    obtain ⟨_, _, compared, body⟩ := EIO.bind_ok body
+    obtain ⟨hEq, rfl⟩ := EIO.pure_ok body
     cases hEq
     cases done
     obtain ⟨available, complete, report⟩ := Measured.coverage_of_change compared changed
@@ -176,14 +138,14 @@ public theorem changed_manifest
       ⟨obj, object, by rw [ite_eq_left baseline]; exact ⟨generated, rfl⟩⟩,
       available, fun h => complete (by rw [h]; rfl), report⟩
   · rename_i fixed
-    obtain ⟨config, _, decode, body⟩ := eio_bind_ok body
-    obtain ⟨decoded, rfl⟩ := parsed decode
-    obtain ⟨feed, atFeed, generated, body⟩ := eio_bind_ok body
-    obtain ⟨acquired, w, timed, body⟩ := eio_bind_ok body
-    obtain ⟨_, _, pair, body⟩ := eio_bind_ok body
-    obtain ⟨rfl, rfl⟩ := eio_pure_ok pair
-    obtain ⟨_, _, compared, body⟩ := eio_bind_ok body
-    obtain ⟨hEq, rfl⟩ := eio_pure_ok body
+    obtain ⟨config, _, decode, body⟩ := EIO.bind_ok body
+    obtain ⟨decoded, rfl⟩ := IO.ofExcept_ok decode
+    obtain ⟨feed, atFeed, generated, body⟩ := EIO.bind_ok body
+    obtain ⟨acquired, w, timed, body⟩ := EIO.bind_ok body
+    obtain ⟨_, _, pair, body⟩ := EIO.bind_ok body
+    obtain ⟨rfl, rfl⟩ := EIO.pure_ok pair
+    obtain ⟨_, _, compared, body⟩ := EIO.bind_ok body
+    obtain ⟨hEq, rfl⟩ := EIO.pure_ok body
     cases hEq
     cases done
     obtain ⟨available, complete, report⟩ := Measured.coverage_of_change compared changed
@@ -195,11 +157,11 @@ public theorem changed_manifest
 /-- One successful text read and JSON decode per listed file, in order.
 Even a repeated path is read again. The contents can change between reads. -/
 public inductive Reads {α : Type} [FromJson α] :
-    List System.FilePath → Token → List α → Token → Prop where
+    List System.FilePath → World → List α → World → Prop where
   /-- No remaining paths or records, with the state unchanged. -/
-  | nil (s : Token) : Reads [] s [] s
+  | nil (s : World) : Reads [] s [] s
   /-- Decode the file contents and continue from the state after the read. -/
-  | cons {path paths text} {x : α} {xs} {s u t : Token}
+  | cons {path paths text} {x : α} {xs} {s u t : World}
       (read : IO.FS.readFile path s = .ok text u)
       (decode : (Json.parse text >>= fromJson?) = .ok x)
       (rest : Reads paths u xs t) : Reads (path :: paths) s (x :: xs) t
@@ -208,21 +170,21 @@ private def load {α β : Type} [FromJson β] (path : α → System.FilePath) (x
   IO.ofExcept (Json.parse (← IO.FS.readFile (path x)) >>= fromJson?)
 
 private theorem scan {α β : Type} [FromJson β] {path : α → System.FilePath}
-    {input : Array α} {acc out : Array β} {i : Nat} {s t : Token}
+    {input : Array α} {acc out : Array β} {i : Nat} {s t : World}
     (read : Array.mapM.map (load path) input i acc s = .ok out t) :
     ∃ rows, out.toList = acc.toList ++ rows ∧ Reads ((input.toList.drop i).map path) s rows t := by
   rw [Array.mapM.map] at read
   split at read
   · rename_i lt
-    obtain ⟨x, u, one, rest⟩ := eio_bind_ok read
+    obtain ⟨x, u, one, rest⟩ := EIO.bind_ok read
     unfold load at one
-    obtain ⟨text, v, got, decoded⟩ := eio_bind_ok one
-    obtain ⟨ok, rfl⟩ := parsed decoded
+    obtain ⟨text, v, got, decoded⟩ := EIO.bind_ok one
+    obtain ⟨ok, rfl⟩ := IO.ofExcept_ok decoded
     obtain ⟨rows, eq, loaded⟩ := scan rest
     rw [List.drop_eq_getElem_cons (show i < input.toList.length by simpa using lt)]
     exact ⟨x :: rows, by simpa using eq, by simpa using Reads.cons got ok loaded⟩
   · rename_i done
-    obtain ⟨rfl, rfl⟩ := eio_pure_ok read
+    obtain ⟨rfl, rfl⟩ := EIO.pure_ok read
     rw [List.drop_eq_nil_of_le (by simpa using Nat.le_of_not_gt done)]
     exact ⟨[], by simp, .nil _⟩
 termination_by input.size - i
@@ -285,13 +247,13 @@ private theorem unchanged {α β : Type} {xs : Array α} {init out : β}
   clear done init
   intro n le init done
   induction n generalizing init with
-  | zero => obtain ⟨rfl, rfl⟩ := eio_pure_ok done; rfl
+  | zero => obtain ⟨rfl, rfl⟩ := EIO.pure_ok done; rfl
   | succ i ih =>
     rw [Array.forIn'.loop] at done
-    obtain ⟨next, u, call, more⟩ := eio_bind_ok done
+    obtain ⟨next, u, call, more⟩ := EIO.bind_ok done
     cases each _ _ _ _ _ call
     cases next with
-    | done => obtain ⟨rfl, rfl⟩ := eio_pure_ok more; rfl
+    | done => obtain ⟨rfl, rfl⟩ := EIO.pure_ok more; rfl
     | yield => exact ih _ _ more
 
 private theorem Reads.length_eq {α} [FromJson α] {paths} {xs : List α} (r : Reads paths s xs t) :
@@ -331,14 +293,14 @@ private theorem consume {ps : List Baseline.FilePolicy} {init out : Acc}
   induction ps generalizing init with
   | nil =>
     rw [List.forIn_nil] at done
-    obtain ⟨rfl, rfl⟩ := eio_pure_ok done
+    obtain ⟨rfl, rfl⟩ := EIO.pure_ok done
     have empty := List.length_eq_zero_iff.mp same.symm
     exact ⟨rfl, [], .nil, by simp, by simp [empty]⟩
   | cons p ps ih =>
     obtain ⟨x, rest, front, eq⟩ := uncons init.2.2 (by intro e; simp [e] at same)
     rw [eq] at same ⊢
     rw [List.forIn_cons] at done
-    obtain ⟨next, v, call, more⟩ := eio_bind_ok done
+    obtain ⟨next, v, call, more⟩ := EIO.bind_ok done
     obtain ⟨rfl, b, bound, rfl⟩ := each p init x rest _ _ _ front call
     obtain ⟨rfl, bs, mapped, ordered, sampled⟩ := ih (init := (_, _, rest))
       (Nat.succ.inj same) more
@@ -378,7 +340,7 @@ public theorem metered_grid {raw : Json} {feed : RecordingForecast.Report}
     (used : feed.report.resources ≠ #[]) :
     ∃ (paths : Array System.FilePath) (policies : Array Baseline.FilePolicy)
         (cfg : RecordingForecast.Config) (rows : Array Recording)
-        (pairs : Array Baseline.Pair) (y z : Token),
+        (pairs : Array Baseline.Pair) (y z : World),
       MeteredGrid raw paths policies pairs feed.cutMs cfg ∧
       Reads paths.toList s rows.toList y ∧
       Reads (policies.toList.map (·.sample)) y pairs.toList z ∧
@@ -386,36 +348,36 @@ public theorem metered_grid {raw : Json} {feed : RecordingForecast.Report}
       RecordingForecast.project cfg rows feed.cutMs = .ok feed ∧
       Selected cfg.offers rows feed.cutMs := by
   unfold Baseline.generate at done
-  obtain ⟨fields, _, initial, done⟩ := eio_bind_ok done
-  obtain ⟨_, rfl⟩ := parsed initial
+  obtain ⟨fields, _, initial, done⟩ := EIO.bind_ok done
+  obtain ⟨_, rfl⟩ := IO.ofExcept_ok initial
   dsimp +zetaHave only at done
   split at done
-  · obtain ⟨_, _, bad, _⟩ := eio_bind_ok done; exact (eio_throw_ok bad).elim
+  · obtain ⟨_, _, bad, _⟩ := EIO.bind_ok done; exact (EIO.throw_ok_absurd bad).elim
   cases hBase : fields.get? "baseline" with
-  | none => rw [hBase] at done; exact (eio_throw_ok done).elim
+  | none => rw [hBase] at done; exact (EIO.throw_ok_absurd done).elim
   | some baseline =>
     rw [hBase] at done
-    obtain ⟨_, _, step, done⟩ := eio_bind_ok done
-    obtain ⟨_, rfl⟩ := parsed step
+    obtain ⟨_, _, step, done⟩ := EIO.bind_ok done
+    obtain ⟨_, rfl⟩ := IO.ofExcept_ok step
     split at done
-    · obtain ⟨_, _, bad, _⟩ := eio_bind_ok done; exact (eio_throw_ok bad).elim
-    obtain ⟨_, _, budgets, done⟩ := eio_bind_ok done
-    obtain ⟨_, rfl⟩ := parsed budgets
-    obtain ⟨_, _, loop, done⟩ := eio_bind_ok done
+    · obtain ⟨_, _, bad, _⟩ := EIO.bind_ok done; exact (EIO.throw_ok_absurd bad).elim
+    obtain ⟨_, _, budgets, done⟩ := EIO.bind_ok done
+    obtain ⟨_, rfl⟩ := IO.ofExcept_ok budgets
+    obtain ⟨_, _, loop, done⟩ := EIO.bind_ok done
     have budgetState := unchanged loop (by
       intro a b u v next step
-      obtain ⟨_, _, valid, checked⟩ := eio_bind_ok step
-      obtain ⟨_, rfl⟩ := parsed valid
+      obtain ⟨_, _, valid, checked⟩ := EIO.bind_ok step
+      obtain ⟨_, rfl⟩ := IO.ofExcept_ok valid
       split at checked
-      · obtain ⟨_, _, failed, _⟩ := eio_bind_ok checked; exact (eio_throw_ok failed).elim
-      · obtain ⟨rfl, rfl⟩ := eio_pure_ok checked; rfl)
+      · obtain ⟨_, _, failed, _⟩ := EIO.bind_ok checked; exact (EIO.throw_ok_absurd failed).elim
+      · obtain ⟨rfl, rfl⟩ := EIO.pure_ok checked; rfl)
     cases budgetState
-    obtain ⟨manifest, _, decode, done⟩ := eio_bind_ok done
-    obtain ⟨decoded, rfl⟩ := parsed decode
-    obtain ⟨rows, y, got, done⟩ := eio_bind_ok done
-    obtain ⟨pairs, z, meters, done⟩ := eio_bind_ok done
-    obtain ⟨cut, w, read, done⟩ := eio_bind_ok done
-    obtain ⟨state, _, applied, final⟩ := eio_bind_ok done
+    obtain ⟨manifest, _, decode, done⟩ := EIO.bind_ok done
+    obtain ⟨decoded, rfl⟩ := IO.ofExcept_ok decode
+    obtain ⟨rows, y, got, done⟩ := EIO.bind_ok done
+    obtain ⟨pairs, z, meters, done⟩ := EIO.bind_ok done
+    obtain ⟨cut, w, read, done⟩ := EIO.bind_ok done
+    obtain ⟨state, _, applied, final⟩ := EIO.bind_ok done
     have loaded := files (path := Baseline.FilePolicy.sample) meters
     have count : manifest.baseline.bindings.size = pairs.size := by
       simpa using loaded.length_eq
@@ -427,9 +389,9 @@ public theorem metered_grid {raw : Json} {feed : RecordingForecast.Report}
       rw [front] at step
       dsimp only at step
       cases h : Baseline.bindAt cut policy.toPolicy pair <;> rw [h] at step
-      · obtain ⟨_, _, failed, _⟩ := eio_bind_ok step; exact (eio_throw_ok failed).elim
-      · obtain ⟨rfl, rfl⟩ := eio_pure_ok step; exact ⟨rfl, _, rfl, rfl⟩)
-    obtain ⟨out, rfl⟩ := parsed final
+      · obtain ⟨_, _, failed, _⟩ := EIO.bind_ok step; exact (EIO.throw_ok_absurd failed).elim
+      · obtain ⟨rfl, rfl⟩ := EIO.pure_ok step; exact ⟨rfl, _, rfl, rfl⟩)
+    obtain ⟨out, rfl⟩ := IO.ofExcept_ok final
     unfold HeldLoad.project at out
     obtain ⟨same, valid⟩ := projected out used
     change feed.cutMs = cut at same
@@ -455,14 +417,14 @@ public theorem Generated.reads {raw : Json} {feed : RecordingForecast.Report} {a
       if obj.contains "baseline" then
         ∃ (paths : Array System.FilePath) (policies : Array Baseline.FilePolicy)
             (items : Array RecordingForecast.Offer) (rows : Array Recording)
-            (pairs : Array Baseline.Pair) (y z : Token),
+            (pairs : Array Baseline.Pair) (y z : World),
           Metered raw paths policies items ∧
           Reads paths.toList s rows.toList y ∧
           Reads (policies.toList.map (·.sample)) y pairs.toList z ∧
           clock z = .ok acquired t ∧ acquired = feed.cutMs ∧ Selected items rows acquired
       else
         ∃ (config : RecordingForecast.Config) (rows : Array Recording)
-            (y : Token) (now : Std.Time.Timestamp) (z : Token),
+            (y : World) (now : Std.Time.Timestamp) (z : World),
           fromJson? raw = .ok config ∧ Reads config.recordings.toList s rows.toList y ∧
           Std.Time.Timestamp.now y = .ok now z ∧
           RecordingForecast.project config rows now.toMillisecondsSinceUnixEpoch.val.toNat = .ok feed ∧
@@ -479,11 +441,11 @@ public theorem Generated.reads {raw : Json} {feed : RecordingForecast.Report} {a
   · rw [ite_eq_right route]
     obtain ⟨config, z, decode, done, timed⟩ := call
     unfold RecordingForecast.generate at done
-    obtain ⟨_, _, check, done⟩ := eio_bind_ok done
-    obtain ⟨_, rfl⟩ := parsed check
-    obtain ⟨rows, y, got, done⟩ := eio_bind_ok done
-    obtain ⟨now, _, read, final⟩ := eio_bind_ok done
-    obtain ⟨out, rfl⟩ := parsed final
+    obtain ⟨_, _, check, done⟩ := EIO.bind_ok done
+    obtain ⟨_, rfl⟩ := IO.ofExcept_ok check
+    obtain ⟨rows, y, got, done⟩ := EIO.bind_ok done
+    obtain ⟨now, _, read, final⟩ := EIO.bind_ok done
+    obtain ⟨out, rfl⟩ := IO.ofExcept_ok final
     exact ⟨config, rows, y, now, _, decode, history got, read, out, timed, projected out used⟩
 
 end Hydra.Controller.Planning.RecordingFile

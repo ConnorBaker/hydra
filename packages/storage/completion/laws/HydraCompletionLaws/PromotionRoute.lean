@@ -2,6 +2,7 @@ module
 
 public import HydraCompletionLaws.PromotionRefinement
 public import HydraCompletionPromotion.Route
+public import HydraSemantics.WithReceipts
 import HydraFoundationProof.WP
 import Mathlib.Logic.Function.Basic
 import Mathlib.Logic.Relation
@@ -355,6 +356,49 @@ public theorem reservation_matters {request rival : Request}
   have reserved : held.pending = some request := by simp [held, free, initial, begin, valid, Matches]
   refine ⟨?_, ?_, ?_, by simp [view, reserved], pending_exclusive reserved different, ?_⟩ <;>
     simp [held, free, initial, begin, valid, Matches, other, same.1, same.2.1, same.2.2]
+
+open Hydra.Semantics
+
+/-- Project route publication receipts to a `WithReceipts.Map`. -/
+@[expose] public def receipts (state : State) : WithReceipts.Map String Request Receipt :=
+  fun key => (state.receipt key).map fun receipt => ⟨receipt.request, receipt⟩
+
+/-- Every route-level preservation witness implies `WithReceipts.Preserves` on its receipts. -/
+public theorem preserves_to_withReceipts {before after : State} (h : Preserves before after) :
+    WithReceipts.Preserves before.receipts after.receipts := by
+  intro key rec retained
+  cases atKey : before.receipt key with
+  | none => simp [receipts, atKey] at retained
+  | some receipt =>
+    simp only [receipts, atKey, Option.map_some, Option.some.injEq] at retained
+    subst retained
+    simp [receipts, h.2.2 key receipt atKey]
+
+/-- The route state machine preserves all previously recorded publication receipts. -/
+@[expose] public def receiptsHom : WithReceipts.Hom State String Request Receipt where
+  records := receipts
+  step := Step
+  preserves := fun step => preserves_to_withReceipts (history_preserves (.single step))
+
+/-- Any finite sequence of route steps preserves every prior publication receipt. -/
+public theorem receipts_preserves_steps {before after : State}
+    (steps : Relation.ReflTransGen Step before after) :
+    WithReceipts.Preserves before.receipts after.receipts :=
+  receiptsHom.preserves_steps steps
+
+/-- A recorded publication receipt survives any finite sequence of route steps. -/
+public theorem receipt_survives_steps {before after : State}
+    (steps : Relation.ReflTransGen Step before after) {key : String} {receipt : Receipt}
+    (retained : before.receipt key = some receipt) :
+    after.receipt key = some receipt := by
+  have h : before.receipts key = some ⟨receipt.request, receipt⟩ := by simp [receipts, retained]
+  have h' := receiptsHom.record_survives_steps steps h
+  change after.receipts key = some ⟨receipt.request, receipt⟩ at h'
+  cases atKey : after.receipt key with
+  | none => simp [receipts, atKey] at h'
+  | some saved =>
+    simp only [receipts, atKey, Option.map_some, Option.some.injEq] at h'
+    exact congrArg some (congrArg WithReceipts.Record.receipt h')
 
 end State
 

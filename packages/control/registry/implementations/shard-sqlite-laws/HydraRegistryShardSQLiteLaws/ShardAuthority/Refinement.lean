@@ -10,7 +10,7 @@ import all HydraEvaluationApi.Remote
 import all HydraRegistryShardSQLite.IetsRun
 import all HydraRegistryShards.ShardAuthority.Materialize
 import all HydraEvaluationShards.ParallelEvaluation
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 import all HydraRegistryShardSQLite.Registry
 import all HydraRegistryShardSQLite.Sealing
 import all HydraRegistryShardSQLite.ReplayCheckpoint
@@ -32,45 +32,8 @@ Local validity alone does not impose that law.
 namespace Hydra.Controller.ShardAuthority.Refinement
 
 open Hydra.Evaluator Hydra.Evaluation
+open Hydra.WP (World)
 open scoped Hydra.WP
-
-set_option experimental.vcgen true
-
-private theorem io_bind_ok {ε α β : Type} {x : EIO ε α} {k : α → EIO ε β}
-    {s t : Hydra.WP.World} {b : β} :
-    (x >>= k) s = .ok b t ↔ ∃ a u, x s = .ok a u ∧ k a u = .ok b t := by
-  constructor
-  · intro h
-    cases hx : x s with
-    | ok a u =>
-      rw [Hydra.WP.EIO.bind_of_ok _ hx] at h
-      exact ⟨a, u, rfl, h⟩
-    | error e u =>
-      rw [Hydra.WP.EIO.bind_of_error _ hx] at h
-      cases h
-  · rintro ⟨a, u, hx, hk⟩
-    exact (Hydra.WP.EIO.bind_of_ok _ hx).trans hk
-
-private theorem eio_pure_refl {ε α : Type} (a : α) (s : Hydra.WP.World) :
-    (Pure.pure a : EIO ε α) s = .ok a s :=
-  Hydra.WP.Triple.ok_of (by vcgen)
-
-private theorem eio_pure_ok {ε α : Type} {a b : α} {s t : Hydra.WP.World}
-    (h : (Pure.pure a : EIO ε α) s = .ok b t) : a = b ∧ s = t := by
-  apply Hydra.WP.Triple.of_ok h
-  vcgen
-  all_goals grind
-
-private theorem eio_throw_ne_ok {ε α : Type} {e : ε} {a : α} {s t : Hydra.WP.World}
-    (h : (throw e : EIO ε α) s = .ok a t) : False := by
-  apply Hydra.WP.Triple.of_ok h
-  vcgen
-
-private theorem io_ofExcept_ok {α : Type} {x : Except String α} {a : α} {s t : Hydra.WP.World}
-    (h : IO.ofExcept x s = .ok a t) : x = .ok a ∧ s = t := by
-  apply Hydra.WP.Triple.of_ok h
-  vcgen
-  all_goals grind
 
 private theorem optionT_bind_run {m : Type → Type} [Monad m] {α β : Type}
     (x : OptionT m α) (k : α → OptionT m β) :
@@ -115,15 +78,15 @@ private theorem optionT_readerT_liftM_io_run {ρ α : Type} (x : IO α) (r : ρ)
     (liftM x : OptionT (ReaderT ρ IO) α).run.run r = (x >>= fun a => pure (some a)) := rfl
 
 private theorem readerT_exceptT_throw_bind {ρ ε α β : Type} {r : ρ} {e : ε}
-    {k : α → ReaderT ρ (ExceptT ε IO) β} {s t : Hydra.WP.World} {out : Except ε β}
+    {k : α → ReaderT ρ (ExceptT ε IO) β} {s t : World} {out : Except ε β}
     (h : ((throw e >>= k).run r).run s = .ok out t) : ∃ err, out = .error err := by
   rw [readerT_bind_run, readerT_throw_run, exceptT_bind_run, exceptT_throw_run, pure_bind] at h
   dsimp only at h
-  obtain ⟨he, _⟩ := eio_pure_ok h
+  obtain ⟨he, _⟩ := Hydra.WP.EIO.pure_ok h
   exact ⟨e, he.symm⟩
 
 private theorem readerT_exceptT_throw_seq {ρ ε α β : Type} {r : ρ} {e : ε}
-    {k : ReaderT ρ (ExceptT ε IO) β} {s t : Hydra.WP.World} {out : Except ε β}
+    {k : ReaderT ρ (ExceptT ε IO) β} {s t : World} {out : Except ε β}
     (h : (((throw e : ReaderT ρ (ExceptT ε IO) α) *> k).run r).run s = .ok out t) :
     ∃ err, out = .error err :=
   readerT_exceptT_throw_bind h
@@ -199,16 +162,11 @@ public def JournalView.Cites (view : JournalView c) (report : SQLite.Report) : P
   report.parent = c.parent ∧ report.shard = view.scope.id ∧
     report.assignment = view.assignment ∧ view.Emits report.ordinal report.name report.fact
 
-local notation "Token" => ST.Internal.Void IO.RealWorld
-
-/-- The controller's configured one-row verifier returned true before the
-SQLite transaction. The writer compares the assignment separately. A receipt
-replay can bypass this call altogether. -/
 public def ReportChecked (config : Config E) (scope : SQLite.Obligation) (report : SQLite.Report)
-    (s t : Token) : Prop :=
+    (s t : World) : Prop :=
   Materialize.checkReport config.reader scope report s = .ok true t
 
-variable {scope : SQLite.Obligation} {r : SQLite.Report} {s t : Token}
+variable {scope : SQLite.Obligation} {r : SQLite.Report} {s t : World}
 
 private theorem route_fields {assignment : SQLite.Assignment} {route : IetsRun.Route c.geometry}
     (found : c.route scope assignment = .ok route) :
@@ -240,7 +198,7 @@ open ReplayCheckpoint
 of this page returned an in-range cursor. This may be the default zero
 when the checkpoint row is absent. -/
 public def CheckpointLoad (store : Store) (request : Request)
-    (positives : Array SQLite.Report) (count : Nat) (outcome : String) (u : Token) : Prop :=
+    (positives : Array SQLite.Report) (count : Nat) (outcome : String) (u : World) : Prop :=
   ∃ start v,
     load store ⟨request, count, outcome⟩ positives u = .ok (some start) v ∧ start ≤ count
 
@@ -257,25 +215,25 @@ private theorem bound_page {Event Outcome : Type}
       (start == terminal.reportCount || !page.reports.isEmpty)) = true ∧
     (page.reports.zipIdx.all fun (row, i) => row.ordinal == start + i) = true := by
   unfold readBound at checked
-  obtain ⟨answer, u, read, valid⟩ := io_bind_ok.mp checked
-  cases answer <;> try cases (eio_pure_ok valid).1
+  obtain ⟨answer, u, read, valid⟩ := Hydra.WP.EIO.bind_ok checked
+  cases answer <;> try cases (Hydra.WP.EIO.pure_ok valid).1
   rename_i observed
   dsimp only at valid
-  split at valid <;> try cases (eio_pure_ok valid).1
+  split at valid <;> try cases (Hydra.WP.EIO.pure_ok valid).1
   cases term : observed.terminal <;> rw [term] at valid
-  · cases (eio_pure_ok valid).1
+  · cases (Hydra.WP.EIO.pure_ok valid).1
   dsimp only at valid
   split at valid
   swap
-  · cases (eio_pure_ok valid).1
+  · cases (Hydra.WP.EIO.pure_ok valid).1
   split at valid
   · rename_i header sealedAt bound seq
-    obtain ⟨hv, rfl⟩ := eio_pure_ok valid
+    obtain ⟨hv, rfl⟩ := Hydra.WP.EIO.pure_ok valid
     cases hv
     cases term.symm.trans closed
     simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at header
     exact ⟨read, header.1.1.1, header.1.1.2, header.1.2, header.2, bound, seq⟩
-  · cases (eio_pure_ok valid).1
+  · cases (Hydra.WP.EIO.pure_ok valid).1
 
 private theorem probe {Event Outcome : Type} {reader : Journal.Reader ByteArray Event Outcome}
     {attempt : Journal.Attempt} {source : ByteArray} {page : Journal.Page ByteArray Event Outcome}
@@ -299,7 +257,7 @@ private theorem probe {Event Outcome : Type} {reader : Journal.Reader ByteArray 
 compare-and-advance call returned true for its projected positives. -/
 public def PageAdvance {Event Outcome : Type} (store : Store) (request : Request)
     (count : Nat) (outcome : String) (inspect : Event → Option (Option (List String × String)))
-    (page : Journal.Page ByteArray Event Outcome) (u v : Token) : Prop :=
+    (page : Journal.Page ByteArray Event Outcome) (u v : World) : Prop :=
   ∃ positives, checkedPositives request inspect page = some positives ∧
     advance store ⟨request, count, outcome⟩ page.start (page.start + page.reports.size)
       positives u = .ok true v
@@ -310,12 +268,12 @@ public inductive ReplayPages {Event Outcome : Type}
     (store : Store) (request : Request) (reader : Journal.Reader ByteArray Event Outcome)
     (attempt : Journal.Attempt) (source : ByteArray) (count : Nat) (outcome : String)
     (marker : Outcome → Option String) (inspect : Event → Option (Option (List String × String)))
-    (limit : Nat) : Nat → Token → Token → Prop where
+    (limit : Nat) : Nat → World → World → Prop where
   /-- At the terminal count there is no further page read or advance. -/
-  | done {s : Token} : ReplayPages store request reader attempt source count outcome marker inspect
+  | done {s : World} : ReplayPages store request reader attempt source count outcome marker inspect
       limit count s s
   /-- Read a nonempty contiguous page, reconcile its positives and continue at the next ordinal. -/
-  | page {start : Nat} {s u v t : Token} {page : Journal.Page ByteArray Event Outcome}
+  | page {start : Nat} {s u v t : World} {page : Journal.Page ByteArray Event Outcome}
       {terminal : Journal.Terminal Outcome}
       (read : reader.readPage attempt start (min limit (count - start)) s = .ok (.page page) u)
       (producer : page.attempt = attempt) (input : page.source = source) (offset : page.start = start)
@@ -334,7 +292,7 @@ public theorem ReplayPages.reject_misnumbered {Event Outcome : Type}
     {store : Store} {request : Request} {reader : Journal.Reader ByteArray Event Outcome}
     {attempt : Journal.Attempt} {source : ByteArray} {count limit start : Nat} {outcome : String}
     {marker : Outcome → Option String} {inspect : Event → Option (Option (List String × String))}
-    {page : Journal.Page ByteArray Event Outcome} {u : Token}
+    {page : Journal.Page ByteArray Event Outcome} {u : World}
     (pending : start < count)
     (read : reader.readPage attempt start (min limit (count - start)) s = .ok (.page page) u)
     (wrong : (page.reports.zipIdx.all fun (row, i) => row.ordinal == start + i) = false) :
@@ -348,12 +306,12 @@ public theorem ReplayPages.reject_misnumbered {Event Outcome : Type}
 
 /-- The probe lookup returned this particular cursor and state. -/
 public def CursorLoaded (store : Store) (request : Request) (count : Nat) (outcome : String)
-    (probe : Array SQLite.Report) (start : Nat) (s u : Token) : Prop :=
+    (probe : Array SQLite.Report) (start : Nat) (s u : World) : Prop :=
   load store ⟨request, count, outcome⟩ probe s = .ok (some start) u
 
 /-- The final checkpoint query returned this witness. -/
 public def WitnessReturned (store : Store) (request : Request) (count : Nat) (outcome : String)
-    (witness : Verified) (v t : Token) : Prop :=
+    (witness : Verified) (v t : World) : Prop :=
   ReplayCheckpoint.completed store ⟨request, count, outcome⟩ v = .ok (.verified witness) t
 
 /-- Exact bounds and state transitions of one verified pass on a nonempty journal. -/
@@ -361,7 +319,7 @@ public def WitnessReturned (store : Store) (request : Request) (count : Nat) (ou
     (reader : Journal.Reader ByteArray Event Outcome) (attempt : Journal.Attempt) (source : ByteArray)
     (count : Nat) (outcome : String) (marker : Outcome → Option String)
     (inspect : Event → Option (Option (List String × String))) (limit budget : Nat)
-    (probe : Array SQLite.Report) (witness : Verified) (s t : Token) : Prop :=
+    (probe : Array SQLite.Report) (witness : Verified) (s t : World) : Prop :=
   ∃ start u v,
     CursorLoaded store request count outcome probe start s u ∧
     start ≤ count ∧ count ≤ start + budget ∧
@@ -372,7 +330,7 @@ public def WitnessReturned (store : Store) (request : Request) (count : Nat) (ou
 /-- An empty journal still requires an acknowledged compare-and-advance
 at zero between the cursor lookup and the final witness query. -/
 public def EmptyPass (store : Store) (request : Request) (outcome : String)
-    (witness : Verified) (s t : Token) : Prop :=
+    (witness : Verified) (s t : World) : Prop :=
   ∃ u v, CursorLoaded store request 0 outcome #[] 0 s u ∧
     advance store ⟨request, 0, outcome⟩ 0 0 #[] u = .ok true v ∧
     WitnessReturned store request 0 outcome witness v t ∧
@@ -383,11 +341,11 @@ private theorem returned_fields {store : Store} {request : Request} {count : Nat
     (complete : WitnessReturned store request count outcome witness s t) :
     witness.request = request ∧ witness.count = count := by
   unfold WitnessReturned ReplayCheckpoint.completed at complete
-  obtain ⟨_, _, _, done⟩ := io_bind_ok.mp complete
+  obtain ⟨_, _, _, done⟩ := Hydra.WP.EIO.bind_ok complete
   split at done
-  · cases (eio_pure_ok done).1
-  · obtain ⟨_, _, _, returned⟩ := io_bind_ok.mp done
-    obtain ⟨hr, _⟩ := eio_pure_ok returned
+  · cases (Hydra.WP.EIO.pure_ok done).1
+  · obtain ⟨_, _, _, returned⟩ := Hydra.WP.EIO.bind_ok done
+    obtain ⟨hr, _⟩ := Hydra.WP.EIO.pure_ok returned
     cases hr
     exact ⟨rfl, rfl⟩
 
@@ -417,8 +375,8 @@ public theorem checkpoint_probe {Event Outcome : Type}
       ∀ witness, result = .verified witness → 0 < terminal.reportCount →
         VerifiedSuffix store request reader identity.producerAttempt source terminal.reportCount
           outcome marker inspect pageLimit budget positives witness v t := by
-  have reject {v : Token} (eq : (pure .unavailable : IO ReplayCheckpoint.Result) v = .ok result t) :
-      False := available (eio_pure_ok eq).1.symm
+  have reject {v : World} (eq : (pure .unavailable : IO ReplayCheckpoint.Result) v = .ok result t) :
+      False := available (Hydra.WP.EIO.pure_ok eq).1.symm
   unfold Store.verify at run
   cases settlement : request.settlement <;> rw [settlement] at run <;>
     try exact (reject run).elim
@@ -439,10 +397,10 @@ public theorem checkpoint_probe {Event Outcome : Type}
   case none => exact (reject run).elim
   rename_i source
   dsimp only at run
-  obtain ⟨_ | reader, u, lookup, read⟩ := io_bind_ok.mp run
+  obtain ⟨_ | reader, u, lookup, read⟩ := Hydra.WP.EIO.bind_ok run
   · exact (reject read).elim
   dsimp only at read
-  obtain ⟨_ | page, v, checked, resume⟩ := io_bind_ok.mp read
+  obtain ⟨_ | page, v, checked, resume⟩ := Hydra.WP.EIO.bind_ok read
   · exact (reject resume).elim
   dsimp only at resume
   cases closed : page.terminal <;> rw [closed] at resume
@@ -456,7 +414,7 @@ public theorem checkpoint_probe {Event Outcome : Type}
   cases projected : checkedPositives request inspect page <;> rw [projected] at resume
   case none => exact (reject resume).elim
   dsimp only at resume
-  obtain ⟨_ | start, w, loaded, rest⟩ := io_bind_ok.mp resume
+  obtain ⟨_ | start, w, loaded, rest⟩ := Hydra.WP.EIO.bind_ok resume
   · exact (reject rest).elim
   dsimp only at rest
   split at rest
@@ -486,15 +444,15 @@ public theorem checkpoint_probe {Event Outcome : Type}
       simp [rows] at projected
       rw [empty, projected] at loaded
       simp only [empty, BEq.rfl, ↓reduceIte] at rest
-      obtain ⟨ok, finish, advanced, done⟩ := io_bind_ok.mp rest
+      obtain ⟨ok, finish, advanced, done⟩ := Hydra.WP.EIO.bind_ok rest
       cases ok
-      · cases (eio_pure_ok done).1
+      · cases (Hydra.WP.EIO.pure_ok done).1
       exact ⟨_, _, loaded, advanced, done, returned_fields done⟩
     · omega
   intro witness verified nonempty
   subst result
   simp only [beq_iff_eq, Nat.ne_of_gt nonempty, ↓reduceIte] at rest
-  obtain ⟨acc, finish, loop, final⟩ := io_bind_ok.mp rest
+  obtain ⟨acc, finish, loop, final⟩ := Hydra.WP.EIO.bind_ok rest
   change Lean.Loop.forIn (m := IO) _ _ _ _ = _ at loop
   generalize hstop : min terminal.reportCount (start + budget) = stop at loop
   have hi : stop ≤ terminal.reportCount := hstop ▸ min_le_left _ _
@@ -511,70 +469,70 @@ public theorem checkpoint_probe {Event Outcome : Type}
   induction fuel : stop - start using Nat.strong_induction_on generalizing start w with
   | ind n ih =>
     erw [Lean.Loop.forIn_eq_of_monadTail] at loop
-    obtain ⟨step, x, body, tail⟩ := io_bind_ok.mp loop
+    obtain ⟨step, x, body, tail⟩ := Hydra.WP.EIO.bind_ok loop
     dsimp only at body
     split at body
     case isFalse =>
-      obtain ⟨hb, rfl⟩ := eio_pure_ok body
+      obtain ⟨hb, rfl⟩ := Hydra.WP.EIO.pure_ok body
       cases hb
       dsimp only at tail
-      obtain ⟨ht, rfl⟩ := eio_pure_ok tail
+      obtain ⟨ht, rfl⟩ := Hydra.WP.EIO.pure_ok tail
       cases ht
       dsimp only at final
       split at final
       · subst start
         exact ⟨by omega, .done, final⟩
-      · cases (eio_pure_ok final).1
+      · cases (Hydra.WP.EIO.pure_ok final).1
     rename_i more
-    obtain ⟨_ | next, z, observedPage, after⟩ := io_bind_ok.mp body
-    · obtain ⟨ha, rfl⟩ := eio_pure_ok after
+    obtain ⟨_ | next, z, observedPage, after⟩ := Hydra.WP.EIO.bind_ok body
+    · obtain ⟨ha, rfl⟩ := Hydra.WP.EIO.pure_ok after
       cases ha
       dsimp only at tail
-      obtain ⟨ht, rfl⟩ := eio_pure_ok tail
+      obtain ⟨ht, rfl⟩ := Hydra.WP.EIO.pure_ok tail
       cases ht
       dsimp only at final
-      cases (eio_pure_ok final).1
+      cases (Hydra.WP.EIO.pure_ok final).1
     dsimp only at after
     cases term : next.terminal <;> rw [term] at after
-    · obtain ⟨ha, rfl⟩ := eio_pure_ok after
+    · obtain ⟨ha, rfl⟩ := Hydra.WP.EIO.pure_ok after
       cases ha
       dsimp only at tail
-      obtain ⟨ht, rfl⟩ := eio_pure_ok tail
+      obtain ⟨ht, rfl⟩ := Hydra.WP.EIO.pure_ok tail
       cases ht
       dsimp only at final
-      cases (eio_pure_ok final).1
+      cases (Hydra.WP.EIO.pure_ok final).1
     rename_i last
     dsimp only at after
     split at after
     case isFalse =>
-      obtain ⟨ha, rfl⟩ := eio_pure_ok after
+      obtain ⟨ha, rfl⟩ := Hydra.WP.EIO.pure_ok after
       cases ha
       dsimp only at tail
-      obtain ⟨ht, rfl⟩ := eio_pure_ok tail
+      obtain ⟨ht, rfl⟩ := Hydra.WP.EIO.pure_ok tail
       cases ht
       dsimp only at final
-      cases (eio_pure_ok final).1
+      cases (Hydra.WP.EIO.pure_ok final).1
     rename_i matchesTerminal
     simp only [Bool.and_eq_true, beq_iff_eq] at matchesTerminal
     cases jobs : checkedPositives request inspect next <;> rw [jobs] at after
-    · obtain ⟨ha, rfl⟩ := eio_pure_ok after
+    · obtain ⟨ha, rfl⟩ := Hydra.WP.EIO.pure_ok after
       cases ha
       dsimp only at tail
-      obtain ⟨ht, rfl⟩ := eio_pure_ok tail
+      obtain ⟨ht, rfl⟩ := Hydra.WP.EIO.pure_ok tail
       cases ht
       dsimp only at final
-      cases (eio_pure_ok final).1
+      cases (Hydra.WP.EIO.pure_ok final).1
     dsimp only at after
-    obtain ⟨ok, y, advanced, moved⟩ := io_bind_ok.mp after
+    obtain ⟨ok, y, advanced, moved⟩ := Hydra.WP.EIO.bind_ok after
     cases ok
-    · obtain ⟨hm, rfl⟩ := eio_pure_ok moved
+    · obtain ⟨hm, rfl⟩ := Hydra.WP.EIO.pure_ok moved
       cases hm
       dsimp only at tail
-      obtain ⟨ht, rfl⟩ := eio_pure_ok tail
+      obtain ⟨ht, rfl⟩ := Hydra.WP.EIO.pure_ok tail
       cases ht
       dsimp only at final
-      cases (eio_pure_ok final).1
-    obtain ⟨hm, rfl⟩ := eio_pure_ok moved
+      cases (Hydra.WP.EIO.pure_ok final).1
+    obtain ⟨hm, rfl⟩ := Hydra.WP.EIO.pure_ok moved
     cases hm
     obtain ⟨readNext, producer, sourceEq, offset, size, bound, seq⟩ :=
       bound_page observedPage term
@@ -588,30 +546,84 @@ public theorem checkpoint_probe {Event Outcome : Type}
       matchesTerminal.1 matchesTerminal.2 ?_ pages, complete⟩
     exact ⟨_, jobs, by rw [offset]; exact advanced⟩
 
+private structure CheckpointProbeWitness {Event Outcome : Type}
+    (store : Store) (request : Request) (pageLimit budget : Nat) (result : ReplayCheckpoint.Result)
+    (resolve : JournalBinding.Identity → IO (Option (Journal.Reader ByteArray Event Outcome)))
+    (marker : Outcome → Option String) (inspect : Event → Option (Option (List String × String)))
+    (s t : World) where
+  covered : String
+  evidence : String
+  children : Array SQLite.Obligation
+  settlement : request.settlement =
+    .settle request.obligation.id request.assignment covered evidence children
+  positive : 0 < pageLimit
+  identity : JournalBinding.Identity
+  source : ByteArray
+  reader : Journal.Reader ByteArray Event Outcome
+  page : Journal.Page ByteArray Event Outcome
+  terminal : Journal.Terminal Outcome
+  outcome : String
+  positives : Array SQLite.Report
+  u : World
+  v : World
+  parsed : JournalBinding.Identity.parse request.assignment.worker = .ok identity
+  src : identity.source = some source
+  lookup : resolve identity s = .ok (some reader) u
+  read : reader.readPage identity.producerAttempt 0 1 u = .ok (.page page) v
+  same : page.attempt = identity.producerAttempt
+  binding : page.source = source
+  zero : page.start = 0
+  term : page.terminal = some terminal
+  mark : marker terminal.outcome = some outcome
+  shape : (terminal.reportCount = 0 ∧ page.reports = #[] ∧ positives = #[]) ∨
+    (0 < terminal.reportCount ∧ ∃ row job, page.reports = #[⟨0, row⟩] ∧
+      inspect row = some job ∧ positives = (job.map fun (name, fact) =>
+        ⟨request.parent, request.obligation.id, request.assignment, 0, name, fact⟩).toArray)
+  loaded : CheckpointLoad store request positives terminal.reportCount outcome v
+  empty : ∀ witness, result = .verified witness → terminal.reportCount = 0 →
+    EmptyPass store request outcome witness v t
+  suffix : ∀ witness, result = .verified witness → 0 < terminal.reportCount →
+    VerifiedSuffix store request reader identity.producerAttempt source terminal.reportCount
+      outcome marker inspect pageLimit budget positives witness v t
+
+private theorem checkpointProbeWitness {Event Outcome : Type}
+    {store : Store} {request : Request} {pageLimit budget : Nat} {result : ReplayCheckpoint.Result}
+    {resolve : JournalBinding.Identity → IO (Option (Journal.Reader ByteArray Event Outcome))}
+    {marker : Outcome → Option String} {inspect : Event → Option (Option (List String × String))}
+    (run : store.verify request resolve marker inspect pageLimit budget s = .ok result t)
+    (available : result ≠ .unavailable) :
+    Nonempty (CheckpointProbeWitness store request pageLimit budget result resolve marker inspect s t) := by
+  obtain ⟨⟨covered, evidence, children, settlement⟩, positive, identity, source, reader, page,
+    terminal, outcome, positives, u, v, parsed, src, lookup, read, same, binding, zero, term,
+    mark, shape, loaded, empty, suffix⟩ := checkpoint_probe run available
+  exact ⟨⟨covered, evidence, children, settlement, positive, identity, source, reader, page,
+    terminal, outcome, positives, u, v, parsed, src, lookup, read, same, binding, zero, term,
+    mark, shape, loaded, empty, suffix⟩⟩
+
 open Remote.PageHistory IetsJournal
 
 private theorem pure_map {α β : Type} {f : α → IO β} {xs : Array α} {ys : Array β}
     (R : α → β → Prop)
-    (step : ∀ x y (u v : Token), f x u = .ok y v → R x y ∧ u = v)
+    (step : ∀ x y (u v : World), f x u = .ok y v → R x y ∧ u = v)
     (run : xs.mapM f s = .ok ys t) :
     xs.toList.Forall₂ R ys.toList ∧ s = t := by
   have mapped : xs.toList.mapM f s = .ok ys.toList t := by
     rw [← Array.toList_mapM, ← bind_pure_comp]
-    exact io_bind_ok.mpr ⟨ys, t, run, eio_pure_refl _ _⟩
+    exact Hydra.WP.EIO.bind_ok_iff.mpr ⟨ys, t, run, Hydra.WP.EIO.pure_eq _ _⟩
   clear run
   generalize xs.toList = left at mapped ⊢
   generalize ys.toList = right at mapped ⊢
   induction left generalizing s right with
   | nil =>
     rw [List.mapM_nil] at mapped
-    obtain ⟨hm, rfl⟩ := eio_pure_ok mapped
+    obtain ⟨hm, rfl⟩ := Hydra.WP.EIO.pure_ok mapped
     cases hm
     exact ⟨.nil, rfl⟩
   | cons x xs ih =>
     rw [List.mapM_cons] at mapped
-    obtain ⟨y, u, first, rest⟩ := io_bind_ok.mp mapped
-    obtain ⟨ys, v, tail, done⟩ := io_bind_ok.mp rest
-    obtain ⟨hd, rfl⟩ := eio_pure_ok done
+    obtain ⟨y, u, first, rest⟩ := Hydra.WP.EIO.bind_ok mapped
+    obtain ⟨ys, v, tail, done⟩ := Hydra.WP.EIO.bind_ok rest
+    obtain ⟨hd, rfl⟩ := Hydra.WP.EIO.pure_ok done
     cases hd
     obtain ⟨h, rfl⟩ := step _ _ _ _ first
     obtain ⟨hs, rfl⟩ := ih _ tail
@@ -642,12 +654,12 @@ public theorem ordinary_page
       terminal.outcome = observed.outcome := by
   simp only [ParallelEvaluation.readerFor, ordinary, Option.isSome_none, Bool.false_eq_true,
     ↓reduceIte, readWith, payloadDecoder, Remote.PayloadDecoder.reader] at read
-  obtain ⟨answer, u, first, result⟩ := io_bind_ok.mp read
-  cases answer <;> try cases (eio_pure_ok result).1
+  obtain ⟨answer, u, first, result⟩ := Hydra.WP.EIO.bind_ok read
+  cases answer <;> try cases (Hydra.WP.EIO.pure_ok result).1
   rename_i p
-  obtain ⟨rs, v, decoded, after⟩ := io_bind_ok.mp result
-  obtain ⟨m, w, observed, done⟩ := io_bind_ok.mp after
-  obtain ⟨hd, rfl⟩ := eio_pure_ok done
+  obtain ⟨rs, v, decoded, after⟩ := Hydra.WP.EIO.bind_ok result
+  obtain ⟨m, w, observed, done⟩ := Hydra.WP.EIO.bind_ok after
+  obtain ⟨hd, rfl⟩ := Hydra.WP.EIO.pure_ok done
   cases hd
   dsimp only at decoded observed closed
   cases closed
@@ -657,35 +669,35 @@ public theorem ordinary_page
     | error err =>
       exfalso
       apply Hydra.WP.Triple.of_ok d
-      vcgen
+      set_option experimental.vcgen true in vcgen
       simp_all
     | ok pair =>
       obtain ⟨report, line⟩ := pair
       suffices R : DecodedRow x y ∧ u = v from R
       apply Hydra.WP.Triple.of_ok d
-      vcgen
+      set_option experimental.vcgen true in vcgen
       all_goals simp_all [DecodedRow]) decoded
   cases term : p.terminal <;> rw [term] at observed
-  · cases (eio_pure_ok observed).1
+  · cases (Hydra.WP.EIO.pure_ok observed).1
   rename_i marker
   dsimp only [Option.mapM] at observed
   rw [map_eq_pure_bind] at observed
-  obtain ⟨obsTerm, w', ha, hsome⟩ := io_bind_ok.mp observed
-  obtain ⟨hsomeEq, hw1⟩ := eio_pure_ok hsome
+  obtain ⟨obsTerm, w', ha, hsome⟩ := Hydra.WP.EIO.bind_ok observed
+  obtain ⟨hsomeEq, hw1⟩ := Hydra.WP.EIO.pure_ok hsome
   have hterm : terminal = obsTerm := (Option.some.inj hsomeEq).symm
   rw [map_eq_pure_bind] at ha
-  obtain ⟨obsOutcome, w'', ha', hmk⟩ := io_bind_ok.mp ha
-  obtain ⟨hmkeq, hw2⟩ := eio_pure_ok hmk
+  obtain ⟨obsOutcome, w'', ha', hmk⟩ := Hydra.WP.EIO.bind_ok ha
+  obtain ⟨hmkeq, hw2⟩ := Hydra.WP.EIO.pure_ok hmk
   have hout : terminal.outcome = obsOutcome := by rw [hterm, ← hmkeq]
   cases he : decodeObservedTerminal p.attempt p.source marker.outcome with
   | error err =>
     exfalso
     rw [he] at ha'
-    obtain ⟨hOk, _⟩ := io_ofExcept_ok ha'
+    obtain ⟨hOk, _⟩ := Hydra.WP.IO.ofExcept_ok ha'
     simp [Except.mapError, bind, Except.bind] at hOk
   | ok obs =>
     rw [he] at ha'
-    obtain ⟨hOk, hu⟩ := io_ofExcept_ok ha'
+    obtain ⟨hOk, hu⟩ := Hydra.WP.IO.ofExcept_ok ha'
     simp only [Except.mapError, bind, Except.bind, pure, Except.pure,
       throw, throwThe, MonadExceptOf.throw] at hOk
     split at hOk
@@ -705,7 +717,7 @@ public theorem ordinary_page
 served snapshot at the cut. Pages may be shorter than requested. -/
 @[expose] public def ServedPages (state : Hydra.AuthorityPromotion.State Entry)
     (raw : Journal.Reader ByteArray ByteArray ByteArray) (attempt : Journal.Attempt) : Prop :=
-  ∀ start limit (s t : Token) page,
+  ∀ start limit (s t : World) page,
     raw.readPage attempt start limit s = .ok (.page page) t →
     ∃ snap, Served state attempt snap ∧ page.source = snap.source ∧
       page.reports.toList.map (·.report) <+: snap.rows.drop start ∧ page.terminal = snap.terminal
@@ -717,12 +729,12 @@ public inductive ByteSuffix (store : Store) (request : Request)
     (attempt : Journal.Attempt) (source : ByteArray) (count : Nat) (closed : ByteArray)
     (outcome : String) (marker : TerminalOutcome → Option String)
     (inspect : ParallelEvaluation.Row → Option (Option (List String × String)))
-    (limit : Nat) : Nat → Token → Token → List ByteArray → Prop where
+    (limit : Nat) : Nat → World → World → List ByteArray → Prop where
   /-- At a completed cursor this pass reads no further bytes. -/
-  | done {s : Token} : ByteSuffix store request raw attempt source count closed outcome marker inspect
+  | done {s : World} : ByteSuffix store request raw attempt source count closed outcome marker inspect
       limit count s s []
   /-- Decode one raw page in order and resume after its last row. -/
-  | page {start : Nat} {s u v t : Token} {remaining : List ByteArray}
+  | page {start : Nat} {s u v t : World} {remaining : List ByteArray}
       {rows : Array (Journal.ReportAt ByteArray)} {typed : Array (Journal.ReportAt ParallelEvaluation.Row)}
       {observed : ObservedTerminal}
       (read : raw.readPage attempt start (min limit (count - start)) s = .ok (.page
@@ -854,40 +866,108 @@ public theorem checkpoint_report
           (job.map fun (name, fact) =>
             ⟨request.parent, request.obligation.id, request.assignment, 0, name, fact⟩).toArray
           witness v t := by
-  obtain ⟨_, _, key, input, reader, page, terminal, outcome, positives, u, v, parsed, src,
-    lookup, read, same, binding, zero, term, mark, shape, loaded, _, suffix⟩ := checkpoint_probe run available
+  obtain ⟨cpw⟩ := checkpointProbeWitness run available
+  have lookup := cpw.lookup
   split at lookup
   swap
-  · cases (eio_pure_ok lookup).1
-  obtain ⟨hl, rfl⟩ := eio_pure_ok lookup
-  cases hl
+  · cases (Hydra.WP.EIO.pure_ok lookup).1
+  obtain ⟨hl, hu⟩ := Hydra.WP.EIO.pure_ok lookup
+  have hreader := Option.some.inj hl
   rename_i found
-  have eq : key = identity := beq_iff_eq.mp found
-  subst key
+  have eq : cpw.identity = identity := beq_iff_eq.mp found
+  have parsed := cpw.parsed
+  have src := cpw.src
+  have read := cpw.read
+  have same := cpw.same
+  have binding := cpw.binding
+  have suffix := cpw.suffix
+  have mark := cpw.mark
+  have loaded := cpw.loaded
+  rw [eq] at parsed src read same suffix
+  rw [← hu, ← hreader] at read
+  rw [← hreader] at suffix
   obtain ⟨report, line, obs, ordinal, first, hd, he, sourceEq, rows, sealEq⟩ :=
-    decoded_probe (c := c) term ordinary protectedAt provider read same zero
-  cases term.symm.trans sealEq
-  rw [rows] at shape
-  rcases shape with ⟨empty, _⟩ | ⟨_, row, job, one, inspected, rfl⟩
+    decoded_probe (c := c) cpw.term ordinary protectedAt provider read same cpw.zero
+  have hterm := Option.some.inj (cpw.term.symm.trans sealEq)
+  rw [hterm] at mark loaded suffix
+  have shape := cpw.shape
+  rw [hterm, rows] at shape
+  rcases shape with ⟨empty, _⟩ | ⟨_, row, job, one, inspected, hpos⟩
   · cases empty
   cases one
+  rw [hpos] at loaded suffix
   refine ⟨parsed, src.trans (congrArg some (binding.symm.trans sourceEq)),
-    report, line, obs, job, outcome, v, first, hd, he, inspected, mark, loaded, ?_⟩
+    report, line, obs, job, cpw.outcome, cpw.v, first, hd, he, inspected, mark, loaded, ?_⟩
   rw [← sourceEq, binding]
   exact fun witness verified => suffix witness verified (Nat.succ_pos _)
+
+private structure CheckpointReportWitness {E : Type} (c : Config E)
+    (store : Store) (request : Request) (pageLimit budget : Nat) (result : ReplayCheckpoint.Result)
+    (raw : Journal.Reader ByteArray ByteArray ByteArray)
+    (chunk : Fin c.geometry.count) (origin : ParallelEvaluation.Attribution)
+    (identity : JournalBinding.Identity) (source bytes closed : ByteArray) (rest : List ByteArray)
+    (marker : TerminalOutcome → Option String)
+    (inspect : ParallelEvaluation.Row → Option (Option (List String × String)))
+    (s t : World) where
+  parsed : JournalBinding.Identity.parse request.assignment.worker = .ok identity
+  src : identity.source = some source
+  report : Iets.Report
+  line : String
+  observed : ObservedTerminal
+  job : Option (List String × String)
+  outcome : String
+  v : World
+  first : raw.readPage identity.producerAttempt 0 1 s = .ok (.page
+    ⟨identity.producerAttempt, source, 0, #[⟨0, bytes⟩], some ⟨rest.length + 1, closed⟩⟩) v
+  decoded : decodeReport bytes = .ok (report, line)
+  termDecoded : decodeObservedTerminal identity.producerAttempt source closed = .ok observed
+  inspected : inspect (.report report line) = some job
+  marked : marker observed.outcome = some outcome
+  loaded : CheckpointLoad store request (job.map fun (name, fact) =>
+    ⟨request.parent, request.obligation.id, request.assignment, 0, name, fact⟩).toArray
+    (rest.length + 1) outcome v
+  suffix : ∀ witness, result = .verified witness →
+    VerifiedSuffix store request (ParallelEvaluation.readerFor c.input chunk origin raw)
+      identity.producerAttempt source (rest.length + 1) outcome marker inspect pageLimit budget
+      (job.map fun (name, fact) =>
+        ⟨request.parent, request.obligation.id, request.assignment, 0, name, fact⟩).toArray
+      witness v t
+
+private theorem checkpointReportWitness
+    {store : Store} {request : Request} {pageLimit budget : Nat} {result : ReplayCheckpoint.Result}
+    {raw : Journal.Reader ByteArray ByteArray ByteArray}
+    {chunk : Fin c.geometry.count} {origin : ParallelEvaluation.Attribution}
+    {identity : JournalBinding.Identity} {state : Hydra.AuthorityPromotion.State Entry}
+    {source bytes closed : ByteArray} {rest : List ByteArray}
+    {marker : TerminalOutcome → Option String}
+    {inspect : ParallelEvaluation.Row → Option (Option (List String × String))}
+    (ordinary : c.input.inventoryRowLimit = none)
+    (protectedAt : Covered state identity.producerAttempt ⟨source, bytes :: rest, some closed⟩)
+    (provider : Probe state raw identity.producerAttempt s)
+    (run : store.verify request (fun key => pure (if key == identity then
+      some (ParallelEvaluation.readerFor c.input chunk origin raw) else none))
+      marker inspect pageLimit budget s = .ok result t)
+    (available : result ≠ .unavailable) :
+    Nonempty (CheckpointReportWitness c store request pageLimit budget result raw chunk origin
+      identity source bytes closed rest marker inspect s t) := by
+  obtain ⟨parsed, src, report, line, observed, job, outcome, v, first, decoded, termDecoded,
+    inspected, marked, loaded, suffix⟩ :=
+    checkpoint_report ordinary protectedAt provider run available
+  exact ⟨⟨parsed, src, report, line, observed, job, outcome, v, first, decoded, termDecoded,
+    inspected, marked, loaded, suffix⟩⟩
 
 /-- A covered result from the decision callback used by openSQLite with
 ordinary checkpointing enabled. This starts at the callback, before any
 subsequent attempt to commit its decision. -/
 public def CoveredDecision (config : Config E) (store : Store) (manifest : Manifest)
-    (obs : Observation) (coverage : Sealing.Coverage) (s t : Token) : Prop :=
+    (obs : Observation) (coverage : Sealing.Coverage) (s t : World) : Prop :=
   config.input.inventoryRowLimit = none ∧ config.incrementalManifest = some manifest ∧
   config.checkDecision (some (store, manifest)) obs s = .ok (.covered coverage) t
 
 /-- One iteration of the configured ordinary verifier. A connection must
 be obtained for the retained identity at this occurrence of the entry. -/
 @[expose] public def CheckpointCall (config : Config E) (store : Store) (manifest : Manifest)
-    (obs : Observation) (entry : SQLite.Entry) (child : ChildReplay) (s t : Token) : Prop :=
+    (obs : Observation) (entry : SQLite.Entry) (child : ChildReplay) (s t : World) : Prop :=
   ∃ assignment a b next chunk identity origin calls u witness,
     let settlement := SQLite.Command.settle entry.obligation.id assignment a b next
     let request : Request := ⟨obs.frontier.parent, entry.obligation, assignment,
@@ -911,12 +991,56 @@ be obtained for the retained identity at this occurrence of the entry. -/
       config.replayReports u = .ok (.verified witness) t ∧
     obs.checkpointReplay witness = some child
 
+private structure CheckpointCallWitness {E : Type} (config : Config E) (store : Store)
+    (manifest : Manifest) (obs : Observation) (entry : SQLite.Entry) (child : ChildReplay)
+    (assignment : SQLite.Assignment) (a b : String) (next : Array SQLite.Obligation)
+    (s t : World) where
+  chunk : Fin config.geometry.count
+  identity : JournalBinding.Identity
+  origin : ParallelEvaluation.Attribution
+  profile : String
+  calls : ParallelEvaluation.Calls E
+  u : World
+  witness : Verified
+  scope : config.chunkFor entry.obligation = some chunk
+  parsed : JournalBinding.Identity.parse assignment.worker = .ok identity
+  worker : Materialize.workerIdentity origin = assignment.worker
+  originEq : origin = ParallelEvaluation.attributionFor config.input chunk identity.producerAttempt
+    profile identity.authority identity.originStore
+  connect : config.connect identity s = .ok (some calls) u
+  verify : store.verify
+    ⟨obs.frontier.parent, entry.obligation, assignment,
+      .settle entry.obligation.id assignment a b next, "hydra.iets.ordinary-manifest-replay.v2"⟩
+    (fun key => pure (if key == identity then
+      some (ParallelEvaluation.readerFor config.input chunk origin calls.reader) else none))
+    (fun outcome => if manifest.complete obs.frontier.parent entry.obligation #[] outcome then
+      some "completed" else none)
+    (fun row => do
+      let (r, _) ← row.report?
+      guard (ParallelEvaluation.reportInScope config.geometry chunk r && manifest.allowsReport r)
+      return Materialize.positiveProjection r)
+    (min config.pageReports (calls.maxPageReports.getD config.pageReports))
+    config.replayReports u = .ok (.verified witness) t
+  check : obs.checkpointReplay witness = some child
+
+private theorem checkpointCallWitness {store : Store} {manifest : Manifest} {obs : Observation}
+    {entry : SQLite.Entry} {child : ChildReplay} {assignment : SQLite.Assignment}
+    {a b : String} {next : Array SQLite.Obligation}
+    (settled : entry.terminal = some (.settle entry.obligation.id assignment a b next))
+    (call : CheckpointCall c store manifest obs entry child s t) :
+    Nonempty (CheckpointCallWitness c store manifest obs entry child assignment a b next s t) := by
+  obtain ⟨_, _, _, _, chunk, identity, origin, calls, u, witness, terminal, scope, parsed, worker,
+    ⟨profile, originEq⟩, connect, verify, check⟩ := call
+  cases settled.symm.trans terminal
+  exact ⟨⟨chunk, identity, origin, profile, calls, u, witness, scope, parsed, worker,
+    originEq, connect, verify, check⟩⟩
+
 /-- Ordered replay of the observed frontier. Each occurrence consumes the
 output state of its predecessor and contributes exactly one child. -/
 public inductive FrontierCalls (config : Config E) (store : Store) (manifest : Manifest)
-    (obs : Observation) : List SQLite.Entry → List ChildReplay → Token → Token → Prop where
+    (obs : Observation) : List SQLite.Entry → List ChildReplay → World → World → Prop where
   /-- No entries require no calls. -/
-  | nil {s : Token} : FrontierCalls config store manifest obs [] [] s s
+  | nil {s : World} : FrontierCalls config store manifest obs [] [] s s
   /-- A verified occurrence is followed by the remaining calls. -/
   | cons {entry entries child children s u t}
       (call : CheckpointCall config store manifest obs entry child s u)
@@ -933,17 +1057,17 @@ public theorem covered_frontier {store : Store} {manifest : Manifest}
       c.certify obs w = .ok (some coverage.evidence) t := by
   obtain ⟨_, _, callback⟩ := decision
   unfold IetsRun.Config.checkDecision at callback
-  obtain ⟨result, w, run, reply⟩ := io_bind_ok.mp callback
+  obtain ⟨result, w, run, reply⟩ := Hydra.WP.EIO.bind_ok callback
   rcases result with (_ | _ | _) | ⟨children, selected⟩ <;>
-    try cases (eio_pure_ok reply).1
+    try cases (Hydra.WP.EIO.pure_ok reply).1
   dsimp only at reply
   cases selected
-  · cases failed : c.failedSelection obs <;> simp [failed] at reply <;> cases (eio_pure_ok reply).1
+  · cases failed : c.failedSelection obs <;> simp [failed] at reply <;> cases (Hydra.WP.EIO.pure_ok reply).1
   simp only [ite_true] at reply
-  obtain ⟨_ | evidence, final, certify, returned⟩ := io_bind_ok.mp reply
+  obtain ⟨_ | evidence, final, certify, returned⟩ := Hydra.WP.EIO.bind_ok reply
   · dsimp only at returned
-    cases failed : c.failedSelection obs <;> rw [failed] at returned <;> cases (eio_pure_ok returned).1
-  obtain ⟨hr, rfl⟩ := eio_pure_ok returned
+    cases failed : c.failedSelection obs <;> rw [failed] at returned <;> cases (Hydra.WP.EIO.pure_ok returned).1
+  obtain ⟨hr, rfl⟩ := Hydra.WP.EIO.pure_ok returned
   cases hr
   unfold IetsRun.Config.replayChecked IetsRun.Config.replayCheckedM at run
   rw [readerT_read_bind] at run
@@ -968,108 +1092,108 @@ public theorem covered_frontier {store : Store} {manifest : Manifest}
   induction entries generalizing prefixChildren s with
   | nil =>
     rw [readerT_bind_run, exceptT_bind_run] at run
-    obtain ⟨acc, z, hNil, finish⟩ := io_bind_ok.mp run
+    obtain ⟨acc, z, hNil, finish⟩ := Hydra.WP.EIO.bind_ok run
     rw [List.forIn_nil, readerT_pure_run, exceptT_pure_run] at hNil
-    obtain ⟨hacc, rfl⟩ := eio_pure_ok hNil
+    obtain ⟨hacc, rfl⟩ := Hydra.WP.EIO.pure_ok hNil
     cases hacc
     dsimp only at finish
     simp only [Std.HashMap.isEmpty_empty, ↓reduceIte] at finish
     rw [readerT_pure_run, exceptT_pure_run] at finish
-    obtain ⟨hp, rfl⟩ := eio_pure_ok finish
+    obtain ⟨hp, rfl⟩ := Hydra.WP.EIO.pure_ok finish
     simp only [Except.ok.injEq, Prod.mk.injEq] at hp
     obtain ⟨same, _⟩ := hp
     subst children
     exact ⟨[], by simp, .nil⟩
   | cons entry entries ih =>
     rw [readerT_bind_run, exceptT_bind_run] at run
-    obtain ⟨acc, z, loop, finish⟩ := io_bind_ok.mp run
+    obtain ⟨acc, z, loop, finish⟩ := Hydra.WP.EIO.bind_ok run
     rw [List.forIn_cons, readerT_bind_run, exceptT_bind_run] at loop
-    obtain ⟨step, y, action, yielded⟩ := io_bind_ok.mp loop
+    obtain ⟨step, y, action, yielded⟩ := Hydra.WP.EIO.bind_ok loop
     cases settled : entry.terminal <;> rw [settled] at action <;> dsimp only at action
     · obtain ⟨_, he⟩ := readerT_exceptT_throw_seq action
       rw [he] at yielded
-      obtain ⟨hy, rfl⟩ := eio_pure_ok yielded
+      obtain ⟨hy, rfl⟩ := Hydra.WP.EIO.pure_ok yielded
       cases hy
       dsimp only at finish
-      cases (eio_pure_ok finish).1
+      cases (Hydra.WP.EIO.pure_ok finish).1
     rename_i terminal
     cases terminal <;> dsimp only at action <;> try (
       obtain ⟨_, he⟩ := readerT_exceptT_throw_seq action
       rw [he] at yielded
-      obtain ⟨hy, rfl⟩ := eio_pure_ok yielded
+      obtain ⟨hy, rfl⟩ := Hydra.WP.EIO.pure_ok yielded
       cases hy
       dsimp only at finish
-      cases (eio_pure_ok finish).1)
+      cases (Hydra.WP.EIO.pure_ok finish).1)
     rename_i shard assignment a b next
     split at action
     case isFalse =>
       obtain ⟨_, he⟩ := readerT_exceptT_throw_seq action
       rw [he] at yielded
-      obtain ⟨hy, rfl⟩ := eio_pure_ok yielded
+      obtain ⟨hy, rfl⟩ := Hydra.WP.EIO.pure_ok yielded
       cases hy
       dsimp only at finish
-      cases (eio_pure_ok finish).1
+      cases (Hydra.WP.EIO.pure_ok finish).1
     rename_i shardEq
     have : shard = entry.obligation.id := beq_iff_eq.mp shardEq
     subst shard
     cases routeEq : c.route entry.obligation assignment <;> rw [routeEq] at action <;> dsimp only at action
     · obtain ⟨_, he⟩ := readerT_exceptT_throw_seq action
       rw [he] at yielded
-      obtain ⟨hy, rfl⟩ := eio_pure_ok yielded
+      obtain ⟨hy, rfl⟩ := Hydra.WP.EIO.pure_ok yielded
       cases hy
       dsimp only at finish
-      cases (eio_pure_ok finish).1
+      cases (Hydra.WP.EIO.pure_ok finish).1
     rename_i route
     rw [readerT_bind_run, exceptT_bind_run] at action
-    obtain ⟨csOpt, u0, connect0, rest⟩ := io_bind_ok.mp action
+    obtain ⟨csOpt, u0, connect0, rest⟩ := Hydra.WP.EIO.bind_ok action
     change (Except.ok <$> c.connect route.identity) s = .ok csOpt u0 at connect0
     rw [map_eq_pure_bind] at connect0
-    obtain ⟨cs, u, connect, hCs⟩ := io_bind_ok.mp connect0
-    obtain ⟨hcs, hu⟩ := eio_pure_ok hCs
+    obtain ⟨cs, u, connect, hCs⟩ := Hydra.WP.EIO.bind_ok connect0
+    obtain ⟨hcs, hu⟩ := Hydra.WP.EIO.pure_ok hCs
     cases hcs
     subst hu
     dsimp only at rest
     rcases cs with _ | calls
     · obtain ⟨_, he⟩ := readerT_exceptT_throw_seq rest
       rw [he] at yielded
-      obtain ⟨hy, rfl⟩ := eio_pure_ok yielded
+      obtain ⟨hy, rfl⟩ := Hydra.WP.EIO.pure_ok yielded
       cases hy
       dsimp only at finish
-      cases (eio_pure_ok finish).1
+      cases (Hydra.WP.EIO.pure_ok finish).1
     dsimp only at rest
     rw [readerT_bind_run, exceptT_bind_run] at rest
-    obtain ⟨verOpt, v0, verify0, after⟩ := io_bind_ok.mp rest
+    obtain ⟨verOpt, v0, verify0, after⟩ := Hydra.WP.EIO.bind_ok rest
     change (Except.ok <$> store.verify _ _ _ _ _ _) u = .ok verOpt v0 at verify0
     rw [map_eq_pure_bind] at verify0
-    obtain ⟨ver, v, verify, hVer⟩ := io_bind_ok.mp verify0
-    obtain ⟨hv, hvEq⟩ := eio_pure_ok hVer
+    obtain ⟨ver, v, verify, hVer⟩ := Hydra.WP.EIO.bind_ok verify0
+    obtain ⟨hv, hvEq⟩ := Hydra.WP.EIO.pure_ok hVer
     cases hv
     subst hvEq
     dsimp only at after
     rcases ver with _ | progress | witness
     · obtain ⟨_, he⟩ := readerT_exceptT_throw_seq after
       rw [he] at yielded
-      obtain ⟨hy, rfl⟩ := eio_pure_ok yielded
+      obtain ⟨hy, rfl⟩ := Hydra.WP.EIO.pure_ok yielded
       cases hy
       dsimp only at finish
-      cases (eio_pure_ok finish).1
+      cases (Hydra.WP.EIO.pure_ok finish).1
     · obtain ⟨_, he⟩ := readerT_exceptT_throw_seq after
       rw [he] at yielded
-      obtain ⟨hy, rfl⟩ := eio_pure_ok yielded
+      obtain ⟨hy, rfl⟩ := Hydra.WP.EIO.pure_ok yielded
       cases hy
       dsimp only at finish
-      cases (eio_pure_ok finish).1
+      cases (Hydra.WP.EIO.pure_ok finish).1
     dsimp only at after
     cases check : obs.checkpointReplay witness <;> rw [check] at after <;> dsimp only at after
     · obtain ⟨_, he⟩ := readerT_exceptT_throw_seq after
       rw [he] at yielded
-      obtain ⟨hy, rfl⟩ := eio_pure_ok yielded
+      obtain ⟨hy, rfl⟩ := Hydra.WP.EIO.pure_ok yielded
       cases hy
       dsimp only at finish
-      cases (eio_pure_ok finish).1
+      cases (Hydra.WP.EIO.pure_ok finish).1
     rename_i child
     rw [readerT_pure_run, exceptT_pure_run] at after
-    obtain ⟨ha, rfl⟩ := eio_pure_ok after
+    obtain ⟨ha, rfl⟩ := Hydra.WP.EIO.pure_ok after
     cases ha
     dsimp only at yielded
     obtain ⟨chunk, parsed, worker, authority, attempt, originStore, origin⟩ := route_fields routeEq
@@ -1077,7 +1201,7 @@ public theorem covered_frontier {store : Store} {manifest : Manifest}
       ⟨assignment, a, b, next, route.chunk, route.identity, route.origin, calls, u, witness,
         settled, chunk, parsed, worker, ⟨route.worker.profile, by rw [origin, authority, attempt, originStore]⟩, connect, verify, check⟩
     obtain ⟨suffixChildren, eq, tail⟩ := ih (s := v) (prefixChildren.push child)
-      (by rw [readerT_bind_run, exceptT_bind_run]; exact io_bind_ok.mpr ⟨acc, z, yielded, finish⟩)
+      (by rw [readerT_bind_run, exceptT_bind_run]; exact Hydra.WP.EIO.bind_ok_iff.mpr ⟨acc, z, yielded, finish⟩)
     exact ⟨child :: suffixChildren, by simpa using eq, .cons call tail⟩
 
 /-- Repeated entries are counted once per occurrence. -/
@@ -1116,10 +1240,10 @@ public theorem covered_requires_producer {store : Store} {manifest : Manifest} {
         profile identity.authority identity.originStore) = assignment.worker ∧
       c.connect identity u = .ok (some calls) v := by
   obtain ⟨_, _, replay, _⟩ := covered_frontier decision
-  obtain ⟨_, _, _, _, _, _, _, _, chunk, identity, origin, calls, _, _, terminal, scope,
-    parsed, worker, ⟨profile, same⟩, connect, _⟩ := replay.listed (by simpa using listed)
-  cases settled.symm.trans terminal
-  exact ⟨chunk, identity, profile, calls, _, _, scope, parsed, same ▸ worker, connect⟩
+  obtain ⟨_, _, _, _, call⟩ := replay.listed (by simpa using listed)
+  obtain ⟨cw⟩ := checkpointCallWitness settled call
+  exact ⟨cw.chunk, cw.identity, cw.profile, cw.calls, _, _, cw.scope, cw.parsed,
+    cw.originEq ▸ cw.worker, cw.connect⟩
 
 /-- Every settled occurrence has a child whose citation uses the exact
 configured parent, settled assignment, parsed producer and freshly probed
@@ -1154,39 +1278,55 @@ public theorem covered_citation {store : Store} {manifest : Manifest} {obs : Obs
         terminal.reportCount⟩ ∧ child.positives = witness.positives := by
   obtain ⟨parent, _, replay, _⟩ := covered_frontier decision
   obtain ⟨child, member, start, finish, call⟩ := replay.listed (by simpa using listed)
-  have retained := call
-  obtain ⟨_, _, _, _, chunk, identity, origin, calls, u, witness, terminal, scope, parsed, worker,
-    ⟨profile, rfl⟩, connect, verify, check⟩ := call
-  cases settled.symm.trans terminal
+  obtain ⟨cw⟩ := checkpointCallWitness settled call
+  have verify := cw.verify
   rw [parent] at verify
-  obtain ⟨_, _, key, source, reader, page, terminal, outcome, _, _, v, _, src, lookup, read,
-    attempt, binding, zero, closed, mark, _, _, empty, suffix⟩ :=
-    checkpoint_probe verify (by intro h; cases h)
+  obtain ⟨cpw⟩ := checkpointProbeWitness verify (by intro h; cases h)
+  have lookup := cpw.lookup
   split at lookup
   swap
-  · cases (eio_pure_ok lookup).1
-  obtain ⟨hl, rfl⟩ := eio_pure_ok lookup
-  cases hl
+  · cases (Hydra.WP.EIO.pure_ok lookup).1
+  obtain ⟨hl, hu⟩ := Hydra.WP.EIO.pure_ok lookup
+  have hreader := Option.some.inj hl
   rename_i found
-  have eq : key = identity := beq_iff_eq.mp found
-  subst key
+  have eq : cpw.identity = cw.identity := beq_iff_eq.mp found
+  have src := cpw.src
+  have read := cpw.read
+  have attempt := cpw.same
+  have binding := cpw.binding
+  have empty := cpw.empty
+  have suffix := cpw.suffix
+  rw [eq] at src read attempt suffix
+  rw [← hu, ← hreader] at read
+  rw [← hreader] at suffix
+  have mark := cpw.mark
   simp at mark
-  obtain ⟨completed, rfl⟩ := mark
+  obtain ⟨completed, hcomp⟩ := mark
+  rw [← hcomp] at empty
   let request : Request := ⟨c.parent, entry.obligation, assignment,
     .settle entry.obligation.id assignment a b next, "hydra.iets.ordinary-manifest-replay.v2"⟩
-  have exactFields : witness.request = request ∧ witness.count = terminal.reportCount := by
-    by_cases h : terminal.reportCount = 0
-    · obtain ⟨_, _, _, _, _, req, count⟩ := empty witness rfl h
+  have exactFields : cw.witness.request = request ∧ cw.witness.count = cpw.terminal.reportCount := by
+    by_cases h : cpw.terminal.reportCount = 0
+    · obtain ⟨_, _, _, _, _, req, count⟩ := empty cw.witness rfl h
       exact ⟨req, count.trans h.symm⟩
-    · obtain ⟨_, _, _, _, _, _, _, _, fields⟩ := suffix witness rfl (Nat.pos_of_ne_zero h)
+    · obtain ⟨_, _, _, _, _, _, _, _, fields⟩ := suffix cw.witness rfl (Nat.pos_of_ne_zero h)
       exact fields
-  refine ⟨child, by simpa using member, chunk, identity, profile, calls, start, u, v, finish,
-    page, terminal, witness, source, retained, scope, parsed, src, worker, connect, read, attempt, binding, zero,
-    closed, completed, empty witness rfl, exactFields.1, exactFields.2, check, ?_⟩
-  simp only [Observation.checkpointReplay, exactFields.1, request, parsed, Except.toOption,
+  have originRead := read
+  have worker := cw.worker
+  conv at originRead => lhs; rw [cw.originEq]
+  rw [cw.originEq] at worker
+  refine ⟨child, by simpa using member, cw.chunk, cw.identity, cw.profile, cw.calls, start, cw.u, cpw.v, finish,
+    cpw.page, cpw.terminal, cw.witness, cpw.source, call, cw.scope, cw.parsed, src,
+    worker, cw.connect, originRead, attempt, binding, cpw.zero,
+    cpw.term, completed, empty cw.witness rfl, exactFields.1, exactFields.2, cw.check, ?_⟩
+  have check := cw.check
+  simp only [Observation.checkpointReplay, exactFields.1, request, cw.parsed, Except.toOption,
     Option.bind, bind, guard] at check
-  split at check <;> cases check
-  exact ⟨rfl, rfl, by rw [exactFields.2], rfl⟩
+  split at check
+  · cases check
+  · have hchild := (Option.some.inj check).symm
+    exact ⟨congrArg (·.parent) hchild, congrArg (·.obligation) hchild,
+      (congrArg (·.citation) hchild).trans (by rw [exactFields.2]), congrArg (·.positives) hchild⟩
 
 /-- At any listed occurrence with a nonempty protected journal, recover
 the raw opening probe and exact typed suffix at the connection's own state. -/
@@ -1237,21 +1377,110 @@ public theorem CheckpointCall.observed
         ((Materialize.positiveProjection report).map fun (name, fact) =>
           ⟨obs.frontier.parent, entry.obligation.id, assignment, 0, name, fact⟩).toArray witness v t ∧
       obs.checkpointReplay witness = some child := by
-  obtain ⟨_, _, _, _, chunk, identity, origin, calls, u, witness, terminal, scope,
-    parsed, worker, _, connect, verify, check⟩ := call
-  cases settled.symm.trans terminal
-  obtain ⟨protectedAt, provider⟩ := authority _ _ _ parsed connect
-  obtain ⟨_, src, report, line, observed, job, outcome, v, first, decoded, marker,
-    inspected, accepted, loaded, suffix⟩ :=
-    checkpoint_report (c := c) ordinary protectedAt provider verify (by intro h; cases h)
+  obtain ⟨cw⟩ := checkpointCallWitness settled call
+  obtain ⟨protectedAt, provider⟩ := authority _ _ _ cw.parsed cw.connect
+  obtain ⟨crw⟩ := checkpointReportWitness (c := c) ordinary protectedAt provider cw.verify (by intro h; cases h)
+  have inspected := crw.inspected
+  have accepted := crw.marked
   simp [ParallelEvaluation.Row.report?, guard] at inspected
   simp at accepted
-  obtain ⟨completed, rfl⟩ := accepted
-  split at inspected <;> cases inspected
+  obtain ⟨completed, hcomp⟩ := accepted
+  split at inspected
+  swap
+  · cases inspected
   rename_i allowed
-  exact ⟨chunk, identity, origin, calls, u, v, report, line, observed, witness, scope, parsed,
-    src, connect, worker, verify, first, decoded, marker, allowed.1, allowed.2, completed, loaded,
-    suffix witness rfl, check⟩
+  have hjob := Option.some.inj inspected
+  have loaded := crw.loaded
+  have suffix := crw.suffix cw.witness rfl
+  rw [← hcomp, ← hjob] at loaded suffix
+  exact ⟨cw.chunk, cw.identity, cw.origin, cw.calls, cw.u, crw.v, crw.report, crw.line, crw.observed, cw.witness,
+    cw.scope, cw.parsed, crw.src, cw.connect, cw.worker, cw.verify, crw.first, crw.decoded, crw.termDecoded,
+    allowed.1, allowed.2, completed, loaded, suffix, cw.check⟩
+
+private structure CheckpointCallObservedWitness {E : Type} (c : Config E)
+    (store : Store) (manifest : Manifest) (obs : Observation) (entry : SQLite.Entry)
+    (child : ChildReplay) (assignment : SQLite.Assignment) (a b : String)
+    (next : Array SQLite.Obligation) (source bytes closed : ByteArray) (rest : List ByteArray)
+    (s t : World) where
+  chunk : Fin c.geometry.count
+  identity : JournalBinding.Identity
+  origin : ParallelEvaluation.Attribution
+  calls : ParallelEvaluation.Calls E
+  u : World
+  v : World
+  report : Iets.Report
+  line : String
+  observed : ObservedTerminal
+  witness : Verified
+  scope : c.chunkFor entry.obligation = some chunk
+  parsed : JournalBinding.Identity.parse assignment.worker = .ok identity
+  src : identity.source = some source
+  connect : c.connect identity s = .ok (some calls) u
+  worker : Materialize.workerIdentity origin = assignment.worker
+  verify : store.verify
+    ⟨obs.frontier.parent, entry.obligation, assignment,
+      .settle entry.obligation.id assignment a b next, "hydra.iets.ordinary-manifest-replay.v2"⟩
+    (fun key => pure (if key == identity then
+      some (ParallelEvaluation.readerFor c.input chunk origin calls.reader) else none))
+    (fun outcome => if manifest.complete obs.frontier.parent entry.obligation #[] outcome then
+      some "completed" else none)
+    (fun row => do
+      let (r, _) ← row.report?
+      guard (ParallelEvaluation.reportInScope c.geometry chunk r && manifest.allowsReport r)
+      return Materialize.positiveProjection r)
+    (min c.pageReports (calls.maxPageReports.getD c.pageReports)) c.replayReports u =
+      .ok (.verified witness) t
+  first : calls.reader.readPage identity.producerAttempt 0 1 u = .ok (.page
+    ⟨identity.producerAttempt, source, 0, #[⟨0, bytes⟩], some ⟨rest.length + 1, closed⟩⟩) v
+  decoded : decodeReport bytes = .ok (report, line)
+  termDecoded : decodeObservedTerminal identity.producerAttempt source closed = .ok observed
+  allowed : ParallelEvaluation.reportInScope c.geometry chunk report
+  accepted : manifest.allowsReport report
+  completed : manifest.complete obs.frontier.parent entry.obligation #[] observed.outcome
+  loaded : CheckpointLoad store
+    ⟨obs.frontier.parent, entry.obligation, assignment,
+      .settle entry.obligation.id assignment a b next, "hydra.iets.ordinary-manifest-replay.v2"⟩
+    ((Materialize.positiveProjection report).map fun (name, fact) =>
+      ⟨obs.frontier.parent, entry.obligation.id, assignment, 0, name, fact⟩).toArray
+    (rest.length + 1) "completed" v
+  suffix : VerifiedSuffix store
+    ⟨obs.frontier.parent, entry.obligation, assignment,
+      .settle entry.obligation.id assignment a b next, "hydra.iets.ordinary-manifest-replay.v2"⟩
+    (ParallelEvaluation.readerFor c.input chunk origin calls.reader)
+    identity.producerAttempt source (rest.length + 1) "completed"
+    (fun outcome => if manifest.complete obs.frontier.parent entry.obligation #[] outcome then
+      some "completed" else none)
+    (fun row => do
+      let (r, _) ← row.report?
+      guard (ParallelEvaluation.reportInScope c.geometry chunk r && manifest.allowsReport r)
+      return Materialize.positiveProjection r)
+    (min c.pageReports (calls.maxPageReports.getD c.pageReports)) c.replayReports
+    ((Materialize.positiveProjection report).map fun (name, fact) =>
+      ⟨obs.frontier.parent, entry.obligation.id, assignment, 0, name, fact⟩).toArray witness v t
+  check : obs.checkpointReplay witness = some child
+
+private theorem checkpointCallObservedWitness
+    {store : Store} {manifest : Manifest} {obs : Observation} {entry : SQLite.Entry}
+    {child : ChildReplay} {assignment : SQLite.Assignment}
+    {a b : String} {next : Array SQLite.Obligation}
+    {state : Hydra.AuthorityPromotion.State Entry}
+    {source bytes closed : ByteArray} {rest : List ByteArray}
+    (ordinary : c.input.inventoryRowLimit = none)
+    (settled : entry.terminal = some (.settle entry.obligation.id assignment a b next))
+    (authority : ∀ identity calls u,
+      JournalBinding.Identity.parse assignment.worker = .ok identity →
+      c.connect identity s = .ok (some calls) u →
+      Covered state identity.producerAttempt ⟨source, bytes :: rest, some closed⟩ ∧
+      Probe state calls.reader identity.producerAttempt u)
+    (call : CheckpointCall c store manifest obs entry child s t) :
+    Nonempty (CheckpointCallObservedWitness c store manifest obs entry child assignment a b next
+      source bytes closed rest s t) := by
+  obtain ⟨chunk, identity, origin, calls, u, v, report, line, observed, witness, scope, parsed,
+    src, connect, worker, verify, first, decoded, termDecoded, allowed, accepted, completed,
+    loaded, suffix, check⟩ := call.observed ordinary settled authority
+  exact ⟨⟨chunk, identity, origin, calls, u, v, report, line, observed, witness, scope, parsed,
+    src, connect, worker, verify, first, decoded, termDecoded, allowed, accepted, completed,
+    loaded, suffix, check⟩⟩
 
 /-- With one settled shard and a protected nonempty sealed journal, the
 covered callback result requires the configured connection, a verified replay
@@ -1312,12 +1541,11 @@ public theorem covered_checkpoint
   cases calls with
   | cons call tail =>
     cases tail
-    obtain ⟨chunk, identity, origin, calls, u, v, report, line, observed, witness, scope, parsed,
-      src, connect, worker, verify, first, decoded, marker, allowed, accepted, completed, loaded,
-      suffix, check⟩ := call.observed decision.1 settled authority
-    exact ⟨parent, chunk, identity, origin, calls, u, v, report, line, observed, witness, _, w,
-      scope, parsed, src, connect, worker, verify, first, decoded, marker, allowed, accepted,
-      completed, loaded, suffix, check, Array.toList_inj.mp children, certify⟩
+    obtain ⟨ow⟩ := checkpointCallObservedWitness decision.1 settled authority call
+    exact ⟨parent, ow.chunk, ow.identity, ow.origin, ow.calls, ow.u, ow.v, ow.report, ow.line,
+      ow.observed, ow.witness, _, w, ow.scope, ow.parsed, ow.src, ow.connect, ow.worker, ow.verify,
+      ow.first, ow.decoded, ow.termDecoded, ow.allowed, ow.accepted, ow.completed, ow.loaded,
+      ow.suffix, ow.check, Array.toList_inj.mp children, certify⟩
 end
 
 /-- A successful fresh check reads the assigned producer at the cited ordinal.
@@ -1349,9 +1577,9 @@ public theorem checked_citation (ok : ReportChecked c scope r s t) :
         let view : JournalView c := ⟨scope, chunk, worker, r.assignment, cursor⟩
         view.Bound ∧ view.Cites r := by
   unfold ReportChecked Materialize.checkReport at ok
-  obtain ⟨j, u, resolved, read⟩ := io_bind_ok.mp ok
+  obtain ⟨j, u, resolved, read⟩ := Hydra.WP.EIO.bind_ok ok
   rcases j with _ | journal
-  · cases (eio_pure_ok read).1
+  · cases (Hydra.WP.EIO.pure_ok read).1
   clear ok
   dsimp only at read
   unfold IetsRun.Config.reader IetsRun.Config.readerM at resolved
@@ -1362,7 +1590,7 @@ public theorem checked_citation (ok : ReportChecked c scope r s t) :
   case isFalse =>
     rw [optionT_failure_run, readerT_pure_run, pure_bind] at resolved
     dsimp only at resolved
-    cases (eio_pure_ok resolved).1
+    cases (Hydra.WP.EIO.pure_ok resolved).1
   rename_i parent
   rw [optionT_pure_run, readerT_pure_run, pure_bind] at resolved
   dsimp only at resolved
@@ -1370,34 +1598,34 @@ public theorem checked_citation (ok : ReportChecked c scope r s t) :
   rcases result with _ | route
   · dsimp only at resolved
     rw [optionT_failure_run, readerT_pure_run] at resolved
-    cases (eio_pure_ok resolved).1
+    cases (Hydra.WP.EIO.pure_ok resolved).1
   dsimp only at resolved
   rw [optionT_bind_run, readerT_bind_run, optionT_readerT_liftM_io_run] at resolved
-  obtain ⟨callsOpt, v0, connect0, found⟩ := io_bind_ok.mp resolved
-  obtain ⟨calls, v1, connect1, hSome⟩ := io_bind_ok.mp connect0
-  obtain ⟨cs, v'', connect, hThrow⟩ := io_bind_ok.mp connect1
+  obtain ⟨callsOpt, v0, connect0, found⟩ := Hydra.WP.EIO.bind_ok resolved
+  obtain ⟨calls, v1, connect1, hSome⟩ := Hydra.WP.EIO.bind_ok connect0
+  obtain ⟨cs, v'', connect, hThrow⟩ := Hydra.WP.EIO.bind_ok connect1
   rcases cs with _ | calls'
-  · exact False.elim (eio_throw_ne_ok hThrow)
-  obtain ⟨ht, hv1⟩ := eio_pure_ok hThrow; cases ht; subst hv1
-  obtain ⟨hs, hv0⟩ := eio_pure_ok hSome; cases hs; subst hv0
+  · exact False.elim (Hydra.WP.EIO.throw_ok_absurd hThrow)
+  obtain ⟨ht, hv1⟩ := Hydra.WP.EIO.pure_ok hThrow; cases ht; subst hv1
+  obtain ⟨hs, hv0⟩ := Hydra.WP.EIO.pure_ok hSome; cases hs; subst hv0
   dsimp only at found
   rw [optionT_pure_run, readerT_pure_run] at found
-  obtain ⟨hf, rfl⟩ := eio_pure_ok found; cases hf
-  split at read <;> try cases (eio_pure_ok read).1
-  obtain ⟨reply, v, received, checked⟩ := io_bind_ok.mp read
+  obtain ⟨hf, rfl⟩ := Hydra.WP.EIO.pure_ok found; cases hf
+  split at read <;> try cases (Hydra.WP.EIO.pure_ok read).1
+  obtain ⟨reply, v, received, checked⟩ := Hydra.WP.EIO.bind_ok read
   rcases reply with _ | _ | _ | page
-  · dsimp only at checked; exact False.elim (eio_throw_ne_ok checked)
-  · dsimp only at checked; exact False.elim (eio_throw_ne_ok checked)
-  · dsimp only at checked; exact False.elim (eio_throw_ne_ok checked)
+  · dsimp only at checked; exact False.elim (Hydra.WP.EIO.throw_ok_absurd checked)
+  · dsimp only at checked; exact False.elim (Hydra.WP.EIO.throw_ok_absurd checked)
+  · dsimp only at checked; exact False.elim (Hydra.WP.EIO.throw_ok_absurd checked)
   dsimp only at checked
-  split at checked <;> try cases (eio_pure_ok checked).1
-  split at checked <;> try cases (eio_pure_ok checked).1
+  split at checked <;> try cases (Hydra.WP.EIO.pure_ok checked).1
+  split at checked <;> try cases (Hydra.WP.EIO.pure_ok checked).1
   generalize rows : page.reports = arr at checked
   rcases arr with ⟨_ | ⟨row, _ | ⟨y, ys⟩⟩⟩
   · change (throw (IO.userError "expected one committed evaluator journal row") : EIO IO.Error Bool) v = .ok true t at checked
-    exact False.elim (eio_throw_ne_ok checked)
+    exact False.elim (Hydra.WP.EIO.throw_ok_absurd checked)
   · rename_i checks header limit
-    obtain ⟨observed, rfl⟩ := eio_pure_ok checked
+    obtain ⟨observed, rfl⟩ := Hydra.WP.EIO.pure_ok checked
     simp only [Bool.and_eq_true_iff, beq_iff_eq, Materialize.ReportReader.matches] at checks observed header
     change row.ordinal = r.ordinal ∧ _ at observed
     obtain ⟨partition, parsed, _, authority, number, store, origin⟩ := route_fields routeEq
@@ -1420,13 +1648,13 @@ public theorem checked_citation (ok : ReportChecked c scope r s t) :
       exact ⟨⟨parent ▸ invocation, partition, assigned.symm, attempt, source⟩,
         parent, shard.symm, rfl, row.report, rowAt, observed.2⟩
   · change (throw (IO.userError "expected one committed evaluator journal row") : EIO IO.Error Bool) v = .ok true t at checked
-    exact False.elim (eio_throw_ne_ok checked)
+    exact False.elim (Hydra.WP.EIO.throw_ok_absurd checked)
 
 /-- One attempt to admit the submitted physical report through the SQLite
 port configured by the controller. The returned report can be an earlier
 producer's canonical citation. -/
 public def ReportCall (config : Config E) (exe db : System.FilePath) (report : SQLite.Report)
-    (reply : SQLite.ReportResult) (s t : Token) : Prop :=
+    (reply : SQLite.ReportResult) (s t : World) : Prop :=
   SQLite.acceptReport exe db (some (Materialize.checkReport config.reader)) report none s = .ok reply t
 
 namespace ReportCall
@@ -1436,54 +1664,54 @@ variable {exe db : System.FilePath} {canonical : SQLite.Report}
 /-- The installed controller uses this exact report call on the store path
 returned by initialization. The service may reopen an existing database. -/
 public theorem installed {path : System.FilePath} {realizations : Materialize.RegistrationRegistry}
-    {service : IetsRun.Service E} {a b : Token}
+    {service : IetsRun.Service E} {a b : World}
     (opened : IetsRun.openSQLite exe path c realizations a = .ok service b) :
     ∃ db, ∀ report reply s t, service.authority.acceptReport report s = .ok reply t ↔
       ReportCall c exe db report reply s t := by
   unfold IetsRun.openSQLite at opened
   split at opened
   swap
-  · obtain ⟨_, _, ht, _⟩ := io_bind_ok.mp opened
-    exact False.elim (eio_throw_ne_ok ht)
+  · obtain ⟨_, _, ht, _⟩ := Hydra.WP.EIO.bind_ok opened
+    exact False.elim (Hydra.WP.EIO.throw_ok_absurd ht)
   dsimp only at opened
-  obtain ⟨registry, _, port, tail⟩ := io_bind_ok.mp opened
+  obtain ⟨registry, _, port, tail⟩ := Hydra.WP.EIO.bind_ok opened
   generalize c.initialScopes = scopes at tail
   cases scopes <;> dsimp only at tail
   case' some scopes =>
     split at tail
     swap
-    · obtain ⟨_, _, ht, _⟩ := io_bind_ok.mp tail
-      exact False.elim (eio_throw_ne_ok ht)
+    · obtain ⟨_, _, ht, _⟩ := Hydra.WP.EIO.bind_ok tail
+      exact False.elim (Hydra.WP.EIO.throw_ok_absurd ht)
   all_goals
-    obtain ⟨registration, _, _, installed⟩ := io_bind_ok.mp tail
+    obtain ⟨registration, _, _, installed⟩ := Hydra.WP.EIO.bind_ok tail
     split at installed
-    · obtain ⟨_, _, ht, _⟩ := io_bind_ok.mp installed
-      exact False.elim (eio_throw_ne_ok ht)
-    obtain ⟨checkpoints, _, _, sealing⟩ := io_bind_ok.mp installed
-    obtain ⟨seals, _, _, returned⟩ := io_bind_ok.mp sealing
-    obtain ⟨hr, _⟩ := eio_pure_ok returned
+    · obtain ⟨_, _, ht, _⟩ := Hydra.WP.EIO.bind_ok installed
+      exact False.elim (Hydra.WP.EIO.throw_ok_absurd ht)
+    obtain ⟨checkpoints, _, _, sealing⟩ := Hydra.WP.EIO.bind_ok installed
+    obtain ⟨seals, _, _, returned⟩ := Hydra.WP.EIO.bind_ok sealing
+    obtain ⟨hr, _⟩ := Hydra.WP.EIO.pure_ok returned
     cases hr
     unfold SQLite.openRegistry at port
-    obtain ⟨db, _, _, linked⟩ := io_bind_ok.mp port
-    obtain ⟨hl, _⟩ := eio_pure_ok linked
+    obtain ⟨db, _, _, linked⟩ := Hydra.WP.EIO.bind_ok port
+    obtain ⟨hl, _⟩ := Hydra.WP.EIO.pure_ok linked
     cases hl
     exact ⟨db, fun _ _ _ _ => Iff.rfl⟩
 
 /-- The physical receipt lookup, before any producer read. -/
 public def Lookup (exe db : System.FilePath) (report : SQLite.Report)
-    (reply : Option SQLite.ReportResult) (s t : Token) : Prop :=
+    (reply : Option SQLite.ReportResult) (s t : World) : Prop :=
   SQLite.lookupReport exe db report none s = .ok reply t
 
 /-- The controller consulted the live scope and its configured verifier. -/
 public def ScopeCheck (config : Config E) (exe db : System.FilePath) (report : SQLite.Report)
-    (scope : String) (s t : Token) : Prop :=
+    (scope : String) (s t : World) : Prop :=
   SQLite.reportScope exe db (some (Materialize.checkReport config.reader)) report none s =
     .ok (some scope) t
 
 /-- The observed result of the guarded write, including any concurrent winner.
 A returned tag alone supplies no proof of durability or history continuity. -/
 public def Decision (exe db : System.FilePath) (report : SQLite.Report) (scope : Option String)
-    (reply : SQLite.ReportResult) (s t : Token) : Prop :=
+    (reply : SQLite.ReportResult) (s t : World) : Prop :=
   SQLite.commitReport exe db report scope none s = .ok reply t
 
 /-- A prior receipt can be recovered even with an unrelated or unavailable
@@ -1491,8 +1719,8 @@ producer configuration. No fresh check or subsequent write is needed. -/
 public theorem replay (hit : Lookup exe db r (some (.replayed canonical)) s t)
     (config : Config E) : ReportCall config exe db r (.replayed canonical) s t := by
   unfold ReportCall SQLite.acceptReport
-  refine io_bind_ok.mpr ⟨_, t, hit, ?_⟩
-  exact eio_pure_refl _ _
+  refine Hydra.WP.EIO.bind_ok_iff.mpr ⟨_, t, hit, ?_⟩
+  exact Hydra.WP.EIO.pure_eq _ _
 
 /-- Two properties of the SQLite queries and their decoded responses are
 explicit premises. Lookup never announces a fresh recording. The transaction
@@ -1507,14 +1735,14 @@ public theorem recorded
       ReportChecked c ⟨r.shard, scope⟩ r v w ∧
       Decision exe db r (some scope) (.recorded canonical) w t := by
   unfold ReportCall SQLite.acceptReport at returned
-  obtain ⟨prior, u, lookup, next⟩ := io_bind_ok.mp returned
+  obtain ⟨prior, u, lookup, next⟩ := Hydra.WP.EIO.bind_ok returned
   cases prior with
   | some prior =>
-    obtain ⟨hn, rfl⟩ := eio_pure_ok next
+    obtain ⟨hn, rfl⟩ := Hydra.WP.EIO.pure_ok next
     cases hn
     exact (lookupNeverRecords _ lookup).elim
   | none =>
-    obtain ⟨scope, w, checked, written⟩ := io_bind_ok.mp next
+    obtain ⟨scope, w, checked, written⟩ := Hydra.WP.EIO.bind_ok next
     rcases scope with _ | scope
     · exact (scopeRequired _ written).elim
     have verifiedScope := checked
@@ -1522,10 +1750,10 @@ public theorem recorded
     rw [optionT_readerT_mk_some_bind] at checked
     rw [optionT_readerT_read_bind] at checked
     rw [optionT_bind_run, readerT_bind_run, optionT_readerT_liftM_io_run] at checked
-    obtain ⟨line, m, _, tail⟩ := io_bind_ok.mp checked
+    obtain ⟨line, m, _, tail⟩ := Hydra.WP.EIO.bind_ok checked
     rcases line with _ | line
     · dsimp only at tail
-      cases (eio_pure_ok tail).1
+      cases (Hydra.WP.EIO.pure_ok tail).1
     dsimp only at tail
     rw [optionT_bind_run, readerT_bind_run] at tail
     dsimp only [guard] at tail
@@ -1533,32 +1761,32 @@ public theorem recorded
     swap
     · rw [optionT_failure_run, readerT_pure_run, pure_bind] at tail
       dsimp only at tail
-      cases (eio_pure_ok tail).1
+      cases (Hydra.WP.EIO.pure_ok tail).1
     rw [optionT_pure_run, readerT_pure_run, pure_bind] at tail
     dsimp only at tail
     rw [optionT_bind_run, readerT_bind_run, optionT_lift_liftM_io_run] at tail
-    obtain ⟨value, v, _, verified⟩ := io_bind_ok.mp tail
+    obtain ⟨value, v, _, verified⟩ := Hydra.WP.EIO.bind_ok tail
     rcases value with _ | value
     · dsimp only at verified
-      cases (eio_pure_ok verified).1
+      cases (Hydra.WP.EIO.pure_ok verified).1
     dsimp only at verified
     rw [optionT_bind_run, readerT_bind_run, optionT_lift_liftM_io_run] at verified
-    obtain ⟨okOpt, finish, hCheck, result⟩ := io_bind_ok.mp verified
-    obtain ⟨ok, finish', observed, hOk⟩ := io_bind_ok.mp hCheck
-    obtain ⟨hok, rfl⟩ := eio_pure_ok hOk
+    obtain ⟨okOpt, finish, hCheck, result⟩ := Hydra.WP.EIO.bind_ok verified
+    obtain ⟨ok, finish', observed, hOk⟩ := Hydra.WP.EIO.bind_ok hCheck
+    obtain ⟨hok, rfl⟩ := Hydra.WP.EIO.pure_ok hOk
     cases hok
     cases ok
     · dsimp only at result
       rw [ite_eq_right Bool.false_ne_true] at result
       rw [optionT_bind_run, readerT_bind_run, optionT_failure_run, readerT_pure_run, pure_bind] at result
       dsimp only at result
-      cases (eio_pure_ok result).1
+      cases (Hydra.WP.EIO.pure_ok result).1
     dsimp only at result
     rw [ite_eq_left rfl] at result
     rw [optionT_bind_run, readerT_bind_run, optionT_pure_run, readerT_pure_run, pure_bind] at result
     dsimp only at result
     rw [optionT_pure_run, readerT_pure_run] at result
-    obtain ⟨hr, hw⟩ := eio_pure_ok result
+    obtain ⟨hr, hw⟩ := Hydra.WP.EIO.pure_ok result
     cases hr
     subst finish'
     exact ⟨u, v, w, scope, lookup, verifiedScope, observed, written⟩
@@ -1680,6 +1908,38 @@ public theorem recovered
     physical, key, fact, ⟨entry, member, _, _, _, terminal⟩, child, hc, hr, view, hv,
     evidence, witnessed latest hr⟩
 
+private structure RecoveredWitness {E : Type} (c : Config E)
+    (views : List (JournalView c)) (obs : Observation) (coverage : Sealing.Coverage)
+    (cert : Sealing.CertifiedCoverage) (m : Manifest) (name : List String) where
+  first : SQLite.Report
+  latest : SQLite.Report
+  answer : obs.lookup m.member name = .present first
+  bound : first.parent = obs.frontier.parent
+  physical : latest ∈ obs.physical
+  same : latest.name = name
+  fact : latest.fact = first.fact
+  settled : ∃ entry ∈ obs.frontier.entries, ∃ s e successors, entry.terminal =
+    some (.settle latest.shard latest.assignment s e successors)
+  child : ChildReplay
+  hc : child ∈ coverage.children
+  hr : latest ∈ child.positives
+  view : JournalView c
+  hv : view ∈ views
+  replays : view.Replays child
+  cites : view.Cites latest
+
+private theorem recoveredWitness
+    {views : List (JournalView c)}
+    (closed : m.certify obs = some cert.evidence)
+    (checked : obs.certify coverage = some cert)
+    (backed : ∀ child ∈ coverage.children, ∃ view ∈ views, view.Replays child)
+    {name : List String} (required : name ∈ requested m) :
+    Nonempty (RecoveredWitness c views obs coverage cert m name) := by
+  obtain ⟨first, latest, answer, bound, physical, same, fact, settled, child, hc, hr,
+    view, hv, replays, cites⟩ := recovered closed checked backed required
+  exact ⟨⟨first, latest, answer, bound, physical, same, fact, settled, child, hc, hr,
+    view, hv, replays, cites⟩⟩
+
 /-- Reconcile the executable first-citation lookup and the merged positive
 graph with one permitted answer throughout the finite positive manifest.
 The witnesses may include superseded attempts and concurrent prefixes. -/
@@ -1701,10 +1961,10 @@ public theorem completed (possible : (allowed c.input).Nonempty)
       obs.lookup m.member name = .present first ∧ first.parent = c.parent ∧
       (name, first.fact) ∈ positives views := by
     intro name required
-    obtain ⟨first, latest, answer, bound, _, same, fact, _, _, _, _, v, hv, _, _, _, _, emits⟩ :=
-      recovered closed checked backed required
-    rw [same, fact] at emits
-    exact ⟨first, answer, bound.trans parent, v, hv, latest.ordinal, emits⟩
+    obtain ⟨rw⟩ := recoveredWitness closed checked backed required
+    have emits := rw.cites.2.2.2
+    rw [rw.same, rw.fact] at emits
+    exact ⟨rw.first, rw.answer, rw.bound.trans parent, rw.view, rw.hv, rw.latest.ordinal, emits⟩
   refine ⟨ref, permitted, ?_, explains, ?_⟩
   · intro name hn
     obtain ⟨first, answer, _, positive⟩ := witnesses name hn
@@ -1749,10 +2009,10 @@ public theorem missing (backed : ∀ child ∈ coverage.children, ∃ view ∈ v
     ¬ ∃ candidate : Sealing.CertifiedCoverage, m.certify obs = some candidate.evidence ∧
       obs.certify coverage = some candidate := by
   rintro ⟨candidate, closed, checked⟩
-  obtain ⟨_, latest, _, _, _, same, _, _, _, _, _, v, hv, _, _, _, _, emits⟩ :=
-    recovered closed checked backed required
-  rw [same] at emits
-  exact silent _ ⟨v, hv, latest.ordinal, emits⟩
+  obtain ⟨rw⟩ := recoveredWitness closed checked backed required
+  have emits := rw.cites.2.2.2
+  rw [rw.same] at emits
+  exact silent _ ⟨rw.view, rw.hv, rw.latest.ordinal, emits⟩
 
 /-- A positive announced before a takeover and the eventual normalized
 lookup agree on the requested name. The family must include both the

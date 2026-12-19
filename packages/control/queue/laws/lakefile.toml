@@ -89,6 +89,11 @@ name = "hydra-lib-worker-session"
 path = "../../../compute/worker/session"
 
 [[require]]
+git = "https://github.com/leanprover/cslib.git"
+name = "cslib"
+rev = "96d264a41f1584f752bfc3f1542e13349eed8526"
+
+[[require]]
 git = "https://github.com/leanprover-community/mathlib4.git"
 name = "mathlib"
 rev = "58f6e1abecd1dd1ec62c854c5c1d0aa266502bcf"

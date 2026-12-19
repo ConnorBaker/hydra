@@ -7,66 +7,13 @@ public import HydraSystemLaws.Store.NamedReceipt.Guard
 public import HydraWorkerLaws.WorkerDispatch.Grant
 import all HydraDeliveryNix.NamedRetention
 import all HydraSystemLaws.Store.NamedReceipt.Guard
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 
 namespace Hydra.Controller.NamedRetention
 
 open Hydra.Completion Hydra.Agent Hydra.Controller.NamedRealizationConsumer
 open Hydra.Store Hydra.Agent.ExecutionAuthority NixExecutionBoundary
-open Hydra.WP Std.WP
-
-local notation "World" => ST.Internal.Void IO.RealWorld
-
-private theorem eio_bind_ok {ε α β : Type} {x : EIO ε α} {f : α → EIO ε β}
-    {b : β} {s t : World} (h : (x >>= f) s = .ok b t) :
-    ∃ a u, x s = .ok a u ∧ f a u = .ok b t := by
-  apply Triple.of_ok h
-  set_option experimental.vcgen true in vcgen
-  subst_vars
-  apply Exists.intro; apply Exists.intro; constructor <;> assumption
-
-private theorem eio_pure_ok {ε α : Type} {a b : α} {s t : World}
-    (h : (pure a : EIO ε α) s = .ok b t) : a = b ∧ s = t := by
-  apply Triple.of_ok h
-  set_option experimental.vcgen true in vcgen <;> assumption
-
-private theorem eio_pure_eq {ε α : Type} (a : α) (s : World) :
-    (pure a : EIO ε α) s = .ok a s := by
-  apply Triple.ok_of
-  set_option experimental.vcgen true in vcgen
-
-private theorem eio_throw_ok {ε α : Type} {e : ε} {b : α} {s t : World}
-    (h : (throw e : EIO ε α) s = .ok b t) : False := by
-  apply Triple.of_ok h
-  set_option experimental.vcgen true in vcgen
-
-private theorem eio_throw_eq {ε α : Type} (e : ε) (s : World) :
-    (throw e : EIO ε α) s = .error e s := by
-  apply Triple.error_of
-  set_option experimental.vcgen true in vcgen
-
-private theorem io_ofExcept_ok {ε α : Type} [ToString ε] {x : Except ε α} {b : α} {s t : World}
-    (h : IO.ofExcept x s = .ok b t) : x = .ok b ∧ s = t := by
-  cases x with
-  | error e =>
-    exfalso
-    apply Triple.of_ok h
-    set_option experimental.vcgen true in vcgen
-    contradiction
-  | ok a =>
-    have ⟨h1, h2⟩ : a = b ∧ s = t := by
-      apply Triple.of_ok h
-      set_option experimental.vcgen true in vcgen
-      · rename_i _ heq _ _; cases heq; assumption
-      · assumption
-    exact ⟨congrArg Except.ok h1, h2⟩
-
-private theorem io_ofExcept_eq {ε α : Type} [ToString ε] (a : α) (s : World) :
-    (IO.ofExcept (.ok a : Except ε α) : IO α) s = .ok a s := by
-  apply Triple.ok_of
-  set_option experimental.vcgen true in vcgen
-  · rename_i _ heq; cases heq; rfl
-  · rename_i _ heq; cases heq
+open Hydra.WP
 
 variable {id : Identity} {ledger : Ledger id}
   {boundary : ManagedExecution UInt64 UInt64 String Realization.Bundle}
@@ -102,40 +49,40 @@ public theorem readRetired_source {r : Retired}
       journal.read r.target.handle.key r.target.handle.dispatch d =
         .ok (some ⟨r.quiet.identity, some r.quiet.evidence⟩) t := by
   unfold readRetired at ok
-  obtain ⟨_, a, verify, ok⟩ := eio_bind_ok ok
-  obtain ⟨status, b, terminal, ok⟩ := eio_bind_ok ok
+  obtain ⟨_, a, verify, ok⟩ := EIO.bind_ok ok
+  obtain ⟨status, b, terminal, ok⟩ := EIO.bind_ok ok
   split at ok
-  case h_2 => exact (eio_throw_ok ok).elim
-  obtain ⟨result, c, recovered, ok⟩ := eio_bind_ok ok
+  case h_2 => exact (EIO.throw_ok_absurd ok).elim
+  obtain ⟨result, c, recovered, ok⟩ := EIO.bind_ok ok
   split at ok
-  case h_2 => exact (eio_throw_ok ok).elim
+  case h_2 => exact (EIO.throw_ok_absurd ok).elim
   rename_i grant
   obtain ⟨assignment, receipt, handle⟩ := (WorkerDispatch.recover_iff _ _ _).mp recovered
   dsimp only at ok
   split at ok
   case isFalse =>
-    obtain ⟨_, _, impossible, _⟩ := eio_bind_ok ok
-    exact (eio_throw_ok impossible).elim
+    obtain ⟨_, _, impossible, _⟩ := EIO.bind_ok ok
+    exact (EIO.throw_ok_absurd impossible).elim
   rename_i same
   rw [handle] at same
   simp only [beq_iff_eq] at same
   subst assignment
-  obtain ⟨permission, d, retired, ok⟩ := eio_bind_ok ok
+  obtain ⟨permission, d, retired, ok⟩ := EIO.bind_ok ok
   split at ok
   case isFalse =>
-    obtain ⟨_, _, impossible, _⟩ := eio_bind_ok ok
-    exact (eio_throw_ok impossible).elim
+    obtain ⟨_, _, impossible, _⟩ := EIO.bind_ok ok
+    exact (EIO.throw_ok_absurd impossible).elim
   rename_i retiredEq
   cases managed : ledger.journal.managed <;> rw [managed] at ok
-  case none => exact (eio_throw_ok ok).elim
+  case none => exact (EIO.throw_ok_absurd ok).elim
   rename_i journal
-  obtain ⟨permission, _, recorded, ok⟩ := eio_bind_ok ok
+  obtain ⟨permission, _, recorded, ok⟩ := EIO.bind_ok ok
   split at ok
-  case h_2 => exact (eio_throw_ok ok).elim
+  case h_2 => exact (EIO.throw_ok_absurd ok).elim
   rename_i claim
   rcases claim with ⟨identity, _ | evidence⟩
-  · exact (eio_throw_ok ok).elim
-  · obtain ⟨rfl, rfl⟩ := eio_pure_ok ok
+  · exact (EIO.throw_ok_absurd ok).elim
+  · obtain ⟨rfl, rfl⟩ := EIO.pure_ok ok
     exact ⟨_, _, _, _, journal, rfl, verify, terminal, receipt,
       by simpa [Target.handle, handle, eq_of_beq retiredEq] using retired,
       rfl, by simpa [Target.handle, handle] using recorded⟩
@@ -155,49 +102,49 @@ public theorem selection_recovery {identity assignment output}
   unfold selection selectionVia at ok
   split at ok
   case isFalse =>
-    obtain ⟨_, _, impossible, _⟩ := eio_bind_ok ok
-    exact (eio_throw_ok impossible).elim
-  obtain ⟨⟨_, _⟩, _, parsed, ok⟩ := eio_bind_ok ok
-  obtain ⟨parsedVal, rfl⟩ := io_ofExcept_ok parsed
+    obtain ⟨_, _, impossible, _⟩ := EIO.bind_ok ok
+    exact (EIO.throw_ok_absurd impossible).elim
+  obtain ⟨⟨_, _⟩, _, parsed, ok⟩ := EIO.bind_ok ok
+  obtain ⟨parsedVal, rfl⟩ := IO.ofExcept_ok parsed
   cases h : LaunchDescriptor.NamedCapacity.interpret call.request.descriptor <;>
     rw [h] at parsedVal <;> cases parsedVal
-  obtain ⟨⟨_, _, joinedBundle⟩, _, got, ok⟩ := eio_bind_ok ok
+  obtain ⟨⟨_, _, joinedBundle⟩, _, got, ok⟩ := EIO.bind_ok ok
   dsimp only at ok
   cases outputRead : NativeResult.evidenceOf joinedBundle <;> rw [outputRead] at ok
-  case none => exact (eio_throw_ok ok).elim
+  case none => exact (EIO.throw_ok_absurd ok).elim
   dsimp only at ok
   split at ok
   case isFalse =>
-    obtain ⟨_, _, impossible, _⟩ := eio_bind_ok ok
-    exact (eio_throw_ok impossible).elim
-  obtain ⟨heq, rfl⟩ := eio_pure_ok ok
+    obtain ⟨_, _, impossible, _⟩ := EIO.bind_ok ok
+    exact (EIO.throw_ok_absurd impossible).elim
+  obtain ⟨heq, rfl⟩ := EIO.pure_ok ok
   cases heq
   unfold joined at got
-  obtain ⟨receipt, a, read, got⟩ := eio_bind_ok got
+  obtain ⟨receipt, a, read, got⟩ := EIO.bind_ok got
   dsimp only at got
   cases check : checkRetired ⟨id, call, receipt.target.assignment⟩ boundary receipt <;> rw [check] at got
-  case none => exact (eio_throw_ok got).elim
+  case none => exact (EIO.throw_ok_absurd got).elim
   rename_i checked
   unfold checkRetired at check
   split at check
   case isFalse => cases check
   rename_i same
   cases check
-  obtain ⟨_, _, recovered, got⟩ := eio_bind_ok got
-  obtain ⟨hEq, rfl⟩ := eio_pure_ok got
+  obtain ⟨_, _, recovered, got⟩ := EIO.bind_ok got
+  obtain ⟨hEq, rfl⟩ := EIO.pure_ok got
   cases hEq
   unfold recoverChecked at recovered
   split at recovered
   case isFalse =>
-    obtain ⟨_, _, impossible, _⟩ := eio_bind_ok recovered
-    exact (eio_throw_ok impossible).elim
+    obtain ⟨_, _, impossible, _⟩ := EIO.bind_ok recovered
+    exact (EIO.throw_ok_absurd impossible).elim
   cases has : boundary.recoverResult <;> rw [has] at recovered
-  case none => exact (eio_throw_ok recovered).elim
+  case none => exact (EIO.throw_ok_absurd recovered).elim
   rename_i recover
-  obtain ⟨_, b, pinned, recovered⟩ := eio_bind_ok recovered
-  obtain ⟨_ | bundle, _, fetched, recovered⟩ := eio_bind_ok recovered
-  · exact (eio_throw_ok recovered).elim
-  · obtain ⟨rfl, rfl⟩ := eio_pure_ok recovered
+  obtain ⟨_, b, pinned, recovered⟩ := EIO.bind_ok recovered
+  obtain ⟨_ | bundle, _, fetched, recovered⟩ := EIO.bind_ok recovered
+  · exact (EIO.throw_ok_absurd recovered).elim
+  · obtain ⟨rfl, rfl⟩ := EIO.pure_ok recovered
     exact ⟨receipt, recover, _, a, b, read, same.1, rfl, same.2, rfl, pinned, fetched⟩
 
 private theorem guarded {check : IO Unit} {key : String} {act : IO Unit} {before after : World}
@@ -207,7 +154,7 @@ private theorem guarded {check : IO Unit} {key : String} {act : IO Unit} {before
   obtain ⟨same, lock, start, a, b, c, d, e, f, g, binding,
     valid, opened, enter, read, identity, active, roots, table, live, ran, leave⟩ :=
     Retention.Registry.withRetained_guarded ok
-  obtain ⟨_, _, verify, done⟩ := eio_bind_ok ran
+  obtain ⟨_, _, verify, done⟩ := EIO.bind_ok ran
   exact ⟨same, lock, start, a, b, c, d, e, f, g, binding,
     valid, opened, enter, read, identity, active, roots, table, live, ⟨_, verify, done⟩, leave⟩
 
@@ -237,86 +184,106 @@ public abbrev Handover (registry : Retention.Registry) (key : String)
           OutputRoot.release directory identity output.outputName output.outputPath registry.client c =
             .ok () b) prepared z))
 
+private structure HandoverWitness (id : Identity) (registry : Retention.Registry)
+    (call : Hydra.GrantProposal.Call UInt64 UInt64 String) (reference : Option ByteArray)
+    (directory : System.FilePath) (verify : IO Unit)
+    (fetch : IO (Recovery.ExecutionIdentity × Authorized.Assignment × Protocol.WorkerControl.Evidence))
+    (retained : Retention.Retained) (s t : World) where
+  identity : Recovery.ExecutionIdentity
+  assignment : Authorized.Assignment
+  output : Protocol.WorkerControl.Evidence
+  u : World
+  random : ByteArray
+  v : World
+  root : PublicationEvidence.Artifact
+  evidence : PublicationEvidence.Receipt
+  w : World
+  x : World
+  y : World
+  z : World
+  selected : fetch s = .ok (identity, assignment, output) u
+  generated : IO.getRandomBytes 16 u = .ok random v
+  captured : PublicationEvidence.captureAt registry.nix registry.client
+    ⟨registry.destination, Lean.Json.compress (Lean.toJson ((random : ByteArray).data.map UInt8.toNat)),
+      registry.storeDir⟩ output.outputPath v = .ok (root, evidence) w
+  first : verify w = .ok () x
+  last : verify z = .ok () t
+  handover : Handover registry (retentionKey id call.key) reference verify directory identity
+    output (Lean.Json.compress (Lean.toJson ((random : ByteArray).data.map UInt8.toNat)))
+    root evidence retained x y z
+
 private theorem via_handover {verify : IO Unit}
     {fetch : IO (Recovery.ExecutionIdentity × Authorized.Assignment × Protocol.WorkerControl.Evidence)}
     {expected : Option PublicationEvidence.Artifact}
     (ok : retainVia id registry call reference (some directory) verify fetch expected s = .ok retained t) :
-    let key := retentionKey id call.key
-    ∃ identity assignment output u random v root evidence w x y z,
-      let tag := Lean.Json.compress (Lean.toJson ((random : ByteArray).data.map UInt8.toNat))
-      fetch s = .ok (identity, assignment, output) u ∧
-      IO.getRandomBytes 16 u = .ok random v ∧
-      PublicationEvidence.captureAt registry.nix registry.client
-        ⟨registry.destination, tag, registry.storeDir⟩ output.outputPath v = .ok (root, evidence) w ∧
-      verify w = .ok () x ∧ verify z = .ok () t ∧
-      (∀ artifact, expected = some artifact → artifact = root) ∧
-      Handover registry key reference verify directory identity output tag root evidence retained x y z := by
+    ∃ h : HandoverWitness id registry call reference directory verify fetch retained s t,
+      ∀ artifact, expected = some artifact → artifact = h.root := by
   unfold retainVia at ok
-  obtain ⟨⟨identity, assignment, output⟩, u, selected, ok⟩ := eio_bind_ok ok
-  obtain ⟨random, v, generated, ok⟩ := eio_bind_ok ok
-  obtain ⟨⟨root, evidence⟩, w, captured, ok⟩ := eio_bind_ok ok
+  obtain ⟨⟨identity, assignment, output⟩, u, selected, ok⟩ := EIO.bind_ok ok
+  obtain ⟨random, v, generated, ok⟩ := EIO.bind_ok ok
+  obtain ⟨⟨root, evidence⟩, w, captured, ok⟩ := EIO.bind_ok ok
   dsimp only at ok
   split at ok
   case isFalse =>
-    obtain ⟨_, _, impossible, _⟩ := eio_bind_ok ok
-    exact (eio_throw_ok impossible).elim
+    obtain ⟨_, _, impossible, _⟩ := EIO.bind_ok ok
+    exact (EIO.throw_ok_absurd impossible).elim
   rename_i same
   have agreedRoot : ∀ artifact, expected = some artifact → artifact = root := by
     rintro artifact rfl
     exact eq_of_beq same
-  obtain ⟨_, x, verified, ok⟩ := eio_bind_ok ok
-  obtain ⟨present, y, checked, ok⟩ := eio_bind_ok ok
-  refine ⟨identity, assignment, output, u, random, v, root, evidence, w, x, y, ?_⟩
+  obtain ⟨_, x, verified, ok⟩ := EIO.bind_ok ok
+  obtain ⟨present, y, checked, ok⟩ := EIO.bind_ok ok
   cases present
   · simp only [Bool.false_eq_true, ↓reduceIte] at ok
-    obtain ⟨prior, a, found, ok⟩ := eio_bind_ok ok
+    obtain ⟨prior, a, found, ok⟩ := EIO.bind_ok ok
     cases prior
-    · obtain ⟨_, _, bad, _⟩ := eio_bind_ok ok; exact (eio_throw_ok bad).elim
+    · obtain ⟨_, _, bad, _⟩ := EIO.bind_ok ok; exact (EIO.throw_ok_absurd bad).elim
     rename_i bytes
-    obtain ⟨matched, b, valid, ok⟩ := eio_bind_ok ok
+    obtain ⟨matched, b, valid, ok⟩ := EIO.bind_ok ok
     split at ok
-    case isFalse => obtain ⟨_, _, bad, _⟩ := eio_bind_ok ok; exact (eio_throw_ok bad).elim
+    case isFalse => obtain ⟨_, _, bad, _⟩ := EIO.bind_ok ok; exact (EIO.throw_ok_absurd bad).elim
     rename_i combined
-    obtain ⟨reply, z, observed, ok⟩ := eio_bind_ok ok
+    obtain ⟨reply, z, observed, ok⟩ := EIO.bind_ok ok
     cases reply with
     | retained _ =>
-      obtain ⟨_, _, last, done⟩ := eio_bind_ok ok
-      obtain ⟨rfl, rfl⟩ := eio_pure_ok done
+      obtain ⟨_, _, last, done⟩ := EIO.bind_ok ok
+      obtain ⟨rfl, rfl⟩ := EIO.pure_ok done
       obtain ⟨agreed, rfl⟩ := Bool.and_eq_true_iff.mp combined
-      refine ⟨z, selected, generated, captured, verified, last, agreedRoot, .inl
-        ⟨checked, bytes, a, b, found, ?_, valid, observed⟩⟩
-      rintro r rfl
-      exact eq_of_beq agreed
+      exact ⟨⟨identity, assignment, output, u, random, v, root, evidence, w, x, y, z,
+        selected, generated, captured, verified, last, .inl
+          ⟨checked, bytes, a, b, found, fun r hr => by rw [hr] at agreed; exact eq_of_beq agreed, valid, observed⟩⟩, agreedRoot⟩
     | _ =>
-      obtain ⟨_, _, bad, _⟩ := eio_bind_ok ok
-      exact (eio_throw_ok bad).elim
+      obtain ⟨_, _, bad, _⟩ := EIO.bind_ok ok
+      exact (EIO.throw_ok_absurd bad).elim
   · simp only [↓reduceIte] at ok
     cases reference with
     | none =>
-      obtain ⟨_, prepared, installed, ok⟩ := eio_bind_ok ok
-      obtain ⟨_, z, held, ok⟩ := eio_bind_ok ok
-      obtain ⟨_, _, last, done⟩ := eio_bind_ok ok
-      obtain ⟨rfl, rfl⟩ := eio_pure_ok done
-      exact ⟨z, selected, generated, captured, verified, last, agreedRoot, .inr
-        ⟨checked, prepared, .inl ⟨rfl, installed⟩, guarded held⟩⟩
+      obtain ⟨_, prepared, installed, ok⟩ := EIO.bind_ok ok
+      obtain ⟨_, z, held, ok⟩ := EIO.bind_ok ok
+      obtain ⟨_, _, last, done⟩ := EIO.bind_ok ok
+      obtain ⟨rfl, rfl⟩ := EIO.pure_ok done
+      exact ⟨⟨identity, assignment, output, u, random, v, root, evidence, w, x, y, z,
+        selected, generated, captured, verified, last, .inr
+          ⟨checked, prepared, .inl ⟨rfl, installed⟩, guarded held⟩⟩, agreedRoot⟩
     | some bytes =>
-      obtain ⟨matched, a, valid, ok⟩ := eio_bind_ok ok
+      obtain ⟨matched, a, valid, ok⟩ := EIO.bind_ok ok
       cases matched
-      · obtain ⟨_, _, bad, _⟩ := eio_bind_ok ok; exact (eio_throw_ok bad).elim
-      obtain ⟨reply, prepared, resumed, ok⟩ := eio_bind_ok ok
+      · obtain ⟨_, _, bad, _⟩ := EIO.bind_ok ok; exact (EIO.throw_ok_absurd bad).elim
+      obtain ⟨reply, prepared, resumed, ok⟩ := EIO.bind_ok ok
       cases reply with
       | retained _ =>
-        obtain ⟨_, _, pureLive, ok⟩ := eio_bind_ok ok
-        obtain ⟨hEq, rfl⟩ := eio_pure_ok pureLive
+        obtain ⟨_, _, pureLive, ok⟩ := EIO.bind_ok ok
+        obtain ⟨hEq, rfl⟩ := EIO.pure_ok pureLive
         cases hEq
-        obtain ⟨_, z, held, ok⟩ := eio_bind_ok ok
-        obtain ⟨_, _, last, done⟩ := eio_bind_ok ok
-        obtain ⟨rfl, rfl⟩ := eio_pure_ok done
-        exact ⟨z, selected, generated, captured, verified, last, agreedRoot, .inr
-          ⟨checked, prepared, .inr ⟨bytes, a, rfl, valid, resumed⟩, guarded held⟩⟩
+        obtain ⟨_, z, held, ok⟩ := EIO.bind_ok ok
+        obtain ⟨_, _, last, done⟩ := EIO.bind_ok ok
+        obtain ⟨rfl, rfl⟩ := EIO.pure_ok done
+        exact ⟨⟨identity, assignment, output, u, random, v, root, evidence, w, x, y, z,
+          selected, generated, captured, verified, last, .inr
+            ⟨checked, prepared, .inr ⟨bytes, a, rfl, valid, resumed⟩, guarded held⟩⟩, agreedRoot⟩
       | _ =>
-        obtain ⟨_, _, bad, _⟩ := eio_bind_ok ok
-        exact (eio_throw_ok bad).elim
+        obtain ⟨_, _, bad, _⟩ := EIO.bind_ok ok
+        exact (EIO.throw_ok_absurd bad).elim
 
 /-- A protected handover checks the joined selection before either route.
 A missing provisional root requires a live read of the existing binding.
@@ -335,9 +302,9 @@ public theorem retain_handover
       ledger.verify w = .ok () x ∧ ledger.verify z = .ok () t ∧
       Handover registry key reference ledger.verify directory identity output tag root evidence retained x y z := by
   unfold retain at ok
-  obtain ⟨i, a, o, u, r, v, root, ev, w, x, y, z, selected, gen, cap, first, last, _, held⟩ :=
-    via_handover ok
-  exact ⟨i, a, o, u, r, v, root, ev, w, x, y, z, selected, gen, cap, first, last, held⟩
+  obtain ⟨h, _⟩ := via_handover ok
+  exact ⟨h.identity, h.assignment, h.output, h.u, h.random, h.v, h.root, h.evidence, h.w, h.x,
+    h.y, h.z, h.selected, h.generated, h.captured, h.first, h.last, h.handover⟩
 
 variable {target : Target} {quiet : Recovery.Quiescence}
   {recover : Recovery.ExecutionIdentity → Control.DispatchHandle → IO (Option Realization.Bundle)}
@@ -368,10 +335,6 @@ private def originalFetch (target : Target) (quiet : Recovery.Quiescence)
       | throw (IO.userError "missing original managed output")
     pure (quiet.identity, target.assignment, bundle)
 
-private theorem step {α β : Type} {x : IO α} {z : α}
-    (ok : x s = .ok z t) (f : α → IO β) : (x >>= f) s = f z t :=
-  EIO.bind_of_ok f ok
-
 private theorem originalFetch_iff {identity assignment} :
     originalFetch target quiet recover registry s = .ok (identity, assignment, output) t ↔
       identity = quiet.identity ∧ assignment = target.assignment ∧
@@ -381,39 +344,39 @@ private theorem originalFetch_iff {identity assignment} :
   · intro ok
     split at ok
     case isFalse =>
-      obtain ⟨_, _, impossible, _⟩ := eio_bind_ok ok
-      exact (eio_throw_ok impossible).elim
+      obtain ⟨_, _, impossible, _⟩ := EIO.bind_ok ok
+      exact (EIO.throw_ok_absurd impossible).elim
     rename_i shape
     obtain ⟨domain, length⟩ := Bool.and_eq_true_iff.mp shape
-    obtain ⟨⟨_, _⟩, _, parsed, ok⟩ := eio_bind_ok ok
-    obtain ⟨parsedVal, rfl⟩ := io_ofExcept_ok parsed
+    obtain ⟨⟨_, _⟩, _, parsed, ok⟩ := EIO.bind_ok ok
+    obtain ⟨parsedVal, rfl⟩ := IO.ofExcept_ok parsed
     cases decoded : LaunchDescriptor.NamedCapacity.interpret target.proposal.request.descriptor <;>
       rw [decoded] at parsedVal <;> cases parsedVal
-    obtain ⟨⟨_, _, bundle⟩, _, got, ok⟩ := eio_bind_ok ok
-    obtain ⟨_ | b, _, read, done⟩ := eio_bind_ok got
-    · exact (eio_throw_ok done).elim
-    obtain ⟨hEq, rfl⟩ := eio_pure_ok done
+    obtain ⟨⟨_, _, bundle⟩, _, got, ok⟩ := EIO.bind_ok ok
+    obtain ⟨_ | b, _, read, done⟩ := EIO.bind_ok got
+    · exact (EIO.throw_ok_absurd done).elim
+    obtain ⟨hEq, rfl⟩ := EIO.pure_ok done
     cases hEq
     dsimp only at ok
     cases evidence : NativeResult.evidenceOf bundle <;> rw [evidence] at ok
-    case none => exact (eio_throw_ok ok).elim
+    case none => exact (EIO.throw_ok_absurd ok).elim
     dsimp only at ok
     split at ok
     case isFalse =>
-      obtain ⟨_, _, impossible, _⟩ := eio_bind_ok ok
-      exact (eio_throw_ok impossible).elim
+      obtain ⟨_, _, impossible, _⟩ := EIO.bind_ok ok
+      exact (EIO.throw_ok_absurd impossible).elim
     rename_i matchesOutput
-    obtain ⟨heq, rfl⟩ := eio_pure_ok ok
+    obtain ⟨heq, rfl⟩ := EIO.pure_ok ok
     cases heq
     exact ⟨rfl, rfl, eq_of_beq domain, eq_of_beq length, _, _, _, decoded, read, evidence, matchesOutput⟩
   · rintro ⟨rfl, rfl, domain, length, descriptor, work, bundle, parsed, got, evidence, matched⟩
     simp only [domain, length, beq_self_eq_true, Bool.true_and, ↓reduceIte, parsed]
-    refine (EIO.bind_of_ok _ (io_ofExcept_eq _ s)).trans ?_
+    refine (EIO.bind_of_ok _ (by rw [IO.ofExcept_ok_eq, EIO.pure_eq])).trans ?_
     refine (EIO.bind_of_ok (a := (quiet.identity, target.assignment, bundle)) (t := t) _ ?_).trans ?_
-    · rw [step got]
-      exact eio_pure_eq (quiet.identity, target.assignment, bundle) t
+    · rw [EIO.bind_of_ok _ got]
+      exact EIO.pure_eq (quiet.identity, target.assignment, bundle) t
     · simp only [evidence, matched, ↓reduceIte]
-      exact eio_pure_eq _ t
+      exact EIO.pure_eq _ t
 
 /-- Concrete calls up to and including the source capture. The registry
 lookup precedes recovery and does not by itself establish a live root. -/
@@ -437,7 +400,7 @@ private theorem after_lookup {a : World}
       retainVia target.reservation registry target.proposal reference (some directory) verify
         (originalFetch target quiet recover registry) (some expected) a := by
   unfold retainOriginal
-  rw [step found]
+  rw [EIO.bind_of_ok _ found]
   rfl
 
 /-- The original occurrence and terminal artifact survive both handover
@@ -452,13 +415,14 @@ public theorem retainOriginal_handover
       Handover registry (retentionKey target.reservation target.proposal.key) reference verify
         directory quiet.identity output tag expected evidence retained x y z ∧
       verify z = .ok () t := by
-  obtain ⟨reference, a, found, _⟩ := eio_bind_ok ok
+  obtain ⟨reference, a, found, _⟩ := EIO.bind_ok ok
   rw [after_lookup found] at ok
-  obtain ⟨i, assignment, o, u, r, v, root, ev, w, x, y, z, selected, gen, cap, first, last, eq, held⟩ :=
-    via_handover ok
-  obtain ⟨rfl, rfl, picked⟩ := originalFetch_iff.mp selected
-  cases eq expected rfl
-  exact ⟨reference, o, _, ev, w, x, y, z, ⟨a, u, r, v, found, picked, gen, rfl, cap⟩, first, held, last⟩
+  obtain ⟨h, eq⟩ := via_handover ok
+  obtain ⟨hid, _, picked⟩ := originalFetch_iff.mp h.selected
+  have hroot := eq expected rfl
+  refine ⟨reference, h.output, _, h.evidence, h.w, h.x, h.y, h.z,
+    ⟨a, h.u, h.random, h.v, found, picked, h.generated, rfl, by rw [hroot]; exact h.captured⟩,
+    h.first, by rw [← hid, hroot]; exact h.handover, h.last⟩
 
 variable {tag : String} {root : PublicationEvidence.Artifact} {evidence : PublicationEvidence.Receipt}
   {a u v w x y : World} {random : ByteArray}
@@ -476,9 +440,9 @@ public theorem retainOriginal_capture_error {e : IO.Error}
     retainOriginal target quiet recover verify registry directory expected s = .error e w := by
   rw [after_lookup found]
   unfold retainVia
-  rw [step (originalFetch_iff.mpr ⟨rfl, rfl, picked⟩)]
+  rw [EIO.bind_of_ok _ (originalFetch_iff.mpr ⟨rfl, rfl, picked⟩)]
   dsimp only
-  rw [step generated]
+  rw [EIO.bind_of_ok _ generated]
   exact EIO.bind_of_error _ failed
 
 /-- Even a same-path change in the NAR hash or size stops at the end
@@ -491,12 +455,12 @@ public theorem retainOriginal_mismatch
   obtain ⟨a, u, r, v, found, picked, gen, rfl, cap⟩ := captured
   rw [after_lookup found]
   unfold retainVia
-  rw [step (originalFetch_iff.mpr ⟨rfl, rfl, picked⟩)]
+  rw [EIO.bind_of_ok _ (originalFetch_iff.mpr ⟨rfl, rfl, picked⟩)]
   dsimp only
-  rw [step gen, step cap]
+  rw [EIO.bind_of_ok _ gen, EIO.bind_of_ok _ cap]
   have ne : (expected == root) = false := by simp [changed]
   simp only [Option.all_some, ne, Bool.false_eq_true, ↓reduceIte]
-  exact EIO.bind_of_error _ (eio_throw_eq _ w)
+  exact EIO.bind_of_error _ (EIO.throw_eq _ w)
 
 /-- With no provisional root, even a matching capture cannot create
 a new binding when the second reference lookup is empty. -/
@@ -511,13 +475,13 @@ public theorem retainOriginal_unprotected
   obtain ⟨a, u, r, v, found, picked, gen, rfl, cap⟩ := captured
   rw [after_lookup found]
   unfold retainVia
-  rw [step (originalFetch_iff.mpr ⟨rfl, rfl, picked⟩)]
+  rw [EIO.bind_of_ok _ (originalFetch_iff.mpr ⟨rfl, rfl, picked⟩)]
   dsimp only
-  rw [step gen, step cap]
+  rw [EIO.bind_of_ok _ gen, EIO.bind_of_ok _ cap]
   simp only [Option.all_some, beq_self_eq_true, ↓reduceIte]
-  rw [step verified, step gone]
+  rw [EIO.bind_of_ok _ verified, EIO.bind_of_ok _ gone]
   simp only [Bool.false_eq_true, ↓reduceIte]
-  rw [step missing]
-  exact EIO.bind_of_error _ (eio_throw_eq _ t)
+  rw [EIO.bind_of_ok _ missing]
+  exact EIO.bind_of_error _ (EIO.throw_eq _ t)
 
 end Hydra.Controller.NamedRetention

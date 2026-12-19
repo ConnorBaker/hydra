@@ -5,6 +5,7 @@ public import HydraEvaluationRpc.Grpc.StartWire
 public import HydraEvaluationApi.Prelaunch
 public import HydraEvaluationApi.Profiles.Binding
 public import HydraEvaluation.JournalAuthority.Wire
+import HydraTransport.Proto.Strict
 
 /-! Native unary calls to an evaluator. The client and serving callbacks
 share the same wire names, payload limits and codecs. -/
@@ -14,7 +15,7 @@ public section
 namespace Hydra.Evaluator.Grpc.Start
 
 open Hydra.Evaluator.Profiles (Admission Request)
-open Proto.Wire (Field WireType)
+open Hydra.Transport.Proto
 open hydra_evaluator_v1 (StartRequest StartReply PrelaunchRequest PrelaunchReply)
 open hydra_evaluator_v1 (StartAtAuthorityRequest StartAtAuthorityReply)
 open Journal (PrelaunchResult)
@@ -31,39 +32,13 @@ inductive Error where
   | status (status : _root_.Grpc.Status)
   | invalidReply (message : String)
 
-private def checkShape (bytes : ByteArray) (types : Array WireType) (optionalBytes : Array Nat) :
-    Except String (Array Field) := do
-  let fields ← Proto.Wire.decodeFields (Bytes.Slice.ofByteArray bytes)
-  let mut seen := Array.replicate types.size false
-  for field in fields do
-    if field.number == 0 then throw "invalid evaluation start field number"
-    let index := field.number - 1
-    let some wireType := types[index]? | throw "unknown evaluation start field"
-    unless field.wireType == wireType && !(seen.getD index false) do
-      throw "wrong wire type or repeated evaluation start field"
-    seen := seen.setIfInBounds index true
-    if wireType == .lengthDelimited && !optionalBytes.contains field.number &&
-        (String.fromUTF8? field.payload).isNone then
-      throw "evaluation start text is not UTF-8"
-    if wireType == .varint then
-      let (value, _) ← Proto.Wire.decodeVarint (Bytes.Slice.ofByteArray field.payload) 0
-      unless value == 1 || value == 2 do throw "unknown start admission"
-  for index in [:types.size] do
-    unless seen.getD index false || optionalBytes.contains (index + 1) do
-      throw "missing required evaluation start field"
-  return fields
-
-private def identifier (value : String) : Except String UInt64 := do
-  let some parsed := value.toNat? | throw "start identifiers must be unsigned decimal integers"
-  unless toString parsed == value && parsed < UInt64.size do
-    throw "start identifiers must be canonical uint64 decimals"
-  return parsed.toUInt64
+private def identifier (value : String) : Except String UInt64 :=
+  Strict.canonicalUInt64 value "start identifier"
 
 /-- Decode a single original Start request including its optional preconditions. -/
 def Legacy.decodeRequest (bytes : ByteArray) : Except String (Request × Option ByteArray × Option ByteArray) := do
-  unless bytes.size ≤ maxRequestBytes do throw "evaluation start request exceeds its size limit"
-  let fields ← checkShape bytes
-    #[.lengthDelimited, .lengthDelimited, .lengthDelimited, .lengthDelimited, .lengthDelimited] #[4, 5]
+  let fields ← Strict.decodeStrict bytes #[.text, .text, .text, .bytes, .bytes] (· ≤ 3)
+    (some maxRequestBytes) "evaluation start"
   let wire ← StartRequest.decode bytes
   unless Profiles.validKey wire.profile do throw "invalid evaluation profile key"
   let request : Request := ⟨⟨← identifier wire.invocation, ← identifier wire.attempt⟩, wire.profile⟩
@@ -83,8 +58,8 @@ def Legacy.encodeReply (request : Request) (admission : Admission) (operation : 
 /-- Check an admission against the original request and operation. -/
 def Legacy.decodeReply (request : Request) (operation : Option ByteArray) (bytes : ByteArray) :
     Except String Admission := do
-  unless bytes.size ≤ maxReplyBytes do throw "evaluation start reply exceeds its size limit"
-  let fields ← checkShape bytes #[.lengthDelimited, .lengthDelimited, .lengthDelimited, .varint, .lengthDelimited] #[5]
+  let fields ← Strict.decodeStrict bytes #[.text, .text, .text, .uint32, .bytes] (· ≤ 4)
+    (some maxReplyBytes) "evaluation start"
   let wire ← StartReply.decode bytes
   unless wire.invocation == toString request.attempt.invocation &&
       wire.attempt == toString request.attempt.number && wire.profile == request.profile &&
@@ -174,8 +149,8 @@ def validAuthority (authority : String) : Bool :=
 
 /-- Decode the canonical authority-qualified Start request. -/
 def Authority.decodeRequest (bytes : ByteArray) : Except String (String × Prelaunch.Request) := do
-  let wire ← StartAtAuthorityRequest.decode bytes
-  unless wire.encode == bytes do throw "noncanonical authority start request"
+  let wire ← Strict.decodeCanonical StartAtAuthorityRequest.decode StartAtAuthorityRequest.encode bytes
+    "noncanonical authority start request"
   return (wire.authority, ⟨⟨← identifier wire.invocation, ← identifier wire.attempt⟩,
     wire.profile, wire.expected_binding, wire.operation⟩)
 
@@ -199,8 +174,8 @@ def Authority.decodeReply (authority : JournalAuthority.Id) (request : Prelaunch
   JournalAuthority.Wire.checked authority wire.authority answer
 
 def Wire.decodePrelaunch (bytes : ByteArray) : Except String (String × Prelaunch.Request) := do
-  let wire ← PrelaunchRequest.decode bytes
-  unless wire.encode == bytes do throw "noncanonical prelaunch request"
+  let wire ← Strict.decodeCanonical PrelaunchRequest.decode PrelaunchRequest.encode bytes
+    "noncanonical prelaunch request"
   let request : Prelaunch.Request := ⟨⟨← identifier wire.invocation, ← identifier wire.attempt⟩,
     wire.profile, wire.expected_binding, wire.operation⟩
   return (wire.authority, request)

@@ -46,7 +46,8 @@ public import HydraWebLocalLaws.Jobsets
 public import HydraCompletionPostgresLaws.Store
 public import HydraCompletionSQLiteLaws.Store
 import HydraFoundationProof.WP
-import all HydraWeb.Jobsets.Remote
+import all HydraWeb.Jobsets.Remote.Stores
+import all HydraWeb.Jobsets.Remote.Gateway
 import all HydraWeb.Jobsets.SelectedPublication
 import all HydraWeb.Jobsets.NamedQueue
 

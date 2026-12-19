@@ -9,7 +9,7 @@ import all HydraSystemLaws.Delivery.NamedDelivery.Publication
 import all HydraSystemLaws.Delivery.NamedDelivery.Grpc
 import all HydraSystemLaws.Store.PublicationRefinement.Joint.Retention
 import all HydraWeb.Jobsets.NamedPublication
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 
 /-! A timed public path uses the protected first confirmation and a fresh
 receiving observation. A sender restart can use a different connection. -/
@@ -22,8 +22,6 @@ open Hydra.Protocol.NamedDelivery
 open NamedReceipt hiding observe
 open PublicationRefinement.Joint (VerifiedRead Interprets)
 open Hydra.WP Std.WP
-
-local notation "World" => ST.Internal.Void IO.RealWorld
 
 /-- Connection parameters independent of the remaining time budget. -/
 public structure Route where
@@ -175,6 +173,91 @@ variable {gateway : NamedQueue.Gateway} {run : DurableReceipt} {grant : NamedQue
   {lineage : LedgerLineage} {scope : String} {row : SelectedIntent × Key}
   {build : Hydra.Jobset.Build} {pub : Hydra.Jobset.Publication} {paths : AckPaths}
 
+private structure IndexedWitness (cap : Capability) (sqlite db : System.FilePath)
+    (cfg : NamedQueue.Config) (lineage : LedgerLineage) (scope : String)
+    (run : DurableReceipt) (row : RealizationHandoff.SelectedIntent × Key)
+    (build : Hydra.Jobset.Build) (pub : Hydra.Jobset.Publication)
+    (paths : AckPaths) (route : Route) where
+  q : NamedDelivery.Publication.Query
+  raw : Lean.Json
+  a : World
+  b : World
+  registered : Lean.Json
+  path : System.FilePath
+  e : Entry
+  u : World
+  v : World
+  order : Order
+  reference : String
+  root : PublicationEvidence.Artifact
+  selected : paths[(run.scope.1, run.scope.2, toString run.attempt.invocation,
+    build.selection.name, build.selection.output)]? = some path
+  locked : ReadAck path e u v
+  winner : handle e.winner = q.winner
+  key : q.winner.key = row.2
+  checkpoint : NamedDelivery.SQLite.Registration.read sqlite db cfg.ledger lineage.identity scope
+    cfg.resourceLimits run.scope.1 run.scope.2 run.triggerId run.attempt.invocation
+    build.selection.name build.selection.output a = .ok (q.citation, q.evidence, registered) b
+  same : (registered == raw) = true
+  bound : bindEntry q e = some (order, reference)
+  first : order.checkReport e.first = .ok reference
+  live : ∃ d t, NamedDelivery.Publication.observe order reference
+    (indexedCall route.call d) v = .ok (.observed root) t
+  output : build.outputPath = some root.path
+  publication : pub = ⟨cap.receiver, true, none⟩
+  selEq : q.selection = ⟨db.toString, run.scope.1, run.scope.2, run.triggerId,
+    toString run.attempt.invocation, build.selection.name, build.selection.output⟩
+  attEq : q.attempt = run.attempt.number
+  recEq : q.receiver = cap.receiver
+  regEq : q.registration = some raw
+  wpathEq : ∃ p, q.workerPath = some p ∧ root.path = p
+
+private theorem indexed_witness {gateway : NamedQueue.Gateway} {cap : Capability}
+    {sqlite db : System.FilePath} {cfg : NamedQueue.Config} {lineage : LedgerLineage}
+    {scope : String} {run : DurableReceipt} {grant : NamedQueue.EvaluationGrant}
+    {row : RealizationHandoff.SelectedIntent × Key} {build : Hydra.Jobset.Build}
+    {pub : Hydra.Jobset.Publication} {paths : AckPaths} {route : Route}
+    (installed : cap.reader = indexedReader paths cap.deadlineMs route.call)
+    (seen : Witness gateway (bind cap sqlite db cfg lineage scope) run grant row build pub) :
+    Nonempty (IndexedWitness cap sqlite db cfg lineage scope run row build pub paths route) := by
+  obtain ⟨q, r, _, _, _, raw, citation, evidence, a, b, registered, path, e, u, v, order,
+    reference, d, _, root, _, selected, _, locked, _, _, winner, key, _, checkpoint,
+    same, bound, first, live, pathEq, output, publication⟩ := seen.indexed installed
+  exact ⟨⟨_, raw, a, b, registered, path, e, u, v, order, reference, root, selected, locked,
+    winner, key, checkpoint, same, bound, first, ⟨d, _, live⟩, output,
+    publication, rfl, rfl, rfl, rfl, ⟨r.evidence.outputPath, rfl, pathEq⟩⟩⟩
+
+private structure AttributedWitness (q : NamedDelivery.Publication.Query) (event : Entry)
+    (order : Order) (reference : String) where
+  selection : q.selection = event.issued.request.selection
+  history : q.citation.history = event.issued.request.history
+  scope : q.citation.scope = event.issued.request.scope
+  registration : (event.registration? == q.registration) = true
+  first : order.checkReport event.first = .ok reference
+  receiver : order.receiver = q.receiver
+  directory : order.directory = event.issued.request.directory
+  original : Claim
+  held : Claim
+  drv : event.winner.derivation = q.citation.derivation
+  output : event.winner.output = q.selection.output
+  cited : q.citation.path = none ∨ q.citation.path = some event.winner.path
+  check : order.check = .ok original
+  decode : decode event.winner.retained event.issued.request.source = .ok held
+  source : original.reference = event.issued.request.source
+  path_eq : original.root.path = event.winner.path
+  root_eq : held.root = original.root
+  rows : ∀ p : String, original.table[p]? = held.table[p]?
+
+private theorem attributed_witness {q : NamedDelivery.Publication.Query} {event : Entry}
+    {order : Order} {reference : String}
+    (bound : bindEntry q event = some (order, reference)) :
+    Nonempty (AttributedWitness q event order reference) := by
+  obtain ⟨_, sel, _, hist, scp, _, _, _, _, reg, issued, _, fst⟩ := bindEntry_iff.mp bound
+  obtain ⟨_, _, _, _, _, _, _, routeEq, _, _, original, held, _, _, _, _, drv,
+    out, cited, checked, decoded, src, _, path, rootEq, rows⟩ := Issue.attributed issued
+  exact ⟨⟨sel, hist, scp, reg, fst, by rw [routeEq], by rw [routeEq], original, held, drv, out,
+    cited, checked, decoded, src, path, rootEq, rows⟩⟩
+
 /-- The indexed path selects the protected issuance. Its winning dispatch
 and worker selection follow from the original worker read. Pairing the
 timed call supplies a verified receiving capture at the first reference. -/
@@ -199,15 +282,17 @@ public theorem Witness.at_capture {path : System.FilePath} {event : Entry}
       build.outputPath = some root.path ∧ pub = ⟨cap.receiver, true, none⟩ ∧
       (Subscriber.Issued q event → Subscriber.DispatchRead q root.path) ∧
       ∀ registry, route.Paired registry order reference → Capture registry order reference root := by
-  obtain ⟨q, r, _, _, _, raw, citation, evidence, a, b, registered, _, e, u, v, order,
-    reference, _, _, root, _, selected, _, locked, _, _, winner, key, _, checkpoint,
-    same, bound, first, live, pathEq, output, publication⟩ := seen.indexed installed
+  obtain ⟨w⟩ := indexed_witness installed seen
+  have selected := w.selected
   rw [routed] at selected
-  cases selected
-  obtain rfl := stable e u v locked
-  exact ⟨_, u, v, order, reference, root, a, b, registered, raw, locked, rfl, rfl, rfl,
-    key, winner, checkpoint, rfl, same, bound, first, congrArg some pathEq.symm, output, publication,
-    fun issued => issued.dispatch bound (congrArg some pathEq.symm),
+  cases Option.some.inj selected
+  obtain rfl := stable w.e w.u w.v w.locked
+  obtain ⟨_, hwp, wpathEq⟩ := w.wpathEq
+  obtain ⟨_, _, live⟩ := w.live
+  exact ⟨w.q, w.u, w.v, w.order, w.reference, w.root, w.a, w.b, w.registered, w.raw, w.locked,
+    w.selEq, w.attEq, w.recEq, w.key, w.winner, w.checkpoint, w.regEq, w.same, w.bound, w.first,
+    by rw [hwp, wpathEq], w.output, w.publication,
+    fun issued => issued.dispatch w.bound (by rw [hwp, wpathEq]),
     fun _ paired => paired.observed live⟩
 
 /-- The receiving check verifies the whole table decoded from the issued
@@ -222,14 +307,13 @@ public theorem Capture.issued {q : NamedDelivery.Publication.Query} {event : Ent
         NamedReceipt.observe claim registry reference x = .ok result y ∧
         (∀ p : String, held.table[p]? = result.retained.observation.table[p]?) ∧
         VerifiedRead registry (Handoff.answer result).tag result.retained z := by
-  obtain ⟨_, _, _, _, _, _, _, _, _, _, issued, _⟩ := bindEntry_iff.mp bound
-  obtain ⟨_, _, _, _, _, _, _, _, _, _, original, held, _, _, _, _, _, _, cited, checked,
-    decoded, _, _, path, rootEq, rows⟩ := Issue.attributed issued
+  obtain ⟨attr⟩ := attributed_witness bound
   obtain ⟨_, valid, rfl, _, _, result, x, y, z, live, _, table, trace⟩ := captured
-  rw [checked] at valid
+  rw [attr.check] at valid
   cases valid
-  exact ⟨path, by rwa [path], held, original, decoded, rootEq, checked, rfl, result,
-    x, y, z, live, fun p => (rows p).symm.trans (table p), trace⟩
+  exact ⟨attr.path_eq, by rw [attr.path_eq]; exact attr.cited, attr.held, attr.original, attr.decode,
+    attr.root_eq, attr.check, rfl, result, x, y, z, live,
+    fun p => (attr.rows p).symm.trans (table p), trace⟩
 
 /-- The indexed observation of one named output certifies its addressed
 closure at the receiving query. The worker read must belong to the bound
@@ -255,20 +339,17 @@ public theorem Capture.direct_singleton_iff {Fact : Type*}
             (fun _ => root) ∈ JobPublication.directResults allowed (fun _ => none)
               q.citation.derivation [] {q.selection.output} view facts ↔
             ∃ i ∈ allowed facts, i.output q.citation.derivation q.selection.output = some root := by
-  obtain ⟨_, _, _, _, _, _, _, _, _, _, assembled, _⟩ := bindEntry_iff.mp bound
-  obtain ⟨_, _, _, _, _, _, _, routeEq, _, _, original, held, _, _, _, _, drv,
-    output, _, valid, decoded, _, _, _, matchRoot, matchTable⟩ :=
-    Issue.attributed assembled
+  obtain ⟨attr⟩ := attributed_witness bound
   obtain ⟨claim, checked, pickedRoot, dest, dir, result, x, y, _, observed, roots, table, _⟩ :=
     captured
-  rw [checked] at valid
-  cases valid
+  have eq := Except.ok.inj (attr.check.symm.trans checked)
   obtain ⟨_, _, tag, _, _, seen, tagEq⟩ := Handoff.observe_active observed
   obtain ⟨_, _, z, read⟩ := Handoff.active_capture seen
   rw [← tagEq] at read
-  refine ⟨issued.dispatch bound picked, drv, output, by rw [routeEq], by rw [dir, routeEq],
-    held, original, decoded, matchRoot.trans pickedRoot, checked, dest, result, x, y, z, observed,
-    fun p => (matchTable p).symm.trans (table p), PublicationRefinement.Joint.retained_read read, ?_⟩
+  refine ⟨issued.dispatch bound picked, attr.drv, attr.output, attr.receiver,
+    by rw [dir, attr.directory], attr.held, claim, attr.decode, (eq ▸ attr.root_eq).trans pickedRoot,
+    checked, dest, result, x, y, z, observed,
+    fun p => (eq ▸ attr.rows p).symm.trans (table p), PublicationRefinement.Joint.retained_read read, ?_⟩
   intro view meaning allowed facts
   obtain ⟨_, _, _, _, _, _, _, _, _, _, _, verify, last, same⟩ := PublicationEvidence.capture_calls read
   obtain ⟨rows, trusted⟩ := meaning _ _ _ _ verify last
@@ -285,29 +366,36 @@ open PublicationEvidence (Artifact)
 open JobPublication (DestinationObservation)
 open PublicationRefinement.Joint
 
+private structure CapturedOutput (registry : Retention.Registry) (order : Order)
+    (reference : String) (root : Artifact) (q : NamedDelivery.Publication.Query) (event : Entry) where
+  claim : Claim
+  result : Confirmed claim
+  z : World
+  dispatch : Subscriber.DispatchRead q root.path
+  selection : event.issued.request.selection = q.selection
+  drv : event.winner.derivation = q.citation.derivation
+  output : event.winner.output = q.selection.output
+  receiver : order.receiver = q.receiver
+  directory : registry.directory.toString = event.issued.request.directory
+  destination : registry.destination = "received:" ++ event.issued.request.source
+  check : order.check = .ok claim
+  roots : result.retained.observation.roots = #[root]
+  observed : ∃ x y, NamedReceipt.observe claim registry reference x = .ok result y
+  verified : VerifiedRead registry (Handoff.answer result).tag result.retained z
+
 private theorem captured_output {q : NamedDelivery.Publication.Query} {event : Entry}
     (bound : bindEntry q event = some (order, reference))
     (issued : Subscriber.Issued q event) (picked : q.workerPath = some root.path)
     (captured : Capture registry order reference root) :
-    ∃ (claim : Claim) (result : Confirmed claim) (z : World),
-      Subscriber.DispatchRead q root.path ∧
-      event.issued.request.selection = q.selection ∧ event.winner.derivation = q.citation.derivation ∧
-      event.winner.output = q.selection.output ∧ order.receiver = q.receiver ∧
-      registry.directory.toString = event.issued.request.directory ∧
-      registry.destination = "received:" ++ event.issued.request.source ∧
-      order.check = .ok claim ∧ result.retained.observation.roots = #[root] ∧
-      (∃ x y, NamedReceipt.observe claim registry reference x = .ok result y) ∧
-      VerifiedRead registry (Handoff.answer result).tag result.retained z := by
-  obtain ⟨_, selection, _, _, _, _, _, _, _, _, assembled, _⟩ := bindEntry_iff.mp bound
-  obtain ⟨_, _, _, _, _, _, _, routeEq, _, _, _, _, _, _, _, _, drv, output, _, ok, _, source, _⟩ :=
-    Issue.attributed assembled
+    Nonempty (CapturedOutput registry order reference root q event) := by
+  obtain ⟨attr⟩ := attributed_witness bound
   obtain ⟨claim, checked, _, dest, directory, result, x, y, z, observed, roots, _, verified⟩ :=
     captured
-  rw [ok] at checked
-  cases checked
-  refine ⟨_, result, z, issued.dispatch bound picked, selection.symm, drv, output,
-    by rw [routeEq], by rw [directory, routeEq], ?_, ok, roots, ⟨x, y, observed⟩, verified⟩
-  rw [dest, Claim.destination, source]
+  have eq := Except.ok.inj (attr.check.symm.trans checked)
+  refine ⟨⟨claim, result, z, issued.dispatch bound picked, attr.selection.symm, attr.drv,
+    attr.output, attr.receiver, by rw [directory, attr.directory], ?_, checked, roots,
+    ⟨x, y, observed⟩, verified⟩⟩
+  rw [dest, Claim.destination, ← eq, attr.source]
 
 private theorem through_steps {receipt : PublicationEvidence.Receipt}
     {views : Nat → DestinationObservation Artifact String} {active : Nat → Set Artifact}
@@ -366,27 +454,27 @@ public theorem Capture.shared_cut_iff {Fact Site : Type*}
             (views site last) facts ↔
           (∃ interpretation ∈ allowed facts, ∀ i, interpretation.output drv i.val = some (answer i)) ∧
           (⋃ i, required (result i).retained.observation) ⊆ (views site last).accepted) := by
-  choose claim result endQuery trace using fun i =>
-    captured_output (bound i) (issued i) (selected i).2.2.2.1 (captured i)
-  refine ⟨claim, result, endQuery, ?_, ?_⟩
+  let w i := Classical.choice
+    (captured_output (bound i) (issued i) (selected i).2.2.2.1 (captured i))
+  refine ⟨fun i => (w i).claim, fun i => (w i).result, fun i => (w i).z, ?_, ?_⟩
   · intro i
     obtain ⟨job, derivation, receiverEq, _, hist, scopeLabel, launch⟩ := selected i
-    obtain ⟨_, _, _, historyEq, scopeEq, _, _, _, _, compared, _, _, first⟩ :=
-      bindEntry_iff.mp (bound i)
-    obtain ⟨dispatch, registered, drvEq, output, target, rest⟩ := trace i
-    exact ⟨dispatch, registered.trans job, historyEq.symm.trans hist, scopeEq.symm.trans scopeLabel,
-      by rwa [launch] at compared, first, drvEq.trans derivation, by rw [output, job],
-      target.trans receiverEq, rest⟩
+    obtain ⟨attr⟩ := attributed_witness (bound i)
+    exact ⟨(w i).dispatch, (w i).selection.trans job, attr.history.symm.trans hist,
+      attr.scope.symm.trans scopeLabel, by have h := attr.registration; rwa [launch] at h,
+      attr.first, (w i).drv.trans derivation, by rw [(w i).output, job],
+      (w i).receiver.trans receiverEq, (w i).directory, (w i).destination, (w i).check,
+      (w i).roots, (w i).observed, (w i).verified⟩
   intro site locate views cut last active colocated observed dates steps
-  apply protected_direct_iff allowed facts drv names answer (fun i => (result i).retained.observation)
+  apply protected_direct_iff allowed facts drv names answer
+    (fun i => (w i).result.retained.observation)
   intro i
-  obtain ⟨_, _, _, _, _, _, _, _, roots, _, read⟩ := trace i
   have meaning := observed i
   rw [colocated i] at meaning
-  refine ⟨roots, views site (cut i), (present_of_coherent (read.coherent meaning)).1,
+  refine ⟨(w i).roots, views site (cut i), (present_of_coherent ((w i).verified.coherent meaning)).1,
     through_steps (active := active) (dates i) ?_⟩
   intro n before after
-  rw [roots]
+  rw [(w i).roots]
   simpa using steps i n before after
 
 end Hydra.Web.Jobsets.NamedPublication

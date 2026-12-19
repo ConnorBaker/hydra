@@ -1,8 +1,6 @@
 module
 
 import HydraFoundationProof.WP
-import all Init.System.IO
-import all Init.System.ST
 public import HydraTransport.Grpc
 public import HydraTransportLaws.Grpc.Reply
 import all HydraTransport.Grpc
@@ -53,14 +51,9 @@ public theorem call_checked_of_fits
   simp_all
   · rename_i state mid hget response received _ _ haway hvalid hexch hres _ _
     subst_vars
-    have hget' : ((channel.connection.state.get : BaseIO H2.ConnState).toIO) before = .ok state mid :=
-      hget
-    have hread : (channel.connection.state.get : BaseIO H2.ConnState) before = ⟨state, mid⟩ :=
-      BaseIO.toIO_eq_ok.mp hget'
     have hexp : expected channel before = state.nextClientStreamId := by
-      simp [expected, hread]
-    refine ⟨state, mid, hread, haway, hexp,
-      by simp [hexp, hvalid.1], by simp [hexp, hvalid.2.1],
+      simp [expected, hget]
+    refine ⟨hexp, by simp [hexp, hvalid.1], by simp [hexp, hvalid.2.1],
       by simp [hexp, hvalid.2.2],
       response, received, ?_, hres, fun good => ?_⟩
     · rw [hexp]

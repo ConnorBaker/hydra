@@ -1,6 +1,7 @@
 module
 
 public import HydraEvaluationSession.Protocol.EvaluationPages
+public import HydraSessions.RequestReplyChoreo
 
 /-! One exact evaluation start against an immutable profile inventory. The
 observed reply describes the journal begin. Launch and liveness are separate
@@ -300,30 +301,20 @@ public abbrev cell {Profile Binding : Type} : (localSig Profile Binding).Var (Va
   | .request req, .reply ans => observed req ans
   | _, _ => False
 
+open _root_.Hydra.Sessions
+
 /-- One synchronous call. The evaluator computes the reply from the received request. -/
-public def exchange (observed : Request Profile Binding → Reply → Prop) :
+@[expose] public def exchange (observed : Request Profile Binding → Reply → Prop) :
     Languages.Mech.Choreography Role (sig Profile Binding) Empty Empty :=
-  .pre (.com .caller (.var cell) .evaluator cell)
-    (.pre (.com .evaluator (.call (replyRel observed) (.var cell)) .caller cell) .nil)
+  RequestReplyChoreo.exchange .caller .evaluator (by decide) (replyRel observed)
 
 /-- A role's synchronous program for the call. -/
 public abbrev Endpoint (Profile Binding : Type) := Process Role (localSig Profile Binding) Empty Empty
 
-private def project (role : Role) :
-    Languages.Mech.Choreography Role (sig Profile Binding) Empty Empty → Option (Endpoint Profile Binding)
-  | .nil => some .nil
-  | .pre (.com sender value receiver target) rest => do
-    if sender = receiver then none else
-      let next ← project role rest
-      if role = sender then pure (.pre (.sendValue receiver value) next)
-      else if role = receiver then pure (.pre (.recvValue sender target) next)
-      else pure next
-  | _ => none
-
 /-- Project the two communication prefixes to the caller and evaluator roles. -/
-public def endpoints (observed : Request Profile Binding → Reply → Prop) (role : Role) :
+@[expose] public def endpoints (observed : Request Profile Binding → Reply → Prop) (role : Role) :
     Endpoint Profile Binding :=
-  (project role (exchange observed)).get (by cases role <;> rfl)
+  RequestReplyChoreo.endpoints .caller .evaluator (by decide) (replyRel observed) role
 
 /-- The synchronous network configuration for one start exchange. -/
 public abbrev Configuration (Profile Binding : Type) := Cfg Role (sig Profile Binding) Empty Empty
@@ -340,23 +331,6 @@ public def initial (observed : Request Profile Binding → Reply → Prop) (requ
     (evaluatorValue : Value Profile Binding) : Configuration Profile Binding :=
   ⟨endpoints observed, fun | .caller, _ => .request request | .evaluator, _ => evaluatorValue⟩
 
-private def afterRequest (observed : Request Profile Binding → Reply → Prop)
-    (request : Request Profile Binding) : Configuration Profile Binding :=
-  ⟨fun | .caller => .pre (.recvValue .evaluator cell) .nil
-        | .evaluator => .pre (.sendValue .caller (.call (replyRel observed) (.var cell))) .nil,
-    fun _ _ => .request request⟩
-
-private theorem requestStep (observed : Request Profile Binding → Reply → Prop)
-    (request : Request Profile Binding) (evaluatorValue : Value Profile Binding) :
-    (endpointLts (Profile := Profile) (Binding := Binding)).Tr (initial observed request evaluatorValue)
-      (.com .caller .evaluator (.request request : Value Profile Binding))
-      (afterRequest observed request) := by
-  refine .com (.com .pre .pre ?_) (.var cell) ?_
-  · funext role
-    cases role <;> rfl
-  · funext role variableName
-    cases role <;> cases variableName <;> rfl
-
 /-- With a supplied valid response, the projected endpoints trace the exact
 start and response. Both endpoints terminate and the caller retains the reply. -/
 public theorem exchange_trace (observed : Request Profile Binding → Reply → Prop) (request : Request Profile Binding)
@@ -366,12 +340,10 @@ public theorem exchange_trace (observed : Request Profile Binding → Reply → 
         [.com .caller .evaluator (.request request : Value Profile Binding),
          .com .evaluator .caller (.reply answer : Value Profile Binding)] final ∧
       final.store .caller () = .reply answer ∧ ∀ role, final.net role = .nil := by
-  let final : Configuration Profile Binding :=
-    ⟨fun _ => .nil, (afterRequest observed request).store[⟨Role.caller, cell⟩ := (Value.reply answer : Value Profile Binding)]⟩
-  have received : (endpointLts (Profile := Profile) (Binding := Binding)).Tr (afterRequest observed request)
-      (.com .evaluator .caller (.reply answer : Value Profile Binding)) final := by
-    refine .com (.com .pre .pre (by funext role; cases role <;> rfl)) ?_ rfl
-    exact .call (.var cell) heard
-  exact ⟨final, .stepL (requestStep observed request evaluatorValue) (.stepL received .refl), rfl, fun _ => rfl⟩
+  obtain ⟨final, run, hcaller, _, done⟩ :=
+    RequestReplyChoreo.trace Role.caller Role.evaluator (by decide) (replyRel observed)
+      (req := .request request) (resp := .reply answer) heard
+      (fun | .caller, _ => .request request | .evaluator, _ => evaluatorValue) rfl
+  exact ⟨final, run, hcaller, done⟩
 
 end Hydra.Protocol.EvaluationStart

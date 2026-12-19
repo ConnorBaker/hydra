@@ -1,5 +1,9 @@
 module
 
+public import Cslib.Foundations.Control.Monad.IsMonadHom
+public import Cslib.Foundations.Control.Monad.IsMonadHom.List
+public import Cslib.Foundations.Control.Monad.Free
+public import Cslib.Foundations.Control.Monad.Free.Fold
 public import HydraNotifications.Notifications.Subscribers
 public import HydraNotificationsLaws.Notifications
 public import HydraNotificationsLaws.Notifications.Inbox
@@ -125,5 +129,32 @@ public theorem after_cut
     unfold b at step
     rw [routed] at step
     exact step
+
+/-- Every monadic attempt on a subscriber occurrence executes the selected inbox adapter. -/
+public theorem routedM {m : Type → Type _} [Monad m]
+    (sender : StoreM m (Event × Subscriber) Subscriber Payload
+      (Occurrence (Event × Subscriber) Subscriber Payload))
+    (route : Subscriber → StoreM m (Event × Subscriber) Subscriber Payload Evidence)
+    (event : Event) (sub : Subscriber) (payload : Payload) :
+    attemptM sender (receiverM route) (occurrence event sub payload) =
+      attemptM sender (Inbox.receiverM (route sub)) (occurrence event sub payload) := by
+  simp only [attemptM, receiverM, occurrence, ↓reduceIte]
+  rfl
+
+/-- Any monad homomorphism commutes with `Subscribers.receiverM`. -/
+public theorem map_receiverM {m : Type → Type _} {n : Type → Type _} [Monad m] [Monad n]
+    (f : ∀ {α}, m α → n α) (hf : Cslib.IsMonadHom m n f)
+    (route : Subscriber → StoreM m (Event × Subscriber) Subscriber Payload Evidence) :
+    (receiverM route).map f = receiverM (fun sub => (route sub).map f) := by
+  simp only [ReceiverM.map, receiverM]
+  congr 1
+  · funext row
+    split
+    · rw [← Inbox.map_receiverM f hf]; rfl
+    · exact hf.map_pure _
+  · funext row receipt
+    split
+    · rw [← Inbox.map_receiverM f hf]; rfl
+    · exact hf.map_pure _
 
 end Hydra.Controller.Notifications.Subscribers

@@ -91,6 +91,13 @@ def Pool.recoverCompleted (pool : Pool Decision Read) (key : Key) (descriptor : 
 def Pool.read (pool : Pool Decision Read) (key : Key) : IO Read :=
   pool.store.read key
 
+/-- Re-attest a currently held and claimed dispatch as an executable lease. -/
+def Pool.reclaimClaimed (pool : Pool Decision Read) (key : Key)
+    (dispatch : Dispatch UInt64 UInt64 String) : IO (Option (Lease Decision Read)) := do
+  unless (← pool.store.dispatch key) == some dispatch do return none
+  let .claimed ← pool.launches.read key dispatch | return none
+  return some ⟨pool, key, dispatch⟩
+
 /-- Recover the immutable winning dispatch for the exact described work.
 Once the authority is terminal, the winning assignment and original grant
 receipt stay fixed even if the physical slot is released. -/

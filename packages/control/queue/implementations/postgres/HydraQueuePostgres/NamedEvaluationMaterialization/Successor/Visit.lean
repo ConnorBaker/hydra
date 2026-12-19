@@ -2,6 +2,7 @@ module
 
 public import HydraQueuePostgres.NamedEvaluationMaterialization.Successor
 public import HydraEvaluationApi.Remote.RecoveryPrefix
+public import HydraQueue.NamedEvaluationMaterialization.Successor.VisitM
 import all HydraQueuePostgres.NamedEvaluationMaterialization.Successor
 import all HydraQueuePostgres.NamedEvaluationMaterialization.ManagedWarm
 
@@ -75,20 +76,28 @@ reply can be lost and the dispatch can change after that observation.
 Recheck after polling before returning the matched observations. -/
 public def visit (l : Transfer grouped) (i : Intent) {id : JournalAuthority.Id} (route : Protected ε id)
     (row : Row l i route.claimant) : IO Visit := do
-  let some (r, work) ← recover l i route row | return .skipped
   let c := l.evaluator.config
-  let store ← ResourceReservedPostgres.reopen l.tx c.pool c.limits c.pin.identity
-  let admission ← match ← NamedCapacity.begin (restricted store r.successor) (.bound route) r.successor with
-    | .ok reply => pure reply
-    | .error .notDispatched => return .skipped
-    | .error _ => throw (IO.userError "unconfirmed successor Start")
-  match ← Remote.RecoveryPrefix.compare (fun report => report.2.toUTF8)
-      (IetsJournal.reader route.reader.reader) work.attempt work.source r.retained.reports i.frontier with
-  | .error reason => return .rejected reason
-  | .ok none => return .deferred
-  | .ok (some confirmed) =>
-    unless (← store.authority.dispatch r.successor.key) = some (expected r.successor) do
-      return .skipped
-    return .matched ⟨r, work, admission, confirmed⟩
+  match ← NamedEvaluationMaterialization.Successor.visitM
+      (Recovered := Receipt × Descriptor)
+      (Confirmed := fun rec => Remote.RecoveryPrefix.Confirmed
+        rec.2.attempt rec.2.source (fun row => row.2.toUTF8) rec.1.retained.reports) {
+      recover := recover l i route row
+      reopen := fun _ => ResourceReservedPostgres.reopen l.tx c.pool c.limits c.pin.identity
+      begin := fun store rec => do
+        match ← NamedCapacity.begin (restricted store rec.1.successor) (.bound route) rec.1.successor with
+        | .ok reply => pure (some reply)
+        | .error .notDispatched => pure none
+        | .error _ => throw (IO.userError "unconfirmed successor Start")
+      compare := fun rec =>
+        Remote.RecoveryPrefix.compare (fun report => report.2.toUTF8)
+          (IetsJournal.reader route.reader.reader) rec.2.attempt rec.2.source rec.1.retained.reports i.frontier
+      dispatched := fun store rec => do
+        return decide ((← store.authority.dispatch rec.1.successor.key) = some (expected rec.1.successor))
+      finish := fun rec admission confirmed => ⟨rec.1, rec.2, admission, confirmed⟩
+    } with
+  | .skipped => return .skipped
+  | .deferred => return .deferred
+  | .rejected reason => return .rejected reason
+  | .matched result => return .matched result
 
 end Hydra.Controller.NamedEvaluationMaterialization.Postgres.Successor

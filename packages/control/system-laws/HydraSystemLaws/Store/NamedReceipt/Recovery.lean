@@ -9,7 +9,6 @@ import all HydraSessions.ReceiptHandoff
 import all HydraStoreNixLaws.Runtime.NamedReceipt.Handoff
 import all HydraStore.NamedReceipt
 import all HydraStore.Retention
-import all Init.System.IO
 
 /-! Actual receiving calls after an uncertain response. Lookup and live
 verification each acquire the registry lock. A verified read determines
@@ -25,47 +24,28 @@ variable {claim : Claim} {registry : Registry} {origin : Nix.Client}
 
 private theorem eio_bind_ok {ε α β : Type} {x : EIO ε α} {f : α → EIO ε β}
     {b : β} {s t : World} (h : (x >>= f) s = .ok b t) :
-    ∃ a u, x s = .ok a u ∧ f a u = .ok b t := by
-  apply Triple.of_ok h
-  set_option experimental.vcgen true in vcgen
-  subst_vars
-  apply Exists.intro; apply Exists.intro; constructor <;> assumption
+    ∃ a u, x s = .ok a u ∧ f a u = .ok b t :=
+  EIO.bind_ok h
 
 private theorem eio_pure_ok {ε α : Type} {a b : α} {s t : World}
-    (h : (pure a : EIO ε α) s = .ok b t) : a = b ∧ s = t := by
-  apply Triple.of_ok h
-  set_option experimental.vcgen true in vcgen <;> assumption
+    (h : (pure a : EIO ε α) s = .ok b t) : a = b ∧ s = t :=
+  EIO.pure_ok h
 
 private theorem eio_pure_eq {ε α : Type} (a : α) (s : World) :
-    (pure a : EIO ε α) s = .ok a s := by
-  apply Triple.ok_of
-  set_option experimental.vcgen true in vcgen
+    (pure a : EIO ε α) s = .ok a s :=
+  EIO.pure_eq a s
 
 private theorem eio_throw_ok {ε α : Type} {e : ε} {b : α} {s t : World}
-    (h : (throw e : EIO ε α) s = .ok b t) : False := by
-  apply Triple.of_ok h
-  set_option experimental.vcgen true in vcgen
+    (h : (throw e : EIO ε α) s = .ok b t) : False :=
+  EIO.throw_ok_absurd h
 
 private theorem eio_throw_eq {ε α : Type} (e : ε) (s : World) :
-    (throw e : EIO ε α) s = .error e s := by
-  apply Triple.error_of
-  set_option experimental.vcgen true in vcgen
+    (throw e : EIO ε α) s = .error e s :=
+  EIO.throw_eq e s
 
 private theorem io_ofExcept_ok {ε α : Type} [ToString ε] {x : Except ε α} {b : α} {s t : World}
-    (h : IO.ofExcept x s = .ok b t) : x = .ok b ∧ s = t := by
-  cases x with
-  | error e =>
-    exfalso
-    apply Triple.of_ok h
-    set_option experimental.vcgen true in vcgen
-    contradiction
-  | ok a =>
-    have ⟨h1, h2⟩ : a = b ∧ s = t := by
-      apply Triple.of_ok h
-      set_option experimental.vcgen true in vcgen
-      · rename_i _ heq _ _; cases heq; assumption
-      · assumption
-    exact ⟨congrArg Except.ok h1, h2⟩
+    (h : IO.ofExcept x s = .ok b t) : x = .ok b ∧ s = t :=
+  IO.ofExcept_ok h
 
 /-- The invocation generated its own observation tag. This does not
 require tags to be unique, nor does tag equality identify a call. -/
@@ -102,13 +82,9 @@ public theorem receive_released
   dsimp only
   simp only [bind_assoc]
   rw [run_bind seen]
-  have eio_bind_throw_eq {ε α β : Type} (e : ε) (f : α → EIO ε β) (u : World) :
-      ((throw e : EIO ε α) >>= f) u = .error e u := by
-    apply Triple.error_of
-    set_option experimental.vcgen true in vcgen
   dsimp only
   simp only [bind_assoc]
-  exact eio_bind_throw_eq _ _ t
+  exact EIO.bind_throw_eq _ _ t
 
 /-- A matching historical record alone cannot support an observation. -/
 public theorem observe_inactive {expected : String} {state : Observation}
@@ -125,11 +101,7 @@ public theorem observe_inactive {expected : String} {state : Observation}
   rw [run_bind matched]
   simp only [destination, beq_self_eq_true, Bool.and_true, ite_true, bind_assoc]
   rw [run_bind fresh, run_bind seen]
-  have eio_bind_throw_eq {ε α β : Type} (e : ε) (f : α → EIO ε β) (u : World) :
-      ((throw e : EIO ε α) >>= f) u = .error e u := by
-    apply Triple.error_of
-    set_option experimental.vcgen true in vcgen
-  rcases inactive with rfl | rfl | rfl <;> exact eio_bind_throw_eq _ _ t
+  rcases inactive with rfl | rfl | rfl <;> exact EIO.bind_throw_eq _ _ t
 
 private theorem receive_active {result : Confirmed claim}
     (destination : registry.destination = claim.destination)
@@ -153,16 +125,14 @@ private theorem receive_active {result : Confirmed claim}
   exact eio_pure_eq result t
 
 private theorem final_inv {α} {a : IO α} {cleanup : IO Unit} {s t : World} {x : α}
-    (h : tryFinally a cleanup s = .ok x t) : ∃ u, a s = .ok x u := by
-  apply Triple.of_ok h
-  set_option experimental.vcgen true in vcgen
-  rename_i x' u ha _ _ _ heq _
-  cases heq
-  exact ⟨u, ha⟩
+    (h : tryFinally a cleanup s = .ok x t) : ∃ u, a s = .ok x u :=
+  let ⟨u, ha, _⟩ := EIO.tryFinally_ok h
+  ⟨u, ha⟩
 
 private theorem locked_inv {α} {a : IO α} {registry : Registry} {s t : World} {x : α}
     (h : registry.withLock a s = .ok x t) : ∃ u v, a u = .ok x v := by
-  unfold Registry.withLock IO.FS.withFile at h
+  unfold Registry.withLock at h
+  rw [IO.FS.withFile_eq] at h
   obtain ⟨handle, u, _, h⟩ := eio_bind_ok h
   obtain ⟨_, v, _, h⟩ := eio_bind_ok h
   exact ⟨v, final_inv h⟩

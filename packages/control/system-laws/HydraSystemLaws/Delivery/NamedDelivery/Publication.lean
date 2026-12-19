@@ -13,7 +13,6 @@ public import HydraDeliverySession.Protocol.NamedDelivery
 import all HydraDelivery.NamedDelivery.Publication
 import all HydraDelivery.NamedDelivery
 import HydraFoundationProof.WP
-import all Init.System.IO
 
 namespace Hydra.Controller.NamedDelivery.Publication
 open Lean Store Protocol.NamedDelivery
@@ -23,42 +22,24 @@ local notation "World" => ST.Internal.Void IO.RealWorld
 
 private theorem eio_bind_ok {ε α β : Type} {x : EIO ε α} {f : α → EIO ε β}
     {b : β} {s t : World} (h : (x >>= f) s = .ok b t) :
-    ∃ a u, x s = .ok a u ∧ f a u = .ok b t := by
-  apply Triple.of_ok h
-  set_option experimental.vcgen true in vcgen
-  subst_vars
-  apply Exists.intro; apply Exists.intro; constructor <;> assumption
+    ∃ a u, x s = .ok a u ∧ f a u = .ok b t :=
+  EIO.bind_ok h
 
 private theorem eio_pure_ok {ε α : Type} {a b : α} {s t : World}
-    (h : (pure a : EIO ε α) s = .ok b t) : a = b ∧ s = t := by
-  apply Triple.of_ok h
-  set_option experimental.vcgen true in vcgen <;> assumption
+    (h : (pure a : EIO ε α) s = .ok b t) : a = b ∧ s = t :=
+  EIO.pure_ok h
 
 private theorem eio_pure_eq {ε α : Type} (a : α) (s : World) :
-    (pure a : EIO ε α) s = .ok a s := by
-  apply Triple.ok_of
-  set_option experimental.vcgen true in vcgen
+    (pure a : EIO ε α) s = .ok a s :=
+  EIO.pure_eq a s
 
 private theorem eio_throw_ok {ε α : Type} {e : ε} {b : α} {s t : World}
-    (h : (throw e : EIO ε α) s = .ok b t) : False := by
-  apply Triple.of_ok h
-  set_option experimental.vcgen true in vcgen
+    (h : (throw e : EIO ε α) s = .ok b t) : False :=
+  EIO.throw_ok_absurd h
 
 private theorem io_ofExcept_ok {ε α : Type} [ToString ε] {x : Except ε α} {b : α} {s t : World}
-    (h : IO.ofExcept x s = .ok b t) : x = .ok b ∧ s = t := by
-  cases x with
-  | error e =>
-    exfalso
-    apply Triple.of_ok h
-    set_option experimental.vcgen true in vcgen
-    contradiction
-  | ok a =>
-    have ⟨h1, h2⟩ : a = b ∧ s = t := by
-      apply Triple.of_ok h
-      set_option experimental.vcgen true in vcgen
-      · rename_i _ heq _ _; cases heq; assumption
-      · assumption
-    exact ⟨congrArg Except.ok h1, h2⟩
+    (h : IO.ofExcept x s = .ok b t) : x = .ok b ∧ s = t :=
+  IO.ofExcept_ok h
 variable {q : Query} {e : Entry} {order : Order} {reference : String}
 
 /-- Identify the exact occurrence and dispatch checks, including both JSON comparisons. -/
@@ -286,14 +267,14 @@ public theorem loadAck_read {path : System.FilePath}
   obtain ⟨existsLock, _, lockOk, ok⟩ := eio_bind_ok ok
   cases existsLock
   · cases (eio_pure_ok ok).1
-  unfold IO.FS.withFile at ok
+  rw [IO.FS.withFile_eq] at ok
   obtain ⟨lock, _, opened, ok⟩ := eio_bind_ok ok
   obtain ⟨acquired, _, enter, ok⟩ := eio_bind_ok ok
   dsimp +zetaHave only at ok
   cases acquired
   · obtain ⟨_, _, bad, _⟩ := eio_bind_ok ok; exact (eio_throw_ok bad).elim
   simp only [↓reduceIte] at ok
-  obtain ⟨_, ok, leave⟩ := Retention.finally_ok ok
+  obtain ⟨_, ok, leave⟩ := EIO.tryFinally_ok ok
   unfold readPair at ok
   obtain ⟨present, _, hasEvent, ok⟩ := eio_bind_ok ok
   cases present

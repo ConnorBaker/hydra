@@ -3,6 +3,7 @@ module
 public import HydraEvaluationSession.Protocol.EvaluationPrelaunch
 public import HydraEvaluationLaws.Prelaunch
 import all HydraEvaluationSession.Protocol.EvaluationPrelaunch
+import HydraFoundationProof.WP
 
 namespace Hydra.Protocol.EvaluationPrelaunch
 
@@ -105,5 +106,17 @@ public theorem cut_race (request : Request) (before : History) (unused : before 
   exact .stepL (.send before) (.stepL (.cutBefore before)
     (.stepL (.disconnected covered) (.stepL (.retry started)
     (.stepL (.apply occupied) (.stepL (.deliver started PrelaunchResult.occupied ⟨started, started, occupied⟩) .refl)))))
+
+/-- On a validated request the actual provider passes precisely the
+attempt, source and outcome of the reference transition to the supplied
+journal. This equation leaves its I/O effects and failures intact. -/
+public theorem apply_validated (commit : Hydra.Evaluator.Journal.Prelaunch ByteArray ByteArray)
+    (request : Request) (valid : request.validate = .ok ()) :
+    Hydra.Evaluator.Prelaunch.apply commit request =
+      commit request.attempt request.source encodedOutcome := by
+  rw [Hydra.Evaluator.Prelaunch.apply, valid]
+  change (IO.ofExcept (Except.ok () : Except String Unit) >>=
+    fun _ => commit request.attempt request.source encodedOutcome) = _
+  rw [Hydra.WP.IO.ofExcept_ok_eq, pure_bind]
 
 end Hydra.Protocol.EvaluationPrelaunch

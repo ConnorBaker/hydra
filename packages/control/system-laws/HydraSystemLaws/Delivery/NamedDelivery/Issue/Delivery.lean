@@ -25,7 +25,6 @@ import Std.Data.TreeMap.Lemmas
 public import HydraDeliveryFilesLaws.NamedDelivery.Command
 public import HydraDeliverySQLiteLaws.NamedDelivery.Worker
 import HydraFoundationProof.WP
-import all Init.System.IO
 
 /-! Follow one issued selection through a successful delivery. The reported
 closure can be checked against the worker observation at issue time even
@@ -39,56 +38,32 @@ local notation "WorldToken" => ST.Internal.Void IO.RealWorld
 
 private theorem eio_bind_ok {ε α β : Type} {x : EIO ε α} {f : α → EIO ε β}
     {b : β} {s t : WorldToken} (h : (x >>= f) s = .ok b t) :
-    ∃ a u, x s = .ok a u ∧ f a u = .ok b t := by
-  apply Triple.of_ok h
-  set_option experimental.vcgen true in vcgen
-  subst_vars
-  apply Exists.intro; apply Exists.intro; constructor <;> assumption
+    ∃ a u, x s = .ok a u ∧ f a u = .ok b t :=
+  EIO.bind_ok h
 
 private theorem eio_pure_ok {ε α : Type} {a b : α} {s t : WorldToken}
-    (h : (pure a : EIO ε α) s = .ok b t) : a = b ∧ s = t := by
-  apply Triple.of_ok h
-  set_option experimental.vcgen true in vcgen <;> assumption
+    (h : (pure a : EIO ε α) s = .ok b t) : a = b ∧ s = t :=
+  EIO.pure_ok h
 
 private theorem eio_throw_ok {ε α : Type} {e : ε} {b : α} {s t : WorldToken}
-    (h : (throw e : EIO ε α) s = .ok b t) : False := by
-  apply Triple.of_ok h
-  set_option experimental.vcgen true in vcgen
+    (h : (throw e : EIO ε α) s = .ok b t) : False :=
+  EIO.throw_ok_absurd h
 
 private theorem eio_throw_eq {ε α : Type} (e : ε) (s : WorldToken) :
-    (throw e : EIO ε α) s = .error e s := by
-  apply Triple.error_of
-  set_option experimental.vcgen true in vcgen
+    (throw e : EIO ε α) s = .error e s :=
+  EIO.throw_eq e s
 
 private theorem io_ofExcept_ok {ε α : Type} [ToString ε] {x : Except ε α} {b : α} {s t : WorldToken}
-    (h : IO.ofExcept x s = .ok b t) : x = .ok b ∧ s = t := by
-  cases x with
-  | error e =>
-    exfalso
-    apply Triple.of_ok h
-    set_option experimental.vcgen true in vcgen
-    contradiction
-  | ok a =>
-    have ⟨h1, h2⟩ : a = b ∧ s = t := by
-      apply Triple.of_ok h
-      set_option experimental.vcgen true in vcgen
-      · rename_i _ heq _ _; cases heq; assumption
-      · assumption
-    exact ⟨congrArg Except.ok h1, h2⟩
+    (h : IO.ofExcept x s = .ok b t) : x = .ok b ∧ s = t :=
+  IO.ofExcept_ok h
 
 private theorem io_ofExcept_eq {ε α : Type} [ToString ε] (a : α) (s : WorldToken) :
     (IO.ofExcept (.ok a : Except ε α) : IO α) s = .ok a s := by
-  apply Triple.ok_of
-  set_option experimental.vcgen true in vcgen
-  · rename_i _ heq; cases heq; rfl
-  · rename_i _ heq; cases heq
+  rw [IO.ofExcept_ok_eq, EIO.pure_eq]
 
 private theorem finally_ok {α : Type} {x : IO α} {cleanup : IO Unit} {a : α} {s t : WorldToken}
-    (ok : tryFinally x cleanup s = .ok a t) : ∃ u, x s = .ok a u ∧ cleanup u = .ok () t := by
-  apply Triple.of_ok ok
-  set_option experimental.vcgen true in vcgen
-  subst_vars
-  exact ⟨_, by assumption, by assumption⟩
+    (ok : tryFinally x cleanup s = .ok a t) : ∃ u, x s = .ok a u ∧ cleanup u = .ok () t :=
+  EIO.tryFinally_ok ok
 
 end
 
@@ -333,7 +308,8 @@ public theorem restart_pinned {route : Option Command.DirectRoute} {state : Syst
 open Command in
 private theorem withLock_ok {path : System.FilePath} {α : Type} {x : IO α} {a : α} {s t : World}
     (ok : withLock path x s = .ok a t) : ∃ u v, x u = .ok a v := by
-  unfold withLock IO.FS.withFile at ok
+  unfold withLock at ok
+  rw [IO.FS.withFile_eq] at ok
   obtain ⟨_, _, _, ok⟩ := eio_bind_ok ok
   obtain ⟨handle, _, _, ok⟩ := eio_bind_ok ok
   obtain ⟨locked, u, _, ok⟩ := eio_bind_ok ok

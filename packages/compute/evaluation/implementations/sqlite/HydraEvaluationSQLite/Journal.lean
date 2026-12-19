@@ -4,6 +4,7 @@ public import HydraEvaluationApi.Journal
 public import HydraEvaluationApi.JournalAuthority
 public import HydraEvaluationApi.Prelaunch
 import HydraEvaluationSQLite.JournalAuthority
+import HydraSqlSQLite.Client
 
 /-! Store attributed evaluator reports and the terminal marker in a local
 SQLite file. Report positions are contiguous within each attempt. A page's
@@ -16,31 +17,11 @@ open Journal
 private def attemptCondition (attempt : Attempt) (qualifier := "") : String :=
   s!"{qualifier}invocation = '{attempt.invocation}' AND {qualifier}number = '{attempt.number}'"
 
-private def hexDigit (digit : Nat) : Char :=
-  if digit < 10 then Char.ofNat ('0'.toNat + digit) else Char.ofNat ('a'.toNat + (digit - 10))
-
 private def hexLiteral (bytes : ByteArray) : String :=
-  let hex := bytes.foldl (init := "") fun text byte =>
-    (text.push (hexDigit (byte.toNat / 16))).push (hexDigit (byte.toNat % 16))
-  s!"X'{hex}'"
+  s!"X'{Hydra.Sql.encodeBlob bytes}'"
 
-private def unhex (digit : UInt8) : Option Nat :=
-  let n := digit.toNat
-  if 48 ≤ n ∧ n ≤ 57 then some (n - 48)
-  else if 97 ≤ n ∧ n ≤ 102 then some (n - 97 + 10)
-  else none
-
-private def parseHex (encoded : String) : IO ByteArray := do
-  let bytes := encoded.toUTF8
-  let size := bytes.size / 2
-  let error := IO.userError "invalid blob from SQLite evaluation journal"
-  unless bytes.size % 2 == 0 do throw error
-  let mut result := ByteArray.emptyWithCapacity size
-  for i in [:size] do
-    let some high := bytes[i * 2]?.bind unhex | throw error
-    let some low := bytes[i * 2 + 1]?.bind unhex | throw error
-    result := result.push (Nat.toUInt8 (16 * high + low))
-  return result
+private def parseHex (encoded : String) : IO ByteArray :=
+  Hydra.Sql.decodeBlobIO "invalid blob from SQLite evaluation journal" encoded
 
 private def parseOrdinal (digits : String) : IO Nat :=
   match digits.toNat? with
@@ -382,7 +363,7 @@ private def rangeReply (attempt : Attempt) (ordinal offset limit : Nat) (fields 
     let size ← parseOrdinal digits
     let bytes ← parseHex encoded
     unless offset ≤ size && bytes.size == min limit (size - offset) do throw invalid
-    return .chunk ⟨attempt, ordinal, offset, size, ← parseHex source, terminal, bytes⟩
+    return .chunk ⟨attempt, ordinal, offset, ⟨size, ← parseHex source⟩, terminal, bytes⟩
   match fields with
   | ["absent"] => return .absent
   | ["metadata-too-large"] => return .metadataTooLarge
@@ -439,7 +420,7 @@ public def terminalChunks (executable database : System.FilePath)
     let total := sourceSize + outcomeSize
     unless snapshot.size == 64 && total ≤ budget && offset ≤ total &&
         bytes.size == min limit (total - offset) do throw invalid
-    return .chunk ⟨attempt, count, offset, sourceSize, outcomeSize, snapshot, bytes⟩
+    return .chunk ⟨attempt, count, offset, ⟨sourceSize, outcomeSize, snapshot⟩, none, bytes⟩
   | _ => throw invalid
 
 private def recordQuery (attempt : Attempt) (ordinal : Nat) (field : RecordField)
@@ -487,8 +468,8 @@ public def recordChunks (executable database : System.FilePath)
         unless ordinal < n && hash.size == 32 do throw invalid
         pure (some (⟨n, ← parseOrdinal size, hash⟩ : RecordSeal))
       | _ => throw invalid
-    let c : RecordChunk := ⟨attempt, ordinal, field, offset, ← parseOrdinal s, ← parseOrdinal r,
-      ← parseHex token, terminal, ← parseHex payload⟩
+    let c : RecordChunk := ⟨attempt, ordinal, offset,
+      ⟨field, ← parseOrdinal s, ← parseOrdinal r, ← parseHex token⟩, terminal, ← parseHex payload⟩
     let some size := c.size? | throw invalid
     unless c.snapshot.size == 64 && c.reportSize ≤ budget &&
         c.sourceSize + terminal.elim 0 (·.outcomeSize) ≤ budget &&
@@ -522,7 +503,7 @@ public def openSourceChunks (executable database : System.FilePath)
     let bytes ← parseHex payload
     unless snapshot.size == 32 && size ≤ budget && offset ≤ size &&
         bytes.size == min limit (size - offset) do throw invalid
-    return .chunk ⟨attempt, next, offset, size, snapshot, bytes⟩
+    return .chunk ⟨attempt, next, offset, ⟨size, snapshot⟩, none, bytes⟩
   | _ => throw invalid
 
 /-- Reopen a protected evaluator history for observation only. Both the

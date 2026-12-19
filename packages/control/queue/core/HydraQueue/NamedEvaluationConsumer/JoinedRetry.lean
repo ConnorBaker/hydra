@@ -82,4 +82,53 @@ def inspect {id : JournalAuthority.Id} (decode : ExecutionDecoder)
       return .proposed evidence call
     else return .refused
 
+/-- Monadic callbacks for inspecting an opt-in joined-failure retry. -/
+structure Ops (m : Type → Type) (authorityId : String) where
+  /-- Confirm the predecessor grant and recover its descriptor and assignment. -/
+  confirm : m (Option (Descriptor × Authorized.Assignment))
+  /-- Look up any existing grant receipt for the conditional successor call. -/
+  lookupReceipt : GrantCall → m (Option GrantRecovery.Result)
+  /-- Observe the current reservation authority state for the parent key. -/
+  authority : Key → m Authorized.Entry
+  /-- Observe the attributed terminal seal on the predecessor journal. -/
+  observeSeal : (prior : Descriptor) → prior.authority = authorityId → m (Option Seal)
+  /-- Confirm physical quiescence for the attributed seal. -/
+  quiescent : Seal → m Bool
+  /-- Confirm the replacement attempt has not yet been used on the journal. -/
+  unused : Journal.Attempt → m Bool
+
+/-- Translate every callback of `JoinedRetry.Ops` along a natural transformation. -/
+@[expose] def Ops.map {m n : Type → Type} (f : ∀ {α}, m α → n α)
+    {authorityId : String} (ops : Ops m authorityId) : Ops n authorityId where
+  confirm := f ops.confirm
+  lookupReceipt := fun call => f (ops.lookupReceipt call)
+  authority := fun key => f (ops.authority key)
+  observeSeal := fun prior exact => f (ops.observeSeal prior exact)
+  quiescent := fun x => f (ops.quiescent x)
+  unused := fun attempt => f (ops.unused attempt)
+
+/-- Polymorphic inspection over any effect monad `m`. -/
+@[expose] def inspectM {m : Type → Type} [Monad m] {authorityId : String}
+    (ops : Ops m authorityId) (intent : Intent) (authorize : Intent → Seal → Bool) :
+    m Inspection := do
+  let some (prior, recorded) ← ops.confirm | return .refused
+  unless recorded = intent.assignment do return .refused
+  let .ok (next, encoded) := intent.successor prior | return .refused
+  let call := intent.call encoded
+  match ← ops.lookupReceipt call with
+  | some (.recorded (.granted n)) =>
+    return if n = intent.assignment + 1 then .recorded n else .refused
+  | some _ => return .refused
+  | none =>
+    unless (← ops.authority call.key) = .pending (some intent.assignment) do
+      return .refused
+    if exact : prior.authority = authorityId then
+      let some evidence ← ops.observeSeal prior exact | return .refused
+      let .commandFailed .. := evidence.terminal.outcome | return .refused
+      unless evidence.joined.isSome && authorize intent evidence do return .refused
+      unless ← ops.quiescent evidence do return .refused
+      unless ← ops.unused next.attempt do return .refused
+      return .proposed evidence call
+    else return .refused
+
 end Hydra.Controller.NamedEvaluationConsumer.JoinedRetry

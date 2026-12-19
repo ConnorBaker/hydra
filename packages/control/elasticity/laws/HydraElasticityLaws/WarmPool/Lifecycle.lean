@@ -2,6 +2,7 @@ module
 
 public import HydraElasticity.WarmPool.Lifecycle
 public import HydraAuthority.Fencing
+import HydraSemantics.FencedCell
 import all HydraElasticity.WarmPool.Lifecycle
 
 /-! An actuator history for one installation. A written intent and its
@@ -13,6 +14,7 @@ comparison. -/
 namespace Hydra.Controller.WarmPool.Lifecycle
 
 open Hydra.Agent (WorkerInstance)
+open Hydra.Semantics.FencedCell
 
 /-- A successful transition of the retained actuator state. -/
 public inductive Step : State → State → Prop where
@@ -24,46 +26,76 @@ public inductive Step : State → State → Prop where
   | acknowledge (accepted : Lifecycle.acknowledge request actor = some after) :
       Step (.pending request) after
 
-private def owner : State → Nat
-  | .stable version _ => version.owner
-  | .pending request => request.before.owner
+private abbrev CASValue := String × UInt64 × Option WorkerInstance
 
-private def authority (state : State) : Fencing.State Unit := ⟨owner state, ()⟩
+private def toCASVersion (v : Version) : TwoPhaseCAS.Version CASValue :=
+  ⟨v.owner, v.revision, (v.installation, v.claimant, v.actor)⟩
 
-private theorem replacement {before after : State} {version : Version}
-    (accepted : replace before version = some after) :
-    owner before = version.owner ∧ owner after = version.owner + 1 := by
-  cases before <;> simp [replace] at accepted
-  obtain ⟨rfl, rfl⟩ := accepted
-  exact ⟨rfl, rfl⟩
+private theorem toCASVersion_inj {a b : Version} (h : toCASVersion a = toCASVersion b) :
+    a = b := by
+  cases a; cases b
+  simp only [toCASVersion, TwoPhaseCAS.Version.mk.injEq, Prod.mk.injEq] at h
+  obtain ⟨ho, hr, hi, hc, ha⟩ := h
+  simp [ho, hr, hi, hc, ha]
 
--- Recording or acknowledging an effect preserves authority. Only handoff
--- installs a new owner, even when the worker remains the same.
-private theorem Step.projects {before after : State} (step : Step before after) :
-    Relation.ReflTransGen Fencing.State.Step (authority before) (authority after) := by
+private def toCASPhase : State → TwoPhaseCAS.Phase CASValue Request
+  | .stable v r => .stable (toCASVersion v) r
+  | .pending req => .pending (toCASVersion req.before) req
+
+private theorem toCAS_replace (s t : State) (v : Version)
+    (h : replace s v = some t) :
+    TwoPhaseCAS.replace (toCASPhase s) (toCASVersion v) = some (toCASPhase t) := by
+  cases s with
+  | pending => simp [replace] at h
+  | stable cur rec =>
+    simp only [replace] at h
+    split at h
+    · rename_i eq
+      subst eq
+      cases h
+      simp [toCASPhase, TwoPhaseCAS.replace, toCASVersion]
+    · contradiction
+
+private theorem toCAS_beginWrite (s : State) (req : Request) :
+    (beginWrite s req).map toCASPhase =
+      TwoPhaseCAS.beginWrite (toCASPhase s) (toCASVersion req.before) req := by
+  cases s with
+  | pending => rfl
+  | stable cur rec =>
+    by_cases eq : cur = req.before
+    · subst eq
+      simp [beginWrite, TwoPhaseCAS.beginWrite, toCASPhase]
+    · have neq : toCASVersion cur ≠ toCASVersion req.before := fun h => eq (toCASVersion_inj h)
+      simp [beginWrite, TwoPhaseCAS.beginWrite, toCASPhase, eq, neq]
+
+private theorem toCAS_acknowledge {req : Request} {actor : Option WorkerInstance} {after : State}
+    (h : Lifecycle.acknowledge req actor = some after) :
+    toCASPhase after =
+      TwoPhaseCAS.commit (toCASVersion req.before) req
+        (req.before.installation, req.before.claimant, actor) := by
+  unfold Lifecycle.acknowledge at h
+  split at h <;> simp at h
+  subst after
+  rfl
+
+private theorem Step.toCAS {before after : State} (step : Step before after) :
+    TwoPhaseCAS.Step (toCASPhase before) (toCASPhase after) := by
   cases step with
-  | handoff accepted =>
-    obtain ⟨prior, next⟩ := replacement accepted
-    have installed : (authority before).install (owner after) = authority after := by
-      rw [Fencing.State.install_eq]
-      simp [authority, prior, next, Nat.max_eq_right (Nat.le_succ _)]
-    rw [← installed]
-    exact .single (.install _ _)
-  | reserve accepted =>
-    obtain ⟨⟨_, rfl⟩, rfl⟩ := Lifecycle.accepted accepted
-    exact .refl
-  | acknowledge accepted =>
-    unfold Lifecycle.acknowledge at accepted
-    split at accepted <;> simp at accepted
-    subst after
-    exact .refl
+  | handoff h => exact .handoff (toCAS_replace _ _ _ h)
+  | reserve h =>
+    have := toCAS_beginWrite before ‹Request›
+    rw [h] at this
+    exact .reserve this.symm
+  | acknowledge h =>
+    rw [toCAS_acknowledge h]
+    exact .commit _ _ _
 
-private theorem authority_history {before after : State}
+private theorem history_toCAS {before after : State}
     (history : Relation.ReflTransGen Step before after) :
-    Relation.ReflTransGen Fencing.State.Step (authority before) (authority after) := by
+    Relation.ReflTransGen TwoPhaseCAS.Step (toCASPhase before) (toCASPhase after) := by
   induction history with
   | refl => exact .refl
-  | tail _ step earlier => exact earlier.trans step.projects
+  | tail _ step ih => exact ih.tail step.toCAS
 
 /-- After ownership changes, `beginWrite` rejects an earlier owner's requests
 through any finite sequence of reservations, acknowledgments and further
@@ -73,15 +105,12 @@ public theorem stale_after_handoff {before successor after : State} {expected : 
     (history : Relation.ReflTransGen Step successor after)
     (request : Request) (old : request.before.owner ≤ expected.owner) :
     beginWrite after request = none := by
-  have later := Fencing.State.epoch_le_of_steps (authority_history history)
-  change owner successor ≤ owner after at later
-  rw [(replacement handoff).2] at later
-  have newer : request.before.owner < owner after := Nat.lt_of_lt_of_le (Nat.lt_succ_of_le old) later
-  cases tried : beginWrite after request with
-  | none => rfl
-  | some result =>
-    obtain ⟨⟨_, rfl⟩, _⟩ := accepted tried
-    exact (Nat.lt_irrefl _ newer).elim
+  have noneCAS := TwoPhaseCAS.stale_after_handoff (toCAS_replace before successor expected handoff)
+    (history_toCAS history) (expected' := toCASVersion request.before) request
+    (by simpa [toCASVersion] using old)
+  have mapNone := toCAS_beginWrite after request
+  rw [noneCAS] at mapNone
+  exact Option.map_eq_none_iff.mp mapNone
 
 /-- A replacement's acknowledged write retains its exact receipt. The old
 owner's request is refused both before and after that acknowledgment. -/

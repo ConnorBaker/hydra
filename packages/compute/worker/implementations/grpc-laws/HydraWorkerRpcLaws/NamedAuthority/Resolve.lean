@@ -12,8 +12,6 @@ import HydraFoundationProof.WP
 public import HydraNixExecutionLaws.NamedAuthority
 import all HydraWorkerRpc.NamedAuthority.Grpc
 import all HydraNixExecution.LaunchScope.Preparation
-import all HydraTransport.Grpc.Routes
-import all HydraTransport.Grpc
 import all HydraWorker.NamedAuthority
 
 /-! The direct named worker resolves an assignment through Invoke. Require
@@ -113,9 +111,17 @@ public def invoke (call : Call) (q : ByteArray) : IO (ByteArray × _root_.Grpc.S
   | some (.clientStream f) => f #[q]
   | _ => throw (IO.userError "missing named authority callback")
 
+private theorem invoke_eq_oneRequest (call : Call) (q : ByteArray) :
+    invoke call q = Transport.Grpc.oneRequest (handle call) #[q] := by
+  unfold invoke register
+  dsimp only
+  have hpath : s!"/{service}/{method}" = "/hydra.authority.v1.NamedAuthority/Invoke" := rfl
+  have hm : ({ _root_.Grpc.Server.empty with maxMsgSize := maxRequest } : _root_.Grpc.Server).methods = #[] :=
+    Transport.Grpc.Routes.empty_methods
+  rw [← hpath, Transport.Grpc.Routes.lookup_registerUnary_of_empty hm]
+
 private theorem installed (call : Call) (q : ByteArray) : invoke call q = handle call q := by
-  change Transport.Grpc.oneRequest (handle call) #[q] = _
-  exact Transport.Grpc.oneRequest_singleton _ _
+  rw [invoke_eq_oneRequest, Transport.Grpc.oneRequest_singleton]
 
 variable {endpoint : Transport.Grpc.Endpoint} {route : Route} {h : DispatchHandle}
     {decision : Outcome} {result : Authorized.ResolveResult} {callback : Call}
@@ -159,6 +165,7 @@ public theorem client_received {cmd : Command} {reply : Reply}
   subst decoded
   obtain ⟨deadline, v, clock, ok⟩ := eio_bind_ok ok
   obtain ⟨body, _, sent, ok⟩ := eio_bind_ok ok
+  rw [Transport.Grpc.UnaryEndpoint.callBodyBefore_eq] at sent
   obtain ⟨accepted, rfl⟩ := ofExcept ok
   exact ⟨_, _, ⟨nonce, u, deadline, v, drawn, rfl, checked, clock, sent⟩, accepted⟩
 
@@ -175,10 +182,21 @@ public theorem Paired.resolve (paired : Paired endpoint route (.resolve h decisi
     (returned : client endpoint route (.resolve h decision) s = .ok (.resolve result) t) :
     Delivered callback x y (route, .resolve h decision) (.resolve result) := by
   obtain ⟨request, body, seen, accepted⟩ := client_received returned
-  obtain ⟨status, called, ok⟩ := paired request body seen
-  obtain ⟨_, _, _, _, _, _, decoded, _⟩ := seen
+  obtain ⟨nonce, u, deadline, v, hdraw, hreq, decoded, hclk, hsent⟩ := seen
+  have pairedBody :
+      Transport.Grpc.PairedUnaryBody
+        (fun req => unaryEndpoint.callBodyBefore endpoint deadline req)
+        (handle callback) request v t x y := by
+    intro bytes hcall
+    dsimp only at hcall
+    rw [Transport.Grpc.UnaryEndpoint.callBodyBefore_eq] at hcall
+    obtain ⟨status, called, ok⟩ :=
+      paired request bytes ⟨nonce, u, deadline, v, hdraw, hreq, decoded, hclk, hcall⟩
+    rw [invoke_eq_oneRequest] at called
+    exact ⟨status, called, ok⟩
+  obtain ⟨status, called, ok⟩ := pairedBody.handler_ok
+    (by rw [Transport.Grpc.UnaryEndpoint.callBodyBefore_eq]; exact hsent)
   obtain ⟨_, _, _, _, canonical⟩ := decodeReply_exact accepted
-  rw [installed] at called
   unfold handle at called
   rw [decoded] at called
   dsimp only at called

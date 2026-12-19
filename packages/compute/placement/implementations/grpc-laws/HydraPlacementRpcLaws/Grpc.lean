@@ -7,11 +7,10 @@ import HydraFoundationProof.WP
 public import HydraPlacementRpc.Grpc.Generated
 public import HydraPlacement.Snapshot
 public import HydraPlacementRpc.RemotePlanner
-public import HydraTransportLaws.Grpc.Reply
+public import HydraTransportLaws.Grpc.Unary
 import Std.Data.HashSet.Basic
 import all HydraPlacementRpc.Grpc
 import all HydraPlacementRpc.RemotePlanner
-import all HydraTransport.Grpc
 import all Grpc.Health
 import all Grpc.Server
 
@@ -73,25 +72,11 @@ end
 variable {limits : Limits} {before after : World} {s : Snapshot} {p : Snapshot.Plan}
   {call : ByteArray → IO (Except String Result)}
 
-private theorem mappedFrame {action : IO (Except String {r : Result // Framed limits.replyBytes r})}
-    {result : Result}
-    (ok : (do
-      let checked ← action
-      return checked.map Subtype.val : IO (Except String Result)) before =
-      .ok (.ok result) after) : Framed limits.replyBytes result := by
-  obtain ⟨checked, _, _, returned⟩ := io_bind_ok.mp ok
-  cases checked with
-  | error => cases (eio_pure_ok returned).1
-  | ok checked =>
-    obtain ⟨hr, _⟩ := eio_pure_ok returned
-    cases hr
-    exact checked.property
-
 private theorem framed {host serviceName methodName : String} {address : Std.Net.SocketAddressV4}
     {deadline : Nat} {bytes : ByteArray} {result : Result}
     (ok : callNativeBefore host address deadline limits serviceName methodName bytes before =
       .ok (.ok result) after) : Framed limits.replyBytes result :=
-  mappedFrame ok
+  Hydra.Transport.Grpc.UnaryEndpoint.callCheckedAddressBefore_framed ok
 
 private theorem decode_valid {bytes : ByteArray} (ok : decodeReply s bytes = .ok p) :
     s.validate p = .ok () := by
@@ -165,7 +150,8 @@ public theorem endpointAttempt_frame {endpoint : Hydra.Transport.Grpc.Endpoint} 
       Hydra.Transport.Grpc.unaryResult limits.replyBytes response u = .ok result v ∧
       ((result.status.code = .ok ∧ Hydra.Transport.Grpc.Decoded limits.replyBytes response result.message u v) ∨
         (result.status.code ≠ .ok ∧ response.data.isEmpty = true ∧ result.message = ByteArray.empty)) := by
-  obtain ⟨response, u, v, checked⟩ := mappedFrame ok
+  obtain ⟨response, u, v, checked⟩ :=
+    Hydra.Transport.Grpc.UnaryEndpoint.callCheckedBefore_framed ok
   exact ⟨response, u, v, checked, Hydra.Transport.Grpc.unaryResult_session checked⟩
 
 /-- A result of the owned Plan attempt has passed the shared unary decoder.

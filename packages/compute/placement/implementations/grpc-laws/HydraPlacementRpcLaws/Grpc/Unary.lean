@@ -10,7 +10,6 @@ import all HydraPlacementRpc.RemotePlanner
 import all HydraPlacementRpcLaws.Grpc
 import all HydraPlacementSession.Protocol.Placement
 import all HydraSessions.RequestReply
-import all HydraTransport.Grpc
 
 /-! Interpret the actual unary client at the placement caller. Attempting
 a transport action need not send bytes. A valid reply need not come from

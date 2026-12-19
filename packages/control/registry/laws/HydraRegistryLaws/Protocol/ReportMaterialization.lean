@@ -3,6 +3,7 @@ module
 public import HydraEvaluationSession.Protocol.EvaluationPages
 public import HydraRegistryLaws.Execution.RealizationRegistration
 public import HydraSessions.EndpointSteps
+public import HydraSessions.Transcript
 
 /-!
 A consumer can checkpoint an accepted page after it has accounted for every
@@ -248,65 +249,43 @@ private theorem Batch.path_of_trace (batch : Batch Source Report Outcome Name Se
     obtain ⟨message, _⟩ := first
     exact (Relation.ReflTransGen.single ⟨message⟩).trans rest
 
+open _root_.Hydra.Sessions
+
 /-- Local signature for each participant in one page's materialization exchange. -/
 public abbrev localSig (PageData Item Position : Type) : Mech.LocalSig :=
-  EndpointSteps.uniformLocalSig Unit (Payload PageData Item Position)
+  Transcript.localSig (Payload PageData Item Position)
 
 /-- Network signature for one page's materialization exchange. -/
 public abbrev sig (PageData Item Position : Type) : Mech.Sig Role :=
-  EndpointSteps.uniformSig Role Unit (Payload PageData Item Position)
+  Transcript.sig Role (Payload PageData Item Position)
 
 /-- The single local state variable of each participant. -/
 public abbrev cell {PageData Item Position : Type} :
     (localSig PageData Item Position).Var (Payload PageData Item Position) :=
-  EndpointSteps.uniformVar ()
+  Transcript.cell
 
 /-- The finite communication language used for one page's exchange. -/
 public abbrev Choreography (PageData Item Position : Type) :=
   Languages.Mech.Choreography Role (sig PageData Item Position) Empty Empty
 
 /-- Assemble the global exchange from the communications of a finite typed trace. -/
-public def exchange (events : List (Option (Payload PageData Item Position))) :
+@[expose] public def exchange (events : List (Option (Payload PageData Item Position))) :
     Choreography PageData Item Position :=
-  (events.filterMap id).foldr (fun payload rest =>
-    .pre (.com payload.roles.1 (.val payload) payload.roles.2 cell) rest) .nil
+  Transcript.exchange Payload.roles (fun p => by cases p <;> simp [Payload.roles]) (events.filterMap id)
 
 /-- A role process in the straight-line communication fragment. -/
 public abbrev Endpoint (PageData Item Position : Type) :=
   Process Role (localSig PageData Item Position) Empty Empty
 
-private def localCommunication (role sender receiver : Role)
-    (payload : Payload PageData Item Position)
-    (rest : Endpoint PageData Item Position) : Endpoint PageData Item Position :=
-  if role = sender then .pre (.sendValue receiver (.val payload)) rest
-  else if role = receiver then .pre (.recvValue sender cell) rest
-  else rest
-
 private def endpoints (events : List (Option (Payload PageData Item Position)))
     (role : Role) : Endpoint PageData Item Position :=
-  (events.filterMap id).foldr (fun payload => localCommunication role payload.roles.1 payload.roles.2 payload) .nil
+  Transcript.endpoint Payload.roles (fun p => by cases p <;> simp [Payload.roles])
+    (events.filterMap id) role
 
 /-- Project straight-line literal communications between distinct roles. -/
-public def project (role : Role) :
-    Choreography PageData Item Position → Option (Endpoint PageData Item Position)
-  | .nil => some .nil
-  | .pre (.com sender (.val payload) receiver ⟨_, rfl⟩) rest =>
-    if sender = receiver then none
-    else (project role rest).map (localCommunication role sender receiver payload)
-  | _ => none
-
-private theorem project_exchange (events : List (Option (Payload PageData Item Position)))
-    (role : Role) : project role (exchange events) = some (endpoints events role) := by
-  induction events with
-  | nil => rfl
-  | cons event rest ih =>
-    cases event with
-    | none => exact ih
-    | some payload =>
-      change project role (.pre (.com payload.roles.1 (.val payload) payload.roles.2 cell)
-        (exchange rest)) = some (localCommunication role payload.roles.1 payload.roles.2 payload
-          (endpoints rest role))
-      simp [project, payload.distinct_roles, ih]
+@[expose] public def project (role : Role) :
+    Choreography PageData Item Position → Option (Endpoint PageData Item Position) :=
+  StraightLine.project role
 
 /-- Network configurations of the materialization endpoints. -/
 public abbrev Configuration (PageData Item Position : Type) :=
@@ -322,50 +301,8 @@ public def endpointLts (PageData Item Position : Type) :
   Cfg.lts
 
 /-- The synchronous label for a communicated payload. -/
-public def Payload.label (payload : Payload PageData Item Position) : Label PageData Item Position :=
+@[expose] public def Payload.label (payload : Payload PageData Item Position) : Label PageData Item Position :=
   .com payload.roles.1 payload.roles.2 payload
-
-private theorem headStep (payload : Payload PageData Item Position)
-    (tail : List (Option (Payload PageData Item Position)))
-    (store : (sig PageData Item Position).Store) :
-    (endpointLts PageData Item Position).Tr ⟨endpoints (some payload :: tail), store⟩ payload.label
-      ⟨endpoints tail, store[⟨payload.roles.2, cell⟩ := payload]⟩ := by
-  refine .com (Network.Tr.com (prP := endpoints tail payload.roles.1)
-    (prQ := endpoints tail payload.roles.2) ?_ ?_ ?_) (.val payload) rfl
-  · change Process.lts.Tr
-      (localCommunication payload.roles.1 payload.roles.1 payload.roles.2 payload
-        (endpoints tail payload.roles.1)) _ _
-    simp only [localCommunication]
-    exact .pre
-  · change Process.lts.Tr
-      (localCommunication payload.roles.2 payload.roles.1 payload.roles.2 payload
-        (endpoints tail payload.roles.2)) _ _
-    simp only [localCommunication, ite_eq_right (Ne.symm payload.distinct_roles)]
-    exact .pre
-  · funext role
-    change endpoints tail role =
-      (Function.update (Function.update (endpoints (some payload :: tail)) payload.roles.1
-        (endpoints tail payload.roles.1)) payload.roles.2 (endpoints tail payload.roles.2)) role
-    by_cases receiver : role = payload.roles.2
-    · subst role
-      rw [Function.update_self]
-    by_cases sender : role = payload.roles.1
-    · rw [Function.update_of_ne receiver, sender, Function.update_self]
-    · simp [Function.update_of_ne, receiver, sender, endpoints, localCommunication]
-
-private theorem messagesTrace (events : List (Option (Payload PageData Item Position)))
-    (store : (sig PageData Item Position).Store) :
-    ∃ final, (endpointLts PageData Item Position).MTr
-      ⟨endpoints events, store⟩ ((events.filterMap id).map Payload.label) final ∧
-      ∀ role, final.net role = .nil := by
-  induction events generalizing store with
-  | nil => exact ⟨_, .refl, fun _ => rfl⟩
-  | cons event tail ih =>
-    cases event with
-    | none => exact ih store
-    | some payload =>
-      obtain ⟨final, trace, halted⟩ := ih (store[⟨payload.roles.2, cell⟩ := payload])
-      exact ⟨final, .stepL (headStep payload tail store) trace, halted⟩
 
 /-- A typed checkpointing trace has full recovery evidence and a synchronous
 endpoint run of its actual communication labels. The run concerns the given
@@ -378,8 +315,12 @@ public theorem Batch.exchange_trace (batch : Batch Source Report Outcome Name Se
       ∃ programs final, (∀ role, project role (exchange events) = some (programs role)) ∧
         (endpointLts _ _ _).MTr ⟨programs, fun _ _ => .page batch.page⟩
           ((events.filterMap id).map Payload.label) final ∧ ∀ role, final.net role = .nil := by
-  obtain ⟨final, delivered, halted⟩ := messagesTrace events (fun _ _ => .page batch.page)
+  obtain ⟨final, delivered, _, halted⟩ :=
+    Transcript.trace Payload.roles Payload.distinct_roles (events.filterMap id)
+      (fun _ _ => .page batch.page)
   exact ⟨(batch.path_of_trace trace).checkpoint_recoverable, endpoints events, final,
-    project_exchange events, delivered, halted⟩
+    Transcript.endpoint_projection Payload.roles (fun p => by cases p <;> simp [Payload.roles])
+      (events.filterMap id),
+    delivered, halted⟩
 
 end Hydra.Protocol.ReportMaterialization

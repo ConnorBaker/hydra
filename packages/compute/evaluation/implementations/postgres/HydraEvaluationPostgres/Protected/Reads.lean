@@ -141,7 +141,7 @@ public def reportChunks (h : Protected id) : ReportChunks ByteArray ByteArray :=
     let bytes ← parseHex payload
     unless binding.size + terminal.elim 0 (·.outcome.size) ≤ budget &&
         fits size offset limit bytes do throw invalidRange
-    return .chunk ⟨attempt, ordinal, offset, size, binding, terminal, bytes⟩
+    return .chunk ⟨attempt, ordinal, offset, ⟨size, binding⟩, terminal, bytes⟩
   | _ => throw invalidRange
 
 /-- The source and report have one stable label. A seal adds a count and
@@ -174,8 +174,8 @@ public def recordChunks (h : Protected id) : RecordChunks :=
         unless ordinal < next && digest.size == 32 do throw invalidRange
         pure (some (⟨next, ← parseOrdinal size, digest⟩ : RecordSeal))
       | _ => throw invalidRange
-    let c : RecordChunk := ⟨attempt, ordinal, field, offset, ← parseOrdinal s, ← parseOrdinal r,
-      ← parseHex token, terminal, ← parseHex payload⟩
+    let c : RecordChunk := ⟨attempt, ordinal, offset,
+      ⟨field, ← parseOrdinal s, ← parseOrdinal r, ← parseHex token⟩, terminal, ← parseHex payload⟩
     let some size := c.size? | throw invalidRange
     unless c.snapshot.size == 64 && c.reportSize ≤ budget &&
         c.sourceSize + terminal.elim 0 (·.outcomeSize) ≤ budget &&
@@ -220,7 +220,7 @@ public def terminalChunks (h : Protected id) : TerminalChunks :=
     let bytes ← parseHex payload
     unless snapshot.size == 64 && source + outcome ≤ budget &&
         fits (source + outcome) offset limit bytes do throw invalidRange
-    return .chunk ⟨attempt, count, offset, source, outcome, snapshot, bytes⟩
+    return .chunk ⟨attempt, count, offset, ⟨source, outcome, snapshot⟩, none, bytes⟩
   | _ => throw invalidRange
 
 /-- An append or seal makes the old open frontier ineligible. -/
@@ -236,7 +236,7 @@ public def openSourceChunks (h : Protected id) : OpenSourceChunks :=
     let snapshot ← parseHex token
     let bytes ← parseHex payload
     unless snapshot.size == 32 && size ≤ budget && fits size offset limit bytes do throw invalidRange
-    return .chunk ⟨attempt, next, offset, size, snapshot, bytes⟩
+    return .chunk ⟨attempt, next, offset, ⟨size, snapshot⟩, none, bytes⟩
   | _ => throw invalidRange
 
 end Hydra.Evaluator.PostgresJournal.Protected

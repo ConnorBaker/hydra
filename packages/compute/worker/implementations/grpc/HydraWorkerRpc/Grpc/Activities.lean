@@ -112,11 +112,9 @@ def register (server : _root_.Grpc.Server) (identity : Option String) (authority
   Hydra.Transport.Grpc.registerUnary server service method (handle identity authority allowed lookup)
 
 def fetch (endpoint : Hydra.Transport.Grpc.Endpoint) (deadline : Nat) (request : ByteArray) : IO ByteArray :=
-  let budget := 2 * 1024 * 1024 + 32768
-  endpoint.withConnectionBefore deadline (maxReceivedWireBytes := some budget) fun connection => do
-    let response ← Hydra.Transport.Grpc.boundedUnaryResponse connection budget
-      service method endpoint.authority request
-    Hydra.Transport.Grpc.unaryBody "worker activities" (2 * 1024 * 1024) response
+  Hydra.Transport.Grpc.UnaryEndpoint.callBodyBefore
+    ⟨service, method, "worker activities", 2 * 1024 * 1024, 2 * 1024 * 1024 + 32768⟩
+    endpoint deadline request
 
 def read (query : Query) (call : ByteArray → IO ByteArray) : IO (Option Rows) := OptionT.run do
   let .ok bytes ← OptionT.lift (call (encodeRequest query)).toBaseIO | failure

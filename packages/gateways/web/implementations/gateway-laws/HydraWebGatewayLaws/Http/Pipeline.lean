@@ -2,14 +2,13 @@ module
 
 public import HydraWebGatewayLaws.Http.Response
 public import HydraWebGatewayLaws.Http.StdHttpBridge
+import HydraFoundationProof.WP
 import all HydraWebGatewayLaws.Http.Response
 import all HydraWebGatewayLaws.Http.StdHttpBridge
 import all Std.Async.Basic
 import all Std.Http.Data.Body.Stream
 import all Std.Http.Protocol.H1
 import all Std.Http.Server.Connection
-import all Std.Sync.Mutex
-import all Init.Control.StateRef
 
 namespace Hydra.Web.Http.Observation.Pipeline
 
@@ -17,10 +16,24 @@ open Std Async Std.Http Std.Http.Protocol Std.Http.Server Std.Http.Internal
 
 local notation "World" => ST.Internal.Void IO.RealWorld
 
+private theorem baseAsync_pure_eq {α : Type} (a : α) (s : World) :
+    BaseAsync.pure a s = ⟨.pure a, s⟩ := by
+  unfold BaseAsync.pure
+  exact Hydra.WP.BaseIO.pure_eq _ s
+
+private theorem easync_pure_eq {α : Type} (a : α) (s : World) :
+    (pure a : Async α) s = ⟨.pure (.ok a), s⟩ :=
+  baseAsync_pure_eq _ s
+
 private theorem bindBase {α β : Type} {action : BaseAsync α} {x : α} {s t : World}
     (done : action s = ⟨.pure x, t⟩) (f : α → BaseAsync β) :
     BaseAsync.bind action f .default false s = f x t := by
-  change BaseAsync.bind.bindAsyncTask .default false (action s).val f (action s).state = _
+  unfold BaseAsync.bind
+  change ((action.toRawBaseIO : BaseIO (MaybeTask α)) >>= fun t =>
+    (BaseAsync.bind.bindAsyncTask Task.Priority.default false t f).toRawBaseIO) s = _
+  rw [Hydra.WP.BaseIO.bind_eq]
+  change (BaseAsync.bind.bindAsyncTask Task.Priority.default false (action s).val f).toRawBaseIO
+    (action s).state = _
   rw [done]
   rfl
 
@@ -29,7 +42,7 @@ private theorem ready {α β : Type} {action : Async α} {x : α} {s t : World}
     (action >>= f) s = f x t := by
   change EAsync.bind action f s = _
   unfold EAsync.bind BaseAsync.mk
-  rw [bindBase done]
+  exact bindBase done _
 
 variable {α σ : Type} [Handler σ]
 
@@ -140,13 +153,13 @@ public theorem reset {s t u v : World} {st : FullState} (config : Std.Http.Confi
     (Connection.ConnectionState.pendingHead st) (Connection.ConnectionState.dateSecond st)
     (Connection.ConnectionState.requestEnded st)
   rw [ready (x := next) (t := v) ?_]
-  · rfl
+  · exact easync_pure_eq _ v
   rw [ready (x := ForInStep.yield next) (t := v) ?_]
-  · rfl
+  · exact easync_pure_eq _ v
   rw [ready finished, clear]
   dsimp only
   rw [ready created, ready allocated]
-  rfl
+  exact easync_pure_eq _ v
 
 open Serial
 

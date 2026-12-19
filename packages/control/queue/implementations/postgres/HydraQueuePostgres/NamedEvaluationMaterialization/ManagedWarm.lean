@@ -193,38 +193,78 @@ public def resume (l : Transfer grouped) (work : Descriptor) (snapshot : Snapsho
   let [row] := page.reports.toList | throw "missing frontier report"
   return if row.report.1.name == l.rule.name then row.ordinal else snapshot.position.next
 
+private structure GrantCtx (grouped : Bool) where
+  link : Transfer grouped
+  grant : Grant
+  work : Descriptor
+
+private abbrev FlowM (grouped : Bool) := ReaderT (GrantCtx grouped) IO
+
+private def advanceM (before : Position) (page : Page) : FlowM grouped Unit := do
+  let ctx ← read
+  let [row] := page.reports.toList | throw (IO.userError "expected one report")
+  unless row.report.1.name != ctx.link.rule.name && page.start == before.next &&
+      (← inventory ctx.link ctx.work).isEmpty do throw (IO.userError "cannot skip a managed selection")
+  let first ← prior ctx.link ctx.grant ctx.work before row.report.1.name
+  IO.ofExcept (compatible ctx.grant ctx.work first row)
+  preflight ctx.link.tx ctx.link.policy ctx.grant true
+  append ctx.link.tx ctx.link.policy ctx.grant ⟨before, page⟩
+  unless (← readback ctx.link.tx ctx.link.policy ctx.grant ⟨before, page⟩).isSome do
+    throw (IO.userError "unconfirmed managed prefix")
+
 /-- Confirm one unrelated row without granting permission to pass a
 previously selected child, including after a lost registration reply. -/
 private def advance (l : Transfer grouped) (g : Grant) (work : Descriptor) (before : Position)
-    (page : Page) : IO Unit := do
-  let [row] := page.reports.toList | throw (IO.userError "expected one report")
-  unless row.report.1.name != l.rule.name && page.start == before.next &&
-      (← inventory l work).isEmpty do throw (IO.userError "cannot skip a managed selection")
-  let first ← prior l g work before row.report.1.name
-  IO.ofExcept (compatible g work first row)
-  preflight l.tx l.policy g true
-  append l.tx l.policy g ⟨before, page⟩
-  unless (← readback l.tx l.policy g ⟨before, page⟩).isSome do
-    throw (IO.userError "unconfirmed managed prefix")
+    (page : Page) : IO Unit :=
+  (advanceM before page).run ⟨l, g, work⟩
 
-private def nextPage (l : Transfer grouped) (work : Descriptor) (g : Grant) {id : JournalAuthority.Id}
-    (route : Protected ε id) : IO (Option Page) := do
-  let sql ← IO.ofExcept (latestStatement l.policy g)
-  let snapshot ← IO.ofExcept (parse (← l.tx sql true))
-  let start ← IO.ofExcept (resume l work snapshot)
+private def nextPageM {id : JournalAuthority.Id} (route : Protected ε id) :
+    FlowM grouped (Option Page) := do
+  let ctx ← read
+  let sql ← IO.ofExcept (latestStatement ctx.link.policy ctx.grant)
+  let snapshot ← IO.ofExcept (parse (← ctx.link.tx sql true))
+  let start ← IO.ofExcept (resume ctx.link ctx.work snapshot)
   let .ok page ← Remote.pollFresh (IetsJournal.reader route.reader.reader)
-    work.attempt work.source start snapshot.position.terminal 1
+    ctx.work.attempt ctx.work.source start snapshot.position.terminal 1
     | throw (IO.userError "failed managed report lookup")
   if page.reports.isEmpty && page.terminal.isNone && start == snapshot.position.next then return none
   let some row := page.reports[0]? | throw (IO.userError "missing selected report")
-  if row.report.1.name != l.rule.name then
-    advance l g work snapshot.position page
+  if row.report.1.name != ctx.link.rule.name then
+    advance ctx.link ctx.grant ctx.work snapshot.position page
     return none
   return some page
+
+private def nextPage (l : Transfer grouped) (work : Descriptor) (g : Grant) {id : JournalAuthority.Id}
+    (route : Protected ε id) : IO (Option Page) :=
+  (nextPageM route).run ⟨l, g, work⟩
 
 /-- Keep ordinal-zero recovery independent of the later name index. -/
 private def earlier (l : Transfer grouped) (g : Grant) (work : Descriptor) (p : Position) :=
   if p.next == 0 then pure none else prior l g work p l.rule.name
+
+private def appendFromM (item : SelectedIntent) (page : Page) : FlowM grouped (Option Position) := do
+  let ctx ← read
+  let p ← position ctx.link.tx ctx.link.policy ctx.grant
+  unless (p.terminal.isNone || decide (p.terminal = page.terminal)) &&
+      page.terminal.all (fun m => page.start < m.reportCount) do
+    throw (IO.userError "invalid producer marker")
+  if p.next == page.start then
+    unless (← earlier ctx.link ctx.grant ctx.work p).isNone do throw (IO.userError "earlier selected name")
+    let rows ← inventory ctx.link ctx.work
+    unless rows.any (fun pair => decide (pair.1 = item)) ||
+        (rows.isEmpty && page.terminal.all (fun m => decide (m.outcome = .completed))) do
+      throw (IO.userError "unconfirmed managed selection")
+    return some p
+  unless (← inventory ctx.link ctx.work).any (fun pair => decide (pair.1 = item)) do
+    throw (IO.userError "missing managed registration")
+  unless p.next == page.start + 1 do throw (IO.userError "changed managed selection")
+  if page.start != 0 then
+    let some original ← prior ctx.link ctx.grant ctx.work p ctx.link.rule.name
+      | throw (IO.userError "missing retained selection")
+    unless original.ordinal == page.start do throw (IO.userError "changed selected ordinal")
+  unless (← readback ctx.link.tx ctx.link.policy ctx.grant ⟨⟨page.start, none⟩, {page with terminal := none}⟩) = some p do
+    throw (IO.userError "different retained selection")
+  return none
 
 /-- Use the exact checkpoint predecessor for a new selection. A completed
 producer may have emitted more reports. Only the prefix through this
@@ -233,46 +273,31 @@ the original destination registration, even after a lost reply. -/
 public def appendFrom (l : Transfer grouped) (g : Grant) (item : SelectedIntent) (page : Page) :
     IO (Option Position) := do
   let work ← IO.ofExcept g.work
-  let p ← position l.tx l.policy g
-  unless (p.terminal.isNone || decide (p.terminal = page.terminal)) &&
-      page.terminal.all (fun m => page.start < m.reportCount) do
-    throw (IO.userError "invalid producer marker")
-  if p.next == page.start then
-    unless (← earlier l g work p).isNone do throw (IO.userError "earlier selected name")
-    let rows ← inventory l work
-    unless rows.any (fun pair => decide (pair.1 = item)) ||
-        (rows.isEmpty && page.terminal.all (fun m => decide (m.outcome = .completed))) do
-      throw (IO.userError "unconfirmed managed selection")
-    return some p
-  unless (← inventory l work).any (fun pair => decide (pair.1 = item)) do
-    throw (IO.userError "missing managed registration")
-  unless p.next == page.start + 1 do throw (IO.userError "changed managed selection")
-  if page.start != 0 then
-    let some original ← prior l g work p l.rule.name | throw (IO.userError "missing retained selection")
-    unless original.ordinal == page.start do throw (IO.userError "changed selected ordinal")
-  unless (← readback l.tx l.policy g ⟨⟨page.start, none⟩, {page with terminal := none}⟩) = some p do
-    throw (IO.userError "different retained selection")
-  return none
+  (appendFromM item page).run ⟨l, g, work⟩
 
 /-- Transfer the selected positive report. Retry uncertain registration
 on the same destination and keep the citation independent of the seal. -/
 public def deliverIfReady (l : Link) (render : Render) (g : Grant) {id : JournalAuthority.Id}
-    (route : Protected ε id) : IO (Option (SelectedIntent × Call)) := do
-  let work ← prepare l g route
-  let some page ← nextPage l work g route | return none
-  let item ← IO.ofExcept (classify l render g page)
+    (route : Protected ε id) : IO (Option (SelectedIntent × Call)) :=
   let d := l.destination
-  let offer ← Early.validateOffer d.config l.rule item
-  let page ← originalPage l.tx l.policy g page item.evidence
-  let before ← appendFrom l g item page
-  accept l.tx l.policy g before page item.evidence
-  let key ← Early.confirm d.source d.config item
-  finish l.tx l.policy g before page item.evidence
-  unless (← readback l.tx l.policy g ⟨⟨page.start, none⟩, {page with terminal := none}⟩).isSome do
-    throw (IO.userError "unconfirmed managed first report")
-  let child := proposal key offer
-  PostgresAdmission.Identity.retainUsing .managedWarm d.source d.writer d.config child (expected item offer)
-  return some (item, child)
+  Delivery.deliverM {
+    prepare := prepare l g route
+    poll := fun work => nextPage l work g route
+    classify := fun page => IO.ofExcept (classify l render g page)
+    validate := Early.validateOffer d.config l.rule
+    originalPage := fun page item => originalPage l.tx l.policy g page item.evidence
+    ticket := appendFrom l g
+    accept := fun before page item => accept l.tx l.policy g before page item.evidence
+    confirm := Early.confirm d.source d.config
+    finish := fun before page item => finish l.tx l.policy g before page item.evidence
+    verify := fun page => do
+      unless (← readback l.tx l.policy g ⟨⟨page.start, none⟩, {page with terminal := none}⟩).isSome do
+        throw (IO.userError "unconfirmed managed first report")
+    retain := fun item offer key => do
+      let child := proposal key offer
+      PostgresAdmission.Identity.retainUsing .managedWarm d.source d.writer d.config child (expected item offer)
+      return (item, child)
+  }
 
 /-- Require the selected report, including when replaying a retained transfer. -/
 public def deliver (l : Link) (render : Render) (g : Grant) {id : JournalAuthority.Id}

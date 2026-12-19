@@ -3,6 +3,7 @@ module
 public import HydraQueuePostgres.NamedEvaluationMaterialization.Roster
 public import HydraQueuePostgres.NamedEvaluationMaterialization.Successor.Discovery
 public import HydraQueuePostgres.NamedEvaluationMaterialization.Successor.Selection
+public import HydraQueue.NamedEvaluationMaterialization.Successor.VisitM
 import all HydraQueuePostgres.NamedEvaluationMaterialization.ManagedWarm
 
 /-! A single roster turn chooses one path. A discovered transfer with
@@ -53,11 +54,16 @@ public def poll (c : Roster.Config) (render : Render) (original : JournalAuthori
   let some (target, repair) := c.successor | throw (IO.userError "missing successor policy")
   unless target = id ∧ route.claimant = c.placement.claimant do
     throw (IO.userError "crossed successor route")
-  let some d ← discover c.link c.scope c.placement original id token | return .ordinary
-  if ← ticket c.link repair d.receipt then
-    let _ ← Selection.repair c.link render d.intent id route.claimant
-    return .repaired
-  if !d.active then return .inactive
-  return .visited (← visitScheduled c.link c.scope c.placement original route d.request)
+  match ← NamedEvaluationMaterialization.Successor.pollM {
+      discover := discover c.link c.scope c.placement original id token
+      ticket := fun d => ticket c.link repair d.receipt
+      repair := fun d => discard <| Selection.repair c.link render d.intent id route.claimant
+      active := Discovery.active
+      visit := fun d => visitScheduled c.link c.scope c.placement original route d.request
+    } with
+  | .ordinary => return .ordinary
+  | .inactive => return .inactive
+  | .visited v => return .visited v
+  | .repaired => return .repaired
 
 end Hydra.Controller.NamedEvaluationMaterialization.Postgres.Successor

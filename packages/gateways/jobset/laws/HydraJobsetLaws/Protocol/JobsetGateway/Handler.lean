@@ -33,15 +33,7 @@ public theorem handle_outcome (service : Service) (report : IO.Error → IO Unit
   | error cause t =>
     apply Triple.ok_of
     unfold handle
-    vcgen <;> try grind
-    · rename_i hs _ _ hinv' _ _ hrep
-      rw [hinv] at hinv'
-      obtain ⟨rfl, rfl⟩ := EST.Out.error.inj hinv'
-      exact (congrArg ST.Out.state (EIO.toBaseIO_eq_ok.mpr hrep)).symm
-    · rename_i hs _ _ hinv' _ _ hrep
-      rw [hinv] at hinv'
-      obtain ⟨rfl, rfl⟩ := EST.Out.error.inj hinv'
-      exact (congrArg ST.Out.state (EIO.toBaseIO_eq_error.mpr hrep)).symm
+    vcgen <;> grind
 
 end
 

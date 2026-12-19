@@ -2,7 +2,7 @@ module
 import HydraAdmissionLaws.ReservationGrantTrace
 public import HydraAdmission.LiveAdmission
 public import HydraAuthorityLaws.Execution.InvocationHistory
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 import all HydraAdmission.LiveAdmission
 import all HydraAdmission.PreparedGrant
 import all HydraAdmission.ReservationGrantTrace
@@ -34,7 +34,6 @@ open Hydra.Protocol.ReservationGrant (planner exchange_trace endpointLts)
 open Hydra.Controller.ReservationGrantTrace (Run)
 open Hydra.Completion.GrantRecovery (Receipt)
 open Hydra.WP Std.WP
-local notation "Token" => ST.Internal.Void IO.RealWorld
 variable {Op Worker Work : Type}
 
 /-- The authority wrapper in live admission. The reserve and grant have
@@ -67,27 +66,10 @@ public theorem live [DecidableEq Op] [DecidableEq Worker] [DecidableEq Work]
   exact ⟨_, rfl⟩
 
 variable {j : GrantProposalJournal.Journal Op Worker Work} {a : ReservedStore Op Worker Work}
-  {c : Call Op Worker Work} {s u v t : Token} {e : IO.Error}
-
-section
-set_option experimental.vcgen true
-
-private theorem base_pure {α : Type} (x : α) (s : Token) :
-    (pure x : BaseIO α) s = ⟨x, s⟩ := by
-  apply Triple.BaseIO_of
-  vcgen
-
-private theorem base_bind {α β : Type} (x : BaseIO α) (f : α → BaseIO β) (s : Token) :
-    (x >>= f) s = f (x s).val (x s).state := by
-  cases hx : x s with
-  | mk a t =>
-    cases hf : f a t with
-    | mk b u =>
-      apply Triple.BaseIO_of
-      vcgen <;> grind
+  {c : Call Op Worker Work} {s u v t : World} {e : IO.Error}
 
 private theorem run_at (store : ReservedStore Op Worker Work) (call : Call Op Worker Work)
-    (s : Token) :
+    (s : World) :
     let r := ReservationGrantTrace.run store call s
     ((store.grant call.key call.operation call.request).toBaseIO s =
       ⟨r.val.result, r.state⟩) ∧
@@ -98,33 +80,11 @@ private theorem run_at (store : ReservedStore Op Worker Work) (call : Call Op Wo
   have hrun : ReservationGrantTrace.run store call s =
       ⟨(ReservationGrantTrace.representation call).2 ⟨action, #[], raw.val⟩, raw.state⟩ := by
     unfold ReservationGrantTrace.run ReservationGrantTrace.submit
-    rw [base_bind, base_pure]
+    rw [BaseIO.bind_eq, BaseIO.pure_eq]
     rfl
   exact ⟨by simp only [hrun, Run.result, ReservationGrantTrace.data, Equiv.symm_apply_apply]; rfl,
     by simp only [hrun, Run.retries, ReservationGrantTrace.data, Equiv.symm_apply_apply],
     by simp only [hrun, ReservationGrantTrace.data, Equiv.symm_apply_apply]; rfl⟩
-
-private theorem bind_ok {ε α β : Type} {x : EIO ε α} {f : α → EIO ε β} {b : β} {s t : Token} :
-    (x >>= f) s = .ok b t ↔ ∃ a u, x s = .ok a u ∧ f a u = .ok b t := by
-  constructor
-  · intro h
-    apply Triple.of_ok h
-    vcgen
-    grind
-  · rintro ⟨a, u, hx, hf⟩
-    rw [EIO.bind_of_ok _ hx, hf]
-
-private theorem bind_error {ε α β : Type} {x : EIO ε α} {f : α → EIO ε β} {e : ε} {s t : Token} :
-    (x >>= f) s = .error e t ↔ x s = .error e t ∨ ∃ a u, x s = .ok a u ∧ f a u = .error e t := by
-  constructor
-  · intro h
-    apply Triple.of_error h
-    vcgen <;> grind
-  · rintro (hx | ⟨a, u, hx, hf⟩)
-    · rw [EIO.bind_of_error _ hx]
-    · rw [EIO.bind_of_ok _ hx, hf]
-
-end
 
 /-- The wrapper may report a cut even if it never called grant. -/
 public theorem cut_iff :
@@ -133,7 +93,7 @@ public theorem cut_iff :
         ∃ v, a.reserve c.key u = .ok () v ∧ a.grant c.key c.operation c.request v = .error e t := by
   rw [show (reserving a).grant c.key c.operation c.request =
       (a.reserve c.key >>= fun _ => a.grant c.key c.operation c.request) from rfl]
-  apply bind_error.trans
+  apply EIO.bind_error_iff.trans
   exact or_congr Iff.rfl ⟨fun ⟨_, h⟩ => h, fun h => ⟨(), h⟩⟩
 
 /-- This submission does not attempt local settlement on a cut.
@@ -147,7 +107,7 @@ public theorem interrupted (prepared : j.prepare c s = .ok .pending u)
   rw [EIO.toBaseIO_eq_error.mpr cut] at spec
   obtain ⟨ans, finish⟩ := ST.Out.mk.inj spec
   refine ⟨?_, ans.symm, ?_, ?_⟩
-  · simp only [PreparedGrant.run, base_bind, base_pure, EIO.toBaseIO_eq_ok.mpr prepared, ← ans, ← finish]
+  · simp only [PreparedGrant.run, BaseIO.bind_eq, BaseIO.pure_eq, EIO.toBaseIO_eq_ok.mpr prepared, ← ans, ← finish]
   · rw [Run.events, retries, ← ans]
     rfl
   · rw [Run.phase, ← ans]
@@ -162,20 +122,20 @@ public theorem uncertain_iff :
         (reserving a).grant c.key c.operation c.request u = .error e t := by
   constructor
   · rintro ⟨trace, sent, lost⟩
-    simp only [PreparedGrant.run, base_bind] at sent
+    simp only [PreparedGrant.run, BaseIO.bind_eq] at sent
     cases prepared : j.prepare c s with
-    | error => rw [EIO.toBaseIO_eq_error.mpr prepared] at sent; dsimp only at sent; rw [base_pure] at sent; cases sent
+    | error => rw [EIO.toBaseIO_eq_error.mpr prepared] at sent; dsimp only at sent; rw [BaseIO.pure_eq] at sent; cases sent
     | ok p u =>
       rw [EIO.toBaseIO_eq_ok.mpr prepared] at sent
       cases p with
-      | conflict | settled => dsimp only at sent; rw [base_pure] at sent; cases sent
+      | conflict | settled => dsimp only at sent; rw [BaseIO.pure_eq] at sent; cases sent
       | pending =>
         refine ⟨u, rfl, ?_⟩
         have spec := (run_at (reserving a) c u).1
         dsimp only at sent
-        rw [base_bind] at sent
+        rw [BaseIO.bind_eq] at sent
         generalize (ReservationGrantTrace.run (reserving a) c u).val.result = result at sent
-        rcases result with _ | (_ | (_ | _ | _)) <;> simp only [base_bind, base_pure] at sent <;> cases sent
+        rcases result with _ | (_ | (_ | _ | _)) <;> simp only [BaseIO.bind_eq, BaseIO.pure_eq] at sent <;> cases sent
         all_goals
           rw [lost] at spec
           cases eq : (reserving a).grant c.key c.operation c.request u with
@@ -187,7 +147,7 @@ public theorem uncertain_iff :
 
 /-- An explicit in-process retry invokes the same wrapper, preserving its
 original store, proposal and error. It does not settle the caller journal. -/
-public theorem retry_at {s' t' : Token} {answer : GrantRecovery.Result}
+public theorem retry_at {s' t' : World} {answer : GrantRecovery.Result}
     (cut : (reserving a).grant c.key c.operation c.request u = .error e t)
     (reply : (reserving a).grant c.key c.operation c.request s' = .ok (.grant answer) t') :
     let first := (ReservationGrantTrace.run (reserving a) c u).val
@@ -206,9 +166,9 @@ public theorem retry_at {s' t' : Token} {answer : GrantRecovery.Result}
   have result : second.result = .ok (.grant answer) := by
     simp [second, Run.result, ReservationGrantTrace.data]
   refine ⟨second, ?_, saved, result, ?_, ?_, ?_⟩
-  · simp only [Run.retry, ← ans, origin, retries, ReservationGrantTrace.submit, base_bind, base_pure]
-    erw [base_bind, base_pure]
-    erw [base_bind, base_pure]
+  · simp only [Run.retry, ← ans, origin, retries, ReservationGrantTrace.submit, BaseIO.bind_eq, BaseIO.pure_eq]
+    erw [BaseIO.bind_eq, BaseIO.pure_eq]
+    erw [BaseIO.bind_eq, BaseIO.pure_eq]
     dsimp only [second]
     rw [EIO.toBaseIO_eq_ok.mpr reply]
     rfl
@@ -219,7 +179,7 @@ public theorem retry_at {s' t' : Token} {answer : GrantRecovery.Result}
   · intro z
     rw [Run.retry, result]
     dsimp only
-    exact base_pure none z
+    exact BaseIO.pure_eq none z
 
 variable [DecidableEq Op] [DecidableEq Worker] [DecidableEq Work]
 
@@ -232,7 +192,7 @@ public theorem looked_up {receipt : Receipt}
     let settle := (j.settle c (.grant (.recorded receipt))).toBaseIO v
     PreparedGrant.recoverReceipt j (reserving a) c s =
       ⟨.lookedUp (.ok (some (.recorded receipt))) (some settle.val), settle.state⟩ := by
-  simp only [PreparedGrant.recoverReceipt, base_bind, base_pure, EIO.toBaseIO_eq_ok.mpr pending, ne_eq,
+  simp only [PreparedGrant.recoverReceipt, BaseIO.bind_eq, BaseIO.pure_eq, EIO.toBaseIO_eq_ok.mpr pending, ne_eq,
     not_true_eq_false, ↓reduceIte, reserving, EIO.toBaseIO_eq_ok.mpr found]
 
 open ConcurrentGrants (Invocation Schedule Agrees)
@@ -333,7 +293,7 @@ can prevent a fresh comparison. Existing records are classified first. -/
 replacement may find the same pending proposal. An authoritative reread
 then attempts settlement with the historical receipt. -/
 public theorem recover {j' : GrantProposalJournal.Journal Op Worker Work}
-    {a' : ReservedStore Op Worker Work} {s' u' v' : Token}
+    {a' : ReservedStore Op Worker Work} {s' u' v' : World}
     (prepared : j.prepare c s = .ok .pending u)
     (reserved : a.reserve c.key u = .ok () v)
     (lost : a.grant c.key c.operation c.request v = .error e t)
@@ -360,7 +320,7 @@ public theorem recover {j' : GrantProposalJournal.Journal Op Worker Work}
 /-- Independently of caller-journal recovery, a deliberate in-process
 retry uses the same store and proposal. The answered session recovers
 the first comparison. The replay leaves the modeled grant state unchanged. -/
-public theorem retry {s' u' t' : Token} {answer : ReservedGrant.Result}
+public theorem retry {s' u' t' : World} {answer : ReservedGrant.Result}
     (initial : a.reserve c.key u = .ok () v)
     (lost : a.grant c.key c.operation c.request v = .error e t)
     (h : o.Covered served)
@@ -391,7 +351,7 @@ public theorem retry {s' u' t' : Token} {answer : ReservedGrant.Result}
   subst answer
   have reply : (reserving a).grant c.key c.operation c.request s' =
       .ok (.grant (.recorded o.receipt)) t' :=
-    bind_ok.mpr ⟨(), _, reserved, heard⟩
+    EIO.bind_ok_iff.mpr ⟨(), _, reserved, heard⟩
   obtain ⟨second, actual, _, result, events, phase, done⟩ := retry_at cut reply
   refine ⟨second, actual, events, result, ?_, done, replay, exchange_trace _ _ _ _ interpreted⟩
   rw [← phase]

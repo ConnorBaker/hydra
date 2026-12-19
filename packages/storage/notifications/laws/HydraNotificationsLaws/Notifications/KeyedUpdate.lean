@@ -2,6 +2,7 @@ module
 
 public import Init.Data.List.Perm
 public import Mathlib.Logic.Function.Basic
+import HydraSemantics.TwoStageLedger
 
 /-! Local updates to a family of independently addressed entries. -/
 
@@ -19,14 +20,8 @@ public theorem foldl_eq_of_permutation [DecidableEq Key]
     (consistent : ∀ first ∈ original, ∀ second ∈ original, key first = key second → first = second)
     (localStep : ∀ state command,
       step state command = Function.update state (key command) (change command (state (key command)))) :
-    original.foldl step initial = reordered.foldl step initial := by
-  refine permutation.foldl_eq' ?_ initial
-  intro first firstMember second secondMember state
-  by_cases same : key first = key second
-  · rw [consistent first firstMember second secondMember same]
-  · rw [localStep (step state first) second, localStep (step state second) first,
-      localStep state first, localStep state second, Function.update_of_ne (Ne.symm same),
-      Function.update_of_ne same]
-    exact Function.update_comm same _ _ _
+    original.foldl step initial = reordered.foldl step initial :=
+  Hydra.Semantics.TwoStageLedger.Keyed.foldl_eq_of_permutation
+    key change step initial permutation consistent localStep
 
 end Hydra.KeyedUpdate

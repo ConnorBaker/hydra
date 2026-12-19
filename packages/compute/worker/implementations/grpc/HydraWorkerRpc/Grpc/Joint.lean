@@ -116,6 +116,9 @@ def register (server : _root_.Grpc.Server) (policy : Policy)
     (perform : Request → IO Reply) : _root_.Grpc.Server :=
   Transport.Grpc.registerUnary server service method (handle policy perform)
 
+private def unaryEndpoint : Transport.Grpc.UnaryEndpoint :=
+  ⟨service, method, "joint worker", maxReply, maxReceived⟩
+
 /-- One physical request with its own deadline and receive budget. A cut
 or a malformed success leaves the effect unobserved. -/
 def client (endpoint : Transport.Grpc.Endpoint) (policy : Policy) :
@@ -126,11 +129,7 @@ def client (endpoint : Transport.Grpc.Endpoint) (policy : Policy) :
     let sent := encode token q
     unless decode sent = some q do return .error (.invalidRequest "invalid joint worker request")
     let deadline ← endpoint.deadline
-    let result ← (endpoint.withConnectionBefore deadline (maxReceivedWireBytes := some maxReceived)
-      fun connection => do
-        let response ← Transport.Grpc.boundedUnaryResponse connection maxReceived
-          service method endpoint.authority sent
-        Transport.Grpc.unaryBody "joint worker" maxReply response).toBaseIO
+    let result ← (unaryEndpoint.callBodyBefore endpoint deadline sent).toBaseIO
     match result with
     | .error cause => return .error (.unobserved cause)
     | .ok bytes =>

@@ -115,7 +115,7 @@ public theorem after_commit (won : Issued row before issued) (earlier : Path iss
     erw [EIO.bind_of_ok _ (eio_pure_eq (checkedClient id ledger.verify transport) _)]
     rfl
 
-open Hydra.Controller.WorkerDispatch (Succeeds bind_ok call_ok bound pure_ok throw_not)
+open Hydra.Controller.WorkerDispatch (Succeeds call_ok bound pure_ok throw_not)
 
 variable {client : Client} {grant : Grant} {s t : World}
 
@@ -128,20 +128,20 @@ public theorem still_stopping
       Sent client grant.handle .revoke (.phase (some revoked)) b r ∧
       Sent client grant.handle .confirmQuiescence (.phase (some .stopping)) r t := by
   unfold Client.retire at ok
-  obtain ⟨binding, b, initiated, afterBind⟩ := bind_ok ok
+  obtain ⟨binding, b, initiated, afterBind⟩ := ExceptT.bind_ok ok
   split at afterBind
   case isFalse =>
     obtain ⟨eq, _⟩ := pure_ok afterBind
     cases eq
   subst binding
-  obtain ⟨revoked, r, revoke, afterRevoke⟩ := bind_ok afterBind
+  obtain ⟨revoked, r, revoke, afterRevoke⟩ := ExceptT.bind_ok afterBind
   cases revoked <;> try exact (throw_not afterRevoke).elim
   rename_i phase
   cases phase
   case none =>
     obtain ⟨eq, _⟩ := pure_ok afterRevoke
     cases eq
-  obtain ⟨confirmed, u, confirm, rest⟩ := bind_ok afterRevoke
+  obtain ⟨confirmed, u, confirm, rest⟩ := ExceptT.bind_ok afterRevoke
   cases confirmed <;> try exact (throw_not rest).elim
   rename_i phase
   cases phase with
@@ -157,7 +157,7 @@ public theorem still_stopping
       first
       | obtain ⟨eq, _⟩ := pure_ok rest
         cases eq
-      | obtain ⟨reply, _, _, run⟩ := bind_ok rest
+      | obtain ⟨reply, _, _, run⟩ := ExceptT.bind_ok rest
         cases reply <;> try exact (throw_not run).elim
         obtain ⟨eq, _⟩ := pure_ok run
         cases eq

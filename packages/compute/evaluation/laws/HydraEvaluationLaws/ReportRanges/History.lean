@@ -26,7 +26,7 @@ public def readChunk (r : Request) (source : ByteArray) (rows : List ByteArray)
     Option (ReportChunk ByteArray ByteArray) := do
   let report ← rows[r.ordinal]?
   if offset ≤ report.size then
-    some ⟨r.attempt, r.ordinal, offset, report.size, source, terminal,
+    some ⟨r.attempt, r.ordinal, offset, ⟨report.size, source⟩, terminal,
       report.extract offset (offset + r.limit)⟩
   else none
 

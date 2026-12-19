@@ -6,6 +6,8 @@ public import HydraWorkerRpcLaws.WorkerDispatch.Grpc.Refusal
 public import HydraWorkerRpcLaws.WorkerDispatch.Grpc.Reply
 public import HydraWorkerServer.Grpc
 public import HydraTransport.Grpc.Routes
+public import HydraTransportLaws.Grpc.Routes
+public import HydraTransportLaws.Grpc.Unary
 public import HydraWorkerServerLaws.Grpc
 import all HydraWorker.ReservationScope.Core
 import all HydraWorker.WorkerDispatch
@@ -16,8 +18,6 @@ import all HydraWorkerRpcLaws.WorkerDispatch.Grpc.Reply
 import all HydraWorkerRpcLaws.Grpc.Routes
 import all HydraWorkerServer.Grpc
 import all HydraWorkerServerLaws.Grpc
-import all HydraTransport.Grpc.Routes
-import all HydraTransport.Grpc
 import HydraFoundationProof.WP
 
 /-! Pair Control replies at an ordinary or managed named realization worker.
@@ -137,7 +137,11 @@ public def Permitted (l : Listener) (q : Request) (scope : String) (s u : World)
 
 private theorem at_register (f : _root_.Grpc.UnaryHandler) (bytes : ByteArray) :
     atControl (Transport.Grpc.registerUnary _root_.Grpc.Server.empty serviceName methodName f) bytes =
-      f bytes := rfl
+      f bytes := by
+  unfold atControl
+  have hpath : s!"/{serviceName}/{methodName}" = "/hydra.worker.v1.RealizationWorker/Control" := rfl
+  rw [← hpath, Transport.Grpc.Routes.lookup_registerUnary_empty]
+  exact Transport.Grpc.oneRequest_singleton f bytes
 
 private theorem invoked {body : ByteArray} {status : _root_.Grpc.Status}
     (codec : Refusal.RoundTrip q scope) (active : scope.isEmpty = false)
@@ -206,10 +210,17 @@ public theorem Paired.control (pair : Paired server call q scope a b s t)
         Answered (fun cmd answer => cmd = q ∧ l.control scope cmd u = .ok answer t)
           q old [reply] reply := by
   obtain ⟨response, sent, good, accepted, _⟩ := viaGrpc_answered received
-  obtain ⟨status, run, code⟩ := pair response sent
-  rw [installed] at run
+  have pairedUnary :
+      Transport.Grpc.PairedUnary (call serviceName methodName)
+        (fun bytes => atControl (l.register _root_.Grpc.Server.empty) bytes)
+        (encodeRequest q scope) a b s t := by
+    intro resp hresp
+    obtain ⟨status, run, code⟩ := pair resp hresp
+    rw [installed, ← Transport.Grpc.oneRequest_singleton (atControl (l.register _root_.Grpc.Server.empty))] at run
+    exact ⟨status, run, code⟩
+  obtain ⟨status, run, code⟩ := pairedUnary.handler_ok sent good
   obtain ⟨u, actual, permitted, action, encoded⟩ :=
-    invoked (viaGrpc_request received) active run (code.trans good)
+    invoked (viaGrpc_request received) active run code
   have checked := (Client.checked_reply encoded).2
   unfold Accepts at checked accepted
   cases Except.ok.inj (checked.symm.trans accepted)

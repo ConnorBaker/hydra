@@ -13,39 +13,11 @@ public import HydraAdmissionLaws.SharedSubscribers
 import all HydraDeliveryFiles.NamedDelivery.Publication.Subscriber
 import all HydraSystemLaws.Delivery.NamedDelivery.Publication
 public import HydraDeliverySQLiteLaws.NamedDelivery.Worker
-import HydraFoundationProof.WP
-
-section
-
-open Hydra.WP Std.WP
-
-local notation "WorldToken" => ST.Internal.Void IO.RealWorld
-
-private theorem eio_bind_ok {ε α β : Type} {x : EIO ε α} {f : α → EIO ε β}
-    {b : β} {s t : WorldToken} (h : (x >>= f) s = .ok b t) :
-    ∃ a u, x s = .ok a u ∧ f a u = .ok b t := by
-  apply Triple.of_ok h
-  set_option experimental.vcgen true in vcgen
-  subst_vars
-  apply Exists.intro; apply Exists.intro; constructor <;> assumption
-
-private theorem eio_pure_ok {ε α : Type} {a b : α} {s t : WorldToken}
-    (h : (pure a : EIO ε α) s = .ok b t) : a = b ∧ s = t := by
-  apply Triple.of_ok h
-  set_option experimental.vcgen true in vcgen <;> assumption
-
-private theorem eio_throw_ok {ε α : Type} {e : ε} {b : α} {s t : WorldToken}
-    (h : (throw e : EIO ε α) s = .ok b t) : False := by
-  apply Triple.of_ok h
-  set_option experimental.vcgen true in vcgen
-
-end
+public import HydraFoundationProof.WP
 
 namespace Hydra.Controller.NamedDelivery.Publication.Subscriber
 
-open Hydra.Completion Hydra.Store Hydra.Store.PublicationRefinement
-
-local notation "World" => ST.Internal.Void IO.RealWorld
+open Hydra.Completion Hydra.Store Hydra.Store.PublicationRefinement Hydra.WP
 
 variable {target : Target} {event : Entry} {order : Order} {receipt : Receipt}
   {s t : World} {call : Call}
@@ -65,21 +37,21 @@ public theorem captured (ok : capture target event call s = .ok (some receipt) t
       receipt.key = target.key ∧ receipt.occurrence = target.occurrence := by
   unfold capture at ok
   cases bound : target.bind event with
-  | none => rw [bound] at ok; cases (eio_pure_ok ok).1
+  | none => rw [bound] at ok; cases (EIO.pure_ok ok).1
   | some o =>
     rw [bound] at ok
-    obtain ⟨answer, _, observed, returned⟩ := eio_bind_ok ok
+    obtain ⟨answer, _, observed, returned⟩ := EIO.bind_ok ok
     cases answer with
     | observed root =>
       dsimp only at returned
       split at returned
       · rename_i rootEq
-        obtain ⟨heq, rfl⟩ := eio_pure_ok returned
+        obtain ⟨heq, rfl⟩ := EIO.pure_ok returned
         cases heq
         rw [rootEq] at observed ⊢
         exact ⟨o, rfl, observed, rfl, rfl, rfl, rfl, rfl⟩
-      · cases (eio_pure_ok returned).1
-    | _ => cases (eio_pure_ok returned).1
+      · cases (EIO.pure_ok returned).1
+    | _ => cases (EIO.pure_ok returned).1
 
 public theorem delivered_iff {resolve : SharedSubscribers.Scope → Key → String → Option Target}
     {scope : SharedSubscribers.Scope} {principal agent occurrence : String} {key : Key} :
@@ -140,8 +112,8 @@ public theorem payment_after_recovery {Credential : Type}
   obtain ⟨group, subscriber, token, selection, winner, receiver, attempt, root, _⟩ :=
     paid_binding known accepted
   unfold recover at ok
-  obtain ⟨_ | e, _, _, rest⟩ := eio_bind_ok ok
-  · cases (eio_pure_ok rest).1
+  obtain ⟨_ | e, _, _, rest⟩ := EIO.bind_ok ok
+  · cases (EIO.pure_ok rest).1
   obtain ⟨_, bound, _, eventEq, rootEq, groupEq, subscriberEq, tokenEq⟩ := captured rest
   subst e
   obtain ⟨initial, chosen, dest, _, _, grant, _⟩ := bindEntry_iff.mp (bind_iff.mp bound).1
@@ -172,8 +144,8 @@ public theorem recovered {path : System.FilePath} {registry : Retention.Registry
       observe order target.reference call u = .ok (.observed target.root) t ∧
       ∃ claim result, order.check = .ok claim ∧ CapturedAt target registry claim result := by
   unfold recover at ok
-  obtain ⟨_ | e, u, found, rest⟩ := eio_bind_ok ok
-  · cases (eio_pure_ok rest).1
+  obtain ⟨_ | e, u, found, rest⟩ := EIO.bind_ok ok
+  · cases (EIO.pure_ok rest).1
   obtain ⟨order, bound, live, eventEq, _⟩ := captured rest
   subst e
   obtain ⟨_, _, provision⟩ := opened order bound
@@ -205,6 +177,29 @@ public def DispatchRead (q : Query) (path : String) : Prop :=
         .ok (identity, q.winner.dispatch.assignment, built) c ∧
       built.outputPath = path ∧ built.outputName = q.selection.output
 
+private structure AttributedWitness (q : Query) (e : Entry) (order : Order)
+    (reference : String) where
+  selection : q.selection = e.issued.request.selection
+  receiver : q.receiver = e.issued.request.receiver
+  winner : q.winner = handle e.winner
+  workerPath : q.workerPath.all (· == e.winner.path) = true
+  original : Store.NamedReceipt.Claim
+  held : Store.NamedReceipt.Claim
+  drv : e.winner.derivation = q.citation.derivation
+  output : e.winner.output = q.selection.output
+  check : order.check = .ok original
+  decode : Store.NamedReceipt.decode e.winner.retained e.issued.request.source = .ok held
+  path_eq : original.root.path = e.winner.path
+  root_eq : held.root = original.root
+
+private theorem attributed_witness {q : Query} {e : Entry} {order : Order} {reference : String}
+    (bound : bindEntry q e = some (order, reference)) :
+    Nonempty (AttributedWitness q e order reference) := by
+  obtain ⟨_, sel, rec, _, _, win, wp, _, _, _, assembled, _⟩ := bindEntry_iff.mp bound
+  obtain ⟨_, _, _, _, _, _, _, _, _, _, original, held, _, _, _, _, drv, out, _,
+    checked, decoded, _, _, path, rootEq, _⟩ := Issue.attributed assembled
+  exact ⟨⟨sel, rec, win, wp, original, held, drv, out, checked, decoded, path, rootEq⟩⟩
+
 /-- Reconstruct the dispatch from the stored worker read and the exact
 entry comparison shared by the gateway and subscriber. -/
 public theorem Issued.dispatch {q : Query} {reference path : String}
@@ -215,17 +210,17 @@ public theorem Issued.dispatch {q : Query} {reference path : String}
   obtain ⟨_, _, _, _, _, _, _, _, history, scope, read⟩ := issued
   obtain ⟨_, dispatch, _, built, _, _, _, _, _, _, _, pin, _, success, checked, _, _, _,
     claimant, winner, _⟩ := SQLite.Worker.read_winner read
-  obtain ⟨_, _, _, _, _, same, known, _, _, _, assembled, _⟩ := bindEntry_iff.mp matched
-  obtain ⟨_, output, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, picked, _⟩ :=
-    Issue.attributed assembled
+  obtain ⟨attr⟩ := attributed_witness matched
   have eq : q.winner.dispatch = dispatch := by
-    rw [same, winner]
+    rw [attr.winner, winner]
     cases dispatch
     simp only [handle, ← claimant]
+  have known := attr.workerPath
   rw [pickedPath] at known
   have actual : built.outputPath = path := by
     rw [winner] at known
     exact (eq_of_beq known).symm
+  have picked := attr.output
   rw [winner] at picked
   rw [← eq] at checked success
   exact ⟨_, _, _, _, _, _, _, _, _, _, _, _, history, scope, pin, success, checked, actual, picked⟩
@@ -306,20 +301,16 @@ public theorem published
   · intro i
     obtain ⟨_, _, _, _, _, _, _, ok, issued, opened, _⟩ := deliveredAll i
     obtain ⟨_, _, _, bound, _⟩ := recovered ok opened
-    obtain ⟨_, selection, dest, _, _, winner, _, _, _, _, assembled, _⟩ :=
-      bindEntry_iff.mp (bind_iff.mp bound).1
-    obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, drv, _⟩ :=
-      Issue.attributed assembled
+    obtain ⟨attr⟩ := attributed_witness (bind_iff.mp bound).1
     obtain ⟨registered, terminal, _, receiver⟩ := selectedName i
-    exact ⟨_, _, issued, bound, selection.symm.trans registered, drv.trans terminal,
-      winner.symm, dest.symm.trans receiver⟩
+    exact ⟨_, _, issued, bound, attr.selection.symm.trans registered, attr.drv.trans terminal,
+      attr.winner.symm, attr.receiver.symm.trans receiver⟩
 
 end Hydra.Controller.NamedDelivery.Publication.Subscriber
 
 namespace Hydra.Store.NamedReceipt.Receiver
 
-open Lean Retention Controller.NamedDelivery PublicationRefinement.Joint
-local notation "World" => ST.Internal.Void IO.RealWorld
+open Lean Retention Controller.NamedDelivery PublicationRefinement.Joint Hydra.WP
 
 variable {row : FamilyRow} {item : Publication.Entry × FamilyMember} {s t : World}
 
@@ -345,29 +336,29 @@ public def ScheduledMember (row : FamilyRow) (item : Publication.Entry × Family
 
 private theorem scheduled_member (ok : readRow row s = .ok item t) : ScheduledMember row item := by
   unfold readRow at ok
-  obtain ⟨event, u, loaded, ok⟩ := eio_bind_ok ok
+  obtain ⟨event, u, loaded, ok⟩ := EIO.bind_ok ok
   cases event
-  · exact (eio_throw_ok ok).elim
+  · exact (EIO.throw_ok_absurd ok).elim
   rename_i event
   dsimp only at ok
   cases bound : Publication.bindEntry row.query event
-  · rw [bound] at ok; exact (eio_throw_ok ok).elim
+  · rw [bound] at ok; exact (EIO.throw_ok_absurd ok).elim
   rename_i pair
   obtain ⟨order, reference⟩ := pair
   rw [bound] at ok
-  obtain ⟨claim, _, checked, ok⟩ := eio_bind_ok ok
-  obtain ⟨handle, _, _, ok⟩ := eio_bind_ok ok
+  obtain ⟨claim, _, checked, ok⟩ := EIO.bind_ok ok
+  obtain ⟨handle, _, _, ok⟩ := EIO.bind_ok ok
   split at ok
-  case isFalse => obtain ⟨_, _, bad, _⟩ := eio_bind_ok ok; exact (eio_throw_ok bad).elim
+  case isFalse => obtain ⟨_, _, bad, _⟩ := EIO.bind_ok ok; exact (EIO.throw_ok_absurd bad).elim
   rename_i valid
-  obtain ⟨saved, _, locked, ok⟩ := eio_bind_ok ok
+  obtain ⟨saved, _, locked, ok⟩ := EIO.bind_ok ok
   split at ok
-  case isFalse => obtain ⟨_, _, bad, _⟩ := eio_bind_ok ok; exact (eio_throw_ok bad).elim
+  case isFalse => obtain ⟨_, _, bad, _⟩ := EIO.bind_ok ok; exact (EIO.throw_ok_absurd bad).elim
   rename_i agreed
-  obtain ⟨heq, rfl⟩ := eio_pure_ok ok
+  obtain ⟨heq, rfl⟩ := EIO.pure_ok ok
   cases heq
   obtain ⟨_, _, _, _, prior, returned⟩ := withOrder_action locked
-  obtain ⟨hKnown, _⟩ := eio_pure_ok returned
+  obtain ⟨hKnown, _⟩ := EIO.pure_ok returned
   rw [hKnown, agreed] at prior
   subst saved
   obtain ⟨issuer, original, picked, dir, dest, key, exactRef⟩ := valid
@@ -379,12 +370,12 @@ private theorem scheduled_rows {rows : List FamilyRow}
     {result : List (Publication.Entry × FamilyMember)}
     (ok : readRows rows s = .ok result t) : List.Forall₂ ScheduledMember rows result := by
   induction rows generalizing result s with
-  | nil => rw [readRows] at ok; obtain ⟨rfl, rfl⟩ := eio_pure_ok ok; exact .nil
+  | nil => rw [readRows] at ok; obtain ⟨rfl, rfl⟩ := EIO.pure_ok ok; exact .nil
   | cons row rows ih =>
     rw [readRows] at ok
-    obtain ⟨_, _, checked, ok⟩ := eio_bind_ok ok
-    obtain ⟨_, _, tail, done⟩ := eio_bind_ok ok
-    obtain ⟨rfl, rfl⟩ := eio_pure_ok done
+    obtain ⟨_, _, checked, ok⟩ := EIO.bind_ok ok
+    obtain ⟨_, _, tail, done⟩ := EIO.bind_ok ok
+    obtain ⟨rfl, rfl⟩ := EIO.pure_ok done
     exact .cons (scheduled_member checked) (ih tail)
 
 /-- A successful scheduled retention checks the caller's exact selection
@@ -409,14 +400,34 @@ public theorem retainScheduled_read {registry : Registry} {key tag : String}
   unfold retainScheduled at ok
   dsimp only at ok
   split at ok
-  case isFalse => cases (eio_pure_ok ok).1
+  case isFalse => cases (EIO.pure_ok ok).1
   rename_i valid
-  obtain ⟨_, _, _, rest⟩ := eio_bind_ok ok
-  obtain ⟨checked, u, read, retained⟩ := eio_bind_ok rest
+  obtain ⟨_, _, _, rest⟩ := EIO.bind_ok ok
+  obtain ⟨checked, u, read, retained⟩ := EIO.bind_ok rest
   obtain ⟨_, _, _, _, _, roots, proof⟩ := retainFamily_read retained
   obtain ⟨nonempty, site, order, unique, allRows⟩ := valid
   exact ⟨nonempty, site, order, unique, List.all_eq_true.mp allRows, checked, u,
     scheduled_rows read, retained, roots, proof⟩
+
+private structure ScheduledWitness (row : FamilyRow) (item : Publication.Entry × FamilyMember) where
+  a : World
+  b : World
+  order : Order
+  reference : String
+  claim : Claim
+  loaded : Publication.ReadAck row.ack item.1 a b
+  bound : Publication.bindEntry row.query item.1 = some (order, reference)
+  checked : order.check = .ok claim
+  root : item.2.root = claim.root
+  workerPath : row.query.workerPath = some item.2.root.path
+  dispatch : Publication.Subscriber.Issued row.query item.1 →
+    Publication.Subscriber.DispatchRead row.query item.2.root.path
+
+private theorem scheduled_witness {row : FamilyRow} {item : Publication.Entry × FamilyMember}
+    (seen : ScheduledMember row item) : Nonempty (ScheduledWitness row item) := by
+  obtain ⟨a, b, order, reference, claim, loaded, bound, _, _, checked, _, _, _, _, root, _, _,
+    workerPath, dispatch⟩ := seen
+  exact ⟨⟨a, b, order, reference, claim, loaded, bound, checked, root, workerPath, dispatch⟩⟩
 
 open PublicationEvidence JobPublication in
 /-- Pin the observation to an independently authorized output order and
@@ -454,8 +465,8 @@ public theorem retainScheduled_direct {registry : Registry} {key tag : String}
       · exact ⟨_, head⟩
       · exact ih tail
   obtain ⟨item, evidence⟩ := found
-  obtain ⟨_, _, _, _, _, loaded, _, _, _, _, _, _, _, _, _, _, _, path, dispatch⟩ := evidence
-  exact ⟨_, path, dispatch (authorized row member _ _ _ loaded)⟩
+  obtain ⟨sw⟩ := scheduled_witness evidence
+  exact ⟨_, sw.workerPath, sw.dispatch (authorized row member _ _ _ sw.loaded)⟩
 
 private theorem provisioned {registry : Registry} {inputs : List FamilyInput} {rows : List FamilyRow}
     {acc : List FamilyRow}
@@ -466,21 +477,21 @@ private theorem provisioned {registry : Registry} {inputs : List FamilyInput} {r
   induction inputs generalizing acc s with
   | nil =>
     rw [List.mapM.loop] at ok
-    obtain ⟨rfl, rfl⟩ := eio_pure_ok ok
+    obtain ⟨rfl, rfl⟩ := EIO.pure_ok ok
     exact ⟨[], by simp, .nil⟩
   | cons input inputs ih =>
     rw [List.mapM.loop] at ok
-    obtain ⟨_, _, head, ok⟩ := eio_bind_ok ok
+    obtain ⟨_, _, head, ok⟩ := EIO.bind_ok ok
     obtain ⟨tail, eq, covered⟩ := ih ok
     simp only [List.reverse_cons, List.append_assoc, List.singleton_append] at eq
     refine ⟨_, eq, .cons ?_ covered⟩
     unfold provision at head
     dsimp only at head
     cases h : input.issued.winner? <;> rw [h] at head
-    · exact (eio_throw_ok head).elim
-    obtain ⟨_, _, _, head⟩ := eio_bind_ok head
-    obtain ⟨⟨_, _⟩, _, _, head⟩ := eio_bind_ok head
-    obtain ⟨rfl, rfl⟩ := eio_pure_ok head
+    · exact (EIO.throw_ok_absurd head).elim
+    obtain ⟨_, _, _, head⟩ := EIO.bind_ok head
+    obtain ⟨⟨_, _⟩, _, _, head⟩ := EIO.bind_ok head
+    obtain ⟨rfl, rfl⟩ := EIO.pure_ok head
     exact ⟨rfl, rfl, rfl⟩
 
 /-- A positive local command used the locked policy at the challenged key.
@@ -501,24 +512,24 @@ public theorem runFamily_read {nix file : System.FilePath} {client : Nix.Client}
       familyReport pin source = .ok report ∧
       ∃ cut, VerifiedRead registry tag pin cut := by
   unfold runFamily at ok
-  obtain ⟨_, _, _, ok⟩ := eio_bind_ok ok
-  obtain ⟨policy, _, locked, ok⟩ := eio_bind_ok ok
+  obtain ⟨_, _, _, ok⟩ := EIO.bind_ok ok
+  obtain ⟨policy, _, locked, ok⟩ := EIO.bind_ok ok
   dsimp +zetaHave only at ok
   split at ok
-  case isFalse => obtain ⟨_, _, bad, _⟩ := eio_bind_ok ok; exact (eio_throw_ok bad).elim
+  case isFalse => obtain ⟨_, _, bad, _⟩ := EIO.bind_ok ok; exact (EIO.throw_ok_absurd bad).elim
   rename_i keyEq
-  obtain ⟨_, _, _, ok⟩ := eio_bind_ok ok
+  obtain ⟨_, _, _, ok⟩ := EIO.bind_ok ok
   split at ok
-  case isFalse => obtain ⟨_, _, bad, _⟩ := eio_bind_ok ok; exact (eio_throw_ok bad).elim
-  obtain ⟨_, _, _, ok⟩ := eio_bind_ok ok
+  case isFalse => obtain ⟨_, _, bad, _⟩ := EIO.bind_ok ok; exact (EIO.throw_ok_absurd bad).elim
+  obtain ⟨_, _, _, ok⟩ := EIO.bind_ok ok
   split at ok
-  case isFalse => obtain ⟨_, _, bad, _⟩ := eio_bind_ok ok; exact (eio_throw_ok bad).elim
-  obtain ⟨⟨registry, release⟩, _, opened, ok⟩ := eio_bind_ok ok
-  obtain ⟨rows, _, built, ok⟩ := eio_bind_ok ok
-  obtain ⟨_, _, _, ok⟩ := eio_bind_ok ok
-  obtain ⟨result, _, retained, out⟩ := eio_bind_ok ok
+  case isFalse => obtain ⟨_, _, bad, _⟩ := EIO.bind_ok ok; exact (EIO.throw_ok_absurd bad).elim
+  obtain ⟨⟨registry, release⟩, _, opened, ok⟩ := EIO.bind_ok ok
+  obtain ⟨rows, _, built, ok⟩ := EIO.bind_ok ok
+  obtain ⟨_, _, _, ok⟩ := EIO.bind_ok ok
+  obtain ⟨result, _, retained, out⟩ := EIO.bind_ok ok
   cases result with
-  | none => exact (eio_throw_ok out).elim
+  | none => exact (EIO.throw_ok_absurd out).elim
   | some pair =>
     obtain ⟨pin, source⟩ := pair
     obtain ⟨_, _, _, _, _, _, _, _, _, _, _, read⟩ := retainScheduled_read retained
@@ -537,13 +548,11 @@ public theorem ScheduledMember.worker (seen : ScheduledMember row item) :
     item.1.winner.output = row.query.selection.output ∧
     ∃ live, decode item.1.winner.retained item.1.issued.request.source = .ok live ∧
       live.root = item.2.root ∧ item.2.root.path = item.1.winner.path := by
-  obtain ⟨_, _, _, _, _, _, bound, _, _, checked, _, _, _, _, root, _⟩ := seen
-  obtain ⟨_, selected, _, _, _, _, _, _, _, _, issued, _⟩ :=
-    Publication.bindEntry_iff.mp bound
-  obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, drv, output, _, original,
-    decoded, _, _, path, exactRoot, _⟩ := Issue.attributed issued
-  cases Except.ok.inj (checked.symm.trans original)
-  exact ⟨selected.symm, drv, output, _, decoded, exactRoot.trans root.symm, by rw [root, path]⟩
+  obtain ⟨sw⟩ := scheduled_witness seen
+  obtain ⟨attr⟩ := Publication.Subscriber.attributed_witness sw.bound
+  have eq := Except.ok.inj (sw.checked.symm.trans attr.check)
+  exact ⟨attr.selection.symm, attr.drv, attr.output, attr.held, attr.decode,
+    (eq ▸ attr.root_eq).trans sw.root.symm, by rw [sw.root, eq, attr.path_eq]⟩
 
 private theorem existing_report {pin : Retained} {source : FamilySource} {report : Json}
     (result : familyReport pin source = .ok report)
@@ -590,9 +599,9 @@ private theorem admitted_rows {family : FamilySelection} {rows : List FamilyRow}
   intro r item pair
   have seen := List.forall₂_zip related pair
   obtain ⟨_, drv, name, live, decoded, root, path⟩ := seen.worker
-  obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, dispatch⟩ := seen
+  obtain ⟨sw⟩ := scheduled_witness seen
   obtain ⟨issued, admitted⟩ := List.forall₂_zip admit pair
-  have actual := dispatch issued
+  have actual := sw.dispatch issued
   rw [path] at actual
   obtain ⟨i, ok, value⟩ := admitted actual live decoded
   have member : r ∈ rows := by

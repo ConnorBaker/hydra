@@ -45,8 +45,9 @@ public def Granted (r : Reader) (trigger : Scheduled.Trigger) (g : Grant) (s t :
 /-- A positive evaluation observation contains the first producer assignment. -/
 public theorem granted {r trigger s g t} (ok : evaluation r trigger s = .ok (some g) t) :
     Granted r trigger g s t := by
-  apply Triple.of_ok ok
-  unfold evaluation
+  unfold evaluation at ok
+  apply Triple.of_ReaderT_ok ok
+  unfold evaluationM
   vcgen
   all_goals try (exfalso; grind)
   subst_vars
@@ -79,8 +80,9 @@ comparison on each history and never substitutes another report. -/
 public theorem inspected {r trigger s g item call t}
     (ok : inspect r trigger s = .ok (some (g, some (item, call))) t) :
     Associated r trigger g item call s t := by
-  apply Triple.of_ok ok
-  unfold inspect child
+  unfold inspect at ok
+  apply Triple.of_ReaderT_ok ok
+  unfold inspectM childM
   vcgen
   all_goals try (exfalso; grind)
   rename_i hopt _
@@ -88,9 +90,9 @@ public theorem inspected {r trigger s g item call t}
   obtain ⟨hiteq, hceq⟩ := Prod.mk.inj (Option.some.inj hpair)
   subst hgeq hiteq hceq
   subst_vars
-  exact ⟨_, _, _, _, _, _, _, _, _, _, _, granted (by assumption), by assumption, by assumption,
-    by assumption, by assumption, by assumption, by assumption, by assumption, by assumption, rfl,
-    ManagedObservation.observed (by assumption)⟩
+  exact ⟨_, _, _, _, _, _, _, _, _, _, _, granted (by assumption),
+    by assumption, by assumption, by assumption, by assumption, by assumption, by assumption,
+    by assumption, by assumption, rfl, ManagedObservation.observed (by assumption)⟩
 
 end
 

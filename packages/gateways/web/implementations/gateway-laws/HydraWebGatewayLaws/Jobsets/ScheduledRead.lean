@@ -17,7 +17,6 @@ import all HydraJobsetApi.Service.Types
 import all HydraRegistry.EvaluationWork
 import all HydraWeb.Jobsets.Durable
 import all HydraWeb.Jobsets.IetsDurableEvaluator
-import all HydraWeb.Jobsets.Remote
 import all HydraWeb.Jobsets.Verdict
 import all HydraWeb.Jobsets.NamedQueue
 import all HydraWeb.Jobsets.DurableEvaluator

@@ -49,6 +49,10 @@ name = "hydra-lib-foundation-proof"
 path = "../../../foundation/proof"
 
 [[require]]
+name = "hydra-lib-semantics"
+path = "../../../foundation/semantics"
+
+[[require]]
 name = "hydra-lib-ingestion"
 path = "../../../compute/evaluation/core-ingestion"
 

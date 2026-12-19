@@ -65,7 +65,7 @@ public def SettlementEffect (worker : Worker UInt64 UInt64 String Output Decisio
     (h : DispatchHandle) (released : Bool) (s t : Token) : Prop :=
   ∃ a rows b i row,
     worker.verify (worker.entries.mutex.lock s).state = .ok () a ∧
-    (worker.entries.ref.get : BaseIO _) a = ⟨rows, b⟩ ∧
+    ((Hydra.WP.Mutex.ref worker.entries).get : BaseIO _) a = ⟨rows, b⟩ ∧
     findExact rows h = some (i, row) ∧
     ((row.phase = .settled ∧ released = false ∧ (worker.entries.mutex.unlock b).state = t ∧
         ∀ confirmed : Prop, Step confirmed row.phase .settle row.phase) ∨
@@ -74,7 +74,7 @@ public def SettlementEffect (worker : Worker UInt64 UInt64 String Output Decisio
         worker.release h u = .ok released v ∧
         let next := rows.set! i { row with phase := .settled }
         findExact next h = some (i, { row with phase := .settled }) ∧
-        (set next : Std.AtomicT _ IO Unit) worker.entries.ref v = .ok () written ∧
+        (set next : Std.AtomicT _ IO Unit) (Hydra.WP.Mutex.ref worker.entries) v = .ok () written ∧
         (worker.entries.mutex.unlock written).state = t ∧
         (released = true → ∀ confirmed : Prop, Step confirmed row.phase .settle Phase.settled)))
 
@@ -104,7 +104,7 @@ public theorem settlement_effect (ok : worker.settle h s = .ok (.settled release
       Atomic (do
         let result ← worker.release h
         set (rows.set! i { row with phase := .settled })
-        return .settled result) worker.entries.ref u (Settlement.settled released) written by
+        return .settled result) (Hydra.WP.Mutex.ref worker.entries) u (Settlement.settled released) written by
     obtain ⟨u, gate, invoked⟩ := this
     obtain ⟨_, v, release, rest⟩ := atomic_bind invoked
     obtain ⟨⟨⟩, endWrite, put, done⟩ := atomic_bind rest
@@ -208,7 +208,7 @@ The launch journal is consulted at the resulting token. -/
 public def BindMiss (worker : Worker UInt64 UInt64 String Output Decision)
     (h : DispatchHandle) (s b : Token) : Prop :=
   ∃ a rows, worker.verify (worker.entries.mutex.lock s).state = .ok () a ∧
-    (worker.entries.ref.get : BaseIO _) a = ⟨rows, b⟩ ∧ findEntry rows h = none
+    ((Hydra.WP.Mutex.ref worker.entries).get : BaseIO _) a = ⟨rows, b⟩ ∧ findEntry rows h = none
 
 /-- The phase selected by the launch and managed reads on a cold cache.
 A claimed permission needs the same execution identity, even on replay. -/
@@ -251,7 +251,7 @@ public theorem RetirementRoute.restored
   have inserted (p : Phase) (adm : p = .pending ∨ p = .active ∨ p = .quiescent)
       (v : Token) (done : Atomic (do
         set (rows.push ⟨h, p, none⟩)
-        pure BindResult.bound) worker.entries.ref v .bound z) :
+        pure BindResult.bound) (Hydra.WP.Mutex.ref worker.entries) v .bound z) :
       worker.Attachment h s t true p := by
     obtain ⟨_, _, put, done⟩ := atomic_bind done
     obtain ⟨_, hw⟩ := atomic_pure_ok done
@@ -302,7 +302,7 @@ public theorem Attachment.miss {phase}
 public def SettleRead (worker : Worker UInt64 UInt64 String Output Decision)
     (h : DispatchHandle) (x u : Token) (phase : Phase) : Prop :=
   ∃ a rows i row, worker.verify (worker.entries.mutex.lock x).state = .ok () a ∧
-    (worker.entries.ref.get : BaseIO _) a = ⟨rows, u⟩ ∧
+    ((Hydra.WP.Mutex.ref worker.entries).get : BaseIO _) a = ⟨rows, u⟩ ∧
     findExact rows h = some (i, row) ∧ row.phase = phase
 
 /-- If Settle sees the phase recovered on a cold Bind, a settled response

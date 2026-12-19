@@ -392,7 +392,7 @@ public theorem eventual_dispatch
     ⟨h.dispatch, lookup, handle⟩
   obtain ⟨progress, finish, done⟩ := advance grant now
   unfold Client.advance at done
-  obtain ⟨result, stop, first, _⟩ := bind_ok done
+  obtain ⟨result, stop, first, _⟩ := ExceptT.bind_ok done
   have sent := Hydra.Controller.WorkerDispatch.bound first
   rw [handle] at sent
   exact ⟨n, later, visit, grant, mid, result, stop, now, handle, sent⟩

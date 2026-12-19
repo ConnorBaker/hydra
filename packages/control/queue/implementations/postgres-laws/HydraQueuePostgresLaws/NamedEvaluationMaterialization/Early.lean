@@ -70,7 +70,7 @@ public theorem delivered {source writer : Tx} {c rule render g} {id : JournalAut
       PostgresAdmission.Identity.retain source writer c child
         ⟨.realization item, offer.id, offer.worker⟩ z = .ok () b := by
   apply Triple.of_ok ok
-  unfold deliver
+  unfold deliver Delivery.deliverM
   vcgen
   subst_vars
   obtain ⟨rfl, rfl⟩ := Prod.mk.inj (by assumption : (_, _) = (_, child))

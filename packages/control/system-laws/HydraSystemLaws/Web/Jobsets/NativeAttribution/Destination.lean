@@ -458,15 +458,15 @@ public theorem advanceWorker_publication {remote : RemoteConfig} {pool : Pool} {
       · obtain ⟨hEq, rfl⟩ := eio_pure_ok done
         cases hEq
         obtain ⟨expected, offer, chosen, offered, read⟩ := completed seen
-        obtain ⟨drv, name, profile, _, _, _, _, encoded, claimant, operation⟩ := selected dynamic chosen offered
+        obtain ⟨sw⟩ := selected dynamic chosen offered
         obtain ⟨_, _, _, _, _, _, _, _, handle, _⟩ := readCompleted_exact read
-        refine .inr ⟨result, expected, offer, u, v, read, published, ?_, claimant, operation,
-          profile, ?_, drv, name, ?_⟩
+        refine .inr ⟨result, expected, offer, u, v, read, published, ?_, sw.claimant, sw.operation,
+          sw.profile, ?_, sw.drvEq, sw.nameEq, ?_⟩
         · rw [handle]; rfl
-        · rw [handle]; exact encoded
+        · rw [handle]; exact sw.encoded
         intro decoded
         obtain ⟨derivation, selectedOutput, _⟩ := result.receipt.known_output decoded
-        exact ⟨derivation.trans drv, selectedOutput.trans name⟩
+        exact ⟨derivation.trans sw.drvEq, selectedOutput.trans sw.nameEq⟩
   · obtain ⟨hEq, rfl⟩ := eio_pure_ok done
     cases hEq
     have other : status ≠ .terminal .succeeded := by assumption

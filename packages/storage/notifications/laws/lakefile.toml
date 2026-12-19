@@ -9,12 +9,21 @@ name = "hydra-lib-foundation-proof"
 path = "../../../foundation/proof"
 
 [[require]]
+name = "hydra-lib-semantics"
+path = "../../../foundation/semantics"
+
+[[require]]
 name = "hydra-lib-notifications"
 path = "../core"
 
 [[require]]
 name = "hydra-lib-sessions"
 path = "../../../substrates/protocol/sessions"
+
+[[require]]
+git = "https://github.com/leanprover/cslib.git"
+name = "cslib"
+rev = "96d264a41f1584f752bfc3f1542e13349eed8526"
 
 [[require]]
 git = "https://github.com/leanprover-community/mathlib4.git"

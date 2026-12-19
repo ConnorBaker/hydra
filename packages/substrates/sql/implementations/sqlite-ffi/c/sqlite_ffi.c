@@ -434,3 +434,12 @@ lean_obj_res hydra_sqlite_in_transaction(b_lean_obj_arg conn_obj, lean_obj_arg w
   pthread_mutex_unlock(&c->mu);
   return lean_io_result_mk_ok(lean_box((uint8_t)(active ? 1 : 0)));
 }
+
+lean_obj_res hydra_sqlite_is_open(b_lean_obj_arg conn_obj, lean_obj_arg w) {
+  (void)w;
+  hydra_sqlite_conn *c = (hydra_sqlite_conn *)lean_get_external_data(conn_obj);
+  pthread_mutex_lock(&c->mu);
+  int open = (!c->closed && c->db != NULL);
+  pthread_mutex_unlock(&c->mu);
+  return lean_io_result_mk_ok(lean_box((uint8_t)(open ? 1 : 0)));
+}

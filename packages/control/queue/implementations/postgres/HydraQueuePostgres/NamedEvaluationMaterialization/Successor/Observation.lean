@@ -34,10 +34,11 @@ public structure Producer where
 
 private abbrev Result := Option (Producer × Option (SelectedIntent × Call))
 
-private def initial (r : Reader) (trigger : Scheduled.Trigger) : IO Result := do
-  let some (g, child) ← ScheduledObservation.inspect r trigger | return none
-  let work ← IO.ofExcept g.work
-  return some (⟨g.authority, g.call.operation, g.assignment, work.attempt, work.source⟩, child)
+private def initial (r : Reader) (trigger : Scheduled.Trigger) : IO Result :=
+  OptionT.run do
+    let (g, child) ← OptionT.mk (ScheduledObservation.inspect r trigger)
+    let work ← OptionT.lift (IO.ofExcept g.work)
+    return (⟨g.authority, g.call.operation, g.assignment, work.attempt, work.source⟩, child)
 
 private def ticket (r : Reader) (g : Grant) : IO (Option ByteArray) := OptionT.run do
   let key := g.call.key
@@ -71,36 +72,46 @@ private def delivered (r : Reader) (d : Selection.Decoded) (bytes : ByteArray) :
   deliveredUsing r.tx r.link d bytes
 
 private def fromTicket (r : Reader) (trigger : Scheduled.Trigger) (g : Grant)
-    (winner : Call) : IO Result := do
-  r.verifyPolicy
-  let some bytes ← ticket r g | return none
-  let d ← IO.ofExcept (Selection.decode r.link r.render trigger g bytes)
-  unless d.receipt.successor = winner do throw (IO.userError "changed successor winner")
-  let producer : Producer := ⟨d.target.val, winner.operation, 1, d.suffix.attempt, d.suffix.source⟩
-  let some child ← delivered r d bytes | return some (producer, none)
-  let some key ← Selection.inventory r.link d | throw (IO.userError "missing delivered child")
-  unless key.request = child do throw (IO.userError "different delivered child")
-  let item := d.selection.registered
-  let offer ← Early.validateOffer r.destination.config r.rule item
-  let call := ManagedWarm.proposal key offer
-  let _ ← ManagedObservation.progress r.results item call
-  return some (producer, some (item, call))
+    (winner : Call) : IO Result :=
+  OptionT.run do
+    OptionT.lift r.verifyPolicy
+    let bytes ← OptionT.mk (ticket r g)
+    let d ← OptionT.lift (IO.ofExcept (Selection.decode r.link r.render trigger g bytes))
+    unless d.receipt.successor = winner do
+      OptionT.lift (throw (IO.userError "changed successor winner"))
+    let producer : Producer := ⟨d.target.val, winner.operation, 1, d.suffix.attempt, d.suffix.source⟩
+    match ← OptionT.lift (delivered r d bytes) with
+    | none => return (producer, none)
+    | some child =>
+      let some key ← OptionT.lift (Selection.inventory r.link d)
+        | OptionT.lift (throw (IO.userError "missing delivered child"))
+      unless key.request = child do
+        OptionT.lift (throw (IO.userError "different delivered child"))
+      let item := d.selection.registered
+      let offer ← OptionT.lift (Early.validateOffer r.destination.config r.rule item)
+      let call := ManagedWarm.proposal key offer
+      let _ ← OptionT.lift (ManagedObservation.progress r.results item call)
+      return (producer, some (item, call))
 
 /-- Read the original schedule or its single accepted replacement. Only
 assignment one may use a replacement ticket. An accepted but undelivered
 selection cannot authorize a child read. No active dispatch, settlement or
 fresh report is inferred from these historical reads. -/
 public def inspect (r : Reader) (trigger : Scheduled.Trigger) :
-    IO (Option (Producer × Option (SelectedIntent × Call))) := do
-  let (call, original) ← Scheduled.proposalAt r.link trigger r.authority r.claimant
-  let e := r.link.evaluator
-  let c := e.config
-  let view ← ResourceReservedPostgres.Decision.read r.tx c.pin c.pool c.limits call
-  let some winner := view.winner | return none
-  if winner.row.assignment = 0 then return ← initial r trigger
-  let saved ← PostgresAdmission.Identity.observeEnrollment e.source e.writer c .ordinary call
-  unless winner.row.assignment = 1 ∧ view.receipt = some (.recorded (.granted 0)) ∧
-      saved = some original do throw (IO.userError "unexpected scheduled replacement")
-  fromTicket r trigger ⟨call, 0, r.authority.val⟩ winner.row.call
+    IO (Option (Producer × Option (SelectedIntent × Call))) :=
+  OptionT.run do
+    let (call, original) ← OptionT.lift (Scheduled.proposalAt r.link trigger r.authority r.claimant)
+    let e := r.link.evaluator
+    let c := e.config
+    let view ← OptionT.lift (ResourceReservedPostgres.Decision.read r.tx c.pin c.pool c.limits call)
+    let winner ← OptionT.mk (pure view.winner)
+    if winner.row.assignment = 0 then
+      OptionT.mk (initial r trigger)
+    else
+      let saved ← OptionT.lift (PostgresAdmission.Identity.observeEnrollment e.source e.writer c .ordinary call)
+      unless winner.row.assignment = 1 ∧ view.receipt = some (.recorded (.granted 0)) ∧
+          saved = some original do
+        OptionT.lift (throw (IO.userError "unexpected scheduled replacement"))
+      OptionT.mk (fromTicket r trigger ⟨call, 0, r.authority.val⟩ winner.row.call)
 
 end Hydra.Controller.NamedEvaluationMaterialization.Postgres.Successor.Observation

@@ -5,7 +5,6 @@ public import HydraDirectoryMemory.ExecutorDirectory.Memory
 import all HydraDirectoryMemory.ExecutorDirectory.Memory
 import all HydraDirectorySession.Protocol.ExecutorRegistration
 public import HydraFoundationProof.Mutex
-import all Init.System.ST
 public import HydraDirectoryLaws.Protocol.ExecutorRegistration
 
 namespace Hydra.Controller.ExecutorDirectory
@@ -51,20 +50,8 @@ private theorem update_run
     exact (ST.Out.mk.inj hnew).1.symm
   subst hm
   dsimp only
-  rw [Mutex.atomically_eq, AtomicT.modifyGet_apply]
-  have hio : ((Mutex.ref m).modifyGet
-      (fun current => current.update q.identity q.role q.expected q.change) : IO Bool)
-      (m.mutex.lock start).state = .ok result.1 write.state := by
-    apply Triple.ok_of
-    dsimp only [ST.Ref.modifyGet]
-    vcgen
-    all_goals (
-      rename_i h
-      dsimp only [ST.Prim.Ref.modifyGet, Bind.bind, Pure.pure, ST.bind, ST.pure,
-        MonadLift.monadLift, monadLift] at h
-      cases h
-      rfl)
-  rw [hio]
+  rw [Mutex.atomically_eq, AtomicT.modifyGet_apply,
+    ST.Ref.modifyGet_IO_eq (Mutex.ref m) _ (m.mutex.lock start).state]
 
 end
 

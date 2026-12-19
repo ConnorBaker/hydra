@@ -32,13 +32,24 @@ public structure ServiceTarget where
 public def ServiceTarget.connection (target : ServiceTarget) (psql : System.FilePath) : Service :=
   ⟨psql, target.serviceFile, target.service⟩
 
+/-- Validate an explicit libpq service file path and simple service name
+without reading credentials. -/
+public def validateServiceTarget (serviceFile : System.FilePath) (service : String) : IO Unit := do
+  unless serviceFile.isAbsolute do
+    throw (IO.userError "managed PostgreSQL requires an absolute service file path")
+  unless !service.isEmpty &&
+      service.toList.all (fun c => c.isAlphanum || c == '_' || c == '-') do
+    throw (IO.userError "managed PostgreSQL requires a simple libpq service name")
+
 /-- Validate the service reference without reading credentials. -/
 public def Service.validate (service : Service) : IO Unit := do
-  unless service.psql.isAbsolute && service.serviceFile.isAbsolute do
-    throw (IO.userError "managed PostgreSQL requires absolute psql and service file paths")
-  unless !service.name.isEmpty &&
-      service.name.toList.all (fun c => c.isAlphanum || c == '_' || c == '-') do
-    throw (IO.userError "managed PostgreSQL requires a simple libpq service name")
+  unless service.psql.isAbsolute do
+    throw (IO.userError "managed PostgreSQL requires an absolute psql path")
+  validateServiceTarget service.serviceFile service.name
+
+/-- Validate the service target reference without reading credentials. -/
+public def ServiceTarget.validate (target : ServiceTarget) : IO Unit :=
+  validateServiceTarget target.serviceFile target.service
 
 /-- Select the explicit libpq service without inheriting ambient connection
 settings. The same client serves fixed and guarded transactions. -/

@@ -4,8 +4,6 @@ public import HydraEvaluationApi.Prelaunch.Model
 public import HydraEvaluationApi.Prelaunch
 public import HydraSessions.AuthorityCall
 import all HydraSessions.AuthorityCall
-import all Init.System.IO
-import all Init.System.ST
 import Mathlib.Logic.Function.Basic
 
 /-!
@@ -41,16 +39,6 @@ source used by the provider. -/
 public def perform (before : History) (request : Request) : PrelaunchResult × History :=
   let (answer, next) := prelaunch (before request.attempt) request.source encodedOutcome
   (answer, Function.update before request.attempt next)
-
-/-- On a validated request the actual provider passes precisely the
-attempt, source and outcome of the reference transition to the supplied
-journal. This equation leaves its I/O effects and failures intact. -/
-public theorem apply_validated (commit : Hydra.Evaluator.Journal.Prelaunch ByteArray ByteArray)
-    (request : Request) (valid : request.validate = .ok ()) :
-    Hydra.Evaluator.Prelaunch.apply commit request =
-      commit request.attempt request.source encodedOutcome := by
-  rw [Hydra.Evaluator.Prelaunch.apply, valid]
-  rfl
 
 /-- The caller's knowledge after submitting one immutable request. -/
 public inductive Phase where

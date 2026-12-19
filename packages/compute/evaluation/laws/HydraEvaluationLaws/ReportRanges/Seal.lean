@@ -177,12 +177,12 @@ public theorem unjustified_seal :
   refine ⟨state, request, rfl, rfl, ?_⟩
   intro n outcome
   let marker : Option (Terminal ByteArray) := some ⟨n + 1, outcome⟩
-  let f : Fragment := ⟨request.authority, ⟨request.attempt, 0, 0, 0, .empty, marker, .empty⟩⟩
+  let f : Fragment := ⟨request.authority, ⟨request.attempt, 0, 0, ⟨0, .empty⟩, marker, .empty⟩⟩
   let session : Session request := ⟨some ⟨.empty, 0, marker⟩, .empty, marker⟩
   refine ⟨f, session, ⟨state, 1, .empty, [.empty, .empty], marker, 0, .refl,
     ⟨rfl, List.prefix_rfl, List.prefix_rfl⟩, rfl⟩, .step .start ?_, rfl⟩
   simp [Session.start, Session.accept, Session.valid, request, f, marker, session,
-    ByteArray.emptyWithCapacity]
+    ByteArray.emptyWithCapacity, Journal.ReportChunk.size, Journal.ReportChunk.source]
   rfl
 
 end History

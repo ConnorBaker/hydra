@@ -328,6 +328,63 @@ def callBefore (host : String) (address : SocketAddressV4) (deadline : Nat)
   withConnectionBefore address deadline (maxReceivedWireBytes := some budget) fun connection =>
     callUnary connection budget service method host request
 
+/-- Evidence retained through the async deadline race. The response and
+decoder worlds are erased. This concerns framing, independently of which
+handler invocation supplied the bytes. -/
+@[expose] def Framed (limit : Nat) (result : _root_.Grpc.CallResult) : Prop :=
+  ∃ response before after, unaryResult limit response before = .ok result after
+
+/-- Wire-level specification for a bounded unary gRPC method. -/
+structure UnaryEndpoint where
+  service : String
+  method : String
+  label : String := "unary"
+  maxReplyBytes : Nat := _root_.Grpc.Message.defaultMaxMsgSize
+  maxReceivedWireBytes : Nat := defaultUnaryWireBytes
+
+/-- Send one unary request on an owned connection to `endpoint` before `deadline`
+and return its checked single reply payload. -/
+def UnaryEndpoint.callBodyBefore (spec : UnaryEndpoint) (endpoint : Endpoint) (deadline : Nat)
+    (request : ByteArray) (resolve : AddressResolver := systemResolve) : IO ByteArray :=
+  endpoint.withConnectionBefore deadline (maxReceivedWireBytes := some spec.maxReceivedWireBytes)
+      (resolve := resolve) fun connection => do
+    let response ← boundedUnaryResponse connection spec.maxReceivedWireBytes
+      spec.service spec.method endpoint.authority request
+    unaryBody spec.label spec.maxReplyBytes response
+
+private def unaryResponse (limit : Nat) (response : H2.Response) :
+    IO (Except String { result : _root_.Grpc.CallResult // Framed limit result }) := do
+  match ← (MonadAttach.attach (unaryResult limit response)).toBaseIO with
+  | .error cause => return .error cause.toString
+  | .ok result => return .ok ⟨result.val, response, result.property⟩
+
+private def checkedUnary (spec : UnaryEndpoint) (authority : String) (request : ByteArray)
+    (connection : H2.ClientConn) :
+    Async (Except String { result : _root_.Grpc.CallResult // Framed spec.maxReplyBytes result }) := do
+  let response ← boundedUnaryResponse connection spec.maxReceivedWireBytes
+    spec.service spec.method authority request
+  unaryResponse spec.maxReplyBytes response
+
+/-- Send one unary request on an owned connection to `endpoint` before `deadline`,
+verifying response framing and preserving `Framed` evidence across the race. -/
+def UnaryEndpoint.callCheckedBefore (spec : UnaryEndpoint) (endpoint : Endpoint) (deadline : Nat)
+    (request : ByteArray) (authority : String := endpoint.authority)
+    (resolve : AddressResolver := systemResolve) : IO (Except String _root_.Grpc.CallResult) := do
+  let checked ← endpoint.withConnectionBefore deadline
+    (maxReceivedWireBytes := some spec.maxReceivedWireBytes) (resolve := resolve)
+    (checkedUnary spec authority request)
+  return checked.map Subtype.val
+
+/-- Send one unary request on an owned connection to an already-resolved IPv4 address,
+verifying response framing and preserving `Framed` evidence across the race. -/
+def UnaryEndpoint.callCheckedAddressBefore (spec : UnaryEndpoint) (host : String)
+    (address : SocketAddressV4) (deadline : Nat) (request : ByteArray) :
+    IO (Except String _root_.Grpc.CallResult) := do
+  let checked ← withConnectionBefore address deadline
+    (maxReceivedWireBytes := some spec.maxReceivedWireBytes)
+    (checkedUnary spec host request)
+  return checked.map Subtype.val
+
 open Hydra.Protocol.AuthorityCall (receiveOne?)
 
 /-- Invoke the handler only with the request that reached the reply phase

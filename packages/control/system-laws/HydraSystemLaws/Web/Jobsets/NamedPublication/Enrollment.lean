@@ -5,7 +5,7 @@ public import HydraWebGatewayLaws.Jobsets.NativeAttribution.History
 public import HydraWebGatewayLaws.Jobsets.ScheduledRead
 public import HydraRegistryLaws.Protocol.JobsetRegistration.AllocationHistory
 public import HydraRegistryLaws.RemoteEvaluationWork.NamedCapacity.StartObservation
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 import all HydraWebGatewayLaws.Http.ReadRecovery
 import all HydraWebGatewayLaws.Jobsets.NativeAttribution.History
 import all HydraWeb.Jobsets.NamedQueue
@@ -30,31 +30,6 @@ open Hydra.Web.Http.ReadRecovery
 open Hydra.Web.Http.Observation (registration_iff)
 open Hydra.Protocol.JobsetRegistryRead (observe)
 open Hydra.WP Std.WP
-
-local notation "World" => ST.Internal.Void IO.RealWorld
-
-private theorem eio_bind_ok {ε α β : Type} {x : EIO ε α} {f : α → EIO ε β}
-    {b : β} {s t : World} (h : (x >>= f) s = .ok b t) :
-    ∃ a u, x s = .ok a u ∧ f a u = .ok b t := by
-  apply Triple.of_ok h
-  set_option experimental.vcgen true in vcgen
-  subst_vars
-  exact ⟨_, _, by assumption, by assumption⟩
-
-private theorem eio_pure_ok {ε α : Type} {a b : α} {s t : World}
-    (h : (pure a : EIO ε α) s = .ok b t) : a = b ∧ s = t := by
-  apply Triple.of_ok h
-  set_option experimental.vcgen true in vcgen <;> assumption
-
-private theorem eio_throw_ok {ε α : Type} {e : ε} {b : α} {s t : World}
-    (h : (throw e : EIO ε α) s = .ok b t) : False := by
-  apply Triple.of_ok h
-  set_option experimental.vcgen true in vcgen
-
-private theorem io_ofExcept_ok {ε α : Type} [ToString ε] {x : Except ε α} {y : α}
-    {a b : World} (h : IO.ofExcept x a = .ok y b) : x = .ok y ∧ b = a := by
-  apply Triple.of_ok h
-  set_option experimental.vcgen true in vcgen <;> simp_all
 local notation "Raw" => JobsetRunRegistry.Run ByteArray ByteArray
 local notation "Port" => JobsetRunRegistry.Registry ByteArray ByteArray ByteArray ByteArray
 local notation "Log" => Hydra.AuthorityPromotion.State (ByteArray × Raw)
@@ -75,10 +50,10 @@ public theorem registered_enrollment {roster : Array GrantOffer} {u : World}
     (read : NamedQueue.registeredOffers registry cfg run s = .ok roster t) :
     raw.attempt = run.attempt ∧ NamedQueue.decodeOffers cfg raw.binding run.attempt = .ok roster ∧ t = u := by
   unfold NamedQueue.registeredOffers at read
-  obtain ⟨_, _, lookup, read⟩ := eio_bind_ok read
+  obtain ⟨_, _, lookup, read⟩ := EIO.bind_ok read
   cases hit.symm.trans lookup
-  obtain ⟨_, _, parsed, read⟩ := eio_bind_ok read
-  obtain ⟨_, _, launch, read⟩ := eio_bind_ok read
+  obtain ⟨_, _, parsed, read⟩ := EIO.bind_ok read
+  obtain ⟨_, _, launch, read⟩ := EIO.bind_ok read
   split at read
   · rename_i matchRow
     simp only [Bool.and_eq_true] at matchRow
@@ -88,12 +63,12 @@ public theorem registered_enrollment {roster : Array GrantOffer} {u : World}
       change (_ == _ && _ == _) = true at h
       simpa using h
     refine ⟨exactAttempt _ _ matchRow.1.1, ?_⟩
-    have done := io_ofExcept_ok read
-    obtain ⟨json, rfl⟩ := io_ofExcept_ok parsed
-    obtain ⟨_, rfl⟩ := io_ofExcept_ok launch
+    have done := IO.ofExcept_ok read
+    obtain ⟨json, rfl⟩ := IO.ofExcept_ok parsed
+    obtain ⟨_, rfl⟩ := IO.ofExcept_ok launch
     unfold NamedQueue.decodeOffers
     rw [json]
-    exact done
+    exact ⟨done.1, done.2.symm⟩
   · exfalso
     apply Triple.of_ok read
     set_option experimental.vcgen true in vcgen
@@ -113,15 +88,15 @@ private theorem assigned {u : World}
     (ok : NamedQueue.readAssignment registry cfg store reports run s = .ok (some (grant, selected)) t) :
     Assigned cfg store reports run raw grant selected u t := by
   unfold NamedQueue.readAssignment at ok
-  obtain ⟨choice, v, winner, rest⟩ := eio_bind_ok ok
+  obtain ⟨choice, v, winner, rest⟩ := EIO.bind_ok ok
   rcases choice with _ | ⟨authority, operation, assignment⟩
-  · cases (eio_pure_ok rest).1
-  obtain ⟨_, _, rows, done⟩ := eio_bind_ok rest
-  obtain ⟨hEq, rfl⟩ := eio_pure_ok done
+  · cases (EIO.pure_ok rest).1
+  obtain ⟨_, _, rows, done⟩ := EIO.bind_ok rest
+  obtain ⟨hEq, rfl⟩ := EIO.pure_ok done
   cases hEq
   have first := winner
   unfold NamedQueue.winner at first
-  obtain ⟨roster, _, enrolled, _⟩ := eio_bind_ok first
+  obtain ⟨roster, _, enrolled, _⟩ := EIO.bind_ok first
   obtain ⟨_, decode, rfl⟩ := registered_enrollment hit enrolled
   obtain ⟨answers, scan, picked⟩ := (winner_iff enrolled).mp winner
   exact ⟨roster, answers, v, decode, scan, picked, rows⟩
@@ -236,20 +211,91 @@ private theorem label {request : GrantRecovery.Request UInt64 String}
   cases valid.symm.trans parsed
   exact ⟨same, rfl⟩
 
+private structure RecordedWitness (cfg : NamedQueue.Config) (raw : Raw) (run : DurableReceipt)
+    (grant : NamedQueue.EvaluationGrant) (cut : Ledger) where
+  roster : Array GrantOffer
+  request : GrantRecovery.Request UInt64 String
+  decode : NamedQueue.decodeOffers cfg raw.binding run.attempt = .ok roster
+  offered : (grant.authority, grant.operation, request) ∈ roster.toList
+  stored : cut.records (attemptKey run, grant.operation) = some ⟨request, .granted grant.assignment⟩
+
 private theorem Assigned.recorded {cut : Ledger}
     (chosen : Assigned cfg store reports run raw grant selected s t)
     (historical : Faithful store (attemptKey run)
       (fun state => Relation.ReflTransGen GrantRecovery.State.Step state cut)) :
-    ∃ roster request, NamedQueue.decodeOffers cfg raw.binding run.attempt = .ok roster ∧
-      (grant.authority, grant.operation, request) ∈ roster.toList ∧
-      cut.records (attemptKey run, grant.operation) = some ⟨request, .granted grant.assignment⟩ := by
+    Nonempty (RecordedWitness cfg raw run grant cut) := by
   obtain ⟨roster, answers, _, decode, scan, picked, _⟩ := chosen
   obtain ⟨_, _, split, _, _⟩ := (selectGrant_some ..).mp picked
   have member : (grant.authority, grant.operation, some (.recorded (.granted grant.assignment))) ∈ answers :=
     by rw [split]; simp
   obtain ⟨candidate, offered, _, _, hit⟩ := ScheduledRead.Scan.positive scan member
   have stored := reflected historical hit
-  exact ⟨roster, candidate, decode, offered, stored⟩
+  exact ⟨⟨roster, candidate, decode, offered, stored⟩⟩
+
+private structure BeginWitness {e : Type} {id : JournalAuthority.Id}
+    (cfg : NamedQueue.Config) (raw : Raw) (run : DurableReceipt)
+    (grant : NamedQueue.EvaluationGrant) (route : Protected e id)
+    (writer : ResourceReservation.Store) (request : GrantRecovery.Request UInt64 String)
+    (cut : Ledger) (a b : World) (result : Except e Profiles.Admission) where
+  roster : Array GrantOffer
+  work : Descriptor
+  answer : Except e (JournalAuthority.Receipt id Profiles.Admission)
+  decode : NamedQueue.decodeOffers cfg raw.binding run.attempt = .ok roster
+  offered : (grant.authority, grant.operation, request) ∈ roster.toList
+  stored : cut.records (attemptKey run, grant.operation) = some ⟨request, .granted grant.assignment⟩
+  interpreted : NamedCapacity.interpret request.descriptor = .ok work
+  sent : NamedCapacity.Sent writer route ⟨attemptKey run, grant.operation, request⟩ work grant.assignment answer a b
+  response : answer.map JournalAuthority.Receipt.value = result
+  authority : grant.authority = id.val
+  predecessor : request.expected = none
+  start : ∀ token, run.binding.producer.operation = some token →
+    Compatible run.attempt run.binding.producer.profile run.binding.producer.journalSource token
+      (grant.authority, grant.operation, request) →
+    work.source = run.binding.producer.reportSource ∧
+    ∃ u, route.start ⟨run.attempt, run.binding.producer.profile⟩
+      run.binding.producer.journalSource token u = .ok answer b
+
+private theorem assigned_begin {e : Type} {id : JournalAuthority.Id}
+    {route : Protected e id} {writer : ResourceReservation.Store}
+    {request : GrantRecovery.Request UInt64 String} {cut : Ledger}
+    {a b : World} {result : Except e Profiles.Admission}
+    (chosen : Assigned cfg store reports run raw grant selected s t)
+    (historical : Faithful store (attemptKey run)
+      (fun state => Relation.ReflTransGen GrantRecovery.State.Step state cut))
+    (original : Faithful writer.authority (attemptKey run)
+      (fun state => Relation.ReflTransGen GrantRecovery.State.Step state cut))
+    (began : NamedCapacity.begin writer (.bound route)
+      ⟨attemptKey run, grant.operation, request⟩ a = .ok (result.mapError Error.start) b) :
+    Nonempty (BeginWitness cfg raw run grant route writer request cut a b result) := by
+  obtain ⟨rec⟩ := chosen.recorded historical
+  cases decoded : NamedCapacity.interpret request.descriptor with
+  | error =>
+    unfold NamedCapacity.begin RemoteEvaluationWork.beginUsing RemoteEvaluationWork.checkedUsing at began
+    simp only [decoded] at began
+    apply Triple.of_ok began
+    set_option experimental.vcgen true in vcgen
+    cases result <;> simp_all
+  | ok work =>
+    obtain ⟨n, answer, sent, response⟩ := NamedCapacity.begin_sent (call := ⟨attemptKey run,
+      grant.operation, request⟩) decoded began
+    have emitted := sent
+    obtain ⟨authority, _, _, u, checked, _, invoked⟩ := emitted
+    have issued := reflected original checked
+    have eq := Option.some.inj (rec.stored.symm.trans issued)
+    injection eq with hreq hreceipt
+    injection hreceipt with hn
+    subst hn
+    have hoffered := rec.offered
+    have hstored := rec.stored
+    rw [hreq] at hoffered hstored
+    obtain ⟨name, predecessor⟩ := label rec.decode hoffered decoded
+    refine ⟨⟨rec.roster, work, answer, rec.decode, hoffered, hstored, decoded, sent, response,
+      name.symm.trans authority, predecessor, ?_⟩⟩
+    rintro token operation ⟨_, _, built, made, matched⟩
+    cases decoded.symm.trans matched
+    obtain ⟨attempt, _, profile, bytes, op, sourceEq, _⟩ := created made
+    rw [attempt, profile, bytes, op] at invoked
+    exact ⟨by rw [ProducerBinding.reportSource, operation]; exact sourceEq, u, invoked⟩
 
 /-- Compare separate observations of the same grant operation. Neither the
 charged request nor the assignment is assumed equal. The two positive
@@ -281,29 +327,9 @@ public theorem Assigned.begin {e : Type} {id : JournalAuthority.Id}
         work.source = run.binding.producer.reportSource ∧
         ∃ u, route.start ⟨run.attempt, run.binding.producer.profile⟩
           run.binding.producer.journalSource token u = .ok answer b := by
-  obtain ⟨roster, candidate, decode, offered, stored⟩ := chosen.recorded historical
-  cases decoded : NamedCapacity.interpret request.descriptor with
-  | error =>
-    unfold NamedCapacity.begin RemoteEvaluationWork.beginUsing RemoteEvaluationWork.checkedUsing at began
-    simp only [decoded] at began
-    apply Triple.of_ok began
-    set_option experimental.vcgen true in vcgen
-    cases result <;> simp_all
-  | ok work =>
-    obtain ⟨n, answer, sent, response⟩ := NamedCapacity.begin_sent (call := ⟨attemptKey run,
-      grant.operation, request⟩) decoded began
-    have emitted := sent
-    obtain ⟨authority, _, _, u, checked, _, invoked⟩ := emitted
-    have issued := reflected original checked
-    cases stored.symm.trans issued
-    obtain ⟨name, predecessor⟩ := label decode offered decoded
-    refine ⟨roster, work, answer, decode, offered, stored, rfl, sent, response,
-      name.symm.trans authority, predecessor, ?_⟩
-    rintro token operation ⟨_, _, built, made, matched⟩
-    cases decoded.symm.trans matched
-    obtain ⟨attempt, _, profile, bytes, op, sourceEq, _⟩ := created made
-    rw [attempt, profile, bytes, op] at invoked
-    exact ⟨by rw [ProducerBinding.reportSource, operation]; exact sourceEq, u, invoked⟩
+  obtain ⟨w⟩ := assigned_begin chosen historical original began
+  exact ⟨w.roster, w.work, w.answer, w.decode, w.offered, w.stored, w.interpreted, w.sent,
+    w.response, w.authority, w.predecessor, w.start⟩
 
 open NamedEvaluationConsumer
 
@@ -321,10 +347,10 @@ public theorem sealed_assignment {routes : Array RemoteEvaluator} {budget : Nat}
       Served session routes grant.authority run marker w t budget := by
   have inspected := ok
   unfold RemoteEvaluator.inspect NamedQueue.readAssignment at inspected
-  obtain ⟨_, _, choice, _⟩ := eio_bind_ok inspected
-  obtain ⟨_, _, picked, _⟩ := eio_bind_ok choice
+  obtain ⟨_, _, choice, _⟩ := EIO.bind_ok inspected
+  obtain ⟨_, _, picked, _⟩ := EIO.bind_ok choice
   unfold NamedQueue.winner at picked
-  obtain ⟨roster, _, enrolled, _⟩ := eio_bind_ok picked
+  obtain ⟨roster, _, enrolled, _⟩ := EIO.bind_ok picked
   obtain ⟨_, decode, rfl⟩ := registered_enrollment hit enrolled
   obtain ⟨answers, v, w, scan, winner, rows, rest⟩ := ScheduledRead.protected_sealed eligible enrolled ok
   exact ⟨w, ⟨roster, answers, v, decode, scan, winner, rows⟩, rest⟩
@@ -362,18 +388,19 @@ public theorem Assigned.issued {e : Type} {id : JournalAuthority.Id} {x : Target
   have issued := ready.issued record
   have held := GrantRecovery.State.records_survive_steps later record
   rw [key, op] at held
-  obtain ⟨roster, request, decode, offered, stored⟩ := chosen.recorded historical
-  have eq := (Option.some.inj (stored.symm.trans held))
+  obtain ⟨rec⟩ := chosen.recorded historical
+  have eq := (Option.some.inj (rec.stored.symm.trans held))
   injection eq with same assigned
   injection assigned with number
-  subst request
-  obtain ⟨_, _, work, made, interpreted⟩ := compatible roster decode _ offered
+  have hreq := rec.offered
+  rw [same] at hreq
+  obtain ⟨_, _, work, made, interpreted⟩ := compatible rec.roster rec.decode _ hreq
   have h : work = x.work := Except.ok.inj (interpreted.symm.trans x.decoded)
   subst work
   obtain ⟨attempt, authority, profile, bytes, original, source, _⟩ := created made
   have routed := attempt.trans decoded.attempt
-  refine ⟨issued, stored, number.symm, authority.symm.trans x.authority, routed, original,
-    by rw [ProducerBinding.reportSource, operation]; exact source, ?_⟩
+  refine ⟨issued, by rw [← same]; exact rec.stored, number.symm, authority.symm.trans x.authority,
+    routed, original, by rw [ProducerBinding.reportSource, operation]; exact source, ?_⟩
   obtain ⟨_, _, _, v, answer, _, _, sent, _, _, _, done⟩ := issued
   obtain ⟨_, _, _, u, _, _, start⟩ := sent
   rw [routed, profile, bytes, original] at start
@@ -473,9 +500,9 @@ public theorem protected_first {initial replacement : DurableService} {old : Por
   have address : run.scope = scope ∧ run.triggerId = trigger := by
     have observed := decoded.2 y
     unfold receipt at observed
-    obtain ⟨_, _, _, rest⟩ := eio_bind_ok observed
-    obtain ⟨_, _, _, done⟩ := eio_bind_ok rest
-    obtain ⟨hEq, rfl⟩ := eio_pure_ok done
+    obtain ⟨_, _, _, rest⟩ := EIO.bind_ok observed
+    obtain ⟨_, _, _, done⟩ := EIO.bind_ok rest
+    obtain ⟨hEq, rfl⟩ := EIO.pure_ok done
     cases hEq
     exact ⟨rfl, rfl⟩
   refine ⟨raw, decoded, address.1, address.2, stored, AllocationHistory.originating_call explained stored, lookup,
@@ -515,15 +542,14 @@ public theorem sealed_starts {routes : Array RemoteEvaluator} {budget : Nat}
           run.binding.producer.journalSource token v = .ok answer b ∧
           answer.map JournalAuthority.Receipt.value = result := by
   obtain ⟨w, chosen, receipt, source, served⟩ := sealed_assignment eligible hit ok
-  obtain ⟨_, request, _, _, stored⟩ := chosen.recorded historical
-  refine ⟨w, request, served, receipt, source, stored, ?_⟩
+  obtain ⟨rec⟩ := chosen.recorded historical
+  refine ⟨w, rec.request, served, receipt, source, rec.stored, ?_⟩
   intro e id route writer proposed a b result faithful began
-  obtain ⟨roster, _, answer, decode, offered, held, _, _, response, authority, _, start⟩ :=
-    chosen.begin historical faithful began
-  obtain ⟨_, v, sent⟩ := start token operation (compatible roster decode _ offered)
+  obtain ⟨bw⟩ := assigned_begin chosen historical faithful began
+  obtain ⟨_, v, sent⟩ := bw.start token operation (compatible bw.roster bw.decode _ bw.offered)
   rw [decoded.attempt] at sent
-  have eq := Option.some.inj (held.symm.trans stored)
+  have eq := Option.some.inj (bw.stored.symm.trans rec.stored)
   injection eq with same
-  exact ⟨same, authority, v, answer, sent, response⟩
+  exact ⟨same, bw.authority, v, bw.answer, sent, bw.response⟩
 
 end Hydra.Web.Jobsets.NamedPublication

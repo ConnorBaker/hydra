@@ -1,6 +1,7 @@
 module
 
 public import Lean.Data.Json.FromToJson.Basic
+public import HydraFoundation.Config
 
 /-! Application payload limits for the scheduler's protobuf exchange. The
 transport has separate framing and buffering behavior. -/
@@ -46,10 +47,12 @@ public def Limits.receiveWireBytes (limits : Limits) : Nat :=
   limits.replyBytes + 64 * 1024
 
 public instance : FromJson Limits where
-  fromJson? json := do
-    let request ← json.getObjValAs? (Option Nat) "requestBytes"
-    let reply ← json.getObjValAs? (Option Nat) "replyBytes"
-    Limits.checked (request.getD defaultBytes) (reply.getD defaultBytes)
+  fromJson? json := Hydra.Config.decodeObj json fun obj =>
+    ((Prod.mk <$>
+        Hydra.Config.optField (α := Nat) obj "requestBytes" <*>
+        Hydra.Config.optField (α := Nat) obj "replyBytes").andThen fun (request, reply) =>
+      Hydra.Config.Validate.ofExcept <|
+        Limits.checked (request.getD defaultBytes) (reply.getD defaultBytes))
 
 /-- Parse the two common scheduler server flags and preserve flags and
 arguments belonging to the chosen executable. -/

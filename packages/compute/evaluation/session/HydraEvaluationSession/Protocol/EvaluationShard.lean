@@ -2,6 +2,7 @@ module
 
 public import HydraEvaluationSession.Protocol.EvaluationStart
 public import Mathlib.Data.Set.Basic
+public import HydraSessions.Transcript
 
 /-!
 One assigned evaluation shard reuses the exact begin and bounded page exchanges.
@@ -187,18 +188,20 @@ public inductive Role where
 public abbrev Publication (Profile Name Source Outcome Evidence : Type) :=
   Assignment Profile Name Source × Claim Name Outcome Evidence
 
+open _root_.Hydra.Sessions
+
 /-- Local signature for each participant in `EvaluationShard`. -/
 public abbrev localSig (Profile Name Source Outcome Evidence : Type) : Mech.LocalSig :=
-  EndpointSteps.uniformLocalSig Unit (Publication Profile Name Source Outcome Evidence)
+  Transcript.localSig (Publication Profile Name Source Outcome Evidence)
 
 /-- Network signature for `EvaluationShard`. -/
 public abbrev sig (Profile Name Source Outcome Evidence : Type) : Mech.Sig Role :=
-  EndpointSteps.uniformSig Role Unit (Publication Profile Name Source Outcome Evidence)
+  Transcript.sig Role (Publication Profile Name Source Outcome Evidence)
 
 /-- The single local state variable of each participant. -/
 public abbrev cell {Profile Name Source Outcome Evidence : Type} :
     (localSig Profile Name Source Outcome Evidence).Var (Publication Profile Name Source Outcome Evidence) :=
-  EndpointSteps.uniformVar ()
+  Transcript.cell
 
 public abbrev Choreography (Profile Name Source Outcome Evidence : Type) :=
   Languages.Mech.Choreography Role (sig Profile Name Source Outcome Evidence) Empty Empty
@@ -209,22 +212,14 @@ public abbrev Endpoint (Profile Name Source Outcome Evidence : Type) :=
 /-- After checking the child journal, hand the claim to the parent. This
 communication conveys evidence and does not specify the parent's durable
 merge or the response to a conflict among shards. -/
-public def exchange (publication : Publication Profile Name Source Outcome Evidence) :
+@[expose] public def exchange (publication : Publication Profile Name Source Outcome Evidence) :
     Choreography Profile Name Source Outcome Evidence :=
-  .pre (.com .consumer (.val publication) .parent cell) .nil
-
-private def project (role : Role) : Choreography Profile Name Source Outcome Evidence →
-    Option (Endpoint Profile Name Source Outcome Evidence)
-  | .pre (.com .consumer (.val publication) .parent ⟨_, rfl⟩) .nil =>
-    some (match role with
-      | .consumer => .pre (.sendValue .parent (.val publication)) .nil
-      | .parent => .pre (.recvValue .consumer cell) .nil)
-  | _ => none
+  Transcript.exchange (fun _ => (.consumer, .parent)) (fun _ => by decide) [publication]
 
 /-- The projected endpoint programs for handing off one checked claim. -/
-public def endpoints (publication : Publication Profile Name Source Outcome Evidence) (role : Role) :
+@[expose] public def endpoints (publication : Publication Profile Name Source Outcome Evidence) (role : Role) :
     Endpoint Profile Name Source Outcome Evidence :=
-  (project role (exchange publication)).get (by cases role <;> rfl)
+  Transcript.endpoint (fun _ => (.consumer, .parent)) (fun _ => by decide) [publication] role
 
 public abbrev Configuration (Profile Name Source Outcome Evidence : Type) :=
   Cfg Role (sig Profile Name Source Outcome Evidence) Empty Empty
@@ -242,11 +237,11 @@ public theorem publication_trace {cursor : Cursor (Binding Name Source) Outcome}
       final.store .parent () = publication ∧ (∀ role, final.net role = .nil) ∧
       cursor.ordinal = claim.terminal.reportCount ∧ claim.Authorized policy cursor := by
   let publication := (assignment, claim)
-  let initial : Configuration Profile Name Source Outcome Evidence :=
-    ⟨endpoints publication, fun _ _ => publication⟩
-  let final : Configuration Profile Name Source Outcome Evidence :=
-    ⟨fun _ => .nil, initial.store[⟨Role.parent, cell⟩ := publication]⟩
-  refine ⟨final, .stepL ?_ .refl, rfl, fun _ => rfl, path.publication.2.2⟩
-  exact .com (.com .pre .pre (by funext role; cases role <;> rfl)) (.val publication) rfl
+  obtain ⟨final, run, storeEq, done⟩ :=
+    Transcript.trace (fun _ => (Role.consumer, Role.parent)) (fun _ => by decide)
+      [publication] (fun _ _ => publication)
+  refine ⟨final, run, ?_, done, path.publication.2.2⟩
+  rw [storeEq]
+  rfl
 
 end Hydra.Protocol.EvaluationShard

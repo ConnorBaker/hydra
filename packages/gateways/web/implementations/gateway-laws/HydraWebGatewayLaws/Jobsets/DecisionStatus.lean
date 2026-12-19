@@ -6,7 +6,6 @@ import HydraFoundationProof.WP
 import HydraWebLocalLaws.Jobsets.Inventory
 import all HydraCompletionApi.AuthorizedCompletion
 import all HydraJobsetApi.Service.Types
-import all HydraWeb.Jobsets.Remote
 import all HydraWeb.Jobsets.SelectedPublication
 import all HydraWeb.Jobsets.Verdict
 import all HydraWebGatewayLaws.Jobsets.Remote

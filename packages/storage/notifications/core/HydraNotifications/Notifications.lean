@@ -74,6 +74,35 @@ structure Store (Id Destination Payload Receipt : Type) where
   once, from one committed view. An empty result is a positive observation. -/
   pending : IO (List (Occurrence Id Destination Payload))
 
+/-- Effect-polymorphic journal operations parameterized by monad `m`. -/
+structure StoreM (m : Type → Type u) (Id Destination Payload Receipt : Type) where
+  /-- Bind a new key, replay its binding, or report a conflict. -/
+  record : Occurrence Id Destination Payload → m WriteResult
+  /-- Accept supplied evidence for the exact occurrence. -/
+  acknowledge : Occurrence Id Destination Payload → Receipt → m WriteResult
+  /-- Observe a retained entry at one committed state. -/
+  lookup : Id → m (Option (Entry Destination Payload Receipt))
+  /-- Read every unacknowledged occurrence in the configured finite scope once. -/
+  pending : m (List (Occurrence Id Destination Payload))
+
+/-- View an `IO` store as a `StoreM IO`. -/
+@[expose] def Store.toM {Id Destination Payload Receipt : Type}
+    (store : Store Id Destination Payload Receipt) :
+    StoreM IO Id Destination Payload Receipt where
+  record := store.record
+  acknowledge := store.acknowledge
+  lookup := store.lookup
+  pending := store.pending
+
+/-- Transport a `StoreM m` along a natural transformation `f : ∀ {α}, m α → n α`. -/
+@[expose] def StoreM.map {m : Type → Type _} {n : Type → Type _} {Id Destination Payload Receipt : Type}
+    (f : ∀ {α}, m α → n α) (store : StoreM m Id Destination Payload Receipt) :
+    StoreM n Id Destination Payload Receipt where
+  record occ := f (store.record occ)
+  acknowledge occ receipt := f (store.acknowledge occ receipt)
+  lookup id := f (store.lookup id)
+  pending := f store.pending
+
 section Model
 
 variable {Id Destination Payload Receipt : Type}
@@ -127,6 +156,27 @@ structure Receiver (Id Destination Payload Receipt : Type) where
   /-- Check that supplied receipt evidence establishes the required effect. -/
   verify : Occurrence Id Destination Payload → Receipt → IO Bool
 
+/-- Effect-polymorphic delivery adapter parameterized by monad `m`. -/
+structure ReceiverM (m : Type → Type u) (Id Destination Payload Receipt : Type) where
+  /-- Deliver or recover evidence for the exact occurrence. -/
+  deliver : Occurrence Id Destination Payload → m (Option Receipt)
+  /-- Check that supplied receipt evidence establishes the required effect. -/
+  verify : Occurrence Id Destination Payload → Receipt → m Bool
+
+/-- View an `IO` receiver as a `ReceiverM IO`. -/
+@[expose] def Receiver.toM {Id Destination Payload Receipt : Type}
+    (receiver : Receiver Id Destination Payload Receipt) :
+    ReceiverM IO Id Destination Payload Receipt where
+  deliver := receiver.deliver
+  verify := receiver.verify
+
+/-- Transport a `ReceiverM m` along a natural transformation `f : ∀ {α}, m α → n α`. -/
+@[expose] def ReceiverM.map {m : Type → Type _} {n : Type → Type _} {Id Destination Payload Receipt : Type}
+    (f : ∀ {α}, m α → n α) (receiver : ReceiverM m Id Destination Payload Receipt) :
+    ReceiverM n Id Destination Payload Receipt where
+  deliver occ := f (receiver.deliver occ)
+  verify occ receipt := f (receiver.verify occ receipt)
+
 /-- In a finite inventory, hints supply only a priority partition. Each row
 traverses one partition. Distinct rows retain their relative order within it. -/
 def prioritize {Id Destination Payload : Type} [BEq Id]
@@ -152,7 +202,7 @@ inductive AttemptResult where
 /-- Before an effect, recheck the exact binding against current state. A
 concurrent sender can still race this read. The receiver contract governs
 that race and validates any authority needed at the effect. -/
-def attempt {Id Destination Payload Receipt : Type}
+@[expose] def attempt {Id Destination Payload Receipt : Type}
     [DecidableEq Destination] [DecidableEq Payload]
     (store : Store Id Destination Payload Receipt)
     (receiver : Receiver Id Destination Payload Receipt)
@@ -164,12 +214,34 @@ def attempt {Id Destination Payload Receipt : Type}
   unless ← receiver.verify occurrence receipt do return .rejectedReceipt
   return .acknowledgement (← store.acknowledge occurrence receipt)
 
+/-- Monad-polymorphic version of `attempt`. -/
+@[expose] def attemptM {m : Type → Type _} [Monad m] {Id Destination Payload Receipt : Type}
+    [DecidableEq Destination] [DecidableEq Payload]
+    (store : StoreM m Id Destination Payload Receipt)
+    (receiver : ReceiverM m Id Destination Payload Receipt)
+    (occurrence : Occurrence Id Destination Payload) : m AttemptResult := do
+  let some entry ← store.lookup occurrence.id | return .staleObservation
+  if entry.binding ≠ occurrence.binding then return .staleObservation
+  if entry.receipt.isSome then return .alreadyAcknowledged
+  let some receipt ← receiver.deliver occurrence | return .noReceipt
+  unless ← receiver.verify occurrence receipt do return .rejectedReceipt
+  return .acknowledgement (← store.acknowledge occurrence receipt)
+
+/-- `attempt` agrees definitionally with `attemptM` on `Store.toM` and `Receiver.toM`. -/
+theorem attempt_eq_attemptM {Id Destination Payload Receipt : Type}
+    [DecidableEq Destination] [DecidableEq Payload]
+    (store : Store Id Destination Payload Receipt)
+    (receiver : Receiver Id Destination Payload Receipt)
+    (occurrence : Occurrence Id Destination Payload) :
+    attempt store receiver occurrence = attemptM store.toM receiver.toM occurrence :=
+  rfl
+
 /-- Read the authoritative finite inventory, then attempt each row once in
 hint order. An inventory error prevents every attempt. An individual I/O
 failure leaves that effect uncertain and subsequent rows still run. A later
 sweep reads the current inventory again. This sequential sweep requires
 each per-row call to return or fail for later rows to make progress. -/
-def reconcile {Id Destination Payload Receipt : Type} [BEq Id]
+@[expose] def reconcile {Id Destination Payload Receipt : Type} [BEq Id]
     [DecidableEq Destination] [DecidableEq Payload]
     (store : Store Id Destination Payload Receipt)
     (receiver : Receiver Id Destination Payload Receipt) (hints : List Id) :
@@ -180,5 +252,42 @@ def reconcile {Id Destination Payload Receipt : Type} [BEq Id]
   | .ok inventory =>
     return .ok (← (prioritize hints inventory).mapM fun occurrence =>
       (occurrence.id, ·) <$> (attempt store receiver occurrence).toBaseIO)
+
+/-- Monad-polymorphic sweep in a single monad `m` without exception catching. -/
+@[expose] def reconcileM {m : Type → Type _} [Monad m]
+    {Id Destination Payload Receipt : Type} [BEq Id]
+    [DecidableEq Destination] [DecidableEq Payload]
+    (store : StoreM m Id Destination Payload Receipt)
+    (receiver : ReceiverM m Id Destination Payload Receipt) (hints : List Id) :
+    m (List (Id × AttemptResult)) := do
+  let inventory ← store.pending
+  (prioritize hints inventory).mapM fun occurrence =>
+    (occurrence.id, ·) <$> attemptM store receiver occurrence
+
+/-- Monad-polymorphic sweep parameterized by an effect catcher `catchErr : m α → n (Except ε α)`. -/
+@[expose] def sweepWithM {m : Type → Type _} {n : Type → Type _} [Monad m] [Monad n] {ε : Type}
+    {Id Destination Payload Receipt : Type} [BEq Id]
+    [DecidableEq Destination] [DecidableEq Payload]
+    (catchErr : ∀ {α}, m α → n (Except ε α))
+    (store : StoreM m Id Destination Payload Receipt)
+    (receiver : ReceiverM m Id Destination Payload Receipt) (hints : List Id) :
+    n (Except ε (List (Id × Except ε AttemptResult))) := do
+  let inventory ← catchErr store.pending
+  match inventory with
+  | .error cause => return .error cause
+  | .ok inventory =>
+    return .ok (← (prioritize hints inventory).mapM fun occurrence =>
+      (occurrence.id, ·) <$> catchErr (attemptM store receiver occurrence))
+
+/-- `reconcile` agrees definitionally with `sweepWithM EIO.toBaseIO` on `.toM` handlers. -/
+theorem reconcile_eq_sweepWithM {Id Destination Payload Receipt : Type} [BEq Id]
+    [DecidableEq Destination] [DecidableEq Payload]
+    (store : Store Id Destination Payload Receipt)
+    (receiver : Receiver Id Destination Payload Receipt) (hints : List Id) :
+    reconcile store receiver hints =
+      sweepWithM EIO.toBaseIO store.toM receiver.toM hints := by
+  unfold reconcile sweepWithM
+  congr 1; funext inventory
+  cases inventory <;> rfl
 
 end Hydra.Controller.Notifications

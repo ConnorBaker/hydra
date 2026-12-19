@@ -145,6 +145,7 @@ import HydraEvaluationLaws.ShardPlanner
 import HydraEvaluationLinux.Usage
 import HydraEvaluation.Usage.Execution
 import HydraEvaluationSession.Protocol.EvaluationPrelaunch
+import HydraEvaluationLaws.Protocol.EvaluationPrelaunch
 import HydraStore.ArtifactTransfer
 import HydraTransport.Grpc
 import HydraWeb.Jobsets.Durable

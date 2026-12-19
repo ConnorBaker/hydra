@@ -2,6 +2,7 @@ module
 
 public import HydraDeliveryApi.NamedDelivery.Core
 public import HydraStoreApi.NamedReceipt.Report
+public import HydraWorker.LaunchDescriptor.Core
 import HydraWorker.LaunchDescriptor.NamedCapacity
 
 /-! One protected order, provisioned independently at both endpoints.
@@ -16,8 +17,9 @@ namespace Hydra.Controller.NamedDelivery
 
 open Lean Store.NamedReceipt
 
-/-- Boundary data for a single delivery. Keep the original immutable
-report across attempts, even when a newer observation is available. -/
+/-- Wire-format boundary data for a single delivery across JSON and gRPC.
+Keep the original immutable report across attempts, even when a newer
+observation is available. -/
 structure Order where
   /-- Logical receiving authority, independent of its address. -/
   receiver : String
@@ -44,6 +46,9 @@ structure Order where
   /-- Authenticated worker retention report. -/
   receipt : Json
   deriving ToJson, FromJson, BEq
+
+/-- Wire-format alias for `Order` across JSON and gRPC boundaries. -/
+public abbrev OrderWire := Order
 
 /-- Only observation carries a known receiver reference. -/
 inductive Action where
@@ -81,26 +86,63 @@ structure Reply where
 private def hex64 (text : String) : Bool :=
   text.length == 64 && text.toList.all (fun c => "0123456789abcdef".contains c)
 
-private def decimal (text : String) : Bool :=
-  text.toNat?.any fun n => toString n == text && n < UInt64.size
+private def parseDecimalNat (text : String) : Option Nat :=
+  text.toNat?.filter fun n => toString n == text
 
-/-- Validate the declared identity, recover the named claim and reject a
-known output mismatch. Floating selections still require issuer evidence. -/
-def Order.check (order : Order) : Except String Claim := do
+private def parseDecimal64 (text : String) : Option UInt64 :=
+  (parseDecimalNat text).bind fun n =>
+    if h : n < UInt64.size then some (UInt64.ofNatLT n h) else none
+
+/-- Validated delivery order with parsed numeric identifiers, exact launch
+selection and decoded source retention claim. -/
+public structure CheckedOrder where
+  history : String
+  scope : String
+  request : UInt64
+  generation : UInt64
+  operation : UInt64
+  assignment : Nat
+  claimant : UInt64
+  descriptor : String
+  work : Agent.LaunchDescriptor.Expected
+  claim : Claim
+
+/-- Validate the wire order and return its parsed typed fields, exact launch
+selection and decoded source retention claim. -/
+public def Order.validate (order : Order) : Except String CheckedOrder := do
   unless !order.receiver.trimAscii.isEmpty && !order.receiver.contains '\x00' &&
       order.directory.startsWith "/" && !order.directory.contains '\x00' &&
-      hex64 order.history && hex64 order.scope &&
-      [order.request, order.generation, order.operation, order.claimant].all decimal &&
-      order.assignment.toNat?.any (fun n => toString n == order.assignment) do
+      hex64 order.history && hex64 order.scope do
     throw "invalid named delivery identity"
+  let (some request, some generation, some operation, some claimant, some assignment) :=
+      (parseDecimal64 order.request, parseDecimal64 order.generation,
+       parseDecimal64 order.operation, parseDecimal64 order.claimant,
+       parseDecimalNat order.assignment)
+    | throw "invalid named delivery identity"
   let claim ← decode order.receipt order.source
   unless claim.source.key == s!"named-{order.history}-{order.request}-{order.generation}" do
     throw "delivery source does not match the named grant"
-  let (_, work) ← Agent.LaunchDescriptor.NamedCapacity.interpret order.descriptor
+  let (descriptor, work) ← Agent.LaunchDescriptor.NamedCapacity.interpret order.descriptor
   unless work.originStore.isSome && work.targetStore.isSome && work.storeDir.isSome &&
       work.outputPath.all (· == claim.root.path) do
     throw "expected an exact named selection for the retained output"
-  return claim
+  return {
+    history := order.history
+    scope := order.scope
+    request
+    generation
+    operation
+    assignment
+    claimant
+    descriptor
+    work
+    claim
+  }
+
+/-- Validate the declared identity, recover the named claim and reject a
+known output mismatch. Floating selections still require issuer evidence. -/
+def Order.check (order : Order) : Except String Claim :=
+  (order.validate).map (·.claim)
 
 /-- Validate a receiver report independently of any transport. -/
 def Order.checkReport (order : Order) (report : Json) : Except String String := do

@@ -8,7 +8,7 @@ open Hydra.Evaluator.Grpc.RecordRange
 
 private def piece (field : RecordField) (offset : Nat) (bytes : ByteArray)
     (stamp : Option RecordSeal := none) : RecordChunk :=
-  ⟨⟨9, 2⟩, 0, field, offset, 0, 2, ⟨#[3]⟩, stamp, bytes⟩
+  ⟨⟨9, 2⟩, 0, offset, ⟨field, 0, 2, ⟨#[3]⟩⟩, stamp, bytes⟩
 
 private def start := piece .source 0 .empty
 private def marker : RecordSeal := ⟨1, 0, ⟨#[7]⟩⟩

@@ -6,6 +6,7 @@ import all HydraWebLocal.Http
 import all HydraWeb.Jobsets.Gateway
 import all HydraWebGatewayLaws.Http.Historical
 import HydraFoundationProof.WP
+import all Std.Async.Basic
 
 /-! The ordinary POST continuation installed by the gateway and its direct
 evaluator Start. The caller pairs a body read with an invocation of that
@@ -36,22 +37,24 @@ private theorem no_local_acceptance {initial : DurableService} {wake} {id reused
     rw [call] at called
     cases raw <;> simp only [checkReply, checkedTrigger] at called <;> try cases called
     · unfold DurableService.trigger at call
-      cases hit : Option.filter (fun value : String => !value.trimAscii.isEmpty) (some token) <;>
-        rw [hit] at call <;> try cases call
-      rename_i key
-      obtain ⟨result, u, _, next⟩ := by
-        have step {α β : Type} {x : IO α} {f : α → IO β} {b : β} {u0 v0 : Token}
-            (hx : (x >>= f) u0 = .ok b v0) : ∃ a w, x u0 = .ok a w ∧ f a w = .ok b v0 := by
-          open Hydra.WP Std.WP in set_option experimental.vcgen true in apply Triple.of_ok hx; vcgen; subst_vars; exact ⟨_, _, ‹_›, ‹_›⟩
-        exact step call
-      cases result with
-      | accepted receipt flag =>
-        dsimp only at next
-        cases matchReceipt : DurableService.check (p, n) key false receipt <;> rw [matchReceipt] at next
-        · exfalso; open Hydra.WP Std.WP in set_option experimental.vcgen true in apply Triple.of_ok next; vcgen
-        · exfalso; open Hydra.WP Std.WP in set_option experimental.vcgen true in apply Triple.of_ok next; vcgen; simp_all
-      | _ =>
-        exfalso; open Hydra.WP Std.WP in set_option experimental.vcgen true in apply Triple.of_ok next; vcgen; simp_all
+      cases hit : Option.filter (fun value : String => !value.trimAscii.isEmpty) (some token) with
+      | none =>
+        rw [hit] at call
+        dsimp only at call
+        rw [Hydra.WP.EIO.pure_eq] at call
+        cases call
+      | some key =>
+        rw [hit] at call
+        dsimp only at call
+        obtain ⟨result, u, _, next⟩ := Hydra.WP.EIO.bind_ok_iff.mp call
+        cases result with
+        | accepted receipt flag =>
+          dsimp only at next
+          cases matchReceipt : DurableService.check (p, n) key false receipt <;> rw [matchReceipt] at next
+          · exfalso; open Hydra.WP Std.WP in set_option experimental.vcgen true in apply Triple.of_ok next; vcgen
+          · exfalso; open Hydra.WP Std.WP in set_option experimental.vcgen true in apply Triple.of_ok next; vcgen; simp_all
+        | _ =>
+          exfalso; open Hydra.WP Std.WP in set_option experimental.vcgen true in apply Triple.of_ok next; vcgen; simp_all
     · split at called <;> cases called
 
 private theorem accepted_submission {initial : DurableService} {wake} {ctx : CancellationContext}
@@ -62,18 +65,24 @@ private theorem accepted_submission {initial : DurableService} {wake} {ctx : Can
     ∃ id replayed, payload = (Trigger.reply (.registered id replayed)).2 ∧
       Trigger.submit front p n body s = .ok (Trigger.reply (.registered id replayed))
         (((liftM (EAsync.lift (Trigger.submit front p n body)) : ContextAsync _) ctx s).state) := by
-  have step {α β : Type} {x : IO α} {f : α → IO β} {b : β} {u0 v0 : Token}
-      (hx : (x >>= f) u0 = .ok b v0) : ∃ a w, x u0 = .ok a w ∧ f a w = .ok b v0 := by
-    open Hydra.WP Std.WP in set_option experimental.vcgen true in apply Triple.of_ok hx; vcgen; subst_vars; exact ⟨_, _, ‹_›, ‹_›⟩
-  change ((Trigger.submit front p n body).toBaseIO s).val = _ at taken
+  have liftEq {α : Type} (x : IO α) (w0 : Token) :
+      EAsync.lift x w0 = ⟨.pure (x.toBaseIO w0).val, (x.toBaseIO w0).state⟩ := by
+    unfold EAsync.lift BaseAsync.lift
+    change (x.toBaseIO >>= (pure ∘ pure : _ → BaseIO _)) w0 = _
+    rw [Hydra.WP.BaseIO.bind_eq]
+    exact Hydra.WP.BaseIO.pure_eq _ _
+  have lifted : (liftM (EAsync.lift (Trigger.submit front p n body)) : ContextAsync _) ctx s =
+      ⟨.pure ((Trigger.submit front p n body).toBaseIO s).val,
+        ((Trigger.submit front p n body).toBaseIO s).state⟩ :=
+    liftEq (Trigger.submit front p n body) s
+  rw [lifted] at taken ⊢
+  dsimp only [ST.Out.val, ST.Out.state] at taken ⊢
   cases submitted : Trigger.submit front p n body s with
   | ok res w =>
-    rw [Hydra.WP.EIO.toBaseIO_eq_ok.mpr submitted] at taken
+    rw [Hydra.WP.EIO.toBaseIO_eq_ok.mpr submitted] at taken ⊢
     cases taken
-    change ∃ id replayed, _ ∧ _ = EST.Out.ok _ ((Trigger.submit front p n body).toBaseIO s).state
-    rw [Hydra.WP.EIO.toBaseIO_eq_ok.mpr submitted]
     simp only [Trigger.submit, decoded] at submitted
-    obtain ⟨result, u, call, rendered⟩ := step submitted
+    obtain ⟨result, u, call, rendered⟩ := Hydra.WP.EIO.bind_ok_iff.mp submitted
     cases result with
     | unavailable => exfalso; open Hydra.WP Std.WP in set_option experimental.vcgen true in apply Triple.of_ok rendered; vcgen; simp_all
     | observed answer =>

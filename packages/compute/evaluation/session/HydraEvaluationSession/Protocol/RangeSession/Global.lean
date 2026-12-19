@@ -130,7 +130,7 @@ public theorem Conversation.at_cut (law : Conversation service authority attempt
   · exact pos ▸ law.served response (by simp [split])
 
 private def sample (authority : Option String) : Reply :=
-  (authority, ⟨⟨9, 0⟩, 0, 0, 1, .empty, none, ⟨#[1]⟩⟩)
+  (authority, ⟨⟨9, 0⟩, 0, 0, ⟨1, .empty⟩, none, ⟨#[1]⟩⟩)
 
 private theorem admissible (a : Option String) :
     Conversation Matches a ⟨9, 0⟩ 0 1 [sample a] := by

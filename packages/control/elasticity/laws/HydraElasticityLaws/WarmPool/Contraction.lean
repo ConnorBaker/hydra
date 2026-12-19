@@ -214,6 +214,11 @@ public theorem before_ack (worker : Worker) (d : Demand) (view : View) (store : 
     let messages := contraction worker d view true
     ∃ final, network.MTr ⟨endpoint messages, store⟩
       ((messages.take 7).map Message.label) final ∧ final.net = endpoint [.acknowledged] := by
+  have head : ∀ {m : Message} {tail : List Message} {st : Store},
+      network.Tr ⟨endpoint (m :: tail), st⟩ m.label
+        ⟨endpoint tail, st[⟨m.roles.2, cell⟩ := m]⟩ := by
+    intro m tail st
+    exact Hydra.Sessions.Transcript.step_head Message.roles (fun x => by cases x <;> simp [Message.roles])
   exact ⟨_, .stepL head (.stepL head (.stepL head (.stepL head
     (.stepL head (.stepL head (.stepL head .refl)))))), rfl⟩
 

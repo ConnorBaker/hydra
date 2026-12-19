@@ -86,10 +86,8 @@ def register (server : _root_.Grpc.Server) (claimant : UInt64) (scope : String)
 /-- The single connection action shared by the client and its correspondence proof. -/
 def fetchMethod (method : String) (endpoint : Hydra.Transport.Grpc.Endpoint) (untilMs : Nat)
     (request : ByteArray) : IO ByteArray :=
-  endpoint.withConnectionBefore untilMs (maxReceivedWireBytes := some maxReceived) fun connection => do
-    let response ← Hydra.Transport.Grpc.boundedUnaryResponse connection maxReceived
-      service method endpoint.authority request
-    Hydra.Transport.Grpc.unaryBody "worker footprint" maxReply response
+  Hydra.Transport.Grpc.UnaryEndpoint.callBodyBefore
+    ⟨service, method, "worker footprint", maxReply, maxReceived⟩ endpoint untilMs request
 
 def fetch (endpoint : Hydra.Transport.Grpc.Endpoint) (untilMs : Nat)
     (request : ByteArray) : IO ByteArray :=

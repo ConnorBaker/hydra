@@ -8,7 +8,6 @@ import all HydraStore.PublicationEvidence
 import HydraFoundationProof.WP
 import all Lean.Data.Json.Basic
 import all Lean.Data.Json.FromToJson.Basic
-import all Init.System.IO
 
 namespace Hydra.Store.Retention
 
@@ -21,68 +20,53 @@ variable {s t : World} {registry : Registry} {key : String} {retained : Retained
 
 private theorem eio_bind_ok {ε α β : Type} {x : EIO ε α} {f : α → EIO ε β}
     {b : β} {s t : World} (h : (x >>= f) s = .ok b t) :
-    ∃ a u, x s = .ok a u ∧ f a u = .ok b t := by
-  apply Triple.of_ok h
-  set_option experimental.vcgen true in vcgen
-  subst_vars
-  apply Exists.intro; apply Exists.intro; constructor <;> assumption
+    ∃ a u, x s = .ok a u ∧ f a u = .ok b t :=
+  EIO.bind_ok h
 
 private theorem eio_pure_ok {ε α : Type} {a b : α} {s t : World}
-    (h : (pure a : EIO ε α) s = .ok b t) : a = b ∧ s = t := by
-  apply Triple.of_ok h
-  set_option experimental.vcgen true in vcgen <;> assumption
+    (h : (pure a : EIO ε α) s = .ok b t) : a = b ∧ s = t :=
+  EIO.pure_ok h
 
 private theorem eio_pure_eq {ε α : Type} (a : α) (s : World) :
-    (pure a : EIO ε α) s = .ok a s := by
-  apply Triple.ok_of
-  set_option experimental.vcgen true in vcgen
+    (pure a : EIO ε α) s = .ok a s :=
+  EIO.pure_eq a s
 
 private theorem eio_throw_ok {ε α : Type} {e : ε} {b : α} {s t : World}
-    (h : (throw e : EIO ε α) s = .ok b t) : False := by
-  apply Triple.of_ok h
-  set_option experimental.vcgen true in vcgen
+    (h : (throw e : EIO ε α) s = .ok b t) : False :=
+  EIO.throw_ok_absurd h
 
 private theorem eio_throw_eq {ε α : Type} (e : ε) (s : World) :
-    (throw e : EIO ε α) s = .error e s := by
-  apply Triple.error_of
-  set_option experimental.vcgen true in vcgen
+    (throw e : EIO ε α) s = .error e s :=
+  EIO.throw_eq e s
 
 private theorem io_ofExcept_eq {ε α : Type} [ToString ε] (a : α) (s : World) :
     (IO.ofExcept (.ok a : Except ε α) : IO α) s = .ok a s := by
-  apply Triple.ok_of
-  set_option experimental.vcgen true in vcgen
-  · rename_i _ heq; cases heq; rfl
-  · rename_i _ heq; cases heq
+  rw [IO.ofExcept_ok_eq, EIO.pure_eq]
 
 private theorem io_ofExcept_eq_of {ε α : Type} [ToString ε] {x : Except ε α} {a : α}
     (h : x = .ok a) (s : World) : IO.ofExcept x s = .ok a s := by
-  rw [h]
-  exact io_ofExcept_eq a s
+  rw [h, IO.ofExcept_ok_eq, EIO.pure_eq]
 
 private theorem finally_ok {α : Type} {x : IO α} {cleanup : IO Unit} {a : α}
-    (ok : tryFinally x cleanup s = .ok a t) : ∃ u, x s = .ok a u ∧ cleanup u = .ok () t := by
-  apply Triple.of_ok ok
-  set_option experimental.vcgen true in vcgen
-  subst_vars
-  exact ⟨_, by assumption, by assumption⟩
+    (ok : tryFinally x cleanup s = .ok a t) : ∃ u, x s = .ok a u ∧ cleanup u = .ok () t :=
+  EIO.tryFinally_ok ok
 
 private theorem finally_ok_of {α : Type} {x : IO α} {cleanup : IO Unit}
     {a : α} {s u t : World} (hx : x s = .ok a u) (hc : cleanup u = .ok () t) :
-    tryFinally x cleanup s = .ok a t := by
-  apply Triple.ok_of
-  set_option experimental.vcgen true in vcgen <;> simp_all
+    tryFinally x cleanup s = .ok a t :=
+  EIO.tryFinally_ok_of hx hc
 
 private theorem finally_error_of {α : Type} {x : IO α} {cleanup : IO Unit}
     {e : IO.Error} {s u t : World} (hx : x s = .error e u) (hc : cleanup u = .ok () t) :
-    tryFinally x cleanup s = .error e t := by
-  apply Triple.error_of
-  set_option experimental.vcgen true in vcgen <;> simp_all
+    tryFinally x cleanup s = .error e t :=
+  EIO.tryFinally_error_of hx hc
 
 private theorem lock_ok {α : Type} {x : IO α} {a : α}
     (ok : registry.withLock x s = .ok a t) :
     ∃ lock u v w, IO.FS.Handle.mk (registry.directory / ".lock") .append s = .ok lock u ∧
       lock.lock true u = .ok () v ∧ x v = .ok a w ∧ lock.unlock w = .ok () t := by
-  unfold Registry.withLock IO.FS.withFile at ok
+  unfold Registry.withLock at ok
+  rw [IO.FS.withFile_eq] at ok
   obtain ⟨lock, u, opened, ok⟩ := eio_bind_ok ok
   obtain ⟨_, v, enter, ok⟩ := eio_bind_ok ok
   obtain ⟨w, body, leave⟩ := finally_ok ok
@@ -167,7 +151,8 @@ public theorem Registry.withUse_checked {α : Type} {action : IO α} {result : �
     (ok : registry.withUse key retained action s = .ok result t) :
     retained.handle.key = key ∧
     UsedBy registry key retained (fun a b => action a = .ok result b) s t := by
-  unfold withUse IO.FS.withFile at ok
+  unfold withUse at ok
+  rw [IO.FS.withFile_eq] at ok
   obtain ⟨_, u, valid, ok⟩ := eio_bind_ok ok
   obtain ⟨lock, v, opened, ok⟩ := eio_bind_ok ok
   obtain ⟨x, body, leave⟩ := finally_ok ok
@@ -273,7 +258,8 @@ public def Idle (registry : Registry) (key : String) (s t : World) : Prop :=
     lock.tryLock true u = .ok true v ∧ lock.unlock v = .ok () t
 
 private theorem idle_iff : idle registry key s = .ok true t ↔ Idle registry key s t := by
-  unfold idle IO.FS.withFile
+  unfold idle
+  rw [IO.FS.withFile_eq]
   constructor
   · intro ok
     obtain ⟨lock, u, opened, ok⟩ := eio_bind_ok ok
@@ -352,7 +338,8 @@ private theorem lock_run {α : Type} {x : IO α} {a : α}
     (enter : lock.lock true u = .ok () v) (body : x v = .ok a w)
     (leave : lock.unlock w = .ok () t) :
     registry.withLock x s = .ok a t := by
-  unfold Registry.withLock IO.FS.withFile
+  unfold Registry.withLock
+  rw [IO.FS.withFile_eq]
   exact (EIO.bind_of_ok _ opened).trans <|
     (EIO.bind_of_ok _ enter).trans (finally_ok_of body leave)
 
@@ -412,7 +399,8 @@ public theorem ReleaseAuthority.tryReleaseAttached_busy {authority : ReleaseAuth
     (failed : RegistryBusy authority key s t) (attachment : String) :
     authority.tryReleaseAttached key attachment s = .ok .busy t := by
   obtain ⟨lock, start, u, valid, opened, busy⟩ := failed
-  unfold tryReleaseAttached IO.FS.withFile
+  unfold tryReleaseAttached
+  rw [IO.FS.withFile_eq]
   exact (EIO.bind_of_ok _ valid).trans <|
     (EIO.bind_of_ok _ opened).trans <|
     (EIO.bind_of_ok _ busy).trans (eio_pure_eq _ t)
@@ -434,7 +422,8 @@ public def AttachedCleanup (authority : ReleaseAuthority) (key attachment : Stri
 public theorem ReleaseAuthority.tryReleaseAttached_recorded {authority : ReleaseAuthority}
     {attachment : String} (ok : authority.tryReleaseAttached key attachment s = .ok .released t) :
     AttachedCleanup authority key attachment s t := by
-  unfold tryReleaseAttached IO.FS.withFile at ok
+  unfold tryReleaseAttached at ok
+  rw [IO.FS.withFile_eq] at ok
   obtain ⟨_, start, valid, ok⟩ := eio_bind_ok ok
   obtain ⟨lock, u, opened, ok⟩ := eio_bind_ok ok
   obtain ⟨acquired, v, enter, ok⟩ := eio_bind_ok ok
@@ -554,7 +543,8 @@ private theorem lock_failure {α : Type} {x : IO α} {error : IO.Error}
     (enter : lock.lock true u = .ok () v) (body : x v = .error error w)
     (leave : lock.unlock w = .ok () t) :
     registry.withLock x s = .error error t := by
-  unfold Registry.withLock IO.FS.withFile
+  unfold Registry.withLock
+  rw [IO.FS.withFile_eq]
   exact (EIO.bind_of_ok _ opened).trans <|
     (EIO.bind_of_ok _ enter).trans (finally_error_of body leave)
 
@@ -575,7 +565,7 @@ public theorem ReleaseAuthority.release_conflict {authority : ReleaseAuthority} 
   unfold readBinding
   refine (EIO.bind_of_ok _ read).trans ?_
   simp only [parsed]
-  refine (EIO.bind_of_ok _ (eio_pure_eq json w)).trans ?_
+  refine (EIO.bind_of_ok _ (io_ofExcept_eq json w)).trans ?_
   have hDec : ∃ obj, json = .obj obj := by
     cases json with
     | obj obj => exact ⟨obj, rfl⟩

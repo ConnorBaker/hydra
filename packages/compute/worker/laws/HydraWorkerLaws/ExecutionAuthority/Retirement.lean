@@ -41,7 +41,7 @@ public def DeferredRevoke (worker : Worker UInt64 UInt64 String Output Decision)
     (handle : DispatchHandle) (s t : Token) : Prop :=
   ∃ a rows u i row launches v,
     worker.verify (worker.entries.mutex.lock s).state = .ok () a ∧
-    (worker.entries.ref.get : BaseIO _) a = ⟨rows, u⟩ ∧
+    ((Hydra.WP.Mutex.ref worker.entries).get : BaseIO _) a = ⟨rows, u⟩ ∧
     findExact rows handle = some (i, row) ∧ row.phase = .pending ∧
     worker.launches = some launches ∧ worker.managed.isSome ∧
     launches.retire handle.key handle.dispatch u = .ok .claimed v ∧

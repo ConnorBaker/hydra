@@ -49,15 +49,18 @@ public def Delivered (r : Reader) (trigger : Scheduled.Trigger) (g : Grant) (win
 private theorem fromTicket_checked {r trigger g winner p item call s t}
     (ok : fromTicket r trigger g winner s = .ok (some (p, some (item, call))) t) :
     Delivered r trigger g winner p item call s t := by
-  apply Triple.of_ok ok
-  unfold fromTicket
+  unfold fromTicket at ok
+  apply Triple.of_OptionT_some ok
   vcgen
+  all_goals simp only [OptionT.lift_some_iff, IO.ofExcept_ok_iff, EIO.throw_eq] at *
   all_goals try (exfalso; grind)
+  obtain ⟨hdec, rfl⟩ := (by assumption : Selection.decode _ _ _ _ _ = .ok _ ∧ _)
   subst_vars
-  obtain ⟨rfl, hchild⟩ := Prod.mk.inj (Option.some.inj (by assumption : some _ = some _))
+  dsimp only [OptionT.mk, OptionT.run] at *
+  obtain ⟨rfl, hchild⟩ := Prod.mk.inj (by assumption : (_, _) = (p, some _))
   obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Option.some.inj hchild)
-  obtain ⟨original, _, _, logical, _⟩ := Selection.decoded (by assumption)
-  refine ⟨_, _, _, _, _, _, _, _, _, by assumption, by assumption, by assumption, original,
+  obtain ⟨original, _, _, logical, _⟩ := Selection.decoded hdec
+  refine ⟨_, _, _, _, _, _, _, _, _, by assumption, by assumption, hdec, original,
     rfl, rfl,
     by dsimp only [call, ManagedWarm.proposal]; assumption,
     by dsimp only [call, ManagedWarm.proposal]; assumption,
@@ -83,20 +86,43 @@ public def Associated (r : Reader) (trigger : Scheduled.Trigger) (p : Producer)
           .ok (some original) w ∧
           Delivered r trigger ⟨pending, 0, r.authority.val⟩ winner.row.call p item call w t))
 
+private theorem initial_checked {r trigger p item call s t}
+    (ok : initial r trigger s = .ok (some (p, some (item, call))) t) :
+    ∃ grant work,
+      ScheduledObservation.Associated r trigger grant item call s t ∧
+      grant.work = .ok work ∧
+      p = ⟨grant.authority, grant.call.operation, grant.assignment, work.attempt, work.source⟩ := by
+  unfold initial at ok
+  apply Triple.of_OptionT_some ok
+  vcgen
+  simp only [OptionT.lift_some_iff, IO.ofExcept_ok_iff] at *
+  obtain ⟨hwork, rfl⟩ := (by assumption : _ = Except.ok _ ∧ _)
+  subst_vars
+  dsimp only [OptionT.mk, OptionT.run] at *
+  obtain ⟨rfl, rfl⟩ := Prod.mk.inj (by assumption : (_, _) = (p, some _))
+  exact ⟨_, _, ScheduledObservation.inspected (by assumption), hwork, rfl⟩
+
 /-- A displayed or issued child comes from one of the two checked histories. -/
 public theorem inspected {r trigger p item call s t}
     (ok : inspect r trigger s = .ok (some (p, some (item, call))) t) :
     Associated r trigger p item call s t := by
-  apply Triple.of_ok ok
-  unfold inspect initial
+  unfold inspect at ok
+  apply Triple.of_OptionT_some ok
   vcgen
+  all_goals simp only [OptionT.lift_some_iff, OptionT.pure_some_iff, EIO.throw_eq] at *
   all_goals try (exfalso; grind)
-  all_goals subst_vars
-  · obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Option.some.inj (by assumption : some _ = some _))
-    refine ⟨_, _, _, _, _, _, by assumption, by assumption, by assumption,
-      .inl ⟨by assumption, _, _, ScheduledObservation.inspected (by assumption), by assumption,
-        rfl⟩⟩
-  · refine ⟨_, _, _, _, _, _, by assumption, by assumption, by assumption,
+  · obtain ⟨hwin, rfl⟩ := (by assumption : _ = some _ ∧ _)
+    subst_vars
+    dsimp only [OptionT.mk, OptionT.run] at *
+    obtain ⟨rfl, rfl⟩ := Prod.mk.inj (by assumption : (_, _) = (p, some _))
+    obtain ⟨grant, work, hassoc, hwork, hp⟩ := initial_checked (by assumption)
+    exact ⟨_, _, _, _, _, _, by assumption, by assumption, hwin,
+      .inl ⟨by assumption, grant, work, hassoc, hwork, hp⟩⟩
+  · obtain ⟨hwin, rfl⟩ := (by assumption : _ = some _ ∧ _)
+    subst_vars
+    dsimp only [OptionT.mk, OptionT.run] at *
+    obtain ⟨rfl, rfl⟩ := Prod.mk.inj (by assumption : (_, _) = (p, some _))
+    refine ⟨_, _, _, _, _, _, by assumption, by assumption, hwin,
       .inr ⟨by grind, by grind, _, ?_, fromTicket_checked (by assumption)⟩⟩
     grind
 

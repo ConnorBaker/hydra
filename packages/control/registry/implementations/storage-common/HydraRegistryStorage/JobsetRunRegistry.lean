@@ -1,6 +1,7 @@
 module
 
 public import HydraRegistryApi.JobsetRunRegistry
+import HydraSqlApi.Batch
 import HydraSqlApi.Identifier
 
 /-! Decode committed jobset registry rows from the SQLite and PostgreSQL clients. -/
@@ -12,23 +13,8 @@ open JobsetRunRegistry
 /-- Row ceiling shared by the SQLite and PostgreSQL registry queries. -/
 @[expose] public def maxPageSize : Nat := 256
 
-private def unhex (char : Char) : Option Nat :=
-  if '0' ≤ char && char ≤ '9' then some (char.toNat - '0'.toNat)
-  else if 'a' ≤ char && char ≤ 'f' then some (char.toNat - 'a'.toNat + 10)
-  else none
-
-private def parseHex (encoded : String) : IO ByteArray := do
-  let some bytes := decode encoded.toList (ByteArray.emptyWithCapacity (encoded.length / 2))
-    | throw (IO.userError "invalid blob from SQL jobset run registry")
-  return bytes
-where
-  decode : List Char → ByteArray → Option ByteArray
-    | [], bytes => some bytes
-    | high :: low :: rest, bytes => do
-      let high ← unhex high
-      let low ← unhex low
-      decode rest (bytes.push (UInt8.ofNat (16 * high + low)))
-    | [_], _ => none
+private def parseHex (encoded : String) : IO ByteArray :=
+  Hydra.Sql.decodeBlobIO "invalid blob from SQL jobset run registry" encoded
 
 private def invalidRun : IO.Error := IO.userError "invalid reply from SQL jobset run registry"
 

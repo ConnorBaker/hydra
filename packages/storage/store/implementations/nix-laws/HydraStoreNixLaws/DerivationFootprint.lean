@@ -1,6 +1,7 @@
 module
 
 public import HydraStore.DerivationFootprint
+public import HydraStoreNixLaws.Closure
 import all HydraStore.DerivationFootprint
 import HydraFoundationProof.WP
 import Std.Data.TreeMap.Lemmas
@@ -256,6 +257,29 @@ public theorem estimateGroup_trace {nix dir : System.FilePath} {source target : 
   obtain ⟨start, a, expected, actual, c, finish, first, queried, closed, measured, limit, last,
     bound, _⟩ := estimateChecked_trace run
   exact ⟨start, a, expected, actual, c, finish, first, queried, closed, measured, limit, last, bound⟩
+
+/-- The target table returned by a successful `estimateGroup` is closed under
+`tableClosureOp actual`. -/
+public theorem estimateGroup_actual_isClosed {nix dir : System.FilePath}
+    {source target : Nix.Client} {drvs : Array String} {s t : Token} {bytes : Nat}
+    (run : estimateGroup nix source target dir drvs s = .ok (some bytes) t) :
+    ∃ start a expected actual c finish,
+      (liftM IO.monoMsNow : IO Nat) s = .ok start a ∧
+      Queried nix source target dir drvs (start + 2000) expected actual a c ∧
+      (Closure.tableClosureOp actual).IsClosed {path | path ∈ actual} ∧
+      missing actual expected.toList = some bytes ∧ bytes < UInt64.size ∧
+      (liftM IO.monoMsNow : IO Nat) c = .ok finish t ∧ finish < start + 2000 := by
+  obtain ⟨start, a, expected, actual, c, finish, first, queried, closed, measured, limit, last,
+    bound⟩ := estimateGroup_trace run
+  refine ⟨start, a, expected, actual, c, finish, first, queried, ?_, measured, limit, last, bound⟩
+  intro parent child hparent hstep
+  obtain ⟨metadata, hmeta⟩ :=
+    Option.isSome_iff_exists.mp (Std.TreeMap.mem_iff_isSome_getElem?.mp hparent)
+  have hrow : (parent, metadata) ∈ actual.toList :=
+    Std.TreeMap.mem_toList_iff_getElem?_eq_some.mpr hmeta
+  have href : child ∈ metadata.references := by
+    simpa [referencesAt, hmeta] using hstep
+  exact Std.TreeMap.mem_iff_contains.mpr (closed (parent, metadata) hrow child href)
 
 /-- A successful input estimate used the expected root identity and
 measured missing registrations against that very source observation. -/

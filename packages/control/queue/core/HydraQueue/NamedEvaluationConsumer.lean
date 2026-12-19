@@ -36,6 +36,24 @@ private def granted (assignment : Authorized.Assignment) (result : GrantRecovery
   unless successor == assignment + 1 do throw (IO.userError "unexpected replacement assignment")
   return successor
 
+private def prepareReplacement {id : Hydra.Evaluator.JournalAuthority.Id}
+    (prior : Descriptor) (recorded assignment : Authorized.Assignment)
+    (target : Hydra.Evaluator.JournalAuthority.Id) (successorClaimant : UInt64)
+    (old : GrantCall) (nextAttempt nextOperation : UInt64) (nextToken : ByteArray)
+    (distinctTargetRequired : Bool) : Except String (Descriptor × String) := do
+  unless recorded == assignment do throw "incorrect predecessor assignment"
+  if distinctTargetRequired && target.val == id.val then
+    throw "explicit replacement requires a distinct journal authority"
+  unless successorClaimant == old.request.claimant do
+    throw "replacement requires the original claimant"
+  let next ← Descriptor.create ⟨prior.attempt.invocation, nextAttempt⟩ target.val
+    prior.profile prior.profileBinding.toUTF8 nextToken (requiresAuthority := true)
+  unless validReplacement prior next old.operation nextOperation target.val do
+    throw "replacement needs a higher attempt, fresh token and distinct grant operation"
+  let binding ← ResourceReservation.Binding.decode old.request.descriptor
+  let descriptor ← ResourceReservation.Binding.encode { binding with work := next.encode }
+  return (next, descriptor)
+
 /-- Explicit operator authorization to replace one headless evaluation.
 By default the original journal must report an open attempt. An explicit
 distinct protected destination authorizes overlap without any observation
@@ -55,39 +73,33 @@ public def replace {id : Hydra.Evaluator.JournalAuthority.Id} (decode : Hydra.Ev
     IO Authorized.Assignment := do
   let .ok (prior, recorded) ← NamedCapacity.confirm store (.bound route) old
     | throw (IO.userError "missing exact predecessor grant")
-  unless recorded == assignment do throw (IO.userError "incorrect predecessor assignment")
   let ⟨target, successor⟩ := destination.getD ⟨id, route⟩
-  if destination.isSome && target.val == id.val then
-    throw (IO.userError "explicit replacement requires a distinct journal authority")
-  unless successor.claimant == old.request.claimant do
-    throw (IO.userError "replacement requires the original claimant")
-  let next ← IO.ofExcept (Descriptor.create ⟨prior.attempt.invocation, nextAttempt⟩ target.val
-    prior.profile prior.profileBinding.toUTF8 nextToken (requiresAuthority := true))
-  unless validReplacement prior next old.operation nextOperation target.val do
-    throw (IO.userError "replacement needs a higher attempt, fresh token and distinct grant operation")
-  let binding ← IO.ofExcept (ResourceReservation.Binding.decode old.request.descriptor)
-  let descriptor ← IO.ofExcept (ResourceReservation.Binding.encode { binding with work := next.encode })
+  let (next, descriptor) ← IO.ofExcept (prepareReplacement (id := id) prior recorded assignment target
+    successor.claimant old nextAttempt nextOperation nextToken destination.isSome)
   let request := { old.request with expected := some assignment, descriptor }
   if let some result ← store.authority.lookupGrantReceipt old.key nextOperation request then
     return ← granted assignment result
   -- An identical concurrent call may already have won after our receipt
   -- lookup. Recover it if any later observation invalidates a fresh attempt.
-  let refused := fun message => do
+  let checked ← (do
+    let original : GrantRecovery.Dispatch UInt64 UInt64 String :=
+      ⟨old.operation, old.request.claimant, assignment, old.request.descriptor⟩
+    unless (← store.winnerWhileHeld old.key original) = some original &&
+        (← store.authority.dispatch old.key) = some original do
+      throw "replacement requires the exact charged current predecessor"
+    if destination.isNone then
+      if exact : prior.authority = id.val then
+        let .ok none ← observeSeal decode (descriptor := prior) (.bound route exact) old assignment
+          | throw "replacement requires the original open attributed journal"
+      else
+        ExceptT.lift (throw (IO.userError "wrong replacement authority"))
+    let .unknown ← successor.reader.reader.readPage next.attempt 0 1
+      | throw "replacement attempt is not unused"
+    pure () : ExceptT String IO Unit).run
+  if let .error message := checked then
     if let some result ← store.authority.lookupGrantReceipt old.key nextOperation request then
       return ← granted assignment result
     throw (IO.userError message)
-  let original : GrantRecovery.Dispatch UInt64 UInt64 String :=
-    ⟨old.operation, old.request.claimant, assignment, old.request.descriptor⟩
-  unless (← store.winnerWhileHeld old.key original) = some original &&
-      (← store.authority.dispatch old.key) = some original do
-    return ← refused "replacement requires the exact charged current predecessor"
-  if destination.isNone then
-    if exact : prior.authority = id.val then
-      let .ok none ← observeSeal decode (descriptor := prior) (.bound route exact) old assignment
-        | return ← refused "replacement requires the original open attributed journal"
-    else throw (IO.userError "wrong replacement authority")
-  let .unknown ← successor.reader.reader.readPage next.attempt 0 1
-    | return ← refused "replacement attempt is not unused"
   match ← store.authority.grant old.key nextOperation request with
   | .reservationRefused => throw (IO.userError "insufficient capacity for both evaluator attempts")
   | .grant result => granted assignment result

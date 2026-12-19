@@ -7,7 +7,7 @@ public import HydraWebGatewayLaws.Http.Historical
 public import HydraWebGatewayLaws.Http.StdHttpBridge
 public import HydraQueueLaws.Registry.RealizationInventory
 public import HydraSystemLaws.Delivery.NamedDelivery.Publication
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 public import HydraWebGatewayLaws.Jobsets.Remote
 import all HydraWeb.Jobsets.Remote
 import all HydraWeb.Jobsets.NamedQueue
@@ -26,64 +26,6 @@ open RealizationHandoff (SelectedIntent)
 open RealizationInventory (mapped)
 open Hydra.WP Std.WP
 
-local notation "World" => ST.Internal.Void IO.RealWorld
-
-private theorem eio_bind_ok {ε α β : Type} {x : EIO ε α} {f : α → EIO ε β}
-    {b : β} {s t : World} (h : (x >>= f) s = .ok b t) :
-    ∃ a u, x s = .ok a u ∧ f a u = .ok b t := by
-  apply Triple.of_ok h
-  set_option experimental.vcgen true in vcgen
-  subst_vars
-  exact ⟨_, _, by assumption, by assumption⟩
-
-private theorem eio_pure_ok {ε α : Type} {a b : α} {s t : World}
-    (h : (pure a : EIO ε α) s = .ok b t) : a = b ∧ s = t := by
-  apply Triple.of_ok h
-  set_option experimental.vcgen true in vcgen <;> assumption
-
-private theorem eio_pure_eq {ε α : Type} (a : α) (s : World) :
-    (pure a : EIO ε α) s = .ok a s := by
-  apply Triple.ok_of
-  set_option experimental.vcgen true in vcgen
-
-private theorem eio_throw_ok {ε α : Type} {e : ε} {b : α} {s t : World}
-    (h : (throw e : EIO ε α) s = .ok b t) : False := by
-  apply Triple.of_ok h
-  set_option experimental.vcgen true in vcgen
-
-private theorem tryCatch_ok {ε α : Type} {x : EIO ε α} {f : ε → EIO ε α} {a : α}
-    {s t : World} (h : tryCatch x f s = .ok a t) :
-    x s = .ok a t ∨ ∃ e u, x s = .error e u ∧ f e u = .ok a t := by
-  apply Triple.of_ok h
-  set_option experimental.vcgen true in vcgen <;> subst_vars
-  · left; assumption
-  · right; exact ⟨_, _, by assumption, by assumption⟩
-
-private theorem tryCatch_of_ok {ε α : Type} {x : EIO ε α} {f : ε → EIO ε α} {a : α}
-    {s t : World} (hx : x s = .ok a t) : tryCatch x f s = .ok a t := by
-  apply Triple.ok_of
-  set_option experimental.vcgen true in vcgen <;> simp_all
-
-private theorem io_ofExcept_ok {ε α : Type} [ToString ε] {x : Except ε α} {y : α}
-    {i j : World} (h : IO.ofExcept x i = .ok y j) : x = .ok y ∧ i = j := by
-  apply Triple.of_ok h
-  set_option experimental.vcgen true in vcgen <;> simp_all
-
-private theorem baseio_pure_apply {α : Type} (a : α) (s : World) :
-    (pure a : BaseIO α) s = ⟨a, s⟩ := by
-  apply Triple.BaseIO_of
-  set_option experimental.vcgen true in vcgen
-
-private theorem baseio_bind_eq {α β : Type} {x : BaseIO α} (f : α → BaseIO β) (u : World) :
-    (x >>= f) u = f (x u).val (x u).state := by
-  cases hx : x u with
-  | mk v w =>
-    change (x >>= f) u = f v w
-    cases hf : f v w with
-    | mk r z =>
-      apply Triple.BaseIO_of
-      set_option experimental.vcgen true in vcgen <;> simp_all
-
 variable {s t : World} {index : Nat}
 
 open Hydra.Web.Jobsets.NamedQueue (openResults)
@@ -94,20 +36,30 @@ private theorem caught_some {α : Type} {action : EarlyReturnT (Option α) IO (O
     ∃ v, action s = .ok v t ∧ EarlyReturn.runK v id id = some x := by
   constructor
   · intro ok
-    obtain ⟨r, u, h, out⟩ := eio_bind_ok ok
-    rcases tryCatch_ok h with ran | ⟨e, v, _, caught⟩
+    obtain ⟨r, u, h, out⟩ := EIO.bind_ok ok
+    have htry : action s = .ok r u ∨ ∃ e v, action s = .error e v ∧
+        (EarlyReturnT.return none : EarlyReturnT (Option α) IO (Option α)) v = .ok r u := by
+      apply Triple.of_ok h
+      set_option experimental.vcgen true in vcgen <;> subst_vars
+      · left; assumption
+      · right; exact ⟨_, _, by assumption, by assumption⟩
+    rcases htry with ran | ⟨e, v, _, caught⟩
     · cases r with
       | error a =>
-        obtain ⟨hEq, rfl⟩ := eio_pure_ok out
+        obtain ⟨hEq, rfl⟩ := EIO.pure_ok out
         exact ⟨.error a, ran, hEq⟩
       | ok a =>
-        obtain ⟨hEq, rfl⟩ := eio_pure_ok out
+        obtain ⟨hEq, rfl⟩ := EIO.pure_ok out
         exact ⟨.ok a, ran, hEq⟩
-    · obtain ⟨rfl, rfl⟩ := eio_pure_ok caught
-      cases (eio_pure_ok out).1
+    · obtain ⟨rfl, rfl⟩ := EIO.pure_ok caught
+      cases (EIO.pure_ok out).1
   · rintro ⟨v, ran, found⟩
-    erw [EIO.bind_of_ok _ (tryCatch_of_ok ran)]
-    cases v <;> cases found <;> exact eio_pure_eq (some x) t
+    let act : IO (Except (Option α) (Option α)) := action
+    have htry : (tryCatch act fun _ => pure (.error none) : IO _) s = .ok v t := by
+      apply Triple.ok_of
+      set_option experimental.vcgen true in vcgen <;> simp_all
+    erw [EIO.bind_of_ok _ htry]
+    cases v <;> cases found <;> exact EIO.pure_eq (some x) t
 
 private abbrev Routes := Std.HashMap UInt64 Transport.Grpc.Endpoint
 
@@ -124,10 +76,10 @@ private theorem configured {workers : List NamedRealizationConsumer.Route}
     initial[claimant]? = some route ∨
       ∃ w ∈ workers, w.claimant = claimant ∧ endpoint w = route := by
   induction workers generalizing initial s with
-  | nil => rw [List.forIn_nil] at ran; obtain ⟨rfl, rfl⟩ := eio_pure_ok ran; exact .inl found
+  | nil => rw [List.forIn_nil] at ran; obtain ⟨rfl, rfl⟩ := EIO.pure_ok ran; exact .inl found
   | cons w rest ih =>
     rw [List.forIn_cons] at ran
-    obtain ⟨y, u, next, tail⟩ := eio_bind_ok ran
+    obtain ⟨y, u, next, tail⟩ := EIO.bind_ok ran
     cases inserted _ _ _ _ _ next
     rcases ih tail with first | ⟨x, mem, same⟩
     · rw [Std.HashMap.getElem?_insert] at first
@@ -172,10 +124,10 @@ public theorem result_source_iff {sqlite database : System.FilePath} {store : Re
                 service method body)) v = .ok (some r) t) := by
   unfold openResults at opened
   rcases found : store.lineage with _ | lineage
-  · simp only [found] at opened; exact (eio_throw_ok opened).elim
+  · simp only [found] at opened; exact (EIO.throw_ok_absurd opened).elim
   simp only [found] at opened
-  obtain ⟨routes, _, built, done⟩ := eio_bind_ok opened
-  obtain ⟨hEq, rfl⟩ := eio_pure_ok done
+  obtain ⟨routes, _, built, done⟩ := EIO.bind_ok opened
+  obtain ⟨hEq, rfl⟩ := EIO.pure_ok done
   cases hEq
   refine ⟨lineage, routes, rfl, ?_, ?_⟩
   · intro claimant route found
@@ -183,7 +135,7 @@ public theorem result_source_iff {sqlite database : System.FilePath} {store : Re
     have origin := configured built (by
       intro w m i y j step
       split at step
-      · obtain ⟨rfl, rfl⟩ := eio_pure_ok step; rfl
+      · obtain ⟨rfl, rfl⟩ := EIO.pure_ok step; rfl
       · exfalso; apply Triple.of_ok step; set_option experimental.vcgen true in vcgen) found
     simpa [endpoint] using origin
   intro started q r s t
@@ -191,36 +143,36 @@ public theorem result_source_iff {sqlite database : System.FilePath} {store : Re
   refine caught_some.trans ?_
   constructor
   · rintro ⟨v, ok, result⟩
-    obtain ⟨first, a, time, ok⟩ := eio_bind_ok ok
+    obtain ⟨first, a, time, ok⟩ := EIO.bind_ok ok
     split at ok
-    · obtain ⟨hEq, _⟩ := eio_pure_ok ok; cases hEq; cases result
+    · obtain ⟨hEq, _⟩ := EIO.pure_ok ok; cases hEq; cases result
     rename_i early
     simp only [Bool.or_eq_true, decide_eq_true_eq, not_or, Bool.not_eq_true, Nat.not_le] at early
-    obtain ⟨_ | dispatch, b, won, ok⟩ := eio_bind_ok ok
-    · obtain ⟨hEq, _⟩ := eio_pure_ok ok; cases hEq; cases result
+    obtain ⟨_ | dispatch, b, won, ok⟩ := EIO.bind_ok ok
+    · obtain ⟨hEq, _⟩ := EIO.pure_ok ok; cases hEq; cases result
     dsimp only at ok
     rcases routed : routes[dispatch.claimant]? with _ | route
-    · simp only [routed] at ok; obtain ⟨hEq, _⟩ := eio_pure_ok ok; cases hEq; cases result
+    · simp only [routed] at ok; obtain ⟨hEq, _⟩ := EIO.pure_ok ok; cases hEq; cases result
     simp only [routed] at ok
     split at ok
-    case isFalse => obtain ⟨hEq, _⟩ := eio_pure_ok ok; cases hEq; cases result
+    case isFalse => obtain ⟨hEq, _⟩ := EIO.pure_ok ok; cases hEq; cases result
     rename_i same
     simp only [↓reduceIte] at ok
-    obtain ⟨second, c, tick, ok⟩ := eio_bind_ok ok
+    obtain ⟨second, c, tick, ok⟩ := EIO.bind_ok ok
     split at ok
-    · obtain ⟨hEq, _⟩ := eio_pure_ok ok; cases hEq; cases result
+    · obtain ⟨hEq, _⟩ := EIO.pure_ok ok; cases hEq; cases result
     rename_i left
     refine ⟨first, a, dispatch, b, route, second, c, time, early.1, early.2, won, routed,
       eq_of_beq same, tick, Nat.lt_of_not_ge left, ?_⟩
-    obtain ⟨value, d, read, ok⟩ := eio_bind_ok ok
+    obtain ⟨value, d, read, ok⟩ := EIO.bind_ok ok
     rcases value with _ | ⟨ev, rows⟩
-    · obtain ⟨deadline, v, atRoute, probed⟩ := eio_bind_ok ok
-      obtain ⟨output, _, live, done⟩ := eio_bind_ok probed
-      obtain ⟨hEq, rfl⟩ := eio_pure_ok done
+    · obtain ⟨deadline, v, atRoute, probed⟩ := EIO.bind_ok ok
+      obtain ⟨output, _, live, done⟩ := EIO.bind_ok probed
+      obtain ⟨hEq, rfl⟩ := EIO.pure_ok done
       cases hEq
       cases result
       exact .inr ⟨d, deadline, v, read, atRoute, live⟩
-    · obtain ⟨hEq, rfl⟩ := eio_pure_ok ok
+    · obtain ⟨hEq, rfl⟩ := EIO.pure_ok ok
       cases hEq
       exact .inl ⟨ev, rows, read, result⟩
   · rintro ⟨first, a, dispatch, b, route, second, c, time, enabled, early, won, routed, same,
@@ -234,12 +186,12 @@ public theorem result_source_iff {sqlite database : System.FilePath} {store : Re
     rcases source with ⟨ev, rows, recorded, returned⟩ | ⟨u, deadline, v, miss, atRoute, live⟩
     · erw [EIO.bind_of_ok _ recorded]
       exact ⟨Except.error (NamedResult.recorded q ⟨q.key, dispatch⟩ ev (if activities then rows else none)),
-        eio_pure_eq (Except.error (NamedResult.recorded q ⟨q.key, dispatch⟩ ev (if activities then rows else none))) t,
+        EIO.pure_eq (Except.error (NamedResult.recorded q ⟨q.key, dispatch⟩ ev (if activities then rows else none))) t,
         returned⟩
     · erw [EIO.bind_of_ok _ miss]
       dsimp only
       erw [EIO.bind_of_ok _ atRoute, EIO.bind_of_ok _ live]
-      exact ⟨Except.ok (some r), eio_pure_eq (Except.ok (some r)) t, rfl⟩
+      exact ⟨Except.ok (some r), EIO.pure_eq (Except.ok (some r)) t, rfl⟩
 
 private theorem mappedAt {α β : Type} {xs : Array α} {ys : Array β} {f : Nat → α → BaseIO β}
     (done : xs.mapIdxM f s = ⟨ys, t⟩) :
@@ -252,11 +204,11 @@ private theorem mappedAt {α β : Type} {xs : Array α} {ys : Array β} {f : Nat
       acc[index]? = some y ∨ ∃ x a b, xs[index]? = some x ∧ f index x a = ⟨y, b⟩ := by
     induction n generalizing j acc u with
     | zero =>
-      rw [Array.mapFinIdxM.map.eq_1, baseio_pure_apply] at out
+      rw [Array.mapFinIdxM.map.eq_1, BaseIO.pure_eq] at out
       cases out
       exact ⟨by omega, fun _ _ row => .inl row⟩
     | succ n ih =>
-      rw [Array.mapFinIdxM.map.eq_2, baseio_bind_eq] at out
+      rw [Array.mapFinIdxM.map.eq_2, BaseIO.bind_eq] at out
       have bound : j < xs.size := by omega
       let step := f j xs[j] u
       obtain ⟨size, entries⟩ := ih (j + 1) (by omega) (acc.push step.val)
@@ -286,11 +238,6 @@ private theorem before {α β : Type} {xs : Array α} {ys : Array β} {f : α �
   obtain ⟨a, b, action⟩ := rel.get (i := index) (by simpa) (by simpa)
   exact ⟨_, a, b, Array.getElem?_eq_getElem lt, by simpa using action⟩
 
-private theorem base {α : Type} {x : BaseIO α} {y : α}
-    (h : (liftM x : IO α) s = .ok y t) : x s = ⟨y, t⟩ := by
-  apply Triple.of_ok h
-  (set_option experimental.vcgen true in vcgen; simp_all)
-
 private def Consulted (pending : Pending) (original build : Build) (pub : Publication) : Prop :=
   original.publication = some pub ∨
   ∃ read deadline a b now c,
@@ -315,28 +262,28 @@ public theorem enrich_rows {budget : Nat} {pending : Array Pending} {original bu
           IO.monoMsNow c = ⟨finish, d⟩ ∧ finish < deadline ∧
           row = { raw with publication := some pub, message := none }) := by
   unfold enrich at run
-  rw [baseio_bind_eq] at run
+  rw [BaseIO.bind_eq] at run
   obtain ⟨size, rows⟩ := mappedAt run
   refine ⟨size, ?_⟩
   intro i row shown
   obtain ⟨raw, a, _, hx, call⟩ := rows i row shown
   refine ⟨raw, hx, ?_⟩
   cases obs : pending[i]?.bind Pending.observe with
-  | none => rw [obs] at call; dsimp only at call; rw [baseio_pure_apply] at call; cases call; exact .inl rfl
+  | none => rw [obs] at call; dsimp only at call; rw [BaseIO.pure_eq] at call; cases call; exact .inl rfl
   | some read =>
     rw [obs] at call
     dsimp only at call
-    rw [baseio_bind_eq] at call
+    rw [BaseIO.bind_eq] at call
     split at call
-    · rw [baseio_pure_apply] at call; cases call
+    · rw [BaseIO.pure_eq] at call; cases call
       exact .inl rfl
     rename_i early
-    rw [baseio_bind_eq, baseio_bind_eq] at call
+    rw [BaseIO.bind_eq, BaseIO.bind_eq] at call
     split at call
-    · rw [baseio_pure_apply] at call; cases call
+    · rw [BaseIO.pure_eq] at call; cases call
       exact .inl rfl
     rename_i timely
-    rw [baseio_pure_apply] at call
+    rw [BaseIO.pure_eq] at call
     cases call
     cases answer : (read ((IO.monoMsNow s).val + budget) (IO.monoMsNow a).state).val with
     | none => exact .inl rfl
@@ -349,7 +296,7 @@ private theorem enriched {budget : Nat} {pending : Array Pending} {original buil
     (shown : builds[index]? = some build) (published : build.publication = some pub)
     : ∃ raw, original[index]? = some raw ∧
       ∀ p, pending[index]? = some p → Consulted p raw build pub := by
-  obtain ⟨raw, hx, result⟩ := (enrich_rows (base h)).2 index build shown
+  obtain ⟨raw, hx, result⟩ := (enrich_rows (EIO.lift_BaseIO_ok h)).2 index build shown
   refine ⟨raw, hx, ?_⟩
   intro p deferred
   rcases result with rfl | ⟨read, value, _, _, b, c, finish, d, obs, _, _, got, tick, timely, rfl⟩
@@ -380,8 +327,8 @@ private theorem unchanged {q : NamedResult.Query} (r : NamedResult.Result q)
     ((r.withActivities scope route ms) u).val.evidence = r.evidence := by
   unfold NamedResult.Result.withActivities
   split
-  · rw [baseio_pure_apply]
-  rw [baseio_bind_eq, baseio_pure_apply]
+  · rw [BaseIO.pure_eq]
+  rw [BaseIO.bind_eq, BaseIO.pure_eq]
   split <;> rfl
 
 private theorem worker {observed : Option RunObservation} {started deadline : Nat}
@@ -394,27 +341,27 @@ private theorem worker {observed : Option RunObservation} {started deadline : Na
     Witness gateway observer run grant (intent, key) build pub := by
   unfold Hydra.Web.Jobsets.RemoteService.readBuild at read
   simp only [queue, installed] at read
-  obtain ⟨⟨entry, msg⟩, v, progress, read⟩ := eio_bind_ok read
-  obtain ⟨evidence, w, decoded, read⟩ := eio_bind_ok read
+  obtain ⟨⟨entry, msg⟩, v, progress, read⟩ := EIO.bind_ok read
+  obtain ⟨evidence, w, decoded, read⟩ := EIO.bind_ok read
   dsimp only at read
   split at read
-  · obtain ⟨result, x, checked, read⟩ := eio_bind_ok read
+  · obtain ⟨result, x, checked, read⟩ := EIO.bind_ok read
     cases result with
     | none =>
-      obtain ⟨rfl, rfl⟩ := eio_pure_ok read
-      have hfin := base done
+      obtain ⟨rfl, rfl⟩ := EIO.pure_ok read
+      have hfin := EIO.lift_BaseIO_ok done
       dsimp only at hfin
-      rw [baseio_pure_apply] at hfin
+      rw [BaseIO.pure_eq] at hfin
       cases hfin
       rcases seen with h | ⟨_, _, _, _, _, _, h, _⟩ <;> cases h
     | some r =>
       dsimp only at read
       rcases h : gateway.activityRoute r.handle.dispatch.claimant with _ | ⟨scope, route⟩
       · rw [h] at read
-        obtain ⟨rfl, rfl⟩ := eio_pure_ok read
-        have hfin := base done
+        obtain ⟨rfl, rfl⟩ := EIO.pure_ok read
+        have hfin := EIO.lift_BaseIO_ok done
         dsimp only at hfin
-        rw [baseio_pure_apply] at hfin
+        rw [BaseIO.pure_eq] at hfin
         cases hfin
         rcases seen with impossible | ⟨read, time, u, v', now, z, obs, call, tick, timely, rfl⟩
         · cases impossible
@@ -422,10 +369,10 @@ private theorem worker {observed : Option RunObservation} {started deadline : Na
         refine ⟨_, r, started, evidence, msg, s, v, w, _, time, u, v', now, z, rfl, rfl, progress,
           decoded, rfl, rfl, checked, call, tick, timely, rfl, rfl, rfl, rfl⟩
       · rw [h] at read
-        obtain ⟨rfl, rfl⟩ := eio_pure_ok read
-        have hfin := base done
+        obtain ⟨rfl, rfl⟩ := EIO.pure_ok read
+        have hfin := EIO.lift_BaseIO_ok done
         dsimp only at hfin
-        rw [baseio_bind_eq, baseio_bind_eq, baseio_pure_apply] at hfin
+        rw [BaseIO.bind_eq, BaseIO.bind_eq, BaseIO.pure_eq] at hfin
         cases hfin
         rcases seen with impossible | ⟨read, time, u, v', now, z, obs, call, tick, timely, rfl⟩
         · cases impossible
@@ -435,10 +382,10 @@ private theorem worker {observed : Option RunObservation} {started deadline : Na
         exact congrArg (fun e : Hydra.Agent.Control.Evidence => some e.outputPath)
           (unchanged r scope route _ _)
   all_goals
-    obtain ⟨rfl, rfl⟩ := eio_pure_ok read
-    have hfin := base done
+    obtain ⟨rfl, rfl⟩ := EIO.pure_ok read
+    have hfin := EIO.lift_BaseIO_ok done
     dsimp only at hfin
-    rw [baseio_pure_apply] at hfin
+    rw [BaseIO.pure_eq] at hfin
     cases hfin
     rcases seen with h | ⟨_, _, _, _, _, _, h, _⟩ <;> cases h
 
@@ -452,15 +399,15 @@ private theorem origin {shown : DurableService.Displayed run}
           selected[index]? = some entry ∧ Witness gateway observer run grant entry build pub := by
   unfold Hydra.Web.Jobsets.RemoteService.readRun at read
   simp only [queue, installed, ordinary] at read
-  obtain ⟨observed, u, _, read⟩ := eio_bind_ok read
+  obtain ⟨observed, u, _, read⟩ := EIO.bind_ok read
   refine ⟨u, ?_⟩
   intro index build pub row published
-  obtain ⟨found, v, inspected, h⟩ := eio_bind_ok read
+  obtain ⟨found, v, inspected, h⟩ := EIO.bind_ok read
   rcases found with _ | ⟨grant, rows, result⟩
   all_goals simp only [pure_bind] at h
   all_goals
-    obtain ⟨started, a, clock, h⟩ := eio_bind_ok h
-    obtain ⟨pending, b, first, h⟩ := eio_bind_ok h
+    obtain ⟨started, a, clock, h⟩ := EIO.bind_ok h
+    obtain ⟨pending, b, first, h⟩ := EIO.bind_ok h
   case' some =>
     rcases answer : (Hydra.Web.Jobsets.classifyEvaluation result).2 with _ | ⟨terminal, session⟩
     all_goals rw [answer] at h
@@ -469,12 +416,12 @@ private theorem origin {shown : DurableService.Displayed run}
       all_goals rw [conflict] at h
   all_goals
     split at h
-  case' some.some.none.isFalse => obtain ⟨_, _, _, h⟩ := eio_bind_ok h
+  case' some.some.none.isFalse => obtain ⟨_, _, _, h⟩ := EIO.bind_ok h
   all_goals
-    obtain ⟨_, _, _, h⟩ := eio_bind_ok h
-    obtain ⟨_, _, second, h⟩ := eio_bind_ok h
-    obtain ⟨_, _, third, h⟩ := eio_bind_ok h
-    obtain ⟨hEq, rfl⟩ := eio_pure_ok h
+    obtain ⟨_, _, _, h⟩ := EIO.bind_ok h
+    obtain ⟨_, _, second, h⟩ := EIO.bind_ok h
+    obtain ⟨_, _, third, h⟩ := EIO.bind_ok h
+    obtain ⟨hEq, rfl⟩ := EIO.pure_ok h
     cases hEq
     obtain ⟨raw, original, receipt⟩ := enriched third row published
     obtain ⟨p, _, _, deferred, finished⟩ := before second original
@@ -482,11 +429,11 @@ private theorem origin {shown : DurableService.Displayed run}
     try simp at entry
   all_goals
     unfold RemoteEvaluator.inspect at inspected
-    obtain ⟨response, _, granted, inspected⟩ := eio_bind_ok inspected
+    obtain ⟨response, _, granted, inspected⟩ := EIO.bind_ok inspected
     rcases response with _ | ⟨g, items⟩
-    · cases (eio_pure_ok inspected).1
-    obtain ⟨_, _, _, done⟩ := eio_bind_ok inspected
-    obtain ⟨hEq2, rfl⟩ := eio_pure_ok done
+    · cases (EIO.pure_ok inspected).1
+    obtain ⟨_, _, _, done⟩ := EIO.bind_ok inspected
+    obtain ⟨hEq2, rfl⟩ := EIO.pure_ok done
     cases hEq2
     exact ⟨_, _, _, _, granted, entry, worker queue installed checked finished (receipt _ deferred)⟩
 
@@ -534,6 +481,94 @@ public theorem published_get {front : Hydra.Jobset.Service}
   exact atIndex
 
 
+private structure ConfirmedWitness (gateway : NamedQueue.Gateway) (cap : Capability)
+    (sqlite db : System.FilePath) (cfg : NamedQueue.Config) (lineage : LedgerLineage)
+    (scope : String) (run : DurableReceipt) (grant : NamedQueue.EvaluationGrant)
+    (entry : SelectedIntent × Key) (build : Build) (pub : Publication) where
+  q : NamedResult.Query
+  r : NamedResult.Result q
+  started : Nat
+  c : World
+  d : World
+  raw : Lean.Json
+  citation : NamedDelivery.Issue.Citation
+  evidence : Lean.Json
+  a : World
+  b : World
+  registered : Lean.Json
+  remaining : Nat
+  u : World
+  v : World
+  root : Hydra.Store.PublicationEvidence.Artifact
+  results : gateway.results started q c = .ok (some r) d
+  key : r.handle.key = entry.2
+  assignment : r.handle.dispatch.assignment = q.assignment
+  selection : build.selection = ⟨entry.1.origin.name, entry.1.origin.selection⟩
+  derivation : build.derivationPath = q.derivationPath
+  output : build.outputPath = some root.path
+  checkpoint : NamedDelivery.SQLite.Registration.read sqlite db cfg.ledger lineage.identity scope
+    cfg.resourceLimits run.scope.1 run.scope.2 run.triggerId run.attempt.invocation
+    build.selection.name build.selection.output a = .ok (citation, evidence, registered) b
+  same : (registered == raw) = true
+  cited : NamedQueue.citedReport run grant.authority grant.operation grant.assignment
+    { entry.1 with evidence := (Lean.Json.mkObj [("headlessReport", evidence)]).compress.toUTF8 } =
+    .ok (build.derivationPath, q.outputs)
+  request : citation.request = entry.2.request
+  generation : citation.generation = entry.2.generation
+  pos : 0 < remaining
+  answered : cap.reader remaining {
+    selection := ⟨db.toString, run.scope.1, run.scope.2, run.triggerId,
+      toString run.attempt.invocation, build.selection.name, build.selection.output⟩
+    attempt := run.attempt.number, citation, evidence, winner := r.handle, receiver := cap.receiver
+    workerPath := some r.evidence.outputPath, registration := some raw } u = ⟨.observed root, v⟩
+  rootPath : root.path = r.evidence.outputPath
+  publication : pub = ⟨cap.receiver, true, none⟩
+  retained : ∃ retained text initial,
+    SQLiteJobsetRunRegistry.lookupExisting sqlite db
+      (Lean.toJson run.scope).compress.toUTF8 run.triggerId.toUTF8 initial = .ok (some retained) a ∧
+    String.fromUTF8? retained.binding = some text ∧ Lean.Json.parse text = .ok raw
+
+private theorem confirmed_witness {cap : Capability} {sqlite db : System.FilePath}
+    {cfg : NamedQueue.Config} {lineage : LedgerLineage} {scope : String}
+    {entry : SelectedIntent × Key}
+    (seen : Witness gateway (bind cap sqlite db cfg lineage scope) run grant entry build pub) :
+    Nonempty (ConfirmedWitness gateway cap sqlite db cfg lineage scope run grant entry build pub) := by
+  obtain ⟨q, r, _, _, _, _, _, _, _, _, _, _, _, _, key, job, _, _, _, _, result,
+    observation, _, _, selection, drv, path, _⟩ := seen
+  obtain ⟨raw, _, _, _, regWorld, _, _, _, root, registeredAt, read, same, cited, request, generation, _, time,
+    answered, output, destination⟩ := read_confirmed observation
+  rw [← selection] at read answered
+  rw [← drv] at cited
+  have hret : ∃ retained text initial,
+      SQLiteJobsetRunRegistry.lookupExisting sqlite db
+        (Lean.toJson run.scope).compress.toUTF8 run.triggerId.toUTF8 initial = .ok (some retained) regWorld ∧
+      String.fromUTF8? retained.binding = some text ∧ Lean.Json.parse text = .ok raw := by
+    unfold registration at registeredAt
+    obtain ⟨retained, _, found, rest⟩ := EIO.bind_ok registeredAt
+    cases retained with
+    | none => exact (EIO.throw_ok_absurd rest).elim
+    | some row =>
+      dsimp only at rest
+      cases valid : String.fromUTF8? row.binding with
+      | none => rw [valid] at rest; exact (EIO.throw_ok_absurd rest).elim
+      | some text =>
+        rw [valid] at rest
+        obtain ⟨_, _, parsed, rest⟩ := EIO.bind_ok rest
+        obtain ⟨_, _, typed, rest⟩ := EIO.bind_ok rest
+        obtain ⟨json, rfl⟩ := IO.ofExcept_ok parsed
+        obtain ⟨_, rfl⟩ := IO.ofExcept_ok typed
+        split at rest
+        · obtain ⟨hEq, rfl⟩ := EIO.pure_ok rest
+          cases hEq
+          exact ⟨row, text, _, found, valid, json⟩
+        · exfalso
+          apply Triple.of_ok rest
+          set_option experimental.vcgen true in vcgen
+  exact ⟨⟨q, r, _, _, _, _, _, _, _, _, _, _, _, _, root, result, r.supported.1.trans key,
+    r.supported.2.1, selection.trans job, drv, path.trans (congrArg some output.symm), read, same,
+    cited, by rw [← key]; exact request, by rw [← key]; exact generation, time, answered, output,
+    destination, hret⟩⟩
+
 /-- At the scheduled binding the selected key, grant, dispatched worker and
 observed receiving root agree with this displayed job and output. The
 reader receives JSON parsed from a separate registry lookup. A reader
@@ -566,36 +601,11 @@ public theorem Witness.confirmed {cap : Capability} {sqlite db : System.FilePath
         SQLiteJobsetRunRegistry.lookupExisting sqlite db
           (Lean.toJson run.scope).compress.toUTF8 run.triggerId.toUTF8 initial = .ok (some retained) a ∧
         String.fromUTF8? retained.binding = some text ∧ Lean.Json.parse text = .ok raw := by
-  obtain ⟨q, r, _, _, _, _, _, _, _, _, _, _, _, _, key, job, _, _, _, _, result,
-    observation, _, _, selection, drv, path, _⟩ := seen
-  obtain ⟨_, _, _, _, _, _, _, _, root, registeredAt, read, same, cited, request, generation, _, time,
-    answered, output, destination⟩ := read_confirmed observation
-  rw [selection, drv]
-  refine ⟨q, r, _, _, _, _, _, _, _, _, _, _, _, _, root, result, r.supported.1.trans key,
-    r.supported.2.1, job, rfl, path.trans (congrArg some output.symm), read, same, cited,
-    by rw [← key]; exact request, by rw [← key]; exact generation, time, answered, output, destination, ?_⟩
-
-  unfold registration at registeredAt
-  obtain ⟨retained, _, found, rest⟩ := eio_bind_ok registeredAt
-  cases retained with
-  | none => exact (eio_throw_ok rest).elim
-  | some row =>
-    dsimp only at rest
-    cases valid : String.fromUTF8? row.binding with
-    | none => rw [valid] at rest; exact (eio_throw_ok rest).elim
-    | some text =>
-      rw [valid] at rest
-      obtain ⟨_, _, parsed, rest⟩ := eio_bind_ok rest
-      obtain ⟨_, _, typed, rest⟩ := eio_bind_ok rest
-      obtain ⟨json, rfl⟩ := io_ofExcept_ok parsed
-      obtain ⟨_, rfl⟩ := io_ofExcept_ok typed
-      split at rest
-      · obtain ⟨hEq, rfl⟩ := eio_pure_ok rest
-        cases hEq
-        exact ⟨row, text, _, found, valid, json⟩
-      · exfalso
-        apply Triple.of_ok rest
-        set_option experimental.vcgen true in vcgen
+  obtain ⟨w⟩ := confirmed_witness seen
+  exact ⟨w.q, w.r, w.started, w.c, w.d, w.raw, w.citation, w.evidence, w.a, w.b, w.registered,
+    w.remaining, w.u, w.v, w.root, w.results, w.key, w.assignment, w.selection, w.derivation,
+    w.output, w.checkpoint, w.same, w.cited, w.request, w.generation, w.pos, w.answered,
+    w.rootPath, w.publication, w.retained⟩
 
 open NamedDelivery.Publication
 
@@ -610,13 +620,13 @@ private theorem indexed_read {paths : AckPaths} {budget remaining : Nat}
       NamedDelivery.Publication.observe order reference (indexedCall client deadline) v = .ok (.observed root) t := by
   unfold indexedReader at ok
   split at ok
-  case isTrue => rw [baseio_pure_apply] at ok; cases ok
-  rw [baseio_bind_eq] at ok
+  case isTrue => rw [BaseIO.pure_eq] at ok; cases ok
+  rw [BaseIO.bind_eq] at ok
   obtain ⟨e, v, order, reference, found, bound, live⟩ := observed_iff.mp ok
   unfold lookupAck at found
   cases selected : paths[(q.selection.project, q.selection.jobset, q.selection.invocation,
       q.selection.job, q.selection.output)]? with
-  | none => rw [selected] at found; cases (eio_pure_ok found).1
+  | none => rw [selected] at found; cases (EIO.pure_ok found).1
   | some path =>
     rw [selected] at found
     exact ⟨_, _, _, _, _, _, _, rfl, found, loadAck_read found, bound, live⟩
@@ -652,16 +662,16 @@ public theorem Witness.indexed (installed : cap.reader = indexedReader paths cap
       NamedDelivery.Publication.observe order reference (indexedCall client deadline) v = .ok (.observed root) t ∧
       root.path = r.evidence.outputPath ∧ build.outputPath = some root.path ∧
       pub = ⟨cap.receiver, true, none⟩ := by
-  obtain ⟨q, r, _, _, _, raw, citation, evidence, _, _, _, _, _, _, _, worker, key, assignment, _, _, output,
-    checkpoint, same, _, _, _, _, result, pathEq, publication, _⟩ := seen.confirmed
+  obtain ⟨w⟩ := confirmed_witness seen
+  have result := w.answered
   rw [installed] at result
   obtain ⟨path, e, u, v, order, reference, deadline, selected, read, locked, bound, live⟩ :=
     indexed_read result
   obtain ⟨_, occurrence, receiver, _, _, winner, _, _, _, _, _, _, first⟩ := bindEntry_iff.mp bound
-  exact ⟨q, r, _, _, _, raw, citation, evidence, _, _, _, path, e, u, v, order, reference, deadline, _, _,
-    worker, selected, read, locked,
-    occurrence.symm, receiver.symm, winner.symm, key, assignment, checkpoint, same, bound, first,
-    live, pathEq, output, publication⟩
+  exact ⟨w.q, w.r, w.started, w.c, w.d, w.raw, w.citation, w.evidence, w.a, w.b, w.registered,
+    path, e, u, v, order, reference, deadline, _, w.root, w.results, selected, read, locked,
+    occurrence.symm, receiver.symm, winner.symm, w.key, w.assignment, w.checkpoint, w.same, bound,
+    first, live, w.rootPath, w.output, w.publication⟩
 
 /-- A misrouted file cannot witness this row when all successful
 loads at the selected path belong to other occurrences. -/

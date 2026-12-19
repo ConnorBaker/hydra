@@ -15,7 +15,7 @@ import all Lean.Data.Json.Printer
 import all Std.Async.Basic
 import all Std.Http.Data.Body.Full
 import all Std.Http.Data.Response
--- `Std.Sync.Mutex` internals kept via `HydraWebLocal.Http` / `import all` for `Std.Mutex.new` in `jsonDone`.
+import all Std.Http.Server.Connection
 
 /-! One explicitly addressed jobset log at the HTTP callback. -/
 
@@ -41,35 +41,93 @@ public noncomputable instance : Server.Handler AttemptGateway where
   responseBodyInstance := inferInstance
   onRequest := attemptOnRequest
 
+private theorem baseAsync_pure_eq {α : Type} (a : α) (s : Token) :
+    BaseAsync.pure a s = ⟨.pure a, s⟩ := by
+  unfold BaseAsync.pure
+  exact Hydra.WP.BaseIO.pure_eq _ s
+
 private theorem bindBase {α β : Type} {action : BaseAsync α} {x : α} {s t : Token}
     (done : action s = ⟨.pure x, t⟩) (f : α → BaseAsync β) :
     BaseAsync.bind action f .default false s = f x t := by
-  change BaseAsync.bind.bindAsyncTask .default false (action s).val f (action s).state = _
+  unfold BaseAsync.bind
+  change ((action.toRawBaseIO : BaseIO (MaybeTask α)) >>= fun t =>
+    (BaseAsync.bind.bindAsyncTask Task.Priority.default false t f).toRawBaseIO) s = _
+  rw [Hydra.WP.BaseIO.bind_eq]
+  change (BaseAsync.bind.bindAsyncTask Task.Priority.default false (action s).val f).toRawBaseIO
+    (action s).state = _
   rw [done]
   rfl
+
+private theorem easync_pure_def {α : Type} (a : α) (s : Token) :
+    (EAsync.pure a : Async α) s = ⟨.pure (.ok a), s⟩ :=
+  baseAsync_pure_eq _ s
+
+private theorem easync_pure_eq {α : Type} (a : α) (s : Token) :
+    (pure a : Async α) s = ⟨.pure (.ok a), s⟩ :=
+  baseAsync_pure_eq _ s
+
+private theorem bindEAsync {α β : Type} {x : EAsync IO.Error α} {a : α}
+    (done : x s = ⟨.pure (.ok a), t⟩) (f : α → EAsync IO.Error β) :
+    (x >>= f) s = f a t := by
+  change EAsync.bind x f s = _
+  unfold EAsync.bind
+  exact bindBase done _
+
+private theorem easync_bind_left {α β γ : Type} {x : Async α} {f : α → Async β} {g : β → Async γ}
+    {a : α} (done : x s = ⟨.pure (.ok a), t⟩) :
+    ((x >>= f) >>= g) s = (f a >>= g) t := by
+  change EAsync.bind (EAsync.bind x f) g s = EAsync.bind (f a) g t
+  unfold EAsync.bind BaseAsync.bind
+  change (((x.toRawBaseIO : BaseIO (MaybeTask (Except IO.Error α))) >>= _) >>= _) s =
+    ((f a).toRawBaseIO >>= _) t
+  rw [bind_assoc, Hydra.WP.BaseIO.bind_eq]
+  change ((BaseAsync.bind.bindAsyncTask Task.Priority.default false (x s).val _).toRawBaseIO >>= _)
+    (x s).state = _
+  rw [done]
+  rfl
+
+private theorem lift_baseIO_async {α : Type} (x : BaseIO α) (s : Token) :
+    (liftM x : Async α) s = ⟨.pure (.ok (x s).val), (x s).state⟩ := by
+  change BaseAsync.mk (BaseAsync.map Except.ok (BaseAsync.lift x)) s = _
+  unfold BaseAsync.map BaseAsync.lift BaseAsync.toRawBaseIO
+  change (((fun x => MaybeTask.map Except.ok .default false x) <$>
+    ((x : BaseIO α) >>= (pure ∘ pure : α → BaseIO (MaybeTask α)))) : BaseIO _) s = _
+  rw [Hydra.WP.BaseIO.map_eq, Hydra.WP.BaseIO.bind_eq]
+  dsimp only [Function.comp_def]
+  rw [Hydra.WP.BaseIO.pure_eq]
+  rfl
+
+private theorem lift_easync_eq {α : Type} (x : IO α) (s : Token) :
+    EAsync.lift x s = ⟨.pure (x.toBaseIO s).val, (x.toBaseIO s).state⟩ := by
+  unfold EAsync.lift BaseAsync.lift
+  change (x.toBaseIO >>= (pure ∘ pure : _ → BaseIO _)) s = _
+  rw [Hydra.WP.BaseIO.bind_eq]
+  exact Hydra.WP.BaseIO.pure_eq _ _
 
 private theorem bindIO {α β : Type} {action : IO α} {x : α} {s t : Token}
     (done : action s = .ok x t) (f : α → ContextAsync β) (ctx : CancellationContext) :
     ((liftM (EAsync.lift action) : ContextAsync α) >>= f) ctx s = f x ctx t := by
   have lifted : EAsync.lift action s = ⟨.pure (.ok x), t⟩ := by
-    change ST.Out.mk (MaybeTask.pure (action.toBaseIO s).val) (action.toBaseIO s).state = _
-    rw [Hydra.WP.EIO.toBaseIO_eq_ok.mpr done]
-  change EAsync.bind (EAsync.lift action) (fun a => f a ctx) s = _
-  unfold EAsync.bind BaseAsync.mk
-  rw [bindBase lifted]
+    rw [lift_easync_eq, Hydra.WP.EIO.toBaseIO_eq_ok.mpr done]
+  exact bindEAsync lifted (fun a => f a ctx)
 
 private theorem catchOk {α : Type} {action : ContextAsync α} {x : α} {ctx : CancellationContext}
     {s t : Token} (done : action ctx s = ⟨.pure (.ok x), t⟩) (f : IO.Error → ContextAsync α) :
     (tryCatch action f) ctx s = ⟨.pure (.ok x), t⟩ := by
   change BaseAsync.bind _ _ .default false s = _
   rw [bindBase done]
-  rfl
+  exact baseAsync_pure_eq _ _
 
 private theorem jsonDone (status : Std.Http.Status) (payload : Json) (ctx : CancellationContext) (s : Token) :
     ∃ response t, jsonResponse status payload none ctx s = ⟨.pure (.ok response), t⟩ ∧
       response.line.status = status ∧ StdHttpBridge.bodyData response.body = payload.compress.toUTF8 := by
-  let made := Std.Mutex.new Std.Http.Body.Full.State.ready s
-  exact ⟨_, made.state, rfl, rfl, rfl⟩
+  unfold jsonResponse Body.Full.ofString
+  dsimp only [MonadLift.monadLift, monadLift, liftM, Bind.bind, ReaderT.bind,
+    Pure.pure, ReaderT.pure]
+  change ∃ response t, (((liftM (Std.Mutex.new Body.Full.State.ready) : Async _) >>= _) >>= _) s = _ ∧ _
+  rw [easync_bind_left (lift_baseIO_async (Std.Mutex.new Body.Full.State.ready) s),
+    bindEAsync (easync_pure_def _ _)]
+  exact ⟨_, _, easync_pure_def _ _, rfl, rfl⟩
 
 variable {reader : Option Reader} {req : Request Body.Stream}
   {path : URI.Path} {query : Option URI.Query} {s t : Token} {bytes : ByteArray}
@@ -130,21 +188,17 @@ public theorem submit_iff {rendered : Std.Http.Status × Json} (decoded : decode
       ∃ a, observe reader binding s = .ok a t ∧ rendered = reply a := by
   simp only [submit, decoded]
   have hbind : (observe reader binding >>= fun a => pure (reply a)) s = .ok rendered t ↔
-      ∃ a u, observe reader binding s = .ok a u ∧ (pure (reply a) : IO _) u = .ok rendered t := by
-    open Hydra.WP Std.WP in
-    constructor
-    · intro h; set_option experimental.vcgen true in apply Triple.of_ok h; vcgen; subst_vars; exact ⟨_, _, ‹_›, rfl⟩
-    · rintro ⟨a, u, hx, hf⟩; exact Hydra.WP.EIO.bind_of_ok _ hx ▸ hf
+      ∃ a u, observe reader binding s = .ok a u ∧ (pure (reply a) : IO _) u = .ok rendered t :=
+    Hydra.WP.EIO.bind_ok_iff
   erw [hbind]
   constructor
   · rintro ⟨a, u, call, done⟩
-    have hok : reply a = rendered ∧ u = t := by
-      open Hydra.WP Std.WP in set_option experimental.vcgen true in apply Triple.of_ok done; vcgen <;> simp_all
-    obtain ⟨rfl, rfl⟩ := hok
+    rw [Hydra.WP.EIO.pure_eq] at done
+    obtain ⟨rfl, rfl⟩ := EST.Out.ok.inj done
     exact ⟨a, call, rfl⟩
   · rintro ⟨a, call, rfl⟩
     refine ⟨a, t, call, ?_⟩
-    open Hydra.WP Std.WP in set_option experimental.vcgen true in apply Triple.ok_of; vcgen
+    rw [Hydra.WP.EIO.pure_eq]
 
 /-- A 200 response requires the exact retained pair from this reader call.
 A missing or inconsistent pair cannot select any other stream. -/
@@ -157,7 +211,7 @@ public theorem success {body : Json} (decoded : decode bytes = some binding)
   cases a <;> cases response
   rename_i log
   cases reader with
-  | none => cases observed
+  | none => unfold observe at observed; dsimp only at observed; rw [Hydra.WP.EIO.pure_eq] at observed; cases observed
   | some port =>
     have run : observe (some port) binding s = match port.lookup binding s with
       | .error _ u => .ok .unavailable u
@@ -274,7 +328,7 @@ public theorem found {rows : { rows : Array LogBinding // Discovery.valid key ro
     (seen : Discovery.observe reader key s = .ok (.found rows) t) :
     ∃ port, reader = some port ∧ port.bindings key.val s = .ok rows.val t := by
   cases reader with
-  | none => cases seen
+  | none => unfold Discovery.observe at seen; dsimp only at seen; rw [Hydra.WP.EIO.pure_eq] at seen; cases seen
   | some port =>
     have run : Discovery.observe (some port) key s = match port.bindings key.val s with
       | .error _ u => .ok .unavailable u

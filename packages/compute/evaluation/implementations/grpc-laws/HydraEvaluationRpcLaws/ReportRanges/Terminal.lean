@@ -28,11 +28,8 @@ variable {endpoint : Endpoint} {deadline count budget serverBudget : Nat}
   {base : _root_.Grpc.Server} {reader : Journal.TerminalChunks}
   {source outcome : ByteArray} {echo : Option String} {absent : _root_.Grpc.Status}
 
-private abbrev Value := Except ReadError (Option String × BytesResult)
 private abbrev State (id : JournalAuthority.Id) (attempt : Journal.Attempt) (count : Nat) :=
   Session ⟨some id.val, attempt, count, maxChunkBytes⟩
-private abbrev Frame (id : JournalAuthority.Id) (attempt : Journal.Attempt) (count : Nat) :=
-  Option Value × State id attempt count × Option Nat
 
 /-- Every successful terminal callback for this attempt and count serves
 the split and slice of the independently retained bytes. -/
@@ -69,43 +66,68 @@ private theorem eio_pure_ok {ε α : Type} {a b : α} {s t : World}
   vcgen
   all_goals grind
 
-private theorem loop {P : Prop} {xs : List Nat} {result : Value}
-    {step : Nat → Frame id attempt count → IO (ForInStep (Frame id attempt count))}
-    {finish : Frame id attempt count → IO Value}
-    (run : (forIn xs (none, .start _, none) step >>= finish) s = .ok result t)
-    (done : ∀ pair u, finish pair u = .ok result t → pair.1 = some result)
-    (one : ∀ n (prior : State id attempt count) boundary a b out,
-      prior.bytes = (source ++ outcome).extract 0 prior.bytes.size →
-      step n (none, prior, boundary) a = .ok out b →
-      match out with
-      | .done value => value.1 = some result → P
-      | .yield value => value.1 = none ∧
-          value.2.1.bytes = (source ++ outcome).extract 0 value.2.1.bytes.size) : P := by
-  obtain ⟨last, u, ran, ret⟩ := ioStep.mp run
-  have eq := done _ _ ret
-  suffices ∀ (p : State id attempt count) boundary a,
-      p.bytes = (source ++ outcome).extract 0 p.bytes.size →
-      forIn xs (none, p, boundary) step a = .ok last u → P by
-    exact this _ _ _ (by simp [Session.start]) ran
-  clear ran run
-  induction xs with
-  | nil =>
-    intro p _ _ _ h
-    rw [List.forIn_nil] at h
-    obtain ⟨hh, _⟩ := eio_pure_ok h
-    cases hh
-    cases eq
-  | cons n ns ih =>
-    intro p boundary a prefixOk h
-    rw [List.forIn_cons] at h
-    obtain ⟨out, b, read, rest⟩ := ioStep.mp h
-    have valid := one n p boundary a b out prefixOk read
-    rcases out with v | ⟨tag, q, split⟩
-    · dsimp only at rest
-      obtain ⟨rfl, _⟩ := eio_pure_ok rest
-      exact valid eq
-    · obtain ⟨rfl, next⟩ := valid
-      exact ih q split b next rest
+private theorem terminalStep
+    {cur : Journal.PullSession (Option ReportRanges.Header × Option Nat)}
+    {a b : World}
+    {val : Sum (Journal.PullSession (Option ReportRanges.Header × Option Nat))
+      (Option String × BytesResult)}
+    (step : readTerminalStep endpoint deadline attempt count (some id) budget absent cur a =
+      .ok (.ok val) b) :
+    let prior : State id attempt count := ⟨cur.header.1, cur.bytes, none⟩
+    (∃ e p, val = .inr (e, .page p) ∧ p.terminal = none) ∨
+    ∃ tag c next,
+      Decoded endpoint deadline id attempt count prior.bytes.size budget a b tag c ∧
+      prior.accept ⟨tag, ⟨c.attempt, c.reportCount, c.offset,
+        ⟨c.sourceSize + c.outcomeSize, c.snapshot⟩, none, c.bytes⟩⟩ = some next ∧
+      ((next.bytes.size = c.sourceSize + c.outcomeSize ∧
+          ∃ page, terminalPage? attempt count c next.bytes = some page ∧
+            val = .inr (tag, page)) ∨
+        (next.bytes.size ≠ c.sourceSize + c.outcomeSize ∧
+          val = .inl ⟨(next.header, some c.sourceSize), next.bytes⟩)) := by
+  unfold readTerminalStep at step
+  dsimp only at step ⊢
+  obtain ⟨answer, u, call, decided⟩ := ioStep.mp step
+  rcases answer with failure | ⟨tag, bytes⟩
+  · cases failure
+    case invalidRequest | transport | invalidReply => cases (eio_pure_ok decided).1
+    dsimp only at decided
+    split at decided
+    · obtain ⟨result, v, opened, done⟩ := ioStep.mp decided
+      cases result with
+      | error => cases (eio_pure_ok done).1
+      | ok res =>
+        obtain ⟨hd, rfl⟩ := eio_pure_ok done
+        obtain ⟨w, eq⟩ := openResult (OpenSource.calls opened)
+        exact .inl ⟨res.1, ⟨attempt, w, count, #[], none⟩,
+          (Except.ok.inj hd).symm.trans (congrArg Sum.inr (Prod.ext rfl eq)), rfl⟩
+    · cases (eio_pure_ok decided).1
+  dsimp only at decided
+  cases decoded : decodeTerminalChunk attempt count cur.bytes.size budget bytes with
+  | error =>
+    rw [decoded] at decided
+    cases (eio_pure_ok decided).1
+  | ok c =>
+    rw [decoded] at decided
+    have success : Decoded endpoint deadline id attempt count cur.bytes.size budget a u tag c :=
+      ⟨bytes, call, decoded⟩
+    dsimp only at decided
+    split at decided
+    · cases (eio_pure_ok decided).1
+    let prior : State id attempt count := ⟨cur.header.1, cur.bytes, none⟩
+    rcases accepted : prior.accept ⟨tag, ⟨c.attempt, c.reportCount, c.offset,
+        ⟨c.sourceSize + c.outcomeSize, c.snapshot⟩, none, c.bytes⟩⟩ with _ | next
+    · rw [accepted] at decided
+      cases (eio_pure_ok decided).1
+    rw [accepted] at decided
+    dsimp only at decided
+    by_cases full : next.bytes.size = c.sourceSize + c.outcomeSize
+    · simp only [terminalPage?, full, beq_self_eq_true, ↓reduceIte] at decided
+      obtain ⟨hd, rfl⟩ := eio_pure_ok decided
+      exact .inr ⟨tag, c, next, success, accepted, .inl ⟨full, _, by simp [terminalPage?, full],
+        (Except.ok.inj hd).symm⟩⟩
+    · simp only [terminalPage?, beq_eq_false_iff_ne.mpr full, Bool.false_eq_true, ↓reduceIte] at decided
+      obtain ⟨hd, rfl⟩ := eio_pure_ok decided
+      exact .inr ⟨tag, c, next, success, accepted, .inr ⟨full, (Except.ok.inj hd).symm⟩⟩
 
 /-- An installed qualified terminal read that returns a sealed page recovers
 the retained source and outcome. The open fallback cannot yield a seal. -/
@@ -118,95 +140,55 @@ public theorem reassembled {p : Journal.Page ByteArray ByteArray ByteArray}
     server = id ∧ echo = some id.val ∧ source.size + outcome.size ≤ budget ∧
       source.size + outcome.size ≤ serverBudget ∧
       p = ⟨attempt, source, count, #[], some ⟨count, outcome⟩⟩ := by
-  unfold Returns readTerminal at ok
-  dsimp only at ok
-  rw [Std.Legacy.Range.forIn_eq_forIn_range'] at ok
-  refine loop (id := id) (attempt := attempt) (count := count) (source := source) (outcome := outcome) ok ?_ ?_
-  · rintro ⟨_ | status, prior⟩ v ret
-    · cases (eio_pure_ok ret).1
-    · obtain ⟨hr, _⟩ := eio_pure_ok ret
-      cases hr
-      rfl
-  intro n prior boundary a b out prefixOk step
-  obtain ⟨answer, u, call, decided⟩ := ioStep.mp step
-  rcases answer with failure | ⟨tag, bytes⟩
-  · cases failure
-    case invalidRequest | transport | invalidReply =>
-      dsimp only at decided
-      obtain ⟨hd, _⟩ := eio_pure_ok decided
-      cases hd
-      intro impossible
-      cases impossible
-    dsimp only at decided
-    split at decided
-    · obtain ⟨result, v, opened, done⟩ := ioStep.mp decided
-      obtain ⟨hd, _⟩ := eio_pure_ok done
-      cases hd
-      intro same
-      cases same
-      obtain ⟨_, eq⟩ := openResult (OpenSource.calls opened)
+  unfold Returns readTerminal Journal.PullSession.pull at ok
+  refine Qualified.pull_ok (P := fun _ cur _ =>
+      cur.bytes = (source ++ outcome).extract 0 cur.bytes.size →
+      server = id ∧ echo = some id.val ∧ source.size + outcome.size ≤ budget ∧
+        source.size + outcome.size ≤ serverBudget ∧
+        p = ⟨attempt, source, count, #[], some ⟨count, outcome⟩⟩)
+    ok ?_ ?_ (by simp [Journal.PullSession.start])
+  · intro m cur u hStep prefixOk
+    rcases terminalStep hStep with ⟨_, _, eq, openTerm⟩ |
+        ⟨tag, c, next, success, accepted, ⟨full, page, gotPage, eq⟩ | ⟨_, eq⟩⟩
+    · obtain ⟨_, eq⟩ := Prod.mk.inj (Sum.inr.inj eq)
       cases eq
-      contradiction
-    · obtain ⟨hd, _⟩ := eio_pure_ok decided
-      cases hd
-      intro impossible
-      cases impossible
-  dsimp only at decided
-  cases decoded : decodeTerminalChunk attempt count prior.bytes.size budget bytes with
-  | error =>
-    rw [decoded] at decided
-    dsimp only at decided
-    obtain ⟨hd, _⟩ := eio_pure_ok decided
-    cases hd
-    intro impossible
-    cases impossible
-  | ok c =>
-    rw [decoded] at decided
-    have success : Decoded endpoint deadline id attempt count prior.bytes.size budget a u tag c :=
-      ⟨bytes, call, decoded⟩
-    dsimp only at decided
-    split at decided
-    · obtain ⟨hd, _⟩ := eio_pure_ok decided
-      cases hd
-      intro impossible
-      cases impossible
-    rcases accepted : prior.accept ⟨tag, ⟨c.attempt, c.reportCount, c.offset, c.sourceSize + c.outcomeSize,
-        c.snapshot, none, c.bytes⟩⟩ with _ | next
-    · rw [accepted] at decided
-      dsimp only at decided
-      obtain ⟨hd, _⟩ := eio_pure_ok decided
-      cases hd
-      intro impossible
-      cases impossible
-    rw [accepted] at decided
-    obtain ⟨same, cf, sf, a', b', response⟩ := associated paired success
-    obtain ⟨src, dst, slice⟩ := stored _ _ _ _ response
-    rw [src, dst] at cf sf
-    by_cases full : next.bytes.size = c.sourceSize + c.outcomeSize
-    · simp only [terminalPage?, full, beq_self_eq_true, ↓reduceIte] at decided
-      obtain ⟨hd, _⟩ := eio_pure_ok decided
-      cases hd
-      intro actual
-      cases actual
-      obtain ⟨_, label, left, right⟩ := completed paired success accepted full prefixOk
+      simp [openTerm] at closed
+    · obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Sum.inr.inj eq)
+      obtain ⟨_, _, _, _, _, response⟩ := associated paired success
+      obtain ⟨src, dst, slice⟩ := stored _ _ _ _ response
+      change c.sourceSize = source.size at src
+      change c.outcomeSize = outcome.size at dst
+      obtain ⟨same, label, left, right⟩ := completed paired success accepted full prefixOk
         (fun a b raw res => stored _ a raw b res)
+      obtain ⟨_, cf, sf, _⟩ := associated paired success
+      rw [src, dst] at cf sf
+      unfold terminalPage? at gotPage
+      simp only [full, beq_self_eq_true, ↓reduceIte, Option.some.injEq] at gotPage
+      cases gotPage
       exact ⟨same, label, cf, sf, by rw [left, right]⟩
-    · simp only [terminalPage?, beq_eq_false_iff_ne.mpr full, Bool.false_eq_true, ↓reduceIte] at decided
-      obtain ⟨hd, _⟩ := eio_pure_ok decided
-      cases hd
-      refine ⟨rfl, ?_⟩
-      have len := (Session.checked accepted).2.2.2.2.2
-      have short : prior.bytes.size + maxChunkBytes ≤ c.sourceSize + c.outcomeSize := by
+    · cases eq
+  · intro m cur u v nextCur hStep ih prefixOk
+    rcases terminalStep hStep with ⟨_, _, eq, _⟩ |
+        ⟨tag, c, next, success, accepted, ⟨_, _, _, eq⟩ | ⟨partialRead, eq⟩⟩
+    · cases eq
+    · cases eq
+    · cases eq
+      apply ih
+      obtain ⟨_, _, _, _, _, response⟩ := associated paired success
+      obtain ⟨_, _, slice⟩ := stored _ _ _ _ response
+      have len := (ReportRanges.Session.checked accepted).2.2.2.2.2
+      have short : cur.bytes.size + maxChunkBytes ≤ c.sourceSize + c.outcomeSize := by
         apply Nat.le_of_not_gt
         intro long
-        exact full (len.trans (Nat.min_eq_right (Nat.le_of_lt long)))
+        exact partialRead (len.trans (Nat.min_eq_right (Nat.le_of_lt long)))
+      change next.bytes.size = min (cur.bytes.size + maxChunkBytes) (c.sourceSize + c.outcomeSize) at len
       rw [len, Nat.min_eq_left short]
       rw [← Journal.append_report_chunk_preserves_prefix _ _ _ _ _ prefixOk slice]
-      unfold Session.accept at accepted
+      unfold ReportRanges.Session.accept at accepted
       split at accepted
       · cases accepted
         split
-        · change ByteArray.empty ++ prior.bytes ++ c.bytes = _
+        · change ByteArray.empty ++ cur.bytes ++ c.bytes = _
           simp
         · rfl
       · contradiction

@@ -9,81 +9,56 @@ open Hydra.Completion
 open Hydra.Agent.Control (DispatchHandle)
 open Hydra.Agent.Recovery (ManagedJournal ManagedBinding ManagedCursor)
 open Hydra.WP Std.WP
-local notation "Token" => ST.Internal.Void IO.RealWorld
 
-private theorem eio_bind_ok {α β : Type} {x : IO α} {f : α → IO β}
-    {b : β} {s t : Token} (ok : (x >>= f) s = .ok b t) :
-    ∃ a u, x s = .ok a u ∧ f a u = .ok b t := by
-  apply Triple.of_ok ok
-  refine Triple.bind x f (fun a u => x s = .ok a u) ?_ ?_
-  · refine Triple.intro fun u hu => ?_
-    rw [EIO.wp_apply_eq]
-    cases hxs : x u with
-    | ok a u' => subst hu; exact hxs
-    | error => trivial
-  · intro a
-    refine Triple.intro fun u ha => ?_
-    rw [EIO.wp_apply_eq]
-    cases hfa : f a u with
-    | ok r v => intro hr hv; subst hr hv; exact ⟨a, u, ha, hfa⟩
-    | error => trivial
-
-private theorem eio_pure_ok {α : Type} {a b : α} {s t : Token}
-    (ok : (pure a : IO α) s = .ok b t) : a = b ∧ s = t :=
-  Triple.of_ok ok (Triple.pure a fun _ hs hr ht => ⟨hr, hs.symm.trans ht⟩)
-
-private theorem eio_pure {α : Type} (a : α) (s : Token) :
-    (pure a : IO α) s = .ok a s :=
-  Triple.ok_of (Triple.pure a fun _ hs => by subst hs; exact ⟨rfl, rfl⟩)
+private structure MappedWitness {α β : Type} (f : α → IO β) (xs : List α) (ys : List β)
+    (s t : World) (y : β) where
+  x : α
+  mem : x ∈ xs
+  a : World
+  b : World
+  call : f x a = .ok y b
+  left : List α
+  right : List α
+  prior : List β
+  later : List β
+  xs_eq : xs = left ++ x :: right
+  ys_eq : ys = prior ++ y :: later
+  first : left.mapM f s = .ok prior a
+  last : right.mapM f b = .ok later t
 
 private theorem mapped {α β : Type} {f : α → IO β} {xs : List α} {ys : List β}
-    {s t : Token} {y : β} (run : xs.mapM f s = .ok ys t) (mem : y ∈ ys) :
-    ∃ x ∈ xs, ∃ a b, f x a = .ok y b ∧ ∃ left right prior later,
-      xs = left ++ x :: right ∧ ys = prior ++ y :: later ∧
-      left.mapM f s = .ok prior a ∧ right.mapM f b = .ok later t := by
+    {s t : World} {y : β} (run : xs.mapM f s = .ok ys t) (mem : y ∈ ys) :
+    Nonempty (MappedWitness f xs ys s t y) := by
   induction xs generalizing s ys with
   | nil =>
     rw [List.mapM_nil] at run
-    obtain ⟨rfl, rfl⟩ := eio_pure_ok run
+    obtain ⟨rfl, rfl⟩ := EIO.pure_ok run
     contradiction
   | cons x xs ih =>
     rw [List.mapM_cons] at run
-    obtain ⟨z, u, called, rest⟩ := eio_bind_ok run
-    obtain ⟨zs, v, tail, done⟩ := eio_bind_ok rest
-    obtain ⟨rfl, rfl⟩ := eio_pure_ok done
+    obtain ⟨z, u, called, rest⟩ := EIO.bind_ok run
+    obtain ⟨zs, v, tail, done⟩ := EIO.bind_ok rest
+    obtain ⟨rfl, rfl⟩ := EIO.pure_ok done
     rcases List.mem_cons.mp mem with rfl | later
-    · exact ⟨x, by simp, _, _, called, [], xs, [], zs, rfl, rfl, by rw [List.mapM_nil]; exact eio_pure _ _, tail⟩
-    · obtain ⟨row, found, a, b, call, left, right, prior, after, rows, replies, first, last⟩ := ih tail later
-      refine ⟨row, List.mem_cons_of_mem _ found, a, b, call, x :: left, right, z :: prior,
-        after, by simp [rows], by simp [replies], ?_, last⟩
-      rw [List.mapM_cons, EIO.bind_of_ok _ called, EIO.bind_of_ok _ first]
-      exact eio_pure _ _
+    · exact ⟨⟨x, by simp, s, u, called, [], xs, [], zs, rfl, rfl,
+        by rw [List.mapM_nil]; exact EIO.pure_eq _ _, tail⟩⟩
+    · obtain ⟨w⟩ := ih tail later
+      refine ⟨⟨w.x, List.mem_cons_of_mem _ w.mem, w.a, w.b, w.call, x :: w.left, w.right,
+        z :: w.prior, w.later, by simp [w.xs_eq], by simp [w.ys_eq], ?_, w.last⟩⟩
+      rw [List.mapM_cons, EIO.bind_of_ok _ called, EIO.bind_of_ok _ w.first]
+      exact EIO.pure_eq _ _
 
 variable {Output : Type} {worker : Worker UInt64 UInt64 String Output}
     {journal : ManagedJournal UInt64 UInt64 String}
     {boundary : ManagedExecution UInt64 UInt64 String Output}
     {binding : ManagedBinding UInt64 UInt64 String}
-    {claimant : UInt64} {released : Bool} {h : DispatchHandle} {s t : Token}
-
-private theorem caught_ok {α : Type} {x : IO α} {y : α}
-    (run : (liftM x.toBaseIO : IO _) s = .ok (.ok y) t) : x s = .ok y t := by
-  have hwp := (Spec.monadLift_BaseIO_EIO (ε := IO.Error) x.toBaseIO
-    (fun r' u => r' = .ok y → u = t → x s = .ok y t) (fun _ _ => True)).le_wp s
-    ((Spec.toBaseIO_EIO x (fun r' u => r' = .ok y → u = t → x s = .ok y t) estack⟨⟩).le_wp s
-      (by
-        rw [EIO.wp_apply_eq]
-        cases x s with
-        | ok _ _ => intro h1 h2; cases h1; subst h2; rfl
-        | error _ _ => intro h1; cases h1))
-  change (MonadLift.monadLift x.toBaseIO : IO (Except IO.Error α)) s = .ok (.ok y) t at run
-  rw [EIO.wp_apply_eq, run] at hwp
-  exact hwp rfl rfl
+    {claimant : UInt64} {released : Bool} {h : DispatchHandle} {s t : World}
 
 /-- Failure policy returned a guarded receipt for the exact claim and launch occurrence. -/
 public def FailureReceipt (worker : Worker UInt64 UInt64 String Output)
     (journal : ManagedJournal UInt64 UInt64 String)
     (boundary : ManagedExecution UInt64 UInt64 String Output)
-    (h : DispatchHandle) (s t : Token) : Prop :=
+    (h : DispatchHandle) (s t : World) : Prop :=
   ∃ permission a recover b receipt,
     journal.read h.key h.dispatch s = .ok (some permission) a ∧
     permission.identity = boundary.identity h ∧
@@ -98,7 +73,7 @@ public def TerminalRow (worker : Worker UInt64 UInt64 String Output)
     (journal : ManagedJournal UInt64 UInt64 String)
     (boundary : ManagedExecution UInt64 UInt64 String Output)
     (binding : ManagedBinding UInt64 UInt64 String)
-    (h : DispatchHandle) (claimant : UInt64) (released : Bool) (s t : Token) : Prop :=
+    (h : DispatchHandle) (claimant : UInt64) (released : Bool) (s t : World) : Prop :=
   h = ⟨binding.key, binding.dispatch⟩ ∧ binding.occurrence = (boundary.identity h).occurrence ∧
   h.dispatch.claimant = claimant ∧ ∃ seen a b c,
     (worker.execution h).dispatch h.key s = .ok seen a ∧
@@ -112,50 +87,50 @@ private theorem row (policy : worker.terminalFailure = some (claimant, .failed))
     worker.TerminalRow journal boundary binding h claimant released s t := by
   unfold recoverBinding at run
   simp only [policy, Option.isSome_some, ↓reduceIte] at run
-  obtain ⟨r, u, action, done⟩ := eio_bind_ok run
-  obtain ⟨heq, rfl⟩ := eio_pure_ok done
+  obtain ⟨r, u, action, done⟩ := EIO.bind_ok run
+  obtain ⟨heq, rfl⟩ := EIO.pure_ok done
   cases heq
   clear run
-  have run := caught_ok action
+  have run := EIO.lift_toBaseIO_ok action
   clear action
   split at run
-  case isFalse => cases (eio_pure_ok run).1
+  case isFalse => cases (EIO.pure_ok run).1
   rename_i same
   split at run
-  case isFalse => cases (eio_pure_ok run).1
+  case isFalse => cases (EIO.pure_ok run).1
   rename_i owner
-  obtain ⟨seen, a, observed, tail⟩ := eio_bind_ok run
+  obtain ⟨seen, a, observed, tail⟩ := EIO.bind_ok run
   refine ⟨rfl, same, owner, seen, a, ?_⟩
   split at tail
   case isFalse =>
     rename_i miss
-    obtain ⟨retired, c, read, done⟩ := eio_bind_ok tail
+    obtain ⟨retired, c, read, done⟩ := EIO.bind_ok tail
     split at done
     · rename_i yes
       subst retired
       exact ⟨a, c, observed, by rw [ite_eq_right miss], read, done⟩
-    · cases (eio_pure_ok done).1
+    · cases (EIO.pure_ok done).1
   rename_i matchDispatch
   cases configured : boundary.recoverJoinedFailure <;> rw [configured] at tail
-  case none => cases (eio_pure_ok tail).1
+  case none => cases (EIO.pure_ok tail).1
   rename_i recover
-  obtain ⟨permission, b, got, rest⟩ := eio_bind_ok tail
+  obtain ⟨permission, b, got, rest⟩ := EIO.bind_ok tail
   cases permission
-  case none => cases (eio_pure_ok rest).1
+  case none => cases (EIO.pure_ok rest).1
   rename_i p
   have read := permission_read got
   simp only [Option.isSome_some, ↓reduceIte] at rest
-  obtain ⟨failed, c, positive, result⟩ := eio_bind_ok rest
+  obtain ⟨failed, c, positive, result⟩ := EIO.bind_ok rest
   split at result
-  case isFalse => cases (eio_pure_ok result).1
+  case isFalse => cases (EIO.pure_ok result).1
   rename_i yes
   subst failed
-  obtain ⟨receipt, d, resolve, finish⟩ := eio_bind_ok result
-  cases receipt <;> try cases (eio_pure_ok finish).1
+  obtain ⟨receipt, d, resolve, finish⟩ := EIO.bind_ok result
+  cases receipt <;> try cases (EIO.pure_ok finish).1
   all_goals
-    obtain ⟨retired, e, retiredOk, done⟩ := eio_bind_ok finish
+    obtain ⟨retired, e, retiredOk, done⟩ := EIO.bind_ok finish
     split at done
-    case isFalse => cases (eio_pure_ok done).1
+    case isFalse => cases (EIO.pure_ok done).1
     rename_i yes
     subst retired
     refine ⟨d, e, observed, ?_, retiredOk, done⟩
@@ -189,21 +164,22 @@ private theorem page_binding {Decision : Type}
   unfold reconcileManagedPage at run
   cases managed : current.managed <;> rw [managed] at run
   case none =>
-    obtain ⟨heq, rfl⟩ := eio_pure_ok run
+    obtain ⟨heq, rfl⟩ := EIO.pure_ok run
     cases heq
     simp at settled
   rename_i pair
   obtain ⟨journal, boundary⟩ := pair
-  obtain ⟨bindings, u, listed, rest⟩ := eio_bind_ok run
-  obtain ⟨outcomes, v, visited, done⟩ := eio_bind_ok rest
-  obtain ⟨heq, rfl⟩ := eio_pure_ok done
+  obtain ⟨bindings, u, listed, rest⟩ := EIO.bind_ok run
+  obtain ⟨outcomes, v, visited, done⟩ := EIO.bind_ok rest
+  obtain ⟨heq, rfl⟩ := EIO.pure_ok done
   obtain ⟨rfl, rfl⟩ := Prod.mk.inj heq
   rw [Array.mapM_eq_mapM_toList, ← bind_pure_comp] at visited
-  obtain ⟨answers, w, scan, found⟩ := eio_bind_ok visited
-  obtain ⟨rfl, rfl⟩ := eio_pure_ok found
-  obtain ⟨binding, member, a, b, called⟩ := mapped scan (by simpa using settled)
-  exact ⟨journal, boundary, bindings, u, rfl, listed, binding, by simpa using member,
-    a, b, by simpa using called⟩
+  obtain ⟨answers, w, scan, found⟩ := EIO.bind_ok visited
+  obtain ⟨rfl, rfl⟩ := EIO.pure_ok found
+  obtain ⟨mw⟩ := mapped scan (by simpa using settled)
+  exact ⟨journal, boundary, bindings, u, rfl, listed, mw.x, by simpa using mw.mem,
+    mw.a, mw.b, by simpa using mw.call, mw.left, mw.right, mw.prior, mw.later,
+    mw.xs_eq, mw.ys_eq, mw.first, mw.last⟩
 
 /-- Extract the actual inventory and matching handler for one returned
 settlement. The dispatch test is local to that handler, before retirement.

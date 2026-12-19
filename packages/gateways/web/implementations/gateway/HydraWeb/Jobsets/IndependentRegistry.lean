@@ -3,6 +3,7 @@ module
 public import HydraRegistry.JobsetRunRegistry.Allocation
 public import HydraRegistryRpc.JobsetRunRegistry.Grpc
 public import HydraWeb.Jobsets.EvaluationAdmission
+public import HydraFoundation.Config
 
 /-! Attach a direct evaluation pool to an independently served trigger registry. -/
 
@@ -24,19 +25,16 @@ structure RegistryRoute where
   scopeOwners : Option Json := none
 
 instance : FromJson RegistryRoute where
-  fromJson? json := do
-    let fields ← json.getObj?
-    for (name, _) in fields.toList do
-      unless #["authority", "invocationRanges", "host", "port", "timeoutMs", "scopeOwners"].contains name do
-        throw s!"unknown independent registry setting {name}"
-    return {
-      authority := ← json.getObjValAs? String "authority"
-      invocationRanges := ← json.getObjValAs? (Array InvocationRange) "invocationRanges"
-      host := ← json.getObjValAs? String "host"
-      port := ← json.getObjValAs? Nat "port"
-      timeoutMs := (← (fields.get? "timeoutMs").mapM (fromJson? (α := Option Nat))).join
-      scopeOwners := fields.get? "scopeOwners"
-    }
+  fromJson? json := Hydra.Config.decodeObj json fun fields =>
+    Hydra.Config.rejectUnknownFields fields
+        #["authority", "invocationRanges", "host", "port", "timeoutMs", "scopeOwners"] *>
+      (RegistryRoute.mk <$>
+        Hydra.Config.field fields "authority" <*>
+        Hydra.Config.field fields "invocationRanges" <*>
+        Hydra.Config.field fields "host" <*>
+        Hydra.Config.field fields "port" <*>
+        Hydra.Config.optField fields "timeoutMs" <*>
+        pure (fields.get? "scopeOwners"))
 
 /-- Only a successful lookup on the policy-qualified endpoint enables
 registration. Every subsequent call uses the same qualified authority. -/

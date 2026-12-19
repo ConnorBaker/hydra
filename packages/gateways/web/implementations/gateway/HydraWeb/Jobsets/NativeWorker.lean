@@ -16,6 +16,7 @@ public import HydraWebLocal.Jobsets
 public import HydraWeb.Jobsets.EvaluationAdmission
 public import HydraWeb.Jobsets.PostgresMode
 public import HydraWeb.Jobsets.SQLiteMode
+import HydraFoundation.Config
 
 /-! A realization route for a configured native worker.
 The controller acquires or recovers the exact reservation. The worker alone consumes
@@ -67,18 +68,16 @@ structure Config where
   deriving ToJson
 
 instance : FromJson Config where
-  fromJson? json := do
-    let fields ← json.getObj?
-    return {
-      name := ← json.getObjValAs? String "name"
-      host := ← json.getObjValAs? String "host"
-      port := ← json.getObjValAs? Nat "port"
-      profiles := (← (fields.get? "profiles").mapM fromJson?).getD #[]
-      movableEndpoint := (← (fields.get? "movableEndpoint").mapM (fromJson? (α := Option Bool))).join
-      previousEndpoint := (← (fields.get? "previousEndpoint").mapM (fromJson? (α := Option Endpoint))).join
-      dynamicScope := (← (fields.get? "dynamicScope").mapM (fromJson? (α := Option DynamicScope))).join
-      publication := (← (fields.get? "publication").mapM
-        (fromJson? (α := Option NativePublication.Config))).join }
+  fromJson? json := Hydra.Config.decodeObj json fun fields =>
+    Config.mk <$>
+      Hydra.Config.field fields "name" <*>
+      Hydra.Config.field fields "host" <*>
+      Hydra.Config.field fields "port" <*>
+      Hydra.Config.fieldD fields "profiles" #[] <*>
+      Hydra.Config.optField fields "movableEndpoint" <*>
+      Hydra.Config.optField fields "previousEndpoint" <*>
+      Hydra.Config.optField fields "dynamicScope" <*>
+      Hydra.Config.optField fields "publication"
 
 private def Config.orderedProfiles (config : Config) : Array Profile :=
   config.profiles.qsort (fun left right => left.key < right.key)

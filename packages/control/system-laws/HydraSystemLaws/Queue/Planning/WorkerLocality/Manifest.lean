@@ -372,7 +372,7 @@ public theorem changed_manifest
   obtain ⟨_, a, verified, body⟩ := eio_bind_ok body
   obtain ⟨text, b, fileRead, body⟩ := eio_bind_ok body
   obtain ⟨raw, _, json, body⟩ := eio_bind_ok body
-  obtain ⟨parse, rfl⟩ := RecordingFile.parsed json
+  obtain ⟨parse, rfl⟩ := IO.ofExcept_ok json
   cases manifest : read input raw authority pool offers <;> rw [manifest] at body <;> dsimp only at body
   · cases (eio_pure_ok body).1; exact absurd done.symm unavailable
   rename_i record

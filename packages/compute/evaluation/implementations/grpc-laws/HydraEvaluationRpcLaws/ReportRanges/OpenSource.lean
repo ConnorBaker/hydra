@@ -42,7 +42,7 @@ private theorem eio_pure_ok {ε α : Type} {a b : α} {s t : World}
 
 /-- The range reducer treats the snapshot as its header and the source as payload. -/
 public def fragment (echo : Option String) (c : Journal.OpenSourceChunk) : ReportRanges.Fragment :=
-  ⟨echo, ⟨c.attempt, c.nextOrdinal, c.offset, c.sourceSize, c.snapshot, none, c.bytes⟩⟩
+  ⟨echo, ⟨c.attempt, c.nextOrdinal, c.offset, ⟨c.sourceSize, c.snapshot⟩, none, c.bytes⟩⟩
 
 local notation "Position" id:max attempt:max ordinal:max =>
   ReportRanges.Request.mk (some (Subtype.val id)) attempt ordinal maxChunkBytes
@@ -71,42 +71,6 @@ variable {endpoint : Endpoint} {deadline ordinal budget : Nat} {id : JournalAuth
   {attempt : Journal.Attempt} {s t : World} {echo : Option String} {result : BytesResult}
   {absent : _root_.Grpc.Status}
 
-private abbrev Value := Except ReadError (Option String × BytesResult)
-private abbrev Cursor (id : JournalAuthority.Id) (attempt : Journal.Attempt) (ordinal : Nat) :=
-  Option Value × Session (Position id attempt ordinal)
-
--- Induct on the finite iteration list independently of the wire callback.
-private theorem loopTrace
-    {step : Nat → Cursor id attempt ordinal → IO (ForInStep (Cursor id attempt ordinal))}
-    {xs : List Nat} {prior last : Session (Position id attempt ordinal)}
-    (loop : forIn xs (none, prior) step s = .ok (some (.ok (echo, result)), last) t)
-    (one : ∀ n next a b out, step n (none, next) a = .ok out b →
-      ∀ ns : List Nat, (match out with
-        | .done value => pure value
-        | .yield value => forIn ns value step : IO _) b =
-          .ok (some (.ok (echo, result)), last) t →
-      (∀ cursor v, forIn ns (none, cursor) step v = .ok (some (.ok (echo, result)), last) t →
-        Pull endpoint deadline id attempt ordinal budget cursor v ns.length echo result t) →
-      Pull endpoint deadline id attempt ordinal budget next a (ns.length + 1) echo result t) :
-    Pull endpoint deadline id attempt ordinal budget prior s xs.length echo result t := by
-  induction xs generalizing prior s with
-  | nil => rw [List.forIn_nil] at loop; cases (eio_pure_ok loop).1
-  | cons n ns ih =>
-    rw [List.forIn_cons] at loop
-    obtain ⟨out, _, read, rest⟩ := io_bind_ok.mp loop
-    exact one _ _ _ _ _ read ns (by cases out <;> exact rest) (fun _ _ h => ih h)
-
-private theorem finished {xs : List Nat}
-    {step : Nat → Cursor id attempt ordinal → IO (ForInStep (Cursor id attempt ordinal))}
-    {finish : Cursor id attempt ordinal → IO Value}
-    (loop : (forIn xs (none, .start _) step >>= finish) s = .ok (.ok (echo, result)) t)
-    (done : ∀ pair v, finish pair v = .ok (.ok (echo, result)) t →
-      pair.1 = some (.ok (echo, result)) ∧ v = t) :
-    ∃ last, forIn xs (none, .start _) step s = .ok (some (.ok (echo, result)), last) t := by
-  obtain ⟨⟨x, y⟩, v, run, finish⟩ := io_bind_ok.mp loop
-  obtain ⟨rfl, rfl⟩ := done _ _ finish
-  exact ⟨y, run⟩
-
 private theorem readM_bind_ok {α β : Type} {env : ReadEnv} {x : ReadM α} {k : α → ReadM β}
     {v : Except ReadError β} {s t : World}
     (ok : (x >>= k).run env s = .ok v t) :
@@ -119,34 +83,25 @@ private theorem readM_bind_ok {α β : Type} {env : ReadEnv} {x : ReadM α} {k :
     obtain ⟨rfl, rfl⟩ := eio_pure_ok hk
     exact .inr ⟨e, hx, rfl⟩
 
-/-- Every successful native reply follows the bounded loop and stops
-on its first complete prefix. No delivery premise is needed here. -/
-public theorem calls
-    (ok : Returns (readOpenSource endpoint deadline attempt ordinal (some id) budget absent)
-      s (.ok (echo, result)) t) :
-    Pull endpoint deadline id attempt ordinal budget (.start _) s [:rangeFuel budget].size echo result t := by
-  unfold Returns readOpenSource at ok
-  dsimp only at ok
-  rw [Std.Legacy.Range.forIn_eq_forIn_range'] at ok
-  generalize hxs : List.range' _ _ _ = xs at ok
-  have size := congrArg List.length hxs.symm
-  rw [List.length_range'] at size
-  rw [← size]
-  have loop := finished ok (by
-    rintro ⟨_ | status, prior⟩ v ret
-    · cases (eio_pure_ok ret).1
-    · obtain ⟨h, rfl⟩ := eio_pure_ok ret
-      cases h
-      exact ⟨rfl, rfl⟩)
-  obtain ⟨last, read⟩ := loop
-  refine loopTrace read ?_
-  intro n prior a b out step ns tail ih
+private theorem openSourceStep
+    {cur : Journal.PullSession (Option ReportRanges.Header)} {a b : World}
+    {val : Sum (Journal.PullSession (Option ReportRanges.Header)) (Option String × BytesResult)}
+    (step : readOpenSourceStep ⟨endpoint, deadline, some id⟩ attempt ordinal budget absent cur a =
+      .ok (.ok val) b) :
+    let prior : Session (Position id attempt ordinal) := ⟨cur.header, cur.bytes, none⟩
+    ∃ tag c next,
+      Decoded endpoint deadline id attempt ordinal prior.bytes.size budget a b tag c ∧
+      prior.accept (fragment tag c) = some next ∧
+      (⟨next.header, next.bytes, none⟩ : Session (Position id attempt ordinal)) = next ∧
+      ((next.bytes.size = c.sourceSize ∧
+          val = .inr (tag, .page ⟨attempt, next.bytes, ordinal, #[], none⟩)) ∨
+        (next.bytes.size ≠ c.sourceSize ∧
+          val = .inl ⟨next.header, next.bytes⟩)) := by
+  unfold readOpenSourceStep at step
+  dsimp only at step ⊢
   obtain ⟨answer, u, hStep, decided⟩ := io_bind_ok.mp step
   rcases answer with failure | ⟨tag, c⟩
-  · dsimp only at decided
-    obtain ⟨rfl, rfl⟩ := eio_pure_ok decided
-    dsimp only at tail
-    cases (eio_pure_ok tail).1
+  · cases (eio_pure_ok decided).1
   unfold openSourceCallM at hStep
   rcases readM_bind_ok hStep with ⟨⟨tag', bytes⟩, u1, hTry, hRest⟩ | ⟨e, hTry, hErr⟩
   · obtain ⟨callRes, u2, hCall, hCatch⟩ := io_bind_ok.mp hTry
@@ -162,9 +117,9 @@ public theorem calls
       change callRead endpoint deadline .openSource (some id)
         (hydra_evaluator_v1.OpenSourceChunkRequest.encode
           ⟨toString attempt.invocation, toString attempt.number, toString ordinal,
-            toString prior.bytes.size, maxChunkBytes.toUInt32⟩) a = .ok (.ok (tag', bytes)) u1 at hCall
+            toString cur.bytes.size, maxChunkBytes.toUInt32⟩) a = .ok (.ok (tag', bytes)) u1 at hCall
       dsimp only at hRest
-      cases decoded : decodeOpenSourceChunk attempt ordinal prior.bytes.size budget bytes with
+      cases decoded : decodeOpenSourceChunk attempt ordinal cur.bytes.size budget bytes with
       | error =>
         rw [decoded] at hRest
         unfold liftInvalidReply liftReadIO at hRest
@@ -179,33 +134,58 @@ public theorem calls
           cases hc
           obtain ⟨hr, rfl⟩ := eio_pure_ok hRest
           cases hr
-          have success : Decoded endpoint deadline id attempt ordinal prior.bytes.size budget a u1 tag c :=
+          have success : Decoded endpoint deadline id attempt ordinal cur.bytes.size budget a u1 tag c :=
             ⟨bytes, hCall, decoded⟩
           dsimp only at decided
+          let prior : Session (Position id attempt ordinal) := ⟨cur.header, cur.bytes, none⟩
           rcases accepted : prior.accept (fragment tag c) with _ | next
           · unfold fragment at accepted
             rw [accepted] at decided
-            dsimp only at decided
-            obtain ⟨rfl, rfl⟩ := eio_pure_ok decided
-            dsimp only at tail
-            cases (eio_pure_ok tail).1
+            cases (eio_pure_ok decided).1
+          have nextEq : (⟨next.header, next.bytes, none⟩ : Session (Position id attempt ordinal)) = next := by
+            unfold ReportRanges.Session.accept at accepted
+            split at accepted
+            · cases accepted; rfl
+            · contradiction
           unfold fragment at accepted
           rw [accepted] at decided
           dsimp only at decided
           split at decided
           · rename_i complete
             obtain ⟨hd, rfl⟩ := eio_pure_ok decided
-            cases hd
-            dsimp only at tail
-            obtain ⟨ht, rfl⟩ := eio_pure_ok tail
-            cases ht
-            exact .done success accepted (beq_iff_eq.mp complete)
+            exact ⟨tag, c, next, success, accepted, nextEq,
+              .inl ⟨beq_iff_eq.mp complete, (Except.ok.inj hd).symm⟩⟩
           · rename_i partialRead
             obtain ⟨hd, rfl⟩ := eio_pure_ok decided
-            cases hd
-            exact .more success accepted (by simpa using partialRead) (ih _ _ tail)
+            exact ⟨tag, c, next, success, accepted, nextEq,
+              .inr ⟨by simpa using partialRead, (Except.ok.inj hd).symm⟩⟩
         · cases (eio_pure_ok h1).1
   · cases hErr
+
+/-- Every successful native reply follows the bounded loop and stops
+on its first complete prefix. No delivery premise is needed here. -/
+public theorem calls
+    (ok : Returns (readOpenSource endpoint deadline attempt ordinal (some id) budget absent)
+      s (.ok (echo, result)) t) :
+    Pull endpoint deadline id attempt ordinal budget (.start _) s [:rangeFuel budget].size echo result t := by
+  have len : ([:rangeFuel budget] : Std.Legacy.Range).size = rangeFuel budget := by
+    simp [Std.Legacy.Range.size]
+  rw [len]
+  unfold Returns readOpenSource Journal.PullSession.pull at ok
+  refine Qualified.pull_ok (P := fun m cur a =>
+      Pull endpoint deadline id attempt ordinal budget ⟨cur.header, cur.bytes, none⟩ a m echo result t)
+    ok ?_ ?_
+  · intro m cur u hStep
+    obtain ⟨tag, c, next, success, accepted, _, ⟨complete, eq⟩ | ⟨_, eq⟩⟩ := openSourceStep hStep
+    · obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Sum.inr.inj eq)
+      exact .done success accepted complete
+    · cases eq
+  · intro m cur u v nextCur hStep ih
+    obtain ⟨tag, c, next, success, accepted, nextEq, ⟨_, eq⟩ | ⟨partialRead, eq⟩⟩ := openSourceStep hStep
+    · cases eq
+    · cases eq
+      rw [nextEq] at ih
+      exact .more success accepted partialRead ih
 
 variable {base : _root_.Grpc.Server} {reader : Journal.OpenSourceChunks}
   {server : JournalAuthority.Id} {serverBudget : Nat} {snapshot source : ByteArray}
@@ -231,13 +211,13 @@ public theorem Pull.head {prior : Session (Position id attempt ordinal)} {fuel}
   | done read accepted _ | more read accepted _ _ =>
     refine ⟨_, _, _, _, read, accepted, ?_⟩
     have valid := (received read).1
-    unfold validateOpenSourceChunk at valid
-    simp only at valid
+    unfold validateOpenSourceChunk validateBoundedRange validateRangePosition
+      validSnapshot validRangeSlice at valid
     split at valid <;> try cases valid
     split at valid <;> cases valid
     rename_i checks
     simp only [Bool.and_eq_true, beq_iff_eq] at checks
-    exact checks.2
+    exact checks.2.2
 
 /-- Any refusal at the current position precludes a successful suffix.
 This includes later calls with an already assembled prefix. -/
@@ -272,10 +252,10 @@ private theorem preserved {prior next : Session (Position id attempt ordinal)}
   | none =>
     simp only [Pinned, hdr] at pin
     have same := pin _ _ _ read
-    simp [Pinned, fragment, same]
+    simp [Pinned, fragment, same, Journal.ReportChunk.source]
   | some h =>
     simp only [Pinned, hdr] at pin
-    simp [Session.valid, ReportRanges.Header.agrees, hdr, fragment, pin] at valid
+    simp [Session.valid, ReportRanges.Header.agrees, hdr, fragment, pin, Journal.ReportChunk.source] at valid
     simp [Pinned, pin]
     exact valid.2.2.1.1.symm
 
@@ -293,6 +273,7 @@ private theorem assembled {prior : Session (Position id attempt ordinal)} {fuel 
       associated paired read accepted
     obtain ⟨pin, stable⟩ := preserved fixed read accepted
     obtain ⟨length, slice⟩ := stored _ _ _ _ response pin
+    change c.sourceSize = source.size at length
     have bytes := (trace.step accepted).prefix (source := snapshot) (report := source) (by
       intro f member
       rcases List.mem_cons.mp member with rfl | earlier

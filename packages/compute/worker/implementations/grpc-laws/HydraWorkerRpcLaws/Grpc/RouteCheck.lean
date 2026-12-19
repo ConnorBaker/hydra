@@ -2,6 +2,7 @@ module
 
 import HydraFoundationProof.WP
 public import HydraSessions.AuthorityCall.Projection
+public import HydraTransportLaws.Grpc.Unary
 public import HydraWorkerRpc.Grpc.RouteCheck
 import all HydraWorkerRpc.Grpc.RouteCheck
 
@@ -330,6 +331,7 @@ public theorem client_trace {endpoint : Transport.Grpc.Endpoint}
     obtain ⟨bytes, w, hSent, run2⟩ := optionT_bind_some run1
     have sent := optionT_lift_some hSent
     unfold callUnary at sent
+    rw [Transport.Grpc.UnaryEndpoint.callBodyBefore_eq] at sent
     obtain ⟨_, w', g2, run3⟩ := optionT_bind_some run2
     obtain ⟨accepted, rfl⟩ := optionT_guard_some g2
     obtain ⟨now, t', hClock, run4⟩ := optionT_bind_some run3
@@ -449,6 +451,7 @@ public theorem instance_trace {endpoint : Transport.Grpc.Endpoint} {expected : W
     obtain ⟨bytes, w, hSent, run2⟩ := optionT_bind_some run1
     have sent := optionT_lift_some hSent
     unfold callUnary at sent
+    rw [Transport.Grpc.UnaryEndpoint.callBodyBefore_eq] at sent
     obtain ⟨_, w', g2, run3⟩ := optionT_bind_some run2
     obtain ⟨echo, rfl⟩ := optionT_guard_some g2
     obtain ⟨now, t', hClock, run4⟩ := optionT_bind_some run3

@@ -8,7 +8,6 @@ public import HydraQueueLaws.Registry.RealizationInventory
 public import HydraWebGatewayLaws.Jobsets.NativeAttribution
 public import HydraWebGatewayLaws.Jobsets.Remote
 import all HydraEvaluationApi.Journal
-import all HydraWeb.Jobsets.Remote
 import all HydraWeb.Jobsets.NativeFamily
 import all HydraWeb.Jobsets.NativeWorker
 import all HydraWeb.Jobsets.Verdict

@@ -129,9 +129,10 @@ public def Reader.heldCounts (r : Reader) : IO (Array (UInt64 × Nat)) := do
   let row ← IO.ofExcept (Lean.Json.parse answer >>= Lean.fromJson? (α := UInt64 × Nat))
   return #[row]
 
-/-- Recover the original grant independently of the destination. No winner
-yet differs from an unavailable or inconsistent evaluator history. -/
-public def evaluation (r : Reader) (trigger : Scheduled.Trigger) : IO (Option Grant) := do
+private abbrev ObsM := ReaderT Reader IO
+
+private def evaluationM (trigger : Scheduled.Trigger) : ObsM (Option Grant) := do
+  let r ← read
   let (call, original) ← Scheduled.proposalAt r.link trigger r.authority r.claimant
   let e := r.evaluator.bound
   let c := e.config
@@ -143,6 +144,11 @@ public def evaluation (r : Reader) (trigger : Scheduled.Trigger) : IO (Option Gr
     throw (IO.userError "unconfirmed historical evaluator grant")
   return some ⟨call, 0, r.authority.val⟩
 
+/-- Recover the original grant independently of the destination. No winner
+yet differs from an unavailable or inconsistent evaluator history. -/
+public def evaluation (r : Reader) (trigger : Scheduled.Trigger) : IO (Option Grant) :=
+  (evaluationM trigger).run r
+
 private def Reader.children (r : Reader) (trigger : Scheduled.Trigger) :=
   let d := r.destination.bound
   let read := PostgresAdmission.Identity.read d.source d.config
@@ -153,8 +159,9 @@ private def Reader.checkpoint (r : Reader) (g : Grant) : IO Snapshot := do
   let sql ← IO.ofExcept (latestStatement r.link.policy g)
   IO.ofExcept (parse (← r.tx sql true))
 
-private def child (r : Reader) (g : Grant) (snapshot : Snapshot) (item : SelectedIntent)
-    (key : Key) : IO Call := do
+private def childM (g : Grant) (snapshot : Snapshot) (item : SelectedIntent)
+    (key : Key) : ObsM Call := do
+  let r ← read
   let work ← IO.ofExcept g.work
   let page ← IO.ofExcept (ManagedWarm.lastPage work snapshot)
   let expected ← IO.ofExcept (ManagedWarm.classify r.link r.render g page)
@@ -164,18 +171,23 @@ private def child (r : Reader) (g : Grant) (snapshot : Snapshot) (item : Selecte
   let _ ← ManagedObservation.progress r.results item call
   return call
 
-/-- Observe the exact trigger and its committed prefix. An empty prefix
-is provisional. A registered child needs its original checkpoint, complete
-citation and managed enrollment before it can be shown. -/
-public def inspect (r : Reader) (trigger : Scheduled.Trigger) :
-    IO (Option (Grant × Option (SelectedIntent × Call))) := do
-  let some g ← evaluation r trigger | return none
+private def inspectM (trigger : Scheduled.Trigger) :
+    ObsM (Option (Grant × Option (SelectedIntent × Call))) := do
+  let r ← read
+  let some g ← evaluationM trigger | return none
   r.link.target.binding.verify
   let rows ← r.children trigger
   let snapshot ← r.checkpoint g
   match rows.toList with
   | [] => return some (g, none)
-  | [(item, key)] => return some (g, some (item, ← child r g snapshot item key))
+  | [(item, key)] => return some (g, some (item, ← childM g snapshot item key))
   | _ => throw (IO.userError "ambiguous scheduled realization")
+
+/-- Observe the exact trigger and its committed prefix. An empty prefix
+is provisional. A registered child needs its original checkpoint, complete
+citation and managed enrollment before it can be shown. -/
+public def inspect (r : Reader) (trigger : Scheduled.Trigger) :
+    IO (Option (Grant × Option (SelectedIntent × Call))) :=
+  (inspectM trigger).run r
 
 end Hydra.Controller.NamedEvaluationMaterialization.Postgres.ScheduledObservation

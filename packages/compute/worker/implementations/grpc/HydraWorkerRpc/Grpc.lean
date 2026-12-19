@@ -6,6 +6,7 @@ public import HydraWorker.LaunchDescriptor.Core
 public import HydraWorkerRpc.Grpc.Wire
 public import HydraWorker.ReservationScope.Core
 public import HydraWorkerApi.Protocol.WorkerControl
+import HydraTransport.Proto.Strict
 
 /-! The unary worker protocol checks scope and launch selection before
 calling the configured command handler. Clients verify replies against
@@ -50,64 +51,17 @@ private def maxMessageBytes := 32768
 def validProfile (value : String) : Bool :=
   LaunchDescriptor.validProfile value
 
-private inductive FieldKind where
-  | code
-  | text
-  | message
+open Hydra.Transport.Proto
 
--- The generated decoder normalizes varints to UInt64, then narrows codes.
--- Check each key, code and length before either conversion can hide overflow.
--- At byte ten only zero padding is possible for a UInt32.
-private def read32 (source : Bytes.Slice) (start : Nat) : Except String (Nat × Nat) := do
-  let (value, next) ← Proto.Wire.decodeVarint source start
-  unless value.toNat < UInt32.size && (next - start < 10 || source.get? (start + 9) == some 0) do
-    throw "worker control field exceeds uint32"
-  return (value.toNat, next)
+private def checkShape (bytes : ByteArray) (required : Nat) (types : Array Strict.FieldKind)
+    (limit := maxMessageBytes) : Except String Unit :=
+  Strict.checkPrefixRequired bytes required types (some limit) "worker control"
 
-private def checkShape (bytes : ByteArray) (required : Nat) (types : Array FieldKind)
-    (limit := maxMessageBytes) : Except String Unit := do
-  unless bytes.size ≤ limit do throw "worker control message exceeds its size limit"
-  let source := Bytes.Slice.ofByteArray bytes
-  let mut seen := Array.replicate types.size false
-  let mut pos := 0
-  for _ in [:types.size] do
-    if pos == bytes.size then break
-    let (key, start) ← read32 source pos
-    if key / 8 == 0 then throw "invalid worker control field number"
-    let index := key / 8 - 1
-    let some expected := types[index]? | throw "unknown worker control field"
-    let wire := match expected with
-      | .code => Proto.Wire.WireType.varint
-      | .text | .message => .lengthDelimited
-    unless key % 8 == wire.toNat && !(seen.getD index false) do
-      throw "wrong wire type or repeated worker control field"
-    let (value, next) ← read32 source start
-    pos := next
-    if wire == .lengthDelimited then
-      pos := next + value
-      unless pos ≤ bytes.size do throw "truncated worker control field"
-      match expected with
-      | .text =>
-        unless (String.fromUTF8? (bytes.extract next pos)).isSome do throw "invalid worker text"
-      | .message =>
-        -- Dispatch and evidence both have required fields. A present empty
-        -- submessage would otherwise be indistinguishable from absence.
-        if value == 0 then throw "empty worker control submessage"
-      | .code => pure ()
-    seen := seen.setIfInBounds index true
-  unless pos == bytes.size do throw "extra worker control fields"
-  for index in [:required] do
-    unless seen.getD index false do throw "missing worker control field"
+private def canonicalNat (text : String) : Except String Nat :=
+  Strict.canonicalNat text "worker identifier"
 
-private def canonicalNat (text : String) : Except String Nat := do
-  let some value := text.toNat? | throw "worker identifiers must be unsigned decimals"
-  unless toString value == text do throw "worker identifiers must be canonical decimals"
-  return value
-
-private def uint64 (text : String) : Except String UInt64 := do
-  let value ← canonicalNat text
-  unless value < UInt64.size do throw "worker identifier exceeds uint64"
-  return value.toUInt64
+private def uint64 (text : String) : Except String UInt64 :=
+  Strict.canonicalUInt64 text "worker identifier"
 
 /-- Encode a dispatch shared by control and optional observations. -/
 def encodeHandle (handle : DispatchHandle) : ByteArray :=
@@ -153,7 +107,7 @@ def encodeRequest (request : Request) (scope : String) : ByteArray :=
   ControlRequest.encode ⟨encodeHandle request.handle, request.command.code, request.command.data, scope⟩
 
 def decodeRequest (bytes : ByteArray) : Except String (Request × String) := do
-  checkShape bytes 2 #[.message, .code, .message, .text]
+  checkShape bytes 2 #[.nonEmptyMessage, .uint32, .nonEmptyMessage, .text]
   let wire ← ControlRequest.decode bytes
   let handle ← decodeHandle wire.dispatch
   unless wire.reservation_scope.isEmpty || ReservationScope.valid wire.reservation_scope do
@@ -230,7 +184,7 @@ private def decodeReply (request : Request) (bytes : ByteArray) (scope : String)
   let limit := match request.command with
     | .complete _ => maxMessageBytes + 2
     | _ => maxMessageBytes
-  checkShape bytes 3 #[.message, .code, .code, .code, .code, .message, .text] limit
+  checkShape bytes 3 #[.nonEmptyMessage, .uint32, .uint32, .uint32, .uint32, .nonEmptyMessage, .text] limit
   let wire ← ControlReply.decode bytes
   let handle ← decodeHandle wire.dispatch
   unless handle = request.handle ∧ wire.operation = request.command.code do

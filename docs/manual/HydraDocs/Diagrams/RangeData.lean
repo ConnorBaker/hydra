@@ -31,7 +31,7 @@ private def rangeArrows {authority attempt ordinal limit replies}
     return first ++ tail
 
 private def sample (offset : Nat) (bytes : ByteArray) : Reply :=
-  (none, ⟨⟨1, 0⟩, 0, offset, 5, .empty, none, bytes⟩)
+  (none, ⟨⟨1, 0⟩, 0, offset, ⟨5, .empty⟩, none, bytes⟩)
 
 /-- Two successful reads of one report. The arrows expose the local
 caller's event trace, without assuming an implementation of the peer. -/
@@ -42,10 +42,10 @@ public def orderedRanges : Except String (List Arrow) :=
     intro earlier response later split
     simp at split
   have first : Rounds none ⟨1, 0⟩ 0 3 [a] := start.push (response := a) (by
-    simp [Matches, a, sample, payload]
+    simp [Matches, a, sample, payload, Hydra.Evaluator.Journal.ReportChunk.size]
     decide)
   have both := first.push (response := b) (by
-    simp [Matches, a, b, sample, payload]
+    simp [Matches, a, b, sample, payload, Hydra.Evaluator.Journal.ReportChunk.size]
     decide)
   rangeArrows both [] [a, b] rfl
 

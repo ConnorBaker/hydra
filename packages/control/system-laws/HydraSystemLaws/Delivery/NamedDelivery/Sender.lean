@@ -5,7 +5,7 @@ public import HydraSystemLaws.Delivery.NamedDelivery.Publication.Subscriber
 public import HydraDeliveryFiles.NamedDelivery.Command
 public import HydraStore.PublicationEvidence
 public import HydraEvaluationLaws.Execution.JobPublication
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 public import HydraDeliveryFilesLaws.NamedDelivery.Command
 import all HydraDeliveryFiles.NamedDelivery.Command
 import all HydraSystemLaws.Delivery.NamedDelivery.Grpc
@@ -14,21 +14,7 @@ import all HydraSystemLaws.Store.PublicationRefinement.Joint.Retention
 
 namespace Hydra.Controller.NamedDelivery
 open Store.NamedReceipt Store.PublicationRefinement.Joint Issue
-open Hydra.WP Std.WP
-local notation "World" => ST.Internal.Void IO.RealWorld
-
-private theorem eio_bind_ok {ε α β : Type} {x : EIO ε α} {f : α → EIO ε β}
-    {b : β} {s t : World} (h : (x >>= f) s = .ok b t) :
-    ∃ a u, x s = .ok a u ∧ f a u = .ok b t := by
-  apply Triple.of_ok h
-  set_option experimental.vcgen true in vcgen
-  subst_vars
-  apply Exists.intro; apply Exists.intro; constructor <;> assumption
-
-private theorem eio_throw_ok {ε α : Type} {e : ε} {b : α} {s t : World}
-    (h : (throw e : EIO ε α) s = .ok b t) : False := by
-  apply Triple.of_ok h
-  set_option experimental.vcgen true in vcgen
+open Hydra.WP
 
 /-- Client constructed from the worker sender configuration. -/
 public def configured (cfg : Command.Sender) : Call :=
@@ -37,22 +23,57 @@ public def configured (cfg : Command.Sender) : Call :=
 variable {file orderFile state : System.FilePath} {stage : Command.Sender → Publish}
   {s t : World} {report : Lean.Json}
 
+private structure LoadedWitness (state : System.FilePath) (stage : Command.Sender → Publish)
+    (t : World) (report : Lean.Json) where
+  a : System.FilePath
+  b : System.FilePath
+  cfg : Command.Sender
+  o : Order
+  x : World
+  y : World
+  route : Option Command.DirectRoute
+  u : World
+  picked : Command.sender a b x = .ok (cfg, o) y
+  run : Command.run o state true (configured cfg) (stage cfg) route u = .ok report t
+
+private structure AttributedWitness {job : List String} {output source : String} {c : Citation}
+    {w : Winner} {target : Target} {receipt : Lean.Json} {o : Order} where
+  w_request : w.request = c.request
+  w_generation : w.generation = c.generation
+  order_eq : o = ⟨target.receiver, target.directory, w.history, w.scope, toString w.request,
+    toString w.generation, toString w.offer.operation, toString w.assignment,
+    toString w.offer.claimant, w.offer.descriptor, source, receipt⟩
+  original : Claim
+  held : Claim
+  check : o.check = .ok original
+  decode : decode w.retained source = .ok held
+  path_eq : original.root.path = w.path
+  root_eq : held.root = original.root
+  rows : ∀ p : String, original.table[p]? = held.table[p]?
+
+private theorem attributed_witness {job : List String} {output source : String} {c : Citation}
+    {w : Winner} {target : Target} {receipt : Lean.Json} {o : Order}
+    (issued : assemble job output c w target source receipt = .ok o) :
+    Nonempty (@AttributedWitness job output source c w target receipt o) := by
+  obtain ⟨_, _, _, _, request, generation, _, orderEq, _, _, original, held, _, _, _, _, _, _, _,
+    ok, read, _, _, path, root, rows⟩ := attributed issued
+  exact ⟨⟨request, generation, orderEq, original, held, ok, read, path, root, rows⟩⟩
+
 private theorem loaded (done : Command.runSender file orderFile state true configured stage s =
     .ok report t) :
-    ∃ a b cfg o x y route u, Command.sender a b x = .ok (cfg, o) y ∧
-      Command.run o state true (configured cfg) (stage cfg) route u = .ok report t := by
+    Nonempty (LoadedWitness state stage t report) := by
   unfold Command.runSender at done
-  obtain ⟨a, _, _, ha⟩ := eio_bind_ok done
-  obtain ⟨b, _, _, hb⟩ := eio_bind_ok ha
-  obtain ⟨_, _, _, hc⟩ := eio_bind_ok hb
+  obtain ⟨a, _, _, ha⟩ := EIO.bind_ok done
+  obtain ⟨b, _, _, hb⟩ := EIO.bind_ok ha
+  obtain ⟨_, _, _, hc⟩ := EIO.bind_ok hb
   dsimp +zetaHave only at hc
   split at hc
-  case isFalse => obtain ⟨_, _, err, _⟩ := eio_bind_ok hc; exact (eio_throw_ok err).elim
-  obtain ⟨⟨cfg, o⟩, _, picked, he⟩ := eio_bind_ok hc
-  obtain ⟨route, _, _, hf⟩ := eio_bind_ok he
+  case isFalse => obtain ⟨_, _, err, _⟩ := EIO.bind_ok hc; exact (EIO.throw_ok_absurd err).elim
+  obtain ⟨⟨cfg, o⟩, _, picked, he⟩ := EIO.bind_ok hc
+  obtain ⟨route, _, _, hf⟩ := EIO.bind_ok he
   dsimp +zetaHave only at hf
   simp only [↓reduceIte] at hf
-  exact ⟨a, b, cfg, o, _, _, route, _, picked, hf⟩
+  exact ⟨⟨a, b, cfg, o, _, _, route, _, picked, hf⟩⟩
 
 open Store.PublicationEvidence
 
@@ -107,16 +128,16 @@ public theorem checked_sender {Fact : Type*}
                     q.citation.derivation [] {q.selection.output} view facts ↔
                   ∃ i ∈ allowed facts, i.output q.citation.derivation q.selection.output =
                     some claim.root) := by
-  obtain ⟨a, b, cfg, o, x, y, route, u, picked, run⟩ := loaded done
+  obtain ⟨⟨a, b, cfg, o, x, y, route, u, picked, run⟩⟩ := loaded done
   refine ⟨a, b, cfg, o, x, y, route, u, picked, run, ?_⟩
   intro q e reference issued matched
   obtain ⟨_, _, _, _, _, same, _, _, _, _, assembled, _, first⟩ :=
     Publication.bindEntry_iff.mp matched
   obtain ⟨_, _, _, _, _, _, _, _, _, _, winner⟩ := issued
-  obtain ⟨_, _, _, _, request, generation, _⟩ := attributed assembled
+  obtain ⟨attr⟩ := attributed_witness assembled
   have key : q.winner.key = ⟨q.citation.request, q.citation.generation⟩ := by
     rw [same]
-    simp [Publication.handle, request, generation]
+    simp [Publication.handle, attr.w_request, attr.w_generation]
   rw [key] at winner
   obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _,
     _, _, _, _, held, prior, ref, i, j, nonce, k, _, _, _, _, _, _, path, read, checked,
@@ -171,14 +192,12 @@ private theorem paired_publication {Fact : Type*} {cfg : Command.Sender}
   obtain ⟨echo, actual, call, _, equal⟩ := Grpc.handled request.1 paired decoded
   obtain ⟨rfl, _, _, claim, valid, dest, dir, result, encoding, _, _, _, h, captured⟩ :=
     Receiver.openCallWith_confirmed opened call
-  obtain ⟨_, _, _, _, _, _, _, routeEq, _, _, original, held, _, _, _, _, _, _, _, ok,
-    read, _, _, path, root, rows⟩ := attributed assembled
-  have eq := Except.ok.inj (valid.symm.trans ok)
-  subst original
+  obtain ⟨attr⟩ := attributed_witness assembled
+  have eq := Except.ok.inj (valid.symm.trans attr.check)
   rw [← result.roots] at captured
-  refine ⟨_, actual, held, claim, request, call, equal, read, valid, root.symm, path, by rw [dir, routeEq],
-    dest, result, h, encoding, fun p => (rows p).symm.trans (result.metadata_eq p),
-    retained_read captured, ?_⟩
+  refine ⟨_, actual, attr.held, claim, request, call, equal, attr.decode, valid,
+    by rw [eq, attr.root_eq], by rw [eq, attr.path_eq], by rw [dir, attr.order_eq], dest, result,
+    h, encoding, fun p => (attr.rows p).symm.trans (eq ▸ result.metadata_eq p), retained_read captured, ?_⟩
   intro view meaning
   obtain ⟨_, _, _, _, _, _, _, _, _, _, _, verify, last, sameRows⟩ := capture_calls captured
   obtain ⟨registered, trusted⟩ := meaning _ _ _ _ verify last

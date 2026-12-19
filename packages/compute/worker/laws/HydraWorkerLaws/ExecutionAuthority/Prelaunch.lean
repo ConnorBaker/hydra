@@ -32,7 +32,7 @@ public def Probed (worker : Worker UInt64 UInt64 String Output Decision)
 public def Rechecked (worker : Worker UInt64 UInt64 String Output Decision)
     (h : DispatchHandle) (c u : Token) : Prop :=
   ∃ rows i row,
-    (worker.entries.ref.get : BaseIO _) (worker.entries.mutex.lock c).state = ⟨rows, u⟩ ∧
+    ((Hydra.WP.Mutex.ref worker.entries).get : BaseIO _) (worker.entries.mutex.lock c).state = ⟨rows, u⟩ ∧
     findExact rows h = some (i, row) ∧ row.phase = .pending
 
 /-- Every posted start with a configured check passed that check on this

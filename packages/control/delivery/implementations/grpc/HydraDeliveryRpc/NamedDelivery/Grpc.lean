@@ -15,7 +15,7 @@ namespace Hydra.Controller.NamedDelivery.Grpc
 private def service := "hydra.delivery.v1.Receiver"
 private def method := "Reconcile"
 
-private def encodeOrder (o : Order) : ByteArray :=
+private def encodeOrder (o : OrderWire) : ByteArray :=
   hydra_delivery_v1.Order.encode ⟨o.receiver, o.directory, o.history, o.scope,
     o.request, o.generation, o.operation, o.assignment, o.claimant, o.descriptor,
     o.source, o.receipt.compress.toUTF8⟩
@@ -23,7 +23,7 @@ private def encodeOrder (o : Order) : ByteArray :=
 private def json (bytes : ByteArray) : Option Lean.Json := do
   (Lean.Json.parse (← String.fromUTF8? bytes)).toOption
 
-private def decodeOrder (bytes : ByteArray) : Option Order := do
+private def decodeOrder (bytes : ByteArray) : Option OrderWire := do
   let o ← (hydra_delivery_v1.Order.decode bytes).toOption
   return ⟨o.receiver, o.directory, o.history, o.scope, o.request, o.generation,
     o.operation, o.assignment, o.claimant, o.descriptor, o.source, ← json o.receipt⟩

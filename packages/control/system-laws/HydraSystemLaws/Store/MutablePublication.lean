@@ -359,8 +359,9 @@ public theorem Change.replied {change : Change}
     ∃ a, change.Occurs registry id s a ∧ ∃ lock : IO.FS.Handle, lock.unlock a = .ok () t := by
   unfold Occurs runWith
   unfold runWith at ok
-  cases change <;> dsimp only [IO.FS.withFile] at ok ⊢
+  cases change
   case publish =>
+    dsimp +zetaHave only at ok ⊢
     split at ok
     case isFalse => obtain ⟨_, _, bad, _⟩ := eio_bind_ok ok; exact (eio_throw_ok bad).elim
     rename_i valid
@@ -368,6 +369,7 @@ public theorem Change.replied {change : Change}
     split at ok
     case isFalse => obtain ⟨_, _, bad, _⟩ := eio_bind_ok ok; exact (eio_throw_ok bad).elim
     rename_i key
+    rw [Hydra.WP.IO.FS.withFile_eq] at ok ⊢
     obtain ⟨lock, u, opened, ok⟩ := eio_bind_ok ok
     obtain ⟨_, v, enter, ok⟩ := eio_bind_ok ok
     obtain ⟨a, body, leave⟩ := finally_ok ok
@@ -377,6 +379,7 @@ public theorem Change.replied {change : Change}
     rw [ite_eq_left key]
     exact (EIO.bind_of_ok _ opened).trans ((EIO.bind_of_ok _ enter).trans body)
   case install =>
+    rw [Hydra.WP.IO.FS.withFile_eq] at ok ⊢
     obtain ⟨lock, u, opened, ok⟩ := eio_bind_ok ok
     obtain ⟨_, v, enter, ok⟩ := eio_bind_ok ok
     obtain ⟨a, body, leave⟩ := finally_ok ok
@@ -476,7 +479,7 @@ public theorem Change.Occurs.refines {change : Change} (event : change.Occurs re
   cases change with
   | install epoch =>
     unfold Occurs runWith at event
-    dsimp only [IO.FS.withFile] at event
+    rw [Hydra.WP.IO.FS.withFile_eq] at event
     obtain ⟨lock, u, opened, event⟩ := eio_bind_ok event
     obtain ⟨_, v, enter, body⟩ := eio_bind_ok event
     unfold lockedBody at body
@@ -491,13 +494,14 @@ public theorem Change.Occurs.refines {change : Change} (event : change.Occurs re
     exact ⟨Nat.le_max_left .., fun old present => ⟨old, present, .inl rfl⟩⟩
   | publish q retained =>
     unfold Occurs runWith at event
-    dsimp +zetaHave only [IO.FS.withFile] at event
+    dsimp +zetaHave only at event
     split at event
     case isFalse => obtain ⟨_, _, bad, _⟩ := eio_bind_ok event; exact (eio_throw_ok bad).elim
     rename_i valid
     obtain ⟨_, start, handle, event⟩ := eio_bind_ok event
     split at event
     case isFalse => obtain ⟨_, _, bad, _⟩ := eio_bind_ok event; exact (eio_throw_ok bad).elim
+    rw [Hydra.WP.IO.FS.withFile_eq] at event
     obtain ⟨lock, u, opened, event⟩ := eio_bind_ok event
     obtain ⟨_, v, enter, body⟩ := eio_bind_ok event
     unfold lockedBody at body

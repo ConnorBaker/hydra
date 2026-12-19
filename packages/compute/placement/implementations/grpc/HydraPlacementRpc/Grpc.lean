@@ -348,40 +348,24 @@ def planOn (channel : Hydra.Transport.Grpc.UnaryChannel) (snapshot : Snapshot) :
 /-- Evidence retained through the async deadline race. The response and
 decoder worlds are erased. This concerns framing, independently of which
 handler invocation supplied the bytes. -/
-def Framed (limit : Nat) (result : _root_.Grpc.CallResult) : Prop :=
-  ∃ response before after,
-    Hydra.Transport.Grpc.unaryResult limit response before = .ok result after
-
-private def unaryResponse (limit : Nat) (response : H2.Response) :
-    IO (Except String { result : _root_.Grpc.CallResult // Framed limit result }) := do
-  match ← (MonadAttach.attach (Hydra.Transport.Grpc.unaryResult limit response)).toBaseIO with
-  | .error cause => return .error cause.toString
-  | .ok result => return .ok ⟨result.val, response, result.property⟩
-
-private def checkedUnary (limits : Limits) (service method authority : String) (request : ByteArray)
-    (connection : H2.ClientConn) : Std.Async.Async (Except String
-      { result : _root_.Grpc.CallResult // Framed limits.replyBytes result }) := do
-  let response ← Hydra.Transport.Grpc.boundedUnaryResponse connection limits.receiveWireBytes
-    service method authority request
-  unaryResponse limits.replyBytes response
+abbrev Framed := Hydra.Transport.Grpc.Framed
 
 def callNativeBefore (host : String) (address : Std.Net.SocketAddressV4)
     (deadline : Nat) (limits : Limits) (service method : String) (request : ByteArray) :
-    IO (Except String _root_.Grpc.CallResult) := do
-  let checked ← Hydra.Transport.Grpc.withConnectionBefore address deadline
-    (checkedUnary limits service method host request)
-    (some limits.receiveWireBytes)
-  return checked.map Subtype.val
+    IO (Except String _root_.Grpc.CallResult) :=
+  Hydra.Transport.Grpc.UnaryEndpoint.callCheckedAddressBefore
+    ⟨service, method, "unary", limits.replyBytes, limits.receiveWireBytes⟩
+    host address deadline request
 
 private def callEndpointBefore (endpoint : Endpoint) (deadline : Nat) (limits : Limits)
-    (resolve : AddressResolver) (request : ByteArray) : IO (Except String _root_.Grpc.CallResult) := do
+    (resolve : AddressResolver) (request : ByteArray) : IO (Except String _root_.Grpc.CallResult) :=
   -- Keep the established IPv4 meaning of `localhost` and the host-only HTTP authority.
   let resolvePlanner : AddressResolver := fun host port =>
     if host == "localhost" then pure #[.v4 ⟨Std.Net.IPv4Addr.ofParts 127 0 0 1, port⟩]
     else resolve host port
-  let checked ← endpoint.withConnectionBefore deadline
-    (checkedUnary limits service method endpoint.host request) (some limits.receiveWireBytes) resolvePlanner
-  return checked.map Subtype.val
+  Hydra.Transport.Grpc.UnaryEndpoint.callCheckedBefore
+    ⟨service, method, "unary", limits.replyBytes, limits.receiveWireBytes⟩
+    endpoint deadline request endpoint.host resolvePlanner
 
 /-- Send a bounded unary protobuf payload across one owned native connection.
 Only its complete checked success envelope supplies a received payload. -/

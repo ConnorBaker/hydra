@@ -15,8 +15,10 @@ open Journal (ReadResult)
 
 variable {ε : Type}
 
-private def loop (r : Request) (read : Nat → IO (Except ε Fragment)) (invalid : String → ε) :
-    Nat → Session r → IO (Except ε (Option String × ReadResult ByteArray ByteArray ByteArray))
+/-- Effect-polymorphic bounded reconstruction loop. -/
+@[expose] public def loopM {m : Type → Type _} [Monad m] (r : Request)
+    (read : Nat → m (Except ε Fragment)) (invalid : String → ε) :
+    Nat → Session r → m (Except ε (Option String × ReadResult ByteArray ByteArray ByteArray))
   | 0, _ => pure (.error (invalid "incomplete report after maximum number of ranges"))
   | fuel + 1, s => do
     match ← read s.bytes.size with
@@ -27,12 +29,30 @@ private def loop (r : Request) (read : Nat → IO (Except ε Fragment)) (invalid
       | some next =>
         match next.finish with
         | some page => return .ok (f.echo, .page page)
-        | none => loop r read invalid fuel next
+        | none => loopM r read invalid fuel next
+
+/-- Read one ordinal from byte zero in an arbitrary monad `m`, stopping at
+the first complete page or failure. -/
+@[expose] public def pullM {m : Type → Type _} [Monad m] (r : Request) (fuel : Nat)
+    (read : Nat → m (Except ε Fragment)) (invalid : String → ε) :
+    m (Except ε (Option String × ReadResult ByteArray ByteArray ByteArray)) :=
+  loopM r read invalid fuel (.start r)
+
+@[expose] public def loop (r : Request) (read : Nat → IO (Except ε Fragment)) (invalid : String → ε)
+    (fuel : Nat) (s : Session r) :
+    IO (Except ε (Option String × ReadResult ByteArray ByteArray ByteArray)) :=
+  loopM r read invalid fuel s
 
 /-- Read one ordinal from byte zero, stopping at the first complete page or
 failure. The adapter supplies the decoder and the bound on calls. -/
-public def pull (r : Request) (fuel : Nat) (read : Nat → IO (Except ε Fragment)) (invalid : String → ε) :
+@[expose] public def pull (r : Request) (fuel : Nat) (read : Nat → IO (Except ε Fragment)) (invalid : String → ε) :
     IO (Except ε (Option String × ReadResult ByteArray ByteArray ByteArray)) :=
   loop r read invalid fuel (.start r)
+
+/-- `pull` agrees definitionally with `pullM` instantiated at `IO`. -/
+public theorem pull_eq_pullM (r : Request) (fuel : Nat) (read : Nat → IO (Except ε Fragment))
+    (invalid : String → ε) :
+    pull r fuel read invalid = pullM r fuel read invalid :=
+  rfl
 
 end Hydra.Evaluator.ReportRanges

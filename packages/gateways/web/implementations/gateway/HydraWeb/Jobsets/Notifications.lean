@@ -7,6 +7,7 @@ public import HydraNotificationsSQLite.BuildDecisions
 public import HydraSqlPostgres.Service
 public import HydraNotificationsPostgres.Postgres
 import HydraAdmission.SweepWake
+import HydraFoundation.Config
 import HydraRegistrySQLite.JobsetRunRegistry
 import HydraRegistrySQLite.RealizationRegistration
 
@@ -32,26 +33,26 @@ public inductive Journal where
   | postgres (target : Hydra.Sql.Postgres.ServiceTarget) (identity : String)
 
 public instance : FromJson Journal where
-  fromJson? json := do
-    let fields ← json.getObj?
-    match fields.getD "backend" (toJson "sqlite") with
-    | .str "sqlite" => return .sqlite (← fromJson? json)
-    | .str "postgres" =>
-      unless fields.toList.all (fun (key, _) =>
-          ["backend", "service", "serviceFile", "identity"].contains key) do
-        throw "unexpected PostgreSQL notification journal field"
-      return .postgres (← fromJson? json) (← json.getObjValAs? String "identity")
-    | _ => throw "expected notification journal backend sqlite or postgres"
+  fromJson? json := Hydra.Config.decodeObj json fun fields =>
+    (Hydra.Config.fieldD fields "backend" "sqlite").andThen fun
+      | "sqlite" => .sqlite <$> Hydra.Config.Validate.ofExcept (fromJson? json)
+      | "postgres" =>
+        Hydra.Config.rejectUnknownFields fields #["backend", "service", "serviceFile", "identity"] *>
+          (.postgres <$>
+            Hydra.Config.Validate.ofExcept (fromJson? json) <*>
+            Hydra.Config.field fields "identity")
+      | _ => .fail "expected notification journal backend sqlite or postgres"
 
 public structure Route where
   subscriber : Subscriber
   inbox : Journal
 
 public instance : FromJson Route where
-  fromJson? json := do
-    unless (← json.getObj?).toList.all (fun (key, _) => ["name", "generation", "inbox"].contains key) do
-      throw "expected a notification subscriber name, generation and inbox"
-    return ⟨← fromJson? json, ← json.getObjValAs? Journal "inbox"⟩
+  fromJson? json := Hydra.Config.decodeObj json fun fields =>
+    Hydra.Config.rejectUnknownFields fields #["name", "generation", "inbox"] *>
+      (Route.mk <$>
+        Hydra.Config.Validate.ofExcept (fromJson? json) <*>
+        Hydra.Config.field fields "inbox")
 
 /-- Scheduling is local to this gateway. Only the sender and subscriber
 identities enter the durable binding. -/
@@ -64,13 +65,13 @@ public structure Config where
   sourceIdentity : Option String := none
 
 public instance : FromJson Config where
-  fromJson? json := do
-    let fields ← json.getObj?
-    unless fields.toList.all (fun (key, _) => ["sender", "subscribers", "wakeOnChange", "sourceIdentity"].contains key) do
-      throw "select the notification backend on each journal"
-    return ⟨← json.getObjValAs? Journal "sender", ← json.getObjValAs? (Array Route) "subscribers",
-      ← fromJson? (fields.getD "wakeOnChange" (toJson false)),
-      ← (fields.get? "sourceIdentity").mapM (fromJson? (α := String))⟩
+  fromJson? json := Hydra.Config.decodeObj json fun fields =>
+    Hydra.Config.rejectUnknownFields fields #["sender", "subscribers", "wakeOnChange", "sourceIdentity"] *>
+      (Config.mk <$>
+        Hydra.Config.field fields "sender" <*>
+        Hydra.Config.field fields "subscribers" <*>
+        Hydra.Config.fieldD fields "wakeOnChange" false <*>
+        Hydra.Config.optField fields "sourceIdentity")
 
 private def sqliteSource (sqlite database : System.FilePath) (history : String) : Source :=
   let read := readSource sqlite database history

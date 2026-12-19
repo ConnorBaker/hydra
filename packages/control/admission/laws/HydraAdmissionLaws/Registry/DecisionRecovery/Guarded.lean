@@ -2,7 +2,7 @@ module
 
 public import HydraAdmissionLaws.Registry.DecisionRecovery
 public import HydraAuthorityLaws.Execution.RequestResolution.Refinement
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 import all HydraAdmissionLaws.Registry.DecisionRecovery
 import all HydraAuthorityLaws.Execution.RequestResolution
 import all HydraAuthorityLaws.Execution.RequestResolution.Refinement
@@ -33,19 +33,9 @@ open Relation
 open ConcurrentGrants InvocationHistory
 open Hydra.WP Std.WP
 
-local notation "Token" => ST.Internal.Void IO.RealWorld
-
-variable {Op Worker Work E D : Type} {k : Key} {s t : Token}
+variable {Op Worker Work E D : Type} {k : Key} {s t : World}
   {w : Dispatch Op Worker Work} {e : E} {result : Except IO.Error Authorized.ResolveResult}
   {work : Key → Dispatch Op Worker Work → IO (Option E)}
-
-section
-set_option experimental.vcgen true
-
-private theorem base_pure {α : Type} (x : α) (s : Token) :
-    (pure x : BaseIO α) s = ⟨x, s⟩ := by
-  apply Triple.BaseIO_of
-  vcgen
 
 private theorem runner {execution : Execution Op Worker Work D}
     {classify : Key → Dispatch Op Worker Work → E → IO (Option D)} {d : D}
@@ -58,38 +48,36 @@ private theorem runner {execution : Execution Op Worker Work D}
   rw [base_bind] at run
   rw [step_bind] at run
   cases poll : execution.dispatch k s with
-  | error => rw [poll] at run; dsimp only at run; rw [base_pure] at run; cases run
+  | error => rw [poll] at run; dsimp only at run; rw [BaseIO.pure_eq] at run; cases run
   | ok seen a =>
     rw [poll] at run
     cases seen with
-    | none => dsimp only at run; rw [base_pure] at run; cases run
+    | none => dsimp only at run; rw [BaseIO.pure_eq] at run; cases run
     | some dispatch =>
       dsimp only at run
       rw [step_bind] at run
       cases report : work k dispatch a with
-      | error => rw [report] at run; dsimp only at run; rw [base_pure] at run; cases run
+      | error => rw [report] at run; dsimp only at run; rw [BaseIO.pure_eq] at run; cases run
       | ok evidence b =>
         rw [report] at run
         cases evidence with
-        | none => dsimp only at run; rw [base_pure] at run; cases run
+        | none => dsimp only at run; rw [BaseIO.pure_eq] at run; cases run
         | some value =>
           dsimp only at run
           rw [step_bind] at run
           cases check : classify k dispatch value b with
-          | error => rw [check] at run; dsimp only at run; rw [base_pure] at run; cases run
+          | error => rw [check] at run; dsimp only at run; rw [BaseIO.pure_eq] at run; cases run
           | ok answer c =>
             rw [check] at run
             cases answer with
-            | none => dsimp only at run; rw [base_pure] at run; cases run
+            | none => dsimp only at run; rw [BaseIO.pure_eq] at run; cases run
             | some decision =>
               dsimp only at run
               erw [lift_pure] at run
               dsimp only at run
-              rw [base_pure] at run
+              rw [BaseIO.pure_eq] at run
               cases run
               exact ⟨a, b, c, rfl, report, check, rfl⟩
-
-end
 
 variable {Owner Intent Provenance Time Reference Failure : Type} [Preorder Time]
 
@@ -117,9 +105,9 @@ public structure Occurrence (Op Worker Work E : Type) where
   /-- The classifier installed for this run. -/
   classify : Key → Dispatch Op Worker Work → E → IO (Option Outcome)
   /-- Controller entry. -/
-  entry : Token
+  entry : World
   /-- Controller return. -/
-  exit : Token
+  exit : World
 
 /-- Attribute a guarded invocation to one classified run. The adapter
 must justify the poll against this history, authenticate evidence for
@@ -170,6 +158,41 @@ private theorem admitted {provider : Request} {rules : Rules}
 
 variable [DecidableEq Op] [DecidableEq Worker] [DecidableEq Work]
 
+private structure RunnerWitness [DecidableEq Op] [DecidableEq Worker] [DecidableEq Work]
+    (log : Journal Op Worker Work) (original : Request) (policy : Rules)
+    (authentic : Request → Dispatch Op Worker Work → E → Prop)
+    (decode : E → Evidence) (i : Visit) (call : Occurrence Op Worker Work E) where
+  w : Dispatch Op Worker Work
+  e : E
+  decision : Evidenced.Decision Reference
+  s : World
+  result : Except IO.Error Authorized.ResolveResult
+  ran : Recoverable.runClassified call.execution original.key call.work call.classify call.entry =
+    ⟨⟨.resolutionAttempted w e result, decision.status⟩, call.exit⟩
+  command : i.call = .resolve original.key w.claimant w.assignment decision.status
+  receipt : i.reply.map Prod.snd = result.toOption.map Journal.Reply.resolve
+  guard : (call.execution.resolve original.key w.claimant w.assignment decision.status).toBaseIO s =
+    ⟨result, call.exit⟩
+  poll : ∃ pre, pre <+: log ∧ (Journal.recover pre).pendingDispatch original.key = some w
+  trusted : authentic original w e
+  who : (decode e).attempt.claimant = w.claimant
+  number : (decode e).attempt.assignment = w.assignment
+  approved : original.admits policy (decode e).attempt (decode e).observed
+  offered : (decode e).observed.proposal = some decision
+
+private theorem proposedWitness {call : Occurrence Op Worker Work E}
+    (source : FromRunner log original policy authentic decode i call) :
+    Nonempty (RunnerWitness log original policy authentic decode i call) := by
+  obtain ⟨provider, rules, w, e, result, d, restrict, command,
+    reply, run, poll, auth, check⟩ := source
+  obtain ⟨a, b, c, dispatch, report, classified, guard⟩ :=
+    runner (execution := call.execution) (work := call.work) (classify := call.classify) (k := original.key) run
+  obtain ⟨trusted, who, number⟩ := auth a b report
+  obtain ⟨decision, selected, rfl⟩ := Option.map_eq_some_iff.mp (check b c classified)
+  obtain ⟨ok, offered⟩ := (Hydra.RequestResolution.Request.propose_eq_some_iff ..).mp selected
+  exact ⟨⟨w, e, decision, c, result, run, command, reply, guard, poll a dispatch,
+    trusted, who, number, admitted restrict ok, offered⟩⟩
+
 /-- Invert a classified proposal, including a failed resolution call.
 Recover the original policy test, full dispatch, supplied evidence and
 the actual guard invocation. This does not give the erased evidence
@@ -177,7 +200,7 @@ reference back to a reader of an ordinary outcome. -/
 public theorem proposed {call : Occurrence Op Worker Work E}
     (source : FromRunner log original policy authentic decode i call) :
     ∃ (w : Dispatch Op Worker Work) (e : E) (decision : Evidenced.Decision Reference)
-        (s : Token)
+        (s : World)
         (result : Except IO.Error Authorized.ResolveResult),
       Recoverable.runClassified call.execution original.key call.work call.classify call.entry =
         ⟨⟨.resolutionAttempted w e result, decision.status⟩, call.exit⟩ ∧
@@ -190,15 +213,9 @@ public theorem proposed {call : Occurrence Op Worker Work E}
       (decode e).attempt.assignment = w.assignment ∧
       original.admits policy (decode e).attempt (decode e).observed ∧
       (decode e).observed.proposal = some decision := by
-  obtain ⟨provider, rules, w, e, result, d, restrict, command,
-    reply, run, poll, auth, check⟩ := source
-  obtain ⟨a, b, c, dispatch, report, classified, guard⟩ :=
-    runner (execution := call.execution) (work := call.work) (classify := call.classify) (k := original.key) run
-  obtain ⟨trusted, who, number⟩ := auth a b report
-  obtain ⟨decision, selected, rfl⟩ := Option.map_eq_some_iff.mp (check b c classified)
-  obtain ⟨ok, offered⟩ := (Hydra.RequestResolution.Request.propose_eq_some_iff ..).mp selected
-  exact ⟨w, e, decision, c, result, run, command, reply, guard, poll a dispatch,
-    trusted, who, number, admitted restrict ok, offered⟩
+  obtain ⟨rw⟩ := proposedWitness source
+  exact ⟨rw.w, rw.e, rw.decision, rw.s, rw.result, rw.ran, rw.command, rw.receipt,
+    rw.guard, rw.poll, rw.trusted, rw.who, rw.number, rw.approved, rw.offered⟩
 
 open Authorized.State (assignmentCount assignmentCount_le_of_steps)
 
@@ -307,7 +324,7 @@ public theorem terminal
       ∃ pre i post, order = pre ++ i :: post ∧ i ∈ calls ∧
         Submitted i original.key req.claimant n outcome ∧
         (i.call.run (Journal.recover (pre.map Invocation.call))).1 = .resolve .committed ∧
-        ∃ (e : E) (decision : Evidenced.Decision Reference) (guardStart : Token)
+        ∃ (e : E) (decision : Evidenced.Decision Reference) (guardStart : World)
             (result : Except IO.Error Authorized.ResolveResult),
           Recoverable.runClassified (runs i.start).execution original.key (runs i.start).work
               (runs i.start).classify (runs i.start).entry =
@@ -326,20 +343,23 @@ public theorem terminal
   rcases position ok winner with impossible | ⟨pre, i, post, eq, submitted, commit⟩
   · cases impossible.1
   have member := schedule.occurrences.1 (show i ∈ order by simp [eq])
-  obtain ⟨w, e, d, start, result, ran, command, receipt, guard, ⟨prior, sub, pending⟩,
-    trusted, who, number, approved, offered⟩ := proposed (sources pre i post eq _ _ _ submitted)
+  obtain ⟨rw⟩ := proposedWitness (sources pre i post eq _ _ _ submitted)
   obtain ⟨_, claimant, assignment, status⟩ :=
-    Journal.Command.resolve.inj (command.symm.trans submitted.1)
+    Journal.Command.resolve.inj (rw.command.symm.trans submitted.1)
+  obtain ⟨prior, sub, pending⟩ := rw.poll
   have initial : prior <+: order.map Invocation.call := by
     rw [eq, List.map_append]
     exact sub.trans (List.prefix_append ..)
   have exactWork := same_dispatch ⟨prior, initial, pending⟩ winner assignment
+  have ran := rw.ran
+  have trusted := rw.trusted
+  have guard := rw.guard
   rw [exactWork, status] at ran
   rw [exactWork] at trusted
   rw [claimant, assignment, status] at guard
-  exact ⟨op, req, n, winner, grant, pre, i, post, eq, member, submitted, commit, e, d, start,
-    result, ran, guard, receipt, trusted, who.trans claimant, number.trans assignment, approved,
-    offered, status⟩
+  exact ⟨op, req, n, winner, grant, pre, i, post, eq, member, submitted, commit, rw.e, rw.decision, rw.s,
+    rw.result, ran, guard, rw.receipt, trusted, rw.who.trans claimant, rw.number.trans assignment, rw.approved,
+    rw.offered, status⟩
 
 /-- After protection, every served continuation preserves the full winner.
 The guarded retry still checks the winning claimant and assignment. A
@@ -428,7 +448,7 @@ refusal. Every legal continuation preserves both answers. -/
 public theorem interrupted_replacement
     {store peer : RecoverableStore Op Worker Work}
     {classify : Key → Dispatch Op Worker Work → E → IO (Option Outcome)}
-    {d : Outcome} {a b c u : Token} {op : Op} {request : GrantRecovery.Request Worker Work}
+    {d : Outcome} {a b c u : World} {op : Op} {request : GrantRecovery.Request Worker Work}
     {cut committed compared last : State Op Worker Work}
     (cause : IO.Error)
     (poll : store.dispatch k s = .ok (some w) a)
@@ -490,7 +510,7 @@ public theorem interrupted_replacement
     erw [lift_pure]
     rw [EIO.toBaseIO_eq_error.mpr dropped]
     dsimp only
-    rw [base_pure]
+    rw [BaseIO.pure_eq]
   · change (last.authority k).observe = _
     rw [final.1]
     rfl

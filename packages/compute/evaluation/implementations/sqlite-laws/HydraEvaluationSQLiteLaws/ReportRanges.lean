@@ -68,7 +68,7 @@ private theorem decode {snap : Snapshot} {report : ByteArray} {offset : Nat}
     (len : size.toNat? = some report.size) (data : Blob bytes (report.extract offset (offset + r.limit)))
     (sealFields : TerminalFields snap ending) :
     rangeReply r.attempt r.ordinal offset r.limit (source :: size :: bytes :: ending) =
-      pure (.chunk ⟨r.attempt, r.ordinal, offset, report.size, snap.source, snap.terminal,
+      pure (.chunk ⟨r.attempt, r.ordinal, offset, ⟨report.size, snap.source⟩, snap.terminal,
         report.extract offset (offset + r.limit)⟩) := by
   unfold Blob at src data
   have width : (report.extract offset (offset + r.limit)).size = min r.limit (report.size - offset) := by
@@ -258,7 +258,7 @@ public theorem record_slice {field : Journal.RecordField} {offset : Nat}
       u (.chunk c) v) :
     ∃ snap report value, journal snap ∧ snap.rows[ordinal]? = some report ∧
       recordValue snap report field = some value ∧
-      c = ⟨attempt, ordinal, field, offset, snap.source.size, report.size, recordId (snap.source, report),
+      c = ⟨attempt, ordinal, offset, ⟨field, snap.source.size, report.size, recordId (snap.source, report)⟩,
           snap.outcome.map (fun y => ⟨snap.rows.length, y.size, outcomeId y⟩),
           value.extract offset (offset + limit)⟩ := by
   unfold recordChunks at ok

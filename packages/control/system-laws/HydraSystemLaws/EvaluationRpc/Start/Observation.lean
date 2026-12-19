@@ -2,7 +2,7 @@ module
 
 public import HydraTransportLaws.Grpc.Reply
 public import HydraEvaluationRpc.Grpc.Start
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 public import HydraSystemLaws.Profiles.Attribution
 public import HydraEvaluationLaws.Prelaunch
 public import HydraSystemLaws.Profiles.ManagedObservation
@@ -22,32 +22,15 @@ namespace Hydra.Evaluator.Grpc.Start.Legacy
 
 open Hydra.Evaluator.Profiles (Admission Request Service)
 open Hydra.WP Std.WP
-local notation "Token" => ST.Internal.Void IO.RealWorld
 
-variable {s t : Token} {endpoint : Endpoint}
-
-private theorem eio_bind_ok {ε α β : Type} {x : EIO ε α} {f : α → EIO ε β}
-    {b : β} {s t : Token} (h : (x >>= f) s = .ok b t) :
-    ∃ a u, x s = .ok a u ∧ f a u = .ok b t := by
-  apply Triple.of_ok h
-  set_option experimental.vcgen true in vcgen
-  subst_vars
-  apply Exists.intro
-  apply Exists.intro
-  constructor <;> assumption
-
-private theorem eio_pure_ok {ε α : Type} {a b : α} {s t : Token}
-    (h : (pure a : EIO ε α) s = .ok b t) : a = b ∧ s = t := by
-  apply Triple.of_ok h
-  set_option experimental.vcgen true in vcgen <;> assumption
+variable {s t : World} {endpoint : Endpoint}
 
 private theorem of_lift {α : Type} {x : IO α} {a : Except IO.Error α}
     (seen : (liftM x.toBaseIO : IO _) s = .ok a t) :
     x s = (match a with | .ok b => .ok b t | .error e => .error e t) := by
-  apply Triple.of_ok seen
-  set_option experimental.vcgen true in vcgen
-  · rename_i b u hx heq ht; subst heq ht; exact hx
-  · rename_i e u hx heq ht; subst heq ht; exact hx
+  cases a with
+  | ok b => exact EIO.lift_toBaseIO_ok seen
+  | error e => exact EIO.toBaseIO_eq_error.mp (EIO.lift_BaseIO_ok seen)
 
 /-- A key-only request can select a binding larger than the request itself.
 If even the initial empty page cannot carry that source, the callback rejects
@@ -61,8 +44,7 @@ public theorem unbound_too_large {worker : Service} {bytes binding : ByteArray} 
   change handleOne worker bytes s = _
   unfold handleOne
   simp only [decoded, configured, tooBig, Option.isNone_none, ↓reduceIte]
-  refine Triple.ok_of ?_
-  set_option experimental.vcgen true in vcgen
+  exact EIO.pure_eq _ s
 
 /-- A single attributed submission, shared by both attempts when a caller retries. -/
 public structure Submission where
@@ -101,14 +83,14 @@ public theorem submission_codec {q : Submission} {result}
     q.Codec ∨ ∃ message, result = .error (.invalidRequest message) := by
   unfold startAttributedOn at run
   split at run
-  case isFalse => obtain ⟨rfl, _⟩ := eio_pure_ok run; exact .inr ⟨_, rfl⟩
+  case isFalse => obtain ⟨rfl, _⟩ := EIO.pure_ok run; exact .inr ⟨_, rfl⟩
   split at run
-  case isFalse => obtain ⟨rfl, _⟩ := eio_pure_ok run; exact .inr ⟨_, rfl⟩
+  case isFalse => obtain ⟨rfl, _⟩ := EIO.pure_ok run; exact .inr ⟨_, rfl⟩
   dsimp only at run
   split at run
-  case isTrue => obtain ⟨rfl, _⟩ := eio_pure_ok run; exact .inr ⟨_, rfl⟩
+  case isTrue => obtain ⟨rfl, _⟩ := EIO.pure_ok run; exact .inr ⟨_, rfl⟩
   split at run
-  case isFalse => obtain ⟨rfl, _⟩ := eio_pure_ok run; exact .inr ⟨_, rfl⟩
+  case isFalse => obtain ⟨rfl, _⟩ := EIO.pure_ok run; exact .inr ⟨_, rfl⟩
   exact .inl (Submission.checked (by assumption))
 
 /-- One complete server invocation, associated externally with its corresponding caller. -/
@@ -116,9 +98,9 @@ public structure Invocation where
   /-- The routed service. -/
   worker : Service
   /-- Service input token, independent of the client's tokens. -/
-  initial : Token
+  initial : World
   /-- Service output token. -/
-  final : Token
+  final : World
 
 /-- The actual service invocation for the submitted command. -/
 public def Invocation.applied (i : Invocation) (q : Submission) (result : Except Profiles.Refusal Admission) :=
@@ -126,7 +108,7 @@ public def Invocation.applied (i : Invocation) (q : Submission) (result : Except
 
 /-- The response consumed on this attempt, independently of its origin. -/
 public def Received {α : Type} (endpoint : Endpoint) (call : Nat → IO H2.Response)
-    (limit : Nat) (decode : ByteArray → Except String α) (s t : Token) :
+    (limit : Nat) (decode : ByteArray → Except String α) (s t : World) :
     Except Error α → Prop
   | .ok value => ∃ deadline u response v result,
       (liftM endpoint.deadline : IO Nat) s = .ok deadline u ∧
@@ -149,7 +131,7 @@ public def Received {α : Type} (endpoint : Endpoint) (call : Nat → IO H2.Resp
   | _ => True
 
 /-- Match the checked response to this invocation externally. -/
-public def Delivered (i : Invocation) (q : Submission) (endpoint : Endpoint) (s t : Token) : Prop :=
+public def Delivered (i : Invocation) (q : Submission) (endpoint : Endpoint) (s t : World) : Prop :=
   ∀ deadline u response v result, (liftM endpoint.deadline : IO Nat) s = .ok deadline u →
     receive endpoint deadline q.bytes u = .ok response v →
     Hydra.Transport.Grpc.unaryResult 512 response v = .ok result t →
@@ -170,25 +152,25 @@ private theorem handled {bytes : ByteArray} {status : _root_.Grpc.Status} (codec
   change handleOne i.worker q.bytes i.initial = _ at run
   unfold handleOne at run
   simp only [codec.1] at run
-  obtain ⟨result, u, seen, rest⟩ := eio_bind_ok run
+  obtain ⟨result, u, seen, rest⟩ := EIO.bind_ok run
   have eq := of_lift seen
   cases result with
-  | error => obtain ⟨h1, _⟩ := eio_pure_ok rest; cases h1; constructor <;> intro h <;> cases h
+  | error => obtain ⟨h1, _⟩ := EIO.pure_ok rest; cases h1; constructor <;> intro h <;> cases h
   | ok outcome =>
     dsimp only at eq
     cases outcome with
     | error reason =>
       cases reason with
       | unknownProfile =>
-        obtain ⟨h1, h2⟩ := eio_pure_ok rest
+        obtain ⟨h1, h2⟩ := EIO.pure_ok rest
         cases (Prod.mk.inj h1).2
         exact ⟨fun h => (by cases h), fun _ => by cases h2; exact eq⟩
       | _ =>
-        obtain ⟨h1, _⟩ := eio_pure_ok rest
+        obtain ⟨h1, _⟩ := EIO.pure_ok rest
         cases (Prod.mk.inj h1).2
         constructor <;> intro h <;> cases h
     | ok observed =>
-      obtain ⟨h1, h2⟩ := eio_pure_ok rest
+      obtain ⟨h1, h2⟩ := EIO.pure_ok rest
       cases h1; cases h2
       exact ⟨fun _ => ⟨observed, eq, rfl⟩, fun h => by cases h⟩
 
@@ -201,7 +183,7 @@ public theorem issued {bytes : ByteArray} (codec : q.Codec)
 
 /-- Attribution of a checked admission, a routed unknown-profile refusal,
 or the unsuccessful physical call itself. Other errors remain unclassified. -/
-public def Result (i : Invocation) (q : Submission) (endpoint : Endpoint) (s t : Token) :
+public def Result (i : Invocation) (q : Submission) (endpoint : Endpoint) (s t : World) :
     Except Error Admission → Prop
   | .ok a => Delivered i q endpoint s t → i.applied q (.ok a)
   | .error (.status status) => status.code = .notFound →
@@ -219,27 +201,27 @@ public theorem observed {result : Except Error Admission}
     Result i q endpoint s t result := by
   unfold startAttributedOn at run
   split at run
-  case isFalse => obtain ⟨rfl, _⟩ := eio_pure_ok run; exact ⟨trivial, trivial⟩
+  case isFalse => obtain ⟨rfl, _⟩ := EIO.pure_ok run; exact ⟨trivial, trivial⟩
   split at run
-  case isFalse => obtain ⟨rfl, _⟩ := eio_pure_ok run; exact ⟨trivial, trivial⟩
+  case isFalse => obtain ⟨rfl, _⟩ := EIO.pure_ok run; exact ⟨trivial, trivial⟩
   dsimp only at run
   split at run
-  case isTrue => obtain ⟨rfl, _⟩ := eio_pure_ok run; exact ⟨trivial, trivial⟩
+  case isTrue => obtain ⟨rfl, _⟩ := EIO.pure_ok run; exact ⟨trivial, trivial⟩
   split at run
-  case isFalse => obtain ⟨rfl, _⟩ := eio_pure_ok run; exact ⟨trivial, trivial⟩
+  case isFalse => obtain ⟨rfl, _⟩ := EIO.pure_ok run; exact ⟨trivial, trivial⟩
   rename_i valid
   have codec := Submission.checked (q := q) valid
-  obtain ⟨deadline, u, clock, rest⟩ := eio_bind_ok run
-  obtain ⟨view, v, seen, last⟩ := eio_bind_ok rest
+  obtain ⟨deadline, u, clock, rest⟩ := EIO.bind_ok run
+  obtain ⟨view, v, seen, last⟩ := EIO.bind_ok rest
   cases view with
   | error cause =>
-    obtain ⟨rfl, rfl⟩ := eio_pure_ok last
+    obtain ⟨rfl, rfl⟩ := EIO.pure_ok last
     exact ⟨trivial, deadline, u, clock, of_lift seen⟩
   | ok response =>
-    obtain ⟨payload, w, body, reply⟩ := eio_bind_ok last
+    obtain ⟨payload, w, body, reply⟩ := EIO.bind_ok last
     cases payload with
     | error cause =>
-      obtain ⟨rfl, rfl⟩ := eio_pure_ok reply
+      obtain ⟨rfl, rfl⟩ := EIO.pure_ok reply
       exact ⟨⟨_, _, _, _, clock, of_lift seen, .inl ⟨cause, of_lift body, rfl⟩⟩, trivial⟩
     | ok result =>
       have checked := of_lift body
@@ -248,7 +230,7 @@ public theorem observed {result : Except Error Admission}
       dsimp only at reply
       split at reply
       case isFalse bad =>
-        obtain ⟨rfl, rfl⟩ := eio_pure_ok reply
+        obtain ⟨rfl, rfl⟩ := EIO.pure_ok reply
         have failed := classified.resolve_left (fun h => bad ((Hydra.Transport.Grpc.status_ok_iff _).mpr h.1))
         refine ⟨⟨_, _, _, _, _, clock, received, checked, rfl, failed.1, failed.2.1⟩, ?_⟩
         intro status paired
@@ -258,7 +240,7 @@ public theorem observed {result : Except Error Admission}
       have code := (Hydra.Transport.Grpc.status_ok_iff _).mp good
       have single := (classified.resolve_right (fun h => h.1 code)).2
       cases ok : decodeReply q.request (some q.operation) result.message <;>
-        rw [ok] at reply <;> obtain ⟨rfl, rfl⟩ := eio_pure_ok reply
+        rw [ok] at reply <;> obtain ⟨rfl, rfl⟩ := EIO.pure_ok reply
       · exact ⟨⟨_, _, _, _, clock, received, .inr ⟨_, checked, code, ok⟩⟩, trivial⟩
       refine ⟨⟨_, _, _, _, _, clock, received, checked, code, single, ok⟩, ?_⟩
       intro paired
@@ -281,7 +263,7 @@ open Hydra.Protocol
 open Hydra.Evaluator.Profiles (Admission)
 open Hydra.Evaluation.Prelaunch (Winner)
 open Hydra.Protocol.AsyncEvaluationStart (transport Step Envelope)
-local notation "Token" => ST.Internal.Void IO.RealWorld
+open Hydra.WP Std.WP
 
 /-- Full attributed request, including the binding absent from legacy reply bytes. -/
 public def Submission.logical (q : Submission) : EvaluationStart.Request String ByteArray :=
@@ -292,12 +274,12 @@ public def Submission.source (q : Submission) := Profiles.journalBinding q.bindi
 
 /-- A checked legacy admission requires a nonempty precondition and a valid token
 even before attributing the reply to a server invocation. -/
-public theorem accepted_input {q : Submission} {endpoint : Endpoint} {s t : Token} {answer : Admission}
+public theorem accepted_input {q : Submission} {endpoint : Endpoint} {s t : World} {answer : Admission}
     (run : startAttributedOn endpoint q.request q.binding q.operation s = .ok (.ok answer) t) :
     q.binding.isEmpty = false ∧ Profiles.validOperation q.operation := by
   unfold startAttributedOn at run
   split at run
-  case isFalse => cases (eio_pure_ok run).1
+  case isFalse => cases (EIO.pure_ok run).1
   rename_i valid
   simpa using valid
 
@@ -344,7 +326,7 @@ public def Exchange (i : Invocation) (q : Submission) (before after : Entry) (an
     final.store .caller () = .reply answer ∧ ∀ role, final.net role = .nil
 
 variable {i : Invocation} {q : Submission} {prior : Entry}
-variable {endpoint : Endpoint} {s t : Token} {a : Admission}
+variable {endpoint : Endpoint} {s t : World} {a : Admission}
 
 /-- Matched unknown-profile status identifies a refusal before any service
 effect. This does not classify an unpaired status or an intermediate proxy. -/
@@ -442,7 +424,7 @@ public theorem Invocation.retry {initial : Entry}
 actually succeeded and its journal entry survived, a matched second success
 must be replay. The physical attribution of the hidden callback and the order
 of the two attempts are external. -/
-public theorem retry {old : Endpoint} {x y : Token} {cause : IO.Error} {bytes : ByteArray}
+public theorem retry {old : Endpoint} {x y : World} {cause : IO.Error} {bytes : ByteArray}
     {first : Invocation} {initial : Entry}
     (cut : startAttributedOn old q.request q.binding q.operation x = .ok (.error (.transport cause)) y)
     (hidden : handle first.worker #[q.bytes] first.initial = .ok (bytes, .ok) first.final)
@@ -473,14 +455,14 @@ open Hydra.Protocol Hydra.Evaluator.JournalAuthority
 open Profiles (Admission)
 open Legacy (Invocation Submission Entry)
 open hydra_evaluator_v1 (StartAtAuthorityReply)
-local notation "Token" => ST.Internal.Void IO.RealWorld
+open Hydra.WP (World EIO.bind_ok EIO.pure_ok)
 
 /-- Immutable input shared by StartAtAuthority and Prelaunch. -/
 public def identity (q : Submission) : Prelaunch.Request :=
   ⟨q.request.attempt, q.request.profile, q.binding, q.operation⟩
 
 variable {id server : Id} {q : Submission} {i : Invocation} {bytes : ByteArray}
-  {receipt : Receipt id Admission} {s t : Token} {endpoint : Endpoint}
+  {receipt : Receipt id Admission} {s t : World} {endpoint : Endpoint}
 
 /-- Before a qualified call can receive any response or encounter
 transport failure, the exact encoded request has decoded locally. -/
@@ -490,9 +472,9 @@ public theorem submission_codec {result}
       ∃ message, result = .error (.invalidRequest message) := by
   unfold startAtAuthorityOn at run
   split at run
-  case isTrue => obtain ⟨rfl, _⟩ := Legacy.eio_pure_ok run; exact .inr ⟨_, rfl⟩
+  case isTrue => obtain ⟨rfl, _⟩ := EIO.pure_ok run; exact .inr ⟨_, rfl⟩
   split at run
-  case isFalse => obtain ⟨rfl, _⟩ := Legacy.eio_pure_ok run; exact .inr ⟨_, rfl⟩
+  case isFalse => obtain ⟨rfl, _⟩ := EIO.pure_ok run; exact .inr ⟨_, rfl⟩
   exact .inl (Legacy.of_some (by assumption))
 
 /-- Every nonlocal response or transport failure passed the client validation shared with
@@ -503,14 +485,14 @@ public theorem submitted_input {answer}
     (identity q).validate = .ok () ∧ Profiles.validOperation q.operation := by
   unfold startAtAuthorityOn at run
   split at run
-  case isTrue => obtain ⟨rfl, _⟩ := Legacy.eio_pure_ok run; exact absurd rfl (sent _)
+  case isTrue => obtain ⟨rfl, _⟩ := EIO.pure_ok run; exact absurd rfl (sent _)
   split at run
-  case isFalse => obtain ⟨rfl, _⟩ := Legacy.eio_pure_ok run; exact absurd rfl (sent _)
+  case isFalse => obtain ⟨rfl, _⟩ := EIO.pure_ok run; exact absurd rfl (sent _)
   change ((if _ then _ else _) : IO (Except Error (Receipt id Admission))) s = _ at run
   split at run
-  case isTrue => obtain ⟨rfl, _⟩ := Legacy.eio_pure_ok run; exact absurd rfl (sent _)
+  case isTrue => obtain ⟨rfl, _⟩ := EIO.pure_ok run; exact absurd rfl (sent _)
   split at run
-  case h_1 => obtain ⟨rfl, _⟩ := Legacy.eio_pure_ok run; exact absurd rfl (sent _)
+  case h_1 => obtain ⟨rfl, _⟩ := EIO.pure_ok run; exact absurd rfl (sent _)
   rename_i valid
   have checked : (identity q).validate = .ok () := by
     cases eq : (identity q).validate with
@@ -539,31 +521,31 @@ public theorem issued (codec : decodeRequest (encode id (identity q)) = .ok (id.
   unfold handle handleMutation at ok
   change ((if _ then _ else _) : IO _) i.initial = _ at ok
   split at ok
-  case isFalse => cases (Legacy.eio_pure_ok ok).1
+  case isFalse => cases (EIO.pure_ok ok).1
   dsimp only at ok
   erw [codec] at ok
   dsimp only at ok
   split at ok
-  case isFalse => cases (Legacy.eio_pure_ok ok).1
+  case isFalse => cases (EIO.pure_ok ok).1
   split at ok
-  case isFalse => cases (Legacy.eio_pure_ok ok).1
+  case isFalse => cases (EIO.pure_ok ok).1
   rename_i same
   have eq : server = id := Subtype.ext (beq_iff_eq.mp same).symm
   subst server
   refine ⟨rfl, ?_⟩
   split at ok
-  case h_2 => cases (Legacy.eio_pure_ok ok).1
+  case h_2 => cases (EIO.pure_ok ok).1
   split at ok
-  case isFalse => cases (Legacy.eio_pure_ok ok).1
-  obtain ⟨res, _, seen, rest⟩ := Legacy.eio_bind_ok ok
+  case isFalse => cases (EIO.pure_ok ok).1
+  obtain ⟨res, _, seen, rest⟩ := EIO.bind_ok ok
   have effect := Legacy.of_lift seen
   cases res with
-  | error => cases (Legacy.eio_pure_ok rest).1
+  | error => cases (EIO.pure_ok rest).1
   | ok outcome =>
     cases outcome with
-    | error reason => cases reason <;> cases (Legacy.eio_pure_ok rest).1
+    | error reason => cases reason <;> cases (EIO.pure_ok rest).1
     | ok observed =>
-      obtain ⟨h1, h2⟩ := Legacy.eio_pure_ok rest
+      obtain ⟨h1, h2⟩ := EIO.pure_ok rest
       cases h1; cases h2
       exact ⟨observed, effect, rfl⟩
 
@@ -611,7 +593,7 @@ public def receive (endpoint : Endpoint) (deadline : Nat) (bytes : ByteArray) :=
 /-- Match the received body to the designated handler on this physical call.
 This premise needs independent evidence even for a canonical response. -/
 public def Delivered (i : Invocation) (server id : Id) (q : Submission) (endpoint : Endpoint)
-    (s t : Token) : Prop :=
+    (s t : World) : Prop :=
   ∀ deadline u response v result, (liftM endpoint.deadline : IO Nat) s = .ok deadline u →
     receive endpoint deadline (encode id (identity q)) u = .ok response v →
     Hydra.Transport.Grpc.unaryResult maxAuthorityReplyBytes response v = .ok result t →
@@ -621,7 +603,7 @@ public def Delivered (i : Invocation) (server id : Id) (q : Submission) (endpoin
 /-- A status has no canonical echo. Match its code to the designated handler
 on this physical call independently of successful body delivery. -/
 public def StatusDelivered (i : Invocation) (server id : Id) (q : Submission) (endpoint : Endpoint)
-    (s t : Token) : Prop :=
+    (s t : World) : Prop :=
   ∀ deadline u response v result, (liftM endpoint.deadline : IO Nat) s = .ok deadline u →
     receive endpoint deadline (encode id (identity q)) u = .ok response v →
     Hydra.Transport.Grpc.unaryResult maxAuthorityReplyBytes response v = .ok result t →
@@ -642,19 +624,19 @@ public theorem missing {status : _root_.Grpc.Status}
   unfold handle handleMutation at run
   change ((if _ then _ else _) : IO _) initial = _ at run
   split at run
-  case isFalse => cases (Prod.mk.inj (Legacy.eio_pure_ok run).1).2; cases absent
+  case isFalse => cases (Prod.mk.inj (EIO.pure_ok run).1).2; cases absent
   dsimp only at run
   erw [codec] at run
   dsimp only at run
   split at run
-  case isFalse => cases (Prod.mk.inj (Legacy.eio_pure_ok run).1).2; cases absent
+  case isFalse => cases (Prod.mk.inj (EIO.pure_ok run).1).2; cases absent
   split at run
-  case isFalse => cases (Prod.mk.inj (Legacy.eio_pure_ok run).1).2; cases absent
+  case isFalse => cases (Prod.mk.inj (EIO.pure_ok run).1).2; cases absent
   rename_i same
   refine ⟨Subtype.ext (beq_iff_eq.mp same).symm, ?_⟩
   split at run
   case h_2 =>
-    obtain ⟨h1, h2⟩ := Legacy.eio_pure_ok run
+    obtain ⟨h1, h2⟩ := EIO.pure_ok run
     cases h1; cases h2
     refine ⟨?_, rfl⟩
     rename_i missing
@@ -666,18 +648,18 @@ public theorem missing {status : _root_.Grpc.Status}
       | some binding => exact (missing binding h).elim
   rename_i configured
   split at run
-  case isFalse => cases (Prod.mk.inj (Legacy.eio_pure_ok run).1).2; cases absent
-  obtain ⟨res, _, seen, rest⟩ := Legacy.eio_bind_ok run
+  case isFalse => cases (Prod.mk.inj (EIO.pure_ok run).1).2; cases absent
+  obtain ⟨res, _, seen, rest⟩ := EIO.bind_ok run
   have effect := Legacy.of_lift seen
   cases res with
-  | error => obtain ⟨h1, h2⟩ := Legacy.eio_pure_ok rest; cases h1; cases absent
+  | error => obtain ⟨h1, h2⟩ := EIO.pure_ok rest; cases h1; cases absent
   | ok outcome =>
     cases outcome with
-    | ok => obtain ⟨h1, h2⟩ := Legacy.eio_pure_ok rest; cases h1; cases absent
+    | ok => obtain ⟨h1, h2⟩ := EIO.pure_ok rest; cases h1; cases absent
     | error reason =>
       cases reason with
       | unknownProfile =>
-        obtain ⟨h1, h2⟩ := Legacy.eio_pure_ok rest
+        obtain ⟨h1, h2⟩ := EIO.pure_ok rest
         cases (Prod.mk.inj h1).2
         cases absent
         have unavailable := ((Profiles.Service.attributed effect).2 rfl).1
@@ -685,14 +667,14 @@ public theorem missing {status : _root_.Grpc.Status}
         rw [configured] at unavailable
         cases unavailable
       | _ =>
-        obtain ⟨h1, _⟩ := Legacy.eio_pure_ok rest
+        obtain ⟨h1, _⟩ := EIO.pure_ok rest
         cases (Prod.mk.inj h1).2
         cases absent
 
 /-- Match admissions to the worker and expose the transport observation for
 status replies and failed attempts. Neither alone establishes a service effect. -/
 public def Result (i : Invocation) (server id : Id) (q : Submission) (endpoint : Endpoint)
-    (s t : Token) : Except Error (Receipt id Admission) → Prop
+    (s t : World) : Except Error (Receipt id Admission) → Prop
   | .ok r => Delivered i server id q endpoint s t →
       server = id ∧ i.applied q (.ok r.value)
   | .error (.status status) => Legacy.Received endpoint
@@ -710,27 +692,27 @@ public theorem observed {answer}
     Result i server id q endpoint s t answer := by
   unfold startAtAuthorityOn at run
   split at run
-  case isTrue => obtain ⟨rfl, _⟩ := Legacy.eio_pure_ok run; exact ⟨trivial, trivial⟩
+  case isTrue => obtain ⟨rfl, _⟩ := EIO.pure_ok run; exact ⟨trivial, trivial⟩
   split at run
-  case isFalse => obtain ⟨rfl, _⟩ := Legacy.eio_pure_ok run; exact ⟨trivial, trivial⟩
+  case isFalse => obtain ⟨rfl, _⟩ := EIO.pure_ok run; exact ⟨trivial, trivial⟩
   rename_i checked
   have codec : decodeRequest (encode id (identity q)) = .ok (id.val, identity q) := Legacy.of_some checked
   change ((if _ then _ else _) : IO (Except Error (Receipt id Admission))) s = _ at run
   split at run
-  case isTrue => obtain ⟨rfl, _⟩ := Legacy.eio_pure_ok run; exact ⟨trivial, trivial⟩
+  case isTrue => obtain ⟨rfl, _⟩ := EIO.pure_ok run; exact ⟨trivial, trivial⟩
   split at run
-  case h_1 => obtain ⟨rfl, _⟩ := Legacy.eio_pure_ok run; exact ⟨trivial, trivial⟩
-  obtain ⟨deadline, u, clock, rest⟩ := Legacy.eio_bind_ok run
-  obtain ⟨view, v, seen, last⟩ := Legacy.eio_bind_ok rest
+  case h_1 => obtain ⟨rfl, _⟩ := EIO.pure_ok run; exact ⟨trivial, trivial⟩
+  obtain ⟨deadline, u, clock, rest⟩ := EIO.bind_ok run
+  obtain ⟨view, v, seen, last⟩ := EIO.bind_ok rest
   cases view with
-  | error => obtain ⟨rfl, rfl⟩ := Legacy.eio_pure_ok last; exact ⟨trivial, _, _, clock, Legacy.of_lift seen⟩
+  | error => obtain ⟨rfl, rfl⟩ := EIO.pure_ok last; exact ⟨trivial, _, _, clock, Legacy.of_lift seen⟩
   | ok response =>
-    obtain ⟨reply, u, eq, last⟩ := Legacy.eio_bind_ok last
-    obtain ⟨rfl, rfl⟩ := Legacy.eio_pure_ok eq
-    obtain ⟨payload, w, body, reply⟩ := Legacy.eio_bind_ok last
+    obtain ⟨reply, u, eq, last⟩ := EIO.bind_ok last
+    obtain ⟨rfl, rfl⟩ := EIO.pure_ok eq
+    obtain ⟨payload, w, body, reply⟩ := EIO.bind_ok last
     cases payload with
     | error cause =>
-      obtain ⟨rfl, rfl⟩ := Legacy.eio_pure_ok reply
+      obtain ⟨rfl, rfl⟩ := EIO.pure_ok reply
       exact ⟨⟨_, _, _, _, clock, Legacy.of_lift seen, .inl ⟨cause, Legacy.of_lift body, rfl⟩⟩, trivial⟩
     | ok result =>
       have checked := Legacy.of_lift body
@@ -739,7 +721,7 @@ public theorem observed {answer}
       dsimp only at reply
       split at reply
       case isFalse bad =>
-        obtain ⟨rfl, rfl⟩ := Legacy.eio_pure_ok reply
+        obtain ⟨rfl, rfl⟩ := EIO.pure_ok reply
         have failed := classified.resolve_left (fun h => bad ((Hydra.Transport.Grpc.status_ok_iff _).mpr h.1))
         apply and_self_iff.mpr
         exact ⟨_, _, _, _, _, clock, received, checked, rfl, failed.1, failed.2.1⟩
@@ -748,7 +730,7 @@ public theorem observed {answer}
       have single := (classified.resolve_right (fun h => h.1 code)).2
       cases ok : decodeReply id (identity q) result.message <;>
         simp only [identity] at ok <;>
-        rw [ok] at reply <;> obtain ⟨rfl, rfl⟩ := Legacy.eio_pure_ok reply
+        rw [ok] at reply <;> obtain ⟨rfl, rfl⟩ := EIO.pure_ok reply
       · exact ⟨⟨_, _, _, _, clock, received, .inr ⟨_, checked, code, ok⟩⟩, trivial⟩
       refine ⟨⟨_, _, _, _, _, clock, received, checked, code, single, ok⟩, ?_⟩
       intro paired
@@ -801,27 +783,27 @@ public theorem precondition {status : _root_.Grpc.Status}
   unfold handle handleMutation at call
   change ((if _ then _ else _) : IO _) initial = _ at call
   split at call
-  case isFalse => cases (Prod.mk.inj (Legacy.eio_pure_ok call).1).2; cases failed
+  case isFalse => cases (Prod.mk.inj (EIO.pure_ok call).1).2; cases failed
   dsimp only at call
   erw [codec] at call
   dsimp only at call
   split at call
-  case isFalse => cases (Prod.mk.inj (Legacy.eio_pure_ok call).1).2; cases failed
+  case isFalse => cases (Prod.mk.inj (EIO.pure_ok call).1).2; cases failed
   split at call
   case isFalse =>
     rename_i wrong
-    obtain ⟨h1, h2⟩ := Legacy.eio_pure_ok call
+    obtain ⟨h1, h2⟩ := EIO.pure_ok call
     cases h1; cases h2
     exact .inl ⟨by rintro rfl; exact wrong (by simp), rfl⟩
   rename_i matched
   refine .inr ⟨Subtype.ext (beq_iff_eq.mp matched).symm, ?_⟩
   split at call
-  case h_2 => cases (Prod.mk.inj (Legacy.eio_pure_ok call).1).2; cases failed
+  case h_2 => cases (Prod.mk.inj (EIO.pure_ok call).1).2; cases failed
   rename_i actual configured
   split at call
   case isFalse =>
     rename_i different
-    obtain ⟨h1, h2⟩ := Legacy.eio_pure_ok call
+    obtain ⟨h1, h2⟩ := EIO.pure_ok call
     cases h1; cases h2
     exact .inl ⟨actual, configured, fun h => different (beq_iff_eq.mpr h), rfl⟩
   rename_i exactBinding
@@ -829,27 +811,27 @@ public theorem precondition {status : _root_.Grpc.Status}
     rw [beq_iff_eq.mp exactBinding] at configured
     exact configured
   refine .inr ⟨selected, ?_⟩
-  obtain ⟨res, _, seen, rest⟩ := Legacy.eio_bind_ok call
+  obtain ⟨res, _, seen, rest⟩ := EIO.bind_ok call
   have effect := Legacy.of_lift seen
   cases res with
-  | error => obtain ⟨h1, _⟩ := Legacy.eio_pure_ok rest; cases h1; cases failed
+  | error => obtain ⟨h1, _⟩ := EIO.pure_ok rest; cases h1; cases failed
   | ok outcome =>
     cases outcome with
-    | ok => obtain ⟨h1, _⟩ := Legacy.eio_pure_ok rest; cases h1; cases failed
+    | ok => obtain ⟨h1, _⟩ := EIO.pure_ok rest; cases h1; cases failed
     | error reason =>
       cases reason with
       | bindingMismatch =>
-        obtain ⟨h1, h2⟩ := Legacy.eio_pure_ok rest
+        obtain ⟨h1, h2⟩ := EIO.pure_ok rest
         cases (Prod.mk.inj h1).2
         cases failed
         exact (Profiles.Service.mismatch effect selected).elim
       | bindingConflict =>
-        obtain ⟨h1, h2⟩ := Legacy.eio_pure_ok rest
+        obtain ⟨h1, h2⟩ := EIO.pure_ok rest
         cases (Prod.mk.inj h1).2
         cases failed
         exact h2 ▸ effect
       | _ =>
-        obtain ⟨h1, _⟩ := Legacy.eio_pure_ok rest
+        obtain ⟨h1, _⟩ := EIO.pure_ok rest
         cases (Prod.mk.inj h1).2
         cases failed
 
@@ -928,36 +910,36 @@ public theorem unavailable {status : _root_.Grpc.Status} {start : Profiles.Manag
   unfold handle handleMutation at call
   change ((if _ then _ else _) : IO _) initial = _ at call
   split at call
-  case isFalse => cases (Prod.mk.inj (Legacy.eio_pure_ok call).1).2; cases code
+  case isFalse => cases (Prod.mk.inj (EIO.pure_ok call).1).2; cases code
   dsimp only at call
   erw [codec] at call
   dsimp only at call
   split at call
-  case isFalse => cases (Prod.mk.inj (Legacy.eio_pure_ok call).1).2; cases code
+  case isFalse => cases (Prod.mk.inj (EIO.pure_ok call).1).2; cases code
   split at call
-  case isFalse => cases (Prod.mk.inj (Legacy.eio_pure_ok call).1).2; cases code
+  case isFalse => cases (Prod.mk.inj (EIO.pure_ok call).1).2; cases code
   rename_i matched
   split at call
-  case h_2 => cases (Prod.mk.inj (Legacy.eio_pure_ok call).1).2; cases code
+  case h_2 => cases (Prod.mk.inj (EIO.pure_ok call).1).2; cases code
   rename_i actual configured
   split at call
-  case isFalse => cases (Prod.mk.inj (Legacy.eio_pure_ok call).1).2; cases code
+  case isFalse => cases (Prod.mk.inj (EIO.pure_ok call).1).2; cases code
   rename_i exactBinding
   rw [beq_iff_eq.mp exactBinding] at configured
   refine ⟨Subtype.ext (beq_iff_eq.mp matched).symm, configured, ?_⟩
-  obtain ⟨res, _, seen, rest⟩ := Legacy.eio_bind_ok call
+  obtain ⟨res, _, seen, rest⟩ := EIO.bind_ok call
   have effect := Legacy.of_lift seen
   cases res with
   | error cause =>
-    obtain ⟨h1, h2⟩ := Legacy.eio_pure_ok rest
+    obtain ⟨h1, h2⟩ := EIO.pure_ok rest
     cases h1; cases h2
     obtain ⟨profile, exe, binding, _, error⟩ := Profiles.Service.managed_failure
       (request := q.request) (s := initial) (t := _) managed configured valid
     exact ⟨profile, exe, cause, binding, effect, error cause effect⟩
   | ok outcome =>
     cases outcome with
-    | ok => obtain ⟨h1, _⟩ := Legacy.eio_pure_ok rest; cases h1; cases code
-    | error reason => cases reason <;> (obtain ⟨h1, _⟩ := Legacy.eio_pure_ok rest; cases h1; cases code)
+    | ok => obtain ⟨h1, _⟩ := EIO.pure_ok rest; cases h1; cases code
+    | error reason => cases reason <;> (obtain ⟨h1, _⟩ := EIO.pure_ok rest; cases h1; cases code)
 
 /-- A provider promise restricted to positive admissions holds vacuously
 for a service conflict, even against an empty history where the protocol
@@ -988,7 +970,7 @@ public theorem accepted
 assuming the refusal decision. Preserve the actual winner at that attempt.
 A change to the operation or profile binding rules out replay. -/
 public theorem retained_conflict {old : Endpoint} {previous : Submission} {first : Invocation}
-    {x y : Token} {initial : Entry} {entries : Journal.Attempt → Entry}
+    {x y : World} {initial : Entry} {entries : Journal.Attempt → Entry}
     {start : Profiles.ManagedStart} {status : _root_.Grpc.Status}
     (admission : startAtAuthorityOn old id previous.request previous.binding previous.operation x =
       .ok (.ok receipt) y)
@@ -1039,7 +1021,7 @@ open AsyncEvaluationStart (transport Envelope)
 /-- A qualified retry can use a different endpoint. The successful hidden
 handler and retention of its decision must be established separately from
 the client's transport failure and the two matching authority labels. -/
-public theorem retry {old : Endpoint} {x y : Token} {cause : IO.Error}
+public theorem retry {old : Endpoint} {x y : World} {cause : IO.Error}
     {first : Invocation} {original : Id} {initial : Entry}
     (cut : startAtAuthorityOn old id q.request q.binding q.operation x = .ok (.error (.transport cause)) y)
     (hidden : handle first.worker original #[encode id (identity q)] first.initial = .ok (bytes, .ok) first.final)

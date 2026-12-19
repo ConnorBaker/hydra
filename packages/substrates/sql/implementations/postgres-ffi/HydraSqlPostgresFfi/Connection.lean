@@ -64,6 +64,10 @@ public opaque queryLinesParams (conn : @& Connection) (sql : @& String)
 @[extern "hydra_pg_in_transaction"]
 public opaque inTransaction (conn : @& Connection) : IO Bool
 
+/-- Check whether the native `PGconn` is open and in `CONNECTION_OK` status. -/
+@[extern "hydra_pg_is_ok"]
+public opaque isOk (conn : @& Connection) : IO Bool
+
 /-- Open a connection, pass it to `act`, and always close it on exit. -/
 public def withConnection {α : Type} (serviceFile : System.FilePath) (service : String)
     (act : Connection → IO α) (connectTimeoutSec : UInt32 := 5) : IO α := do
@@ -73,14 +77,17 @@ public def withConnection {α : Type} (serviceFile : System.FilePath) (service :
   finally
     conn.close
 
-/-- Run `act` inside a `READ COMMITTED` transaction with `search_path = pg_catalog, pg_temp`,
-`synchronous_commit = on`, and `client_min_messages = warning`. Commits on normal
-return and issues `ROLLBACK` on exception when a transaction is active. -/
+/-- Run `act` inside a `READ COMMITTED` (or `REPEATABLE READ` when `repeatableRead`)
+transaction with `search_path = pg_catalog, pg_temp`, `synchronous_commit = on`,
+and `client_min_messages = warning`. Commits on normal return and issues `ROLLBACK`
+on exception when a transaction is active. -/
 public def withTransaction {α : Type} (conn : Connection)
-    (act : Connection → IO α) (readOnly : Bool := false) : IO α := do
+    (act : Connection → IO α) (readOnly : Bool := false)
+    (repeatableRead : Bool := false) : IO α := do
+  let level := if repeatableRead then "REPEATABLE READ" else "READ COMMITTED"
   let access := if readOnly then "READ ONLY" else "READ WRITE"
   try
-    conn.exec s!"SET client_min_messages = warning; BEGIN ISOLATION LEVEL READ COMMITTED {access}; SET LOCAL search_path = pg_catalog, pg_temp; SET LOCAL synchronous_commit = on;"
+    conn.exec s!"SET client_min_messages = warning; BEGIN ISOLATION LEVEL {level} {access}; SET LOCAL search_path = pg_catalog, pg_temp; SET LOCAL synchronous_commit = on;"
     let value ← act conn
     conn.exec "COMMIT;"
     return value
@@ -95,13 +102,16 @@ public def withTransaction {α : Type} (conn : Connection)
 /-- Execute trusted adapter SQL in one PostgreSQL transaction matching
 `Hydra.Sql.Postgres.transactionOn` semantics. -/
 public def transaction (conn : Connection) (statement : String)
-    (readOnly : Bool := false) : IO String :=
-  conn.withTransaction (readOnly := readOnly) fun c => c.queryLines statement
+    (readOnly : Bool := false) (repeatableRead : Bool := false) : IO String :=
+  conn.withTransaction (readOnly := readOnly) (repeatableRead := repeatableRead) fun c =>
+    c.queryLines statement
 
 /-- Execute a single parameterized SQL query inside a PostgreSQL transaction. -/
 public def transactionParams (conn : Connection) (sql : String)
-    (params : Array (Option String)) (readOnly : Bool := false) : IO String :=
-  conn.withTransaction (readOnly := readOnly) fun c => c.queryLinesParams sql params
+    (params : Array (Option String)) (readOnly : Bool := false)
+    (repeatableRead : Bool := false) : IO String :=
+  conn.withTransaction (readOnly := readOnly) (repeatableRead := repeatableRead) fun c =>
+    c.queryLinesParams sql params
 
 /-- Execute a parameterized read-only query inside a `READ ONLY` transaction with
 an optional local `statement_timeout` (in milliseconds). -/

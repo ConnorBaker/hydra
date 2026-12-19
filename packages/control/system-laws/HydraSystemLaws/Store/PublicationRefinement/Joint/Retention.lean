@@ -7,7 +7,7 @@ import all HydraSystemLaws.Store.NamedReceipt.Recovery
 import all HydraSystemLaws.Store.NamedReceipt.Guard
 import all HydraStore.Retention
 import all HydraStore.PublicationEvidence
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 
 /-!
 # Reading retained outputs at a receiving store
@@ -24,28 +24,59 @@ open PublicationEvidence JobPublication
 open Hydra.Protocol.JointObservation
 open Hydra.WP Std.WP
 
-local notation "World" => ST.Internal.Void IO.RealWorld
-
-private theorem eio_bind_ok {ε α β : Type} {x : EIO ε α} {f : α → EIO ε β}
-    {b : β} {s t : World} (h : (x >>= f) s = .ok b t) :
-    ∃ a u, x s = .ok a u ∧ f a u = .ok b t := by
-  apply Triple.of_ok h
-  set_option experimental.vcgen true in vcgen
-  subst_vars
-  apply Exists.intro; apply Exists.intro; constructor <;> assumption
-
-private theorem eio_pure_ok {ε α : Type} {a b : α} {s t : World}
-    (h : (pure a : EIO ε α) s = .ok b t) : a = b ∧ s = t := by
-  apply Triple.of_ok h
-  set_option experimental.vcgen true in vcgen <;> assumption
-
-private theorem eio_throw_ok {ε α : Type} {e : ε} {b : α} {s t : World}
-    (h : (throw e : EIO ε α) s = .ok b t) : False := by
-  apply Triple.of_ok h
-  set_option experimental.vcgen true in vcgen
-
 variable {registry : Retention.Registry} {handles : Array Retention.Handle}
   {tag : String} {s t : World} {receiving : Receipt} {attachments : Array (Option String)}
+
+private structure SelectedObservationWitness {α : Type} (registry : Retention.Registry)
+    (handles : Array Retention.Handle) (tag : String) (s t : World)
+    (act : Receipt → Array (Option String) → IO α) (answer : α) where
+  nonempty : handles.isEmpty = false
+  lock : IO.FS.Handle
+  opened : World
+  held : World
+  before : World
+  received : World
+  used : World
+  expected : Table
+  receipt : Receipt
+  attachments : Array (Option String)
+  openLock : IO.FS.Handle.mk (registry.directory / ".lock") .append s = .ok lock opened
+  locked : lock.lock true opened = .ok () held
+  selected : Retention.selectedBindings (handles.map fun handle => (registry, handle)) held =
+    .ok (some (receipt.roots, attachments, expected)) before
+  captured : capture registry.nix registry.client ⟨registry.destination, tag, registry.storeDir⟩
+    receipt.roots (some expected) before = .ok receipt received
+  acted : act receipt attachments received = .ok answer used
+  unlocked : lock.unlock used = .ok () t
+
+private structure CaptureCallsWitness (nix : System.FilePath) (client : Nix.Client)
+    (scope : Scope) (roots : Array Artifact) (expected : Option Table)
+    (receipt : Receipt) (s t : World) where
+  scopeEq : receipt.scope = scope
+  selectorEq : receipt.selector = client.store
+  rootsEq : receipt.roots = roots
+  expectedEq : ∀ table ∈ expected, receipt.table.toList = table.toList
+  u : World
+  v : World
+  stdout : String
+  before : Table
+  after : Table
+  first : PublicationEvidence.Query nix client scope roots before s u
+  left : sameObservation before receipt.table = true
+  verify : Command nix client #["store", "verify", "--stdin"]
+    (some (String.intercalate "\n" (receipt.table.toList.map Prod.fst) ++ "\n")) stdout u v
+  last : PublicationEvidence.Query nix client scope roots after v t
+  right : sameObservation receipt.table after = true
+
+private theorem captureCallsWitness {nix : System.FilePath} {client : Nix.Client}
+    {scope : Scope} {roots : Array Artifact} {expected : Option Table}
+    {receipt : Receipt} {s t : World}
+    (h : capture nix client scope roots expected s = .ok receipt t) :
+    Nonempty (CaptureCallsWitness nix client scope roots expected receipt s t) := by
+  obtain ⟨scopeEq, selectorEq, rootsEq, expectedEq, u, v, stdout, before, after,
+    first, left, verify, last, right⟩ := capture_calls h
+  exact ⟨⟨scopeEq, selectorEq, rootsEq, expectedEq, u, v, stdout, before, after,
+    first, left, verify, last, right⟩⟩
 
 /-- The ordered handles supplied the roots, attachments and merged metadata
 checked by the registry. -/
@@ -53,6 +84,25 @@ public def SelectedBindings (registry : Retention.Registry) (handles : Array Ret
     (roots : Array Artifact) (attachments : Array (Option String)) (table : Table) (s t : World) : Prop :=
   Retention.selectedBindings (handles.map fun handle => (registry, handle)) s =
     .ok (some (roots, attachments, table)) t
+
+private theorem selectedObservationWitness {act : Receipt → Array (Option String) → IO α} {answer : α}
+    (observed : registry.withSelectedObservation handles tag act s = .ok (some answer) t) :
+    Nonempty (SelectedObservationWitness registry handles tag s t act answer) := by
+  unfold Retention.Registry.withSelectedObservation at observed
+  split at observed
+  · cases (EIO.pure_ok observed).1
+  rename_i nonempty
+  obtain ⟨_, _, _, _, opened, enter, ran, leave⟩ := Retention.lock_ok observed
+  obtain ⟨bounds, _, selected, rest⟩ := EIO.bind_ok ran
+  rcases bounds with _ | ⟨roots, extra, expected⟩
+  · cases (EIO.pure_ok rest).1
+  obtain ⟨receipt, _, ok, next⟩ := EIO.bind_ok rest
+  obtain ⟨value, _, consumed, out⟩ := EIO.bind_ok next
+  obtain ⟨heq, rfl⟩ := EIO.pure_ok out
+  cases heq
+  obtain ⟨_, _, same⟩ := capture_result ok
+  exact ⟨⟨by simpa using nonempty, _, _, _, _, _, _, expected, receipt, extra,
+    opened, enter, by rw [same]; exact selected, by rw [same]; exact ok, consumed, leave⟩⟩
 
 /-- The same registry lock encloses the capture and synchronous consumer. -/
 public theorem selected_observation {act : Receipt → Array (Option String) → IO α} {answer : α}
@@ -66,22 +116,10 @@ public theorem selected_observation {act : Receipt → Array (Option String) →
           receipt.roots (some expected) before = .ok receipt received ∧
         act receipt attachments received = .ok answer used ∧
         lock.unlock used = .ok () t := by
-  unfold Retention.Registry.withSelectedObservation at observed
-  split at observed
-  · cases (eio_pure_ok observed).1
-  rename_i nonempty
-  obtain ⟨_, _, _, _, opened, enter, ran, leave⟩ := Retention.lock_ok observed
-  obtain ⟨bounds, _, selected, rest⟩ := eio_bind_ok ran
-  rcases bounds with _ | ⟨roots, extra, expected⟩
-  · cases (eio_pure_ok rest).1
-  obtain ⟨receipt, _, ok, next⟩ := eio_bind_ok rest
-  obtain ⟨value, _, consumed, out⟩ := eio_bind_ok next
-  obtain ⟨heq, rfl⟩ := eio_pure_ok out
-  cases heq
-  obtain ⟨_, _, same⟩ := capture_result ok
-  exact ⟨by simpa using nonempty, _, _, _, _, _, _, expected, receipt, extra,
-    opened, enter, by unfold SelectedBindings; rw [same]; exact selected,
-    by rw [same]; exact ok, consumed, leave⟩
+  obtain ⟨w⟩ := selectedObservationWitness observed
+  exact ⟨w.nonempty, w.lock, w.opened, w.held, w.before, w.received, w.used,
+    w.expected, w.receipt, w.attachments, w.openLock, w.locked, w.selected,
+    w.captured, w.acted, w.unlocked⟩
 
 /-- Recover the one receiving capture used by the registry, including the
 actual scope and the expected merged metadata. -/
@@ -92,11 +130,9 @@ public theorem selected_capture
       ∃ expected a b, capture registry.nix registry.client
         ⟨registry.destination, tag, registry.storeDir⟩ receiving.roots (some expected) a =
           .ok receiving b := by
-  obtain ⟨nonempty, _, _, _, _, _, _, expected, receipt, extra, _, _, _, captured, out, _⟩ :=
-    selected_observation observed
-  obtain ⟨heq, _⟩ := eio_pure_ok out
-  cases (Prod.mk.inj heq).1
-  exact ⟨nonempty, expected, _, _, captured⟩
+  obtain ⟨w⟩ := selectedObservationWitness observed
+  obtain ⟨heq, _⟩ := EIO.pure_ok w.acted
+  exact ⟨w.nonempty, w.expected, _, _, (Prod.mk.inj heq).1 ▸ w.captured⟩
 
 /-- A row of the retained table has a live counterpart with the same exact
 artifact and reference set. Order and repeated references may differ. -/
@@ -120,16 +156,16 @@ public theorem changed_reference {nix : System.FilePath} {client : Nix.Client}
     (changed : ¬ (address ∈ current.references ↔ address ∈ old.references)) :
     ¬ ∃ receipt finish, capture nix client scope roots (some expected) s = .ok receipt finish := by
   rintro ⟨receipt, finish, ok⟩
-  obtain ⟨_, _, _, retained, _, _, _, _, _, first, same, _⟩ := capture_calls ok
+  obtain ⟨w⟩ := captureCallsWitness ok
   obtain ⟨_, ⟨_, process, _, rfl⟩, parsed⟩ := read
-  obtain ⟨_, ⟨_, actual, _, rfl⟩, decoded⟩ := first
+  obtain ⟨_, ⟨_, actual, _, rfl⟩, decoded⟩ := w.first
   rw [process] at actual
   cases actual
   rw [parsed] at decoded
   cases decoded
   have exactRows : sameMetadata receipt.table expected = true :=
-    decide_eq_true (retained _ (by simp))
-  obtain ⟨row, found, _, refs⟩ := live_row same now
+    decide_eq_true (w.expectedEq _ (by simp))
+  obtain ⟨row, found, _, refs⟩ := live_row w.left now
   have equal := Option.some.inj (found.symm.trans ((sameMetadata_lookup exactRows).trans saved))
   exact changed (equal ▸ (refs address).symm)
 
@@ -187,11 +223,11 @@ public theorem selected_transfer
     dsimp only at dest label dir
     rw [dest, label, dir]
   rw [scope] at ok
-  obtain ⟨_, _, _, _, _, _, _, _, _, first, left, verify, last, right⟩ := capture_calls ok
+  obtain ⟨w⟩ := captureCallsWitness ok
   refine ⟨dest, label, dir, selector, roots_eq delivery, _, _, _, _, _, _, _,
-    first, left, verify, last, right, ?_⟩
+    w.first, w.left, w.verify, w.last, w.right, ?_⟩
   intro worker receiver source registration trusted
-  exact transfer delivery source (verified_rows right registration trusted)
+  exact transfer delivery source (verified_rows w.right registration trusted)
 
 /-- Fresh reference order and duplicate edges are invisible in the
 recorded view. Every resolved identity and direct edge remains visible. -/
@@ -246,15 +282,15 @@ public theorem retained_read {pin : Retention.Retained}
       ⟨registry.destination, tag, registry.storeDir⟩ pin.observation.roots
       (some pin.original) s = .ok pin.observation t) :
     VerifiedRead registry tag pin t := by
-  obtain ⟨_, _, _, _, _, _, _, _, live, _, _, verify, last, same⟩ := capture_calls captured
-  have views : recordedView pin.original = recordedView live := recordedView_eq
+  obtain ⟨w⟩ := captureCallsWitness captured
+  have views : recordedView pin.original = recordedView w.after := recordedView_eq
     ((sameObservation_iff ..).mpr fun p => by
       rw [sameMetadata_lookup pin.exactMetadata]
-      exact (sameObservation_iff ..).mp same p)
-  refine ⟨_, _, _, _, verify, last, views, ?_⟩
+      exact (sameObservation_iff ..).mp w.right p)
+  refine ⟨_, _, _, _, w.verify, w.last, views, ?_⟩
   intro receiver registered trusted
   rw [← views]
-  exact retained_closure pin (verified_rows same registered trusted)
+  exact retained_closure pin (verified_rows w.right registered trusted)
 
 
 /-- The two external promises about one particular verification and final
@@ -432,17 +468,17 @@ private theorem installed
     (ok : Retention.installFamily registry key members tag attachment s = .ok (some (pin, source)) t) :
     FamilyCheck registry key members tag attachment pin source ∧ ∃ b, VerifiedRead registry tag pin b := by
   unfold Retention.installFamily at ok
-  obtain ⟨chosen, u, selected, ok⟩ := eio_bind_ok ok
+  obtain ⟨chosen, u, selected, ok⟩ := EIO.bind_ok ok
   cases chosen
-  · cases (eio_pure_ok ok).1
+  · cases (EIO.pure_ok ok).1
   rename_i result
   obtain ⟨roots, attachments, table⟩ := result
   dsimp only at ok
   split at ok
-  case isFalse => cases (eio_pure_ok ok).1
+  case isFalse => cases (EIO.pure_ok ok).1
   rename_i eq
-  obtain ⟨_, _, ran, done⟩ := eio_bind_ok ok
-  obtain ⟨heq, rfl⟩ := eio_pure_ok done
+  obtain ⟨_, _, ran, done⟩ := EIO.bind_ok ok
+  obtain ⟨heq, rfl⟩ := EIO.pure_ok done
   cases heq
   obtain ⟨_, _, captured⟩ := NamedReceipt.Handoff.prepared_capture ran
   refine ⟨⟨s, u, _, attachments, table, _, by rwa [← eq], rfl, ?_, ran⟩, _, retained_read captured⟩
@@ -452,36 +488,36 @@ private theorem checked_family
     (ok : Retention.familyLocked registry key members tag attachment s = .ok (some (pin, source)) t) :
     FamilyCheck registry key members tag attachment pin source ∧ ∃ b, VerifiedRead registry tag pin b := by
   unfold Retention.familyLocked at ok
-  obtain ⟨retired, x, _, ok⟩ := eio_bind_ok ok
+  obtain ⟨retired, x, _, ok⟩ := EIO.bind_ok ok
   cases retired
   case true =>
     dsimp only at ok
     simp only [↓reduceIte] at ok
-    cases (eio_pure_ok ok).1
-  obtain ⟨existing, y, read, ok⟩ := eio_bind_ok ok
+    cases (EIO.pure_ok ok).1
+  obtain ⟨existing, y, read, ok⟩ := EIO.bind_ok ok
   cases existing
   · exact installed ok
   rename_i old
   dsimp only at ok
   split at ok
-  case isFalse => cases (eio_pure_ok ok).1
+  case isFalse => cases (EIO.pure_ok ok).1
   rename_i same
   simp only [Bool.and_eq_true, beq_iff_eq] at same
-  obtain ⟨_, z, roots, ok⟩ := eio_bind_ok ok
+  obtain ⟨_, z, roots, ok⟩ := EIO.bind_ok ok
   split at ok
-  case isFalse => cases (eio_pure_ok ok).1
+  case isFalse => cases (EIO.pure_ok ok).1
   rename_i order
-  obtain ⟨active, w, registered, ok⟩ := eio_bind_ok ok
+  obtain ⟨active, w, registered, ok⟩ := EIO.bind_ok ok
   cases active
   · exact installed ok
-  obtain ⟨_, _, fresh, ok⟩ := eio_bind_ok ok
-  obtain ⟨_, _, result, done⟩ := eio_bind_ok ok
-  obtain ⟨heq, rfl⟩ := eio_pure_ok done
+  obtain ⟨_, _, fresh, ok⟩ := EIO.bind_ok ok
+  obtain ⟨_, _, result, done⟩ := EIO.bind_ok ok
+  obtain ⟨heq, rfl⟩ := EIO.pure_ok done
   cases heq
   unfold Retention.receipt at result
   split at result
-  case isFalse => exact (eio_throw_ok result).elim
-  obtain ⟨rfl, rfl⟩ := eio_pure_ok result
+  case isFalse => exact (EIO.throw_ok_absurd result).elim
+  obtain ⟨rfl, rfl⟩ := EIO.pure_ok result
   obtain ⟨_, _, captured⟩ := NamedReceipt.Handoff.capture_scope fresh
   refine ⟨⟨x, y, z, w, old, read, rfl, same.2, ?_, by rwa [← order], registered⟩,
     _, retained_read captured⟩
@@ -499,23 +535,23 @@ public theorem retainFamily_read
     FamilyCheck registry key members tag attachment pin source ∧
     ∃ b, VerifiedRead registry tag pin b := by
   unfold Retention.Registry.retainFamily at ok
-  obtain ⟨_, _, _, ok⟩ := eio_bind_ok ok
+  obtain ⟨_, _, _, ok⟩ := EIO.bind_ok ok
   split at ok
-  case isTrue => cases (eio_pure_ok ok).1
+  case isTrue => cases (EIO.pure_ok ok).1
   rename_i nonempty
   split at ok
-  case isFalse => cases (eio_pure_ok ok).1
+  case isFalse => cases (EIO.pure_ok ok).1
   rename_i localMembers
-  obtain ⟨reply, _, locked, done⟩ := eio_bind_ok ok
+  obtain ⟨reply, _, locked, done⟩ := EIO.bind_ok ok
   cases reply
-  · cases (eio_pure_ok done).1
+  · cases (EIO.pure_ok done).1
   rename_i reply
   obtain ⟨actual, route⟩ := reply
   dsimp +zetaHave only at done
   split at done
-  case isFalse => obtain ⟨_, _, bad, _⟩ := eio_bind_ok done; exact (eio_throw_ok bad).elim
+  case isFalse => obtain ⟨_, _, bad, _⟩ := EIO.bind_ok done; exact (EIO.throw_ok_absurd bad).elim
   rename_i selected
-  obtain ⟨heq, rfl⟩ := eio_pure_ok done
+  obtain ⟨heq, rfl⟩ := EIO.pure_ok done
   cases heq
   obtain ⟨_, _, ran⟩ := NamedReceipt.Handoff.locked_inv locked
   exact ⟨by simpa using nonempty, Array.all_eq_true_iff_forall_mem.mp localMembers,

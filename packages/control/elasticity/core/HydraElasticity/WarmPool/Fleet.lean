@@ -34,7 +34,9 @@ private def widths (size count : Nat) : List Nat :=
 
 private def splitLengths : List Nat → List α → List (List α)
   | [], _ => []
-  | n :: ns, xs => xs.take n :: splitLengths ns (xs.drop n)
+  | n :: ns, xs =>
+    let (head, tail) := xs.splitAt n
+    head :: splitLengths ns tail
 
 /-- Split the roster in order. Give one extra worker to each of the first
 few lanes when the workers cannot be divided evenly. The caller requires

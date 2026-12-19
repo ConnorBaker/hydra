@@ -81,26 +81,8 @@ public def Policy.select (policy : Policy) (call : Call UInt64 UInt64 String) :
     match matched : policy.scopes[(call.request.claimant, expected.profile)]? with
     | none => throw "no provisioned realization scope"
     | some (scope, source) =>
-      match resolved : LaunchScope.resolve scope work with
-      | .error reason => throw reason
-      | .ok ⟨actual, launch⟩ =>
-        have same : actual = expected := by
-          have decoded := LaunchScope.resolve_expected resolved
-          unfold LaunchDescriptor.NamedCapacity.interpret at h
-          cases hb : Hydra.Completion.ResourceReservation.Binding.decode call.request.descriptor with
-          | error => simp [hb, Bind.bind, Except.bind] at h
-          | ok grant =>
-            cases g : LaunchDescriptor.decode grant.work with
-            | error => simp [hb, g, Bind.bind, Except.bind] at h
-            | ok value =>
-              cases value with
-              | legacy => simp [hb, g, Bind.bind, Except.bind] at h
-              | exact retained =>
-                simp [hb, g, Bind.bind, Except.bind, Pure.pure, Except.pure] at h
-                obtain ⟨rfl, rfl⟩ := h
-                rw [g] at decoded
-                exact (LaunchDescriptor.Descriptor.exact.inj (Except.ok.inj decoded)).symm
-        return ⟨work, expected, scope, source, h, matched, same ▸ launch⟩
+      let launch ← LaunchScope.resolveExact scope expected
+      return ⟨work, expected, scope, source, h, matched, launch⟩
 
 private def withheld (call : Call UInt64 UInt64 String) : BaseIO Bool := do
   let message := s!"hydra-scheduler: unconfirmed realization eligibility for {call.key.request}/{call.operation}"

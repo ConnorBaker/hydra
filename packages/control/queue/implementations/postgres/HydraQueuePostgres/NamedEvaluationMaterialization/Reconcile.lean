@@ -1,6 +1,7 @@
 module
 
 public import HydraQueuePostgres.NamedEvaluationMaterialization.ScheduledObservation
+public import HydraQueue.NamedEvaluationMaterialization.Delivery
 import all HydraQueuePostgres.NamedEvaluationMaterialization.ManagedWarm
 import all HydraQueuePostgres.NamedEvaluationMaterialization.Early
 import all HydraQueuePostgres.NamedEvaluationMaterialization.Scheduled
@@ -58,42 +59,49 @@ public def originalGrant (l : ManagedWarm.Transfer grouped) (trigger : Scheduled
   return ⟨call, 0, id.val⟩
 
 private def restoreWith (l : ManagedWarm.Transfer grouped) (render : Render) (g : Grant)
-    (validate : SelectedIntent → IO α) : IO (SelectedIntent × Key × α) := do
-  let work ← IO.ofExcept g.work
-  let d := l.destination
-  let pending ← pendingSelection l.tx l.policy g
-  let page ← match pending with
-    | some (r, _) => pure r.page
-    | none => do
-      let sql ← IO.ofExcept (latestStatement l.policy g)
-      let snapshot ← IO.ofExcept (parse (← l.tx sql true))
-      IO.ofExcept (ManagedWarm.lastPage work snapshot)
-  let item ← IO.ofExcept (ManagedWarm.classify l render g page)
-  let offer ← validate item
-  let before ← ManagedWarm.appendFrom l g item page
-  let existing ← match (← ManagedWarm.inventory l work).toList with
-    | [] => pure none
-    | [(saved, key)] => do
-      unless saved = item && firstRealization ≤ key.request && key.request ≤ lastRealization &&
-          key.generation == 0 do throw (IO.userError "changed selection registration")
-      pure (some key)
-    | _ => throw (IO.userError "ambiguous selection registration")
-  let key ← match pending with
-    | some (r, citation) => do
+    (validate : SelectedIntent → IO α) : IO (SelectedIntent × Key × α) :=
+  Delivery.Repair.repairM {
+    stage := do
+      let work ← IO.ofExcept g.work
+      let pending ← pendingSelection l.tx l.policy g
+      let page ← match pending with
+        | some (r, _) => pure r.page
+        | none => do
+          let sql ← IO.ofExcept (latestStatement l.policy g)
+          let snapshot ← IO.ofExcept (parse (← l.tx sql true))
+          IO.ofExcept (ManagedWarm.lastPage work snapshot)
+      let item ← IO.ofExcept (ManagedWarm.classify l render g page)
+      let offer ← validate item
+      let before ← ManagedWarm.appendFrom l g item page
+      let existing ← match (← ManagedWarm.inventory l work).toList with
+        | [] => pure none
+        | [(saved, key)] => do
+          unless saved = item && firstRealization ≤ key.request && key.request ≤ lastRealization &&
+              key.generation == 0 do throw (IO.userError "changed selection registration")
+          pure (some key)
+        | _ => throw (IO.userError "ambiguous selection registration")
+      let status : Delivery.Repair.Status (Range × ByteArray) Unit := match pending with
+        | some p => .pending p
+        | none => .completed ()
+      return ((page, item, offer, before, existing), status)
+    confirm := fun (page, item, _, before, existing) (r, citation) => do
       unless before = some r.before ∧ citation = item.evidence do
         throw (IO.userError "changed selection or predecessor")
       checkPending l.tx l.policy g r item.evidence
-      let key ← Early.confirm d.source d.config item
+      let key ← Early.confirm l.destination.source l.destination.config item
       unless existing.all (· == key) do throw (IO.userError "changed managed child key")
       finish l.tx l.policy g (some r.before) page item.evidence
-      pure key
-    | none => do
+      return key
+    reuse := fun (_, _, _, before, existing) _ => do
       let some key := existing | throw (IO.userError "missing registered child")
       unless before.isNone do throw (IO.userError "missing completed checkpoint")
-      pure key
-  unless (← readback l.tx l.policy g ⟨⟨page.start, none⟩, page⟩).isSome do
-    throw (IO.userError "missing recovered report")
-  return (item, key, offer)
+      return key
+    deliver := fun (page, item, offer, _, _) key _ => do
+      unless (← readback l.tx l.policy g ⟨⟨page.start, none⟩, page⟩).isSome do
+        throw (IO.userError "missing recovered report")
+      return (item, key, offer)
+    complete := fun _ _ => pure ()
+  }
 
 private def restore (l : ManagedWarm.Link) (render : Render) (g : Grant) : IO Unit := do
   let d := l.destination

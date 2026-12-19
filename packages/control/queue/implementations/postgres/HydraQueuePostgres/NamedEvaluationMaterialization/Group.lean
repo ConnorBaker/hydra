@@ -70,19 +70,22 @@ private def confirmGroup (l : GroupLink) (item : SelectedIntent) (key : Key) : I
 private def deliverGroup (l : GroupLink) (render : Render) (g : Grant) {id : JournalAuthority.Id}
     (route : Protected ε id) : IO Bool := do
   let e := l.evaluator
-  let work ← Early.prepareAgainst e.source e.writer e.config l.rule l.policy g route
-  let some page ← nextPage l work g route | return false
-  let item ← IO.ofExcept (classify l render g page)
-  validateGroup l item
-  let page ← originalPage l.tx l.policy g page item.evidence
-  let before ← appendFrom l g item page
-  accept l.tx l.policy g before page item.evidence
-  let key ← Early.confirm l.destination.source l.destination.config item
-  finish l.tx l.policy g before page item.evidence
-  unless (← readback l.tx l.policy g ⟨⟨page.start, none⟩, {page with terminal := none}⟩).isSome do
-    throw (IO.userError "unconfirmed managed group checkpoint")
-  confirmGroup l item key
-  return true
+  let res ← Delivery.deliverM {
+    prepare := Early.prepareAgainst e.source e.writer e.config l.rule l.policy g route
+    poll := fun work => nextPage l work g route
+    classify := fun page => IO.ofExcept (classify l render g page)
+    validate := validateGroup l
+    originalPage := fun page item => originalPage l.tx l.policy g page item.evidence
+    ticket := appendFrom l g
+    accept := fun before page item => accept l.tx l.policy g before page item.evidence
+    confirm := Early.confirm l.destination.source l.destination.config
+    finish := fun before page item => finish l.tx l.policy g before page item.evidence
+    verify := fun page => do
+      unless (← readback l.tx l.policy g ⟨⟨page.start, none⟩, {page with terminal := none}⟩).isSome do
+        throw (IO.userError "unconfirmed managed group checkpoint")
+    retain := fun item _ key => confirmGroup l item key
+  }
+  return res.isSome
 
 end ManagedWarm
 

@@ -211,7 +211,7 @@ public theorem Trace.accepts (trace : Trace r fs s)
 
 private def position : Request := ⟨none, ⟨1, 1⟩, 0, 1⟩
 private def fragment (i : Nat) (x : UInt8) : Fragment :=
-  ⟨none, ⟨position.attempt, 0, i, 2, .empty, none, ⟨#[x]⟩⟩⟩
+  ⟨none, ⟨position.attempt, 0, i, ⟨2, .empty⟩, none, ⟨#[x]⟩⟩⟩
 private def stage (bytes : ByteArray) : Session position :=
   ⟨some ⟨.empty, 2, none⟩, bytes, none⟩
 

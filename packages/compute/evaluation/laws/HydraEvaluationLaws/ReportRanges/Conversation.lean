@@ -130,12 +130,13 @@ public theorem premature :
         (labels r.authority r.attempt r.ordinal r.limit (replies [f])) ∧
       ¬ Complete (replies [f]) := by
   let q : Request := ⟨some "A", ⟨2, 3⟩, 7, 1⟩
-  let x : Fragment := ⟨q.authority, ⟨q.attempt, 7, 0, 2, .empty, none, ⟨#[1]⟩⟩⟩
+  let x : Fragment := ⟨q.authority, ⟨q.attempt, 7, 0, ⟨2, .empty⟩, none, ⟨#[1]⟩⟩⟩
   let partialPage : Page ByteArray ByteArray ByteArray :=
     ⟨q.attempt, .empty, 7, #[⟨7, ⟨#[1]⟩⟩], none⟩
   let t : Session q := ⟨some ⟨.empty, 2, none⟩, ⟨#[1]⟩, none⟩
   have one : Trace q [x] t := .step .start (by
-    simp [Session.accept, Session.start, Session.valid, q, x, t]
+    simp [Session.accept, Session.start, Session.valid, q, x, t,
+      Journal.ReportChunk.size, Journal.ReportChunk.source]
     constructor <;> rfl)
   refine ⟨q, x, t, partialPage, one, rfl, ⟨one.ranges.1, _, [], rfl, rfl⟩,
     page_exchange ⟨rfl, rfl, rfl, by decide, ?_, ?_, ?_, ?_⟩, exchanges _ _ _ _ _, ?_⟩

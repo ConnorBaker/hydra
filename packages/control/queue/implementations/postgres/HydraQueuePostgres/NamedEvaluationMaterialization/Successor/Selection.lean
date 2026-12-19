@@ -2,6 +2,7 @@ module
 
 public import HydraQueuePostgres.NamedEvaluationMaterialization.Successor.Visit
 public import HydraQueue.NamedEvaluationMaterialization.Successor.Selection
+public import HydraQueue.NamedEvaluationMaterialization.Delivery
 import all HydraQueuePostgres.NamedEvaluationMaterialization.Successor
 import all HydraQueuePostgres.NamedEvaluationMaterialization.Group
 import all HydraQueuePostgres.NamedEvaluationMaterialization.ManagedWarm
@@ -257,35 +258,42 @@ private def inventory (l : Transfer grouped) (d : Decoded) : IO (Option Key) := 
 private def repairUsing (l : Transfer grouped) (validate : SelectedIntent → IO α)
     (deliver : SelectedIntent → Key → α → Bool → IO β)
     (render : Render) (i : Intent) (id : JournalAuthority.Id)
-    (claimant : UInt64) : IO (SelectedIntent × β) := do
-  let g ← Reconcile.originalGrant l i.trigger i.original claimant
-  let (_, call) ← IO.ofExcept (candidate i g id)
-  let text ← l.tx s!"SELECT encode(ticket, 'hex') FROM hydra_resource_reserved.successor_selection
+    (claimant : UInt64) : IO (SelectedIntent × β) :=
+  Delivery.Repair.repairM {
+    stage := do
+      let g ← Reconcile.originalGrant l i.trigger i.original claimant
+      let (_, call) ← IO.ofExcept (candidate i g id)
+      let text ← l.tx s!"SELECT encode(ticket, 'hex') FROM hydra_resource_reserved.successor_selection
     WHERE request_id = {g.call.key.request} AND generation = {g.call.key.generation}" true
-  let some bytes := Sql.decodeBlob text | throw (IO.userError "missing successor selection")
-  let d ← IO.ofExcept (decode l render i.trigger g bytes)
-  unless d.receipt.successor = call ∧ d.intent.frontier = i.frontier ∧ d.target = id do
-    throw (IO.userError "changed replacement")
-  let item := d.selection.registered
-  let dest := l.destination
-  let offer ← validate item
-  let completed ← delivered l i d.receipt bytes none
-  let existing ← inventory l d
-  let key ← match completed with
-    | some child =>
-      let some key := existing | throw (IO.userError "missing delivered child")
-      unless key.request == child do throw (IO.userError "different delivered child")
-      pure key
-    | none => do
+      let some bytes := Sql.decodeBlob text | throw (IO.userError "missing successor selection")
+      let d ← IO.ofExcept (decode l render i.trigger g bytes)
+      unless d.receipt.successor = call ∧ d.intent.frontier = i.frontier ∧ d.target = id do
+        throw (IO.userError "changed replacement")
+      let item := d.selection.registered
+      let offer ← validate item
+      let completed ← delivered l i d.receipt bytes none
+      let existing ← inventory l d
+      let status : Delivery.Repair.Status Unit UInt64 := match completed with
+        | none => .pending ()
+        | some child => .completed child
+      return ((d, bytes, item, offer, existing), status)
+    confirm := fun (d, _, item, _, existing) _ => do
+      let dest := l.destination
       let key ← Early.confirm dest.source dest.config item
       unless existing.all (· == key) && decide ((← inventory l d) = some key) do
         throw (IO.userError "unconfirmed successor child")
-      pure key
-  let child ← deliver item key offer completed.isNone
-  if completed.isNone then
-    unless (← delivered l i d.receipt bytes (some key.request)) == some key.request do
-      throw (IO.userError "unconfirmed successor delivery")
-  return (item, child)
+      return key
+    reuse := fun (_, _, _, _, existing) child => do
+      let some key := existing | throw (IO.userError "missing delivered child")
+      unless key.request == child do throw (IO.userError "different delivered child")
+      return key
+    deliver := fun (_, _, item, offer, _) key pending => do
+      let child ← deliver item key offer pending
+      return (item, child)
+    complete := fun (d, bytes, _, _, _) key => do
+      unless (← delivered l i d.receipt bytes (some key.request)) == some key.request do
+        throw (IO.userError "unconfirmed successor delivery")
+  }
 
 private def single (l : Link) (item : SelectedIntent) (key : Key)
     (offer : LiveAdmission.Placement UInt64 UInt64 String) (pending : Bool) : IO Call := do

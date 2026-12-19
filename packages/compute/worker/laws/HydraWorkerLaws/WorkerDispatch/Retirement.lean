@@ -33,7 +33,7 @@ private theorem last_call {result : Settlement}
       let .settlement answer := reply | throw (.unexpectedReply .settle reply)
       return Retirement.settlement answer) (Retirement.settlement result) s t) :
     Sent client grant.handle .settle (.settlement result) s t := by
-  obtain ⟨reply, u, called, returned⟩ := bind_ok ok
+  obtain ⟨reply, u, called, returned⟩ := ExceptT.bind_ok ok
   cases reply <;> try exact (throw_not returned).elim
   obtain ⟨eq, rfl⟩ := pure_ok returned
   cases eq
@@ -46,20 +46,20 @@ public theorem retire_sent {result : Settlement}
     ∃ u, BeforeSettlement client grant.handle s u ∧
       Sent client grant.handle .settle (.settlement result) u t := by
   unfold Client.retire at ok
-  obtain ⟨binding, b, initiated, afterBind⟩ := bind_ok ok
+  obtain ⟨binding, b, initiated, afterBind⟩ := ExceptT.bind_ok ok
   split at afterBind
   case isFalse =>
     obtain ⟨eq, _⟩ := pure_ok afterBind
     cases eq
   subst binding
-  obtain ⟨revoked, r, revoke, afterRevoke⟩ := bind_ok afterBind
+  obtain ⟨revoked, r, revoke, afterRevoke⟩ := ExceptT.bind_ok afterBind
   cases revoked <;> try exact (throw_not afterRevoke).elim
   rename_i phase
   cases phase
   case none =>
     obtain ⟨eq, _⟩ := pure_ok afterRevoke
     cases eq
-  obtain ⟨confirmed, u, confirm, rest⟩ := bind_ok afterRevoke
+  obtain ⟨confirmed, u, confirm, rest⟩ := ExceptT.bind_ok afterRevoke
   cases confirmed <;> try exact (throw_not rest).elim
   rename_i phase
   cases phase
@@ -121,11 +121,11 @@ private theorem cut_bind {α β : Type} {act : ExceptT Error IO α}
     Cut act cause s t ∨ ∃ x u, Succeeds act x s u ∧ Cut (next x) cause u t := by
   unfold Cut at *
   rw [ExceptT.run_bind] at cut
-  obtain ⟨result, u, run, hf⟩ := eio_bind_ok cut
+  obtain ⟨result, u, run, hf⟩ := EIO.bind_ok cut
   cases result with
   | error e =>
     dsimp only [ExceptT.bindCont] at hf
-    obtain ⟨heq, rfl⟩ := eio_pure_ok hf
+    obtain ⟨heq, rfl⟩ := EIO.pure_ok hf
     cases heq
     exact .inl run
   | ok x => exact .inr ⟨x, u, run, hf⟩
@@ -146,8 +146,8 @@ private theorem cut_call {cmd : Command} (cut : Cut (Client.call client grant cm
     cmd = .settle ∧ (client.send grant.handle cmd).toIO s = .ok (.error cause) t := by
   unfold Cut Client.call at cut
   dsimp only [ExceptT.run, ExceptT.mk] at cut
-  obtain ⟨result, u, sent, lost⟩ := eio_bind_ok cut
-  obtain ⟨heq, rfl⟩ := eio_pure_ok lost
+  obtain ⟨result, u, sent, lost⟩ := EIO.bind_ok cut
+  obtain ⟨heq, rfl⟩ := EIO.pure_ok lost
   cases result with
   | ok => cases heq
   | error =>
@@ -162,7 +162,7 @@ private theorem last_cut
     (client.send grant.handle .settle).toIO s = .ok (.error cause) t := by
   rcases cut_bind cut with failed | ⟨reply, _, _, returned⟩
   · exact (cut_call failed).2
-  · cases reply <;> exact absurd (eio_pure_ok returned).1 (by simp)
+  · cases reply <;> exact absurd (EIO.pure_ok returned).1 (by simp)
 
 /-- A command failure attributed to settlement was returned by this
 last send after the preceding calls. It does not identify any
@@ -176,24 +176,24 @@ public theorem retire_cut
   · unfold Client.bind at failed
     rcases cut_bind failed with failed | ⟨reply, _, _, returned⟩
     · cases (cut_call failed).1
-    · cases reply <;> exact absurd (eio_pure_ok returned).1 (by simp)
+    · cases reply <;> exact absurd (EIO.pure_ok returned).1 (by simp)
   split at afterBind
-  case isFalse => exact absurd (eio_pure_ok afterBind).1 (by simp)
+  case isFalse => exact absurd (EIO.pure_ok afterBind).1 (by simp)
   subst binding
   rcases cut_bind afterBind with failed | ⟨revoked, r, revoke, afterRevoke⟩
   · cases (cut_call failed).1
-  cases revoked <;> try exact absurd (eio_pure_ok afterRevoke).1 (by simp)
+  cases revoked <;> try exact absurd (EIO.pure_ok afterRevoke).1 (by simp)
   rename_i phase
   cases phase
-  case none => exact absurd (eio_pure_ok afterRevoke).1 (by simp)
+  case none => exact absurd (EIO.pure_ok afterRevoke).1 (by simp)
   rcases cut_bind afterRevoke with failed | ⟨confirmed, u, confirm, rest⟩
   · cases (cut_call failed).1
-  cases confirmed <;> try exact absurd (eio_pure_ok rest).1 (by simp)
+  cases confirmed <;> try exact absurd (EIO.pure_ok rest).1 (by simp)
   rename_i phase
   cases phase
-  case none => exact absurd (eio_pure_ok rest).1 (by simp)
+  case none => exact absurd (EIO.pure_ok rest).1 (by simp)
   rename_i seen
-  cases seen <;> try exact absurd (eio_pure_ok rest).1 (by simp)
+  cases seen <;> try exact absurd (EIO.pure_ok rest).1 (by simp)
   all_goals
     exact ⟨u, ⟨b, r, _, _, bound initiated, call_ok revoke, call_ok confirm, by simp⟩, last_cut rest⟩
 

@@ -48,8 +48,9 @@ public theorem skipped_assignment {l : Transfer grouped} {i : Intent} {id : Jour
       pure_bind, Option.elim]
     apply Triple.ok_of
     vcgen
-  unfold visit
-  rw [EIO.bind_of_ok _ hnot]
+  unfold visit NamedEvaluationMaterialization.Successor.visitM
+  dsimp only
+  rw [bind_assoc, EIO.bind_of_ok _ hnot]
   apply Triple.ok_of
   vcgen
 
@@ -135,7 +136,7 @@ public theorem matched {l : Transfer grouped} {i : Intent} {id : JournalAuthorit
         work.attempt work.source r.retained.reports i.frontier d = .ok (.ok (some result.confirmed)) f ∧
       store.authority.dispatch r.successor.key f = .ok (some (expected r.successor)) t := by
   apply Triple.of_ok ok
-  unfold visit
+  unfold visit NamedEvaluationMaterialization.Successor.visitM
   vcgen
   all_goals try (exfalso; grind)
   all_goals simp only [Visit.matched.injEq] at *

@@ -2,6 +2,7 @@ module
 
 public import HydraEvaluationApi.Journal
 import HydraSql.Batch
+import HydraSqlApi.Batch
 
 /-! An evaluator journal on a PostgreSQL writer. Each mutation locks the
 attempt it updates. A page reads the source, report prefix, and terminal marker
@@ -190,33 +191,11 @@ private def legacy (executable : System.FilePath) (install := false) : Execute :
     END $legacy$;
     {sql}" ro
 
-private def hexDigit (digit : Nat) : Char :=
-  if digit < 10 then Char.ofNat ('0'.toNat + digit) else Char.ofNat ('a'.toNat + (digit - 10))
-
 private def bytea (bytes : ByteArray) : String :=
-  let hex := bytes.foldl (init := "") fun text byte =>
-    (text.push (hexDigit (byte.toNat / 16))).push (hexDigit (byte.toNat % 16))
-  s!"decode('{hex}', 'hex')"
+  s!"decode('{Hydra.Sql.encodeBlob bytes}', 'hex')"
 
-private def unhex (digit : UInt8) : Option Nat :=
-  let n := digit.toNat
-  if 48 ≤ n ∧ n ≤ 57 then some (n - 48)
-  else if 97 ≤ n ∧ n ≤ 102 then some (n - 97 + 10)
-  else none
-
-private def parseHex (encoded : String) : IO ByteArray := do
-  let bytes := encoded.toUTF8
-  let size := bytes.size / 2
-  let invalid := IO.userError "invalid bytea from PostgreSQL evaluation journal"
-  unless bytes.size % 2 == 0 do throw invalid
-  let mut result := ByteArray.emptyWithCapacity size
-  for i in [:size] do
-    let some highByte := bytes[i * 2]? | throw invalid
-    let some high := unhex highByte | throw invalid
-    let some lowByte := bytes[i * 2 + 1]? | throw invalid
-    let some low := unhex lowByte | throw invalid
-    result := result.push (Nat.toUInt8 (16 * high + low))
-  return result
+private def parseHex (encoded : String) : IO ByteArray :=
+  Hydra.Sql.decodeBlobIO "invalid bytea from PostgreSQL evaluation journal" encoded
 
 private def parseOrdinal (decimal : String) : IO Nat := do
   let some ordinal := decimal.toNat? | throw (IO.userError "invalid PostgreSQL journal ordinal")

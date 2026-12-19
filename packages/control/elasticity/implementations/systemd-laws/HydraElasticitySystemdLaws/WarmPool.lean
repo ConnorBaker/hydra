@@ -8,7 +8,6 @@ public import HydraWorkerRecovery.WorkerInstance
 public import Lean.Data.Json
 import all HydraElasticitySystemd.WarmPool
 import HydraFoundationProof.WP
-import all Init.System.IO -- Unfolds `IO.FS.withFile` internals in `withLock`.
 
 namespace Hydra.Controller.WarmPool.Systemd
 
@@ -27,28 +26,17 @@ local notation "Token" => ST.Internal.Void IO.RealWorld
 variable {c : Config} {s t : Token} {α : Type} {result : α}
 
 private theorem eioBindOk {α β : Type} {x : IO α} {f : α → IO β} {b : β} {s t : Token}
-    (h : (x >>= f) s = .ok b t) : ∃ a u, x s = .ok a u ∧ f a u = .ok b t := by
-  apply Triple.of_ok h
-  vcgen
-  rename_i a u hx _ _ hf hb ht
-  subst hb ht
-  exact ⟨a, u, hx, hf⟩
+    (h : (x >>= f) s = .ok b t) : ∃ a u, x s = .ok a u ∧ f a u = .ok b t :=
+  EIO.bind_ok h
 
 private theorem eioPureEq {α : Type} {a b : α} {s t : Token}
-    (h : (pure a : IO α) s = .ok b t) : a = b ∧ s = t := by
-  apply Triple.of_ok h
-  vcgen
-  · assumption
-  · assumption
+    (h : (pure a : IO α) s = .ok b t) : a = b ∧ s = t :=
+  EIO.pure_ok h
 
 private theorem finally_ok {x : IO α} {cleanup : IO Unit}
     (ok : tryFinally x cleanup s = .ok result t) :
-    ∃ u, x s = .ok result u ∧ cleanup u = .ok () t := by
-  apply Triple.of_ok ok
-  vcgen
-  rename_i u hx _ _ hc ha ht
-  subst ha ht
-  exact ⟨u, hx, hc⟩
+    ∃ u, x s = .ok result u ∧ cleanup u = .ok () t :=
+  EIO.tryFinally_ok ok
 
 /-- The initial file check precedes opening the permanent lock. -/
 public def LockChecked (c : Config) (s t : Token) : Prop :=
@@ -59,7 +47,8 @@ private theorem locked {x : IO α} (ok : withLock c x s = .ok result t) :
       LockChecked c s a ∧
       IO.FS.Handle.mk (System.FilePath.mk (c.journal.toString ++ ".lock")) .append a = .ok h b ∧
       h.tryLock true b = .ok true d ∧ x d = .ok result e ∧ h.unlock e = .ok () t := by
-  unfold withLock IO.FS.withFile at ok
+  unfold withLock at ok
+  rw [IO.FS.withFile_eq] at ok
   obtain ⟨valid, _, regularFile, checked⟩ := eioBindOk ok
   split at checked
   · rename_i configured

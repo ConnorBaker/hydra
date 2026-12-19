@@ -6,7 +6,7 @@ public import HydraWebGatewayLaws.Jobsets.NativeAttribution.Browser
 public import HydraWebGatewayLaws.Http.StdHttpBridge
 import HydraFoundationProof.WP
 public import HydraWebGatewayLaws.Jobsets.Remote
-import all HydraWeb.Jobsets.Remote
+import all HydraWeb.Jobsets.Remote.Execution
 import all HydraWebGatewayLaws.Jobsets.NativeAttribution.Browser
 import all HydraWebGatewayLaws.Http.Endpoint
 import all HydraWebGatewayLaws.Jobsets.NativeAttribution.History

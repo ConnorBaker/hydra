@@ -2,11 +2,11 @@ module
 
 public import HydraWorkerRpc.WorkerDispatch.Grpc
 public import HydraTransport.Grpc.Routes
+public import HydraTransportLaws.Grpc.Routes
+public import HydraTransportLaws.Grpc.Unary
 public import HydraWorkerRpcLaws.WorkerDispatch.Grpc
 import all HydraWorkerRpc.Grpc
 import all HydraWorkerRpc.WorkerDispatch.Grpc
-import all HydraTransport.Grpc
-import all HydraTransport.Grpc.Routes
 import HydraFoundationProof.WP
 
 /-! Worker refusals have no command echo. Pair the callback with the intended
@@ -87,7 +87,10 @@ private theorem serve_register (f : _root_.Grpc.UnaryHandler) (bytes : ByteArray
     (match Transport.Grpc.Routes.lookup (registerUnary _root_.Grpc.Server.empty serviceName methodName f)
         "/hydra.worker.v1.RealizationWorker/Control" with
       | some (.clientStream g) => g #[bytes]
-      | _ => throw (IO.userError "Control callback missing")) = f bytes := by rfl
+      | _ => throw (IO.userError "Control callback missing")) = f bytes := by
+  have hpath : s!"/{serviceName}/{methodName}" = "/hydra.worker.v1.RealizationWorker/Control" := rfl
+  rw [← hpath, Transport.Grpc.Routes.lookup_registerUnary_empty]
+  exact Transport.Grpc.oneRequest_singleton f bytes
 
 variable {pinned : Option String} {allowed : String → Bool} {route : Option RouteAuthority}
   {handle : Handler} {q : Request} {scope : String} {s t : Token} {guard : Guard}

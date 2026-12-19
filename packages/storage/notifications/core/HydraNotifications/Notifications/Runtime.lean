@@ -31,6 +31,25 @@ variable [DecidableEq Destination] [DecidableEq Payload]
 private def one (row : Row) : BaseIO (Id × Result) :=
   (row.id, ·) <$> (attempt store receiver row).toBaseIO
 
+/-- Monad-polymorphic single-row attempt tagged with its occurrence identity. -/
+@[expose] public def oneM {m : Type → Type _} [Monad m]
+    (store : StoreM m Id Destination Payload Receipt)
+    (receiver : ReceiverM m Id Destination Payload Receipt)
+    (row : Row) : m (Id × AttemptResult) :=
+  (row.id, ·) <$> attemptM store receiver row
+
+/-- Error-catching single-row attempt tagged with its occurrence identity. -/
+@[expose] public def oneWithM {m : Type → Type _} {n : Type → Type _} [Monad m] [Functor n] {ε : Type}
+    (catchErr : ∀ {α}, m α → n (Except ε α))
+    (store : StoreM m Id Destination Payload Receipt)
+    (receiver : ReceiverM m Id Destination Payload Receipt)
+    (row : Row) : n (Id × Except ε AttemptResult) :=
+  (row.id, ·) <$> catchErr (attemptM store receiver row)
+
+private theorem one_eq_oneWithM (row : Row) :
+    one store receiver row = oneWithM EIO.toBaseIO store.toM receiver.toM row :=
+  rfl
+
 section Preservation
 
 variable [DecidableEq Id] [DecidableEq Receipt]

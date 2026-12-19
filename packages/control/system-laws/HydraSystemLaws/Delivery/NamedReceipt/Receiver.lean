@@ -96,7 +96,8 @@ private def ReadMarker (order : Order) (claim : Claim) (registry : Registry)
 private theorem withOrder_action {α : Type} {act : System.FilePath → Option String → IO α} {x : α}
     (h : withOrder order claim registry false act s = .ok x t) :
     ∃ path saved u v, ReadMarker order claim registry saved ∧ act path saved u = .ok x v := by
-  unfold withOrder IO.FS.withFile at h
+  unfold withOrder at h
+  rw [Hydra.WP.IO.FS.withFile_eq] at h
   obtain ⟨_, _, _, h⟩ := eio_bind_ok h
   obtain ⟨_, _, _, h⟩ := eio_bind_ok h
   obtain ⟨_, _, h, out⟩ := eio_bind_ok h

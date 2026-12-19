@@ -6,6 +6,7 @@ public import Mathlib.Logic.Relation
 import Cslib.Foundations.Semantics.LTS.MapHom
 import Cslib.Foundations.Semantics.LTS.Simulation
 public import HydraSessions.EndpointSteps
+public import HydraSessions.RequestReplyChoreo
 public import HydraProtocolApi.AuthorityCall
 
 /-!
@@ -303,29 +304,19 @@ public abbrev cell {Request Reply : Type} : (localSig Request Reply).Var (Value 
     returned = requested ∧ answers requested answer
   | _, _ => False
 
+open _root_.Hydra.Sessions
+
 /-- Send the request, then send the service response. -/
-public def exchange (answers : Request → Reply → Prop) :
+@[expose] public def exchange (answers : Request → Reply → Prop) :
     Languages.Mech.Choreography Role (sig Request Reply) Empty Empty :=
-  .pre (.com .client (.var cell) .service cell)
-    (.pre (.com .service (.call (replyRel answers) (.var cell)) .client cell) .nil)
+  RequestReplyChoreo.exchange .client .service (by decide) (replyRel answers)
 
 /-- A role-local process for the successfully delivered exchange. -/
 public abbrev Endpoint (Request Reply : Type) := Process Role (localSig Request Reply) Empty Empty
 
-private def project (role : Role) :
-    Languages.Mech.Choreography Role (sig Request Reply) Empty Empty → Option (Endpoint Request Reply)
-  | .nil => some .nil
-  | .pre (.com sender value receiver target) rest => do
-    if sender = receiver then none else
-      let next ← project role rest
-      if role = sender then pure (.pre (.sendValue receiver value) next)
-      else if role = receiver then pure (.pre (.recvValue sender target) next)
-      else pure next
-  | _ => none
-
 /-- Project the service's and caller's programs from the two prefixes. -/
-public def endpoints (answers : Request → Reply → Prop) (role : Role) : Endpoint Request Reply :=
-  (project role (exchange answers)).get (by cases role <;> rfl)
+@[expose] public def endpoints (answers : Request → Reply → Prop) (role : Role) : Endpoint Request Reply :=
+  RequestReplyChoreo.endpoints .client .service (by decide) (replyRel answers) role
 
 /-- Configuration of the synchronous projected endpoint network. -/
 public abbrev Configuration (Request Reply : Type) := Cfg Role (sig Request Reply) Empty Empty
@@ -349,15 +340,17 @@ public def afterRequest (answers : Request → Reply → Prop) (request : Reques
        | .service => .pre (.sendValue .client (.call (replyRel answers) (.var cell))) .nil,
     fun _ _ => .request request⟩
 
-private theorem request_step (answers : Request → Reply → Prop) (request : Request)
+private theorem afterRequest_eq (answers : Request → Reply → Prop) (request : Request)
     (serviceValue : Value Request Reply) :
-    (serviceLts (Request := Request) (Reply := Reply)).Tr (initial answers request serviceValue)
-      (.com .client .service (.request request : Value Request Reply)) (afterRequest answers request) := by
-  refine .com (.com .pre .pre ?_) (.var cell) ?_
+    afterRequest answers request =
+      ⟨StraightLine.endpoint
+          [.com .service (.call (replyRel answers) (.var cell)) .client cell (by decide)],
+        (fun | .client, _ => .request request | .service, _ => serviceValue)[⟨.service, cell⟩ := .request request]⟩ := by
+  refine EndpointSteps.cfg_eq ?_ ?_
   · funext role
     cases role <;> rfl
-  · funext role variableName
-    cases role <;> cases variableName <;> rfl
+  · funext role x
+    cases role <;> cases x <;> rfl
 
 /-- Any permitted answer has a completed synchronous exchange from any
 initial service cell. -/
@@ -368,71 +361,25 @@ public theorem service_trace {reply : Reply} (allowed : answers request reply)
         [.com .client .service (.request request : Value Request Reply),
          .com .service .client (.response request reply : Value Request Reply)] final ∧
       final.store .client () = .response request reply ∧ ∀ role, final.net role = .nil := by
-  let final : Configuration Request Reply :=
-    ⟨fun _ => .nil, (afterRequest answers request).store[⟨Role.client, cell⟩ := Value.response request reply]⟩
-  have received : (serviceLts (Request := Request) (Reply := Reply)).Tr (afterRequest answers request)
-      (.com .service .client (Value.response request reply)) final := by
-    refine .com (.com .pre .pre (by funext role; cases role <;> rfl)) ?_ rfl
-    exact .call (.var cell) ⟨rfl, allowed⟩
-  exact ⟨final, .stepL (request_step answers request old) (.stepL received .refl),
-    rfl, fun _ => rfl⟩
+  obtain ⟨final, run, heard, _, done⟩ :=
+    RequestReplyChoreo.trace Role.client Role.service (by decide) (replyRel answers)
+      (req := .request request) (resp := .response request reply) ⟨rfl, allowed⟩
+      (fun | .client, _ => .request request | .service, _ => old) rfl
+  exact ⟨final, run, heard, done⟩
 
 open Hydra.Protocol.EndpointSteps
 
 variable {old : Value Request Reply}
   {l : Cfg.TrLabel.{0} Role Empty} {next : Configuration Request Reply}
 
-private theorem only_request (step : (serviceLts (Request := Request) (Reply := Reply)).Tr (initial answers request old) l next) :
-    l = .com .client .service (.request request : Value Request Reply) ∧ next = afterRequest answers request := by
-  change Cfg.Tr _ _ _ at step
-  cases l with
-  | «local» => exact (no_local (by intro r _ _ a; cases r <;> cases a <;> rfl) step).elim
-  | sel _ _ v => cases v
-  | com r _ _ =>
-    cases step with
-    | com net ev update =>
-      cases net with
-      | com send recv hn =>
-        cases r <;> cases send
-        cases recv
-        rw [Mech.LocalSig.Expr.Eval.var_iff] at ev
-        subst ev
-        refine ⟨rfl, cfg_eq (hn.trans ?_) (update.trans ?_)⟩
-        · funext r; cases r <;> rfl
-        · funext r x; cases r <;> cases x <;> rfl
-
-private theorem only_response (step : (serviceLts (Request := Request) (Reply := Reply)).Tr (afterRequest answers request) l next) :
-    ∃ reply, l = .com .service .client (Value.response request reply) ∧ (∀ r, next.net r = .nil) ∧
-      next.store .client () = .response request reply ∧ next.store .service () = .request request ∧
-      answers request reply := by
-  change Cfg.Tr _ _ _ at step
-  cases l with
-  | «local» => exact (no_local (by intro r _ _ a; cases r <;> cases a <;> rfl) step).elim
-  | sel _ _ v => cases v
-  | com r _ v =>
-    cases step with
-    | com net ev update =>
-      cases net with
-      | com send recv hn =>
-        cases r <;> cases send
-        cases recv
-        rw [Mech.LocalSig.Expr.Eval.call_iff] at ev
-        obtain ⟨a, harg, hr⟩ := ev
-        rw [Mech.LocalSig.Expr.Eval.var_iff] at harg
-        subst harg
-        cases v with
-        | request => contradiction
-        | response original answer =>
-          obtain ⟨rfl, allowed⟩ := hr
-          exact ⟨answer, rfl, by intro r; rw [hn]; cases r <;> rfl, by rw [update]; rfl,
-            by rw [update]; rfl, allowed⟩
-
 /-- The service can only reply after receiving the request. -/
 public theorem no_second_request (other : Request) :
     ¬ (serviceLts (Request := Request) (Reply := Reply)).Tr (afterRequest answers request)
       (.com .client .service (.request other : Value Request Reply)) next := by
   intro step
-  obtain ⟨_, impossible, _⟩ := only_response step
+  rw [afterRequest_eq answers request (.request request)] at step
+  obtain ⟨_, _, impossible, _⟩ :=
+    RequestReplyChoreo.only_response Role.client Role.service (by decide) (replyRel answers) step
   cases impossible
 
 /-- Reading every input as a request reaches the reply phase exactly for
@@ -441,27 +388,9 @@ public theorem request_trace_iff (messages : Array Request) :
     (serviceLts (Request := Request) (Reply := Reply)).MTr (initial answers request old)
       (messages.toList.map fun q => .com .client .service (.request q : Value Request Reply)) (afterRequest answers request) ↔
     messages = #[request] := by
-  constructor
-  · intro trace
-    obtain ⟨items⟩ := messages
-    cases items with
-    | nil =>
-      generalize eq : afterRequest answers request = state at trace
-      cases trace
-      have impossible := congrArg (fun cfg => cfg.net .client) eq
-      cases impossible
-    | cons q tail =>
-      cases trace with
-      | stepL first rest =>
-        obtain ⟨same, rfl⟩ := only_request first
-        cases same
-        cases tail with
-        | nil => rfl
-        | cons other _ =>
-          cases rest with
-          | stepL second _ => exact (no_second_request other second).elim
-  · rintro rfl
-    exact .stepL (request_step answers request old) .refl
+  rw [afterRequest_eq answers request old]
+  exact RequestReplyChoreo.request_trace_iff Role.client Role.service (by decide) (replyRel answers)
+    Value.request (fun _ _ h => Value.request.inj h) rfl messages
 
 /-- Every terminated exchange delivers the original request and a permitted
 reply. The service cell contains the request, not a successor state. -/
@@ -473,17 +402,14 @@ public theorem service_completed_trace {events : List (Cfg.TrLabel.{0} Role Empt
       .com .service .client (.response request reply : Value Request Reply)] ∧
       final.store .client () = .response request reply ∧ final.store .service () = .request request ∧
       answers request reply := by
-  cases run with
-  | refl => cases done .client
-  | stepL first more =>
-    obtain ⟨rfl, rfl⟩ := only_request first
-    cases more with
-    | refl => cases done .client
-    | stepL second tail =>
-      obtain ⟨reply, rfl, halted, heard, received, allowed⟩ := only_response second
-      cases tail with
-      | refl => exact ⟨reply, rfl, heard, received, allowed⟩
-      | stepL step _ => exact (no_step halted step).elim
+  obtain ⟨resp, hrel, hev, hclient, hserv⟩ :=
+    RequestReplyChoreo.completed_trace Role.client Role.service (by decide) (replyRel answers)
+      (req := .request request) rfl run done
+  cases resp with
+  | request => contradiction
+  | response original answer =>
+    obtain ⟨rfl, allowed⟩ := hrel
+    exact ⟨answer, hev, hclient, hserv, allowed⟩
 
 /-- Fixing the authority state and transition determines its reply. -/
 public def endpointLts {Request Reply : Type} :

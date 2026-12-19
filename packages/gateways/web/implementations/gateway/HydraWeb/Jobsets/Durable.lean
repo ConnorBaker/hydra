@@ -5,6 +5,7 @@ public import HydraWeb.Jobsets.Scope
 public import HydraWeb.Jobsets.ShardConfig
 public import HydraRegistryApi.JobsetRunRegistry
 public import HydraEvaluationApi.Profiles.Binding
+public import HydraFoundation.Config
 
 /-! Registration of an exact jobset trigger and observation of its evaluator
 journal. A registration identifies an obligation that a scheduler can recover.
@@ -43,23 +44,30 @@ public instance : ToJson ProducerBinding := ⟨fun binding => Json.mkObj <| [
   binding.historyEpoch.toList.map fun epoch => ("historyEpoch", toJson epoch)⟩
 
 public instance : FromJson ProducerBinding where
-  fromJson? json := do
-    let bytes ← json.getObjValAs? (Array Nat) "journalSource"
-    unless bytes.all (· < 256) do throw "invalid byte in the retained evaluation source"
-    let fields ← json.getObj?
-    let authority ← (fields.get? "authority").mapM (fromJson? (α := Option String))
-    let encoded ← (fields.get? "operation").mapM (fromJson? (α := Option (Array Nat)))
-    let shards ← (fields.get? "shards").mapM (fromJson? (α := Option ShardConfig.Plan))
-    let historyEpoch ← (fields.get? "historyEpoch").mapM (fromJson? (α := String))
-    if let some epoch := historyEpoch then
-      unless epoch.startsWith "2" && epoch.length > 1 && epoch.length ≤ 40 && epoch.toList.all Char.isDigit do
-        throw "invalid retained jobset history epoch"
-    let operation ← encoded.join.mapM fun token => do
-      unless token.all (· < 256) do throw "invalid byte in the retained evaluation operation"
-      let decoded : ByteArray := ⟨token.map UInt8.ofNat⟩
-      unless Profiles.validOperation decoded do throw "invalid retained evaluation operation token"
-      return decoded
-    return ⟨← json.getObjValAs? String "profile", ⟨bytes.map UInt8.ofNat⟩, authority.join, operation, shards.join, historyEpoch⟩
+  fromJson? json := Hydra.Config.decodeObj json fun fields =>
+    let journalSource := Hydra.Config.fieldWith fields "journalSource" fun raw =>
+      (Hydra.Config.Validate.ofExcept (fromJson? (α := Array Nat) raw)).andThen fun bytes =>
+        Hydra.Config.Validate.ensure (bytes.all (· < 256))
+          "invalid byte in the retained evaluation source" ⟨bytes.map UInt8.ofNat⟩
+    let operation := Hydra.Config.optFieldWith fields "operation" fun raw =>
+      (Hydra.Config.Validate.ofExcept (fromJson? (α := Array Nat) raw)).andThen fun token =>
+        let decoded : ByteArray := ⟨token.map UInt8.ofNat⟩
+        Hydra.Config.Validate.guard (token.all (· < 256))
+          "invalid byte in the retained evaluation operation" *>
+        Hydra.Config.Validate.ensure (Profiles.validOperation decoded)
+          "invalid retained evaluation operation token" decoded
+    let historyEpoch := Hydra.Config.optFieldWith fields "historyEpoch" fun raw =>
+      (Hydra.Config.Validate.ofExcept (fromJson? (α := String) raw)).andThen fun epoch =>
+        Hydra.Config.Validate.ensure
+          (epoch.startsWith "2" && epoch.length > 1 && epoch.length ≤ 40 && epoch.toList.all Char.isDigit)
+          "invalid retained jobset history epoch" epoch
+    ProducerBinding.mk <$>
+      Hydra.Config.field fields "profile" <*>
+      journalSource <*>
+      Hydra.Config.optField fields "authority" <*>
+      operation <*>
+      Hydra.Config.optField fields "shards" <*>
+      historyEpoch
 
 /-- Original target, arguments, and work selection, retained independently of current config. -/
 public structure LaunchBinding where

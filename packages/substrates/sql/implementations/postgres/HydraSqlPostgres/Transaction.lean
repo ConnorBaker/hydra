@@ -13,6 +13,12 @@ namespace Hydra.Sql.Postgres
 requests a read-only transaction. -/
 public abbrev Transaction := String → Bool → IO String
 
+/-- Standard durability and search-path prelude for a PostgreSQL transaction. -/
+public def beginTransactionSql (readOnly : Bool) (repeatableRead : Bool := false) : String :=
+  let level := if repeatableRead then "REPEATABLE READ" else "READ COMMITTED"
+  let access := if readOnly then "READ ONLY" else "READ WRITE"
+  s!"SET client_min_messages = warning; BEGIN ISOLATION LEVEL {level} {access}; SET LOCAL search_path = pg_catalog, pg_temp; SET LOCAL synchronous_commit = on;"
+
 private def batchArgs : Array String :=
   #["--no-psqlrc", "--no-password", "--quiet", "--no-align", "--tuples-only", "--set", "ON_ERROR_STOP=1"]
 

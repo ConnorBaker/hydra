@@ -8,13 +8,13 @@ public import HydraSystemLaws.Web.Jobsets.NativeAttribution.Completion
 public import HydraSystemLaws.Web.Jobsets.NativeAttribution.Retained
 import all HydraJobsetLaws.Protocol.JobsetGateway.Handler
 import all HydraWeb.Jobsets.NativeFamily
-import all HydraWeb.Jobsets.Remote
+import all HydraWeb.Jobsets.Remote.Gateway
 import all HydraWeb.Jobsets.NativeWorker
 import all HydraWebGatewayLaws.Http.Endpoint
 import all HydraSystemLaws.Web.Jobsets.NativeAttribution.Retained
 import all Std.Async.Basic
 import all Std.Http.Data.Body.Full
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 
 /-! A registered trigger and one historical caller observation, after
 request decoding and before rendering. The registration history and the
@@ -38,25 +38,6 @@ open Hydra.Agent.ExecutionAuthority.CompletionHistory
 open Hydra.Agent.Grpc (InterpretedCompletion)
 open Hydra.WP Std.WP
 
-local notation "Token" => ST.Internal.Void IO.RealWorld
-
-private theorem eio_bind_ok {ε α β : Type} {x : EIO ε α} {f : α → EIO ε β}
-    {b : β} {s t : Token} (h : (x >>= f) s = .ok b t) :
-    ∃ a u, x s = .ok a u ∧ f a u = .ok b t := by
-  apply Triple.of_ok h
-  set_option experimental.vcgen true in vcgen
-  subst_vars
-  exact ⟨_, _, by assumption, by assumption⟩
-
-private theorem eio_pure_ok {ε α : Type} {a b : α} {s t : Token}
-    (h : (pure a : EIO ε α) s = .ok b t) : a = b ∧ s = t := by
-  apply Triple.of_ok h
-  set_option experimental.vcgen true in vcgen <;> assumption
-
-private theorem eio_throw_ok {ε α : Type} {e : ε} {b : α} {s t : Token}
-    (h : (throw e : EIO ε α) s = .ok b t) : False := by
-  apply Triple.of_ok h
-  set_option experimental.vcgen true in vcgen
 local notation "Raw" => JobsetRunRegistry.Run ByteArray ByteArray
 local notation "Port" => JobsetRunRegistry.Registry ByteArray ByteArray ByteArray ByteArray
 local notation "Log" => Hydra.AuthorityPromotion.State (ByteArray × Raw)
@@ -65,10 +46,127 @@ local notation "Issued" => Hydra.Protocol.JobsetRegistration.Service.Command (By
   ByteArray ByteArray → Evaluator.Journal.Attempt → Prop
 
 variable {service : RemoteService} {pool : NativeWorker.Pool} {scope : DynamicScope}
-  {build : Build} {i : Nat} {info : Jobset.Publication} {path : String} {s : Token}
+  {build : Build} {i : Nat} {info : Jobset.Publication} {path : String} {s : World}
 
 local notation "Native" => Worker UInt64 UInt64 String Store.Realization.Bundle (Evidenced.Decision ByteArray)
 local notation "Reader" => Key → IO (Evidenced.Observation ByteArray)
+
+private structure RetainedWitness (first front : Jobset.Service) (old : Port)
+    (initial : DurableService) (p n token epoch : String) (force replayed : Bool) (id : Nat)
+    (s b c : World) (answer : Jobset.RunDetail) (service : RemoteService)
+    (pool : NativeWorker.Pool) (i : Nat) (build : Build) (info : Jobset.Publication)
+    (path : String) where
+  r : Matched (p, n) token force
+  run : Raw
+  u : World
+  shown : Displayed r.val
+  saved : initial.Recorded old (p, n) token force replayed run s u
+  decoded : Decodes (p, n) token run r.val
+  number : r.val.attempt.invocation.toNat = id
+  era : r.val.binding.producer.historyEpoch = some epoch
+  reading : Hydra.Web.Jobsets.RemoteService.readRun service r.val b = .ok shown c
+  detail : answer = ⟨p, n, epoch, r.val.binding.selections, shown.val, restartParent r.val⟩
+  all : Array (SelectedIntent × Key)
+  observed : Option RunObservation
+  row : SelectedIntent × Key
+  v : World
+  w : World
+  x : World
+  y : World
+  inventory : (Hydra.Web.Jobsets.Stores.intents (RemoteService.stores service)).observe v = .ok all w
+  index : (all.filter (·.1.origin.attempt == r.val.attempt))[i]? = some row
+  queried : ReadRow service observed all r.val row build
+  agreed : ∀ start calls prior, Registered start calls prior →
+    Reflects (ReportMaterialization.Runtime.history start calls) all →
+    prior.1.origin = ⟨r.val.attempt, build.selection.name, build.selection.output⟩ → row = prior
+  read : RemoteService.readUnreserved service observed row.1 row.2 x = .ok build y
+  pub : NativeWorker.Publication
+  result : Completed
+  live : Current (NativeWorker.Publication.destination pub) result
+  g : World
+  openedPub : NativeWorker.Pool.publication pool = some pub
+  handleKey : result.handle.key = row.2
+  active : NativePublication.observe (NativeWorker.Publication.journal pub)
+    (NativeWorker.Publication.destination pub) result g = .ok (some live) y
+  captured : live.captured (NativeWorker.Publication.journal pub) g y
+  roots : live.retained.observation.roots = #[result.receipt.result.artifact]
+  label : info = ⟨(NativeWorker.Publication.destination pub).name, true, none⟩
+  status : build.status = .succeeded
+  agree : path = result.receipt.result.path
+
+private theorem retained_witness {first front : Jobset.Service} {old current : Port}
+    {initial : DurableService} {wake} {p n token epoch : String}
+    {force replayed : Bool} {id : Nat} {a b c : World} {answer logs}
+    {issued : Issued} {before : Log} {view : View} {t : World}
+    (start : @Jobset.Service.trigger first = initial.trigger wake)
+    (uses : initial.Uses old)
+    (triggered : Http.dispatch first (.trigger p n force (some token)) s =
+      .ok (.observed (.registered id replayed)) t)
+    (covered : Protects before initial old p n token force replayed s)
+    (serving : Serves issued before (scopeBytes (p, n)) view)
+    (opened : (RemoteService.durable service).Uses current)
+    (page : current.page (scopeBytes (p, n)) (id - 1).toUInt64 1 a =
+      .ok (Protocol.JobsetRegistryRead.observe view (.page (scopeBytes (p, n)) (id - 1).toUInt64 1)) b)
+    (route : front.run = (RemoteService.durable service).readHistory
+      (RemoteService.targets service) (Hydra.Web.Jobsets.RemoteService.readRun service))
+    (direct : RemoteService.scheduled service = none)
+    (unreserved : Hydra.Web.Jobsets.Stores.reservedPublication (RemoteService.stores service) = none)
+    (worker : Hydra.Web.Jobsets.Stores.worker (RemoteService.stores service) = some pool.observer)
+    (dynamic : (Hydra.Web.Jobsets.NativeWorker.Pool.config pool).dynamicScope = some scope)
+    (returned : Http.dispatch front (.run p n epoch id) a = .ok (.observed (some (answer, logs))) c)
+    (atIndex : answer.val.run.builds[i]? = some build)
+    (publication : build.publication = some info)
+    (advertised : build.outputPath = some path) :
+    Nonempty (RetainedWitness first front old initial p n token epoch force replayed id
+      s b c answer.val service pool i build info path) := by
+  obtain ⟨r, run, u, shown, saved, decoded, _, number, era, reading, detail, all, observed, row,
+    v, w, x, y, inventory, index, queried, agreed, read, _, _, pub, result, live, _, _, _, _, _, _,
+    g, _, _, destination, _, _, _, handle, _, active, captured, roots, label, status, _, _, agree, _⟩ :=
+    trigger_retained start uses triggered covered serving opened page route direct unreserved worker
+      dynamic returned atIndex publication advertised
+  exact ⟨⟨r, run, u, shown, saved, decoded, number, era, reading, detail, all, observed, row,
+    v, w, x, y, inventory, index, queried, agreed, read, pub, result, live, g, destination,
+    congrArg (·.key) handle, active, captured, roots, label, status, agree⟩⟩
+
+private structure HistoryWitness (initial replacement : DurableService) (old : Port)
+    (wake : DurableReceipt → BaseIO Bool) (jobs : Array Jobset)
+    (p n token epoch : String) (force replayed : Bool) (id : Nat)
+    (s t a b c : World) (answer : Jobset.RunDetail)
+    (reader : (r : DurableReceipt) → IO (Displayed r)) where
+  r : Matched (p, n) token force
+  run : Raw
+  u : World
+  shown : Displayed r.val
+  saved : initial.Recorded old (p, n) token force replayed run s u
+  matched : Decodes (p, n) token run r.val
+  wakeState : (wake r.val u).state = t
+  invocation : r.val.attempt.invocation.toNat = id
+  era : r.val.binding.producer.historyEpoch = some epoch
+  singleton : replacement.inventoryPage (p, n) (id - 1).toUInt64 1 a = .ok #[r.val] b
+  frontRun : replacement.readHistory jobs reader p n epoch id a = .ok (some answer) c
+  read : reader r.val b = .ok shown c
+  detail : answer = ⟨p, n, epoch, r.val.binding.selections, shown.val, restartParent r.val⟩
+
+private theorem history_witness {first front : Jobset.Service} {old current : Port}
+    {initial replacement : DurableService} {wake jobs reader} {p n token epoch : String}
+    {force replayed : Bool} {id : Nat} {t a b c : World} {answer logs}
+    {issued : Issued} {before : Log} {view : View}
+    (start : @Jobset.Service.trigger first = initial.trigger wake)
+    (uses : initial.Uses old)
+    (accepted : Http.dispatch first (.trigger p n force (some token)) s =
+      .ok (.observed (.registered id replayed)) t)
+    (covered : Protects before initial old p n token force replayed s)
+    (serving : Serves issued before (scopeBytes (p, n)) view)
+    (opened : replacement.Uses current)
+    (page : current.page (scopeBytes (p, n)) (id - 1).toUInt64 1 a =
+      .ok (Protocol.JobsetRegistryRead.observe view (.page (scopeBytes (p, n)) (id - 1).toUInt64 1)) b)
+    (route : front.run = replacement.readHistory jobs reader)
+    (reply : Http.dispatch front (.run p n epoch id) a = .ok (.observed (some (answer, logs))) c) :
+    Nonempty (HistoryWitness initial replacement old wake jobs p n token epoch force replayed id s t a b c answer.val reader) := by
+  obtain ⟨r, run, u, shown, _, saved, matched, wakeState, invocation, _, singleton, original,
+    frontRun, reading, detail⟩ := trigger_history start uses accepted covered serving opened page route reply
+  exact ⟨⟨r, run, u, shown, saved, matched, wakeState, invocation, original, singleton,
+    frontRun, reading, detail⟩⟩
 
 /-- Follow the registered invocation into the caller's indexed build.
 If the inventory reflects a registration of that origin, the worker
@@ -77,7 +175,7 @@ Only the completion projections order ledger transitions. The two
 caller observations can use different services and initial IO states. -/
 public theorem caller_commit {first front : Jobset.Service} {old current : Port}
     {initial : DurableService} {wake} {p n token epoch : String}
-    {force replayed : Bool} {id : Nat} {a b : Token} {answer logs}
+    {force replayed : Bool} {id : Nat} {a b : World} {answer logs}
     {issued : Issued} {before : Log} {view : View}
     {firstReport nextReport : IO.Error → IO Unit}
     (start : @Jobset.Service.trigger first = initial.trigger wake)
@@ -100,7 +198,7 @@ public theorem caller_commit {first front : Jobset.Service} {old current : Port}
     (atIndex : answer.val.run.builds[i]? = some build)
     (publication : build.publication = some info)
     (advertised : build.outputPath = some path) :
-    ∃ (r : Matched (p, n) token force) (run : Raw) (u c : Token) (shown : Displayed r.val),
+    ∃ (r : Matched (p, n) token force) (run : Raw) (u c : World) (shown : Displayed r.val),
       initial.Recorded old (p, n) token force replayed run s u ∧
       Decodes (p, n) token run r.val ∧
       r.val.attempt.invocation.toNat = id ∧ r.val.binding.producer.historyEpoch = some epoch ∧
@@ -117,7 +215,7 @@ public theorem caller_commit {first front : Jobset.Service} {old current : Port}
           prior.origin = ⟨r.val.attempt, build.selection.name, build.selection.output⟩ →
           row = (prior, h.key) ∧
           ∀ (writer : Native) (reader : Reader) (cut : Ledger) (nix : System.FilePath)
-            (echo : Control.Evidence) (j k : Token),
+            (echo : Control.Evidence) (j k : World),
             InterpretedCompletion writer reader nix h echo .committed j k →
             (∀ receipt history m, reader h.key j = .ok history m →
               Agent.Grpc.Completion.Fresh writer nix h echo receipt .committed m k →
@@ -147,22 +245,75 @@ public theorem caller_commit {first front : Jobset.Service} {old current : Port}
   rw [callerTraces_eq] at triggered returned
   obtain ⟨_, accepted⟩ := triggered.2 (.observed (.registered id replayed)) (by simp)
   obtain ⟨_, reply⟩ := returned.2 (.observed (some (answer, logs))) (by simp)
-  obtain ⟨r, run, u, shown, saved, decoded, _, number, era, reading, detail, all, observed, row,
-    v, w, x, y, inventory, index, queried, agreed, read, _⟩ :=
-    trigger_retained start uses accepted covered serving opened page route direct unreserved worker dynamic
-      reply atIndex publication advertised
-  refine ⟨r, run, u, _, shown, saved, decoded, number, era, reading, detail, all, observed, row, v, w,
-    x, y, inventory, index, queried, read, ?_⟩
+  obtain ⟨rw⟩ := retained_witness start uses accepted covered serving opened page route direct
+    unreserved worker dynamic reply atIndex publication advertised
+  refine ⟨rw.r, rw.run, rw.u, _, rw.shown, rw.saved, rw.decoded, rw.number, rw.era, rw.reading,
+    rw.detail, rw.all, rw.observed, rw.row, rw.v, rw.w, rw.x, rw.y, rw.inventory, rw.index,
+    rw.queried, rw.read, ?_⟩
   intro base calls prior h registered reflected origin
-  have exactRow := agreed base calls _ registered reflected origin
-  rw [exactRow] at read
+  have exactRow := rw.agreed base calls _ registered reflected origin
+  have hread := rw.read
+  rw [exactRow] at hread
   refine ⟨exactRow, ?_⟩
   intro writer reader cut nix echo j k called roundtrip writes reads
-  exact advertised_commit called worker dynamic read publication advertised roundtrip writes reads
+  exact advertised_commit called worker dynamic hread publication advertised roundtrip writes reads
 
 open Lean (Json toJson)
 open Hydra.Store.PublicationEvidence
 open Hydra.Web.Http.Observation (submit_registered_iff historical_ok_iff)
+
+private structure PublishedWitness (service : RemoteService) (pool : NativeWorker.Pool)
+    (scope : DynamicScope) (observed : Option RunObservation) (intent : SelectedIntent)
+    (key : Key) (build : Build) (info : Jobset.Publication) (path : String) (x y : World) where
+  evidence : WorkEvidence
+  store : NativeWorker.EvidenceStore
+  pub : NativeWorker.Publication
+  result : Completed
+  live : Current (NativeWorker.Publication.destination pub) result
+  assignment : Authorized.Assignment
+  bytes : ByteArray
+  expected : LaunchDescriptor.Expected
+  d : World
+  e : World
+  f : World
+  g : World
+  decodedRow : WorkEvidence.decode intent x = .ok evidence d
+  owner : Hydra.Web.Jobsets.NativeWorker.Pool.store pool = .inr store
+  openedPub : Hydra.Web.Jobsets.NativeWorker.Pool.publication pool = some pub
+  terminal : store.authority key d = .ok (.terminal assignment .succeeded) e
+  decision : store.read key e = .ok (.terminal (.succeeded bytes)) f
+  grant : store.lookupGrantReceipt key 0 ⟨0, none, result.handle.dispatch.descriptor⟩ f =
+    .ok (some (.recorded (.granted assignment))) g
+  active : NativePublication.observe (Hydra.Web.Jobsets.NativeWorker.Publication.journal pub)
+    (NativeWorker.Publication.destination pub) result g = .ok (some live) y
+  roots : live.retained.observation.roots = #[result.receipt.result.artifact]
+  handle : result.handle = ⟨key, ⟨0, 0, assignment, result.handle.dispatch.descriptor⟩⟩
+  receipt : NativeResult.read result.handle bytes = some result.receipt
+  status : build.status = .succeeded
+  destination : info = ⟨(Hydra.Web.Jobsets.NativeWorker.Publication.destination pub).name, true, none⟩
+  output : path = result.receipt.result.path
+  encoded : LaunchDescriptor.encode expected = .ok result.handle.dispatch.descriptor
+  selected : expected.outputName = intent.origin.selection
+  agrees : LaunchDescriptor.decode result.handle.dispatch.descriptor = .ok (.exact expected) →
+    result.receipt.result.derivationPath = build.derivationPath ∧
+    result.receipt.result.outputName = intent.origin.selection ∧
+    Evaluator.Outputs.agrees evidence.outputs intent.origin.selection path = true
+
+private theorem published_witness {service : RemoteService} {pool : NativeWorker.Pool}
+    {scope : DynamicScope} {observed : Option RunObservation} {intent : SelectedIntent}
+    {key : Key} {build : Build} {info : Jobset.Publication} {path : String} {x y : World}
+    (worker : Hydra.Web.Jobsets.Stores.worker (Hydra.Web.Jobsets.RemoteService.stores service) = some pool.observer)
+    (dynamic : (Hydra.Web.Jobsets.NativeWorker.Pool.config pool).dynamicScope = some scope)
+    (called : RemoteService.readUnreserved service observed intent key x = .ok build y)
+    (publication : build.publication = some info) (advertised : build.outputPath = some path) :
+    Nonempty (PublishedWitness service pool scope observed intent key build info path x y) := by
+  obtain ⟨evidence, store, pub, result, live, assignment, bytes, expected, d, e, f, g, decodedRow, owner, openedPub,
+    terminal, decision, grant, active, roots, handle, receipt, _, status, _, _, destination, output,
+    encoded, _, selected, _, _, _, _, _, agrees⟩ :=
+    published worker dynamic called publication advertised
+  exact ⟨⟨evidence, store, pub, result, live, assignment, bytes, expected, d, e, f, g, decodedRow,
+    owner, openedPub, terminal, decision, grant, active, roots, handle, receipt, status, destination,
+    output, encoded, selected, agrees⟩⟩
 
 /-- Correlate the two HTTP handler results by jobset and invocation.
 The POST need only have produced its durable reply, even if delivery
@@ -174,7 +325,7 @@ links the receipt to the displayed output name. This gives usability for that ar
 that observation. It gives neither a lease nor a joint cut for other rows. -/
 public theorem historical_publication {first front : Jobset.Service} {old current : Port}
     {initial : DurableService} {wake} {p n token epoch segment : String}
-    {force replayed : Bool} {id : Nat} {t a b c : Token} {body : ByteArray} {payload : Json}
+    {force replayed : Bool} {id : Nat} {t a b c : World} {body : ByteArray} {payload : Json}
     {issued : Issued} {before : Log} {view : View}
     (start : @Jobset.Service.trigger first = initial.trigger wake)
     (uses : initial.Uses old)
@@ -198,7 +349,7 @@ public theorem historical_publication {first front : Jobset.Service} {old curren
     toString id = segment ∧ ∃ detail : Jobset.RunDetail,
       detail.project = p ∧ detail.name = n ∧ detail.epoch = epoch ∧ detail.run.id = id ∧
       payload = (if front.logsEnabled then (toJson detail).setObjVal! "logsEnabled" true else toJson detail) ∧
-      ∃ (r : Matched (p, n) token force) (run : Raw) (u : Token) (shown : Displayed r.val),
+      ∃ (r : Matched (p, n) token force) (run : Raw) (u : World) (shown : Displayed r.val),
         initial.Recorded old (p, n) token force replayed run s u ∧
         Decodes (p, n) token run r.val ∧ (wake r.val u).state = t ∧
         r.val.attempt.invocation.toNat = id ∧ r.val.binding.producer.historyEpoch = some epoch ∧
@@ -261,15 +412,14 @@ public theorem historical_publication {first front : Jobset.Service} {old curren
   simp only [Option.all_some, beq_iff_eq] at flag
   subst logs
   obtain ⟨project, name, era, number, _⟩ := answer.property
-  obtain ⟨r, run, u, shown, _, saved, matched, wakeState, invocation, _, singleton, original,
-    read, reading, detail⟩ := trigger_history start uses accepted covered serving opened page route reply
+  obtain ⟨hw⟩ := history_witness start uses accepted covered serving opened page route reply
   obtain ⟨_, _, _, _, all, observed, v, w, raw, found, _, _, _, _, inventory, pairs⟩ :=
-    history direct unreserved worker read
-  rw [singleton] at raw
+    history direct unreserved worker hw.frontRun
+  rw [hw.singleton] at raw
   cases raw
   cases found
-  refine ⟨canonical, answer.val, project, name, era, number, rendered, r, run, u, shown,
-    saved, matched, wakeState, invocation, original, reading, detail, all, observed, v, w, inventory, ?_, ?_⟩
+  refine ⟨canonical, answer.val, project, name, era, number, rendered, hw.r, hw.run, hw.u, hw.shown,
+    hw.saved, hw.matched, hw.wakeState, hw.invocation, hw.era, hw.read, hw.detail, all, observed, v, w, inventory, ?_, ?_⟩
   · have sizes := pairs.length_eq
     simp only [Array.length_toList] at sizes
     exact sizes
@@ -278,24 +428,21 @@ public theorem historical_publication {first front : Jobset.Service} {old curren
   refine ⟨row, slot, queried, fun _ _ _ => prior_eq queried, ?_⟩
   intro info path publication advertised
   obtain ⟨x, y, called⟩ := queried.called advertised
-  obtain ⟨evidence, store, pub, result, live, assignment, bytes, expected, d, e, f, g, decodedRow, owner, openedPub,
-    terminal, decision, grant, active, roots, handle, receipt, _, status, _, _, destination, output,
-    encoded, _, selected, _, _, _, _, _, agrees⟩ :=
-    published worker dynamic called publication advertised
-  refine ⟨evidence, store, pub, result, live, assignment, bytes, x, d, e, f, g, y, called, decodedRow,
-    owner, openedPub, terminal, decision,
-    grant, handle, receipt, active, observe_exact active, roots, destination, status, output,
-    ⟨expected, encoded, ?_⟩, ?_⟩
+  obtain ⟨pw⟩ := published_witness worker dynamic called publication advertised
+  refine ⟨pw.evidence, pw.store, pw.pub, pw.result, pw.live, pw.assignment, pw.bytes, x,
+    pw.d, pw.e, pw.f, pw.g, y, called, pw.decodedRow, pw.owner, pw.openedPub, pw.terminal,
+    pw.decision, pw.grant, pw.handle, pw.receipt, pw.active, observe_exact pw.active, pw.roots,
+    pw.destination, pw.status, pw.output, ⟨pw.expected, pw.encoded, ?_⟩, ?_⟩
   · rw [queried.selection]
-    exact ⟨selected, agrees⟩
-  obtain ⟨registry, tag, _, _, targets, dir, _, _, _, _, captured⟩ := observe_exact active
+    exact ⟨pw.selected, pw.agrees⟩
+  obtain ⟨registry, tag, _, _, targets, dir, _, _, _, _, captured⟩ := observe_exact pw.active
   obtain ⟨_, _, _, _, _, _, _, _, _, _, _, verified, final, same⟩ := capture_calls captured
   refine ⟨registry, tag, _, _, _, _, _, targets, dir, verified, final, same, ?_⟩
   intro receiver registered trusted
   have coherent := Store.PublicationRefinement.Joint.verified_rows
     (receiver := receiver) same registered trusted
-  simpa only [roots, Array.mem_singleton, Set.ofPred_eq_eq_singleton] using
-    live.retained.usable coherent
+  simpa only [pw.roots, Array.mem_singleton, Set.ofPred_eq_eq_singleton] using
+    pw.live.retained.usable coherent
 
 
 local notation "LedgerRead" => GrantRecovery.State UInt64 UInt64 String
@@ -306,7 +453,7 @@ exact grant receipt. Interpreting those reads at one cut excludes a
 pending dispatch there and preserves replay across every extension. -/
 public theorem historical_fixed {store : ReservedStore} {first front : Jobset.Service} {old current : Port}
     {initial : DurableService} {wake} {p n token epoch segment : String}
-    {force replayed : Bool} {id : Nat} {t a b c : Token} {body : ByteArray} {payload : Json}
+    {force replayed : Bool} {id : Nat} {t a b c : World} {body : ByteArray} {payload : Json}
     {issued : Issued} {before : Log} {view : View}
     (start : @Jobset.Service.trigger first = initial.trigger wake)
     (uses : initial.Uses old)
@@ -331,7 +478,7 @@ public theorem historical_fixed {store : ReservedStore} {first front : Jobset.Se
     toString id = segment ∧ ∃ detail : Jobset.RunDetail,
       detail.project = p ∧ detail.name = n ∧ detail.epoch = epoch ∧ detail.run.id = id ∧
       payload = (if front.logsEnabled then (toJson detail).setObjVal! "logsEnabled" true else toJson detail) ∧
-      ∃ (r : Matched (p, n) token force) (run : Raw) (u : Token) (shown : Displayed r.val),
+      ∃ (r : Matched (p, n) token force) (run : Raw) (u : World) (shown : Displayed r.val),
         initial.Recorded old (p, n) token force replayed run s u ∧
         Decodes (p, n) token run r.val ∧ (wake r.val u).state = t ∧
         r.val.attempt.invocation.toNat = id ∧ r.val.binding.producer.historyEpoch = some epoch ∧
@@ -375,15 +522,14 @@ public theorem historical_fixed {store : ReservedStore} {first front : Jobset.Se
   simp only [Option.all_some, beq_iff_eq] at flag
   subst logs
   obtain ⟨project, name, era, number, _⟩ := answer.property
-  obtain ⟨r, run, u, shown, _, saved, matched, wakeState, invocation, _, singleton, original,
-    read, reading, detail⟩ := trigger_history start uses accepted covered serving opened page route reply
+  obtain ⟨hw⟩ := history_witness start uses accepted covered serving opened page route reply
   obtain ⟨_, _, _, _, all, observed, v, w, raw, found, _, _, _, _, inventory, pairs⟩ :=
-    history direct unreserved worker read
-  rw [singleton] at raw
+    history direct unreserved worker hw.frontRun
+  rw [hw.singleton] at raw
   cases raw
   cases found
-  refine ⟨canonical, answer.val, project, name, era, number, rendered, r, run, u, shown,
-    saved, matched, wakeState, invocation, original, reading, detail, all, observed, v, w, inventory, ?_, ?_⟩
+  refine ⟨canonical, answer.val, project, name, era, number, rendered, hw.r, hw.run, hw.u, hw.shown,
+    hw.saved, hw.matched, hw.wakeState, hw.invocation, hw.era, hw.read, hw.detail, all, observed, v, w, inventory, ?_, ?_⟩
   · have sizes := pairs.length_eq
     simp only [Array.length_toList] at sizes
     exact sizes
@@ -419,7 +565,7 @@ public theorem historical_fixed {store : ReservedStore} {first front : Jobset.Se
 /-- Both handlers come from the same configured service. A separate
 listener suppresses reconciliation, but uses the same registration path. -/
 public theorem opened_routes {config : Config} {remote : RemoteConfig}
-    {front : Jobset.Service} {o : Token}
+    {front : Jobset.Service} {o : World}
     (opened : openRemoteService config remote o = .ok front s) :
     ∃ service z wake, Hydra.Web.Jobsets.openDirect config remote o = .ok service z ∧
       @Jobset.Service.trigger front = (RemoteService.durable service).trigger wake ∧
@@ -427,28 +573,28 @@ public theorem opened_routes {config : Config} {remote : RemoteConfig}
         (RemoteService.targets service) (Hydra.Web.Jobsets.RemoteService.readRun service) := by
   unfold openRemoteService at opened
   split at opened
-  · obtain ⟨_, _, hthrow, _⟩ := eio_bind_ok opened
-    exact (eio_throw_ok hthrow).elim
-  obtain ⟨service, z, configured, ready⟩ := eio_bind_ok opened
+  · obtain ⟨_, _, hthrow, _⟩ := EIO.bind_ok opened
+    exact (EIO.throw_ok_absurd hthrow).elim
+  obtain ⟨service, z, configured, ready⟩ := EIO.bind_ok opened
   unfold RemoteService.withGateway at ready
   cases cat : Hydra.Web.Jobsets.Stores.catalog (RemoteService.stores service) <;> rw [cat] at ready
-  · obtain ⟨_, _, _, ready⟩ := eio_bind_ok ready
+  · obtain ⟨_, _, _, ready⟩ := EIO.bind_ok ready
     unfold RemoteConfig.withGateway at ready
     split at ready
-    · obtain ⟨hEq, rfl⟩ := eio_pure_ok ready
+    · obtain ⟨hEq, rfl⟩ := EIO.pure_ok ready
       cases hEq
       exact ⟨service, z, fun _ => pure false, configured, rfl, rfl⟩
-    · obtain ⟨hEq, rfl⟩ := eio_pure_ok ready
+    · obtain ⟨hEq, rfl⟩ := EIO.pure_ok ready
       cases hEq
       exact ⟨service, z, fun run => Hydra.Web.Jobsets.RemoteService.reconcile service run, configured, rfl, rfl⟩
-  · obtain ⟨_, _, _, ready⟩ := eio_bind_ok ready
-    obtain ⟨_, _, _, ready⟩ := eio_bind_ok ready
+  · obtain ⟨_, _, _, ready⟩ := EIO.bind_ok ready
+    obtain ⟨_, _, _, ready⟩ := EIO.bind_ok ready
     unfold RemoteConfig.withGateway at ready
     split at ready
-    · obtain ⟨hEq, rfl⟩ := eio_pure_ok ready
+    · obtain ⟨hEq, rfl⟩ := EIO.pure_ok ready
       cases hEq
       exact ⟨service, z, fun _ => pure false, configured, rfl, rfl⟩
-    · obtain ⟨hEq, rfl⟩ := eio_pure_ok ready
+    · obtain ⟨hEq, rfl⟩ := EIO.pure_ok ready
       cases hEq
       exact ⟨service, z, fun run => Hydra.Web.Jobsets.RemoteService.reconcile service run, configured, rfl, rfl⟩
 
@@ -461,7 +607,7 @@ session reply. At each advertised position, a protected page and the dynamic
 worker route identify a capture for that row of the original attempt.
 The session trace describes the protocol. Physical delivery remains separate. -/
 public theorem opened_publication {config : Config} {remote : RemoteConfig}
-    {front : Jobset.Service} {o a : Token} {between : IO Unit}
+    {front : Jobset.Service} {o a : World} {between : IO Unit}
     {p n token epoch segment : String} {body bytes : ByteArray}
     {force replayed : Bool} {id : Nat}
     {req : Std.Http.Request Std.Http.Body.Stream} {uri : Std.Http.URI.Path}
@@ -491,7 +637,7 @@ public theorem opened_publication {config : Config} {remote : RemoteConfig}
         (endpointLts (dispatched front a)).MTr (initial cmd old)
           [.com .caller .gateway (Hydra.Protocol.JobsetGateway.Value.command cmd),
            .com .gateway .caller (Hydra.Protocol.JobsetGateway.Value.result cmd (.observed (some (answer, front.logsEnabled))))] final) ∧
-      ∀ (reg : Port) (issued : Issued) (before : Log) (view : View) (b : Token)
+      ∀ (reg : Port) (issued : Issued) (before : Log) (view : View) (b : World)
         (pool : NativeWorker.Pool) (scope : DynamicScope),
         (RemoteService.durable service).Uses reg →
         Protects before (RemoteService.durable service) reg p n token force replayed s →
@@ -505,7 +651,7 @@ public theorem opened_publication {config : Config} {remote : RemoteConfig}
         ∀ (i : Nat) (build : Build) (info : Jobset.Publication) (path : String),
           answer.val.run.builds[i]? = some build →
           build.publication = some info → build.outputPath = some path →
-          ∃ (r : Matched (p, n) token force) (run : Raw) (u : Token) (shown : Displayed r.val),
+          ∃ (r : Matched (p, n) token force) (run : Raw) (u : World) (shown : Displayed r.val),
             (RemoteService.durable service).Recorded reg (p, n) token force replayed run s u ∧
             Decodes (p, n) token run r.val ∧ r.val.attempt.invocation.toNat = id ∧
             r.val.binding.producer.historyEpoch = some epoch ∧
@@ -525,9 +671,9 @@ public theorem opened_publication {config : Config} {remote : RemoteConfig}
               info = ⟨(Hydra.Web.Jobsets.NativeWorker.Publication.destination pub).name, true, none⟩ ∧
               build.status = .succeeded ∧ path = result.receipt.result.path := by
   obtain ⟨service, z, wake, configured, start, route⟩ := opened_routes opened
-  obtain ⟨_, _, posted, rest⟩ := eio_bind_ok submitted
-  obtain ⟨_, _, _, done⟩ := eio_bind_ok rest
-  obtain ⟨hEq, _⟩ := eio_pure_ok done
+  obtain ⟨_, _, posted, rest⟩ := EIO.bind_ok submitted
+  obtain ⟨_, _, _, done⟩ := EIO.bind_ok rest
+  obtain ⟨hEq, _⟩ := EIO.pure_ok done
   cases hEq
   obtain ⟨_, _, parsedBody, accepted⟩ := submit_registered_iff.mp posted
   rw [decoded] at parsedBody
@@ -539,18 +685,16 @@ public theorem opened_publication {config : Config} {remote : RemoteConfig}
     exact (exchange_trace (dispatched front a) (.run p n epoch id) old _ ⟨c, returned⟩).imp fun _ h => h.1
   intro reg issued before view b pool scope uses covered serving page direct unreserved worker dynamic
     i build info path index publication advertised
-  obtain ⟨r, run, u, shown, saved, matched, _, invocation, era, reading, detail, all, _, row, v, w,
-    _, y, inventory, slot, _, identity, _, _, _, pub, result, live, _, _, _, _, _, _, g, _, _, destination,
-    _, _, _, handle, _, active, captured, roots, label, status, _, _, agree, _⟩ :=
-    trigger_retained start uses accepted covered serving uses page route direct unreserved worker dynamic
-      returned index publication advertised
-  exact ⟨r, run, u, shown, saved, matched, invocation, era, reading, detail, all, v, w, row,
-    pub, result, live, g, y, inventory, slot, identity, destination, congrArg (·.key) handle,
-    active, captured, roots, label, status, agree⟩
+  obtain ⟨rw⟩ := retained_witness start uses accepted covered serving uses page route direct
+    unreserved worker dynamic returned index publication advertised
+  exact ⟨rw.r, rw.run, rw.u, rw.shown, rw.saved, rw.decoded, rw.number, rw.era, rw.reading,
+    rw.detail, rw.all, rw.v, rw.w, rw.row, rw.pub, rw.result, rw.live, rw.g, rw.y, rw.inventory,
+    rw.index, rw.agreed, rw.openedPub, rw.handleKey, rw.active, rw.captured, rw.roots, rw.label,
+    rw.status, rw.agree⟩
 
 open Std.Async (ContextAsync EAsync MaybeTask)
 
-private theorem easync_lift_eq {α : Type} (x : IO α) (ctx : Std.CancellationContext) (s : Token) :
+private theorem easync_lift_eq {α : Type} (x : IO α) (ctx : Std.CancellationContext) (s : World) :
     ((liftM (EAsync.lift x) : ContextAsync α) ctx s).val.get = (x.toBaseIO s).val ∧
     ((liftM (EAsync.lift x) : ContextAsync α) ctx s).state = (x.toBaseIO s).state := by
   have hdef : (liftM (EAsync.lift x) : ContextAsync α) ctx s =
@@ -573,7 +717,7 @@ in the receiving capture. The response bytes are those of the handler.
 Stream scheduling, delivery and later retention remain separate. -/
 public theorem browser_commit {first front : Jobset.Service} {old current : Port}
     {initial : DurableService} {wake} {p n token epoch segment : String}
-    {replayed : Bool} {id : Nat} {a b : Token} {body bytes : ByteArray}
+    {replayed : Bool} {id : Nat} {a b : World} {body bytes : ByteArray}
     {issued : Issued} {before : Log} {view : View} {between : IO Unit}
     {req : Std.Http.Request Std.Http.Body.Stream} {uri : Std.Http.URI.Path}
     {query : Option Std.Http.URI.Query} {post get : Std.CancellationContext}
@@ -601,7 +745,7 @@ public theorem browser_commit {first front : Jobset.Service} {old current : Port
     (parsed : segment.toNat? = some id)
     (response : ∃ response u, handleRequest front req get a = ⟨.pure (.ok response), u⟩ ∧
       response.line.status = .ok ∧ Hydra.Web.Http.StdHttpBridge.bodyData response.body = bytes) :
-    toString id = segment ∧ ∃ (r : Matched (p, n) token false) (run : Raw) (u : Token),
+    toString id = segment ∧ ∃ (r : Matched (p, n) token false) (run : Raw) (u : World),
       initial.Recorded old (p, n) token false replayed run s u ∧
       Decodes (p, n) token run r.val ∧ between (wake r.val u).state = .ok () a ∧
       r.val.attempt.invocation.toNat = id ∧ r.val.binding.producer.historyEpoch = some epoch ∧
@@ -624,7 +768,7 @@ public theorem browser_commit {first front : Jobset.Service} {old current : Port
               prior.origin = ⟨r.val.attempt, build.selection.name, build.selection.output⟩ →
               row = (prior, h.key) ∧
               ∀ (writer : Native) (reader : Reader) (cut : Ledger) (nix : System.FilePath)
-                (echo : Control.Evidence) (j k : Token),
+                (echo : Control.Evidence) (j k : World),
                 InterpretedCompletion writer reader nix h echo .committed j k →
                 (∀ receipt history m, reader h.key j = .ok history m →
                   Agent.Grpc.Completion.Fresh writer nix h echo receipt .committed m k →
@@ -663,16 +807,15 @@ public theorem browser_commit {first front : Jobset.Service} {old current : Port
   cases parsedPost
   obtain ⟨canonical, _, answer, c, reply, served, rendered⟩ :=
     (historical_body_iff front get a target method parts parsed bytes).mp response
-  obtain ⟨r, run, u, shown, _, saved, matched, woke, invocation, _, singleton, era,
-    read, reading, detail⟩ := trigger_history start uses accepted covered serving opened page route reply
+  obtain ⟨hw⟩ := history_witness start uses accepted covered serving opened page route reply
   obtain ⟨_, _, _, _, all, observed, v, w, raw, found, _, _, _, _, inventory, pairs⟩ :=
-    history direct unreserved worker read
-  rw [singleton] at raw
+    history direct unreserved worker hw.frontRun
+  rw [hw.singleton] at raw
   cases raw
   cases found
-  rw [← woke] at continued
-  refine ⟨canonical, r, run, u, saved, matched, continued, invocation, era, answer.val, shown, c,
-    all, observed, v, w, served, reading, detail, rendered, inventory, ?_⟩
+  rw [← hw.wakeState] at continued
+  refine ⟨canonical, hw.r, hw.run, hw.u, hw.saved, hw.matched, continued, hw.invocation, hw.era,
+    answer.val, hw.shown, c, all, observed, v, w, served, hw.read, hw.detail, rendered, inventory, ?_⟩
   intro i build info path index publication advertised
   obtain ⟨row, slot, queried⟩ := position pairs index
   obtain ⟨x, y, called⟩ := queried.called advertised
@@ -698,7 +841,7 @@ The serving cut and observed registry call are required independently of the
 successful HTTP status and the run number in the trigger result. -/
 public theorem protected_history_body {first front : Jobset.Service} {old current : Port}
     {initial replacement : DurableService} {wake jobs reader} {p n token epoch : String}
-    {force replayed : Bool} {id : Nat} {t a b : Token} {body bytes : ByteArray}
+    {force replayed : Bool} {id : Nat} {t a b : World} {body bytes : ByteArray}
     {issued : Issued} {before : Log} {view : View}
     {chunks : List ByteArray} {req : Std.Http.Request Std.Http.Body.Stream}
     {ctx : Std.CancellationContext}
@@ -719,7 +862,7 @@ public theorem protected_history_body {first front : Jobset.Service} {old curren
       ⟨.pure (.ok response), u⟩ ∧ response.line.status = .ok ∧
       Hydra.Web.Http.StdHttpBridge.bodyData response.body = bytes) :
     ∃ (detail : Jobset.RunDetail) (r : Matched (p, n) token force) (run : Raw)
-      (u c : Token) (shown : Displayed r.val),
+      (u c : World) (shown : Displayed r.val),
       initial.Recorded old (p, n) token force replayed run s u ∧
       Decodes (p, n) token run r.val ∧ (wake r.val u).state = t ∧
       r.val.attempt.invocation.toNat = id ∧ r.val.binding.producer.historyEpoch = some epoch ∧
@@ -734,9 +877,8 @@ public theorem protected_history_body {first front : Jobset.Service} {old curren
   cases parsed
   obtain ⟨answer, c, reply, read, rendered, _⟩ :=
     (Http.Observation.Ingress.history_body checked front ctx a bytes).2.mp returned
-  obtain ⟨r, run, u, shown, _, saved, matched, wakeState, invocation, _, singleton, original,
-    _, reading, detail⟩ := trigger_history start uses accepted covered serving opened page route reply
-  exact ⟨answer.val, r, run, u, c, shown, saved, matched, wakeState, invocation, original,
-    singleton, reading, read, answer.property.2.2.2.1, detail, rendered⟩
+  obtain ⟨hw⟩ := history_witness start uses accepted covered serving opened page route reply
+  exact ⟨answer.val, hw.r, hw.run, hw.u, c, hw.shown, hw.saved, hw.matched, hw.wakeState,
+    hw.invocation, hw.era, hw.singleton, hw.read, read, answer.property.2.2.2.1, hw.detail, rendered⟩
 
 end Hydra.Web.Jobsets.NativeAttribution

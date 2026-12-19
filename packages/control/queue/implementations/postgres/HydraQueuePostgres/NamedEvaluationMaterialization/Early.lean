@@ -3,6 +3,7 @@ module
 public import HydraQueuePostgres.NamedEvaluationMaterialization
 public import HydraQueuePostgres.NamedEvaluationConsumer
 public import HydraQueue.NamedEvaluationMaterialization.Codec
+public import HydraQueue.NamedEvaluationMaterialization.Delivery
 public import HydraRegistryPostgres.RealizationRegistration
 public import HydraEvaluation.IetsJournal.Reader
 import HydraQueue.NamedEvaluationMaterialization.Checkpoint
@@ -159,20 +160,31 @@ zero again, including after a missing child receipt or checkpoint reply.
 This action retains the child for admission without dispatching a worker. -/
 public def deliver (source writer : Tx) (c : Config) (rule : Rule) (render : Render) (g : Grant)
     {id : JournalAuthority.Id} (route : Protected ε id) : IO (SelectedIntent × Call) := do
-  let work ← prepare source writer c rule g route
-  let .ok page ← Remote.pollFresh (IetsJournal.reader route.reader.reader) work.attempt work.source 0 none 1
+  let tx := ledger source writer c
+  let state := policy c rule
+  let some result ← Delivery.deliverM {
+      prepare := prepare source writer c rule g route
+      poll := fun work => do
+        let .ok page ← Remote.pollFresh (IetsJournal.reader route.reader.reader)
+            work.attempt work.source 0 none 1
+          | throw (IO.userError "failed first report lookup")
+        return some page
+      classify := fun page => IO.ofExcept (classify g rule render page)
+      validate := validateOffer c rule
+      originalPage := fun page item => originalPage tx state g page item.evidence
+      ticket := fun item page => needsAppend source writer c rule g item page
+      accept := fun needed page item => accept tx state g (predecessor needed) page item.evidence
+      confirm := confirm source c
+      finish := fun needed page item => finish tx state g (predecessor needed) page item.evidence
+      verify := fun page => do
+        unless (← retained source writer c rule g page).isSome do
+          throw (IO.userError "unconfirmed first report")
+      retain := fun item offer key => do
+        let call : Call := ⟨key, offer.operation, ⟨offer.claimant, none, offer.descriptor⟩⟩
+        PostgresAdmission.Identity.retain source writer c call ⟨.realization item, offer.id, offer.worker⟩
+        return (item, call)
+    }
     | throw (IO.userError "failed first report lookup")
-  let item ← IO.ofExcept (classify g rule render page)
-  let offer ← validateOffer c rule item
-  let page ← originalPage (ledger source writer c) (policy c rule) g page item.evidence
-  let needed ← needsAppend source writer c rule g item page
-  accept (ledger source writer c) (policy c rule) g (predecessor needed) page item.evidence
-  let key ← confirm source c item
-  finish (ledger source writer c) (policy c rule) g (predecessor needed) page item.evidence
-  unless (← retained source writer c rule g page).isSome do
-    throw (IO.userError "unconfirmed first report")
-  let call : Call := ⟨key, offer.operation, ⟨offer.claimant, none, offer.descriptor⟩⟩
-  PostgresAdmission.Identity.retain source writer c call ⟨.realization item, offer.id, offer.worker⟩
-  return (item, call)
+  return result
 
 end Hydra.Controller.NamedEvaluationMaterialization.Postgres.Early

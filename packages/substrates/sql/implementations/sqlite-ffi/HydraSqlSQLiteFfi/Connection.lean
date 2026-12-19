@@ -69,6 +69,10 @@ public opaque queryLinesParams (conn : @& Connection) (sql : @& String)
 @[extern "hydra_sqlite_in_transaction"]
 public opaque inTransaction (conn : @& Connection) : IO Bool
 
+/-- Check whether the native `sqlite3` connection is still open. -/
+@[extern "hydra_sqlite_is_open"]
+public opaque isOpen (conn : @& Connection) : IO Bool
+
 /-- Open a connection, pass it to `act`, and always close it on exit. -/
 public def withConnection {α : Type} (path : System.FilePath)
     (act : Connection → IO α) (create : Bool := false) (readOnly : Bool := false)

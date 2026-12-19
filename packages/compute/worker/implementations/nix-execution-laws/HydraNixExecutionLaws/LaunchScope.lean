@@ -23,13 +23,13 @@ public theorem resolve_exact {scope : Scope} {descriptor : String} {expected : E
       by_cases matched : acceptsRoute scope retained
       · cases checked : DerivationEvidence.request scope.storeDir (job retained) retained.outputName with
         | error message =>
-          simp [resolve, decoded, matched, checked, Bind.bind, Except.bind] at accepted
+          simp [resolve, resolveExact, decoded, matched, checked, Bind.bind, Except.bind] at accepted
         | ok request =>
-          simp only [resolve, decoded, Bind.bind, Except.bind, dite_eq_left matched, checked,
-            Pure.pure, Except.pure, Except.ok.injEq] at accepted
+          simp only [resolve, resolveExact, decoded, Bind.bind, Except.bind, dite_eq_left matched,
+            checked, Pure.pure, Except.pure, Except.ok.injEq] at accepted
           cases congrArg Sigma.fst accepted
           rfl
-      · simp [resolve, decoded, matched, Bind.bind, Except.bind] at accepted
+      · simp [resolve, resolveExact, decoded, matched, Bind.bind, Except.bind] at accepted
 
 /-- Even across different scope policies, accepting the same descriptor
 preserves the same store addresses, derivation, and selected output. The

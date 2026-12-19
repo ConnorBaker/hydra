@@ -143,7 +143,7 @@ public theorem repaired {l : Link} {render i id claimant item child s t}
     (ok : repair l render i id claimant s = .ok (item, child) t) :
     Repaired l render i id claimant item child s t := by
   apply Triple.of_ok ok
-  unfold repair repairUsing single
+  unfold repair repairUsing single Delivery.Repair.repairM
   vcgen
   all_goals try (exfalso; grind)
   all_goals subst_vars
@@ -151,20 +151,25 @@ public theorem repaired {l : Link} {render i id claimant item child s t}
     obtain ⟨hsucc, hfront, htarget⟩ := (by assumption : _ ∧ _ ∧ _ = id)
     obtain ⟨work, hcand⟩ : ∃ w, candidate i g id = .ok (w, call) := ⟨_, by assumption⟩
     refine ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _,
-      by assumption, by assumption, by assumption, by assumption, by assumption, by assumption,
-      htarget, hfront, ⟨work, by rw [hsucc]; exact hcand⟩, rfl, by assumption, by assumption,
-      by assumption, rfl, by assumption, .inl ⟨?_, rfl, rfl, rfl⟩⟩
+      by with_reducible assumption, by with_reducible assumption, by with_reducible assumption,
+      by with_reducible assumption, by with_reducible assumption, by with_reducible assumption,
+      htarget, hfront, ⟨work, by rw [hsucc]; exact hcand⟩, rfl,
+      by with_reducible assumption, by with_reducible assumption, by with_reducible assumption, rfl,
+      by with_reducible assumption, .inr ⟨by grind, ?_⟩⟩
     dsimp only [child, ManagedWarm.proposal]
     grind
   · obtain ⟨rfl, rfl⟩ := Prod.mk.inj (by assumption : (_, _) = (_, _))
     obtain ⟨hsucc, hfront, htarget⟩ := (by assumption : _ ∧ _ ∧ _ = id)
     obtain ⟨work, hcand⟩ : ∃ w, candidate i g id = .ok (w, call) := ⟨_, by assumption⟩
     refine ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _,
-      by assumption, by assumption, by assumption, by assumption, by assumption, by assumption,
-      htarget, hfront, ⟨work, by rw [hsucc]; exact hcand⟩, rfl, by assumption, by assumption,
-      by assumption, rfl, by assumption, .inr ⟨rfl, ?_⟩⟩
-    dsimp only [child, ManagedWarm.proposal]
-    grind
+      by with_reducible assumption, by with_reducible assumption, by with_reducible assumption,
+      by with_reducible assumption, by with_reducible assumption, by with_reducible assumption,
+      htarget, hfront, ⟨work, by rw [hsucc]; exact hcand⟩, rfl,
+      by with_reducible assumption, by with_reducible assumption, by with_reducible assumption, rfl,
+      by with_reducible assumption, .inl ⟨?_, ?_, rfl, rfl⟩⟩
+    · dsimp only [child, ManagedWarm.proposal]
+      grind
+    · exact rfl
 
 /-- The ticket and both producer identities are checked before the first
 child effect. Pending delivery confirms and enrolls the original logical
@@ -200,7 +205,7 @@ public theorem repairedGroup {l : GroupLink} {render i id claimant item child s 
     (ok : repairGroup l render i id claimant s = .ok (item, child) t) :
     RepairedGroup l render i id claimant item child s t := by
   apply Triple.of_ok ok
-  unfold repairGroup repairUsing group
+  unfold repairGroup repairUsing group Delivery.Repair.repairM
   vcgen
   all_goals try (exfalso; grind)
   all_goals subst_vars
@@ -208,21 +213,25 @@ public theorem repairedGroup {l : GroupLink} {render i id claimant item child s 
     obtain ⟨hsucc, hfront, htarget⟩ := (by assumption : _ ∧ _ ∧ _ = id)
     obtain ⟨work, hcand⟩ : ∃ w, candidate i g id = .ok (w, call) := ⟨_, by assumption⟩
     refine ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _,
-      by assumption, by assumption, by assumption, by assumption, by assumption,
-      htarget, hfront, ⟨work, by rw [hsucc]; exact hcand⟩, rfl, by assumption, by assumption,
-      by assumption, NamedRealizationConsumer.Postgres.ManagedObservation.observedGroup (by assumption),
-      .inl ⟨?_, rfl, rfl, rfl⟩⟩
-    grind
+      by with_reducible assumption, by with_reducible assumption, by with_reducible assumption,
+      by with_reducible assumption, by with_reducible assumption,
+      htarget, hfront, ⟨work, by rw [hsucc]; exact hcand⟩, rfl,
+      by with_reducible assumption, by with_reducible assumption, by with_reducible assumption,
+      NamedRealizationConsumer.Postgres.ManagedObservation.observedGroup (by with_reducible assumption),
+      .inr ⟨by grind, _, _, _, by with_reducible assumption, ?_,
+        PostgresAdmission.Enrollment.retainedGroup (by with_reducible assumption), ?_⟩⟩
+    · grind
+    · grind
   · obtain ⟨rfl, rfl⟩ := Prod.mk.inj (by assumption : (_, _) = (_, _))
     obtain ⟨hsucc, hfront, htarget⟩ := (by assumption : _ ∧ _ ∧ _ = id)
     obtain ⟨work, hcand⟩ : ∃ w, candidate i g id = .ok (w, call) := ⟨_, by assumption⟩
     refine ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _,
-      by assumption, by assumption, by assumption, by assumption, by assumption,
-      htarget, hfront, ⟨work, by rw [hsucc]; exact hcand⟩, rfl, by assumption, by assumption,
-      by assumption, NamedRealizationConsumer.Postgres.ManagedObservation.observedGroup (by assumption),
-      .inr ⟨rfl, _, _, _, by assumption, ?_,
-        PostgresAdmission.Enrollment.retainedGroup (by assumption), ?_⟩⟩
-    · grind
-    · grind
+      by with_reducible assumption, by with_reducible assumption, by with_reducible assumption,
+      by with_reducible assumption, by with_reducible assumption,
+      htarget, hfront, ⟨work, by rw [hsucc]; exact hcand⟩, rfl,
+      by with_reducible assumption, by with_reducible assumption, by with_reducible assumption,
+      NamedRealizationConsumer.Postgres.ManagedObservation.observedGroup (by with_reducible assumption),
+      .inl ⟨?_, rfl, rfl, rfl⟩⟩
+    grind
 
 end Hydra.Controller.NamedEvaluationMaterialization.Postgres.Successor.Selection

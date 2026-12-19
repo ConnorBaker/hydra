@@ -1,9 +1,8 @@
 module
 public import HydraWorker.ExecutionAuthority.Observation
 import HydraFoundationProof.WP
-import HydraFoundationProof.Mutex
+public import HydraFoundationProof.Mutex
 import all HydraWorker.ExecutionAuthority.Core
-import all Std.Sync.Mutex
 import all HydraAuthority.WorkerExecution
 public import HydraWorkerLaws.ExecutionAuthority.Observation
 
@@ -25,79 +24,21 @@ variable {Output Decision : Type}
 
 private theorem eio_bind_ok {α β : Type} {x : IO α} {f : α → IO β}
     {b : β} {s t : Token} (ok : (x >>= f) s = .ok b t) :
-    ∃ a u, x s = .ok a u ∧ f a u = .ok b t := by
-  apply Triple.of_ok ok
-  refine Triple.bind x f (fun a u => x s = .ok a u) ?_ ?_
-  · refine Triple.intro fun u hu => ?_
-    rw [EIO.wp_apply_eq]
-    cases hxs : x u with
-    | ok a u' => subst hu; exact hxs
-    | error => trivial
-  · intro a
-    refine Triple.intro fun u ha => ?_
-    rw [EIO.wp_apply_eq]
-    cases hfa : f a u with
-    | ok r v => intro hr hv; subst hr hv; exact ⟨a, u, ha, hfa⟩
-    | error => trivial
+    ∃ a u, x s = .ok a u ∧ f a u = .ok b t :=
+  EIO.bind_ok ok
 
 private theorem eio_pure_ok {α : Type} {a b : α} {s t : Token}
     (ok : (pure a : IO α) s = .ok b t) : a = b ∧ s = t :=
-  Triple.of_ok ok (Triple.pure a fun _ hs hr ht => ⟨hr, hs.symm.trans ht⟩)
+  EIO.pure_ok ok
 
 private theorem eio_throw_absurd {α : Type} {e : IO.Error} {a : α} {s t : Token}
     (h : (throw e : IO α) s = .ok a t) : False :=
-  Triple.of_ok (show (MonadExceptOf.throw e : EIO IO.Error α) s = .ok a t from h)
-    (Triple.intro fun u _ =>
-      (Spec.throw_EIO (ε := IO.Error) (α := α) e
-        (fun r v => r = a → v = t → False) (fun _ _ => True)).le_wp u trivial)
+  EIO.throw_ok_absurd h
 
 private theorem atomic_ok {α β} {m : Std.Mutex α} {body : Std.AtomicT α IO β}
     {r : β} (ok : m.atomically body s = .ok r t) :
-    ∃ u, body m.ref (m.mutex.lock s).state = .ok r u ∧ (m.mutex.unlock u).state = t := by
-  apply Triple.of_ok ok
-  unfold Std.Mutex.atomically
-  refine Triple.intro fun s' hs' => ?_
-  rw [hs']
-  apply (Spec.tryFinally (do m.mutex.lock; body m.ref : IO β) m.mutex.unlock
-    (fun r' t' => r' = r → t' = t → ∃ u, body m.ref (m.mutex.lock s).state = .ok r u ∧ (m.mutex.unlock u).state = t)
-    (fun _ _ => True)).le_wp s
-  apply (Spec.tryFinally'_EIO (do m.mutex.lock; body m.ref : IO β) (fun _ => m.mutex.unlock)
-    (fun p t' => p.1 = r → t' = t → ∃ u, body m.ref (m.mutex.lock s).state = .ok r u ∧ (m.mutex.unlock u).state = t)
-    (fun _ _ => True)).le_wp s
-  rw [EIO.wp_apply_eq]
-  have hbind : (do m.mutex.lock; body m.ref : IO β) s =
-      match m.mutex.lock s with | .mk _ ls => body m.ref ls := by
-    cases hl : (m.mutex.lock : BaseIO _) s with
-    | mk _ ls =>
-      change (liftM m.mutex.lock >>= fun _ => body m.ref) s = _
-      have hlIO : (liftM m.mutex.lock : IO _) s = .ok () ls := by
-        apply Triple.ok_of
-        refine Triple.intro fun w hw => ?_
-        rw [hw]
-        exact (Spec.lift_BaseIO_EIO (ε := IO.Error) m.mutex.lock
-          (fun r' u => r' = () ∧ u = ls) (fun _ _ => False)).le_wp s
-          (by rw [BaseIO.wp_apply_eq, hl]; exact ⟨rfl, rfl⟩)
-      rw [EIO.bind_of_ok _ hlIO]
-  rw [hbind]
-  cases hl : m.mutex.lock s with
-  | mk _ ls =>
-    dsimp only
-    cases hb : body m.ref ls with
-    | ok bv bu =>
-      dsimp only
-      apply (Spec.lift_BaseIO_EIO (ε := IO.Error) m.mutex.unlock
-        (fun _ t' => bv = r → t' = t → ∃ u, EST.Out.ok bv bu = .ok r u ∧ (m.mutex.unlock u).state = t)
-        (fun _ _ => True)).le_wp bu
-      rw [BaseIO.wp_apply_eq]
-      cases hu : m.mutex.unlock bu with
-      | mk _ ut => intro hr ht; subst hr ht; exact ⟨bu, rfl, by rw [hu]⟩
-    | error be bu =>
-      dsimp only
-      apply (Spec.lift_BaseIO_EIO (ε := IO.Error) m.mutex.unlock
-        (fun _ _ => True) (fun _ _ => True)).le_wp bu
-      rw [BaseIO.wp_apply_eq]
-      cases m.mutex.unlock bu with
-      | mk _ _ => trivial
+    ∃ u, body (Mutex.ref m) (m.mutex.lock s).state = .ok r u ∧ (m.mutex.unlock u).state = t :=
+  Mutex.atomically_ok ok
 
 private abbrev Atomic {α β} (m : Std.AtomicT α IO β) (ref : IO.Ref α) (s : Token) (r : β) (t : Token) := m ref s = .ok r t
 
@@ -107,54 +48,25 @@ private theorem atomic_bind {α β γ} {ref : IO.Ref α} {m : Std.AtomicT α IO 
   AtomicT.bind_ok.mp h
 
 private theorem atomic_pure_bind {α β γ} (x : β) (f : β → Std.AtomicT α IO γ) (r : IO.Ref α) (s : Token) :
-    (pure x >>= f) r s = f x r s := by
-  rw [AtomicT.bind_apply]
-  exact EIO.bind_of_ok _ (Triple.ok_of (Triple.pure (m := EIO IO.Error) x fun _ hs => by subst hs; exact ⟨rfl, rfl⟩))
+    (pure x >>= f) r s = f x r s :=
+  AtomicT.pure_bind_eq x f r s
 
 private theorem atomic_pure_ok {α β} {a b : β} {r : IO.Ref α} {s t : Token}
-    (h : (pure a : Std.AtomicT α IO β) r s = .ok b t) : a = b ∧ s = t := by
-  apply Triple.of_ok h
-  refine Triple.intro fun u hu => ?_
-  rw [hu, ← AtomicT.wp_apply_eq (x := (pure a : Std.AtomicT α IO β))
-    (post := fun r' _ v => r' = b → v = t → a = b ∧ s = t) (eposts := fun _ _ => True)]
-  exact (Triple.pure (m := Std.AtomicT α IO) a
-    (pre := fun _ v => v = s) (post := fun r' _ v => r' = b → v = t → a = b ∧ s = t)
-    fun _ _ hv hr' ht' => ⟨hr', hv.symm.trans ht'⟩).le_wp r s rfl
+    (h : (pure a : Std.AtomicT α IO β) r s = .ok b t) : a = b ∧ s = t :=
+  AtomicT.pure_ok h
 
 private theorem atomic_lift_baseIO_ok {α β} {x : BaseIO β} {r : IO.Ref α} {b : β} {s t : Token}
-    (h : (liftM x : Std.AtomicT α IO β) r s = .ok b t) : x s = .mk b t := by
-  apply Triple.of_ok h
-  refine Triple.intro fun s' hs' => ?_
-  rw [hs', ← AtomicT.wp_apply_eq (x := (liftM x : Std.AtomicT α IO β))
-    (post := fun r' _ u => r' = b → u = t → x s = .mk b t) (eposts := fun _ _ => True)]
-  exact (Spec.monadLift_AtomicT (β := α) (liftM x : IO β) _ _).le_wp r s
-    ((Spec.lift_BaseIO_EIO (ε := IO.Error) x _ _).le_wp s
-      (by rw [BaseIO.wp_apply_eq]; cases hx : x s with | mk r' u => intro hr hu; subst hr hu; rfl))
+    (h : (liftM x : Std.AtomicT α IO β) r s = .ok b t) : x s = .mk b t :=
+  AtomicT.lift_BaseIO_EIO_ok h
 
 private theorem atomic_lift_io_ok {α β} {x : IO β} {r : IO.Ref α} {b : β} {s t : Token}
-    (h : (liftM x : Std.AtomicT α IO β) r s = .ok b t) : x s = .ok b t := by
-  apply Triple.of_ok h
-  refine Triple.intro fun u hu => ?_
-  rw [hu, ← AtomicT.wp_apply_eq (x := (liftM x : Std.AtomicT α IO β))
-    (post := fun r' _ v => r' = b → v = t → x s = .ok b t) (eposts := fun _ _ => True)]
-  exact (Spec.monadLift_AtomicT (β := α) x
-    (fun r' _ v => r' = b → v = t → x s = .ok b t) (fun _ _ => True)).le_wp r s
-    (by rw [EIO.wp_apply_eq]; cases hxs : x s with
-      | ok _ _ => intro hr hv; subst hr hv; exact rfl
-      | error _ _ => trivial)
+    (h : (liftM x : Std.AtomicT α IO β) r s = .ok b t) : x s = .ok b t :=
+  AtomicT.lift_EIO_ok h
 
 private theorem atomic_map_pure_ne {α β γ} {f : β → γ} {x : Std.AtomicT α IO β}
     {r : IO.Ref α} {s t : Token} {c : γ}
-    (h : (f <$> x) r s = .ok c t) (hne : ∀ b, f b ≠ c) : False := by
-  apply Triple.of_ok h
-  refine Triple.intro fun u hu => ?_
-  rw [hu, ← AtomicT.wp_apply_eq (x := f <$> x)
-    (post := fun c' _ u => c' = c → u = t → False) (eposts := fun _ _ => True)]
-  apply WPMonad.map_le_wp_map f x (fun c' _ u => c' = c → u = t → False) (fun _ _ => True) r s
-  rw [AtomicT.wp_apply_eq, EIO.wp_apply_eq]
-  cases x r s with
-  | ok b _ => exact fun h' _ => hne b h'
-  | error _ _ => trivial
+    (h : (f <$> x) r s = .ok c t) (hne : ∀ b, f b ≠ c) : False :=
+  AtomicT.map_ne_absurd h hne
 
 private theorem read_ok {α} {ref : IO.Ref α} {rows : α}
     (h : (get : Std.AtomicT α IO α) ref s = .ok rows t) :
@@ -180,7 +92,7 @@ private abbrev Entries (Output : Type) := Array (Entry UInt64 UInt64 String Outp
 private def sample (worker : Worker UInt64 UInt64 String Output Decision)
     (handle : DispatchHandle) (s : Token) (ready : Bool) (rows : Entries Output) (u : Token) : Prop :=
   ∃ a b, worker.verify s = .ok () a ∧ worker.checkFreshLaunch handle a = .ok ready b ∧
-    (worker.entries.ref.get : BaseIO _) (worker.entries.mutex.lock b).state = ⟨rows, u⟩
+    ((Mutex.ref worker.entries).get : BaseIO _) (worker.entries.mutex.lock b).state = ⟨rows, u⟩
 
 /-- The phase of the exact matching cache entry read by Start. -/
 public def StartRead (worker : Worker UInt64 UInt64 String Output Decision)
@@ -228,7 +140,7 @@ public def Handoff (worker : Worker UInt64 UInt64 String Output Decision)
     findExact (rows.set! i { row with phase := .active, action := some action }) handle =
       some (i, { row with phase := .active, action := some action }) ∧
     (set (rows.set! i { row with phase := .active, action := some action }) :
-      Std.AtomicT (Entries Output) IO Unit) worker.entries.ref launched.state = .ok () written ∧
+      Std.AtomicT (Entries Output) IO Unit) (Mutex.ref worker.entries) launched.state = .ok () written ∧
     (worker.entries.mutex.unlock written).state = t
 
 /-- Every fresh start under a launch journal, including one with a lost
@@ -263,7 +175,7 @@ public theorem start_handoff
       (action : Atomic (do
         let task ← IO.asTask (worker.execute handle) (prio := .dedicated)
         set (rows.set! i { row with phase := .active, action := some task })
-        pure StartResult.started) worker.entries.ref v .started endLock) :
+        pure StartResult.started) (Mutex.ref worker.entries) v .started endLock) :
       ∃ u v, worker.Acquired handle u v ∧ worker.Handoff handle s u v t := by
     obtain ⟨task, z, created, rest⟩ := atomic_bind action
     obtain ⟨⟨⟩, w, wrote, done⟩ := atomic_bind rest
@@ -328,12 +240,12 @@ an insertion at pending represents a new held-to-pending transition. -/
 public def Attachment (worker : Worker UInt64 UInt64 String Output Decision)
     (handle : DispatchHandle) (s t : Token) (inserted : Bool) (p : Phase) : Prop :=
   ∃ a rows b z, worker.verify (worker.entries.mutex.lock s).state = .ok () a ∧
-    (worker.entries.ref.get : BaseIO _) a = ⟨rows, b⟩ ∧ (worker.entries.mutex.unlock z).state = t ∧
+    ((Mutex.ref worker.entries).get : BaseIO _) a = ⟨rows, b⟩ ∧ (worker.entries.mutex.unlock z).state = t ∧
     match findEntry rows handle with
     | some (_, row) => inserted = false ∧ row.handle = handle ∧ row.phase = p ∧ b = z
     | none => inserted = true ∧ (p = .pending ∨ p = .active ∨ p = .quiescent) ∧
         ∃ u, (set (rows.push ⟨handle, p, none⟩) : Std.AtomicT (Entries Output) IO Unit)
-          worker.entries.ref u = .ok () z
+          (Mutex.ref worker.entries) u = .ok () z
 
 /-- Each positive Bind either recovers the exact entry or writes one of the
 three possible initial phases. The statement does not require a delivered
@@ -363,7 +275,7 @@ public theorem bind_attachment (ok : worker.bind handle s = .ok .bound t) :
     have pushed (p : Phase) (adm : p = .pending ∨ p = .active ∨ p = .quiescent)
         (u : Token) (done : Atomic (do
           set (rows.push ⟨handle, p, none⟩)
-          pure BindResult.bound) worker.entries.ref u .bound z) :
+          pure BindResult.bound) (Mutex.ref worker.entries) u .bound z) :
         ∃ inserted p, worker.Attachment handle s t inserted p := by
       obtain ⟨⟨⟩, hw, wrote, done⟩ := atomic_bind done
       obtain ⟨_, hdone⟩ := atomic_pure_ok done

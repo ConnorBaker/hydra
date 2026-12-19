@@ -23,10 +23,24 @@ local notation "State" => StdHttpBridge.ConnState Body.Full
 
 variable {s t u v : World} {r : Response Body.Full} {m : Machine}
 
+private theorem baseAsync_pure_eq {α : Type} (a : α) (s : World) :
+    BaseAsync.pure a s = ⟨.pure a, s⟩ := by
+  unfold BaseAsync.pure
+  exact Hydra.WP.BaseIO.pure_eq _ s
+
+private theorem easync_pure_eq {α : Type} (a : α) (s : World) :
+    (pure a : Async α) s = ⟨.pure (.ok a), s⟩ :=
+  baseAsync_pure_eq _ s
+
 private theorem bindBase {α β : Type} {action : BaseAsync α} {x : α}
     (done : action s = ⟨.pure x, t⟩) (f : α → BaseAsync β) :
     BaseAsync.bind action f .default false s = f x t := by
-  change BaseAsync.bind.bindAsyncTask .default false (action s).val f (action s).state = _
+  unfold BaseAsync.bind
+  change ((action.toRawBaseIO : BaseIO (MaybeTask α)) >>= fun t =>
+    (BaseAsync.bind.bindAsyncTask Task.Priority.default false t f).toRawBaseIO) s = _
+  rw [Hydra.WP.BaseIO.bind_eq]
+  change (BaseAsync.bind.bindAsyncTask Task.Priority.default false (action s).val f).toRawBaseIO
+    (action s).state = _
   rw [done]
   rfl
 
@@ -35,14 +49,14 @@ private theorem ready {α β : Type} {action : Async α} {x : α}
     (action >>= f) s = f x t := by
   change EAsync.bind action f s = _
   unfold EAsync.bind BaseAsync.mk
-  rw [bindBase done]
+  exact bindBase done _
 
 private theorem guarded {α : Type} {action : Async α} {x : α}
     (done : action s = ⟨.pure (.ok x), t⟩) (f : IO.Error → Async α) :
     (tryCatch action f) s = ⟨.pure (.ok x), t⟩ := by
   change BaseAsync.bind _ _ .default false s = _
   rw [bindBase done]
-  rfl
+  exact baseAsync_pure_eq _ _
 
 private def sent (m : Machine) (r : Response Body.Full) : Machine :=
   (m.setKnownSize (.fixed (Std.Http.Body.Full.data r.body).size)).send r.line
@@ -56,7 +70,7 @@ private theorem headApplied
   rw [ready size]
   simp only [sent] at body
   simp only [body, Bool.false_eq_true, ↓reduceIte]
-  rfl
+  exact easync_pure_eq _ t
 
 private theorem drained
     (chunk : Body.tryRecv r.body s =
@@ -65,7 +79,7 @@ private theorem drained
       ⟨.pure (.ok (m.sendData #[Chunk.ofByteArray (Std.Http.Body.Full.data r.body)], some r.body)), t⟩ := by
   unfold Connection.tryDrainBody
   rw [ready chunk]
-  rfl
+  exact easync_pure_eq _ t
 
 variable {σ : Type} [Handler σ] {handler : σ} {config : Std.Http.Config}
   {st dated : State}
@@ -88,11 +102,13 @@ public theorem waiting {α : Type} [Transport α] (socket : α) (ctx : Cancellat
   unfold StdHttpBridge.ConnState.machine at bodyless unsent
   unfold StdHttpBridge.ConnState.respStream at empty
   unfold StdHttpBridge.buildPollSources Connection.buildPollSources
-  rw [ite_eq_right (by simp [bodyless]), ready (x := false) (t := s) (by rfl)]
+  rw [ite_eq_right (by simp [bodyless]), ready (x := false) (t := s) (easync_pure_eq false s)]
   simp only [bodyless, running, empty, unsent, Connection.HandlerState.isRunning,
     Bool.false_eq_true, ↓reduceIte, and_false, false_and, or_false,
     Option.isSome_none, Bool.not_true]
-  rfl
+  rw [ready (x := false) (t := s) (easync_pure_eq false s),
+    ready (x := none) (t := s) (easync_pure_eq none s)]
+  exact easync_pure_eq _ s
 
 /-- Polling those sources races only cancellation and the response
 channel. The winner and successful delivery are separate premises. -/
@@ -134,8 +150,11 @@ public noncomputable def drainedState (st : State) (r : Response Body.Full) : St
 private theorem lifted {α : Type} {action : IO α} {x : α}
     (done : action s = .ok x t) :
     (liftM action : Async α) s = ⟨.pure (.ok x), t⟩ := by
-  change ST.Out.mk (MaybeTask.pure (action.toBaseIO s).val) (action.toBaseIO s).state = _
-  rw [Hydra.WP.EIO.toBaseIO_eq_ok.mpr done]
+  have hlift : (liftM action : Async α) = EAsync.lift action := rfl
+  unfold EAsync.lift BaseAsync.lift at hlift
+  change (action.toBaseIO >>= (pure ∘ pure : _ → BaseIO _)) s = _
+  rw [Hydra.WP.BaseIO.bind_eq, Hydra.WP.EIO.toBaseIO_eq_ok.mpr done]
+  exact Hydra.WP.BaseIO.pure_eq _ _
 
 private theorem responseEvent (handler : σ)
     (live : (machineOf st).failed = false) (final : r.line.status.isInformational = false)
@@ -162,9 +181,9 @@ private theorem responseEvent (handler : σ)
   dsimp only
   rw [ready (guarded (x := ((sent (Connection.ConnectionState.machine dated) r).sendData
     #[Chunk.ofByteArray (Std.Http.Body.Full.data r.body)], some r.body, false)) (t := v) ?_ _)]
-  · rfl
+  · exact easync_pure_eq _ v
   rw [ready (drained chunk)]
-  rfl
+  exact easync_pure_eq _ v
 
 private theorem refreshed {fresh : State}
     (date : StdHttpBridge.refreshDate config st s = .ok fresh t) :
@@ -220,11 +239,11 @@ public theorem endInput (handler : σ) (config : Std.Http.Config) (ctx : Cancell
     (Connection.ConnectionState.dateSecond st) true
   refine ⟨ended, ?_, rfl, rfl, rfl⟩
   rw [ready (x := ended) (t := t) ?_]
-  · rfl
+  · exact easync_pure_eq _ t
   rw [ready (x := ForInStep.yield ended) (t := t) ?_]
-  · rfl
+  · exact easync_pure_eq _ t
   rw [ready finished]
-  rfl
+  exact easync_pure_eq _ t
 
 /-- A separate selected EOF for the consumed full body advances the
 writer and clears the response stream. -/
@@ -242,7 +261,7 @@ public theorem endOutput (handler : σ) (config : Std.Http.Config)
   dsimp only
   rw [ready closed]
   simp only [not_true_eq_false, ↓reduceIte]
-  exact ⟨_, rfl, rfl, rfl⟩
+  exact ⟨_, easync_pure_eq _ t, rfl, rfl⟩
 
 /-- If the last date refresh leaves the date unchanged, the step after
 the response EOF uses exactly the replayed writer state. -/

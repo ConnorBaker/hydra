@@ -110,7 +110,7 @@ public theorem invoked {u v : Token}
     ite_false, decoded, named, beq_self_eq_true, Bool.not_false, Bool.and_self, ite_true] at sent
   simp only [execute, eio_toBaseIO_bind] at sent
   cases port : registry.inventory scope u with
-  | error e w => rw [Hydra.WP.EIO.bind_of_error _ port] at sent; dsimp only at sent; cases (eio_pure_ok sent).1
+  | error e w => rw [Hydra.WP.EIO.bind_of_error _ port] at sent; dsimp only at sent; cases (Hydra.WP.EIO.pure_ok sent).1
   | ok answer w =>
     rw [Hydra.WP.EIO.bind_of_ok _ port, eio_pure_refl] at sent
     dsimp only at sent
@@ -150,8 +150,8 @@ private theorem returned
     refine io_bind_ok.mpr ⟨(Grpc.Result.observed, rows), t, ?_, eio_pure_refl _ _⟩
     unfold call
     refine io_bind_ok.mpr ⟨body, t, received, ?_⟩
-    rw [decoded]
-    exact io_ofExcept_ok_refl _ _
+    rw [decoded, Hydra.WP.IO.ofExcept_ok_eq]
+    exact Hydra.WP.EIO.pure_eq _ _
   · simp only [checkBatch, distinct, ite_true]
     exact eio_pure_refl _ _
 

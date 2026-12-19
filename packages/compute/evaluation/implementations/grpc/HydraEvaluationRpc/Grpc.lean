@@ -117,73 +117,74 @@ def registerChunks (base : _root_.Grpc.Server) (reader : ReportChunks ByteArray 
         if bytes.size > maxPageBytes then return (ByteArray.empty, .resourceExhausted "chunk reply is too large")
         return (bytes, .ok)
 
+def registerBlobChunks {Req Header Seal : Type}
+    (base : _root_.Grpc.Server) (kind : ReadMethod) (authority : Option JournalAuthority.Id)
+    (requestTooLarge readFailed notFound tooLarge rangeTooLarge : String)
+    (decodeRequest : ByteArray → Except String Req)
+    (readChunk : Req → IO (Journal.BlobChunkResult Header Seal))
+    (validate : Req → Journal.BlobChunk Header Seal → Except String Unit)
+    (encode : Journal.BlobChunk Header Seal → ByteArray) : _root_.Grpc.Server :=
+  registerRead base kind authority fun request => do
+    if request.size > maxRequestBytes then
+      return (ByteArray.empty, .resourceExhausted requestTooLarge)
+    match decodeRequest request with
+    | .error message => return (ByteArray.empty, .invalidArgument message)
+    | .ok req =>
+      match ← (readChunk req).toBaseIO with
+      | .error _ => return (ByteArray.empty, .unavailable readFailed)
+      | .ok .absent => return (ByteArray.empty, { code := .notFound, message := notFound })
+      | .ok .tooLarge => return (ByteArray.empty, .resourceExhausted tooLarge)
+      | .ok (.chunk c) =>
+        if let .error message := validate req c then
+          return (ByteArray.empty, .internal message)
+        let bytes := encode c
+        if bytes.size > maxPageBytes then return (ByteArray.empty, .resourceExhausted rangeTooLarge)
+        return (bytes, .ok)
+
 /-- Offer bounded reads of the source and outcome at the exact sealed end.
 The combined bytes use the same reconstruction budget as one report. -/
 def registerTerminalChunks (base : _root_.Grpc.Server) (reader : Journal.TerminalChunks)
     (authority : Option JournalAuthority.Id := none)
     (reconstructionBytes : Nat := maxReportBytes) : _root_.Grpc.Server :=
-  registerRead base .terminal authority fun request => do
-    if request.size > maxRequestBytes then
-      return (ByteArray.empty, .resourceExhausted "terminal request is too large")
-    match decodeTerminalRequest request reconstructionBytes with
-    | .error message => return (ByteArray.empty, .invalidArgument message)
-    | .ok (attempt, count, offset, limit) =>
-      match ← (reader attempt count offset limit reconstructionBytes).toBaseIO with
-      | .error _ => return (ByteArray.empty, .unavailable "terminal read failed")
-      | .ok .absent => return (ByteArray.empty,
-          { code := .notFound, message := "no retained terminal at this report count" })
-      | .ok .tooLarge => return (ByteArray.empty, .resourceExhausted "terminal exceeds reconstruction limit")
-      | .ok (.chunk c) =>
-        if let .error message := validateTerminalChunk attempt count offset limit reconstructionBytes c then
-          return (ByteArray.empty, .internal message)
-        let bytes := encodeTerminalChunk c
-        if bytes.size > maxPageBytes then return (ByteArray.empty, .resourceExhausted "terminal range too large")
-        return (bytes, .ok)
+  registerBlobChunks base .terminal authority
+    "terminal request is too large" "terminal read failed"
+    "no retained terminal at this report count" "terminal exceeds reconstruction limit"
+    "terminal range too large"
+    (decodeTerminalRequest · reconstructionBytes)
+    (fun (attempt, count, offset, limit) => reader attempt count offset limit reconstructionBytes)
+    (fun (attempt, count, offset, limit) c =>
+      validateTerminalChunk attempt count offset limit reconstructionBytes c)
+    encodeTerminalChunk
 
 /-- Supply one report's associated source, report or outcome without
 repeating large metadata in every reply. -/
 def registerRecordChunks (base : _root_.Grpc.Server) (reader : Journal.RecordChunks)
     (authority : Option JournalAuthority.Id := none)
     (reconstructionBytes : Nat := maxReportBytes) : _root_.Grpc.Server :=
-  registerRead base .record authority fun request => do
-    if request.size > maxRequestBytes then
-      return (ByteArray.empty, .resourceExhausted "record request is too large")
-    match decodeRecordRequest request reconstructionBytes with
-    | .error message => return (ByteArray.empty, .invalidArgument message)
-    | .ok (attempt, ordinal, field, offset, limit) =>
-      match ← (reader attempt ordinal field offset limit reconstructionBytes).toBaseIO with
-      | .error _ => return (ByteArray.empty, .unavailable "record read failed")
-      | .ok .absent => return (ByteArray.empty,
-          { code := .notFound, message := "no retained record at this position" })
-      | .ok .tooLarge => return (ByteArray.empty, .resourceExhausted "record exceeds reconstruction limit")
-      | .ok (.chunk c) =>
-        if let .error message := validateRecordChunk attempt ordinal field offset limit reconstructionBytes c then
-          return (ByteArray.empty, .internal message)
-        let bytes := encodeRecordChunk c
-        if bytes.size > maxPageBytes then return (ByteArray.empty, .resourceExhausted "record range too large")
-        return (bytes, .ok)
+  registerBlobChunks base .record authority
+    "record request is too large" "record read failed"
+    "no retained record at this position" "record exceeds reconstruction limit"
+    "record range too large"
+    (decodeRecordRequest · reconstructionBytes)
+    (fun (attempt, ordinal, field, offset, limit) =>
+      reader attempt ordinal field offset limit reconstructionBytes)
+    (fun (attempt, ordinal, field, offset, limit) c =>
+      validateRecordChunk attempt ordinal field offset limit reconstructionBytes c)
+    encodeRecordChunk
 
 /-- Serve the source alone at the current end of an unsealed attempt.
 An append or seal makes the earlier frontier ineligible for further reads. -/
 def registerOpenSourceChunks (base : _root_.Grpc.Server) (reader : Journal.OpenSourceChunks)
     (authority : Option JournalAuthority.Id := none)
     (reconstructionBytes : Nat := maxReportBytes) : _root_.Grpc.Server :=
-  registerRead base .openSource authority fun request => do
-    if request.size > maxRequestBytes then
-      return (ByteArray.empty, .resourceExhausted "open source request is too large")
-    match decodeOpenSourceRequest request reconstructionBytes with
-    | .error message => return (ByteArray.empty, .invalidArgument message)
-    | .ok (attempt, next, offset, limit) =>
-      match ← (reader attempt next offset limit reconstructionBytes).toBaseIO with
-      | .error _ => return (ByteArray.empty, .unavailable "open source read failed")
-      | .ok .absent => return (ByteArray.empty,
-          { code := .notFound, message := "no open source at this ordinal" })
-      | .ok .tooLarge => return (ByteArray.empty, .resourceExhausted "source exceeds reconstruction limit")
-      | .ok (.chunk c) =>
-        if let .error message := validateOpenSourceChunk attempt next offset limit reconstructionBytes c then
-          return (ByteArray.empty, .internal message)
-        let bytes := encodeOpenSourceChunk c
-        if bytes.size > maxPageBytes then return (ByteArray.empty, .resourceExhausted "open source range too large")
-        return (bytes, .ok)
+  registerBlobChunks base .openSource authority
+    "open source request is too large" "open source read failed"
+    "no open source at this ordinal" "source exceeds reconstruction limit"
+    "open source range too large"
+    (decodeOpenSourceRequest · reconstructionBytes)
+    (fun (attempt, next, offset, limit) => reader attempt next offset limit reconstructionBytes)
+    (fun (attempt, next, offset, limit) c =>
+      validateOpenSourceChunk attempt next offset limit reconstructionBytes c)
+    encodeOpenSourceChunk
 
 end Hydra.Evaluator.Grpc

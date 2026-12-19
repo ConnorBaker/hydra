@@ -13,77 +13,6 @@ namespace Hydra.Controller.JobsetRunRegistry.Grpc
 
 open Proto.Wire (Field WireType)
 
-section
-set_option experimental.vcgen true
-open scoped Hydra.WP
-
-private theorem io_bind_ok {ε α β : Type} {x : EIO ε α} {k : α → EIO ε β}
-    {s t : Hydra.WP.World} {b : β} :
-    (x >>= k) s = .ok b t ↔ ∃ a u, x s = .ok a u ∧ k a u = .ok b t := by
-  constructor
-  · intro h
-    cases hx : x s with
-    | ok a u =>
-      rw [Hydra.WP.EIO.bind_of_ok _ hx] at h
-      exact ⟨a, u, rfl, h⟩
-    | error e u =>
-      rw [Hydra.WP.EIO.bind_of_error _ hx] at h
-      cases h
-  · rintro ⟨a, u, hx, hk⟩
-    exact (Hydra.WP.EIO.bind_of_ok _ hx).trans hk
-
-private theorem eio_pure_refl {ε α : Type} (a : α) (s : Hydra.WP.World) :
-    (Pure.pure a : EIO ε α) s = .ok a s :=
-  Hydra.WP.Triple.ok_of (by vcgen)
-
-private theorem eio_pure_ok {ε α : Type} {a b : α} {s t : Hydra.WP.World}
-    (h : (Pure.pure a : EIO ε α) s = .ok b t) : a = b ∧ s = t := by
-  apply Hydra.WP.Triple.of_ok h
-  vcgen
-  all_goals grind
-
-private theorem eio_throw_ne_ok {ε α : Type} {e : ε} {a : α} {s t : Hydra.WP.World}
-    (h : (throw e : EIO ε α) s = .ok a t) : False := by
-  apply Hydra.WP.Triple.of_ok h
-  vcgen
-
-private theorem io_ofExcept_ok_refl {α : Type} (a : α) (s : Hydra.WP.World) :
-    IO.ofExcept (.ok a : Except String α) s = .ok a s := by
-  apply Hydra.WP.Triple.ok_of
-  vcgen
-  all_goals grind
-
-private theorem io_ofExcept_error_ne_ok {α : Type} {e : String} {a : α} {s t : Hydra.WP.World}
-    (h : IO.ofExcept (.error e : Except String α) s = .ok a t) : False := by
-  apply Hydra.WP.Triple.of_ok h
-  vcgen
-  all_goals grind
-
-private theorem io_ofExcept_ok {α : Type} {x : Except String α} {a : α} {s t : Hydra.WP.World}
-    (h : IO.ofExcept x s = .ok a t) : x = .ok a ∧ s = t := by
-  apply Hydra.WP.Triple.of_ok h
-  vcgen
-  all_goals grind
-
-private theorem eio_toBaseIO_bind {ε α β : Type} (x : EIO ε α) (k : Except ε α → IO β)
-    (u : ST.Internal.Void IO.RealWorld) :
-    (liftM (m := BaseIO) x.toBaseIO >>= k) u =
-      match x u with
-      | .ok a w => k (.ok a) w
-      | .error e w => k (.error e) w := by
-  have hlift : ∀ {γ : Type} (b : BaseIO γ) (s : Hydra.WP.World),
-      (liftM (m := BaseIO) b : IO γ) s = .ok (b s).val (b s).state := by
-    intro γ b s
-    apply Hydra.WP.Triple.ok_of
-    vcgen
-    all_goals (cases hbs : b s; simp_all)
-  rw [Hydra.WP.EIO.bind_of_ok k (hlift x.toBaseIO u)]
-  cases hx : x u with
-  | ok a w => rw [Hydra.WP.EIO.toBaseIO_eq_ok.mpr hx]
-  | error e w => rw [Hydra.WP.EIO.toBaseIO_eq_error.mpr hx]
-
-end
-
 /-- The actual size, decoding and authority checks for a Register request.
 Identities here are bytes at the port, after wire decoding. -/
 public def Admitted (authority bytes scope trigger submission candidate : ByteArray) : Prop :=
@@ -102,17 +31,20 @@ public theorem registerHandler_eq (authority bytes scope trigger submission cand
     Bool.not_false, Bool.and_self, ite_true]
   funext s
   unfold execute
-  simp only [eio_toBaseIO_bind]
+  dsimp only
+  rw [Hydra.WP.EIO.bind_of_ok _ (Hydra.WP.EIO.lift_BaseIO_eq _ _),
+      Hydra.WP.EIO.bind_of_ok _ (Hydra.WP.EIO.lift_BaseIO_eq _ _),
+      Hydra.WP.EIO.toBaseIO_eq, Hydra.WP.EIO.toBaseIO_eq]
   cases result : registry.ensure scope trigger submission candidate s with
   | error e t =>
     rw [Hydra.WP.EIO.bind_of_error _ result]
     dsimp only
-    simp only [registrationResponse, eio_pure_refl]
+    simp only [registrationResponse, Hydra.WP.EIO.pure_eq]
   | ok answer t =>
     rw [Hydra.WP.EIO.bind_of_ok _ result]
     cases answer <;> dsimp only <;>
-      simp only [eio_pure_refl, registrationResponse, encodeRegistration]
-    all_goals split <;> simp_all only [eio_pure_refl]
+      simp only [Hydra.WP.EIO.pure_eq, registrationResponse, encodeRegistration]
+    all_goals split <;> simp_all only [Hydra.WP.EIO.pure_eq]
 
 /-- One admitted body chooses just one operation. -/
 public theorem Admitted.unique {authority bytes scope trigger submission candidate s t r c : ByteArray}
@@ -141,11 +73,11 @@ private theorem batch_ok {found rows : Array Entry}
     found = rows ∧ distinct rows = true := by
   unfold checkBatch at ok
   split at ok
-  · obtain ⟨ho, _⟩ := eio_pure_ok ok
+  · obtain ⟨ho, _⟩ := Hydra.WP.EIO.pure_ok ok
     cases ho
     exact ⟨rfl, by assumption⟩
-  · obtain ⟨_, _, ht, _⟩ := io_bind_ok.mp ok
-    exact False.elim (eio_throw_ne_ok ht)
+  · obtain ⟨_, _, ht, _⟩ := Hydra.WP.EIO.bind_ok ok
+    exact False.elim (Hydra.WP.EIO.throw_ok_absurd ht)
 
 /-- The body read by this page call, before decoding the scoped reply. -/
 public def PageBody (authority : ByteArray) (endpoint : IO Endpoint) (resolve : Hydra.Transport.Grpc.AddressResolver)
@@ -179,36 +111,36 @@ public theorem client_page {authority : ByteArray} {endpoint : IO Endpoint}
       ∀ found, ObservedRows authority scope body found ↔ rows = found := by
   unfold client at returned
   dsimp only at returned
-  obtain ⟨entries, _, read, rest⟩ := io_bind_ok.mp returned
+  obtain ⟨entries, _, read, rest⟩ := Hydra.WP.EIO.bind_ok returned
   have checked : entries = rows ∧ distinct rows = true ∧ entries.size ≤ min limit maxPageSize := by
     split at rest
-    · obtain ⟨_, _, _, checked⟩ := io_bind_ok.mp rest
+    · obtain ⟨_, _, _, checked⟩ := Hydra.WP.EIO.bind_ok rest
       exact ⟨(batch_ok checked).1, (batch_ok checked).2, by assumption⟩
-    · obtain ⟨_, _, impossible, _⟩ := io_bind_ok.mp rest
-      exact False.elim (eio_throw_ne_ok impossible)
+    · obtain ⟨_, _, impossible, _⟩ := Hydra.WP.EIO.bind_ok rest
+      exact False.elim (Hydra.WP.EIO.throw_ok_absurd impossible)
   obtain ⟨rfl, unique, size⟩ := checked
   unfold observed at read
-  obtain ⟨⟨result, found⟩, _, called, observed⟩ := io_bind_ok.mp read
+  obtain ⟨⟨result, found⟩, _, called, observed⟩ := Hydra.WP.EIO.bind_ok read
   cases result with
   | observed =>
     dsimp only at observed
-    obtain ⟨ho, rfl⟩ := eio_pure_ok observed
+    obtain ⟨ho, rfl⟩ := Hydra.WP.EIO.pure_ok observed
     cases ho
     unfold call at called
-    obtain ⟨body, finish, received, decoded⟩ := io_bind_ok.mp called
+    obtain ⟨body, finish, received, decoded⟩ := Hydra.WP.EIO.bind_ok called
     refine ⟨unique, size, body, ⟨finish, received⟩, ?_⟩
     cases h : decodeReply authority scope body with
     | error =>
       rw [h] at decoded
-      exact False.elim (io_ofExcept_error_ne_ok decoded)
+      cases (Hydra.WP.IO.ofExcept_ok decoded).1
     | ok pair =>
       rw [h] at decoded
-      obtain ⟨hd, _⟩ := io_ofExcept_ok decoded
+      obtain ⟨hd, _⟩ := Hydra.WP.IO.ofExcept_ok decoded
       cases hd.symm
       simp [ObservedRows, h]
   | _ =>
     dsimp only at observed
-    exact False.elim (eio_throw_ne_ok observed)
+    exact False.elim (Hydra.WP.EIO.throw_ok_absurd observed)
 
 /-- The two multi-row reads reject repetition before returning any rows.
 The provider must still establish completeness for the requested snapshot. -/
@@ -221,7 +153,7 @@ public theorem client_distinct {authority : ByteArray} {endpoint : IO Endpoint}
     distinct rows = true := by
   rcases returned with inventory | ⟨after, limit, page⟩
   · unfold client at inventory
-    obtain ⟨_, _, _, checked⟩ := io_bind_ok.mp inventory
+    obtain ⟨_, _, _, checked⟩ := Hydra.WP.EIO.bind_ok inventory
     exact (batch_ok checked).2
   · exact (client_page page).1
 
@@ -250,7 +182,7 @@ public theorem client_replay {authority : ByteArray} {endpoint : IO Endpoint}
   change (validRegistration trigger submission (trigger, run) >>= fun _ =>
     pure (Registration.replayed run)) t = _
   simp [validRegistration, same]
-  exact eio_pure_refl _ _
+  exact Hydra.WP.EIO.pure_eq _ _
 
 /-- No definitive response was obtained from the native adapter. -/
 public def Unanswered (authority : ByteArray) (endpoint : IO Endpoint)
@@ -290,7 +222,7 @@ private theorem registration_call {authority : ByteArray} {endpoint : IO Endpoin
   unfold call
   rw [Hydra.WP.EIO.bind_of_ok _ heard]
   rw [decoded]
-  exact io_ofExcept_ok_refl _ _
+  rw [Hydra.WP.IO.ofExcept_ok_eq, Hydra.WP.EIO.pure_eq]
 
 /-- A successful client can reject malformed runs, but cannot substitute a
 different registration for the one decoded from the body it consumed. -/
@@ -313,20 +245,20 @@ public theorem registration_of_client {authority : ByteArray} {endpoint : IO End
       unless run.binding == candidate do
         throw (IO.userError "fresh trigger registry reply changed the candidate binding")
       pure (Registration.accepted run)) t = _ at got
-    obtain ⟨_, _, _, checked⟩ := io_bind_ok.mp got
+    obtain ⟨_, _, _, checked⟩ := Hydra.WP.EIO.bind_ok got
     split at checked
-    · obtain ⟨hc, _⟩ := eio_pure_ok checked
+    · obtain ⟨hc, _⟩ := Hydra.WP.EIO.pure_ok checked
       exact hc.symm
-    · obtain ⟨_, _, ht, _⟩ := io_bind_ok.mp checked
-      exact False.elim (eio_throw_ne_ok ht)
+    · obtain ⟨_, _, ht, _⟩ := Hydra.WP.EIO.bind_ok checked
+      exact False.elim (Hydra.WP.EIO.throw_ok_absurd ht)
   | replayed run =>
     change (validRegistration trigger submission (trigger, run) >>= fun _ =>
       pure (Registration.replayed run)) t = _ at got
-    obtain ⟨_, _, _, returned⟩ := io_bind_ok.mp got
-    obtain ⟨hr, _⟩ := eio_pure_ok returned
+    obtain ⟨_, _, _, returned⟩ := Hydra.WP.EIO.bind_ok got
+    obtain ⟨hr, _⟩ := Hydra.WP.EIO.pure_ok returned
     exact hr.symm
   | conflict | exhausted =>
-    obtain ⟨hg, _⟩ := eio_pure_ok got
+    obtain ⟨hg, _⟩ := Hydra.WP.EIO.pure_ok got
     exact hg.symm
 
 /-- A decoded result survives the remaining checks if successful runs
@@ -356,14 +288,14 @@ public theorem client_registration {authority : ByteArray} {endpoint : IO Endpoi
         throw (IO.userError "fresh trigger registry reply changed the candidate binding")
       pure (Registration.accepted run)) t = _
     simp [validRegistration, request, binding]
-    exact eio_pure_refl _ _
+    exact Hydra.WP.EIO.pure_eq _ _
   | replayed run =>
     change run.request = submission at valid
     change (validRegistration trigger submission (trigger, run) >>= fun _ =>
       pure (Registration.replayed run)) t = _
     simp [validRegistration, valid]
-    exact eio_pure_refl _ _
-  | conflict | exhausted => exact eio_pure_refl _ _
+    exact Hydra.WP.EIO.pure_eq _ _
+  | conflict | exhausted => exact Hydra.WP.EIO.pure_eq _ _
 
 /-- Correlating the authority, scope and decoded result cannot distinguish
 two triggers whose requests were refused in the same way. -/

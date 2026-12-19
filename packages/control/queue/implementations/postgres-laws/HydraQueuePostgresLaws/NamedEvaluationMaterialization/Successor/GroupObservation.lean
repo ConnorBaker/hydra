@@ -86,21 +86,25 @@ a singleton enrollment as evidence of the complete group. -/
 public theorem inspectedGroup {l render scope token placement original target p item key s t}
     (ok : inspectGroup l render scope token placement original target s = .ok (some (p, some (item, key))) t) :
     GroupAssociated l render scope token placement original target p item key s t := by
-  apply Triple.of_ok ok
-  unfold inspectGroup
+  unfold inspectGroup at ok
+  apply Triple.of_OptionT_some ok
   vcgen
+  all_goals simp only [OptionT.lift_some_iff, IO.ofExcept_ok_iff, EIO.throw_eq] at *
   all_goals try (exfalso; grind)
+  obtain ⟨hdec, rfl⟩ := (by assumption : Selection.decode _ _ _ _ _ = .ok _ ∧ _)
   subst_vars
-  obtain ⟨rfl, hchild⟩ := Prod.mk.inj (Option.some.inj (by assumption : some _ = some _))
-  obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Option.some.inj hchild)
+  dsimp only [OptionT.mk, OptionT.run] at *
+  obtain ⟨hp, hchild⟩ := Prod.mk.inj (by assumption : (p, some _) = (_, some _))
+  obtain ⟨hitem, hkey⟩ := Prod.mk.inj (Option.some.inj hchild)
+  rw [← hp, ← hitem, ← hkey]
   obtain ⟨hw1, hrcp, rfl⟩ := (by assumption : _ ∧ _ ∧ _ = some _)
   obtain ⟨htarget, hsucc⟩ := (by assumption : _ = target ∧ _ = _)
   obtain ⟨rule, fleet, config⟩ := preserved (by assumption)
   obtain ⟨jobset, request⟩ := exactTrigger (by assumption)
-  obtain ⟨old, _, _, logical, _⟩ := Selection.decoded (by assumption)
+  obtain ⟨old, _, _, logical, _⟩ := Selection.decoded hdec
   refine ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _,
     by assumption, rule, fleet, config, by assumption, jobset, request, by assumption,
-    by assumption, by assumption, hw1, hrcp, by assumption, by assumption, by assumption,
+    by assumption, by assumption, hw1, hrcp, by assumption, by assumption, hdec,
     old, htarget, hsucc, rfl, by assumption, by assumption, rfl, logical,
     ManagedObservation.observedGroup (by assumption)⟩
 
@@ -132,19 +136,29 @@ group or a delivered assignment-one replacement under its granted authority. -/
 public theorem inspectedAnyGroup {l render scope token placement original p item key s t}
     (ok : inspectAnyGroup l render scope token placement original s = .ok (some (p, some (item, key))) t) :
     AnyGroupAssociated l render scope token placement original p item key s t := by
-  apply Triple.of_ok ok
-  unfold inspectAnyGroup
+  unfold inspectAnyGroup at ok
+  apply Triple.of_OptionT_some ok
   vcgen
+  all_goals simp only [OptionT.lift_some_iff, OptionT.pure_some_iff, IO.ofExcept_ok_iff, EIO.throw_eq] at *
   all_goals try (exfalso; grind)
-  all_goals subst_vars
-  · obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Option.some.inj (by assumption : some _ = some _))
+  · obtain ⟨hwin, rfl⟩ := (by assumption : _ = some _ ∧ _)
+    obtain ⟨hwork, rfl⟩ := (by assumption : _ = Except.ok _ ∧ _)
+    subst_vars
+    dsimp only [OptionT.mk, OptionT.run] at *
+    obtain ⟨rfl, rfl⟩ := Prod.mk.inj (by assumption : (_, _) = (p, some _))
     refine ⟨_, _, _, _, _, _, _, _, _, _, by assumption, by assumption, by assumption,
-      by assumption, by assumption,
+      by assumption, hwin,
       .inl ⟨by assumption, _, _, ScheduledObservation.inspectedGroup (by assumption),
-        by assumption, rfl⟩⟩
-  · refine ⟨_, _, _, _, _, _, _, _, _, _, by assumption, by assumption, by assumption,
-      by assumption, by assumption,
-      .inr ⟨by assumption, _, _, by assumption, by assumption, inspectedGroup (by assumption)⟩⟩
+        hwork, rfl⟩⟩
+  · obtain ⟨hwin, rfl⟩ := (by assumption : _ = some _ ∧ _)
+    obtain ⟨hwork, rfl⟩ := (by assumption : NamedCapacity.interpret _ = Except.ok _ ∧ _)
+    obtain ⟨htarg, rfl⟩ := (by assumption : JournalAuthority.parse _ = Except.ok _ ∧ _)
+    subst_vars
+    dsimp only [OptionT.mk, OptionT.run] at *
+    obtain ⟨rfl, rfl⟩ := Prod.mk.inj (by assumption : (_, _) = (p, some _))
+    refine ⟨_, _, _, _, _, _, _, _, _, _, by assumption, by assumption, by assumption,
+      by assumption, hwin,
+      .inr ⟨by assumption, _, _, hwork, htarg, inspectedGroup (by assumption)⟩⟩
 
 /-- Either authenticated grouped producer establishes the same complete
 destination observation over the installed placement alternatives. -/
@@ -190,16 +204,12 @@ public theorem inspectAnyGroup_rejects_higher_assignment
   obtain ⟨link, a, trigger, b, call, expected, c, view, winner,
     verified, found, proposed, seen, win, ne0, ne1⟩ := higher
   unfold inspectAnyGroup
-  rw [EIO.bind_of_ok _ verified]
-  dsimp only
-  rw [EIO.bind_of_ok _ found]
-  rw [EIO.bind_of_ok _ proposed]
-  dsimp only
-  rw [EIO.bind_of_ok _ seen]
-  rw [win]
+  simp only [OptionT.run_bind, OptionT.run_lift, OptionT.run_mk, Option.elimM,
+    Option.elim, bind_assoc, pure_bind]
+  rw [EIO.bind_of_ok _ verified, EIO.bind_of_ok _ found,
+    EIO.bind_of_ok _ proposed, EIO.bind_of_ok _ seen, win]
   dsimp only
   simp only [ne0, ne1, ↓reduceIte]
-  apply Triple.error_of
-  vcgen
+  rw [OptionT.run_lift, EIO.bind_throw_eq]
 
 end Hydra.Controller.NamedEvaluationMaterialization.Postgres.Successor.Observation

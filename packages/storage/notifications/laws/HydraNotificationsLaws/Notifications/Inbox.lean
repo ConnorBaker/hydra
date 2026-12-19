@@ -1,5 +1,9 @@
 module
 
+public import Cslib.Foundations.Control.Monad.IsMonadHom
+public import Cslib.Foundations.Control.Monad.IsMonadHom.List
+public import Cslib.Foundations.Control.Monad.Free
+public import Cslib.Foundations.Control.Monad.Free.Fold
 public import HydraNotifications.Notifications.Inbox
 public import HydraNotifications.Notifications
 public import HydraNotificationsLaws.Notifications
@@ -333,5 +337,24 @@ public theorem processing_independent :
   · simp only [outbox, pending]; set_option experimental.vcgen true in apply Triple.ok_of; vcgen
   · rw [← read]; exact hlook
   · simp only [outbox, pending, State.acknowledge]; set_option experimental.vcgen true in apply Triple.ok_of; vcgen
+
+omit [DecidableEq Evidence] in
+/-- Any monad homomorphism commutes with `Inbox.receiverM`. -/
+public theorem map_receiverM {m : Type → Type _} {n : Type → Type _} [Monad m] [Monad n]
+    (f : ∀ {α}, m α → n α) (hf : Cslib.IsMonadHom m n f)
+    (inbox : StoreM m Id Destination Payload Evidence) :
+    (receiverM inbox).map f = receiverM (inbox.map f) := by
+  simp only [ReceiverM.map, StoreM.map, receiverM]
+  congr 1
+  · funext row
+    simp only [hf.map_bind]
+    congr 1; funext res
+    cases res <;> exact hf.map_pure _
+  · funext row receipt
+    split
+    · exact hf.map_pure _
+    · simp only [hf.map_bind]
+      congr 1; funext entry
+      cases entry <;> exact hf.map_pure _
 
 end Hydra.Controller.Notifications.Inbox

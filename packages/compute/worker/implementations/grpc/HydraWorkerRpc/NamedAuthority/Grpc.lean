@@ -143,17 +143,16 @@ def serve (host : String) (port : UInt16) (call : Call) : IO Unit :=
           return { headers := _root_.Grpc.Metadata.trailersOnly status }
       handler stream headers data ended sent
 
+private def unaryEndpoint : Hydra.Transport.Grpc.UnaryEndpoint :=
+  ⟨service, method, "named authority", maxReply, maxReceived⟩
+
 /-- Connection failures may try other addresses only before sending. The
 endpoint must serve the pinned history without caching. -/
 def client (endpoint : Hydra.Transport.Grpc.Endpoint) : Call := fun route command => do
   let request := encodeRequest (← IO.getRandomBytes 32) route command
   let decoded ← IO.ofExcept (decodeRequest request)
   unless decoded = (route, command) do throw (IO.userError "invalid named authority request")
-  let bytes ← endpoint.withConnectionBefore (← endpoint.deadline)
-      (maxReceivedWireBytes := some maxReceived) fun connection => do
-    let response ← Hydra.Transport.Grpc.boundedUnaryResponse connection maxReceived
-      service method endpoint.authority request
-    Hydra.Transport.Grpc.unaryBody "named authority" maxReply response
+  let bytes ← unaryEndpoint.callBodyBefore endpoint (← endpoint.deadline) request
   IO.ofExcept (decodeReply request bytes)
 
 end Hydra.Agent.NamedAuthority.Grpc

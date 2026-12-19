@@ -10,12 +10,12 @@
 
 | Area | Risk | Impact | Primary Affected Files / Packages |
 |---|---|---|---|
-| **Upstream stack readiness** (`verso-blueprint`, `lean_vir`, `loogle`, `lean-grpc`, `mathlib4@rc2`) | **CRITICAL (Blocker)** | Cannot build `HydraDocs`, `Vir.Hash`, or `loogle` cleanly without upstream bumps or patches | `lake-manifest.json`, `packaging/lean/dependencies.nix`, `packaging/patches/` |
+| **Upstream stack readiness** (`verso-blueprint`, `loogle`, `lean-grpc`, `verso-slides`) | **HIGH (Blocker)** | `mathlib4`, `cslib`, `verso`, `batteries`, `subverso`, & `lean-vir` `main` now support `4.38`; `verso-blueprint` HEAD still pins `v4.37.0-rc2` & old `lean_vir` | `lake-manifest.json`, `packaging/lean/dependencies.nix`, `packaging/patches/` |
 | **`Std.WP` unbundling & `vcgen` changes** (`#16621`, `#16640`, `#16587`) | **HIGH (Build Failure)** | `HydraFoundationProof/WP.lean` fails to elaborate (`WPMonad` / `WPConjunctive` fields removed/deprecated); `vcgen` conjunction-splitting may break `JointRealizationConsumer.lean` | `packages/foundation/proof/HydraFoundationProof/WP.lean`, `packages/control/queue/laws/HydraQueueLaws/JointRealizationConsumer.lean` |
 | **`native_decide` opt-in requirement** (`#16693`) | **HIGH (Build Failure)** | Hard error without `trustEvalAsAxioms = true` in `VersoBlueprint` core lib and `lean-grpc/Proofs/*` | `.lake/packages/VersoBlueprint/src/VersoBlueprint/Lib/HtmlId.lean:14`, `.lake/packages/lean-grpc/Proofs/*.lean` |
 | **`Lean.collectAxioms` under `module`** (`#17137`, `#15556`) | **HIGH (Runtime/Elab Failure)** | Default `onUnresolved := .error` throws on imported theorem/non-exposed bodies | `docs/manual/HydraDocs/Publishing/Formula.lean:18`, `.lake/packages/VersoBlueprint/src/VersoBlueprint/{SorryAnalysis,Validation/Lean}.lean` |
 | **`Lean.Literal.byteArrayVal`** (`#16917`) | **HIGH (Build Failure)** | Non-exhaustive pattern match on `Lean.Literal` in `VersoBlueprint` | `.lake/packages/VersoBlueprint/src/VersoBlueprint/{Docstring/Canonical.lean:111-112, Validation/Semantic.lean:44-45}` |
-| **`Lean.IR.Expr.{fap,pap}` new `mod : Name` field** (`#16966`) | **HIGH (Build Failure)** | 5 non-exhaustive/arity-mismatched pattern matches & constructors in `lean_vir` | `.lake/packages/lean_vir/{tools/ExportSurfaceGraph.lean:61, Vir/Infoview/Package.lean:120-122, Vir/Compiler/IRDependencies.lean:50-51, Vir/GeneratePackage/Emit.lean:128-129, Vir/GeneratePackage/Inputs.lean:101}` |
+| **`Lean.IR.Expr.{fap,pap}` new `mod : Name` field** (`#16966`) | **Fixed on `lean-vir` `main`** | Old tag `v4.37.0-rc1` had 5 arity mismatches, all now fixed upstream on `leanprover/lean-vir` `main` (and `fix/interpreter-ownership-438`) | `lean_vir/{tools/ExportSurfaceGraph.lean, Vir/Infoview/Package.lean, Vir/Compiler/IRDependencies.lean, Vir/GeneratePackage/{Emit,Inputs}.lean}` |
 | **`Mathlib` `ScottContinuous` -> `UpperScottContinuous`** (`mathlib4#45802`) | **Already Fixed in `v4.37.1`** | Deprecated alias already landed in `mathlib4@v4.37.1`; `FiniteSupport.lean` & `HydraV2.lean` already migrated to `UpperScottContinuous` | `HydraSemantics/FiniteSupport.lean`, `docs/history/HydraV2.lean` |
 | **`Mathlib` `public import` -> private `import` pruning** (`mathlib4#46228`) | **MEDIUM** | Potential missing transitive symbols in Hydra proof files importing 9 pruned Mathlib modules | `Mathlib.{Data.List.Chain, Data.Set.Operations, Data.Set.Prod, Data.Fintype.Basic, Data.Nat.Pairing, Algebra.Order.Ring.Int, Algebra.Order.BigOperators.Group.Finset, Algebra.BigOperators.Group.List.Basic, Topology.Constructions}` |
 | **Graceful `libuv` shutdown & `IO.Process.exit`** (`#16701`, `#17208`) | **LOW–MEDIUM** | Changes exit timing (`gracePeriodMs := 2000`), `IO.Error.isCanceled` on shutdown, opportunity to replace `IO.Process.forceExit 0` | `packages/gateways/web/implementations/local/HydraWebLocal/Command.lean:64`, `HydraTransport/Grpc.lean:58-78`, `lean-tests/` crash tests, `AsyncTlsLoopback.lean:136` |
@@ -66,7 +66,7 @@ Inspection of `src/Std/WP/{Basic,Conjunctive,Monad/Basic,Monad/Conjunctive,Tripl
 
 ### 1.4 `#16701` & `#17208`: Graceful `libuv` Shutdown, `IO.Process.exit`, and `IO.Error.isCanceled`
 In `v4.38.0`, returning from `main` or calling `IO.Process.exit` (which gains `gracePeriodMs : UInt32 := 2000`) waits up to 2s for pending TCP/UDP writes and TCP shutdowns, then cancels remaining pending libuv operations with an error satisfying `IO.Error.isCanceled` before finalizing `task_manager`:
-- **`HydraWebLocal/Command.lean:64`:** Can evaluate replacing `IO.Process.forceExit 0` once tested against `RemoteService.withAdmission`'s `2000ms` cancel loop (`Remote.lean:1470-1477`).
+- **`HydraWebLocal/Command.lean:64`:** Can evaluate replacing `IO.Process.forceExit 0` once tested against `RemoteService.withAdmission`'s `2000ms` cancel loop (`packages/gateways/web/implementations/gateway/HydraWeb/Jobsets/Remote/Gateway.lean:376-386`).
 - **`HydraTransport/Grpc.lean:58-78` & `lean-grpc/H2/Server.lean:272-288`:** Guard `!cause.isCanceled` in accept loops so graceful shutdown does not log spurious `conn error:` messages. (`HydraWorkerMain.lean` background `reconciliation` cleanup has already been aligned to `IO.cancel` + `discard (IO.wait ...)`.)
 - **`docs/manual/HydraDocs/Publishing/OpenObligations.lean:24`:** Migrate `Verso.Output.Html` → `Lean.Data.Html` when bumping to `v4.38`/`Verso` (not yet in `v4.37.1`).
 - **`AsyncTlsLoopback.lean:136`:** Pass `(gracePeriodMs := 0)` if instantaneous test exit is desired.
@@ -74,7 +74,7 @@ In `v4.38.0`, returning from `main` or calling `IO.Process.exit` (which gains `g
 ### 1.5 Other `v4.38.0` Breaking Changes Audit
 - **`#16693` (`native_decide` opt-in `trustEvalAsAxioms`):** **0** occurrences in Hydra proper (`bv_decide` opted out). **Breaks** `.lake/packages/VersoBlueprint/src/VersoBlueprint/Lib/HtmlId.lean:14` (`hexDigits_size`) and `.lake/packages/lean-grpc/Proofs/*` (~48 proofs, excluded from Hydra's `prebuilt.nix` production closure).
 - **`#16917` (`Literal.byteArrayVal`):** Breaks exhaustive `match` on `Lean.Literal` in `VersoBlueprint/Docstring/Canonical.lean:111-112` and `Validation/Semantic.lean:44-45`.
-- **`#16966` (`Lean.IR.Expr.{fap,pap}` new `mod : Name` field):** Breaks `.lake/packages/lean_vir/` at 5 sites (`ExportSurfaceGraph.lean:61`, `Package.lean:120-122`, `IRDependencies.lean:50-51`, `Emit.lean:128-129`, `Inputs.lean:101`). `packaging/lean/{build,interface}.nix` already copy `*.ir*`.
+- **`#16966` (`Lean.IR.Expr.{fap,pap}` new `mod : Name` field):** Broke older `lean_vir` revisions (`v4.37.0-rc1`) at 5 sites; **now fixed upstream on `leanprover/lean-vir` `main`** (wildcard patterns in `ExportSurfaceGraph.lean`, `Vir/Infoview/Package.lean`, `Vir/Compiler/IRDependencies.lean`, `Vir/GeneratePackage/Emit.lean`, arity dispatch in `Vir/GeneratePackage/Inputs.lean`, plus `#347` for Lean 4.38 `object.cpp` / libuv headers). `packaging/lean/{build,interface}.nix` already copy `*.ir*`.
 - **Clean surfaces (0 hits):** `#17114`, `#16933`, `#16606`, `#16720`, `#17130`/`#17131`/`#17101`, `#16577`, `#17106`/`#17176`/`#16595`/`#16637`.
 
 ---
@@ -101,22 +101,20 @@ In `v4.38.0`, returning from `main` or calling `IO.Process.exit` (which gains `g
 
 ## 4. Upstream Dependency Readiness Matrix
 
-| Dependency | Recommended Immediate Action for `v4.38.0-rc1` | `v4.38.0-rc2` Status |
+| Dependency | `v4.38.0-rc1` Status | `v4.38.0-rc2` Status |
 |---|---|---|
-| `leanprover/lean4` | Tag `v4.38.0-rc1` | Tag `v4.38.0-rc2` |
-| `lean-beam` (`packaging/lean/beam.nix`) | **READY** — already targets `v4.38.0-rc1` (also bundled in `lean4` tarball via `#16915`) | Ready |
-| `batteries`, `cslib`, `repl`, `verso` (`lake-manifest.json`) | **READY** — all have `v4.38.0-rc1` tags | Ready unless bumped |
-| `mathlib4` (`lake-manifest.json`) | **READY** — `v4.38.0-rc1` (PR `#47513`) | **NOT READY** — no `v4.38.0-rc2` tag yet |
-| `lean_vir` (`lake-manifest.json`) | **BLOCKED** — requires 5-site patch adding `mod : Name` to `IR.Expr.{fap,pap}` (`#16966`) | Same |
-| `verso-blueprint` (`lake-manifest.json`) | **BLOCKED** — requires patches for `#16693` (`HtmlId.lean:14`), `#17137` (`SorryAnalysis.lean:141`, `Validation/Lean.lean:190,254`), `#16917` (`Canonical.lean:111-112`, `Semantic.lean:44-45`), plus `lean_vir` | Same |
-| `loogle` (`lake-manifest.json`) | **TEST REQUIRED** — unmaintained upstream, no obvious breaking symbols | Same |
-| `lean-grpc` (`lake-manifest.json`) | **CORE READY / PROOFS BLOCKED** — core libs clean; `Proofs/*` blocked on `#16693`; `AsyncTlsLoopback.lean:136` timing | Same |
+| `leanprover/lean4` | Tagged `v4.38.0-rc1` | Tagged `v4.38.0-rc2` (note open upstream `v4.38.0` issues `#17307` `lia`/`Nat.ble_eq`, `#17306` pattern-ref `.olean` invalidation, `#17305` `realizeConst`) |
+| `lean-beam` (`packaging/lean/beam.nix`) | **READY** — `main` targets `v4.38.0-rc1` (also bundled in `lean4` tarball via `#16915`) | Ready (note open PR `#254` snapshot identity; open issue `#459` eval memory limit) |
+| `mathlib4` (`lake-manifest.json`) | **READY** — tagged `v4.38.0-rc1` | **READY** — tagged `v4.38.0-rc2` (`#47570`) |
+| `batteries`, `aesop`, `quote4`, `plausible`, `import-graph`, `LeanSearchClient`, `repl`, `cslib`, `verso`, `verso-slides`, `subverso`, `illuminate`, `lean4-cli`, `ProofWidgets4` | **READY** — tagged `v4.38.0-rc1` | **READY** — all tagged `v4.38.0-rc2` (`subverso` `verso-v4.38.0-rc2`; `ProofWidgets4` `main` targets `v4.38.0-rc2`) |
+| `lean_vir` (`lake-manifest.json`) | **READY ON `main`** — `leanprover/lean-vir` `main` fixed all 5 `#16966` sites + `#347` libuv/WASI (`v4.37.0-rc1` pin is still broken) | Same (`fix/interpreter-ownership-438` branch active) |
+| `verso-blueprint` (`lake-manifest.json`) | **BLOCKED** — `HEAD` still pins `v4.37.0-rc2` & old `lean_vir`, and lacks `#16693` (`HtmlId.lean:15-16`), `#17137` (`SorryAnalysis.lean:293`, `Validation/Lean.lean:194,272`), `#16917` (`Canonical.lean:111-112`, `Semantic.lean:44-46`) patches; note upstream `HEAD` also retired `vbp check` (`#654`) | Same |
+| `loogle` (`lake-manifest.json`) | **TEST REQUIRED** — `master` still targets `v4.30.0-rc1` (`bump-mathlib` branch unmerged, recent work only in `server.py`) | Same |
+| `lean-grpc` (`lake-manifest.json`) | **CORE READY / PROOFS BLOCKED** — `main` on `v4.32.1`, `0` open PRs; `Proofs/*` blocked on `#16693`; `AsyncTlsLoopback.lean:136` timing | Same |
 
----
+## 5. Migration Checklist (`v4.37.1` → `v4.38.0-rc2`)
 
-## 5. Migration Checklist (`v4.37.1` → `v4.38.0-rc1`/`rc2`)
-
-1. Unblock or patch `lean_vir` (`#16966`) and `verso-blueprint` (`#16693`, `#17137`, `#16917`), and confirm `mathlib4` `-rc1` vs `-rc2` availability.
-2. Update `lean-toolchain`, `packaging/lean/toolchain.nix`, `lakefile.toml`, `lake-manifest.json`, and `packaging/lean/dependencies.nix` hashes (`packaging/lean/beam.nix` can also transition to bundled toolchain binaries once `#16915` is used directly).
+1. Track upstream `verso-blueprint` `v4.38.0-rc2` adoption (and `#654` removal of `vbp check` vs `vbp build`), or patch `VersoBlueprint` (`#16693`, `#17137`, `#16917`) and bump `lean_vir` to `leanprover/lean-vir` `main` (which already includes `#16966` and `#347` fixes). Watch open `lean4` `4.38` issues (`#17307`, `#17306`, `#17305`) before final cutover.
+2. Update `lean-toolchain`, `packaging/lean/toolchain.nix`, `lakefile.toml`, `lake-manifest.json` (`mathlib`, `cslib`, `verso`, `batteries`, `repl`, etc. to `v4.38.0-rc2`), and `packaging/lean/dependencies.nix` hashes (`packaging/lean/beam.nix` can also transition to bundled toolchain binaries once `#16915` is used directly).
 3. Update `packages/foundation/proof/HydraFoundationProof/WP.lean` (`MonadicWP` + `MonadicWP.IsLaxDistrib` / `WP.IsConjunctive` / `PartialOrder`), adjust any `‹_ ∧ _›` matches in `JointRealizationConsumer.lean` / `-laws` affected by `#16587`, update `docs/manual/HydraDocs/Publishing/Formula.lean:18` `collectAxioms`, and add direct Mathlib imports pruned by `mathlib4#46228`.
 4. Run full verification (`LeanImports.lean --update-imports && --check`, `vbp build`/`check`, `check-blueprint-graph.cjs`, `check-isolation.py`, `loogle`, and Nix VM checks) before adopting optional `#16917`/`#16763`/`#16765`/`#16759`/`#16701` cleanups.

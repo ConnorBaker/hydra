@@ -108,8 +108,9 @@ public def Advanced (l : ManagedWarm.Link) (grant : Grant) (work : Descriptor) (
 private theorem advanced {grant work before page}
     (ok : ManagedWarm.advance l grant work before page s = .ok () t) :
     Advanced l grant work before page s t := by
-  apply Triple.of_ok ok
-  unfold ManagedWarm.advance
+  unfold ManagedWarm.advance at ok
+  apply Triple.of_ReaderT_ok ok
+  unfold ManagedWarm.advanceM
   rcases one : page.reports.toList with _ | ⟨row, _ | _⟩ <;> vcgen
   · subst_vars
     obtain ⟨p, hp⟩ := Option.isSome_iff_exists.mp (by assumption : Option.isSome _ = true)
@@ -138,8 +139,9 @@ public def Visited (l : ManagedWarm.Link) (work : Descriptor) (grant : Grant)
 private theorem visited {work grant selected}
     (ok : ManagedWarm.nextPage l work grant route s = .ok selected t) :
     Visited l work grant route selected s t := by
-  apply Triple.of_ok ok
-  unfold ManagedWarm.nextPage
+  unfold ManagedWarm.nextPage at ok
+  apply Triple.of_ReaderT_ok ok
+  unfold ManagedWarm.nextPageM
   vcgen
   all_goals try (exfalso; grind)
   all_goals subst_vars
@@ -188,7 +190,7 @@ public theorem transfer {grant result}
     | none => Awaiting l grant route s t
     | some (item, child) => Transferred l render grant route item child s t := by
   apply Triple.of_ok ok
-  unfold ManagedWarm.deliverIfReady
+  unfold ManagedWarm.deliverIfReady Delivery.deliverM
   vcgen
   all_goals try (exfalso; grind)
   all_goals subst_vars
@@ -346,8 +348,14 @@ public theorem sealed_admission {grant item before marker} {page : Page}
     (sealed : page.terminal = some marker)
     (ok : ManagedWarm.appendFrom l grant item page s = .ok before t) :
     SealedAdmission l grant item page marker before s t := by
-  apply Triple.of_ok ok
-  unfold ManagedWarm.appendFrom
+  unfold ManagedWarm.appendFrom at ok
+  obtain ⟨work, u, hwork0, ok⟩ := EIO.bind_ok ok
+  have hwork1 : grant.work = .ok work ∧ s = u := by
+    apply Triple.of_ok hwork0
+    vcgen <;> grind
+  obtain ⟨hgw, rfl⟩ := hwork1
+  apply Triple.of_ReaderT_ok ok
+  unfold ManagedWarm.appendFromM
   vcgen
   all_goals try (exfalso; grind)
   all_goals subst_vars
@@ -355,13 +363,13 @@ public theorem sealed_admission {grant item before marker} {page : Page}
     simp only [sealed, Bool.and_eq_true, Bool.or_eq_true, Option.isNone_iff_eq_none,
       decide_eq_true_eq, Option.all_some, Array.isEmpty_iff] at *
     subst_vars
-    exact ⟨by grind, _, _, _, _, _, _, by assumption, by assumption, by grind,
+    exact ⟨by grind, _, _, _, _, _, _, hgw, by assumption, by grind,
       by assumption, .inr ⟨by grind, by assumption, by grind, by grind, by grind⟩⟩
   all_goals
     refine ⟨sealed, ?_⟩
     simp only [sealed, Bool.and_eq_true, Bool.or_eq_true, Option.isNone_iff_eq_none,
       decide_eq_true_eq, Option.all_some, beq_iff_eq] at *
-    exact ⟨by grind, _, _, _, _, _, _, by assumption, by assumption, by grind,
+    exact ⟨by grind, _, _, _, _, _, _, hgw, by assumption, by grind,
       by assumption, .inl ⟨by grind, by grind, by grind⟩⟩
 
 /-- For ordinary delivery, if the page already carries a seal, the registration check must find

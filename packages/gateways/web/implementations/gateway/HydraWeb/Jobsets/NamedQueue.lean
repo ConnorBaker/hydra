@@ -21,6 +21,7 @@ public import HydraWeb.Jobsets.RouteLoad
 public import HydraQueueSQLite.NamedRealizationConsumer
 public import HydraTransport.Grpc
 import HydraSqlApi.Batch
+import HydraFoundation.Config
 
 /-! In scheduled mode the gateway registers a trigger, reads the original
 attributed evaluator journal and observes realization decisions. The queue
@@ -43,7 +44,10 @@ structure SchedulerRoster where
   consumer : NamedRealizationConsumer.Config
 
 instance : FromJson SchedulerRoster where
-  fromJson? json := do return ⟨← json.getObjValAs? _ "registrations", ← fromJson? json⟩
+  fromJson? json := Hydra.Config.decodeObj json fun fields =>
+    SchedulerRoster.mk <$>
+      Hydra.Config.field fields "registrations" <*>
+      Hydra.Config.Validate.ofExcept (fromJson? json)
 
 structure Config where
   ledger : System.FilePath
@@ -70,21 +74,21 @@ structure Config where
   schedulerRoster : Option SchedulerRoster := none
 
 instance : FromJson Config where
-  fromJson? json := do
-    return {
-      ledger := ← json.getObjValAs? System.FilePath "ledger"
-      pool := ← json.getObjValAs? String "pool"
-      resourceLimits := ← json.getObjValAs? (Array ResourceReservation.Limit) "resourceLimits"
-      evaluation := ← EvaluationEnrollment.Schedule.decode json
-      resultWorkers := ← json.getObjValAs? (Option (Array NamedRealizationConsumer.Route)) "resultWorkers"
-      readActivities := ← fromJson? ((← json.getObj?).getD "readActivities" (toJson false))
-      readRetainedObservations := ← fromJson? ((← json.getObj?).getD "readRetainedObservations" (toJson false))
-      readCapacity := ← fromJson? ((← json.getObj?).getD "readCapacity" (toJson false))
-      readRouteChecks := ← fromJson? ((← json.getObj?).getD "readRouteChecks" (toJson false))
-      readRouteHolds := ← fromJson? ((← json.getObj?).getD "readRouteHolds" (toJson false))
-      routeLoads := ← json.getObjValAs? (Option RouteLoad.Manifest) "routeLoads"
-      proposalDirectory := ← json.getObjValAs? (Option System.FilePath) "proposalDirectory"
-      schedulerRoster := ← json.getObjValAs? (Option SchedulerRoster) "schedulerRoster" }
+  fromJson? json := Hydra.Config.decodeObj json fun fields =>
+    Config.mk <$>
+      Hydra.Config.field fields "ledger" <*>
+      Hydra.Config.field fields "pool" <*>
+      Hydra.Config.field fields "resourceLimits" <*>
+      Hydra.Config.Validate.ofExcept (EvaluationEnrollment.Schedule.decode json) <*>
+      Hydra.Config.optField fields "resultWorkers" <*>
+      Hydra.Config.fieldD fields "readActivities" false <*>
+      Hydra.Config.fieldD fields "readRetainedObservations" false <*>
+      Hydra.Config.fieldD fields "readCapacity" false <*>
+      Hydra.Config.fieldD fields "readRouteChecks" false <*>
+      Hydra.Config.fieldD fields "readRouteHolds" false <*>
+      Hydra.Config.optField fields "routeLoads" <*>
+      Hydra.Config.optField fields "proposalDirectory" <*>
+      Hydra.Config.optField fields "schedulerRoster"
 
 /-- Validate the startup inventory against the effective queue configuration.
 The operator must supply the same configuration to the scheduler. -/

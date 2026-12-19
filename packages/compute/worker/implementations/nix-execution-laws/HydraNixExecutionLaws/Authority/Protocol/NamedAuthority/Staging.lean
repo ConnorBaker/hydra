@@ -11,7 +11,6 @@ import all HydraNixExecution.LaunchScope
 import all HydraNixExecution.NamedAuthority
 import all HydraNixExecution.ExecutionAuthority
 import HydraFoundationProof.WP
-import all Init.System.ST
 import all HydraWorker.ExecutionAuthority.Core
 import all HydraWorker.ExecutionAuthority.Completion
 import all HydraWorkerLaws.ExecutionAuthority.Prelaunch
@@ -35,108 +34,56 @@ local notation "Token" => ST.Internal.Void IO.RealWorld
 
 private theorem eio_bind_ok {α β : Type} {x : IO α} {f : α → IO β}
     {b : β} {s t : Token} (ok : (x >>= f) s = .ok b t) :
-    ∃ a u, x s = .ok a u ∧ f a u = .ok b t := by
-  apply Triple.of_ok ok
-  refine Triple.bind x f (fun a u => x s = .ok a u) ?_ ?_
-  · refine Triple.intro fun u hu => ?_
-    rw [EIO.wp_apply_eq]
-    cases hxs : x u with
-    | ok a u' => subst hu; exact hxs
-    | error => trivial
-  · intro a
-    refine Triple.intro fun u ha => ?_
-    rw [EIO.wp_apply_eq]
-    cases hfa : f a u with
-    | ok r v => intro hr hv; subst hr hv; exact ⟨a, u, ha, hfa⟩
-    | error => trivial
+    ∃ a u, x s = .ok a u ∧ f a u = .ok b t :=
+  EIO.bind_ok ok
 
 private theorem eio_bind_error {α β : Type} {x : IO α} {f : α → IO β}
     {e : IO.Error} {s t : Token} (err : (x >>= f) s = .error e t) :
-    x s = .error e t ∨ ∃ a u, x s = .ok a u ∧ f a u = .error e t := by
-  apply Triple.of_error err
-  refine Triple.bind x f (fun a u => x s = .ok a u) ?_ ?_
-  · refine Triple.intro fun u hu => ?_
-    rw [EIO.wp_apply_eq]
-    cases hxs : x u with
-    | ok a u' => subst hu; exact hxs
-    | error err' v => subst hu; intro he ht; subst he ht; exact .inl hxs
-  · intro a
-    refine Triple.intro fun u ha => ?_
-    rw [EIO.wp_apply_eq]
-    cases hfa : f a u with
-    | ok => trivial
-    | error err' v => intro he ht; subst he ht; exact .inr ⟨a, u, ha, hfa⟩
+    x s = .error e t ∨ ∃ a u, x s = .ok a u ∧ f a u = .error e t :=
+  EIO.bind_error err
 
 private theorem eio_pure_ok {α : Type} {a b : α} {s t : Token}
     (ok : (pure a : IO α) s = .ok b t) : a = b ∧ s = t :=
-  Triple.of_ok ok (Triple.pure a fun _ hs hr ht => ⟨hr, hs.symm.trans ht⟩)
+  EIO.pure_ok ok
 
 private theorem eio_pure {α : Type} (a : α) (s : Token) :
     (pure a : IO α) s = .ok a s :=
-  Triple.ok_of (Triple.pure a fun _ hs => by subst hs; exact ⟨rfl, rfl⟩)
+  EIO.pure_eq a s
 
 private theorem eio_pure_error_absurd {α : Type} {a : α} {e : IO.Error} {s t : Token}
     (h : (pure a : IO α) s = .error e t) : False :=
-  Triple.of_error h (Triple.pure a fun _ _ => trivial)
+  EIO.pure_error_absurd h
 
 private theorem eio_lift_baseio_error_absurd {α : Type} {x : BaseIO α} {e : IO.Error} {s t : Token}
     (h : (liftM x : IO α) s = .error e t) : False :=
-  Triple.of_error h (Triple.intro fun _ _ =>
-    (Spec.lift_BaseIO_EIO (ε := IO.Error) x (fun _ _ => True)
-      (fun err u => err = e → u = t → False)).le_wp _
-      (by rw [BaseIO.wp_apply_eq]; cases x _; trivial))
+  EIO.lift_BaseIO_error_absurd h
 
 private theorem eio_throw_absurd {α : Type} {e : IO.Error} {a : α} {s t : Token}
-    (h : (throw e : IO α) s = .ok a t) : False := by
-  have hwp := (Spec.throw_EIO (ε := IO.Error) (α := α) e
-    (fun _ _ => False) (fun _ _ => True)).le_wp s trivial
-  rw [EIO.wp_apply_eq] at hwp
-  dsimp only [throw, MonadExcept.throw, throwThe] at h
-  rw [h] at hwp
-  exact hwp
+    (h : (throw e : IO α) s = .ok a t) : False :=
+  EIO.throw_ok_absurd h
 
 private theorem decoded {α : Type} {a : α} {raw : Except String α} {s t : Token}
-    (ok : IO.ofExcept raw s = .ok a t) : raw = .ok a ∧ s = t := by
-  have hwp := (Spec.ofExcept_IO raw
-    (fun r u => r = a → u = t → raw = .ok a ∧ s = t)
-    (fun _ _ => True)).le_wp s ⟨fun _ he hr hu => by subst hr hu; exact ⟨he, rfl⟩, fun _ _ => trivial⟩
-  rw [EIO.wp_apply_eq, ok] at hwp
-  exact hwp rfl rfl
+    (ok : IO.ofExcept raw s = .ok a t) : raw = .ok a ∧ s = t :=
+  IO.ofExcept_ok ok
 
 private theorem ofExcept_ok_eq {ε α : Type} [ToString ε] (a : α) (s : Token) :
     (IO.ofExcept (Except.ok a : Except ε α)) s = .ok a s := by
-  apply Triple.ok_of (Triple.intro fun w hw => ?_)
-  rw [hw]
-  exact (Spec.ofExcept_IO (.ok a : Except ε α) (fun r u => r = a ∧ u = s) (fun _ _ => False)).le_wp s
-    ⟨fun _ h => by cases h; exact ⟨rfl, rfl⟩, fun _ h => by cases h⟩
+  rw [IO.ofExcept_ok_eq, EIO.pure_eq]
 
 private theorem lift_toBaseIO_ok {α : Type} {x : IO α} {a : α} {s t : Token}
     (h : (liftM x.toBaseIO : IO (Except IO.Error α)) s = .ok (.ok a) t) :
-    x s = .ok a t := by
-  have hwp := (Spec.monadLift_BaseIO_EIO (ε := IO.Error) x.toBaseIO
-    (fun r u => r = .ok a → u = t → x s = .ok a t) (fun _ _ => True)).le_wp s
-    ((Spec.toBaseIO_EIO x (fun r u => r = .ok a → u = t → x s = .ok a t) estack⟨⟩).le_wp s (by
-      rw [EIO.wp_apply_eq]
-      cases hx : x s with
-      | ok _ _ => intro h1 h2; cases h1; subst h2; rfl
-      | error _ _ => intro h1; cases h1))
-  change (MonadLift.monadLift x.toBaseIO : IO (Except IO.Error α)) s = .ok (.ok a) t at h
-  rw [EIO.wp_apply_eq, h] at hwp
-  exact hwp rfl rfl
+    x s = .ok a t :=
+  EIO.lift_toBaseIO_ok h
 
 private theorem lift_baseIO_eq {α : Type} (x : BaseIO α) (s : Token) :
-    (liftM x : IO α) s = .ok (x s).val (x s).state := by
-  apply Triple.ok_of (Triple.intro fun w hw => ?_)
-  rw [hw]
-  exact (Spec.monadLift_BaseIO_EIO (ε := IO.Error) x
-    (fun r u => r = (x s).val ∧ u = (x s).state) (fun _ _ => False)).le_wp s
-    (by rw [BaseIO.wp_apply_eq]; exact ⟨rfl, rfl⟩)
+    (liftM x : IO α) s = .ok (x s).val (x s).state :=
+  EIO.lift_BaseIO_eq x s
 
 private theorem eio_map_of_ok {α β : Type} (f : α → β) {x : IO α} {a : α}
     {s t : Token} (hx : x s = .ok a t) :
-    (f <$> x) s = .ok (f a) t := by
-  rw [map_eq_pure_bind, EIO.bind_of_ok _ hx]
-  exact eio_pure (f a) t
+    (f <$> x) s = .ok (f a) t :=
+  EIO.map_of_ok f hx
+
 
 variable {nix : System.FilePath} {h : DispatchHandle} {descriptor : String}
   {scope : Scope} {cache : Store.Nix.Client} {scopes : Std.HashMap String ProvisionedScope}
@@ -561,7 +508,7 @@ public theorem Submitted.failed {u v : Token} {job : NixSelection} {observer}
     rcases eio_bind_error next with failed | ⟨_, _, _, finish⟩
     · exact ⟨_, _, failed, rfl⟩
     rcases eio_bind_error finish with failed | ⟨_, _, _, done⟩
-    · exact False.elim (by dsimp only [ST.Ref.get] at failed; exact eio_lift_baseio_error_absurd failed)
+    · exact False.elim (ST.Ref.get_EIO_error_absurd failed)
     simp only [pure_bind] at done
     split at done
     · rcases eio_bind_error done with failed | ⟨_, _, _, done⟩
@@ -680,7 +627,6 @@ public theorem staged_task {opened installed x y z : Token} {i : WorkerInstance}
   obtain ⟨_, _, _, rest⟩ := eio_bind_ok created
   obtain ⟨_, _, _, done⟩ := eio_bind_ok rest
   obtain ⟨rfl, rfl⟩ := eio_pure_ok done
-  simp only [Worker.withLaunchCheck, choice]
-  rfl
+  simp only [Worker.withLaunchCheck, choice, pure_bind]
 
 end Hydra.Protocol.NamedAuthority

@@ -62,11 +62,8 @@ def register (server : _root_.Grpc.Server) (pinned : Option String)
 
 private def callUnary (endpoint : Hydra.Transport.Grpc.Endpoint) (deadline : Nat)
     (label : String) (limit : Nat) (request : ByteArray) : IO ByteArray :=
-  endpoint.withConnectionBefore deadline (maxReceivedWireBytes := some maxReceived)
-      fun connection => do
-    let response ← Hydra.Transport.Grpc.boundedUnaryResponse connection maxReceived
-      service method endpoint.authority request
-    Hydra.Transport.Grpc.unaryBody label limit response
+  Hydra.Transport.Grpc.UnaryEndpoint.callBodyBefore
+    ⟨service, method, label, limit, maxReceived⟩ endpoint deadline request
 
 private def runBoolCheck (action : OptionT IO Unit) : IO Bool :=
   tryCatch (do return (← action.run).isSome) (fun _ => pure false)

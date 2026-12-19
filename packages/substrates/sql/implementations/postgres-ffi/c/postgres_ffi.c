@@ -340,3 +340,12 @@ lean_obj_res hydra_pg_in_transaction(b_lean_obj_arg conn_obj, lean_obj_arg w) {
   int active = (tx == PQTRANS_INTRANS || tx == PQTRANS_INERROR);
   return lean_io_result_mk_ok(lean_box((uint8_t)(active ? 1 : 0)));
 }
+
+lean_obj_res hydra_pg_is_ok(b_lean_obj_arg conn_obj, lean_obj_arg w) {
+  (void)w;
+  hydra_pg_conn *c = (hydra_pg_conn *)lean_get_external_data(conn_obj);
+  pthread_mutex_lock(&c->mu);
+  int ok = (!c->closed && c->conn != NULL && PQstatus(c->conn) == CONNECTION_OK);
+  pthread_mutex_unlock(&c->mu);
+  return lean_io_result_mk_ok(lean_box((uint8_t)(ok ? 1 : 0)));
+}

@@ -84,13 +84,13 @@ public theorem retry_before_entry {request : String} {s t : Token}
     obtain ⟨value, _, forwarded, ok⟩ := eio_bind_ok ok
     obtain ⟨rfl, rfl⟩ := eio_pure_ok forwarded
     let selected := h.handoff
-    have raw : handed json h.handoff := .inr ⟨h, (decoded read).1, rfl⟩
+    have raw : handed json h.handoff := .inr ⟨h, (IO.ofExcept_ok read).1, rfl⟩
   case' isFalse =>
     obtain ⟨h, _, read, ok⟩ := eio_bind_ok ok
     obtain ⟨value, _, forwarded, ok⟩ := eio_bind_ok ok
     obtain ⟨rfl, rfl⟩ := eio_pure_ok forwarded
     let selected := h
-    have raw : handed json h := .inl (decoded read).1
+    have raw : handed json h := .inl (IO.ofExcept_ok read).1
   all_goals
     obtain ⟨_, _, _, ok⟩ := eio_bind_ok ok
     obtain ⟨boundary, _, reopened, ok⟩ := eio_bind_ok ok
@@ -115,7 +115,7 @@ public theorem retry_before_entry {request : String} {s t : Token}
       obtain ⟨hrep, rfl⟩ := eio_pure_ok ok
       cases hrep
       exact ⟨_, boundary, ⟨selected.handle.key, selected.handle.dispatch⟩,
-        _, selected, _, _, _, _, _, (decoded parsed).1, raw, rfl, (eq_of_beq sameScope).symm, rfl,
+        _, selected, _, _, _, _, _, (IO.ofExcept_ok parsed).1, raw, rfl, (eq_of_beq sameScope).symm, rfl,
         reopened, pinned, observedClaim⟩
     split at ok
     case h_2 => exact False.elim (eio_throw_absurd ok)

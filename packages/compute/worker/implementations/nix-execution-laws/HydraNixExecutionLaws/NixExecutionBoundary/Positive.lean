@@ -293,7 +293,7 @@ variable {worker : Native} {launches : Recovery.Journal UInt64 UInt64 String}
 task. This can occur when a worker recovers a managed binding. -/
 public def Taskless (worker : Native) (h : DispatchHandle) (s : Token) : Prop :=
   ∃ x i row, worker.verify s = .ok () x ∧
-    findExact ((worker.entries.ref.get : BaseIO _) (worker.entries.mutex.lock x).state).val h =
+    findExact (((Hydra.WP.Mutex.ref worker.entries).get : BaseIO _) (worker.entries.mutex.lock x).state).val h =
       some (i, row) ∧ row.action = none
 
 private theorem recovered {phase : WorkerExecution.Phase}
@@ -510,7 +510,7 @@ public def FreshAttachment (serving : Worker UInt64 UInt64 String Bundle)
   ∀ (entries : Std.Mutex (Array (Entry UInt64 UInt64 String Bundle))) d u x,
     (Std.Mutex.new #[⟨h, .quiescent, none⟩] : IO _) d = .ok entries u →
     serving.verify u = .ok () x →
-    ((entries.ref.get : BaseIO _) (entries.mutex.lock x).state).val = #[⟨h, .quiescent, none⟩]
+    (((Hydra.WP.Mutex.ref entries).get : BaseIO _) (entries.mutex.lock x).state).val = #[⟨h, .quiescent, none⟩]
 
 /-- The fallback verifies its worker before the winner lookup and samples
 a new private attachment between the two managed permission reads. -/

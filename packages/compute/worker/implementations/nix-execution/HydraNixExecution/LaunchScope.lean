@@ -52,39 +52,22 @@ public structure Launch (scope : Scope) (expected : Expected) where
   /-- The exact derivation and named output selected by the dispatch. -/
   request : DerivationEvidence.Request scope.storeDir (job expected) expected.outputName
 
+/-- Validate an already-decoded exact launch descriptor against a provisioned scope. -/
+public def resolveExact (scope : Scope) (expected : Expected) :
+    Except String (Launch scope expected) :=
+  if route : acceptsRoute scope expected then do
+    let request ← DerivationEvidence.request scope.storeDir (job expected) expected.outputName
+    return ⟨route, request⟩
+  else
+    throw "the exact launch descriptor does not name this provisioned realization scope"
+
 /-- Refuse legacy aliases and descriptors with an omitted or changed route.
 The launch fixes the evaluated derivation, output name, and optional path. -/
 public def resolve (scope : Scope) (descriptor : String) :
     Except String (Σ expected : Expected, Launch scope expected) := do
   let .exact expected ← LaunchDescriptor.decode descriptor
     | throw "a provisioned realization scope requires an exact launch descriptor"
-  if route : acceptsRoute scope expected then
-    let request ← DerivationEvidence.request scope.storeDir (job expected) expected.outputName
-    return ⟨expected, ⟨route, request⟩⟩
-  else
-    throw "the exact launch descriptor does not name this provisioned realization scope"
-
-/-- A resolved launch decodes the exact expected descriptor. -/
-public theorem resolve_expected {scope : Scope} {descriptor : String}
-    {expected : Expected} {launch : Launch scope expected}
-    (resolved : resolve scope descriptor = .ok ⟨expected, launch⟩) :
-    LaunchDescriptor.decode descriptor = .ok (.exact expected) := by
-  unfold resolve at resolved
-  cases d : LaunchDescriptor.decode descriptor with
-  | error => simp [d, Bind.bind, Except.bind] at resolved
-  | ok val =>
-    cases val with
-    | legacy => simp [d, Bind.bind, Except.bind] at resolved
-    | exact retained =>
-      by_cases mr : acceptsRoute scope retained
-      · cases cr : DerivationEvidence.request scope.storeDir (job retained) retained.outputName with
-        | error => simp [d, mr, cr, Bind.bind, Except.bind] at resolved
-        | ok =>
-          simp only [d, Bind.bind, Except.bind, dite_eq_left mr, cr,
-            Pure.pure, Except.pure, Except.ok.injEq] at resolved
-          cases congrArg Sigma.fst resolved
-          rfl
-      · simp [d, mr, Bind.bind, Except.bind] at resolved
+  return ⟨expected, ← resolveExact scope expected⟩
 
 /-- Project the exact work for the realizing adapter from the checked launch. -/
 public def Launch.selection {scope : Scope} {expected : Expected} (_ : Launch scope expected) :

@@ -221,6 +221,25 @@ public theorem PairedSlice.invocation {α : Type} {endpoint : Endpoint} {deadlin
   rintro provider checked rfl
   exact unique _ _ valid checked rfl encoded
 
+private theorem readerResult {α : Type} (op : IO α) {s t : World} {r : Except IO.Error α}
+    (got : (liftM op.toBaseIO : IO (Except IO.Error α)) s = .ok r t) :
+    (∃ e, r = .error e) ∨ ∃ v, r = .ok v ∧ op s = .ok v t := by
+  apply Hydra.WP.Triple.of_ok got
+  vcgen
+  all_goals grind
+
+private theorem lift_toBaseIO_ok {α : Type} {op : IO α} {a : α} {s t : World}
+    (h : op s = .ok a t) : (liftM op.toBaseIO : IO (Except IO.Error α)) s = .ok (.ok a) t := by
+  apply Hydra.WP.Triple.ok_of
+  vcgen
+  all_goals (rw [h] at *; simp_all)
+
+private theorem lift_toBaseIO_error {α : Type} {op : IO α} {e : IO.Error} {s t : World}
+    (h : op s = .error e t) : (liftM op.toBaseIO : IO (Except IO.Error α)) s = .ok (.error e) t := by
+  apply Hydra.WP.Triple.ok_of
+  vcgen
+  all_goals (rw [h] at *; simp_all)
+
 private theorem checkedReply (check : Except String Unit) (encoded : ByteArray) (tooLarge : String)
     {reply : ByteArray} {s t : World}
     (sent : (do
@@ -242,24 +261,92 @@ private theorem checkedReply (check : Except String Unit) (encoded : ByteArray) 
       cases hp
       exact ⟨rfl, rfl, rfl⟩
 
-private theorem readerResult {α : Type} (op : IO α) {s t : World} {r : Except IO.Error α}
-    (got : (liftM op.toBaseIO : IO (Except IO.Error α)) s = .ok r t) :
-    (∃ e, r = .error e) ∨ ∃ v, r = .ok v ∧ op s = .ok v t := by
-  apply Hydra.WP.Triple.of_ok got
-  vcgen
-  all_goals grind
+public theorem associated {Req Header Seal : Type} {endpoint : Endpoint} {deadline : Nat}
+    {server id : JournalAuthority.Id} {kind : ReadMethod} {request payload : ByteArray}
+    {base listener : _root_.Grpc.Server} {requestTooLarge readFailed notFound tooLarge rangeTooLarge : String}
+    {decodeRequest : ByteArray → Except String Req}
+    {readChunk : Req → IO (Journal.BlobChunkResult Header Seal)}
+    {validateServer : Req → Journal.BlobChunk Header Seal → Except String Unit}
+    {validateClient : Nat → Journal.BlobChunk Header Seal → Except String Unit}
+    {encode : Journal.BlobChunk Header Seal → ByteArray}
+    {req : Req} {clientBudget serverBudget : Nat}
+    {s t : World} {echo : Option String} {c : Journal.BlobChunk Header Seal}
+    (paired : PairedSlice endpoint deadline id kind request listener
+      (decodeRequest request = .ok req) encode validateClient clientBudget serverBudget)
+    (installed : listener = registerBlobChunks base kind (some server) requestTooLarge readFailed
+      notFound tooLarge rangeTooLarge decodeRequest readChunk validateServer encode)
+    (agree : ∀ raw, validateClient serverBudget raw = validateServer req raw)
+    (call : Returns (callRead endpoint deadline kind (some id) request) s (.ok (echo, payload)) t)
+    (valid : validateClient clientBudget c = .ok ())
+    (encoded : encode c = payload) :
+    server = id ∧ validateClient serverBudget c = .ok () ∧
+      ∃ a b, Returns (readChunk req) a (.chunk c) b := by
+  subst installed
+  subst encoded
+  obtain ⟨same, requestOk, a, b, reply, answer, unique⟩ := paired.invocation call valid
+  split at answer
+  · cases (eio_pure_ok answer).1
+  erw [requestOk] at answer
+  simp only at answer
+  obtain ⟨result, u, got, sent⟩ := io_bind_ok.mp answer
+  rcases readerResult (readChunk req) got with ⟨_, rfl⟩ | ⟨found, rfl, h⟩
+  · cases (eio_pure_ok sent).1
+  · cases found with
+    | absent | tooLarge => cases (eio_pure_ok sent).1
+    | chunk raw =>
+      simp only at sent
+      obtain ⟨checked, rfl, sameState⟩ := checkedReply
+        (validateServer req raw) (encode raw) rangeTooLarge sent
+      rw [← agree raw] at checked
+      subst u
+      have eq := unique _ checked rfl
+      subst raw
+      exact ⟨same, checked, a, b, h⟩
 
-private theorem lift_toBaseIO_ok {α : Type} {op : IO α} {a : α} {s t : World}
-    (h : op s = .ok a t) : (liftM op.toBaseIO : IO (Except IO.Error α)) s = .ok (.ok a) t := by
-  apply Hydra.WP.Triple.ok_of
-  vcgen
-  all_goals (rw [h] at *; simp_all)
+public theorem pull_ok {Header ε α : Type}
+    {exhausted : ε} {step : Journal.PullSession Header → IO (Except ε (Sum (Journal.PullSession Header) α))}
+    {P : Nat → Journal.PullSession Header → World → Prop}
+    {n : Nat} {s : Journal.PullSession Header} {a b : World} {res : α}
+    (run : (Journal.PullSession.pull.go exhausted step n s) a = .ok (.ok res) b)
+    (onDone : ∀ m cur u, step cur u = .ok (.ok (.inr res)) b → P (m + 1) cur u)
+    (onNext : ∀ m cur u v next, step cur u = .ok (.ok (.inl next)) v → P m next v → P (m + 1) cur u) :
+    P n s a := by
+  induction n generalizing s a with
+  | zero =>
+    unfold Journal.PullSession.pull.go at run
+    cases (eio_pure_ok run).1
+  | succ m ih =>
+    unfold Journal.PullSession.pull.go at run
+    obtain ⟨stepRes, u, hStep, rest⟩ := io_bind_ok.mp run
+    rcases stepRes with failure | ⟨next | done⟩
+    · cases (eio_pure_ok rest).1
+    · exact onNext m s a u next hStep (ih rest)
+    · obtain ⟨hr, rfl⟩ := eio_pure_ok rest
+      cases hr
+      exact onDone m s a hStep
 
-private theorem lift_toBaseIO_error {α : Type} {op : IO α} {e : IO.Error} {s t : World}
-    (h : op s = .error e t) : (liftM op.toBaseIO : IO (Except IO.Error α)) s = .ok (.error e) t := by
-  apply Hydra.WP.Triple.ok_of
-  vcgen
-  all_goals (rw [h] at *; simp_all)
+public theorem pull_error {Header ε α : Type}
+    {exhausted e : ε} {step : Journal.PullSession Header → IO (Except ε (Sum (Journal.PullSession Header) α))}
+    {n : Nat} {s : Journal.PullSession Header} {a b : World}
+    (positive : 0 < n)
+    (err : step s a = .ok (.error e) b) :
+    (Journal.PullSession.pull.go exhausted step n s) a = .ok (.error e) b := by
+  cases n with
+  | zero => cases positive
+  | succ m =>
+    unfold Journal.PullSession.pull.go
+    exact io_bind_ok.mpr ⟨_, _, err, eio_pure_refl _ _⟩
+
+public theorem pull_step_ok {Header ε α : Type}
+    {exhausted : ε} {step : Journal.PullSession Header → IO (Except ε (Sum (Journal.PullSession Header) α))}
+    {n : Nat} {s next : Journal.PullSession Header} {a u b : World} {res : Except ε α}
+    (nextStep : step s a = .ok (.ok (.inl next)) u)
+    (tail : (Journal.PullSession.pull.go exhausted step n next) u = .ok res b) :
+    (Journal.PullSession.pull.go exhausted step (n + 1) s) a = .ok res b := by
+  unfold Journal.PullSession.pull.go
+  exact io_bind_ok.mpr ⟨_, _, nextStep, tail⟩
+
+-- checkedReply/readerResult moved above `associated`
 
 end Hydra.Evaluator.Grpc.Qualified
 
@@ -388,14 +475,14 @@ public theorem received
 private theorem fits {chunk : BytesChunk}
     (valid : validateChunk attempt ordinal offset maxChunkBytes chunk clientBudget = .ok ()) :
     chunk.size ≤ clientBudget := by
-  unfold validateChunk at valid
+  unfold validateChunk validateRangePosition validRangeSlice at valid
   simp only at valid
   split at valid
   case isFalse => cases valid
   split at valid
   · rename_i checks
     simp at checks
-    exact checks.1.2
+    exact checks.1
   · cases valid
 
 /-- Codec premise for this payload only. Among chunks accepted under the
@@ -635,12 +722,13 @@ public theorem recorded {base : _root_.Grpc.Server} {reader : Journal.OpenSource
       reader attempt ordinal offset limit budget before = .ok (.chunk raw) after ∧
       validateOpenSourceChunk attempt ordinal offset limit budget raw = .ok () ∧
       bytes = ReadMethod.openSource.echo id.val (encodeOpenSourceChunk raw) := by
-  unfold Served registerOpenSourceChunks at served
+  unfold Served registerOpenSourceChunks registerBlobChunks at served
   obtain ⟨same, reply, answer, rfl⟩ := Qualified.invoked served envelope
   subst server
   split at answer
   · cases (eio_pure_ok answer).1
-  erw [decoded] at answer
+  dsimp only at answer
+  rw [decoded] at answer
   simp only at answer
   obtain ⟨result, u, got, sent⟩ := io_bind_ok.mp answer
   rcases Qualified.readerResult (reader attempt ordinal offset limit budget) got with ⟨_, rfl⟩ | ⟨found, rfl, h⟩
@@ -648,7 +736,7 @@ public theorem recorded {base : _root_.Grpc.Server} {reader : Journal.OpenSource
   · cases found with
     | absent | tooLarge => cases (eio_pure_ok sent).1
     | chunk raw =>
-      simp only at sent
+      dsimp only at sent
       obtain ⟨valid, rfl, sameState⟩ := Qualified.checkedReply
         (validateOpenSourceChunk attempt ordinal offset limit budget raw)
         (encodeOpenSourceChunk raw) "open source range too large" sent
@@ -681,8 +769,8 @@ public def Paired (endpoint : Endpoint) (deadline : Nat) (id : JournalAuthority.
 private theorem fits
     (valid : validateOpenSourceChunk attempt ordinal offset maxChunkBytes clientBudget c = .ok ()) :
     c.sourceSize ≤ clientBudget := by
-  unfold validateOpenSourceChunk at valid
-  simp only at valid
+  unfold validateOpenSourceChunk validateBoundedRange validateRangePosition
+    validSnapshot validRangeSlice at valid
   split at valid
   case isFalse => cases valid
   split at valid
@@ -697,8 +785,8 @@ public theorem associated
     {prior next : ReportRanges.Session ⟨some id.val, attempt, ordinal, maxChunkBytes⟩}
     (paired : Paired endpoint deadline id attempt ordinal clientBudget base reader server serverBudget)
     (decoded : Decoded endpoint deadline id attempt ordinal prior.bytes.size clientBudget s t echo c)
-    (accepted : prior.accept ⟨echo, ⟨c.attempt, c.nextOrdinal, c.offset, c.sourceSize, c.snapshot,
-      none, c.bytes⟩⟩ = some next) :
+    (accepted : prior.accept ⟨echo, ⟨c.attempt, c.nextOrdinal, c.offset,
+      ⟨c.sourceSize, c.snapshot⟩, none, c.bytes⟩⟩ = some next) :
     server = id ∧ echo = some id.val ∧ c.attempt = attempt ∧ c.nextOrdinal = ordinal ∧
       c.offset = prior.bytes.size ∧ next.bytes.size = min (prior.bytes.size + maxChunkBytes) c.sourceSize ∧
       c.sourceSize ≤ clientBudget ∧ c.sourceSize ≤ serverBudget ∧
@@ -749,8 +837,9 @@ public def Paired (endpoint : Endpoint) (deadline : Nat) (id : JournalAuthority.
 private theorem fits
     (valid : validateTerminalChunk attempt count offset maxChunkBytes clientBudget c = .ok ()) :
     c.sourceSize + c.outcomeSize ≤ clientBudget := by
-  unfold validateTerminalChunk at valid
-  simp only at valid
+  unfold validateTerminalChunk validateBoundedRange validateRangePosition
+    validSnapshot validRangeSlice at valid
+  dsimp only at valid
   split at valid
   case isFalse => cases valid
   split at valid
@@ -778,29 +867,13 @@ public theorem associated
       cases ok
       exact ⟨by assumption, beq_iff_eq.mp canonical⟩
     · cases ok
-  obtain ⟨valid, rfl⟩ := result
-  have matched := paired offset
-  unfold registerTerminalChunks at matched
-  obtain ⟨same, requestOk, a, b, reply, answer, unique⟩ := matched.invocation call valid
-  split at answer
-  · cases (eio_pure_ok answer).1
-  erw [requestOk] at answer
-  simp only at answer
-  obtain ⟨result, u, got, sent⟩ := io_bind_ok.mp answer
-  rcases Qualified.readerResult (reader attempt count offset maxChunkBytes serverBudget) got with
-    ⟨_, rfl⟩ | ⟨found, rfl, h⟩
-  · cases (eio_pure_ok sent).1
-  · cases found with
-    | absent | tooLarge => cases (eio_pure_ok sent).1
-    | chunk raw =>
-      simp only at sent
-      obtain ⟨checked, rfl, sameState⟩ := Qualified.checkedReply
-        (validateTerminalChunk attempt count offset maxChunkBytes serverBudget raw)
-        (encodeTerminalChunk raw) "terminal range too large" sent
-      subst u
-      have eq := unique _ checked rfl
-      subst raw
-      exact ⟨same, fits valid, fits checked, a, b, h⟩
+  obtain ⟨valid, canonical⟩ := result
+  obtain ⟨same, checked, invoked⟩ := Qualified.associated
+    (listener := registerTerminalChunks base reader (some server) serverBudget)
+    (decodeRequest := (decodeTerminalRequest · serverBudget))
+    (req := (attempt, count, offset, maxChunkBytes))
+    (paired offset) rfl (fun _ => rfl) call valid canonical
+  exact ⟨same, fits valid, fits checked, invoked⟩
 
 /-- At the final accepted slice, use the retained bytes and their split
 to identify the source and outcome extracted by the client. -/
@@ -809,8 +882,8 @@ public theorem completed
     {source outcome : ByteArray}
     (paired : Paired endpoint deadline id attempt count clientBudget base reader server serverBudget)
     (decoded : Decoded endpoint deadline id attempt count prior.bytes.size clientBudget s t echo c)
-    (accepted : prior.accept ⟨echo, ⟨c.attempt, c.reportCount, c.offset, c.sourceSize + c.outcomeSize,
-      c.snapshot, none, c.bytes⟩⟩ = some next)
+    (accepted : prior.accept ⟨echo, ⟨c.attempt, c.reportCount, c.offset,
+      ⟨c.sourceSize + c.outcomeSize, c.snapshot⟩, none, c.bytes⟩⟩ = some next)
     (done : next.bytes.size = c.sourceSize + c.outcomeSize)
     (prefixOk : prior.bytes = (source ++ outcome).extract 0 prior.bytes.size)
     (storage : ∀ a b raw,
@@ -834,26 +907,21 @@ public theorem completed
     · contradiction
   rw [append, Journal.append_report_chunk_preserves_prefix _ _ _ _ _ prefixOk slice]
   have enough : (source ++ outcome).size ≤ prior.bytes.size + maxChunkBytes := by
-    rw [ByteArray.size_append, ← src, ← out, ← done, length]
+    rw [ByteArray.size_append, ← src, ← out]
+    change c.sourceSize + c.outcomeSize ≤ prior.bytes.size + maxChunkBytes
+    rw [← done, length]
     exact Nat.min_le_left _ _
   have full {data : ByteArray} {n : Nat} (bound : data.size ≤ n) : data.extract 0 n = data := by
     ext1
     rw [ByteArray.data_extract]
     exact Array.extract_eq_self_of_le (by simpa [← ByteArray.size_data] using bound)
-  rw [full enough, src, out]
+  rw [full enough]
+  change server = id ∧ echo = some id.val ∧
+    (source ++ outcome).extract 0 (Journal.BlobChunk.sourceSize c) = source ∧
+    (source ++ outcome).extract (Journal.BlobChunk.sourceSize c)
+      (Journal.BlobChunk.sourceSize c + Journal.BlobChunk.outcomeSize c) = outcome
+  rw [src, out]
   exact ⟨same, label, ByteArray.extract_append_eq_left rfl, ByteArray.extract_append_eq_right rfl rfl⟩
-
-private theorem first {β : Type} {init done : β} {k : Nat → β → IO (ForInStep β)} {n : Nat} (positive : 0 < n)
-    (step : k 0 init s = .ok (.done done) t) :
-    (forIn [:n] init k : IO β) s = .ok done t := by
-  rw [Std.Legacy.Range.forIn_eq_forIn_range']
-  have len : ([:n] : Std.Legacy.Range).size = n := by
-    simp [Std.Legacy.Range.size]
-  rw [len]
-  cases n
-  · cases positive
-  rw [List.range'_succ, List.forIn_cons]
-  exact io_bind_ok.mpr ⟨_, _, step, eio_pure_refl _ _⟩
 
 private theorem positive (budget : Nat) : 0 < rangeFuel budget := by
   unfold rangeFuel
@@ -881,23 +949,24 @@ public theorem first_status
     unfold Returns
     rw [Qualified.callRead_qualified small]
     exact io_bind_ok.mpr ⟨_, _, unary, eio_pure_refl _ _⟩
-  unfold Returns readTerminal
-  dsimp only
-  apply ioStep.mpr
-  let initial := ReportRanges.Session.start ⟨some id.val, attempt, count, maxChunkBytes⟩
-  refine ⟨(some result, initial, none), u, ?_, eio_pure_refl _ _⟩
-  apply first (positive _)
-  refine ioStep.mpr ⟨_, _, call, ?_⟩
-  simp only
-  change ((if rpc.code == .notFound then _ else _) : IO _) t = _
-  split
-  · rename_i fallback
-    rw [ite_eq_left fallback] at next
-    exact ioStep.mpr ⟨_, _, next, eio_pure_refl _ _⟩
-  · rename_i stop
-    rw [ite_eq_right stop] at next
-    obtain ⟨rfl, rfl⟩ := eio_pure_ok next
-    exact eio_pure_refl _ _
+  have pos : 0 < rangeFuel clientBudget := positive clientBudget
+  unfold Returns readTerminal Journal.PullSession.pull
+  cases hfuel : rangeFuel clientBudget with
+  | zero => rw [hfuel] at pos; cases pos
+  | succ m =>
+    unfold Journal.PullSession.pull.go readTerminalStep
+    refine ioStep.mpr ⟨result.map Sum.inr, u, ioStep.mpr ⟨_, _, call, ?_⟩, ?_⟩
+    · simp only [Journal.PullSession.start]
+      change ((if rpc.code == .notFound then _ else _) : IO _) t = _
+      split
+      · rename_i fallback
+        rw [ite_eq_left fallback] at next
+        exact ioStep.mpr ⟨result, u, next, eio_pure_refl _ _⟩
+      · rename_i stop
+        rw [ite_eq_right stop] at next
+        obtain ⟨rfl, rfl⟩ := eio_pure_ok next
+        exact eio_pure_refl _ _
+    · cases result <;> exact eio_pure_refl _ _
 
 local notation "AtCount" id:max attempt:max count:max =>
   Session (ReportRanges.Request.mk (some (Subtype.val id)) attempt count maxChunkBytes)
@@ -921,55 +990,51 @@ public inductive Interrupted (endpoint : Endpoint) (deadline : Nat) (id : Journa
       (read : Decoded endpoint deadline id attempt count prior.bytes.size budget s u echo c)
       (same : boundary.any (· != c.sourceSize) = false)
       (accepted : prior.accept ⟨echo, ⟨c.attempt, c.reportCount, c.offset,
-        c.sourceSize + c.outcomeSize, c.snapshot, none, c.bytes⟩⟩ = some next)
+        ⟨c.sourceSize + c.outcomeSize, c.snapshot⟩, none, c.bytes⟩⟩ = some next)
       (partialRead : next.bytes.size ≠ c.sourceSize + c.outcomeSize)
       (tail : Interrupted endpoint deadline id attempt count budget failure t next (some c.sourceSize) u n) :
       Interrupted endpoint deadline id attempt count budget failure t prior boundary s (n + 1)
 
-private abbrev Value := Except ReadError (Option String × BytesResult)
-private abbrev Cursor (id : JournalAuthority.Id) (attempt : Journal.Attempt) (count : Nat) :=
-  Option Value × AtCount id attempt count × Option Nat
-
-private theorem interruptedLoop {failure : ReadError} {prior : AtCount id attempt count}
-    {boundary : Option Nat} {n : Nat} {xs : List Nat}
-    {step : Nat → Cursor id attempt count → IO (ForInStep (Cursor id attempt count))}
-    {finish : Cursor id attempt count → IO Value}
+private theorem interrupted_go {Header α : Type} {exhausted failure : ReadError}
+    {step : Journal.PullSession Header → IO (Except ReadError (Sum (Journal.PullSession Header) α))}
+    {pack : AtCount id attempt count → Option Nat → Journal.PullSession Header}
+    {prior : AtCount id attempt count} {boundary : Option Nat} {n fuel : Nat}
     (calls : Interrupted endpoint deadline id attempt count clientBudget failure t prior boundary s n)
-    (fits : n ≤ xs.length)
-    (stop : ∀ i (p : AtCount id attempt count) b a,
+    (within : n ≤ fuel) (sealed : prior.observedSeal = none)
+    (onStop : ∀ (p : AtCount id attempt count) (b : Option Nat) (a : World),
       p.bytes.size ≠ 0 →
       Returns (callRead endpoint deadline .terminal (some id) (body attempt count p.bytes.size))
         a (.error failure) t →
-      step i (none, p, b) a = .ok (.done (some (.error failure), p, b)) t)
-    (advance : ∀ i (p q : AtCount id attempt count) (b : Option Nat) a v tag c,
-      Decoded endpoint deadline id attempt count p.bytes.size clientBudget a v tag c →
+      step (pack p b) a = .ok (.error failure) t)
+    (onMore : ∀ (p q : AtCount id attempt count) (b : Option Nat) (a u : World) (tag : Option String) c,
+      p.observedSeal = none →
+      Decoded endpoint deadline id attempt count p.bytes.size clientBudget a u tag c →
       b.any (· != c.sourceSize) = false →
-      p.accept ⟨tag, ⟨c.attempt, c.reportCount, c.offset, c.sourceSize + c.outcomeSize,
-        c.snapshot, none, c.bytes⟩⟩ = some q →
+      p.accept ⟨tag, ⟨c.attempt, c.reportCount, c.offset,
+        ⟨c.sourceSize + c.outcomeSize, c.snapshot⟩, none, c.bytes⟩⟩ = some q →
       q.bytes.size ≠ c.sourceSize + c.outcomeSize →
-      step i (none, p, b) a = .ok (.yield (none, q, some c.sourceSize)) v)
-    (done : ∀ p b, finish (some (.error failure), p, b) t = .ok (.error failure) t) :
-    (forIn xs (none, prior, boundary) step >>= finish) s = .ok (.error failure) t := by
-  induction calls generalizing xs with
+      step (pack p b) a = .ok (.ok (.inl (pack q (some c.sourceSize)))) u) :
+    (Journal.PullSession.pull.go exhausted step fuel (pack prior boundary)) s =
+      .ok (.error failure) t := by
+  induction calls generalizing fuel with
   | @stop p b a later small unary =>
-    cases xs with
-    | nil => cases fits
-    | cons i xs =>
-      have call : Returns (callRead endpoint deadline .terminal (some id) (body attempt count p.bytes.size))
-          a (.error failure) t := by
-        unfold Returns
-        rw [Qualified.callRead_qualified small]
-        exact ioStep.mpr ⟨_, _, unary, eio_pure_refl _ _⟩
-      rw [List.forIn_cons]
-      exact ioStep.mpr ⟨_, _, ioStep.mpr ⟨_, _, stop i p b a later call, eio_pure_refl _ _⟩, done p b⟩
-  | more read same accepted partialRead _ ih =>
-    cases xs with
-    | nil => cases fits
-    | cons i xs =>
-      obtain ⟨endState, last, run, finish⟩ := ioStep.mp (ih (xs := xs) (Nat.le_of_succ_le_succ fits))
-      rw [List.forIn_cons]
-      exact ioStep.mpr ⟨endState, last,
-        ioStep.mpr ⟨_, _, advance i _ _ _ _ _ _ _ read same accepted partialRead, run⟩, finish⟩
+    have call : Returns (callRead endpoint deadline .terminal (some id) (body attempt count p.bytes.size))
+        a (.error failure) t := by
+      unfold Returns
+      rw [Qualified.callRead_qualified small]
+      exact ioStep.mpr ⟨_, _, unary, eio_pure_refl _ _⟩
+    exact Qualified.pull_error within (onStop p b a later call)
+  | @more p q b a u tag c n read same accepted partialRead _ ih =>
+    cases fuel with
+    | zero => cases within
+    | succ m =>
+      have qSealed : q.observedSeal = none := by
+        unfold ReportRanges.Session.accept at accepted
+        split at accepted
+        · cases accepted; simp [sealed]
+        · contradiction
+      exact Qualified.pull_step_ok (onMore p q b a u tag c sealed read same accepted partialRead)
+        (ih (Nat.le_of_succ_le_succ within) qSealed)
 
 /-- A later unary error ends terminal reconstruction with the same error
 and final IO state. No status at this point selects open-source recovery. -/
@@ -978,23 +1043,26 @@ public theorem interrupted {failure : ReadError} {n : Nat}
     (within : n ≤ rangeFuel clientBudget) :
     Returns (readTerminal endpoint deadline attempt count (some id) clientBudget refused)
       s (.error failure) t := by
-  unfold Returns readTerminal
-  dsimp only
-  rw [Std.Legacy.Range.forIn_eq_forIn_range']
-  refine interruptedLoop calls ?_ ?_ ?_ ?_
-  · have len (k : Nat) : ([:k] : Std.Legacy.Range).size = k := by simp [Std.Legacy.Range.size]
-    rw [List.length_range', len]
-    exact within
-  · intro i p b a later call
+  unfold Returns readTerminal Journal.PullSession.pull
+  rw [show Journal.PullSession.start ((none : Option ReportRanges.Header), (none : Option Nat)) =
+      ⟨((Session.start ⟨some id.val, attempt, count, maxChunkBytes⟩).header, none),
+        (Session.start ⟨some id.val, attempt, count, maxChunkBytes⟩).bytes⟩ from by
+      simp [ReportRanges.Session.start, Journal.PullSession.start]]
+  refine interrupted_go (pack := fun p b => ⟨(p.header, b), p.bytes⟩)
+    calls within (by simp [ReportRanges.Session.start]) ?_ ?_
+  · intro p b a later call
+    unfold readTerminalStep
     refine ioStep.mpr ⟨_, _, call, ?_⟩
     cases failure <;> simp only [beq_eq_false_iff_ne.mpr later, Bool.false_and] <;> exact eio_pure_refl _ _
-  · intro i p q b a v tag c read same accepted partialRead
+  · intro p q b a u tag c pSealed read same accepted partialRead
     obtain ⟨_, call, decoded⟩ := read
+    unfold readTerminalStep
     refine ioStep.mpr ⟨_, _, call, ?_⟩
-    simp only [decoded, same, accepted, terminalPage?, beq_eq_false_iff_ne.mpr partialRead,
+    have pEq : (⟨p.header, p.bytes, none⟩ : AtCount id attempt count) = p := by
+      cases p; simp_all
+    simp only [decoded, same, pEq, accepted, terminalPage?, beq_eq_false_iff_ne.mpr partialRead,
       Bool.false_eq_true, ↓reduceIte]
     exact eio_pure_refl _ _
-  · intros; exact eio_pure_refl _ _
 
 
 /-- Observable refusals produced by the terminal reader, before transport. -/
@@ -1023,7 +1091,7 @@ public theorem refused_reply (base : _root_.Grpc.Server)
     ∃ handler, (registerTerminalChunks base reader (some id) serverBudget).methods.back? =
         some ⟨service, ReadMethod.terminal.qualified, .clientStream handler⟩ ∧
       handler #[ReadMethod.wrap .terminal id.val (body attempt count offset)] s = .ok (ByteArray.empty, rpc) t := by
-  delta registerTerminalChunks registerRead
+  delta registerTerminalChunks registerBlobChunks registerRead at *
   change ∃ handler, (Array.push (_ : Array _root_.Grpc.ServiceMethod) _).back? =
     some ⟨service, ReadMethod.terminal.qualified, .clientStream handler⟩ ∧ _
   rw [Array.back?_push]
@@ -1088,21 +1156,21 @@ public def Fits (budget : Nat) (c : Journal.RecordChunk) : Prop :=
 private theorem checked
     (valid : validateRecordChunk attempt ordinal field offset maxChunkBytes clientBudget c = .ok ()) :
     c.field = field ∧ c.offset = offset ∧ Fits clientBudget c := by
-  unfold validateRecordChunk at valid
+  unfold validateRecordChunk validateRangePosition validSnapshot validRangeSlice at valid
   simp only at valid
   split at valid
   case isFalse => cases valid
   rename_i position
   split at valid
+  case isFalse => cases valid
+  rename_i sameField
+  split at valid
   case h_2 => cases valid
   split at valid
   case isFalse => cases valid
   rename_i checks
-  simp only [Bool.and_eq_true, decide_eq_true_eq] at position checks
-  have same := position.1.2
-  have exactField : c.field = field := by
-    cases h : c.field <;> rw [h] at same <;> cases field <;> first | rfl | contradiction
-  exact ⟨exactField, beq_iff_eq.mp position.2, checks.1.1.1.2, checks.1.1.2⟩
+  simp only [Bool.and_eq_true, decide_eq_true_eq, beq_iff_eq] at position sameField checks
+  exact ⟨sameField, position.2, checks.1.1.2, checks.1.2⟩
 
 private theorem decode_checked {payload : ByteArray}
     (ok : decodeRecordChunk attempt ordinal field offset clientBudget payload = .ok c) :
@@ -1127,30 +1195,14 @@ public theorem associated
     server = id ∧ c.field = field ∧ c.offset = offset ∧ Fits clientBudget c ∧ Fits serverBudget c ∧
       ∃ a b, Returns (reader attempt ordinal field offset maxChunkBytes serverBudget) a (.chunk c) b := by
   obtain ⟨payload, call, ok⟩ := decoded
-  obtain ⟨valid, rfl⟩ := decode_checked ok
-  have matched := paired field offset
-  unfold registerRecordChunks at matched
-  obtain ⟨same, requestOk, a, b, reply, answer, unique⟩ := matched.invocation call valid
-  split at answer
-  · cases (eio_pure_ok answer).1
-  erw [requestOk] at answer
-  simp only at answer
-  obtain ⟨result, u, got, sent⟩ := io_bind_ok.mp answer
-  rcases Qualified.readerResult (reader attempt ordinal field offset maxChunkBytes serverBudget) got with
-    ⟨_, rfl⟩ | ⟨found, rfl, h⟩
-  · cases (eio_pure_ok sent).1
-  · cases found with
-    | absent | tooLarge => cases (eio_pure_ok sent).1
-    | chunk raw =>
-      simp only at sent
-      obtain ⟨verified, rfl, sameState⟩ := Qualified.checkedReply
-        (validateRecordChunk attempt ordinal field offset maxChunkBytes serverBudget raw)
-        (encodeRecordChunk raw) "record range too large" sent
-      subst u
-      have eq := unique _ verified rfl
-      subst raw
-      obtain ⟨selected, cursor, fits⟩ := checked valid
-      exact ⟨same, selected, cursor, fits, (checked verified).2.2, a, b, h⟩
+  obtain ⟨valid, canonical⟩ := decode_checked ok
+  obtain ⟨same, verified, invoked⟩ := Qualified.associated
+    (listener := registerRecordChunks base reader (some server) serverBudget)
+    (decodeRequest := (decodeRecordRequest · serverBudget))
+    (req := (attempt, ordinal, field, offset, maxChunkBytes))
+    (paired field offset) rfl (fun _ => rfl) call valid canonical
+  obtain ⟨selected, cursor, fits⟩ := checked valid
+  exact ⟨same, selected, cursor, fits, (checked verified).2.2, invoked⟩
 
 /-- A promised reader and the server can have different budgets. A
 report is charged independently of the source and terminal together. -/
@@ -1274,7 +1326,7 @@ public def Route.position (r : Route) : ReportRanges.Request :=
   ⟨r.authority.map (·.val), r.attempt, r.ordinal, maxChunkBytes⟩
 
 public def slice (echo : Option String) (c : Journal.RecordChunk) (offset size : Nat) : Fragment :=
-  ⟨echo, ⟨c.attempt, c.ordinal, offset, size, c.snapshot, none, c.bytes⟩⟩
+  ⟨echo, ⟨c.attempt, c.ordinal, offset, ⟨size, c.snapshot⟩, none, c.bytes⟩⟩
 
 /-- One call at the accepted prefix length with matching decoder and session checks. -/
 public def Step (r : Route) (field : Journal.RecordField) (prior next : Session r.position)
@@ -1305,66 +1357,25 @@ public inductive Component (r : Route) (field : Journal.RecordField) :
 variable {r : Route} {kind : Journal.RecordField} {h k : RecordHeader} {a b : World}
   {refused : _root_.Grpc.Status} {bytes : ByteArray}
 
-private abbrev Cursor (r : Route) :=
-  Option (Except ReadError (RecordHeader × ByteArray)) × Session r.position × RecordHeader
-
-private theorem loopTrace
-    {step : Nat → Cursor r → IO (ForInStep (Cursor r))}
-    {xs : List Nat} {prior last : Session r.position} {other : RecordHeader}
-    (loop : forIn xs (none, prior, h) step a = .ok (some (.ok (k, bytes)), last, other) b)
-    (one : ∀ n pos hdr s t out, step n (none, pos, hdr) s = .ok out t →
-      ∀ ns : List Nat, (match out with
-        | .done value => pure value
-        | .yield value => forIn ns value step : IO _) t =
-          .ok (some (.ok (k, bytes)), last, other) b →
-      (∀ cursor next v, forIn ns (none, cursor, next) step v = .ok (some (.ok (k, bytes)), last, other) b →
-        ∃ cs, Component r kind cursor next v cs k bytes b) →
-      ∃ cs, Component r kind pos hdr s cs k bytes b) :
-    ∃ cs, Component r kind prior h a cs k bytes b := by
-  induction xs generalizing prior h a with
-  | nil => rw [List.forIn_nil] at loop; cases (eio_pure_ok loop).1
-  | cons n ns ih =>
-    rw [List.forIn_cons] at loop
-    obtain ⟨out, _, read, rest⟩ := io_bind_ok.mp loop
-    exact one _ _ _ _ _ _ read ns (by cases out <;> exact rest) (fun _ _ _ h => ih h)
-
-private theorem completedLoop
-    {step : Nat → Cursor r → IO (ForInStep (Cursor r))}
-    {xs : List Nat}
-    {finish : Cursor r → IO (Except ReadError (RecordHeader × ByteArray))}
-    (loop : (forIn xs (none, .start _, h) step >>= finish) a = .ok (.ok (k, bytes)) b)
-    (done : ∀ pair v, finish pair v = .ok (.ok (k, bytes)) b →
-      pair.1 = some (.ok (k, bytes)) ∧ v = b) :
-    ∃ last other, forIn xs (none, .start _, h) step a = .ok (some (.ok (k, bytes)), last, other) b := by
-  obtain ⟨⟨x, y, z⟩, v, run, finish⟩ := io_bind_ok.mp loop
-  obtain ⟨rfl, rfl⟩ := done _ _ finish
-  exact ⟨y, z, run⟩
-
-public theorem component_calls
-    (ok : Returns (readComponent r.endpoint r.deadline r.attempt r.ordinal r.authority r.budget refused kind h)
-      a (.ok (k, bytes)) b) :
-    ∃ cs, Component r kind (.start _) h a cs k bytes b := by
-  unfold Returns readComponent at ok
-  dsimp only at ok
-  rw [Std.Legacy.Range.forIn_eq_forIn_range'] at ok
-  generalize hxs : List.range' _ _ _ = xs at ok
-  obtain ⟨last, other, loop⟩ := completedLoop (r := r) ok (by
-    rintro ⟨_ | status, prior⟩ v ret
-    · cases (eio_pure_ok ret).1
-    · obtain ⟨h, rfl⟩ := eio_pure_ok ret
-      cases h
-      exact ⟨rfl, rfl⟩)
-  refine loopTrace (r := r) loop ?_
-  intro n prior hdr s t out step ns tail ih
-  obtain ⟨stepRes, u, hStep, decided⟩ := io_bind_ok.mp step
+private theorem componentStep
+    {cur : Journal.PullSession (Option ReportRanges.Header × RecordHeader)} {a b : World}
+    {val : Sum (Journal.PullSession (Option ReportRanges.Header × RecordHeader)) (RecordHeader × ByteArray)}
+    (step : readComponentStep ⟨r.endpoint, r.deadline, r.authority⟩ r.attempt r.ordinal r.budget
+      refused kind cur a = .ok (.ok val) b) :
+    let prior : Session r.position := ⟨cur.header.1, cur.bytes, none⟩
+    ∃ after next c size,
+      Step r kind prior next cur.header.2 after a b c size ∧
+      (⟨next.header, next.bytes, none⟩ : Session r.position) = next ∧
+      ((next.bytes.size = size ∧ val = .inr (after, next.bytes)) ∨
+        (next.bytes.size ≠ size ∧ val = .inl ⟨(next.header, after), next.bytes⟩)) := by
+  unfold readComponentStep at step
+  dsimp only at step ⊢
+  obtain ⟨stepRes, v, hCall, decided⟩ := io_bind_ok.mp step
   rcases stepRes with failure | ⟨after, tag, c, size⟩
-  · dsimp only at decided
-    obtain ⟨rfl, rfl⟩ := eio_pure_ok decided
-    dsimp only at tail
-    cases (eio_pure_ok tail).1
-  unfold readComponentCallM at hStep
-  rcases readM_bind_ok hStep with ⟨⟨tag', payload⟩, u1, hTry, hRest⟩ | ⟨e, hTry, hErr⟩
-  · obtain ⟨callRes, u2, hCall, hCatch⟩ := io_bind_ok.mp hTry
+  · cases (eio_pure_ok decided).1
+  unfold readComponentCallM at hCall
+  rcases readM_bind_ok hCall with ⟨⟨tag', payload⟩, u1, hTry, hRest⟩ | ⟨e, hTry, hErr⟩
+  · obtain ⟨callRes, u2, hCall', hCatch⟩ := io_bind_ok.mp hTry
     cases callRes with
     | error failure =>
       cases failure with
@@ -1375,9 +1386,9 @@ public theorem component_calls
       subst u2
       cases hp
       change callRead r.endpoint r.deadline .record r.authority
-        (RecordRange.body r.attempt r.ordinal kind prior.bytes.size) s = .ok (.ok (tag', payload)) u1 at hCall
-      dsimp only [Route.position] at hRest
-      cases decoded : decodeRecordChunk r.attempt r.ordinal kind prior.bytes.size r.budget payload with
+        (RecordRange.body r.attempt r.ordinal kind cur.bytes.size) a = .ok (.ok (tag', payload)) u1 at hCall'
+      dsimp only at hRest
+      cases decoded : decodeRecordChunk r.attempt r.ordinal kind cur.bytes.size r.budget payload with
       | error =>
         rw [decoded] at hRest
         unfold liftInvalidReply liftReadIO at hRest
@@ -1390,7 +1401,7 @@ public theorem component_calls
         rcases readM_bind_ok hRest with ⟨c'', u3, h1, hRest⟩ | ⟨e, h1, _⟩
         · obtain ⟨hc, rfl⟩ := eio_pure_ok h1
           cases hc
-          cases updated : hdr.advance c' with
+          cases updated : cur.header.2.advance c' with
           | error =>
             rw [updated] at hRest
             rcases readM_bind_ok hRest with ⟨_, _, h2, _⟩ | ⟨e, h2, hErr⟩
@@ -1408,34 +1419,58 @@ public theorem component_calls
               obtain ⟨hr, rfl⟩ := eio_pure_ok hRest
               cases hr
               dsimp only at decided
+              let prior : Session r.position := ⟨cur.header.1, cur.bytes, none⟩
               rcases accepted : prior.accept (slice tag c prior.bytes.size size) with _ | next
               · unfold slice at accepted
                 erw [accepted] at decided
-                dsimp only at decided
-                obtain ⟨rfl, rfl⟩ := eio_pure_ok decided
-                dsimp only at tail
-                cases (eio_pure_ok tail).1
-              have read : Step r kind prior next hdr after s u1 c size :=
-                ⟨payload, tag, hCall, decoded, updated, width, accepted⟩
+                cases (eio_pure_ok decided).1
+              have read : Step r kind prior next cur.header.2 after a u1 c size :=
+                ⟨payload, tag, hCall', decoded, updated, width, accepted⟩
+              have nextEq : (⟨next.header, next.bytes, none⟩ : Session r.position) = next := by
+                unfold ReportRanges.Session.accept at accepted
+                split at accepted
+                · cases accepted; rfl
+                · contradiction
               unfold slice at accepted
               erw [accepted] at decided
               dsimp only at decided
               split at decided
               · rename_i full
                 obtain ⟨hd, rfl⟩ := eio_pure_ok decided
-                cases hd
-                dsimp only at tail
-                obtain ⟨ht, rfl⟩ := eio_pure_ok tail
-                cases ht
-                exact ⟨_, .done read (beq_iff_eq.mp full)⟩
+                exact ⟨after, next, c, size, read, nextEq,
+                  .inl ⟨beq_iff_eq.mp full, (Except.ok.inj hd).symm ▸ rfl⟩⟩
               · rename_i incomplete
                 obtain ⟨hd, rfl⟩ := eio_pure_ok decided
-                cases hd
-                obtain ⟨_, rest⟩ := ih _ _ _ tail
-                exact ⟨_, .more read (by simpa using incomplete) rest⟩
+                exact ⟨after, next, c, size, read, nextEq,
+                  .inr ⟨by simpa using incomplete, (Except.ok.inj hd).symm ▸ rfl⟩⟩
             · cases (eio_pure_ok h2).1
         · cases (eio_pure_ok h1).1
   · cases hErr
+
+public theorem component_calls
+    (ok : Returns (readComponent r.endpoint r.deadline r.attempt r.ordinal r.authority r.budget refused kind h)
+      a (.ok (k, bytes)) b) :
+    ∃ cs, Component r kind (.start _) h a cs k bytes b := by
+  unfold Returns readComponent Journal.PullSession.pull at ok
+  refine Qualified.pull_ok (P := fun _ cur u =>
+      ∃ cs, Component r kind ⟨cur.header.1, cur.bytes, none⟩ cur.header.2 u cs k bytes b) ok
+    ?_ ?_
+  · intro m cur u hStep
+    obtain ⟨after, next, c, size, read, _, ⟨full, eq⟩ | ⟨_, eq⟩⟩ :=
+      componentStep (r := r) (kind := kind) (refused := refused)
+        (cur := cur) (a := u) (b := b) (val := .inr (k, bytes)) hStep
+    · obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Sum.inr.inj eq)
+      exact ⟨_, .done read full⟩
+    · cases eq
+  · intro m cur u v nextCur hStep ih
+    obtain ⟨after, next, c, size, read, nextEq, ⟨_, eq⟩ | ⟨incomplete, eq⟩⟩ :=
+      componentStep (r := r) (kind := kind) (refused := refused)
+        (cur := cur) (a := u) (b := v) (val := .inl nextCur) hStep
+    · cases eq
+    · cases eq
+      rw [nextEq] at ih
+      obtain ⟨_, rest⟩ := ih
+      exact ⟨_, .more read incomplete rest⟩
 
 variable {cs : List Journal.RecordChunk} {prior : Session r.position}
 

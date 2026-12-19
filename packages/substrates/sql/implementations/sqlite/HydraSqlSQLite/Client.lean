@@ -1,11 +1,21 @@
 module
 
 public import Init.System.IO
-import HydraSql.Batch
+public import HydraSql.Batch
 
 /-! Shared SQLite command execution for journals and registries. -/
 
 namespace Hydra.Sql.SQLite
+
+/-- Standard SQLite durability PRAGMAs (`synchronous = EXTRA`, optional `foreign_keys = ON`). -/
+@[expose] public def durabilityPragmas (foreignKeys : Bool := true) : String :=
+  if foreignKeys then
+    "PRAGMA synchronous = EXTRA; PRAGMA foreign_keys = ON;"
+  else
+    "PRAGMA synchronous = EXTRA;"
+
+/-- SQLite transaction runner `(sql, readOnly) → IO String` matching `Postgres.Transaction`. -/
+public abbrev Transaction := String → Bool → IO String
 
 /-- Standard batch arguments for the SQLite CLI. -/
 @[expose] public def batchArgs (database : System.FilePath)

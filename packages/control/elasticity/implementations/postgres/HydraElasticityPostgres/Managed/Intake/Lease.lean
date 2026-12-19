@@ -5,6 +5,7 @@ public import HydraElasticityPostgres.Managed.Intake
 import all HydraElasticityPostgres.Managed.Intake
 import all HydraElasticityPostgres.Managed
 import all HydraElasticityPostgres.WarmPool
+public import HydraFoundation.Config
 import HydraWorker.ReservationScope.Core
 
 /-! Explicit holder transfer for one fresh controlled fleet. No clock,
@@ -52,14 +53,22 @@ public instance : Lean.ToJson Term where
     ("claimant", Lean.toJson t.claimant), ("holder", t.holder), ("number", toString t.number)]
 
 public instance : Lean.FromJson Term where
-  fromJson? j := do
-    let raw : String ← j.getObjValAs? String "number"
-    let some n := raw.toNat? | throw "expected decimal holder term"
-    unless toString n == raw && n < 2^63 do throw "expected canonical nonnegative bigint holder term"
-    let t : Term := ⟨← j.getObjValAs? String "history", ← j.getObjValAs? String "installation",
-      ← j.getObjValAs? UInt64 "claimant", ← j.getObjValAs? String "holder", n⟩
-    unless (Issue.mk t.installation t.holder).valid do throw "invalid managed controller identity"
-    return t
+  fromJson? j := Hydra.Config.decodeObj j fun obj =>
+    let number := Hydra.Config.fieldWith obj "number" fun rawJson =>
+      (Hydra.Config.Validate.ofExcept (Lean.fromJson? (α := String) rawJson)).andThen fun raw =>
+        match raw.toNat? with
+        | none => .fail "expected decimal holder term"
+        | some n =>
+          Hydra.Config.Validate.ensure (toString n == raw && n < 2^63)
+            "expected canonical nonnegative bigint holder term" n
+    ((Term.mk <$>
+        Hydra.Config.field obj "history" <*>
+        Hydra.Config.field obj "installation" <*>
+        Hydra.Config.field obj "claimant" <*>
+        Hydra.Config.field obj "holder" <*>
+        number).andThen fun t =>
+      Hydra.Config.Validate.ensure (Issue.mk t.installation t.holder).valid
+        "invalid managed controller identity" t)
 
 /-- Expected successor for comparison and readback, without granting it. -/
 public def Term.next (prior : Term) (holder : String) : Term :=

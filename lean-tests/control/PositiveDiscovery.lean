@@ -54,7 +54,7 @@ private def ranges (ordinal : Nat) (line : String) (edit : Fragment → Fragment
   let bytes := line.toUTF8
   let req : Request := ⟨some "producer", attempt, ordinal, (bytes.size + 1) / 2⟩
   pull req 2 (fun offset => do
-    let fragment : Fragment := ⟨req.authority, ⟨attempt, ordinal, offset, bytes.size, binding,
+    let fragment : Fragment := ⟨req.authority, ⟨attempt, ordinal, offset, ⟨bytes.size, binding⟩,
       none, bytes.extract offset (offset + req.limit)⟩⟩
     return .ok (if offset == 0 then fragment else edit fragment)) id
 

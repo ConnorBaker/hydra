@@ -21,14 +21,6 @@ name = "hydra-lib-authority"
 path = "../../../../storage/authority/core"
 
 [[require]]
-name = "hydra-lib-completion-sql"
-path = "../../../../storage/completion/implementations/sql"
-
-[[require]]
-name = "hydra-lib-completion-sql-laws"
-path = "../../../../storage/completion/implementations/sql-laws"
-
-[[require]]
 name = "hydra-lib-completion-sqlite"
 path = "../../../../storage/completion/implementations/sqlite"
 

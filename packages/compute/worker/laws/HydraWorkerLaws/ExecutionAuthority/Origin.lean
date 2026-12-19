@@ -3,9 +3,8 @@ public import HydraWorkerLaws.ExecutionAuthority.Launch
 import all HydraWorkerLaws.ExecutionAuthority.Launch
 import all HydraWorker.ExecutionAuthority.Observation
 import all HydraWorker.ExecutionAuthority.Core
-import all Std.Sync.Mutex
 import HydraFoundationProof.WP
-import HydraFoundationProof.Mutex
+public import HydraFoundationProof.Mutex
 public import HydraWorkerLaws.ExecutionAuthority.Observation
 import all HydraWorkerLaws.ExecutionAuthority.Observation
 
@@ -25,24 +24,12 @@ variable {Output Decision : Type} {worker : Worker UInt64 UInt64 String Output D
 
 private theorem eio_bind_ok {α β : Type} {x : IO α} {f : α → IO β}
     {b : β} {s t : Token} (ok : (x >>= f) s = .ok b t) :
-    ∃ a u, x s = .ok a u ∧ f a u = .ok b t := by
-  apply Triple.of_ok ok
-  refine Triple.bind x f (fun a u => x s = .ok a u) ?_ ?_
-  · refine Triple.intro fun u hu => ?_
-    rw [EIO.wp_apply_eq]
-    cases hxs : x u with
-    | ok a u' => subst hu; exact hxs
-    | error => trivial
-  · intro a
-    refine Triple.intro fun u ha => ?_
-    rw [EIO.wp_apply_eq]
-    cases hfa : f a u with
-    | ok r v => intro hr hv; subst hr hv; exact ⟨a, u, ha, hfa⟩
-    | error => trivial
+    ∃ a u, x s = .ok a u ∧ f a u = .ok b t :=
+  EIO.bind_ok ok
 
 private theorem eio_pure_ok {α : Type} {a b : α} {s t : Token}
     (ok : (pure a : IO α) s = .ok b t) : a = b ∧ s = t :=
-  Triple.of_ok ok (Triple.pure a fun _ hs hr ht => ⟨hr, hs.symm.trans ht⟩)
+  EIO.pure_ok ok
 
 /-- A managed recovery is a second source of positive replies. Record both
 the actual permission read and the successful call for the same identity. -/
@@ -73,11 +60,8 @@ public theorem Recovered.calls {output u v} (saved : worker.Recovered h output a
 private theorem optionT_bind_some {α β : Type} {x : OptionT IO α} {k : α → OptionT IO β}
     {v : β} {s t : Token}
     (ok : (x >>= k).run s = .ok (some v) t) :
-    ∃ a m, x.run s = .ok (some a) m ∧ (k a).run m = .ok (some v) t := by
-  obtain ⟨res, m, hx, hk⟩ := eio_bind_ok ok
-  cases res with
-  | none => cases (eio_pure_ok hk).1
-  | some a => exact ⟨a, m, hx, hk⟩
+    ∃ a m, x.run s = .ok (some a) m ∧ (k a).run m = .ok (some v) t :=
+  OptionT.bind_some ok
 
 private theorem recovery {j : Recovery.ManagedJournal UInt64 UInt64 String}
     {m : ManagedExecution UInt64 UInt64 String Output} {recover output}
@@ -100,29 +84,12 @@ private theorem recovery {j : Recovery.ManagedJournal UInt64 UInt64 String}
 
 private theorem lift_ok {α} {f : IO α} {x : α}
     (eq : (liftM f.toBaseIO : IO (Except IO.Error α)) s = .ok (.ok x) t) :
-    f s = .ok x t := by
-  have hwp := (Spec.monadLift_BaseIO_EIO (ε := IO.Error) f.toBaseIO
-    (fun r' u => r' = .ok x → u = t → f s = .ok x t) (fun _ _ => True)).le_wp s
-    ((Spec.toBaseIO_EIO f (fun r' u => r' = .ok x → u = t → f s = .ok x t) estack⟨⟩).le_wp s
-      (by
-        rw [EIO.wp_apply_eq]
-        cases f s with
-        | ok _ _ => intro h1 h2; cases h1; subst h2; rfl
-        | error _ _ => intro h1; cases h1))
-  change (MonadLift.monadLift f.toBaseIO : IO (Except IO.Error α)) s = .ok (.ok x) t at eq
-  rw [EIO.wp_apply_eq, eq] at hwp
-  exact hwp rfl rfl
+    f s = .ok x t :=
+  EIO.lift_toBaseIO_ok eq
 
 private theorem base_lift_ok {α : Type} {x : BaseIO α} {a : α} {s t : Token}
-    (h : (liftM x : IO α) s = .ok a t) : x s = .mk a t := by
-  apply Triple.of_ok h
-  refine Triple.intro fun u hu => ?_
-  rw [hu]
-  exact (Spec.lift_BaseIO_EIO (ε := IO.Error) x (fun r v => r = a → v = t → x s = .mk a t)
-    (fun _ _ => True)).le_wp s (by
-      rw [BaseIO.wp_apply_eq]
-      cases hx : x s with
-      | mk r v => intro hr hv; subst hr hv; rfl)
+    (h : (liftM x : IO α) s = .ok a t) : x s = .mk a t :=
+  EIO.lift_BaseIO_ok h
 
 private theorem recover_or_local {phase : Phase} {output : Output}
     (observed : worker.observe h a = .ok (some ⟨phase, some (.ok output)⟩) b) :
@@ -191,91 +158,38 @@ public def Carries (worker : Worker UInt64 UInt64 String Output Decision)
     let launched := IO.asTask (worker.execute h) (prio := .dedicated) v
     let updated := rows.set! i { row with phase := .active, action := some launched.val }
     (set updated : Std.AtomicT (Entries Output) IO Unit)
-      worker.entries.ref launched.state = .ok () written →
+      (Mutex.ref worker.entries) launched.state = .ok () written →
     (worker.entries.mutex.unlock written).state = t →
     worker.verify a = .ok () x →
     ∀ m before n after, findExact updated h = some (m, before) →
-      findExact ((worker.entries.ref.get : BaseIO _) (worker.entries.mutex.lock x).state).val h =
+      findExact (((Mutex.ref worker.entries).get : BaseIO _) (worker.entries.mutex.lock x).state).val h =
         some (n, after) → after.action = before.action ∧ (keepPhase → after.phase = before.phase)
 
 private theorem st_pure {α} (a : α) (s : Token) :
     (pure a : BaseIO α) s = .mk a s :=
-  Triple.BaseIO_of (Triple.pure a fun _ hs => by subst hs; exact ⟨rfl, rfl⟩)
+  BaseIO.pure_eq a s
 
 private theorem st_bind {α β} (x : BaseIO α) (f : α → BaseIO β) (s : Token) :
-    (x >>= f) s = f (x s).val (x s).state := by
-  cases hx : x s with
-  | mk a u =>
-    cases hf : f a u with
-    | mk b v =>
-      apply Triple.BaseIO_of
-      refine Triple.bind x f (fun a' u' => a' = a ∧ u' = u) ?_ ?_
-      · refine Triple.intro fun s' hs' => ?_
-        subst hs'; rw [BaseIO.wp_apply_eq, hx]; exact ⟨rfl, rfl⟩
-      · intro a'
-        refine Triple.intro fun u' ⟨ha, hu⟩ => ?_
-        subst ha hu; rw [BaseIO.wp_apply_eq, hf]; exact ⟨rfl, rfl⟩
+    (x >>= f) s = f (x s).val (x s).state :=
+  BaseIO.bind_eq x f s
 
 private theorem locked {α β} (m : Std.Mutex α) (body : Std.AtomicT α BaseIO β) (s : Token) :
-    (m.atomically body s).val = (body m.ref (m.mutex.lock s).state).val := by
-  cases hm : m.atomically body s with
-  | mk res t =>
-    dsimp only
-    apply Triple.of_BaseIO hm
-    unfold Std.Mutex.atomically
-    refine Triple.intro fun u hu => ?_
-    subst hu
-    have htf := (Spec.tryFinally (do m.mutex.lock; body m.ref : BaseIO β) m.mutex.unlock
-      (fun r v => r = res → v = t → res = (body m.ref (m.mutex.lock u).state).val) estack⟨⟩).le_wp u
-    apply htf
-    refine (Spec.tryFinally'_BaseIO (do m.mutex.lock; body m.ref : BaseIO β)
-      (fun _ => m.mutex.unlock)
-      (fun p v => p.1 = res → v = t → res = (body m.ref (m.mutex.lock u).state).val) estack⟨⟩).le_wp u ?_
-    rw [BaseIO.wp_apply_eq]
-    have hbind : ((do m.mutex.lock; body m.ref : BaseIO β) u) =
-        (let l := m.mutex.lock u; body m.ref l.state) :=
-      st_bind m.mutex.lock (fun _ => body m.ref) u
-    dsimp only [bind] at hbind ⊢
-    cases hlock : m.mutex.lock u with
-    | mk _ lstate =>
-      cases hbody : body m.ref lstate with
-      | mk bv bu =>
-        have hstep : (do m.mutex.lock; body m.ref : BaseIO β) u = .mk bv bu := by
-          rw [hbind, hlock, hbody]
-        rw [hstep]
-        dsimp only
-        rw [BaseIO.wp_apply_eq]
-        cases m.mutex.unlock bu with
-        | mk _ ust =>
-          intro h1 h2; cases h1; rfl
+    (m.atomically body s).val = (body (Mutex.ref m) (m.mutex.lock s).state).val :=
+  Mutex.atomically_BaseIO_val m body s
 
 private theorem read_bind {α β} (f : α → Std.AtomicT α BaseIO β) (r : IO.Ref α) (s : Token) :
     (get >>= f) r s = f ((r.get : BaseIO α) s).val r ((r.get : BaseIO α) s).state := by
-  rw [AtomicT.bind_apply, AtomicT.get_apply, st_bind]
+  rw [AtomicT.bind_apply, AtomicT.get_apply, BaseIO.bind_eq]
 
 private theorem atomic_map_lift {α β γ} (f : β → γ) (x : BaseIO β) (r : IO.Ref α) (s : Token) :
-    ((f <$> (liftM x : Std.AtomicT α BaseIO β)) r s).val = f (x s).val := by
-  cases hx : x s with
-  | mk b u =>
-    have h : (f <$> (liftM x : Std.AtomicT α BaseIO β)) r s = .mk (f b) u := by
-      apply Triple.BaseIO_of
-      refine Triple.intro fun w hw => ?_
-      rw [← AtomicT.wp_apply_eq (x := f <$> (liftM x : Std.AtomicT α BaseIO β))
-        (post := fun a _ v => a = f b ∧ v = u) (eposts := estack⟨⟩)]
-      apply (WPMonad.map_le_wp_map f (liftM x : Std.AtomicT α BaseIO β)
-        (fun a _ v => a = f b ∧ v = u) estack⟨⟩ r w)
-      have hml := (Spec.monadLift_AtomicT (β := α) x
-        (fun b' _ v => f b' = f b ∧ v = u) estack⟨⟩).le_wp r w
-      apply hml
-      rw [hw, BaseIO.wp_apply_eq, hx]
-      exact ⟨rfl, rfl⟩
-    rw [h]
+    ((f <$> (liftM x : Std.AtomicT α BaseIO β)) r s).val = f (x s).val :=
+  AtomicT.map_lift_BaseIO_val f x r s
 
 private theorem get_row {row : Entry UInt64 UInt64 String Output} {i x value}
-    (hit : findExact ((worker.entries.ref.get : BaseIO _) (worker.entries.mutex.lock x).state).val h =
+    (hit : findExact (((Mutex.ref worker.entries).get : BaseIO _) (worker.entries.mutex.lock x).state).val h =
       some (i,row))
     (seen : (worker.observeLocal h x).val = some value) :
-    value = (row.observe ((worker.entries.ref.get : BaseIO _)
+    value = (row.observe (((Mutex.ref worker.entries).get : BaseIO _)
       (worker.entries.mutex.lock x).state).state).val := by
   unfold observeLocal at seen
   rw [locked, read_bind, hit] at seen
@@ -313,7 +227,7 @@ observation result before any attempt to recover managed output. -/
 public def AtSample (worker : Worker UInt64 UInt64 String Output Decision)
     (h : DispatchHandle) (a x y : Token) : Prop :=
   ∃ z, worker.verify a = .ok () z ∧
-    ((worker.entries.ref.get : BaseIO _) (worker.entries.mutex.lock z).state).state = x ∧
+    (((Mutex.ref worker.entries).get : BaseIO _) (worker.entries.mutex.lock z).state).state = x ∧
     (worker.observeLocal h z).state = y
 
 /-- Provenance of a successful worker result, including its task and the
@@ -372,7 +286,7 @@ public def Posted (worker : Worker UInt64 UInt64 String Output Decision)
     let launched := IO.asTask (worker.execute h) (prio := .dedicated) v
     let updated := rows.set! i { row with phase := .active, action := some launched.val }
     (set updated : Std.AtomicT (Entries Output) IO Unit)
-      worker.entries.ref launched.state = .ok () written →
+      (Mutex.ref worker.entries) launched.state = .ok () written →
     (worker.entries.mutex.unlock written).state = t →
     image updated = snapshot
 
@@ -380,13 +294,13 @@ public def Posted (worker : Worker UInt64 UInt64 String Output Decision)
 public def BindInput (worker : Worker UInt64 UInt64 String Output Decision)
     (s : Token) (snapshot : CacheImage Output) : Prop :=
   ∀ x, worker.verify (worker.entries.mutex.lock s).state = .ok () x →
-    image ((worker.entries.ref.get : BaseIO _) x).val = snapshot
+    image (((Mutex.ref worker.entries).get : BaseIO _) x).val = snapshot
 
 /-- Observe takes the lock after verification. -/
 public def ObserveInput (worker : Worker UInt64 UInt64 String Output Decision)
     (s : Token) (snapshot : CacheImage Output) : Prop :=
   ∀ x, worker.verify s = .ok () x →
-    image ((worker.entries.ref.get : BaseIO _) (worker.entries.mutex.lock x).state).val = snapshot
+    image (((Mutex.ref worker.entries).get : BaseIO _) (worker.entries.mutex.lock x).state).val = snapshot
 
 variable {snapshot : CacheImage Output}
 

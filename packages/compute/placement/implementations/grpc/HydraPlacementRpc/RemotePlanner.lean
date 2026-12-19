@@ -4,6 +4,7 @@ public import Std.Net.Addr
 import Std.Http.Data.URI.Basic
 public import Lean.Data.Json.FromToJson.Basic
 public import HydraPlacementRpc.Envelope
+import HydraFoundation.Config
 
 namespace Hydra.Scheduler
 
@@ -21,10 +22,12 @@ public structure RemotePlanner where
   limits : Envelope.Limits := .default
 
 public instance : FromJson RemotePlanner where
-  fromJson? json := do
-    let timeout ← json.getObjValAs? (Option Nat) "timeoutMs"
-    return ⟨← json.getObjValAs? String "host", ← json.getObjValAs? Nat "port", timeout.getD 10000,
-      ← Lean.fromJson? json⟩
+  fromJson? json := Hydra.Config.decodeObj json fun obj =>
+    (fun host port timeout limits => ⟨host, port, timeout.getD 10000, limits⟩) <$>
+      Hydra.Config.field obj "host" <*>
+      Hydra.Config.field obj "port" <*>
+      Hydra.Config.optField (α := Nat) obj "timeoutMs" <*>
+      Hydra.Config.Validate.ofExcept (Lean.fromJson? json)
 
 /-- Validate the configured host and limits without performing name resolution. -/
 public def RemotePlanner.checkedPort (remote : RemotePlanner) : Except String UInt16 := do

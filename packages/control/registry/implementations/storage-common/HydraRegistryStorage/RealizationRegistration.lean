@@ -1,7 +1,8 @@
 module
 
 public import HydraRegistryRealizationApi.RealizationRegistration
-import HydraSqlApi.Identifier
+public import HydraSqlApi.Identifier
+import HydraSqlApi.Batch
 import Lean.Data.Json
 
 /-! Lossless arguments and results for the SQL registration adapters. -/
@@ -12,35 +13,16 @@ open Hydra.Realization.Registration
 
 public abbrev SelectedIntent := RealizationHandoff.SelectedIntent
 
-private def hexDigit (digit : Nat) : Char :=
-  if digit < 10 then Char.ofNat ('0'.toNat + digit) else Char.ofNat ('a'.toNat + (digit - 10))
-
 /-- Encode an arbitrary payload as lowercase hexadecimal for a SQL byte literal. -/
 public def encodeHex (bytes : ByteArray) : String :=
-  bytes.foldl (init := "") fun text byte =>
-    (text.push (hexDigit (byte.toNat / 16))).push (hexDigit (byte.toNat % 16))
+  Hydra.Sql.encodeBlob bytes
 
 /-- Preserve job-name segments using their Lean JSON representation. -/
 public def encodeName (name : List String) : String :=
   encodeHex (Lean.toJson name).compress.toUTF8
 
-private def unhex (digit : UInt8) : Option Nat :=
-  let n := digit.toNat
-  if 48 ≤ n ∧ n ≤ 57 then some (n - 48)
-  else if 97 ≤ n ∧ n ≤ 102 then some (n - 97 + 10)
-  else none
-
-private def decodeHex (text : String) : IO ByteArray := do
-  let bytes := text.toUTF8
-  let size := bytes.size / 2
-  let error := IO.userError "invalid blob from SQL realization registry"
-  unless bytes.size % 2 == 0 do throw error
-  let mut result := ByteArray.emptyWithCapacity size
-  for i in [:size] do
-    let some high := bytes[i * 2]?.bind unhex | throw error
-    let some low := bytes[i * 2 + 1]?.bind unhex | throw error
-    result := result.push (Nat.toUInt8 (16 * high + low))
-  return result
+private def decodeHex (text : String) : IO ByteArray :=
+  Hydra.Sql.decodeBlobIO "invalid blob from SQL realization registry" text
 
 private def decodeText (encoded : String) : IO String := do
   let some value := String.fromUTF8? (← decodeHex encoded)
@@ -52,9 +34,7 @@ private def decodeNat (digits : String) : IO Nat := do
     | throw (IO.userError "invalid unsigned integer from SQL realization registry")
   return value
 
-/-- Decode a bounded identifier without wrapping. -/
-public def decodeUInt64 (digits : String) : IO UInt64 :=
-  Hydra.Sql.decodeUInt64 digits
+export Hydra.Sql (decodeUInt64)
 
 /-- The SQL engines return a stable request, conflict, or exhausted namespace. -/
 public def decodeResult (decodeRequest : String → IO UInt64) (answer : String) :

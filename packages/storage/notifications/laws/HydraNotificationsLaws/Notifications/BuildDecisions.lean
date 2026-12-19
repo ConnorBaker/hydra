@@ -1,5 +1,9 @@
 module
 
+public import Cslib.Foundations.Control.Monad.IsMonadHom
+public import Cslib.Foundations.Control.Monad.IsMonadHom.List
+public import Cslib.Foundations.Control.Monad.Free
+public import Cslib.Foundations.Control.Monad.Free.Fold
 public import HydraNotifications.Notifications.BuildDecisions
 public import HydraNotificationsLaws.Notifications
 public import HydraNotificationsLaws.Notifications.Subscribers
@@ -111,5 +115,36 @@ public theorem retained_iff {row : Row} :
     exact Inbox.verified_iff.mpr ⟨_, found, rfl, downstream, rfl⟩
 
 end
+
+/-- Any monad homomorphism commutes with `BuildDecisions.receiverM`. -/
+public theorem map_receiverM {m : Type → Type _} {n : Type → Type _} [Monad m] [Monad n]
+    (f : ∀ {α}, m α → n α) (hf : Cslib.IsMonadHom m n f)
+    (history : String) (subscriber : Subscriber) (inbox : LedgerM m) :
+    (receiverM history subscriber inbox).map f =
+      receiverM history subscriber (inbox.map f) := by
+  simp only [ReceiverM.map, receiverM]
+  congr 1
+  · funext row
+    split
+    · rw [← Subscribers.map_receiverM f hf]; rfl
+    · exact hf.map_pure _
+  · funext row receipt
+    split
+    · rw [← Subscribers.map_receiverM f hf]; rfl
+    · exact hf.map_pure _
+
+/-- Any monad homomorphism commutes with `BuildDecisions.retainedM`. -/
+public theorem map_retainedM {m : Type → Type _} {n : Type → Type _} [Monad m] [Monad n]
+    (f : ∀ {α}, m α → n α) (hf : Cslib.IsMonadHom m n f)
+    (outbox : LedgerM m)
+    (recipient : ReceiverM m (Event × Subscriber) Subscriber Payload Row)
+    (row : Row) :
+    f (retainedM outbox recipient row) =
+      retainedM (outbox.map f) (recipient.map f) row := by
+  simp only [retainedM, StoreM.map, ReceiverM.map, hf.map_bind]
+  congr 1; funext current
+  split
+  · rfl
+  · exact hf.map_pure _
 
 end Hydra.Controller.Notifications.BuildDecisions

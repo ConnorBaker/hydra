@@ -5,7 +5,6 @@ public import HydraWebGatewayLaws.Jobsets.ReadObservation
 public import HydraQueueLaws.Registry.RealizationInventory
 import HydraFoundationProof.WP
 public import HydraWebGatewayLaws.Jobsets.Remote
-import all HydraWeb.Jobsets.Remote
 import all HydraWeb.Jobsets.Verdict
 
 /-! Historical reads in the direct reserved publication branch. The same

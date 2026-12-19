@@ -44,7 +44,7 @@ public def Reconciled (worker : Worker UInt64 UInt64 String Output Decision)
     worker.settle h confirm = .ok (.settled true) t ∧
     worker.SettlementEffect h true confirm t ∧
     worker.verify (worker.entries.mutex.lock confirm).state = .ok () verified ∧
-    (worker.entries.ref.get : BaseIO _) verified = ⟨rows, u⟩
+    ((Hydra.WP.Mutex.ref worker.entries).get : BaseIO _) verified = ⟨rows, u⟩
 
 private theorem finish (policy : worker.terminalFailure = none) (rel : worker.release = release)
     (done : worker.finishRetirement h s = .ok (.settled true) t) :
@@ -54,7 +54,7 @@ private theorem finish (policy : worker.terminalFailure = none) (rel : worker.re
       worker.settle h confirm = .ok (.settled true) t ∧
       worker.SettlementEffect h true confirm t ∧
       worker.verify (worker.entries.mutex.lock confirm).state = .ok () verified ∧
-      (worker.entries.ref.get : BaseIO _) verified = ⟨rows, u⟩ := by
+      ((Hydra.WP.Mutex.ref worker.entries).get : BaseIO _) verified = ⟨rows, u⟩ := by
   unfold finishRetirement at done
   obtain ⟨answer, a, boundAt, tail⟩ := eio_bind_ok done
   split at tail
@@ -83,7 +83,7 @@ private theorem reconcile_row (policy : worker.terminalFailure = none) (rel : wo
   obtain ⟨heq, rfl⟩ := eio_pure_ok done
   cases heq
   clear run
-  have run := caught_ok action
+  have run := EIO.lift_toBaseIO_ok action
   clear action
   split at run
   case isFalse => cases (eio_pure_ok run).1

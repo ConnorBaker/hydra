@@ -37,4 +37,12 @@ public theorem confirmed {order : Order} {expected : Option String} {s : Session
     | error msg => simp [b] at valid
     | ok bound => exact ⟨bound, by simpa [b] using valid⟩
 
+/-- Validating a wire order produces a checked order whose claim equals `Order.check`. -/
+public theorem Order.validate_check (order : Order) (claim : Claim) :
+    order.check = .ok claim ↔ ∃ checked, order.validate = .ok checked ∧ checked.claim = claim := by
+  unfold Order.check
+  cases order.validate with
+  | error e => simp [Except.map]
+  | ok checked => simp [Except.map, eq_comm]
+
 end Hydra.Controller.NamedDelivery

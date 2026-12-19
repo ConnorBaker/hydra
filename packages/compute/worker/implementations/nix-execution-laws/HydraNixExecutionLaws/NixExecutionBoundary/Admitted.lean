@@ -124,7 +124,7 @@ public theorem completed_admitted_entry {request report : String} {s t : Token}
     obtain ⟨config, _, binding, _, _, link, _, _, _, _, b, dir, _, _, trace, _⟩ :=
       completed_admission_with_reader done
     exact ⟨_, worker, _, _, config, dir, binding, link.isSome, b, history, scope, host, claimant, port, timeoutMs,
-      ⟨json, input, (decoded parsed).1, (decoded decodedInput).1, (decoded parsedWorker).1, rfl, rfl, mode⟩,
+      ⟨json, input, (IO.ofExcept_ok parsed).1, (IO.ofExcept_ok decodedInput).1, (IO.ofExcept_ok parsedWorker).1, rfl, rfl, mode⟩,
       admitted_readback _ _ _, trace⟩
   all_goals exact False.elim (eio_throw_absurd done)
 
@@ -176,8 +176,9 @@ public theorem ordered_entry {manager : ProcessManager} {request report : String
   case isFalse => exact False.elim (eio_bind_throw_absurd done)
   rename_i canonical
   obtain ⟨worker, _, parsedWorker, done⟩ := eio_bind_ok done
-  obtain ⟨config, _, binding, installable, buildMode, link, result, u, v, _, _, dir, _, sameScope,
-    trace, reply⟩ := completed_admission_using done
+  obtain ⟨cw⟩ := completed_admission_using done
+  rcases cw with ⟨config, scope, binding, installable, buildMode, link, result, u, v, _, _, dir,
+    _, sameScope, trace, reply, zero, reportEq⟩
   obtain ⟨jsonPayload, handoff, origin, claim, path, _, e, b, c, w, derivation,
     parsedPayload, handedPayload, configEq, _, _, bindingEq, _,
     read, matched, decision, entry, joined⟩ := trace
@@ -202,15 +203,15 @@ public theorem ordered_entry {manager : ProcessManager} {request report : String
     have sameOccurrence := same.symm.trans matched
     refine ⟨_, worker, _, _, _, dir, binding, path, e, b, c, history, scope, host, claimant,
       port, timeoutMs, observed, config, installable, buildMode, root, result, u, v,
-      ⟨json, input, (decoded parsed).1, (decoded decodedInput).1, canonical,
-        (decoded parsedWorker).1, rfl, rfl, rfl, rfl⟩,
+      ⟨json, input, (IO.ofExcept_ok parsed).1, (IO.ofExcept_ok decodedInput).1, canonical,
+        (IO.ofExcept_ok parsedWorker).1, rfl, rfl, rfl, rfl⟩,
       same.symm.trans matched,
       ⟨jsonPayload, handoff, parsedPayload, handedPayload,
         (congrArg ExecutionConfig.launches configEq).trans mode, bindingEq⟩,
       called, decision, entry.linked,
       ⟨path, b, c, w, handoff.work, derivation, decision, joined⟩, mode, entry, ?_⟩
     rw [sameOccurrence]
-    exact reply
+    exact ⟨reply, zero, reportEq⟩
 
 /-- The slim invocation reads admission for its decoded route and original
 actor. The matched occurrence enters the shared local decision and writes

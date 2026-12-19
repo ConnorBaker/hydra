@@ -1,11 +1,14 @@
 module
 
 public import HydraRegistryLaws.JobsetRunRegistry.Revisits
+import HydraSemantics.KeysetScan
 import all HydraRegistryLaws.JobsetRunRegistry.Recovery
 
 /-! Returning to an eligible key behind an arbitrary held-grant cursor. -/
 
 namespace Hydra.Controller.JobsetRunRegistry.Recovery
+
+open Hydra.Semantics
 
 /-- A round, possibly observed from the middle. Only reads through the first
 empty suffix matter. Extend a finished round with empty snapshots. -/
@@ -34,30 +37,8 @@ variable {Key : Type*} [LinearOrder Key]
 public def Sweep.rows (s : Sweep Key) (n : Nat) : List Key :=
   page id (s.cursor n) (s.limit n) (s.visible n)
 
-private theorem Sweep.rank (s : Sweep Key) (n : Nat) (prior : ∀ i < n, s.rows i ≠ []) :
-    s.cursor 0 ≤ s.cursor n ∧
-      n ≤ (s.possible.filter fun k => s.cursor 0 < k ∧ k ≤ s.cursor n).card := by
-  induction n with
-  | zero => exact ⟨le_rfl, Nat.zero_le _⟩
-  | succ n ih =>
-    obtain ⟨start, size⟩ := ih (fun i lt => prior i (Nat.lt_succ_of_lt lt))
-    have nonempty := prior n (Nat.lt_succ_self n)
-    obtain ⟨k, last⟩ := Option.ne_none_iff_exists'.mp
-      (mt List.getLast?_eq_none_iff.mp nonempty)
-    have mem : k ∈ s.rows n := List.mem_of_getLast? last
-    have hit := List.mem_filter.mp (List.mem_of_mem_take mem)
-    have later : s.cursor n < k := of_decide_eq_true hit.2
-    have next : s.cursor (n + 1) = k := by
-      rw [s.step n nonempty]
-      change advance id (s.cursor n) (s.rows n) = k
-      simp [advance, last]
-    rw [next]
-    refine ⟨start.trans later.le, Nat.succ_le_of_lt (size.trans_lt (Finset.card_lt_card ?_))⟩
-    refine ⟨fun j hj => ?_, fun sub => ?_⟩
-    · obtain ⟨ok, lo, hi⟩ := Finset.mem_filter.mp hj
-      exact Finset.mem_filter.mpr ⟨ok, lo, hi.trans later.le⟩
-    · exact later.not_ge (Finset.mem_filter.mp (sub (Finset.mem_filter.mpr
-        ⟨s.bounded n k hit.1, start.trans_lt later, le_rfl⟩))).2.2
+private def Sweep.toKeyset (s : Sweep Key) : KeysetScan.Sweep Key :=
+  ⟨s.possible, s.visible, s.cursor, s.limit, s.bounded, s.ordered, s.positive, s.step⟩
 
 /-- Count nonempty pages when the first empty suffix of the current round
 immediately starts the next round. The target need only remain visible to
@@ -68,55 +49,15 @@ public theorem held_revisit (old fresh : Sweep Key) (target : Key)
     ∃ n m, old.rows n = [] ∧ (∀ i < n, old.rows i ≠ []) ∧
       (∀ i < m, fresh.rows i ≠ []) ∧ target ∈ fresh.rows m ∧
       n + m ≤ (old.possible.filter (old.cursor 0 < ·)).card +
-        (fresh.possible.filter (· < target)).card := by
-  obtain ⟨n, _, empty, prior, _⟩ := coverage_at_finite_cut old.possible old.visible old.cursor
-    old.limit old.bounded old.ordered old.positive old.step
-  -- Stop at the target. Past it a singleton snapshot has empty suffix.
-  let seen := fun i => if fresh.cursor i < target then fresh.visible i else [target]
-  have after (i : Nat) (h : ¬ fresh.cursor i < target) :
-      page id (fresh.cursor i) (fresh.limit i) (seen i) = [] := by
-    simp [seen, h, page, pending]
-  have bounded : ∀ i, ∀ k ∈ seen i, k ∈ fresh.possible := by
-    intro i k mem
-    by_cases h : fresh.cursor i < target
-    · exact fresh.bounded i k (by simpa [seen, h] using mem)
-    · have : k = target := by simpa [seen, h] using mem
-      exact this.symm ▸ fresh.bounded 0 target (stays 0 start)
-  obtain ⟨endAt, _, _, before, cover⟩ := coverage_at_finite_cut fresh.possible seen fresh.cursor
-    fresh.limit bounded (by intro i; unfold seen; split; exact fresh.ordered i; simp)
-    fresh.positive (by
-      intro i present
-      have h := of_not_not (mt (after i) present)
-      simp only [seen, h, ↓reduceIte] at present ⊢
-      exact fresh.step i present)
-  obtain ⟨m, lt, hit⟩ := cover target start (by
-    intro i _
-    unfold seen
-    split
-    · exact stays i ‹_›
-    · simp)
-  have ahead : fresh.cursor m < target :=
-    of_decide_eq_true (List.mem_filter.mp (List.mem_of_mem_take hit)).2
-  have earlier : ∀ i < m, fresh.rows i ≠ [] := by
-    intro i hi
-    have present := before i (hi.trans lt)
-    have h := of_not_not (mt (after i) present)
-    simpa [seen, h, Sweep.rows] using present
-  refine ⟨n, m, empty, prior, earlier, by simpa [seen, ahead, Sweep.rows] using hit,
-    Nat.add_le_add ((old.rank n prior).2.trans (Finset.card_le_card ?_))
-      ((fresh.rank m earlier).2.trans (Finset.card_le_card ?_))⟩
-  · intro k hk
-    obtain ⟨mem, lo, _⟩ := Finset.mem_filter.mp hk
-    exact Finset.mem_filter.mpr ⟨mem, lo⟩
-  · intro k hk
-    obtain ⟨mem, _, hi⟩ := Finset.mem_filter.mp hk
-    exact Finset.mem_filter.mpr ⟨mem, hi.trans_lt ahead⟩
+        (fresh.possible.filter (· < target)).card :=
+  KeysetScan.Sweep.held_revisit old.toKeyset fresh.toKeyset target start stays
 
 /-- Even if it immediately reappears, a missing key can fall behind the
 very first fresh page. -/
 public theorem absent_at_restart :
     page id 0 1 [(2 : Nat)] = [2] ∧
     let next := advance id 0 (page id 0 1 [(2 : Nat)])
-    1 ∈ [1, 2] ∧ page id next 1 [1, 2] = [] := by decide
+    1 ∈ [1, 2] ∧ page id next 1 [1, 2] = [] :=
+  KeysetScan.absent_at_restart
 
 end Hydra.Controller.JobsetRunRegistry.Recovery

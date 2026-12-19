@@ -1,5 +1,5 @@
-import HydraAdmissionSQLiteLaws.Runtime.SubscriberController
-import HydraAdmissionSQLiteLaws.Runtime.Subscribers
+import HydraAdmissionSQLite.SubscriberController
+import HydraAdmissionSQLite.Subscribers
 import HydraAdmissionSQLite.SharedRealization
 import HydraEvaluationLaws.Execution.SharedAdmission
 import HydraCompletionSQLite.Reserved
