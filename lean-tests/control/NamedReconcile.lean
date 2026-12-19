@@ -54,7 +54,7 @@ private def install (source ledger : Postgres.Transaction) (c : Config)
   let port := (← IO.getEnv "PGPORT").getD "5432"
   let service := dir / "slot.conf"
   IO.FS.writeFile service s!"[child]\nhost={host}\nport={port}\ndbname=issuer_worker\nuser={user}\ntarget_session_attrs=read-write\n"
-  let pool ← Hydra.Agent.RecoveryPostgres.openEvidenceService ⟨psql, service, "child"⟩ "child" 1
+  let (pool, _) ← Hydra.Agent.RecoveryPostgres.openEvidenceService ⟨psql, service, "child"⟩ "child" 1
   let some pin := pool.pool.store.lineage | throw (IO.userError "missing worker history")
   let token := Hydra.Sql.encodeBlob (← IO.getRandomBytes 32)
   let t : Target := ⟨pin.identity, token, "builder", 19⟩

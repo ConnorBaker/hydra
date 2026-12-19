@@ -1,7 +1,7 @@
 # Hydra Lean `v4.38.0-rc1` / `v4.38.0-rc2` & `mathlib4@v4.38.0-rc1` Migration Guide
 
 **Scope & Baseline:**
-- Hydra currently targets **`leanprover/lean4:v4.37.1`** with **`lean-beam@01079ce9`** (`packaging/lean/beam.nix`), evaluating a future upgrade to **`leanprover/lean4@v4.38.0-rc1`** (`4b0b4e96`, 2026-12-17) / **`v4.38.0-rc2`** (`f0762daa`, 2026-12-19, adding `#17275`, `#17288`, `#17299` over `rc1`) and **`mathlib4@v4.38.0-rc1`**.
+- Hydra currently targets the toolchain pinned in `lean-toolchain` (`v4.37.1`) and `lean-beam` (`packaging/lean/beam.nix`), evaluating a future upgrade to **`leanprover/lean4@v4.38.0-rc1`** (`4b0b4e96`, 2026-12-17) / **`v4.38.0-rc2`** (`f0762daa`, 2026-12-19, adding `#17275`, `#17288`, `#17299` over `rc1`) and **`mathlib4@v4.38.0-rc1`**.
 - `lakefile.toml` and `packaging/lean/workspace.nix` set `warningAsError = true` globally across all `packages/` and `services/`. **Any deprecation warning is a build failure.**
 
 ---
@@ -103,14 +103,14 @@ In `v4.38.0`, returning from `main` or calling `IO.Process.exit` (which gains `g
 
 | Dependency | Recommended Immediate Action for `v4.38.0-rc1` | `v4.38.0-rc2` Status |
 |---|---|---|
-| `leanprover/lean4` | Tag `v4.38.0-rc1` (`4b0b4e96`) | Tag `v4.38.0-rc2` (`f0762daa`) |
-| `lean-beam` (`01079ce9`) | **READY** — already targets `v4.38.0-rc1` (also bundled in `lean4` tarball via `#16915`) | Ready |
-| `batteries`, `cslib`, `repl`, `verso` | **READY** — all have `v4.38.0-rc1` tags (`8002ef06`, `700f9ee9`, `da3905e8`, `80551c0b`) | Ready unless bumped |
-| `mathlib4` | **READY** — `v4.38.0-rc1` (`59eeb892`, PR `#47513`) | **NOT READY** — no `v4.38.0-rc2` tag yet |
-| `lean_vir` (`1a7ce9a1`) | **BLOCKED** — requires 5-site patch adding `mod : Name` to `IR.Expr.{fap,pap}` (`#16966`) | Same |
-| `verso-blueprint` (`1b9f303c`) | **BLOCKED** — requires patches for `#16693` (`HtmlId.lean:14`), `#17137` (`SorryAnalysis.lean:141`, `Validation/Lean.lean:190,254`), `#16917` (`Canonical.lean:111-112`, `Semantic.lean:44-45`), plus `lean_vir` | Same |
-| `loogle` (`9f11169a`) | **TEST REQUIRED** — unmaintained upstream (`v4.30.0-rc1`), no obvious breaking symbols | Same |
-| `lean-grpc` (`2e7712ae`) | **CORE READY / PROOFS BLOCKED** — core libs clean; `Proofs/*` blocked on `#16693`; `AsyncTlsLoopback.lean:136` timing | Same |
+| `leanprover/lean4` | Tag `v4.38.0-rc1` | Tag `v4.38.0-rc2` |
+| `lean-beam` (`packaging/lean/beam.nix`) | **READY** — already targets `v4.38.0-rc1` (also bundled in `lean4` tarball via `#16915`) | Ready |
+| `batteries`, `cslib`, `repl`, `verso` (`lake-manifest.json`) | **READY** — all have `v4.38.0-rc1` tags | Ready unless bumped |
+| `mathlib4` (`lake-manifest.json`) | **READY** — `v4.38.0-rc1` (PR `#47513`) | **NOT READY** — no `v4.38.0-rc2` tag yet |
+| `lean_vir` (`lake-manifest.json`) | **BLOCKED** — requires 5-site patch adding `mod : Name` to `IR.Expr.{fap,pap}` (`#16966`) | Same |
+| `verso-blueprint` (`lake-manifest.json`) | **BLOCKED** — requires patches for `#16693` (`HtmlId.lean:14`), `#17137` (`SorryAnalysis.lean:141`, `Validation/Lean.lean:190,254`), `#16917` (`Canonical.lean:111-112`, `Semantic.lean:44-45`), plus `lean_vir` | Same |
+| `loogle` (`lake-manifest.json`) | **TEST REQUIRED** — unmaintained upstream, no obvious breaking symbols | Same |
+| `lean-grpc` (`lake-manifest.json`) | **CORE READY / PROOFS BLOCKED** — core libs clean; `Proofs/*` blocked on `#16693`; `AsyncTlsLoopback.lean:136` timing | Same |
 
 ---
 

@@ -2,10 +2,10 @@ module
 
 public import HydraCompletionApi.Reserved
 
-/-! Inputs to the publication checkpoint. The trusted delivery adapter
-opts into the private constructor to connect its verified retention path.
-Ordinary imports can inspect an authorization but cannot issue one or
-change a read into a commit. No database handle crosses this boundary. -/
+/-! Inputs to the native publication checkpoint. Verification of a
+retained reference belongs to the delivery adapter, while binding and
+committing checkpoints require a `Hydra.Completion.Postgres.Evidence.PublicationAuthority`.
+No database handle crosses this boundary. -/
 
 namespace Hydra.Completion.Postgres.Publication
 
@@ -28,16 +28,5 @@ public structure Link where
   target : Target
   /-- Canonical reference returned after checking the prepared root. -/
   reference : ByteArray
-
-private opaque representation (α : Type) : Σ carrier : Type, α ≃ carrier := ⟨α, Equiv.refl _⟩
-
-/-- Permission to submit exactly this kind of checkpoint input. -/
-public def Authorization (α : Type) := (representation α).1
-
-private def authorize {α : Type} (value : α) : Authorization α := (representation α).2 value
-
-/-- Inspect the fixed input without granting permission for another. -/
-public def Authorization.input {α : Type} (authorization : Authorization α) : α :=
-  (representation α).2.symm authorization
 
 end Hydra.Completion.Postgres.Publication

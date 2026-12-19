@@ -447,11 +447,11 @@ private def openEvidenceLedger (config : LedgerConfig) (managed : Bool) :
     let (pool, launches) ← match config.postgres, config.postgresRoute with
       | some target, none => do
         let service := target.connection executable
-        let pool ← Agent.RecoveryPostgres.openEvidenceService service config.pool slots.toUInt64
+        let (pool, _) ← Agent.RecoveryPostgres.openEvidenceService service config.pool slots.toUInt64
         pure (pool, Agent.NixExecutionBoundary.LaunchLedger.postgresEvidence service config.pool slots.toUInt64)
       | none, some route => do
         let target ← route.resolve executable "HYDRA_WORKER_SQLITE"
-        let pool ← Agent.RecoveryPostgres.Routing.openEvidencePool target config.pool slots.toUInt64
+        let (pool, _) ← Agent.RecoveryPostgres.Routing.openEvidencePool target config.pool slots.toUInt64
         pure (pool, Agent.NixExecutionBoundary.LaunchLedger.postgresEvidenceRouted target config.pool slots.toUInt64)
       | _, _ => throw (IO.userError "evidenced PostgreSQL requires exactly one of ledger.postgres and ledger.postgresRoute")
     let ledger := pool.pool.store

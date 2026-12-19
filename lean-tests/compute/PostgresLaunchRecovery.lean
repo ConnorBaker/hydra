@@ -130,11 +130,16 @@ private def lastSlot (psql : System.FilePath) (store : ReservedStore) : IO Unit 
     "the refused operation could not take the released slot"
   checkAndRetire loser
 
--- An ordinary evidence pool cannot be promoted by a caller.
-example (_pool : Postgres.Evidence.Pool) : True := by
+-- An ordinary evidence pool cannot be promoted or used as a publication authority by a caller.
+example (_pool : Postgres.Evidence.Pool) (_managed : Postgres.Evidence.ManagedPool) : True := by
   fail_if_success have : Postgres.Evidence.ManagedPool := _pool
+  fail_if_success have : Postgres.Evidence.PublicationAuthority := _pool
+  fail_if_success have : Postgres.Evidence.PublicationAuthority := _managed
   fail_if_success
     suffices Postgres.Evidence.ManagedPool from trivial
+    constructor
+  fail_if_success
+    suffices Postgres.Evidence.PublicationAuthority from trivial
     constructor
   trivial
 
@@ -149,7 +154,7 @@ private def rejected (action : IO α) (reason : String) : IO Unit := do
   require (error.toString.contains reason) s!"unexpected rejection: {error}"
 
 private def seedEvidence (psql : System.FilePath) : IO Unit := do
-  let authority ← Postgres.Evidence.openManagedPool (fixed psql) pool 1
+  let (authority, _) ← Postgres.Evidence.openManagedPool (fixed psql) pool 1
   let store := authority.pool.store
   let guard ← managed authority.journal
   let ⟨key, dispatch⟩ := original
@@ -169,7 +174,7 @@ private def seedEvidence (psql : System.FilePath) : IO Unit := do
 private def recoverEvidence (psql : System.FilePath) : IO Unit := do
   let client := fixed psql
   rejected (Postgres.Evidence.openPool client pool 1) "different pool or routing authority"
-  let authority ← Postgres.Evidence.openManagedPool client pool 1
+  let (authority, _) ← Postgres.Evidence.openManagedPool client pool 1
   let store := authority.pool.store
   let guard ← managed authority.journal
   let ⟨key, dispatch⟩ := original

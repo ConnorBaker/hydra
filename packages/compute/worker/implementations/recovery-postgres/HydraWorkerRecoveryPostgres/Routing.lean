@@ -79,7 +79,7 @@ public def openPool (target : Target) (pool : String) (slots : UInt64) :
 /-- Route every store, journal and activation transaction through the same
 managed evidence authority. -/
 public def openEvidencePool (target : Target) (pool : String) (slots : UInt64) :
-    IO Postgres.Evidence.ManagedPool :=
+    IO (Postgres.Evidence.ManagedPool × Postgres.Evidence.PublicationAuthority) :=
   Postgres.Evidence.openManagedPool (target.launchAuthority target.locate) pool slots
 
 /-- Verify or inspect the original evidence history without provisioning. -/

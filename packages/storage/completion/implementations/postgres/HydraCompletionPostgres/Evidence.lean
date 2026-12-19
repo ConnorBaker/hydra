@@ -172,13 +172,26 @@ private def provisionPool (mode : Settlement) (authority : LaunchAuthority)
   let lineage : LedgerLineage := ⟨table, identity, discard (execute "SELECT 1" true)⟩
   return representation.2 ⟨lineage, execute⟩
 
+private opaque publicationRepresentation : Σ carrier : Type, Pool ≃ carrier := ⟨Pool, Equiv.refl _⟩
+
+/-- Separate capability for binding a destination policy and reading or
+committing native publication checkpoints on this pinned history.
+Provision this only to the verified publication adapter. A caller
+holding only `Pool` or `ManagedPool` cannot obtain this capability. -/
+public def PublicationAuthority := publicationRepresentation.1
+
+private def PublicationAuthority.pool (authority : PublicationAuthority) : Pool :=
+  publicationRepresentation.2.symm authority
+
 /-- Provision the immutable pool binding and return its identity in the
 same transaction. Every subsequent operation requires a writable primary
 and checks that binding and identity inside the selected transaction.
 A fixed client must still exclude divergent writable copies of the history.
 An explicitly routed client also checks its selected writer epoch. -/
-public def openPool (authority : LaunchAuthority) (name : String) (slots : UInt64) : IO Pool :=
-  provisionPool .standalone authority name slots
+public def openPool (authority : LaunchAuthority) (name : String) (slots : UInt64) :
+    IO (Pool × PublicationAuthority) := do
+  let pool ← provisionPool .standalone authority name slots
+  return (pool, publicationRepresentation.2 pool)
 
 private opaque managedRepresentation : Σ carrier : Type, Pool ≃ carrier := ⟨Pool, Equiv.refl _⟩
 
@@ -189,10 +202,11 @@ public def ManagedPool := managedRepresentation.1
 /-- Provision the journal and settlement guard only on a new history.
 A reopen requires the same mode, route, pool and quota. -/
 public def openManagedPool (authority : LaunchAuthority) (name : String) (slots : UInt64) :
-    IO ManagedPool := do
-  return managedRepresentation.2 (← provisionPool .managed authority name slots)
+    IO (ManagedPool × PublicationAuthority) := do
+  let pool ← provisionPool .managed authority name slots
+  return (managedRepresentation.2 pool, publicationRepresentation.2 pool)
 
-/-- The same pinned pool for grants, exact terminal decisions and publication. -/
+/-- The same pinned pool for grants and exact terminal decisions. -/
 public def ManagedPool.pool (managed : ManagedPool) : Pool := managedRepresentation.2.symm managed
 
 /-- The worker is trusted to attest actual whole-occurrence quiescence.
@@ -263,7 +277,7 @@ public def detached (authority : LaunchAuthority) (name : String) (slots : UInt6
     readLaunchable := fun key dispatch => readLaunchableIn .evidenced execute key dispatch "true"
   }
 
-open Hydra.Completion.Postgres.Publication (Authorization Target Link)
+open Hydra.Completion.Postgres.Publication (Target Link)
 
 private def policyBytes (destination : String) : String :=
   s!"decode('{Sql.encodeBlob destination.toUTF8}', 'hex')"
@@ -280,8 +294,9 @@ private def checkPolicy (destination : String) : String := s!"
 singleton and empty journal. Existing initialized journals reopen unchanged.
 An older pool without these tables is indistinguishable from a partial
 restore and can still serve completion, but cannot open publication. -/
-public def Pool.openPublication (pool : Pool) (policy : Authorization String) : IO LedgerLineage := do
-  let destination := policy.input
+public def PublicationAuthority.openPublication (authority : PublicationAuthority) (destination : String) :
+    IO LedgerLineage := do
+  let pool := authority.pool
   discard <| pool.adapter.execute s!"
     SELECT pg_advisory_xact_lock(hashtext('{table}.publications'));
     UPDATE {table}.publication_policy SET binding = {policyBytes destination}
@@ -306,8 +321,9 @@ private def Pool.terminal (pool : Pool) (target : Target) : IO String := do
 
 /-- Check the original winner, terminal bytes and pinned destination before
 observing a retained link. A missing matching terminal is an error. -/
-public def Pool.readPublication (pool : Pool) (request : Authorization Target) : IO (Option ByteArray) := do
-  let target := request.input
+public def PublicationAuthority.readPublication (authority : PublicationAuthority) (target : Target) :
+    IO (Option ByteArray) := do
+  let pool := authority.pool
   let success ← pool.terminal target
   let answer ← pool.adapter.execute s!"
     {checkPolicy target.destination}
@@ -323,18 +339,20 @@ public def Pool.readPublication (pool : Pool) (request : Authorization Target) :
 
 /-- Recheck the same target under the live writer gate in the insert
 transaction. Only the exact retained link may replay a committed entry. -/
-public def Pool.commitPublication (pool : Pool) (request : Authorization Link) : IO Bool := do
-  let ⟨target, reference⟩ := request.input
+public def PublicationAuthority.commitPublication (authority : PublicationAuthority) (link : Link) :
+    IO Bool := do
+  let pool := authority.pool
+  let ⟨target, reference⟩ := link
   let success ← pool.terminal target
-  let link := s!"decode('{Sql.encodeBlob reference}', 'hex')"
+  let linkBytes := s!"decode('{Sql.encodeBlob reference}', 'hex')"
   let answer ← pool.adapter.execute s!"
     {checkPolicy target.destination}
     INSERT INTO {table}.publications
-    SELECT request_id, generation, success_reference, {link} FROM ({success}) AS r
+    SELECT request_id, generation, success_reference, {linkBytes} FROM ({success}) AS r
     ON CONFLICT (request_id, generation) DO NOTHING;
     SELECT EXISTS (
       SELECT 1 FROM ({success}) AS r JOIN {table}.publications AS p USING (request_id, generation)
-      WHERE p.native_result = r.success_reference AND p.retention_reference = {link}
+      WHERE p.native_result = r.success_reference AND p.retention_reference = {linkBytes}
     )" false
   return answer == "t"
 

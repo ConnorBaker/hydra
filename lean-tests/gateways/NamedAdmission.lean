@@ -1169,7 +1169,7 @@ private structure Slot where
 
 private def slot (source writer : Postgres.Transaction) (c : Config) (seed : Bool)
     (directory : System.FilePath) (psql service worker disabled system : String) (tools : Option Tools) : IO Slot := do
-  let pool ← Hydra.Agent.RecoveryPostgres.openEvidenceService ⟨psql, service, "child"⟩ "child" 1
+  let (pool, _) ← Hydra.Agent.RecoveryPostgres.openEvidenceService ⟨psql, service, "child"⟩ "child" 1
   let some pin := pool.pool.store.lineage | throw (IO.userError "missing managed lineage")
   let config := directory / "worker.json"
   let boundary := directory / "boundary"

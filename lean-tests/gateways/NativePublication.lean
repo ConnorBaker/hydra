@@ -31,19 +31,27 @@ example (_journal : Journal) (_completed : Completed) : True := by
   fail_if_success have : IO Bool := _journal.commit _completed "unrelated".toUTF8
   trivial
 
--- Checkpoint descriptions are ordinary data. A read or plain bytes
--- cannot stand in for authorization from the verified commit path.
-open Hydra.Completion.Postgres.Publication (Authorization Target Link) in
-example (_pool : Postgres.Evidence.Pool) (_query : Authorization Target) (_link : Link) : True := by
+-- Publication capability and checkpoint descriptions are strictly separated.
+-- Callers holding only `Pool` or `ManagedPool` cannot obtain `PublicationAuthority`
+-- or open, read or commit publications.
+open Hydra.Completion.Postgres.Evidence (Pool ManagedPool PublicationAuthority) in
+open Hydra.Completion.Postgres.Publication (Target Link) in
+example (_pool : Pool) (_managed : ManagedPool) (_authority : PublicationAuthority)
+    (_destination : Destination) (_target : Target) (_link : Link) : True := by
   fail_if_success
-    suffices Authorization Link from trivial
+    suffices PublicationAuthority from trivial
     constructor
-  fail_if_success have : Authorization Link := Postgres.Publication.authorize _link
-  fail_if_success have : IO Bool := _pool.commitPublication _query
+  fail_if_success have : PublicationAuthority := _pool
+  fail_if_success have : PublicationAuthority := _managed
+  fail_if_success have : Pool := _authority
+  fail_if_success have : IO Journal := NativePublication.Postgres.openJournal _pool _destination
   fail_if_success have : IO Bool := _pool.commitPublication _link
-  fail_if_success have : IO Bool := _pool.commitPublication _link.reference
+  fail_if_success have : IO (Option ByteArray) := _pool.readPublication _target
   fail_if_success have : IO LedgerLineage := _pool.openPublication _link.target.destination
+  fail_if_success have : IO Bool := _authority.commitPublication _target
+  fail_if_success have : IO Bool := _authority.commitPublication _link.reference
   fail_if_success have : IO String := _pool.adapter.execute "SELECT 1" true
+  fail_if_success have : IO String := _authority.pool.adapter.execute "SELECT 1" true
   trivial
 
 example {_destination _other : Destination} {_result _next : Completed}
@@ -477,7 +485,7 @@ private def pgTest (mode : String) (psql nix nixStore directory : System.FilePat
       | throw (IO.userError "missing scalar grant")
     let .committed ← plain.resolve key call.request.claimant assignment .succeeded
       | throw (IO.userError "missing scalar success")
-  let pool ← Postgres.Evidence.openPool scope "native" 1
+  let (pool, pub) ← Postgres.Evidence.openPool scope "native" 1
   let store := pool.store
   if mode == "pg-seed" then
     let .unknown ← store.read key | throw (IO.userError "status-only success supplied evidence")
@@ -488,7 +496,7 @@ private def pgTest (mode : String) (psql nix nixStore directory : System.FilePat
   let receipt := completed.receipt.encode
   require (receipt == (← IO.FS.readBinFile (directory / "original-receipt"))) "native result changed"
   let destination ← openDestination nix nixStore "/nix/store" (settings directory)
-  let journal ← NativePublication.Postgres.openJournal pool destination
+  let journal ← NativePublication.Postgres.openJournal pub destination
   let assignment := completed.handle.dispatch.assignment
   let resolve := store.resolve key call.request.claimant assignment
   match mode with
@@ -501,14 +509,14 @@ private def pgTest (mode : String) (psql nix nixStore directory : System.FilePat
     fails (Postgres.Evidence.openManagedPool scope "native" 1) "managed journal adopted a standalone pool"
     fails (Postgres.Evidence.openPool scope "native" 2) "quota changed across reopen"
     let other ← openDestination nix nixStore "/nix/store" { settings directory with authority := 82 }
-    fails (NativePublication.Postgres.openJournal pool other) "changed destination policy reopened"
+    fails (NativePublication.Postgres.openJournal pub other) "changed destination policy reopened"
     rejected (publish journal other completed) "changed destination policy"
     discard <| sql "CREATE TABLE hydra_reserved_evidenced.saved AS SELECT lineage FROM hydra_reserved_evidenced.slot_pool;
       UPDATE hydra_reserved_evidenced.slot_pool SET lineage = gen_random_uuid();"
     fails (store.read key) "stale completion handle read another history"
     rejected (publish journal destination completed) "stale publication handle"
-    let otherPool ← Postgres.Evidence.openPool scope "native" 1
-    let foreignJournal ← NativePublication.Postgres.openJournal otherPool destination
+    let (_, otherPub) ← Postgres.Evidence.openPool scope "native" 1
+    let foreignJournal ← NativePublication.Postgres.openJournal otherPub destination
     rejected (publish foreignJournal destination completed) "matching bytes under another ledger identity"
     rejectForeignRead foreignJournal destination completed
     discard <| sql "UPDATE hydra_reserved_evidenced.slot_pool SET lineage = (SELECT lineage FROM hydra_reserved_evidenced.saved);
@@ -549,22 +557,22 @@ private def pgTest (mode : String) (psql nix nixStore directory : System.FilePat
     discard <| sql "CREATE TABLE hydra_reserved_evidenced.policy_copy AS
       TABLE hydra_reserved_evidenced.publication_policy;
       DELETE FROM hydra_reserved_evidenced.publication_policy"
-    fails (NativePublication.Postgres.openJournal pool destination) "replaced a missing publication policy"
+    fails (NativePublication.Postgres.openJournal pub destination) "replaced a missing publication policy"
     discard <| sql "INSERT INTO hydra_reserved_evidenced.publication_policy
       TABLE hydra_reserved_evidenced.policy_copy"
     -- Missing relations must never be silently replaced with empty
     -- history. Older pools with neither journal table still serve receipts.
     let other ← openDestination nix nixStore "/nix/store" { settings directory with authority := 82 }
     discard <| sql "ALTER TABLE hydra_reserved_evidenced.publications RENAME TO lost_links"
-    fails (NativePublication.Postgres.openJournal pool destination) "recreated missing links"
+    fails (NativePublication.Postgres.openJournal pub destination) "recreated missing links"
     discard <| sql "ALTER TABLE hydra_reserved_evidenced.publication_policy RENAME TO lost_policy"
-    let reopened ← Postgres.Evidence.openPool scope "native" 1
+    let (reopened, reopenedPub) ← Postgres.Evidence.openPool scope "native" 1
     let .terminal (.succeeded original) ← reopened.store.read key
       | throw (IO.userError "missing publication metadata hid completion")
     require (original == receipt) "changed completion while reopening without publication"
-    fails (NativePublication.Postgres.openJournal reopened other) "rebound a missing journal"
+    fails (NativePublication.Postgres.openJournal reopenedPub other) "rebound a missing journal"
     discard <| sql "ALTER TABLE hydra_reserved_evidenced.lost_links RENAME TO publications"
-    fails (NativePublication.Postgres.openJournal reopened destination) "replaced missing policy table"
+    fails (NativePublication.Postgres.openJournal reopenedPub destination) "replaced missing policy table"
     discard <| sql "ALTER TABLE hydra_reserved_evidenced.lost_policy RENAME TO publication_policy;
       ALTER TABLE hydra_reserved_evidenced.slot_grants RENAME TO lost_holds"
     fails (Postgres.Evidence.openPool scope "native" 1) "recreated missing capacity history"

@@ -2,15 +2,16 @@ module
 
 public import HydraDeliveryNix.NativePublication
 public import HydraCompletionPostgres.Evidence
-import all HydraCompletionPostgres.Publication
+import HydraCompletionPostgres.Publication
 
-/-! Bridge verified native publications to the pinned PostgreSQL pool.
-Only this trusted adapter issues checkpoint inputs for its journal. -/
+/-! Bridge verified native publications to the pinned PostgreSQL
+`PublicationAuthority` capability. Callers holding only `Pool` or
+`ManagedPool` cannot open, read or commit publications here. -/
 
 namespace Hydra.Controller.NativePublication.Postgres
 
 open Hydra.Completion
-open Hydra.Completion.Postgres.Evidence (Pool)
+open Hydra.Completion.Postgres.Evidence (PublicationAuthority)
 open Hydra.Completion.Postgres.Publication (Target)
 
 private def target (destination : Destination) (result : Completed) : IO Target := do
@@ -18,16 +19,16 @@ private def target (destination : Destination) (result : Completed) : IO Target 
     | throw (IO.userError "native publication requires a pinned completion ledger")
   return ⟨lineage, result.handle.key, result.handle.dispatch, result.receipt.encode, destination.binding⟩
 
-/-- Bind this pool to a single destination policy. The operator must give
-each ledger its own authority namespace in any shared root directory.
+/-- Bind this publication capability to a single destination policy. The operator
+must give each ledger its own authority namespace in any shared root directory.
 Historical success and a committed link do not imply a live GC root. -/
-public def openJournal (pool : Pool) (destination : Destination) : IO Journal := do
-  let lineage ← pool.openPublication (Hydra.Completion.Postgres.Publication.authorize destination.binding)
+public def openJournal (authority : PublicationAuthority) (destination : Destination) : IO Journal := do
+  let lineage ← authority.openPublication destination.binding
   let read := fun result => do
-    pool.readPublication (Hydra.Completion.Postgres.Publication.authorize (← target destination result))
+    authority.readPublication (← target destination result)
   -- Only the private journal callback receives a verified reference.
   let commit := fun result reference => do
-    pool.commitPublication (Hydra.Completion.Postgres.Publication.authorize ⟨← target destination result, reference⟩)
+    authority.commitPublication ⟨← target destination result, reference⟩
   return Journal.openAdapter lineage read commit (some destination.binding)
 
 end Hydra.Controller.NativePublication.Postgres

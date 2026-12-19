@@ -520,7 +520,7 @@ tag := "eks-worker-design"
 
 The AWS design still needs {ref "completion-checklist"}[hosted acceptance]. Keep one public origin behind an [Application Load Balancer](https://docs.aws.amazon.com/eks/latest/userguide/aws-load-balancer-controller.html) and dispatch privately to the selected worker.
 
-In the [AWS examples](https://github.com/ConnorBaker/hydra-examples/blob/838ba4ed1479436744f423739e2cdd3ac1d885e9/aws/README.md), `nixos-ha`, `managed` and `eks` start with fixed evaluator and builder hosts. `eks-fleet` uses the {ref "warm-worker-deployment"}[direct SQLite pool] with HiGHS and one coordinator. The {bpref "postgres-warm-scaler-command"}[standalone PostgreSQL scaler] serves a separate managed pool and {bpref "postgres-warm-scaler"}[refuses controlled intake]. Its fixture uses PostgreSQL and simulates Kubernetes.
+In the [AWS examples repository](https://github.com/ConnorBaker/hydra-examples), `nixos-ha` and `managed-ec2` run replicated PostgreSQL or RDS with fixed evaluator and builder hosts, while `eks-fleet` pairs RDS PostgreSQL, stateless replicated coordinators with HiGHS and mutual in-flight evaluator successors, the elected PostgreSQL scaler, and stock worker Pods. The {bpref "postgres-warm-scaler-command"}[standalone PostgreSQL scaler] serves a separate managed pool and {bpref "postgres-warm-scaler"}[refuses controlled intake]. Its fixture uses PostgreSQL and simulates Kubernetes.
 
 ## Which requests can a successor fence?
 

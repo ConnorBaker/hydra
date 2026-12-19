@@ -9,9 +9,9 @@ namespace Hydra.Agent.RecoveryPostgres
 
 open Hydra.Completion
 
-/-- Open one managed evidence authority for the worker's store and journal. -/
+/-- Open one managed evidence authority and its attenuated publication capability for the worker's store and journal. -/
 public def openEvidenceService (service : Service) (pool : String) (slots : UInt64) :
-    IO Postgres.Evidence.ManagedPool :=
+    IO (Postgres.Evidence.ManagedPool × Postgres.Evidence.PublicationAuthority) :=
   Postgres.Evidence.openManagedPool (LaunchAuthority.fixed service.client) pool slots
 
 /-- Restrict a detached process to observations on the worker's original pool. -/

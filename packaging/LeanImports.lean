@@ -171,15 +171,7 @@ private def leafAllows (srcLeaf dstLeaf : String) (dstIsFoundationCore : Bool) :
   | "service" => ["api", "core", "impl"].contains dstLeaf
   | _ => false
 
--- Static friend capability sealers across runtime packages: `(friendFile, sealedModule)`.
--- Every entry must match an active runtime `import all` edge so stale grants fail.
-private def staticCapabilityFriends : Array (String × Name) := #[
-  ("packages/control/delivery/implementations/postgres/HydraDeliveryPostgres/NativePublication.lean",
-   `HydraCompletionPostgres.Publication)
-]
-
-private def checkArchitecture (key : String) (pkg : Package) (dep : Option Package) (imp : Import) :
-    IO (Option (String × Name)) := do
+private def checkArchitecture (key : String) (pkg : Package) (dep : Option Package) (imp : Import) : IO Unit := do
   let srcArch ← classifyPackage pkg
   match dep with
   | none =>
@@ -188,23 +180,17 @@ private def checkArchitecture (key : String) (pkg : Package) (dep : Option Packa
     if srcArch.isRuntime && imp.importAll &&
         (imp.module.getRoot == `Init || imp.module.getRoot == `Std) then
       throw (IO.userError s!"{key}: runtime package {pkg.dir} ({srcArch.leaf}) cannot `import all` {imp.module}")
-    return none
   | some dst =>
     let dstArch ← classifyPackage dst
-    let mut friendGrant := none
     if pkg.name != dst.name then
       if imp.importAll && srcArch.isRuntime then
-        let grant := (key, imp.module)
-        unless staticCapabilityFriends.contains grant do
-          throw (IO.userError s!"{key}: runtime package {pkg.dir} cannot `import all` cross-package {imp.module} ({dst.dir})")
-        friendGrant := some grant
+        throw (IO.userError s!"{key}: runtime package {pkg.dir} ({srcArch.leaf}) cannot `import all` cross-package {imp.module} ({dst.dir})")
       unless leafAllows srcArch.leaf dstArch.leaf (dst.dir == "packages/foundation/core") do
         throw (IO.userError s!"{key}: layer violation {pkg.dir} ({srcArch.leaf}) -> {dst.dir} ({dstArch.leaf})")
       if srcArch.isRuntime && dst.dir == "packages/foundation/proof" then
         throw (IO.userError s!"{key}: runtime package {pkg.dir} cannot import foundation/proof ({imp.module})")
       if srcArch.leaf != "system-laws" && dstArch.rank > srcArch.rank then
         throw (IO.userError s!"{key}: upward plane import {pkg.dir} ({srcArch.plane}) -> {dst.dir} ({dstArch.plane})")
-    return friendGrant
 
 private def workspace (root : FilePath) : IO Workspace := do
   let cfg ← load root
@@ -276,7 +262,7 @@ private def localFile (ws : Workspace) (name : Name) : IO (Option String) := do
   return none
 
 private def row (root : FilePath) (ws : Workspace) (files : Sources)
-    (key : String) (name : Name) (owner : Option Package) : IO (String × Array Name × Array (String × Name)) := do
+    (key : String) (name : Name) (owner : Option Package) : IO (String × Array Name) := do
   let text ← IO.FS.readFile (root / key)
   let (header, _, messages) ← Parser.parseHeader (Parser.mkInputContext text key)
   if messages.hasErrors then
@@ -285,26 +271,24 @@ private def row (root : FilePath) (ws : Workspace) (files : Sources)
   let mut paths := #[]
   let mut external := #[]
   let mut requires := #[]
-  let mut grants := #[]
   for imp in Elab.headerToImports header do
     if let some path ← localFile ws imp.module then
       let some (actual, provider) := files.get? path | throw (IO.userError s!"{key}: missing import {path}")
       unless actual == imp.module do throw (IO.userError s!"{key}: ambiguous import {path}")
       if let some pkg := owner then
         let some dep := provider | throw (IO.userError s!"{key}: reverse dependency on {path}")
-        if let some grant ← checkArchitecture key pkg (some dep) imp then
-          grants := grants.push grant
+        checkArchitecture key pkg (some dep) imp
         if pkg.name != dep.name then requires := requires.push dep.name
       paths := paths.push path
     else
       if let some pkg := owner then
-        let _ ← checkArchitecture key pkg none imp
+        checkArchitecture key pkg none imp
         if let some dep ← externalPackage imp.module then requires := requires.push dep
       external := external.push imp.module.toString
   let sorted := fun xs : Array String => toJson (xs.toList.eraseDups.mergeSort)
   let value := Json.mkObj [("module", toJson name.toString), ("local", sorted paths),
     ("external", sorted external)]
-  return ("  " ++ (toJson key).compress ++ ":" ++ value.compress, requires, grants)
+  return ("  " ++ (toJson key).compress ++ ":" ++ value.compress, requires)
 
 -- Batteries records the names opened by explicit open/export private
 -- commands in Lean's reference index, even when the aliases are unused.
@@ -339,11 +323,9 @@ private def checkVisibility (root : FilePath) (ws : Workspace) : IO Unit := do
 private def importGraph (root : FilePath) (ws : Workspace) (files : Sources) : IO String := do
   let mut used : NameMap (Array Name) := ∅
   let mut lines := #[]
-  let mut seenGrants : Array (String × Name) := #[]
   for (key, name, owner) in files do
-    let (line, requires, grants) ← row root ws files key name owner
+    let (line, requires) ← row root ws files key name owner
     lines := lines.push line
-    seenGrants := seenGrants ++ grants
     if let some pkg := owner then
       let mut deps := (used.find? pkg.name).getD #[]
       for dep in requires do
@@ -351,9 +333,6 @@ private def importGraph (root : FilePath) (ws : Workspace) (files : Sources) : I
           throw (IO.userError s!"{key} requires a direct dependency on {dep}")
         if !deps.contains dep then deps := deps.push dep
       used := used.insert pkg.name deps
-  for grant in staticCapabilityFriends do
-    unless seenGrants.contains grant do
-      throw (IO.userError s!"stale static capability friend {grant.1} -> {grant.2}")
   for (_, pkg) in ws.packages do
     let some deps := used.find? pkg.name | throw (IO.userError s!"empty package {pkg.dir}")
     for dep in pkg.deps do

@@ -279,6 +279,7 @@ def openPostgres (service : Hydra.Agent.RecoveryPostgres.Service) (pool : String
 structure ManagedPostgres where
   private mk ::
   private managed : Postgres.Evidence.ManagedPool
+  private publication : Postgres.Evidence.PublicationAuthority
   private binding : ByteArray
   private policy : PostgresMode.Evidence
   private destination : Option NativePublication.Destination
@@ -296,7 +297,7 @@ def prepareEvidencePostgres (service : Option RecoveryPostgres.Service)
   unless scope.originStore == "local" && scope.targetStore == "local" && tools.storeDir.toString == "/nix/store" do
     throw (IO.userError "managed PostgreSQL realization requires local stores under /nix/store")
   let destination ← config.publication.mapM (NativePublication.openDestination tools.nix tools.nixStore tools.storeDir)
-  let (managed, execute) ← match service, route with
+  let ((managed, publication), execute) ← match service, route with
     | some fixed, none => do
       pure (← RecoveryPostgres.openEvidenceService fixed pool slots, fixed.transaction)
     | none, some target => do
@@ -310,20 +311,20 @@ def prepareEvidencePostgres (service : Option RecoveryPostgres.Service)
     ("managedPostgres", toJson (Hydra.Hex.encode route)),
     ("domain", toJson lineage.domain), ("identity", toJson lineage.identity)
   ]).compress.toUTF8
-  return ⟨managed, admission.binding binding, policy, destination, config, tools, policy.transaction execute⟩
+  return ⟨managed, publication, admission.binding binding, policy, destination, config, tools, policy.transaction execute⟩
 
 /-- The activation transaction binds the worker, ledger and destination
 alongside evaluator admission before a scoped client or publication journal
 becomes available to the gateway. -/
 def openEvidencePostgres (prepared : ManagedPostgres) (evaluation : EvaluationAdmission.PostgresPolicy) :
     IO (Pool × ByteArray × PostgresMode.Evidence × Option EvaluationAdmission.Pool) := do
-  let ⟨managed, binding, policy, destination, config, tools, execute⟩ := prepared
+  let ⟨managed, publicationAuth, binding, policy, destination, config, tools, execute⟩ := prepared
   let store := managed.pool.store
   let admission ← EvaluationAdmission.openPostgres execute evaluation
     (PostgresMode.statement (some binding) policy.scope evaluation.poolBinding (some policy))
   let token ← managed.readActivation
   let publication ← destination.mapM fun receiving => do
-    return (⟨← NativePublication.Postgres.openJournal managed.pool receiving, receiving⟩ : Publication)
+    return (⟨← NativePublication.Postgres.openJournal publicationAuth receiving, receiving⟩ : Publication)
   return (⟨.inr store, config, tools, clientFor config (some token), publication⟩, binding, policy, admission)
 
 /-- Obtain a status-only store only for a fixed-profile worker. Evidenced
