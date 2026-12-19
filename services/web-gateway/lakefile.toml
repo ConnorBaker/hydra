@@ -6,68 +6,75 @@ warningAsError = true
 
 [[require]]
 name = "hydra-lib-admission"
-path = "../../packages/admission/core"
+path = "../../packages/control/admission/core"
 
 [[require]]
 name = "hydra-lib-completion-postgres"
-path = "../../packages/completion/implementations/postgres"
+path = "../../packages/storage/completion/implementations/postgres"
 
 [[require]]
-name = "hydra-lib-delivery"
-path = "../../packages/store/delivery"
+name = "hydra-lib-delivery-files"
+path = "../../packages/control/delivery/implementations/files"
+
+[[require]]
+name = "hydra-lib-delivery-nix"
+path = "../../packages/control/delivery/implementations/nix"
 
 [[require]]
 name = "hydra-lib-delivery-postgres"
-path = "../../packages/store/implementations/delivery-postgres"
+path = "../../packages/control/delivery/implementations/postgres"
 
 [[require]]
 name = "hydra-lib-delivery-rpc"
-path = "../../packages/store/implementations/delivery-grpc"
+path = "../../packages/control/delivery/implementations/grpc"
+
+[[require]]
+name = "hydra-lib-foundation"
+path = "../../packages/foundation/core"
 
 [[require]]
 name = "hydra-lib-nix-execution"
-path = "../../packages/nix/implementations/execution"
+path = "../../packages/compute/worker/implementations/nix-execution"
 
 [[require]]
 name = "hydra-lib-notifications-postgres"
-path = "../../packages/notifications/implementations/postgres"
+path = "../../packages/storage/notifications/implementations/postgres"
 
 [[require]]
 name = "hydra-lib-notifications-sqlite"
-path = "../../packages/notifications/implementations/sqlite"
+path = "../../packages/storage/notifications/implementations/sqlite"
 
 [[require]]
 name = "hydra-lib-placement-rpc"
-path = "../../packages/placement/implementations/grpc"
+path = "../../packages/compute/placement/implementations/grpc"
 
 [[require]]
 name = "hydra-lib-queue-nix"
-path = "../../packages/queue/implementations/nix"
+path = "../../packages/control/queue/implementations/nix"
 
 [[require]]
 name = "hydra-lib-queue-postgres"
-path = "../../packages/queue/implementations/postgres"
+path = "../../packages/control/queue/implementations/postgres"
 
 [[require]]
 name = "hydra-lib-registry-postgres"
-path = "../../packages/registry/implementations/storage/postgres"
+path = "../../packages/control/registry/implementations/storage-postgres"
 
 [[require]]
 name = "hydra-lib-sql-postgres"
-path = "../../packages/sql/implementations/postgres"
+path = "../../packages/substrates/sql/implementations/postgres"
 
 [[require]]
 name = "hydra-lib-web"
-path = "../../packages/web/gateway"
+path = "../../packages/gateways/web/implementations/gateway"
 
 [[require]]
 name = "hydra-lib-web-local"
-path = "../../packages/web/local"
+path = "../../packages/gateways/web/implementations/local"
 
 [[require]]
 name = "hydra-lib-worker"
-path = "../../packages/worker/core"
-
+path = "../../packages/compute/worker/core"
 [[lean_exe]]
 moreLinkArgs = [ "-lssl", "-lcrypto", "-lleanshared", "-lLake_shared" ]
 name         = "hydra-web-gateway"

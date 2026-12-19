@@ -1,4 +1,6 @@
-import Mathlib
+module
+
+public import Mathlib
 
 /-! # Hydra — denotational design, second prototype
 
@@ -10,6 +12,8 @@ transport, persistence model, execution topology, or data structure.
 Finite evidence describes *what is sufficient*, not a sequence of commands.
 An obligation concerning future time is not a fact established in the present.
 -/
+
+public section
 
 namespace HydraV2
 open Set Classical
@@ -1709,8 +1713,8 @@ theorem finite_cover {D : Set (Set F)} (hne : D.Nonempty)
     · exact hKU (hKw h)
 
 /-- Positive evidence demands preserve directed limits of knowledge. -/
-theorem scottContinuous (d : Demand F A) : ScottContinuous d.run := by
-  apply ScottContinuous.of_map_sSup
+theorem scottContinuous (d : Demand F A) : UpperScottContinuous d.run := by
+  apply UpperScottContinuous.of_map_sSup
   intro D hne hdir
   change d.run (⋃₀ D) = ⋃₀ (d.run '' D)
   ext a
@@ -1725,7 +1729,7 @@ theorem scottContinuous (d : Demand F A) : ScottContinuous d.run := by
 
 /-- Conversely, Scott continuity on powersets supplies finite evidence
     witnesses. This is the standard mathematical abstraction underlying Demand. -/
-def ofScottContinuous (f : Set F → Set A) (h : ScottContinuous f) : Demand F A where
+def ofScottContinuous (f : Set F → Set A) (h : UpperScottContinuous f) : Demand F A where
   run := f
   mono := h.monotone
   finite := by
@@ -1763,7 +1767,7 @@ def ofScottContinuous (f : Set F → Set A) (h : ScottContinuous f) : Demand F A
     exact ⟨w,hw,haU⟩
 
 /-- An equivalence of meanings, not merely an embedding. -/
-def scottEquiv : Demand F A ≃ {f : Set F → Set A // ScottContinuous f} where
+def scottEquiv : Demand F A ≃ {f : Set F → Set A // UpperScottContinuous f} where
   toFun d := ⟨d.run, d.scottContinuous⟩
   invFun f := ofScottContinuous f.val f.property
   left_inv d := by apply ext; intro K; rfl

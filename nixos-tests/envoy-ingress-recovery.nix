@@ -18,7 +18,7 @@ let
   adminPort = 9901;
   registryEndpoint = host: "${host}:${toString listenerPort}";
   ingressEndpoint = "proxy:${toString ingressPort}";
-  postgres = pkgs.postgresql_17;
+  postgres = pkgs.postgresql;
   serviceFile = pkgs.writeText "hydra-envoy-registry-postgres.conf" ''
     [ingress]
     host=history
@@ -70,7 +70,7 @@ let
     pkgs.runCommand "hydra-native-ingress-client" { nativeBuildInputs = [ generator ]; }
       ''
         mkdir -p "$out"
-        cp ${../packages/registry/implementations/grpc/HydraRegistryRpc/JobsetRunRegistry/registry.proto} registry.proto
+        cp ${../packages/control/registry/implementations/grpc/HydraRegistryRpc/JobsetRunRegistry/registry.proto} registry.proto
         python -m grpc_tools.protoc --proto_path=. --python_out="$out" --grpc_python_out="$out" registry.proto
         cp ${./native-ingress-recovery.py} "$out/fixture.py"
       '';

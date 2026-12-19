@@ -10,7 +10,7 @@ pkgs.writeShellApplication {
   ];
   text = ''
     umask 077
-    client=${pkgs.postgresql_17}/bin/psql
+    client=${pkgs.postgresql}/bin/psql
     arm=/tmp/hold-pulse
     parked=/tmp/parked-pulse
     case "$1" in

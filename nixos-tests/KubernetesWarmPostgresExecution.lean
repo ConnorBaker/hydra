@@ -5,6 +5,9 @@ import HydraSqlPostgres.Service
 import HydraWorkerRpc.Grpc.RouteCheck
 import HydraWorkerRpc.NamedAuthority.ManagedAdmission
 import HydraWorkerRpc.WorkerDispatch.Grpc
+import HydraWorkerRpcLaws.NamedAuthority.ManagedAdmission
+import HydraWorkerRpcLaws.WorkerDispatch.Grpc
+import HydraElasticityPostgresLaws.Managed.Registration
 
 /-! Reserve and inspect the assignment through the protected fixture ledger.
 Send execution commands to the packaged worker over its scoped gRPC port. -/

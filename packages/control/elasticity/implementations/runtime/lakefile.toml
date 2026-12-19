@@ -1,0 +1,17 @@
+defaultTargets = ["HydraElasticityRuntime"]
+name = "hydra-lib-elasticity-runtime"
+
+[leanOptions]
+warningAsError = true
+
+[[require]]
+name = "hydra-lib-elasticity"
+path = "../../core"
+
+[[require]]
+name = "hydra-lib-planning"
+path = "../../../../compute/planning/core"
+
+[[lean_lib]]
+globs = [ "HydraElasticityRuntime.+" ]
+name = "HydraElasticityRuntime"

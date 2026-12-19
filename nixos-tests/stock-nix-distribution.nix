@@ -11,7 +11,7 @@
 let
   pkgs = nixpkgs.legacyPackages.${system};
   inherit (pkgs) lib;
-  postgres = pkgs.postgresql_17;
+  postgres = pkgs.postgresql;
   name = if delivery == null then "hydra-stock-nix-distribution" else "hydra-stock-nix-delivery";
   state = "/var/lib/${name}";
   database = "hydra_stock_distribution";
@@ -319,7 +319,7 @@ in
     def transfer(*args):
         return shlex.join([
             "${lib.getExe pkgs.python3}", "${./stock-nix-delivery.py}", state, nix, nix_store,
-            "${delivery}/bin/hydra-lean", "${../lean-tests/NamedDelivery.lean}", output, *args,
+            "${delivery}/bin/hydra-lean", "${../lean-tests/control/NamedDelivery.lean}", output, *args,
         ])
 
     with subtest("the same worker output is held across both interrupted deliveries"):

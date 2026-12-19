@@ -5,7 +5,7 @@
 }:
 let
   agent = builtins.path { path = "${tribuchet}/crates/tribuchet/src/worker/agent.rs"; };
-  interpreter = leanRuntime.interpreterFor [ "lean-tests/ExecutionReplay.lean" ];
+  interpreter = leanRuntime.interpreterFor [ "lean-tests/compute/ExecutionReplay.lean" ];
   probe =
     pkgs.runCommand "tribuchet-execution-probe"
       {
@@ -29,7 +29,7 @@ pkgs.runCommand "tribuchet-execution-comparison" { } ''
   (cd upstream && ${pkgs.coreutils}/bin/timeout 30s ${probe} run "$token")
   replay() {
     ${pkgs.coreutils}/bin/timeout 30s ${pkgs.lib.getExe interpreter} -DwarningAsError=true \
-      --run ${../../lean-tests/ExecutionReplay.lean} "$1" ${probe} "$token" "$PWD/hydra"
+      --run ${../../lean-tests/compute/ExecutionReplay.lean} "$1" ${probe} "$token" "$PWD/hydra"
   }
   status=0
   replay start > reply || status=$?

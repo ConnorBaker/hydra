@@ -1,0 +1,38 @@
+defaultTargets = ["HydraDeliveryLaws"]
+name = "hydra-lib-delivery-laws"
+
+[leanOptions]
+warningAsError = true
+
+[[require]]
+name = "hydra-lib-delivery"
+path = "../core"
+
+[[require]]
+name = "hydra-lib-delivery-api"
+path = "../api"
+
+[[require]]
+name = "hydra-lib-delivery-session"
+path = "../session"
+
+[[require]]
+name = "hydra-lib-foundation-proof"
+path = "../../../foundation/proof"
+
+[[require]]
+name = "hydra-lib-sessions"
+path = "../../../substrates/protocol/sessions"
+
+[[require]]
+name = "hydra-lib-store-api"
+path = "../../../storage/store/api"
+
+[[require]]
+git = "https://github.com/leanprover/cslib.git"
+name = "cslib"
+rev = "96d264a41f1584f752bfc3f1542e13349eed8526"
+
+[[lean_lib]]
+globs = [ "HydraDeliveryLaws.+" ]
+name = "HydraDeliveryLaws"

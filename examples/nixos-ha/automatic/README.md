@@ -4,7 +4,7 @@ This optional fleet changes the writer provider for the
 [trigger registry](../README.md). Two registry listeners still share a
 VRRP address. Each listener connects through a loopback HAProxy to the
 PostgreSQL server whose Patroni `/primary` check succeeds. Each of three
-database hosts runs PostgreSQL 17 under Patroni and one etcd voter.
+database hosts runs PostgreSQL 18 under Patroni and one etcd voter.
 Patroni owns leader election, strict synchronous replication to one
 standby, promotion and rejoin. A required Linux software watchdog is
 configured with half the leader TTL. Losing a second database host can

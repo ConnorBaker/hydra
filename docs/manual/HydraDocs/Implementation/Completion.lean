@@ -8,7 +8,7 @@ import HydraCompletionLaws.PromotionRoute
 import HydraCompletionPostgres.Reserved
 import HydraCompletionPostgres.ResourceReserved
 import HydraCompletionPostgres.ResourceReserved.Decision
-import HydraCompletionPostgres.ResourceReserved.HeldPage.Pagination
+import HydraCompletionPostgresLaws.Runtime.ResourceReserved.HeldPage.Pagination
 import HydraCompletionSQLite.Reserved
 import HydraCompletionSQLite.Reserved.Retirement
 import HydraCompletionApi.ResourceReservation.Json
@@ -21,14 +21,17 @@ import HydraAdmission.Recoverable
 import HydraAdmissionSQLite.GrantProposalJournal
 import HydraAdmissionSQLite.SharedRealization
 import HydraAuthority.CompletionJournal
-import HydraExecutionLaws.Persistence
+import HydraCompletionLaws.Execution.Persistence
 import VersoBlueprint
 import VersoManual
+import HydraCompletionPostgresLaws.ResourceReserved.Decision
+import HydraCompletionPostgresLaws.Store
+import HydraCompletionSQLiteLaws.PromotionRoute
+import HydraCompletionSQLiteLaws.Store
 
 open Verso.Genre Manual
 open Informal
 
-set_option verso.blueprint.project "HydraDocs"
 set_option verso.blueprint.autoDeps.expandUntagged false
 set_option verso.blueprint.externalCode.strictResolve true
 
@@ -64,7 +67,7 @@ tag := "sql-completion-adapter"
 
 Both engines implement basic and recoverable {ref "completion-interfaces"}[stores] with separate schemas per mode. The {ref "check-grant-retry"}[replay checks] cover specific histories. Concurrent calls and failures remain part of {bpref "sql-completion-refinement"}[SQL refinement].
 
-Under `packages/completion/`, `api/` defines the contract, `promotion/` coordinates handoff, and `laws/` contains the history models. `implementations/sqlite/` and `implementations/postgres/` implement the contract independently. They share row decoding in `implementations/sql/`. The PostgreSQL client proofs live in `implementations/postgres-laws/`. Deployments that select a route ledger at runtime use `implementations/routing/`.
+Under `packages/storage/completion/`, `api/` defines the contract, `core/` coordinates promotion handoff, and `laws/` contains the history models. `implementations/sqlite/` and `implementations/postgres/` implement the contract independently. They share row decoding in `implementations/sql/`. The PostgreSQL client proofs live in `implementations/postgres-laws/`. Deployments that select a route ledger at runtime use `implementations/routing/`.
 
 :::group "sql-backend"
 SQL completion
@@ -280,15 +283,15 @@ The PostgreSQL reader observes one page of physically held grants. The same stat
 
 The reader orders request IDs numerically and breaks ties by generation and operation as decimal text, matching SQLite. The next page starts strictly after the last returned tuple. If both SQL projections give the requested prefixes of the same ordered inventory, concatenating the first two pages gives its combined prefix. Independent statement snapshots can change between pages. SQL projection, protected writer continuity and progress across changing holds remain provider obligations.
 
-`lean-tests/HeldPage.lean` compares both providers across a PostgreSQL restart. It includes maximum unsigned IDs, supersession, settlement at the cursor, crossed history and range, and malformed charges and assignment text. These observations supply no launch permission. Named worker activation and queue startup remain separate work.
+`lean-tests/control/HeldPage.lean` compares both providers across a PostgreSQL restart. It includes maximum unsigned IDs, supersession, settlement at the cursor, crossed history and range, and malformed charges and assignment text. These observations supply no launch permission. Named worker activation and queue startup remain separate work.
 :::
 
 :::theorem "postgres-named-grant-decision" (parent := "sql-backend") (uses := "postgres-held-page, read-only-grant-receipt") (lean := "Hydra.Completion.ResourceReservedPostgres.Decision.Call, Hydra.Completion.ResourceReservedPostgres.Decision.Grant, Hydra.Completion.ResourceReservedPostgres.Decision.View, Hydra.Completion.ResourceReservedPostgres.Decision.consistent, Hydra.Completion.ResourceReservedPostgres.Decision.read, Hydra.Completion.ResourceReservedPostgres.Decision.read_consistent, Hydra.Completion.ResourceReservedPostgres.Decision.granted")
 One PostgreSQL statement reads a generation’s current authority, the winning grant and the receipt for a supplied comparison under the original ledger lineage, pool, limits and mode. A successful read with a granted receipt identifies either the exact winning call with its own hold or a strictly earlier assignment. The earlier grant can remain charged after the winner settles. A rejected comparison, conflicting request, different claimant or unrecorded operation supplies no hold observation for the requested call.
 
-`lean-tests/NamedDecision.lean` compares these answers with the reservation store across restart. It settles the winner between statement return and decoding, then checks the next read. The first response retains the snapshot taken before settlement.
+`lean-tests/compute/NamedDecision.lean` compares these answers with the reservation store across restart. It settles the winner between statement return and decoding, then checks the next read. The first response retains the snapshot taken before settlement.
 
-The reader defaults to the ordinary pool. The {bpref "postgres-managed-named-launch"}[managed pool] requires explicit selection. `lean-tests/NamedLaunchPostgres.lean` rejects both crossed modes and observes a pending assignment, terminal success with a hold and the same success after settlement. The status projection omits the managed success reference.
+The reader defaults to the ordinary pool. The {bpref "postgres-managed-named-launch"}[managed pool] requires explicit selection. `lean-tests/compute/NamedLaunchPostgres.lean` rejects both crossed modes and observes a pending assignment, terminal success with a hold and the same success after settlement. The status projection omits the managed success reference.
 
 This read conveys no permission to launch, release or publish. SQL projection and the protected writer remain provider obligations. A gateway must separately bind the registration histories to this ledger and check that the caller’s offer came from the original enrollment. Reading several decisions independently supplies no common page snapshot.
 :::

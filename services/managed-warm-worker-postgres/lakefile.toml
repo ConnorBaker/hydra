@@ -5,46 +5,49 @@ name           = "hydra-managed-warm-worker-postgres"
 warningAsError = true
 
 [[require]]
-git  = "https://github.com/RileyBetts/lean-grpc.git"
-name = "lean-grpc"
-rev  = "2e7712ae2f43a26a03790b573e2d788616cef655"
-
-[[require]]
 name = "hydra-lib-completion-api"
-path = "../../packages/completion/api"
+path = "../../packages/storage/completion/api"
 
 [[require]]
 name = "hydra-lib-elasticity-postgres"
-path = "../../packages/elasticity/implementations/postgres"
+path = "../../packages/control/elasticity/implementations/postgres"
+
+[[require]]
+name = "hydra-lib-foundation"
+path = "../../packages/foundation/core"
 
 [[require]]
 name = "hydra-lib-nix-execution"
-path = "../../packages/nix/implementations/execution"
-
-[[require]]
-name = "hydra-lib-store"
-path = "../../packages/store/implementations/nix"
+path = "../../packages/compute/worker/implementations/nix-execution"
 
 [[require]]
 name = "hydra-lib-sql-postgres"
-path = "../../packages/sql/implementations/postgres"
+path = "../../packages/substrates/sql/implementations/postgres"
+
+[[require]]
+name = "hydra-lib-store"
+path = "../../packages/storage/store/implementations/nix"
 
 [[require]]
 name = "hydra-lib-transport"
-path = "../../packages/protocol/implementations/grpc"
+path = "../../packages/substrates/protocol/implementations/grpc"
 
 [[require]]
 name = "hydra-lib-worker-recovery"
-path = "../../packages/worker/recovery/core"
+path = "../../packages/compute/worker/api-recovery"
 
 [[require]]
 name = "hydra-lib-worker-rpc"
-path = "../../packages/worker/implementations/grpc"
+path = "../../packages/compute/worker/implementations/grpc"
 
 [[require]]
 name = "hydra-lib-worker-server"
-path = "../../packages/worker/implementations/server"
+path = "../../packages/compute/worker/implementations/server"
 
+[[require]]
+git = "https://github.com/RileyBetts/lean-grpc.git"
+name = "lean-grpc"
+rev = "2e7712ae2f43a26a03790b573e2d788616cef655"
 [[lean_exe]]
 moreLinkArgs = [ "-lssl", "-lcrypto", "-lleanshared", "-lLake_shared" ]
 name         = "hydra-managed-warm-worker-postgres"

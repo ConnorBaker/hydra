@@ -20,7 +20,7 @@ The [frontend module](../browser/frontend.nix) uses `HYDRA_WEB_PUBLIC_ORIGIN` an
 Its only upstream is the original gateway address. The peer gateway
 provides an independent observation.
 
-The [driver](../../../lean-tests/PostgresNativeWorkerGateway.py) builds one
+The [driver](../../../lean-tests/gateways/PostgresNativeWorkerGateway.py) builds one
 `postgresRoute` for scope `gateway-and-worker` with `RoutedPostgres.config`.
 Both gateways use it in `remote.registry`. The managed worker uses it in
 `ledger` with durable launches. Its one-slot pool matches the gateway's
@@ -361,7 +361,7 @@ the gateways only register and observe work. The seventh guest, `reconciler`,
 runs the first `hydra-web-gateway --reconcile` process. The test uses one
 fixed frontend and a fresh pool for this mode. Its policy pins the external
 PostgreSQL route authority, data cluster and fixed worker profiles. See
-[`RemoteConfig.checkHeadless`](../../../packages/web/gateway/HydraWeb/Jobsets/Remote.lean).
+[`RemoteConfig.checkHeadless`](../../../packages/gateways/web/implementations/gateway/HydraWeb/Jobsets/Remote.lean).
 The controller sees the same service file and private evaluator and worker
 addresses as the gateways. It calls psql directly. The replacement uses
 the execution guest's tracing wrapper to record capacity decisions.

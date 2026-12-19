@@ -1,9 +1,0 @@
-defaultTargets = [ "HydraEvaluationApi" ]
-name           = "hydra-lib-evaluation-api"
-
-[leanOptions]
-warningAsError = true
-
-[[lean_lib]]
-globs = [ "HydraEvaluationApi.+" ]
-name  = "HydraEvaluationApi"

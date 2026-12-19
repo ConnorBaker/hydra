@@ -1,0 +1,54 @@
+defaultTargets = ["HydraRegistryShardSQLiteLaws"]
+name = "hydra-lib-registry-shard-sqlite-laws"
+
+[leanOptions]
+warningAsError = true
+
+[[require]]
+name = "hydra-lib-authority"
+path = "../../../../storage/authority/core"
+
+[[require]]
+name = "hydra-lib-evaluation"
+path = "../../../../compute/evaluation/core-journal"
+
+[[require]]
+name = "hydra-lib-evaluation-api"
+path = "../../../../compute/evaluation/api"
+
+[[require]]
+name = "hydra-lib-evaluation-laws"
+path = "../../../../compute/evaluation/laws"
+
+[[require]]
+name = "hydra-lib-evaluation-shards"
+path = "../../../../compute/evaluation/core-shards"
+
+[[require]]
+name = "hydra-lib-foundation-proof"
+path = "../../../../foundation/proof"
+
+[[require]]
+name = "hydra-lib-registry-laws"
+path = "../../laws"
+
+[[require]]
+name = "hydra-lib-registry-shard-sqlite"
+path = "../shard-sqlite"
+
+[[require]]
+name = "hydra-lib-registry-shards"
+path = "../../core-shards"
+
+[[require]]
+name = "hydra-lib-sessions"
+path = "../../../../substrates/protocol/sessions"
+
+[[require]]
+git = "https://github.com/leanprover-community/batteries"
+name = "batteries"
+rev = "18769424d1fbdc9c879be31a1c59d2f3aa5622b1"
+
+[[lean_lib]]
+globs = [ "HydraRegistryShardSQLiteLaws.+" ]
+name = "HydraRegistryShardSQLiteLaws"

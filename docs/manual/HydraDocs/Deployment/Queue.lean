@@ -4,7 +4,6 @@ import VersoManual
 open Verso.Genre Manual
 open Informal
 
-set_option verso.blueprint.project "HydraDocs"
 set_option verso.blueprint.autoDeps.expandUntagged false
 set_option verso.blueprint.externalCode.strictResolve true
 
@@ -41,7 +40,7 @@ nix run .#hydra-headless-example
 `examples/headless/` evaluates with Nix. `Register.lean` enrolls the derivation. Planner, authority and worker use loopback gRPC. The driver trusts foreground completion to cover all charged work, checks output and a free slot after retry, then removes the store and SQLite files on normal exit. Remote workers need input access and a delivery route.
 
 * *Single output.* See `nix run .#hydra-run -- --help`. Pass trusted Iets reports, source attribution and selection to `hydra-run schedule`. Pipe its JSON to `hydra-run agent NIX NIX-STORE STORE STORE-DIR` with the derivation present. Require `work.realization.status` equal to `realized`. Null work can exit zero.
-* *Enrollment.* Open the {bpref "sql-realization-registry"}[registry] with `SQLiteRealizationRegistration.openRegistration`. Call `ensure` with a unique intent, placement descriptors and demands. Retry the exact intent. See `lean-tests/LaunchScope.lean`. Provision inputs and {ref "named-authority-deployment"}[direct workers]. Run `reconcile` and `execute-realizations` separately.
+* *Enrollment.* Open the {bpref "sql-realization-registry"}[registry] with `SQLiteRealizationRegistration.openRegistration`. Call `ensure` with a unique intent, placement descriptors and demands. Retry the exact intent. See `lean-tests/gateways/LaunchScope.lean`. Provision inputs and {ref "named-authority-deployment"}[direct workers]. Run `reconcile` and `execute-realizations` separately.
 * *HTTP trigger.* Restrict the {ref "local-scheduled-comparison"}[loopback gateway] to authorized clients. HTTP 202 confirms registration. Reuse token and body only for retries.
 
 ```
@@ -134,7 +133,7 @@ Use two protected libpq services on fixed writable primaries. Supply absolute se
 }
 ```
 
-* *Installation.* Follow the {bpref "postgres-registration-source-identity"}[source and ledger binding] in `lean-tests/NamedReconcile.lean`. Initialize both empty registries and the ordinary pool. Use `PostgresAdmission.Identity.freshOrigin` and preserve the identifiers outside the services. Call `provisionSource`, `provisionLedger`, `provisionCaller` and `provisionEnrollment` in order. A trusted principal must `retain` each original registration, placement and worker before the issuer can prepare the corresponding call.
+* *Installation.* Follow the {bpref "postgres-registration-source-identity"}[source and ledger binding] in `lean-tests/control/NamedReconcile.lean`. Initialize both empty registries and the ordinary pool. Use `PostgresAdmission.Identity.freshOrigin` and preserve the identifiers outside the services. Call `provisionSource`, `provisionLedger`, `provisionCaller` and `provisionEnrollment` in order. A trusted principal must `retain` each original registration, placement and worker before the issuer can prepare the corresponding call.
 * *Scope.* Match the original pool, limits and complete evaluation roster. An empty roster visits realizations only. Set `admissionBatch` from 1 through 256. Each pass recovers pending proposals independently of its fresh registration page. Keep both histories authenticated, unforked and stable through every effect. A copied history can carry the same identifiers.
 * *Results.* Read the {ref "scheduler-reports-deployment"}[admission events] on stdout. A policy deferral reports `deferred`. A recorded assignment reports `grantReceipt` with stage `submission` or `recovery`. Neither a zero exit code nor a receipt establishes execution. After an uncertain result, repeat the pass against the original histories. Preserve the journal even if the page has advanced.
 

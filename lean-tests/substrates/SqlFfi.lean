@@ -1,0 +1,122 @@
+import HydraSqlSQLiteFfi.Connection
+
+open Hydra.Sql.SQLiteFfi
+
+private def require (condition : Bool) (message : String) : IO Unit := do
+  unless condition do
+    throw (IO.userError message)
+
+private def requireFailure {α : Type} (action : IO α) (message : String) : IO Unit := do
+  match ← action.toBaseIO with
+  | .ok _ => throw (IO.userError message)
+  | .error _ => pure ()
+
+private def withTempDb (act : System.FilePath → IO Unit) : IO Unit := do
+  let pid ← IO.Process.getPID
+  let now ← IO.monoMsNow
+  let dir : System.FilePath := s!".lake/tmp/sql-ffi-test-{pid}-{now}"
+  IO.FS.createDirAll dir
+  let db := dir / "test.sqlite"
+  try
+    act db
+  finally
+    for suffix in ["", "-journal", "-wal", "-shm"] do
+      let f : System.FilePath := ⟨db.toString ++ suffix⟩
+      if ← f.pathExists then
+        try IO.FS.removeFile f catch _ => pure ()
+    try IO.FS.removeDir dir catch _ => pure ()
+
+def main : IO Unit := do
+  withTempDb fun db => do
+    -- Opening nonexistent DB without create must fail (-ifexists semantics).
+    requireFailure (Connection.open db (create := false)) "expected open without create to fail"
+
+    -- Open persistently with create := true and verify default PRAGMAs.
+    Connection.withConnection db (create := true) fun conn => do
+      let jm ← conn.queryLines "PRAGMA journal_mode;"
+      require (jm == "delete") s!"expected delete journal_mode, got {jm}"
+      let sync ← conn.queryLines "PRAGMA synchronous;"
+      require (sync == "3") s!"expected synchronous=EXTRA (3), got {sync}"
+      let fk ← conn.queryLines "PRAGMA foreign_keys;"
+      require (fk == "1") s!"expected foreign_keys=1, got {fk}"
+      let bt ← conn.queryLines "PRAGMA busy_timeout;"
+      require (bt == "5000") s!"expected busy_timeout=5000, got {bt}"
+
+      -- Create parent/child schema with foreign key constraint.
+      conn.exec "
+        CREATE TABLE parents (
+          id INTEGER PRIMARY KEY,
+          label TEXT NOT NULL
+        ) STRICT;
+        CREATE TABLE children (
+          id INTEGER PRIMARY KEY,
+          parent_id INTEGER NOT NULL REFERENCES parents(id),
+          payload BLOB
+        ) STRICT;
+      "
+
+      -- Foreign key constraint violation must fail and keep DB clean.
+      requireFailure
+        (conn.exec "INSERT INTO children (id, parent_id, payload) VALUES (1, 999, X'aa');")
+        "expected foreign key violation"
+
+      -- Parameterized insert and persistent handle reuse across multiple queries.
+      let payload := ByteArray.mk #[0xde, 0xad, 0xbe, 0xef]
+      conn.execParams "INSERT INTO parents (id, label) VALUES (?, ?);"
+        #[.int 1, .text "root"]
+      conn.execParams "INSERT INTO children (id, parent_id, payload) VALUES (?, ?, ?);"
+        #[.int 10, .int 1, .blob payload]
+      conn.execParams "INSERT INTO children (id, parent_id, payload) VALUES (?, ?, ?);"
+        #[.int 11, .int 1, .null]
+
+      let rows ← conn.queryLinesParams
+        "SELECT id, parent_id, lower(hex(payload)) FROM children WHERE parent_id = ? ORDER BY id;"
+        #[.int 1]
+      require (rows == "10|1|deadbeef\n11|1|")
+        s!"unexpected parameterized query rows: {rows}"
+
+      -- Committed transaction persists data on the same connection.
+      conn.withTransaction fun tx => do
+        tx.execParams "INSERT INTO parents (id, label) VALUES (?, ?);"
+          #[.int 2, .text "committed"]
+      let countCommitted ← conn.queryLines "SELECT count(*) FROM parents;"
+      require (countCommitted == "2") s!"expected 2 parents after commit, got {countCommitted}"
+
+      -- Transactional query returns committed result only after COMMIT succeeds.
+      let txCount ← conn.queryLinesInTransaction
+        "SELECT count(*) FROM parents WHERE id <= 2;" (readOnly := true)
+      require (txCount == "2") s!"expected 2 from queryLinesInTransaction, got {txCount}"
+
+      -- Multi-statement batch inside a transaction stops at first error (-bail semantics)
+      -- and rolls back earlier statements in the transaction.
+      requireFailure (conn.withTransaction fun tx =>
+        tx.exec "INSERT INTO parents (id, label) VALUES (99, 'ok'); INSERT INTO children (id, parent_id, payload) VALUES (99, 999, NULL); INSERT INTO parents (id, label) VALUES (100, 'never');")
+        "expected multi-statement batch to abort on FK violation"
+      let countAfterBail ← conn.queryLines "SELECT count(*) FROM parents WHERE id IN (99, 100);"
+      require (countAfterBail == "0") s!"expected multi-statement tx rollback, got {countAfterBail}"
+
+      -- Failed transaction rolls back earlier writes in the same transaction.
+      requireFailure (conn.withTransaction fun tx => do
+        tx.execParams "INSERT INTO parents (id, label) VALUES (?, ?);"
+          #[.int 3, .text "rolled-back"]
+        tx.exec "INSERT INTO children (id, parent_id, payload) VALUES (20, 4242, NULL);")
+        "expected transaction failure on FK error"
+      let inTx ← conn.inTransaction
+      require (!inTx) "expected connection not to remain in transaction after rollback"
+      let countAfterRollback ← conn.queryLines "SELECT count(*) FROM parents;"
+      require (countAfterRollback == "2")
+        s!"expected 2 parents after rollback, got {countAfterRollback}"
+
+      -- Explicit close is idempotent and subsequent operations fail.
+      conn.close
+      conn.close
+      requireFailure (conn.queryLines "SELECT 1;") "expected query on closed connection to fail"
+
+    -- Reopen existing DB in read-only mode and verify persisted rows.
+    Connection.withConnection db (create := false) (readOnly := true) fun ro => do
+      let label ← ro.queryLines "SELECT label FROM parents WHERE id = 2;"
+      require (label == "committed") s!"expected committed row in read-only handle, got {label}"
+      requireFailure (ro.exec "INSERT INTO parents (id, label) VALUES (4, 'nope');")
+        "expected write on read-only connection to fail"
+
+    IO.println "SqlFfi: all persistent sqlite-ffi tests passed"

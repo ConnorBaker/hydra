@@ -68,8 +68,9 @@ def trace_history(host, replay, row, destination):
     deadline = time.monotonic() + timeout.total_seconds()
     while True:
         page = host.succeed(f": > {gateway_log} && " + command)
-        (record,) = map(json.loads, host.succeed(f"cat {gateway_log}").splitlines())
+        record, restart_check = map(json.loads, host.succeed(f"cat {gateway_log}").splitlines())
         assert record[:4] == ["GET", f"{jobset_api}/runs/{epoch}/{invocation}", "", 200]
+        assert restart_check[:4] == ["GET", jobset_api, "", 200]
         body = json.loads(record[4])
         assert (body["project"], body["name"], body["epoch"]) == ("demo", "main", epoch)
         assert body["selections"] == selections and body["run"]["id"] == invocation

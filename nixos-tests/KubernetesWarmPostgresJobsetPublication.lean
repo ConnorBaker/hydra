@@ -1,5 +1,5 @@
-import HydraDelivery.NamedDelivery.Files
-import HydraDelivery.Store.NamedReceipt.Receiver
+import HydraDeliveryFiles.NamedDelivery.Files
+import HydraDeliveryNix.Store.NamedReceipt.Receiver
 import HydraDeliveryRpc.NamedDelivery.Grpc
 
 /-! Exercise the real receiver's Probe and Observe against its provisioned order.

@@ -20,7 +20,7 @@ assert !liveStaging || (!publication && !grouped && !elected && !promotion);
 let
   pkgs = nixpkgs.legacyPackages.${system};
   inherit (pkgs) lib;
-  pg = pkgs.postgresql_17;
+  pg = pkgs.postgresql;
   state = "/run/hydra-warm-jobset";
   evaluatorPort = 20060;
   plannerPort = 20080;

@@ -1,0 +1,109 @@
+module
+
+public import Init.System.IO
+
+/-! Persistent libsqlite3 C FFI connection adapter.
+Keeps one native `sqlite3` handle open with `PRAGMA synchronous = EXTRA`,
+`PRAGMA foreign_keys = ON`, `busy_timeout = 5000`, and `DELETE` journal mode. -/
+
+namespace Hydra.Sql.SQLiteFfi
+
+private opaque ConnectionImpl.Pointed : NonemptyType.{0}
+
+/-- Persistent native `sqlite3` database connection owned by the C bridge. -/
+public def Connection : Type := ConnectionImpl.Pointed.type
+
+public instance : Nonempty Connection := ConnectionImpl.Pointed.property
+
+/-- Typed parameter values bound via `sqlite3_bind_*` on prepared statements. -/
+public inductive Param where
+  | null
+  | int (value : Int64)
+  | text (value : String)
+  | blob (value : ByteArray)
+  deriving BEq
+
+namespace Connection
+
+/-- Open a persistent `sqlite3` connection. By default requires an existing file,
+enforces `PRAGMA synchronous = EXTRA`, `PRAGMA foreign_keys = ON`,
+`busy_timeout = 5000`, and `PRAGMA journal_mode = DELETE`. -/
+@[extern "hydra_sqlite_open"]
+public opaque openPath (path : @& System.FilePath)
+    (create : Bool := false) (readOnly : Bool := false)
+    (busyMs : UInt32 := 5000) (foreignKeys : Bool := true)
+    (requireDeleteMode : Bool := true) : IO Connection
+
+/-- Open a persistent `sqlite3` connection using `System.FilePath`. -/
+public def «open» (path : System.FilePath)
+    (create : Bool := false) (readOnly : Bool := false)
+    (busyMs : UInt32 := 5000) (foreignKeys : Bool := true)
+    (requireDeleteMode : Bool := true) : IO Connection :=
+  openPath path create readOnly busyMs foreignKeys requireDeleteMode
+
+/-- Close the native `sqlite3` connection idempotently. -/
+@[extern "hydra_sqlite_close"]
+public opaque close (conn : @& Connection) : IO Unit
+
+/-- Execute one or more SQL statements sequentially, stopping at the first error
+(matching `-bail` completion semantics). -/
+@[extern "hydra_sqlite_exec"]
+public opaque exec (conn : @& Connection) (sql : @& String) : IO Unit
+
+/-- Execute one or more SQL statements sequentially and return trimmed `|`-delimited
+rows, rejecting any statement error before returning results. -/
+@[extern "hydra_sqlite_query_lines"]
+public opaque queryLines (conn : @& Connection) (sql : @& String) : IO String
+
+/-- Execute a single parameterized SQL statement. -/
+@[extern "hydra_sqlite_exec_params"]
+public opaque execParams (conn : @& Connection) (sql : @& String)
+    (params : @& Array Param) : IO Unit
+
+/-- Execute a single parameterized SQL query and return trimmed `|`-delimited rows. -/
+@[extern "hydra_sqlite_query_lines_params"]
+public opaque queryLinesParams (conn : @& Connection) (sql : @& String)
+    (params : @& Array Param) : IO String
+
+/-- Check whether the connection currently has an active uncommitted transaction. -/
+@[extern "hydra_sqlite_in_transaction"]
+public opaque inTransaction (conn : @& Connection) : IO Bool
+
+/-- Open a connection, pass it to `act`, and always close it on exit. -/
+public def withConnection {α : Type} (path : System.FilePath)
+    (act : Connection → IO α) (create : Bool := false) (readOnly : Bool := false)
+    (busyMs : UInt32 := 5000) (foreignKeys : Bool := true)
+    (requireDeleteMode : Bool := true) : IO α := do
+  let conn ← openPath path create readOnly busyMs foreignKeys requireDeleteMode
+  try
+    act conn
+  finally
+    conn.close
+
+/-- Run `act` inside a `BEGIN;` (when `readOnly`) or `BEGIN IMMEDIATE;` transaction.
+Commits on normal return and rolls back any active transaction on exception. -/
+public def withTransaction {α : Type} (conn : Connection)
+    (act : Connection → IO α) (readOnly : Bool := false) : IO α := do
+  let beginSql := if readOnly then "BEGIN;" else "BEGIN IMMEDIATE;"
+  conn.exec beginSql
+  try
+    let value ← act conn
+    conn.exec "COMMIT;"
+    return value
+  catch err =>
+    try
+      if ← conn.inTransaction then
+        conn.exec "ROLLBACK;"
+    catch _ =>
+      pure ()
+    throw err
+
+/-- Execute a SQL batch inside a transaction and verify `COMMIT` completes
+before returning the collected rows. -/
+public def queryLinesInTransaction (conn : Connection) (sql : String)
+    (readOnly : Bool := false) : IO String :=
+  conn.withTransaction (readOnly := readOnly) fun c => c.queryLines sql
+
+end Connection
+
+end Hydra.Sql.SQLiteFfi

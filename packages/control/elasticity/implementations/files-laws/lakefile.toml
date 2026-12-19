@@ -1,0 +1,33 @@
+defaultTargets = ["HydraElasticityFilesLaws"]
+name = "hydra-lib-elasticity-files-laws"
+
+[leanOptions]
+warningAsError = true
+
+[[require]]
+name = "hydra-lib-elasticity"
+path = "../../core"
+
+[[require]]
+name = "hydra-lib-elasticity-files"
+path = "../files"
+
+[[require]]
+name = "hydra-lib-elasticity-laws"
+path = "../../laws"
+
+[[require]]
+name = "hydra-lib-foundation"
+path = "../../../../foundation/core"
+
+[[require]]
+name = "hydra-lib-foundation-proof"
+path = "../../../../foundation/proof"
+
+[[require]]
+name = "hydra-lib-planning"
+path = "../../../../compute/planning/core"
+
+[[lean_lib]]
+globs = [ "HydraElasticityFilesLaws.+" ]
+name = "HydraElasticityFilesLaws"

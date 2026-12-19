@@ -1,15 +1,19 @@
-import HydraExecutionLaws.BackendContract
+import HydraSemantics.BackendContract
 import HydraCompletionApi.Capacity
+import HydraCompletionLaws.Capacity
 import HydraCompletionApi.Delivery
-import HydraStoreApi.Demand
+import HydraCompletionLaws.Delivery
+import HydraFoundation.Demand
+import HydraFoundationProof.Demand
 import HydraStoreApi.Evaluation
 import HydraMetering.EvaluationCost
-import HydraAuthority.JobsetObservation
-import HydraExecutionLaws.JointExecution
-import HydraExecutionLaws.ObservationKeys
+import HydraMeteringLaws.EvaluationCost
+import HydraAuthorityLaws.JobsetObservation
+import HydraStoreLaws.Execution.JointExecution
+import HydraAuthorityLaws.Execution.ObservationKeys
 import HydraStoreApi.Publication
-import HydraExecutionLaws.Service
-import HydraAuthority.StandingDemand
+import HydraAuthorityLaws.Execution.Service
+import HydraAuthorityLaws.StandingDemand
 import HydraDocs.Diagrams.Shared
 import HydraDocs.Publishing.Formula
 import VersoBlueprint
@@ -19,7 +23,6 @@ open Verso.Genre Manual
 open Informal
 open HydraDocs.Publishing
 
-set_option verso.blueprint.project "HydraDocs"
 set_option verso.blueprint.autoDeps.expandUntagged false
 set_option verso.blueprint.externalCode.strictResolve true
 

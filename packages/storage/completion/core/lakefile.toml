@@ -1,0 +1,13 @@
+defaultTargets = ["HydraCompletionPromotion"]
+name = "hydra-lib-completion-promotion"
+
+[leanOptions]
+warningAsError = true
+
+[[require]]
+name = "hydra-lib-authority"
+path = "../../authority/core"
+
+[[lean_lib]]
+globs = [ "HydraCompletionPromotion.+" ]
+name = "HydraCompletionPromotion"

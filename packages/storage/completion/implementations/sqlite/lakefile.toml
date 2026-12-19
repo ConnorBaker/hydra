@@ -1,0 +1,37 @@
+defaultTargets = ["HydraCompletionSQLite"]
+name = "hydra-lib-completion-sqlite"
+
+[leanOptions]
+warningAsError = true
+
+[[require]]
+name = "hydra-lib-authority"
+path = "../../../authority/core"
+
+[[require]]
+name = "hydra-lib-completion-api"
+path = "../../api"
+
+[[require]]
+name = "hydra-lib-completion-promotion"
+path = "../../core"
+
+[[require]]
+name = "hydra-lib-completion-sql"
+path = "../sql"
+
+[[require]]
+name = "hydra-lib-foundation"
+path = "../../../../foundation/core"
+
+[[require]]
+name = "hydra-lib-sql-api"
+path = "../../../../substrates/sql/api"
+
+[[require]]
+name = "hydra-lib-sql-sqlite"
+path = "../../../../substrates/sql/implementations/sqlite"
+
+[[lean_lib]]
+globs = [ "HydraCompletionSQLite.+" ]
+name = "HydraCompletionSQLite"

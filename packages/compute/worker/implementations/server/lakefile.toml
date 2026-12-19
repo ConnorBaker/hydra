@@ -1,0 +1,29 @@
+defaultTargets = ["HydraWorkerServer"]
+name = "hydra-lib-worker-server"
+
+[leanOptions]
+warningAsError = true
+
+[[require]]
+name = "hydra-lib-nix-execution"
+path = "../nix-execution"
+
+[[require]]
+name = "hydra-lib-store"
+path = "../../../../storage/store/implementations/nix"
+
+[[require]]
+name = "hydra-lib-worker"
+path = "../../core"
+
+[[require]]
+name = "hydra-lib-worker-recovery-sqlite"
+path = "../recovery-sqlite"
+
+[[require]]
+name = "hydra-lib-worker-rpc"
+path = "../grpc"
+
+[[lean_lib]]
+globs = [ "HydraWorkerServer.+" ]
+name = "HydraWorkerServer"

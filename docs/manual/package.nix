@@ -114,6 +114,8 @@ let
         ${setupTools}
         ${pkgs.patch}/bin/patch --batch --forward --fuzz=0 -d .lake/packages/VersoBlueprint -p1 \
           < ${../../packaging/patches/verso-blueprint-local-graph.patch}
+        ${pkgs.patch}/bin/patch --batch --forward --fuzz=0 -d .lake/packages/VersoBlueprint -p1 \
+          < ${../../packaging/patches/verso-blueprint-v437-html.patch}
         lake build vbp ${lib.escapeShellArgs targets}
         mkdir -p "$out/.lake"
         mv .lake/packages "$out/.lake/"

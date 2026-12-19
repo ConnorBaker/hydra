@@ -1,0 +1,53 @@
+defaultTargets = ["HydraDirectorySchedulerLaws"]
+name = "hydra-lib-directory-scheduler-laws"
+
+[leanOptions]
+warningAsError = true
+
+[[require]]
+name = "hydra-lib-directory-laws"
+path = "../../laws"
+
+[[require]]
+name = "hydra-lib-directory-postgres"
+path = "../postgres"
+
+[[require]]
+name = "hydra-lib-directory-postgres-laws"
+path = "../postgres-laws"
+
+[[require]]
+name = "hydra-lib-directory-scheduler"
+path = "../scheduler"
+
+[[require]]
+name = "hydra-lib-directory-session"
+path = "../../session"
+
+[[require]]
+name = "hydra-lib-elasticity-kubernetes"
+path = "../../../elasticity/implementations/kubernetes"
+
+[[require]]
+name = "hydra-lib-elasticity-kubernetes-laws"
+path = "../../../elasticity/implementations/kubernetes-laws"
+
+[[require]]
+name = "hydra-lib-elasticity-scheduler"
+path = "../../../elasticity/implementations/scheduler"
+
+[[require]]
+name = "hydra-lib-foundation-proof"
+path = "../../../../foundation/proof"
+
+[[require]]
+name = "hydra-lib-queue"
+path = "../../../queue/core"
+
+[[require]]
+name = "hydra-lib-queue-laws"
+path = "../../../queue/laws"
+
+[[lean_lib]]
+globs = [ "HydraDirectorySchedulerLaws.+" ]
+name = "HydraDirectorySchedulerLaws"

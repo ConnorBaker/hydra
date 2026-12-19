@@ -6,76 +6,75 @@ warningAsError = true
 
 [[require]]
 name = "hydra-lib-admission"
-path = "../../packages/admission/core"
+path = "../../packages/control/admission/core"
 
 [[require]]
 name = "hydra-lib-completion-api"
-path = "../../packages/completion/api"
+path = "../../packages/storage/completion/api"
 
 [[require]]
 name = "hydra-lib-completion-postgres"
-path = "../../packages/completion/implementations/postgres"
-
-[[require]]
-name = "hydra-lib-directory-named"
-path = "../../packages/directory/named"
+path = "../../packages/storage/completion/implementations/postgres"
 
 [[require]]
 name = "hydra-lib-directory-postgres"
-path = "../../packages/directory/implementations/postgres"
+path = "../../packages/control/directory/implementations/postgres"
 
 [[require]]
 name = "hydra-lib-elasticity"
-path = "../../packages/elasticity/core"
+path = "../../packages/control/elasticity/core"
 
 [[require]]
 name = "hydra-lib-elasticity-postgres"
-path = "../../packages/elasticity/implementations/postgres"
+path = "../../packages/control/elasticity/implementations/postgres"
+
+[[require]]
+name = "hydra-lib-elasticity-scheduler-postgres"
+path = "../../packages/control/elasticity/implementations/scheduler-postgres"
 
 [[require]]
 name = "hydra-lib-elasticity-systemd"
-path = "../../packages/elasticity/implementations/systemd"
+path = "../../packages/control/elasticity/implementations/systemd"
+
+[[require]]
+name = "hydra-lib-foundation"
+path = "../../packages/foundation/core"
 
 [[require]]
 name = "hydra-lib-nix-execution"
-path = "../../packages/nix/implementations/execution"
+path = "../../packages/compute/worker/implementations/nix-execution"
 
 [[require]]
 name = "hydra-lib-placement"
-path = "../../packages/placement/engine"
+path = "../../packages/compute/placement/core"
 
 [[require]]
 name = "hydra-lib-placement-rpc"
-path = "../../packages/placement/implementations/grpc"
-
-[[require]]
-name = "hydra-lib-placement-rpc-config"
-path = "../../packages/placement/implementations/grpc-config"
+path = "../../packages/compute/placement/implementations/grpc"
 
 [[require]]
 name = "hydra-lib-queue"
-path = "../../packages/queue/core"
+path = "../../packages/control/queue/core"
 
 [[require]]
 name = "hydra-lib-queue-nix"
-path = "../../packages/queue/implementations/nix"
+path = "../../packages/control/queue/implementations/nix"
 
 [[require]]
 name = "hydra-lib-queue-postgres"
-path = "../../packages/queue/implementations/postgres"
+path = "../../packages/control/queue/implementations/postgres"
 
 [[require]]
 name = "hydra-lib-sql-postgres"
-path = "../../packages/sql/implementations/postgres"
+path = "../../packages/substrates/sql/implementations/postgres"
 
 [[require]]
 name = "hydra-lib-transport"
-path = "../../packages/protocol/implementations/grpc"
+path = "../../packages/substrates/protocol/implementations/grpc"
 
 [[require]]
 name = "hydra-lib-worker-rpc"
-path = "../../packages/worker/implementations/grpc"
-
+path = "../../packages/compute/worker/implementations/grpc"
 [[lean_exe]]
 moreLinkArgs = [ "-lssl", "-lcrypto", "-lleanshared", "-lLake_shared" ]
 name         = "hydra-scheduler-postgres"

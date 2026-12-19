@@ -39,7 +39,7 @@ let
     name: ip:
     { pkgs, ... }:
     let
-      pg = pkgs.postgresql_17;
+      pg = pkgs.postgresql;
       bootstrap = pkgs.writeShellScript "hydra-registry-bootstrap" ''
         exec ${pg}/bin/psql -X -v ON_ERROR_STOP=1 "$1" <<'SQL'
         CREATE ROLE hydra_registry LOGIN;

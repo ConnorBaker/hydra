@@ -7,7 +7,6 @@ import VersoManual
 open Verso.Genre Manual
 open Informal
 
-set_option verso.blueprint.project "HydraDocs"
 set_option verso.blueprint.autoDeps.expandUntagged false
 set_option verso.blueprint.externalCode.strictResolve true
 

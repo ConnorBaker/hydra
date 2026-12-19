@@ -1,6 +1,6 @@
 module
 
-public import HydraAuthority.Protocol.CompletionSession
+public import HydraAuthoritySession.Protocol.CompletionSession
 
 public section
 

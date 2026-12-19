@@ -1,0 +1,201 @@
+defaultTargets = ["HydraWeb"]
+name = "hydra-lib-web"
+
+[leanOptions]
+warningAsError = true
+
+[[require]]
+name = "hydra-lib-admission"
+path = "../../../../control/admission/core"
+
+[[require]]
+name = "hydra-lib-admission-postgres"
+path = "../../../../control/admission/implementations/postgres"
+
+[[require]]
+name = "hydra-lib-admission-rpc"
+path = "../../../../control/admission/implementations/grpc"
+
+[[require]]
+name = "hydra-lib-admission-sqlite"
+path = "../../../../control/admission/implementations/sqlite"
+
+[[require]]
+name = "hydra-lib-completion-postgres"
+path = "../../../../storage/completion/implementations/postgres"
+
+[[require]]
+name = "hydra-lib-completion-sql"
+path = "../../../../storage/completion/implementations/sql"
+
+[[require]]
+name = "hydra-lib-completion-sqlite"
+path = "../../../../storage/completion/implementations/sqlite"
+
+[[require]]
+name = "hydra-lib-delivery"
+path = "../../../../control/delivery/core"
+
+[[require]]
+name = "hydra-lib-delivery-files"
+path = "../../../../control/delivery/implementations/files"
+
+[[require]]
+name = "hydra-lib-delivery-nix"
+path = "../../../../control/delivery/implementations/nix"
+
+[[require]]
+name = "hydra-lib-delivery-postgres"
+path = "../../../../control/delivery/implementations/postgres"
+
+[[require]]
+name = "hydra-lib-delivery-sqlite"
+path = "../../../../control/delivery/implementations/sqlite"
+
+[[require]]
+name = "hydra-lib-elasticity"
+path = "../../../../control/elasticity/core"
+
+[[require]]
+name = "hydra-lib-elasticity-files"
+path = "../../../../control/elasticity/implementations/files"
+
+[[require]]
+name = "hydra-lib-evaluation"
+path = "../../../../compute/evaluation/core-journal"
+
+[[require]]
+name = "hydra-lib-evaluation-api"
+path = "../../../../compute/evaluation/api"
+
+[[require]]
+name = "hydra-lib-evaluation-rpc"
+path = "../../../../compute/evaluation/implementations/grpc"
+
+[[require]]
+name = "hydra-lib-foundation"
+path = "../../../../foundation/core"
+
+[[require]]
+name = "hydra-lib-jobset-api"
+path = "../../../jobset/api"
+
+[[require]]
+name = "hydra-lib-nix-api"
+path = "../../../../substrates/nix/api"
+
+[[require]]
+name = "hydra-lib-nix-execution"
+path = "../../../../compute/worker/implementations/nix-execution"
+
+[[require]]
+name = "hydra-lib-notifications"
+path = "../../../../storage/notifications/core"
+
+[[require]]
+name = "hydra-lib-notifications-json"
+path = "../../../../storage/notifications/implementations/json"
+
+[[require]]
+name = "hydra-lib-notifications-postgres"
+path = "../../../../storage/notifications/implementations/postgres"
+
+[[require]]
+name = "hydra-lib-notifications-sqlite"
+path = "../../../../storage/notifications/implementations/sqlite"
+
+[[require]]
+name = "hydra-lib-planning"
+path = "../../../../compute/planning/core"
+
+[[require]]
+name = "hydra-lib-queue"
+path = "../../../../control/queue/core"
+
+[[require]]
+name = "hydra-lib-queue-sqlite"
+path = "../../../../control/queue/implementations/sqlite"
+
+[[require]]
+name = "hydra-lib-registry"
+path = "../../../../control/registry/core"
+
+[[require]]
+name = "hydra-lib-registry-api"
+path = "../../../../control/registry/api-runs"
+
+[[require]]
+name = "hydra-lib-registry-colocated"
+path = "../../../../control/registry/implementations/sqlite-loopback"
+
+[[require]]
+name = "hydra-lib-registry-postgres"
+path = "../../../../control/registry/implementations/storage-postgres"
+
+[[require]]
+name = "hydra-lib-registry-realization-api"
+path = "../../../../control/registry/api-realizations"
+
+[[require]]
+name = "hydra-lib-registry-rpc"
+path = "../../../../control/registry/implementations/grpc"
+
+[[require]]
+name = "hydra-lib-registry-shard-sqlite"
+path = "../../../../control/registry/implementations/shard-sqlite"
+
+[[require]]
+name = "hydra-lib-registry-shards"
+path = "../../../../control/registry/core-shards"
+
+[[require]]
+name = "hydra-lib-registry-sqlite"
+path = "../../../../control/registry/implementations/storage-sqlite"
+
+[[require]]
+name = "hydra-lib-registry-storage"
+path = "../../../../control/registry/implementations/storage-common"
+
+[[require]]
+name = "hydra-lib-sql-api"
+path = "../../../../substrates/sql/api"
+
+[[require]]
+name = "hydra-lib-sql-postgres"
+path = "../../../../substrates/sql/implementations/postgres"
+
+[[require]]
+name = "hydra-lib-sql-sqlite"
+path = "../../../../substrates/sql/implementations/sqlite"
+
+[[require]]
+name = "hydra-lib-store"
+path = "../../../../storage/store/implementations/nix"
+
+[[require]]
+name = "hydra-lib-transport"
+path = "../../../../substrates/protocol/implementations/grpc"
+
+[[require]]
+name = "hydra-lib-web-local"
+path = "../local"
+
+[[require]]
+name = "hydra-lib-worker"
+path = "../../../../compute/worker/core"
+
+[[require]]
+name = "hydra-lib-worker-recovery-postgres"
+path = "../../../../compute/worker/implementations/recovery-postgres"
+
+[[require]]
+name = "hydra-lib-worker-recovery-sqlite"
+path = "../../../../compute/worker/implementations/recovery-sqlite"
+
+[[require]]
+name = "hydra-lib-worker-rpc"
+path = "../../../../compute/worker/implementations/grpc"
+
+[[lean_lib]]
+globs = [ "HydraWeb.+" ]
+name = "HydraWeb"

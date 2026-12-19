@@ -1,0 +1,91 @@
+defaultTargets = ["HydraQueueNixLaws"]
+name = "hydra-lib-queue-nix-laws"
+
+[leanOptions]
+warningAsError = true
+
+[[require]]
+name = "hydra-lib-admission"
+path = "../../../admission/core"
+
+[[require]]
+name = "hydra-lib-admission-laws"
+path = "../../../admission/laws"
+
+[[require]]
+name = "hydra-lib-authority-laws"
+path = "../../../../storage/authority/laws"
+
+[[require]]
+name = "hydra-lib-completion-api"
+path = "../../../../storage/completion/api"
+
+[[require]]
+name = "hydra-lib-foundation-proof"
+path = "../../../../foundation/proof"
+
+[[require]]
+name = "hydra-lib-nix"
+path = "../../../../substrates/nix/implementations/cli"
+
+[[require]]
+name = "hydra-lib-nix-laws"
+path = "../../../../substrates/nix/implementations/cli-laws"
+
+[[require]]
+name = "hydra-lib-nix-api"
+path = "../../../../substrates/nix/api"
+
+[[require]]
+name = "hydra-lib-nix-execution"
+path = "../../../../compute/worker/implementations/nix-execution"
+
+[[require]]
+name = "hydra-lib-nix-execution-laws"
+path = "../../../../compute/worker/implementations/nix-execution-laws"
+
+[[require]]
+name = "hydra-lib-placement-laws"
+path = "../../../../compute/placement/laws"
+
+[[require]]
+name = "hydra-lib-planning"
+path = "../../../../compute/planning/core"
+
+[[require]]
+name = "hydra-lib-planning-laws"
+path = "../../../../compute/planning/laws"
+
+[[require]]
+name = "hydra-lib-queue"
+path = "../../core"
+
+[[require]]
+name = "hydra-lib-queue-laws"
+path = "../../laws"
+
+[[require]]
+name = "hydra-lib-queue-nix"
+path = "../nix"
+
+[[require]]
+name = "hydra-lib-worker"
+path = "../../../../compute/worker/core"
+
+[[require]]
+name = "hydra-lib-worker-laws"
+path = "../../../../compute/worker/laws"
+
+[[require]]
+git = "https://github.com/leanprover-community/batteries"
+name = "batteries"
+rev = "18769424d1fbdc9c879be31a1c59d2f3aa5622b1"
+
+[[require]]
+git = "https://github.com/leanprover-community/mathlib4.git"
+name = "mathlib"
+rev = "58f6e1abecd1dd1ec62c854c5c1d0aa266502bcf"
+
+[[lean_lib]]
+globs = [ "HydraQueueNixLaws.+" ]
+name = "HydraQueueNixLaws"

@@ -1,0 +1,38 @@
+defaultTargets = ["HydraDelivery"]
+name = "hydra-lib-delivery"
+
+[leanOptions]
+warningAsError = true
+
+[[require]]
+name = "hydra-lib-admission"
+path = "../../admission/core"
+
+[[require]]
+name = "hydra-lib-completion-api"
+path = "../../../storage/completion/api"
+
+[[require]]
+name = "hydra-lib-delivery-api"
+path = "../api"
+
+[[require]]
+name = "hydra-lib-queue"
+path = "../../queue/core"
+
+[[require]]
+name = "hydra-lib-store-api"
+path = "../../../storage/store/api"
+
+[[require]]
+name = "hydra-lib-worker"
+path = "../../../compute/worker/core"
+
+[[require]]
+git = "https://github.com/leanprover-community/batteries"
+name = "batteries"
+rev = "18769424d1fbdc9c879be31a1c59d2f3aa5622b1"
+
+[[lean_lib]]
+globs = [ "HydraDelivery.+" ]
+name = "HydraDelivery"

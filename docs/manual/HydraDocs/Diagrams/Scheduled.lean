@@ -3,10 +3,14 @@ import HydraWebLocal.Http
 import HydraWeb.Jobsets.Remote
 import HydraNixExecution.NamedAuthority
 import HydraWorkerRpc.NamedAuthority.Grpc
+import HydraWorkerRpcLaws.NamedAuthority.Grpc
 import HydraAdmissionRpc.RemoteEvaluationWork.Grpc
 import HydraQueueSQLite.DurableQueue
 import HydraWorkerRpc.WorkerDispatch.Grpc
 import HydraEvaluationSQLite.Journal
+import HydraWorkerRpcLaws.WorkerDispatch.Grpc
+import HydraNixExecutionLaws.NamedAuthority
+import HydraWebGatewayLaws.Jobsets.Remote
 
 /-! Logical interfaces exercised by nixos-tests/scheduled-jobset-competition.py.
 Plural roles group two instances. A reference names a relevant implementation

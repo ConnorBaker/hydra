@@ -42,7 +42,7 @@ example
     ${python}/bin/python3 -m grpc_tools.protoc --proto_path=generated \
       --python_out=generated --grpc_python_out=generated generated/build_ingress.proto
     export PYTHONPATH="$PWD/generated"
-    ${python}/bin/python3 ${../../lean-tests/BuildIngress.py} ${./run.py} ${tools} ${pkgs.lib.getExe ingress}
+    ${python}/bin/python3 ${../../lean-tests/gateways/BuildIngress.py} ${./run.py} ${tools} ${pkgs.lib.getExe ingress}
     touch "$out"
   '';
 }

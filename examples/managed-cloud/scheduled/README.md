@@ -185,7 +185,7 @@ A fresh transfer after seal requires a successful journal with exactly
 one report in total. That report must provide the selected output, and
 the attempt must have an empty checkpoint and no destination registration.
 For longer evaluations, initiate transfer while the producer is still open.
-The [managed HTTP fixture](../../../lean-tests/NamedAdmission.lean) keeps
+The [managed HTTP fixture](../../../lean-tests/gateways/NamedAdmission.lean) keeps
 the producer open until transfer to exercise early realization.
 The separate `hydra-scheduler-postgres schedule-managed-warm CONFIG`
 process polls for admission and held realization work. Observe the run

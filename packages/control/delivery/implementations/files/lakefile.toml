@@ -1,0 +1,25 @@
+defaultTargets = ["HydraDeliveryFiles"]
+name = "hydra-lib-delivery-files"
+
+[leanOptions]
+warningAsError = true
+
+[[require]]
+name = "hydra-lib-admission"
+path = "../../../admission/core"
+
+[[require]]
+name = "hydra-lib-delivery"
+path = "../../core"
+
+[[require]]
+name = "hydra-lib-nix"
+path = "../../../../substrates/nix/implementations/cli"
+
+[[require]]
+name = "hydra-lib-store"
+path = "../../../../storage/store/implementations/nix"
+
+[[lean_lib]]
+globs = [ "HydraDeliveryFiles.+" ]
+name = "HydraDeliveryFiles"

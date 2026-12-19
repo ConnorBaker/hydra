@@ -1,0 +1,17 @@
+defaultTargets = ["HydraDeliveryFilesLaws"]
+name = "hydra-lib-delivery-files-laws"
+
+[leanOptions]
+warningAsError = true
+
+[[require]]
+name = "hydra-lib-delivery-files"
+path = "../files"
+
+[[require]]
+name = "hydra-lib-foundation-proof"
+path = "../../../../foundation/proof"
+
+[[lean_lib]]
+globs = [ "HydraDeliveryFilesLaws.+" ]
+name = "HydraDeliveryFilesLaws"

@@ -1,5 +1,5 @@
-import HydraEvaluationShardSQLite.Delegation
-import HydraEvaluationShardGrpc.Calls
+import HydraRegistryShardSQLite.Delegation
+import HydraAdmissionRpc.Shard.Calls
 import Std.Sync.Mutex
 
 open Lean

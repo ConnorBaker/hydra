@@ -1,11 +1,15 @@
-import HydraForecastProfiles.PhaseTelemetry
-import HydraForecast.RecordingForecast.Coverage
+module
+
+import HydraFoundation.Cli
+import HydraPlanningFiles.RecordingForecast
+import HydraPlanningFiles.PhaseTelemetry
+import HydraPlanning.RecordingForecast.Coverage
 
 open Hydra.Scheduler.PhaseTelemetry
 open Lean
 
 private def run (file : String) : IO UInt32 := do
-  let json ← IO.ofExcept (Json.parse (← IO.FS.readFile file))
+  let json ← Hydra.Cli.parseJsonFile file
   let coverage ← IO.ofExcept (Hydra.Scheduler.RecordingForecast.Coverage.parse json)
   if (← IO.ofExcept json.getObj?).contains "recordings" then
     let config ← IO.ofExcept (fromJson? json)
@@ -22,7 +26,5 @@ private def run (file : String) : IO UInt32 := do
 
 private def usage := "usage: hydra-phase-forecast CONFIG"
 
-def main : List String → IO UInt32
-  | ["--help"] | ["-h"] => IO.println usage *> pure 0
-  | [file] => run file
-  | _ => throw (IO.userError usage)
+public def main : List String → IO UInt32 :=
+  Hydra.Cli.dispatch usage (Hydra.Cli.parseSingleArg usage) run

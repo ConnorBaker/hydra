@@ -18,11 +18,6 @@ let
       "Mathlib.Logic.Function.Basic"
     ];
     shared = [
-      "Cslib.Foundations.Semantics.LTS.Basic"
-      "Cslib.Foundations.Semantics.LTS.MapHom"
-      "Cslib.Foundations.Semantics.LTS.Simulation"
-      "Cslib.Languages.Mech.Choreography.Basic"
-      "Cslib.Languages.StatefulProcesses.Network"
       "Mathlib.Algebra.BigOperators.Group.Finset.Basic"
       "Mathlib.Algebra.Group.Support"
       "Mathlib.Algebra.Order.Group.Unbundled.Basic"
@@ -85,6 +80,7 @@ let
         "Batteries"
         "Cslib"
         "Mathlib"
+        "Plausible"
       ];
       require = [
         "mathlib"

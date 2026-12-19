@@ -4,7 +4,7 @@
 {
   lib,
   stdenv,
-  postgresql_17,
+  postgresql,
   pg-schema-diff,
 }:
 
@@ -66,7 +66,7 @@ builtins.listToAttrs (
         dontUnpack = true;
 
         nativeBuildInputs = [
-          postgresql_17
+          postgresql
           pg-schema-diff
         ];
 

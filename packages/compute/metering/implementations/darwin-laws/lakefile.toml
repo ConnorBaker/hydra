@@ -1,0 +1,21 @@
+defaultTargets = ["HydraMeteringDarwinLaws"]
+name = "hydra-lib-metering-darwin-laws"
+
+[leanOptions]
+warningAsError = true
+
+[[require]]
+name = "hydra-lib-foundation-proof"
+path = "../../../../foundation/proof"
+
+[[require]]
+name = "hydra-lib-metering"
+path = "../../core"
+
+[[require]]
+name = "hydra-lib-metering-darwin"
+path = "../darwin"
+
+[[lean_lib]]
+globs = [ "HydraMeteringDarwinLaws.+" ]
+name = "HydraMeteringDarwinLaws"

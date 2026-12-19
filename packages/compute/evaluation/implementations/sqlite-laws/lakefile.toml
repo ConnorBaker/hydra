@@ -1,0 +1,29 @@
+defaultTargets = ["HydraEvaluationSQLiteLaws"]
+name = "hydra-lib-evaluation-sqlite-laws"
+
+[leanOptions]
+warningAsError = true
+
+[[require]]
+name = "hydra-lib-evaluation"
+path = "../../core-journal"
+
+[[require]]
+name = "hydra-lib-evaluation-api"
+path = "../../api"
+
+[[require]]
+name = "hydra-lib-evaluation-laws"
+path = "../../laws"
+
+[[require]]
+name = "hydra-lib-evaluation-nix-cache-laws"
+path = "../nix-cache-laws"
+
+[[require]]
+name = "hydra-lib-evaluation-sqlite"
+path = "../sqlite"
+
+[[lean_lib]]
+globs = [ "HydraEvaluationSQLiteLaws.+" ]
+name = "HydraEvaluationSQLiteLaws"

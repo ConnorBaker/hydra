@@ -1,0 +1,9 @@
+defaultTargets = ["HydraSqlSQLiteFfi"]
+name = "hydra-lib-sql-sqlite-ffi"
+
+[leanOptions]
+warningAsError = true
+
+[[lean_lib]]
+globs = [ "HydraSqlSQLiteFfi.+" ]
+name = "HydraSqlSQLiteFfi"

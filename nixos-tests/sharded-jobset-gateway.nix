@@ -43,7 +43,7 @@ in
     machine.succeed("install -d -m 700 /run/hydra-shards")
     command = [
         "${pkgs.coreutils}/bin/env", "TMPDIR=/run/hydra-shards",
-        "${pkgs.python3}/bin/python3", "${../lean-tests/ShardedGateway.py}",
+        "${pkgs.python3}/bin/python3", "${../lean-tests/control/ShardedGateway.py}",
         "${pkgs.lib.getExe leanPrograms.hydra-web-gateway}", "${pkgs.lib.getExe leanPrograms.hydra-lean-evaluator}",
         "${pkgs.lib.getExe iets}", "${pkgs.sqlite.bin}/bin/sqlite3",
         "${pkgs.nix}/bin/nix", "${pkgs.nix}/bin/nix-store", "${pkgs.bash}/bin/bash", "${system}",
@@ -55,9 +55,9 @@ in
     with subtest("Check a direct controlled profile against its pre-Start stock manifest"):
         direct = [
             "${pkgs.coreutils}/bin/env", "TMPDIR=/run/hydra-shards",
-            "${pkgs.python3}/bin/python3", "${../lean-tests/IetsControlledInventory.py}",
+            "${pkgs.python3}/bin/python3", "${../lean-tests/control/IetsControlledInventory.py}",
             "${pkgs.lib.getExe iets}", "${pkgs.sqlite.bin}/bin/sqlite3", "${pkgs.nix}/bin/nix-store",
-            "--manifest-only", "${pkgs.lib.getExe manifestInterpreter}", "${../lean-tests/IetsContext.lean}",
+            "--manifest-only", "${pkgs.lib.getExe manifestInterpreter}", "${../lean-tests/control/IetsContext.lean}",
         ]
         machine.succeed(shlex.join(direct), timeout=timedelta(seconds=300))
   '';

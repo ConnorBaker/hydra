@@ -1,4 +1,4 @@
-# Dedicated PostgreSQL 17 pair for one operator-controlled handoff.
+# Dedicated PostgreSQL pair for one operator-controlled handoff.
 {
   lib,
   primary,
@@ -18,7 +18,7 @@ let
       ...
     }:
     let
-      postgres = pkgs.postgresql_17;
+      postgres = pkgs.postgresql;
       data = config.services.postgresql.dataDir;
     in
     {

@@ -4,7 +4,7 @@
 }:
 let
   pkgs = hydra.inputs.nixpkgs.legacyPackages.${system};
-  postgres = pkgs.postgresql_17;
+  postgres = pkgs.postgresql;
   virtualIP = "192.168.1.200";
   generator = pkgs.python3.withPackages (p: [ p.grpcio-tools ]);
   python = pkgs.python3.withPackages (p: [
@@ -13,7 +13,7 @@ let
   ]);
   probe = pkgs.runCommand "hydra-ha-client" { nativeBuildInputs = [ generator ]; } ''
     mkdir -p "$out"
-    cp ${../../packages/registry/implementations/grpc/HydraRegistryRpc/JobsetRunRegistry/registry.proto} registry.proto
+    cp ${../../packages/control/registry/implementations/grpc/HydraRegistryRpc/JobsetRunRegistry/registry.proto} registry.proto
     python -m grpc_tools.protoc --proto_path=. --python_out="$out" --grpc_python_out="$out" registry.proto
     cp ${./client.py} "$out/client.py"
   '';

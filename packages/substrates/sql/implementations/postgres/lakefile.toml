@@ -1,0 +1,13 @@
+defaultTargets = ["HydraSqlPostgres"]
+name = "hydra-lib-sql-postgres"
+
+[leanOptions]
+warningAsError = true
+
+[[require]]
+name = "hydra-lib-sql"
+path = "../process"
+
+[[lean_lib]]
+globs = [ "HydraSqlPostgres.+" ]
+name = "HydraSqlPostgres"

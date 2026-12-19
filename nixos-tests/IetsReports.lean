@@ -2,7 +2,7 @@ module
 
 import HydraNix.Direct
 import HydraDirect.Controller
-import HydraNix.DerivationJson
+import HydraNixApi.DerivationJson
 import HydraNix.Iets
 import HydraStore.PublicationSelection
 import HydraStore.RealizationObservations

@@ -1,0 +1,29 @@
+defaultTargets = ["HydraNotificationsSQLite"]
+name = "hydra-lib-notifications-sqlite"
+
+[leanOptions]
+warningAsError = true
+
+[[require]]
+name = "hydra-lib-notifications"
+path = "../../core"
+
+[[require]]
+name = "hydra-lib-notifications-json"
+path = "../json"
+
+[[require]]
+name = "hydra-lib-sql"
+path = "../../../../substrates/sql/implementations/process"
+
+[[require]]
+name = "hydra-lib-sql-api"
+path = "../../../../substrates/sql/api"
+
+[[require]]
+name = "hydra-lib-sql-sqlite"
+path = "../../../../substrates/sql/implementations/sqlite"
+
+[[lean_lib]]
+globs = [ "HydraNotificationsSQLite.+" ]
+name = "HydraNotificationsSQLite"

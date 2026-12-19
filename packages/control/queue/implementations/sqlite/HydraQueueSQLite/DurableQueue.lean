@@ -1,0 +1,550 @@
+module
+
+public import HydraAdmission.LiveAdmission
+public import HydraQueueSQLite.DurableQueue.Config
+public import HydraQueue.DurableQueue.PinnedRoutes
+public import HydraQueue.DurableQueue.RequestRange
+public import HydraQueue.DurableQueue.RegistrationAdmission
+public import HydraQueueNix.DurableQueue.RealizationEligibility
+public import HydraQueue.DurableQueue.RealizationEnrollment
+public import HydraQueueSQLite.DurableQueue.Capacity
+public import HydraQueueSQLite.NamedRealizationConsumer
+public import HydraQueueSQLite.DurableQueue.Cursor
+public import HydraQueueNix.Planning.WorkerLocality.Grouped
+public import HydraPlanning.ForecastGuard
+public import HydraPlanning.PhaseAdvice
+public import HydraPlanningFiles.Planning.LocalityFile
+public import HydraAdmission.RemoteEvaluationWork.NamedCapacity.InputQuote
+import HydraFoundation.Config
+import HydraFoundation.Distinct
+import HydraPlanningFiles.Planning.RecordingFile
+import HydraAdmission.SweepWake
+import HydraMetering.PhaseProfile
+import HydraWorkerRecoverySQLite.Recovery
+import HydraWorkerRecoverySQLite.ReservationScope
+import HydraCompletionSQLite.Reserved
+import HydraCompletionSQLite.Reserved.Retirement
+import HydraCompletionSQLite.ResourceReserved
+import HydraSqlSQLite.Client
+import HydraAdmission.AdmissionReport
+import HydraQueueSQLite.DurableQueue.ProposalFile
+import HydraQueueSQLite.DurableQueue.Identity
+import HydraQueue.DurableQueue.EnrollmentPlacements
+import HydraAdmission.RetiringAdmission
+import HydraAdmissionSQLite.GrantProposalJournal
+import HydraRegistrySQLite.JobsetRunRegistry
+import HydraRegistrySQLite.RealizationRegistration
+import Lean.Data.Json
+import Std.Time
+
+/-! A finite admission queue recovered from append-only, configured evaluation
+and realization registrations. Its execution policies can supply aligned
+forecasts. The queue commits original grants through the common admission
+loop and leaves dispatch and settlement to their own authorities. -/
+
+namespace Hydra.Controller.DurableQueue
+
+open Hydra.Scheduler (ForecastGuard Snapshot)
+open Hydra.GrantProposal (Call)
+open Lean (FromJson Json fromJson? toJson)
+
+private abbrev Placement := LiveAdmission.Placement UInt64 UInt64 String
+private abbrev Inventory := LiveAdmission.Inventory UInt64 UInt64 String
+private abbrev QueuedCall := Call UInt64 UInt64 String
+
+private structure ForecastResource where
+  name : String
+  limit : Nat
+  held : Nat
+  deriving FromJson
+
+private structure ForecastCharge where
+  request : String
+  alternative : String
+  machine : Option String
+  kind : Hydra.Usage.PhaseProfile.Kind
+  charges : Array Nat
+
+private instance : FromJson ForecastCharge where
+  fromJson? json := Hydra.Config.decodeObj json fun obj =>
+    ForecastCharge.mk <$>
+      Hydra.Config.field obj "request" <*>
+      Hydra.Config.field obj "alternative" <*>
+      Hydra.Config.optField obj "machine" <*>
+      Hydra.Config.Validate.ofExcept (Hydra.Usage.PhaseProfile.Kind.fromObject json) <*>
+      Hydra.Config.field obj "charges"
+
+private structure ForecastInput where
+  resources : Array ForecastResource
+  offers : Array ForecastCharge
+  deriving FromJson
+
+private def readJson [FromJson α] (file : System.FilePath) : IO α := do
+  IO.ofExcept (Json.parse (← IO.FS.readFile file) >>= fromJson?)
+
+private def readForecast (file : System.FilePath) (snapshot : Snapshot) :
+    IO (Option (ForecastGuard × Hydra.Scheduler.PhaseAdvice.Forecast)) := OptionT.run do
+  let json ← OptionT.mk ((readJson (α := Json) file).toBaseIO.map Except.toOption)
+  -- A raw feed has no trusted requested grid against which to check coverage.
+  let obj ← OptionT.mk (pure json.getObj?.toOption)
+  if obj.contains "coverage" then
+    discard <| (IO.eprintln "hydra-scheduler: coverage requires a recording configuration").toBaseIO
+    failure
+  let applicability ← OptionT.mk (pure (ForecastGuard.parse json).toOption)
+  let forecast ← OptionT.mk (pure (fromJson? (α := ForecastInput) json).toOption)
+  let mut charges : Std.HashMap (String × String) ForecastCharge := {}
+  for offer in forecast.offers do
+    let key := (offer.request, offer.alternative)
+    guard (!charges.contains key)
+    charges := charges.insert key offer
+  return (applicability, {
+    snapshotId := applicability.snapshotId.getD snapshot.id
+    dimensions := forecast.resources.map fun resource => ⟨resource.name, resource.limit, resource.held⟩
+    charge := fun request offer => do
+      let supplied ← charges[(request.id, offer.id)]?
+      let kind : Hydra.Usage.PhaseProfile.Kind := match request.kind with
+        | .evaluation => .evaluation
+        | .realization => .realization
+      guard (!supplied.machine.any (· != offer.machine) && supplied.kind == kind)
+      return supplied.charges })
+
+/-- A placement advisory backend, checked against the offered snapshot before any grant. -/
+public abbrev Planner := Snapshot → IO (Except String Snapshot.Plan)
+
+/-- A library-supplied comparison receives the opened authority's lineage,
+the reservation pool and this sweep's planner. It must verify the lineage
+and obtain evidence for this offer capture before using measurements.
+Missing evidence should return unavailable advice. -/
+public abbrev LiveComparison :=
+  Option Hydra.Completion.LedgerLineage → String → Planner →
+    Planning.OfferedRefinement UInt64 UInt64 String
+
+private def compareForecast (clock : IO Nat) (file : System.FilePath) (planner : Planner)
+    (snapshot : Snapshot) (incumbent : Snapshot.Plan) :
+    OptionT IO (Hydra.Scheduler.PhaseAdvice.Advice snapshot incumbent) := do
+  let (applicability, forecast) ← OptionT.mk (readForecast file snapshot)
+  match prepared : Hydra.Scheduler.PhaseAdvice.prepare snapshot incumbent forecast with
+  | .error _ => failure
+  | .ok comparison =>
+    let projected ← OptionT.mk (pure comparison.projection)
+    let sample : IO (Option Nat) := do
+      if applicability.validUntilMs.isNone then return none
+      return (← clock.toBaseIO).toOption
+    let before ← OptionT.lift sample
+    guard (applicability.acceptsAt? snapshot.id before)
+    let reply ← OptionT.lift (planner projected).toBaseIO
+    let after ← OptionT.lift sample
+    guard (applicability.acceptsAt? snapshot.id after)
+    if let some start := before then
+      guard (after.any (start ≤ ·))
+    return .compared comparison ⟨forecast, prepared⟩ (reply.toOption.bind Except.toOption)
+
+/-- Check the file against the hard parent snapshot. For an expiring
+forecast, require nondecreasing UTC milliseconds inside the validity
+interval on both sides of the comparison. Read the file afresh for
+every batch. Forecasts without expiry need no wall clock. -/
+public def refineForecastAt (clock : IO Nat) (path : Option System.FilePath) (planner : Planner) :
+    Planning.Refinement :=
+  fun snapshot incumbent => do
+    let some file := path | return .disabled
+    if incumbent.selected.isEmpty then return .disabled
+    return (← (compareForecast clock file planner snapshot incumbent).run).getD .unavailable
+
+private def clockMs : IO Nat := do
+  let .ofNat ms := (← Std.Time.Timestamp.now).toMillisecondsSinceUnixEpoch.val
+    | throw (IO.userError "clock precedes the Unix epoch")
+  return ms
+
+/-- Match a protected input quote to the journal and launch bytes in a
+canonical named evaluation grant. The manifest binds the machine and call. -/
+public abbrev evaluationInputCost : Planning.LocalityFile.InputReader :=
+  RemoteEvaluationWork.NamedCapacity.inputCost
+
+/-- Compare placements for a checked, nonempty incumbent. Only explicit
+expiry requires a wall clock. An origin alone retains offline semantics. -/
+public def refineForecast (path : Option System.FilePath) (planner : Planner) : Planning.Refinement :=
+  refineForecastAt clockMs path planner
+
+/-- Run the chosen planner on hard capacity first. Optional phase estimates
+can change the placement of that same ordered work. A failed comparison
+leaves the checked first answer available, including for a remote planner. -/
+public def withForecast (path : Option System.FilePath) (planner : Planner) : Planner := fun snapshot => do
+  let original ← planner snapshot
+  let .ok incumbent := original | return original
+  if let .error reason := snapshot.validate incumbent then return .error reason
+  return .ok (← refineForecast path planner snapshot incumbent).result.1
+
+private def inlinePlanner : Planner := fun snapshot => pure snapshot.plan
+
+/-- The inline planner uses the same optional comparison as remote planners. -/
+public def planLocal (path : Option System.FilePath) : Planner :=
+  withForecast path inlinePlanner
+
+/-- Open a planner at the first fresh planning batch of each sweep. All
+policy-deferral retries in that sweep use the opened planner. -/
+public abbrev PlannerSweep := IO Planner
+
+/-- Validate and configure the deployment's remote planner, then attach its
+ledger-backed cursor observer at queue startup. -/
+public abbrev OpenRemotePlanner := RemotePlanner → Nat → IO (IO WindowCursor → PlannerSweep)
+
+private def selectRemote (config : Config) (openRemote : Option OpenRemotePlanner) :
+    IO (Option (IO WindowCursor → PlannerSweep)) := do
+  let some remote := config.remotePlanner | do
+    if config.plannerWindowBytes.isSome then
+      throw (IO.userError "plannerWindowBytes requires remotePlanner")
+    return none
+  let some openPlanner := openRemote | throw (IO.userError "no remote planner adapter supplied")
+  let defaultWindow := min remote.limits.requestBytes Hydra.Scheduler.Envelope.defaultBytes
+  let windowBytes := config.plannerWindowBytes.getD defaultWindow
+  unless 0 < windowBytes && windowBytes ≤ remote.limits.requestBytes do
+    throw (IO.userError "plannerWindowBytes must be positive and within the client request limit")
+  some <$> openPlanner remote windowBytes
+
+-- Inventory, paged scans and pending grant recovery use the same selection.
+private def realizationPlacements (mode : Capacity.Mode) (intent : RealizationHandoff.SelectedIntent) :
+    IO (Array Placement) :=
+  placements mode intent.evidence (intent := some intent)
+
+private def bound (inventory : Inventory) (call : QueuedCall) : Bool :=
+  inventory.work.any fun work => work.key == call.key && hasExactOffer work.placements call
+
+private def boundByKey (sqlite database : System.FilePath) (scopes : Array String) (mode : Capacity.Mode)
+    (call : QueuedCall) : IO Bool := do
+  if isEvaluationRequest call.key.request then
+    let some (scope, run) ← SQLiteJobsetRunRegistry.byInvocation sqlite database call.key.request
+      | return false
+    unless scopes.any (·.toUTF8 == scope) && run.attempt.number == call.key.generation do return false
+    return hasExactOffer (← placements mode run.binding (some run.attempt)) call
+  let some intent ← SQLiteRealizationRegistration.byKey sqlite database call.key | return false
+  return hasExactOffer (← realizationPlacements mode intent) call
+
+private abbrev Address := UInt64 × UInt64 × UInt64
+
+private def address (call : QueuedCall) : Address :=
+  (call.key.request, call.key.generation, call.operation)
+
+private def withdrawalIndex (rows : Array Withdrawal) : IO (Std.HashMap Address QueuedCall) := do
+  let mut index : Std.HashMap Address QueuedCall := {}
+  for row in rows do
+    let key := address row.call
+    unless row.call.request.expected.isNone && row.call.request.descriptor.utf8ByteSize ≤ 16384 do
+      throw (IO.userError "expected a first-grant withdrawal with a supported dispatch descriptor")
+    if index.contains key then
+      throw (IO.userError s!"multiple withdrawals for operation {row.call.operation} of request {row.call.key.request}/{row.call.key.generation}")
+    index := index.insert key row.call
+  return index
+
+private def withdraws (index : Std.HashMap Address QueuedCall) (call : QueuedCall) : IO Bool := do
+  let some configured := index[address call]? | return false
+  unless configured = call do
+    throw (IO.userError s!"withdrawal for operation {call.operation} of request {call.key.request}/{call.key.generation} differs from the exact proposal")
+  return true
+
+private def authorizeSubmission (binding : RegistrationBinding)
+    (withdrawals : Std.HashMap Address QueuedCall) (enrolled : QueuedCall → IO Bool)
+    (eligibility : Option RealizationEligibility.Policy) :
+    AdmissionLoop.Authorize UInt64 UInt64 String := fun call submit => do
+  if ← withdraws withdrawals call then return none
+  unless ← enrolled call do return none
+  if let some policy := eligibility then
+    unless ← policy.allows firstRealization call do return none
+  -- A named ledger can pin an empty source after this scheduler opens.
+  -- Once the enrollment exists, no new pin can be installed.
+  binding.verify
+  some <$> submit
+
+private abbrev Observation := AdmissionLoop.Observation UInt64 UInt64 String
+
+private def log (observations : Array Observation) (compact : Bool) : IO Bool := do
+  let mut failed := false
+  for observation in observations do
+    if let some cause := observation.unavailable then
+      failed := true
+      IO.eprintln s!"hydra-scheduler: {cause}"
+    if compact then
+      if let .submission call (.submitted attempt _) := observation then
+        if let .ok (.grant (.recorded (.granted assignment))) := attempt.result then
+          IO.println (Json.mkObj [
+            ("request", toJson (toString call.key.request)),
+            ("generation", toJson (toString call.key.generation)),
+            ("operation", toJson (toString call.operation)),
+            ("assignment", toJson (toString assignment))]).compress
+  return failed
+
+private def logRetiring (sweep : RetiringAdmission.Sweep) (compact : Bool) : IO Bool := do
+  let mut failed ← log sweep.admission compact
+  for event in sweep.retirement do
+    match event with
+    | .observed _ (.error cause) | .policyFailed _ cause | .withdrawal _ (.error cause) =>
+      failed := true
+      IO.eprintln s!"hydra-scheduler: {cause}"
+    | _ => pure ()
+  return failed
+
+private def requireOrdinary (sqlite ledger : System.FilePath) : IO Unit := do
+  let enabled ← Hydra.Sql.SQLite.query sqlite ledger
+    "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'hydra_reserved_retirements');"
+  unless enabled == "0" do
+    throw (IO.userError "this ledger requires retirement-aware admission; configure withdrawals (possibly [])")
+
+/-- Observe registrations on startup and after periodic wakes. A run's
+binding and a realization intent's evidence carry the trusted immutable
+placement enrollment. This scope uses distinct request-ID ranges for the
+two registration authorities. Authorization rechecks binding membership before
+submitting a pending or newly selected proposal. Explicit withdrawals use the
+retirement-aware adapter to fence exact retained preparations.
+
+A live comparison replaces the manual forecast. It runs only for checked
+nonempty plans. A failed comparison retains the first proposal. The optional
+route reader filters both work kinds and runs again before authorization.
+Its default leaves all registered routes available for the other checks. -/
+public def run (config : Config) (once : Bool)
+    (openRemote : Option OpenRemotePlanner := none)
+    (live : Option LiveComparison := none)
+    (observeWorker : Option Planning.WorkerLocality.Observe := none)
+    (observeGroup : Option Planning.WorkerLocality.ObserveGroup := none)
+    (routes : IO (LiveAdmission.Routes UInt64 UInt64 String) := pure fun _ => true)
+    (directory : Option PinnedRoutes := none) : IO AdmissionLoop.Exit := do
+  if config.requiresDirectory && directory.isNone then
+    throw (IO.userError "executorDirectory requires a directory adapter")
+  if directory.isSome && config.resourceLimits.isNone then
+    throw (IO.userError "executorDirectory requires a named queue")
+  if live.isSome && config.recordingForecast.isSome then
+    throw (IO.userError "configure either a recording forecast or a live comparison")
+  let live := live <|> config.recordingForecast.map (Planning.RecordingFile.refine clockMs)
+  if live.isSome && config.localityForecast.isSome then
+    throw (IO.userError "configure localityForecast without a recording forecast or live comparison")
+  let input := config.resourceLimits.map fun _ => evaluationInputCost
+  let live := live <|> config.localityForecast.map (Planning.LocalityFile.refineWithInput input clockMs)
+  let live ← match config.workerLocality with
+    | none => pure live
+    | some comparison => do
+      if live.isSome || config.forecast.isSome then
+        throw (IO.userError "configure workerLocality without other placement comparisons")
+      let some policy := config.realizationEligibility
+        | throw (IO.userError "workerLocality requires realizationEligibility")
+      let some observe := observeWorker
+        | throw (IO.userError "workerLocality requires a worker observation adapter")
+      let limits := comparison.toConfig
+      IO.ofExcept (limits.validate policy)
+      match comparison.accounting with
+      | .perOffer =>
+        pure (some (Planning.WorkerLocality.refine IO.monoMsNow limits policy observe))
+      | .perStore =>
+        IO.ofExcept (Planning.WorkerLocality.Grouped.validate policy)
+        let some group := observeGroup
+          | throw (IO.userError "workerLocality perStore requires a group observation adapter")
+        pure (some (Planning.WorkerLocality.Grouped.refine IO.monoMsNow limits policy observe group))
+  if live.isSome && config.forecast.isSome then
+    throw (IO.userError "configure only one forecast or live comparison")
+  let some sqlite ← (match config.sqlite with
+    | some file => pure (some file)
+    | none => return (← IO.getEnv "HYDRA_SCHEDULER_SQLITE").map System.FilePath.mk)
+    | throw (IO.userError "set HYDRA_SCHEDULER_SQLITE or configure an absolute SQLite executable")
+  unless sqlite.isAbsolute && config.registrations.isAbsolute && config.ledger.isAbsolute do
+    throw (IO.userError "configure absolute SQLite executable, registration, and authority paths")
+  let interval := config.interval.getD 1000
+  unless interval > 0 && interval < UInt32.size do
+    throw (IO.userError "configure a positive uint32 polling interval")
+  if config.resourceLimits.isSome && (config.slots != 0 || config.withdrawals.isSome) then
+    throw (IO.userError "named capacity requires a queue without unit slots or retirement policy")
+  if config.realizationEligibility.isSome && config.resourceLimits.isNone then
+    throw (IO.userError "realizationEligibility requires a named capacity queue")
+  let eligible := config.realizationEligibility.map (·.forOffers firstRealization)
+  let mode := config.resourceLimits.elim (.unit config.slots) Capacity.Mode.named
+  IO.ofExcept (mode.validate config.pool)
+  unless config.evaluationScopes.allDistinct do
+    throw (IO.userError "configure each evaluation registration scope once")
+  if config.registrationPageSize.any (fun limit => limit == 0 || limit > 256) then
+    throw (IO.userError "registrationPageSize must be in 1 through 256")
+  if config.reportAuthority.any (·.trimAscii.isEmpty) then
+    throw (IO.userError "reportAuthority requires a nonempty logical authority label")
+  let remote ← selectRemote config openRemote
+  let withdrawals ← config.withdrawals.mapM withdrawalIndex
+  let evaluator ← SQLiteJobsetRunRegistry.openReader sqlite config.registrations
+  let realizations ← SQLiteRealizationRegistration.openRegistration sqlite config.registrations
+    firstRealization lastRealization
+  let journal ← SQLiteGrantProposalJournal.openJournal sqlite config.ledger config.pool
+  mode.bind sqlite config.ledger
+  let vector ← config.resourceLimits.mapM (Hydra.Completion.ResourceReservedSQLite.openStore
+    sqlite config.ledger config.pool)
+  let authority ← match vector with
+    | none => Hydra.Completion.ReservedSQLite.openStore sqlite config.ledger config.pool config.slots.toUInt64
+    | some store => pure store.authority
+  let some lineage := authority.lineage | throw (IO.userError "missing scheduler ledger lineage")
+  let binding ← SQLiteIdentity.openBinding sqlite config.registrations config.ledger vector.isSome lineage
+  if vector.isSome then Hydra.Agent.Recovery.prepareNamedSQLite sqlite config.ledger
+  let ledgerIdentity := binding.expected.activation
+  let routes ← match directory with
+    | none => pure routes
+    | some guard => do
+      let id := guard.identity
+      unless NamedRealizationConsumer.origin authority.lineage = some (id.domain, id.history) ∧
+          ledgerIdentity = some id.scope do
+        throw (IO.userError "executor directory differs from the opened reservation history or activation")
+      pure (do
+        let allowed ← routes
+        let active ← guard.read
+        NamedRealizationConsumer.verifySQLite id sqlite config.ledger
+        return fun call => allowed call && active call)
+  let paged ← config.registrationPageSize.mapM fun limit => do
+    let cursor ← SQLiteCursor.openRegistrationPages sqlite config.ledger config.evaluationScopes
+    let reader : RegistrationReader := {
+      latestInvocation := SQLiteJobsetRunRegistry.latestInvocation sqlite config.registrations
+      evaluationPage := fun scope after _ limit => evaluator.page scope after limit
+      lastRequest := SQLiteRealizationRegistration.lastRequest sqlite config.registrations
+      realizationPage := fun after _ limit => SQLiteRealizationRegistration.page sqlite
+        config.registrations (if after == 0 then none else some after) limit }
+    pure (registrationPage cursor (reader.sources mode config.evaluationScopes limit))
+  let page ← IO.mkRef (none : Option RegistrationPage)
+  let pageAdvanced ← IO.mkRef false
+  let reportedEnd ← IO.mkRef (none : Option String)
+  let openSweep ← match remote with
+    | none => pure <| pure inlinePlanner
+    | some remote => do
+      let observe ← if paged.isSome then
+        pure (pure {
+          after := none
+          advance := fun last => reportedEnd.set (some last) *> pure true
+          orderedPage := true })
+        else SQLiteCursor.openScope sqlite config.ledger config.evaluationScopes
+      pure (remote observe)
+  let tick ← IO.mkRef (0 : Nat)
+  let report ← match config.reportAuthority with
+    | none => pure none
+    | some authorityLabel => do
+      let mode : AdmissionReport.PlannerMode :=
+        if config.remotePlanner.isSome then .remote
+        else if config.forecast.isSome || live.isSome then .forecastConfigured else .inline
+      match ← (AdmissionReport.Session.open authorityLabel config.pool mode).toBaseIO with
+      | .ok session => pure (some session)
+      | .error _ =>
+        discard <| (IO.eprintln "hydra-scheduler: could not initialize diagnostics").toBaseIO
+        pure none
+  let recorder ← match config.proposalDirectory with
+    | none => pure none
+    | some directory => do
+      let some activation := ledgerIdentity
+        | throw (IO.userError "proposalDirectory requires named reservations")
+      unless vector.isSome && directory.isAbsolute do
+        throw (IO.userError "expected a named queue and absolute proposal directory")
+      let write := ProposalFile.writer directory ⟨lineage.identity, activation, config.pool⟩
+      pure (some (← IO.mkRef (#[] : Array ProposalBatch.Row), write))
+  let diagnostics := report.map (·.observePlanning tick.get)
+  let observePlanning := match recorder with
+    | none => diagnostics
+    | some (pending, _) => some fun observed => do
+      if let some observe := diagnostics then observe observed
+      ProposalBatch.capture pending observed
+  let failed ← IO.mkRef false
+  let observed ← IO.mkRef (none : Option Inventory)
+  let sweepPlanner ← IO.mkRef (none : Option Planner)
+  let planner : Planner := fun snapshot => do
+    let current ← match ← sweepPlanner.get with
+      | some current => pure current
+      | none => do
+        let current ← openSweep
+        sweepPlanner.set (some current)
+        pure current
+    current snapshot
+  -- Reuse the opened sweep for both calls. Planning checked the incumbent
+  -- before entering this callback. Advice.result_refines preserves that
+  -- validation, so the same page advances once even on comparison failure.
+  let refine (lineage : Option Hydra.Completion.LedgerLineage) :
+      Planning.OfferedRefinement UInt64 UInt64 String := fun offers incumbent => do
+    let advice ← match live with
+      | none => refineForecast config.forecast planner offers.snapshot incumbent
+      | some compare =>
+        if incumbent.selected.isEmpty then pure .disabled else do
+          let result ← (compare lineage config.pool planner offers incumbent).toBaseIO
+          pure (result.toOption.getD .unavailable)
+    if let some page ← page.get then
+      unless ← pageAdvanced.get do
+        advancePage page offers.snapshot remote.isSome (← reportedEnd.get)
+        pageAdvanced.set true
+    return advice
+  let wake ← if config.wakeOnRegistrationChange && !once && config.registrations != config.ledger then
+      SweepWake.file config.registrations
+    else pure SweepWake.disabled
+  let inventory : IO Inventory := do
+    if let some frame ← observed.get then return frame
+    wake.arm
+    if let some observe := paged then
+      let current ← observe
+      let frame := ⟨toString (← tick.get), current.work⟩
+      page.set (some current)
+      observed.set (some frame)
+      return frame
+    let mut evaluations := #[]
+    for scope in config.evaluationScopes do
+      let rows ← LiveAdmission.evaluations evaluator scope.toUTF8
+        (fun _ run => ⟨run.attempt.invocation, run.attempt.number⟩)
+        (fun _ run => placements mode run.binding (some run.attempt))
+      evaluations := evaluations ++ rows
+    let realizations ← LiveAdmission.realizations realizations (realizationPlacements mode)
+    let iteration ← tick.get
+    let (first, second) := if iteration % 2 == 0 then (evaluations, realizations) else (realizations, evaluations)
+    let work := (first.toList.zipWithAll (fun left right => left.toList ++ right.toList) second.toList).flatten
+    let frame := ⟨toString iteration, work.toArray⟩
+    observed.set (some frame)
+    return frame
+  let enrolled := fun call =>
+    if paged.isSome then boundByKey sqlite config.registrations config.evaluationScopes mode call
+    else return bound (← inventory) call
+  let authorize := authorizeSubmission binding
+    (withdrawals.getD {}) enrolled config.realizationEligibility
+  let waitNext : IO AdmissionLoop.Next := do
+    if once then return .stop
+    observed.set none
+    sweepPlanner.set none
+    page.set none
+    pageAdvanced.set false
+    reportedEnd.set none
+    tick.modify (· + 1)
+    wake.wait (IO.sleep interval.toUInt32)
+    return .reconcile
+  let exit ← match withdrawals with
+    | none => do
+      let observe := fun observations => do
+        if let some (pending, write) := recorder then ProposalBatch.flush pending write
+        if let some session := report then session.finish (← tick.get) observations
+        failed.set (← log observations config.reportAuthority.isNone)
+      match vector with
+      | some store =>
+        LiveAdmission.runUsing journal authority (Capacity.observeNamed store) inventory planner
+          authorize waitNext observe observePlanning (some (refine authority.lineage)) eligible routes
+      | none =>
+        requireOrdinary sqlite config.ledger
+        LiveAdmission.run journal authority config.pool config.slots inventory planner
+          authorize waitNext observe observePlanning (some (refine authority.lineage)) routes
+    | some index => do
+      let retirement ← Hydra.Completion.ReservedSQLite.Retirement.openStore sqlite config.ledger
+        config.pool config.slots.toUInt64
+      RetiringAdmission.run journal retirement config.pool config.slots inventory planner
+        (fun call => do
+          if ← withdraws index call then return .withdraw
+          if ← enrolled call then return .retry
+          return .wait)
+        authorize waitNext (fun sweep => do
+          if let some session := report then session.finish (← tick.get) sweep.admission sweep.retirement
+          failed.set (← logRetiring sweep config.reportAuthority.isNone))
+        observePlanning (some (refine retirement.pool.lineage)) routes
+  if once && (← failed.get) then throw (IO.userError "the admission pass had unavailable observations")
+  return exit
+
+/-- Read a queue configuration and run the configured admission scope. -/
+public def runFile (file : System.FilePath) (once : Bool)
+    (openRemote : Option OpenRemotePlanner := none)
+    (live : Option LiveComparison := none)
+    (observeWorker : Option Planning.WorkerLocality.Observe := none)
+    (observeGroup : Option Planning.WorkerLocality.ObserveGroup := none)
+    (openDirectory : Option (Json → Config → IO PinnedRoutes) := none) : IO AdmissionLoop.Exit := do
+  let json ← IO.ofExcept (Json.parse (← IO.FS.readFile file))
+  let config : Config ← IO.ofExcept (fromJson? json)
+  let directory ← if config.requiresDirectory then
+    openDirectory.mapM (fun acquire => acquire json config)
+  else pure none
+  run config once openRemote live observeWorker observeGroup (directory := directory)
+
+end Hydra.Controller.DurableQueue

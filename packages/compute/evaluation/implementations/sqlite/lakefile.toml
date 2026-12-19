@@ -1,0 +1,21 @@
+defaultTargets = ["HydraEvaluationSQLite"]
+name = "hydra-lib-evaluation-sqlite"
+
+[leanOptions]
+warningAsError = true
+
+[[require]]
+name = "hydra-lib-evaluation-api"
+path = "../../api"
+
+[[require]]
+name = "hydra-lib-evaluation-nix-cache"
+path = "../nix-cache"
+
+[[require]]
+name = "hydra-lib-sql-sqlite"
+path = "../../../../substrates/sql/implementations/sqlite"
+
+[[lean_lib]]
+globs = [ "HydraEvaluationSQLite.+" ]
+name = "HydraEvaluationSQLite"

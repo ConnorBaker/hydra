@@ -1,0 +1,101 @@
+defaultTargets = ["HydraQueueSQLite"]
+name = "hydra-lib-queue-sqlite"
+
+[leanOptions]
+warningAsError = true
+
+[[require]]
+name = "hydra-lib-admission"
+path = "../../../admission/core"
+
+[[require]]
+name = "hydra-lib-admission-sqlite"
+path = "../../../admission/implementations/sqlite"
+
+[[require]]
+name = "hydra-lib-completion-api"
+path = "../../../../storage/completion/api"
+
+[[require]]
+name = "hydra-lib-completion-sql"
+path = "../../../../storage/completion/implementations/sql"
+
+[[require]]
+name = "hydra-lib-completion-sqlite"
+path = "../../../../storage/completion/implementations/sqlite"
+
+[[require]]
+name = "hydra-lib-evaluation"
+path = "../../../../compute/evaluation/core-journal"
+
+[[require]]
+name = "hydra-lib-evaluation-api"
+path = "../../../../compute/evaluation/api"
+
+[[require]]
+name = "hydra-lib-evaluation-sqlite"
+path = "../../../../compute/evaluation/implementations/sqlite"
+
+[[require]]
+name = "hydra-lib-foundation"
+path = "../../../../foundation/core"
+
+[[require]]
+name = "hydra-lib-metering"
+path = "../../../../compute/metering/core"
+
+[[require]]
+name = "hydra-lib-nix-api"
+path = "../../../../substrates/nix/api"
+
+[[require]]
+name = "hydra-lib-placement-rpc"
+path = "../../../../compute/placement/implementations/grpc"
+
+[[require]]
+name = "hydra-lib-planning"
+path = "../../../../compute/planning/core"
+
+[[require]]
+name = "hydra-lib-planning-files"
+path = "../../../../compute/planning/implementations/files"
+
+[[require]]
+name = "hydra-lib-queue"
+path = "../../core"
+
+[[require]]
+name = "hydra-lib-queue-nix"
+path = "../nix"
+
+[[require]]
+name = "hydra-lib-registry-sqlite"
+path = "../../../registry/implementations/storage-sqlite"
+
+[[require]]
+name = "hydra-lib-registry-storage"
+path = "../../../registry/implementations/storage-common"
+
+[[require]]
+name = "hydra-lib-sql-api"
+path = "../../../../substrates/sql/api"
+
+[[require]]
+name = "hydra-lib-sql-sqlite"
+path = "../../../../substrates/sql/implementations/sqlite"
+
+[[require]]
+name = "hydra-lib-worker"
+path = "../../../../compute/worker/core"
+
+[[require]]
+name = "hydra-lib-worker-recovery"
+path = "../../../../compute/worker/api-recovery"
+
+[[require]]
+name = "hydra-lib-worker-recovery-sqlite"
+path = "../../../../compute/worker/implementations/recovery-sqlite"
+
+[[lean_lib]]
+globs = [ "HydraQueueSQLite.+" ]
+name = "HydraQueueSQLite"

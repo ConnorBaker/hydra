@@ -1,3 +1,6 @@
+module
+
+import HydraFoundation.Cli
 import HydraNixExecution.Agent
 import HydraDirect.Controller
 import HydraStoreReplicaSQLite.Registry
@@ -117,15 +120,19 @@ private def workResult
 
 private def schedule : IO UInt32 := do
   let input ← readRequest
-  let request : Request ← IO.ofExcept (fromJson? input)
-  let reports : Array Json ← IO.ofExcept (input.getObjValAs? (Array Json) "reports")
+  let (request, reports) ← IO.ofExcept do
+    let request : Request ← fromJson? input
+    let reports ← Hydra.Config.decodeObj input fun obj =>
+      Hydra.Config.field (α := Array Json) obj "reports"
+    pure (request, reports)
   let table ← IO.ofExcept (acceptReports request.source reports)
   let admission := (Scheduler.admit request.selection.namedOutput table).map Admission.ofJob
   reply (Json.mkObj [("admission", toJson admission)])
 
 private def readAdmission : IO (Option Admission) := do
   let input ← readRequest
-  IO.ofExcept (input.getObjValAs? (Option Admission) "admission")
+  IO.ofExcept (Hydra.Config.decodeObj input fun obj =>
+    Hydra.Config.field (α := Option Admission) obj "admission")
 
 private def agent (realize : Admission → JobAdmission → IO Store.Realization.Bundle) : IO UInt32 := do
   let admission ← readAdmission
@@ -218,22 +225,44 @@ operator-provisioned replica selectors. Protect the database and retain the stor
 Exit status 1 indicates an execution failure. Exit status 2 indicates a command or input error.
 "#
 
-def main (args : List String) : IO UInt32 := do
+private inductive RunCommand where
+  | schedule
+  | agent (nix nixStore store storeDir : String)
+  | recordOrigin (nix nixStore origin storeDir sqlite database key : String)
+  | fromReplicas (nix nixStore worker storeDir sqlite database key origin : String) (replicas : List String)
+  | controller (evaluator nix nixStore store storeDir : String) (evalArgs : List String)
+
+private def parseArgs : List String → Except String RunCommand
+  | ["schedule"] => .ok .schedule
+  | ["agent", nix, nixStore, store, storeDir] =>
+    .ok (.agent nix nixStore store storeDir)
+  | ["agent", "record-origin", nix, nixStore, origin, storeDir, sqlite, database, key] =>
+    .ok (.recordOrigin nix nixStore origin storeDir sqlite database key)
+  | "agent" :: "from-replicas" :: nix :: nixStore :: worker :: storeDir :: sqlite :: database ::
+      key :: origin :: replicas =>
+    .ok (.fromReplicas nix nixStore worker storeDir sqlite database key origin replicas)
+  | "controller" :: evaluator :: nix :: nixStore :: store :: storeDir :: "--" :: evalArgs =>
+    .ok (.controller evaluator nix nixStore store storeDir evalArgs)
+  | _ => Hydra.Cli.failUsage usage
+
+private def execute : RunCommand → IO UInt32
+  | .schedule => schedule
+  | .agent nix nixStore store storeDir =>
+    agent fun _ accepted => (Worker.mk nix ⟨nixStore, store⟩ storeDir).realize accepted
+  | .recordOrigin nix nixStore origin storeDir sqlite database key =>
+    recordOrigin ⟨nix, ⟨nixStore, origin⟩, storeDir⟩ ⟨sqlite, database, key, origin⟩
+  | .fromReplicas nix nixStore worker storeDir sqlite database key origin replicas =>
+    replicaAgent ⟨nix, ⟨nixStore, worker⟩, storeDir⟩ ⟨sqlite, database, key, origin⟩ replicas
+  | .controller evaluator nix nixStore store storeDir evalArgs =>
+    controller evaluator ⟨nix, ⟨nixStore, store⟩, storeDir⟩ evalArgs
+
+public def main (args : List String) : IO UInt32 := do
   try
-    match args with
-    | ["--help"] | ["-h"] => IO.println usage *> pure 0
-    | ["schedule"] => schedule
-    | ["agent", nix, nixStore, store, storeDir] =>
-      agent fun _ accepted => (Worker.mk nix ⟨nixStore, store⟩ storeDir).realize accepted
-    | ["agent", "record-origin", nix, nixStore, origin, storeDir, sqlite, database, key] =>
-      recordOrigin ⟨nix, ⟨nixStore, origin⟩, storeDir⟩ ⟨sqlite, database, key, origin⟩
-    | "agent" :: "from-replicas" :: nix :: nixStore :: worker :: storeDir :: sqlite :: database ::
-        key :: origin :: replicas =>
-      replicaAgent ⟨nix, ⟨nixStore, worker⟩, storeDir⟩ ⟨sqlite, database, key, origin⟩ replicas
-    | "controller" :: evaluator :: nix :: nixStore :: store :: storeDir :: "--" :: evalArgs =>
-      controller evaluator ⟨nix, ⟨nixStore, store⟩, storeDir⟩ evalArgs
-    | _ =>
-      IO.eprintln usage
+    match Hydra.Cli.parseWithHelp usage parseArgs args with
+    | .ok (.help text) => IO.println text *> pure 0
+    | .ok (.parsed cmd) => execute cmd
+    | .error err =>
+      IO.eprintln err
       reply (failure "usage" "invalid command arguments") 2
   catch cause =>
     reply (failure "input" (toString cause)) 2

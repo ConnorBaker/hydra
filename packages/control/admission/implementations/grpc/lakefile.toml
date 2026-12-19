@@ -1,0 +1,21 @@
+defaultTargets = ["HydraAdmissionRpc"]
+name = "hydra-lib-admission-rpc"
+
+[leanOptions]
+warningAsError = true
+
+[[require]]
+name = "hydra-lib-admission"
+path = "../../core"
+
+[[require]]
+name = "hydra-lib-evaluation-rpc"
+path = "../../../../compute/evaluation/implementations/grpc"
+
+[[require]]
+name = "hydra-lib-evaluation-shards"
+path = "../../../../compute/evaluation/core-shards"
+
+[[lean_lib]]
+globs = [ "HydraAdmissionRpc.+" ]
+name = "HydraAdmissionRpc"

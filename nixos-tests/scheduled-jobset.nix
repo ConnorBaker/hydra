@@ -38,6 +38,7 @@ assert !paired || (nix-eval-jobs != null && !repair);
 let
   pkgs = nixpkgs.legacyPackages.${system};
   inherit (pkgs) lib;
+  scheduler = pkgs.callPackage leanPrograms.hydra-scheduler.wrap { };
   twoHosts = example != null;
   state = "/var/lib/hydra-scheduled";
   exampleUsers = lib.optionalAttrs twoHosts { demo.isNormalUser = true; };
@@ -174,7 +175,7 @@ let
       ++ lib.optionals (niks3 != null) [
         directClient
         leanPrograms.hydra-build-ingress
-        leanPrograms.hydra-scheduler
+        scheduler
       ]
       ++ lib.optionals compareDelivery [
         channel
@@ -236,7 +237,7 @@ let
         HYDRA_WEB_STATE_DIR = state;
       }
       // lib.optionalAttrs (niks3 != null) {
-        PERL5OPT = "-I${pkgs.writeTextDir "ObserveJobset.pm" (builtins.readFile ../lean-tests/ObserveJobset.pm)} -MObserveJobset";
+        PERL5OPT = "-I${pkgs.writeTextDir "ObserveJobset.pm" (builtins.readFile ../lean-tests/gateways/ObserveJobset.pm)} -MObserveJobset";
       };
       serviceConfig = {
         Type = "exec";
@@ -395,7 +396,7 @@ in
         bash = toString pkgs.bash;
         evaluator = lib.getExe evaluator;
         gateway = pkgs.lib.getExe leanPrograms.hydra-web-gateway;
-        scheduler = pkgs.lib.getExe leanPrograms.hydra-scheduler;
+        scheduler = pkgs.lib.getExe scheduler;
         curl = lib.getExe pkgs.curl;
         sqlite = "${pkgs.sqlite.bin}/bin/sqlite3";
         iets = lib.getExe iets;

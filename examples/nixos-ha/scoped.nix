@@ -71,7 +71,7 @@ pkgs.testers.runNixOSTest (
         producer
         ;
       old = address "primary";
-      psql = "${pkgs.postgresql_17}/bin/psql";
+      psql = "${pkgs.postgresql}/bin/psql";
       sqlite = "${pkgs.sqlite.bin}/bin/sqlite3";
       gateway = lib.getExe programs.hydra-web-gateway;
       evaluator = lib.getExe programs.hydra-lean-evaluator;

@@ -233,7 +233,7 @@ in
     with subtest("Recover the native publication of a real job before the managed evaluator seals"):
         machine.succeed("install -d -m 0700 ${publication}")
         machine.succeed(shlex.join([
-            "${pkgs.python3}/bin/python3", "${../lean-tests/NativeWorkerGateway.py}",
+            "${pkgs.python3}/bin/python3", "${../lean-tests/control/NativeWorkerGateway.py}",
             "--managed-published", "${publicationProducer}", "${publicationSource}", "${systemdRun}",
             "${webServer}/bin/hydra-server",
             settings["gateway"], settings["evaluator"], "${pkgs.lib.getExe leanPrograms.hydra-worker}",

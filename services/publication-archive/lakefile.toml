@@ -5,13 +5,16 @@ name           = "hydra-publication-archive"
 warningAsError = true
 
 [[require]]
-name = "hydra-lib-delivery"
-path = "../../packages/store/delivery"
+name = "hydra-lib-delivery-files"
+path = "../../packages/control/delivery/implementations/files"
 
 [[require]]
 name = "hydra-lib-delivery-rpc"
-path = "../../packages/store/implementations/delivery-grpc"
+path = "../../packages/control/delivery/implementations/grpc"
 
+[[require]]
+name = "hydra-lib-foundation"
+path = "../../packages/foundation/core"
 [[lean_exe]]
 moreLinkArgs = [ "-lssl", "-lcrypto", "-lleanshared", "-lLake_shared" ]
 name         = "hydra-publication-archive"

@@ -1,0 +1,9 @@
+defaultTargets = ["HydraNixActivityApi"]
+name = "hydra-lib-nix-activity-api"
+
+[leanOptions]
+warningAsError = true
+
+[[lean_lib]]
+globs = [ "HydraNixActivityApi.+" ]
+name = "HydraNixActivityApi"

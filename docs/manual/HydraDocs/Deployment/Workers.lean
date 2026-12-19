@@ -4,7 +4,6 @@ import VersoManual
 open Verso.Genre Manual
 open Informal
 
-set_option verso.blueprint.project "HydraDocs"
 set_option verso.blueprint.autoDeps.expandUntagged false
 set_option verso.blueprint.externalCode.strictResolve true
 
@@ -102,7 +101,7 @@ Scopes can coexist with profiles. Preserve physical store bindings across replac
 
 *SQLite continuity.* Each reservation namespace gets a random identity on lineage table creation. An empty table blocks reopening. An independently initialized database fails the {bpref "worker-ledger-continuity"}[open handle’s identity check] even with identical grants. Copies retain identity. Preserve the whole database and exclude writable copies and stale writers.
 
-Use pinned SQLite wherever a process opens the database, including detached executors with local SQLite access. Before substitution run `python3 lean-tests/SQLiteTransactions.py /absolute/path/to/sqlite3` in the pinned development environment. Require rollback of prior writes in a failing batch passed by argument and on one stdin line. An error exit alone is insufficient. The runtime omits this probe.
+Use pinned SQLite wherever a process opens the database, including detached executors with local SQLite access. Before substitution run `python3 lean-tests/substrates/SQLiteTransactions.py /absolute/path/to/sqlite3` in the pinned development environment. Require rollback of prior writes in a failing batch passed by argument and on one stdin line. An error exit alone is insufficient. The runtime omits this probe.
 
 ## Configure managed builds and staging
 
@@ -150,7 +149,7 @@ Set `HYDRA_WORKER_INSTANCE` from Downward API `metadata.uid`. Give `CONFIG.direc
 
 Use the {bpref "postgres-warm-scaler-command"}[PostgreSQL scaler] with the same retained fleet and claimant. For an independently supervised plain fleet, use {bpref "managed-warm-automatic-advertisement"}[automatic advertisement] to check the admitted UID at the fixed Service address. For {bpref "managed-warm-directory-refresh"}[operator refresh], first confirm that the exact Pod is the sole ready endpoint and supply its UID and the observed directory revision. A ready socket supplies no launch authority. Preserve the {bpref "managed-warm-pod-worker"}[original occurrence and charge] until the protected worker confirms settlement or unused retirement.
 
-Build the stock Linux OCI archive with `nix build .#hydra-managed-warm-worker-postgres-pod-image`. To bootstrap with Helm, render `managedWarmWorkers`, extract `workers.yaml` from each bootstrap ConfigMap and create its worker objects once. Record the created Deployment UIDs for the scaler, which owns replica changes after bootstrap. See the [chart instructions](https://github.com/ConnorBaker/hydra/blob/c589757d3/deploy/helm/hydra/README.md#bootstrap-managed-postgresql-worker-pods) and [example values](https://github.com/ConnorBaker/hydra/blob/c589757d3/deploy/helm/hydra/examples/managed-warm-workers.yaml).
+Build the stock Linux OCI archive with `nix build .#hydra-managed-warm-worker-postgres-pod-image`. That image registers its preloaded runtime closure (such as `bash` and `glibc`) in `/nix/var/nix/db/db.sqlite` without binary-cache signatures. When enabling `advertisedDerivationCaches` with `require-sigs = true`, either set `"importAdvertisedSignatures": true` in the worker configuration (which imports signatures from the profile's advertised cache only for preloaded closure members whose local metadata matches the signed advertisement before staging) or import preloaded tool signatures with `nix --store local store copy-sigs`. To bootstrap with Helm, render `managedWarmWorkers`, extract `workers.yaml` from each bootstrap ConfigMap and create its worker objects once. Record the created Deployment UIDs for the scaler, which owns replica changes after bootstrap. See the [chart instructions](https://github.com/ConnorBaker/hydra/blob/c589757d3/deploy/helm/hydra/README.md#bootstrap-managed-postgresql-worker-pods) and [example values](https://github.com/ConnorBaker/hydra/blob/c589757d3/deploy/helm/hydra/examples/managed-warm-workers.yaml).
 
 The Helm render and Lean decoder checks cover the generated manifests and worker settings. The {bpref "managed-warm-pod-worker"}[stock Pod check] exercises UID-bound launch and settlement with the installed worker.
 

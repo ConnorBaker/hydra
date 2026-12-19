@@ -60,7 +60,7 @@ trusted client on loopback. Set `authority`, `history`, and `scope` to the
 identity of the configured named queue. Embed the scheduler configuration
 in `queue`. Each `targets` entry supplies an approved `build`, an
 `originStore`, and scheduler `placements`. The worker needs the approved
-derivation and its inputs in the configured store. The [integration fixture](../../lean-tests/BuildIngress.py)
+derivation and its inputs in the configured store. The [integration fixture](../../lean-tests/gateways/BuildIngress.py)
 sets up a queue, target, and client together.
 
 Save the request before calling `Submit`. A retry with the same token and
@@ -71,7 +71,7 @@ key when known. Observe the decision and slot charge independently.
 ### Check a candidate output path
 
 For a build with an approved `expected_path`, a Lean CI client can use
-[`Hydra.Controller.BuildIngress.Native.Observe`](../../packages/queue/implementations/grpc/HydraQueueRpc/BuildIngress/Receive.lean).
+[`Hydra.Controller.BuildIngress.Native.Observe`](../../packages/control/queue/implementations/grpc/HydraQueueRpc/BuildIngress/Receive.lean).
 Send the bytes from `expectationQuery id key` to `Observe`. Pass the
 bounded unary reply to `acceptExpectation limit id key saved reply`, where
 `saved` is the original build and `limit` is the reply size limit in bytes.
@@ -87,7 +87,7 @@ Even a successful build can lack an expected path.
 
 The service rejects a supplied delivery destination. An operator with a
 managed worker and retained output can use the separate Lean
-[`NamedDelivery.Direct` API](../../packages/store/delivery/HydraDelivery/NamedDelivery/Direct.lean).
+[`NamedDelivery.Direct` API](../../packages/control/delivery/core/HydraDelivery/NamedDelivery/Direct.lean).
 The foreground example above does not provision this worker or a receiver.
 
 The [Niks3 fixture](../../nixos-tests/scheduled-headless.py) exercises
@@ -137,7 +137,7 @@ licenses a second launch.
    worker read, and authenticated retention report as a protected
    `Direct.Selection`. Pin the source reference and receiving authority
    and directory independently. `Direct.issue` checks the join and produces
-   an order for the existing [named delivery protocol](../../packages/store/delivery/HydraDelivery/NamedDelivery.lean).
+   an order for the existing [named delivery protocol](../../packages/control/delivery/core/HydraDelivery/NamedDelivery.lean).
    The exported order alone omits the CI token and full build.
 3. Retry delivery with the same order after a lost reply. Save the first
    confirmed report with that order and selection as a protected

@@ -8,7 +8,7 @@
   protobuf,
   pkg-config,
   rust-jemalloc-sys,
-  postgresql_17,
+  postgresql,
 
   stdenv,
   freebsd,
@@ -228,7 +228,7 @@ let
     commonArgs
     // {
       inherit cargoArtifacts;
-      nativeBuildInputs = commonArgs.nativeBuildInputs ++ [ postgresql_17 ];
+      nativeBuildInputs = commonArgs.nativeBuildInputs ++ [ postgresql ];
       cargoNextestExtraArgs = "--workspace";
     }
   );

@@ -1,4 +1,7 @@
-import HydraPlacementRpcConfig.Envelope
+module
+
+import HydraFoundation.Cli
+import HydraPlacementRpc.Envelope
 import HydraPlacementRpc.Grpc
 import HydraPlacementHighs.Highs
 
@@ -51,7 +54,10 @@ private def serve (solver timeout address : String) (options : List String) : IO
   Hydra.Scheduler.Grpc.serveH2c server { host, port := port.toUInt16 } limits
   return 0
 
-def main : List String → IO UInt32
-  | ["--help"] | ["-h"] | [_, _, "--help"] | [_, _, "-h"] => IO.println usage *> pure 0
-  | solver :: timeout :: address :: options => serve solver timeout address options
-  | _ => throw (IO.userError usage)
+private def parseArgs : List String → Except String (String × String × String × List String)
+  | solver :: timeout :: address :: options => .ok (solver, timeout, address, options)
+  | _ => Hydra.Cli.failUsage usage
+
+public def main : List String → IO UInt32 :=
+  Hydra.Cli.dispatchWrappedAt 2 usage parseArgs fun (solver, timeout, address, options) =>
+    serve solver timeout address options

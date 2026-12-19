@@ -110,7 +110,7 @@ in
         f"HYDRA_IETS_TRACE={mixed}/current", "NIX_CONF_DIR=${localConfig}",
         "NIX_USER_CONF_FILES=", "NIX_CONFIG=", "IETS_CACHE=false", "IETS_OFFLINE=1",
         "${pkgs.lib.getExe leanPrograms.hydra-lean}", "-DwarningAsError=true", "--run",
-        "${../lean-tests/MeasuredQueue.lean}", "--paired", "${pkgs.sqlite.bin}/bin/sqlite3",
+        "${../lean-tests/gateways/MeasuredQueue.lean}", "--paired", "${pkgs.sqlite.bin}/bin/sqlite3",
         "${pairedProducer}", "${pkgs.nix}/bin", "${pairedBuilder}", "${system}", mixed,
         "${pkgs.highs}/bin/highs", "${pkgs.coreutils}/bin/timeout",
     ])
@@ -145,7 +145,7 @@ in
             "env", f"HOME={trial_root}/home", "NIX_CONF_DIR=${localConfig}",
             "NIX_USER_CONF_FILES=", "NIX_CONFIG=", "IETS_CACHE=false", "IETS_OFFLINE=1",
             "${pkgs.lib.getExe leanPrograms.hydra-lean}", "-DwarningAsError=true", "--run",
-            "${../lean-tests/MeasuredQueue.lean}", "--live", "${pkgs.sqlite.bin}/bin/sqlite3",
+            "${../lean-tests/gateways/MeasuredQueue.lean}", "--live", "${pkgs.sqlite.bin}/bin/sqlite3",
             "${pkgs.lib.getExe iets}", "${pkgs.systemd}/bin/systemctl", "/sys/fs/cgroup",
             boot, mode, *first, *second, "${pkgs.nix}/bin", "${pkgs.bash}/bin/bash", "${system}", trial_root,
         ])

@@ -5,8 +5,10 @@ import HydraCompletionSQLite.Store
 import HydraQueue.ReportMaterialization
 import HydraRegistrySQLite.RealizationRegistration
 import HydraEvaluationRpc.Grpc.Client
-import HydraEvaluation.IetsJournal
+import HydraEvaluationNixCache.IetsJournal
 import HydraEvaluationSQLite.Journal
+import HydraCompletionSqlLaws.Codec
+import HydraCompletionSQLiteLaws.Store
 
 namespace HydraEvaluatorRegistrationTest
 

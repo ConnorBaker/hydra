@@ -1,0 +1,17 @@
+defaultTargets = ["HydraPlacementSession"]
+name = "hydra-lib-placement-session"
+
+[leanOptions]
+warningAsError = true
+
+[[require]]
+name = "hydra-lib-placement"
+path = "../core"
+
+[[require]]
+name = "hydra-lib-sessions"
+path = "../../../substrates/protocol/sessions"
+
+[[lean_lib]]
+globs = [ "HydraPlacementSession.+" ]
+name = "HydraPlacementSession"

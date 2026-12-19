@@ -1,0 +1,25 @@
+defaultTargets = ["HydraElasticitySystemdLaws"]
+name = "hydra-lib-elasticity-systemd-laws"
+
+[leanOptions]
+warningAsError = true
+
+[[require]]
+name = "hydra-lib-elasticity"
+path = "../../core"
+
+[[require]]
+name = "hydra-lib-elasticity-systemd"
+path = "../systemd"
+
+[[require]]
+name = "hydra-lib-foundation-proof"
+path = "../../../../foundation/proof"
+
+[[require]]
+name = "hydra-lib-worker-recovery"
+path = "../../../../compute/worker/api-recovery"
+
+[[lean_lib]]
+globs = [ "HydraElasticitySystemdLaws.+" ]
+name = "HydraElasticitySystemdLaws"

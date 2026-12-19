@@ -1,0 +1,199 @@
+module
+
+public import HydraPlacementRpc.Grpc.Upload.Read
+
+/-! SnapshotUpload caller. Each append packs complete requests up to the
+message bound. Only the current page is buffered. -/
+
+public section
+
+namespace Hydra.Scheduler.Grpc.Upload
+
+open Hydra.Scheduler.Envelope (Limits)
+open hydra_scheduler_v1 (UploadHeader UploadInputPage UploadPosition UploadAck UploadId)
+
+def service := "hydra.scheduler.v1.SnapshotUpload"
+
+namespace Client
+
+def decodeAck (payload : ByteArray) : Except PlanError UploadAck :=
+  let text := (Proto.Wire.WireType.lengthDelimited, true)
+  (Grpc.checkFields payload #[text, text, text, text] *> UploadAck.decode payload).mapError
+    .invalidReply
+
+def ack (method : String) (bytes : ByteArray) : Read.UploadM UploadAck := do
+  let payload ← Read.callMethod method bytes
+  MonadExcept.ofExcept (decodeAck payload)
+
+def check (wire : UploadAck) (token : String) (snapshot : Snapshot) (offset total : Nat) :
+    Except PlanError Unit :=
+  (Response.checkAck wire token snapshot.id offset total).mapError .invalidReply
+
+/-- A 32-byte handle represented as lowercase hexadecimal. -/
+def tokenBytes : Nat := 64
+
+def tokenShape (id : String) : Bool :=
+  id.utf8ByteSize == tokenBytes && id.toList.all fun char =>
+    ('0' ≤ char && char ≤ '9') || ('a' ≤ char && char ≤ 'f')
+
+def appendPage (offset next : Nat) (requests : ByteArray) : Read.UploadM Unit := fun env => do
+  let slice : UploadInputPage := ⟨env.token, toString offset, requests⟩
+  let accepted ← ack "Append" slice.encode env
+  MonadExcept.ofExcept (check accepted env.token env.snapshot next env.snapshot.requests.size)
+
+def overhead (token : String) (offset : Nat) :=
+  (UploadInputPage.encode ⟨token, toString offset, ByteArray.empty⟩).size
+
+def tooLarge : Read.UploadM Unit :=
+  throw (.invalidRequest "one complete placement request exceeds the upload page envelope")
+
+/-- Advance the request index once per iteration. On overflow flush the
+previous page before testing the same encoded request at its new offset. -/
+def send (start next envelope : Nat) (packed : ByteArray) : Nat → Read.UploadM Unit
+  | 0 => do
+    if start < next then appendPage start next packed
+  | fuel + 1 => fun env =>
+    if h : next < env.snapshot.requests.size then
+      let encoded := Grpc.encodeRequestEntry env.snapshot.resources env.snapshot.requests[next]
+      if envelope + Grpc.fieldBytes 3 (packed.size + encoded.size) ≤ env.limits.requestBytes then
+        send start (next + 1) envelope (packed ++ encoded) fuel env
+      else if start < next then (do
+        appendPage start next packed
+        let fresh := overhead env.token next
+        if fresh + Grpc.fieldBytes 3 encoded.size ≤ env.limits.requestBytes then
+          send next (next + 1) fresh encoded fuel
+        else tooLarge) env
+      else tooLarge env
+    else tooLarge env
+
+def sendPagesM : Read.UploadM Unit := fun env =>
+  send 0 0 (overhead env.token 0) ByteArray.empty env.snapshot.requests.size env
+
+def sendPages (call : Read.Call) (limits : Limits) (token : String) (snapshot : Snapshot) :
+    IO (Except PlanError Unit) :=
+  (sendPagesM { call, limits, token, snapshot }).run
+
+def finishExtent (closed : UploadAck) (token : String) (snapshot : Snapshot) :
+    Except PlanError Nat := do
+  let some extent := closed.total.toNat? | throw (.invalidReply "invalid placement result extent")
+  unless extent ≤ snapshot.requests.size do throw (.invalidReply "placement result exceeds the request count")
+  check closed token snapshot 0 extent
+  return extent
+
+/-- A decoded Begin acknowledgment matching this snapshot's identifier,
+zero starting position and request count. The reply cannot establish
+routing or distinguish reuse of the same identifier and count. -/
+structure Opened (snapshot : Snapshot) where
+  private mk ::
+  /-- Decoded response to Begin. -/
+  wire : UploadAck
+  /-- The upload identifier has the required representation. -/
+  shape : tokenShape wire.upload_id = true
+  /-- The acknowledgment names this snapshot at offset zero with its full request count. -/
+  matched : check wire wire.upload_id snapshot 0 snapshot.requests.size = .ok ()
+
+def acceptBegin (snapshot : Snapshot) (wire : UploadAck) : Except PlanError (Opened snapshot) :=
+  if good : tokenShape wire.upload_id then
+    match confirmed : check wire wire.upload_id snapshot 0 snapshot.requests.size with
+    | .error cause => .error cause
+    | .ok () => .ok ⟨wire, good, confirmed⟩
+  else .error (.invalidReply "invalid placement upload token")
+
+private def exchangeM {snapshot : Snapshot} (opened : Opened snapshot) :
+    Read.UploadM Snapshot.Plan := do
+  sendPagesM
+  let request : UploadPosition := ⟨opened.wire.upload_id, toString snapshot.requests.size⟩
+  let closed ← ack "Finish" request.encode
+  let extent ← MonadExcept.ofExcept (finishExtent closed opened.wire.upload_id snapshot)
+  fun env => ExceptT.mk (Read.readPlan env.call opened.wire.upload_id snapshot extent)
+
+def exchange (call : Read.Call) (limits : Limits) {snapshot : Snapshot} (opened : Opened snapshot) :
+    IO (Except PlanError Snapshot.Plan) :=
+  (exchangeM opened { call, limits, token := opened.wire.upload_id, snapshot }).run
+
+def header (snapshot : Snapshot) : UploadHeader :=
+  ⟨Grpc.encodeRequest { snapshot with requests := #[] }, toString snapshot.requests.size⟩
+
+abbrev Endpoint := Nat → Read.Call
+
+private def release (call : Read.Call) {snapshot : Snapshot} (opened : Opened snapshot) :=
+  call "Release" (UploadId.encode ⟨opened.wire.upload_id⟩)
+
+/-- Ordinary Release errors are discarded. A thrown IO exception still
+propagates as in the underlying unary adapter. -/
+def run (endpoint : Endpoint) (deadline : Nat) (snapshot : Snapshot) (limits : Limits) :
+    IO (Except PlanError Snapshot.Plan) := ExceptT.run do
+  MonadExcept.ofExcept ((Snapshot.validate snapshot ⟨snapshot.id, #[]⟩).mapError .invalidRequest)
+  let env : Read.UploadEnv := { call := endpoint deadline, limits, snapshot }
+  let wire ← ack "Begin" (header snapshot).encode env
+  let opened ← MonadExcept.ofExcept (acceptBegin snapshot wire)
+  let result ← liftM (m := IO) (exchange (endpoint deadline) limits opened)
+  let now ← IO.monoMsNow
+  let _ ← liftM (m := IO) (release (endpoint (min deadline (now + 250))) opened)
+  ExceptT.mk (pure result)
+
+/-- Exact payload size of the mandatory Finish for any accepted handle.
+Its first field alone is the Release request. -/
+def finishBytes (count : Nat) : Nat :=
+  Grpc.fieldBytes 1 tokenBytes + Grpc.fieldBytes 2 (toString count).utf8ByteSize
+
+/-- Retry only a transport failure at Finish. A cut may precede delivery
+or follow publication. Both attempts use the same serialized request and
+absolute deadline. No other call gains a retry. -/
+def retryFinish (peer : Endpoint) : Endpoint := fun deadline method bytes =>
+  if method = "Finish" then do
+    match ← peer deadline method bytes with
+    | .error (.transport _) => peer deadline method bytes
+    | result => return result
+  else peer deadline method bytes
+
+/-- Preserve validation error precedence before opening an oversized upload. -/
+def finishRefusal (snapshot : Snapshot) : String :=
+  match snapshot.validate ⟨snapshot.id, #[]⟩ with
+  | .error message => message
+  | .ok () => "placement upload Finish exceeds the request limit"
+
+/-- Extend just the Read request. The underlying unary call still enforces
+both message bounds even when the peer ignores the hint. -/
+def withReadBudget (limits : Limits) (call : Read.Call) : Read.Call := fun method bytes =>
+  if method = "Read" then call method (Proto.Wire.encodeString bytes 3 (toString limits.replyBytes))
+  else call method bytes
+
+end Client
+
+/-- Submit a logical snapshot in bounded contiguous request pages. Reject a
+Finish that cannot fit before opening an upload. Each call owns a
+connection. Release can shorten the common deadline to 250 ms from
+cleanup start. Yield a plan only after
+validating the complete returned placement against the retained snapshot. -/
+def planBefore (host : String) (address : Std.Net.SocketAddressV4) (deadline : Nat)
+    (snapshot : Snapshot) (limits : Limits := .default) : IO (Except PlanError Snapshot.Plan) :=
+  if Client.finishBytes snapshot.requests.size > limits.requestBytes then
+    pure (.error (.invalidRequest (Client.finishRefusal snapshot)))
+  else
+    Client.run (fun untilMs => Grpc.unaryPayloadBefore host address untilMs limits service)
+      deadline snapshot limits
+
+/-- Ask the server to pack Read pages within the local response ceiling.
+The hint itself counts against the request ceiling. No call is retried. -/
+def planWithReadBudgetBefore (host : String) (address : Std.Net.SocketAddressV4) (deadline : Nat)
+    (snapshot : Snapshot) (limits : Limits := .default) : IO (Except PlanError Snapshot.Plan) :=
+  if Client.finishBytes snapshot.requests.size > limits.requestBytes then
+    pure (.error (.invalidRequest (Client.finishRefusal snapshot)))
+  else
+    Client.run (fun untilMs => Client.withReadBudget limits
+      (Grpc.unaryPayloadBefore host address untilMs limits service)) deadline snapshot limits
+
+/-- Opt in to a single Finish retry on transport failure. The caller must
+route all connections to one registration with the original upload still
+live. Reusing the configured address alone cannot establish that premise.
+A refusal, malformed reply or failed Read still ends the exchange. -/
+def planWithFinishRetryBefore (host : String) (address : Std.Net.SocketAddressV4) (deadline : Nat)
+    (snapshot : Snapshot) (limits : Limits := .default) : IO (Except PlanError Snapshot.Plan) :=
+  if Client.finishBytes snapshot.requests.size > limits.requestBytes then
+    pure (.error (.invalidRequest (Client.finishRefusal snapshot)))
+  else
+    let peer := fun untilMs => Grpc.unaryPayloadBefore host address untilMs limits service
+    Client.run (Client.retryFinish peer) deadline snapshot limits
+
+end Hydra.Scheduler.Grpc.Upload

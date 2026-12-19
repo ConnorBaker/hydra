@@ -48,3 +48,7 @@ outputs
 # Rust / Cargo
 /target
 /config.toml
+
+# Python
+__pycache__/
+*.py[cod]

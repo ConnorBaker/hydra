@@ -67,7 +67,7 @@ let
     echo "timed out waiting for $1 writer check" >&2
     exit 1
   '';
-  lean = lib.getExe (leanRuntime.interpreterFor [ "lean-tests/ManagedWarmHostDirectory.lean" ]);
+  lean = lib.getExe (leanRuntime.interpreterFor [ "lean-tests/control/ManagedWarmHostDirectory.lean" ]);
   # Let the test driver check the live Service from a surviving peer and the owning
   # invocation on kube1 before each directory comparison.
   registration = pkgs.writeShellScript "managed-warm-registration" ''
@@ -78,7 +78,7 @@ let
     ${pkgs.coreutils}/bin/mv "$flag.pending" "$flag.ready"
     for ((i=0;i<900;i++)); do
       if test -e "$flag.checked"; then
-        exec ${lean} -DwarningAsError=true --run ${../lean-tests/ManagedWarmHostDirectory.lean} \
+        exec ${lean} -DwarningAsError=true --run ${../lean-tests/control/ManagedWarmHostDirectory.lean} \
           ${host.settings.psql} "$@"
       fi
       ${pkgs.coreutils}/bin/sleep 0.1

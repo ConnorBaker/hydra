@@ -9,7 +9,7 @@
 let
   pkgs = nixpkgs.legacyPackages.${system};
   inherit (pkgs) lib;
-  postgres = pkgs.postgresql_17;
+  postgres = pkgs.postgresql;
   database = "hydra_warm_promotion";
   replicationUser = "hydra_replication";
   standbyName = "hydra_standby";

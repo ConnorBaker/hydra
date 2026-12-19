@@ -3,6 +3,7 @@ import HydraCompletionPostgres.Store
 import HydraCompletionSession
 import Proto.Wire
 import Std.Sync.Mutex
+import HydraCompletionPostgresLaws.Store
 
 namespace HydraCompletionTest
 

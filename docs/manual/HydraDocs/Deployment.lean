@@ -1,18 +1,20 @@
 import HydraAuthority.Fencing.Publication
-import HydraStoreLaws.MutablePublication
-import HydraQueueLaws.DurableQueue.SQLiteHeldProgress.Window
-import HydraQueueLaws.NamedRealizationConsumer.Dispatch
-import HydraQueueLaws.NamedRealizationConsumer.Dispatch.Progress
+import HydraAuthorityLaws.Fencing
+import HydraEvaluationLaws.Execution.AuthorityPromotion
+import HydraSystemLaws.Store.MutablePublication
+import HydraQueueSQLiteLaws.DurableQueue.SQLiteHeldProgress.Window
+import HydraSystemLaws.Queue.NamedRealizationConsumer.Dispatch
+import HydraSystemLaws.Queue.NamedRealizationConsumer.Dispatch.Progress
 import HydraQueuePostgres.NamedRealizationConsumer.Execution
 import HydraCompletionPostgres.Store
 import HydraCompletionPostgres.Promotion
-import HydraExecutionLaws.DatabaseFailover
-import HydraExecutionLaws.DatabaseFailover.Restart
-import HydraExecutionLaws.JobPublication.Fencing
-import HydraExecutionLaws.Promotion.PartitionFence
-import HydraExecutionLaws.Promotion.SharedWriter
-import HydraExecutionLaws.Promotion.SharedWriter.Supervisor
-import HydraExecutionLaws.Promotion.SharedWriter.Replay
+import HydraSystemLaws.Execution.DatabaseFailover
+import HydraSystemLaws.Execution.DatabaseFailover.Restart
+import HydraAuthorityLaws.Execution.JobPublication.Fencing
+import HydraSystemLaws.Execution.Promotion.PartitionFence
+import HydraSystemLaws.Execution.Promotion.SharedWriter
+import HydraSystemLaws.Execution.Promotion.SharedWriter.Supervisor
+import HydraSystemLaws.Execution.Promotion.SharedWriter.Replay
 import HydraCompletionPostgres.PromotionRoute
 import HydraCompletionLaws.PromotionRoute
 import HydraCompletionLaws.TerminalHandoff
@@ -25,11 +27,16 @@ import HydraDocs.Deployment.Placement
 import HydraDocs.Deployment.Autoscaling
 import VersoBlueprint
 import VersoManual
+import HydraQueuePostgresLaws.NamedRealizationConsumer
+import HydraQueuePostgresLaws.NamedRealizationConsumer.Execution
+import HydraCompletionPostgresLaws.Promotion
+import HydraCompletionPostgresLaws.PromotionRoute
+import HydraCompletionPostgresLaws.Store
+import HydraCompletionSqlLaws.RouteObservation
 
 open Verso.Genre Manual
 open Informal
 
-set_option verso.blueprint.project "HydraDocs"
 set_option verso.blueprint.autoDeps.expandUntagged false
 set_option verso.blueprint.externalCode.strictResolve true
 
@@ -467,7 +474,7 @@ For example, a descendant flushed through byte 64 after forking at byte 32 can c
 * Physical promotion affects all databases. The index restricts membership in just one database. Other databases and clients outside the gate need separate exclusion. Sharing a pair needs the {bpref "shared-writer-deployment-refinement"}[shared-writer refinement].
 * Preserve old gate closure across restart, candidate history and route service availability. Control reparenting, restores and competing promoters. Without evidence of exact closure and cutoff, leave the route pending. Noncooperative promotion needs independent exclusion and an off-writer protected cutoff.
 
-Plain completion has a dedicated route adapter. Configure {ref "routed-realization-deployment"}[both gateway and worker] for {bpref "postgres-routed-launch-authority"}[one gate] covering registration, recovery, capacity and completion. Evaluator journals and managed failover remain separate. [PostgreSQL timeline history](https://www.postgresql.org/docs/17/continuous-archiving.html#BACKUP-TIMELINES) [PostgreSQL row locks](https://www.postgresql.org/docs/17/explicit-locking.html#LOCKING-ROWS)
+Plain completion has a dedicated route adapter. Configure {ref "routed-realization-deployment"}[both gateway and worker] for {bpref "postgres-routed-launch-authority"}[one gate] covering registration, recovery, capacity and completion. Evaluator journals and managed failover remain separate. [PostgreSQL timeline history](https://www.postgresql.org/docs/18/continuous-archiving.html#BACKUP-TIMELINES) [PostgreSQL row locks](https://www.postgresql.org/docs/18/explicit-locking.html#LOCKING-ROWS)
 
 # Replicated controllers
 %%%
@@ -755,7 +762,7 @@ Keep the {bpref "headless-jobset-reconciliation"}[Lean pollers] in `examples/man
 tag := "managed-cloud-profile"
 %%%
 
-Run the packaged gateway and evaluator against local PostgreSQL 17, HAProxy and nginx from the checkout root.
+Run the packaged gateway and evaluator against local PostgreSQL 18, HAProxy and nginx from the checkout root.
 
 ```
 mkdir -p .lake/tmp

@@ -1,3 +1,5 @@
+module
+
 import HydraAdmission.EvaluationEnrollment
 import HydraCompletionPostgres.ResourceReserved.Decision
 import HydraNixExecution.NativeResult
@@ -17,10 +19,12 @@ import HydraWeb.Jobsets.Scoped
 import HydraPlacementRpc.Grpc
 import HydraNotificationsSQLite.SQLite
 import HydraNotificationsPostgres.Postgres
-import HydraDelivery.NamedDelivery.Acknowledgement
-import HydraDelivery.NamedDelivery.Publication.Managed
+import HydraDeliveryFiles.NamedDelivery.Acknowledgement
+import HydraDeliveryNix.NamedDelivery.Publication.Managed
 import HydraDeliveryPostgres.NamedDelivery.Journal.Group
 import HydraDeliveryRpc.NamedDelivery.Archive
+import HydraFoundation.Cli
+import HydraFoundation.Distinct
 
 open Lean Hydra.Web Std.Async
 
@@ -169,13 +173,13 @@ private def citation (receipt : DurableReceipt) (g : Successor.Observation.Produ
 
 private def evaluation (reader : ScheduledObservation.Reader) (lookup : Lookup)
     (receipt : DurableReceipt) :
-    IO (Option (NamedQueue.EvaluationGrant × Array (RealizationHandoff.SelectedIntent × Key))) := do
-  let (trigger, _) ← registration lookup receipt
-  let some (g, child) ← Successor.Observation.inspect reader trigger | return none
+    IO (Option (NamedQueue.EvaluationGrant × Array (RealizationHandoff.SelectedIntent × Key))) := OptionT.run do
+  let (trigger, _) ← OptionT.lift <| registration lookup receipt
+  let (g, child) ← OptionT.mk <| Successor.Observation.inspect reader trigger
   let grant : NamedQueue.EvaluationGrant := ⟨g.authority, g.operation, g.assignment⟩
-  let some (intent, call) := child | return some (grant, #[])
-  let (drv, outputs) ← IO.ofExcept (citation receipt g intent)
-  return some (grant, #[({intent with evidence := WorkEvidence.encode drv outputs}, call.key)])
+  let some (intent, call) := child | return (grant, #[])
+  let (drv, outputs) ← OptionT.lift <| IO.ofExcept (citation receipt g intent)
+  return (grant, #[({intent with evidence := WorkEvidence.encode drv outputs}, call.key)])
 
 /-- A fresh by-key read under the original allocator and registration identities.
 The immutable key joins the cited selection to its charged placement. -/
@@ -218,28 +222,31 @@ private def groupedHistory (link : ManagedWarm.GroupLink) (trigger : Scheduled.T
     (placement : EvaluationEnrollment.Placement) (id : Evaluator.JournalAuthority.Id)
     (target : Option Evaluator.JournalAuthority.Id) :
     IO (Option (NamedQueue.EvaluationGrant × Option
-      (Successor.Observation.Producer × RealizationHandoff.SelectedIntent × Key))) := do
+      (Successor.Observation.Producer × RealizationHandoff.SelectedIntent × Key))) := OptionT.run do
   let render := NamedPlacement.encodeOffer link.destination.config.limits
   if let some peer := target then
     let e := link.evaluator
     let c := e.config
     let tx := PostgresAdmission.Identity.ledger e.writer (PostgresAdmission.Identity.scope e.source e.writer c)
-    let (call, _) ← Scheduled.proposalAt link trigger id placement.claimant
-    let view ← ResourceReservedPostgres.Decision.read tx c.pin c.pool c.limits call
-    let some winner := view.winner | return none
+    let (call, _) ← OptionT.lift <| Scheduled.proposalAt link trigger id placement.claimant
+    let view ← OptionT.lift <| ResourceReservedPostgres.Decision.read tx c.pin c.pool c.limits call
+    let winner ← OptionT.mk (pure view.winner)
     if winner.row.assignment == 1 then
-      let result ← Successor.Observation.inspectGroup link render trigger.scope trigger.token placement id peer
+      let result ← OptionT.lift <| Successor.Observation.inspectGroup link render trigger.scope
+        trigger.token placement id peer
       let grant : NamedQueue.EvaluationGrant := ⟨peer.val, winner.row.call.operation, 1⟩
-      let some (g, child) := result | return some (grant, none)
-      unless g.operation == grant.operation do throw (IO.userError "changed successor operation")
-      return some (grant, child.map (g, ·))
-    unless winner.row.assignment == 0 do throw (IO.userError "unsupported evaluator assignment")
-  let some (g, child) ← ScheduledObservation.inspectGroup link render trigger.scope trigger.token placement id
-    | return none
-  let work ← IO.ofExcept g.work
+      let some (g, child) := result | return (grant, none)
+      unless g.operation == grant.operation do
+        OptionT.lift <| throw (IO.userError "changed successor operation")
+      return (grant, child.map (g, ·))
+    unless winner.row.assignment == 0 do
+      OptionT.lift <| throw (IO.userError "unsupported evaluator assignment")
+  let (g, child) ← OptionT.mk <| ScheduledObservation.inspectGroup link render trigger.scope
+    trigger.token placement id
+  let work ← OptionT.lift <| IO.ofExcept g.work
   let original : Successor.Observation.Producer :=
     ⟨g.authority, g.call.operation, g.assignment, work.attempt, work.source⟩
-  return some (⟨g.authority, g.call.operation, g.assignment⟩, child.map (original, ·))
+  return (⟨g.authority, g.call.operation, g.assignment⟩, child.map (original, ·))
 
 private def groupedQueue (link : ManagedWarm.GroupLink) (lookup : Lookup)
     (placement : EvaluationEnrollment.Placement) (id : Evaluator.JournalAuthority.Id)
@@ -315,27 +322,27 @@ private def observe (reader : ScheduledObservation.Reader) (lookup : Lookup)
     (receiver : HydraWebGateway.NamedPublication.Receiver) (run : DurableReceipt)
     (grant : NamedQueue.EvaluationGrant) (intent : RealizationHandoff.SelectedIntent)
     (q : NamedResult.Query) (result : NamedResult.Result q) (deadline : Nat) :
-    IO (Option Hydra.Jobset.Publication) := do
-  let (trigger, raw) ← registration lookup run
-  let some (g, some (item, call)) ← Successor.Observation.inspect reader trigger | return none
+    IO (Option Hydra.Jobset.Publication) := OptionT.run do
+  let (trigger, raw) ← OptionT.lift <| registration lookup run
+  let (g, some (item, call)) ← OptionT.mk <| Successor.Observation.inspect reader trigger | failure
   let expected : NamedQueue.EvaluationGrant := ⟨g.authority, g.operation, g.assignment⟩
-  unless grant == expected && result.recorded && call.key == q.key &&
-      result.handle == ManagedObservation.dispatch call q.assignment do return none
-  let (drv, outputs) ← IO.ofExcept (citation run g item)
-  unless drv == q.derivationPath && outputs == q.outputs &&
-      intent = {item with evidence := WorkEvidence.encode drv outputs} do return none
-  let some original ← ManagedObservation.readResult (fun h b => Agent.NativeResult.read h b .named)
-      reader.results item call q.assignment | return none
-  unless original.result.evidence == result.evidence do return none
-  let query ← IO.ofExcept (NamedDelivery.Publication.Managed.query reader.evaluator.config.origin.evaluation
-    run.scope.1 run.scope.2 run.triggerId receiver.name reader.route raw item original)
-  let remaining := deadline - (← IO.monoMsNow)
-  if remaining == 0 then return none
+  guard (grant == expected && result.recorded && call.key == q.key &&
+    result.handle == ManagedObservation.dispatch call q.assignment)
+  let (drv, outputs) ← OptionT.lift <| IO.ofExcept (citation run g item)
+  guard (drv == q.derivationPath && outputs == q.outputs &&
+    intent = {item with evidence := WorkEvidence.encode drv outputs})
+  let original ← OptionT.mk <| ManagedObservation.readResult (fun h b => Agent.NativeResult.read h b .named)
+    reader.results item call q.assignment
+  guard (original.result.evidence == result.evidence)
+  let query ← OptionT.lift <| IO.ofExcept (NamedDelivery.Publication.Managed.query
+    reader.evaluator.config.origin.evaluation run.scope.1 run.scope.2 run.triggerId
+    receiver.name reader.route raw item original)
+  let remaining := deadline - (← OptionT.lift IO.monoMsNow)
+  guard (remaining != 0)
   let artifact := original.result.artifact
-  let .observed root ← receiver.reader (some artifact) remaining query
-    | return none
-  unless root == artifact do return none
-  return some ⟨receiver.name, true, none⟩
+  let .observed root ← OptionT.lift <| receiver.reader (some artifact) remaining query | failure
+  guard (root == artifact)
+  return ⟨receiver.name, true, none⟩
 
 private def observer (reader : ScheduledObservation.Reader) (lookup : Lookup)
     (receiver : HydraWebGateway.NamedPublication.Receiver) : Hydra.Web.Jobsets.NamedPublication.Observer where
@@ -421,51 +428,61 @@ structure Member where
   grouped : Bool := false
   successor : Option Evaluator.JournalAuthority.Id := none
 
+private def parseManagedSuccessor (fields : Hydra.Config.JsonObj) :
+    Hydra.Config.Validate String (Option Evaluator.JournalAuthority.Id) :=
+  match fields.get? "managedSuccessor" with
+  | none => .ok none
+  | some peer =>
+    (Hydra.Config.fieldD fields "groupedManaged" false).andThen fun grouped =>
+      if !grouped then .fail "managedSuccessor requires groupedManaged"
+      else match peer.getObj? with
+      | .error err => .fail err
+      | .ok options =>
+        let allowed := #["authority", "host", "port", "maxConcurrent",
+          "deadlineMs", "reportReconstructionBytes"]
+        let fieldCheck := options.foldl (init := .ok ()) fun acc k _ =>
+          if allowed.contains k then acc else acc *> .fail "unexpected managedSuccessor field"
+        let authCheck := (Hydra.Config.field (α := String) options "authority").andThen fun authority =>
+          Hydra.Config.Validate.ofExcept (Evaluator.JournalAuthority.parse authority)
+        (fieldCheck *> authCheck).map some
+
 def Member.read (json : Json) : IO Member := do
-  let top ← IO.ofExcept json.getObj?
-  unless top.toList.all (fun (key, _) =>
-      ["project", "jobset", "remote", "groupedManaged", "reserveWhileCold",
-       "managedSuccessor"].contains key) do
-    throw (IO.userError "unexpected managed jobset route field")
-  let grouped : Bool ← IO.ofExcept (fromJson? (top.getD "groupedManaged" (toJson false)))
-  let _ : Bool ← IO.ofExcept (fromJson? (top.getD "reserveWhileCold" (toJson false)))
-  let successor ← match top.get? "managedSuccessor" with
-    | none => pure none
-    | some peer => do
-      unless grouped do throw (IO.userError "managedSuccessor requires groupedManaged")
-      let options ← IO.ofExcept peer.getObj?
-      unless options.toList.all (fun (k, _) => ["authority", "host", "port", "maxConcurrent",
-          "deadlineMs", "reportReconstructionBytes"].contains k) do
-        throw (IO.userError "unexpected managedSuccessor field")
-      let authority ← IO.ofExcept (peer.getObjValAs? String "authority")
-      pure (some (← IO.ofExcept (Evaluator.JournalAuthority.parse authority)))
-  let value ← IO.ofExcept (json.getObjVal? "remote")
-  let fields ← IO.ofExcept value.getObj?
-  unless fields.toList.all (fun (key, _) => ["registry", "profiles", "evaluator", "managedWarmQueue",
-      "namedPublication", "reportReconstructionBytes"].contains key) do
-    throw (IO.userError "expected one exclusive managed PostgreSQL route per jobset")
-  let remote : RemoteConfig ← IO.ofExcept (fromJson? value)
-  let (config, holds) ← readQueue (← IO.ofExcept (value.getObjVal? "managedWarmQueue"))
+  let (project, jobset, remote, queueJson, namedPub, grouped, successor) ←
+    IO.ofExcept <| Hydra.Config.decodeObj json fun top =>
+      let topCheck := top.foldl (init := .ok ()) fun acc key _ =>
+        if ["project", "jobset", "remote", "groupedManaged", "reserveWhileCold",
+            "managedSuccessor"].contains key then acc
+        else acc *> .fail "unexpected managed jobset route field"
+      let reserveCheck := Hydra.Config.fieldD top "reserveWhileCold" false
+      let remoteCheck := Hydra.Config.fieldWith top "remote" fun value =>
+        match value.getObj? with
+        | .error err => .fail err
+        | .ok fields =>
+          let remoteAllowed := fields.foldl (init := .ok ()) fun acc key _ =>
+            if ["registry", "profiles", "evaluator", "managedWarmQueue",
+                "namedPublication", "reportReconstructionBytes"].contains key then acc
+            else acc *> .fail "expected one exclusive managed PostgreSQL route per jobset"
+          (fun r q => (r, q, fields.get? "namedPublication")) <$>
+            (remoteAllowed *> Hydra.Config.Validate.ofExcept (fromJson? (α := RemoteConfig) value)) <*>
+            Hydra.Config.field (α := Json) fields "managedWarmQueue"
+      topCheck *> reserveCheck *>
+        ((fun p j (r, q, np) g s => (p, j, r, q, np, g, s)) <$>
+          Hydra.Config.field top "project" <*>
+          Hydra.Config.field top "jobset" <*>
+          remoteCheck <*>
+          Hydra.Config.fieldD top "groupedManaged" false <*>
+          parseManagedSuccessor top)
+  let (config, holds) ← readQueue queueJson
   if grouped then
-    unless !holds && (fields.get? "namedPublication").all (fun p => p == .null ||
-        (p.getObjVal? "journal").toOption.any (· != .null)) do
+    let pubOk := namedPub.all fun p => p == .null ||
+      (Hydra.Config.decodeObj p (Hydra.Config.optField (α := Json) · "journal")).toOption.join.isSome
+    unless !holds && pubOk do
       throw (IO.userError "groupedManaged portfolio route requires no holds and only journal-backed publication")
-  let publication ← match fields.get? "namedPublication" with
+  let publication ← match namedPub with
     | none | some .null => pure none
     | some spec => some <$> HydraWebGateway.NamedPublication.openConfig spec (some remote)
-  return ⟨← IO.ofExcept (json.getObjValAs? String "project"),
-    ← IO.ofExcept (json.getObjValAs? String "jobset"), remote, config, holds, publication,
-    grouped, successor⟩
+  return ⟨project, jobset, remote, config, holds, publication, grouped, successor⟩
 
-private def distinct (ids : Array String) : Bool := Id.run do
-  let mut seen : Std.HashSet String := {}
-  for id in ids do
-    if seen.contains id then return false
-    seen := seen.insert id
-  return true
-
-/-- Each lane uses a separate protected producer, allocator and managed
-destination. A native ledger holds a single retained transfer policy. -/
 private def sameDestination (a b : Member) : Bool :=
   a.grouped && b.grouped &&
     a.config.destination.ledgerHistory == b.config.destination.ledgerHistory &&
@@ -485,10 +502,10 @@ private def disjointRanges (a b : Member) : Bool :=
 
 private def validPortfolioMembers (members : Array Member) : Bool := Id.run do
   let evalIds := members.map (·.config.evaluator.ledgerHistory)
-  if !distinct evalIds then return false
+  if !evalIds.allDistinct then return false
   let evalOrigins := members.flatMap fun m =>
     #[m.config.evaluator.evaluationOrigin, m.config.evaluator.realizationOrigin]
-  if !distinct evalOrigins then return false
+  if !evalOrigins.allDistinct then return false
   for m in members do
     if evalIds.contains m.config.destination.ledgerHistory then return false
     if evalOrigins.contains m.config.destination.evaluationOrigin ||
@@ -549,26 +566,39 @@ private inductive Gateway where
   | scheduled (jobsets : Array Jobsets.Jobset) (remote : Jobsets.RemoteConfig) (fallbackIets : Option String)
       (publication : Option HydraWebGateway.NamedPublication.Receiver)
 
+private def parseTopSuccessor (fields : Hydra.Config.JsonObj) :
+    Hydra.Config.Validate String (Option Hydra.Evaluator.JournalAuthority.Id) :=
+  match fields.get? "managedSuccessor" with
+  | none => .ok none
+  | some peer =>
+    (Hydra.Config.fieldD fields "groupedManaged" false).andThen fun grouped =>
+      if !grouped then .fail "managedSuccessor requires groupedManaged"
+      else match peer.getObj? with
+      | .error err => .fail err
+      | .ok options =>
+        let allowed := #["authority", "host", "port", "maxConcurrent",
+          "deadlineMs", "reportReconstructionBytes"]
+        let fieldCheck := options.foldl (init := .ok ()) fun acc k _ =>
+          if allowed.contains k then acc else acc *> .fail "unexpected managedSuccessor field"
+        let authCheck := (Hydra.Config.field (α := String) options "authority").andThen fun authority =>
+          Hydra.Config.Validate.ofExcept (Hydra.Evaluator.JournalAuthority.parse authority)
+        (fieldCheck *> authCheck).map some
+
 private def readConfig (config : Json) : IO Gateway := do
-  let fields ← IO.ofExcept config.getObj?
-  let grouped ← IO.ofExcept (fromJson? (fields.getD "groupedManaged" (toJson false)))
-  let target ← match fields.get? "managedSuccessor" with
-    | none => pure none
-    | some peer => do
-      unless grouped do throw (IO.userError "managedSuccessor requires groupedManaged")
-      let options ← IO.ofExcept peer.getObj?
-      unless options.toList.all (fun (k, _) => ["authority", "host", "port", "maxConcurrent",
-          "deadlineMs", "reportReconstructionBytes"].contains k) do
-        throw (IO.userError "unexpected managedSuccessor field")
-      let authority ← IO.ofExcept (peer.getObjValAs? String "authority")
-      pure (some (← IO.ofExcept (Hydra.Evaluator.JournalAuthority.parse authority)))
+  let (fields, grouped, target) ← IO.ofExcept <| Hydra.Config.decodeObj config fun fields =>
+    (fun g t => (fields, g, t)) <$>
+      Hydra.Config.fieldD fields "groupedManaged" false <*>
+      parseTopSuccessor fields
   if grouped then
-    let remote ← IO.ofExcept (config.getObjVal? "remote" >>= Json.getObj?)
-    let _ : Bool ← IO.ofExcept (fromJson? (fields.getD "reserveWhileCold" (toJson false)))
+    let (remote, controlled) ← IO.ofExcept <| Hydra.Config.decodeObj config fun top =>
+      (fun r _ c => (r, c)) <$>
+        Hydra.Config.fieldWith top "remote" (Hydra.Config.Validate.ofExcept ∘ Json.getObj?) <*>
+        Hydra.Config.fieldD top "reserveWhileCold" false <*>
+        Hydra.Config.fieldD top "controlledIntake" false
+    let pubOk := (remote.get? "namedPublication").all fun p => p == .null ||
+      (Hydra.Config.decodeObj p (Hydra.Config.optField (α := Json) · "journal")).toOption.join.isSome
     unless remote.contains "managedWarmQueue" && !remote.contains "managedWarmQueues" &&
-        (remote.get? "namedPublication").all (fun p => p == .null ||
-          (p.getObjVal? "journal").toOption.any (· != .null)) &&
-        fields.getD "controlledIntake" (toJson false) == toJson false do
+        pubOk && !controlled do
       throw (IO.userError "groupedManaged requires one managedWarmQueue without controlled intake and with only journal-backed publication")
   if fields.contains "managedWarmQueue" || fields.contains "managedWarmQueues" then
     throw (IO.userError "set managedWarmQueue or managedWarmQueues inside remote")
@@ -589,9 +619,12 @@ private def readConfig (config : Json) : IO Gateway := do
           !fields.contains "workers" && !(fields.get? "realizationPlanner").any (· != .null) &&
           !(fields.get? "localBuildLogs").any (· != .bool false) do
         throw (IO.userError "managedWarmQueues requires exclusive scheduler control and per-jobset routes")
-      let budget ← IO.ofExcept (fromJson? (options.getD "readinessBudgetMs" (toJson 300)))
+      let (budget, jobsets) ← IO.ofExcept <| Hydra.Config.decodeObj config fun top =>
+        (fun b j => (b, j)) <$>
+          Hydra.Config.fieldD options "readinessBudgetMs" 300 <*>
+          Hydra.Config.field (α := Array Jobsets.Jobset) top "jobsets"
       let members ← (← IO.ofExcept routes.getArr?).mapM HydraWebGateway.ManagedWarm.Member.read
-      let group ← HydraWebGateway.ManagedWarm.openPortfolio (← IO.ofExcept (config.getObjValAs? _ "jobsets")) members
+      let group ← HydraWebGateway.ManagedWarm.openPortfolio jobsets members
       return .portfolio group (← Http.Routes.create group.members budget)
     if options.contains "readinessBudgetMs" then
       throw (IO.userError "readinessBudgetMs requires managedWarmQueues")
@@ -611,19 +644,26 @@ private def readConfig (config : Json) : IO Gateway := do
   if let some route := remote then
     if (fields.get? "localBuildLogs").any (· != .bool false) then
       throw (IO.userError "localBuildLogs requires a local gateway without remote")
-    if let .ok value := (config.getObjVal? "remote" >>= (·.getObjVal? "managedWarmQueue")) then
+    let (jobsets, managedQueue) ← IO.ofExcept <| Hydra.Config.decodeObj config fun top =>
+      (fun j q => (j, q)) <$>
+        Hydra.Config.field (α := Array Jobsets.Jobset) top "jobsets" <*>
+        Hydra.Config.fieldWith top "remote" fun remoteJson =>
+          match remoteJson.getObj? with
+          | .error err => .fail err
+          | .ok remoteObj => .ok (remoteObj.get? "managedWarmQueue")
+    if let some value := managedQueue then
       unless !fields.contains "workers" && !(fields.get? "realizationPlanner").any (· != .null) &&
           route.namedQueue.isNone do
         throw (IO.userError "managedWarmQueue requires exclusive scheduler control")
       let (queue, holds) ← HydraWebGateway.ManagedWarm.readQueue value
-      return .managed (← IO.ofExcept (config.getObjValAs? _ "jobsets")) route queue holds grouped publication target
+      return .managed jobsets route queue holds grouped publication target
     if route.namedQueue.isSome then
       if fields.contains "workers" || (fields.get? "realizationPlanner").any (· != .null) then
         throw (IO.userError "namedQueue requires exclusive scheduler control")
       let fallback ← match (← IO.ofExcept tools.getObj?).get? "iets" with
         | some path => some <$> IO.ofExcept path.getStr?
         | none => IO.getEnv "HYDRA_WEB_IETS"
-      return .scheduled (← IO.ofExcept (config.getObjValAs? _ "jobsets")) route fallback publication
+      return .scheduled jobsets route fallback publication
   return .direct (← Command.directConfig config tools) remote
 
 private def reconcile (terminate interrupt : Signal.Waiter) (gateway : Gateway) : IO Bool := do
@@ -666,23 +706,46 @@ private def provisionNotifications (database : System.FilePath) : IO Unit := do
   let history ← Hydra.Controller.Notifications.SQLite.provision executable database
   IO.println history.identity
 
-def main : List String → IO Unit
-  | ["--audit-shard-inventory", file, project, jobset, trigger] => do
-    let .direct config (some remote) ← readConfig (← IO.ofExcept (Json.parse (← IO.FS.readFile file)))
+private inductive GatewayCommand where
+  | auditShardInventory (file project jobset trigger : String)
+  | reconcile (file : String)
+  | provisionNotifications (database : System.FilePath)
+  | provisionPostgresNotifications (serviceFile service : String)
+  | provisionPostgresNotificationSource (file : String)
+  | listen (args : List String)
+
+private def parseArgs : List String → Except String GatewayCommand
+  | ["--audit-shard-inventory", file, project, jobset, trigger] =>
+    .ok (.auditShardInventory file project jobset trigger)
+  | ["--reconcile", file] => .ok (.reconcile file)
+  | ["--provision-notifications", database] => .ok (.provisionNotifications database)
+  | ["--provision-postgres-notifications", serviceFile, service] =>
+    .ok (.provisionPostgresNotifications serviceFile service)
+  | ["--provision-postgres-notification-source", file] =>
+    .ok (.provisionPostgresNotificationSource file)
+  | args => .ok (.listen args)
+
+private def execute : GatewayCommand → IO Unit
+  | .auditShardInventory file project jobset trigger => do
+    let .direct config (some remote) ← readConfig (← Hydra.Cli.parseJsonFile file)
       | throw (IO.userError "expected a direct remote gateway configuration")
     let some result ← remote.auditShardInventory config (project, jobset) trigger
       | throw (IO.userError "static shard report coverage unavailable")
     IO.println result.compress
-  | ["--reconcile", file] => Command.run usage readConfig reconcile file
-  | ["--provision-notifications", database] => provisionNotifications database
-  | ["--provision-postgres-notifications", serviceFile, service] => do
+  | .reconcile file => Command.run usage readConfig reconcile file
+  | .provisionNotifications database => provisionNotifications database
+  | .provisionPostgresNotifications serviceFile service => do
     let writer ← Jobsets.BuildNotifications.postgresService ⟨service, serviceFile⟩
     let history ← Hydra.Controller.Notifications.Postgres.provision writer
     IO.println history.identity
-  | ["--provision-postgres-notification-source", file] => do
-    let config ← IO.ofExcept (Json.parse (← IO.FS.readFile file))
-    let remote ← IO.ofExcept (config.getObjValAs? Jobsets.RemoteConfig "remote")
+  | .provisionPostgresNotificationSource file => do
+    let remote ← Hydra.Cli.readJsonWith file fun config =>
+      Hydra.Config.decodeObj config (Hydra.Config.field (α := Jobsets.RemoteConfig) · "remote")
     IO.println (← remote.provisionNotificationSource)
-  | args => Command.listen usage readConfig withService args (routes := fun
+  | .listen args =>
+    Command.listen usage readConfig withService args (routes := fun
       | .portfolio _ routes => some routes
       | _ => none)
+
+public def main : List String → IO Unit :=
+  Hydra.Cli.dispatchUnit usage parseArgs execute

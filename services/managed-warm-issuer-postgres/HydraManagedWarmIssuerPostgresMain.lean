@@ -1,14 +1,18 @@
+module
+
 import HydraAdmission.EvaluationEnrollment
 import HydraCompletionApi.ResourceReservation.Json
-import HydraDelivery.Store.NamedReceipt.Receiver
+import HydraDeliveryNix.Store.NamedReceipt.Receiver
 import HydraDeliveryPostgres.NamedDelivery.Journal
 import HydraDeliveryPostgres.NamedDelivery.Journal.Group
 import HydraDeliveryPostgres.NamedDelivery.Managed.GroupIssue
 import HydraDeliveryRpc.NamedDelivery.Grpc
 import HydraElasticityPostgres.Managed
+import HydraFoundation.Cli
 import HydraNixExecution.LaunchScope.Preparation
 import HydraQueueNix.NamedPlacement.Offer
 import HydraQueuePostgres.NamedEvaluationMaterialization.ScheduledConfig
+import HydraQueuePostgres.NamedEvaluationMaterialization.Successor.GroupObservation
 import HydraSqlPostgres.Service
 import HydraStore.DurablePublication
 import HydraWorker.ReservationScope.Core
@@ -93,58 +97,105 @@ private inductive Action where
   | observe
   | recover (nix nixStore : System.FilePath)
 
-private def onlyFields (json : Json) (allowed : List String) : Except String Unit := do
-  for (key, _) in (← json.getObj?).toList do
-    unless allowed.contains key do throw s!"unsupported grouped issuer field: {key}"
+private def onlyFields (fields : Hydra.Config.JsonObj) (allowed : Array String) :
+    Hydra.Config.Validate String Unit :=
+  fields.foldl (init := .ok ()) fun acc key _ =>
+    if allowed.contains key then acc else acc *> .fail s!"unsupported grouped issuer field: {key}"
 
-private def checkGroupQueue (json : Json) (c : ScheduledConfig.Config) : Except String Unit := do
-  let queue ← json.getObjVal? "managedWarmQueue"
-  onlyFields queue ["evaluator", "destination", "scope", "wireHistory", "evaluationPlacement", "rule"]
-  for key in ["evaluator", "destination"] do
-    let history ← queue.getObjVal? key
-    let extraHist := if key == "evaluator" then ["invocationRange"] else []
-    onlyFields history (extraHist ++ ["registry", "ledger", "evaluationOrigin", "realizationOrigin", "ledgerHistory",
-      "pool", "resourceLimits"])
-    for role in ["registry", "ledger"] do
-      onlyFields (← history.getObjVal? role) ["service", "serviceFile"]
-  unless (← queue.getObjVal? "rule") == toJson c.rule &&
-      (← queue.getObjVal? "evaluationPlacement") == toJson c.evaluationPlacement do
-    throw "expected canonical grouped issuer placement"
+private def onlyFieldsJson (json : Json) (allowed : Array String) :
+    Hydra.Config.Validate String Unit :=
+  match json.getObj? with
+  | .ok fields => onlyFields fields allowed
+  | .error err => .fail err
 
-private def grouped (json : Json) (policy : Policy) : Except String Bool := do
-  let fields ← json.getObj?
-  let some value := fields.get? "groupedManaged" | return false
-  unless ← fromJson? (α := Bool) value do return false
-  for (key, v) in fields.toList do
-    match key with
-    | "worker" | "workerInstance" | "project" | "jobset" | "managedWarmQueue"
-    | "registry" | "destination" | "groupedManaged" | "host" | "port" => pure ()
-    | "reserveWhileCold" | "controlledIntake" | "scalerElection" =>
-      if (← fromJson? (α := Bool) v) && key == "controlledIntake" then
-        throw s!"incompatible grouped issuer field: {key}"
-    | _ => throw s!"unsupported grouped issuer field: {key}"
-  checkGroupQueue json policy.managedWarmQueue
-  unless (← json.getObjVal? "destination") == toJson policy.destination do
-    throw "expected canonical grouped issuer placement and receiver"
-  return true
+private def checkGroupQueue (fields : Hydra.Config.JsonObj) (c : ScheduledConfig.Config) :
+    Hydra.Config.Validate String Unit :=
+  Hydra.Config.fieldWith fields "managedWarmQueue" fun queueJson =>
+    match queueJson.getObj? with
+    | .error err => .fail err
+    | .ok queue =>
+      let topCheck := onlyFields queue #["evaluator", "destination", "scope", "wireHistory",
+        "evaluationPlacement", "rule"]
+      let histCheck := fun key =>
+        let extraHist := if key == "evaluator" then #["invocationRange"] else #[]
+        Hydra.Config.fieldWith queue key fun histJson =>
+          match histJson.getObj? with
+          | .error err => .fail err
+          | .ok hist =>
+            onlyFields hist (extraHist ++ #["registry", "ledger", "evaluationOrigin",
+              "realizationOrigin", "ledgerHistory", "pool", "resourceLimits"]) *>
+            Hydra.Config.fieldWith hist "registry" (onlyFieldsJson · #["service", "serviceFile"]) *>
+            Hydra.Config.fieldWith hist "ledger" (onlyFieldsJson · #["service", "serviceFile"])
+      let canonCheck :=
+        ((fun r p => r == toJson c.rule && p == toJson c.evaluationPlacement) <$>
+          Hydra.Config.field (α := Json) queue "rule" <*>
+          Hydra.Config.field (α := Json) queue "evaluationPlacement").andThen fun ok =>
+            Hydra.Config.Validate.guard ok "expected canonical grouped issuer placement"
+      topCheck *> histCheck "evaluator" *> histCheck "destination" *> canonCheck
 
-private def openHistories (psql : System.FilePath) (c : ScheduledConfig.Config)
-    (project jobset : String) : IO (Evaluator.JournalAuthority.Id × ScheduledObservation.History ×
-      ScheduledObservation.History) := do
+private def grouped (json : Json) (policy : Policy) : Except String Bool :=
+  Hydra.Config.decodeObj json fun fields =>
+    match fields.get? "groupedManaged" with
+    | none => .ok false
+    | some value =>
+      (Hydra.Config.Validate.ofExcept (fromJson? (α := Bool) value)).andThen fun isGrouped =>
+        if !isGrouped then .ok false
+        else
+          let fieldChecks := fields.foldl (init := .ok ()) fun acc key v =>
+            acc *> match key with
+            | "worker" | "workerInstance" | "project" | "jobset" | "managedWarmQueue"
+            | "registry" | "destination" | "groupedManaged" | "host" | "port" => .ok ()
+            | "reserveWhileCold" | "controlledIntake" | "scalerElection" =>
+              (Hydra.Config.Validate.ofExcept (fromJson? (α := Bool) v)).andThen fun b =>
+                if b && key == "controlledIntake" then
+                  .fail s!"incompatible grouped issuer field: {key}"
+                else .ok ()
+            | _ => .fail s!"unsupported grouped issuer field: {key}"
+          let destCheck := (Hydra.Config.field (α := Json) fields "destination").andThen fun d =>
+            Hydra.Config.Validate.guard (d == toJson policy.destination)
+              "expected canonical grouped issuer placement and receiver"
+          fieldChecks *> checkGroupQueue fields policy.managedWarmQueue *> destCheck *> .ok true
+
+private structure HistoryEnv where
+  psql : System.FilePath
+  queue : ScheduledConfig.Config
+  project : String
+  jobset : String
+
+private def readOnlyTx (message : String) (read : String → IO String) : Hydra.Sql.Postgres.Transaction :=
+  fun sql ro => do
+    unless ro do throw (IO.userError message)
+    read sql
+
+private def openHistoriesM :
+    ReaderT HistoryEnv IO (Evaluator.JournalAuthority.Id × ScheduledObservation.History ×
+      ScheduledObservation.History) := fun env => do
+  let c := env.queue
   let authority ← IO.ofExcept (Evaluator.JournalAuthority.parse c.rule.authority)
   IO.ofExcept (EvaluationEnrollment.Schedule.validate (.single c.evaluationPlacement))
   IO.ofExcept (NamedPlacement.validate c.destination.resourceLimits c.rule.storeDir c.rule.originStore
     c.rule.output c.rule.placements)
-  let scope := (toJson (project, jobset)).compress
-  let e ← c.evaluator.open psql #[scope] .ordinary
-  let d ← c.destination.open psql #[] .managedWarm
+  let scope := (toJson (env.project, env.jobset)).compress
+  let e ← c.evaluator.open env.psql #[scope] .ordinary
+  let d ← c.destination.open env.psql #[] .managedWarm
   return (authority, e, d)
 
-private def openReader (psql : System.FilePath) (c : ScheduledConfig.Config)
-    (project jobset : String) (claimant : UInt64) : IO ScheduledObservation.Reader := do
-  let (authority, e, d) ← openHistories psql c project jobset
+private def openReaderM (claimant : UInt64) : ReaderT HistoryEnv IO ScheduledObservation.Reader := fun env => do
+  let c := env.queue
+  let (authority, e, d) ← openHistoriesM.run env
   return ⟨e, d, authority, c.evaluationPlacement.claimant,
     ⟨c.wireHistory, c.scope, claimant⟩, c.rule, NamedPlacement.encodeOffer d.config.limits⟩
+
+private def openReadOnlyGroupLinkM (message : String) :
+    ReaderT HistoryEnv IO (Evaluator.JournalAuthority.Id × ScheduledObservation.History ×
+      ScheduledObservation.History × ManagedWarm.GroupLink) := fun env => do
+  let c := env.queue
+  let (authority, e, d) ← openHistoriesM.run env
+  let link : ManagedWarm.GroupLink :=
+    ⟨⟨readOnlyTx message e.source, readOnlyTx message e.ledger, e.config⟩,
+      ⟨readOnlyTx message d.ledger, readOnlyTx message d.ledger, d.config⟩,
+      ⟨c.wireHistory, c.scope⟩, c.rule⟩
+  return (authority, e, d, link)
 
 -- The checked journal order determines both calls. Only this local
 -- receiver may install without an uploader. A historical skip opens
@@ -161,10 +212,11 @@ private def cacheReceiver (nix nixStore : System.FilePath) (directory cache : St
   receive request
 
 private def shared (psql file : System.FilePath) (token : String) (action : Action) : IO Unit := do
-  let json ← IO.ofExcept (Json.parse (← IO.FS.readFile file))
-  let fields ← IO.ofExcept json.getObj?
-  let grouped ← IO.ofExcept (fromJson? (α := Bool) (fields.getD "groupedManaged" (toJson false)))
-  let p : Shared ← IO.ofExcept (fromJson? json)
+  let json ← Hydra.Cli.parseJsonFile file
+  let (grouped, p) ← IO.ofExcept <| Hydra.Config.decodeObj json fun fields =>
+    (fun g p => (g, p)) <$>
+      Hydra.Config.fieldD fields "groupedManaged" false <*>
+      Hydra.Config.Validate.ofExcept (fromJson? (α := Shared) json)
   let c := p.managedWarmQueue
   unless !token.isEmpty && !p.project.isEmpty && !p.jobset.isEmpty &&
       !p.receiver.trimAscii.isEmpty && p.directory.startsWith "/" &&
@@ -175,13 +227,13 @@ private def shared (psql file : System.FilePath) (token : String) (action : Acti
     unless c.rule.placements.size > 1 && toJson c.destination.registry == toJson c.destination.ledger do
       throw (IO.userError "expected a grouped placement journal")
     let route := match action with
-      | .recover .. => ["cache", "privateS3Cache"]
-      | _ => ["host", "port", "maxBytes", "deadlineMs"]
-    IO.ofExcept do
-      onlyFields json (["groupedManaged", "reserveWhileCold", "postgres", "identity", "project",
-        "jobset", "managedWarmQueue", "receiver", "directory"] ++ route)
-      onlyFields (← json.getObjVal? "postgres") ["service", "serviceFile"]
-      checkGroupQueue json c
+      | .recover .. => #["cache", "privateS3Cache"]
+      | _ => #["host", "port", "maxBytes", "deadlineMs"]
+    IO.ofExcept <| Hydra.Config.decodeObj json fun fields =>
+      onlyFields fields (#["groupedManaged", "reserveWhileCold", "postgres", "identity", "project",
+        "jobset", "managedWarmQueue", "receiver", "directory"] ++ route) *>
+      Hydra.Config.fieldWith fields "postgres" (onlyFieldsJson · #["service", "serviceFile"]) *>
+      checkGroupQueue fields c
   let call ← match action with
     | .recover nix nixStore => do
       let cache ← IO.ofExcept (receivingCache json)
@@ -194,19 +246,14 @@ private def shared (psql file : System.FilePath) (token : String) (action : Acti
         throw (IO.userError "invalid shared publication endpoint")
       pure (NamedDelivery.Grpc.client ⟨endpoint.host, endpoint.port.toUInt16, endpoint.deadlineMs⟩ endpoint.maxBytes)
   let target : NamedDelivery.Issue.Target := ⟨p.receiver, p.directory⟩
+  let historyEnv : HistoryEnv := ⟨psql, c, p.project, p.jobset⟩
   let selected ← if grouped then do
-    let (authority, e, d) ← openHistories psql c p.project p.jobset
-    let readOnly := fun (read : String → IO String) (sql : String) (ro : Bool) => do
-      unless ro do throw (IO.userError "write during grouped publication observation")
-      read sql
-    let link : ManagedWarm.GroupLink :=
-      ⟨⟨readOnly e.source, readOnly e.ledger, e.config⟩, ⟨readOnly d.ledger, readOnly d.ledger, d.config⟩,
-        ⟨c.wireHistory, c.scope⟩, c.rule⟩
+    let (authority, _, d, link) ← (openReadOnlyGroupLinkM "write during grouped publication observation").run historyEnv
     NamedDelivery.Postgres.Journal.scheduledGroup link (NamedPlacement.encodeOffer d.config.limits)
       p.project p.jobset token c.evaluationPlacement authority target
   else do
     let #[offer] := c.rule.placements | throw (IO.userError "expected one managed offer")
-    let reader ← openReader psql c p.project p.jobset offer.claimant
+    let reader ← (openReaderM offer.claimant).run historyEnv
     NamedDelivery.Postgres.Journal.scheduled reader p.project p.jobset token c.evaluationPlacement target
   let j : NamedDelivery.Postgres.Journal := ⟨(p.postgres.connection psql).transaction, p.identity⟩
   match action with
@@ -245,7 +292,7 @@ private def issueGroup (psql nix : System.FilePath) (client : Store.Nix.Client)
       w.claimants.contains w.claimant && w.directory.isAbsolute &&
       toJson c.destination.registry == toJson c.destination.ledger && c.destination.admissionPolicy.isNone do
     throw (IO.userError "invalid grouped issuer roster")
-  let (authority, e, d) ← openHistories psql c policy.project policy.jobset
+  let (authority, e, d) ← openHistoriesM.run ⟨psql, c, policy.project, policy.jobset⟩
   let tx := (w.postgres.connection psql).transaction
   let link : ManagedWarm.GroupLink :=
     ⟨⟨fun sql _ => e.source sql, fun sql _ => e.ledger sql, e.config⟩,
@@ -258,13 +305,13 @@ private def issueGroup (psql nix : System.FilePath) (client : Store.Nix.Client)
 
 
 private def recoverPublished (psql nix nixStore file : System.FilePath) (token : String) : IO Unit := do
-  let json ← IO.ofExcept (Json.parse (← IO.FS.readFile file))
-  let fields ← IO.ofExcept json.getObj?
-  let grouped ← IO.ofExcept (fromJson? (α := Bool) (fields.getD "groupedManaged" (toJson false)))
-  IO.ofExcept do
-    onlyFields json ["groupedManaged", "reserveWhileCold", "project", "jobset",
-      "managedWarmQueue", "receiver", "directory", "trustedPublicKey", "cache", "privateS3Cache"]
-  let p : PublishedRecovery ← IO.ofExcept (fromJson? json)
+  let json ← Hydra.Cli.parseJsonFile file
+  let (grouped, p) ← IO.ofExcept <| Hydra.Config.decodeObj json fun fields =>
+    onlyFields fields #["groupedManaged", "reserveWhileCold", "project", "jobset",
+      "managedWarmQueue", "receiver", "directory", "trustedPublicKey", "cache", "privateS3Cache"] *>
+    ((fun g p => (g, p)) <$>
+      Hydra.Config.fieldD fields "groupedManaged" false <*>
+      Hydra.Config.Validate.ofExcept (fromJson? (α := PublishedRecovery) json))
   let c := p.managedWarmQueue
   unless !token.isEmpty && !p.project.isEmpty && !p.jobset.isEmpty &&
       !p.receiver.trimAscii.isEmpty && p.directory.startsWith "/" &&
@@ -275,23 +322,18 @@ private def recoverPublished (psql nix nixStore file : System.FilePath) (token :
   unless (← IO.FS.realPath p.directory).toString == p.directory do
     throw (IO.userError "expected canonical receiving registry directory")
   let scopeStr := (toJson (p.project, p.jobset)).compress
+  let historyEnv : HistoryEnv := ⟨psql, c, p.project, p.jobset⟩
   let (req, gen, assignment, artifact, expectedSha256) ← if grouped then do
     unless c.rule.placements.size > 1 && toJson c.destination.registry == toJson c.destination.ledger do
       throw (IO.userError "expected a grouped placement configuration")
-    IO.ofExcept (checkGroupQueue json c)
-    let (authority, e, d) ← openHistories psql c p.project p.jobset
-    let readOnly := fun (read : String → IO String) (sql : String) (ro : Bool) => do
-      unless ro do throw (IO.userError "write during published recovery observation")
-      read sql
-    let link : ManagedWarm.GroupLink :=
-      ⟨⟨readOnly e.source, readOnly e.ledger, e.config⟩, ⟨readOnly d.ledger, readOnly d.ledger, d.config⟩,
-        ⟨c.wireHistory, c.scope⟩, c.rule⟩
-    let some (_, some (item, key)) ← ScheduledObservation.inspectGroup link
+    IO.ofExcept (Hydra.Config.decodeObj json (checkGroupQueue · c))
+    let (authority, _, d, link) ← (openReadOnlyGroupLinkM "write during published recovery observation").run historyEnv
+    let some (_, some (item, key)) ← Successor.Observation.inspectAnyGroup link
         (NamedPlacement.encodeOffer d.config.limits) scopeStr token.toUTF8 c.evaluationPlacement authority
       | throw (IO.userError "missing grouped realization")
     let ⟨_, some result⟩ ← NamedRealizationConsumer.Postgres.ManagedObservation.readPlacementResult
         (fun h b => Agent.NativeResult.read h b .named)
-        (readOnly d.ledger · true)
+        (readOnlyTx "write during published recovery observation" d.ledger · true)
         d.config c.wireHistory c.scope c.rule item key
       | throw (IO.userError "missing successful grouped realization receipt")
     let row := result.grant.row
@@ -299,7 +341,7 @@ private def recoverPublished (psql nix nixStore file : System.FilePath) (token :
       result.evidence.result.artifact, result.evidence.closureSha256?)
   else do
     let #[offer] := c.rule.placements | throw (IO.userError "expected one managed offer")
-    let reader ← openReader psql c p.project p.jobset offer.claimant
+    let reader ← (openReaderM offer.claimant).run historyEnv
     reader.verifyPolicy
     let e := reader.evaluator
     let registry ← Scheduled.registry ⟨fun sql _ => e.source sql, fun sql _ => e.ledger sql, e.config⟩
@@ -321,10 +363,11 @@ private def recoverPublished (psql nix nixStore file : System.FilePath) (token :
       receipt.result.artifact, receipt.closureSha256?)
   let key := s!"published-{c.wireHistory}-{req}-{gen}-{assignment}"
   let localClient : Store.Nix.Client := ⟨nixStore, "local"⟩
+  let verifyOpts ← Store.DurablePublication.verifyTrustOptions p.trustedPublicKey
   let (registry, _) ← Store.Retention.openLocal nix localClient p.directory p.receiver "/nix/store"
   let (status, retained) ← match ← registry.lookupReference key with
     | some ref =>
-      match ← registry.observeReference ref "published-recover" with
+      match ← registry.observeReferenceWithVerifyOptions ref "published-recover" verifyOpts with
       | .retained current =>
         unless current.observation.roots == #[artifact] &&
             expectedSha256.all (· == Store.PublicationEvidence.closureSha256 current.observation.table) do
@@ -333,13 +376,13 @@ private def recoverPublished (psql nix nixStore file : System.FilePath) (token :
       | .pending =>
         let received ← Store.DurablePublication.recover nix ⟨nixStore, cacheSel⟩ localClient
           ⟨p.receiver, key, "/nix/store"⟩ artifact expectedSha256 p.trustedPublicKey
-        pure ("confirmed", ← registry.ensure key received)
+        pure ("confirmed", ← registry.ensureWithVerifyOptions key received verifyOpts)
       | .missing | .released =>
         throw (IO.userError "receiving retention binding is no longer active")
     | none =>
       let received ← Store.DurablePublication.recover nix ⟨nixStore, cacheSel⟩ localClient
         ⟨p.receiver, key, "/nix/store"⟩ artifact expectedSha256 p.trustedPublicKey
-      pure ("confirmed", ← registry.ensure key received)
+      pure ("confirmed", ← registry.ensureWithVerifyOptions key received verifyOpts)
   let some reference := String.fromUTF8? retained.handle.reference
     | throw (IO.userError "invalid receiving retention reference")
   let digest := Store.PublicationEvidence.closureSha256 retained.observation.table
@@ -359,49 +402,64 @@ private def usage := "usage: hydra-managed-warm-issuer-postgres POLICY TRIGGER_I
   "       hydra-managed-warm-issuer-postgres --recover-published-from-cache PROFILE TRIGGER_ID\n" ++
   "       hydra-managed-warm-issuer-postgres (--resume-publication | --observe-publication) PROFILE TRIGGER_ID"
 
-def main (args : List String) : IO Unit := do
-  match args with
-  | [psql, _, _, "--provision-publication", file] =>
-    let target : Hydra.Sql.Postgres.ServiceTarget ← IO.ofExcept (Json.parse (← IO.FS.readFile file) >>= fromJson?)
-    IO.println (← NamedDelivery.Postgres.Journal.provision (target.connection psql).transaction)
-    return
-  | [psql, _, _, "--reserve-publication", file, token, order] => return ← shared psql file token (.reserve order)
+private inductive IssuerCommand where
+  | provisionPublication (psql file : String)
+  | shared (psql file token : String) (action : Action)
+  | recoverPublished (psql nix nixStore file token : String)
+  | issue (psql nix nixStore file token order : String)
+
+private def parseArgs : List String → Except String IssuerCommand
+  | [psql, _, _, "--provision-publication", file] => .ok (.provisionPublication psql file)
+  | [psql, _, _, "--reserve-publication", file, token, order] =>
+    .ok (.shared psql file token (.reserve order))
   | [psql, nix, nixStore, "--recover-publication-from-cache", file, token] =>
-    return ← shared psql file token (.recover nix nixStore)
+    .ok (.shared psql file token (.recover nix nixStore))
   | [psql, nix, nixStore, "--recover-published-from-cache", file, token] =>
-    return ← recoverPublished psql nix nixStore file token
-  | [psql, _, _, "--resume-publication", file, token] => return ← shared psql file token .resume
-  | [psql, _, _, "--observe-publication", file, token] => return ← shared psql file token .observe
-  | _ => pure ()
-  let [psql, nix, nixStore, file, token, order] := args
-    | throw (IO.userError usage)
-  if file.startsWith "--" then throw (IO.userError usage)
-  let json ← IO.ofExcept (Json.parse (← IO.FS.readFile file))
-  let policy : Policy ← IO.ofExcept (fromJson? json)
-  let c := policy.managedWarmQueue
-  unless !token.isEmpty && !policy.project.isEmpty && !policy.jobset.isEmpty &&
-      policy.worker.isAbsolute && policy.registry.isAbsolute && (System.FilePath.mk order).isAbsolute &&
-      !policy.destination.receiver.trimAscii.isEmpty && policy.destination.directory.startsWith "/" &&
-      ReservationScope.valid c.wireHistory && ReservationScope.valid c.scope &&
-      c.evaluator.ledgerHistory != c.destination.ledgerHistory do
-    throw (IO.userError "invalid managed issuance policy")
-  let assigned ← IO.ofExcept (WorkerInstance.parse policy.workerInstance)
-  let w : Worker ← IO.ofExcept (Json.parse (← IO.FS.readFile policy.worker) >>= fromJson?)
-  unless w.history == c.destination.ledgerHistory &&
-      w.wireHistory == c.wireHistory && w.scope == c.scope && w.pool == c.destination.pool &&
-      toJson w.resourceLimits == toJson c.destination.resourceLimits do
-    throw (IO.userError "managed issuance belongs to another fleet or claimant")
-  let client : Store.Nix.Client := ⟨nixStore, "local"⟩
-  if ← IO.ofExcept (grouped json policy) then return ← issueGroup psql nix client policy w assigned token order
-  let #[offer] := c.rule.placements | throw (IO.userError "expected one managed offer")
-  unless w.claimant == offer.claimant do throw (IO.userError "managed issuance belongs to another fleet or claimant")
-  let resolve ← resolveWork w client offer.profile
-  let reader ← openReader psql c policy.project policy.jobset w.claimant
-  let fleet : WarmPool.Postgres.Config :=
-    ⟨w.history, w.wireHistory, w.pool, w.resourceLimits, w.scope, w.claimants⟩
-  -- Fleet locking needs the guarded writer. The two scheduled histories
-  -- above are read through their distinct read-only service targets.
-  let pool ← WarmPool.Postgres.Managed.reopen (w.postgres.connection psql).transaction fleet w.claimant
-  let (worker, _) ← Store.Retention.openLocal nix client policy.registry "local" "/nix/store"
-  NamedDelivery.Postgres.Managed.issue reader pool assigned resolve w.directory worker policy.destination
-    policy.project policy.jobset token c.evaluationPlacement order
+    .ok (.recoverPublished psql nix nixStore file token)
+  | [psql, _, _, "--resume-publication", file, token] => .ok (.shared psql file token .resume)
+  | [psql, _, _, "--observe-publication", file, token] => .ok (.shared psql file token .observe)
+  | [psql, nix, nixStore, file, token, order] =>
+    if file.startsWith "--" then Hydra.Cli.failUsage usage
+    else .ok (.issue psql nix nixStore file token order)
+  | _ => Hydra.Cli.failUsage usage
+
+private def execute : IssuerCommand → IO Unit
+  | .provisionPublication psql file => do
+    let target : Hydra.Sql.Postgres.ServiceTarget ← Hydra.Cli.readJsonFile file
+    IO.println (← NamedDelivery.Postgres.Journal.provision (target.connection psql).transaction)
+  | .shared psql file token action => shared psql file token action
+  | .recoverPublished psql nix nixStore file token =>
+    recoverPublished psql nix nixStore file token
+  | .issue psql nix nixStore file token order => do
+    let json ← Hydra.Cli.parseJsonFile file
+    let policy : Policy ← IO.ofExcept (fromJson? json)
+    let c := policy.managedWarmQueue
+    unless !token.isEmpty && !policy.project.isEmpty && !policy.jobset.isEmpty &&
+        policy.worker.isAbsolute && policy.registry.isAbsolute && (System.FilePath.mk order).isAbsolute &&
+        !policy.destination.receiver.trimAscii.isEmpty && policy.destination.directory.startsWith "/" &&
+        ReservationScope.valid c.wireHistory && ReservationScope.valid c.scope &&
+        c.evaluator.ledgerHistory != c.destination.ledgerHistory do
+      throw (IO.userError "invalid managed issuance policy")
+    let assigned ← IO.ofExcept (WorkerInstance.parse policy.workerInstance)
+    let w : Worker ← Hydra.Cli.readJsonFile policy.worker
+    unless w.history == c.destination.ledgerHistory &&
+        w.wireHistory == c.wireHistory && w.scope == c.scope && w.pool == c.destination.pool &&
+        toJson w.resourceLimits == toJson c.destination.resourceLimits do
+      throw (IO.userError "managed issuance belongs to another fleet or claimant")
+    let client : Store.Nix.Client := ⟨nixStore, "local"⟩
+    if ← IO.ofExcept (grouped json policy) then return ← issueGroup psql nix client policy w assigned token order
+    let #[offer] := c.rule.placements | throw (IO.userError "expected one managed offer")
+    unless w.claimant == offer.claimant do throw (IO.userError "managed issuance belongs to another fleet or claimant")
+    let resolve ← resolveWork w client offer.profile
+    let reader ← (openReaderM w.claimant).run ⟨psql, c, policy.project, policy.jobset⟩
+    let fleet : WarmPool.Postgres.Config :=
+      ⟨w.history, w.wireHistory, w.pool, w.resourceLimits, w.scope, w.claimants⟩
+    -- Fleet locking needs the guarded writer. The two scheduled histories
+    -- above are read through their distinct read-only service targets.
+    let pool ← WarmPool.Postgres.Managed.reopen (w.postgres.connection psql).transaction fleet w.claimant
+    let (worker, _) ← Store.Retention.openLocal nix client policy.registry "local" "/nix/store"
+    NamedDelivery.Postgres.Managed.issue reader pool assigned resolve w.directory worker policy.destination
+      policy.project policy.jobset token c.evaluationPlacement order
+
+public def main : List String → IO Unit :=
+  Hydra.Cli.dispatchWrappedUnitAt 3 usage parseArgs execute

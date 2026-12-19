@@ -1,0 +1,53 @@
+defaultTargets = ["HydraDeliveryNix"]
+name = "hydra-lib-delivery-nix"
+
+[leanOptions]
+warningAsError = true
+
+[[require]]
+name = "hydra-lib-completion-api"
+path = "../../../../storage/completion/api"
+
+[[require]]
+name = "hydra-lib-delivery"
+path = "../../core"
+
+[[require]]
+name = "hydra-lib-delivery-files"
+path = "../files"
+
+[[require]]
+name = "hydra-lib-nix"
+path = "../../../../substrates/nix/implementations/cli"
+
+[[require]]
+name = "hydra-lib-nix-execution"
+path = "../../../../compute/worker/implementations/nix-execution"
+
+[[require]]
+name = "hydra-lib-queue"
+path = "../../../queue/core"
+
+[[require]]
+name = "hydra-lib-registry-realization-api"
+path = "../../../registry/api-realizations"
+
+[[require]]
+name = "hydra-lib-store"
+path = "../../../../storage/store/implementations/nix"
+
+[[require]]
+name = "hydra-lib-store-api"
+path = "../../../../storage/store/api"
+
+[[require]]
+name = "hydra-lib-worker"
+path = "../../../../compute/worker/core"
+
+[[require]]
+name = "hydra-lib-worker-api"
+path = "../../../../compute/worker/api"
+
+[[lean_lib]]
+globs = [ "HydraDeliveryNix.+" ]
+name = "HydraDeliveryNix"

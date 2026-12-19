@@ -4,7 +4,6 @@ import VersoManual
 open Verso.Genre Manual
 open Informal
 
-set_option verso.blueprint.project "HydraDocs"
 set_option verso.blueprint.autoDeps.expandUntagged false
 set_option verso.blueprint.externalCode.strictResolve true
 
@@ -22,7 +21,7 @@ The {ref "reconciliation-deployment"}[queue] plans inline unless `remotePlanner`
 tag := "remote-placement-deployment"
 %%%
 
-For {bpref "remote-queue-placement"}[external placement], add `"remotePlanner": {"host":"127.0.0.1","port":50080,"timeoutMs":10000}` to `queue.json` and run `nix run .#hydra-scheduler -- 127.0.0.1:50080`. On Kubernetes, use a DNS name such as `planner.scheduling.svc.cluster.local` and point the Service at the listener on the Pod interface, for example `0.0.0.0:50080`. Use a trusted network. Replacements implement `packages/placement/implementations/grpc/HydraPlacementRpc/Grpc/scheduler.proto`.
+For {bpref "remote-queue-placement"}[external placement], add `"remotePlanner": {"host":"127.0.0.1","port":50080,"timeoutMs":10000}` to `queue.json` and run `nix run .#hydra-scheduler -- 127.0.0.1:50080`. On Kubernetes, use a DNS name such as `planner.scheduling.svc.cluster.local` and point the Service at the listener on the Pod interface, for example `0.0.0.0:50080`. Use a trusted network. Replacements implement `packages/compute/placement/implementations/grpc/HydraPlacementRpc/Grpc/scheduler.proto`.
 
 Each fresh unary call resolves the configured name within its connection and reply deadline. The local queue shares one deadline across the calls in a sweep. The client can try another resolved address if the TCP connection fails. Once connected, a handshake or request failure ends that call. Replaying a committed grant uses the retained authority and assignment. A changed resolution can direct later calls to a different adviser.
 
@@ -101,7 +100,7 @@ The queue fits evaluations and realizations against hard limits and outstanding 
 
 Unusable comparisons preserve the first plan. A failed {ref "remote-placement-deployment"}[first remote call] leaves fresh offers waiting. A {ref "warm-pressure-deployment"}[pressure rule] can prewarm a standby independently. Current load alone cannot predict a new job’s demand. The queue has no built-in duration predictor.
 
-Two counterexamples in `lean-tests/PhaseAdvice.lean` distinguish the objectives.
+Two counterexamples in `lean-tests/compute/PhaseAdvice.lean` distinguish the objectives.
 
 * *Average versus slot.* An evaluation and build each need `[1, 1, 1, 7]` cores. Rounded averages fit A, but the last slot needs 14 of 8 cores. The slot forecast moves the build to B with background `[7, 1, 1, 1]`.
 * *Sum versus shared input.* In `overlap`, splitting jobs lowers the sum of estimates from 4144 to 4016 bytes while raising distinct missing bytes from 3120 to 4016.

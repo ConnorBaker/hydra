@@ -15,6 +15,10 @@ import HydraRegistrySQLite.JobsetRunRegistry
 import HydraRegistrySQLite.RealizationRegistration
 import HydraEvaluationRpc.Grpc.Endpoint
 import HydraWeb.Jobsets.NativeWorker
+import HydraWorkerServerLaws.Grpc
+import HydraWorkerServerLaws.Grpc.Joint
+import HydraWebGatewayLaws.Jobsets.NativeWorker
+import HydraCompletionSQLiteLaws.Store
 
 open Hydra Hydra.Agent
 open Hydra.Agent.Grpc

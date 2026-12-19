@@ -1,0 +1,77 @@
+defaultTargets = ["HydraElasticitySchedulerPostgres"]
+name = "hydra-lib-elasticity-scheduler-postgres"
+
+[leanOptions]
+warningAsError = true
+
+[[require]]
+name = "hydra-lib-admission"
+path = "../../../admission/core"
+
+[[require]]
+name = "hydra-lib-completion-api"
+path = "../../../../storage/completion/api"
+
+[[require]]
+name = "hydra-lib-completion-postgres"
+path = "../../../../storage/completion/implementations/postgres"
+
+[[require]]
+name = "hydra-lib-directory-postgres"
+path = "../../../directory/implementations/postgres"
+
+[[require]]
+name = "hydra-lib-elasticity"
+path = "../../core"
+
+[[require]]
+name = "hydra-lib-elasticity-postgres"
+path = "../postgres"
+
+[[require]]
+name = "hydra-lib-elasticity-systemd"
+path = "../systemd"
+
+[[require]]
+name = "hydra-lib-nix-execution"
+path = "../../../../compute/worker/implementations/nix-execution"
+
+[[require]]
+name = "hydra-lib-placement"
+path = "../../../../compute/placement/core"
+
+[[require]]
+name = "hydra-lib-placement-rpc"
+path = "../../../../compute/placement/implementations/grpc"
+
+[[require]]
+name = "hydra-lib-queue"
+path = "../../../queue/core"
+
+[[require]]
+name = "hydra-lib-queue-nix"
+path = "../../../queue/implementations/nix"
+
+[[require]]
+name = "hydra-lib-queue-postgres"
+path = "../../../queue/implementations/postgres"
+
+[[require]]
+name = "hydra-lib-sql-postgres"
+path = "../../../../substrates/sql/implementations/postgres"
+
+[[require]]
+name = "hydra-lib-transport"
+path = "../../../../substrates/protocol/implementations/grpc"
+
+[[require]]
+name = "hydra-lib-worker"
+path = "../../../../compute/worker/core"
+
+[[require]]
+name = "hydra-lib-worker-rpc"
+path = "../../../../compute/worker/implementations/grpc"
+
+[[lean_lib]]
+globs = [ "HydraElasticitySchedulerPostgres.+" ]
+name = "HydraElasticitySchedulerPostgres"

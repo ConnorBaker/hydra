@@ -8,7 +8,7 @@ let
   generator = pkgs.python3.withPackages (python: [ python.grpcio-tools ]);
   fixture = pkgs.runCommand "hydra-planner-gate" { nativeBuildInputs = [ generator ]; } ''
     mkdir -p "$out"
-    cp ${../packages/placement/implementations/grpc/HydraPlacementRpc/Grpc/scheduler.proto} scheduler.proto
+    cp ${../packages/compute/placement/implementations/grpc/HydraPlacementRpc/Grpc/scheduler.proto} scheduler.proto
     python -m grpc_tools.protoc --proto_path=. --python_out="$out" --grpc_python_out="$out" scheduler.proto
     cp ${./planner-gate.py} "$out/gate.py"
   '';

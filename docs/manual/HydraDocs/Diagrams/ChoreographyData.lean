@@ -2,13 +2,13 @@ module
 
 import HydraWorkerRecovery.WorkerInstance
 import HydraDelivery.NamedDelivery
-import all HydraDelivery.NamedDelivery.Core
+import all HydraDeliveryApi.NamedDelivery.Core
 import HydraEvaluationApi.Prelaunch
-public import HydraExecutionLaws.Protocol.CompletionRecovery
+public import HydraAuthoritySession.Execution.Protocol.CompletionRecovery
 public import HydraSessions.Discovery
 import HydraRegistryLaws.Protocol.EvaluationRecovery
 import HydraDirectorySession.Protocol.ExecutorRegistration
-import HydraJobsetLaws.Protocol.JobsetGateway
+import HydraJobsetSession.Protocol.JobsetGateway
 import HydraRegistryLaws.Protocol.JobsetRegistration.Service
 import HydraRegistryLaws.Protocol.JobsetRegistryRead
 import HydraSessions.JointObservation
@@ -16,65 +16,86 @@ import HydraWorkerLaws.Protocol.NamedAuthority
 import HydraPlacementSession.Protocol.Placement.Service
 import HydraSessions.ReceiptHandoff
 import HydraSessions.AuthorityCall
-import HydraElasticity.Protocol.WarmPool
-import HydraWorker.Protocol.WorkerControl.Exchange
+import HydraElasticitySession.Protocol.WarmPool
+import HydraWorkerSession.Protocol.WorkerControl.Exchange
+public import HydraDirectoryLaws.Protocol.ExecutorRegistration
+public import HydraElasticityLaws.Protocol.WarmPool
 
 /-! Communication arrows computed from the finite CSLib choreographies in the manual. -/
 
 namespace HydraDocs.ChoreographyDiagramData
 
-open Cslib.Languages.Mech
+open Cslib.Mech Cslib.Languages.Mech
 
 /-- The displayed sender, receiver, and message of a communication. -/
 public abbrev Arrow := String × String × String
 
-private def messages (role : Role → String) (expression : Expr Var Val Fun → String)
+private def messages {Role : Type} {S : Sig Role} {Signal Proc : Type}
+    (role : Role → String)
+    (expression : ∀ {p q : Role} {α : Type}, (S p).Expr α → (S q).Var α → String)
     (signal : Signal → String) :
-    Choreography Role Var Val Fun Signal Proc → Except String (List Arrow)
+    Choreography Role S Signal Proc → Except String (List Arrow)
   | .nil => pure []
-  | .pre (.com sender value receiver _) rest => do
-    return (role sender, role receiver, expression value) :: (← messages role expression signal rest)
+  | .pre (.com sender value receiver target) rest => do
+    return (role sender, role receiver, expression value target) :: (← messages role expression signal rest)
   | .pre (.assign ..) rest => messages role expression signal rest
   | .pre (.sel sender receiver label) rest => do
     return (role sender, role receiver, signal label) :: (← messages role expression signal rest)
   | _ => throw "The choreography diagram requires a straight-line exchange"
 
-private def renderExpr (variableName : Var → String) (valueName : Val → String)
-    (operationName : Fun → String) : Expr Var Val Fun → String
-  | .var name => variableName name
-  | .val value => valueName value
-  | .call operation args =>
-    let renderedArgs := args.map (renderExpr variableName valueName operationName)
-    s!"{operationName operation}({String.intercalate ", " renderedArgs})"
+private def renderNested {Var Val : Type} [DecidableEq Var]
+    (variableName : Var → String) (operationName : String) :
+    {α : Type} → (⟨Var, fun _ => Val⟩ : LocalSig).Expr α → String
+  | _, .var x => variableName x.name
+  | _, .val _ => ""
+  | _, .pair left right =>
+    s!"{renderNested variableName operationName left}, {renderNested variableName operationName right}"
+  | _, .call _ arg =>
+    s!"{operationName}({renderNested variableName operationName arg})"
+
+private def renderExpr {Var Val : Type} [DecidableEq Var]
+    (variableName : Var → String) (valueName : Val → String) (operationName : String)
+    {α : Type} (expr : (⟨Var, fun _ => Val⟩ : LocalSig).Expr α)
+    (target : (⟨Var, fun _ => Val⟩ : LocalSig).Var α) : String :=
+  match expr with
+  | .val v =>
+    have eq : α = Val := target.has_type.symm
+    valueName (eq ▸ v)
+  | .var x => variableName x.name
+  | .pair left right =>
+    s!"{renderNested variableName operationName left}, {renderNested variableName operationName right}"
+  | .call _ arg =>
+    s!"{operationName}({renderNested variableName operationName arg})"
 
 /-- The exchanges of the eligible discovery path, in choreography order. -/
 public def discovery : Except String (List Arrow) :=
   messages
     (fun | .evaluator => "Evaluator" | .scheduler => "Scheduler" | .worker => "Worker")
-    (renderExpr (fun | .job => "job") (fun _ => "job value") Empty.elim)
+    (renderExpr (fun | .job => "job") (fun _ => "job value") "")
     (fun | .finished => "finished")
     (Hydra.Protocol.Discovery.admitBeforeFinish Unit)
 
 /-- Render the shared request and reply choreography at the caller's payload types. -/
 private def requestReplyArrows {Request Reply : Type}
-    (script : Choreography Hydra.Protocol.AuthorityCall.Role Unit
-      (Hydra.Protocol.AuthorityCall.Value Request Reply) Unit Empty Empty)
+    (script : Choreography Hydra.Protocol.AuthorityCall.Role
+      (Hydra.Protocol.AuthorityCall.sig Request Reply) Empty Empty)
     (caller service request operation : String) :
     Except String (List Arrow) :=
   messages
     (fun | .client => caller | .service => service)
     (renderExpr (fun _ => request)
       (fun | .request _ => request | .response .. => "response")
-      (fun _ => operation))
+      operation)
     Empty.elim
     script
 
 private def requestReply (Request Reply : Type) :=
-  requestReplyArrows (Hydra.Protocol.AuthorityCall.exchange Request Reply)
+  requestReplyArrows
+    (Hydra.Protocol.AuthorityCall.exchange (Request := Request) (Reply := Reply) (fun _ _ => True))
 
 /-- The exchange models a reply even if the receiving registry declines. -/
 public def receiptHandoff : Except String (List Arrow) :=
-  requestReplyArrows (Hydra.Protocol.ReceiptHandoff.exchange Unit Unit Unit)
+  requestReplyArrows (Hydra.Protocol.ReceiptHandoff.exchange (S := Unit) (R := Unit) (T := Unit) (fun _ _ => True))
     "Caller" "Receiving registry" "subject, reference?" "attest"
 
 section Delivery
@@ -127,7 +148,7 @@ end Delivery
 /-- One delivered joint call. The two unit parameters erase the payloads
 for display. The caller checks the full certificate in the session. -/
 public def jointObservation : Except String (List Arrow) :=
-  requestReplyArrows (Hydra.Protocol.JointObservation.exchange Unit Unit)
+  requestReplyArrows (Hydra.Protocol.JointObservation.exchange (Q := Unit) (R := Unit) (fun _ _ => True))
     "Caller" "Receiving service" "selection, destination" "certificate"
 
 /-- One prelaunch exchange between caller and evaluator. -/
@@ -167,7 +188,7 @@ private def poolMessages (turn : List Hydra.Protocol.WarmPool.Message) : Except 
       | .set key version desired => s!"set({key}, {version}, {if desired then 1 else 0})"
       | .acknowledged => "accepted"
       | .reopen key i => s!"reopen({key}, {i.text})"
-      | .reopened => "open") Empty.elim)
+      | .reopened => "open") "")
     Empty.elim
     (Hydra.Protocol.WarmPool.exchange turn)
 
@@ -189,7 +210,7 @@ public def jobsetHistory : Except String (List Arrow) := do
   let query := fun label => messages
     (fun | .caller => "Caller" | .gateway => "Gateway")
     (renderExpr (fun _ => label)
-      (fun | .command _ => label | .result .. => "result") (fun _ => "reply"))
+      (fun | .command _ => label | .result .. => "result") "reply")
     Empty.elim Hydra.Protocol.JobsetGateway.exchange
   let list ← query "history(p, n)"
   let read ← query "run(p, n, epoch, id)"
@@ -218,9 +239,9 @@ public def workerObserve : Except String (List Arrow) :=
     (fun | .controller => "Controller" | .worker => "Worker")
     (renderExpr (fun | .request => "request" | .state => "phase observation")
       (fun | .request _ .observe => "observe(origin)" | .request .. => "request" | .state .. => "state")
-      (fun _ => "step"))
+      "step")
     Empty.elim
-    (Hydra.Protocol.WorkerControl.Exchange.exchange origin [.observe])
+    (Hydra.Protocol.WorkerControl.Exchange.exchange (fun _ => True) origin [.observe])
 
 /-- The controller plays the planner in a single reservation and grant exchange. -/
 public def reservationGrant : Except String (List Arrow) :=
@@ -228,9 +249,10 @@ public def reservationGrant : Except String (List Arrow) :=
     (fun | .planner => "Controller" | .authority => "Grant authority")
     (renderExpr (fun _ => "proposal")
       (fun | .proposal _ => "proposal" | .response _ => "result")
-      (fun | .reserveGrant => "reserveGrant"))
+      "reserveGrant")
     Empty.elim
-    (Hydra.Protocol.ReservationGrant.exchange Hydra.Controller.RemoteEvaluationWork.GrantCall)
+    (Hydra.Protocol.ReservationGrant.exchange (Input := Hydra.Controller.RemoteEvaluationWork.GrantCall)
+      (fun _ _ => True))
 
 /-- Concatenate the arrows of the grant and Start calls for an uninterrupted
 replacement. The controller plays the planner and caller respectively. The
@@ -241,9 +263,10 @@ public def recovery : Except String (List Arrow) := do
     (fun | .caller => "Controller" | .evaluator => "Evaluator")
     (renderExpr (fun _ => "request")
       (fun | .request _ => "request" | .reply _ => "reply")
-      (fun _ => "begin"))
+      "begin")
     Empty.elim
-    (Hydra.Protocol.EvaluationStart.exchange Hydra.Protocol.EvaluationRecovery.Profile ByteArray)
+    (Hydra.Protocol.EvaluationStart.exchange (Profile := Hydra.Protocol.EvaluationRecovery.Profile)
+      (Binding := ByteArray) (fun _ _ => True))
   return grant ++ start
 
 private def completion (wake : Bool) : Except String (List Arrow) :=
@@ -252,9 +275,9 @@ private def completion (wake : Bool) : Except String (List Arrow) :=
     (renderExpr
       (fun | .key => "generation key" | .answer => "answer")
       (fun | .generation _ => "generation" | .observation _ => "observation")
-      (fun | .read => "read"))
+      "read")
     (fun | .wake => "wake")
-    (Hydra.Protocol.CompletionRecovery.exchange wake)
+    (Hydra.Protocol.CompletionRecovery.exchange Hydra.Completion.History.empty wake)
 
 /-- The caller reads completion on demand. -/
 public def completionOnDemand : Except String (List Arrow) := completion false

@@ -16,7 +16,7 @@ assert
 let
   pkgs = nixpkgs.legacyPackages.${system};
   inherit (pkgs) lib;
-  postgres = pkgs.postgresql_17;
+  postgres = pkgs.postgresql;
   roles = import ./retained-roles.nix {
     inherit
       pkgs

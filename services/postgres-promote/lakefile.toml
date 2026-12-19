@@ -6,16 +6,19 @@ warningAsError = true
 
 [[require]]
 name = "hydra-lib-completion-postgres"
-path = "../../packages/completion/implementations/postgres"
+path = "../../packages/storage/completion/implementations/postgres"
 
 [[require]]
 name = "hydra-lib-completion-routing"
-path = "../../packages/completion/implementations/routing"
+path = "../../packages/storage/completion/implementations/routing"
 
 [[require]]
 name = "hydra-lib-completion-sql"
-path = "../../packages/completion/implementations/sql"
+path = "../../packages/storage/completion/implementations/sql"
 
+[[require]]
+name = "hydra-lib-foundation"
+path = "../../packages/foundation/core"
 [[lean_exe]]
 moreLinkArgs = [ "-lleanshared", "-lLake_shared" ]
 name         = "hydra-postgres-promote"

@@ -12,13 +12,13 @@ let
   ]);
   probe = pkgs.runCommand "hydra-auto-client" { nativeBuildInputs = [ generator ]; } ''
     mkdir -p "$out"
-    cp ${../../../packages/registry/implementations/grpc/HydraRegistryRpc/JobsetRunRegistry/registry.proto} registry.proto
+    cp ${../../../packages/control/registry/implementations/grpc/HydraRegistryRpc/JobsetRunRegistry/registry.proto} registry.proto
     python -m grpc_tools.protoc --proto_path=. --python_out="$out" --grpc_python_out="$out" registry.proto
     cp ${../client.py} "$out/client.py"
   '';
   hold = pkgs.writeShellScript "lose-registration-reply" ''
     set -eu
-    reply=$(${pkgs.postgresql_17}/bin/psql "$@")
+    reply=$(${pkgs.postgresql}/bin/psql "$@")
     case "$reply" in
       accepted:*)
         if test -e /run/hold-registration; then
@@ -83,7 +83,7 @@ pkgs.testers.runNixOSTest (
       witness = f"{client} ${nodes.second.networking.primaryIPAddress}:50081"
       owns = "ip -4 addr show dev eth1 | grep -F 'inet ${virtualIP}/32 '"
       session = "${stale}"
-      psql = "${pkgs.postgresql_17}/bin/psql"
+      psql = "${pkgs.postgresql}/bin/psql"
       hook = "${nodes.db1.services.patroni.settings.postgresql.pre_promote}"
     ''
     + pkgs.lib.optionalString dcsLoss (

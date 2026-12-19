@@ -1,0 +1,50 @@
+defaultTargets = ["HydraPlacementRpcLaws"]
+name = "hydra-lib-placement-rpc-laws"
+
+[leanOptions]
+warningAsError = true
+
+[[require]]
+name = "hydra-lib-foundation"
+path = "../../../../foundation/core"
+
+[[require]]
+name = "hydra-lib-foundation-proof"
+path = "../../../../foundation/proof"
+
+[[require]]
+name = "hydra-lib-placement"
+path = "../../core"
+
+[[require]]
+name = "hydra-lib-placement-laws"
+path = "../../laws"
+
+[[require]]
+name = "hydra-lib-placement-rpc"
+path = "../grpc"
+
+[[require]]
+name = "hydra-lib-placement-session"
+path = "../../session"
+
+[[require]]
+name = "hydra-lib-sessions"
+path = "../../../../substrates/protocol/sessions"
+
+[[require]]
+name = "hydra-lib-transport"
+path = "../../../../substrates/protocol/implementations/grpc"
+
+[[require]]
+name = "hydra-lib-transport-laws"
+path = "../../../../substrates/protocol/implementations/grpc-laws"
+
+[[require]]
+git = "https://github.com/RileyBetts/lean-grpc.git"
+name = "lean-grpc"
+rev = "2e7712ae2f43a26a03790b573e2d788616cef655"
+
+[[lean_lib]]
+globs = [ "HydraPlacementRpcLaws.+" ]
+name = "HydraPlacementRpcLaws"

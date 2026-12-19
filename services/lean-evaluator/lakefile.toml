@@ -5,30 +5,33 @@ name           = "hydra-lean-evaluator"
 warningAsError = true
 
 [[require]]
-git  = "https://github.com/RileyBetts/lean-grpc.git"
-name = "lean-grpc"
-rev  = "2e7712ae2f43a26a03790b573e2d788616cef655"
-
-[[require]]
-name = "hydra-lib-evaluation"
-path = "../../packages/evaluation/runtime"
-
-[[require]]
 name = "hydra-lib-evaluation-linux"
-path = "../../packages/evaluation/implementations/linux"
+path = "../../packages/compute/evaluation/implementations/linux"
+
+[[require]]
+name = "hydra-lib-evaluation-nix-cache"
+path = "../../packages/compute/evaluation/implementations/nix-cache"
 
 [[require]]
 name = "hydra-lib-evaluation-postgres"
-path = "../../packages/evaluation/implementations/postgres"
+path = "../../packages/compute/evaluation/implementations/postgres"
 
 [[require]]
 name = "hydra-lib-evaluation-rpc"
-path = "../../packages/evaluation/implementations/grpc"
+path = "../../packages/compute/evaluation/implementations/grpc"
 
 [[require]]
 name = "hydra-lib-evaluation-sqlite"
-path = "../../packages/evaluation/implementations/sqlite"
+path = "../../packages/compute/evaluation/implementations/sqlite"
 
+[[require]]
+name = "hydra-lib-foundation"
+path = "../../packages/foundation/core"
+
+[[require]]
+git = "https://github.com/RileyBetts/lean-grpc.git"
+name = "lean-grpc"
+rev = "2e7712ae2f43a26a03790b573e2d788616cef655"
 [[lean_exe]]
 moreLinkArgs = [ "-lssl", "-lcrypto", "-lleanshared", "-lLake_shared" ]
 name         = "hydra-lean-evaluator"

@@ -134,7 +134,7 @@ let
       # Clients must get the same build regardless of request order or repetition.
       clients =
         let
-          delivery = "HydraDelivery.NamedDelivery.Core";
+          delivery = "HydraDeliveryApi.NamedDelivery.Core";
           directory = "HydraDirectoryApi.ExecutorDirectory.Observation";
           client = modules: self.lib.mkLeanInterface { inherit system modules; };
           modules = [

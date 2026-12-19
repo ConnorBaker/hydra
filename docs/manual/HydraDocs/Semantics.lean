@@ -1,70 +1,80 @@
-import HydraExecutionLaws.JobPublication.Reads
-import HydraStoreLaws.PublicationRefinement.Joint.Interval
-import HydraWebLaws.Jobsets.NativeAttribution.Destination
-import HydraDeliveryLaws.NamedDelivery.Publication.Subscriber
+import HydraAdmissionLaws.SharedSubscribers
+import HydraEvaluationLaws.Execution.JobPublication.Reads
+import HydraSystemLaws.Store.PublicationRefinement.Joint.Interval
+import HydraSystemLaws.Web.Jobsets.NativeAttribution.Destination
+import HydraSystemLaws.Delivery.NamedDelivery.Publication.Subscriber
 import HydraAdmission.SharedSubscribers
-import HydraAdmissionSQLite.Subscribers
-import HydraAdmissionSQLite.SubscriberController
+import HydraAdmissionSQLiteLaws.Runtime.Subscribers
+import HydraAdmissionSQLiteLaws.Runtime.SubscriberController
 import HydraRegistry.JobsetRunRegistry.Allocation
 import HydraEvaluationShards.ShardAuthority.Registry
-import HydraEvaluationShardLaws.ShardAuthority.Delegation
-import HydraEvaluationShardLaws.ShardAuthority.Recovery
-import HydraEvaluationShardLaws.ShardAuthority.SQLite
-import HydraEvaluationShardSQLite.Delegation
-import HydraEvaluationShardLaws.ShardAuthority.Refinement
-import HydraExecutionLaws.Denotation
-import HydraExecutionLaws.CausalAdmission
-import HydraExecutionLaws.CausalAdmission.Recovery
+import HydraRegistryShardSQLiteLaws.ShardAuthority.Delegation
+import HydraRegistryShardSQLiteLaws.ShardAuthority.Recovery
+import HydraRegistryShardSQLiteLaws.ShardAuthority.SQLite
+import HydraRegistryShardSQLite.Delegation
+import HydraRegistryShardSQLiteLaws.ShardAuthority.Refinement
+import HydraSystemLaws.Execution.Denotation
+import HydraEvaluationLaws.Execution.CausalAdmission
+import HydraEvaluationLaws.Execution.CausalAdmission.Recovery
 import HydraAuthority.CompletionFailover
-import HydraExecutionLaws.ConcurrentGrants
+import HydraAuthorityLaws.Execution.ConcurrentGrants
 import HydraIngestion.EvaluationFailover
-import HydraExecutionLaws.EvaluationRecovery
-import HydraExecutionLaws.ExecutionAuthority
-import HydraExecutionLaws.ExecutionSettlement
-import HydraExecutionLaws.GrantAuthorization
-import HydraExecutionLaws.GrantAuthorization.Release
-import HydraAuthority.JobsetRun
-import HydraExecutionLaws.JointExecution
-import HydraExecutionLaws.PlacementAuthority
-import HydraAuthority.Prelaunch
+import HydraEvaluationLaws.Execution.EvaluationRecovery
+import HydraAuthorityLaws.Execution.ExecutionAuthority
+import HydraAuthorityLaws.Execution.ExecutionSettlement
+import HydraAuthorityLaws.Execution.GrantAuthorization
+import HydraAuthorityLaws.Execution.GrantAuthorization.Release
+import HydraAuthorityLaws.JobsetRun
+import HydraStoreLaws.Execution.JointExecution
+import HydraPlacementLaws.Execution.PlacementAuthority
+import HydraEvaluationLaws.Prelaunch
 import HydraAuthority.PreparedPlacement
-import HydraMetering.PhaseCharges
-import HydraMetering.ProviderUsage
-import HydraExecutionLaws.PublicationRetention
-import HydraExecutionLaws.PublishedRelease
-import HydraExecutionLaws.RealizationAcceptance
-import HydraExecutionLaws.ReleasePolicy
-import HydraExecutionLaws.ReleaseValidator
-import HydraExecutionLaws.ReleaseValidator.Joint
-import HydraExecutionLaws.RequestResolution.Refinement
-import HydraExecutionLaws.RequestResolution.Retirement
-import HydraWorkerFilesystemLaws.NixExecutionBoundary.FailurePolicy
+import HydraMeteringLaws.PhaseCharges
+import HydraMeteringLaws.EvaluationCost
+import HydraMeteringLaws.ProviderUsage
+import HydraStoreLaws.Execution.PublicationRetention
+import HydraEvaluationLaws.Execution.PublishedRelease
+import HydraStoreLaws.Execution.RealizationAcceptance
+import HydraRegistryLaws.Execution.ReleasePolicy
+import HydraRegistryLaws.Execution.ReleaseValidator
+import HydraRegistryLaws.Execution.ReleaseValidator.Joint
+import HydraAuthorityLaws.Execution.RequestResolution.Refinement
+import HydraAuthorityLaws.Execution.RequestResolution.Retirement
+import HydraNixExecutionLaws.NixExecutionBoundary.FailurePolicy
 import HydraQueueLaws.NamedEvaluationConsumer.JoinedRetry.Refusal
 import HydraRegistryLaws.RemoteEvaluationWork.NamedCapacity.OneShotPolicy
 import HydraQueuePostgres.NamedEvaluationConsumer
 import HydraQueue.NamedEvaluationMaterialization.Successor.Selection
 import HydraStoreApi.AdmissibleRealization
-import HydraExecutionLaws.RealizationRegistration
-import HydraExecutionLaws.ReservedEvidence
-import HydraExecutionLaws.SuccessfulDispatch
-import HydraIngestion.ReportReordering
-import HydraExecutionLaws.SharedAdmission
-import HydraExecutionLaws.StandingObligation
-import HydraMetering.UsageHistory
-import HydraMetering.UsageCommit
-import HydraMetering.UsageEndpoints
-import HydraMetering.UsageRefresh
-import HydraMetering.UsageWindow
-import HydraNotifications.Notifications.KeyedUpdate
+import HydraStoreLaws.AdmissibleRealization
+import HydraStoreLaws.Availability
+import HydraStoreLaws.Realization
+import HydraFoundationProof.Demand
+import HydraCompletionLaws.Delivery
+import HydraCompletionLaws.Capacity
+import HydraCompletionLaws.AuthorizedCompletion
+import HydraAuthorityLaws.ExecutionAdmission
+import HydraRegistryLaws.Execution.RealizationRegistration
+import HydraCompletionLaws.Execution.ReservedEvidence
+import HydraAuthorityLaws.Execution.SuccessfulDispatch
+import HydraEvaluationLaws.ReportReordering
+import HydraEvaluationLaws.Execution.SharedAdmission
+import HydraAuthorityLaws.Execution.StandingObligation
+import HydraMeteringLaws.UsageHistory
+import HydraMeteringLaws.UsageCommit
+import HydraMeteringLaws.UsageEndpoints
+import HydraMeteringLaws.UsageRefresh
+import HydraMeteringLaws.UsageWindow
+import HydraNotificationsLaws.Notifications.KeyedUpdate
 import HydraAuthority.WorkerExecution
 import HydraPlacementLaws.Admission
 import HydraPlacementLaws.Admission.Dispatch
 import HydraPlacementLaws.Admission.FramedPolling
 import HydraQueueLaws.DurableQueue.HeldDecision.Persistence
-import HydraQueueLaws.DurableQueue.HeldService
-import HydraQueueLaws.DurableQueue.HeldService.Admission
-import HydraQueueLaws.DurableQueue.HeldService.Survivor
-import HydraQueueLaws.NamedRealizationConsumer.Replay
+import HydraSystemLaws.Queue.DurableQueue.HeldService
+import HydraSystemLaws.Queue.DurableQueue.HeldService.Admission
+import HydraSystemLaws.Queue.DurableQueue.HeldService.Survivor
+import HydraQueueNixLaws.NamedRealizationConsumer.Replay
 import HydraPlacement.Placement
 import HydraPlacement.Placement.Validation
 import HydraPlacement.Snapshot
@@ -76,18 +86,19 @@ import HydraRegistryLaws.StandingEvaluation.Release
 import HydraRegistryLaws.StandingEvaluation.Release.Journal
 import HydraRegistryLaws.StandingEvaluation.Release.Delivery
 import HydraPlacement.BudgetSelection
-import HydraMetering.Attribution
-import HydraPlacementLaws.Pause
-import HydraMetering.ProfileCharge
-import HydraAuthority.Configuration
+import HydraPlacementLaws.BudgetSelection
+import HydraMeteringLaws.Attribution
+import HydraSystemLaws.Placement.Pause
+import HydraMeteringLaws.ProfileCharge
+import HydraAuthorityLaws.Configuration
 import HydraDocs.Diagrams.Identity
 import VersoBlueprint
 import VersoManual
+import HydraQueuePostgresLaws.NamedEvaluationConsumer
 
 open Verso.Genre Manual
 open Informal
 
-set_option verso.blueprint.project "HydraDocs"
 set_option verso.blueprint.autoDeps.expandUntagged false
 set_option verso.blueprint.externalCode.strictResolve true
 
@@ -874,7 +885,7 @@ The runtime option applies to every matching joined nonzero exit, including infr
 :::proof "managed-joined-exit-policy"
 Trace the permission, record and resolution calls. A negative callback on a one-row page for the current claimed dispatch returns `busy` at the callback’s return, before resolution or retirement.
 
-In `lean-tests/NamedFailure.lean`, the fixture supplies retained records. Changing only the expected path or origin store preserves the same pending, charged assignment across two cold inspections. The default worker retires a matching joined failure without a terminal decision. With the terminal option, a cut after commit leaves failure visible while the charge is still held.
+In `lean-tests/gateways/NamedFailure.lean`, the fixture supplies retained records. Changing only the expected path or origin store preserves the same pending, charged assignment across two cold inspections. The default worker retires a matching joined failure without a terminal decision. With the terminal option, a cut after commit leaves failure visible while the charge is still held.
 :::
 
 :::theorem "evaluation-retry-attribution-cut" (parent := "requests-and-reports") (uses := "joined-evaluation-retry-command, joined-attempt-resolution") (lean := "Hydra.Controller.NamedEvaluationConsumer.JoinedRetry.refused_at_predecessor, Hydra.Controller.NamedEvaluationConsumer.JoinedRetry.predecessor_read_failed")
@@ -1081,13 +1092,13 @@ For direct outputs, the executable validator takes an independent manifest of se
 
 The destination certificate lists immutable artifact identifiers and their direct references. The validator requires distinct identifiers and checks closure of the entire supplied certificate, including dependencies of dependencies. All receipts use this same certificate. This profile follows no generated derivations and imposes no additional constraint across jobs.
 
-A candidate passes exactly when the instantiated registered policy accepts some family. The receipts chosen in manifest order publish together. The validator returns every attempt tied at the greatest qualifying rank. In `lean-tests/ReleaseValidator.lean`, two singleton releases succeed at different epochs while their combined selection fails at both. The fixture also rejects crossed registry scopes, an incorrect output name, a stale epoch, a duplicated ordinal and the loss of both a job and its receipt.
+A candidate passes exactly when the instantiated registered policy accepts some family. The receipts chosen in manifest order publish together. The validator returns every attempt tied at the greatest qualifying rank. In `lean-tests/control/ReleaseValidator.lean`, two singleton releases succeed at different epochs while their combined selection fails at both. The fixture also rejects crossed registry scopes, an incorrect output name, a stale epoch, a duplicated ordinal and the loss of both a job and its receipt.
 :::
 
 :::theorem "joint-release-validation" (parent := "standing-policies") (uses := "finite-release-validation, addressed-closure-view-agreement") (lean := "Hydra.Release.Validator.Joint.Check, Hydra.Release.Validator.Joint.Family, Hydra.Release.Validator.Joint.rows, Hydra.Release.Validator.Joint.constrained, Hydra.Release.Validator.Joint.family, Hydra.Release.Validator.Joint.unique, Hydra.Release.Validator.Joint.candidates, Hydra.Release.Validator.Joint.mem_candidates, Hydra.Release.Validator.Joint.observed, Hydra.Release.Validator.Joint.validate, Hydra.Release.Validator.Joint.mem_validate, Hydra.Release.Validator.Joint.validated, Hydra.Release.Validator.Joint.received")
 A caller can test a candidate attempt and its complete receipt list in manifest order. For a direct output, the attributed report fixes the job, the registry fixes the completion key and the policy fixes the interpretation. Resolution then fixes the terminal derivation and artifact. Every admissible family is therefore the one found by the search, even when the same receipt appears in both batches.
 
-Check the whole family before ranking. The search returns all ties at the greatest rank among jointly qualifying families. In `lean-tests/ReleaseValidator.lean` the latest attempt has every receipt but its pair of keys fails the joint rule. Filtering after ranking loses both acceptable earlier attempts.
+Check the whole family before ranking. The search returns all ties at the greatest rank among jointly qualifying families. In `lean-tests/control/ReleaseValidator.lean` the latest attempt has every receipt but its pair of keys fails the joint rule. Filtering after ranking loses both acceptable earlier attempts.
 
 Every qualifying list, including one below the greatest rank, gives roots usable together at a receiving view if the receiver accepts the certificate, agrees on all declared references there and resolves those references identically. Deleting both an edge and its missing dependency can leave a locally closed certificate. The fixture shows why the receiver must establish agreement independently.
 :::
@@ -1113,7 +1124,7 @@ Split the journal read and its identity and length checks. Invert the test over 
 
 The inventory comparison filters by selected name, while citation extraction maps the whole cursor. The {bpref "resumed-report-prefix"}[completed prefix] fixes its terminal count and the position of every fresh report. Lookup through the map gives the exact report required by each receipt.
 
-In `lean-tests/ReleaseValidator.lean`, the scan lists position eight before position four. Moving the report at eight to nine throughout the validator's observations fails against the original projection. Rewriting the independent projection too makes it pass with the same count. Without the higher-ranked journal, both earlier ties survive and the later pinned request stays open. Restoring that journal changes the winners while both revisions still discharge their requests.
+In `lean-tests/control/ReleaseValidator.lean`, the scan lists position eight before position four. Moving the report at eight to nine throughout the validator's observations fails against the original projection. Rewriting the independent projection too makes it pass with the same count. Without the higher-ranked journal, both earlier ties survive and the later pinned request stays open. Restoring that journal changes the winners while both revisions still discharge their requests.
 
 The same fixture writes ten Iets records to a protected SQLite journal. It reads the open prefix, seals it, reopens the journal read-only and polls in pages of three. The segmented names `["a.b"]` and `["a", "b"]` occupy positions four and eight among unselected diagnostics. The open and partial cursors supply no projection. A crossed retry, changed binding or extra output in the preview also leaves the projection unavailable. At completion the original family passes and the consistently renumbered family fails against the fixed journal.
 
@@ -1145,7 +1156,7 @@ For one direct output, apply the copy check and the {bpref "standing-release-cit
 :::
 
 :::proof "standing-release-copy"
-In `lean-tests/ReleaseValidator.lean`, restrict the scan and its history to one declared output at its original position. Three attempts yield the same artifact. The unconstrained validator prefers the later attempt. A copy for the first key qualifies only the first attempt. Crossing its retry, key, rank or epoch loses the selection. Supplying the later binding in full restores the later choice.
+In `lean-tests/control/ReleaseValidator.lean`, restrict the scan and its history to one declared output at its original position. Three attempts yield the same artifact. The unconstrained validator prefers the later attempt. A copy for the first key qualifies only the first attempt. Crossing its retry, key, rank or epoch loses the selection. Supplying the later binding in full restores the later choice.
 
 The provider must protect both observations and their association with the registered receipt. Preserve canonical reference lists and verify contents independently. If both providers erase the same reference and its dependency, the remaining tables can agree and appear closed.
 :::
@@ -1179,7 +1190,7 @@ Every otherwise jointly qualifying family needs a definite journal answer before
 :::proof "versioned-release-assembly"
 The two receipt inclusions give equality of the unions of interpreted witnesses. Apply the complete family criterion. Apply the cited search to the protected order and transfer the whole list to the receiving view.
 
-In `lean-tests/ReleaseValidator.lean`, the order-sensitive joint rule accepts two earlier ties and rejects the later pair. Reversing the submitted inventory and candidate order and swapping deliveries preserves both ties. Changing one rank or source, renaming a path, losing a tied receipt or deleting a constituent with its receipt and a dependency edge makes reconstruction unavailable. Two separate singleton receptions cannot supply the common certificate. With the joint restriction lifted, losing the later journal makes the answer unavailable. A covered diagnostic on a selected path instead rules out that attempt.
+In `lean-tests/control/ReleaseValidator.lean`, the order-sensitive joint rule accepts two earlier ties and rejects the later pair. Reversing the submitted inventory and candidate order and swapping deliveries preserves both ties. Changing one rank or source, renaming a path, losing a tied receipt or deleting a constituent with its receipt and a dependency edge makes reconstruction unavailable. Two separate singleton receptions cannot supply the common certificate. With the joint restriction lifted, losing the later journal makes the answer unavailable. A covered diagnostic on a selected path instead rules out that attempt.
 
 The caller authenticates the revision and supplies complete scans and receipts. An incomplete read must not be represented as a known failed scan. Ranking is relative to this certificate. Extra artifacts at a receiver can enable additional families.
 :::
@@ -1203,7 +1214,7 @@ The returned names follow the manifest order. No jointly confirmed candidate has
 :::proof "registered-release-delivery"
 The inventory comparison checks distinct names before transporting the decoded job to the preview. Unique addresses likewise preserve lookups through a permutation of the closed certificate. Transport usability to the receiving table, then use root membership and full copy agreement to recover each selected row. One checked root suffices for table agreement because the check compares every row.
 
-In `lean-tests/ReleaseValidator.lean` the registered replay accepts reordered receiving rows. Removing just the library’s reference to the runtime leaves all addresses and a closed table, yet assembly fails. Changing only the runtime metadata preserves the projected winner and fails the copy check. The Nixpkgs driver supplies hash and size as metadata. Neither comparison authenticates the tables or detects a reference consistently omitted at both ends.
+In `lean-tests/control/ReleaseValidator.lean` the registered replay accepts reordered receiving rows. Removing just the library’s reference to the runtime leaves all addresses and a closed table, yet assembly fails. Changing only the runtime metadata preserves the projected winner and fails the copy check. The Nixpkgs driver supplies hash and size as metadata. Neither comparison authenticates the tables or detects a reference consistently omitted at both ends.
 :::
 
 :::theorem "registered-release-discovery" (parent := "standing-policies") (uses := "registered-release-replay, registered-release-winner") (lean := "Hydra.Controller.StandingEvaluation.Release.Replay.Inventory, Hydra.Controller.StandingEvaluation.Release.Replay.readFull, Hydra.Controller.StandingEvaluation.Release.Replay.full_inventory, Hydra.Controller.StandingEvaluation.Release.Replay.full_winner")
@@ -1615,7 +1626,7 @@ After independently justified settlement, the original assignment can still be p
 * If the authorized result commits first, the comparison records rejection and preserves the exact decision and inventory.
 * If the grant wins first, it installs the next dispatch and its slot together. The old proposal is stale.
 
-Both orders preserve prior receipts. Replaying the comparison leaves the state unchanged. The SQLite fixture in `lean-tests/ReservedEvidence.lean` exercises both orders without launching a worker. The proofs assume the old hold is absent. A caller must justify release through a join or equivalent exclusion covering delegated work. An unreachable worker supplies no such evidence. Each provider still needs to establish both the physical exclusion and the correspondence of its transactions to these comparisons.
+Both orders preserve prior receipts. Replaying the comparison leaves the state unchanged. The SQLite fixture in `lean-tests/control/ReservedEvidence.lean` exercises both orders without launching a worker. The proofs assume the old hold is absent. A caller must justify release through a join or equivalent exclusion covering delegated work. An unreachable worker supplies no such evidence. Each provider still needs to establish both the physical exclusion and the correspondence of its transactions to these comparisons.
 :::
 
 ## Concurrent grants and lost replies
@@ -2217,7 +2228,7 @@ After any successful prefix, the bills equal reconstruction at its merged cut. R
 :::proof "usage-committed-refresh"
 Compare the readings and owners on the intersection of the two live sets. Refresh all changed contributions. Every unchanged key then has identical charges for every owner. Induct over successful commits starting at a rebuild. Merging an earlier delivery again leaves both maxima and the key set unchanged.
 
-In `lean-tests/PhaseSampler.lean`, two segments charged at time seven cost 10 and 9 in the first revision. Correcting the first to 11 and swapping owners gives bills 9 and 11. Replay after restart preserves those bills. A cutoff of eight clears them. Removing the second reading at the new revision blocks correction followed by expiry. Expiry followed by correction succeeds. The same final summary does not imply the same intermediate availability.
+In `lean-tests/compute/PhaseSampler.lean`, two segments charged at time seven cost 10 and 9 in the first revision. Correcting the first to 11 and swapping owners gives bills 9 and 11. Replay after restart preserves those bills. A cutoff of eight clears them. Removing the second reading at the new revision blocks correction followed by expiry. Expiry followed by correction succeeds. The same final summary does not imply the same intermediate availability.
 :::
 
 :::theorem "usage-committed-conservation" (parent := "administration") (uses := "usage-committed-refresh, usage-owner-attribution, usage-provider-conservation") (lean := "Hydra.UsageWindow.CpuHistory.conserve")

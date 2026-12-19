@@ -1,0 +1,13 @@
+defaultTargets = ["HydraNixLaws"]
+name = "hydra-lib-nix-laws"
+
+[leanOptions]
+warningAsError = true
+
+[[require]]
+name = "hydra-lib-nix"
+path = "../cli"
+
+[[lean_lib]]
+globs = [ "HydraNixLaws.+" ]
+name = "HydraNixLaws"

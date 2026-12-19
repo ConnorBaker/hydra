@@ -1,5 +1,8 @@
+module
+
 import HydraCompletionApi.ResourceReservation.Json
 import HydraElasticityPostgres.Managed
+import HydraFoundation.Cli
 import HydraSqlPostgres.Service
 import HydraTransport.Grpc
 import HydraWorkerRpc.NamedAuthority.ManagedAdmission
@@ -30,14 +33,12 @@ private def Config.fleet (config : Config) : Hydra.Controller.WarmPool.Postgres.
   limits := config.resourceLimits
   claimants := config.claimants
 
-private def Config.read (path : System.FilePath) : IO Config := do
-  let json ← IO.ofExcept (Json.parse (← IO.FS.readFile path))
-  let fields ← IO.ofExcept json.getObj?
-  let allowed := ["postgres", "history", "wireHistory", "scope", "pool",
-    "resourceLimits", "claimants", "claimant", "host", "port"]
-  for (key, _) in fields do
-    unless allowed.contains key do throw (IO.userError s!"unexpected managed admission field {key}")
-  IO.ofExcept (Lean.fromJson? json)
+private def Config.read (path : System.FilePath) : IO Config :=
+  Hydra.Cli.readJsonWith path fun json => Hydra.Config.decodeObj json fun obj =>
+    let allowed := #["postgres", "history", "wireHistory", "scope", "pool",
+      "resourceLimits", "claimants", "claimant", "host", "port"]
+    Hydra.Config.rejectUnknownFields obj allowed *>
+      Hydra.Config.Validate.ofExcept (Lean.fromJson? json)
 
 private def serve (psql path : System.FilePath) : IO Unit := do
   let config ← Config.read path
@@ -55,14 +56,12 @@ private def usage : String :=
   "Usage: hydra-managed-admission-postgres CONFIG\n" ++
     "Serve managed claim and launchable readback for one claimant in an existing PostgreSQL warm pool."
 
-def main (args : List String) : IO UInt32 := do
-  match args with
-  | [_, "--help"] | [_, "-h"] =>
-    IO.println usage
-    return 0
-  | [psql, config] =>
-    serve psql config
-    return 0
-  | _ =>
-    IO.eprintln usage
-    return 1
+private def parseArgs : List String → Except String (System.FilePath × System.FilePath)
+  | [psql, config] => .ok (psql, config)
+  | _ => Hydra.Cli.failUsage usage
+
+public def main (args : List String) : IO UInt32 :=
+  match Hydra.Cli.parseWrappedHelpAt 1 usage usage parseArgs args with
+  | .ok (.help text) => IO.println text *> pure 0
+  | .ok (.parsed (psql, config)) => serve psql config *> pure 0
+  | .error err => Hydra.Cli.exitError err

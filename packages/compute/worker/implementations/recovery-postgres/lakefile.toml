@@ -1,0 +1,21 @@
+defaultTargets = ["HydraWorkerRecoveryPostgres"]
+name = "hydra-lib-worker-recovery-postgres"
+
+[leanOptions]
+warningAsError = true
+
+[[require]]
+name = "hydra-lib-completion-postgres"
+path = "../../../../storage/completion/implementations/postgres"
+
+[[require]]
+name = "hydra-lib-completion-routing"
+path = "../../../../storage/completion/implementations/routing"
+
+[[require]]
+name = "hydra-lib-sql-postgres"
+path = "../../../../substrates/sql/implementations/postgres"
+
+[[lean_lib]]
+globs = [ "HydraWorkerRecoveryPostgres.+" ]
+name = "HydraWorkerRecoveryPostgres"

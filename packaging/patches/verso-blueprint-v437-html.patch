@@ -1,0 +1,282 @@
+diff --git a/src/VersoBlueprint/ExternalDeclRender.lean b/src/VersoBlueprint/ExternalDeclRender.lean
+index f9284c7..3de401a 100644
+--- a/src/VersoBlueprint/ExternalDeclRender.lean
++++ b/src/VersoBlueprint/ExternalDeclRender.lean
+@@ -290,25 +290,25 @@ private def highlightedToHtml (h : SubVerso.Highlighting.Highlighted) :
+ private def renderExternalDeclSignatureVariant
+     (keywordText : String) (signature : SubVerso.Highlighting.Highlighted) :
+     ExternalDeclHighlightRender ExternalDeclHtml :=
+-  open Verso.Output.Html in do
++  do
+   let signatureHtml ← highlightedToHtml signature
+-  pure {{
++  pure html%{
+     <pre class="bp_external_decl_signature signature hl lean block">
+-      <span class="keyword token">{{.text keywordText}}</span> " " {{signatureHtml}}
++      <span class="keyword token">{Lean.Html.text keywordText}</span>{" "}{signatureHtml}
+     </pre>
+-  }}
++  }
+ 
+ private def signatureToHtml (keywordText : String) (sig : Verso.Genre.Manual.Signature) :
+     ExternalDeclHighlightRender ExternalDeclHtml :=
+-  open Verso.Output.Html in do
++  do
+   let wide ← renderExternalDeclSignatureVariant keywordText sig.wide
+   let narrow ← renderExternalDeclSignatureVariant keywordText sig.narrow
+-  pure {{
++  pure html%{
+     <div class="bp_external_decl_signature_wrap">
+-      <div class="wide-only">{{wide}}</div>
+-      <div class="narrow-only">{{narrow}}</div>
++      <div class="wide-only">{wide}</div>
++      <div class="narrow-only">{narrow}</div>
+     </div>
+-  }}
++  }
+ 
+ /--
+ Render a Markdown docstring at build time, as Verso does for hovers. Since Verso v4.36 no page
+@@ -349,25 +349,23 @@ private def docstringHtmlForDecl
+   pure <| internalDocstringHtml doc? fallback? texPrelude
+ 
+ private def docsHtml (doc : ExternalDeclHtml) : ExternalDeclHtml :=
+-  open Verso.Output.Html in
+-  {{<div class="docs">{{doc}}</div>}}
++  html%{<div class="docs">{doc}</div>}
+ 
+ private def externalDeclSectionLabelId (decl : Name) (title : String) : String :=
+   Informal.HtmlId.prefixed "bp-external-decl-section" s!"{decl.toString}:{title}"
+ 
+ private def renderTitledSection? (decl : Name) (title : String) (rows : Array ExternalDeclHtml) :
+     Option ExternalDeclHtml :=
+-  open Verso.Output.Html in
+   if rows.isEmpty then
+     none
+   else
+     let labelId := externalDeclSectionLabelId decl title
+-    some {{
+-      <div class="bp_external_decl_section" role="group" aria-labelledby={{labelId}}>
+-        <p class="bp_external_decl_section_label" id={{labelId}}>{{.text title}}</p>
+-        {{rows}}
++    some html%{
++      <div class="bp_external_decl_section" role="group" aria-labelledby={labelId}>
++        <p class="bp_external_decl_section_label" id={labelId}>{Lean.Html.text title}</p>
++        {...rows}
+       </div>
+-    }}
++    }
+ 
+ private def kindMarkerOfDeclType : Verso.Genre.Manual.Block.Docstring.DeclType → String
+   | .theorem => "theorem"
+@@ -392,13 +390,13 @@ private def externalDeclHeaderBadgeSlot := "<!--bp-external-declaration-status--
+ slot precedes the signature and any rendered documentation. -/
+ def ExternalDeclRenderedHtml.withHeaderBadge (rendered : ExternalDeclRenderedHtml)
+     (badge : ExternalDeclHeaderBadge) : ExternalDeclRenderedHtml :=
+-  open Verso.Output.Html in
+   let html := rendered.html
+   match html.startPos.find? externalDeclHeaderBadgeSlot with
+   | none => rendered
+   | some slot =>
++    let cls := s!"bp_external_status_badge bp_external_decl_header_status {badge.className}"
+     let status : ExternalDeclHtml :=
+-      {{<span class={{s!"bp_external_status_badge bp_external_decl_header_status {badge.className}"}}>{{.text badge.text}}</span>}}
++      html%{<span class={cls}>{Lean.Html.text badge.text}</span>}
+     { rendered with html := html.extract html.startPos slot ++ status.render ++
+         html.extract (slot.nextn externalDeclHeaderBadgeSlot.length) html.endPos }
+ 
+@@ -457,12 +455,12 @@ private def renderExternalDeclWrapper
+     (hasHeaderBadge : Bool := false)
+     (headerMeta : Array String := #[])
+     (headerSource? : Option ExternalDeclHeaderSource := none) : ExternalDeclHtml :=
+-  open Verso.Output.Html in
+   let headerMetaHtml : ExternalDeclHtml :=
+     if headerMeta.isEmpty then
+       .empty
+     else
+-      {{<span class="bp_external_decl_header_meta">{{.text s!"({String.intercalate ", " headerMeta.toList})"}}</span>}}
++      let metaText := s!"({String.intercalate ", " headerMeta.toList})"
++      html%{<span class="bp_external_decl_header_meta">{Lean.Html.text metaText}</span>}
+   let headerSourceHtml : ExternalDeclHtml :=
+     match headerSource? with
+     | none => .empty
+@@ -470,80 +468,81 @@ private def renderExternalDeclWrapper
+       let sourceNode : ExternalDeclHtml :=
+         match source.href? with
+         | some href =>
+-          {{<a class="bp_external_decl_source_path" href={{href}}>{{.text source.text}}</a>}}
++          html%{<a class="bp_external_decl_source_path" href={href}>{Lean.Html.text source.text}</a>}
+         | none =>
+-          {{<span class="bp_external_decl_source_path">{{.text source.text}}</span>}}
+-      {{
++          html%{<span class="bp_external_decl_source_path">{Lean.Html.text source.text}</span>}
++      html%{
+         <span class="bp_external_decl_source">
+-          "defined in " {{sourceNode}}
++          defined in {sourceNode}
+         </span>
+-      }}
+-  {{
+-    <div class={{s!"declaration decl {kindClass}"}} data-decl={{decl.toString}} data-kind={{kindMarker}}>
++      }
++  let declClass := s!"declaration decl {kindClass}"
++  let badgeHtml : ExternalDeclHtml := if hasHeaderBadge then .raw externalDeclHeaderBadgeSlot else .empty
++  html%{
++    <div class={declClass} data-decl={decl.toString} data-kind={kindMarker}>
+       <div class="bp_external_decl_kicker">
+         <div class="bp_external_decl_kicker_main">
+-          <span class="bp_external_decl_kind">{{.text kindMarker}}</span>
+-          {{headerMetaHtml}}
+-          {{headerSourceHtml}}
++          <span class="bp_external_decl_kind">{Lean.Html.text kindMarker}</span>
++          {headerMetaHtml}
++          {headerSourceHtml}
+         </div>
+         <div class="bp_external_decl_kicker_status">
+-          {{if hasHeaderBadge then .raw externalDeclHeaderBadgeSlot else .empty}}
++          {badgeHtml}
+         </div>
+       </div>
+-      {{signature}}
+-      <div class="bp_external_decl_body">{{body}}</div>
++      {signature}
++      <div class="bp_external_decl_body">{body}</div>
+     </div>
+-  }}
++  }
+ 
+ private def visibilityHtml (v : Verso.Genre.Manual.Block.Docstring.Visibility) : ExternalDeclHtml :=
+-  open Verso.Output.Html in
+   match v with
+   | .public => .empty
+-  | .private => {{<span class="keyword">"private"</span>" "}}
++  | .private => html%{<span class="keyword">private</span>{" "}}
+   | .protected => .empty
+ 
+ private def renderDocNameCtor
+     (docName : Verso.Genre.Manual.Block.Docstring.DocName)
+     (docstring : ExternalDeclHtml) :
+     ExternalDeclHighlightRender ExternalDeclHtml :=
+-  open Verso.Output.Html in do
++  do
+   let signatureHtml ← highlightedToHtml docName.signature
+-  pure {{
++  pure html%{
+     <div class="constructor">
+-      <pre class="name-and-type hl lean">{{signatureHtml}}</pre>
+-      {{docsHtml docstring}}
++      <pre class="name-and-type hl lean">{signatureHtml}</pre>
++      {docsHtml docstring}
+     </div>
+-  }}
++  }
+ 
+ private def renderFieldSignature
+     (field : Verso.Genre.Manual.Block.Docstring.FieldInfo)
+     (docstring : ExternalDeclHtml) :
+     ExternalDeclHighlightRender ExternalDeclHtml :=
+-  open Verso.Output.Html in do
++  do
+   let inheritedInfo : ExternalDeclHtml :=
+     if field.fieldFrom.isEmpty then
+       .empty
+     else
+       let inheritedRows : Array ExternalDeclHtml :=
+         field.fieldFrom.toArray.map fun parent =>
+-          {{<li><code>{{.text parent.name.toString}}</code></li>}}
+-      {{
++          html%{<li><code>{Lean.Html.text parent.name.toString}</code></li>}
++      html%{
+         <div class="inheritance docs">
+-          "Inherited from "
+-          <ol>{{inheritedRows}}</ol>
++          Inherited from
++          <ol>{...inheritedRows}</ol>
+         </div>
+-      }}
++      }
+   let fieldNameHtml ← highlightedToHtml field.fieldName
+   let fieldTypeHtml ← highlightedToHtml field.type
+-  pure {{
++  pure html%{
+     <section class="subdocs">
+       <pre class="name-and-type hl lean">
+-        {{visibilityHtml field.visibility}}{{fieldNameHtml}} " : " {{fieldTypeHtml}}
++        {visibilityHtml field.visibility}{fieldNameHtml}{" : "}{fieldTypeHtml}
+       </pre>
+-      {{inheritedInfo}}
+-      {{docsHtml docstring}}
++      {inheritedInfo}
++      {docsHtml docstring}
+     </section>
+-  }}
++  }
+ 
+ private def nestedDocstrings
+     (env : Lean.Environment)
+@@ -567,20 +566,20 @@ private def renderParentsSection
+     (decl : Name)
+     (parents : Array Verso.Genre.Manual.Block.Docstring.ParentInfo) :
+     ExternalDeclHighlightRender (Option ExternalDeclHtml) :=
+-  open Verso.Output.Html in do
++  do
+   if parents.isEmpty then
+     pure none
+   else
+     let rows ← parents.mapM fun parent => do
+       let parentHtml ← highlightedToHtml parent.parent
+-      pure {{<li><code class="hl lean inline">{{parentHtml}}</code></li>}}
++      pure html%{<li><code class="hl lean inline">{parentHtml}</code></li>}
+     let labelId := externalDeclSectionLabelId decl "Extends"
+-    pure <| some {{
+-      <div class="bp_external_decl_section" role="group" aria-labelledby={{labelId}}>
+-        <p class="bp_external_decl_section_label" id={{labelId}}>"Extends"</p>
+-        <ul class="extends">{{rows}}</ul>
++    pure <| some html%{
++      <div class="bp_external_decl_section" role="group" aria-labelledby={labelId}>
++        <p class="bp_external_decl_section_label" id={labelId}>Extends</p>
++        <ul class="extends">{...rows}</ul>
+       </div>
+-    }}
++    }
+ 
+ private def safetyHeaderMeta (cinfo : ConstantInfo) : Array String :=
+   match cinfo with
+@@ -619,7 +618,7 @@ private def renderDeclHtmlDocstringFromInfoE
+     (decl : Name) (cinfo : ConstantInfo)
+     (hasHeaderBadge : Bool := false)
+     (headerSource? : Option ExternalDeclHeaderSource := none) : MetaM ExternalDeclRenderResult :=
+-  open Verso.Output.Html in do
++  do
+   let env ← getEnv
+   let declType ←
+     withOptions (verso.docstring.allowMissing.set · true) <|
+@@ -684,7 +683,7 @@ private def renderDeclHtmlDocstringFromInfoE
+       if sections.isEmpty then
+         docstring
+       else
+-        {{ {{docstring}} {{sections}} }}
++        html%{{docstring}{...sections}}
+     pure <| renderExternalDeclWrapper
+       decl presentation.kindClass presentation.kindMarker signatureHtml body
+       (hasHeaderBadge := hasHeaderBadge) (headerMeta := headerMeta) (headerSource? := headerSource?)
+diff --git a/src/VersoBlueprint/PreviewManifest.lean b/src/VersoBlueprint/PreviewManifest.lean
+index ca7ba73..c7b4bc7 100644
+--- a/src/VersoBlueprint/PreviewManifest.lean
++++ b/src/VersoBlueprint/PreviewManifest.lean
+@@ -1965,9 +1965,12 @@ def emitPublicXref (mode : Mode) (logError : String → IO Unit) (cfg : Verso.Ge
+   let findIndex := outDir / "find" / "index.html"
+   if ← findIndex.pathExists then
+     let html ← IO.FS.readFile findIndex
+-    match replaceFindPageXref html json with
+-    | some html => IO.FS.writeFile findIndex html
+-    | none => logError s!"Blueprint xref filter: could not find embedded xref payload in {findIndex}"
++    match html.splitOn "window.xref = " with
++    | _ :: _ :: _ =>
++      match replaceFindPageXref html json with
++      | some html => IO.FS.writeFile findIndex html
++      | none => logError s!"Blueprint xref filter: could not find embedded xref payload in {findIndex}"
++    | _ => pure ()
+ 
+ private structure BlockHeadingParts where
+   caption : String

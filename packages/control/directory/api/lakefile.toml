@@ -1,0 +1,13 @@
+defaultTargets = ["HydraDirectoryApi"]
+name = "hydra-lib-directory-api"
+
+[leanOptions]
+warningAsError = true
+
+[[require]]
+name = "hydra-lib-worker-recovery"
+path = "../../../compute/worker/api-recovery"
+
+[[lean_lib]]
+globs = [ "HydraDirectoryApi.+" ]
+name = "HydraDirectoryApi"

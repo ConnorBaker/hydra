@@ -2,7 +2,7 @@
   stdenv,
   lib,
   hydra,
-  postgresql_17,
+  postgresql,
   perl,
 }:
 
@@ -23,7 +23,7 @@ stdenv.mkDerivation {
   };
 
   nativeBuildInputs = [
-    postgresql_17
+    postgresql
     perl
   ]
   ++ hydra.perlDeps;

@@ -1,4 +1,7 @@
-import HydraEvaluation.Profiles
+module
+
+import HydraFoundation.Cli
+import HydraEvaluationNixCache.Profiles
 import HydraEvaluationPostgres.Protected.Reads
 import HydraEvaluationSQLite.DerivationPublication.Repair
 import HydraEvaluationRpc.Grpc
@@ -75,28 +78,39 @@ private inductive Backend where
   | postgres (psql : System.FilePath) (target : PostgresJournal.Config)
 
 private def readConfig (file : String) : IO (Config × Backend) := do
-  let json ← IO.ofExcept (Json.parse (← IO.FS.readFile file))
-  let config : Config ← IO.ofExcept (fromJson? json)
-  let fields ← IO.ofExcept json.getObj?
-  if let some pg := fields.get? "postgresJournal" then
-    if fields.contains "sqlite" || fields.contains "journal" then
-      throw (IO.userError "select only one evaluator journal")
-    unless config.derivationPublication.isSome == config.publishBeforeAppend.getD false do
-      throw (IO.userError "PostgreSQL requires derivationPublication and publishBeforeAppend together")
-    if config.repairPublicationOnStartup.getD false || (config.managedIets.bind (·.telemetry)).isSome then
-      throw (IO.userError "PostgreSQL evaluation does not support publication repair or managed telemetry")
-    let target ← IO.ofExcept (fromJson? (α := PostgresJournal.Config) pg)
-    let explicit ← IO.ofExcept ((fields.get? "psql").mapM (fromJson? (α := String)))
-    let psql ← tool explicit "HYDRA_EVALUATOR_PSQL"
-    if config.reportAdmissionBytes.any (· > config.reportReconstructionBytes.getD Grpc.maxReportBytes) then
-      throw (IO.userError "evaluation admission exceeds server reconstruction budget")
-    return (config, .postgres psql target)
-  if config.publishBeforeAppend.getD false then
-    throw (IO.userError "publishBeforeAppend requires postgresJournal")
-  if fields.contains "psql" then throw (IO.userError "psql requires postgresJournal")
-  let path ← IO.ofExcept (json.getObjValAs? System.FilePath "journal")
-  let explicit ← IO.ofExcept (fromJson? (α := Option String) ((fields.get? "sqlite").getD .null))
-  return (config, .sqlite (← tool explicit "HYDRA_EVALUATOR_SQLITE") path)
+  let json ← Hydra.Cli.parseJsonFile file
+  let decoded ← IO.ofExcept <| Hydra.Config.decodeObj json fun fields =>
+    (Hydra.Config.Validate.ofExcept (fromJson? (α := Config) json)).andThen fun config =>
+      if fields.contains "postgresJournal" then
+        if fields.contains "sqlite" || fields.contains "journal" then
+          .fail "select only one evaluator journal"
+        else if config.derivationPublication.isSome != config.publishBeforeAppend.getD false then
+          .fail "PostgreSQL requires derivationPublication and publishBeforeAppend together"
+        else if config.repairPublicationOnStartup.getD false || (config.managedIets.bind (·.telemetry)).isSome then
+          .fail "PostgreSQL evaluation does not support publication repair or managed telemetry"
+        else if config.reportAdmissionBytes.any (· > config.reportReconstructionBytes.getD Grpc.maxReportBytes) then
+          .fail "evaluation admission exceeds server reconstruction budget"
+        else
+          let explicitCheck :=
+            if fields.contains "psql" then
+              some <$> Hydra.Config.field (α := String) fields "psql"
+            else .ok none
+          (fun target explicit => (config, Sum.inl (target, explicit))) <$>
+            Hydra.Config.field (α := PostgresJournal.Config) fields "postgresJournal" <*>
+            explicitCheck
+      else if config.publishBeforeAppend.getD false then
+        .fail "publishBeforeAppend requires postgresJournal"
+      else if fields.contains "psql" then
+        .fail "psql requires postgresJournal"
+      else
+        (fun path explicit => (config, Sum.inr (path, explicit))) <$>
+          Hydra.Config.field (α := System.FilePath) fields "journal" <*>
+          Hydra.Config.optField (α := String) fields "sqlite"
+  match decoded with
+  | (config, .inl (target, explicit)) =>
+    return (config, .postgres (← tool explicit "HYDRA_EVALUATOR_PSQL") target)
+  | (config, .inr (path, explicit)) =>
+    return (config, .sqlite (← tool explicit "HYDRA_EVALUATOR_SQLITE") path)
 
 private def protectedIdentity (config : Config) : IO JournalAuthority.Id := do
   let some raw := config.prelaunchAuthority
@@ -270,25 +284,47 @@ private def serve (file bind : String) (requirePostgres := false) : IO Unit := d
     serveLocal host port config iets sqlite path
   | .postgres psql target => servePostgres host port config iets psql target
 
-private def runCommand (usage : String) : List String → IO Unit
-  | ["--serve-postgres", file, bind] => serve file bind (requirePostgres := true)
-  | "--serve-postgres" :: _ => throw (IO.userError usage)
-  | ["--repair-publication", file, citation] => repair file citation
-  | ["--estimate-input", file, key] => estimateInput file key
-  | ["--provision-journal", file] => provision file
-  | ["--advance-journal-epoch", file] => advanceEpoch file
-  | ["--help"] | ["-h"] => IO.println usage
-  | ["--execute-managed-iets", handoff] => ManagedIets.execute handoff
-  | ["--capture-managed-iets-postgres", handoff] => capturePostgres handoff
-  | ["--capture-managed-iets", handoff] => do
+private inductive EvaluatorCommand where
+  | servePostgres (file bind : String)
+  | repairPublication (file citation : String)
+  | estimateInput (file key : String)
+  | provisionJournal (file : String)
+  | advanceJournalEpoch (file : String)
+  | executeManagedIets (handoff : String)
+  | captureManagedIetsPostgres (handoff : String)
+  | captureManagedIets (handoff : String)
+  | serve (file bind : String)
+
+private def parseArgs (usageText : String) : List String → Except String EvaluatorCommand
+  | ["--serve-postgres", file, bind] => .ok (.servePostgres file bind)
+  | "--serve-postgres" :: _ => Hydra.Cli.failUsage usageText
+  | ["--repair-publication", file, citation] => .ok (.repairPublication file citation)
+  | ["--estimate-input", file, key] => .ok (.estimateInput file key)
+  | ["--provision-journal", file] => .ok (.provisionJournal file)
+  | ["--advance-journal-epoch", file] => .ok (.advanceJournalEpoch file)
+  | ["--execute-managed-iets", handoff] => .ok (.executeManagedIets handoff)
+  | ["--capture-managed-iets-postgres", handoff] => .ok (.captureManagedIetsPostgres handoff)
+  | ["--capture-managed-iets", handoff] => .ok (.captureManagedIets handoff)
+  | [file] => .ok (.serve file "127.0.0.1:50060")
+  | [file, bind] => .ok (.serve file bind)
+  | _ => Hydra.Cli.failUsage usageText
+
+private def execute : EvaluatorCommand → IO Unit
+  | .servePostgres file bind => serve file bind (requirePostgres := true)
+  | .repairPublication file citation => repair file citation
+  | .estimateInput file key => estimateInput file key
+  | .provisionJournal file => provision file
+  | .advanceJournalEpoch file => advanceEpoch file
+  | .executeManagedIets handoff => ManagedIets.execute handoff
+  | .captureManagedIetsPostgres handoff => capturePostgres handoff
+  | .captureManagedIets handoff => do
     let (attempt, result) ← ManagedIets.Detached.execute handoff
     reportCapture attempt result
-  | [file] => serve file "127.0.0.1:50060"
-  | [file, bind] => serve file bind
-  | _ => throw (IO.userError usage)
+  | .serve file bind => serve file bind
 
-def main (args : List String) : IO Unit := do
+public def main (args : List String) : IO Unit := do
   let program := if (← IO.getEnv "HYDRA_CLI_NAME") == some "hydra-evaluator-worker" then
       "hydra-evaluator-worker"
     else "hydra-lean-evaluator"
-  runCommand (usage program) args
+  let usageText := usage program
+  Hydra.Cli.dispatchUnit usageText (parseArgs usageText) execute args

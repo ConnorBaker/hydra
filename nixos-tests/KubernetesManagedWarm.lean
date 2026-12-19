@@ -12,6 +12,15 @@ import HydraQueue.DurableQueue.RequestRange
 import HydraRegistryPostgres.JobsetRunRegistry
 import HydraRegistryPostgres.RealizationRegistration
 import HydraAdmission.EvaluationEnrollment
+import HydraQueuePostgresLaws.HeldRound
+import HydraQueuePostgresLaws.HeldRound.Cursor
+import HydraQueuePostgresLaws.NamedEvaluationConsumer
+import HydraQueuePostgresLaws.NamedEvaluationMaterialization
+import HydraQueuePostgresLaws.NamedEvaluationMaterialization.ManagedWarm
+import HydraQueuePostgresLaws.NamedRealizationConsumer
+import HydraQueuePostgresLaws.NamedRealizationConsumer.ManagedWarm
+import HydraQueuePostgresLaws.RegistrationAdmission
+import HydraQueuePostgresLaws.RegistrationAdmission.Identity
 
 /-! Install a dedicated scheduled evaluation and managed destination on fresh
 fixture databases. A second invocation admits the checked systemd listener.
@@ -44,14 +53,14 @@ private def install (source ledger managed : Tx) (authority host : String) : IO 
   let endpoint := Protected.grpc id 4 ⟨host, 20060, 10000⟩
   let evaluator ← ResourceReservedPostgres.openWith ledger "evaluation" limits
   let some pin := evaluator.authority.lineage | throw (IO.userError "missing evaluator pin")
-  let e : Config := ⟨pin, ← freshOrigin, "evaluation", limits, #[(toJson ("demo", "scheduled")).compress], none⟩
+  let e : Config := ⟨pin, ← freshOrigin, "evaluation", limits, #[(toJson ("demo", "scheduled")).compress], none, none⟩
   installHistory source ledger e .ordinary
   let fleet ← WarmPool.Postgres.Managed.provision managed
     ⟨"", Hydra.Sql.encodeBlob (← IO.getRandomBytes 32), "warm", limits,
       Hydra.Sql.encodeBlob (← IO.getRandomBytes 32), #[19]⟩
   let pool ← WarmPool.Postgres.Managed.reopen managed fleet 19
   let some destination := pool.store.lineage | throw (IO.userError "missing destination pin")
-  let d : Config := ⟨destination, ← freshOrigin, "warm", limits, #[], none⟩
+  let d : Config := ⟨destination, ← freshOrigin, "warm", limits, #[], none, none⟩
   installHistory managed managed d .managedWarm
   let rule : NamedEvaluationMaterialization.Rule :=
     { authority := id.val, profile := "consumer", name := ["ci", "job"], output := "out"

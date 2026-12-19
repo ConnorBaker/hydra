@@ -1,0 +1,22 @@
+defaultTargets = ["HydraElasticitySession"]
+name = "hydra-lib-elasticity-session"
+
+[leanOptions]
+warningAsError = true
+
+[[require]]
+name = "hydra-lib-elasticity"
+path = "../core"
+
+[[require]]
+name = "hydra-lib-sessions"
+path = "../../../substrates/protocol/sessions"
+
+[[require]]
+git = "https://github.com/leanprover/cslib.git"
+name = "cslib"
+rev = "96d264a41f1584f752bfc3f1542e13349eed8526"
+
+[[lean_lib]]
+globs = [ "HydraElasticitySession.+" ]
+name = "HydraElasticitySession"

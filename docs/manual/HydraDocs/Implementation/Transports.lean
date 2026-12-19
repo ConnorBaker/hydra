@@ -1,15 +1,17 @@
 import HydraWorkerRpcLaws.Grpc.Routes
 import HydraWorkerRpc.WorkerDispatch.Grpc
 import HydraPlacementRpc.Grpc
-import HydraTransport.Grpc.Reply
+import HydraTransportLaws.Grpc.Reply
 import HydraTransport.Grpc.Routes
+import HydraTransportLaws.Grpc.Routes
 import VersoBlueprint
 import VersoManual
+import HydraPlacementRpcLaws.Grpc
+import HydraWorkerRpcLaws.WorkerDispatch.Grpc
 
 open Verso.Genre Manual
 open Informal
 
-set_option verso.blueprint.project "HydraDocs"
 set_option verso.blueprint.autoDeps.expandUntagged false
 set_option verso.blueprint.externalCode.strictResolve true
 

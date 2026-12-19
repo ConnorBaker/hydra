@@ -10,7 +10,7 @@ pkgs.dockerTools.buildLayeredImage {
   tag = "operator";
   contents = [
     hydra.packages.${system}.hydra-lean-runtime.programs.hydra-web-gateway
-    pkgs.postgresql_17
+    pkgs.postgresql
     pkgs.curl
     pkgs.socat
     pkgs.gzip

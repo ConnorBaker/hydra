@@ -1,0 +1,45 @@
+defaultTargets = ["HydraElasticityPostgres"]
+name = "hydra-lib-elasticity-postgres"
+
+[leanOptions]
+warningAsError = true
+
+[[require]]
+name = "hydra-lib-completion-api"
+path = "../../../../storage/completion/api"
+
+[[require]]
+name = "hydra-lib-completion-postgres"
+path = "../../../../storage/completion/implementations/postgres"
+
+[[require]]
+name = "hydra-lib-directory-postgres"
+path = "../../../directory/implementations/postgres"
+
+[[require]]
+name = "hydra-lib-elasticity"
+path = "../../core"
+
+[[require]]
+name = "hydra-lib-foundation"
+path = "../../../../foundation/core"
+
+[[require]]
+name = "hydra-lib-sql-api"
+path = "../../../../substrates/sql/api"
+
+[[require]]
+name = "hydra-lib-sql-postgres"
+path = "../../../../substrates/sql/implementations/postgres"
+
+[[require]]
+name = "hydra-lib-worker"
+path = "../../../../compute/worker/core"
+
+[[require]]
+name = "hydra-lib-worker-recovery"
+path = "../../../../compute/worker/api-recovery"
+
+[[lean_lib]]
+globs = [ "HydraElasticityPostgres.+" ]
+name = "HydraElasticityPostgres"

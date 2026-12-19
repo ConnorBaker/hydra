@@ -1,11 +1,11 @@
 {
   pkgs,
   leanRuntime,
-  psql ? pkgs.postgresql_17,
+  psql ? pkgs.postgresql,
 }:
 let
   scaler = pkgs.callPackage leanRuntime.programs.hydra-managed-warm-scaler-postgres.wrap {
-    postgresql_17 = psql;
+    postgresql = psql;
   };
 in
 pkgs.dockerTools.buildLayeredImage {

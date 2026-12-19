@@ -1,0 +1,33 @@
+defaultTargets = ["HydraAdmissionSQLite"]
+name = "hydra-lib-admission-sqlite"
+
+[leanOptions]
+warningAsError = true
+
+[[require]]
+name = "hydra-lib-admission"
+path = "../../core"
+
+[[require]]
+name = "hydra-lib-completion-api"
+path = "../../../../storage/completion/api"
+
+[[require]]
+name = "hydra-lib-completion-sql"
+path = "../../../../storage/completion/implementations/sql"
+
+[[require]]
+name = "hydra-lib-completion-sqlite"
+path = "../../../../storage/completion/implementations/sqlite"
+
+[[require]]
+name = "hydra-lib-sql-api"
+path = "../../../../substrates/sql/api"
+
+[[require]]
+name = "hydra-lib-worker-recovery-sqlite"
+path = "../../../../compute/worker/implementations/recovery-sqlite"
+
+[[lean_lib]]
+globs = [ "HydraAdmissionSQLite.+" ]
+name = "HydraAdmissionSQLite"

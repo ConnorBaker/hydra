@@ -61,7 +61,7 @@ in
         grpcurl = lib.getExe pkgs.grpcurl;
         proto = toString (
           pkgs.writeTextDir "control.proto" (
-            builtins.readFile ../packages/worker/implementations/grpc/HydraWorkerRpc/Grpc/control.proto
+            builtins.readFile ../packages/compute/worker/implementations/grpc/HydraWorkerRpc/Grpc/control.proto
           )
         );
         instantiate = "${pkgs.nix}/bin/nix-instantiate";

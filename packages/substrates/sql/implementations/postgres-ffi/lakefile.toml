@@ -1,0 +1,9 @@
+defaultTargets = ["HydraSqlPostgresFfi"]
+name = "hydra-lib-sql-postgres-ffi"
+
+[leanOptions]
+warningAsError = true
+
+[[lean_lib]]
+globs = [ "HydraSqlPostgresFfi.+" ]
+name = "HydraSqlPostgresFfi"

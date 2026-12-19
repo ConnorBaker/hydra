@@ -1,8 +1,11 @@
+module
+
 import HydraCompletionPostgres.Promotion
 import HydraCompletionRouting.Provider
 import HydraCompletionSql.PromotionJson
+import HydraFoundation.Cli
 
-open Lean (FromJson Json fromJson? toJson)
+open Lean (FromJson toJson)
 open Hydra.Completion.Promotion (Request run)
 open Hydra.Completion.Postgres.Promotion (Plan backend provision release)
 open Hydra.Agent.RecoveryPostgres.Routing (Provider ExternalConfig)
@@ -16,47 +19,48 @@ private structure Config where
   routeAuthority : Option ExternalConfig := none
   deriving FromJson
 
+private structure CliArgs where
+  psql : String
+  sqlite : String
+  command : String
+  database : Option String
+  configPath : String
+
 private def arguments := "provision|promote [ROUTE_DB] CONFIG_JSON"
 private def usage := "usage: hydra-postgres-promote " ++ arguments
+private def fullUsage := "usage: hydra-postgres-promote PSQL SQLITE " ++ arguments
 
-def main (args : List String) : IO UInt32 := do
-  match args with
-  | ["--help"] | ["-h"] =>
-    IO.println ("usage: hydra-postgres-promote PSQL SQLITE " ++ arguments)
-    return 0
-  | [_, _, "--help"] | [_, _, "-h"] =>
-    IO.println usage
-    return 0
-  | _ => pure ()
-  let (psql, sqlite, command, database, configPath) ← match args with
-    | [psql, sqlite, command, database, configPath] => pure (psql, sqlite, command, some database, configPath)
-    | [psql, sqlite, command, configPath] => pure (psql, sqlite, command, none, configPath)
-    | _ => throw (IO.userError usage)
-  unless command == "provision" || command == "promote" do throw (IO.userError usage)
-  let input ← IO.FS.readFile configPath
-  let config : Config ← match Json.parse input >>= fromJson? with
-    | .ok found => pure found
-    | .error error => throw (IO.userError s!"invalid PostgreSQL promotion plan: {error}")
+private def parseArgs : List String → Except String CliArgs
+  | [psql, sqlite, command, database, configPath] => do
+    let command ← Hydra.Cli.requireOneOf usage #["provision", "promote"] command
+    return ⟨psql, sqlite, command, some database, configPath⟩
+  | [psql, sqlite, command, configPath] => do
+    let command ← Hydra.Cli.requireOneOf usage #["provision", "promote"] command
+    return ⟨psql, sqlite, command, none, configPath⟩
+  | _ => Hydra.Cli.failUsage usage
+
+private def execute (cli : CliArgs) : IO UInt32 := do
+  let config : Config ← Hydra.Cli.readJsonFile cli.configPath "invalid PostgreSQL promotion plan"
   let plan : Plan := {
     request := config.request
-    old := ⟨psql, config.old⟩
-    candidate := ⟨psql, config.candidate⟩
+    old := ⟨cli.psql, config.old⟩
+    candidate := ⟨cli.psql, config.candidate⟩
     systemId := config.systemId
     sourceTimeline := config.sourceTimeline
   }
-  let provider ← match database, config.routeAuthority with
+  let provider ← match cli.database, config.routeAuthority with
     | some file, none => do
       let path := System.FilePath.mk file
       let path ← if path.isAbsolute then pure path else do pure ((← IO.currentDir) / path)
-      pure (Provider.sqlite sqlite path)
+      pure (Provider.sqlite cli.sqlite path)
     | none, some authority => do
       unless authority.dataSystemId = config.systemId do
         throw (IO.userError "route provider and promotion plan identify different data clusters")
-      authority.resolve psql
+      authority.resolve cli.psql
     | _, _ => throw (IO.userError "provide either a SQLite route file or a PostgreSQL routeAuthority")
   let store ← provider.openStore
   let request := plan.request
-  match command with
+  match cli.command with
   | "provision" =>
     if (← store.observe request.scope) = .unknown then
       unless ← provision plan do
@@ -71,7 +75,8 @@ def main (args : List String) : IO UInt32 := do
         throw (IO.userError "route receipt committed but PostgreSQL admission awaits exact recovery")
       IO.println (toJson receipt).compress
       return 0
-    | other =>
-      IO.eprintln s!"PostgreSQL promotion unobserved: {repr other}"
-      return 1
+    | other => Hydra.Cli.exitError s!"PostgreSQL promotion unobserved: {repr other}"
   | _ => throw (IO.userError "expected provision or promote")
+
+public def main : List String → IO UInt32 :=
+  Hydra.Cli.run (Hydra.Cli.parseWrappedHelp fullUsage usage parseArgs) execute

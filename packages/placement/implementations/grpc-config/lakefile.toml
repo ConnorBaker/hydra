@@ -1,9 +1,0 @@
-defaultTargets = [ "HydraPlacementRpcConfig" ]
-name           = "hydra-lib-placement-rpc-config"
-
-[leanOptions]
-warningAsError = true
-
-[[lean_lib]]
-globs = [ "HydraPlacementRpcConfig.+" ]
-name  = "HydraPlacementRpcConfig"

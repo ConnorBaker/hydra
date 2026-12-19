@@ -8,9 +8,9 @@
 let
   pkgs = nixpkgs.legacyPackages.${system};
   state = "/var/lib/hydra-managed-iets-retry";
-  postgres = pkgs.postgresql_17;
+  postgres = pkgs.postgresql;
   leanPrograms = leanRuntime.programs;
-  retryInterpreter = leanRuntime.interpreterFor [ "lean-tests/PostgresEvaluationTurnover.lean" ];
+  retryInterpreter = leanRuntime.interpreterFor [ "lean-tests/control/PostgresEvaluationTurnover.lean" ];
   reconciler = pkgs.callPackage leanPrograms.hydra-evaluation-reconciler-postgres.wrap { };
   input = pkgs.writeText "retry-input.nix" "{}";
   python = "${pkgs.python3}/bin/python3";
@@ -128,7 +128,7 @@ let
     install -d -m 0700 ${state}
     export TMPDIR=${state} PGHOST=/run/postgresql PGDATABASE=retry_ledger PGUSER=root
     exec ${pkgs.lib.getExe retryInterpreter} -DwarningAsError=true --run \
-      ${../lean-tests/PostgresEvaluationTurnover.lean} stock \
+      ${../lean-tests/control/PostgresEvaluationTurnover.lean} stock \
       ${postgres}/bin/psql retry_registry ${pkgs.sqlite.bin}/bin/sqlite3 ${state} \
       ${pkgs.lib.getExe reconciler} ${pkgs.lib.getExe leanPrograms.hydra-lean-evaluator} \
       ${pkgs.systemd}/bin/systemd-run ${launcher} ${input} ${probe}

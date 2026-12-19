@@ -1,0 +1,57 @@
+defaultTargets = ["HydraNixExecution"]
+name = "hydra-lib-nix-execution"
+
+[leanOptions]
+warningAsError = true
+
+[[require]]
+name = "hydra-lib-completion-api"
+path = "../../../../storage/completion/api"
+
+[[require]]
+name = "hydra-lib-managed-build"
+path = "../../../../substrates/nix/implementations/managed-build"
+
+[[require]]
+name = "hydra-lib-metering"
+path = "../../../metering/core"
+
+[[require]]
+name = "hydra-lib-metering-linux"
+path = "../../../metering/implementations/linux"
+
+[[require]]
+name = "hydra-lib-nix"
+path = "../../../../substrates/nix/implementations/cli"
+
+[[require]]
+name = "hydra-lib-nix-activity-api"
+path = "../../../../substrates/nix/api-activity"
+
+[[require]]
+name = "hydra-lib-nix-api"
+path = "../../../../substrates/nix/api"
+
+[[require]]
+name = "hydra-lib-store"
+path = "../../../../storage/store/implementations/nix"
+
+[[require]]
+name = "hydra-lib-store-api"
+path = "../../../../storage/store/api"
+
+[[require]]
+name = "hydra-lib-worker"
+path = "../../core"
+
+[[require]]
+name = "hydra-lib-worker-api"
+path = "../../api"
+
+[[require]]
+name = "hydra-lib-worker-filesystem"
+path = "../filesystem"
+
+[[lean_lib]]
+globs = [ "HydraNixExecution.+" ]
+name = "HydraNixExecution"

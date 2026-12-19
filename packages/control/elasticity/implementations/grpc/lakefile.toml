@@ -1,0 +1,26 @@
+defaultTargets = ["HydraElasticityRpc"]
+name = "hydra-lib-elasticity-rpc"
+
+[leanOptions]
+warningAsError = true
+
+[[require]]
+name = "hydra-lib-elasticity-files"
+path = "../files"
+
+[[require]]
+name = "hydra-lib-planning"
+path = "../../../../compute/planning/core"
+
+[[require]]
+name = "hydra-lib-transport"
+path = "../../../../substrates/protocol/implementations/grpc"
+
+[[require]]
+git = "https://github.com/RileyBetts/lean-grpc.git"
+name = "lean-grpc"
+rev = "2e7712ae2f43a26a03790b573e2d788616cef655"
+
+[[lean_lib]]
+globs = [ "HydraElasticityRpc.+" ]
+name = "HydraElasticityRpc"

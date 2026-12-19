@@ -1,0 +1,21 @@
+defaultTargets = ["HydraElasticityFiles"]
+name = "hydra-lib-elasticity-files"
+
+[leanOptions]
+warningAsError = true
+
+[[require]]
+name = "hydra-lib-elasticity"
+path = "../../core"
+
+[[require]]
+name = "hydra-lib-foundation"
+path = "../../../../foundation/core"
+
+[[require]]
+name = "hydra-lib-planning"
+path = "../../../../compute/planning/core"
+
+[[lean_lib]]
+globs = [ "HydraElasticityFiles.+" ]
+name = "HydraElasticityFiles"

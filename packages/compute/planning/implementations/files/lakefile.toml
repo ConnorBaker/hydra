@@ -1,0 +1,17 @@
+defaultTargets = ["HydraPlanningFiles"]
+name = "hydra-lib-planning-files"
+
+[leanOptions]
+warningAsError = true
+
+[[require]]
+name = "hydra-lib-planning"
+path = "../../core"
+
+[[require]]
+name = "hydra-lib-sql"
+path = "../../../../substrates/sql/implementations/process"
+
+[[lean_lib]]
+globs = [ "HydraPlanningFiles.+" ]
+name = "HydraPlanningFiles"

@@ -24,6 +24,7 @@ private def externalPackage (module : Name) : IO (Option Name) := do
   match module.getRoot with
   | `Init | `Std | `Lean | `Lake => return none
   | `Mathlib => return some `mathlib
+  | `Plausible => return some `plausible
   | `Cslib => return some `cslib
   | `Batteries => return some `batteries
   | `Vir => return some `lean_vir
@@ -42,9 +43,9 @@ private structure Workspace where
   packages : Std.TreeMap String Package
   owners : NameMap Package
 
--- Only the umbrella and executable targets have a source at the root.
+-- Only executable targets have a source at the root.
 private def expectedGlob (root : Name) (service : Bool) : Lake.Glob :=
-  if service || root == `Hydra then .one root else .submodules root
+  if service then .one root else .submodules root
 
 private def validKey (key : String) : Bool :=
   !key.isEmpty && key.toList.all fun c => c.isLower || c.isDigit || c == '-'
@@ -110,6 +111,101 @@ private def checkDependencies (packages : Std.TreeMap String Package) : IO Unit 
       throw (IO.userError s!"package dependency cycle among {remaining.map Prod.fst}")
     remaining := next
 
+private def planeRank : String → Except String Nat
+  | "foundation" => pure 0
+  | "substrates" => pure 1
+  | "storage" => pure 2
+  | "compute" => pure 3
+  | "control" => pure 4
+  | "gateways" => pure 5
+  | "services" => pure 6
+  | other => throw s!"unknown plane {other}"
+
+private structure Arch where
+  plane : String
+  rank : Nat
+  leaf : String
+  isRuntime : Bool
+
+private def classifyPackage (pkg : Package) : IO Arch := do
+  let parts := pkg.dir.splitOn "/"
+  if pkg.service then
+    return ⟨"services", 6, "service", true⟩
+  match parts with
+  | ["packages", "foundation", sub] =>
+    match sub with
+    | "core" => return ⟨"foundation", 0, "core", true⟩
+    | "semantics" => return ⟨"foundation", 0, "semantics", false⟩
+    | "proof" => return ⟨"foundation", 0, "proof", false⟩
+    | _ => throw (IO.userError s!"{pkg.dir}: invalid foundation leaf {sub}")
+  | ["packages", "control", "system-laws"] =>
+    return ⟨"control", 4, "system-laws", false⟩
+  | ["packages", plane, _, leaf] =>
+    let .ok r := planeRank plane | throw (IO.userError s!"{pkg.dir}: unknown plane {plane}")
+    unless plane != "foundation" do throw (IO.userError s!"{pkg.dir}: invalid foundation layout")
+    if leaf.startsWith "api" then return ⟨plane, r, "api", true⟩
+    if leaf.startsWith "core" then return ⟨plane, r, "core", true⟩
+    if leaf == "session" || leaf == "sessions" then return ⟨plane, r, "session", false⟩
+    if leaf == "laws" then return ⟨plane, r, "laws", false⟩
+    throw (IO.userError s!"{pkg.dir}: invalid abstract leaf {leaf}")
+  | ["packages", plane, _, "implementations", tech] =>
+    let .ok r := planeRank plane | throw (IO.userError s!"{pkg.dir}: unknown plane {plane}")
+    unless plane != "foundation" do throw (IO.userError s!"{pkg.dir}: invalid foundation layout")
+    if tech.endsWith "-laws" then return ⟨plane, r, "impl-laws", false⟩
+    return ⟨plane, r, "impl", true⟩
+  | _ => throw (IO.userError s!"{pkg.dir}: violates 6-plane / 7-layer layout")
+
+private def leafAllows (srcLeaf dstLeaf : String) (dstIsFoundationCore : Bool) : Bool :=
+  if dstIsFoundationCore then true
+  else match srcLeaf with
+  | "api" => dstLeaf == "api"
+  | "core" => dstLeaf == "api" || dstLeaf == "core"
+  | "semantics" => ["api", "core", "semantics"].contains dstLeaf
+  | "proof" => ["api", "core", "semantics", "proof"].contains dstLeaf
+  | "session" => ["api", "core", "semantics", "session"].contains dstLeaf
+  | "laws" => ["api", "core", "semantics", "proof", "session", "laws"].contains dstLeaf
+  | "impl" => ["api", "core", "impl"].contains dstLeaf
+  | "impl-laws" =>
+    ["api", "core", "semantics", "proof", "session", "laws", "impl", "impl-laws"].contains dstLeaf
+  | "system-laws" => dstLeaf != "service"
+  | "service" => ["api", "core", "impl"].contains dstLeaf
+  | _ => false
+
+-- Static friend capability sealers across runtime packages: `(friendFile, sealedModule)`.
+-- Every entry must match an active runtime `import all` edge so stale grants fail.
+private def staticCapabilityFriends : Array (String × Name) := #[
+  ("packages/control/delivery/implementations/postgres/HydraDeliveryPostgres/NativePublication.lean",
+   `HydraCompletionPostgres.Publication)
+]
+
+private def checkArchitecture (key : String) (pkg : Package) (dep : Option Package) (imp : Import) :
+    IO (Option (String × Name)) := do
+  let srcArch ← classifyPackage pkg
+  match dep with
+  | none =>
+    if srcArch.isRuntime && imp.module.getRoot == `Cslib then
+      throw (IO.userError s!"{key}: runtime package {pkg.dir} ({srcArch.leaf}) cannot import {imp.module}")
+    if srcArch.isRuntime && imp.importAll &&
+        (imp.module.getRoot == `Init || imp.module.getRoot == `Std) then
+      throw (IO.userError s!"{key}: runtime package {pkg.dir} ({srcArch.leaf}) cannot `import all` {imp.module}")
+    return none
+  | some dst =>
+    let dstArch ← classifyPackage dst
+    let mut friendGrant := none
+    if pkg.name != dst.name then
+      if imp.importAll && srcArch.isRuntime then
+        let grant := (key, imp.module)
+        unless staticCapabilityFriends.contains grant do
+          throw (IO.userError s!"{key}: runtime package {pkg.dir} cannot `import all` cross-package {imp.module} ({dst.dir})")
+        friendGrant := some grant
+      unless leafAllows srcArch.leaf dstArch.leaf (dst.dir == "packages/foundation/core") do
+        throw (IO.userError s!"{key}: layer violation {pkg.dir} ({srcArch.leaf}) -> {dst.dir} ({dstArch.leaf})")
+      if srcArch.isRuntime && dst.dir == "packages/foundation/proof" then
+        throw (IO.userError s!"{key}: runtime package {pkg.dir} cannot import foundation/proof ({imp.module})")
+      if srcArch.leaf != "system-laws" && dstArch.rank > srcArch.rank then
+        throw (IO.userError s!"{key}: upward plane import {pkg.dir} ({srcArch.plane}) -> {dst.dir} ({dstArch.plane})")
+    return friendGrant
+
 private def workspace (root : FilePath) : IO Workspace := do
   let cfg ← load root
   let mut packages : Std.TreeMap String Package := ∅
@@ -122,11 +218,10 @@ private def workspace (root : FilePath) : IO Workspace := do
     if let some other := packages.values.find? fun p =>
         pkg.dir.startsWith (p.dir ++ "/") || p.dir.startsWith (pkg.dir ++ "/") then
       throw (IO.userError s!"overlapping package directories {pkg.dir} and {other.dir}")
+    let _ ← classifyPackage pkg
     packages := packages.insert pkg.dir pkg
     owners := owners.insert pkg.moduleRoot pkg
     targets := targets.push (if pkg.service then pkg.name else pkg.moduleRoot)
-  unless (owners.find? `Hydra).any (·.dir == "packages/umbrella") do
-    throw (IO.userError "expected the Hydra umbrella package")
   unless targets.allDiff do throw (IO.userError "duplicate workspace target")
   checkDependencies packages
   return ⟨cfg, packages, owners⟩
@@ -181,7 +276,7 @@ private def localFile (ws : Workspace) (name : Name) : IO (Option String) := do
   return none
 
 private def row (root : FilePath) (ws : Workspace) (files : Sources)
-    (key : String) (name : Name) (owner : Option Package) : IO (String × Array Name) := do
+    (key : String) (name : Name) (owner : Option Package) : IO (String × Array Name × Array (String × Name)) := do
   let text ← IO.FS.readFile (root / key)
   let (header, _, messages) ← Parser.parseHeader (Parser.mkInputContext text key)
   if messages.hasErrors then
@@ -190,24 +285,26 @@ private def row (root : FilePath) (ws : Workspace) (files : Sources)
   let mut paths := #[]
   let mut external := #[]
   let mut requires := #[]
+  let mut grants := #[]
   for imp in Elab.headerToImports header do
     if let some path ← localFile ws imp.module then
       let some (actual, provider) := files.get? path | throw (IO.userError s!"{key}: missing import {path}")
       unless actual == imp.module do throw (IO.userError s!"{key}: ambiguous import {path}")
       if let some pkg := owner then
         let some dep := provider | throw (IO.userError s!"{key}: reverse dependency on {path}")
-        if dep.moduleRoot == `Hydra then
-          throw (IO.userError s!"{key}: the Hydra umbrella adds unrelated dependencies. Import specific library modules.")
+        if let some grant ← checkArchitecture key pkg (some dep) imp then
+          grants := grants.push grant
         if pkg.name != dep.name then requires := requires.push dep.name
       paths := paths.push path
     else
-      if owner.isSome then
+      if let some pkg := owner then
+        let _ ← checkArchitecture key pkg none imp
         if let some dep ← externalPackage imp.module then requires := requires.push dep
       external := external.push imp.module.toString
   let sorted := fun xs : Array String => toJson (xs.toList.eraseDups.mergeSort)
   let value := Json.mkObj [("module", toJson name.toString), ("local", sorted paths),
     ("external", sorted external)]
-  return ("  " ++ (toJson key).compress ++ ":" ++ value.compress, requires)
+  return ("  " ++ (toJson key).compress ++ ":" ++ value.compress, requires, grants)
 
 -- Batteries records the names opened by explicit open/export private
 -- commands in Lean's reference index, even when the aliases are unused.
@@ -242,9 +339,11 @@ private def checkVisibility (root : FilePath) (ws : Workspace) : IO Unit := do
 private def importGraph (root : FilePath) (ws : Workspace) (files : Sources) : IO String := do
   let mut used : NameMap (Array Name) := ∅
   let mut lines := #[]
+  let mut seenGrants : Array (String × Name) := #[]
   for (key, name, owner) in files do
-    let (line, requires) ← row root ws files key name owner
+    let (line, requires, grants) ← row root ws files key name owner
     lines := lines.push line
+    seenGrants := seenGrants ++ grants
     if let some pkg := owner then
       let mut deps := (used.find? pkg.name).getD #[]
       for dep in requires do
@@ -252,6 +351,9 @@ private def importGraph (root : FilePath) (ws : Workspace) (files : Sources) : I
           throw (IO.userError s!"{key} requires a direct dependency on {dep}")
         if !deps.contains dep then deps := deps.push dep
       used := used.insert pkg.name deps
+  for grant in staticCapabilityFriends do
+    unless seenGrants.contains grant do
+      throw (IO.userError s!"stale static capability friend {grant.1} -> {grant.2}")
   for (_, pkg) in ws.packages do
     let some deps := used.find? pkg.name | throw (IO.userError s!"empty package {pkg.dir}")
     for dep in pkg.deps do
@@ -299,7 +401,7 @@ private def check (root : FilePath) (ws : Workspace) (files : Sources) : IO Unit
   let built := (← targets ws).roots.values
   for (path, name, _) in files do
     let some dir := (FilePath.mk path).parent | continue
-    if (dir != "nixos-tests" && dir != "lean-tests") || built.contains path then continue
+    if (dir != "nixos-tests" && !path.startsWith "lean-tests/") || built.contains path then continue
     if path == "nixos-tests/lean-denotation.lean" then
       IO.println s!"Deferred to the Linux VM check for SQLite: {path}"
     else if !(ws.root.targetDecls.any fun target =>

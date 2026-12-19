@@ -1,0 +1,203 @@
+module
+
+public import Lean.Data.Json
+
+/-! Error-accumulating applicative configuration validation (`Validate`), JSON
+object field combinators, and `ReaderT`/`ExceptT` configuration runners. -/
+
+@[expose] public section
+
+namespace Hydra.Config
+
+open Lean (Json FromJson fromJson?)
+
+/-- Error-accumulating validation result.
+Unlike `Except`, `<*>` collects errors from both independent branches. -/
+inductive Validate (ε : Type u) (α : Type v) where
+  | ok (value : α)
+  | error (errors : Array ε)
+  deriving Repr, DecidableEq, Inhabited
+
+namespace Validate
+
+/-- Construct a single-error validation failure. -/
+def fail {ε : Type u} {α : Type v} (err : ε) : Validate ε α :=
+  .error #[err]
+
+/-- Map a function over a valid result while preserving accumulated errors. -/
+def map {ε : Type u} {α : Type v} {β : Type w} (f : α → β) : Validate ε α → Validate ε β
+  | .ok value => .ok (f value)
+  | .error errors => .error errors
+
+/-- Apply a validated function to a validated argument, combining errors from
+both branches when both fail. -/
+def seq {ε : Type u} {α : Type v} {β : Type w}
+    (vf : Validate ε (α → β)) (va : Unit → Validate ε α) : Validate ε β :=
+  match vf, va () with
+  | .ok f, .ok a => .ok (f a)
+  | .error e1, .error e2 => .error (e1 ++ e2)
+  | .error e, _ => .error e
+  | _, .error e => .error e
+
+instance {ε : Type u} : Functor (Validate ε) where
+  map := Validate.map
+
+instance {ε : Type u} : Applicative (Validate ε) where
+  pure := Validate.ok
+  seq := Validate.seq
+
+/-- Sequential dependent validation step after independent field checks pass. -/
+def andThen {ε : Type u} {α : Type v} {β : Type w}
+    (v : Validate ε α) (next : α → Validate ε β) : Validate ε β :=
+  match v with
+  | .ok value => next value
+  | .error errors => .error errors
+
+/-- Transform every accumulated error value. -/
+def mapErrors {ε : Type u} {δ : Type u'} {α : Type v}
+    (f : ε → δ) : Validate ε α → Validate δ α
+  | .ok value => .ok value
+  | .error errors => .error (errors.map f)
+
+/-- Lift an `Except` result into `Validate`. -/
+def ofExcept {ε : Type u} {α : Type v} : Except ε α → Validate ε α
+  | .ok value => .ok value
+  | .error err => .error #[err]
+
+/-- Render any accumulated errors back into an `Except`. -/
+def toExcept {ε : Type u} {σ : Type w} {α : Type v}
+    (render : Array ε → σ) : Validate ε α → Except σ α
+  | .ok value => .ok value
+  | .error errors => .error (render errors)
+
+/-- Join accumulated string errors with `sep` into `Except String`. -/
+def toExceptString {α : Type v} (v : Validate String α) (sep : String := "; ") :
+    Except String α :=
+  v.toExcept fun errors => String.intercalate sep errors.toList
+
+/-- Record `err` unless `cond` holds. -/
+def guard {ε : Type u} (cond : Bool) (err : ε) : Validate ε Unit :=
+  if cond then .ok () else .error #[err]
+
+/-- Return `value` when `cond` holds, otherwise record `err`. -/
+def ensure {ε : Type u} {α : Type v} (cond : Bool) (err : ε) (value : α) : Validate ε α :=
+  if cond then .ok value else .error #[err]
+
+/-- Validate every element of `xs`, accumulating failures across all elements. -/
+def traverse {ε : Type u} {α : Type v} {β : Type w}
+    (f : α → Validate ε β) (xs : Array α) : Validate ε (Array β) :=
+  xs.foldl (init := .ok (Array.emptyWithCapacity xs.size)) fun acc x =>
+    Array.push <$> acc <*> f x
+
+/-- Sequence an array of independent validations, collecting all errors. -/
+def all {ε : Type u} {α : Type v} (xs : Array (Validate ε α)) : Validate ε (Array α) :=
+  traverse id xs
+
+end Validate
+
+/-- Parsed JSON object map returned by `Lean.Json.getObj?`. -/
+abbrev JsonObj := Std.TreeMap.Raw String Json compare
+
+/-- Decode a required JSON object field with a custom `Validate` decoder,
+prefixing errors with the field name. -/
+def fieldWith {α : Type} (obj : JsonObj) (key : String)
+    (decode : Json → Validate String α) : Validate String α :=
+  match obj.get? key with
+  | some raw => (decode raw).mapErrors fun err => s!"{key}: {err}"
+  | none => .fail s!"missing required field '{key}'"
+
+/-- Decode a required JSON object field using `FromJson`. -/
+def field {α : Type} [FromJson α] (obj : JsonObj) (key : String) : Validate String α :=
+  fieldWith obj key fun raw => Validate.ofExcept (fromJson? raw)
+
+/-- Decode an optional JSON object field (`none` when absent or `null`) with a
+custom `Validate` decoder. -/
+def optFieldWith {α : Type} (obj : JsonObj) (key : String)
+    (decode : Json → Validate String α) : Validate String (Option α) :=
+  match obj.get? key with
+  | none => .ok none
+  | some .null => .ok none
+  | some raw => (some <$> decode raw).mapErrors fun err => s!"{key}: {err}"
+
+/-- Decode an optional JSON object field (`none` when absent or `null`) using
+`FromJson`. -/
+def optField {α : Type} [FromJson α] (obj : JsonObj) (key : String) :
+    Validate String (Option α) :=
+  match obj.get? key with
+  | none => .ok none
+  | some raw => (Validate.ofExcept (fromJson? (α := Option α) raw)).mapErrors fun err =>
+      s!"{key}: {err}"
+
+/-- Decode an optional JSON object field, falling back to `default` when absent
+(explicit `null` is rejected unless `α` itself accepts `null`). -/
+def fieldD {α : Type} [FromJson α] (obj : JsonObj) (key : String) (default : α) :
+    Validate String α :=
+  match obj.get? key with
+  | none => .ok default
+  | some raw => (Validate.ofExcept (fromJson? raw)).mapErrors fun err => s!"{key}: {err}"
+
+/-- Decode a JSON array while accumulating errors across all elements. -/
+def decodeArray {α : Type} (json : Json) (decode : Json → Validate String α) :
+    Validate String (Array α) :=
+  match json.getArr? with
+  | .ok items => Validate.traverse decode items
+  | .error err => .fail err
+
+/-- Accumulate an error for each key in `obj` not present in `allowed`. -/
+def rejectUnknownFields (obj : JsonObj) (allowed : Array String) : Validate String Unit :=
+  let unexpected := obj.foldl (init := #[]) fun acc key _ =>
+    if allowed.contains key then acc else acc.push s!"unexpected field '{key}'"
+  if unexpected.isEmpty then .ok () else .error unexpected
+
+/-- Parse a JSON value as an object and run an error-accumulating validator. -/
+def decodeObj {α : Type} (json : Json) (decode : JsonObj → Validate String α)
+    (sep : String := "; ") : Except String α := do
+  let obj ← json.getObj?
+  (decode obj).toExceptString sep
+
+/-- Effectful configuration reader with typed failure. -/
+abbrev ConfigT (cfg : Type u) (ε : Type u) (m : Type u → Type v) :=
+  ReaderT cfg (ExceptT ε m)
+
+/-- Pure configuration reader with typed failure. -/
+abbrev ConfigM (cfg : Type u) (ε : Type u) :=
+  ReaderT cfg (Except ε)
+
+/-- Run a `ConfigT` computation against a parsed configuration. -/
+def runConfigT {cfg : Type u} {ε : Type u} {m : Type u → Type v} {α : Type u}
+    (action : ConfigT cfg ε m α) (config : cfg) : m (Except ε α) :=
+  (action.run config).run
+
+/-- Run a pure `ConfigM` computation against a parsed configuration. -/
+def runConfig {cfg : Type u} {ε : Type u} {α : Type u}
+    (action : ConfigM cfg ε α) (config : cfg) : Except ε α :=
+  action.run config
+
+/-- Run a `ConfigT cfg String IO` computation, lifting failures to `IO.userError`. -/
+def runConfigIO {cfg : Type} {α : Type}
+    (action : ConfigT cfg String IO α) (config : cfg) : IO α := do
+  IO.ofExcept (← (action.run config).run)
+
+/-- Lift an `Except` into `ExceptT`. -/
+def liftExcept {ε : Type u} {m : Type u → Type v} [Pure m] {α : Type u}
+    (e : Except ε α) : ExceptT ε m α :=
+  ExceptT.mk (pure e)
+
+/-- Lift a `Validate` result into `ExceptT` by rendering any errors. -/
+def fromValidate {ε : Type w} {σ : Type u} {m : Type u → Type v} [Pure m] {α : Type u}
+    (render : Array ε → σ) (v : Validate ε α) : ExceptT σ m α :=
+  liftExcept (v.toExcept render)
+
+/-- Fail with `err` in `ExceptT` unless `cond` holds. -/
+def require {ε : Type} {m : Type → Type v} [Monad m]
+    (cond : Bool) (err : ε) : ExceptT ε m Unit :=
+  if cond then pure () else throw err
+
+/-- Prefix any string error thrown by `action` with `label`. -/
+def withContext {m : Type → Type v} [Functor m] {α : Type}
+    (label : String) (action : ExceptT String m α) : ExceptT String m α :=
+  ExceptT.mk <| (fun
+    | .ok a => .ok a
+    | .error err => .error s!"{label}: {err}") <$> action.run
+
+end Hydra.Config

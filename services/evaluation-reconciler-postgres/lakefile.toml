@@ -6,36 +6,43 @@ warningAsError = true
 
 [[require]]
 name = "hydra-lib-admission"
-path = "../../packages/admission/core"
+path = "../../packages/control/admission/core"
 
 [[require]]
 name = "hydra-lib-admission-rpc"
-path = "../../packages/admission/implementations/grpc"
+path = "../../packages/control/admission/implementations/grpc"
 
 [[require]]
 name = "hydra-lib-evaluation"
-path = "../../packages/evaluation/runtime"
+path = "../../packages/compute/evaluation/core-journal"
+
+[[require]]
+name = "hydra-lib-evaluation-nix-cache"
+path = "../../packages/compute/evaluation/implementations/nix-cache"
+
+[[require]]
+name = "hydra-lib-foundation"
+path = "../../packages/foundation/core"
 
 [[require]]
 name = "hydra-lib-queue-nix"
-path = "../../packages/queue/implementations/nix"
+path = "../../packages/control/queue/implementations/nix"
 
 [[require]]
 name = "hydra-lib-queue-postgres"
-path = "../../packages/queue/implementations/postgres"
+path = "../../packages/control/queue/implementations/postgres"
 
 [[require]]
 name = "hydra-lib-sql-postgres"
-path = "../../packages/sql/implementations/postgres"
+path = "../../packages/substrates/sql/implementations/postgres"
 
 [[require]]
 name = "hydra-lib-transport"
-path = "../../packages/protocol/implementations/grpc"
+path = "../../packages/substrates/protocol/implementations/grpc"
 
 [[require]]
 name = "hydra-lib-worker"
-path = "../../packages/worker/core"
-
+path = "../../packages/compute/worker/core"
 [[lean_exe]]
 moreLinkArgs = [ "-lssl", "-lcrypto", "-lleanshared", "-lLake_shared" ]
 name         = "hydra-evaluation-reconciler-postgres"

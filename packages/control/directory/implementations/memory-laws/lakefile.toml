@@ -1,0 +1,25 @@
+defaultTargets = ["HydraDirectoryMemoryLaws"]
+name = "hydra-lib-directory-memory-laws"
+
+[leanOptions]
+warningAsError = true
+
+[[require]]
+name = "hydra-lib-directory-laws"
+path = "../../laws"
+
+[[require]]
+name = "hydra-lib-directory-memory"
+path = "../memory"
+
+[[require]]
+name = "hydra-lib-directory-session"
+path = "../../session"
+
+[[require]]
+name = "hydra-lib-foundation-proof"
+path = "../../../../foundation/proof"
+
+[[lean_lib]]
+globs = [ "HydraDirectoryMemoryLaws.+" ]
+name = "HydraDirectoryMemoryLaws"

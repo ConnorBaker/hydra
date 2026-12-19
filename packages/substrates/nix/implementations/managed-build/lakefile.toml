@@ -1,0 +1,9 @@
+defaultTargets = ["HydraManagedBuild"]
+name = "hydra-lib-managed-build"
+
+[leanOptions]
+warningAsError = true
+
+[[lean_lib]]
+globs = [ "HydraManagedBuild.+" ]
+name = "HydraManagedBuild"

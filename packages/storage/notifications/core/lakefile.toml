@@ -1,0 +1,13 @@
+defaultTargets = ["HydraNotifications"]
+name = "hydra-lib-notifications"
+
+[leanOptions]
+warningAsError = true
+
+[[require]]
+name = "hydra-lib-completion-api"
+path = "../../completion/api"
+
+[[lean_lib]]
+globs = [ "HydraNotifications.+" ]
+name = "HydraNotifications"

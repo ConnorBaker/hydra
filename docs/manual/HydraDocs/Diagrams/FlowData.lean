@@ -1,10 +1,10 @@
 module
 
-import HydraExecutionLaws.CausalAdmission
+import HydraEvaluationLaws.Execution.CausalAdmission
 import HydraCompletionApi.GrantRecovery
-import HydraExecutionLaws.JobPublication
-import HydraAuthority.StandingDemand
-import HydraExecutionLaws.JobsetFlow
+import HydraEvaluationLaws.Execution.JobPublication
+import HydraAuthorityLaws.StandingDemand
+import HydraSystemLaws.Execution.JobsetFlow
 
 /-! How to read the evidence for one selected job. The order of the
 edges here controls presentation only. -/

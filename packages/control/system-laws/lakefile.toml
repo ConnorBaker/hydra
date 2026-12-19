@@ -1,0 +1,380 @@
+defaultTargets = ["HydraSystemLaws"]
+name = "hydra-lib-system-laws"
+
+[leanOptions]
+warningAsError = true
+
+[[require]]
+name = "hydra-lib-admission"
+path = "../admission/core"
+
+[[require]]
+name = "hydra-lib-admission-laws"
+path = "../admission/laws"
+
+[[require]]
+name = "hydra-lib-admission-rpc"
+path = "../admission/implementations/grpc"
+
+[[require]]
+name = "hydra-lib-authority"
+path = "../../storage/authority/core"
+
+[[require]]
+name = "hydra-lib-authority-laws"
+path = "../../storage/authority/laws"
+
+[[require]]
+name = "hydra-lib-completion-api"
+path = "../../storage/completion/api"
+
+[[require]]
+name = "hydra-lib-completion-laws"
+path = "../../storage/completion/laws"
+
+[[require]]
+name = "hydra-lib-completion-promotion"
+path = "../../storage/completion/core"
+
+[[require]]
+name = "hydra-lib-completion-sqlite"
+path = "../../storage/completion/implementations/sqlite"
+
+[[require]]
+name = "hydra-lib-delivery"
+path = "../delivery/core"
+
+[[require]]
+name = "hydra-lib-delivery-api"
+path = "../delivery/api"
+
+[[require]]
+name = "hydra-lib-delivery-files"
+path = "../delivery/implementations/files"
+
+[[require]]
+name = "hydra-lib-delivery-files-laws"
+path = "../delivery/implementations/files-laws"
+
+[[require]]
+name = "hydra-lib-delivery-laws"
+path = "../delivery/laws"
+
+[[require]]
+name = "hydra-lib-delivery-nix"
+path = "../delivery/implementations/nix"
+
+[[require]]
+name = "hydra-lib-delivery-nix-laws"
+path = "../delivery/implementations/nix-laws"
+
+[[require]]
+name = "hydra-lib-delivery-postgres"
+path = "../delivery/implementations/postgres"
+
+[[require]]
+name = "hydra-lib-delivery-postgres-laws"
+path = "../delivery/implementations/postgres-laws"
+
+[[require]]
+name = "hydra-lib-delivery-rpc"
+path = "../delivery/implementations/grpc"
+
+[[require]]
+name = "hydra-lib-delivery-rpc-laws"
+path = "../delivery/implementations/grpc-laws"
+
+[[require]]
+name = "hydra-lib-delivery-session"
+path = "../delivery/session"
+
+[[require]]
+name = "hydra-lib-delivery-sqlite"
+path = "../delivery/implementations/sqlite"
+
+[[require]]
+name = "hydra-lib-delivery-sqlite-laws"
+path = "../delivery/implementations/sqlite-laws"
+
+[[require]]
+name = "hydra-lib-direct"
+path = "../../gateways/jobset/implementations/direct"
+
+[[require]]
+name = "hydra-lib-elasticity"
+path = "../elasticity/core"
+
+[[require]]
+name = "hydra-lib-elasticity-files-laws"
+path = "../elasticity/implementations/files-laws"
+
+[[require]]
+name = "hydra-lib-elasticity-kubernetes-laws"
+path = "../elasticity/implementations/kubernetes-laws"
+
+[[require]]
+name = "hydra-lib-elasticity-laws"
+path = "../elasticity/laws"
+
+[[require]]
+name = "hydra-lib-elasticity-postgres-laws"
+path = "../elasticity/implementations/postgres-laws"
+
+[[require]]
+name = "hydra-lib-elasticity-rpc"
+path = "../elasticity/implementations/grpc"
+
+[[require]]
+name = "hydra-lib-elasticity-rpc-laws"
+path = "../elasticity/implementations/grpc-laws"
+
+[[require]]
+name = "hydra-lib-elasticity-session"
+path = "../elasticity/session"
+
+[[require]]
+name = "hydra-lib-elasticity-sqlite"
+path = "../elasticity/implementations/sqlite"
+
+[[require]]
+name = "hydra-lib-evaluation"
+path = "../../compute/evaluation/core-journal"
+
+[[require]]
+name = "hydra-lib-evaluation-api"
+path = "../../compute/evaluation/api"
+
+[[require]]
+name = "hydra-lib-evaluation-laws"
+path = "../../compute/evaluation/laws"
+
+[[require]]
+name = "hydra-lib-evaluation-nix-cache"
+path = "../../compute/evaluation/implementations/nix-cache"
+
+[[require]]
+name = "hydra-lib-evaluation-nix-cache-laws"
+path = "../../compute/evaluation/implementations/nix-cache-laws"
+
+[[require]]
+name = "hydra-lib-evaluation-rpc"
+path = "../../compute/evaluation/implementations/grpc"
+
+[[require]]
+name = "hydra-lib-evaluation-rpc-laws"
+path = "../../compute/evaluation/implementations/grpc-laws"
+
+[[require]]
+name = "hydra-lib-evaluation-session"
+path = "../../compute/evaluation/session"
+
+[[require]]
+name = "hydra-lib-foundation"
+path = "../../foundation/core"
+
+[[require]]
+name = "hydra-lib-foundation-proof"
+path = "../../foundation/proof"
+
+[[require]]
+name = "hydra-lib-ingestion"
+path = "../../compute/evaluation/core-ingestion"
+
+[[require]]
+name = "hydra-lib-jobset-api"
+path = "../../gateways/jobset/api"
+
+[[require]]
+name = "hydra-lib-jobset-laws"
+path = "../../gateways/jobset/laws"
+
+[[require]]
+name = "hydra-lib-metering"
+path = "../../compute/metering/core"
+
+[[require]]
+name = "hydra-lib-metering-laws"
+path = "../../compute/metering/laws"
+
+[[require]]
+name = "hydra-lib-nix-api"
+path = "../../substrates/nix/api"
+
+[[require]]
+name = "hydra-lib-nix-laws"
+path = "../../substrates/nix/implementations/cli-laws"
+
+[[require]]
+name = "hydra-lib-nix-execution"
+path = "../../compute/worker/implementations/nix-execution"
+
+[[require]]
+name = "hydra-lib-nix-execution-laws"
+path = "../../compute/worker/implementations/nix-execution-laws"
+
+[[require]]
+name = "hydra-lib-placement"
+path = "../../compute/placement/core"
+
+[[require]]
+name = "hydra-lib-placement-laws"
+path = "../../compute/placement/laws"
+
+[[require]]
+name = "hydra-lib-planning"
+path = "../../compute/planning/core"
+
+[[require]]
+name = "hydra-lib-planning-files"
+path = "../../compute/planning/implementations/files"
+
+[[require]]
+name = "hydra-lib-planning-laws"
+path = "../../compute/planning/laws"
+
+[[require]]
+name = "hydra-lib-queue"
+path = "../queue/core"
+
+[[require]]
+name = "hydra-lib-queue-laws"
+path = "../queue/laws"
+
+[[require]]
+name = "hydra-lib-queue-nix"
+path = "../queue/implementations/nix"
+
+[[require]]
+name = "hydra-lib-queue-nix-laws"
+path = "../queue/implementations/nix-laws"
+
+[[require]]
+name = "hydra-lib-queue-postgres"
+path = "../queue/implementations/postgres"
+
+[[require]]
+name = "hydra-lib-queue-rpc"
+path = "../queue/implementations/grpc"
+
+[[require]]
+name = "hydra-lib-queue-rpc-laws"
+path = "../queue/implementations/grpc-laws"
+
+[[require]]
+name = "hydra-lib-queue-sqlite"
+path = "../queue/implementations/sqlite"
+
+[[require]]
+name = "hydra-lib-queue-sqlite-laws"
+path = "../queue/implementations/sqlite-laws"
+
+[[require]]
+name = "hydra-lib-registry-laws"
+path = "../registry/laws"
+
+[[require]]
+name = "hydra-lib-registry-realization-api"
+path = "../registry/api-realizations"
+
+[[require]]
+name = "hydra-lib-registry-sqlite"
+path = "../registry/implementations/storage-sqlite"
+
+[[require]]
+name = "hydra-lib-semantics"
+path = "../../foundation/semantics"
+
+[[require]]
+name = "hydra-lib-sessions"
+path = "../../substrates/protocol/sessions"
+
+[[require]]
+name = "hydra-lib-sql-api"
+path = "../../substrates/sql/api"
+
+[[require]]
+name = "hydra-lib-store"
+path = "../../storage/store/implementations/nix"
+
+[[require]]
+name = "hydra-lib-store-api"
+path = "../../storage/store/api"
+
+[[require]]
+name = "hydra-lib-store-laws"
+path = "../../storage/store/laws"
+
+[[require]]
+name = "hydra-lib-store-nix-laws"
+path = "../../storage/store/implementations/nix-laws"
+
+[[require]]
+name = "hydra-lib-transport"
+path = "../../substrates/protocol/implementations/grpc"
+
+[[require]]
+name = "hydra-lib-transport-laws"
+path = "../../substrates/protocol/implementations/grpc-laws"
+
+[[require]]
+name = "hydra-lib-web"
+path = "../../gateways/web/implementations/gateway"
+
+[[require]]
+name = "hydra-lib-web-laws-gateway"
+path = "../../gateways/web/implementations/gateway-laws"
+
+[[require]]
+name = "hydra-lib-web-laws-local"
+path = "../../gateways/web/implementations/local-laws"
+
+[[require]]
+name = "hydra-lib-worker"
+path = "../../compute/worker/core"
+
+[[require]]
+name = "hydra-lib-worker-laws"
+path = "../../compute/worker/laws"
+
+[[require]]
+name = "hydra-lib-worker-recovery-sqlite"
+path = "../../compute/worker/implementations/recovery-sqlite"
+
+[[require]]
+name = "hydra-lib-worker-rpc"
+path = "../../compute/worker/implementations/grpc"
+
+[[require]]
+name = "hydra-lib-worker-rpc-laws"
+path = "../../compute/worker/implementations/grpc-laws"
+
+[[require]]
+name = "hydra-lib-worker-server"
+path = "../../compute/worker/implementations/server"
+
+[[require]]
+name = "hydra-lib-worker-server-laws"
+path = "../../compute/worker/implementations/server-laws"
+
+[[require]]
+name = "hydra-lib-worker-session"
+path = "../../compute/worker/session"
+
+[[require]]
+git = "https://github.com/leanprover/cslib.git"
+name = "cslib"
+rev = "96d264a41f1584f752bfc3f1542e13349eed8526"
+
+[[require]]
+git = "https://github.com/RileyBetts/lean-grpc.git"
+name = "lean-grpc"
+rev = "2e7712ae2f43a26a03790b573e2d788616cef655"
+
+[[require]]
+git = "https://github.com/leanprover-community/mathlib4.git"
+name = "mathlib"
+rev = "58f6e1abecd1dd1ec62c854c5c1d0aa266502bcf"
+
+[[lean_lib]]
+globs = [ "HydraSystemLaws.+" ]
+name = "HydraSystemLaws"

@@ -15,7 +15,7 @@ program
       stdenv,
       systemd,
       sqlite,
-      postgresql_17,
+      postgresql,
       gitMinimal,
       openssh,
       cacert,
@@ -32,7 +32,7 @@ program
       ];
       text = ''
         export HYDRA_EVALUATOR_IETS=${lib.getExe iets}
-        export HYDRA_EVALUATOR_PSQL=${postgresql_17}/bin/psql
+        export HYDRA_EVALUATOR_PSQL=${postgresql}/bin/psql
         export HYDRA_EVALUATOR_SQLITE=${sqlite}/bin/sqlite3
         ${lib.optionalString stdenv.hostPlatform.isLinux ''
           export HYDRA_EVALUATOR_SYSTEMD_RUN=${systemd}/bin/systemd-run

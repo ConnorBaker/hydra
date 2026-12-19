@@ -1,0 +1,33 @@
+defaultTargets = ["HydraDeliverySQLiteLaws"]
+name = "hydra-lib-delivery-sqlite-laws"
+
+[leanOptions]
+warningAsError = true
+
+[[require]]
+name = "hydra-lib-completion-sqlite"
+path = "../../../../storage/completion/implementations/sqlite"
+
+[[require]]
+name = "hydra-lib-delivery"
+path = "../../core"
+
+[[require]]
+name = "hydra-lib-delivery-nix"
+path = "../nix"
+
+[[require]]
+name = "hydra-lib-delivery-sqlite"
+path = "../sqlite"
+
+[[require]]
+name = "hydra-lib-foundation-proof"
+path = "../../../../foundation/proof"
+
+[[require]]
+name = "hydra-lib-store"
+path = "../../../../storage/store/implementations/nix"
+
+[[lean_lib]]
+globs = [ "HydraDeliverySQLiteLaws.+" ]
+name = "HydraDeliverySQLiteLaws"

@@ -1,0 +1,9 @@
+defaultTargets = ["HydraWorkerApi"]
+name = "hydra-lib-worker-api"
+
+[leanOptions]
+warningAsError = true
+
+[[lean_lib]]
+globs = [ "HydraWorkerApi.+" ]
+name = "HydraWorkerApi"

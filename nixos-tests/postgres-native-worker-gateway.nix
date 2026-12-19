@@ -49,7 +49,7 @@ assert !externalRoute || (routed && !beforeDetachedRead);
 let
   pkgs = nixpkgs.legacyPackages.${system};
   inherit (pkgs) lib;
-  postgres = pkgs.postgresql_17;
+  postgres = pkgs.postgresql;
   # Dynamic preparation and receiving roots use this guest's local store.
   routedController = headless && routed;
   peerController = headless && !evidenced && !routed;
@@ -227,18 +227,18 @@ let
     '';
   driver =
     if peerController || (routed && !evidenced && !externalRoute) then
-      ../lean-tests/PostgresNativeWorkerGateway.py
+      ../lean-tests/control/PostgresNativeWorkerGateway.py
     else
       let
         files = lib.fileset.toSource {
-          root = ../lean-tests;
+          root = ../lean-tests/control;
           fileset = lib.fileset.unions [
-            ../lean-tests/PostgresNativeWorkerGateway.py
+            ../lean-tests/control/PostgresNativeWorkerGateway.py
             (
               if evidenced then
-                ../lean-tests/PostgresWorkerEvidence.py
+                ../lean-tests/control/PostgresWorkerEvidence.py
               else
-                ../lean-tests/PostgresSharedCapacity.py
+                ../lean-tests/control/PostgresSharedCapacity.py
             )
           ];
         };
@@ -282,7 +282,7 @@ let
     in
     pkgs.runCommand "hydra-worker-control-probe" { nativeBuildInputs = [ generator ]; } ''
       mkdir -p "$out"
-      cp ${../packages/worker/implementations/grpc/HydraWorkerRpc/Grpc/control.proto} control.proto
+      cp ${../packages/compute/worker/implementations/grpc/HydraWorkerRpc/Grpc/control.proto} control.proto
       python -m grpc_tools.protoc --proto_path=. --python_out="$out" --grpc_python_out="$out" control.proto
     '';
   plannerOracle = import ./planner-gate.nix { inherit pkgs; };
@@ -325,7 +325,7 @@ let
       "dispatch";
   dispatchChild = pkgs.writeShellScript "dispatch-child" ''
     set -euo pipefail
-    exec ${lib.getExe leanPrograms.hydra-lean} -DwarningAsError=true --run ${../lean-tests/NamedRound.lean} \
+    exec ${lib.getExe leanPrograms.hydra-lean} -DwarningAsError=true --run ${../lean-tests/compute/NamedRound.lean} \
       ${childMode} ${lib.getExe scheduler} ${postgres}/bin/psql ${state}/producer "$1" ${system}
   '';
   childRun = pkgs.writeShellScript "named-child" ''
@@ -345,7 +345,7 @@ let
       test ! -e "$output"
     fi
     export TMPDIR=${state} PGHOST=/run/postgresql PGDATABASE=named_admission PGUSER=${database}
-    exec ${lib.getExe leanPrograms.hydra-lean} -DwarningAsError=true --run ${../lean-tests/NamedAdmission.lean} \
+    exec ${lib.getExe leanPrograms.hydra-lean} -DwarningAsError=true --run ${../lean-tests/gateways/NamedAdmission.lean} \
       "$1" ${postgres}/bin/psql named_source named_other ${pkgs.sqlite.bin}/bin/sqlite3 \
       ${state}/producer ${lib.getExe leanPrograms.hydra-lean-evaluator} ${childProducer} \
       ${childService} ${lib.getExe leanPrograms.hydra-worker} ${pkgs.coreutils}/bin/false ${system} \

@@ -1,0 +1,38 @@
+defaultTargets = ["HydraDirect"]
+name = "hydra-lib-direct"
+
+[leanOptions]
+warningAsError = true
+
+[[require]]
+name = "hydra-lib-evaluation-api"
+path = "../../../../compute/evaluation/api"
+
+[[require]]
+name = "hydra-lib-evaluation-nix-cache"
+path = "../../../../compute/evaluation/implementations/nix-cache"
+
+[[require]]
+name = "hydra-lib-ingestion"
+path = "../../../../compute/evaluation/core-ingestion"
+
+[[require]]
+name = "hydra-lib-nix"
+path = "../../../../substrates/nix/implementations/cli"
+
+[[require]]
+name = "hydra-lib-nix-api"
+path = "../../../../substrates/nix/api"
+
+[[require]]
+name = "hydra-lib-placement-api"
+path = "../../../../compute/placement/api"
+
+[[require]]
+git = "https://github.com/leanprover-community/batteries"
+name = "batteries"
+rev = "18769424d1fbdc9c879be31a1c59d2f3aa5622b1"
+
+[[lean_lib]]
+globs = [ "HydraDirect.+" ]
+name = "HydraDirect"

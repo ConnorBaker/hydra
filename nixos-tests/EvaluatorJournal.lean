@@ -4,10 +4,12 @@ import HydraCompletionSql.Codec
 import HydraEvaluation.Capture
 import HydraEvaluationRpc.Grpc
 import HydraNix.Iets
-import HydraEvaluation.IetsJournal
+import HydraEvaluationNixCache.IetsJournal
 import HydraIngestion.Remote
 import HydraEvaluationSQLite.Journal
 import HydraWeb.Jobsets.Durable
+import HydraCompletionSqlLaws.Codec
+import HydraCompletionSQLiteLaws.Store
 
 namespace HydraEvaluatorJournalTest
 

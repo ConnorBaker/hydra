@@ -19,7 +19,7 @@ let
   };
   inherit (pkgs.lib) getExe optionalAttrs optionalString;
   unit = pkgs.lib.removeSuffix ".service" host.settings.unit;
-  manager = pkgs.callPackage ../packages/nix/implementations/linux-process/package.nix { };
+  manager = pkgs.callPackage ../packages/substrates/nix/implementations/linux-process/package.nix { };
   locate = pkgs.writeShellScript "locate-scoped-sandbox" ''
     set -eu
     pid=$(${pkgs.systemd}/bin/systemctl show --property=MainPID --value ${host.settings.unit})

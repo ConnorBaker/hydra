@@ -1,0 +1,13 @@
+defaultTargets = ["HydraSqlSQLite"]
+name = "hydra-lib-sql-sqlite"
+
+[leanOptions]
+warningAsError = true
+
+[[require]]
+name = "hydra-lib-sql"
+path = "../process"
+
+[[lean_lib]]
+globs = [ "HydraSqlSQLite.+" ]
+name = "HydraSqlSQLite"

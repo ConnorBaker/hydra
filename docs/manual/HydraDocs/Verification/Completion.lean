@@ -4,7 +4,6 @@ import VersoManual
 open Verso.Genre Manual
 open Informal
 
-set_option verso.blueprint.project "HydraDocs"
 
 #doc (Manual) "Durable completion" =>
 
@@ -561,7 +560,7 @@ This eight-guest variant needs 30 GiB of guest memory before host overhead. The 
 tag := "warm-pressure-checks"
 %%%
 
-* *Calibration.* `lean-tests/RealizationTelemetry.lean` exports zero CPU delta with unavailable memory, then positive CPU. Check pair identity, boot and clock. Reject reset, disappearance or changed invocation. Subtract manager delay before rounding. Private files and synthetic manager leave clock synchronization and host attribution open.
+* *Calibration.* `lean-tests/compute/RealizationTelemetry.lean` exports zero CPU delta with unavailable memory, then positive CPU. Check pair identity, boot and clock. Reject reset, disappearance or changed invocation. Subtract manager delay before rounding. Private files and synthetic manager leave clock synchronization and host attribution open.
 * *Demand.* `WarmPool.lean` seeds protected named SQLite with and without charge. `WarmPool.py` runs the continuous scheduler against simulated `kubectl`. Each baseline Deployment read publishes a synthetic pair. Over one second 500001 μs rounds up to 501 milli-threads. Only the charged source activates its standby. Replay starts the idle grace period. The gate closes before requesting zero replicas. Verify waiting, contraction and return to cold with unchanged grants and no standby grant.
 * *No signal.* Exclude missing or malformed samples, pre-start, stale or future readings, wrong scopes or clocks, short intervals and reused elapsed endpoints. Unknown, reset, zero and below-threshold CPU give no signal. Legacy one-shot output omits pressure. No job-level CPU attribution or latency claim.
 
@@ -574,7 +573,7 @@ tag := "warm-pressure-checks"
 
 ## Check the baseline relay with scripted samples
 
-`lean-tests/BaselineRelay.lean` combines synthetic producer readings, in-process unary calls, actual file replacement and named SQLite grants.
+`lean-tests/control/BaselineRelay.lean` combines synthetic producer readings, in-process unary calls, actual file replacement and named SQLite grants.
 
 * Fresh challenges preserve the pair. A foreign challenge fails decoding. The file remains absent for a wrong population or boot, missing or reset counter, future time, stale endpoint or overlong interval. Reject mixed-case reserved names but accept shorter or nonhex lookalikes.
 * Preserve the original pair. For a fixed charged source, start and watermark, read 500 milli-threads then consume a replacement zero without a signal. Neither replay with a newer UTC stamp nor elapsed progress with older UTC replaces zero.

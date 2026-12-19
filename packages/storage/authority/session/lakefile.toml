@@ -1,0 +1,22 @@
+defaultTargets = ["HydraAuthoritySession"]
+name = "hydra-lib-authority-session"
+
+[leanOptions]
+warningAsError = true
+
+[[require]]
+name = "hydra-lib-authority"
+path = "../core"
+
+[[require]]
+name = "hydra-lib-completion-api"
+path = "../../completion/api"
+
+[[require]]
+git = "https://github.com/leanprover/cslib.git"
+name = "cslib"
+rev = "96d264a41f1584f752bfc3f1542e13349eed8526"
+
+[[lean_lib]]
+globs = [ "HydraAuthoritySession.+" ]
+name = "HydraAuthoritySession"

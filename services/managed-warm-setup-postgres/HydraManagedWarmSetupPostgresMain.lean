@@ -1,4 +1,8 @@
+module
+
 import HydraDirectoryPostgres.ExecutorDirectory
+import HydraFoundation.Cli
+import HydraFoundation.Distinct
 import HydraQueuePostgres.NamedRealizationConsumer.ManagedWarm
 import HydraSqlPostgres.Service
 import HydraQueuePostgres.RegistrationAdmission.Identity
@@ -183,12 +187,16 @@ private def installHistory (source writer : Tx) (c : Config)
 
 private def prepare (c : Setup) (raw : Json) : IO (Tx → Tx → Tx → IO Json) := do
   let grouped ← IO.ofExcept (groupedSetup c raw)
-  let fields ← IO.ofExcept raw.getObj?
-  let election ← IO.ofExcept ((fields.get? "scalerElection").mapM (Lean.fromJson? (α := Bool)))
+  let (election, realLimits, evalLimits) ← IO.ofExcept <| Hydra.Config.decodeObj raw fun fields =>
+    let election := match fields.get? "scalerElection" with
+      | none => .ok none
+      | some v => some <$> Hydra.Config.Validate.ofExcept (Lean.fromJson? (α := Bool) v)
+    (fun e => (e, fields.get? "realizationResourceLimits", fields.get? "evaluationResourceLimits")) <$>
+      election
   let policy ← mode c (election.getD false) grouped
-  let destLimits ← realizationLimits c (fields.get? "realizationResourceLimits") grouped
+  let destLimits ← realizationLimits c realLimits grouped
   let offer ← validate c grouped destLimits
-  let capacity ← evaluatorLimits c (fields.get? "evaluationResourceLimits")
+  let capacity ← evaluatorLimits c evalLimits
   let admission ← IO.ofExcept (RealizationEligibility.provisionManaged
     raw offer.worker offer.claimant offer.profile)
   let id ← IO.ofExcept (Hydra.Evaluator.JournalAuthority.parse c.rule.authority)
@@ -196,7 +204,7 @@ private def prepare (c : Setup) (raw : Json) : IO (Tx → Tx → Tx → IO Json)
   let routes := #[Endpoint.bound endpoint]
   return fun source ledger managed => do
     let databases ← [source, ledger, managed].mapM inspect
-    unless (databases.map Prod.fst).eraseDups.length == 3 && databases.all (!·.2) do
+    unless (databases.map Prod.fst).allDistinct && databases.all (!·.2) do
       throw (IO.userError "expected three distinct fresh databases without Hydra schemas")
     let evaluator ← ResourceReservedPostgres.openWith ledger "evaluation" capacity
     let some pin := evaluator.authority.lineage | throw (IO.userError "missing evaluator pin")
@@ -290,23 +298,29 @@ private structure ExistingManaged where
   deriving Lean.FromJson
 
 private def attachGroup (psql path : System.FilePath) : IO Unit := do
-  let raw ← IO.ofExcept (Json.parse (← IO.FS.readFile path))
-  let c : Setup ← IO.ofExcept (Lean.fromJson? raw)
-  let fields ← IO.ofExcept raw.getObj?
-  let grouped ← IO.ofExcept (Lean.fromJson? (α := Bool) (fields.getD "groupedManaged" (toJson false)))
+  let raw ← Hydra.Cli.parseJsonFile path
+  let (c, grouped, existing, evalLimits, election) ← IO.ofExcept <| Hydra.Config.decodeObj raw fun fields =>
+    let election := match fields.get? "scalerElection" with
+      | none => .ok none
+      | some v => some <$> Hydra.Config.Validate.ofExcept (Lean.fromJson? (α := Bool) v)
+    (fun c grouped existing election =>
+        (c, grouped, existing, fields.get? "evaluationResourceLimits", election)) <$>
+      Hydra.Config.Validate.ofExcept (Lean.fromJson? (α := Setup) raw) <*>
+      Hydra.Config.fieldD fields "groupedManaged" false <*>
+      Hydra.Config.field (α := ExistingManaged) fields "existingManaged" <*>
+      election
   unless grouped do throw (IO.userError "attach-group requires groupedManaged")
   if c.controlledIntake.getD false || c.controllerTerm.isSome || c.issue.isSome then
     throw (IO.userError "attach-group conflicts with controlled intake")
   let some pin := c.invocationRange
     | throw (IO.userError "attach-group requires a disjoint invocationRange")
   let alloc ← IO.ofExcept pin.assignment
-  let existing : ExistingManaged ← IO.ofExcept (raw.getObjVal? "existingManaged" >>= Lean.fromJson?)
   let destLimits := existing.resourceLimits.qsort (fun a b => a.name < b.name)
   ResourceReservedPostgres.validateLimits existing.pool destLimits
   let _ ← validate c true destLimits
   discard <| IO.ofExcept (NamedEvaluationMaterialization.PlacementSet.validate c.rule)
   unless c.rule.placements.size > 1 do throw (IO.userError "expected multiple grouped placements")
-  let capacity ← evaluatorLimits c (fields.get? "evaluationResourceLimits")
+  let capacity ← evaluatorLimits c evalLimits
   let id ← IO.ofExcept (Hydra.Evaluator.JournalAuthority.parse c.rule.authority)
   let endpoint := Protected.grpc id c.evaluationPlacement.claimant ⟨c.host, c.port.toUInt16, 10000⟩
   let routes := #[Endpoint.bound endpoint]
@@ -315,8 +329,9 @@ private def attachGroup (psql path : System.FilePath) : IO Unit := do
   let ledger := tx c.ledger
   let managed := tx c.managed
   let databases ← [source, ledger, managed].mapM inspect
-  unless (databases.map Prod.fst).eraseDups.length == 3 && !databases[0]!.2 &&
-      !databases[1]!.2 && databases[2]!.2 do
+  let validDatabases := (databases.map Prod.fst).allDistinct &&
+    databases[0]?.any (!·.2) && databases[1]?.any (!·.2) && databases[2]?.any (·.2)
+  unless validDatabases do
     throw (IO.userError "expected two fresh evaluator databases and one existing managed fleet database")
   let claimants := c.rule.placements.map (·.claimant)
   let fleet : WarmPool.Postgres.Config :=
@@ -350,7 +365,6 @@ private def attachGroup (psql path : System.FilePath) : IO Unit := do
     ("destination", receipt d c.managed c.managed none),
     ("wireHistory", toJson fleet.wireHistory), ("scope", toJson fleet.scope),
     ("evaluationPlacement", toJson c.evaluationPlacement), ("rule", toJson c.rule)]
-  let election ← IO.ofExcept ((fields.get? "scalerElection").mapM (Lean.fromJson? (α := Bool)))
   let result := (Json.mkObj [("project", toJson c.project), ("jobset", toJson c.jobset),
     ("host", toJson c.host), ("port", toJson c.port), ("managedWarmQueue", pins)]).setObjVal!
     "groupedManaged" true
@@ -358,20 +372,32 @@ private def attachGroup (psql path : System.FilePath) : IO Unit := do
   let result := if election.getD false then result.setObjVal! "scalerElection" true else result
   IO.println result.compress
 
-def main (args : List String) : IO Unit := do
-  if let [psql, "--attach-group", path] := args then
-    return ← attachGroup psql path
-  let [psql, path] := args
-    | throw (IO.userError "usage: hydra-managed-warm-setup-postgres [--attach-group] CONFIG")
-  let raw ← IO.ofExcept (Json.parse (← IO.FS.readFile path))
-  let c : Setup ← IO.ofExcept (Lean.fromJson? raw)
-  let install ← prepare c raw
-  let tx := fun (target : ServiceTarget) => (target.connection psql).transaction
-  let pins ← try
-    install (tx c.source) (tx c.ledger) (tx c.managed)
-  catch error =>
-    report "source" (tx c.source)
-    report "ledger" (tx c.ledger)
-    report "managed" (tx c.managed)
-    throw (IO.userError s!"Installation unconfirmed. Inspect all three databases before recovery. {error}")
-  IO.println pins.compress
+private def usage := "usage: hydra-managed-warm-setup-postgres [--attach-group] CONFIG"
+
+private inductive SetupCommand where
+  | setup (psql path : System.FilePath)
+  | attachGroup (psql path : System.FilePath)
+
+private def parseArgs : List String → Except String SetupCommand
+  | [psql, "--attach-group", path] => .ok (.attachGroup psql path)
+  | [psql, path] => .ok (.setup psql path)
+  | _ => Hydra.Cli.failUsage usage
+
+private def execute : SetupCommand → IO Unit
+  | .attachGroup psql path => attachGroup psql path
+  | .setup psql path => do
+    let raw ← Hydra.Cli.parseJsonFile path
+    let c : Setup ← IO.ofExcept (Lean.fromJson? raw)
+    let install ← prepare c raw
+    let tx := fun (target : ServiceTarget) => (target.connection psql).transaction
+    let pins ← try
+      install (tx c.source) (tx c.ledger) (tx c.managed)
+    catch error =>
+      report "source" (tx c.source)
+      report "ledger" (tx c.ledger)
+      report "managed" (tx c.managed)
+      throw (IO.userError s!"Installation unconfirmed. Inspect all three databases before recovery. {error}")
+    IO.println pins.compress
+
+public def main : List String → IO Unit :=
+  Hydra.Cli.dispatchWrappedUnitAt 1 usage parseArgs execute

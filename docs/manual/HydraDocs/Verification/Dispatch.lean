@@ -4,7 +4,6 @@ import VersoManual
 open Verso.Genre Manual
 open Informal
 
-set_option verso.blueprint.project "HydraDocs"
 
 #doc (Manual) "Placement, admission and dispatch recovery" =>
 
@@ -23,7 +22,7 @@ set_option verso.blueprint.project "HydraDocs"
   * {ref "check-worker-recovery"}[Launch recovery], {ref "check-managed-settlement"}[managed settlement] and {ref "check-cpu-arbitration"}[pausing competing builds]
 :::
 
-The {bpref "bounded-dispatch-reconciliation"}[bounded reconciliation] `#eval` in `lean-tests/denotation.lean` passed with pinned Lean. One pass uses injected discovery, in-memory grants and caller-supplied work and evidence checks. It looks up each generation once, preserving first occurrence order. Two workers overlap at concurrency two. The third fills the first vacancy while worker one remains gated.
+The {bpref "bounded-dispatch-reconciliation"}[bounded reconciliation] `#eval` in `lean-tests/control/denotation.lean` passed with pinned Lean. One pass uses injected discovery, in-memory grants and caller-supplied work and evidence checks. It looks up each generation once, preserving first occurrence order. Two workers overlap at concurrency two. The third fills the first vacancy while worker one remains gated.
 
 :::table +header
 * * Generation
@@ -68,9 +67,9 @@ tag := "check-grant-retry"
   * After one evaluator seal, switch to a different operation and journal with identical key, assignment and claimant. The second request stays pending and charged. Restoring the first file allows original settlement.
 :::
 
-SQLite must roll back earlier writes on batch error. Before changing clients, run `python3 lean-tests/SQLiteTransactions.py /absolute/path/to/sqlite3` in the pinned development environment. The runtime accepts explicit executables without probing.
+SQLite must roll back earlier writes on batch error. Before changing clients, run `python3 lean-tests/substrates/SQLiteTransactions.py /absolute/path/to/sqlite3` in the pinned development environment. The runtime accepts explicit executables without probing.
 
-`lean-tests/SQLiteTransactions.py` commits a control row, then prints a tentative result after inserting another row and triggers a uniqueness error. A fresh process must see only the control. Both Nix shells returned errors for both command argument and single-line standard input. SQLite 3.54.1 rolled back both batches. 3.53.1 retained the second row twice. Multiline input concealed the defect.
+`lean-tests/substrates/SQLiteTransactions.py` commits a control row, then prints a tentative result after inserting another row and triggers a uniqueness error. A fresh process must see only the control. Both Nix shells returned errors for both command argument and single-line standard input. SQLite 3.54.1 rolled back both batches. 3.53.1 retained the second row twice. Multiline input concealed the defect.
 
 ## Recover the original grant or withdrawal
 
@@ -187,7 +186,7 @@ Simulated replacement assumes truthful identity and starts no builder. Authentic
 
 ## Stage the derivation before execution
 
-`lean-tests/DerivationReplica.lean` leaves file-cache metadata online while disabling archives. Only a complete worker succeeds. Cold and locally corrupted workers fail. `lean-tests/WorkerStartup.py` checks direct mode and invalid routes before port binding.
+`lean-tests/gateways/DerivationReplica.lean` leaves file-cache metadata online while disabling archives. Only a complete worker succeeds. Cold and locally corrupted workers fail. `lean-tests/control/WorkerStartup.py` checks direct mode and invalid routes before port binding.
 
 :::table +header
 * * Named consumer in `DerivationReplica.lean` with SQLite cursor
@@ -572,7 +571,7 @@ At `cbf625c3` on `x86_64-linux`, the aggregate built `hydra-direct-gateway` and 
 
 With fixed protobuf plan, reject wrong media type, absent or duplicate HTTP status and duplicate content type or success trailers. Accept parameterized gRPC media type. Preserve non-success gRPC status.
 
-`lean-tests/Locality.lean` tests {bpref "queue-locality-forecast"}[locality] at admission for inline and in-process pinned HiGHS planning on the named SQLite queue. Synthetic transfer costs penalize the first choice regardless of ties. Preserve chosen worker’s exact grant inputs and hard CPU demand. Missing, duplicate, stale or mismatched estimates, excess CPU demand or failed second solve keep original placement. Competing forecast files block grants.
+`lean-tests/gateways/Locality.lean` tests {bpref "queue-locality-forecast"}[locality] at admission for inline and in-process pinned HiGHS planning on the named SQLite queue. Synthetic transfer costs penalize the first choice regardless of ties. Preserve chosen worker’s exact grant inputs and hard CPU demand. Missing, duplicate, stale or mismatched estimates, excess CPU demand or failed second solve keep original placement. Competing forecast files block grants.
 
 ## Bound queue reads and recover the next page
 
@@ -724,7 +723,7 @@ Release permits first fit on A without further CPU advice. Managed Nix builds in
 tag := "worker-locality-checks"
 %%%
 
-Run `nix build -L --no-link .#checks.x86_64-linux.lean-laws` for {ref "worker-locality-deployment"}[worker locality]. Regenerate bindings with pinned `protoc`, built `protocGenLean4Grpc` and `bash packages/worker/implementations/grpc/HydraWorkerRpc/Grpc/Footprint/regenerate.sh`.
+Run `nix build -L --no-link .#checks.x86_64-linux.lean-laws` for {ref "worker-locality-deployment"}[worker locality]. Regenerate bindings with pinned `protoc`, built `protocGenLean4Grpc` and `bash packages/compute/worker/implementations/grpc/HydraWorkerRpc/Grpc/Footprint/regenerate.sh`.
 
 `PhaseAdvice.lean` gives two requests identical four synthetic scores under different input sharing patterns. {bpref "placement-transfer-estimate"}[Comparison] moves only request two from A to B both times. Counting missing paths once per destination raises bytes by 896 with sharing and lowers them by 128 without. No Nix or HTTP.
 
@@ -1108,7 +1107,7 @@ This test exercises a controlled transfer on each isolated guest. It assumes exc
   * Input-addressed work stays standard even with missing expected path. {bpref "managed-nix-floating-selection"}[Floating declaration] preserves `^dev` in floating mode without inventing path. Undeclared output fails.
 * * Two workers with different {bpref "named-realization-eligibility"}[systems]
   * Compatible second worker gets exact grant. Metadata loss before submission prevents proposal and charge. Incompatible policy preserves pending preparation. Once committed recover charge without resolver.
-* * `lean-tests/EligibilityReads.py`
+* * `lean-tests/control/EligibilityReads.py`
   * Sixteen SQLite registrations, two eligible placements each, one free slot. Scripted Nix counts one {bpref "batch-derivation-reads"}[derivation read] per batch and one fresh read for sole submission. Vary metadata source, store directory, derivation, output, declared path and system. Retry malformed or absent replies.
 * * Change system before submission
   * Defer first proposal and grant other worker after replanning. Losing observation leaves neither journal entry nor grant. Later sweep in same scheduler sees changed system.

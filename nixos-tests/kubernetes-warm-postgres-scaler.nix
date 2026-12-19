@@ -6,7 +6,7 @@
 let
   pkgs = nixpkgs.legacyPackages.${system};
   inherit (pkgs) lib;
-  pg = pkgs.postgresql_17;
+  pg = pkgs.postgresql;
   scaler = pkgs.callPackage leanRuntime.programs.hydra-managed-warm-scaler-postgres.wrap { };
   scheduler = pkgs.callPackage leanRuntime.programs.hydra-scheduler-postgres.wrap { };
   bootstrap = leanRuntime.interpreterFor [ "nixos-tests/KubernetesWarmPostgresScaler.lean" ];

@@ -3,7 +3,7 @@
 { pkgs }:
 let
   inherit (pkgs) lib;
-  pg = pkgs.postgresql_17;
+  pg = pkgs.postgresql;
   database = {
     networking.firewall.allowedTCPPorts = [ 5432 ];
     virtualisation.memorySize = 1024;

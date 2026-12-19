@@ -1,79 +1,98 @@
+import HydraStore.NamedReceipt.Handoff
 import HydraNixExecution.Agent
 import HydraNixExecution.NixExecutionBoundary.Result
+import HydraNixExecutionLaws.NixExecutionBoundary.Result
+import HydraNixLaws.Direct
+import HydraNixLaws.NixActivities
+import HydraStoreLaws.AdmissibleRealization
 import HydraNixExecution.NixExecutionBoundary.OutputRoot
 import HydraCompletionSQLite.ResourceReserved
-import HydraCompletionSQLite.ManagedRetention
-import HydraDelivery.ManagedPublication
-import HydraDeliveryLaws.ManagedPublication.Reclaim
+import HydraCompletionSQLiteLaws.Runtime.ManagedRetention
+import HydraDeliveryNix.ManagedPublication
+import HydraSystemLaws.Delivery.ManagedPublication.Reclaim
 import HydraDelivery.NamedDelivery
-import HydraDelivery.NamedDelivery.Command
+import HydraDeliveryFiles.NamedDelivery.Command
 import HydraDeliveryPostgres.NamedDelivery.Journal
+import HydraDeliveryFiles.NamedDelivery.Publication
 import HydraDelivery.NamedDelivery.Direct
-import HydraDelivery.NamedDelivery.Direct.Command
+import HydraDeliveryFiles.NamedDelivery.Direct.Command
 import HydraDeliverySQLite.NamedDelivery.Direct
-import HydraDelivery.NamedDelivery.Core
+import HydraDeliveryApi.NamedDelivery.Core
 import HydraDeliveryRpc.NamedDelivery.Grpc
-import HydraDeliveryLaws.NamedDelivery.Grpc
-import HydraDeliveryLaws.NamedDelivery.Sender
-import HydraDelivery.NamedDelivery.Issuance
+import HydraDeliveryRpcLaws.NamedDelivery.Grpc
+import HydraDeliveryRpcLaws.NamedDelivery.Archive
+import HydraSystemLaws.Delivery.NamedDelivery.Grpc
+import HydraSystemLaws.Delivery.NamedDelivery.Sender
+import HydraDeliveryFiles.NamedDelivery.Issuance
 import HydraDelivery.NamedDelivery.Issue
-import HydraDeliveryLaws.NamedDelivery.Issue.Delivery
-import HydraDeliveryLaws.NamedDelivery.Journal
-import HydraDeliveryLaws.NamedDelivery.Listener
-import HydraDeliveryLaws.NamedDelivery.Journal.Group
-import HydraDeliveryLaws.NamedDelivery.Journal.Interval
-import HydraDeliveryLaws.NamedDelivery.Publication
-import HydraDeliveryLaws.NamedDelivery.Publication.Subscriber
+import HydraSystemLaws.Delivery.NamedDelivery.Issue.Delivery
+import HydraSystemLaws.Delivery.NamedDelivery.Journal
+import HydraDeliveryNixLaws.NamedDelivery.Listener
+import HydraSystemLaws.Delivery.NamedDelivery.Journal.Group
+import HydraSystemLaws.Delivery.NamedDelivery.Journal.Interval
+import HydraSystemLaws.Delivery.NamedDelivery.Publication
+import HydraSystemLaws.Delivery.NamedDelivery.Publication.Subscriber
 import HydraDeliverySQLite.NamedDelivery.Registration
 import HydraQueueSQLite.DurableQueue.Selection
 import HydraRegistrySQLite.JobsetRunRegistry
 import HydraDeliverySQLite.NamedDelivery.Worker
-import HydraDelivery.NamedRetention
+import HydraDeliveryNix.NamedRetention
 import HydraDelivery.RetainedPublication
-import HydraDelivery.RetainedPublication.Nix
-import HydraExecutionLaws.JobPublication.Retained
-import HydraStoreLaws.DestinationReader
+import HydraDeliveryNix.RetainedPublication.Nix
+import HydraEvaluationLaws.Execution.JobPublication.Retained
+import HydraSystemLaws.Store.DestinationReader
 import HydraStore.DerivationFootprint
 import HydraStore.DerivationReplica
-import HydraStoreLaws.DerivationReplica.Advertised
+import HydraStoreNixLaws.DerivationReplica
+import HydraStoreNixLaws.DerivationReplica.Advertised
+import HydraStore.DurablePublication
+import HydraStoreNixLaws.DurablePublication
 import HydraStoreReplicaSQLite.Registry
 import HydraStore.NamedReceipt
-import HydraStore.NamedReceipt.Handoff
+import HydraStoreNixLaws.NamedReceipt
+import HydraStoreNixLaws.Runtime.NamedReceipt.Handoff
 import HydraStore.NamedReceipt.Probe
-import HydraDelivery.Store.NamedReceipt.Receiver
-import HydraStoreLaws.NamedReceipt.Guard
-import HydraDeliveryLaws.NamedReceipt.Cache
-import HydraDeliveryLaws.NamedReceipt.Receiver
-import HydraStoreLaws.NamedReceipt.Recovery
-import HydraDeliveryLaws.NamedRetention
-import HydraStore.NamedReceipt.Report
+import HydraDeliveryNix.Store.NamedReceipt.Receiver
+import HydraSystemLaws.Store.NamedReceipt.Guard
+import HydraSystemLaws.Delivery.NamedReceipt.Cache
+import HydraSystemLaws.Delivery.NamedReceipt.Receiver
+import HydraSystemLaws.Store.NamedReceipt.Recovery
+import HydraSystemLaws.Delivery.NamedRetention
+import HydraStoreApi.NamedReceipt.Report
 import HydraNix.Nix
 import HydraStore.PublicationEvidence
-import HydraStoreLaws.PublicationEvidence.Capture
-import HydraStoreLaws.PublicationRecovery
-import HydraStoreLaws.PublicationRefinement
-import HydraStoreLaws.PublicationRefinement.Joint
-import HydraStoreLaws.PublicationRefinement.Joint.Projection
-import HydraStoreLaws.PublicationRefinement.Joint.Retention
-import HydraStoreLaws.PublicationRefinement.Joint.Interval
-import HydraStoreLaws.PublicationTransfer
+import HydraStoreNixLaws.PublicationEvidence
+import HydraStoreNixLaws.PublicationEvidence.Capture
+import HydraSystemLaws.Store.PublicationRecovery
+import HydraSystemLaws.Store.PublicationRefinement
+import HydraSystemLaws.Store.PublicationRefinement.Joint
+import HydraSystemLaws.Store.PublicationRefinement.Joint.Projection
+import HydraSystemLaws.Store.PublicationRefinement.Joint.Retention
+import HydraSystemLaws.Store.PublicationRefinement.Joint.Interval
+import HydraSystemLaws.Store.PublicationTransfer
 import HydraNix.Realization
-import HydraStoreLaws.RealizationRefinement
-import HydraStoreLaws.RealizationRefinement.Invocation
-import HydraStoreLaws.RealizationRefinement.GeneratedInvocation
-import HydraWorkerLaws.Protocol.NamedAuthority.Staging
-import HydraWorkerFilesystemLaws.NixExecutionBoundary.NamedDemand
+import HydraNixLaws.Realization
+import HydraStoreNixLaws.RealizationRefinement
+import HydraStoreNixLaws.RealizationRefinement.Invocation
+import HydraStoreNixLaws.RealizationRefinement.GeneratedInvocation
+import HydraNixExecutionLaws.Authority.Protocol.NamedAuthority.Staging
+import HydraNixExecutionLaws.NixExecutionBoundary.NamedDemand
 import HydraStore.Retention
+import HydraStoreNixLaws.Retention
 import HydraStore.ArtifactTransfer
-import HydraStoreLaws.ArtifactTransfer
+import HydraStoreNixLaws.ArtifactTransfer
 import HydraStore.VerifiedTransfer
+import HydraStoreNixLaws.VerifiedTransfer
 import VersoBlueprint
 import VersoManual
+import HydraDeliveryFilesLaws.NamedDelivery.Command
+import HydraDeliveryPostgresLaws.NamedDelivery.Journal
+import HydraDeliverySQLiteLaws.NamedDelivery.Worker
+import HydraStoreNixLaws.NamedReceipt.Probe
 
 open Verso.Genre Manual
 open Informal
 
-set_option verso.blueprint.project "HydraDocs"
 set_option verso.blueprint.autoDeps.expandUntagged false
 set_option verso.blueprint.externalCode.strictResolve true
 
@@ -258,8 +277,8 @@ The {ref "verification"}[registration fixture] runs `nix copy --derivation` from
 
 ## What does the destination check establish?
 
-:::definition "nix-publication-capture" (parent := "nix-store-backend") (uses := "nix-store-queries, reference-closure-certificate") (lean := "Hydra.Store.PublicationEvidence.capture, Hydra.Store.PublicationEvidence.checkClosure_sound, Hydra.Store.PublicationEvidence.sameMetadata_lookup, Hydra.Store.PublicationEvidence.Receipt.usable")
-Capture checks exact roots, resolves every reference, verifies NAR contents and trust, then rereads metadata for drift. An optional origin table constrains resolved identities throughout. A coherent capture satisfying the interpretation premises establishes usability at that observation. Continued availability requires retention.
+:::definition "nix-publication-capture" (parent := "nix-store-backend") (uses := "nix-store-queries, reference-closure-certificate") (lean := "Hydra.Store.PublicationEvidence.capture, Hydra.Store.PublicationEvidence.captureWithVerifyOptions, Hydra.Store.DurablePublication.verifyTrustOptions, Hydra.Store.DurablePublication.recover, Hydra.Store.PublicationEvidence.checkClosure_sound, Hydra.Store.PublicationEvidence.sameMetadata_lookup, Hydra.Store.PublicationEvidence.Receipt.usable")
+Capture checks exact roots, resolves every reference, verifies NAR contents and trust, then rereads metadata for drift. An optional origin table constrains resolved identities throughout. A coherent capture satisfying the interpretation premises establishes usability at that observation. Continued availability requires retention. Durable cache recovery (`Hydra.Store.DurablePublication.recover`) and `hydra-managed-warm-issuer-postgres --recover-published-from-cache` use `verifyTrustOptions` and `captureWithVerifyOptions` so `nix store verify --stdin` enforces the pinned `trustedPublicKey` directly without ambient `NIX_CONFIG`.
 :::
 
 :::theorem "publication-capture-calls" (parent := "nix-store-backend") (uses := "nix-publication-capture") (lean := "Hydra.Store.PublicationEvidence.Command, Hydra.Store.PublicationEvidence.Query, Hydra.Store.PublicationEvidence.Metadata.normalized_eq_iff, Hydra.Store.PublicationEvidence.sameObservation_iff, Hydra.Store.PublicationEvidence.capture_calls, Hydra.Store.PublicationEvidence.capture_result")
@@ -542,7 +561,7 @@ Without a reference, only a matching probe reply requesting publication permits 
 :::
 
 :::definition "named-delivery-handler" (parent := "retained-publication-implementation") (uses := "named-delivery-controller") (lean := "Hydra.Controller.NamedDelivery.Grpc.handler, Hydra.Controller.NamedDelivery.Grpc.handle, Hydra.Controller.NamedDelivery.Grpc.client")
-The `HydraDeliveryRpc.NamedDelivery.Grpc` adapter implements the `Call` interface from `store/delivery`. The receiver checks the request before invoking the callback. If the reply exceeds the limit, the handler returns `resourceExhausted`. The caller still needs to check whether installation took effect.
+The `HydraDeliveryRpc.NamedDelivery.Grpc` adapter implements the `Call` interface from `control/delivery/api`. The receiver checks the request before invoking the callback. If the reply exceeds the limit, the handler returns `resourceExhausted`. The caller still needs to check whether installation took effect.
 :::
 
 :::theorem "named-delivery-echo" (parent := "retained-publication-implementation") (uses := "named-delivery-controller") (lean := "Hydra.Controller.NamedDelivery.Grpc.decodeReply_exact")
@@ -677,7 +696,7 @@ For a fresh observation or resume, suppose the reference decodes, the handle che
 Release returns false exactly when the handle check and lock acquisition succeed, the binding read finds no entry or a different handle, and unlock succeeds immediately after that read. This branch skips both the release marker and root retirement. Matching content cannot substitute for the binding identity. IO errors remain separate.
 :::
 
-`lean-tests/StoreRetention.lean` compares two source handoffs in one private store. With a stable registry, a second exclusive lock fails during handoff. The receiver protects the path through collection after source release.
+`lean-tests/storage/StoreRetention.lean` compares two source handoffs in one private store. With a stable registry, a second exclusive lock fails during handoff. The receiver protects the path through collection after source release.
 
 During the next handoff a concurrent task moves the registry directory and opens another at the same path. The new registry binds the same key and closure, refuses the displaced handle for release and handoff, then releases its own binding while the old lock remains held. The source is still live. The original callback releases it and returns successfully, but the displaced handle is missing and collection invalidates the path. Keep the lock and root namespace stable across the handoff and maintain protection through the promised lifetime.
 
@@ -753,7 +772,7 @@ Preserve the authenticated endpoint, directory, registry lock, store and immutab
 The grouped fixture drops a reply after installation and takes both sender files offline. A fresh listener refuses crossed receiver settings, a missing or empty volume and a detached root. Resetting the report or replacing its tag after startup prevents confirmation. Restoring the protected state permits a new issuer process to confirm the original reference. A subsequent observation with the listener offline fails.
 :::
 
-:::theorem "named-delivery-push" (parent := "retained-publication-implementation") (uses := "named-delivery-command, named-delivery-session, retention-lock-calls, named-receiver-verified-transfer") (lean := "Hydra.Store.Retention.lawfulArtifactBEq, Hydra.Controller.NamedDelivery.Command.PublicationExit, Hydra.Controller.NamedDelivery.Command.publishAttempt, Hydra.Controller.NamedDelivery.Command.Attempted, Hydra.Controller.NamedDelivery.Command.publishAttempt_checked, Hydra.Controller.NamedDelivery.Command.cache_failure, Hydra.Controller.NamedDelivery.Command.delivery_cache_failure, Hydra.Controller.NamedDelivery.Command.Pushed, Hydra.Controller.NamedDelivery.Command.publish_checked, Hydra.Controller.NamedDelivery.Command.delivered_with_push")
+:::theorem "named-delivery-push" (parent := "retained-publication-implementation") (uses := "named-delivery-command, named-delivery-session, retention-lock-calls, named-receiver-verified-transfer") (lean := "Hydra.Controller.NamedDelivery.Command.PublicationExit, Hydra.Controller.NamedDelivery.Command.publishAttempt, Hydra.Controller.NamedDelivery.Command.Attempted, Hydra.Controller.NamedDelivery.Command.publishAttempt_checked, Hydra.Controller.NamedDelivery.Command.cache_failure, Hydra.Controller.NamedDelivery.Command.delivery_cache_failure, Hydra.Controller.NamedDelivery.Command.Pushed, Hydra.Controller.NamedDelivery.Command.publish_checked, Hydra.Controller.NamedDelivery.Command.delivered_with_push")
 Consider the worker’s {bpref "named-delivery-session"}[delivery session] without a saved reference, with its two tool lookups supplied as actions. A returned report comes from a confirming probe or a confirming installation. On the installation branch the probe requested publication before the worker resolved either tool.
 
 A successful {bpref "named-delivery-command"}[publisher call] checked the local store descriptor and observed the exact source reference in the configured registry. Its sole root matched the selected path, NAR hash and size. The observed metadata matched the order at every address. The sender also compared the order’s receiver with its configured receiver.

@@ -1,0 +1,49 @@
+defaultTargets = ["HydraWebLocalLaws"]
+name = "hydra-lib-web-laws-local"
+
+[leanOptions]
+warningAsError = true
+
+[[require]]
+name = "hydra-lib-direct"
+path = "../../../jobset/implementations/direct"
+
+[[require]]
+name = "hydra-lib-foundation-proof"
+path = "../../../../foundation/proof"
+
+[[require]]
+name = "hydra-lib-jobset-api"
+path = "../../../jobset/api"
+
+[[require]]
+name = "hydra-lib-nix"
+path = "../../../../substrates/nix/implementations/cli"
+
+[[require]]
+name = "hydra-lib-placement"
+path = "../../../../compute/placement/core"
+
+[[require]]
+name = "hydra-lib-placement-rpc"
+path = "../../../../compute/placement/implementations/grpc"
+
+[[require]]
+name = "hydra-lib-store"
+path = "../../../../storage/store/implementations/nix"
+
+[[require]]
+name = "hydra-lib-store-nix-laws"
+path = "../../../../storage/store/implementations/nix-laws"
+
+[[require]]
+name = "hydra-lib-web"
+path = "../gateway"
+
+[[require]]
+name = "hydra-lib-web-local"
+path = "../local"
+
+[[lean_lib]]
+globs = [ "HydraWebLocalLaws.+" ]
+name = "HydraWebLocalLaws"

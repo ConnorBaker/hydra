@@ -1,0 +1,33 @@
+defaultTargets = ["HydraRegistrySQLite"]
+name = "hydra-lib-registry-sqlite"
+
+[leanOptions]
+warningAsError = true
+
+[[require]]
+name = "hydra-lib-registry"
+path = "../../core"
+
+[[require]]
+name = "hydra-lib-registry-api"
+path = "../../api-runs"
+
+[[require]]
+name = "hydra-lib-registry-realization-api"
+path = "../../api-realizations"
+
+[[require]]
+name = "hydra-lib-registry-storage"
+path = "../storage-common"
+
+[[require]]
+name = "hydra-lib-sql-api"
+path = "../../../../substrates/sql/api"
+
+[[require]]
+name = "hydra-lib-sql-sqlite"
+path = "../../../../substrates/sql/implementations/sqlite"
+
+[[lean_lib]]
+globs = [ "HydraRegistrySQLite.+" ]
+name = "HydraRegistrySQLite"

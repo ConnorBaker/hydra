@@ -1,17 +1,23 @@
 module
 
-import Hydra
-import HydraAdmission.AdmissionLoop
-import HydraRegistry.EvaluationWork
+import HydraAdmission.Recoverable
+import HydraCompletionApi.GrantRecovery
+import HydraCompletionSQLite.Reserved
+import HydraEvaluationApi.Backend
 import HydraEvaluationSQLite.Journal
+import HydraEvaluationNixCache.IetsJournal
+import HydraAdmission.AdmissionLoop
+import HydraAdmissionSQLite.GrantProposalJournal
+import HydraRegistry.EvaluationWork
 import Std.Sync.Mutex
 meta import HydraCompletionSQLite.Reserved
 meta import HydraAdmission.AdmissionLoop
 meta import HydraRegistry.EvaluationWork
 meta import HydraAdmission.Recoverable
 meta import HydraAdmissionSQLite.GrantProposalJournal
-meta import HydraEvaluation.IetsJournal
+meta import HydraEvaluationNixCache.IetsJournal
 meta import HydraEvaluationSQLite.Journal
+public import HydraAdmissionLaws.AdmissionLoop
 
 open Hydra Hydra.Completion
 

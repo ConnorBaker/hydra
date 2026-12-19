@@ -1,3 +1,6 @@
+module
+
+import HydraFoundation.Cli
 import HydraManagedBuild.NixExecutionBoundary.Build
 import HydraNixExecution.NixExecutionBoundary.Admitted
 import HydraWorkerFilesystem.ExecutionBoundary
@@ -10,21 +13,33 @@ private def usage : String :=
   "       hydra-managed-warm-executor --execute-scoped-warm-nix REQUEST\n" ++
   "       hydra-managed-warm-executor --init-managed-nix DIRECTORY"
 
-def main : List String → IO UInt32
-  | ["--help"] | ["-h"] => IO.println usage *> pure 0
-  | ["--init-managed-nix", directory] => do
+private inductive ExecutorCommand where
+  | initManagedNix (directory : String)
+  | executeWarm (manager : NixExecutionBoundary.ProcessManager) (request : String)
+  | buildHelper (command : IO NixExecutionBoundary.CommandExit)
+
+private def parseArgs : List String → Except String ExecutorCommand
+  | ["--init-managed-nix", directory] => .ok (.initManagedNix directory)
+  | ["--execute-managed-warm-nix", request] => .ok (.executeWarm .systemd request)
+  | ["--execute-scoped-warm-nix", request] => .ok (.executeWarm .scoped request)
+  | [_, _] => Hydra.Cli.failUsage usage
+  | args =>
+    match NixExecutionBoundary.buildHelper? args with
+    | some command => .ok (.buildHelper command)
+    | none => Hydra.Cli.failUsage usage
+
+private def execute : ExecutorCommand → IO UInt32
+  | .initManagedNix directory => do
     discard <| ExecutionBoundary.Boundary.openNew directory
     return 0
-  | [command, request] => do
-    let manager : NixExecutionBoundary.ProcessManager ← match command with
-      | "--execute-managed-warm-nix" => pure .systemd
-      | "--execute-scoped-warm-nix" => pure .scoped
-      | _ => throw (IO.userError usage)
+  | .executeWarm manager request => do
     match ← NixExecutionBoundary.Admitted.execute request (fun host port timeoutMs =>
         NamedAuthority.ManagedAdmission.Grpc.client ⟨host, port, timeoutMs⟩) manager with
     | .completed report => IO.print report *> pure 0
     | .retryPendingRoute => throw (IO.userError "instance-bound admission cannot request a route retry")
-  | args => do
-    let some command := NixExecutionBoundary.buildHelper? args | throw (IO.userError usage)
+  | .buildHelper command => do
     IO.print (Lean.toJson (← command)).compress
     return 0
+
+public def main : List String → IO UInt32 :=
+  Hydra.Cli.dispatch usage parseArgs execute

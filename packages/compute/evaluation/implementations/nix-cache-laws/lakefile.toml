@@ -1,0 +1,29 @@
+defaultTargets = ["HydraEvaluationNixCacheLaws"]
+name = "hydra-lib-evaluation-nix-cache-laws"
+
+[leanOptions]
+warningAsError = true
+
+[[require]]
+name = "hydra-lib-evaluation"
+path = "../../core-journal"
+
+[[require]]
+name = "hydra-lib-evaluation-api"
+path = "../../api"
+
+[[require]]
+name = "hydra-lib-evaluation-nix-cache"
+path = "../nix-cache"
+
+[[require]]
+name = "hydra-lib-foundation-proof"
+path = "../../../../foundation/proof"
+
+[[require]]
+name = "hydra-lib-store"
+path = "../../../../storage/store/implementations/nix"
+
+[[lean_lib]]
+globs = [ "HydraEvaluationNixCacheLaws.+" ]
+name = "HydraEvaluationNixCacheLaws"

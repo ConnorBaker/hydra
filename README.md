@@ -76,7 +76,7 @@ The [operator guide](./docs/manual/HydraDocs/Deployment.lean) covers durable gra
 
 [Lean libraries](./packages/) and [services](./services/) keep their Lake requirements and Nix recipes beside their sources. A service’s `package.nix` also defines its runtime wrapper where needed. [Shared Lean build rules](./packaging/lean/default.nix) select imports and link each program. The [local launcher](./deploy/local/package.nix) composes the services selected in a deployment. Rust applications under `subprojects/` share a Cargo lock file and have local Nix recipes.
 
-Packages are grouped by responsibility. [Placement](./packages/placement/) includes independent builds for the API, session types and gRPC adapter. [Notifications](./packages/notifications/) separates its core from the SQLite adapter.
+Packages are grouped by responsibility across six planes (`foundation`, `substrates`, `storage`, `compute`, `control`, and `gateways`). For example, [Placement](./packages/compute/placement/) includes independent builds for the API, session types and gRPC adapter, and [Notifications](./packages/storage/notifications/) separates its core from its SQLite, PostgreSQL, and JSON adapters.
 
 - `nix build .#hydra-scheduler` provides `result/bin/hydra-scheduler` with SQLite configured.
 - `nix build .#hydra-scheduler-unwrapped` builds the native executable.
@@ -98,7 +98,7 @@ The [Helm guide](./deploy/helm/hydra/README.md#example-setups) pairs each setup 
 
 ## Develop
 
-See [AGENTS.md](./AGENTS.md) for the pinned Lean environment and checks. [Hydra.lean](./packages/umbrella/Hydra.lean) collects the library imports.
+See [AGENTS.md](./AGENTS.md) for the pinned Lean environment and checks. Individual library targets live under `packages/` and are checked together via [LeanImports.lean](./packaging/LeanImports.lean).
 The [upstream Hydra manual](https://nixos.org/hydra/manual/) and [JSON API schema](./hydra-api.yaml) describe the original implementation.
 
 Hydra is licensed under [GPL-3.0](./COPYING).

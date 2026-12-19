@@ -1,0 +1,41 @@
+defaultTargets = ["HydraStoreNixLaws"]
+name = "hydra-lib-store-nix-laws"
+
+[leanOptions]
+warningAsError = true
+
+[[require]]
+name = "hydra-lib-foundation-proof"
+path = "../../../../foundation/proof"
+
+[[require]]
+name = "hydra-lib-nix"
+path = "../../../../substrates/nix/implementations/cli"
+
+[[require]]
+name = "hydra-lib-nix-laws"
+path = "../../../../substrates/nix/implementations/cli-laws"
+
+[[require]]
+name = "hydra-lib-nix-api"
+path = "../../../../substrates/nix/api"
+
+[[require]]
+name = "hydra-lib-sessions"
+path = "../../../../substrates/protocol/sessions"
+
+[[require]]
+name = "hydra-lib-store"
+path = "../nix"
+
+[[require]]
+name = "hydra-lib-store-api"
+path = "../../api"
+
+[[require]]
+name = "hydra-lib-store-laws"
+path = "../../laws"
+
+[[lean_lib]]
+globs = [ "HydraStoreNixLaws.+" ]
+name = "HydraStoreNixLaws"

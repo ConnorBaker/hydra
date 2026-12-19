@@ -1,0 +1,33 @@
+defaultTargets = ["HydraDirectoryScheduler"]
+name = "hydra-lib-directory-scheduler"
+
+[leanOptions]
+warningAsError = true
+
+[[require]]
+name = "hydra-lib-directory-postgres"
+path = "../postgres"
+
+[[require]]
+name = "hydra-lib-elasticity-kubernetes"
+path = "../../../elasticity/implementations/kubernetes"
+
+[[require]]
+name = "hydra-lib-elasticity-scheduler"
+path = "../../../elasticity/implementations/scheduler"
+
+[[require]]
+name = "hydra-lib-evaluation-api"
+path = "../../../../compute/evaluation/api"
+
+[[require]]
+name = "hydra-lib-queue"
+path = "../../../queue/core"
+
+[[require]]
+name = "hydra-lib-queue-sqlite"
+path = "../../../queue/implementations/sqlite"
+
+[[lean_lib]]
+globs = [ "HydraDirectoryScheduler.+" ]
+name = "HydraDirectoryScheduler"

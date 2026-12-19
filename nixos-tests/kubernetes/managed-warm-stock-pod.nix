@@ -10,7 +10,7 @@
 let
   inherit (pkgs) lib;
   inherit (pkgs.stdenv.hostPlatform) system;
-  processManager = pkgs.callPackage ../../packages/nix/implementations/linux-process/package.nix { };
+  processManager = pkgs.callPackage ../../packages/substrates/nix/implementations/linux-process/package.nix { };
   worker = pkgs.callPackage leanRuntime.programs.hydra-managed-warm-worker-postgres.wrapPod {
     inherit detachedWorker processManager;
   };

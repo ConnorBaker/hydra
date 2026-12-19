@@ -11,22 +11,25 @@ let
   pkgs = nixpkgs.legacyPackages.${system};
   inherit (pkgs) lib;
   work = "/var/lib/hydra-paired-publication";
-  postgres = pkgs.postgresql_17;
-  files = lib.fileset.toSource {
-    root = ../lean-tests;
-    fileset = lib.fileset.unions (
-      [
-        ../lean-tests/PairedNativePublication.py
-        ../lean-tests/ObserveJobset.pm
-        ../lean-tests/NativeWorkerGateway.py
-        ../lean-tests/PostgresNativeWorkerGateway.py
-      ]
-      ++ lib.optionals handoff [
-        ../lean-tests/ManagedPublicationHandoff.py
-        ../lean-tests/PostgresPromotion.py
-      ]
+  postgres = pkgs.postgresql;
+  files =
+    let
+      copied =
+        [
+          { name = "PairedNativePublication.py"; path = ../lean-tests/control/PairedNativePublication.py; }
+          { name = "ObserveJobset.pm"; path = ../lean-tests/gateways/ObserveJobset.pm; }
+          { name = "NativeWorkerGateway.py"; path = ../lean-tests/control/NativeWorkerGateway.py; }
+          { name = "PostgresNativeWorkerGateway.py"; path = ../lean-tests/control/PostgresNativeWorkerGateway.py; }
+        ]
+        ++ lib.optionals handoff [
+          { name = "ManagedPublicationHandoff.py"; path = ../lean-tests/control/ManagedPublicationHandoff.py; }
+          { name = "PostgresPromotion.py"; path = ../lean-tests/compute/PostgresPromotion.py; }
+        ];
+    in
+    pkgs.runCommand "paired-publication-files" { } (
+      "mkdir -p \"$out\"\n"
+      + lib.concatMapStrings (f: "cp ${f.path} \"$out/${f.name}\"\n") copied
     );
-  };
   service = pkgs.writeText "paired-services" ''
     [paired]
     host=/run/postgresql

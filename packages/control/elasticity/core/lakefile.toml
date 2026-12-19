@@ -1,0 +1,26 @@
+defaultTargets = ["HydraElasticity"]
+name = "hydra-lib-elasticity"
+
+[leanOptions]
+warningAsError = true
+
+[[require]]
+name = "hydra-lib-directory-api"
+path = "../../directory/api"
+
+[[require]]
+name = "hydra-lib-planning"
+path = "../../../compute/planning/core"
+
+[[require]]
+name = "hydra-lib-worker-recovery"
+path = "../../../compute/worker/api-recovery"
+
+[[require]]
+git = "https://github.com/leanprover-community/batteries"
+name = "batteries"
+rev = "18769424d1fbdc9c879be31a1c59d2f3aa5622b1"
+
+[[lean_lib]]
+globs = [ "HydraElasticity.+" ]
+name = "HydraElasticity"

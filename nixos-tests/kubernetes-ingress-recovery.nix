@@ -15,7 +15,7 @@ let
   listenerPort = 50080;
   ingressPort = 30080;
   observerPort = 30081;
-  postgres = pkgs.postgresql_17;
+  postgres = pkgs.postgresql;
   serviceFile = pkgs.writeText "hydra-kubernetes-postgres.conf" ''
     [ingress]
     host=registry-database
@@ -173,7 +173,7 @@ let
     pkgs.runCommand "hydra-kubernetes-ingress-client" { nativeBuildInputs = [ generator ]; }
       ''
         mkdir -p "$out"
-        cp ${../packages/registry/implementations/grpc/HydraRegistryRpc/JobsetRunRegistry/registry.proto} registry.proto
+        cp ${../packages/control/registry/implementations/grpc/HydraRegistryRpc/JobsetRunRegistry/registry.proto} registry.proto
         python -m grpc_tools.protoc --proto_path=. --python_out="$out" --grpc_python_out="$out" registry.proto
         cp ${./native-ingress-recovery.py} "$out/fixture.py"
       '';

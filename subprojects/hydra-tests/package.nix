@@ -29,7 +29,7 @@
   subversion,
   breezy,
   openldap,
-  postgresql_17,
+  postgresql,
   pixz,
   nix-eval-jobs,
   curl,
@@ -137,7 +137,7 @@ stdenv.mkDerivation (finalAttrs: {
     subversion
     breezy
     openldap
-    postgresql_17
+    postgresql
     pixz
     nix-eval-jobs
     socat

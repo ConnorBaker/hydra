@@ -1,0 +1,29 @@
+defaultTargets = ["HydraNixExecutionRecovery"]
+name = "hydra-lib-nix-execution-recovery"
+
+[leanOptions]
+warningAsError = true
+
+[[require]]
+name = "hydra-lib-completion-sqlite"
+path = "../../../../storage/completion/implementations/sqlite"
+
+[[require]]
+name = "hydra-lib-nix-execution"
+path = "../nix-execution"
+
+[[require]]
+name = "hydra-lib-worker"
+path = "../../core"
+
+[[require]]
+name = "hydra-lib-worker-recovery-postgres"
+path = "../recovery-postgres"
+
+[[require]]
+name = "hydra-lib-worker-recovery-sqlite"
+path = "../recovery-sqlite"
+
+[[lean_lib]]
+globs = [ "HydraNixExecutionRecovery.+" ]
+name = "HydraNixExecutionRecovery"

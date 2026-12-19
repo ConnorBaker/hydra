@@ -1,5 +1,9 @@
-import HydraDelivery.NamedDelivery.Acknowledgement
+module
+
+import HydraDeliveryFiles.NamedDelivery.Acknowledgement
+import HydraDeliveryFiles.NamedDelivery.Files
 import HydraDeliveryRpc.NamedDelivery.Archive
+import HydraFoundation.Cli
 import Std.Data.HashMap.Basic
 
 /-! Serve one protected receiver's historical issuance and first confirmation.
@@ -20,8 +24,9 @@ private structure Config where
   acknowledgements : Array Location
   deriving FromJson, ToJson
 
-def main (args : List String) : IO Unit := do
-  let [file] := args | throw (IO.userError "usage: hydra-publication-archive CONFIG")
+private def usage := "usage: hydra-publication-archive CONFIG"
+
+private def serveArchive (file : String) : IO Unit := do
   let c : Config ← Command.readExact file
   unless !c.receiver.trimAscii.isEmpty && !c.receiver.contains '\x00' &&
       0 < c.port && c.port < UInt16.size && !c.acknowledgements.isEmpty do
@@ -37,3 +42,6 @@ def main (args : List String) : IO Unit := do
     paths := paths.insert key row.path
   Archive.serve "127.0.0.1" c.port.toUInt16 c.maxBytes fun selection receiver =>
     if receiver == c.receiver then paths[(toJson selection).compress]? else none
+
+public def main : List String → IO Unit :=
+  Hydra.Cli.dispatchUnit usage (Hydra.Cli.parseSingleArg usage) serveArchive

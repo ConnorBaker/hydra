@@ -5,13 +5,16 @@ name           = "hydra-phase-forecast"
 warningAsError = true
 
 [[require]]
-name = "hydra-lib-forecast"
-path = "../../packages/planning/forecast"
+name = "hydra-lib-foundation"
+path = "../../packages/foundation/core"
 
 [[require]]
-name = "hydra-lib-forecast-profiles"
-path = "../../packages/planning/implementations/profile-files"
+name = "hydra-lib-planning"
+path = "../../packages/compute/planning/core"
 
+[[require]]
+name = "hydra-lib-planning-files"
+path = "../../packages/compute/planning/implementations/files"
 [[lean_exe]]
 moreLinkArgs = [ "-lleanshared", "-lLake_shared" ]
 name         = "hydra-phase-forecast"

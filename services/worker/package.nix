@@ -13,13 +13,15 @@ program
       lib,
       stdenv,
       writeShellApplication,
+      callPackage,
       nix,
       sqlite,
-      postgresql_17,
+      postgresql,
       systemd,
       cacert,
       gzip,
       nixTools ? nix,
+      leanGrpcZlibHelper ? callPackage ../../packaging/lean/zlib-helper.nix { },
     }:
 
     writeShellApplication rec {
@@ -31,7 +33,12 @@ program
       runtimeInputs = [ gzip ];
       inheritPath = false;
       text = ''
-        unset LEAN_GRPC_ZLIB_HELPER
+        ${
+          if leanGrpcZlibHelper == null then
+            "unset LEAN_GRPC_ZLIB_HELPER"
+          else
+            "export LEAN_GRPC_ZLIB_HELPER=${lib.getExe leanGrpcZlibHelper}"
+        }
         export HYDRA_WORKER_NIX=${nixTools}/bin/nix
         export HYDRA_WORKER_NIX_STORE=${nixTools}/bin/nix-store
         export HYDRA_WORKER_LOCAL_NIX=${nix}/bin/nix
@@ -40,7 +47,7 @@ program
           export HYDRA_WORKER_SYSTEMD_RUN=${systemd}/bin/systemd-run
         ''}
         export HYDRA_WORKER_SQLITE=${sqlite}/bin/sqlite3
-        export HYDRA_WORKER_PSQL=${postgresql_17}/bin/psql
+        export HYDRA_WORKER_PSQL=${postgresql}/bin/psql
         export NIX_CONFIG="''${NIX_CONFIG:-}"$'\n'"extra-experimental-features = nix-command flakes"
         export NIX_SSL_CERT_FILE="''${NIX_SSL_CERT_FILE:-${cacert}/etc/ssl/certs/ca-bundle.crt}"
         exec ${lib.getExe program} "$@"
@@ -51,6 +58,7 @@ program
     {
       pkgs,
       hydra-managed-build,
+      leanGrpcZlibHelper ? pkgs.callPackage ../../packaging/lean/zlib-helper.nix { },
     }:
 
     let
@@ -89,7 +97,10 @@ program
           "NIX_REMOTE=daemon?real=/host/nix/store"
           "NIX_SSL_CERT_FILE=${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt"
           "NIX_CONFIG=experimental-features = nix-command flakes"
-        ];
+        ]
+        ++ pkgs.lib.optional (
+          leanGrpcZlibHelper != null
+        ) "LEAN_GRPC_ZLIB_HELPER=${pkgs.lib.getExe leanGrpcZlibHelper}";
       };
     };
 }

@@ -12,7 +12,7 @@ program
     {
       lib,
       writeShellApplication,
-      postgresql_17,
+      postgresql,
       nix,
       gzip,
     }:
@@ -25,7 +25,7 @@ program
       text = ''
         export NIX_CONFIG="''${NIX_CONFIG:-}"$'\n'"extra-experimental-features = nix-command flakes"
         exec ${lib.getExe program} \
-          ${postgresql_17}/bin/psql ${nix}/bin/nix ${nix}/bin/nix-store "$@"
+          ${postgresql}/bin/psql ${nix}/bin/nix ${nix}/bin/nix-store "$@"
       '';
     };
 }

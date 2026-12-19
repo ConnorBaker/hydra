@@ -103,15 +103,27 @@ for (const file of fs.readdirSync(directory, { recursive: true })) {
   if (name === "find/index.html") {
     findBase = base;
     // Check the redirect page's actual index, including names not used by this manual.
-    xref = JSON.parse(source.match(/<script>window\.xref = ([^\n]+);\n/)?.[1] ?? "");
-    const expected = JSON.parse(fs.readFileSync(path.join(directory, "xref.json")));
+    // Verso v4.37+ fetches external xref.json instead of embedding window.xref inline.
+    const expected = JSON.parse(fs.readFileSync(path.join(directory, "xref.json"), "utf8"));
     for (const targets of Object.values(expected["«Informal.Block.informal»"].contents)) {
       for (const target of targets) {
         if (!Object.hasOwn(target.data, "assessment")) throw Error("Missing public assessment");
-        delete target.data.assessment;
       }
     }
-    if (!require("node:util").isDeepStrictEqual(xref, expected)) throw Error("Unexpected redirect index");
+    const embedded = source.match(/<script>window\.xref = ([^\n]+);\n/)?.[1];
+    if (embedded !== undefined) {
+      xref = JSON.parse(embedded);
+      const stripped = structuredClone(expected);
+      for (const targets of Object.values(stripped["«Informal.Block.informal»"].contents)) {
+        for (const target of targets) delete target.data.assessment;
+      }
+      if (!require("node:util").isDeepStrictEqual(xref, stripped)) throw Error("Unexpected redirect index");
+    } else {
+      if (!source.includes('new URL("xref.json", document.baseURI)')) {
+        throw Error("Expected external xref.json loader in find/index.html");
+      }
+      xref = expected;
+    }
   }
   for (const match of html.matchAll(/<a\b[^>]*?\shref="([^"]*)"/g)) {
     const url = new URL(attribute(match[1]), base);

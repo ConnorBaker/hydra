@@ -1,0 +1,17 @@
+defaultTargets = ["HydraDirectorySession"]
+name = "hydra-lib-directory-session"
+
+[leanOptions]
+warningAsError = true
+
+[[require]]
+name = "hydra-lib-directory-api"
+path = "../api"
+
+[[require]]
+name = "hydra-lib-sessions"
+path = "../../../substrates/protocol/sessions"
+
+[[lean_lib]]
+globs = [ "HydraDirectorySession.+" ]
+name = "HydraDirectorySession"

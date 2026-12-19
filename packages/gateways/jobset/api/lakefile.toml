@@ -1,0 +1,17 @@
+defaultTargets = ["HydraJobsetApi"]
+name = "hydra-lib-jobset-api"
+
+[leanOptions]
+warningAsError = true
+
+[[require]]
+name = "hydra-lib-foundation"
+path = "../../../foundation/core"
+
+[[require]]
+name = "hydra-lib-nix-activity-api"
+path = "../../../substrates/nix/api-activity"
+
+[[lean_lib]]
+globs = [ "HydraJobsetApi.+" ]
+name = "HydraJobsetApi"

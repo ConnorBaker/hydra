@@ -1,0 +1,29 @@
+defaultTargets = ["HydraPlanning"]
+name = "hydra-lib-planning"
+
+[leanOptions]
+warningAsError = true
+
+[[require]]
+name = "hydra-lib-authority"
+path = "../../../storage/authority/core"
+
+[[require]]
+name = "hydra-lib-completion-api"
+path = "../../../storage/completion/api"
+
+[[require]]
+name = "hydra-lib-metering"
+path = "../../metering/core"
+
+[[require]]
+name = "hydra-lib-placement"
+path = "../../placement/core"
+
+[[require]]
+name = "hydra-lib-placement-api"
+path = "../../placement/api"
+
+[[lean_lib]]
+globs = [ "HydraPlanning.+" ]
+name = "HydraPlanning"

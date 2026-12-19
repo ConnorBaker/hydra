@@ -6,15 +6,15 @@ let
   archives = {
     x86_64-linux = {
       platform = "linux";
-      hash = "sha256:2e1bbb832870bb81b7131cb70b13aec2cc7ed9f22e2bdbb236b86076ae20382d";
+      hash = "sha256:dd354d8f12414de3ca9c53290c70c38f4272bd6d6c9b659da24fd3438873bea1";
     };
     aarch64-linux = {
       platform = "linux_aarch64";
-      hash = "sha256:ab28c2c36d3f5e79b5ef389896f585ef04c6a726a626f7037aef67595c13d04a";
+      hash = "sha256:58a922df91f3ffb084639f0cacc2cf370716c520a41d26c2a4da7e22fc31078f";
     };
     aarch64-darwin = {
       platform = "darwin_aarch64";
-      hash = "sha256:2d0d5d7fb6b6aef18bdb46f70354156d8c1071723d26ec55c12babbec5ddec93";
+      hash = "sha256:0df6123af7fc756bd9f5688afebf700f1bf6412d997e581b27e341afb45c8a75";
     };
   };
   inherit (archives.${stdenv.hostPlatform.system}) platform hash;

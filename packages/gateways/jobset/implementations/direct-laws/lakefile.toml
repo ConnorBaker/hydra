@@ -1,0 +1,17 @@
+defaultTargets = ["HydraDirectLaws"]
+name = "hydra-lib-direct-laws"
+
+[leanOptions]
+warningAsError = true
+
+[[require]]
+name = "hydra-lib-direct"
+path = "../direct"
+
+[[require]]
+name = "hydra-lib-ingestion"
+path = "../../../../compute/evaluation/core-ingestion"
+
+[[lean_lib]]
+globs = [ "HydraDirectLaws.+" ]
+name = "HydraDirectLaws"

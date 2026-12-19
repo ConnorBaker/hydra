@@ -1,4 +1,6 @@
-import HydraDocs.Publishing.FormulaTeX
+module
+
+meta import HydraDocs.Publishing.FormulaTeX
 
 open Lean Elab HydraDocs.Publishing
 

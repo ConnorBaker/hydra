@@ -12,7 +12,9 @@ program
     {
       lib,
       writeShellApplication,
+      callPackage,
       gzip,
+      leanGrpcZlibHelper ? callPackage ../../packaging/lean/zlib-helper.nix { },
     }:
 
     writeShellApplication {
@@ -20,7 +22,12 @@ program
       runtimeInputs = [ gzip ];
       inheritPath = false;
       text = ''
-        unset LEAN_GRPC_ZLIB_HELPER
+        ${
+          if leanGrpcZlibHelper == null then
+            "unset LEAN_GRPC_ZLIB_HELPER"
+          else
+            "export LEAN_GRPC_ZLIB_HELPER=${lib.getExe leanGrpcZlibHelper}"
+        }
         export NIX_CONFIG="''${NIX_CONFIG:-}"$'\n'"extra-experimental-features = nix-command flakes"
         exec ${lib.getExe program} "$@"
       '';

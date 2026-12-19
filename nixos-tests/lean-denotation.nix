@@ -17,7 +17,7 @@ let
   grpcServer = pkgs.lib.getExe leanPrograms.hydra-lean-grpc-server;
   grpcPort = 50051;
   durablePort = 50052;
-  postgresql = pkgs.postgresql_17;
+  postgresql = pkgs.postgresql;
   databaseName = "hydra_grpc_completion";
   gatedOperation = 101;
   faultDirectory = "hydra-grpc-fault";

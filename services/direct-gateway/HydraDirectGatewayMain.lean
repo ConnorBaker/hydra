@@ -1,3 +1,6 @@
+module
+
+import HydraFoundation.Cli
 import HydraJobsetApi.AttemptLogs
 import HydraJobsetSQLite.AttemptLogs
 import HydraWebLocal.Command
@@ -8,8 +11,8 @@ namespace Archive
 
 open Hydra.Jobset.SQLite.AttemptLogs
 
-private def json (file : String) : IO Json := do
-  IO.ofExcept (Json.parse (← IO.FS.readFile file))
+private def json (file : String) : IO Json :=
+  Hydra.Cli.parseJsonFile file
 
 private def config (file : String) : IO Config := do
   let value ← json file
@@ -33,42 +36,69 @@ private def usage := String.intercalate "\n" [
   "use hydra-web with this gateway configuration or hydra-local-web with a deployment."]
 
 private def readConfig (config : Json) : IO Jobsets.Config := do
-  let fields ← IO.ofExcept config.getObj?
-  for (field, value) in fields do
-    unless ["tools", "jobsets", "workers", "localBuildLogs", "localBuildProgress"].contains field ||
-        (field == "realizationPlanner" && value == .null) do
-      throw (IO.userError s!"unsupported direct gateway field {field}\n{usage}")
+  IO.ofExcept <| Hydra.Config.decodeObj config fun fields =>
+    fields.foldl (init := .ok ()) fun acc field value =>
+      if ["tools", "jobsets", "workers", "localBuildLogs", "localBuildProgress"].contains field ||
+          (field == "realizationPlanner" && value == .null) then
+        acc
+      else
+        acc *> .fail s!"unsupported direct gateway field {field}\n{usage}"
   Command.directConfig config (← Command.readTools config)
 
-def main : List String → IO Unit
-  | ["--init-attempt-logs", database] => do
+private inductive DirectCommand where
+  | initAttemptLogs (sqlite : Option String) (database : String)
+  | attemptBindings (archive file : String)
+  | attemptResult (archive file : String)
+  | readAttemptLog (archive file : String)
+  | serveAttemptLogs (archive : String) (args : List String)
+  | recordAttemptLogs (archive : String) (args : List String)
+  | reconcile
+  | listen (args : List String)
+
+private def parseArgs : List String → Except String DirectCommand
+  | ["--init-attempt-logs", database] => .ok (.initAttemptLogs none database)
+  | ["--init-attempt-logs", sqlite, database] => .ok (.initAttemptLogs (some sqlite) database)
+  | ["--attempt-bindings", archive, file] => .ok (.attemptBindings archive file)
+  | ["--attempt-result", archive, file] => .ok (.attemptResult archive file)
+  | ["--read-attempt-log", archive, file] => .ok (.readAttemptLog archive file)
+  | "--serve-attempt-logs" :: archive :: args => .ok (.serveAttemptLogs archive args)
+  | "--record-attempt-logs" :: archive :: args => .ok (.recordAttemptLogs archive args)
+  | "--reconcile" :: _ => .ok .reconcile
+  | args => .ok (.listen args)
+
+private def execute : DirectCommand → IO Unit
+  | .initAttemptLogs none database => do
     let some sqlite ← IO.getEnv "HYDRA_WEB_SQLITE" | throw (IO.userError "supply the SQLite executable")
     IO.println (toJson (← SQLite.AttemptLogs.provision sqlite database)).compress
-  | ["--init-attempt-logs", sqlite, database] => do
+  | .initAttemptLogs (some sqlite) database => do
     IO.println (toJson (← SQLite.AttemptLogs.provision sqlite database)).compress
-  | ["--attempt-bindings", archive, file] => do
+  | .attemptBindings archive file => do
     let key ← IO.ofExcept (AttemptLogs.parseStepKey (← Archive.json file))
     let reader ← SQLite.AttemptLogs.reader (← Archive.config archive)
     IO.println (Json.arr ((← reader.bindings key).map AttemptLogs.bindingJson)).compress
-  | ["--attempt-result", archive, file] => do
+  | .attemptResult archive file => do
     let binding ← IO.ofExcept (AttemptLogs.parseBinding (← Archive.json file))
     let reader ← SQLite.AttemptLogs.reader (← Archive.config archive)
     let some lookup := reader.result? | throw (IO.userError "attempt results unavailable")
     let result ← AttemptLogs.readResult lookup binding
     IO.println (toJson (result.map AttemptLogs.CommandResult.json)).compress
-  | ["--read-attempt-log", archive, file] => do
+  | .readAttemptLog archive file => do
     let binding ← IO.ofExcept (AttemptLogs.parseBinding (← Archive.json file))
     let reader ← SQLite.AttemptLogs.reader (← Archive.config archive)
     IO.println (toJson (← reader.readAttemptLog binding)).compress
-  | "--serve-attempt-logs" :: archive :: args => do
+  | .serveAttemptLogs archive args => do
     let pin ← Archive.config archive
     let reader ← SQLite.AttemptLogs.reader pin
     let sink ← SQLite.AttemptLogs.sink pin
     Command.listen usage readConfig (fun config serve => Jobsets.withAttemptLogs config sink serve)
       args (some reader)
-  | "--record-attempt-logs" :: archive :: args =>
+  | .recordAttemptLogs archive args =>
     Command.listen usage readConfig (fun config serve => do
       let sink ← SQLite.AttemptLogs.sink (← Archive.config archive)
       Jobsets.withAttemptLogs config sink serve) args
-  | "--reconcile" :: _ => throw (IO.userError "use hydra-web --reconcile for remote reconciliation")
-  | args => Command.listen usage readConfig (fun config serve => Jobsets.withLocalService config serve) args
+  | .reconcile => throw (IO.userError "use hydra-web --reconcile for remote reconciliation")
+  | .listen args =>
+    Command.listen usage readConfig (fun config serve => Jobsets.withLocalService config serve) args
+
+public def main : List String → IO Unit :=
+  Hydra.Cli.dispatchUnit usage parseArgs execute

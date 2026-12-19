@@ -1,9 +1,12 @@
+module
+
 import HydraWorkerFilesystem.ExecutionBoundary
 import HydraNixExecution.RealizationTelemetry
 import HydraPlanningSystemd.SystemdBaseline
 import HydraPlanning.Planning.Baseline.Producer
 import HydraElasticityRpc.Planning.Baseline.Grpc
 import HydraElasticityRpc.Planning.Baseline.Relay
+import HydraFoundation.Cli
 
 open Hydra.Controller.Planning
 
@@ -52,8 +55,7 @@ private def openSampler (file : String) (allowMemoryOnly : Bool := false) : IO (
       !config.unit.any (fun c => ['\x00', '/', '*', '?', '['].contains c) do
     throw (IO.userError "configure a worker, one exact systemd unit and an absolute manager path")
   let interval := config.intervalMs.toUInt32
-  if fields.contains "pin" then
-    let value ← IO.ofExcept (raw.getObjVal? "pin")
+  if let some value := fields.get? "pin" then
     for (key, _) in ← IO.ofExcept value.getObj? do
       unless ["stat", "expected"].contains key do
         throw (IO.userError s!"unexpected population pin field {key}")
@@ -86,9 +88,9 @@ private def serveBaseline (file address : String) : IO UInt32 := do
 private def run (file : String) (recording : Bool) : IO UInt32 := do
   let raw ← IO.ofExcept (Json.parse (← IO.FS.readFile file))
   let config : Config ← IO.ofExcept (fromJson? raw)
-  let pin ← if (← IO.ofExcept raw.getObj?).contains "pin" then do
+  let rawFields ← IO.ofExcept raw.getObj?
+  let pin ← if let some value := rawFields.get? "pin" then do
     unless recording do throw (IO.userError "a realization pin requires --recording")
-    let value ← IO.ofExcept (raw.getObjVal? "pin")
     for (key, _) in ← IO.ofExcept value.getObj? do
       unless ["stat", "invocation", "scope", "launchUsec"].contains key do
         throw (IO.userError s!"unexpected realization pin field {key}")
@@ -124,14 +126,29 @@ private def run (file : String) (recording : Bool) : IO UInt32 := do
 private def usage :=
   "usage: hydra-phase-collect [--recording] CONFIG | --baseline CONFIG [--allow-memory-only] | --serve-baseline CONFIG IPv4:PORT | --relay-baseline CONFIG [--once]"
 
-def main : List String → IO UInt32
-  | ["--help"] | ["-h"] => IO.println usage *> pure 0
-  | ["--recording", file] => run file true
-  | ["--baseline", file] => baseline file
-  | ["--baseline", file, "--allow-memory-only"] => baseline file true
-  | ["--serve-baseline", file, address] => serveBaseline file address
-  | ["--relay-baseline", file] => Baseline.Relay.runFile file false
-  | ["--relay-baseline", file, "--once"] => Baseline.Relay.runFile file true
-  | ["--recording"] | ["--baseline"] | ["--serve-baseline"] | ["--relay-baseline"] => throw (IO.userError usage)
-  | [file] => run file false
-  | _ => throw (IO.userError usage)
+private inductive CollectCommand where
+  | run (file : String) (recording : Bool)
+  | baseline (file : String) (allowMemoryOnly : Bool)
+  | serveBaseline (file address : String)
+  | relayBaseline (file : String) (once : Bool)
+
+private def parseArgs : List String → Except String CollectCommand
+  | ["--recording", file] => .ok (.run file true)
+  | "--baseline" :: file :: rest =>
+    .baseline file <$> Hydra.Cli.parseOptionalFlag usage "--allow-memory-only" rest
+  | ["--serve-baseline", file, address] => .ok (.serveBaseline file address)
+  | "--relay-baseline" :: file :: rest =>
+    .relayBaseline file <$> Hydra.Cli.parseOptionalFlag usage "--once" rest
+  | ["--recording"] | ["--baseline"] | ["--serve-baseline"] | ["--relay-baseline"] =>
+    Hydra.Cli.failUsage usage
+  | [file] => .ok (.run file false)
+  | _ => Hydra.Cli.failUsage usage
+
+private def execute : CollectCommand → IO UInt32
+  | .run file recording => run file recording
+  | .baseline file allowMemoryOnly => baseline file allowMemoryOnly
+  | .serveBaseline file address => serveBaseline file address
+  | .relayBaseline file once => Baseline.Relay.runFile file once
+
+public def main : List String → IO UInt32 :=
+  Hydra.Cli.dispatch usage parseArgs execute

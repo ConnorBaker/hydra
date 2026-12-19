@@ -6,7 +6,7 @@
 
 let
   pkgs = nixpkgs.legacyPackages.${system};
-  postgresql = pkgs.postgresql_17;
+  postgresql = pkgs.postgresql;
   databaseName = "hydra_completion";
   discoveryDatabase = "hydra_dispatch_recovery";
   databases = [

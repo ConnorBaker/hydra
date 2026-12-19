@@ -11,14 +11,14 @@
 
 let
   inherit (pkgs) lib;
-  postgres = pkgs.postgresql_17;
+  postgres = pkgs.postgresql;
   database = "hydra_warm_stock";
   directory = "/var/lib/${unit}";
   systemd = "${pkgs.systemd}/bin";
   worker = lib.getExe managedWorker;
   executor = lib.getExe detachedWorker;
   nix = "${pkgs.nix}/bin";
-  lean = lib.getExe (leanRuntime.interpreterFor [ "lean-tests/ManagedWarmWorkerService.lean" ]);
+  lean = lib.getExe (leanRuntime.interpreterFor [ "lean-tests/gateways/ManagedWarmWorkerService.lean" ]);
   localProfile = pkgs.writeText "managed-warm-worker-pg-service.conf" ''
     [fixture]
     host=/run/postgresql
@@ -73,7 +73,7 @@ in
 {
   inherit job;
   prepareUnit = "${prepare}.service";
-  driver = "${lean} -DwarningAsError=true --run ${../../lean-tests/ManagedWarmWorkerService.lean}";
+  driver = "${lean} -DwarningAsError=true --run ${../../lean-tests/gateways/ManagedWarmWorkerService.lean}";
 
   node = {
     virtualisation = {

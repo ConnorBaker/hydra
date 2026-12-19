@@ -1,0 +1,17 @@
+defaultTargets = ["HydraDeliverySession"]
+name = "hydra-lib-delivery-session"
+
+[leanOptions]
+warningAsError = true
+
+[[require]]
+name = "hydra-lib-delivery"
+path = "../core"
+
+[[require]]
+name = "hydra-lib-sessions"
+path = "../../../substrates/protocol/sessions"
+
+[[lean_lib]]
+globs = [ "HydraDeliverySession.+" ]
+name = "HydraDeliverySession"

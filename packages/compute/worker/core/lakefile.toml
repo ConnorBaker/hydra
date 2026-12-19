@@ -1,0 +1,34 @@
+defaultTargets = ["HydraWorker"]
+name = "hydra-lib-worker"
+
+[leanOptions]
+warningAsError = true
+
+[[require]]
+name = "hydra-lib-authority"
+path = "../../../storage/authority/core"
+
+[[require]]
+name = "hydra-lib-completion-api"
+path = "../../../storage/completion/api"
+
+[[require]]
+name = "hydra-lib-foundation"
+path = "../../../foundation/core"
+
+[[require]]
+name = "hydra-lib-worker-api"
+path = "../api"
+
+[[require]]
+name = "hydra-lib-worker-recovery"
+path = "../api-recovery"
+
+[[require]]
+git = "https://github.com/leanprover-community/batteries"
+name = "batteries"
+rev = "18769424d1fbdc9c879be31a1c59d2f3aa5622b1"
+
+[[lean_lib]]
+globs = [ "HydraWorker.+" ]
+name = "HydraWorker"

@@ -1,78 +1,87 @@
+import HydraPlacementRpcLaws.Grpc.Upload.Delivery
+import HydraPlacementRpcLaws.Grpc.Upload.Response
+import HydraPlacementRpcLaws.Grpc.Upload.Lifetime
 import Grpc.Health
 import HydraWorkerFilesystem.ExecutionBoundary
 import HydraWorkerRpc.Grpc.Footprint
 import HydraWorkerRpc.Grpc.Footprint.Group
+import HydraWorkerRpcLaws.Grpc.Footprint
+import HydraPlacementHighsLaws.Highs
 import HydraNixExecution.LaunchScope.Footprint
 import HydraNixExecution.LaunchScope.Preparation
 import HydraNixExecution.NixExecutionBoundary.SystemdUnit
 import HydraNixExecution.RealizationTelemetry
 import HydraQueueSQLite.DurableQueue
 import HydraDirectoryApi.ExecutorDirectory
+import HydraDirectoryLaws.ExecutorDirectory
 import HydraDirectoryScheduler.ExecutorDirectory.Admission
 import HydraDirectoryScheduler.ExecutorDirectory.Command
-import HydraElasticityLaws.ExecutorDirectory.Drain
-import HydraElasticityLaws.ExecutorDirectory.Memory
-import HydraElasticityLaws.ExecutorDirectory.Registration
-import HydraDirectoryKubernetes.ExecutorDirectory
-import HydraElasticityLaws.ExecutorDirectory.Kubernetes.Admission
-import HydraElasticityLaws.ExecutorDirectory.Kubernetes.Command
+import HydraElasticityKubernetesLaws.Directory.ExecutorDirectory.Drain
+import HydraDirectoryMemoryLaws.ExecutorDirectory.Memory
+import HydraDirectoryPostgresLaws.ExecutorDirectory.Registration
+import HydraElasticityKubernetes.Directory.ExecutorDirectory
+import HydraElasticityKubernetesLaws.Directory.ExecutorDirectory
+import HydraElasticityKubernetesLaws.Directory.ExecutorDirectory.Kubernetes.Admission
+import HydraDirectorySchedulerLaws.ExecutorDirectory.Kubernetes.Command
 import HydraDirectoryScheduler.ExecutorDirectory.Kubernetes.Command
 import HydraDirectoryMemory.ExecutorDirectory.Memory
-import HydraDirectoryNamed.ExecutorDirectory
+import HydraQueue.Directory.ExecutorDirectory
 import HydraDirectoryApi.ExecutorDirectory.Observation
 import HydraDirectoryPostgres.ExecutorDirectory
 import HydraDirect.JobsetDispatch
 import HydraAdmission.LiveAdmission
 import HydraPlanning.Planning
 import HydraPlanning.Planning.Baseline
-import HydraPlanning.Planning.Baseline.File
-import HydraPlanning.Planning.LocalityFile
+import HydraPlanningFiles.Planning.Baseline.File
+import HydraPlanningFiles.Planning.LocalityFile
 import HydraPlanning.Planning.Measured
-import HydraForecast.PhaseTelemetry.Advice
-import HydraPlacementLaws.Planning.Measured.Trace
-import HydraPlacementLaws.Planning.RecordingFile.RetainedCpu
-import HydraPlacementLaws.Planning.RecordingFile.SettledCpu
-import HydraPlacementLaws.Planning.RecordingFile.Trace
-import HydraPlanning.Planning.RecordingFile
+import HydraPlanning.PhaseTelemetry.Advice
+import HydraSystemLaws.Placement.Planning.Measured.Trace
+import HydraSystemLaws.Placement.Planning.RecordingFile.RetainedCpu
+import HydraSystemLaws.Placement.Planning.RecordingFile.SettledCpu
+import HydraSystemLaws.Placement.Planning.RecordingFile.Trace
+import HydraPlanningFiles.Planning.RecordingFile
 import HydraPlanning.Planning.Scope
 import HydraQueueNix.Planning.WorkerLocality
-import HydraQueueLaws.Planning.WorkerLocality.Alignment
-import HydraQueueLaws.Planning.WorkerLocality.Manifest
+import HydraSystemLaws.Queue.Planning.WorkerLocality.Alignment
+import HydraSystemLaws.Queue.Planning.WorkerLocality.Manifest
 import HydraQueueNix.Planning.WorkerLocality.Grouped
-import HydraQueueLaws.Planning.WorkerLocality.Grouped.Cost
-import HydraPlacementLaws.Locality.Grouped.Minimum
-import HydraQueueLaws.Planning.WorkerLocality.Roster
-import HydraQueueLaws.Planning.WorkerLocality.Roster.Selection
-import HydraQueueLaws.Planning.WorkerLocality.Roster.Price
-import HydraQueueLaws.Planning.WorkerLocality.Roster.Window
+import HydraQueueNixLaws.Planning.WorkerLocality.Grouped.Cost
+import HydraPlanningLaws.Forecast.Locality.Grouped.Minimum
+import HydraQueueNixLaws.Planning.WorkerLocality.Roster
+import HydraQueueNixLaws.Planning.WorkerLocality.Roster.Selection
+import HydraQueueNixLaws.Planning.WorkerLocality.Roster.Price
+import HydraQueueNixLaws.Planning.WorkerLocality.Roster.Window
 import HydraQueueNix.Planning.WorkerLocality.Roster.Refine
 import HydraStore.DerivationFootprint
-import HydraQueueLaws.Planning.WorkerLocality.Grouped.Groups
-import HydraQueueLaws.Planning.WorkerLocality.Grouped.Trace
+import HydraQueueNixLaws.Planning.WorkerLocality.Grouped.Groups
+import HydraQueueNixLaws.Planning.WorkerLocality.Grouped.Trace
 import HydraQueueRpc.Planning.WorkerLocality
-import HydraQueueLaws.Planning.WorkerLocality.Grpc.Exchange
-import HydraQueueLaws.Planning.WorkerLocality.Grpc.Group
-import HydraStoreLaws.DerivationFootprint
-import HydraQueueLaws.Planning.WorkerLocality.Trace
+import HydraSystemLaws.Queue.Planning.WorkerLocality.Grpc.Exchange
+import HydraSystemLaws.Queue.Planning.WorkerLocality.Grpc.Group
+import HydraStoreNixLaws.DerivationFootprint
+import HydraQueueNixLaws.Planning.WorkerLocality.Trace
 import HydraElasticityScheduler.WarmPool.Config
 import HydraEvaluationLinux.ManagedIets
 import HydraEvaluation.ManagedIets.Descriptor
 import HydraEvaluationLinux.ManagedIets.Detached
 import HydraEvaluationLinux.ManagedIets.Telemetry
-import HydraEvaluationLinux.ManagedIets.Telemetry.Usage
-import HydraEvaluationLinux.ManagedIets.Telemetry.Report
+import HydraEvaluationLinuxLaws.ManagedIets.Telemetry
+import HydraEvaluationLaws.PhaseTelemetry
+import HydraEvaluationLinuxLaws.Runtime.ManagedIets.Telemetry.Usage
+import HydraEvaluationLinuxLaws.Runtime.ManagedIets.Telemetry.Report
 import HydraEvaluation.PhaseTelemetry
-import HydraEvaluation.Profiles
+import HydraEvaluationNixCache.Profiles
 import HydraEvaluation.Usage.Execution
 import HydraEvaluationSQLite.InputQuote
 import HydraEvaluationSQLiteLaws.InputQuote
-import HydraFoundation.Injective
+import HydraFoundationProof.Hex
 import HydraPlacementLaws.Protocol.Placement.Advice
 import HydraPlacementSession.Protocol.Placement.Service
 import HydraPlacementSession.Protocol.PlacementUpload
 import HydraPlacement.CommonDimensions
-import HydraPlacementRpcConfig.Envelope
-import HydraForecast.ForecastGuard
+import HydraPlacementRpc.Envelope
+import HydraPlanning.ForecastGuard
 import HydraPlacementRpc.Grpc
 import HydraPlacementRpcLaws.Grpc.Channel
 import HydraPlacementRpcLaws.Grpc.Routes
@@ -92,6 +101,7 @@ import HydraPlacementRpc.Grpc.Upload.Lifetime
 import HydraPlacementRpcLaws.Grpc.Upload.Ordered
 import HydraPlacementRpcLaws.Grpc.Upload.Provenance
 import HydraPlacementRpc.Grpc.Upload.Read
+import HydraPlacementRpcLaws.Grpc.Upload.Read
 import HydraPlacementRpcLaws.Grpc.Upload.ReceiptSize
 import HydraPlacementRpcLaws.Grpc.Upload.Receipts
 import HydraPlacementRpc.Grpc.Upload.Response
@@ -105,46 +115,52 @@ import HydraPlacementRpcLaws.Grpc.Upload.Association
 import HydraPlacementRpcLaws.Grpc.Upload.Cleanup
 import HydraPlacementRpcLaws.Grpc.Upload.Release
 import HydraPlacementRpc.Grpc.Upload.Transaction
-import HydraForecast.HeldLoad
-import HydraPlacementLaws.HeldLoad
-import HydraPlacementLaws.PhaseCollection
-import HydraPlacementLaws.PhaseCollection.Recording
-import HydraWorkerFilesystemLaws.RealizationTelemetry
+import HydraPlanning.HeldLoad
+import HydraSystemLaws.Placement.HeldLoad
+import HydraPlanningLaws.Forecast.PhaseCollection
+import HydraPlanningLaws.Forecast.PhaseCollection.Recording
+import HydraSystemLaws.RealizationTelemetry
 import HydraPlacementHighs.Highs
-import HydraForecast.Locality
-import HydraPlacementLaws.Locality.Coverage
-import HydraForecast.Locality.Grouped
-import HydraPlacementLaws.Locality.Grouped.Cost
-import HydraPlacementLaws.Locality.Grouped.Coverage
-import HydraForecast.PhaseAdvice
-import HydraForecastProfiles.PhaseTelemetry
+import HydraPlanning.Locality
+import HydraPlanningLaws.Forecast.Locality.Coverage
+import HydraPlanning.Locality.Grouped
+import HydraPlanningLaws.Forecast.Locality.Grouped.Cost
+import HydraPlanningLaws.Forecast.Locality.Grouped.Coverage
+import HydraPlanning.PhaseAdvice
+import HydraPlanningFiles.PhaseTelemetry
 import HydraPlacementLaws.Placement.Refinement
 import HydraPlacementLaws.PlacementComposition
-import HydraForecast.RecordingForecast
-import HydraForecast.RecordingForecast.Coverage
-import HydraPlacementLaws.RecordingForecast.Duration
-import HydraPlacementLaws.RecordingForecast.Lag
-import HydraPlacementLaws.RecordingForecast.Rate
-import HydraPlacementLaws.RecordingForecast.Cpu
-import HydraPlacementLaws.RecordingForecast.RetainedCpu
-import HydraPlacementLaws.RecordingForecast.Selection
+import HydraPlanningFiles.RecordingForecast
+import HydraPlanning.RecordingForecast.Coverage
+import HydraSystemLaws.Placement.RecordingForecast.Duration
+import HydraSystemLaws.Placement.RecordingForecast.Lag
+import HydraSystemLaws.Placement.RecordingForecast.Rate
+import HydraSystemLaws.Placement.RecordingForecast.Cpu
+import HydraSystemLaws.Placement.RecordingForecast.RetainedCpu
+import HydraSystemLaws.Placement.RecordingForecast.Selection
 import HydraPlacement.Snapshot
-import HydraPlacementLaws.Pause
+import HydraSystemLaws.Placement.Pause
 import HydraMetering.PhaseAccounting
 import HydraMetering.PhaseAlignment
 import HydraMetering.PhaseProfile
-import HydraMetering.PhaseProjection
+import HydraMeteringLaws.PhaseProjection
 import HydraMetering.PhaseRecording
 import HydraMeteringDarwin.ProcessTelemetry
 import HydraMeteringLinux.SystemdTelemetry
 import HydraPlacementLaws.Planning.Binding
 import VersoBlueprint
 import VersoManual
+import HydraEvaluationNixCacheLaws.Profiles
+import HydraMeteringLaws.PhaseAccounting
+import HydraMeteringDarwinLaws.ProcessTelemetry
+import HydraMeteringLinuxLaws.SystemdTelemetry
+import HydraNixExecutionLaws.RealizationTelemetry
+import HydraAdmissionLaws.LiveAdmission
+import HydraQueueLaws.Directory.ExecutorDirectory
 
 open Verso.Genre Manual
 open Informal
 
-set_option verso.blueprint.project "HydraDocs"
 set_option verso.blueprint.autoDeps.expandUntagged false
 set_option verso.blueprint.externalCode.strictResolve true
 
@@ -237,7 +253,7 @@ Advice depends on the snapshot and first plan. Hard validation of the first impl
 Both fallback results keep the first plan. `unavailable` covers missing forecasts, unusable projections and absent plans. `declined` covers failed validation, restoration or request order. Neither advice path authorizes a grant.
 :::
 
-In `lean-tests/PhaseAdvice.lean`, reversing request order passes projected validation but yields `declined`. Even zero forecasts permit a different offer on the same machine. A change identifies neither its cause nor a speedup.
+In `lean-tests/compute/PhaseAdvice.lean`, reversing request order passes projected validation but yields `declined`. Even zero forecasts permit a different offer on the same machine. A change identifies neither its cause nor a speedup.
 
 ## Choosing and checking a planner
 
@@ -267,7 +283,7 @@ The diagnostic records `termination` separately from `optimalityVerified: false`
 Every interpreted candidate has a feasible primal header with objective equal to its selected count. The column heading gives the number of offers. Only the optional bound and gap lines can intervene. A missing primal section cannot borrow columns from a later dual section. Row activities, bounds and solver tolerances remain unchecked.
 :::
 
-In `lean-tests/SchedulerHighs.lean`, the pinned solver reported `Optimal` at 10,062 requests while a plan for 10,063 validated on the same input. The remaining gap fits the solver’s tolerance. The fixture records the observed count so a better solve can also pass.
+In `lean-tests/compute/SchedulerHighs.lean`, the pinned solver reported `Optimal` at 10,062 requests while a plan for 10,063 validated on the same input. The remaining gap fits the solver’s tolerance. The fixture records the observed count so a better solve can also pass.
 
 :::theorem "validated-placement-candidates" (parent := "placement-implementation") (uses := "snapshot-placement-validation, phase-advice-effect") (lean := "Hydra.Controller.Planning.OfferedAlternative, Hydra.Controller.Planning.Offers.capture, Hydra.Controller.Planning.Offers.callFor, Hydra.Controller.Planning.candidates, Hydra.Controller.Planning.Bound, Hydra.Controller.Planning.Bound.keys, Hydra.Controller.Planning.candidates_bound")
 On success the planner returned a valid plan for the captured snapshot. Optional refinement receives that capture and plan. The final plan passes the same checks and preserves the ordered request IDs. Each grant call comes from the capture’s lookup for the final request and alternative, in that order.
@@ -295,7 +311,7 @@ The guard reads routes again before authorization, including on pending retry. I
 
 `DurableQueue.run` invokes its optional `routes` reader each batch. The caller determines how current the data are. A failed read offers no routes and can leave a successful sweep empty. The default permits every route. Callers identify executors from the original calls in one authority scope. A route can disappear after the check. Execution, grant authority and capacity still require their own checks.
 
-In `lean-tests/LiveAdmission.lean` the evaluator’s route disappears during planning. Replanning finds a builder whose route then disappears too. Neither call is prepared. In a separate case a grant with a lost reply stays charged through receipt recovery even with its evaluator offline.
+In `lean-tests/control/LiveAdmission.lean` the evaluator’s route disappears during planning. Replanning finds a builder whose route then disappears too. Neither call is prepared. In a separate case a grant with a lost reply stays charged through receipt recovery even with its evaluator offline.
 
 :::definition "memory-executor-directory" (parent := "placement-implementation") (uses := "executor-directory, executor-directory-observation") (lean := "Hydra.Controller.ExecutorDirectory.Provider.localMemory")
 The in-process provider serializes trusted updates. Restart with an empty directory only under a fresh history so old comparison tokens cannot match.
@@ -305,12 +321,12 @@ The in-process provider serializes trusted updates. Restart with an empty direct
 For an authorized call that returns a Boolean, the in-process provider reads a snapshot under its mutex. The comparison on that snapshot gives both the caller’s projected reply and the exact snapshot passed to the setter before unlocking. A rejected comparison passes the unchanged snapshot.
 :::
 
-This result relies on the runtime for exclusion and reference storage. In `lean-tests/ExecutorDirectory.lean`, a fresh provider with the same directory identity and an empty snapshot can accept a revision-zero registration again. The original provider rejects that exact retry.
+This result relies on the runtime for exclusion and reference storage. In `lean-tests/gateways/ExecutorDirectory.lean`, a fresh provider with the same directory identity and an empty snapshot can accept a revision-zero registration again. The original provider rejects that exact retry.
 
 :::definition "postgres-executor-directory" (parent := "placement-implementation") (uses := "executor-directory") (lean := "Hydra.Controller.ExecutorDirectory.Postgres.provision, Hydra.Controller.ExecutorDirectory.Postgres.openWith, Hydra.Controller.ExecutorDirectory.Postgres.openProvider")
 Provision one PostgreSQL directory for a named reservation history and activation. Controllers open the existing directory. A mismatched identity is refused locally. Each database read or change locks the matching identity through commit. A registration at revision zero competes to insert the role. Later changes compare the stored revision. Withdrawal removes the address and keeps the row.
 
-In `lean-tests/ExecutorDirectoryPostgres.lean` two controllers compete to register one worker, then to drain or withdraw it. A fresh process recovers the other role’s withdrawal after a lost reply. Provisioning the same identity leaves both revisions intact.
+In `lean-tests/control/ExecutorDirectoryPostgres.lean` two controllers compete to register one worker, then to drain or withdraw it. A fresh process recovers the other role’s withdrawal after a lost reply. Provisioning the same identity leaves both revisions intact.
 
 All controllers must use one protected writer history. Recovery must preserve the identity and all committed revisions, including withdrawals. Restoring an older copy under the same identity could make a stale registration succeed.
 :::
@@ -319,7 +335,7 @@ All controllers must use one protected writer history. Recovery must preserve th
 The optional Lean admission reader uses a fixed snapshot or a provider read. A successful recheck needs the configured history and activation, an active route for the claimant and decoded role, approval of that entry and the original authorization. Callers pin the actual ledger and check route compatibility, including one configured claimant per evaluator journal. A reader that sees a drain keeps the address for recovery and withholds the route from new offers and pending retries. A grant can race the last read. Draining leaves prior grants intact, so work already admitted can still start.
 :::
 
-In `lean-tests/ExecutorDirectory.lean`, an evaluator drains during planning. The builder can take the same machine’s only slot. Withdrawing the builder leaves its charge intact. Every placement using that slot must charge it at one authority or use a disjoint budget. Requiring a running replica before granting work would stall a pool that wakes only on grants.
+In `lean-tests/gateways/ExecutorDirectory.lean`, an evaluator drains during planning. The builder can take the same machine’s only slot. Withdrawing the builder leaves its charge intact. Every placement using that slot must charge it at one authority or use a disjoint budget. Requiring a running replica before granting work would stall a pool that wakes only on grants.
 
 The SQLite queue fixture in `ExecutorDirectory.lean` also gives the two roles separate named units. A controlled planner drains the proposed builder and registers a configured spare before returning. The evaluation still acquires its unit. The first builder stays unprepared. A second batch sees the spare and the evaluator’s charge. Withdrawing the spare after admission leaves both exact dispatches and charges intact. Capturing the directory only at startup allowed the stale builder to win. This fixture uses an in-memory directory. Changes after the final route check can still race admission.
 
@@ -427,7 +443,7 @@ Success gives a caller trace. A projected service exchange additionally requires
 :::theorem "placement-owned-reply" (parent := "planner-rpc-implementation") (uses := "unary-placement-client, unary-reply-observation") (lean := "Hydra.Scheduler.Grpc.Unary.attempt_frame, Hydra.Scheduler.Grpc.Unary.endpointAttempt_frame, Hydra.Scheduler.Grpc.Unary.unaryPayloadBefore_frame, Hydra.Scheduler.Grpc.Unary.unaryPayloadBefore_refusal")
 Plan and the upload methods now use the same {bpref "unary-reply-observation"}[unary decoder] on each owned connection. A returned Plan result has a decoder witness at the configured reply limit. Success carries one complete message and a refusal carries no data. For upload calls, success also bounds the request and payload, and a returned status requires the same data-free failure observation. Envelopes rejected by the unary decoder become invalid replies. A connection error or receive budget failure before decoding remains a transport failure.
 
-In `lean-tests/PlacementUpload.lean`, both clients preserve a resource exhaustion status in ordinary trailers or a Trailers-Only response. They reject a failure with data, missing, duplicate or padded status fields and an HTTP/2 reset. The pinned client synthesizes cancellation trailers for that reset. Those trailers alone cannot establish service refusal.
+In `lean-tests/compute/PlacementUpload.lean`, both clients preserve a resource exhaustion status in ordinary trailers or a Trailers-Only response. They reject a failure with data, missing, duplicate or padded status fields and an HTTP/2 reset. The pinned client synthesizes cancellation trailers for that reset. Those trailers alone cannot establish service refusal.
 
 The transport awaits the stream returned by the send on the owned connection. The deadline race discards the losing result and closes the socket on exit. This gives no evidence of remote cancellation. The decoder witness identifies neither a stream nor a registration. {bpref "placement-call-origin"}[Invocation attribution] still requires separate evidence.
 :::
@@ -439,7 +455,7 @@ With the unary Plan client, a successful result admits a caller trace for the wh
 
 A failure from `planWindowWith` requires a nonempty window. With the unary Plan client, its diagnostic comes from a typed error. The caller trace for that window distinguishes a local request refusal, a cut, a rejected request and an invalid reply. The diagnostic alone does not identify a server invocation.
 
-In `lean-tests/PlacementUpload.lean` the window after request `a` contains only `b`. Either request fits alone. The restored plan selects `b` while first fit on the parent selects `a`. Increasing the hold exhausts capacity and invalidates the same plan.
+In `lean-tests/compute/PlacementUpload.lean` the window after request `a` contains only `b`. Either request fits alone. The restored plan selects `b` while first fit on the parent selects `a`. Increasing the hold exhausts capacity and invalidates the same plan.
 :::
 
 :::theorem "paired-unary-placement" (parent := "planner-rpc-implementation") (uses := "unary-placement-client, unary-request-cardinality, snapshot-placement-service") (lean := "Hydra.Scheduler.Grpc.handlePlan, Hydra.Scheduler.Grpc.firstFitPlanner, Hydra.Scheduler.Grpc.Unary.handler_produced, Hydra.Scheduler.Grpc.Unary.Correlation, Hydra.Scheduler.Grpc.Unary.Paired, Hydra.Scheduler.Grpc.Unary.Faithful, Hydra.Scheduler.Grpc.Unary.Accepted.delivered, Hydra.Scheduler.Grpc.Unary.Accepted.first_fit")
@@ -448,7 +464,7 @@ An OK return from the Plan handler requires one decoded request message. The pla
 Pair every successful call with the handler on that request and the same reply bytes, relating both IO boundaries on each side. Assume encoding then decoding recovers the submitted snapshot and the planner’s validated answers for it. An accepted plan then comes from that planner invocation and admits the projected service exchange. With the reference planner it equals first fit.
 :::
 
-*Counterexample.* In `lean-tests/PlacementUpload.lean`, A is occupied so first fit chooses B. Free A and reuse the snapshot ID. The client accepts the earlier B reply although first fit now chooses A. {bpref "grpc-placement-session-refinement"}[Invocation pairing and codec fidelity] remain open.
+*Counterexample.* In `lean-tests/compute/PlacementUpload.lean`, A is occupied so first fit chooses B. Free A and reuse the snapshot ID. The client accepts the earlier B reply although first fit now chooses A. {bpref "grpc-placement-session-refinement"}[Invocation pairing and codec fidelity] remain open.
 
 :::theorem "placement-channel-reply" (parent := "planner-rpc-implementation") (uses := "unary-reused-connection, unary-placement-client, paired-unary-placement, native-placement-routes") (lean := "Hydra.Scheduler.Grpc.Channel.Connection, Hydra.Scheduler.Grpc.Channel.expected, Hydra.Scheduler.Grpc.Channel.checked, Hydra.Scheduler.Grpc.Channel.Key, Hydra.Scheduler.Grpc.Channel.Visit, Hydra.Scheduler.Grpc.Channel.Receipt, Hydra.Scheduler.Grpc.Channel.Log, Hydra.Scheduler.Grpc.Channel.Log.selected, Hydra.Scheduler.Grpc.Channel.Log.Paired, Hydra.Scheduler.Grpc.Channel.Log.stale, Hydra.Scheduler.Grpc.Channel.Log.reconnected, Hydra.Scheduler.Grpc.Channel.Log.previous, Hydra.Scheduler.Grpc.Channel.Log.delivered")
 For a successful `planOn` call, the encoded request fits the channel limit. At the GOAWAY check, the next stream number is odd, below the 31-bit boundary and absent from the connection’s stream table. The send returns that number. The caller awaits the same stream with the returned timeout and decodes one complete message from its response.
@@ -533,7 +549,7 @@ A decoded `Begin` reply passes exactly with a 64-digit lowercase hexadecimal han
 Even after an ordinary exchange error the client attempts `Release`. Its deadline is the earlier of the original deadline and 250 ms from the cleanup clock reading. Release can fail. The {bpref "placement-upload-cleanup"}[native caller] catches transport exceptions, including those during Release.
 :::
 
-In `lean-tests/PlacementUpload.lean`, a crossed `Begin` reply names another live upload. Checking only handle format before cleanup erased that upload. The client now leaves it intact and still attempts cleanup after a matching opening and failed `Finish`. Equal IDs and counts can hide different offers. Correct reply routing remains necessary.
+In `lean-tests/compute/PlacementUpload.lean`, a crossed `Begin` reply names another live upload. Checking only handle format before cleanup erased that upload. The client now leaves it intact and still attempts cleanup after a matching opening and failed `Finish`. Equal IDs and counts can hide different offers. Correct reply routing remains necessary.
 
 :::theorem "placement-upload-finish-fields" (parent := "planner-rpc-implementation") (uses := "placement-upload-client") (lean := "Hydra.Scheduler.Grpc.Upload.Client.count_fields, Hydra.Scheduler.Grpc.Upload.Client.planBefore_count")
 A successful native upload called `Finish` with the handle and request count. The reply fit the byte limit and had OK status and one `grpc-status` trailer with value `0`. The checked protobuf decoder found explicit decimal strings in fields 3 and 4. Position was `0` and total was the returned selection count. An omitted total defaults to the empty string and cannot explain an empty plan.
@@ -541,7 +557,7 @@ A successful native upload called `Finish` with the handle and request count. Th
 The client opens a connection for each call and names the method in its request. The acknowledgement itself carries no method. Matching the response to the intended invocation and retained result remains a {bpref "grpc-placement-session-refinement"}[delivery obligation].
 :::
 
-In `lean-tests/PlacementUpload.lean`, a loopback server supplies a genuine zero or one row with an extra field. Both succeed. Omitting the total, repeating it or padding it to `01` produces an invalid reply before any `Read`. Deliberately replacing a positive total with `0` in the test handler gives empty advice. Each trial observes a single solve and a cleanup call at the listener.
+In `lean-tests/compute/PlacementUpload.lean`, a loopback server supplies a genuine zero or one row with an extra field. Both succeed. Omitting the total, repeating it or padding it to `01` produces an invalid reply before any `Read`. Deliberately replacing a positive total with `0` in the test handler gives empty advice. Each trial observes a single solve and a cleanup call at the listener.
 
 :::theorem "placement-upload-conversation" (parent := "planner-rpc-implementation") (uses := "placement-upload-client, projected-upload-session") (lean := "Hydra.Scheduler.Grpc.Upload.Client.Matches, Hydra.Scheduler.Grpc.Upload.Client.delivered, Hydra.Scheduler.Grpc.Upload.Client.planBefore_global")
 Given the {bpref "placement-upload-delivery"}[delivery premises] per acknowledged submission, including independent zero-count evidence, the native success pages admit a service path and ordered exchange by both projections. Actual server history and cleanup delivery remain open.
@@ -566,7 +582,7 @@ A successful configured call identifies its logical endpoint, deadline calculati
 
 The caller trace uses the full snapshot and returned plan. Matching the reply to one Plan invocation gives the projected service exchange for that planner and its IO states. Resolution supplies candidate addresses. Attribution requires evidence tying the response to the actual handler, and reservation belongs to the admission authority.
 
-The loopback test in `lean-tests/JobsetPlacement.lean` compares the full snapshot and plan on both sides of that call before checking the observed worker.
+The loopback test in `lean-tests/gateways/JobsetPlacement.lean` compares the full snapshot and plan on both sides of that call before checking the observed worker.
 
 An OK Finish encodes the count of a retained success or a fresh result. In the fresh case the planner produced a validated plan for the assembled snapshot and the handler published its encoded rows before replying. Identifying the invocation that reached the caller and connecting later reads to this upload generation remain {bpref "grpc-placement-session-refinement"}[open].
 :::
@@ -576,12 +592,12 @@ Consider the native listener with or without uploads. At peer half-close, before
 
 The gRPC decoder returned exactly one request. The registered handler called the planner on the decoded snapshot, validated its answer and encoded one reply into the finished response. These observations give the {bpref "snapshot-placement-service"}[service exchange] for that snapshot and the planner’s actual entry and return states.
 
-In `lean-tests/PlacementUpload.lean` two listeners receive the same request on stream 1 and return identical payloads. The fixture records both socket addresses at each accept, compares them with the client’s observations and checks the callback’s stream, request bytes and reply. The first accept cannot account for the second call. On each connection, two request messages sent in separate DATA frames on stream 3 produce a refusal without another planner invocation.
+In `lean-tests/compute/PlacementUpload.lean` two listeners receive the same request on stream 1 and return identical payloads. The fixture records both socket addresses at each accept, compares them with the client’s observations and checks the callback’s stream, request bytes and reply. The first accept cannot account for the second call. On each connection, two request messages sent in separate DATA frames on stream 3 produce a refusal without another planner invocation.
 
 The callback ignores the stream number and sees no socket identity. Matching the incoming stream to an accepted connection and listener, then establishing delivery to the client, remain {bpref "grpc-placement-session-refinement"}[transport obligations].
 :::
 
-In `lean-tests/PlacementUpload.lean`, a planner reports failure with status OK. Finish, its retry and Read all return an internal error after one planner call.
+In `lean-tests/compute/PlacementUpload.lean`, a planner reports failure with status OK. Finish, its retry and Read all return an internal error after one planner call.
 
 :::theorem "placement-upload-recovery" (parent := "planner-rpc-implementation") (uses := "placement-upload-handler, placement-upload-conversation") (lean := "Hydra.Scheduler.Grpc.Upload.Server.recovery_iff, Hydra.Scheduler.Grpc.Upload.Server.false_zero, Hydra.Scheduler.Grpc.Upload.Client.Submitted.session, Hydra.Scheduler.Grpc.Upload.Client.run_correspondence")
 Fix a successful solve and successful read loop. Given compatible lookups from that generation and faithful decoding, recovery equals that solve iff a zero declaration implies an empty result. Positive counts meet the first page check. False zero yields empty advice without reading. Another invocation could legitimately return empty.
@@ -624,13 +640,13 @@ Suppose a native `Read` receives the bytes obtained by rendering a plan at that 
 
 The ordinary Read carries the handle and offset. An opted-in client adds its positive reply ceiling. Given a faithful request decode, the listener renders the whole envelope at the smaller configured ceiling. It checks the end-only range at that same ceiling and refuses a row that cannot fit. The caller still enforces its own limit when a legacy listener ignores the optional field.
 
-In `lean-tests/PlacementUpload.lean`, the unhinted client rejects the five-row batch by one byte. The hinted client reads the same eight rows in two batches with one solve. The listener refuses a ceiling one byte below the complete one-row page size.
+In `lean-tests/compute/PlacementUpload.lean`, the unhinted client rejects the five-row batch by one byte. The hinted client reads the same eight rows in two batches with one solve. The listener refuses a ceiling one byte below the complete one-row page size.
 :::
 
 :::theorem "placement-upload-encoded-pages" (parent := "planner-rpc-implementation") (uses := "placement-upload-local-size-refusal, placement-upload-read-budget") (lean := "Hydra.Scheduler.Grpc.Upload.Client.append_size, Hydra.Scheduler.Grpc.Upload.Client.sendPages_congr, Hydra.Scheduler.Grpc.Upload.Client.PackingRefusal.encoded, Hydra.Scheduler.Grpc.Upload.Server.render_fits")
 The generated Append encoder omits an empty batch. For a nonempty batch the packing calculation gives its exact encoded page size. Two endpoints that agree on in-budget Appends yield the same sender computation, including failures. At a packing refusal even the first unsent request alone would exceed the limit at its actual offset.
 
-In `lean-tests/PlacementUpload.lean`, eleven equal-width requests cross from offset 9 to 10. With 106 bytes the client sends ten Appends and attempts Release without a solve. With 107 bytes it sends all eleven, reads the result of one solve and attempts Release.
+In `lean-tests/compute/PlacementUpload.lean`, eleven equal-width requests cross from offset 9 to 10. With 106 bytes the client sends ten Appends and attempts Release without a solve. With 107 bytes it sends all eleven, reads the result of one solve and attempts Release.
 
 For a Read before the end of the retained plan, a successfully rendered batch fits the client’s reply limit whenever that limit covers the server’s reply budget. This holds before delivery. The exact end cursor has no next row and the outer handler checks the size of the encoded page containing only the range.
 :::
@@ -641,7 +657,7 @@ An OK Read at the registered path requires exactly one decoded request. The serv
 For an ordinary Read, match the caller’s accepted page to that invocation by the exact request and reply bytes. Assume the position and reply envelope round trip. The copy at the caller’s offset can precede any table log starting from the updated state. The caller advances by the decoded rows without exceeding the declared count. The full exchange still requires one ordered history, a single generation and faithful selection decoding.
 :::
 
-In `lean-tests/PlacementUpload.lean`, a Read at the exact end returns an empty page within the default budget. The client rejects it because it makes no progress. An earlier nonempty reply still completes the plan even though Release removes the entry before delivery.
+In `lean-tests/compute/PlacementUpload.lean`, a Read at the exact end returns an empty page within the default budget. The client rejects it because it makes no progress. An earlier nonempty reply still completes the plan even though Release removes the entry before delivery.
 
 In a separate test, one byte less than the final acknowledgment for 10 or 100 requests would fit Begin’s own reply. The listener rejects both uploads and keeps its only slot free. At the exact limit, repeating Finish uses one solve. Dropping an accepted Begin reply leaves the slot occupied.
 
@@ -663,7 +679,7 @@ Pair each acknowledged client page with a successful invocation on the same requ
 A successful registered `Release` removes the decoded token at its commit. The caller only attempts cleanup. A later allocation can reuse the token.
 :::
 
-In `lean-tests/PlacementUpload.lean`, replaying the first page after all eight rows arrived acknowledges position one. During a separate solve, the planner calls Release and retries Finish. Both fail. Once the solve returns, Finish replays the answer and Release succeeds.
+In `lean-tests/compute/PlacementUpload.lean`, replaying the first page after all eight rows arrived acknowledges position one. During a separate solve, the planner calls Release and retries Finish. Both fail. Once the solve returns, Finish replays the answer and Release succeeds.
 
 :::theorem "placement-upload-finish" (parent := "planner-rpc-implementation") (uses := "placement-upload-input, placement-upload-table") (lean := "Hydra.Scheduler.Grpc.Upload.Server.finishReply, Hydra.Scheduler.Grpc.Upload.Server.retained_exact, Hydra.Scheduler.Grpc.Upload.Server.Execution, Hydra.Scheduler.Grpc.Upload.Server.Confirmed, Hydra.Scheduler.Grpc.Upload.Server.Sent, Hydra.Scheduler.Grpc.Upload.Server.Sent.exact, Hydra.Scheduler.Grpc.Upload.Server.Confirmed.count, Hydra.Scheduler.Grpc.Upload.Server.paired_zero, Hydra.Scheduler.Grpc.Upload.Server.Confirmed.recovered, Hydra.Scheduler.Grpc.Upload.Client.run_confirmed, Hydra.Scheduler.Grpc.Upload.Server.release_alias")
 `Finish` counts retained selection rows. Same-generation replay preserves header and outcome, including failure. Match received bytes to the original solve or its replay and require the generated acknowledgement to round trip through the checked decoder.
@@ -697,9 +713,9 @@ The original Finish closed the input, ran the planner on this snapshot and publi
 Call identity and serialized history are deployment evidence. The `planBefore` caller makes no retry after a lost Finish. This argument gives no persistence across listener replacement or receipt for Release.
 :::
 
-In `lean-tests/PlacementUpload.lean`, the transport drops the first successful Finish response. A second registration with the same planner and policy refuses Finish and Read for the handle. An explicit retry on the original registration returns the byte-identical acknowledgement. Two pages reconstruct the plan after one solve. Release retires the handle.
+In `lean-tests/compute/PlacementUpload.lean`, the transport drops the first successful Finish response. A second registration with the same planner and policy refuses Finish and Read for the handle. An explicit retry on the original registration returns the byte-identical acknowledgement. Two pages reconstruct the plan after one solve. Release retires the handle.
 
-In `lean-tests/PlacementUpload.lean`, the registered handler reports one row on both `Finish` calls. The fixture deliberately delivers the successful `Release` reply in place of that count. The client returns empty advice without a `Read`. Its own cleanup attempt then finds the handle absent.
+In `lean-tests/compute/PlacementUpload.lean`, the registered handler reports one row on both `Finish` calls. The fixture deliberately delivers the successful `Release` reply in place of that count. The client returns empty advice without a `Read`. Its own cleanup attempt then finds the handle absent.
 
 :::theorem "placement-upload-finish-retry" (parent := "planner-rpc-implementation") (uses := "placement-upload-reconnect, placement-upload-client") (lean := "Hydra.Scheduler.Grpc.Upload.planWithFinishRetryBefore, Hydra.Scheduler.Grpc.Upload.Client.retryFinish, Hydra.Scheduler.Grpc.Upload.Client.retryFinish_step, Hydra.Scheduler.Grpc.Upload.Client.FinishGap, Hydra.Scheduler.Grpc.Upload.Client.retryFinish_ok, Hydra.Scheduler.Grpc.Upload.Client.planWithFinishRetryBefore_registered")
 The Lean caller can opt into `planWithFinishRetryBefore`. A transport error on Finish causes one more invocation with the same host, IPv4 address, limits, absolute deadline and encoded position. The second result is final for Finish. No other method gains a retry. The original `planBefore` still makes only one Finish attempt when it reaches that step.
@@ -721,7 +737,7 @@ Match every acknowledged Append to a registered invocation on its exact page and
 These premises supply call association. The proof does not identify a unique physical invocation from equal bytes.
 :::
 
-*Counterexample.* In `lean-tests/PlacementUpload.lean`, two live allocations have the same snapshot ID and count. One has A occupied. Giving its genuine Begin response to the other caller selects B and releases the occupied allocation. The caller accepts this feasible plan even though first fit on its own snapshot selects A. The original handle still works. The handler refuses a changed fragment of equal size at the same offset and replays the original acknowledgement for an exact duplicate. The original allocation yields A.
+*Counterexample.* In `lean-tests/compute/PlacementUpload.lean`, two live allocations have the same snapshot ID and count. One has A occupied. Giving its genuine Begin response to the other caller selects B and releases the occupied allocation. The caller accepts this feasible plan even though first fit on its own snapshot selects A. The original handle still works. The handler refuses a changed fragment of equal size at the same offset and replays the original acknowledgement for an exact duplicate. The original allocation yields A.
 
 :::theorem "placement-upload-first-fit" (parent := "planner-rpc-implementation") (uses := "placement-upload-association, placement-upload-finish-retry, snapshot-placement-service") (lean := "Hydra.Scheduler.Grpc.Upload.Client.Registered.first_fit")
 For both native upload callers, the acknowledged input pages reproduce the caller’s ordered requests. The contiguous Read pages reproduce the returned selections in order. The plan passes the caller’s snapshot check. The trace preserves the interval from the last input acknowledgement to the successful Finish attempt. Only the retrying caller allows a transport failure there.
@@ -733,7 +749,7 @@ Assume the listener uses the scheduler’s first-fit planner. Supply the {bpref 
 
 Opposite request orders can yield identical acknowledgements. An earlier acknowledgement can mask conflicting replay and the wrong input. Retained outcomes require provenance. A lost `Begin` can consume capacity outside a successful session.
 
-In `lean-tests/PlacementUpload.lean`, two phase forecasts have identical `Begin` bytes and different offer charges. The handler rejects a conflicting `Append`. Forwarding that rejection ends the upload without a solve. The fixture then tests what happens if an earlier success receipt masks the rejection. Repeating `Finish` returns the same count after one solve of the earlier input. Its `Read` selects B, and the caller recovers B’s current charges. When B fits, the caller accepts it even though {bpref "snapshot-placement-service"}[first fit] on the current input selects A. When B exceeds the current limit, the caller rejects it. The fixture injects the receipt substitution directly.
+In `lean-tests/compute/PlacementUpload.lean`, two phase forecasts have identical `Begin` bytes and different offer charges. The handler rejects a conflicting `Append`. Forwarding that rejection ends the upload without a solve. The fixture then tests what happens if an earlier success receipt masks the rejection. Repeating `Finish` returns the same count after one solve of the earlier input. Its `Read` selects B, and the caller recovers B’s current charges. When B fits, the caller accepts it even though {bpref "snapshot-placement-service"}[first fit] on the current input selects A. When B exceeds the current limit, the caller rejects it. The fixture injects the receipt substitution directly.
 
 :::theorem "placement-call-origin" (parent := "planner-rpc-implementation") (uses := "authority-call-exchange, native-placement-routes, placement-upload-association") (lean := "Hydra.Scheduler.Grpc.Upload.Server.CallKey, Hydra.Scheduler.Grpc.Upload.Server.Invocation, Hydra.Scheduler.Grpc.Upload.Server.Receipt, Hydra.Scheduler.Grpc.Upload.Server.CallLog, Hydra.Scheduler.Grpc.Upload.Server.CallLog.answers, Hydra.Scheduler.Grpc.Upload.Server.CallLog.Completed, Hydra.Scheduler.Grpc.Upload.Server.CallLog.completed_iff, Hydra.Scheduler.Grpc.Upload.Server.CallLog.stale, Hydra.Scheduler.Grpc.Upload.Server.CallLog.plan, Hydra.Scheduler.Grpc.Upload.Server.CallLog.link, Hydra.Scheduler.Grpc.Upload.Server.CallLog.associated")
 For one unary request per owned connection, identify the listener registration and the connection within it. Record the handler visit and caller receipt separately. The projected exchange for that key, full method path and request bytes completes exactly when the log records the installed handler’s success and the matching return from that connection. A receipt attributed to another connection or registration rules out completion even when its bytes agree.
@@ -743,7 +759,7 @@ For a native Plan call on a listener with uploads enabled, this pairing and fait
 The log is independent evidence. The wire format supplies neither key. A method and request can recur across attempts, so each retry needs its own observation. The log alone cannot order mutex edits or exclude handle reuse.
 :::
 
-*Counterexample.* In `lean-tests/PlacementUpload.lean`, two native Plan requests on fresh connections carry identical bytes. The planner returns one selection and then none. Forwarding each reply preserves those results. Substituting the first payload on the second connection makes the caller accept one selection twice. Both handlers ran successfully.
+*Counterexample.* In `lean-tests/compute/PlacementUpload.lean`, two native Plan requests on fresh connections carry identical bytes. The planner returns one selection and then none. Forwarding each reply preserves those results. Substituting the first payload on the second connection makes the caller accept one selection twice. Both handlers ran successfully.
 
 :::theorem "placement-upload-page-origins" (parent := "planner-rpc-implementation") (uses := "placement-call-origin, placement-upload-first-fit, placement-upload-finish-retry") (lean := "Hydra.Scheduler.Grpc.Upload.Server.CallLog.Pages, Hydra.Scheduler.Grpc.Upload.Server.CallLog.Pages.delivery, Hydra.Scheduler.Grpc.Upload.Server.CallLog.Pages.recorded, Hydra.Scheduler.Grpc.Upload.Server.CallLog.Owned, Hydra.Scheduler.Grpc.Upload.Server.CallLog.Owned.reject, Hydra.Scheduler.Grpc.Upload.Server.CallLog.Owned.disjoint, Hydra.Scheduler.Grpc.Upload.Server.CallLog.Input, Hydra.Scheduler.Grpc.Upload.Server.CallLog.Input.delivery, Hydra.Scheduler.Grpc.Upload.Server.CallLog.Input.throughFinish, Hydra.Scheduler.Grpc.Upload.Client.planWithFinishRetryBefore_logged")
 For a successful native upload with one optional Finish retry, retain the ordered input partition, caller trace and any intervening Finish transport error. Supply the selected connection and observed receipt origin for Begin, each Append and the delivered Finish. Match each completed exchange to the registered handler and carry the table history of that generation through the gaps between edits.
@@ -753,7 +769,7 @@ The acknowledged input pages have strictly advancing offsets. Decoding the logge
 With the {bpref "placement-upload-first-fit"}[first-fit] listener, Finish and Read evidence and codec premises, the complete caller and service traces project the same exchange on the submitted snapshot. The key list stops at the delivered Finish. A failed attempt may have no dispatch. The {bpref "grpc-placement-session-refinement"}[physical association] of observations and the {bpref "placement-upload-release-attempt"}[cleanup outcome] still need independent evidence.
 :::
 
-In `lean-tests/PlacementUpload.lean` two loopback listeners receive equal Begin bytes and the same first row. Reversing the offers on the second page changes first fit while leaving the other result feasible. Each listener issues its own handle. The fixture cuts the fourth connection before forwarding Finish to the registered method. It checks the exact retry on the fifth connection, one solve on each listener’s own input, then Read and Release on separate connections. Every connection uses stream one.
+In `lean-tests/compute/PlacementUpload.lean` two loopback listeners receive equal Begin bytes and the same first row. Reversing the offers on the second page changes first fit while leaving the other result feasible. Each listener issues its own handle. The fixture cuts the fourth connection before forwarding Finish to the registered method. It checks the exact retry on the fifth connection, one solve on each listener’s own input, then Read and Release on separate connections. Every connection uses stream one.
 
 :::theorem "placement-upload-cleanup" (parent := "planner-rpc-implementation") (uses := "placement-upload-association, placement-upload-allocation, placement-upload-edit-receipts, placement-upload-receiving-refusal") (lean := "Hydra.Scheduler.Grpc.Upload.Client.run_after_exchange, Hydra.Scheduler.Grpc.Upload.Client.planBefore_returns, Hydra.Scheduler.Grpc.Upload.Client.planBefore_cleanup, Hydra.Scheduler.Grpc.Upload.Client.run_release_exception, Hydra.Scheduler.Grpc.Upload.Server.Removed, Hydra.Scheduler.Grpc.Upload.Server.Computed.removed, Hydra.Scheduler.Grpc.Upload.Server.Removed.stale, Hydra.Scheduler.Grpc.Upload.Server.Removed.finish_missing, Hydra.Scheduler.Grpc.Upload.Server.Removed.read_missing, Hydra.Scheduler.Grpc.Upload.Server.Removed.release_missing")
 In Lean’s IO model, the native upload `planBefore` caller returns a plan or a typed error. Its unary adapter catches IO exceptions. Once Finish fits and Begin passes the client checks, the caller attempts Release for the checked handle and preserves the exchange result, even if Release reports a transport failure. This gives no wall-clock bound.
@@ -765,7 +781,7 @@ To establish removal, match the cleanup attempt to a successful registered Relea
 Carry that history without reallocation to the table read under the next handler’s lock. Use the {bpref "placement-upload-receiving-refusal"}[post-sweep table and unlock state] of that call. Other handles may have changed. For a single request within the byte limit that decodes to the removed handle, the registered Finish, Read and Release handlers return an empty body and `NOT_FOUND`. Each commits the idle sweep and unlocks. Finish stops before checking the extent or invoking the planner. A Read copied before removal can still arrive.
 :::
 
-In `lean-tests/PlacementUpload.lean`, two live uploads share a header on a listener with two slots. Disconnecting immediately before or after the Release handler gives the same accepted plan. Before the edit, another Read succeeds and a third Begin finds no space. Once removal succeeds, the other handle completes. On separate owned connections, Read, Finish and Release on the removed handle fail, even for a Finish extent of `01`. Retrying Finish on the other handle returns the same acknowledgement with only two solves across both uploads. A new Begin then succeeds.
+In `lean-tests/compute/PlacementUpload.lean`, two live uploads share a header on a listener with two slots. Disconnecting immediately before or after the Release handler gives the same accepted plan. Before the edit, another Read succeeds and a third Begin finds no space. Once removal succeeds, the other handle completes. On separate owned connections, Read, Finish and Release on the removed handle fail, even for a Finish extent of `01`. Retrying Finish on the other handle returns the same acknowledgement with only two solves across both uploads. A new Begin then succeeds.
 
 :::theorem "placement-upload-release-attempt" (parent := "planner-rpc-implementation") (uses := "placement-upload-cleanup, placement-call-origin, placement-upload-association, placement-upload-finish-retry, placement-upload-first-fit") (lean := "Hydra.Scheduler.Grpc.Upload.Server.ReleaseAttempt, Hydra.Scheduler.Grpc.Upload.Server.ReleaseLog, Hydra.Scheduler.Grpc.Upload.Server.CallLog.CleanupAt, Hydra.Scheduler.Grpc.Upload.Server.CallLog.CleanupResult, Hydra.Scheduler.Grpc.Upload.Server.CallLog.CleanupResult.origin, Hydra.Scheduler.Grpc.Upload.Server.release_fits, Hydra.Scheduler.Grpc.Upload.Server.Computed.cleanup, Hydra.Scheduler.Grpc.Upload.Client.release_transport, Hydra.Scheduler.Grpc.Upload.Client.Registered.cleanup")
 For a successful native upload by `planBefore` or `planWithFinishRetryBefore`, retain the cleanup deadline, request, caller states and discarded result. A transport error identifies that owned Release call. Assume the native reply ceiling, the input and read correspondences, faithful codecs and the registered Finish history. This identifies the solve behind the caller’s plan and the two session projections.
@@ -801,7 +817,7 @@ Missing readings, read errors or incarnation changes end sampling at the last co
 :::theorem "first-phase-reading-loss" (parent := "forecast-implementation") (uses := "phase-measurement-source") (lean := "Hydra.Usage.PhaseAccounting.collect_first_unavailable")
 Suppose the sample limit is positive and the source passes `validateAttribution`. If the first read fails, returns no reading or reports a different incarnation, the collector returns `sourceUnavailable` with no profile at the end of that read, for any wait action. The provider must still establish that its readings belong to the claimed physical execution.
 
-`lean-tests/PhaseSampler.lean` checks all three cases with a wait action that would throw. Two readings from the expected incarnation with advancing time and no counters still yield an interval with unavailable measurements. A read error after one complete interval preserves that interval.
+`lean-tests/compute/PhaseSampler.lean` checks all three cases with a wait action that would throw. Two readings from the expected incarnation with advancing time and no counters still yield an interval with unavailable measurements. A read error after one complete interval preserves that interval.
 :::
 
 :::theorem "consecutive-phase-accounting" (parent := "forecast-implementation") (uses := "phase-measurement-source") (lean := "Hydra.Usage.PhaseAccounting.Chain, Hydra.Usage.PhaseAccounting.Chain.append, Hydra.Usage.PhaseAccounting.Chain.comparable, Hydra.Usage.PhaseAccounting.exists_chain_iff, Hydra.Usage.PhaseAccounting.Chain.elapsed, Hydra.Usage.PhaseAccounting.Advances, Hydra.Usage.PhaseAccounting.cpuTotal, Hydra.Usage.PhaseAccounting.Chain.cpu_exact, Hydra.Usage.PhaseAccounting.Chain.cpu_delta, Hydra.Usage.PhaseAccounting.cpuTotal_append, Hydra.Usage.PhaseAccounting.Chain.cpu_gap")
@@ -825,7 +841,7 @@ Every profile returned by `PhaseSampler.collect` comes from an initial read and 
 
 For the supplied scope and execution, `cpuFor` returns the endpoint increase exactly when every successive pair has known nondecreasing counters. Retained chains from consecutive calls add at a shared complete reading. This statement concerns retained intervals. A final rejected observation may intervene.
 
-`lean-tests/PhaseSampler.lean` repeats the last reading at time 10 and observes a clock stall. Two calls share a meter label and have outer CPU counters 0 and 20. Repeating counter 10 at their boundary gives total 20. Restarting at 12 or 0 instead gives 18 or 30. A replacement at the same time ends observation as unavailable. A missing counter or reset leaves the total unknown even with a later measured zero.
+`lean-tests/compute/PhaseSampler.lean` repeats the last reading at time 10 and observes a clock stall. Two calls share a meter label and have outer CPU counters 0 and 20. Repeating counter 10 at their boundary gives total 20. Restarting at 12 or 0 instead gives 18 or 30. A replacement at the same time ends observation as unavailable. A missing counter or reset leaves the total unknown even with a later measured zero.
 
 Trust the provider for the meter epoch, clock, population and coverage of exited descendants. A reused label can hide replacement. Accounting for unobserved work and avoiding duplicate charges still require independent evidence.
 :::
@@ -839,7 +855,7 @@ Use the starting offset as the key within this stream. Rebuild the first allocat
 :::proof "resumed-phase-charges"
 The positive first duration distinguishes the offsets. Apply the window replay law and sum the two checked allocations. The sampler chains telescope at their common reading.
 
-In `lean-tests/PhaseSampler.lean`, CPU rises from 100 to 111 to 120. Split the increments as 4 and 7, then 7 and 2. Replaying the second recording after a JSON round trip leaves totals 11 and 9. A changed split fails against the new cursor but succeeds against the stale one. A reset from 111 to zero before the second segment can still give the same increment of 9.
+In `lean-tests/compute/PhaseSampler.lean`, CPU rises from 100 to 111 to 120. Split the increments as 4 and 7, then 7 and 2. Replaying the second recording after a JSON round trip leaves totals 11 and 9. A changed split fails against the new cursor but succeeds against the stale one. A reset from 111 to zero before the second segment can still give the same increment of 9.
 
 The guard supplies no durable journal. Serialize cursor and charge updates, preserve the roster and allocation policy, and authenticate the event, common reading and meter epoch. An indistinguishable second physical occurrence would be counted as replay. Work outside the measured intervals still needs {bpref "usage-conservation"}[separate coverage].
 :::
@@ -865,7 +881,7 @@ For each returned allocation including the first, supply a sampler chain startin
 :::proof "resumed-cpu-endpoints"
 The profile check gives nondecreasing counters within each chain. The elapsed durations locate the final reading. Positive segment lengths give fresh offsets for contiguous successors. At each join the two observations have the same counter by the meter premise, so their increases add. A repeated latest allocation contributes no new offset.
 
-In `lean-tests/PhaseSampler.lean`, counters rise from 100 through 111 to 120. A replacement collector observes 120 to 135. After replay the owners pay 17 and 18 microseconds. Restarting the last segment at 107 and ending at 122 preserves all three increments and both bills. The outer increase is only 22. The two readings at the join cannot belong to the same counter history.
+In `lean-tests/compute/PhaseSampler.lean`, counters rise from 100 through 111 to 120. A replacement collector observes 120 to 135. After replay the owners pay 17 and 18 microseconds. Restarting the last segment at 107 and ending at 122 preserves all three increments and both bills. The outer increase is only 22. The two readings at the join cannot belong to the same counter history.
 
 The check cannot establish an uninterrupted physical epoch from labels. Protect the event, readings, cursor and allocations across replacement. A new execution or meter needs a separate stream and {bpref "usage-provider-partitions"}[coverage of the physical work].
 :::
@@ -1017,7 +1033,7 @@ If the scheduler selects that recording from history, its selection identifies t
 :::
 
 :::proof "pinned-realization-cpu"
-Follow the recorder’s offset bookkeeping back to the source read. Recover the chronological polls from the sampler and use the known CPU increments to relate the two counter endpoints. The selection check preserves the metadata used by `cpuFor`. In `lean-tests/RealizationTelemetry.lean` the observed increments of 3 and 0 microseconds give 3 in total. Reusing the same points under another worker, work key, occurrence or scope fails the charge check. Changing only the invocation preserves the numeric charge but fails selection under the original citation. Duplicating the citation makes selection ambiguous.
+Follow the recorder’s offset bookkeeping back to the source read. Recover the chronological polls from the sampler and use the known CPU increments to relate the two counter endpoints. The selection check preserves the metadata used by `cpuFor`. In `lean-tests/compute/RealizationTelemetry.lean` the observed increments of 3 and 0 microseconds give 3 in total. Reusing the same points under another worker, work key, occurrence or scope fails the charge check. Changing only the invocation preserves the numeric charge but fails selection under the original citation. Duplicating the citation makes selection ambiguous.
 :::
 
 :::theorem "meter-population-cpu" (parent := "forecast-implementation") (uses := "consecutive-phase-accounting, usage-provider-partitions, usage-owner-attribution") (lean := "Hydra.Usage.PhaseRecording.CpuWindow, Hydra.Usage.PhaseRecording.CpuWindow.charge, Hydra.Usage.PhaseRecording.CpuWindow.charge_iff, Hydra.Usage.PhaseRecording.CpuWindow.total, Hydra.Usage.PhaseRecording.CpuWindow.total_iff, Hydra.Usage.PhaseRecording.CpuWindow.reconcile, Hydra.Usage.PhaseRecording.CpuWindow.omit_zero")
@@ -1051,7 +1067,7 @@ Split the helper result and decoded fields, then apply natural number division t
 
 At 125/3 nanoseconds per tick, 72 CPU ticks represent three microseconds. Changing the factors to 250/3 would charge three more microseconds for an unchanged counter. The check rejects that reading and also rejects a different encoding of the same ratio, 250/6.
 
-The portable cases in `lean-tests/DarwinProcessTelemetry.lean` exercise these pairs, a changed timebase, stalled converted clock, failed helper, changed birth token and observed exit. They leave the physical child and libproc checks open.
+The portable cases in `lean-tests/compute/DarwinProcessTelemetry.lean` exercise these pairs, a changed timebase, stalled converted clock, failed helper, changed birth token and observed exit. They leave the physical child and libproc checks open.
 :::
 
 :::theorem "macos-supervised-read" (parent := "forecast-implementation") (uses := "macos-process-reading") (lean := "Hydra.Usage.Darwin.source_metadata, Hydra.Usage.Darwin.source_read_iff, Hydra.Usage.Darwin.source_read_exited")
@@ -1191,7 +1207,7 @@ For one request and alternative, `retainedCpu?` replays projection, coverage and
 
 Each worker CPU rate occurs at the named resource index after the hard dimensions in the prepared snapshot. The sum of those rates times slot width bounds 1000 times the recorded CPU microseconds on the recovered scope. Given the sampler chain producing those exact points, the counters are known and nondecreasing and the same bound applies to their endpoint difference.
 
-With fixed recording files, `lean-tests/RecordingForecast.lean` compares the whole replayed snapshot with the second planner input observed through `RecordingFile.refine`. The check rejects a truncated grid and a missing forecast slot even when a hard dimension has the same name and zero charge. This bounded diagnostic searches the projected resources once per slot. It leaves scheduling policy unchanged.
+With fixed recording files, `lean-tests/gateways/RecordingForecast.lean` compares the whole replayed snapshot with the second planner input observed through `RecordingFile.refine`. The check rejects a truncated grid and a missing forecast slot even when a hard dimension has the same name and zero charge. This bounded diagnostic searches the projected resources once per slot. It leaves scheduling policy unchanged.
 :::
 
 :::theorem "duration-and-cpu-totals" (parent := "forecast-implementation") (uses := "recorded-cpu-slots") (lean := "Hydra.Scheduler.RecordingForecast.totals_hide_phase")
@@ -1239,7 +1255,7 @@ The report deadline is a separate check at use. Even a fully supported slot give
 :::proof "held-cpu-inputs"
 Unfold observation on the two singleton matches. Recover the CPU increase from the interval and use the least integer bound in both directions. Then apply the slot window check.
 
-In `lean-tests/HeldLoad.lean`, adding 667 milli-threads to A’s 334 exceeds its limit of 1000. A measured zero on B lets advice move the job from A to B. Removing B’s last counter, decreasing it from seven to six or changing the final incarnation removes the shared CPU comparison and keeps A. The first two cases still predict five bytes of charged memory for B. Replacement removes that prediction too.
+In `lean-tests/compute/HeldLoad.lean`, adding 667 milli-threads to A’s 334 exceeds its limit of 1000. A measured zero on B lets advice move the job from A to B. Removing B’s last counter, decreasing it from seven to six or changing the final incarnation removes the shared CPU comparison and keeps A. The first two cases still predict five bytes of charged memory for B. Replacement removes that prediction too.
 :::
 
 :::theorem "recording-forecast-correspondence" (parent := "forecast-implementation") (uses := "recorded-cpu-slots, recorded-cpu-bound, recorded-cpu-series, retained-cpu-bound, recording-first-slot, held-cpu-inputs, forecast-selection-coverage, managed-evaluation-phase-attachment, queue-recording-forecast, recording-input-reads, recording-planner-rates, recording-planner-readings, recording-paired-cpu, recording-selected-cpu, recording-observed-cpu, recording-settled-cpu") (tags := "open-obligation")
@@ -1261,9 +1277,9 @@ A change through `compareCovered` comes from the checked comparison on the same 
 
 On refusal only the observer runs and advice is unavailable. A successful projection with one failed recording selection gives `noCommon`. An incomplete nonempty grid gives retained and required counts under `complete`. Counts alone cannot detect a duplicate replacing a missing slot.
 
-In `lean-tests/RecordingForecast.lean` two aligned ten-microsecond intervals record zero CPU then ten microseconds of CPU. A one-slot grid passes `complete` and reports zero, exactly as if both intervals were idle. Both reports show a measured span of twenty microseconds. With two slots the rates are zero and 1,000 milli-threads, covering the exact span required by the {bpref "recorded-cpu-bound"}[CPU bound]. With three slots `complete` refuses the uncovered tail and `common` retains the first two.
+In `lean-tests/gateways/RecordingForecast.lean` two aligned ten-microsecond intervals record zero CPU then ten microseconds of CPU. A one-slot grid passes `complete` and reports zero, exactly as if both intervals were idle. Both reports show a measured span of twenty microseconds. With two slots the rates are zero and 1,000 milli-threads, covering the exact span required by the {bpref "recorded-cpu-bound"}[CPU bound]. With three slots `complete` refuses the uncovered tail and `common` retains the first two.
 
-In `lean-tests/MeasuredAdmission.lean` A exceeds its forecast limit early and B late. Full evidence keeps A. Losing B’s late reading from history or live coverage removes the late slot everywhere. `common` then recommends B. `complete` keeps A with two of four dimensions and skips the second planner. Neither policy establishes that the configured grid covers every physical demand.
+In `lean-tests/compute/MeasuredAdmission.lean` A exceeds its forecast limit early and B late. Full evidence keeps A. Losing B’s late reading from history or live coverage removes the late slot everywhere. `common` then recommends B. `complete` keeps A with two of four dimensions and skips the second planner. Neither policy establishes that the configured grid covers every physical demand.
 :::
 
 :::theorem "recording-first-slot" (parent := "forecast-implementation") (uses := "recording-grid-coverage, aligned-recording-forecast, common-forecast-support") (lean := "Hydra.Scheduler.RecordingForecast.Offer.aligned, Hydra.Scheduler.RecordingForecast.project_alignment, Hydra.Scheduler.RecordingForecast.complete_refused, Hydra.Scheduler.RecordingForecast.single_refused")
@@ -1272,7 +1288,7 @@ For any successfully selected offer, each resource returned by projection comes 
 A positive sum excludes slot zero. If every grid column is required whenever any survive, `complete` refuses the projection. If every series has at most one slot, both modes return `noCommon`.
 :::
 
-In `lean-tests/RecordingForecast.lean` both workers have full CPU readings. Delaying B by one microsecond through either offset removes the first slot on both workers. With two slots, `common` still moves the work to B. `complete` keeps A without calling the planner again.
+In `lean-tests/gateways/RecordingForecast.lean` both workers have full CPU readings. Delaying B by one microsecond through either offset removes the first slot on both workers. With two slots, `common` still moves the work to B. `complete` keeps A without calling the planner again.
 
 :::definition "scoped-load-observation" (parent := "forecast-implementation") (uses := "validated-placement-candidates, scoped-load-exchange, held-load-projection, recording-grid-coverage") (lean := "Hydra.Controller.DurableQueue.LiveComparison, Hydra.Controller.Planning.OfferedRefinement, Hydra.Controller.Planning.Measured.Policy, Hydra.Controller.Planning.Measured.refineWithCoverage, Hydra.Controller.Planning.Measured.refine, Hydra.Controller.Planning.Scope.Capture.check, Hydra.Controller.Planning.Scope.Capture.check_eq_some_iff")
 A live comparison in `DurableQueue.run` excludes file inputs. `Measured.refineWithCoverage` takes a policy and refusal observer. `Measured.refine` silently uses `common`. For a nonempty validated plan it verifies lineage. Policy selects recording targets from original calls for every alternative of selected requests. The adapter checks request, alternative, machine and kind, replacing template offers and snapshot ID with the capture.
@@ -1281,7 +1297,7 @@ The callback tag contains ledger domain, identity, pool and a 32-byte random cha
 
 Policy supplies history before fetch. Acquisition follows fetch. Checks require applicability then and around planning, nondecreasing time and unchanged lineage afterward. Missing bindings, failed checks or caught IO errors retain the first plan. Callers bound callbacks and establish selection, history availability, clocks, coverage and truth. The library supplies no meter service or grant authority.
 
-In `lean-tests/MeasuredAdmission.lean` an unselected alternative changes source without changing the snapshot. Policy detects the changed call and keeps the first plan. In a second test, distributing 500 μs of CPU evenly across two 500 μs slots keeps A. Concentrating that load in the first slot changes the recommendation to B unless the report expires during planning.
+In `lean-tests/compute/MeasuredAdmission.lean` an unselected alternative changes source without changing the snapshot. Policy detects the changed call and keeps the first plan. In a second test, distributing 500 μs of CPU evenly across two 500 μs slots keeps A. Concentrating that load in the first slot changes the recommendation to B unless the report expires during planning.
 :::
 
 :::definition "queue-recording-forecast" (parent := "forecast-implementation") (uses := "durable-queue-admission, scoped-load-observation, recorded-cpu-slots, forecast-selection-coverage") (lean := "Hydra.Scheduler.RecordingForecast.Coverage.parse, Hydra.Scheduler.RecordingForecast.Refusal.message, Hydra.Controller.Planning.RecordingFile.Expected, Hydra.Controller.Planning.RecordingFile.matchesCalls, Hydra.Controller.Planning.RecordingFile.matchesCalls_iff, Hydra.Controller.Planning.RecordingFile.refine")
@@ -1310,14 +1326,14 @@ If file advice changes the incumbent, the controller verified the supplied linea
 The theorem checks that the manifest expiry parses. The clock bounds concern the generated report’s guard. Matching supplied labels alone cannot authenticate the recordings or establish their relevance.
 :::
 
-In `lean-tests/RecordingForecast.lean`, both readers retain A without calling the projected planner if the manifest omits expiry. With expiry at 200 ms and a reading of 120 ms before planning, they accept B at 199 ms. A final reading of 200 ms or a reversal to 119 ms retains A after both calls.
+In `lean-tests/gateways/RecordingForecast.lean`, both readers retain A without calling the projected planner if the manifest omits expiry. With expiry at 200 ms and a reading of 120 ms before planning, they accept B at 199 ms. A final reading of 200 ms or a reversal to 119 ms retains A after both calls.
 
 :::theorem "recording-input-reads" (parent := "forecast-implementation") (uses := "recording-manifest-trace, forecast-selection-coverage") (lean := "Hydra.Controller.Planning.RecordingFile.Reads, Hydra.Controller.Planning.RecordingFile.Metered, Hydra.Controller.Planning.RecordingFile.Selected, Hydra.Controller.Planning.RecordingFile.Generated.reads")
 For the generated file report behind a placement change, recover the ordered sequence of file reads and JSON decodes. Each listed recording contributes one row, including files whose rows no offer selects. Each configured offer has exactly one matching citation in these rows and passes its selection checks at the age cut. Offers may share a recording.
 
 With a metered baseline, the reader then reads a pair for each configured sample path in binding order. The next decision clock reading supplies the report cut. With a fixed grid, the configuration supplies that cut. The reader takes a system timestamp after reading the recordings, projects the report and only then calls the supplied clock.
 
-In `lean-tests/RecordingForecast.lean`, an extra missing file leaves A selected with advice unavailable and no decision clock call on either route. A decoded pair missing its CPU counter reaches the metered cut but still leaves A selected. A measured zero permits B. Overwriting B’s recording and sample as the clock is called still permits B from the earlier reads. Subsequent comparisons fail before the clock with either file malformed. The reads establish neither an atomic snapshot nor availability at an earlier cut.
+In `lean-tests/gateways/RecordingForecast.lean`, an extra missing file leaves A selected with advice unavailable and no decision clock call on either route. A decoded pair missing its CPU counter reaches the metered cut but still leaves A selected. A measured zero permits B. Overwriting B’s recording and sample as the clock is called still permits B from the earlier reads. Subsequent comparisons fail before the clock with either file malformed. The reads establish neither an atomic snapshot nor availability at an earlier cut.
 :::
 
 :::theorem "metered-file-grid" (parent := "forecast-implementation") (uses := "recording-input-reads, held-load-projection, metered-recording-cut") (lean := "Hydra.Controller.Planning.RecordingFile.MeteredPlan, Hydra.Controller.Planning.RecordingFile.MeteredGrid, Hydra.Controller.Planning.RecordingFile.metered_grid")
@@ -1333,7 +1349,7 @@ Replay `retainedCpu?` with the actual decoded rows, parsed coverage policy and a
 
 Each successful replay identifies that same planner input. Each slot’s rate is the alternative’s charge at its named CPU resource after the hard dimensions. The rates in milli-threads times slot width in microseconds sum to at least 1000 times the recorded CPU microseconds for the recovered scope.
 
-The bound concerns one alternative at a time. The planner need not choose it or run the diagnostic. In `lean-tests/RecordingForecast.lean`, delaying B by one microsecond drops the first slot on both workers. Common coverage still allows the switch to B, while full-span replay fails for both. The proof uses the rows from the original reads. Reopening the same paths later can yield different data.
+The bound concerns one alternative at a time. The planner need not choose it or run the diagnostic. In `lean-tests/gateways/RecordingForecast.lean`, delaying B by one microsecond drops the first slot on both workers. Common coverage still allows the switch to B, while full-span replay fails for both. The proof uses the rows from the original reads. Reopening the same paths later can yield different data.
 :::
 
 :::theorem "recording-planner-readings" (parent := "forecast-implementation") (uses := "recording-planner-rates, native-phase-collection, recording-selection") (lean := "Hydra.Controller.Planning.RecordingFile.RetainedRates.reading_bound")
@@ -1345,7 +1361,7 @@ Supply a sampler chain producing exactly these points, starting in the recorded 
 :::proof "recording-planner-readings"
 Split the read sequence at the member selected by the unique citation. Apply the timestamp checks, sum the chain durations and use the CPU total on the recovered scope in the planner rate bound. A {bpref "native-phase-collection"}[successful collection] of this exact profile supplies the chain and starting incarnation.
 
-In `lean-tests/RecordingForecast.lean`, two elapsed sources change incarnation after two intervals. The collector keeps the prefixes. At the metered cut, replacing B’s file under the same citation leaves its two charges at zero for that comparison. The next comparison sees 1010 milli-threads in B’s second slot and keeps A. Listing both versions suppresses comparison. With the original files and fresh live pairs, moving the cut one millisecond past both age limits also suppresses comparison. Extending just those limits by one restores B.
+In `lean-tests/gateways/RecordingForecast.lean`, two elapsed sources change incarnation after two intervals. The collector keeps the prefixes. At the metered cut, replacing B’s file under the same citation leaves its two charges at zero for that comparison. The next comparison sees 1010 milli-threads in B’s second slot and keeps A. Listing both versions suppresses comparison. With the original files and fresh live pairs, moving the cut one millisecond past both age limits also suppresses comparison. Extending just those limits by one restores B.
 
 Removing all observed rows from a prepared report still lets both the covered comparison and the raw forecast reader move the job to B. The original read evidence depends on the recording route.
 
@@ -1379,7 +1395,7 @@ This bound applies separately to each selected placement. It concerns the record
 :::proof "recording-selected-cpu"
 Recover the exact offered choice from validation. Apply the audit to that alternative and recover the paired CPU cells. The validator fits the sum of all selected charges alongside the baseline. Each nonnegative charge fits separately. Multiply by the slot width and sum over the tiled prefix.
 
-In `lean-tests/RecordingForecast.lean`, both workers have two historical intervals of 95 CPU microseconds over 100 elapsed microseconds each. A holds 100 milli-threads and B holds 50 against limits of 1000. The reference planner and HiGHS both select B. Its 190 recorded CPU microseconds exactly fill the two slots of spare capacity. Append a third interval of 150 CPU microseconds to A alone. Both planners receive the same input and still select B. Complete grid coverage and replay of B still pass. The audit rejects A’s omitted tail. Removing A from the supplied snapshot also fails replay.
+In `lean-tests/gateways/RecordingForecast.lean`, both workers have two historical intervals of 95 CPU microseconds over 100 elapsed microseconds each. A holds 100 milli-threads and B holds 50 against limits of 1000. The reference planner and HiGHS both select B. Its 190 recorded CPU microseconds exactly fill the two slots of spare capacity. Append a third interval of 150 CPU microseconds to A alone. Both planners receive the same input and still select B. Complete grid coverage and replay of B still pass. The audit rejects A’s omitted tail. Removing A from the supplied snapshot also fails replay.
 
 The fixture holds the files fixed. A later read can recover different counters under the same citation. The {ref "check-cpu-arbitration"}[Linux pause test] checks an actual execution separately. Neither the test nor this audit establishes durable sample identity after producer replacement, disjoint populations or demand after launch.
 :::
@@ -1395,7 +1411,7 @@ This retrospective check requires a protected recording, an authentic assignment
 :::proof "recording-observed-cpu"
 Recover the local CPU series from replay. Project the new recording with the observed event delay. Use the attained peak and its bound on each overlapping point, then locate the selected charge after the hard resource prefix and apply capacity validation.
 
-In `lean-tests/RecordingForecast.lean`, the reference planner and HiGHS both choose B with projected charges of 950 then zero milli-threads and held load of 50. The collector samples scripted counters from 70 to 165 CPU microseconds over 100 elapsed microseconds. That interval fits at the origin. Delaying either the event or the first reading by 100 microseconds places it in the idle slot and fails. A measured zero there passes. A third interval of 150 CPU microseconds beyond the grid, a missing or decreasing counter and a completion date before the origin all fail.
+In `lean-tests/gateways/RecordingForecast.lean`, the reference planner and HiGHS both choose B with projected charges of 950 then zero milli-threads and held load of 50. The collector samples scripted counters from 70 to 165 CPU microseconds over 100 elapsed microseconds. That interval fits at the origin. Delaying either the event or the first reading by 100 microseconds places it in the idle slot and fails. A measured zero there passes. A third interval of 150 CPU microseconds beyond the grid, a missing or decreasing counter and a completion date before the origin all fail.
 :::
 
 :::theorem "recording-settled-cpu" (parent := "forecast-implementation") (uses := "recording-selected-cpu, recording-observed-cpu, usage-settlement, snapshot-placement-validation") (lean := "Hydra.Controller.Planning.RecordingFile.SettledCpu.Role, Hydra.Controller.Planning.RecordingFile.SettledCpu.Observation, Hydra.Controller.Planning.RecordingFile.SettledCpu.Observation.picks, Hydra.Controller.Planning.RecordingFile.SettledCpu.Observation.roster, Hydra.Controller.Planning.RecordingFile.SettledCpu.Observation.matchesRun, Hydra.Controller.Planning.RecordingFile.SettledCpu.Observation.used, Hydra.Controller.Planning.RecordingFile.SettledCpu.Observation.Aligned, Hydra.Controller.Planning.RecordingFile.SettledCpu.Observation.Fits, Hydra.Controller.Planning.RecordingFile.SettledCpu.Observation.check, Hydra.Controller.Planning.RecordingFile.SettledCpu.Observation.checked")
@@ -1409,7 +1425,7 @@ At one CPU resource after the hard dimensions, each placement’s measured incre
 :::proof "recording-settled-cpu"
 Use the epoch roster once in the settlement total. Split off competing and shared usage. Sum the placement bounds for the local selections. All remaining prices are nonnegative, so the validated capacity bound for the whole plan suffices.
 
-In `lean-tests/RecordingForecast.lean`, the reference planner and HiGHS move the job to B. In two 100 μs slots, independent scripted counters charge 3 μs to competitors and 2 μs to shared work in each slot. The selected execution uses 95 μs then zero. Its price is 950 then zero milli-threads. The first slot exhausts the limit of 1000. One extra microsecond in the second slot fails the placement check despite ample capacity. Omitting the shared meter or advancing every second-slot starting counter by one preserves independent settlement of that slot but breaks the joint check. An absent tail, missing readings, a shifted event or unknown separation also fail.
+In `lean-tests/gateways/RecordingForecast.lean`, the reference planner and HiGHS move the job to B. In two 100 μs slots, independent scripted counters charge 3 μs to competitors and 2 μs to shared work in each slot. The selected execution uses 95 μs then zero. Its price is 950 then zero milli-threads. The first slot exhausts the limit of 1000. One extra microsecond in the second slot fails the placement check despite ample capacity. Omitting the shared meter or advancing every second-slot starting counter by one preserves independent settlement of that slot but breaks the joint check. An absent tail, missing readings, a shifted event or unknown separation also fail.
 
 This retrospective diagnostic checks a supplied validated reply. Validation alone permits dropping incumbent work and grants no capacity. The fixture retains the actual planner inputs and reply with fixed files. Deployment must preserve those inputs, establish the physical populations and calibration, cover the complete execution and account for work outside the worker. A common millisecond timestamp alone can hide 999 μs of delay when readings are truncated. Distinct epochs require truthful separation evidence. The diagnostic neither prevents a burst nor changes admission.
 :::
@@ -1606,7 +1622,7 @@ Assume distinct request IDs and one inventory explaining the returned rows. The 
 :::proof "worker-locality-roster-execution"
 Recover the original solve and call bindings. Invert a changed result through the comparison, its scoped cleanup and the timed roster read. The final read time bounds the next clock check after pricing. Use the {bpref "worker-locality-roster-price"}[eligible price] of each assignment in the selection loop. Every eligible assignment occurs and only a strictly cheaper one displaces the incumbent.
 
-The scoped action calls release on success, refusal and IO error. A release error overrides the result. In `lean-tests/WorkerFootprint.lean`, a negative pin recheck, stale reply, clock reversal after the provider, release error, expiry during release or failed second ledger verification keeps the incumbent. A budget of three for four assignments skips acquisition.
+The scoped action calls release on success, refusal and IO error. A release error overrides the result. In `lean-tests/gateways/WorkerFootprint.lean`, a negative pin recheck, stale reply, clock reversal after the provider, release error, expiry during release or failed second ledger verification keeps the incumbent. A budget of three for four assignments skips acquisition.
 
 Both jobs need the same three-byte path. With distinct pins the comparison moves AB to AA and counts six bytes then three. If the pins alias one physical store, the same observations cost three in both plans. A restore that preserves the labels also needs a trustworthy recheck. This is a price at the observed cut. It grants no assignment or availability at launch.
 :::

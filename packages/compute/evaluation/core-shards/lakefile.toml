@@ -1,0 +1,21 @@
+defaultTargets = ["HydraEvaluationShards"]
+name = "hydra-lib-evaluation-shards"
+
+[leanOptions]
+warningAsError = true
+
+[[require]]
+name = "hydra-lib-evaluation"
+path = "../core-journal"
+
+[[require]]
+name = "hydra-lib-evaluation-api"
+path = "../api"
+
+[[require]]
+name = "hydra-lib-foundation"
+path = "../../../foundation/core"
+
+[[lean_lib]]
+globs = [ "HydraEvaluationShards.+" ]
+name = "HydraEvaluationShards"

@@ -372,7 +372,7 @@ in
         nodeAddresses = lib.mapAttrs (_: node: node.networking.primaryIPAddress) nodes;
         directoryPsql = pkgs.writeShellScript "warm-directory-psql" ''
           export PGSERVICEFILE=/run/warm-pg-service.conf PGSERVICE=directory
-          exec ${pkgs.postgresql_17}/bin/psql "$@"
+          exec ${pkgs.postgresql}/bin/psql "$@"
         '';
       }
       // lib.optionalAttrs directory {
@@ -397,8 +397,8 @@ in
         authorityProto = toString (
           pkgs.linkFarm "hydra-warm-authority-proto" {
             "authority.proto" =
-              ../packages/worker/implementations/grpc/HydraWorkerRpc/NamedAuthority/authority.proto;
-            "control.proto" = ../packages/worker/implementations/grpc/HydraWorkerRpc/Grpc/control.proto;
+              ../packages/compute/worker/implementations/grpc/HydraWorkerRpc/NamedAuthority/authority.proto;
+            "control.proto" = ../packages/compute/worker/implementations/grpc/HydraWorkerRpc/Grpc/control.proto;
           }
         );
       }

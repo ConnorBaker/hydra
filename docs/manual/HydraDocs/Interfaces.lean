@@ -1,5 +1,7 @@
+import HydraAuthorityLaws.Execution.BackendContract
 import HydraDirectoryApi.ExecutorDirectory
-import HydraElasticity.HostCapacity
+import HydraDirectoryLaws.ExecutorDirectory
+import HydraElasticityLaws.HostCapacity
 import HydraWorker.NamedAuthority
 import HydraAuthority.Discovery
 import HydraCompletionApi.Evidence
@@ -9,60 +11,64 @@ import HydraCompletionApi.Reserved
 import HydraCompletionApi.ReservedEvidence
 import HydraCompletionApi.Store
 import HydraCompletionPostgresLaws.RoutedDispatch
-import HydraRegistryLaws.DecisionRecovery
-import HydraRegistryLaws.DecisionRecovery.Guarded
-import HydraRegistryLaws.DecisionRecovery.Evidenced
+import HydraAdmissionLaws.Registry.DecisionRecovery
+import HydraAdmissionLaws.Registry.DecisionRecovery.Guarded
+import HydraAdmissionLaws.Registry.DecisionRecovery.Evidenced
 import HydraAdmission.GrantProposalJournal
 import HydraRegistryLaws.GrantRecoveryTrace
 import HydraRegistryApi.JobsetRunRegistry
 import HydraNotifications.Notifications
+import HydraNotificationsLaws.Notifications
 import HydraNotifications.Notifications.Inbox
-import HydraNotifications.Notifications.Observation
+import HydraNotificationsLaws.Notifications.Observation
 import HydraNotifications.Notifications.Runtime
 import HydraNotifications.Notifications.Subscribers
+import HydraNotificationsLaws.Notifications.Subscribers
 import HydraRegistryRealizationApi.RealizationRegistration
-import HydraQueue.NamedEvaluationMaterialization.PlacementSet.Resolution
-import HydraQueueLaws.NamedEvaluationMaterialization.RangeRecovery
-import HydraQueueLaws.NamedRealizationConsumer.CompletionCut
-import HydraRegistryLaws.ReportMaterialization.Ordered
-import HydraRegistryLaws.ReportMaterialization.Recovery
-import HydraRegistryLaws.ReportMaterialization.Runtime
+import HydraQueueLaws.NamedEvaluationMaterialization.PlacementSet.Resolution
+import HydraSystemLaws.Queue.NamedEvaluationMaterialization.RangeRecovery
+import HydraSystemLaws.Queue.NamedRealizationConsumer.CompletionCut
+import HydraQueueLaws.Registry.ReportMaterialization.Ordered
+import HydraQueueLaws.Registry.ReportMaterialization.Recovery
+import HydraQueueLaws.Registry.ReportMaterialization.Runtime
 import HydraRegistryLaws.ReportMaterializationRefinement
-import HydraRegistry.StandingEvaluation
+import HydraRegistryLaws.StandingEvaluation
 import HydraWorker.WorkerDispatch
-import HydraExecutionLaws.BackendContract
-import HydraExecutionLaws.BackendSubstitution
-import HydraExecutionLaws.BackendSubstitution.Ports
-import HydraExecutionLaws.BackendSubstitution.Refinement
-import HydraExecutionLaws.CompletionContext
-import HydraExecutionLaws.GrantAuthorization.Handoff
-import HydraExecutionLaws.GrantAuthorization.History
-import HydraExecutionLaws.GrantAuthorization.Recovery
-import HydraExecutionLaws.GrantAuthorization.Release
-import HydraExecutionLaws.GrantAuthorization.Replay
-import HydraExecutionLaws.InvocationHistory
+import HydraSemantics.BackendContract
+import HydraAuthorityLaws.Execution.BackendSubstitution
+import HydraAuthorityLaws.Execution.BackendSubstitution.Ports
+import HydraCompletionLaws.Execution.BackendSubstitution.Refinement
+import HydraCompletionLaws.Execution.CompletionContext
+import HydraAuthorityLaws.Execution.GrantAuthorization.Handoff
+import HydraAuthorityLaws.Execution.GrantAuthorization.History
+import HydraAuthorityLaws.Execution.GrantAuthorization.Recovery
+import HydraAuthorityLaws.Execution.GrantAuthorization.Release
+import HydraAuthorityLaws.Execution.GrantAuthorization.Replay
+import HydraAuthorityLaws.Execution.InvocationHistory
 import HydraAuthority.InvocationNamespace
-import HydraExecutionLaws.JobPublication.Substitution
-import HydraExecutionLaws.ObservationKeys
-import HydraExecutionLaws.Persistence
-import HydraExecutionLaws.ScopedCompletionObservations
+import HydraAuthorityLaws.InvocationNamespace
+import HydraEvaluationLaws.Execution.JobPublication.Substitution
+import HydraAuthorityLaws.Execution.ObservationKeys
+import HydraCompletionLaws.Execution.Persistence
+import HydraAuthorityLaws.Execution.ScopedCompletionObservations
 import HydraEvaluationApi.Backend
 import HydraEvaluationApi.Journal
 import HydraJobsetApi.ActivityObservation
 import HydraJobsetApi.Service
-import HydraNixReportApi.Report
+import HydraNixApi.Report
 import HydraPlacement.Snapshot
 import HydraStoreApi.Capabilities
+import HydraStoreLaws.Capabilities
 import HydraMetering.PhaseSampler
-import HydraWebLaws.Jobsets.NotificationInterleaving
-import HydraWebLaws.Jobsets.NotificationRetry
+import HydraWebGatewayLaws.Jobsets.NotificationInterleaving
+import HydraWebGatewayLaws.Jobsets.NotificationRetry
 import VersoBlueprint
 import VersoManual
+import HydraNotificationsLaws.Notifications.Runtime
 
 open Verso.Genre Manual
 open Informal
 
-set_option verso.blueprint.project "HydraDocs"
 set_option verso.blueprint.autoDeps.expandUntagged false
 set_option verso.blueprint.externalCode.strictResolve true
 
@@ -443,7 +449,7 @@ A deployment chooses how to identify a directory history, resolve a call to a ro
 Across accepted changes in one history, each role keeps its revision and entire entry or advances its revision. This includes absent entries. With fixed resolution and approval, the same revision preserves that role’s routing decision. Registering another role at the same address leaves this check unchanged.
 :::
 
-In `lean-tests/ExecutorDirectory.lean`, a second provider reuses the history identifier and revision with a different worker at the same address. The address still passes the roster, while a policy requiring the original worker rejects it. The reset provider then accepts an old drain. Providers must preserve the history behind each comparison.
+In `lean-tests/gateways/ExecutorDirectory.lean`, a second provider reuses the history identifier and revision with a different worker at the same address. The address still passes the roster, while a policy requiring the original worker rejects it. The reset provider then accepts an old drain. Providers must preserve the history behind each comparison.
 
 ## Host capacity
 %%%
@@ -798,7 +804,7 @@ Fix the linked, approved request with neither input nor start cutoff and the exa
 :::
 
 :::proof "named-hidden-completion" (uses := "guarded-runner-citation, recovered-worker-report")
-The two cuts in `lean-tests/NamedCompletionCut.lean` exercise the installed scoped callback and named SQLite authority. A discarded committed reply yields an agreeing replay after the controller reopens the ledger and recovers the grant. Failure before the callback leaves the same proposal able to commit freshly. In both cases the hold stays charged and only one realization starts.
+The two cuts in `lean-tests/gateways/NamedCompletionCut.lean` exercise the installed scoped callback and named SQLite authority. A discarded committed reply yields an agreeing replay after the controller reopens the ledger and recovers the grant. Failure before the callback leaves the same proposal able to commit freshly. In both cases the hold stays charged and only one realization starts.
 
 Establishing attribution and legal ordering for deployed overlapping replicas, including failures without successful reply decoding, remains part of the guarded outcome refinement.
 :::
@@ -814,7 +820,7 @@ For either SQLite or PostgreSQL comparison order, the first call commits the pol
 :::proof "guarded-evidenced-history"
 Use the pending dispatch to identify the first guarded write. Carry the full classified decision through both decoded comparisons. At each reply use the preceding settlements in the supplied order. The provider still has to establish the row interpretation, attribution, serialization and protection across failures.
 
-The separate native worker fixture in `lean-tests/NativePublication.lean` tests both providers. Abstention leaves the request pending and charged. After success, it discards a reply, recovers publication and collects the receiving closure. Settlement leaves exact completion replay and historical publication acknowledgment intact. Changed evidence conflicts and an incorrect claimant or stamp is stale. A fresh observation withholds the collected artifacts.
+The separate native worker fixture in `lean-tests/gateways/NativePublication.lean` tests both providers. Abstention leaves the request pending and charged. After success, it discards a reply, recovers publication and collects the receiving closure. Settlement leaves exact completion replay and historical publication acknowledgment intact. Changed evidence conflicts and an incorrect claimant or stamp is stale. A fresh observation withholds the collected artifacts.
 :::
 
 :::theorem "guarded-outcome-refinement" (parent := "completion-contracts") (uses := "guarded-completion-store, request-policy-refinement, persistence-contract") (tags := "open-obligation")
@@ -844,7 +850,7 @@ The replacement would win immediately before resolution. Immediately afterward i
 :::
 
 :::proof "ordinary-hidden-replacement"
-In `lean-tests/RecoverableResolution.lean`, SQLite and PostgreSQL each run both orders. A replacement during classification makes the older proposal stale and leaves the new dispatch pending. With the committed reply discarded, check the terminal read after reopening. Change the replacement descriptor before exact replay. A missing refusal could otherwise be recorded afresh.
+In `lean-tests/control/RecoverableResolution.lean`, SQLite and PostgreSQL each run both orders. A replacement during classification makes the older proposal stale and leaves the new dispatch pending. With the committed reply discarded, check the terminal read after reopening. Change the replacement descriptor before exact replay. A missing refusal could otherwise be recorded afresh.
 
 A refusal alone cannot date the comparison. An operation refused before the first assignment could replay that refusal while the dispatch is still pending. The order, shared history and interpretation of the calls remain adapter premises.
 :::
@@ -1035,7 +1041,7 @@ Read before retrying. A hidden commit gives a terminal read and an agreeing repl
 :::proof "basic-restart-substitution"
 Reduce each engine’s transaction order to the sequential step. Only the terminal first read requires allowing an unanswered effect in the resolution and read prefix.
 
-The two opens for each provider in `lean-tests/RecoverableResolution.lean` connect the {bpref "basic-sql-callbacks"}[installed queries] to the retry law given faithful transaction answers. The fixture reopens SQLite and restarts the same PostgreSQL writer. A third generation shows why the ordering premise matters. After an unsent proposal a peer commits the identical decision. The cold observations then match the hidden commit even though a different call won.
+The two opens for each provider in `lean-tests/control/RecoverableResolution.lean` connect the {bpref "basic-sql-callbacks"}[installed queries] to the retry law given faithful transaction answers. The fixture reopens SQLite and restarts the same PostgreSQL writer. A third generation shows why the ordering premise matters. After an unsent proposal a peer commits the identical decision. The cold observations then match the hidden commit even though a different call won.
 :::
 
 :::theorem "peer-restart-substitution" (parent := "backend-correctness") (uses := "basic-restart-substitution, basic-sql-callbacks") (lean := "Hydra.BackendSubstitution.CompletionContext.Reopened, Hydra.BackendSubstitution.CompletionContext.PeerRestart, Hydra.BackendSubstitution.CompletionContext.PeerRestart.retained, Hydra.BackendSubstitution.CompletionContext.PeerRestart.answers, Hydra.BackendSubstitution.CompletionContext.PeerRestart.observed, Hydra.BackendSubstitution.CompletionContext.PeerRestart.paired")
@@ -1061,7 +1067,7 @@ A dispatch taken before the commit can still show the winner while a later retry
 :::proof "routed-dispatch-retry"
 Order the two admitted snapshots by prefix. Both extend the deciding command. Apply the guarded retry law to each extension, then reduce the installed callbacks to the selected transactions and decoders.
 
-In `lean-tests/PostgresGate.lean` the old writer commits after the base backup and the fixture discards its reply. After promotion, one client starts a retry task and another asks for dispatch. The fixture checks both answers, changed proposals, grant replay at full capacity and the retained hold. The live old writer must reject both calls even when its local rows would give the same answers.
+In `lean-tests/gateways/PostgresGate.lean` the old writer commits after the base backup and the fixture discards its reply. After promotion, one client starts a retry task and another asks for dispatch. The fixture checks both answers, changed proposals, grant replay at full capacity and the retained hold. The live old writer must reject both calls even when its local rows would give the same answers.
 :::
 
 :::theorem "scoped-completion-substitution" (parent := "backend-correctness") (uses := "finite-backend-substitution, recoverable-completion-store") (lean := "Hydra.BackendSubstitution.querySnapshot_observations_eq_iff, Hydra.Completion.ScopedObservations.lookup_agrees_of_record, Hydra.Completion.ScopedObservations.replace")

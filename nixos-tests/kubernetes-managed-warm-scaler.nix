@@ -16,7 +16,7 @@ let
     images = [ image ];
     imageRefs = [ "docker.io/library/${imageRef}" ];
   };
-  postgres = pkgs.postgresql_17;
+  postgres = pkgs.postgresql;
   profile = pkgs.writeText "scaler-service.conf" ''
     [fixture]
     host=/run/postgresql
@@ -27,9 +27,9 @@ let
     dbname=elected
     user=elected
   '';
-  lean = lib.getExe (leanRuntime.interpreterFor [ "lean-tests/ManagedWarmScaleFence.lean" ]);
+  lean = lib.getExe (leanRuntime.interpreterFor [ "lean-tests/control/ManagedWarmScaleFence.lean" ]);
   ledger = pkgs.writeShellScript "scaler-ledger" ''
-    exec ${lean} -DwarningAsError=true --run ${../lean-tests/ManagedWarmScaleFence.lean} \
+    exec ${lean} -DwarningAsError=true --run ${../lean-tests/control/ManagedWarmScaleFence.lean} \
       ${postgres}/bin/psql ${profile} "$@"
   '';
   scaler = pkgs.callPackage leanRuntime.programs.hydra-managed-warm-scaler-postgres.wrap { };

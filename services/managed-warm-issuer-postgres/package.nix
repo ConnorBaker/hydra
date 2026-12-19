@@ -12,7 +12,7 @@ program
     {
       lib,
       writeShellApplication,
-      postgresql_17,
+      postgresql,
       gzip,
       nix,
     }:
@@ -22,7 +22,7 @@ program
       runtimeInputs = [ gzip ];
       inheritPath = false;
       text = ''
-        exec ${lib.getExe program} ${postgresql_17}/bin/psql ${nix}/bin/nix ${nix}/bin/nix-store "$@"
+        exec ${lib.getExe program} ${postgresql}/bin/psql ${nix}/bin/nix ${nix}/bin/nix-store "$@"
       '';
     };
 }

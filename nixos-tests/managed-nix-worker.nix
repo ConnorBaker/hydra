@@ -467,6 +467,7 @@ in
             def start_service(label, program, address, probe_port):
                 machine.succeed(shlex.join([
                     "${systemdRun}", "--unit", label, "--property=Type=exec", f"--setenv=TMPDIR={state}",
+                    "--setenv=PATH=${pkgs.gzip}/bin",
                     program, f"{state}/{label}.json", str(address),
                 ]), timeout=timeout)
                 machine.wait_for_open_port(probe_port, addr="127.0.0.1", timeout=timeout)

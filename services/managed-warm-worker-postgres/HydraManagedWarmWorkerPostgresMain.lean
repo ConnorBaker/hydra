@@ -1,9 +1,13 @@
+module
+
 import Grpc.Health
 import HydraCompletionApi.ResourceReservation.Json
 import HydraElasticityPostgres.Managed.Worker
+import HydraFoundation.Cli
 import HydraNixExecution.LaunchScope.InputRetention
 import HydraNixExecution.NixExecutionBoundary.Admitted
 import HydraSqlPostgres.Service
+import HydraStore.DerivationReplica
 import HydraStore.DurablePublication
 import HydraTransport.Grpc
 import HydraWorkerRecovery.WorkerInstance
@@ -38,30 +42,48 @@ private structure Config where
   directory : System.FilePath
   launchScopes : Array LocalScope
   advertisedDerivationCaches : Json
+  importAdvertisedSignatures : Bool := false
   publicationCache : Option Json := none
   deriving FromJson
 
 private def Config.fleet (config : Config) : Controller.WarmPool.Postgres.Config :=
   ⟨config.history, config.wireHistory, config.pool, config.resourceLimits, config.scope, config.claimants⟩
 
-private def Config.read (path : System.FilePath) : IO Config := do
-  let json ← IO.ofExcept (Json.parse (← IO.FS.readFile path))
-  let allowed := ["postgres", "history", "wireHistory", "scope", "pool", "resourceLimits",
-    "claimants", "claimant", "host", "port", "directory", "launchScopes", "advertisedDerivationCaches",
-    "publicationCache"]
-  for (key, _) in ← IO.ofExcept json.getObj? do
-    unless allowed.contains key do throw (IO.userError s!"unexpected managed warm worker field {key}")
-  for scope in ← IO.ofExcept (json.getObjValAs? (Array Json) "launchScopes") do
-    for (key, _) in ← IO.ofExcept scope.getObj? do
-      unless key == "key" || key == "systems" do
-        throw (IO.userError s!"unexpected managed warm launch scope field {key}")
-  -- Older supervisors reject this top-level field. Omission keeps the
-  -- prepositioned input policy, while an explicit null is invalid.
-  if let .ok .null := json.getObjVal? "publicationCache" then
-    throw (IO.userError "publicationCache cannot be null; omit it to disable durable cache publication")
-  let configured := if (json.getObjVal? "advertisedDerivationCaches").isOk then json
-    else json.setObjVal! "advertisedDerivationCaches" (.mkObj [])
-  IO.ofExcept (Lean.fromJson? configured)
+private def allowWorkerFields (fields : Hydra.Config.JsonObj) (allowed : Array String)
+    (errPrefix : String) : Hydra.Config.Validate String Unit :=
+  fields.foldl (init := .ok ()) fun acc key _ =>
+    if allowed.contains key then acc else acc *> .fail s!"{errPrefix} {key}"
+
+private def Config.read (path : System.FilePath) : IO Config :=
+  Hydra.Cli.readJsonWith path fun json => Hydra.Config.decodeObj json fun fields =>
+    let allowed := #["postgres", "history", "wireHistory", "scope", "pool", "resourceLimits",
+      "claimants", "claimant", "host", "port", "directory", "launchScopes", "advertisedDerivationCaches",
+      "importAdvertisedSignatures", "publicationCache"]
+    let topCheck := allowWorkerFields fields allowed "unexpected managed warm worker field"
+    let scopesCheck := Hydra.Config.fieldWith fields "launchScopes" fun arr =>
+      Hydra.Config.decodeArray arr fun scope =>
+        match scope.getObj? with
+        | .ok scopeObj => allowWorkerFields scopeObj #["key", "systems"]
+            "unexpected managed warm launch scope field"
+        | .error err => .fail err
+    -- Older supervisors reject this top-level field. Omission keeps the
+    -- prepositioned input policy, while an explicit null is invalid.
+    let pubCheck := Hydra.Config.Validate.guard (fields.get? "publicationCache" != some .null)
+      "publicationCache cannot be null; omit it to disable durable cache publication"
+    let sigCheck := match fields.get? "importAdvertisedSignatures" with
+      | none | some (.bool _) => .ok ()
+      | some _ => .fail "importAdvertisedSignatures must be a boolean"
+    let configured := fields.insertIfNew "advertisedDerivationCaches" (.mkObj [])
+    let configured := configured.insertIfNew "importAdvertisedSignatures" false
+    let decode := Hydra.Config.Validate.ofExcept (Lean.fromJson? (α := Config) (.obj configured))
+    (topCheck *> scopesCheck *> pubCheck *> sigCheck *> decode).andThen fun config =>
+      if config.importAdvertisedSignatures then
+        match config.advertisedDerivationCaches.getObj? with
+        | .ok caches =>
+          Hydra.Config.Validate.ensure (!caches.isEmpty)
+            "importAdvertisedSignatures requires at least one advertisedDerivationCaches entry" config
+        | .error err => .fail err
+      else .ok config
 
 private def Config.scopes (config : Config) (nixStore : System.FilePath) :
     IO (Std.HashMap String ProvisionedScope) := do
@@ -136,6 +158,18 @@ private def reconcile (worker : Worker UInt64 UInt64 String Store.Realization.Bu
 private def openedRoute {route : NamedAuthority.Route}
     (_ : Controller.WarmPool.Postgres.Managed.ScopedPool route) : NamedAuthority.Route := route
 
+private def preflightWithOptionalSigs (importSigs : Bool) (owner : InputRetention)
+    (nix : System.FilePath) (scopes : Std.HashMap String ProvisionedScope)
+    (h : Control.DispatchHandle) : IO Bool := do
+  if importSigs then
+    let descriptor ← IO.ofExcept ((·.1) <$> LaunchDescriptor.NamedCapacity.interpret h.dispatch.descriptor)
+    if let some profile := scopeFor scopes descriptor then
+      if let .direct cache := profile.cache then
+        let ⟨_, launch⟩ ← IO.ofExcept (LaunchScope.resolve profile.launch descriptor)
+        let (source, target) := endpoints profile.launch cache h
+        Store.DerivationReplica.importPreloadedSignatures nix source target launch.request
+  owner.preflight nix scopes h
+
 private def serve (tools : Tools) (file : System.FilePath) : IO Unit := do
   let config ← Config.read file
   let required := [tools.psql, tools.nix, tools.nixStore, tools.manager, tools.executor, config.directory]
@@ -192,7 +226,8 @@ private def serve (tools : Tools) (file : System.FilePath) : IO Unit := do
         ⟨directory, tools.nix, tools.manager, tools.executor, launch⟩ resolve actor tools.profile.manager
       let owner : InputRetention := ⟨directory, route.history, route.scope, attachment⟩
       let supervisor ← pool.openWorker actor (owner.managed tools.nix scopes)
-      let worker := supervisor.worker.withLaunchCheck (owner.preflight tools.nix scopes)
+      let worker := supervisor.worker.withLaunchCheck
+        (preflightWithOptionalSigs config.importAdvertisedSignatures owner tools.nix scopes)
       let authority : Grpc.RouteAuthority :=
         ⟨supervisor.verify *> pure (route.history, some route.scope), route.claimant⟩
       let base := _root_.Grpc.Health.register _root_.Grpc.Server.empty
@@ -260,24 +295,31 @@ private def usage (profile : Profile) : String :=
   s!"Usage: {name} CONFIG{args}\n" ++
     "Serve one managed warm worker against its existing protected PostgreSQL pool." ++ note
 
-def main (args : List String) : IO UInt32 := do
-  let (profile, args) : Profile × List String := match args with
+private inductive WorkerCommand where
+  | retry (psql nix nixStore file scope request generation assignment : String)
+  | serve (tools : Tools) (file : System.FilePath)
+
+private def parseArgs (profile : Profile) (usageText : String) :
+    List String → Except String WorkerCommand
+  | [psql, nix, nixStore, _, _, config, "--retry-inputs", scope, request, generation, assignment] =>
+    if profile = .pod then Hydra.Cli.failUsage usageText
+    else .ok (.retry psql nix nixStore config scope request generation assignment)
+  | [psql, nix, nixStore, manager, executor, config] =>
+    .ok (.serve ⟨psql, nix, nixStore, manager, executor, profile⟩ config)
+  | _ => Hydra.Cli.failUsage usageText
+
+private def execute : WorkerCommand → IO Unit
+  | .retry psql nix nixStore config scope request generation assignment =>
+    retryInputs psql nix nixStore config scope request generation assignment
+  | .serve tools file => serve tools file
+
+public def main (args : List String) : IO UInt32 := do
+  let (profile, rest) : Profile × List String := match args with
     | "--scoped" :: rest => (.local, rest)
     | "--pod" :: rest => (.pod, rest)
     | rest => (.systemd, rest)
-  match args with
-  | [_, _, _, _, _, "--help"] | [_, _, _, _, _, "-h"] =>
-    IO.println (usage profile)
-    return 0
-  | [psql, nix, nixStore, _, _, config, "--retry-inputs", scope, request, generation, assignment] =>
-    if profile = .pod then
-      IO.eprintln (usage profile)
-      return 1
-    retryInputs psql nix nixStore config scope request generation assignment
-    return 0
-  | [psql, nix, nixStore, manager, executor, config] =>
-    serve ⟨psql, nix, nixStore, manager, executor, profile⟩ config
-    return 0
-  | _ =>
-    IO.eprintln (usage profile)
-    return 1
+  let usageText := usage profile
+  match Hydra.Cli.parseWrappedHelpAt 5 usageText usageText (parseArgs profile usageText) rest with
+  | .ok (.help text) => IO.println text *> pure 0
+  | .ok (.parsed cmd) => execute cmd *> pure 0
+  | .error err => Hydra.Cli.exitError err

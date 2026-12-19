@@ -1,4 +1,4 @@
-import HydraWorker.Protocol.WorkerControl
+import HydraWorkerSession.Protocol.WorkerControl
 import HydraDocs.Diagrams.ChoreographyData
 import HydraDocs.Diagrams.SessionData
 import VersoBlueprint.Commands.SerializedExtension

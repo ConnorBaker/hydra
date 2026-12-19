@@ -5,17 +5,20 @@ name           = "hydra-direct-gateway"
 warningAsError = true
 
 [[require]]
+name = "hydra-lib-foundation"
+path = "../../packages/foundation/core"
+
+[[require]]
 name = "hydra-lib-jobset-api"
-path = "../../packages/jobset/api"
+path = "../../packages/gateways/jobset/api"
 
 [[require]]
 name = "hydra-lib-jobset-sqlite"
-path = "../../packages/jobset/implementations/sqlite"
+path = "../../packages/gateways/jobset/implementations/sqlite"
 
 [[require]]
 name = "hydra-lib-web-local"
-path = "../../packages/web/local"
-
+path = "../../packages/gateways/web/implementations/local"
 [[lean_exe]]
 moreLinkArgs = [ "-lleanshared", "-lLake_shared" ]
 name         = "hydra-direct-gateway"

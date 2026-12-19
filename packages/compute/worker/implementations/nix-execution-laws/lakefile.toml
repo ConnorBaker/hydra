@@ -1,0 +1,73 @@
+defaultTargets = ["HydraNixExecutionLaws"]
+name = "hydra-lib-nix-execution-laws"
+
+[leanOptions]
+warningAsError = true
+
+[[require]]
+name = "hydra-lib-authority"
+path = "../../../../storage/authority/core"
+
+[[require]]
+name = "hydra-lib-authority-laws"
+path = "../../../../storage/authority/laws"
+
+[[require]]
+name = "hydra-lib-foundation-proof"
+path = "../../../../foundation/proof"
+
+[[require]]
+name = "hydra-lib-managed-build"
+path = "../../../../substrates/nix/implementations/managed-build"
+
+[[require]]
+name = "hydra-lib-metering"
+path = "../../../metering/core"
+
+[[require]]
+name = "hydra-lib-metering-linux"
+path = "../../../metering/implementations/linux"
+
+[[require]]
+name = "hydra-lib-metering-linux-laws"
+path = "../../../metering/implementations/linux-laws"
+
+[[require]]
+name = "hydra-lib-nix-execution"
+path = "../nix-execution"
+
+[[require]]
+name = "hydra-lib-nix-laws"
+path = "../../../../substrates/nix/implementations/cli-laws"
+
+[[require]]
+name = "hydra-lib-nix-execution-recovery"
+path = "../nix-execution-recovery"
+
+[[require]]
+name = "hydra-lib-store-nix-laws"
+path = "../../../../storage/store/implementations/nix-laws"
+
+[[require]]
+name = "hydra-lib-worker"
+path = "../../core"
+
+[[require]]
+name = "hydra-lib-worker-filesystem"
+path = "../filesystem"
+
+[[require]]
+name = "hydra-lib-worker-laws"
+path = "../../laws"
+
+[[require]]
+name = "hydra-lib-worker-server"
+path = "../server"
+
+[[require]]
+name = "hydra-lib-worker-server-laws"
+path = "../server-laws"
+
+[[lean_lib]]
+globs = [ "HydraNixExecutionLaws.+" ]
+name = "HydraNixExecutionLaws"

@@ -6,8 +6,14 @@
 
 let
   inherit (pkgs) lib;
+  nativeLibraries = map (pkg: pkg.library) (
+    lib.filter (pkg: pkg.hasNative or false) (builtins.attrValues scope.libraries)
+  );
+  loadFlags = lib.concatMapStringsSep " " (
+    libPath: "--add-flags ${lib.escapeShellArg "--load-dynlib=${libPath}"}"
+  ) nativeLibraries;
   wrap = ''
-    makeWrapper ${leanToolchain}/bin/lean "$out/bin/hydra-lean" --set LEAN_PATH "$out/lib/lean"
+    makeWrapper ${leanToolchain}/bin/lean "$out/bin/hydra-lean" --set LEAN_PATH "$out/lib/lean" ${loadFlags}
   '';
   # Copy only the artifacts Lean reads. Pointing LEAN_PATH at the developer
   # packages would retain their source, Lake traces and native build products.

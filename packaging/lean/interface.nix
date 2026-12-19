@@ -119,9 +119,18 @@ let
           targets = libraries.${path};
           root = (builtins.head targets).name;
           modules = map (entry: "${root}.${entry}") entries;
+          isApiOwner =
+            p:
+            p == path
+            || p == "packages/foundation/core"
+            || (
+              lib.hasPrefix "packages/" p
+              && !(lib.hasInfix "/implementations/" p)
+              && lib.hasPrefix "api" (lib.last (lib.splitString "/" p))
+            );
         in
         assert lib.assertMsg (
-          builtins.length targets == 1 && lib.all (file: owner file == path) (select modules).files
+          builtins.length targets == 1 && lib.all (file: isApiOwner (owner file)) (select modules).files
         ) "Expected a self-contained interface library in ${path}";
         modules
       )

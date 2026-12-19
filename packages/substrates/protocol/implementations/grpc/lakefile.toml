@@ -1,0 +1,22 @@
+defaultTargets = ["HydraTransport"]
+name = "hydra-lib-transport"
+
+[leanOptions]
+warningAsError = true
+
+[[require]]
+name = "hydra-lib-foundation"
+path = "../../../../foundation/core"
+
+[[require]]
+name = "hydra-lib-protocol-api"
+path = "../../api"
+
+[[require]]
+git = "https://github.com/RileyBetts/lean-grpc.git"
+name = "lean-grpc"
+rev = "2e7712ae2f43a26a03790b573e2d788616cef655"
+
+[[lean_lib]]
+globs = [ "HydraTransport.+" ]
+name = "HydraTransport"

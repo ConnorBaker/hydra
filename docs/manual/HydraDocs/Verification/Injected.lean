@@ -4,7 +4,6 @@ import VersoManual
 open Verso.Genre Manual
 open Informal
 
-set_option verso.blueprint.project "HydraDocs"
 
 #doc (Manual) "Local checks with injected dependencies" =>
 %%%
@@ -18,7 +17,7 @@ The fixtures vary one or more dependencies. {ref "check-registry-fork"}[Registry
   * Required observation
 * * {bpref "controller-with-evaluator"}[Controller] with alternate typed evaluator
   * Accepted work starts before finish. Duplicate dispatch is suppressed. Reports and diagnostics survive late failure. Evaluation and work outcomes remain distinct.
-* * `lean-tests/DurableEvaluator.lean` with SQLite trigger and typed {bpref "durable-jobset-evaluator-adapter"}[provider]
+* * `lean-tests/gateways/DurableEvaluator.lean` with SQLite trigger and typed {bpref "durable-jobset-evaluator-adapter"}[provider]
   * Register realization before seal. Equal logical reports and unselected reports add nothing. Late failure preserves the first request. Reopen registry and session to recover its exact key without producer restart. A different source binding cannot supply status.
 * * {bpref "recoverable-generation-runner"}[Runner] with in-memory grants and structured work descriptor
   * Exercise missing or rejected evidence, worker and checker errors, replacement during execution and lost reply after simulated commit. This checks control under the supplied policy. SQL fixtures check persistence.
@@ -29,11 +28,11 @@ The fixtures vary one or more dependencies. {ref "check-registry-fork"}[Registry
 tag := "check-registry-fork"
 %%%
 
-In `lean-laws`, `lean-tests/RealizationHandoff.lean` tests {bpref "realization-registration-recovery"}[registration recovery]. Losing a wakeup and registration reply preserves citation and generation. Model realization succeeds before evaluation closes and survives its failure.
+In `lean-laws`, `lean-tests/gateways/RealizationHandoff.lean` tests {bpref "realization-registration-recovery"}[registration recovery]. Losing a wakeup and registration reply preserves citation and generation. Model realization succeeds before evaluation closes and survives its failure.
 
 `RealizationRegistryRecovery.lean` runs one ordered registration history against SQLite and PostgreSQL with the same Lean model as an oracle. Drop a reply after the first commit and register the next citation. After PostgreSQL restarts immediately and SQLite reopens in a fresh process, require the exact inventory before replay. Exact retries preserve both keys, changed ordinals or evidence conflict, and exhaustion refuses fresh origins.
 
-`lean-tests/ReportMaterialization.lean` recovers exact keys after reply loss, notifies dispatch and advances the cursor once. Earlier receipts remain notified when a contradiction moves across a page boundary. Both page sizes reject accounting. Later reports may reorder output entries. Changing a path or replacing a retained record at its ordinal fails. The materializer also accepts a typed journal without Iets records.
+`lean-tests/control/ReportMaterialization.lean` recovers exact keys after reply loss, notifies dispatch and advances the cursor once. Earlier receipts remain notified when a contradiction moves across a page boundary. Both page sizes reject accounting. Later reports may reorder output entries. Changing a path or replacing a retained record at its ordinal fails. The materializer also accepts a typed journal without Iets records.
 
 * {bpref "ordered-runtime-lost-reply"}[Interrupted selection]. Interrupt row zero's second selection immediately before or after in-memory commit. Both runs return the same error, only the `out` receipt and the original checkpoint. Neither reaches selection three or the contradictory next row.
 * {bpref "ordered-runtime-resumed"}[Resumption]. With fresh allocation disabled both replay `out`. Only the committed case replays `debug`. The retry theorem relates a successful step to the interrupted prefix given repeated rows and preserved registry bindings.

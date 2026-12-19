@@ -1,0 +1,45 @@
+defaultTargets = ["HydraDeliveryPostgres"]
+name = "hydra-lib-delivery-postgres"
+
+[leanOptions]
+warningAsError = true
+
+[[require]]
+name = "hydra-lib-completion-postgres"
+path = "../../../../storage/completion/implementations/postgres"
+
+[[require]]
+name = "hydra-lib-delivery-files"
+path = "../files"
+
+[[require]]
+name = "hydra-lib-delivery-nix"
+path = "../nix"
+
+[[require]]
+name = "hydra-lib-elasticity-postgres"
+path = "../../../elasticity/implementations/postgres"
+
+[[require]]
+name = "hydra-lib-nix-execution"
+path = "../../../../compute/worker/implementations/nix-execution"
+
+[[require]]
+name = "hydra-lib-queue-postgres"
+path = "../../../queue/implementations/postgres"
+
+[[require]]
+name = "hydra-lib-sql-api"
+path = "../../../../substrates/sql/api"
+
+[[require]]
+name = "hydra-lib-sql-postgres"
+path = "../../../../substrates/sql/implementations/postgres"
+
+[[require]]
+name = "hydra-lib-store"
+path = "../../../../storage/store/implementations/nix"
+
+[[lean_lib]]
+globs = [ "HydraDeliveryPostgres.+" ]
+name = "HydraDeliveryPostgres"

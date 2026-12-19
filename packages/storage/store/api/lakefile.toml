@@ -1,0 +1,18 @@
+defaultTargets = ["HydraStoreApi"]
+name = "hydra-lib-store-api"
+
+[leanOptions]
+warningAsError = true
+
+[[require]]
+name = "hydra-lib-foundation"
+path = "../../../foundation/core"
+
+[[require]]
+git = "https://github.com/leanprover-community/mathlib4.git"
+name = "mathlib"
+rev = "58f6e1abecd1dd1ec62c854c5c1d0aa266502bcf"
+
+[[lean_lib]]
+globs = [ "HydraStoreApi.+" ]
+name = "HydraStoreApi"

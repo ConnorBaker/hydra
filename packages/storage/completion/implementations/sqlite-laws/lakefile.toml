@@ -1,0 +1,49 @@
+defaultTargets = ["HydraCompletionSQLiteLaws"]
+name = "hydra-lib-completion-sqlite-laws"
+
+[leanOptions]
+warningAsError = true
+
+[[require]]
+name = "hydra-lib-authority"
+path = "../../../authority/core"
+
+[[require]]
+name = "hydra-lib-completion-api"
+path = "../../api"
+
+[[require]]
+name = "hydra-lib-completion-promotion"
+path = "../../core"
+
+[[require]]
+name = "hydra-lib-completion-sql"
+path = "../sql"
+
+[[require]]
+name = "hydra-lib-completion-sql-laws"
+path = "../sql-laws"
+
+[[require]]
+name = "hydra-lib-completion-sqlite"
+path = "../sqlite"
+
+[[require]]
+name = "hydra-lib-foundation-proof"
+path = "../../../../foundation/proof"
+
+[[require]]
+name = "hydra-lib-sql-api"
+path = "../../../../substrates/sql/api"
+
+[[require]]
+name = "hydra-lib-sql-sqlite"
+path = "../../../../substrates/sql/implementations/sqlite"
+
+[[require]]
+name = "hydra-lib-sql-sqlite-laws"
+path = "../../../../substrates/sql/implementations/sqlite-laws"
+
+[[lean_lib]]
+globs = [ "HydraCompletionSQLiteLaws.+" ]
+name = "HydraCompletionSQLiteLaws"

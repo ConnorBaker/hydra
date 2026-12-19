@@ -1,0 +1,13 @@
+defaultTargets = ["HydraDeliveryRpcLaws"]
+name = "hydra-lib-delivery-rpc-laws"
+
+[leanOptions]
+warningAsError = true
+
+[[require]]
+name = "hydra-lib-delivery-rpc"
+path = "../grpc"
+
+[[lean_lib]]
+globs = [ "HydraDeliveryRpcLaws.+" ]
+name = "HydraDeliveryRpcLaws"

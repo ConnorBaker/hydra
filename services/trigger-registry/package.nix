@@ -13,7 +13,7 @@ program
       lib,
       writeShellApplication,
       sqlite,
-      postgresql_17,
+      postgresql,
     }:
 
     writeShellApplication {
@@ -23,8 +23,8 @@ program
         lib.optionalAttrs (sqlite != null) {
           HYDRA_TRIGGER_REGISTRY_SQLITE = "${sqlite.bin}/bin/sqlite3";
         }
-        // lib.optionalAttrs (postgresql_17 != null) {
-          HYDRA_TRIGGER_REGISTRY_PSQL = "${postgresql_17}/bin/psql";
+        // lib.optionalAttrs (postgresql != null) {
+          HYDRA_TRIGGER_REGISTRY_PSQL = "${postgresql}/bin/psql";
         };
       text = ''
         exec ${lib.getExe program} "$@"

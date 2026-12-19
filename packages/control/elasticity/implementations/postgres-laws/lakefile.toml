@@ -1,0 +1,57 @@
+defaultTargets = ["HydraElasticityPostgresLaws"]
+name = "hydra-lib-elasticity-postgres-laws"
+
+[leanOptions]
+warningAsError = true
+
+[[require]]
+name = "hydra-lib-completion-api"
+path = "../../../../storage/completion/api"
+
+[[require]]
+name = "hydra-lib-directory-postgres"
+path = "../../../directory/implementations/postgres"
+
+[[require]]
+name = "hydra-lib-directory-postgres-laws"
+path = "../../../directory/implementations/postgres-laws"
+
+[[require]]
+name = "hydra-lib-elasticity"
+path = "../../core"
+
+[[require]]
+name = "hydra-lib-elasticity-laws"
+path = "../../laws"
+
+[[require]]
+name = "hydra-lib-elasticity-postgres"
+path = "../postgres"
+
+[[require]]
+name = "hydra-lib-foundation-proof"
+path = "../../../../foundation/proof"
+
+[[require]]
+name = "hydra-lib-sql-api"
+path = "../../../../substrates/sql/api"
+
+[[require]]
+name = "hydra-lib-sql-postgres"
+path = "../../../../substrates/sql/implementations/postgres"
+
+[[require]]
+name = "hydra-lib-worker"
+path = "../../../../compute/worker/core"
+
+[[require]]
+name = "hydra-lib-worker-laws"
+path = "../../../../compute/worker/laws"
+
+[[require]]
+name = "hydra-lib-worker-recovery"
+path = "../../../../compute/worker/api-recovery"
+
+[[lean_lib]]
+globs = [ "HydraElasticityPostgresLaws.+" ]
+name = "HydraElasticityPostgresLaws"

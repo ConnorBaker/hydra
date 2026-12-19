@@ -1,0 +1,41 @@
+defaultTargets = ["HydraDeliverySQLite"]
+name = "hydra-lib-delivery-sqlite"
+
+[leanOptions]
+warningAsError = true
+
+[[require]]
+name = "hydra-lib-completion-api"
+path = "../../../../storage/completion/api"
+
+[[require]]
+name = "hydra-lib-completion-sql"
+path = "../../../../storage/completion/implementations/sql"
+
+[[require]]
+name = "hydra-lib-completion-sqlite"
+path = "../../../../storage/completion/implementations/sqlite"
+
+[[require]]
+name = "hydra-lib-delivery"
+path = "../../core"
+
+[[require]]
+name = "hydra-lib-delivery-files"
+path = "../files"
+
+[[require]]
+name = "hydra-lib-delivery-nix"
+path = "../nix"
+
+[[require]]
+name = "hydra-lib-queue-sqlite"
+path = "../../../queue/implementations/sqlite"
+
+[[require]]
+name = "hydra-lib-store"
+path = "../../../../storage/store/implementations/nix"
+
+[[lean_lib]]
+globs = [ "HydraDeliverySQLite.+" ]
+name = "HydraDeliverySQLite"

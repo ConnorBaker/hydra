@@ -1,0 +1,30 @@
+defaultTargets = ["HydraEvaluationRpc"]
+name = "hydra-lib-evaluation-rpc"
+
+[leanOptions]
+warningAsError = true
+
+[[require]]
+name = "hydra-lib-evaluation"
+path = "../../core-journal"
+
+[[require]]
+name = "hydra-lib-evaluation-api"
+path = "../../api"
+
+[[require]]
+name = "hydra-lib-evaluation-nix-cache"
+path = "../nix-cache"
+
+[[require]]
+name = "hydra-lib-transport"
+path = "../../../../substrates/protocol/implementations/grpc"
+
+[[require]]
+git = "https://github.com/RileyBetts/lean-grpc.git"
+name = "lean-grpc"
+rev = "2e7712ae2f43a26a03790b573e2d788616cef655"
+
+[[lean_lib]]
+globs = [ "HydraEvaluationRpc.+" ]
+name = "HydraEvaluationRpc"

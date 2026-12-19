@@ -9,22 +9,28 @@ let
     {
       lib,
       writeShellApplication,
-      postgresql_17,
+      postgresql,
       nix,
       gzip,
       detachedWorker,
       name,
       profile,
       manager,
+      leanGrpcZlibHelper,
     }:
     writeShellApplication {
       inherit name;
       runtimeInputs = [ gzip ];
       inheritPath = false;
       text = ''
-        unset LEAN_GRPC_ZLIB_HELPER
+        ${
+          if leanGrpcZlibHelper == null then
+            "unset LEAN_GRPC_ZLIB_HELPER"
+          else
+            "export LEAN_GRPC_ZLIB_HELPER=${lib.getExe leanGrpcZlibHelper}"
+        }
         export NIX_CONFIG="''${NIX_CONFIG:-}"$'\n'"extra-experimental-features = nix-command flakes"
-        exec ${lib.getExe program} ${profile} ${postgresql_17}/bin/psql ${nix}/bin/nix ${nix}/bin/nix-store \
+        exec ${lib.getExe program} ${profile} ${postgresql}/bin/psql ${nix}/bin/nix ${nix}/bin/nix-store \
           ${manager} ${lib.getExe detachedWorker} "$@"
       '';
     };
@@ -33,22 +39,25 @@ let
     {
       lib,
       writeShellApplication,
-      postgresql_17,
+      callPackage,
+      postgresql,
       nix,
       processManager,
       gzip,
       detachedWorker,
+      leanGrpcZlibHelper ? callPackage ../../packaging/lean/zlib-helper.nix { },
     }:
     worker {
       inherit
         lib
         writeShellApplication
-        postgresql_17
+        postgresql
         nix
         gzip
         detachedWorker
         name
         profile
+        leanGrpcZlibHelper
         ;
       manager = lib.getExe processManager;
     };
@@ -59,20 +68,23 @@ program
     {
       lib,
       writeShellApplication,
-      postgresql_17,
+      callPackage,
+      postgresql,
       nix,
       systemd,
       gzip,
       detachedWorker,
+      leanGrpcZlibHelper ? callPackage ../../packaging/lean/zlib-helper.nix { },
     }:
     worker {
       inherit
         lib
         writeShellApplication
-        postgresql_17
+        postgresql
         nix
         gzip
         detachedWorker
+        leanGrpcZlibHelper
         ;
       name = "hydra-managed-warm-worker-postgres";
       profile = "";

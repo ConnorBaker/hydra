@@ -1,0 +1,25 @@
+defaultTargets = ["HydraRegistryShards"]
+name = "hydra-lib-registry-shards"
+
+[leanOptions]
+warningAsError = true
+
+[[require]]
+name = "hydra-lib-evaluation"
+path = "../../../compute/evaluation/core-journal"
+
+[[require]]
+name = "hydra-lib-evaluation-shards"
+path = "../../../compute/evaluation/core-shards"
+
+[[require]]
+name = "hydra-lib-foundation"
+path = "../../../foundation/core"
+
+[[require]]
+name = "hydra-lib-registry-realization-api"
+path = "../api-realizations"
+
+[[lean_lib]]
+globs = [ "HydraRegistryShards.+" ]
+name = "HydraRegistryShards"

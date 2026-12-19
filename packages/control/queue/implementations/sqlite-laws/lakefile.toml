@@ -1,0 +1,110 @@
+defaultTargets = ["HydraQueueSQLiteLaws"]
+name = "hydra-lib-queue-sqlite-laws"
+
+[leanOptions]
+warningAsError = true
+
+[[require]]
+name = "hydra-lib-admission"
+path = "../../../admission/core"
+
+[[require]]
+name = "hydra-lib-admission-laws"
+path = "../../../admission/laws"
+
+[[require]]
+name = "hydra-lib-completion-api"
+path = "../../../../storage/completion/api"
+
+[[require]]
+name = "hydra-lib-completion-sqlite"
+path = "../../../../storage/completion/implementations/sqlite"
+
+[[require]]
+name = "hydra-lib-evaluation"
+path = "../../../../compute/evaluation/core-journal"
+
+[[require]]
+name = "hydra-lib-evaluation-api"
+path = "../../../../compute/evaluation/api"
+
+[[require]]
+name = "hydra-lib-evaluation-laws"
+path = "../../../../compute/evaluation/laws"
+
+[[require]]
+name = "hydra-lib-evaluation-session"
+path = "../../../../compute/evaluation/session"
+
+[[require]]
+name = "hydra-lib-foundation-proof"
+path = "../../../../foundation/proof"
+
+[[require]]
+name = "hydra-lib-ingestion"
+path = "../../../../compute/evaluation/core-ingestion"
+
+[[require]]
+name = "hydra-lib-nix-api"
+path = "../../../../substrates/nix/api"
+
+[[require]]
+name = "hydra-lib-placement-laws"
+path = "../../../../compute/placement/laws"
+
+[[require]]
+name = "hydra-lib-planning"
+path = "../../../../compute/planning/core"
+
+[[require]]
+name = "hydra-lib-queue"
+path = "../../core"
+
+[[require]]
+name = "hydra-lib-queue-laws"
+path = "../../laws"
+
+[[require]]
+name = "hydra-lib-queue-nix"
+path = "../nix"
+
+[[require]]
+name = "hydra-lib-queue-sqlite"
+path = "../sqlite"
+
+[[require]]
+name = "hydra-lib-registry-laws"
+path = "../../../registry/laws"
+
+[[require]]
+name = "hydra-lib-registry-sqlite"
+path = "../../../registry/implementations/storage-sqlite"
+
+[[require]]
+name = "hydra-lib-sql-api"
+path = "../../../../substrates/sql/api"
+
+[[require]]
+name = "hydra-lib-sql-sqlite"
+path = "../../../../substrates/sql/implementations/sqlite"
+
+[[require]]
+name = "hydra-lib-sql-sqlite-laws"
+path = "../../../../substrates/sql/implementations/sqlite-laws"
+
+[[require]]
+name = "hydra-lib-worker-laws"
+path = "../../../../compute/worker/laws"
+
+[[require]]
+name = "hydra-lib-worker-recovery-sqlite"
+path = "../../../../compute/worker/implementations/recovery-sqlite"
+
+[[require]]
+git = "https://github.com/leanprover-community/mathlib4.git"
+name = "mathlib"
+rev = "58f6e1abecd1dd1ec62c854c5c1d0aa266502bcf"
+
+[[lean_lib]]
+globs = [ "HydraQueueSQLiteLaws.+" ]
+name = "HydraQueueSQLiteLaws"

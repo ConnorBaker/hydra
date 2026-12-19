@@ -70,7 +70,7 @@ let
         groups.hydra-cloud = { };
       };
       environment.systemPackages = [
-        pkgs.postgresql_17
+        pkgs.postgresql
         pkgs.sqlite
         hydra.inputs.iets.packages.${system}.default
       ]

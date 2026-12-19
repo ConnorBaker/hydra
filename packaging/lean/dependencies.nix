@@ -34,25 +34,25 @@ let
   dependencies = builtins.filter selected external;
   # The Lake manifest selects the Git revisions. Nix verifies the fetched trees.
   hashes = {
-    Cli = "sha256-j8AEbo1Hqoz3XvDyT0H4zF/TGbpe9DP2Az+d9QPixu0=";
-    LeanSearchClient = "sha256-FXlZPLGB7klYt95hu9ciX5x5l7wxGlqRgUxGqDawZqo=";
-    MD4Lean = "sha256-J9JZUxfiKQRg4VvLamtWztjMzudnNR+NqLIS7hLQOlY=";
-    Qq = "sha256-xH/f3pUCPJf2yYZ5sflZCWw66ina4msxzPsc2btVNUw=";
+    Cli = "sha256-NnTgSgU7C+gkxDGiA6i02Qr3KIZEznrGpmdBaw781Gk=";
+    LeanSearchClient = "sha256-vh/AnWZ/oSwj7BMdLFaRH02NtaLLwSu7Zmg91uST8aM=";
+    MD4Lean = "sha256-YmuN60p6LbxyAQKNFxhNZ8GyedagmBy9Gw9Dkq/sByA=";
+    Qq = "sha256-IphClrQZNOjCAUijNerLwEh+Rlvu7c0rR9dx5sNi8o4=";
     VersoBlueprint = "sha256-z/A/zGdErrzJTb5y233faBMrYwcr09RkSKXKdG2Isps=";
-    aesop = "sha256-YXrdUVW1UOJS2xctYElGFwQHSyTND85GRmeR4Lrgv/E=";
-    batteries = "sha256-fUwJAidSPZ/NRy15674BgT+RZAv7iBCm3yiIFRkVWZg=";
-    cslib = "sha256-JPpOie8gJyfcFnAIyOWm5Dm7CS8eflzr0ymTsVSHxXw=";
-    illuminate = "sha256-wJ77pLbbwxlAQaK+i7LbRsppQpL2lcjBLagGSGkihkk=";
-    importGraph = "sha256-KyUka4yBhmbCAWIr01kcccZhNaF2AEKKrWg9oRDC2D0=";
+    aesop = "sha256-YqqSmoLdkw6KVgauWirXLRJCtMhkrxKs0pWUeWHVaC8=";
+    batteries = "sha256-RcvfaoaxNUn7035cHFZoydut+fl83Lu8GOi8XIpcieY=";
+    cslib = "sha256-F5uUV0hT//G84r7Ou5ObGtKFiNSqbA6Qv4FlNJYWJvQ=";
+    illuminate = "sha256-tGdtlgUedj/wL4RqxCzEpoLBfw4UoZINDoG7jS5IUck=";
+    importGraph = "sha256-5meSf2/s6uxGR4ASeKugiqrELxJg3JWZiOpqpmiL4QU=";
     "lean-grpc" = "sha256-mi9AUKYZgUJL3L0fVZ9fRSVUkxrEB+RnINaDg1i3g1c=";
     lean_vir = "sha256-7P5j1Tww1GIyXr37uoMZ50mz+LRq886G5g3vWChRZkU=";
     loogle = "sha256-GuTo/ScaeEAUJo/iD1Trd97IPEXojrkOlbzFMRSZoh0=";
-    mathlib = "sha256-l/3nPVFTC2irWLb6TpAz8j24ItJsgrj4B1b4zmAl+zw=";
-    plausible = "sha256-fKeBWeJZKnICjY0r+x6GB3wan3Vc7f4HfwVUI02bpaY=";
-    proofwidgets = "sha256-JEOWh7PsZfVP4aPEC2ReVYHOGR/Ov7wytSgvUQ5xPNg=";
-    repl = "sha256-csdt2TXVITHBIvfzwxkZ+4vJOYuLgl0axZgFHI6zLco=";
-    subverso = "sha256-Gpr02vyVY5qVnwyAKn0BLL0BWxP9cNAknzyp8TJG0Lk=";
-    verso = "sha256-c1FTaeTpli1trFlp8QOC05rYCdS8ovi3jAU1mJS+D6Q=";
+    mathlib = "sha256-6bvPrW7/U0eQlldkKh0hPyxIvKmQIEAE2VuZfFfifS0=";
+    plausible = "sha256-DHorlYSWyizvqKbUWr3PNp71u/TvGlAVQd9cCv6OdjU=";
+    proofwidgets = "sha256-HMx4RWZ6Vr9Y6/MEdY9H3Ze5s3dNsnjTRXegvKssSRw=";
+    repl = "sha256-S6JVw30GSPMM4wXyFmMQMjh+lRLhMWuzI+XjB1MqmZI=";
+    subverso = "sha256-3P5MtNP5ULEtf9xXnL8O0B3J0X6LphF5IHOsX5LVfPQ=";
+    verso = "sha256-7lA4qoWy5+rY+/BNERBpPa5fQQjBx+/MOIna9euZqEU=";
     "verso-slides" = "sha256-G0zVrN1wF+e+9V+HU6p59vpoLd4jMLHvHnboIIK7ByE=";
   };
   directory = name: lib.removePrefix "«" (lib.removeSuffix "»" name);
@@ -127,6 +127,8 @@ let
         < ${../patches/lean-grpc-finished-body.patch}
       ${pkgs.patch}/bin/patch --batch --forward --fuzz=0 -d ${localPath "lean-grpc"} -p1 \
         < ${../patches/lean-grpc-unary-encodings.patch}
+      ${pkgs.patch}/bin/patch --batch --forward --fuzz=0 -d ${localPath "lean-grpc"} -p1 \
+        < ${../patches/lean-grpc-module-system.patch}
     ''
     # Only the native runtime imports Vir.Hash directly. Building its owner's
     # shared library would put the builder's link order in downstream module

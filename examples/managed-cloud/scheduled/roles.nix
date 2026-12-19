@@ -10,7 +10,7 @@ let
     }:
     let
       packages = hydra.packages.${pkgs.stdenv.hostPlatform.system};
-      config = import ./. (settings // { psql = "${pkgs.postgresql_17}/bin/psql"; });
+      config = import ./. (settings // { psql = "${pkgs.postgresql}/bin/psql"; });
       user = "hydra-scheduled-${actor}";
       path = "/etc/hydra-scheduled/${actor}.json";
       visit = actor == "reconciler";

@@ -6,48 +6,51 @@ warningAsError = true
 
 [[require]]
 name = "hydra-lib-admission-rpc"
-path = "../../packages/admission/implementations/grpc"
+path = "../../packages/control/admission/implementations/grpc"
 
 [[require]]
 name = "hydra-lib-completion-sqlite"
-path = "../../packages/completion/implementations/sqlite"
+path = "../../packages/storage/completion/implementations/sqlite"
 
 [[require]]
 name = "hydra-lib-directory-scheduler"
-path = "../../packages/directory/implementations/scheduler"
+path = "../../packages/control/directory/implementations/scheduler"
 
 [[require]]
 name = "hydra-lib-elasticity-scheduler"
-path = "../../packages/elasticity/implementations/scheduler"
+path = "../../packages/control/elasticity/implementations/scheduler"
 
 [[require]]
 name = "hydra-lib-elasticity-sqlite"
-path = "../../packages/elasticity/implementations/sqlite"
+path = "../../packages/control/elasticity/implementations/sqlite"
 
 [[require]]
 name = "hydra-lib-evaluation"
-path = "../../packages/evaluation/runtime"
+path = "../../packages/compute/evaluation/core-journal"
+
+[[require]]
+name = "hydra-lib-foundation"
+path = "../../packages/foundation/core"
 
 [[require]]
 name = "hydra-lib-placement-rpc"
-path = "../../packages/placement/implementations/grpc"
+path = "../../packages/compute/placement/implementations/grpc"
 
 [[require]]
 name = "hydra-lib-queue-rpc"
-path = "../../packages/queue/implementations/grpc"
+path = "../../packages/control/queue/implementations/grpc"
 
 [[require]]
 name = "hydra-lib-queue-sqlite"
-path = "../../packages/queue/implementations/sqlite"
+path = "../../packages/control/queue/implementations/sqlite"
 
 [[require]]
 name = "hydra-lib-transport"
-path = "../../packages/protocol/implementations/grpc"
+path = "../../packages/substrates/protocol/implementations/grpc"
 
 [[require]]
 name = "hydra-lib-worker-rpc"
-path = "../../packages/worker/implementations/grpc"
-
+path = "../../packages/compute/worker/implementations/grpc"
 [[lean_exe]]
 moreLinkArgs = [ "-lssl", "-lcrypto", "-lleanshared", "-lLake_shared" ]
 name         = "hydra-scheduler"

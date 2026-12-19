@@ -201,12 +201,13 @@ def check_profile(raw, marker, group, authority, attempt, reads, burst_cpu, epoc
     }, profile
     points = profile["points"]
     assert len(points) == intervals, points
-    # One attachment, then a manager check either side of each reading.
+    # Two attachment checks around counter open, then a manager check either side of each reading.
     rows = [json.loads(line) for line in reads.splitlines()]
-    assert len(rows) == 1 + 2 * (intervals + 1), rows
+    assert len(rows) == 2 + 2 * (intervals + 1), rows
     assert all(r["group"] == group and r["unit"] == record["unit"] and r["epoch"] == epoch
                and r["invocation"] == marker["invocationId"] for r in rows), rows
-    bounds = [r["cpuUsec"] for r in rows[1:]]
+    assert rows[0]["clockUsec"] <= rows[1]["clockUsec"] and rows[0]["cpuUsec"] <= rows[1]["cpuUsec"], rows[:2]
+    bounds = [r["cpuUsec"] for r in rows[2:]]
     endpoints = record["readings"]
     assert len(endpoints) == intervals + 1
     assert endpoints[0]["clockUsec"] == marker["startedUsec"] + record["offsetUsec"]
@@ -214,7 +215,7 @@ def check_profile(raw, marker, group, authority, attempt, reads, burst_cpu, epoc
         assert sample["incarnation"] == marker["invocationId"], sample
         low, high = bounds[2 * i:2 * i + 2]
         assert low <= sample["cpuUsec"] <= high, (sample, low, high)
-        assert rows[2 * i + 1]["clockUsec"] <= sample["clockUsec"] <= rows[2 * i + 2]["clockUsec"]
+        assert rows[2 * i + 2]["clockUsec"] <= sample["clockUsec"] <= rows[2 * i + 3]["clockUsec"]
     for i, point in enumerate(points):
         before, after = endpoints[i:i + 2]
         assert point["runningUsec"] == after["clockUsec"] - before["clockUsec"]
@@ -405,7 +406,7 @@ with subtest("Stream actual Iets and wait for its detached process before releas
     assert observed["outputs"]["out"] in outputs.splitlines(), observed
     child = int(machine.succeed(f"cat {state}/iets"))
     wrapper = int(machine.succeed(f"cat {state}/launcher"))
-    machine.wait_until_succeeds(f"test $(wc -l < {meter}) -ge 3", timeout=timeout)
+    machine.wait_until_succeeds(f"test $(wc -l < {meter}) -ge 4", timeout=timeout)
     marker, group = producer(capture_unit, wrapper, child, issued_source)
     unit = f"hydra-iets-{marker['nonce']}.service"
     helper = service_process(unit)

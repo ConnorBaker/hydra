@@ -1,0 +1,14 @@
+defaultTargets = ["HydraNixApi"]
+name = "hydra-lib-nix-api"
+
+[leanOptions]
+warningAsError = true
+
+[[require]]
+git = "https://github.com/leanprover-community/batteries"
+name = "batteries"
+rev = "18769424d1fbdc9c879be31a1c59d2f3aa5622b1"
+
+[[lean_lib]]
+globs = [ "HydraNixApi.+" ]
+name = "HydraNixApi"

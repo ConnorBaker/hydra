@@ -1,0 +1,96 @@
+defaultTargets = ["HydraRegistryLaws"]
+name = "hydra-lib-registry-laws"
+
+[leanOptions]
+warningAsError = true
+
+[[require]]
+name = "hydra-lib-admission"
+path = "../../admission/core"
+
+[[require]]
+name = "hydra-lib-admission-laws"
+path = "../../admission/laws"
+
+[[require]]
+name = "hydra-lib-authority"
+path = "../../../storage/authority/core"
+
+[[require]]
+name = "hydra-lib-authority-laws"
+path = "../../../storage/authority/laws"
+
+[[require]]
+name = "hydra-lib-authority-session"
+path = "../../../storage/authority/session"
+
+[[require]]
+name = "hydra-lib-completion-api"
+path = "../../../storage/completion/api"
+
+[[require]]
+name = "hydra-lib-evaluation"
+path = "../../../compute/evaluation/core-journal"
+
+[[require]]
+name = "hydra-lib-evaluation-api"
+path = "../../../compute/evaluation/api"
+
+[[require]]
+name = "hydra-lib-evaluation-laws"
+path = "../../../compute/evaluation/laws"
+
+[[require]]
+name = "hydra-lib-evaluation-session"
+path = "../../../compute/evaluation/session"
+
+[[require]]
+name = "hydra-lib-foundation-proof"
+path = "../../../foundation/proof"
+
+[[require]]
+name = "hydra-lib-ingestion"
+path = "../../../compute/evaluation/core-ingestion"
+
+[[require]]
+name = "hydra-lib-nix-api"
+path = "../../../substrates/nix/api"
+
+[[require]]
+name = "hydra-lib-registry"
+path = "../core"
+
+[[require]]
+name = "hydra-lib-registry-api"
+path = "../api-runs"
+
+[[require]]
+name = "hydra-lib-registry-realization-api"
+path = "../api-realizations"
+
+[[require]]
+name = "hydra-lib-sessions"
+path = "../../../substrates/protocol/sessions"
+
+[[require]]
+name = "hydra-lib-store-api"
+path = "../../../storage/store/api"
+
+[[require]]
+git = "https://github.com/leanprover-community/batteries"
+name = "batteries"
+rev = "18769424d1fbdc9c879be31a1c59d2f3aa5622b1"
+
+[[require]]
+git = "https://github.com/leanprover/cslib.git"
+name = "cslib"
+rev = "96d264a41f1584f752bfc3f1542e13349eed8526"
+
+[[require]]
+git = "https://github.com/leanprover-community/mathlib4.git"
+name = "mathlib"
+rev = "58f6e1abecd1dd1ec62c854c5c1d0aa266502bcf"
+
+[[lean_lib]]
+globs = [ "HydraRegistryLaws.+" ]
+name = "HydraRegistryLaws"

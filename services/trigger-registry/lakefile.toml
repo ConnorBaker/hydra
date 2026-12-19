@@ -5,34 +5,37 @@ name           = "hydra-trigger-registry"
 warningAsError = true
 
 [[require]]
-git  = "https://github.com/RileyBetts/lean-grpc.git"
-name = "lean-grpc"
-rev  = "2e7712ae2f43a26a03790b573e2d788616cef655"
+name = "hydra-lib-foundation"
+path = "../../packages/foundation/core"
 
 [[require]]
 name = "hydra-lib-registry"
-path = "../../packages/registry/core"
+path = "../../packages/control/registry/core"
 
 [[require]]
 name = "hydra-lib-registry-colocated"
-path = "../../packages/registry/implementations/sqlite-loopback"
+path = "../../packages/control/registry/implementations/sqlite-loopback"
 
 [[require]]
 name = "hydra-lib-registry-postgres"
-path = "../../packages/registry/implementations/storage/postgres"
+path = "../../packages/control/registry/implementations/storage-postgres"
 
 [[require]]
 name = "hydra-lib-registry-rpc"
-path = "../../packages/registry/implementations/grpc"
+path = "../../packages/control/registry/implementations/grpc"
 
 [[require]]
 name = "hydra-lib-registry-sqlite"
-path = "../../packages/registry/implementations/storage/sqlite"
+path = "../../packages/control/registry/implementations/storage-sqlite"
 
 [[require]]
 name = "hydra-lib-sql-postgres"
-path = "../../packages/sql/implementations/postgres"
+path = "../../packages/substrates/sql/implementations/postgres"
 
+[[require]]
+git = "https://github.com/RileyBetts/lean-grpc.git"
+name = "lean-grpc"
+rev = "2e7712ae2f43a26a03790b573e2d788616cef655"
 [[lean_exe]]
 moreLinkArgs = [ "-lssl", "-lcrypto", "-lleanshared", "-lLake_shared" ]
 name         = "hydra-trigger-registry"

@@ -1,15 +1,14 @@
 import HydraDocs.Publishing.OpenObligations
-import HydraExecutionLaws.JobsetFlow
-import HydraExecutionLaws.JobPublication
-import HydraExecutionLaws.JobPublication.Capabilities
-import HydraExecutionLaws.JobPublication.Reads
+import HydraSystemLaws.Execution.JobsetFlow
+import HydraEvaluationLaws.Execution.JobPublication
+import HydraEvaluationLaws.Execution.JobPublication.Capabilities
+import HydraEvaluationLaws.Execution.JobPublication.Reads
 import VersoBlueprint
 import VersoManual
 
 open Verso.Genre Manual
 open Informal
 
-set_option verso.blueprint.project "HydraDocs"
 set_option verso.blueprint.autoDeps.expandUntagged false
 set_option verso.blueprint.externalCode.strictResolve true
 

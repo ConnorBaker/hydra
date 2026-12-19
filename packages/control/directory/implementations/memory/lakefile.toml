@@ -1,0 +1,13 @@
+defaultTargets = ["HydraDirectoryMemory"]
+name = "hydra-lib-directory-memory"
+
+[leanOptions]
+warningAsError = true
+
+[[require]]
+name = "hydra-lib-directory-api"
+path = "../../api"
+
+[[lean_lib]]
+globs = [ "HydraDirectoryMemory.+" ]
+name = "HydraDirectoryMemory"

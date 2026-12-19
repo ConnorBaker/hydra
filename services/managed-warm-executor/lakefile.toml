@@ -5,21 +5,24 @@ name           = "hydra-managed-warm-executor"
 warningAsError = true
 
 [[require]]
+name = "hydra-lib-foundation"
+path = "../../packages/foundation/core"
+
+[[require]]
 name = "hydra-lib-managed-build"
-path = "../../packages/nix/implementations/managed-build"
+path = "../../packages/substrates/nix/implementations/managed-build"
 
 [[require]]
 name = "hydra-lib-nix-execution"
-path = "../../packages/nix/implementations/execution"
+path = "../../packages/compute/worker/implementations/nix-execution"
 
 [[require]]
 name = "hydra-lib-worker-filesystem"
-path = "../../packages/worker/implementations/filesystem"
+path = "../../packages/compute/worker/implementations/filesystem"
 
 [[require]]
 name = "hydra-lib-worker-rpc"
-path = "../../packages/worker/implementations/grpc"
-
+path = "../../packages/compute/worker/implementations/grpc"
 [[lean_exe]]
 moreLinkArgs = [ "-lssl", "-lcrypto", "-lleanshared", "-lLake_shared" ]
 name         = "hydra-managed-warm-executor"

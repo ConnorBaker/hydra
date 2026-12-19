@@ -1,18 +1,19 @@
-import HydraQueueLaws.JointRealizationConsumer
+import HydraQueuePostgresLaws.JointRealizationConsumer
 import HydraQueueSQLite.JointRealizationConsumer
-import HydraQueueLaws.NamedEvaluationMaterialization.Joint
-import HydraWorkerFilesystemLaws.NixExecutionBoundary.JointFence
+import HydraQueueSQLiteLaws.NamedEvaluationMaterialization.Joint
+import HydraNixExecutionLaws.NixExecutionBoundary.JointFence
 import HydraWorkerServer.Grpc.Joint
-import HydraStoreLaws.NamedReceipt.Guard
+import HydraSystemLaws.Store.NamedReceipt.Guard
 import HydraNixExecution.Agent
 import HydraNixExecution.ActivityCache
 import HydraWorkerRpcLaws.Grpc.Activities.Exchange
+import HydraWorkerRpcLaws.Grpc.Joint
 import HydraWorkerRpcLaws.NamedAuthority.Resolve
 import HydraWorkerRpcLaws.WorkerDispatch.Grpc.Refusal
 import HydraWorkerRpcLaws.WorkerDispatch.Grpc.Completion
 import HydraWorkerRpcLaws.WorkerDispatch.Grpc.Replacement
 import HydraWorkerRpcLaws.WorkerDispatch.Grpc.NamedControl
-import HydraQueueLaws.WorkerDispatch.NamedObservation
+import HydraSystemLaws.Queue.WorkerDispatch.NamedObservation
 import HydraNixExecution.ExecutionAuthority
 import HydraWorker.ExecutionAuthority.Completion
 import HydraWorker.ExecutionAuthority.CompletionHistory
@@ -31,32 +32,44 @@ import HydraWorkerRpc.Grpc
 import HydraWorkerServer.Grpc.Completion
 import HydraWorkerServer.Grpc
 import HydraWorkerRpc.Grpc.RouteCheck
+import HydraWorkerRpcLaws.Grpc.RouteCheck
 import HydraNixExecution.LaunchDescriptor
+import HydraNixExecutionLaws.LaunchDescriptor
 import HydraWorker.LaunchDescriptor.Core
 import HydraWorker.LaunchDescriptor.NamedCapacity
 import HydraNixExecution.LaunchScope
+import HydraNixExecutionLaws.LaunchScope
 import HydraNixExecution.LaunchScope.Preparation
 import HydraWorker.NamedAuthority
 import HydraWorker.NamedAuthority.Completion
 import HydraWorkerRpc.NamedAuthority.Grpc
+import HydraWorkerRpcLaws.NamedAuthority.Grpc
 import HydraWorkerRpc.NamedAuthority.Managed
+import HydraWorkerRpcLaws.NamedAuthority.Managed.Codec
 import HydraWorkerRpc.NamedAuthority.ManagedAdmission
 import HydraNixExecution.NamedAuthority
 import HydraWorker.NamedAuthority.Worker
 import HydraNixExecution.NativeResult
+import HydraNixExecutionLaws.NativeResult
 import HydraNixExecution.NixExecutionBoundary.Admitted
 import HydraNixExecutionRecovery.Boundary
 import HydraManagedBuild.NixExecutionBoundary.Build
 import HydraNixExecution.NixExecutionBoundary.Result
-import HydraWorkerFilesystemLaws.NixExecutionBoundary.Retirement
-import HydraWorkerFilesystemLaws.NixExecutionBoundary.InputRetention
+import HydraNixExecutionLaws.NixExecutionBoundary.Result
+import HydraNixExecutionLaws.NixExecutionBoundary.Core
+import HydraNixLaws.Direct
+import HydraStoreNixLaws.DerivationReplica
+import HydraElasticityRpcLaws.Planning.Baseline.Grpc
+import HydraElasticityLaws.WarmPool.Fleet
+import HydraNixExecutionLaws.NixExecutionBoundary.Retirement
+import HydraNixExecutionLaws.NixExecutionBoundary.InputRetention
 import HydraWorkerLaws.ExecutionAuthority.ReportCut
-import HydraWorkerFilesystemLaws.NixExecutionBoundary.Joined
-import HydraWorkerFilesystemLaws.NixExecutionBoundary.Positive
-import HydraWorkerFilesystemLaws.NixExecutionBoundary.Replay
-import HydraWorkerFilesystemLaws.NixExecutionBoundary.Service
-import HydraWorkerFilesystemLaws.NixExecutionBoundary.Admitted
-import HydraWorkerFilesystemLaws.NixExecutionBoundary.Lifetime
+import HydraNixExecutionLaws.NixExecutionBoundary.Joined
+import HydraNixExecutionLaws.NixExecutionBoundary.Positive
+import HydraNixExecutionLaws.NixExecutionBoundary.Replay
+import HydraNixExecutionLaws.NixExecutionBoundary.Service
+import HydraNixExecutionLaws.NixExecutionBoundary.Admitted
+import HydraNixExecutionLaws.NixExecutionBoundary.Lifetime
 import HydraWorkerRecoverySQLite.Recovery
 import HydraWorkerRecovery.Recovery.Core
 import HydraWorkerRecoveryPostgres.Evidence
@@ -64,7 +77,7 @@ import HydraWorkerRecoveryPostgres.Service
 import HydraWorkerRecoveryPostgres.Routing
 import HydraWorkerLaws.RemoteExecution
 import HydraWorkerLaws.RemoteExecution.Launch
-import HydraWorkerLaws.Protocol.NamedAuthority.Staging
+import HydraNixExecutionLaws.Authority.Protocol.NamedAuthority.Staging
 import HydraWorkerRecoverySQLite.ReservationScope
 import HydraWorker.ReservationScope.Core
 import HydraWorkerLaws.SupervisedExecution
@@ -83,6 +96,7 @@ import HydraQueue.DurableQueue.Capacity.Observation
 import HydraQueue.DurableQueue.RegistrationBinding
 import HydraQueueSQLite.DurableQueue.Capacity
 import HydraQueueSQLite.DurableQueue.Pins
+import HydraQueueSQLiteLaws.DurableQueue.Pins.Core
 import HydraQueueNix.DurableQueue.RealizationEligibility
 import HydraQueueSQLite.DurableQueue.Cursor
 import HydraQueueSQLite.DurableQueue.HeldRound
@@ -91,7 +105,7 @@ import HydraQueuePostgres.RegistrationPage
 import HydraQueuePostgres.RegistrationPage.Cursor
 import HydraQueuePostgres.RegistrationAdmission.Identity
 import HydraQueuePostgres.RegistrationAdmission.ManagedWarm
-import HydraQueuePostgres.RegistrationAdmission.ManagedWarm.Dispatch
+import HydraQueuePostgresLaws.Runtime.RegistrationAdmission.ManagedWarm.Dispatch
 import HydraQueuePostgres.NamedEvaluationConsumer
 import HydraQueuePostgres.NamedEvaluationMaterialization.Early
 import HydraQueuePostgres.NamedEvaluationMaterialization.ManagedWarm
@@ -106,29 +120,29 @@ import HydraRegistryPostgres.JobsetRunRegistry
 import HydraRegistryPostgres.RealizationRegistration
 import HydraQueuePostgres.HeldRound
 import HydraQueuePostgres.HeldRound.Cursor
-import HydraQueueLaws.DurableQueue.SQLiteHeldProgress
-import HydraQueueLaws.DurableQueue.SQLiteHeldProgress.Cold
-import HydraQueueLaws.DurableQueue.SQLiteHeldProgress.Service
-import HydraQueueLaws.NamedEvaluationConsumer.Service
+import HydraQueueSQLiteLaws.DurableQueue.SQLiteHeldProgress
+import HydraQueueSQLiteLaws.DurableQueue.SQLiteHeldProgress.Cold
+import HydraQueueSQLiteLaws.DurableQueue.SQLiteHeldProgress.Service
+import HydraQueueSQLiteLaws.NamedEvaluationConsumer.Service
 import HydraQueueSQLite.DurableQueue.Identity
 import HydraAdmission.LiveAdmission
 import HydraQueue.NamedRealizationConsumer
 import HydraQueue.NamedRealizationConsumer.Route
 import HydraQueueSQLite.NamedRealizationConsumer
-import HydraQueueLaws.NamedRealizationConsumer.SQLiteProjection
-import HydraQueueLaws.NamedRealizationConsumer.Replay
-import HydraQueueLaws.NamedRealizationConsumer.Selected
-import HydraQueueLaws.NamedRealizationConsumer.Service
+import HydraQueueSQLiteLaws.NamedRealizationConsumer.SQLiteProjection
+import HydraQueueNixLaws.NamedRealizationConsumer.Replay
+import HydraQueueSQLiteLaws.NamedRealizationConsumer.Selected
+import HydraSystemLaws.Queue.NamedRealizationConsumer.Service
 import HydraPlanning.Planning
 import HydraElasticityRpc.Planning.Baseline.Grpc
-import HydraElasticityRpcLaws.Planning.Baseline.Grpc.Exchange
+import HydraSystemLaws.Planning.Baseline.Grpc.Exchange
 import HydraPlanning.Planning.Baseline.Json
 import HydraPlanning.Planning.Baseline.Producer
 import HydraElasticityRpc.Planning.Baseline.Relay
 import HydraElasticity.Planning.Baseline.Relay.Core
 import HydraElasticityFiles.Planning.Baseline.Relay
-import HydraElasticityLaws.Planning.Baseline.Relay.Pressure
-import HydraElasticityLaws.Planning.Baseline.Relay.Publication
+import HydraElasticityFilesLaws.Elasticity.Planning.Baseline.Relay.Pressure
+import HydraElasticityFilesLaws.Elasticity.Planning.Baseline.Relay.Publication
 import HydraPlanningSystemd.SystemdBaseline
 import HydraAdmission.RetiringAdmission
 import HydraRegistrySQLite.JobsetRunRegistry
@@ -146,14 +160,14 @@ import HydraElasticityLaws.WarmPool.Lifecycle
 import HydraElasticitySystemd.WarmPool
 import HydraElasticity.WarmPool.Inspection
 import HydraElasticityKubernetes.WarmPool
-import HydraElasticityLaws.WarmPool.Kubernetes.Incarnation
-import HydraElasticityLaws.WarmPool.Kubernetes.Launch
-import HydraElasticityLaws.WarmPool.Kubernetes.Readmission
-import HydraElasticityLaws.WarmPool.Kubernetes.Rebind
-import HydraElasticityKubernetes.WarmPool.Readiness
+import HydraElasticityKubernetesLaws.Directory.WarmPool.Kubernetes.Incarnation
+import HydraElasticityKubernetesLaws.Directory.WarmPool.Kubernetes.Launch
+import HydraSystemLaws.WarmPool.Kubernetes.Readmission
+import HydraElasticityKubernetesLaws.Directory.WarmPool.Kubernetes.Rebind
+import HydraElasticityKubernetesLaws.WarmPool.Readiness
 import HydraElasticity.WarmPool.Pressure
-import HydraElasticityLaws.WarmPool.Postgres.Supervisor
-import HydraElasticityRpcLaws.WarmPool.Postgres.Start
+import HydraElasticityPostgresLaws.Elasticity.WarmPool.Postgres.Supervisor
+import HydraSystemLaws.WarmPool.Postgres.Start
 import HydraElasticityLaws.WarmPool.Pressure.Verified
 import HydraElasticityPostgres.WarmPool
 import HydraElasticityPostgres.Managed
@@ -165,41 +179,82 @@ import HydraElasticityPostgres.Managed.Registration
 import HydraWorkerRecovery.Recovery.Admission
 import HydraElasticitySQLite.WarmPool
 import HydraElasticitySQLite.WarmPool.Inspection
-import HydraElasticity.WarmPool.Verified
+import HydraElasticityLaws.WarmPool.Verified
 import HydraWorker.WorkerDispatch
 import HydraWorkerRpc.WorkerDispatch.Grpc
 import HydraQueueLaws.WorkerDispatch.GrantStart
-import HydraQueueLaws.WorkerDispatch.GrpcHistory
-import HydraQueueLaws.WorkerDispatch.Retirement
-import HydraQueueLaws.NamedRealizationConsumer.TerminalRetirement
+import HydraQueueRpcLaws.WorkerDispatch.GrpcHistory
+import HydraQueueRpcLaws.WorkerDispatch.Retirement
+import HydraSystemLaws.Queue.NamedRealizationConsumer.TerminalRetirement
 import HydraWorkerLaws.WorkerDispatch.Interval
 import HydraWorkerLaws.WorkerDispatch.RecoveredReport
-import HydraQueueLaws.WorkerDispatch.GrpcObservation
-import HydraWorker.WorkerDispatch.Observation
+import HydraQueueRpcLaws.WorkerDispatch.GrpcObservation
+import HydraWorkerLaws.WorkerDispatch.Observation
 import HydraPlacementRpc.Grpc
 import HydraPlacementLaws.Visits
-import HydraPlacementLaws.Pause.Watchdog
+import HydraSystemLaws.Placement.Pause.Watchdog
 import HydraStore.DerivationReplica
 import HydraWorkerRpcLaws.WorkerDispatch.Grpc.Reply
 import HydraWorkerRpcLaws.Grpc.Revoke
 import HydraWorkerRpcLaws.Grpc.Routes
 import HydraPlacementLaws.Contention
-import HydraQueueLaws.DurableQueue.EligibilityCheck
-import HydraQueueLaws.DurableQueue.EligibilityLaunch
-import HydraQueueLaws.NamedRealizationConsumer.Start
-import HydraQueueLaws.DurableQueue.RegistrationService
-import HydraQueueLaws.DurableQueue.RegistrationService.Retry
+import HydraQueueNixLaws.DurableQueue.EligibilityCheck
+import HydraSystemLaws.Queue.DurableQueue.EligibilityLaunch
+import HydraSystemLaws.Queue.NamedRealizationConsumer.Start
+import HydraQueueSQLiteLaws.DurableQueue.RegistrationService
+import HydraQueueSQLiteLaws.DurableQueue.RegistrationService.Retry
 import HydraQueueLaws.DurableQueue.ReportAssociation
-import HydraQueueLaws.DurableQueue.ReportGrant
-import HydraQueueLaws.NamedEvaluationMaterialization.Interrupted
+import HydraQueueSQLiteLaws.DurableQueue.ReportGrant
+import HydraQueueSQLiteLaws.NamedEvaluationMaterialization.Interrupted
 import HydraWeb.Jobsets.NamedResult
 import VersoBlueprint
 import VersoManual
+import HydraPlacementRpcLaws.Grpc
+import HydraPlanningSystemdLaws.SystemdBaseline
+import HydraWorkerLaws.ExecutionAuthority.Completion
+import HydraWorkerLaws.ExecutionAuthority.Observation
+import HydraWorkerLaws.NamedAuthority.Completion
+import HydraWorkerRpcLaws.NamedAuthority.ManagedAdmission
+import HydraNixExecutionLaws.NamedAuthority
+import HydraWorkerServerLaws.Grpc
+import HydraWorkerServerLaws.Grpc.Completion
+import HydraWorkerServerLaws.Grpc.Joint
+import HydraAdmissionLaws.AdmissionLoop
+import HydraAdmissionLaws.LiveAdmission
+import HydraAdmissionLaws.SweepWake
+import HydraElasticityLaws.WarmPool.Host
+import HydraElasticityPostgresLaws.Managed.Intake
+import HydraElasticityPostgresLaws.Managed.Intake.Lease
+import HydraElasticityPostgresLaws.Managed.Registration
+import HydraElasticitySystemdLaws.WarmPool
+import HydraQueueLaws.DurableQueue.RegistrationBinding
+import HydraQueueNixLaws.DurableQueue.RealizationEligibility
+import HydraQueuePostgresLaws.Enrollment
+import HydraQueuePostgresLaws.HeldRound
+import HydraQueuePostgresLaws.HeldRound.Cursor
+import HydraQueuePostgresLaws.NamedEvaluationConsumer
+import HydraQueuePostgresLaws.NamedEvaluationMaterialization
+import HydraQueuePostgresLaws.NamedEvaluationMaterialization.Early
+import HydraQueuePostgresLaws.NamedEvaluationMaterialization.ManagedWarm
+import HydraQueuePostgresLaws.NamedEvaluationMaterialization.Scheduled
+import HydraQueuePostgresLaws.NamedEvaluationMaterialization.ScheduledObservation
+import HydraQueuePostgresLaws.NamedRealizationConsumer
+import HydraQueuePostgresLaws.NamedRealizationConsumer.Execution
+import HydraQueuePostgresLaws.NamedRealizationConsumer.ManagedObservation
+import HydraQueuePostgresLaws.NamedRealizationConsumer.ManagedWarm
+import HydraQueuePostgresLaws.NamedRealizationConsumer.Round
+import HydraQueuePostgresLaws.RegistrationAdmission
+import HydraQueuePostgresLaws.RegistrationAdmission.Identity
+import HydraQueuePostgresLaws.RegistrationAdmission.ManagedWarm
+import HydraQueuePostgresLaws.RegistrationPage
+import HydraQueuePostgresLaws.RegistrationPage.Cursor
+import HydraQueueSQLiteLaws.DurableQueue.HeldRound
+import HydraWebGatewayLaws.Jobsets.NamedResult.Runtime
+import HydraCompletionSqlLaws.Codec
 
 open Verso.Genre Manual
 open Informal
 
-set_option verso.blueprint.project "HydraDocs"
 set_option verso.blueprint.autoDeps.expandUntagged false
 set_option verso.blueprint.externalCode.strictResolve true
 
@@ -257,7 +312,7 @@ Each batch considers at most one fresh offer per remaining generation. Only a po
 :::theorem "pending-grant-sweep" (parent := "queue-admission-implementation") (uses := "scoped-grant-admission-loop") (lean := "Hydra.Controller.AdmissionLoop.recoverPending_covers, Hydra.Controller.PreparedGrant.recoverReceipt_recorded")
 Before fresh planning, `reconcilePass` passes the initial journal inventory to `recoverPending`. If that sweep returns without cancellation, its log contains a recovery result for every call in the inventory, including read errors. If the journal still holds the exact pending call and the authority returns a recorded comparison, recovery attempts to save that receipt and reports the settlement result separately.
 
-In `lean-tests/LiveAdmission.lean`, SQLite rejects the settlement twice. Each restart sees the same grant, leaves the original operation pending and defers a competing proposal that arrives during receipt lookup. After writes resume, the next restart settles that grant. An arrival after the inventory read can require another sweep. The sweep cannot guarantee that calls return, future sweeps run or settlement succeeds. These remain assumptions for {bpref "scheduler-progress"}[progress].
+In `lean-tests/control/LiveAdmission.lean`, SQLite rejects the settlement twice. Each restart sees the same grant, leaves the original operation pending and defers a competing proposal that arrives during receipt lookup. After writes resume, the next restart settles that grant. An arrival after the inventory read can require another sweep. The sweep cannot guarantee that calls return, future sweeps run or settlement succeeds. These remain assumptions for {bpref "scheduler-progress"}[progress].
 :::
 
 :::theorem "fresh-admission-after-error" (parent := "queue-admission-implementation") (uses := "scoped-grant-admission-loop, pending-grant-sweep") (lean := "Hydra.Controller.AdmissionLoop.after_authorization_error")
@@ -269,7 +324,7 @@ An authorization error can follow a committed grant. Live admission reads capaci
 :::proof "fresh-admission-after-error"
 Unfold the first two iterations of `reconcilePass`. The first error adds its generation to the attempted set and requests another batch. The denied-call list stays empty. The second call passes the generation checks. Its submission ends the loop with the state left by `PreparedGrant.run`.
 
-In `lean-tests/LiveAdmission.lean` the first evaluation always encounters an authorization error. Stopping at that error would leave the single free slot unused on every identical first-fit sweep. The new batch omits both placements of that evaluation. Across three SQLite openings the planner refuses the new batch twice, then selects a realization. Unavailable forecast advice leaves that selection intact. The realization alone gets a grant.
+In `lean-tests/control/LiveAdmission.lean` the first evaluation always encounters an authorization error. Stopping at that error would leave the single free slot unused on every identical first-fit sweep. The new batch omits both placements of that evaluation. Across three SQLite openings the planner refuses the new batch twice, then selects a realization. Unavailable forecast advice leaves that selection intact. The realization alone gets a grant.
 
 In a separate run the first evaluation commits before the reply is lost and authorization throws. The second batch sees the hold. Reopening recovers the original receipt without a second grant attempt. Neither case establishes service under a persistent planner refusal or a blocked call.
 :::
@@ -323,17 +378,17 @@ The SQLite fixture offers `out` and `dev` for a citation selecting `dev`. Only `
 :::theorem "named-realization-producer-citation" (parent := "queue-admission-implementation") (uses := "named-realization-citation-check") (lean := "Hydra.Controller.DurableQueue.RealizationEnrollment.cites, Hydra.Controller.DurableQueue.RealizationEnrollment.Attributed, Hydra.Controller.DurableQueue.RealizationEnrollment.attributed, Hydra.Controller.DurableQueue.PostgresEnrollment.checkedRealization")
 A successful PostgreSQL realization enrollment check reads the retained intent by key. Its evidence supplies the named alternative with the exact operation, claimant and charged worker descriptor. When that evidence carries `firstEvaluation`, the decoder also recovers the charged evaluator descriptor and compares the `headlessReport` against it. The cited invocation and attempt are the producer’s decimal coordinates. The journal authority and decoded binding agree with that producer too. The binding includes the evaluator’s operation token and profile bytes.
 
-In `lean-tests/SuccessorSelection.lean`, a successor at attempt one supplies a valid offer under its original parent at attempt zero. Changing only the cited invocation, attempt, authority or binding removes that offer. Substituting the predecessor’s charged descriptor also fails. A managed or predecessor marker requires the independent producer evidence.
+In `lean-tests/control/SuccessorSelection.lean`, a successor at attempt one supplies a valid offer under its original parent at attempt zero. Changing only the cited invocation, attempt, authority or binding removes that offer. Substituting the predecessor’s charged descriptor also fails. A managed or predecessor marker requires the independent producer evidence.
 :::
 
-A standalone SQLite citation can identify invocation 57 under logical parent 1, as in `lean-tests/RemoteEvaluationAdmission.py`. The parent alone cannot establish the producer. Authenticate the retained descriptor, grant operation and assignment, and original report independently.
+A standalone SQLite citation can identify invocation 57 under logical parent 1, as in `lean-tests/gateways/RemoteEvaluationAdmission.py`. The parent alone cannot establish the producer. Authenticate the retained descriptor, grant operation and assignment, and original report independently.
 
 :::theorem "registration-binding-at-submission" (parent := "queue-admission-implementation") (uses := "durable-queue-admission") (lean := "Hydra.Controller.DurableQueue.RegistrationOrigin, Hydra.Controller.DurableQueue.RegistrationSourceView, Hydra.Controller.DurableQueue.RegistrationAuthorization, Hydra.Controller.DurableQueue.RegistrationBinding, Hydra.Controller.DurableQueue.RegistrationBinding.permitted, Hydra.Controller.DurableQueue.RegistrationBinding.verify, Hydra.Controller.DurableQueue.RegistrationBinding.verified, Hydra.Controller.DurableQueue.SQLiteIdentity.openBinding, Hydra.Controller.DurableQueue.SQLiteIdentity.observe, Hydra.Controller.DurableQueue.SQLiteIdentity.authorize, Hydra.Controller.DurableQueue.ReportGrant.opened")
 After matching enrollment and before preparing a proposal, the scheduler checks the evaluation and realization identities it captured at startup. Successful verification observes that pair at the source, then reads the same pair and original activation at the ledger. An existing source pin must survive. A source opened without a pin may gain one only for the scheduler’s own activation.
 
 The SQLite opener supplies the registration file for the first read and the ledger file and reservation lineage for the second. The ledger checks its lineage in the same transaction as the reverse binding and worker scope. The two files have separate reads. Protect the opened histories, append-only registrations and proposal journal through grant commit. A copy retaining all identities still needs writer fencing.
 
-In `lean-tests/DurableQueueIdentity.lean`, the original scoped queue admits its proposal. Replacing a file at the same path between planning and submission can change one registration identity, the reverse binding, the reservation lineage or the worker activation, or remove the pin. Each case prevents preparation and reservation.
+In `lean-tests/gateways/DurableQueueIdentity.lean`, the original scoped queue admits its proposal. Replacing a file at the same path between planning and submission can change one registration identity, the reverse binding, the reservation lineage or the worker activation, or remove the pin. Each case prevents preparation and reservation.
 :::
 
 :::theorem "joint-report-registration" (parent := "queue-admission-implementation") (uses := "named-report-checkpoint, report-materialization-contract") (lean := "Hydra.Controller.NamedEvaluationMaterialization.Joint.project, Hydra.Controller.NamedEvaluationMaterialization.Joint.rendered, Hydra.Controller.NamedEvaluationMaterialization.Joint.openRounds, Hydra.Controller.NamedEvaluationMaterialization.Joint.read, Hydra.Controller.NamedEvaluationMaterialization.Joint.Checked, Hydra.Controller.NamedEvaluationMaterialization.Joint.read_checked")
@@ -343,7 +398,7 @@ For an explicit family in a protected SQLite evaluator enrollment, a successful 
 :::proof "joint-report-registration"
 Invert the checked read through the queue pin, registered evaluator schedule, enrollment check, parent inventory and first answer. Compare the reconstructed citation with the registered bytes, then check that the checkpoint covers the same key. The projection requires exactly one row per requested name. Other declared outputs remain in the original report.
 
-In `lean-tests/RegistrationPages.lean`, interrupt the checkpoint after registering `dev,out` on a job with a third output. Reading fails until replay restores coverage for the same key. Removing a requested output yields no partial registration. Changing the key, ordinal, selection, enrollment or coverage prevents confirmation. Injecting a scalar offer leaves its proposal pending under both ordinary and paged recovery.
+In `lean-tests/gateways/RegistrationPages.lean`, interrupt the checkpoint after registering `dev,out` on a job with a third output. Reading fails until replay restores coverage for the same key. Removing a requested output yields no partial registration. Changing the key, ordinal, selection, enrollment or coverage prevents confirmation. Injecting a scalar offer leaves its proposal pending under both ordinary and paged recovery.
 
 *Open obligation.* Protect the evaluator, registry and ledger across the separate reads. This check concerns one recorded attempt and its schedule. It gives no new authority to dispatch the family. The {bpref "joint-scheduler-visit"}[explicit scheduler visit] additionally requires a protected target in the original policy.
 :::
@@ -361,7 +416,7 @@ Invert the visit through the grant receipt, readiness or terminal read, and the 
 
 The SQLite adapter rechecks the protected registration and projects the same typed job for its single placement. Its dedicated evidenced unit pool binds back to the source histories. The existing planner charges one unit per family and the authority rechecks capacity when granting. The registration check runs before preparation and again before grant, including on pending retries. No scalar grant enters this path.
 
-In `lean-tests/RegistrationPages.lean`, mismatched source pins, a wrong successor key, interrupted receipt persistence and a peer claiming settlement while the hold remains all fail. A controlled peer hides commit, retention and settlement replies. Repeated visits preserve the original reference and successor.
+In `lean-tests/gateways/RegistrationPages.lean`, mismatched source pins, a wrong successor key, interrupted receipt persistence and a peer claiming settlement while the hold remains all fail. A controlled peer hides commit, retention and settlement replies. Repeated visits preserve the original reference and successor.
 
 The {ref "check-joint-scheduler"}[packaged scheduler check] staged a protected evaluator report. The scheduler obtained one realization grant, reached settlement through the systemd worker and recovered the same reference and successor after worker restart.
 
@@ -752,7 +807,7 @@ In valid two-request snapshots with one free unit, a first request taking that u
 :::theorem "maximum-count-contention" (parent := "queue-admission-implementation") (uses := "maximum-cardinality-advice, snapshot-placement-validation") (lean := "Hydra.Scheduler.Visits.Contention.alone_of_exhausts, Hydra.Scheduler.Visits.Contention.maximum_excludes_full")
 Suppose every offer charges a positive amount of one shared resource. A validated plan selecting an offer that uses all remaining capacity must select it alone. If two requests fit together, every maximum-count reply excludes that offer. A request with only such offers is omitted at every visit satisfying these conditions, even when listed first.
 
-`lean-tests/SchedulerHighs.lean` repeats three observations with three CPU units and six memory units free. The first request needs all of both. Two fresh requests together use the same amounts. First fit selects the first request each time. HiGHS returns the feasible pair each time. The fixture supplies the same available capacity at each observation. It checks selection only. The {bpref "scheduler-progress"}[progress obligation] still needs a policy for service under sustained competition.
+`lean-tests/compute/SchedulerHighs.lean` repeats three observations with three CPU units and six memory units free. The first request needs all of both. Two fresh requests together use the same amounts. First fit selects the first request each time. HiGHS returns the feasible pair each time. The fixture supplies the same available capacity at each observation. It checks selection only. The {bpref "scheduler-progress"}[progress obligation] still needs a policy for service under sustained competition.
 :::
 
 :::theorem "missed-page-budget" (parent := "queue-admission-implementation") (uses := "paged-first-fit-progress") (lean := "Hydra.Scheduler.Visits.batch, Hydra.Scheduler.Visits.Checked, Hydra.Scheduler.Visits.misaligned")
@@ -1056,7 +1111,7 @@ In a successfully opened client table, every configured claimant selects the con
 Recover the grant using the original proposal’s winning receipt. Take the transport selected by its claimant and a reply to a command on that handle through the SQLite client. The command passes from the joint pin check to that transport with the checked scope, original key, operation, claimant, assignment and descriptor. The receipt can be historical. These observations alone establish neither current launch permission nor the peer’s identity.
 :::
 
-In `lean-tests/NamedRealizationScope.lean`, swap the endpoints for claimants four and five and reopen the consumer. Each sweep sends Bind then Observe for the same grant and activation. Claimant four’s configured destination changes between sweeps. The test uses recording transports. Agreement with {bpref "fixed-executor-admission"}[directory admission] requires a shared roster.
+In `lean-tests/gateways/NamedRealizationScope.lean`, swap the endpoints for claimants four and five and reopen the consumer. Each sweep sends Bind then Observe for the same grant and activation. Claimant four’s configured destination changes between sweeps. The test uses recording transports. Agreement with {bpref "fixed-executor-admission"}[directory admission] requires a shared roster.
 
 :::theorem "named-worker-ordinary-observation" (parent := "queue-admission-implementation") (uses := "named-worker-selected-client, named-worker-control-projection, worker-advance-projection") (lean := "Hydra.Controller.WorkerDispatch.Projected.ordinary_observation, Hydra.Controller.WorkerDispatch.Projected.ObservationLink, Hydra.Controller.WorkerDispatch.Projected.ordinary_advance, Hydra.Controller.WorkerDispatch.Projected.ordinary_sqlite_advance")
 For a successful snapshot from the ordinary named worker, pair the scoped transport response with its installed Control invocation. The deployment supplies a common ledger domain, and the independently selected history identifier must match the worker’s pin. The callback’s route read ends at the input to the interpreter’s observation of the exact handle. The named client’s route read precedes submission, including when the installed SQLite adapter reads the joint pin and scope.
@@ -1165,7 +1220,7 @@ Named reservation mode keeps the version 1 root receipt. The worker checks the e
 :::
 
 :::proof "named-native-evidenced-result"
-`lean-tests/NamedNativeResult.lean` realizes a built-in derivation in a private Nix store. The typed client calls Control under an active SQLite scope and the assigned claimant. The bare descriptor listener leaves a pending named reservation unchanged. The named listener verifies the output, commits the exact NAR receipt and replays it from an empty worker cache. Changing the submitted output or the handle's demand fails the evidence or receipt check. A bare descriptor listener refuses the retained named receipt.
+`lean-tests/gateways/NamedNativeResult.lean` realizes a built-in derivation in a private Nix store. The typed client calls Control under an active SQLite scope and the assigned claimant. The bare descriptor listener leaves a pending named reservation unchanged. The named listener verifies the output, commits the exact NAR receipt and replays it from an empty worker cache. Changing the submitted output or the handle's demand fails the evidence or receipt check. A bare descriptor listener refuses the retained named receipt.
 :::
 
 :::theorem "provisioned-worker-launch-scope" (parent := "worker-control-implementation") (uses := "exact-worker-launch-descriptor, iets-derivation-correspondence") (lean := "Hydra.Agent.LaunchScope.resolve_exact, Hydra.Agent.LaunchScope.Launch.same_work, Hydra.Agent.LaunchScope.Launch.prepare")
@@ -1322,7 +1377,7 @@ Pair a positive typed retry with its actual handler on the same dispatch, eviden
 The transport must attribute the response to this attempt. The result gives no launch, quiescence or settlement guarantee.
 :::
 
-In `lean-tests/WorkerDispatch.lean`, a direct SQLite commit seeds a checked receipt. The test withholds the first decoded `alreadyCommitted` answer above the transport. A new connection to a replacement worker with an empty cache recovers the same receipt. A foreign scope or claimant fails before lookup. Another assignment gets `unknown` and a changed output gets `conflict`. The test checks every historical read byte for byte and verifies the hold remains charged. Changing only the stored NAR identity could leave the echoed output and status unchanged.
+In `lean-tests/control/WorkerDispatch.lean`, a direct SQLite commit seeds a checked receipt. The test withholds the first decoded `alreadyCommitted` answer above the transport. A new connection to a replacement worker with an empty cache recovers the same receipt. A foreign scope or claimant fails before lookup. Another assignment gets `unknown` and a changed output gets `conflict`. The test checks every historical read byte for byte and verifies the hold remains charged. Changing only the stored NAR identity could leave the echoed output and status unchanged.
 
 :::theorem "worker-terminal-readback-projection" (parent := "worker-control-implementation") (uses := "worker-control-replay, named-native-evidenced-result, worker-reply-session, unary-reply-observation") (lean := "Hydra.Controller.WorkerDispatch.Client.Completion.Listener.runIn, Hydra.Controller.WorkerDispatch.Client.Completion.terminalReply, Hydra.Controller.WorkerDispatch.Client.Completion.interpreted_terminal, Hydra.Controller.WorkerDispatch.Client.Completion.terminal_replay_iff, Hydra.Controller.WorkerDispatch.Client.Completion.terminal_other_dispatch, Hydra.Controller.WorkerDispatch.Client.Completion.Paired.terminal_projection")
 Pair the typed response under a nonempty scope with its actual Control invocation. The installed listener, interpreter and receipt check use the same descriptor mode. Exact mode requires the bare launch descriptor. In {bpref "named-native-evidenced-result"}[named mode] the receipt binds the outer demand as well as the selected work.
@@ -1404,7 +1459,7 @@ Retirement returns a particular settlement response exactly when the send adapte
 Pair the last send with its evidenced interpreter invocation. A paired `settled` receipt identifies the worker’s cache action. For an unobserved reply, independent evidence of a paired positive invocation and the configured ledger identifies the successful ledger release. The client error alone leaves that effect unknown. Earlier replies still need independent attribution.
 :::
 
-In `lean-tests/WorkerDispatch.lean`, lose the positive settlement reply after SQLite releases the hold. Returning that same reply on retry passes the client check without another Settle invocation. A genuine retry reads the cached negative receipt. Interrupt the release callback just after SQLite commits instead and the retry calls release again, receiving false.
+In `lean-tests/control/WorkerDispatch.lean`, lose the positive settlement reply after SQLite releases the hold. Returning that same reply on retry passes the client check without another Settle invocation. A genuine retry reads the cached negative receipt. Interrupt the release callback just after SQLite commits instead and the retry calls release again, receiving false.
 
 :::theorem "managed-retirement-release" (parent := "worker-control-implementation") (uses := "worker-retirement-calls, managed-nix-retirement") (lean := "Hydra.Agent.Grpc.managedControl, Hydra.Controller.WorkerDispatch.GrpcHistory.retire_managed")
 For a retirement returning `settled true`, match the last two sends to their actual calls on one ordinary managed worker. Assume that a confirmed settled entry remains settled through the settlement read. The controller then saw quiescence. The worker read the quiescent entry under lock, passed its configured settlement gate and received true from the ledger for that key and assignment.
@@ -1575,7 +1630,7 @@ Supply one ordered recovery history for the full handle, boundary, occurrence an
 :::
 
 :::proof "managed-reconciled-settlement"
-The local SQLite control in `lean-tests/ManagedWorkerRecovery.lean` changes only the occurrence on a superseded row. The worker refuses it before retirement. Two workers retry the original after a boundary fault and release once. A delayed copy of the old page observes an already released hold. The exact evidence and the successor's distinct charge survive.
+The local SQLite control in `lean-tests/compute/ManagedWorkerRecovery.lean` changes only the occurrence on a superseded row. The worker refuses it before retirement. Two workers retry the original after a boundary fault and release once. A delayed copy of the old page observes an already released hold. The exact evidence and the successor's distinct charge survive.
 :::
 
 :::definition "postgres-managed-worker-launches" (parent := "worker-control-implementation") (uses := "sql-unit-reserved-grants, scoped-worker-recovery-sweep, launch-recovery-journal-interface") (lean := "Hydra.Agent.RecoveryPostgres.openWith, Hydra.Agent.RecoveryPostgres.openService, Hydra.Agent.RecoveryPostgres.readClaim")
@@ -1681,7 +1736,7 @@ For the remote named adapter a completed invocation requires protection, matchin
 
 A detached `execute` returning `completed` checked the decoded ledger origin and observed the claimed identity for the same dispatch. Its local admission won an exclusive link. The executor wrote the manager’s reported result beside that decision for the work in the handoff. A prior retirement for this dispatch rules out such entry if the retirement and admission share the protected decision history.
 
-A SQLite claim can remain readable after settlement. In `lean-tests/ExecutionBoundary.lean`, record prevention, release the hold and call the detached entry. A changed claimant fails lookup. The original handoff at the intact decision fails before checking the derivation. With copied metadata in separate directories or the decision moved aside, the same lookup succeeds and the handoff reaches the derivation check. The fixture supplies a nonexistent executable. The check fails and the local gate records a join while the ledger still reports prevention.
+A SQLite claim can remain readable after settlement. In `lean-tests/gateways/ExecutionBoundary.lean`, record prevention, release the hold and call the detached entry. A changed claimant fails lookup. The original handoff at the intact decision fails before checking the derivation. With copied metadata in separate directories or the decision moved aside, the same lookup succeeds and the handoff reaches the derivation check. The fixture supplies a nonexistent executable. The check fails and the local gate records a join while the ledger still reports prevention.
 
 These controls track admission and recorded outcomes. The provider must still justify the physical history, containment and drain of all earlier and delegated work.
 :::
@@ -1691,7 +1746,7 @@ A completed detached invocation yields its original worker instance, the remote 
 :::
 
 :::proof "managed-warm-detached-entry"
-`lean-tests/ManagedWarmEntry.lean` uses the PostgreSQL managed provider and a gRPC loopback. Pause the detached entry after its positive read. Retire the claim, publish prevention and record it in PostgreSQL. Replace the worker instance, then resume the paused entry. The local decision refuses entry and the charge remains held.
+`lean-tests/gateways/ManagedWarmEntry.lean` uses the PostgreSQL managed provider and a gRPC loopback. Pause the detached entry after its positive read. Retire the claim, publish prevention and record it in PostgreSQL. Replace the worker instance, then resume the paused entry. The local decision refuses entry and the charge remains held.
 
 In the reverse order, start the instrumented command through the worker's detached entry. The replacement is refused while the command is active. Let the command return a failure and record the whole-action join, then replace the worker instance. Both charges remain held.
 
@@ -2020,7 +2075,7 @@ In `DerivationReplica.lean`, a retry between preparation and claim leaves the la
 :::definition "managed-warm-worker-service" (parent := "warm-pool-implementation") (uses := "postgres-warm-supervisor, managed-warm-detached-entry, managed-warm-input-retry, named-native-evidenced-result, worker-terminal-readback-projection, worker-route-check") (lean := "Hydra.Controller.WarmPool.Postgres.Managed.reopenScoped, Hydra.Agent.NixExecutionBoundary.Admitted.openExecution, Hydra.Controller.WarmPool.Postgres.Managed.ScopedPool.openWorker, Hydra.Agent.ExecutionAuthority.Worker.withLaunchCheck, Hydra.Agent.Grpc.registerEvidenced, Hydra.Agent.Grpc.RouteCheck.register, Hydra.Agent.NamedAuthority.ManagedAdmission.Grpc.register")
 For the {bpref "managed-warm-local-build"}[scoped local build], use its separate Linux package. For systemd, run `nix run .#hydra-managed-warm-worker-postgres -- CONFIG` under a trusted supervisor that sets `HYDRA_WORKER_INSTANCE` once for the process. Configure the fixed libpq service in `postgres`, the native `history`, `wireHistory`, `scope`, `pool`, `resourceLimits`, `claimants` and this listener's `claimant`. Set a numeric `host` and `port`, the original execution `directory` initialized by `hydra-managed-warm-executor --init-managed-nix`, and `launchScopes` giving each local profile's `key` and supported `systems`. By default, stage derivations in that local store before submitting their dispatches.
 
-To let a profile stage its own inputs, add a top-level field such as `"advertisedDerivationCaches": {"ci": "https://cache.example.org"}`. Each key must name a launch scope. The worker accepts HTTP, HTTPS or absolute file cache URLs without store options or fragments. Supervisors predating advertised caches reject this field. Upgrade every supervisor before relying on root retention, since the first version of advertised staging accepted this field without rooting inputs. Profiles omitted from the map still require local inputs. The worker uses {bpref "managed-warm-input-retention"}[advertised transfer and local retention] inside fresh Start with both store selectors fixed to `local` and the namespace fixed to `/nix/store`. The dispatch cannot choose a cache. An unavailable advertisement can block a fresh launch even on a warm host. A failed preparation leaves the scheduler responsible for the held grant.
+To let a profile stage its own inputs, add a top-level field such as `"advertisedDerivationCaches": {"ci": "https://cache.example.org"}`. Each key must name a launch scope. The worker accepts HTTP, HTTPS or absolute file cache URLs without store options or fragments. Supervisors predating advertised caches reject this field. Upgrade every supervisor before relying on root retention, since the first version of advertised staging accepted this field without rooting inputs. Profiles omitted from the map still require local inputs. The worker uses {bpref "managed-warm-input-retention"}[advertised transfer and local retention] inside fresh Start with both store selectors fixed to `local` and the namespace fixed to `/nix/store`. The dispatch cannot choose a cache. An unavailable advertisement can block a fresh launch even on a warm host. A failed preparation leaves the scheduler responsible for the held grant. Container images with unsigned preloaded store paths fail closed by default under `require-sigs = true`; set `"importAdvertisedSignatures": true` alongside `advertisedDerivationCaches` to opt into `Hydra.Store.DerivationReplica.importPreloadedSignatures` before input preparation.
 
 Protect the `inputs` registry under the execution directory. Keep the original wire history bound to its native writer. Reusing the wire identity on another writer can make an unrelated history appear authoritative. A failed cleanup or abandoned preparation may leave roots outside the supervisor’s unsettled inventory.
 
@@ -2030,7 +2085,7 @@ The service reopens the scoped PostgreSQL pool and attaches the execution direct
 
 Keep the execution directory and its lock file in the original protected filesystem. The process holds the lock while serving and reconciling. Stop the old supervisor before admitting its replacement to preserve physical ownership of the execution boundary. The local lock excludes a second supervisor sharing its file. Writer promotion and migration of execution state to another host remain open.
 
-At `ed4eb498`, the Linux package built and the `managed-warm-worker-service` check passed. The check runs `lean-tests/ManagedWarmWorkerService.lean` against the compiled worker and detached executable using native gRPC and PostgreSQL 17.12. The service manager and Nix provider are simulated. It checks stale Start and external Claim refusal, a second supervisor's lock refusal, one admitted build, the hold during execution, an evidenced completion and release after the exact join. After stopping the first process, it replaces the admitted instance and reads the original receipt without Bind or Start.
+At `ed4eb498`, the Linux package built and the `managed-warm-worker-service` check passed. The check runs `lean-tests/gateways/ManagedWarmWorkerService.lean` against the compiled worker and detached executable using native gRPC and PostgreSQL 17.12. The service manager and Nix provider are simulated. It checks stale Start and external Claim refusal, a second supervisor's lock refusal, one admitted build, the hold during execution, an evidenced completion and release after the exact join. After stopping the first process, it replaces the admitted instance and reads the original receipt without Bind or Start.
 
 At `1265ae34`, `managed-warm-worker-stock` passed in one x86-64 NixOS guest with the packaged worker, systemd, stock Nix 2.35.6 and PostgreSQL 17.12. The sandboxed builder waited in the exact build cgroup while both transient units were active and PostgreSQL retained the original capacity charge. The test observed the local join before completion and checked the same join after release. It matched the retained receipt to stock Nix’s NAR metadata and checked the realized output bytes. After the first supervisor stopped and a new systemd instance was admitted on the same host, cold Complete returned `alreadyCommitted`. The ledger receipt bytes and the journals of both transient units were unchanged.
 :::
@@ -2262,7 +2317,7 @@ In `WarmPool.lean`, deleting only the gate formerly allowed an ordinary claim. T
 :::theorem "systemd-baseline-export" (parent := "warm-pool-implementation") (uses := "linux-phase-meter, metered-recording-cut") (lean := "Hydra.Controller.Planning.SystemdBaseline.collect, Hydra.Controller.Planning.SystemdBaseline.accepts, Hydra.Controller.Planning.SystemdBaseline.accepts_iff, Hydra.Controller.Planning.SystemdBaseline.encode, Hydra.Controller.Planning.SystemdBaseline.endpointMs, Hydra.Controller.Planning.SystemdBaseline.endpointMs_iff, Hydra.Controller.Planning.SystemdBaseline.Pin, Hydra.Controller.Planning.SystemdBaseline.Pin.collect, Hydra.Controller.Planning.SystemdBaseline.Pin.collected")
 Measure one unit’s cgroup including descendants. Check the invocation and cgroup around each reading and the boot ID across both. The interval requires the same incarnation and advancing elapsed time. Accept two nondecreasing CPU counters, including zero. If either counter is missing, only the one-shot collector with `--allow-memory-only` can accept a final charged-memory reading instead. A measured CPU decrease always fails. A reset followed by catch-up can escape detection.
 
-In `lean-tests/RealizationTelemetry.lean` a missing CPU counter leaves the forecast with just charged memory. An initial memory reading alone cannot supply the final gauge.
+In `lean-tests/compute/RealizationTelemetry.lean` a missing CPU counter leaves the forecast with just charged memory. An initial memory reading alone cannot supply the final gauge.
 
 With an independent {ref "warm-pressure-deployment"}[meter pin], each successful collection opens an attachment with an observed epoch. Both endpoints come from that attachment across the supplied wait. Their invocation and the exported meter match the pin. At a fixed cgroup path, every attachment matching this scope has the same observed epoch. This relies on trustworthy manager, boot and file observations. Inode reuse, replacement and restoration between checks, or changes to the population within one cgroup can go undetected.
 

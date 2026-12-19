@@ -150,7 +150,7 @@ let
   generator = pkgs.python3.withPackages (p: [ p.grpcio-tools ]);
   clientFiles = pkgs.runCommand "hydra-gateway-api-client" { nativeBuildInputs = [ generator ]; } ''
     mkdir "$out"
-    cp ${../packages/registry/implementations/grpc/HydraRegistryRpc/JobsetRunRegistry/registry.proto} registry.proto
+    cp ${../packages/control/registry/implementations/grpc/HydraRegistryRpc/JobsetRunRegistry/registry.proto} registry.proto
     python -m grpc_tools.protoc --proto_path=. --python_out="$out" --grpc_python_out="$out" registry.proto
     cp ${./kubernetes-gateway-api.py} "$out/fixture.py"
   '';

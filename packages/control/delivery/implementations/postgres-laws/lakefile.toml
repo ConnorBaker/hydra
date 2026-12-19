@@ -1,0 +1,49 @@
+defaultTargets = ["HydraDeliveryPostgresLaws"]
+name = "hydra-lib-delivery-postgres-laws"
+
+[leanOptions]
+warningAsError = true
+
+[[require]]
+name = "hydra-lib-delivery-files"
+path = "../files"
+
+[[require]]
+name = "hydra-lib-delivery-files-laws"
+path = "../files-laws"
+
+[[require]]
+name = "hydra-lib-delivery-nix"
+path = "../nix"
+
+[[require]]
+name = "hydra-lib-delivery-nix-laws"
+path = "../nix-laws"
+
+[[require]]
+name = "hydra-lib-delivery-postgres"
+path = "../postgres"
+
+[[require]]
+name = "hydra-lib-elasticity-postgres"
+path = "../../../elasticity/implementations/postgres"
+
+[[require]]
+name = "hydra-lib-foundation-proof"
+path = "../../../../foundation/proof"
+
+[[require]]
+name = "hydra-lib-nix-execution"
+path = "../../../../compute/worker/implementations/nix-execution"
+
+[[require]]
+name = "hydra-lib-queue-postgres"
+path = "../../../queue/implementations/postgres"
+
+[[require]]
+name = "hydra-lib-queue-postgres-laws"
+path = "../../../queue/implementations/postgres-laws"
+
+[[lean_lib]]
+globs = [ "HydraDeliveryPostgresLaws.+" ]
+name = "HydraDeliveryPostgresLaws"

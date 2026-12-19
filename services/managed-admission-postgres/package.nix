@@ -12,7 +12,7 @@ program
     {
       lib,
       writeShellApplication,
-      postgresql_17,
+      postgresql,
       gzip,
     }:
 
@@ -21,7 +21,7 @@ program
       runtimeInputs = [ gzip ];
       inheritPath = false;
       text = ''
-        exec ${lib.getExe program} ${postgresql_17}/bin/psql "$@"
+        exec ${lib.getExe program} ${postgresql}/bin/psql "$@"
       '';
     };
 }

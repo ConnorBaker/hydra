@@ -25,8 +25,8 @@ let
   );
   interpreter = lib.getExe (
     leanRuntime.interpreterFor [
-      "lean-tests/ManagedWarmActuator.lean"
-      "lean-tests/ManagedWarmActuatorInstall.lean"
+      "lean-tests/control/ManagedWarmActuator.lean"
+      "lean-tests/control/ManagedWarmActuatorInstall.lean"
     ]
   );
   run =
@@ -34,8 +34,8 @@ let
     pkgs.writeShellScript "worker-actuator-client" ''
       exec ${interpreter} -DwarningAsError=true --run ${file} "$@"
     '';
-  client = run ../lean-tests/ManagedWarmActuator.lean;
-  install = run ../lean-tests/ManagedWarmActuatorInstall.lean;
+  client = run ../lean-tests/control/ManagedWarmActuator.lean;
+  install = run ../lean-tests/control/ManagedWarmActuatorInstall.lean;
   state = host.settings.directory;
   # Pause on either side of a real manager call. The caller and this
   # wrapper share a cgroup distinct from the managed worker.

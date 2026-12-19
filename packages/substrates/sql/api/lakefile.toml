@@ -1,0 +1,13 @@
+defaultTargets = ["HydraSqlApi"]
+name = "hydra-lib-sql-api"
+
+[leanOptions]
+warningAsError = true
+
+[[require]]
+name = "hydra-lib-foundation"
+path = "../../../foundation/core"
+
+[[lean_lib]]
+globs = [ "HydraSqlApi.+" ]
+name = "HydraSqlApi"

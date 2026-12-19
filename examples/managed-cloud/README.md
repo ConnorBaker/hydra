@@ -1,6 +1,6 @@
 # Private EC2 jobset with an RDS writer
 
-This operator example uses the [fixed PostgreSQL gateway](../../lean-tests/PostgresNativeWorkerGateway.py)
+This operator example uses the [fixed PostgreSQL gateway](../../lean-tests/gateways/PostgresNativeWorkerGateway.py)
 and the [local greeting](../local/jobs.nix). Two NixOS frontends serve
 the same jobset behind an internal Application Load Balancer (ALB).
 Each runs a separate polling controller. A third NixOS host runs both
@@ -125,7 +125,7 @@ The local check below exercises the fixed profile.
 
 From the checkout root on Linux with the pinned flake inputs available,
 build the packaged profile, gateway and evaluator together. The check
-supplies PostgreSQL 17, SQLite, Python, HAProxy and nginx. It can reuse
+supplies PostgreSQL 18, SQLite, Python, HAProxy and nginx. It can reuse
 an existing Lean runtime build.
 
 ```sh
@@ -141,7 +141,7 @@ nix build --no-link --impure --expr '
   }'
 ```
 
-The [check](check.py) uses the [local PostgreSQL fixture](../../lean-tests/PostgresPromotion.py)
+The [check](check.py) uses the [local PostgreSQL fixture](../../lean-tests/compute/PostgresPromotion.py)
 to put a primary and its direct synchronous standby behind one private
 Unix socket alias. All gateway and controller instances use the same
 libpq service file throughout. A single loopback HAProxy listener probes
@@ -224,7 +224,7 @@ nix build -L --no-link .#checks.x86_64-linux.managed-cloud-workload
 ```
 
 The [driver](workload.py) submits through one nginx address while the
-controller is stopped. PostgreSQL 17 runs on that frontend with a test-only
+controller is stopped. PostgreSQL 18 runs on that frontend with a test-only
 libpq service file and trusted VM network. The other two VMs run the
 installed evaluator with pinned Iets and the managed worker with stock
 Nix. The worker starts after the evaluation slot is released and the

@@ -15,7 +15,6 @@ import VersoManual
 open Verso.Genre Manual
 open Informal
 
-set_option verso.blueprint.project "HydraDocs"
 
 #doc (Manual) "Verification" =>
 %%%
@@ -119,7 +118,7 @@ At `3e0b66af`, the packaged `build-ingress` and `lean-imports` checks passed on 
 Recovered request 9223372036854775808 and verified assignment 0 after restart.
 ```
 
-The Python client sends no per-call challenge. The native caller’s reply correlation checks run separately in `lean-tests/BuildIngress.lean`.
+The Python client sends no per-call challenge. The native caller’s reply correlation checks run separately in `lean-tests/gateways/BuildIngress.lean`.
 
 The notification fixture compares a lost completion write with a lost reply after commit, then verifies independent subscriber receipts across interrupted acknowledgement and gateway replacement.
 
@@ -171,7 +170,7 @@ Both manual outputs linked to the exact revision. The Blueprint manifest used in
 tag := "check-shared-subscribers"
 %%%
 
-Import `HydraAdmissionSQLite.SubscriberController` or `Hydra` and open `Hydra.Controller.SharedSubscribers`. Provision a dedicated pool with `historySQLite`. Save that identity with the initial grant call and complete compatible subscriber roster in a protected `Scope`. On every controller, supply the same terms, an admission credential, a `Policy` and an `Executor` to `openControllerSQLite`. A replacement must compare against the saved identity. Learning it again from the replacement database would trust a different history.
+Import `HydraAdmissionSQLite.SharedRealization` and `HydraAdmission.SharedSubscribers`, and open `Hydra.Controller.SharedSubscribers` (with SQLite conformance proofs in `HydraAdmissionSQLiteLaws.Runtime.SubscriberController`). Provision a dedicated pool with `historySQLite`. Save that identity with the initial grant call and complete compatible subscriber roster in a protected `Scope`. On every controller, supply the same terms, an admission credential, a `Policy` and an `Executor` to `openControllerSQLite`. A replacement must compare against the saved identity. Learning it again from the replacement database would trust a different history.
 
 Keep the returned `Service` inside the supervisor. Forward authenticated withdrawal and acknowledgement requests through `request`. Use `advance` to issue or reconcile work, `result` for the accepted decision and `subscribers` for remaining reasons and receipts. The policy authenticates commands and verifies delivery separately. The executor must establish quiescence for the exact attempt, including any delayed starts, before settlement. An uncertain start can require independent investigation.
 
@@ -209,7 +208,7 @@ The warm pool model and caller contracts retain their `HydraElasticity` imports.
 * `HydraElasticity.WarmPool.SQLite` moved to `HydraElasticitySQLite.WarmPool`.
 * `HydraElasticity.WarmPool.SQLite.Inspection` moved to `HydraElasticitySQLite.WarmPool.Inspection`.
 * `HydraElasticity.WarmPool.Kubernetes` moved to `HydraElasticityKubernetes.WarmPool`.
-* `HydraElasticity.WarmPool.Kubernetes.Readiness` moved to `HydraElasticityKubernetes.WarmPool.Readiness`.
+* `HydraElasticity.WarmPool.Kubernetes.Readiness` moved into `HydraElasticityKubernetes.WarmPool`.
 * `HydraElasticity.Planning.Baseline.Relay.File` moved to `HydraElasticityFiles.Planning.Baseline.Relay`.
 * `HydraElasticity.WarmPool.Command` moved to `HydraElasticityScheduler.WarmPool.Command`.
 
@@ -220,11 +219,11 @@ For example, select `[ "HydraElasticityScheduler.WarmPool.Config" ]` to read the
 tag := "service-packages"
 %%%
 
-Run Lake from the repository root. The root package owns the manual and fixtures. Its manifest pins the workspace dependencies. Each library or service owns a `lakefile.toml` with its direct requirements and a `package.nix` with its build recipe. The `Hydra` umbrella is for exploring the combined model. The workspace check builds all packages, including modules outside that umbrella.
+Run Lake from the repository root. The root package owns the manual and fixtures. Its manifest pins the workspace dependencies. Each library or service owns a `lakefile.toml` with its direct requirements and a `package.nix` with its build recipe. Packages are organized across six architectural planes (`foundation`, `substrates`, `storage`, `compute`, `control`, and `gateways`), keeping abstract contracts, cores, semantics, sessions, and laws separate from concrete adapters and service executables. The workspace check (`--check`) builds all workspace libraries, services, the manual, and standalone fixtures.
 
 ### Place a module
 
-Use nested modules for concepts that belong together. [Mathlib](https://github.com/leanprover-community/mathlib4/blob/v4.37.0-rc1/lakefile.lean) groups mathematical subjects within its main library. [Batteries](https://github.com/leanprover-community/batteries/tree/87486d547af639cb39c01f0d2f8025aa47d7dde1/Batteries) groups data structures, control abstractions and Lean utilities. [CSLib](https://github.com/leanprover/cslib/blob/9e39574834fb71045320561c54dd2408e95edda8/ORGANISATION.md) groups foundations, logic, languages and computability. [Lean](https://github.com/leanprover/lean4/blob/0b77e12952ad39077d80d8bd6b66d601f225c321/src/Lean.lean) has separate library roots such as `Init`, `Std` and `Lean`, with subsystems such as elaboration, metaprogramming and compilation under `Lean`.
+Use nested modules for concepts that belong together. [Mathlib](https://github.com/leanprover-community/mathlib4/blob/v4.37.1/lakefile.lean) groups mathematical subjects within its main library. [Batteries](https://github.com/leanprover-community/batteries/tree/87486d547af639cb39c01f0d2f8025aa47d7dde1/Batteries) groups data structures, control abstractions and Lean utilities. [CSLib](https://github.com/leanprover/cslib/blob/96d264a41f1584f752bfc3f1542e13349eed8526/ORGANISATION.md) groups foundations, logic, languages and computability. [Lean](https://github.com/leanprover/lean4/blob/0b77e12952ad39077d80d8bd6b66d601f225c321/src/Lean.lean) has separate library roots such as `Init`, `Std` and `Lean`, with subsystems such as elaboration, metaprogramming and compilation under `Lean`.
 
 Group Hydra packages by responsibility. Keep the model, caller contracts and reusable proofs at the family root. Put concrete adapters under that family’s `implementations/` and group alternatives by role when they implement the same port. Provider-specific proofs belong with their adapter or in a law package that imports it. Service entry points select the adapters and assemble the runnable program.
 
@@ -232,7 +231,7 @@ The registry has two caller contracts. `api` binds a trigger to its original eva
 
 ### Name a boundary
 
-* Use the responsibility for the family directory, then the role of the leaf. Use `api` for caller contracts, `session` for interaction models, and `laws` for proofs. Under `implementations/`, name a concrete adapter for its technology or role, such as `grpc`, `storage/postgres`, or `sqlite-loopback`.
+* Use the responsibility for the family directory, then the role of the leaf. Use `api` for caller contracts, `session` for interaction models, and `laws` for proofs. Under `implementations/`, name a concrete adapter for its technology or role, such as `grpc`, `storage-postgres`, or `sqlite-loopback`.
 * Use hyphenated `hydra-lib-*` names for libraries and `hydra-<role>` for service targets under `services/<role>/`. A service entry module uses `Hydra<Role>Main`. Each library owns a distinct Lean module root. Declaration namespaces follow the concept they define, which can span modules and providers.
 * Show the public command in its help and examples. Reserve `-unwrapped` selectors for the underlying service build. When a wrapper selects a backend or provisions tools, describe that choice at the selector and keep the service's wire identity available to its callers.
 * Treat existing imports, declarations, JSON keys, and protobuf names as compatibility boundaries. Add a canonical name when the owning responsibility changes and migrate callers that use the new name. Keep Blueprint anchors stable and make the visible titles and diagram captions describe the observations established by their evidence.
@@ -242,13 +241,13 @@ The registry has two caller contracts. `api` binds a trigger to its original eva
 tag := "placement-source-map"
 %%%
 
-The manual groups claims by the question they answer. The source tree groups code by responsibility. Follow one proposal through `packages/placement/`. Each path below names a package relative to that directory.
+The manual groups claims by the question they answer. The source tree groups code by plane, responsibility, and boundary layer. Follow one proposal through `packages/compute/placement/`. Each path below names a package relative to that directory.
 
 :::table +header
 * * Question
   * Package and Lean module
 * * Semantics — Which allocations are {bpref "placement-feasibility"}[feasible]?
-  * `engine/` · `HydraPlacement.Model`
+  * `core/` · `HydraPlacement.Model`
 * * Interface — What {bpref "placement-snapshot-interface"}[snapshot and plan] can a caller exchange?
   * `api/` · `HydraPlacementApi.Snapshot.Basic`
 * * Protocol — When can the {bpref "snapshot-placement-exchange"}[caller accept a reply]?
@@ -267,34 +266,34 @@ For example, the Lake package `hydra-lib-placement-rpc` exposes `Hydra.Scheduler
 * * Task
   * Source directory
 * * Define a client contract
-  * The `api/` leaf in `packages/jobset/`, `evaluation/`, `placement/`, `completion/` or `store/`
+  * The `api/` leaf in `packages/gateways/jobset/`, `packages/compute/evaluation/`, `packages/compute/placement/`, `packages/storage/completion/` or `packages/storage/store/`
 * * Check Nix receipts and retention
-  * `packages/store/implementations/nix/` provides the `HydraStore` modules in `hydra-lib-store`
+  * `packages/storage/store/implementations/nix/` provides the `HydraStore` modules in `hydra-lib-store`
 * * Trace an admission decision
-  * `packages/admission/core/` for proposals, `packages/queue/core/` for queue mechanics, `packages/queue/implementations/nix/` for Nix eligibility and locality, and `packages/queue/implementations/sqlite/` for the stored queue
+  * `packages/control/admission/core/` for proposals, `packages/control/queue/core/` for queue mechanics, `packages/control/queue/implementations/nix/` for Nix eligibility and locality, and `packages/control/queue/implementations/sqlite/` for the stored queue
 * * Trace a shared protocol
-  * `packages/protocol/sessions/` for role interactions and `packages/protocol/implementations/grpc/` for the shared transport
+  * `packages/substrates/protocol/sessions/` for role interactions and `packages/substrates/protocol/implementations/grpc/` for the shared transport
 * * Choose completion storage
-  * `packages/completion/implementations/` for SQLite, PostgreSQL and route selection
-* * Connect the executor directory
-  * `packages/directory/api/` for membership, `packages/directory/session/` for registration and `packages/directory/named/` for named queue admission. Under `packages/directory/implementations/`, choose `memory/` or `postgres/` for storage, `kubernetes/` for readiness observations and `scheduler/` for operator commands.
+  * `packages/storage/completion/implementations/` for SQLite, PostgreSQL and route selection
+* * Connect the executor directory and elasticity
+  * `packages/control/directory/api/` for membership, `packages/control/directory/session/` for registration, and `packages/control/directory/implementations/{memory,postgres}/` for storage; under `packages/control/elasticity/implementations/`, choose `runtime/` for named queue admission, `kubernetes/` for readiness observations and `scheduler/` for operator commands.
 * * Attach a registry to SQLite history
-  * `packages/registry/implementations/sqlite-loopback/`
+  * `packages/control/registry/implementations/sqlite-loopback/`
 * * Compare recovery providers
-  * `packages/worker/recovery/core/` for the capability and `packages/worker/implementations/recovery/` for PostgreSQL and SQLite
+  * `packages/compute/worker/api-recovery/` for the capability and `packages/compute/worker/implementations/recovery-{postgres,sqlite}/` for PostgreSQL and SQLite
 * * Change a service entry point
   * `services/`, for example `services/scheduler/`
-* * Review the combined imports
-  * `packages/umbrella/Hydra.lean`
+* * Read the manual and Blueprint sources
+  * `docs/manual/HydraDocs.lean`
 :::
 
 ```
 lake build @hydra-lib-jobset-api
 lake build @hydra-scheduler
-lake build Hydra
+lake build HydraDocs
 ```
 
-[Lake](https://lean-lang.org/doc/reference/latest/Build-Tools-and-Distribution/Lake/) resolves local requirements relative to the package that declares them. `packages/jobset/direct/` uses `path = "../../evaluation/api"` to require `hydra-lib-evaluation-api`. A Lean source path is relative to its library root. For example, `HydraJobsetApi/Service/Types.lean` in `packages/jobset/api/` is imported as `HydraJobsetApi.Service.Types` and defines `Hydra.Jobset.Service`. Import `HydraJobsetApi.Service` for the same types with their JSON codecs.
+[Lake](https://lean-lang.org/doc/reference/latest/Build-Tools-and-Distribution/Lake/) resolves local requirements relative to the package that declares them. `packages/gateways/jobset/implementations/direct/` uses `path = "../../../../compute/evaluation/api"` to require `hydra-lib-evaluation-api`. A Lean source path is relative to its library root. For example, `HydraJobsetApi/Service/Types.lean` in `packages/gateways/jobset/api/` is imported as `HydraJobsetApi.Service.Types` and defines `Hydra.Jobset.Service`. Import `HydraJobsetApi.Service` for the same types with their JSON codecs.
 
 The [pinned Lean implementation](https://github.com/leanprover/lean4/blob/0b77e12952ad39077d80d8bd6b66d601f225c321/src/Lean/Util/Path.lean#L56-L82) selects the first matching root before looking for the rest of a module path. For example, split `Hydra.A`, `Hydra.B` and `Hydra.C` across three packages. Lake can pass explicit artifact paths to the compiler, but a standalone client using `LEAN_PATH` misses imports in all six directory orders. Giving the libraries distinct roots allows the same client to find all three. Separate roots also let the manual locate each source file.
 
@@ -308,34 +307,34 @@ A local Lake `require` resolves its `path` relative to the `lakefile.toml` that 
 
 Review the module and declaration at each edge. For example, `HydraWorkerLaws.WorkerDispatch.Interval` takes a named reservation interface from `HydraCompletionApi.ResourceReservation`. The SQLite adapter can implement that interface and import the JSON codec separately. Realization eligibility uses the route types directly. Production composition and proofs about a particular adapter can use provider modules when they need the provider’s behavior. Reexported declarations and instances can still pull dependencies into a module’s closure.
 
-* `evaluation-api` owns the journal, authority identity, immutable profile binding, execution evidence, terminal encoding and prelaunch requests. It also supplies the provider interface and generic capture and page validation. `HydraIngestion.Remote` advances the cursor over delivered pages.
-* Admission and queue core still depend on the Nix report format. `HydraNixReportApi.Partition` validates the retained inventory marker before projecting its journal authority. Admission rejects a different authority and the ordinary queue reader rejects any such partition. `HydraNixReportApi.ExecutionPolicy` checks whether command settlement requires a join. A new format would have to supply both observations from the original binding, including refusal of malformed markers. Producer selection, CLI options and path hashing stay in evaluator runtime. `scripts/check-isolation.py` checks the full local Lake requirements of both cores for runtime and implementation dependencies.
+* `compute/evaluation/api` owns the journal, authority identity, immutable profile binding, execution evidence, terminal encoding, prelaunch model, and prelaunch requests. It also supplies the provider interface and generic capture and page validation. `HydraIngestion.Remote` (`compute/evaluation/core-ingestion`) advances the cursor over delivered pages.
+* Admission and queue core still depend on the Nix report format. `HydraNixApi.Partition` validates the retained inventory marker before projecting its journal authority. Admission rejects a different authority and the ordinary queue reader rejects any such partition. `HydraNixApi.ExecutionPolicy` checks whether command settlement requires a join. A new format would have to supply both observations from the original binding, including refusal of malformed markers. Producer selection, CLI options and path hashing stay in `packages/compute/evaluation/implementations/nix-cache/` and `packages/compute/evaluation/core-journal/`. `scripts/check-isolation.py` checks the full local Lake requirements of all abstract cores and APIs for runtime and implementation dependencies.
 * Iets report decoding and retained journal reads live apart from process launch and capture. The named evaluation consumer accepts a payload decoder. The scheduler supplies the Iets profile interpreter for settlement and replacement. The gRPC adapters for admission and shard coordination import `HydraEvaluationRpc.Grpc.Client` for remote page reads and the Start client for remote launch. The evaluator listener supplies page handlers and profile execution.
-* `packages/evaluation/implementations/sqlite/` owns SQLite journal storage, launch decisions and publication repair. The gateway's retained Iets reader imports the input artifact and launch binding types. It can reconstruct a past run without importing the evaluator's launch procedure. Direct local jobsets can still launch Iets through their separate controller.
-* `evaluation/laws` proves range assembly and delivery over journal observations. The concrete wire and journal proofs live in `evaluation/implementations/grpc-laws` and `evaluation/implementations/sqlite-laws`. `evaluation/shards` defines the shard registry interface. `ShardRegistry.lean` injects callbacks to check that replay and reconciliation register the original citation and a conflict registers nothing. `evaluation/implementations/shard-sqlite` provides the registry and coordinates replay checkpoints and sealing. `evaluation/shard-laws` covers the report session and the concrete shard service.
-* `packages/registry/core` owns allocation and the recovery sweep. In `implementations/storage/`, `common` owns the registry row formats. The `sqlite` and `postgres` leaves own schema, queries and transactions. Shared row decoding can reject malformed provider output.
-* `packages/jobset/laws` proves the gateway caller traces and handler outcomes using only the jobset API among Hydra libraries. `packages/web/laws` applies these results to HTTP and checks gateway compositions.
-* `registry/laws` checks positive citations against retained reports. The report materialization fixtures in `queue/laws` check the cited output against a supplied derivation document or query the configured origin.
-* `packages/registry/implementations/sqlite-loopback` owns the attached route for listeners that share a canonical path and one writable SQLite history. Supporting proofs live in `registry/laws` for the registry behavior, `registry/implementations/storage/laws` for SQL inventory reads, `registry/implementations/grpc-laws` for gRPC calls and `web/laws` for the gateway composition and loopback route.
-* `packages/sql/core/` supplies shared batch execution, byte encoding and bounded identifiers. It depends on foundation. The SQLite and PostgreSQL clients live under `packages/sql/implementations/`. Under `packages/completion/implementations/`, `sql` shares completion codecs and route observation decoding between `sqlite` and `postgres`. The promotion coordinator and route contract live in `completion/promotion`. The route model and decoded resolution laws live in `completion/laws`. The `postgres-laws` package connects the PostgreSQL client to those laws.
+* `packages/compute/evaluation/implementations/sqlite/` owns SQLite journal storage, launch decisions and publication repair. The gateway's retained Iets reader imports the input artifact and launch binding types. It can reconstruct a past run without importing the evaluator's launch procedure. Direct local jobsets can still launch Iets through their separate controller.
+* `compute/evaluation/laws` proves range assembly and delivery over journal observations. The concrete wire and journal proofs live in `compute/evaluation/implementations/grpc-laws` and `compute/evaluation/implementations/sqlite-laws`. `compute/evaluation/core-shards` defines the shard registry interface, while `control/registry/core-shards` defines realization materialization (`HydraRegistryShards.ShardAuthority.Materialize`). `ShardRegistry.lean` injects callbacks to check that replay and reconciliation register the original citation and a conflict registers nothing. `control/registry/implementations/shard-sqlite` provides the registry and coordinates replay checkpoints and sealing. `control/registry/implementations/shard-sqlite-laws` covers the report session and the concrete shard service.
+* `packages/control/registry/core` owns allocation and the recovery sweep. In `implementations/`, `storage-common` owns the registry row formats, while `storage-sqlite` and `storage-postgres` own schema, queries and transactions. Shared row decoding can reject malformed provider output.
+* `packages/gateways/jobset/laws` proves the gateway caller traces and handler outcomes using only the jobset API among Hydra libraries. `packages/gateways/web/implementations/gateway-laws` and `local-laws` apply these results to HTTP and check gateway compositions.
+* `control/registry/laws` checks positive citations against retained reports. The report materialization fixtures in `control/queue/laws` and `control/queue/implementations/nix-laws` check the cited output against a supplied derivation document or query the configured origin.
+* `packages/control/registry/implementations/sqlite-loopback` owns the attached route for listeners that share a canonical path and one writable SQLite history. Supporting proofs live in `control/registry/laws` for the registry behavior, `control/registry/implementations/storage-laws` for SQL inventory reads, `control/registry/implementations/grpc-laws` for gRPC calls and `gateways/web/implementations/gateway-laws` for the gateway composition and loopback route.
+* `packages/substrates/sql/api/` supplies shared batch execution, byte encoding and bounded identifiers (with process execution in `implementations/process`). It depends on foundation. The SQLite and PostgreSQL clients live under `packages/substrates/sql/implementations/`. Under `packages/storage/completion/implementations/`, `sql` shares completion codecs and route observation decoding between `sqlite` and `postgres`. The promotion coordinator and route contract live in `storage/completion/core`. The route model and decoded resolution laws live in `storage/completion/laws`. The `postgres-laws` package connects the PostgreSQL client to those laws.
 * PostgreSQL registry, admission and discovery adapters import `HydraSqlPostgres.Transaction` and use a fixed client configuration for each transaction. Routed completion resolves the writer and holds the promotion gate through the transaction.
-* `completion-api` owns evidence-bearing reservations and managed retention. The `hydra-lean-completion-interface` output includes those contracts for external Lean clients.
-* `queue` owns request number ranges, eligibility, consumption and projections for named work. `queue/implementations/sqlite` owns the stored cursor, queue and worker-facing selection reads. Workers read the pinned registration and current placement through this adapter. The scheduler separately owns the planning configuration and reconciliation loop.
+* `storage/completion/api` owns evidence-bearing reservations and managed retention. The `hydra-lean-completion-interface` output includes those contracts for external Lean clients.
+* `control/queue/core` owns request number ranges, eligibility, consumption and projections for named work. `control/queue/implementations/sqlite` owns the stored cursor, queue and worker-facing selection reads. Workers read the pinned registration and current placement through this adapter. The scheduler separately owns the planning configuration and reconciliation loop.
 * Direct build ingress and evaluation materialization share `HydraQueueNix.NamedPlacement.Offer` for validating demand and encoding offers. On Observe, ingress decodes stored placements through `HydraQueue.DurableQueue.Capacity.Placements` and checks the winning assignment against its grant receipt in the pinned ledger. A Submit retry checks the frozen registration. The scheduler composes the queue configuration with its planning and dispatch procedures.
-* `notifications` owns build-decision messages, subscriber verification and the keyed-update lemma used by receipt refinement. `notifications-sqlite` implements roster and journal storage. The gateway supplies projection and polling.
-* The baseline collector uses measurement and meter types directly. Forecasting and placement are separate consumers of this data. `elasticity/implementations/grpc` holds the generated client, transport relay and response decoding. The core relay handles measurements independently of the transport.
-* `planning/implementations/profile-files` reads native phase profiles and Tribuchet SQLite archives. `planning/forecast` projects those profiles and reads aligned recording files independently of SQL. Placement imports the advice conversion separately. Registration adapters and proposal journals share bounded SQL decoding. The selected-intent type comes from the registry contract.
-* `admission/core` owns admission decisions and the grant proposal journal interface. Under `admission/implementations/`, `postgres` and `sqlite` implement that journal. The SQLite package also opens shared realization pools.
+* `storage/notifications/core` owns build-decision messages, subscriber verification and the keyed-update lemma used by receipt refinement. `storage/notifications/implementations/sqlite` implements roster and journal storage. The gateway supplies projection and polling.
+* The baseline collector uses measurement and meter types directly. Forecasting and placement are separate consumers of this data. `control/elasticity/implementations/grpc` holds the generated client, transport relay and response decoding. The core relay handles measurements independently of the transport.
+* `compute/planning/implementations/files` and `systemd` read native phase profiles and Tribuchet SQLite archives. `compute/planning/core` projects those profiles and reads aligned recording files independently of SQL. Placement imports the advice conversion separately. Registration adapters and proposal journals share bounded SQL decoding. The selected-intent type comes from the registry contract.
+* `control/admission/core` owns admission decisions and the grant proposal journal interface. Under `control/admission/implementations/`, `postgres` and `sqlite` implement that journal. The SQLite package also opens shared realization pools.
 
-`worker` owns the named authority exchange and its execution projection. `worker-recovery` defines worker identity and the direct launch capability. Its provider packages implement SQLite recovery or PostgreSQL service selection and managed journal access.
+`compute/worker/core` owns the named authority exchange and its execution projection. `compute/worker/api-recovery` defines worker identity and the direct launch capability. Its provider packages implement SQLite recovery (`implementations/recovery-sqlite`) or PostgreSQL service selection and managed journal access (`implementations/recovery-postgres`).
 
 `HydraCompletionRouting.Provider` opens the route ledger using its SQLite or PostgreSQL adapter. The promotion command imports that provider. Worker recovery uses the same route configuration when it selects a writer for launch and evidence operations.
 
-`worker-rpc` implements the wire exchange. `worker-server` connects it to Nix execution and the concrete observation backends. A client can import the codec and route checks independently of the server. Production launch and completion proofs can import the interpreter they describe.
+`compute/worker/implementations/grpc` implements the wire exchange. `compute/worker/implementations/server` connects it to Nix execution and the concrete observation backends. A client can import the codec and route checks independently of the server. Production launch and completion proofs can import the interpreter they describe.
 
-`worker/laws` supplies the dispatch and authority proofs. `worker/implementations/grpc-laws` checks routing, dispatch, revocation and observation against the wire implementation. `worker/implementations/filesystem-laws` checks filesystem decisions and retained execution evidence.
+`compute/worker/laws` supplies the dispatch and authority proofs. `compute/worker/implementations/grpc-laws` checks routing, dispatch, revocation and observation against the wire implementation. `compute/worker/implementations/nix-execution-laws` checks Nix execution decisions and retained execution evidence.
 
-`store/delivery-protocol-laws` proves how the sender checks a reply against the original order and how its calls project onto the receipt handoff. `store/implementations/delivery-laws` checks native transfer, publication and worker handover. The remaining `store/laws` include proofs about Nix capture and retention.
+`control/delivery/session` proves how the sender checks a reply against the original order and how its calls project onto the receipt handoff. `control/delivery/implementations/nix-laws`, `files-laws`, `postgres-laws`, and `sqlite-laws` check native transfer, publication and worker handover. `storage/store/laws` and `storage/store/implementations/nix-laws` contain the proofs about Nix capture and retention.
 
 The gateway supplies a SQLite reader to `HydraWorkerRpc.NamedObservation` to check a saved observation. A missing observation permits a live query. A ledger or decoding failure leaves the result unavailable. The worker selects the storage adapter when it records observations.
 
@@ -406,7 +405,7 @@ Nix follows each Lean executable’s imports through `packaging/lean-imports.jso
 
 Build the membership contract, registration protocol, in-memory directory and admitted evaluation adapter independently with `nix build --no-link .#hydra-lib-directory-api .#hydra-lib-directory-session .#hydra-lib-directory-memory .#hydra-lib-admission-rpc`. The membership library defines route observations for a reservation identity. The registration protocol adds the shared session vocabulary for conditional changes and retries. The in-memory directory requires only the membership library. All three directory libraries exclude the queue, SQL adapters and worker RPC. The `hydra-lib-admission` library can use a supplied evaluation endpoint without importing the evaluator RPC adapter.
 
-Build the directory integrations separately with `nix build --no-link .#hydra-lib-directory-named .#hydra-lib-directory-postgres .#hydra-lib-directory-kubernetes .#hydra-lib-directory-scheduler`. The named queue checks the role and configured destination against a snapshot. The Kubernetes observer can refresh an enrolled worker through either storage provider. The scheduler commands select PostgreSQL and read the queue pins from SQLite. Refresh leaves scaling and launch authorization to the warm pool and worker.
+Build the directory and elasticity integrations separately with `nix build --no-link .#hydra-lib-elasticity-runtime .#hydra-lib-directory-postgres .#hydra-lib-elasticity-kubernetes .#hydra-lib-directory-scheduler .#hydra-lib-elasticity-scheduler`. The named queue runtime checks the role and configured destination against a snapshot. The Kubernetes observer can refresh an enrolled worker through either storage provider. The scheduler commands select PostgreSQL and read the queue pins from SQLite. Refresh leaves scaling and launch authorization to the warm pool and worker.
 
 Build the {bpref "direct-jobset-profile"}[direct gateway] alone with `nix build -L --no-link .#hydra-direct-gateway-unwrapped`. If your Lean code relied on transitive imports, add the modules it needs explicitly.
 
@@ -586,8 +585,8 @@ The workflow runs the pinned population replay after acquisition. Preserve the u
 set -e
 mkdir -p .lake/tmp
 export TMPDIR="$PWD/.lake/tmp"
-lake build HydraMetering.PhaseCharges
-lake env lean -DwarningAsError=true --run lean-tests/DarwinPopulation.lean --log .lake/telemetry.log
+lake build @hydra-lib-metering-laws
+lake env lean -DwarningAsError=true --run lean-tests/compute/DarwinPopulation.lean --log .lake/telemetry.log
 ```
 
 The {bpref "meter-population-cpu"}[CPU comparison] accepts the parent alone and requires the two-member total to remain unavailable. A measured zero counts as a reading. Each provider must establish its own roster, common event and disjoint coverage. The {bpref "macos-realization-telemetry"}[open obligation] includes binding a launch to the admitted execution and retiring the meter across retries. The fixture establishes neither delegated coverage nor permission to release capacity.

@@ -3,6 +3,8 @@ module
 import HydraCompletionPostgres.Store
 import HydraCompletionSQLite.Store
 import HydraEvaluationPostgres.Journal
+public import HydraCompletionPostgresLaws.Store
+public import HydraCompletionSQLiteLaws.Store
 
 open Hydra.Completion
 

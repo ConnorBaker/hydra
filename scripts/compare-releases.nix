@@ -10,7 +10,7 @@ let
     cp ${./compare-releases.py} "$out/compare-releases.py"
     cp ${./release_reports.py} "$out/release_reports.py"
     cp ${./release_pilot.py} "$out/release_pilot.py"
-    ${pkgs.python3}/bin/python3 -I ${../lean-tests/ReleasePilot.py} "$out/release_pilot.py"
+    ${pkgs.python3}/bin/python3 -I ${../lean-tests/compute/ReleasePilot.py} "$out/release_pilot.py"
   '';
   pins = import ../nixos-tests/nixpkgs-release-inputs.nix { inherit pkgs; };
   config = pkgs.writeText "hydra-compare-releases.json" (

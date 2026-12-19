@@ -1,0 +1,89 @@
+defaultTargets = ["HydraQueuePostgresLaws"]
+name = "hydra-lib-queue-postgres-laws"
+
+[leanOptions]
+warningAsError = true
+
+[[require]]
+name = "hydra-lib-admission-postgres"
+path = "../../../admission/implementations/postgres"
+
+[[require]]
+name = "hydra-lib-completion-api"
+path = "../../../../storage/completion/api"
+
+[[require]]
+name = "hydra-lib-completion-postgres"
+path = "../../../../storage/completion/implementations/postgres"
+
+[[require]]
+name = "hydra-lib-completion-postgres-laws"
+path = "../../../../storage/completion/implementations/postgres-laws"
+
+[[require]]
+name = "hydra-lib-evaluation"
+path = "../../../../compute/evaluation/core-journal"
+
+[[require]]
+name = "hydra-lib-evaluation-api"
+path = "../../../../compute/evaluation/api"
+
+[[require]]
+name = "hydra-lib-foundation-proof"
+path = "../../../../foundation/proof"
+
+[[require]]
+name = "hydra-lib-nix-execution"
+path = "../../../../compute/worker/implementations/nix-execution"
+
+[[require]]
+name = "hydra-lib-queue"
+path = "../../core"
+
+[[require]]
+name = "hydra-lib-queue-laws"
+path = "../../laws"
+
+[[require]]
+name = "hydra-lib-queue-postgres"
+path = "../postgres"
+
+[[require]]
+name = "hydra-lib-registry"
+path = "../../../registry/core"
+
+[[require]]
+name = "hydra-lib-registry-postgres"
+path = "../../../registry/implementations/storage-postgres"
+
+[[require]]
+name = "hydra-lib-sessions"
+path = "../../../../substrates/protocol/sessions"
+
+[[require]]
+name = "hydra-lib-sql-api"
+path = "../../../../substrates/sql/api"
+
+[[require]]
+name = "hydra-lib-worker"
+path = "../../../../compute/worker/core"
+
+[[require]]
+name = "hydra-lib-worker-laws"
+path = "../../../../compute/worker/laws"
+
+[[require]]
+name = "hydra-lib-worker-server"
+path = "../../../../compute/worker/implementations/server"
+
+[[require]]
+name = "hydra-lib-worker-server-laws"
+path = "../../../../compute/worker/implementations/server-laws"
+
+[[require]]
+name = "hydra-lib-worker-session"
+path = "../../../../compute/worker/session"
+
+[[lean_lib]]
+globs = [ "HydraQueuePostgresLaws.+" ]
+name = "HydraQueuePostgresLaws"

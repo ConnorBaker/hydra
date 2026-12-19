@@ -1,0 +1,13 @@
+defaultTargets = ["HydraMeteringDarwin"]
+name = "hydra-lib-metering-darwin"
+
+[leanOptions]
+warningAsError = true
+
+[[require]]
+name = "hydra-lib-metering"
+path = "../../core"
+
+[[lean_lib]]
+globs = [ "HydraMeteringDarwin.+" ]
+name = "HydraMeteringDarwin"

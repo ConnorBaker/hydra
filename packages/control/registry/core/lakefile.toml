@@ -1,0 +1,25 @@
+defaultTargets = ["HydraRegistry"]
+name = "hydra-lib-registry"
+
+[leanOptions]
+warningAsError = true
+
+[[require]]
+name = "hydra-lib-authority"
+path = "../../../storage/authority/core"
+
+[[require]]
+name = "hydra-lib-completion-api"
+path = "../../../storage/completion/api"
+
+[[require]]
+name = "hydra-lib-evaluation-api"
+path = "../../../compute/evaluation/api"
+
+[[require]]
+name = "hydra-lib-registry-api"
+path = "../api-runs"
+
+[[lean_lib]]
+globs = [ "HydraRegistry.+" ]
+name = "HydraRegistry"

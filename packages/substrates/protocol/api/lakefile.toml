@@ -1,0 +1,9 @@
+defaultTargets = ["HydraProtocolApi"]
+name = "hydra-lib-protocol-api"
+
+[leanOptions]
+warningAsError = true
+
+[[lean_lib]]
+globs = [ "HydraProtocolApi.+" ]
+name = "HydraProtocolApi"

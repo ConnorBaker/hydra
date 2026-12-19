@@ -1,0 +1,62 @@
+defaultTargets = ["HydraQueue"]
+name = "hydra-lib-queue"
+
+[leanOptions]
+warningAsError = true
+
+[[require]]
+name = "hydra-lib-admission"
+path = "../../admission/core"
+
+[[require]]
+name = "hydra-lib-authority"
+path = "../../../storage/authority/core"
+
+[[require]]
+name = "hydra-lib-completion-api"
+path = "../../../storage/completion/api"
+
+[[require]]
+name = "hydra-lib-directory-api"
+path = "../../directory/api"
+
+[[require]]
+name = "hydra-lib-evaluation-api"
+path = "../../../compute/evaluation/api"
+
+[[require]]
+name = "hydra-lib-foundation"
+path = "../../../foundation/core"
+
+[[require]]
+name = "hydra-lib-ingestion"
+path = "../../../compute/evaluation/core-ingestion"
+
+[[require]]
+name = "hydra-lib-nix-api"
+path = "../../../substrates/nix/api"
+
+[[require]]
+name = "hydra-lib-placement-api"
+path = "../../../compute/placement/api"
+
+[[require]]
+name = "hydra-lib-registry-realization-api"
+path = "../../registry/api-realizations"
+
+[[require]]
+name = "hydra-lib-worker"
+path = "../../../compute/worker/core"
+
+[[require]]
+name = "hydra-lib-worker-recovery"
+path = "../../../compute/worker/api-recovery"
+
+[[require]]
+git = "https://github.com/leanprover-community/batteries"
+name = "batteries"
+rev = "18769424d1fbdc9c879be31a1c59d2f3aa5622b1"
+
+[[lean_lib]]
+globs = [ "HydraQueue.+" ]
+name = "HydraQueue"

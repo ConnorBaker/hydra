@@ -7,7 +7,7 @@
 let
   pkgs = nixpkgs.legacyPackages.${system};
   inherit (pkgs) lib;
-  pg = pkgs.postgresql_17;
+  pg = pkgs.postgresql;
   pod = import ./kubernetes/managed-warm-stock-pod.nix {
     inherit pkgs leanRuntime detachedWorker;
   };

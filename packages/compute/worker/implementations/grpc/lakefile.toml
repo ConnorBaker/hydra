@@ -1,0 +1,39 @@
+defaultTargets = ["HydraWorkerRpc"]
+name = "hydra-lib-worker-rpc"
+
+[leanOptions]
+warningAsError = true
+
+[[require]]
+name = "hydra-lib-authority"
+path = "../../../../storage/authority/core"
+
+[[require]]
+name = "hydra-lib-nix-activity-api"
+path = "../../../../substrates/nix/api-activity"
+
+[[require]]
+name = "hydra-lib-transport"
+path = "../../../../substrates/protocol/implementations/grpc"
+
+[[require]]
+name = "hydra-lib-worker"
+path = "../../core"
+
+[[require]]
+name = "hydra-lib-worker-api"
+path = "../../api"
+
+[[require]]
+git = "https://github.com/RileyBetts/lean-grpc.git"
+name = "lean-grpc"
+rev = "2e7712ae2f43a26a03790b573e2d788616cef655"
+
+[[require]]
+git = "https://github.com/ejgallego/lean-vir"
+name = "lean_vir"
+rev = "1a7ce9a1110dcb79f175d9405fc102534d855c8f"
+
+[[lean_lib]]
+globs = [ "HydraWorkerRpc.+" ]
+name = "HydraWorkerRpc"

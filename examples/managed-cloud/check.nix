@@ -26,7 +26,7 @@ pkgs.runCommand "hydra-managed-cloud-check"
     nativeBuildInputs = [
       pkgs.haproxy
       pkgs.nginx
-      pkgs.postgresql_17
+      pkgs.postgresql
       pkgs.python3
       pkgs.sqlite
     ];
@@ -35,7 +35,7 @@ pkgs.runCommand "hydra-managed-cloud-check"
     python3 -I ${./check.py} \
       ${pkgs.lib.getExe leanRuntime.components.hydra-web-gateway} \
       ${pkgs.lib.getExe leanRuntime.components.hydra-lean-evaluator} \
-      ${../../lean-tests/PostgresPromotion.py} \
+      ${../../lean-tests/compute/PostgresPromotion.py} \
       ${bundle} ${frontend}
     touch "$out"
   ''

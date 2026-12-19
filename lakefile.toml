@@ -5,29 +5,9 @@ name           = "hydra"
 warningAsError = true
 
 [[require]]
-git  = "https://github.com/leanprover-community/mathlib4.git"
-name = "mathlib"
-rev  = "v4.37.0-rc1"
-
-[[require]]
-git  = "https://github.com/leanprover/cslib.git"
-name = "cslib"
-rev  = "v4.37.0-rc1"
-
-[[require]]
-git  = "https://github.com/leanprover-community/repl"
-name = "repl"
-rev  = "v4.37.0-rc1"
-
-[[require]]
 git  = "https://github.com/nomeata/loogle.git"
 name = "loogle"
 rev  = "9f11169aaebf1ed1e7dcc4077f2aafe0fcf66fd0"
-
-[[require]]
-git  = "https://github.com/leanprover/verso"
-name = "verso"
-rev  = "c0fce8ca212d6a33d010c3be09bec07dfa3b9ed4"
 
 [[require]]
 git  = "https://github.com/leanprover/verso-blueprint"
@@ -35,529 +15,769 @@ name = "VersoBlueprint"
 rev  = "1b9f303ce0bd8adcc3d092c35204ce528e2e0820"
 
 [[require]]
+git  = "https://github.com/leanprover-community/repl"
+name = "repl"
+rev  = "v4.37.0"
+
+[[require]]
+git  = "https://github.com/leanprover/verso"
+name = "verso"
+rev  = "v4.37.0"
+
+[[require]]
+git  = "https://github.com/leanprover/cslib.git"
+name = "cslib"
+rev  = "v4.37.1"
+
+[[require]]
+git  = "https://github.com/leanprover-community/mathlib4.git"
+name = "mathlib"
+rev  = "v4.37.1"
+
+[[require]]
 git  = "https://github.com/RileyBetts/lean-grpc.git"
 name = "lean-grpc"
 rev  = "2e7712ae2f43a26a03790b573e2d788616cef655"
 
 [[require]]
-name = "hydra-lib-admission"
-path = "packages/admission/core"
-
-[[require]]
-name = "hydra-lib-admission-postgres"
-path = "packages/admission/implementations/postgres"
-
-[[require]]
-name = "hydra-lib-admission-rpc"
-path = "packages/admission/implementations/grpc"
-
-[[require]]
-name = "hydra-lib-admission-rpc-laws"
-path = "packages/admission/implementations/grpc-laws"
-
-[[require]]
-name = "hydra-lib-admission-sqlite"
-path = "packages/admission/implementations/sqlite"
-
-[[require]]
-name = "hydra-lib-authority"
-path = "packages/execution/authority"
-
-[[require]]
-name = "hydra-lib-completion-api"
-path = "packages/completion/api"
-
-[[require]]
-name = "hydra-lib-completion-laws"
-path = "packages/completion/laws"
-
-[[require]]
-name = "hydra-lib-completion-postgres"
-path = "packages/completion/implementations/postgres"
-
-[[require]]
-name = "hydra-lib-completion-postgres-laws"
-path = "packages/completion/implementations/postgres-laws"
-
-[[require]]
-name = "hydra-lib-completion-promotion"
-path = "packages/completion/promotion"
-
-[[require]]
-name = "hydra-lib-completion-routing"
-path = "packages/completion/implementations/routing"
-
-[[require]]
-name = "hydra-lib-completion-sql"
-path = "packages/completion/implementations/sql"
-
-[[require]]
-name = "hydra-lib-completion-sqlite"
-path = "packages/completion/implementations/sqlite"
-
-[[require]]
-name = "hydra-lib-delivery"
-path = "packages/store/delivery"
-
-[[require]]
-name = "hydra-lib-delivery-laws"
-path = "packages/store/implementations/delivery-laws"
-
-[[require]]
-name = "hydra-lib-delivery-postgres"
-path = "packages/store/implementations/delivery-postgres"
-
-[[require]]
-name = "hydra-lib-delivery-protocol-laws"
-path = "packages/store/delivery-protocol-laws"
-
-[[require]]
-name = "hydra-lib-delivery-rpc"
-path = "packages/store/implementations/delivery-grpc"
-
-[[require]]
-name = "hydra-lib-delivery-sqlite"
-path = "packages/store/implementations/delivery-sqlite"
-
-[[require]]
-name = "hydra-lib-direct"
-path = "packages/jobset/direct"
-
-[[require]]
-name = "hydra-lib-directory-api"
-path = "packages/directory/api"
-
-[[require]]
-name = "hydra-lib-directory-kubernetes"
-path = "packages/directory/implementations/kubernetes"
-
-[[require]]
-name = "hydra-lib-directory-memory"
-path = "packages/directory/implementations/memory"
-
-[[require]]
-name = "hydra-lib-directory-named"
-path = "packages/directory/named"
-
-[[require]]
-name = "hydra-lib-directory-postgres"
-path = "packages/directory/implementations/postgres"
-
-[[require]]
-name = "hydra-lib-directory-scheduler"
-path = "packages/directory/implementations/scheduler"
-
-[[require]]
-name = "hydra-lib-directory-session"
-path = "packages/directory/session"
-
-[[require]]
-name = "hydra-lib-elasticity"
-path = "packages/elasticity/core"
-
-[[require]]
-name = "hydra-lib-elasticity-files"
-path = "packages/elasticity/implementations/files"
-
-[[require]]
-name = "hydra-lib-elasticity-kubernetes"
-path = "packages/elasticity/implementations/kubernetes"
-
-[[require]]
-name = "hydra-lib-elasticity-laws"
-path = "packages/elasticity/laws"
-
-[[require]]
-name = "hydra-lib-elasticity-postgres"
-path = "packages/elasticity/implementations/postgres"
-
-[[require]]
-name = "hydra-lib-elasticity-rpc"
-path = "packages/elasticity/implementations/grpc"
-
-[[require]]
-name = "hydra-lib-elasticity-rpc-laws"
-path = "packages/elasticity/implementations/grpc-laws"
-
-[[require]]
-name = "hydra-lib-elasticity-runtime"
-path = "packages/elasticity/implementations/runtime"
-
-[[require]]
-name = "hydra-lib-elasticity-scheduler"
-path = "packages/elasticity/implementations/scheduler"
-
-[[require]]
-name = "hydra-lib-elasticity-sqlite"
-path = "packages/elasticity/implementations/sqlite"
-
-[[require]]
-name = "hydra-lib-elasticity-systemd"
-path = "packages/elasticity/implementations/systemd"
-
-[[require]]
-name = "hydra-lib-evaluation"
-path = "packages/evaluation/runtime"
-
-[[require]]
 name = "hydra-lib-evaluation-api"
-path = "packages/evaluation/api"
-
-[[require]]
-name = "hydra-lib-evaluation-laws"
-path = "packages/evaluation/laws"
-
-[[require]]
-name = "hydra-lib-evaluation-linux"
-path = "packages/evaluation/implementations/linux"
-
-[[require]]
-name = "hydra-lib-evaluation-postgres"
-path = "packages/evaluation/implementations/postgres"
-
-[[require]]
-name = "hydra-lib-evaluation-rpc"
-path = "packages/evaluation/implementations/grpc"
-
-[[require]]
-name = "hydra-lib-evaluation-rpc-laws"
-path = "packages/evaluation/implementations/grpc-laws"
-
-[[require]]
-name = "hydra-lib-evaluation-shard-grpc"
-path = "packages/evaluation/implementations/shard-grpc"
-
-[[require]]
-name = "hydra-lib-evaluation-shard-laws"
-path = "packages/evaluation/shard-laws"
-
-[[require]]
-name = "hydra-lib-evaluation-shard-sqlite"
-path = "packages/evaluation/implementations/shard-sqlite"
-
-[[require]]
-name = "hydra-lib-evaluation-shards"
-path = "packages/evaluation/shards"
-
-[[require]]
-name = "hydra-lib-evaluation-sqlite"
-path = "packages/evaluation/implementations/sqlite"
-
-[[require]]
-name = "hydra-lib-evaluation-sqlite-laws"
-path = "packages/evaluation/implementations/sqlite-laws"
-
-[[require]]
-name = "hydra-lib-execution-laws"
-path = "packages/execution/laws"
-
-[[require]]
-name = "hydra-lib-forecast"
-path = "packages/planning/forecast"
-
-[[require]]
-name = "hydra-lib-forecast-profiles"
-path = "packages/planning/implementations/profile-files"
-
-[[require]]
-name = "hydra-lib-foundation"
-path = "packages/foundation"
+path = "packages/compute/evaluation/api"
 
 [[require]]
 name = "hydra-lib-ingestion"
-path = "packages/evaluation/ingestion"
+path = "packages/compute/evaluation/core-ingestion"
 
 [[require]]
-name = "hydra-lib-jobset-api"
-path = "packages/jobset/api"
+name = "hydra-lib-evaluation"
+path = "packages/compute/evaluation/core-journal"
 
 [[require]]
-name = "hydra-lib-jobset-laws"
-path = "packages/jobset/laws"
+name = "hydra-lib-evaluation-shards"
+path = "packages/compute/evaluation/core-shards"
 
 [[require]]
-name = "hydra-lib-jobset-sqlite"
-path = "packages/jobset/implementations/sqlite"
+name = "hydra-lib-evaluation-rpc"
+path = "packages/compute/evaluation/implementations/grpc"
 
 [[require]]
-name = "hydra-lib-managed-build"
-path = "packages/nix/implementations/managed-build"
+name = "hydra-lib-evaluation-rpc-laws"
+path = "packages/compute/evaluation/implementations/grpc-laws"
+
+[[require]]
+name = "hydra-lib-evaluation-linux"
+path = "packages/compute/evaluation/implementations/linux"
+
+[[require]]
+name = "hydra-lib-evaluation-linux-laws"
+path = "packages/compute/evaluation/implementations/linux-laws"
+
+[[require]]
+name = "hydra-lib-evaluation-nix-cache"
+path = "packages/compute/evaluation/implementations/nix-cache"
+
+[[require]]
+name = "hydra-lib-evaluation-nix-cache-laws"
+path = "packages/compute/evaluation/implementations/nix-cache-laws"
+
+[[require]]
+name = "hydra-lib-evaluation-postgres"
+path = "packages/compute/evaluation/implementations/postgres"
+
+[[require]]
+name = "hydra-lib-evaluation-postgres-laws"
+path = "packages/compute/evaluation/implementations/postgres-laws"
+
+[[require]]
+name = "hydra-lib-evaluation-sqlite"
+path = "packages/compute/evaluation/implementations/sqlite"
+
+[[require]]
+name = "hydra-lib-evaluation-sqlite-laws"
+path = "packages/compute/evaluation/implementations/sqlite-laws"
+
+[[require]]
+name = "hydra-lib-evaluation-laws"
+path = "packages/compute/evaluation/laws"
+
+[[require]]
+name = "hydra-lib-evaluation-session"
+path = "packages/compute/evaluation/session"
 
 [[require]]
 name = "hydra-lib-metering"
-path = "packages/metering/core"
+path = "packages/compute/metering/core"
 
 [[require]]
 name = "hydra-lib-metering-darwin"
-path = "packages/metering/implementations/darwin"
+path = "packages/compute/metering/implementations/darwin"
+
+[[require]]
+name = "hydra-lib-metering-darwin-laws"
+path = "packages/compute/metering/implementations/darwin-laws"
 
 [[require]]
 name = "hydra-lib-metering-linux"
-path = "packages/metering/implementations/linux"
+path = "packages/compute/metering/implementations/linux"
 
 [[require]]
-name = "hydra-lib-nix"
-path = "packages/nix/implementations/cli"
+name = "hydra-lib-metering-linux-laws"
+path = "packages/compute/metering/implementations/linux-laws"
 
 [[require]]
-name = "hydra-lib-nix-execution"
-path = "packages/nix/implementations/execution"
-
-[[require]]
-name = "hydra-lib-nix-execution-recovery"
-path = "packages/nix/implementations/execution-recovery"
-
-[[require]]
-name = "hydra-lib-nix-report-api"
-path = "packages/nix/report-api"
-
-[[require]]
-name = "hydra-lib-notifications"
-path = "packages/notifications/core"
-
-[[require]]
-name = "hydra-lib-notifications-json"
-path = "packages/notifications/implementations/json"
-
-[[require]]
-name = "hydra-lib-notifications-postgres"
-path = "packages/notifications/implementations/postgres"
-
-[[require]]
-name = "hydra-lib-notifications-sqlite"
-path = "packages/notifications/implementations/sqlite"
-
-[[require]]
-name = "hydra-lib-placement"
-path = "packages/placement/engine"
+name = "hydra-lib-metering-laws"
+path = "packages/compute/metering/laws"
 
 [[require]]
 name = "hydra-lib-placement-api"
-path = "packages/placement/api"
+path = "packages/compute/placement/api"
 
 [[require]]
-name = "hydra-lib-placement-highs"
-path = "packages/placement/implementations/highs"
-
-[[require]]
-name = "hydra-lib-placement-laws"
-path = "packages/placement/laws"
+name = "hydra-lib-placement"
+path = "packages/compute/placement/core"
 
 [[require]]
 name = "hydra-lib-placement-rpc"
-path = "packages/placement/implementations/grpc"
-
-[[require]]
-name = "hydra-lib-placement-rpc-config"
-path = "packages/placement/implementations/grpc-config"
+path = "packages/compute/placement/implementations/grpc"
 
 [[require]]
 name = "hydra-lib-placement-rpc-laws"
-path = "packages/placement/implementations/grpc-laws"
+path = "packages/compute/placement/implementations/grpc-laws"
+
+[[require]]
+name = "hydra-lib-placement-highs"
+path = "packages/compute/placement/implementations/highs"
+
+[[require]]
+name = "hydra-lib-placement-highs-laws"
+path = "packages/compute/placement/implementations/highs-laws"
+
+[[require]]
+name = "hydra-lib-placement-laws"
+path = "packages/compute/placement/laws"
 
 [[require]]
 name = "hydra-lib-placement-session"
-path = "packages/placement/session"
+path = "packages/compute/placement/session"
 
 [[require]]
 name = "hydra-lib-planning"
-path = "packages/planning/measurement"
+path = "packages/compute/planning/core"
+
+[[require]]
+name = "hydra-lib-planning-files"
+path = "packages/compute/planning/implementations/files"
 
 [[require]]
 name = "hydra-lib-planning-systemd"
-path = "packages/planning/implementations/systemd"
+path = "packages/compute/planning/implementations/systemd"
 
 [[require]]
-name = "hydra-lib-queue"
-path = "packages/queue/core"
+name = "hydra-lib-planning-systemd-laws"
+path = "packages/compute/planning/implementations/systemd-laws"
 
 [[require]]
-name = "hydra-lib-queue-laws"
-path = "packages/queue/laws"
+name = "hydra-lib-planning-laws"
+path = "packages/compute/planning/laws"
 
 [[require]]
-name = "hydra-lib-queue-nix"
-path = "packages/queue/implementations/nix"
-
-[[require]]
-name = "hydra-lib-queue-postgres"
-path = "packages/queue/implementations/postgres"
-
-[[require]]
-name = "hydra-lib-queue-rpc"
-path = "packages/queue/implementations/grpc"
-
-[[require]]
-name = "hydra-lib-queue-sqlite"
-path = "packages/queue/implementations/sqlite"
-
-[[require]]
-name = "hydra-lib-registry"
-path = "packages/registry/core"
-
-[[require]]
-name = "hydra-lib-registry-api"
-path = "packages/registry/api"
-
-[[require]]
-name = "hydra-lib-registry-colocated"
-path = "packages/registry/implementations/sqlite-loopback"
-
-[[require]]
-name = "hydra-lib-registry-laws"
-path = "packages/registry/laws"
-
-[[require]]
-name = "hydra-lib-registry-postgres"
-path = "packages/registry/implementations/storage/postgres"
-
-[[require]]
-name = "hydra-lib-registry-realization-api"
-path = "packages/registry/realization-api"
-
-[[require]]
-name = "hydra-lib-registry-rpc"
-path = "packages/registry/implementations/grpc"
-
-[[require]]
-name = "hydra-lib-registry-rpc-laws"
-path = "packages/registry/implementations/grpc-laws"
-
-[[require]]
-name = "hydra-lib-registry-sqlite"
-path = "packages/registry/implementations/storage/sqlite"
-
-[[require]]
-name = "hydra-lib-registry-storage"
-path = "packages/registry/implementations/storage/common"
-
-[[require]]
-name = "hydra-lib-registry-storage-laws"
-path = "packages/registry/implementations/storage/laws"
-
-[[require]]
-name = "hydra-lib-sessions"
-path = "packages/protocol/sessions"
-
-[[require]]
-name = "hydra-lib-sql"
-path = "packages/sql/core"
-
-[[require]]
-name = "hydra-lib-sql-postgres"
-path = "packages/sql/implementations/postgres"
-
-[[require]]
-name = "hydra-lib-sql-sqlite"
-path = "packages/sql/implementations/sqlite"
-
-[[require]]
-name = "hydra-lib-store"
-path = "packages/store/implementations/nix"
-
-[[require]]
-name = "hydra-lib-store-api"
-path = "packages/store/api"
-
-[[require]]
-name = "hydra-lib-store-laws"
-path = "packages/store/laws"
-
-[[require]]
-name = "hydra-lib-store-replica-sqlite"
-path = "packages/store/implementations/replica/sqlite"
-
-[[require]]
-name = "hydra-lib-transport"
-path = "packages/protocol/implementations/grpc"
-
-[[require]]
-name = "hydra-lib-web"
-path = "packages/web/gateway"
-
-[[require]]
-name = "hydra-lib-web-laws"
-path = "packages/web/laws"
-
-[[require]]
-name = "hydra-lib-web-local"
-path = "packages/web/local"
-
-[[require]]
-name = "hydra-lib-worker"
-path = "packages/worker/core"
-
-[[require]]
-name = "hydra-lib-worker-filesystem"
-path = "packages/worker/implementations/filesystem"
-
-[[require]]
-name = "hydra-lib-worker-filesystem-laws"
-path = "packages/worker/implementations/filesystem-laws"
-
-[[require]]
-name = "hydra-lib-worker-laws"
-path = "packages/worker/laws"
+name = "hydra-lib-worker-api"
+path = "packages/compute/worker/api"
 
 [[require]]
 name = "hydra-lib-worker-recovery"
-path = "packages/worker/recovery/core"
+path = "packages/compute/worker/api-recovery"
 
 [[require]]
-name = "hydra-lib-worker-recovery-postgres"
-path = "packages/worker/implementations/recovery/postgres"
+name = "hydra-lib-worker"
+path = "packages/compute/worker/core"
 
 [[require]]
-name = "hydra-lib-worker-recovery-sqlite"
-path = "packages/worker/implementations/recovery/sqlite"
+name = "hydra-lib-worker-filesystem"
+path = "packages/compute/worker/implementations/filesystem"
 
 [[require]]
 name = "hydra-lib-worker-rpc"
-path = "packages/worker/implementations/grpc"
+path = "packages/compute/worker/implementations/grpc"
 
 [[require]]
 name = "hydra-lib-worker-rpc-laws"
-path = "packages/worker/implementations/grpc-laws"
+path = "packages/compute/worker/implementations/grpc-laws"
+
+[[require]]
+name = "hydra-lib-nix-execution"
+path = "packages/compute/worker/implementations/nix-execution"
+
+[[require]]
+name = "hydra-lib-nix-execution-laws"
+path = "packages/compute/worker/implementations/nix-execution-laws"
+
+[[require]]
+name = "hydra-lib-nix-execution-recovery"
+path = "packages/compute/worker/implementations/nix-execution-recovery"
+
+[[require]]
+name = "hydra-lib-worker-recovery-postgres"
+path = "packages/compute/worker/implementations/recovery-postgres"
+
+[[require]]
+name = "hydra-lib-worker-recovery-sqlite"
+path = "packages/compute/worker/implementations/recovery-sqlite"
 
 [[require]]
 name = "hydra-lib-worker-server"
-path = "packages/worker/implementations/server"
+path = "packages/compute/worker/implementations/server"
 
 [[require]]
-name = "hydra-lib-umbrella"
-path = "packages/umbrella"
+name = "hydra-lib-worker-server-laws"
+path = "packages/compute/worker/implementations/server-laws"
+
+[[require]]
+name = "hydra-lib-worker-laws"
+path = "packages/compute/worker/laws"
+
+[[require]]
+name = "hydra-lib-worker-session"
+path = "packages/compute/worker/session"
+
+[[require]]
+name = "hydra-lib-admission"
+path = "packages/control/admission/core"
+
+[[require]]
+name = "hydra-lib-admission-rpc"
+path = "packages/control/admission/implementations/grpc"
+
+[[require]]
+name = "hydra-lib-admission-postgres"
+path = "packages/control/admission/implementations/postgres"
+
+[[require]]
+name = "hydra-lib-admission-sqlite"
+path = "packages/control/admission/implementations/sqlite"
+
+[[require]]
+name = "hydra-lib-admission-sqlite-laws"
+path = "packages/control/admission/implementations/sqlite-laws"
+
+[[require]]
+name = "hydra-lib-admission-laws"
+path = "packages/control/admission/laws"
+
+[[require]]
+name = "hydra-lib-delivery-api"
+path = "packages/control/delivery/api"
+
+[[require]]
+name = "hydra-lib-delivery"
+path = "packages/control/delivery/core"
+
+[[require]]
+name = "hydra-lib-delivery-files"
+path = "packages/control/delivery/implementations/files"
+
+[[require]]
+name = "hydra-lib-delivery-files-laws"
+path = "packages/control/delivery/implementations/files-laws"
+
+[[require]]
+name = "hydra-lib-delivery-rpc"
+path = "packages/control/delivery/implementations/grpc"
+
+[[require]]
+name = "hydra-lib-delivery-rpc-laws"
+path = "packages/control/delivery/implementations/grpc-laws"
+
+[[require]]
+name = "hydra-lib-delivery-nix"
+path = "packages/control/delivery/implementations/nix"
+
+[[require]]
+name = "hydra-lib-delivery-nix-laws"
+path = "packages/control/delivery/implementations/nix-laws"
+
+[[require]]
+name = "hydra-lib-delivery-postgres"
+path = "packages/control/delivery/implementations/postgres"
+
+[[require]]
+name = "hydra-lib-delivery-postgres-laws"
+path = "packages/control/delivery/implementations/postgres-laws"
+
+[[require]]
+name = "hydra-lib-delivery-sqlite"
+path = "packages/control/delivery/implementations/sqlite"
+
+[[require]]
+name = "hydra-lib-delivery-sqlite-laws"
+path = "packages/control/delivery/implementations/sqlite-laws"
+
+[[require]]
+name = "hydra-lib-delivery-laws"
+path = "packages/control/delivery/laws"
+
+[[require]]
+name = "hydra-lib-delivery-session"
+path = "packages/control/delivery/session"
+
+[[require]]
+name = "hydra-lib-directory-api"
+path = "packages/control/directory/api"
+
+[[require]]
+name = "hydra-lib-directory-memory"
+path = "packages/control/directory/implementations/memory"
+
+[[require]]
+name = "hydra-lib-directory-memory-laws"
+path = "packages/control/directory/implementations/memory-laws"
+
+[[require]]
+name = "hydra-lib-directory-postgres"
+path = "packages/control/directory/implementations/postgres"
+
+[[require]]
+name = "hydra-lib-directory-postgres-laws"
+path = "packages/control/directory/implementations/postgres-laws"
+
+[[require]]
+name = "hydra-lib-directory-scheduler"
+path = "packages/control/directory/implementations/scheduler"
+
+[[require]]
+name = "hydra-lib-directory-scheduler-laws"
+path = "packages/control/directory/implementations/scheduler-laws"
+
+[[require]]
+name = "hydra-lib-directory-laws"
+path = "packages/control/directory/laws"
+
+[[require]]
+name = "hydra-lib-directory-session"
+path = "packages/control/directory/session"
+
+[[require]]
+name = "hydra-lib-elasticity"
+path = "packages/control/elasticity/core"
+
+[[require]]
+name = "hydra-lib-elasticity-files"
+path = "packages/control/elasticity/implementations/files"
+
+[[require]]
+name = "hydra-lib-elasticity-files-laws"
+path = "packages/control/elasticity/implementations/files-laws"
+
+[[require]]
+name = "hydra-lib-elasticity-rpc"
+path = "packages/control/elasticity/implementations/grpc"
+
+[[require]]
+name = "hydra-lib-elasticity-rpc-laws"
+path = "packages/control/elasticity/implementations/grpc-laws"
+
+[[require]]
+name = "hydra-lib-elasticity-kubernetes"
+path = "packages/control/elasticity/implementations/kubernetes"
+
+[[require]]
+name = "hydra-lib-elasticity-kubernetes-laws"
+path = "packages/control/elasticity/implementations/kubernetes-laws"
+
+[[require]]
+name = "hydra-lib-elasticity-postgres"
+path = "packages/control/elasticity/implementations/postgres"
+
+[[require]]
+name = "hydra-lib-elasticity-postgres-laws"
+path = "packages/control/elasticity/implementations/postgres-laws"
+
+[[require]]
+name = "hydra-lib-elasticity-runtime"
+path = "packages/control/elasticity/implementations/runtime"
+
+[[require]]
+name = "hydra-lib-elasticity-scheduler"
+path = "packages/control/elasticity/implementations/scheduler"
+
+[[require]]
+name = "hydra-lib-elasticity-scheduler-postgres"
+path = "packages/control/elasticity/implementations/scheduler-postgres"
+
+[[require]]
+name = "hydra-lib-elasticity-scheduler-postgres-laws"
+path = "packages/control/elasticity/implementations/scheduler-postgres-laws"
+
+[[require]]
+name = "hydra-lib-elasticity-sqlite"
+path = "packages/control/elasticity/implementations/sqlite"
+
+[[require]]
+name = "hydra-lib-elasticity-systemd"
+path = "packages/control/elasticity/implementations/systemd"
+
+[[require]]
+name = "hydra-lib-elasticity-systemd-laws"
+path = "packages/control/elasticity/implementations/systemd-laws"
+
+[[require]]
+name = "hydra-lib-elasticity-laws"
+path = "packages/control/elasticity/laws"
+
+[[require]]
+name = "hydra-lib-elasticity-session"
+path = "packages/control/elasticity/session"
+
+[[require]]
+name = "hydra-lib-queue"
+path = "packages/control/queue/core"
+
+[[require]]
+name = "hydra-lib-queue-rpc"
+path = "packages/control/queue/implementations/grpc"
+
+[[require]]
+name = "hydra-lib-queue-rpc-laws"
+path = "packages/control/queue/implementations/grpc-laws"
+
+[[require]]
+name = "hydra-lib-queue-nix"
+path = "packages/control/queue/implementations/nix"
+
+[[require]]
+name = "hydra-lib-queue-nix-laws"
+path = "packages/control/queue/implementations/nix-laws"
+
+[[require]]
+name = "hydra-lib-queue-postgres"
+path = "packages/control/queue/implementations/postgres"
+
+[[require]]
+name = "hydra-lib-queue-postgres-laws"
+path = "packages/control/queue/implementations/postgres-laws"
+
+[[require]]
+name = "hydra-lib-queue-sqlite"
+path = "packages/control/queue/implementations/sqlite"
+
+[[require]]
+name = "hydra-lib-queue-sqlite-laws"
+path = "packages/control/queue/implementations/sqlite-laws"
+
+[[require]]
+name = "hydra-lib-queue-laws"
+path = "packages/control/queue/laws"
+
+[[require]]
+name = "hydra-lib-registry-realization-api"
+path = "packages/control/registry/api-realizations"
+
+[[require]]
+name = "hydra-lib-registry-api"
+path = "packages/control/registry/api-runs"
+
+[[require]]
+name = "hydra-lib-registry"
+path = "packages/control/registry/core"
+
+[[require]]
+name = "hydra-lib-registry-shards"
+path = "packages/control/registry/core-shards"
+
+[[require]]
+name = "hydra-lib-registry-rpc"
+path = "packages/control/registry/implementations/grpc"
+
+[[require]]
+name = "hydra-lib-registry-rpc-laws"
+path = "packages/control/registry/implementations/grpc-laws"
+
+[[require]]
+name = "hydra-lib-registry-shard-sqlite"
+path = "packages/control/registry/implementations/shard-sqlite"
+
+[[require]]
+name = "hydra-lib-registry-shard-sqlite-laws"
+path = "packages/control/registry/implementations/shard-sqlite-laws"
+
+[[require]]
+name = "hydra-lib-registry-colocated"
+path = "packages/control/registry/implementations/sqlite-loopback"
+
+[[require]]
+name = "hydra-lib-registry-storage"
+path = "packages/control/registry/implementations/storage-common"
+
+[[require]]
+name = "hydra-lib-registry-storage-laws"
+path = "packages/control/registry/implementations/storage-laws"
+
+[[require]]
+name = "hydra-lib-registry-postgres"
+path = "packages/control/registry/implementations/storage-postgres"
+
+[[require]]
+name = "hydra-lib-registry-sqlite"
+path = "packages/control/registry/implementations/storage-sqlite"
+
+[[require]]
+name = "hydra-lib-registry-laws"
+path = "packages/control/registry/laws"
+
+[[require]]
+name = "hydra-lib-system-laws"
+path = "packages/control/system-laws"
+
+[[require]]
+name = "hydra-lib-foundation"
+path = "packages/foundation/core"
+
+[[require]]
+name = "hydra-lib-foundation-proof"
+path = "packages/foundation/proof"
+
+[[require]]
+name = "hydra-lib-semantics"
+path = "packages/foundation/semantics"
+
+[[require]]
+name = "hydra-lib-jobset-api"
+path = "packages/gateways/jobset/api"
+
+[[require]]
+name = "hydra-lib-direct"
+path = "packages/gateways/jobset/implementations/direct"
+
+[[require]]
+name = "hydra-lib-direct-laws"
+path = "packages/gateways/jobset/implementations/direct-laws"
+
+[[require]]
+name = "hydra-lib-jobset-sqlite"
+path = "packages/gateways/jobset/implementations/sqlite"
+
+[[require]]
+name = "hydra-lib-jobset-laws"
+path = "packages/gateways/jobset/laws"
+
+[[require]]
+name = "hydra-lib-jobset-session"
+path = "packages/gateways/jobset/session"
+
+[[require]]
+name = "hydra-lib-web"
+path = "packages/gateways/web/implementations/gateway"
+
+[[require]]
+name = "hydra-lib-web-laws-gateway"
+path = "packages/gateways/web/implementations/gateway-laws"
+
+[[require]]
+name = "hydra-lib-web-local"
+path = "packages/gateways/web/implementations/local"
+
+[[require]]
+name = "hydra-lib-web-laws-local"
+path = "packages/gateways/web/implementations/local-laws"
+
+[[require]]
+name = "hydra-lib-authority"
+path = "packages/storage/authority/core"
+
+[[require]]
+name = "hydra-lib-authority-laws"
+path = "packages/storage/authority/laws"
+
+[[require]]
+name = "hydra-lib-authority-session"
+path = "packages/storage/authority/session"
+
+[[require]]
+name = "hydra-lib-completion-api"
+path = "packages/storage/completion/api"
+
+[[require]]
+name = "hydra-lib-completion-promotion"
+path = "packages/storage/completion/core"
+
+[[require]]
+name = "hydra-lib-completion-postgres"
+path = "packages/storage/completion/implementations/postgres"
+
+[[require]]
+name = "hydra-lib-completion-postgres-laws"
+path = "packages/storage/completion/implementations/postgres-laws"
+
+[[require]]
+name = "hydra-lib-completion-routing"
+path = "packages/storage/completion/implementations/routing"
+
+[[require]]
+name = "hydra-lib-completion-sql"
+path = "packages/storage/completion/implementations/sql"
+
+[[require]]
+name = "hydra-lib-completion-sql-laws"
+path = "packages/storage/completion/implementations/sql-laws"
+
+[[require]]
+name = "hydra-lib-completion-sqlite"
+path = "packages/storage/completion/implementations/sqlite"
+
+[[require]]
+name = "hydra-lib-completion-sqlite-laws"
+path = "packages/storage/completion/implementations/sqlite-laws"
+
+[[require]]
+name = "hydra-lib-completion-laws"
+path = "packages/storage/completion/laws"
+
+[[require]]
+name = "hydra-lib-notifications"
+path = "packages/storage/notifications/core"
+
+[[require]]
+name = "hydra-lib-notifications-json"
+path = "packages/storage/notifications/implementations/json"
+
+[[require]]
+name = "hydra-lib-notifications-json-laws"
+path = "packages/storage/notifications/implementations/json-laws"
+
+[[require]]
+name = "hydra-lib-notifications-postgres"
+path = "packages/storage/notifications/implementations/postgres"
+
+[[require]]
+name = "hydra-lib-notifications-postgres-laws"
+path = "packages/storage/notifications/implementations/postgres-laws"
+
+[[require]]
+name = "hydra-lib-notifications-sqlite"
+path = "packages/storage/notifications/implementations/sqlite"
+
+[[require]]
+name = "hydra-lib-notifications-sqlite-laws"
+path = "packages/storage/notifications/implementations/sqlite-laws"
+
+[[require]]
+name = "hydra-lib-notifications-laws"
+path = "packages/storage/notifications/laws"
+
+[[require]]
+name = "hydra-lib-store-api"
+path = "packages/storage/store/api"
+
+[[require]]
+name = "hydra-lib-store"
+path = "packages/storage/store/implementations/nix"
+
+[[require]]
+name = "hydra-lib-store-nix-laws"
+path = "packages/storage/store/implementations/nix-laws"
+
+[[require]]
+name = "hydra-lib-store-replica-sqlite"
+path = "packages/storage/store/implementations/replica-sqlite"
+
+[[require]]
+name = "hydra-lib-store-laws"
+path = "packages/storage/store/laws"
+
+[[require]]
+name = "hydra-lib-nix-api"
+path = "packages/substrates/nix/api"
+
+[[require]]
+name = "hydra-lib-nix-activity-api"
+path = "packages/substrates/nix/api-activity"
+
+[[require]]
+name = "hydra-lib-nix"
+path = "packages/substrates/nix/implementations/cli"
+
+[[require]]
+name = "hydra-lib-nix-laws"
+path = "packages/substrates/nix/implementations/cli-laws"
+
+[[require]]
+name = "hydra-lib-managed-build"
+path = "packages/substrates/nix/implementations/managed-build"
+
+[[require]]
+name = "hydra-lib-protocol-api"
+path = "packages/substrates/protocol/api"
+
+[[require]]
+name = "hydra-lib-transport"
+path = "packages/substrates/protocol/implementations/grpc"
+
+[[require]]
+name = "hydra-lib-transport-laws"
+path = "packages/substrates/protocol/implementations/grpc-laws"
+
+[[require]]
+name = "hydra-lib-sessions"
+path = "packages/substrates/protocol/sessions"
+
+[[require]]
+name = "hydra-lib-sql-api"
+path = "packages/substrates/sql/api"
+
+[[require]]
+name = "hydra-lib-sql-postgres"
+path = "packages/substrates/sql/implementations/postgres"
+
+[[require]]
+name = "hydra-lib-sql-postgres-ffi"
+path = "packages/substrates/sql/implementations/postgres-ffi"
+
+[[require]]
+name = "hydra-lib-sql"
+path = "packages/substrates/sql/implementations/process"
+
+[[require]]
+name = "hydra-lib-sql-sqlite"
+path = "packages/substrates/sql/implementations/sqlite"
+
+[[require]]
+name = "hydra-lib-sql-sqlite-ffi"
+path = "packages/substrates/sql/implementations/sqlite-ffi"
+
+[[require]]
+name = "hydra-lib-sql-sqlite-laws"
+path = "packages/substrates/sql/implementations/sqlite-laws"
 
 [[require]]
 name = "hydra-build-ingress"
 path = "services/build-ingress"
 
 [[require]]
-name = "hydra-run"
-path = "services/run"
-
-[[require]]
-name = "hydra-scheduler"
-path = "services/scheduler"
-
-[[require]]
-name = "hydra-phase-forecast"
-path = "services/phase-forecast"
-
-[[require]]
-name = "hydra-phase-collect"
-path = "services/phase-collect"
-
-[[require]]
-name = "hydra-scheduler-highs"
-path = "services/scheduler-highs"
-
-[[require]]
-name = "hydra-scheduler-postgres"
-path = "services/scheduler-postgres"
+name = "hydra-direct-gateway"
+path = "services/direct-gateway"
 
 [[require]]
 name = "hydra-evaluation-reconciler-postgres"
 path = "services/evaluation-reconciler-postgres"
+
+[[require]]
+name = "hydra-lean-evaluator"
+path = "services/lean-evaluator"
+
+[[require]]
+name = "hydra-managed-admission-postgres"
+path = "services/managed-admission-postgres"
+
+[[require]]
+name = "hydra-managed-build"
+path = "services/managed-build"
+
+[[require]]
+name = "hydra-managed-warm-executor"
+path = "services/managed-warm-executor"
+
+[[require]]
+name = "hydra-managed-warm-issuer-postgres"
+path = "services/managed-warm-issuer-postgres"
 
 [[require]]
 name = "hydra-managed-warm-scaler-postgres"
@@ -568,60 +788,60 @@ name = "hydra-managed-warm-setup-postgres"
 path = "services/managed-warm-setup-postgres"
 
 [[require]]
-name = "hydra-managed-warm-issuer-postgres"
-path = "services/managed-warm-issuer-postgres"
-
-[[require]]
-name = "hydra-publication-archive"
-path = "services/publication-archive"
-
-[[require]]
-name = "hydra-managed-admission-postgres"
-path = "services/managed-admission-postgres"
-
-[[require]]
 name = "hydra-managed-warm-worker-postgres"
 path = "services/managed-warm-worker-postgres"
 
 [[require]]
-name = "hydra-managed-warm-executor"
-path = "services/managed-warm-executor"
+name = "hydra-phase-collect"
+path = "services/phase-collect"
+
+[[require]]
+name = "hydra-phase-forecast"
+path = "services/phase-forecast"
 
 [[require]]
 name = "hydra-postgres-promote"
 path = "services/postgres-promote"
 
 [[require]]
-name = "hydra-trigger-registry"
-path = "services/trigger-registry"
+name = "hydra-publication-archive"
+path = "services/publication-archive"
 
 [[require]]
-name = "hydra-direct-gateway"
-path = "services/direct-gateway"
+name = "hydra-run"
+path = "services/run"
+
+[[require]]
+name = "hydra-scheduler"
+path = "services/scheduler"
+
+[[require]]
+name = "hydra-scheduler-highs"
+path = "services/scheduler-highs"
+
+[[require]]
+name = "hydra-scheduler-postgres"
+path = "services/scheduler-postgres"
+
+[[require]]
+name = "hydra-trigger-registry"
+path = "services/trigger-registry"
 
 [[require]]
 name = "hydra-web-gateway"
 path = "services/web-gateway"
 
 [[require]]
-name = "hydra-lean-evaluator"
-path = "services/lean-evaluator"
-
-[[require]]
 name = "hydra-worker"
 path = "services/worker"
 
-[[require]]
-name = "hydra-managed-build"
-path = "services/managed-build"
-
-# Blueprint caches declaration source paths in the manual's compiled modules.
 [[input_file]]
 name = "manualLakeManifest"
 path = "lake-manifest.json"
 
 [[lean_lib]]
 moreLeanArgs = [
+    "-Dweak.verso.blueprint.project=HydraDocs",
     "-Dweak.verso.blueprint.foldCodeBlocks=true",
     "-Dweak.verso.blueprint.externalCode.sourceLinkTemplate=-verso-data/source/{module}.html#L{line}",
 ]

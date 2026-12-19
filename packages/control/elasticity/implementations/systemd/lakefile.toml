@@ -1,0 +1,17 @@
+defaultTargets = ["HydraElasticitySystemd"]
+name = "hydra-lib-elasticity-systemd"
+
+[leanOptions]
+warningAsError = true
+
+[[require]]
+name = "hydra-lib-elasticity"
+path = "../../core"
+
+[[require]]
+name = "hydra-lib-worker-recovery"
+path = "../../../../compute/worker/api-recovery"
+
+[[lean_lib]]
+globs = [ "HydraElasticitySystemd.+" ]
+name = "HydraElasticitySystemd"

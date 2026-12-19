@@ -1,0 +1,74 @@
+defaultTargets = ["HydraWorkerRpcLaws"]
+name = "hydra-lib-worker-rpc-laws"
+
+[leanOptions]
+warningAsError = true
+
+[[require]]
+name = "hydra-lib-authority"
+path = "../../../../storage/authority/core"
+
+[[require]]
+name = "hydra-lib-authority-laws"
+path = "../../../../storage/authority/laws"
+
+[[require]]
+name = "hydra-lib-completion-api"
+path = "../../../../storage/completion/api"
+
+[[require]]
+name = "hydra-lib-foundation-proof"
+path = "../../../../foundation/proof"
+
+[[require]]
+name = "hydra-lib-nix-execution"
+path = "../nix-execution"
+
+[[require]]
+name = "hydra-lib-nix-execution-laws"
+path = "../nix-execution-laws"
+
+[[require]]
+name = "hydra-lib-sessions"
+path = "../../../../substrates/protocol/sessions"
+
+[[require]]
+name = "hydra-lib-transport"
+path = "../../../../substrates/protocol/implementations/grpc"
+
+[[require]]
+name = "hydra-lib-transport-laws"
+path = "../../../../substrates/protocol/implementations/grpc-laws"
+
+[[require]]
+name = "hydra-lib-worker"
+path = "../../core"
+
+[[require]]
+name = "hydra-lib-worker-laws"
+path = "../../laws"
+
+[[require]]
+name = "hydra-lib-worker-rpc"
+path = "../grpc"
+
+[[require]]
+name = "hydra-lib-worker-server"
+path = "../server"
+
+[[require]]
+name = "hydra-lib-worker-server-laws"
+path = "../server-laws"
+
+[[require]]
+name = "hydra-lib-worker-session"
+path = "../../session"
+
+[[require]]
+git = "https://github.com/RileyBetts/lean-grpc.git"
+name = "lean-grpc"
+rev = "2e7712ae2f43a26a03790b573e2d788616cef655"
+
+[[lean_lib]]
+globs = [ "HydraWorkerRpcLaws.+" ]
+name = "HydraWorkerRpcLaws"

@@ -12,7 +12,7 @@ program
     {
       lib,
       writeShellApplication,
-      postgresql_17,
+      postgresql,
       sqlite,
     }:
 
@@ -21,7 +21,7 @@ program
       inheritPath = false;
       text = ''
         exec ${lib.getExe program} \
-          ${postgresql_17}/bin/psql ${sqlite.bin}/bin/sqlite3 "$@"
+          ${postgresql}/bin/psql ${sqlite.bin}/bin/sqlite3 "$@"
       '';
     };
 }

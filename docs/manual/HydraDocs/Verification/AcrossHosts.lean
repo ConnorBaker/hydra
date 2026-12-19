@@ -4,7 +4,6 @@ import VersoManual
 open Verso.Genre Manual
 open Informal
 
-set_option verso.blueprint.project "HydraDocs"
 
 #doc (Manual) "Evaluation across hosts" =>
 
@@ -101,7 +100,7 @@ Requires explicit restart and surviving origin, journal and key. Periodic repair
 
 ## Gateway and worker observations
 
-`lean-tests/NamedQueueGateway.py` uses the HTTP API, loopback gRPC and a provisioned derivation in a private store. The trusted case accepts direct worker success. File targets stay stable and each retained identity has one writable history.
+`lean-tests/control/NamedQueueGateway.py` uses the HTTP API, loopback gRPC and a provisioned derivation in a private store. The trusted case accepts direct worker success. File targets stay stable and each retained identity has one writable history.
 
 :::table +header
 * * Case
@@ -501,10 +500,10 @@ After the worker, authority listener, planner and cache stopped, restarted ingre
 
 ## Checking the delivery adapter in isolation
 
-* `lean-tests/NamedRetention.lean` uses SQLite and simulated execution records. {bpref "named-delivery-worker-read"}[Issuance] reads the original grant after settlement. It rejects wrong claimants, another generation’s reference for the same output, released bindings and replacement grants. Replacement can still justify worker retention. With a synthetic citation and two grants for one closure, recovery must reject a changed invocation and fail once the original hold ends.
-* `lean-tests/NamedDeliveryGrpc.lean` in `lean-laws` needs no listener or store. With artifact and nonce fixed, the {bpref "named-delivery-echo"}[decoder] rejects an old confirmation after reassignment. Oversized replies fail after simulated installation. A fresh probe succeeds without publication and a read pinned to the recovered reference gives a fresh observation.
+* `lean-tests/gateways/NamedRetention.lean` uses SQLite and simulated execution records. {bpref "named-delivery-worker-read"}[Issuance] reads the original grant after settlement. It rejects wrong claimants, another generation’s reference for the same output, released bindings and replacement grants. Replacement can still justify worker retention. With a synthetic citation and two grants for one closure, recovery must reject a changed invocation and fail once the original hold ends.
+* `lean-tests/gateways/NamedDeliveryGrpc.lean` in `lean-laws` needs no listener or store. With artifact and nonce fixed, the {bpref "named-delivery-echo"}[decoder] rejects an old confirmation after reassignment. Oversized replies fail after simulated installation. A fresh probe succeeds without publication and a read pinned to the recovered reference gives a fresh observation.
 
-For regeneration, build `protocGenLean4Grpc` from pinned `lean-grpc`. Set `PROTOC` to the Nix-provided protobuf compiler and run `bash packages/store/implementations/delivery-grpc/HydraDeliveryRpc/NamedDelivery/regenerate.sh` from the repository root. The script adapts the final namespace terminator to Lean.
+For regeneration, build `protocGenLean4Grpc` from pinned `lean-grpc`. Set `PROTOC` to the Nix-provided protobuf compiler and run `bash packages/control/delivery/implementations/grpc/HydraDeliveryRpc/NamedDelivery/regenerate.sh` from the repository root. The script adapts the final namespace terminator to Lean.
 
 # Evaluation shards
 %%%

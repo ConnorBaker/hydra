@@ -1,0 +1,1437 @@
+diff --git a/Bytes.lean b/Bytes.lean
+index a14807f..0ccecaf 100644
+--- a/Bytes.lean
++++ b/Bytes.lean
+@@ -2,9 +2,13 @@
+ Copyright © 2026, Riley Betts Ltd (rileybetts.ai)
+ Released under Apache 2.0 license as described in the file LICENSE.
+ -/
+-import Bytes.Slice
+-import Bytes.BE
+-import Bytes.Pool
++module
++
++public import Bytes.Slice
++public import Bytes.BE
++public import Bytes.Pool
++
++@[expose] public section
+ 
+ /- Performance-oriented byte helpers for the Lean gRPC stack. -/
+ def Bytes.hello : String := "Bytes"
+diff --git a/Bytes/BE.lean b/Bytes/BE.lean
+index 83faa07..64ab4c2 100644
+--- a/Bytes/BE.lean
++++ b/Bytes/BE.lean
+@@ -2,7 +2,11 @@
+ Copyright © 2026, Riley Betts Ltd (rileybetts.ai)
+ Released under Apache 2.0 license as described in the file LICENSE.
+ -/
+-import Bytes.Slice
++module
++
++public import Bytes.Slice
++
++public section
+ 
+ namespace Bytes
+ namespace BE
+diff --git a/Bytes/Pool.lean b/Bytes/Pool.lean
+index b8194aa..9290dd1 100644
+--- a/Bytes/Pool.lean
++++ b/Bytes/Pool.lean
+@@ -2,6 +2,10 @@
+ Copyright © 2026, Riley Betts Ltd (rileybetts.ai)
+ Released under Apache 2.0 license as described in the file LICENSE.
+ -/
++module
++
++
++@[expose] public section
+ namespace Bytes
+ 
+ /-- Simple recycle pool for write buffers (per-connection use). -/
+diff --git a/Bytes/Slice.lean b/Bytes/Slice.lean
+index 37cd620..85f17d8 100644
+--- a/Bytes/Slice.lean
++++ b/Bytes/Slice.lean
+@@ -2,6 +2,10 @@
+ Copyright © 2026, Riley Betts Ltd (rileybetts.ai)
+ Released under Apache 2.0 license as described in the file LICENSE.
+ -/
++module
++
++
++@[expose] public section
+ namespace Bytes
+ 
+ /-- A view into a `ByteArray` without copying. -/
+diff --git a/Grpc.lean b/Grpc.lean
+index 0432692..c10fee8 100644
+--- a/Grpc.lean
++++ b/Grpc.lean
+@@ -2,41 +2,45 @@
+ Copyright © 2026, Riley Betts Ltd (rileybetts.ai)
+ Released under Apache 2.0 license as described in the file LICENSE.
+ -/
+-import Bytes
+-import Hpack
+-import H2
+-import Proto
+-import Grpc.Status
+-import Grpc.StatusDetails
+-import Grpc.Compression
+-import Grpc.Message
+-import Grpc.Metadata
+-import Grpc.PeerIdentity
+-import Grpc.Server
+-import Grpc.Client
+-import Grpc.Stream
+-import Grpc.Native.Tls
+-import Grpc.Tls
+-import Grpc.Credentials
+-import Grpc.Resolver
+-import Grpc.Balancer
+-import Grpc.ServiceConfig
+-import Grpc.Retry
+-import Grpc.Channel
+-import Grpc.Health
+-import Grpc.Reflection
+-import Grpc.Channelz
+-import Grpc.Adc
+-import Grpc.Gcp
+-import Grpc.Jwt
+-import Grpc.Orca
+-import Grpc.Xds
+-import Grpc.Xds.Discovery
+-import Grpc.XdsAds
+-import Grpc.BinaryLog
+-import Grpc.Stats
+-import Grpc.Grpclb
+-import Grpc.Interceptor
++module
++
++public import Bytes
++public import Hpack
++public import H2
++public import Proto
++public import Grpc.Status
++public import Grpc.StatusDetails
++public import Grpc.Compression
++public import Grpc.Message
++public import Grpc.Metadata
++public import Grpc.PeerIdentity
++public import Grpc.Server
++public import Grpc.Client
++public import Grpc.Stream
++public import Grpc.Native.Tls
++public import Grpc.Tls
++public import Grpc.Credentials
++public import Grpc.Resolver
++public import Grpc.Balancer
++public import Grpc.ServiceConfig
++public import Grpc.Retry
++public import Grpc.Channel
++public import Grpc.Health
++public import Grpc.Reflection
++public import Grpc.Channelz
++public import Grpc.Adc
++public import Grpc.Gcp
++public import Grpc.Jwt
++public import Grpc.Orca
++public import Grpc.Xds
++public import Grpc.Xds.Discovery
++public import Grpc.XdsAds
++public import Grpc.BinaryLog
++public import Grpc.Stats
++public import Grpc.Grpclb
++public import Grpc.Interceptor
++
++@[expose] public section
+ 
+ namespace Grpc
+ def version : String := "1.5.0"
+diff --git a/Grpc/Adc.lean b/Grpc/Adc.lean
+index 8271e53..4f0c5ce 100644
+--- a/Grpc/Adc.lean
++++ b/Grpc/Adc.lean
+@@ -2,11 +2,15 @@
+ Copyright © 2026, Riley Betts Ltd (rileybetts.ai)
+ Released under Apache 2.0 license as described in the file LICENSE.
+ -/
+-import Lean.Data.Json
+-import Grpc.Jwt
+-import Grpc.Native.Tls
+-import Grpc.Credentials
+-import Grpc.Metadata
++module
++
++public import Lean.Data.Json
++public import Grpc.Jwt
++public import Grpc.Native.Tls
++public import Grpc.Credentials
++public import Grpc.Metadata
++
++public section
+ 
+ open Lean (Json)
+ 
+diff --git a/Grpc/Balancer.lean b/Grpc/Balancer.lean
+index 1f7195e..da260ed 100644
+--- a/Grpc/Balancer.lean
++++ b/Grpc/Balancer.lean
+@@ -2,7 +2,11 @@
+ Copyright © 2026, Riley Betts Ltd (rileybetts.ai)
+ Released under Apache 2.0 license as described in the file LICENSE.
+ -/
+-import Grpc.Resolver
++module
++
++public import Grpc.Resolver
++
++@[expose] public section
+ 
+ namespace Grpc.Balancer
+ 
+diff --git a/Grpc/BinaryLog.lean b/Grpc/BinaryLog.lean
+index 4e1fa48..3ae46be 100644
+--- a/Grpc/BinaryLog.lean
++++ b/Grpc/BinaryLog.lean
+@@ -2,11 +2,15 @@
+ Copyright © 2026, Riley Betts Ltd (rileybetts.ai)
+ Released under Apache 2.0 license as described in the file LICENSE.
+ -/
+-import Hpack
+-import Grpc.Status
+-import Grpc.Metadata
+-import Grpc.Server
+-import Grpc.Channel
++module
++
++public import Hpack
++public import Grpc.Status
++public import Grpc.Metadata
++public import Grpc.Server
++public import Grpc.Channel
++
++@[expose] public section
+ 
+ namespace Grpc.BinaryLog
+ 
+diff --git a/Grpc/Channel.lean b/Grpc/Channel.lean
+index 6e77610..8c6a88c 100644
+--- a/Grpc/Channel.lean
++++ b/Grpc/Channel.lean
+@@ -2,23 +2,27 @@
+ Copyright © 2026, Riley Betts Ltd (rileybetts.ai)
+ Released under Apache 2.0 license as described in the file LICENSE.
+ -/
+-import H2
+-import Hpack
+-import Grpc.Client
+-import Grpc.Status
+-import Grpc.Message
+-import Grpc.Metadata
+-import Grpc.Stream
+-import Grpc.Compression
+-import Grpc.Resolver
+-import Grpc.Balancer
+-import Grpc.Credentials
+-import Grpc.Tls
+-import Grpc.ServiceConfig
+-import Grpc.Retry
+-import Grpc.Xds
+-import Grpc.XdsAds
+-import Std.Async
++module
++
++public import H2
++public import Hpack
++public import Grpc.Client
++public import Grpc.Status
++public import Grpc.Message
++public import Grpc.Metadata
++public import Grpc.Stream
++public import Grpc.Compression
++public import Grpc.Resolver
++public import Grpc.Balancer
++public import Grpc.Credentials
++public import Grpc.Tls
++public import Grpc.ServiceConfig
++public import Grpc.Retry
++public import Grpc.Xds
++public import Grpc.XdsAds
++public import Std.Async
++
++public section
+ 
+ open Std.Async
+ 
+diff --git a/Grpc/Channelz.lean b/Grpc/Channelz.lean
+index 7983ee0..045e85c 100644
+--- a/Grpc/Channelz.lean
++++ b/Grpc/Channelz.lean
+@@ -2,9 +2,13 @@
+ Copyright © 2026, Riley Betts Ltd (rileybetts.ai)
+ Released under Apache 2.0 license as described in the file LICENSE.
+ -/
+-import Grpc.Server
+-import Grpc.Status
+-import Proto.Wire
++module
++
++public import Grpc.Server
++public import Grpc.Status
++public import Proto.Wire
++
++public section
+ 
+ namespace Grpc.Channelz
+ 
+diff --git a/Grpc/Client.lean b/Grpc/Client.lean
+index b43bed2..076e8e2 100644
+--- a/Grpc/Client.lean
++++ b/Grpc/Client.lean
+@@ -2,14 +2,18 @@
+ Copyright © 2026, Riley Betts Ltd (rileybetts.ai)
+ Released under Apache 2.0 license as described in the file LICENSE.
+ -/
+-import Bytes.Slice
+-import H2
+-import Hpack
+-import Grpc.Status
+-import Grpc.Message
+-import Grpc.Metadata
+-import Grpc.Compression
+-import Std.Async
++module
++
++public import Bytes.Slice
++public import H2
++public import Hpack
++public import Grpc.Status
++public import Grpc.Message
++public import Grpc.Metadata
++public import Grpc.Compression
++public import Std.Async
++
++public section
+ 
+ open Std.Async
+ 
+diff --git a/Grpc/Codegen/Emit.lean b/Grpc/Codegen/Emit.lean
+index 205d6b7..7194ff3 100644
+--- a/Grpc/Codegen/Emit.lean
++++ b/Grpc/Codegen/Emit.lean
+@@ -2,8 +2,12 @@
+ Copyright © 2026, Riley Betts Ltd (rileybetts.ai)
+ Released under Apache 2.0 license as described in the file LICENSE.
+ -/
+-import Proto.Wire
+-import Bytes.Slice
++module
++
++public import Proto.Wire
++public import Bytes.Slice
++
++public section
+ 
+ namespace Grpc.Codegen
+ 
+diff --git a/Grpc/Codegen/Plugin.lean b/Grpc/Codegen/Plugin.lean
+index 4d14777..88d7fba 100644
+--- a/Grpc/Codegen/Plugin.lean
++++ b/Grpc/Codegen/Plugin.lean
+@@ -2,8 +2,12 @@
+ Copyright © 2026, Riley Betts Ltd (rileybetts.ai)
+ Released under Apache 2.0 license as described in the file LICENSE.
+ -/
+-import Grpc.Codegen.Emit
+-import Proto.Wire
++module
++
++public import Grpc.Codegen.Emit
++public import Proto.Wire
++
++@[expose] public section
+ 
+ /-- Read the `CodeGeneratorRequest` from stdin. Per the real `protoc` plugin protocol
+     (see `plugin.cc`/`protogen.go`), protoc writes the raw serialized message to the plugin's
+diff --git a/Grpc/Compression.lean b/Grpc/Compression.lean
+index fa848c0..180cb90 100644
+--- a/Grpc/Compression.lean
++++ b/Grpc/Compression.lean
+@@ -2,9 +2,13 @@
+ Copyright © 2026, Riley Betts Ltd (rileybetts.ai)
+ Released under Apache 2.0 license as described in the file LICENSE.
+ -/
+-import Bytes.Slice
+-import Bytes.Pool
+-import Bytes.BE
++module
++
++public import Bytes.Slice
++public import Bytes.Pool
++public import Bytes.BE
++
++public section
+ 
+ namespace Grpc.Compression
+ 
+diff --git a/Grpc/Credentials.lean b/Grpc/Credentials.lean
+index f93575d..97c527c 100644
+--- a/Grpc/Credentials.lean
++++ b/Grpc/Credentials.lean
+@@ -2,8 +2,12 @@
+ Copyright © 2026, Riley Betts Ltd (rileybetts.ai)
+ Released under Apache 2.0 license as described in the file LICENSE.
+ -/
+-import Grpc.Metadata
+-import Grpc.Tls
++module
++
++public import Grpc.Metadata
++public import Grpc.Tls
++
++@[expose] public section
+ 
+ namespace Grpc.Credentials
+ 
+diff --git a/Grpc/Gcp.lean b/Grpc/Gcp.lean
+index 922215b..22cc83c 100644
+--- a/Grpc/Gcp.lean
++++ b/Grpc/Gcp.lean
+@@ -2,10 +2,14 @@
+ Copyright © 2026, Riley Betts Ltd (rileybetts.ai)
+ Released under Apache 2.0 license as described in the file LICENSE.
+ -/
+-import Grpc.Credentials
+-import Grpc.Metadata
+-import Grpc.Xds
+-import Grpc.Adc
++module
++
++public import Grpc.Credentials
++public import Grpc.Metadata
++public import Grpc.Xds
++public import Grpc.Adc
++
++@[expose] public section
+ 
+ namespace Grpc.Gcp
+ 
+diff --git a/Grpc/Grpclb.lean b/Grpc/Grpclb.lean
+index 1880eef..6db9980 100644
+--- a/Grpc/Grpclb.lean
++++ b/Grpc/Grpclb.lean
+@@ -2,14 +2,18 @@
+ Copyright © 2026, Riley Betts Ltd (rileybetts.ai)
+ Released under Apache 2.0 license as described in the file LICENSE.
+ -/
+-import Proto.Wire
+-import Bytes.Slice
+-import H2
+-import Hpack
+-import Grpc.Metadata
+-import Grpc.Stream
+-import Grpc.Resolver
+-import Grpc.Tls
++module
++
++public import Proto.Wire
++public import Bytes.Slice
++public import H2
++public import Hpack
++public import Grpc.Metadata
++public import Grpc.Stream
++public import Grpc.Resolver
++public import Grpc.Tls
++
++public section
+ 
+ /-! # grpclb — thin client-side `grpc.lb.v1.LoadBalancer/BalanceLoad` shim.
+ 
+diff --git a/Grpc/Health.lean b/Grpc/Health.lean
+index 19867a9..ac5fda6 100644
+--- a/Grpc/Health.lean
++++ b/Grpc/Health.lean
+@@ -2,9 +2,13 @@
+ Copyright © 2026, Riley Betts Ltd (rileybetts.ai)
+ Released under Apache 2.0 license as described in the file LICENSE.
+ -/
+-import Grpc.Server
+-import Grpc.Status
+-import Proto.Wire
++module
++
++public import Grpc.Server
++public import Grpc.Status
++public import Proto.Wire
++
++@[expose] public section
+ 
+ namespace Grpc.Health
+ 
+diff --git a/Grpc/Interceptor.lean b/Grpc/Interceptor.lean
+index 5504cc0..113470a 100644
+--- a/Grpc/Interceptor.lean
++++ b/Grpc/Interceptor.lean
+@@ -2,9 +2,13 @@
+ Copyright © 2026, Riley Betts Ltd (rileybetts.ai)
+ Released under Apache 2.0 license as described in the file LICENSE.
+ -/
+-import Grpc.Server
+-import Grpc.Channel
+-import Grpc.PeerIdentity
++module
++
++public import Grpc.Server
++public import Grpc.Channel
++public import Grpc.PeerIdentity
++
++@[expose] public section
+ 
+ /-! # Client/server interceptor chains for unary calls.
+ 
+diff --git a/Grpc/Jwt.lean b/Grpc/Jwt.lean
+index 8c8e302..6ca860b 100644
+--- a/Grpc/Jwt.lean
++++ b/Grpc/Jwt.lean
+@@ -2,7 +2,11 @@
+ Copyright © 2026, Riley Betts Ltd (rileybetts.ai)
+ Released under Apache 2.0 license as described in the file LICENSE.
+ -/
+-import Grpc.Metadata
++module
++
++public import Grpc.Metadata
++
++public section
+ 
+ namespace Grpc.Jwt
+ 
+diff --git a/Grpc/Message.lean b/Grpc/Message.lean
+index a6fa3b4..e4bf307 100644
+--- a/Grpc/Message.lean
++++ b/Grpc/Message.lean
+@@ -2,10 +2,14 @@
+ Copyright © 2026, Riley Betts Ltd (rileybetts.ai)
+ Released under Apache 2.0 license as described in the file LICENSE.
+ -/
+-import Bytes.Slice
+-import Bytes.BE
+-import Bytes.Pool
+-import Grpc.Compression
++module
++
++public import Bytes.Slice
++public import Bytes.BE
++public import Bytes.Pool
++public import Grpc.Compression
++
++@[expose] public section
+ 
+ namespace Grpc
+ namespace Message
+diff --git a/Grpc/Metadata.lean b/Grpc/Metadata.lean
+index 6be7146..2aad1b6 100644
+--- a/Grpc/Metadata.lean
++++ b/Grpc/Metadata.lean
+@@ -2,9 +2,13 @@
+ Copyright © 2026, Riley Betts Ltd (rileybetts.ai)
+ Released under Apache 2.0 license as described in the file LICENSE.
+ -/
+-import Bytes.Slice
+-import Hpack
+-import Grpc.Status
++module
++
++public import Bytes.Slice
++public import Hpack
++public import Grpc.Status
++
++public section
+ 
+ namespace Grpc
+ 
+diff --git a/Grpc/Native/Tls.lean b/Grpc/Native/Tls.lean
+index ad03755..08f160a 100644
+--- a/Grpc/Native/Tls.lean
++++ b/Grpc/Native/Tls.lean
+@@ -2,8 +2,12 @@
+ Copyright © 2026, Riley Betts Ltd (rileybetts.ai)
+ Released under Apache 2.0 license as described in the file LICENSE.
+ -/
+-import H2.Transport
+-import Grpc.PeerIdentity
++module
++
++public import H2.Transport
++public import Grpc.PeerIdentity
++
++public section
+ 
+ namespace Grpc.Native.Tls
+ 
+diff --git a/Grpc/Orca.lean b/Grpc/Orca.lean
+index 48a92c9..c0d7575 100644
+--- a/Grpc/Orca.lean
++++ b/Grpc/Orca.lean
+@@ -2,16 +2,20 @@
+ Copyright © 2026, Riley Betts Ltd (rileybetts.ai)
+ Released under Apache 2.0 license as described in the file LICENSE.
+ -/
+-import Proto.Wire
+-import Bytes.Slice
+-import Bytes.BE
+-import Bytes.Pool
+-import Hpack
+-import Grpc.Metadata
+-import Grpc.Server
+-import Grpc.Status
+-import Grpc.Stream
+-import Grpc.Channel
++module
++
++public import Proto.Wire
++public import Bytes.Slice
++public import Bytes.BE
++public import Bytes.Pool
++public import Hpack
++public import Grpc.Metadata
++public import Grpc.Server
++public import Grpc.Status
++public import Grpc.Stream
++public import Grpc.Channel
++
++@[expose] public section
+ 
+ namespace Grpc.Orca
+ 
+diff --git a/Grpc/PeerIdentity.lean b/Grpc/PeerIdentity.lean
+index 51818cd..c10e384 100644
+--- a/Grpc/PeerIdentity.lean
++++ b/Grpc/PeerIdentity.lean
+@@ -2,7 +2,11 @@
+ Copyright © 2026, Riley Betts Ltd (rileybetts.ai)
+ Released under Apache 2.0 license as described in the file LICENSE.
+ -/
+-import Grpc.Metadata
++module
++
++public import Grpc.Metadata
++
++@[expose] public section
+ 
+ namespace Grpc
+ 
+diff --git a/Grpc/Reflection.lean b/Grpc/Reflection.lean
+index 03651db..691e3cf 100644
+--- a/Grpc/Reflection.lean
++++ b/Grpc/Reflection.lean
+@@ -2,11 +2,15 @@
+ Copyright © 2026, Riley Betts Ltd (rileybetts.ai)
+ Released under Apache 2.0 license as described in the file LICENSE.
+ -/
+-import Grpc.Server
+-import Grpc.Status
+-import Grpc.Stream
+-import Proto.Wire
+-import Bytes.Slice
++module
++
++public import Grpc.Server
++public import Grpc.Status
++public import Grpc.Stream
++public import Proto.Wire
++public import Bytes.Slice
++
++public section
+ 
+ namespace Grpc.Reflection
+ 
+diff --git a/Grpc/Resolver.lean b/Grpc/Resolver.lean
+index 7bb5ae4..670ccf3 100644
+--- a/Grpc/Resolver.lean
++++ b/Grpc/Resolver.lean
+@@ -2,6 +2,10 @@
+ Copyright © 2026, Riley Betts Ltd (rileybetts.ai)
+ Released under Apache 2.0 license as described in the file LICENSE.
+ -/
++module
++
++
++public section
+ namespace Grpc.Resolver
+ 
+ structure Address where
+diff --git a/Grpc/Retry.lean b/Grpc/Retry.lean
+index a39a494..bb0f39f 100644
+--- a/Grpc/Retry.lean
++++ b/Grpc/Retry.lean
+@@ -2,8 +2,12 @@
+ Copyright © 2026, Riley Betts Ltd (rileybetts.ai)
+ Released under Apache 2.0 license as described in the file LICENSE.
+ -/
+-import Grpc.ServiceConfig
+-import Grpc.Status
++module
++
++public import Grpc.ServiceConfig
++public import Grpc.Status
++
++@[expose] public section
+ 
+ namespace Grpc.Retry
+ 
+diff --git a/Grpc/Server.lean b/Grpc/Server.lean
+index 853108a..8f8c93d 100644
+--- a/Grpc/Server.lean
++++ b/Grpc/Server.lean
+@@ -2,19 +2,23 @@
+ Copyright © 2026, Riley Betts Ltd (rileybetts.ai)
+ Released under Apache 2.0 license as described in the file LICENSE.
+ -/
+-import Bytes.Slice
+-import Bytes.Pool
+-import H2
+-import Hpack
+-import Proto
+-import Grpc.Status
+-import Grpc.Message
+-import Grpc.Metadata
+-import Grpc.PeerIdentity
+-import Grpc.Stream
+-import Grpc.Compression
+-import Grpc.Tls
+-import Std.Async
++module
++
++public import Bytes.Slice
++public import Bytes.Pool
++public import H2
++public import Hpack
++public import Proto
++public import Grpc.Status
++public import Grpc.Message
++public import Grpc.Metadata
++public import Grpc.PeerIdentity
++public import Grpc.Stream
++public import Grpc.Compression
++public import Grpc.Tls
++public import Std.Async
++
++public section
+ 
+ open Std.Async
+ 
+@@ -178,14 +182,14 @@ def registerBidiTyped (s : Server) (service method : String)
+     let (resps, st) ← h reqs
+     return (resps.map encode, st)
+ 
+-private def findHandler (s : Server) (path : String) : Option MethodHandler :=
++def findHandler (s : Server) (path : String) : Option MethodHandler :=
+   Id.run do
+     for m in s.methods do
+       let p := s!"/{m.service}/{m.method}"
+       if p == path then return some m.handler
+     return none
+ 
+-private def headerAscii (h : Hpack.HeaderField) : String × String :=
++def headerAscii (h : Hpack.HeaderField) : String × String :=
+   (String.ofList (h.name.toList.map (fun b => Char.ofNat b.toNat)),
+    String.ofList (h.value.toList.map (fun b => Char.ofNat b.toNat)))
+ 
+diff --git a/Grpc/ServiceConfig.lean b/Grpc/ServiceConfig.lean
+index aaa3019..f4ed03a 100644
+--- a/Grpc/ServiceConfig.lean
++++ b/Grpc/ServiceConfig.lean
+@@ -2,7 +2,11 @@
+ Copyright © 2026, Riley Betts Ltd (rileybetts.ai)
+ Released under Apache 2.0 license as described in the file LICENSE.
+ -/
+-import Lean.Data.Json
++module
++
++public import Lean.Data.Json
++
++public section
+ 
+ namespace Grpc.ServiceConfig
+ 
+diff --git a/Grpc/Stats.lean b/Grpc/Stats.lean
+index f3e0cc5..804da1a 100644
+--- a/Grpc/Stats.lean
++++ b/Grpc/Stats.lean
+@@ -2,6 +2,10 @@
+ Copyright © 2026, Riley Betts Ltd (rileybetts.ai)
+ Released under Apache 2.0 license as described in the file LICENSE.
+ -/
++module
++
++
++@[expose] public section
+ namespace Grpc.Stats
+ 
+ /-- Minimal client/server call counters (a small subset of the gRPC OpenCensus/OpenTelemetry
+diff --git a/Grpc/Status.lean b/Grpc/Status.lean
+index 9378152..8543927 100644
+--- a/Grpc/Status.lean
++++ b/Grpc/Status.lean
+@@ -2,6 +2,10 @@
+ Copyright © 2026, Riley Betts Ltd (rileybetts.ai)
+ Released under Apache 2.0 license as described in the file LICENSE.
+ -/
++module
++
++
++@[expose] public section
+ namespace Grpc
+ 
+ inductive StatusCode where
+diff --git a/Grpc/StatusDetails.lean b/Grpc/StatusDetails.lean
+index 58c76b2..dbb0a48 100644
+--- a/Grpc/StatusDetails.lean
++++ b/Grpc/StatusDetails.lean
+@@ -2,9 +2,13 @@
+ Copyright © 2026, Riley Betts Ltd (rileybetts.ai)
+ Released under Apache 2.0 license as described in the file LICENSE.
+ -/
+-import Proto.WellKnown
+-import Grpc.Status
+-import Grpc.Metadata
++module
++
++public import Proto.WellKnown
++public import Grpc.Status
++public import Grpc.Metadata
++
++@[expose] public section
+ 
+ namespace Grpc.StatusDetails
+ 
+diff --git a/Grpc/Stream.lean b/Grpc/Stream.lean
+index 6ea625d..ce78195 100644
+--- a/Grpc/Stream.lean
++++ b/Grpc/Stream.lean
+@@ -2,16 +2,20 @@
+ Copyright © 2026, Riley Betts Ltd (rileybetts.ai)
+ Released under Apache 2.0 license as described in the file LICENSE.
+ -/
+-import Bytes.Pool
+-import Bytes.Slice
+-import Bytes.BE
+-import H2
+-import Hpack
+-import Grpc.Status
+-import Grpc.Message
+-import Grpc.Metadata
+-import Grpc.PeerIdentity
+-import Grpc.Client
++module
++
++public import Bytes.Pool
++public import Bytes.Slice
++public import Bytes.BE
++public import H2
++public import Hpack
++public import Grpc.Status
++public import Grpc.Message
++public import Grpc.Metadata
++public import Grpc.PeerIdentity
++public import Grpc.Client
++
++public section
+ 
+ namespace Grpc.Stream
+ 
+diff --git a/Grpc/Tls.lean b/Grpc/Tls.lean
+index c6979da..608c876 100644
+--- a/Grpc/Tls.lean
++++ b/Grpc/Tls.lean
+@@ -2,11 +2,15 @@
+ Copyright © 2026, Riley Betts Ltd (rileybetts.ai)
+ Released under Apache 2.0 license as described in the file LICENSE.
+ -/
+-import H2
+-import Grpc.Resolver
+-import Grpc.Native.Tls
+-import Grpc.PeerIdentity
+-import Std.Async
++module
++
++public import H2
++public import Grpc.Resolver
++public import Grpc.Native.Tls
++public import Grpc.PeerIdentity
++public import Std.Async
++
++public section
+ 
+ open Std.Async
+ 
+diff --git a/Grpc/Xds.lean b/Grpc/Xds.lean
+index b18c2d4..328e412 100644
+--- a/Grpc/Xds.lean
++++ b/Grpc/Xds.lean
+@@ -7,7 +7,11 @@ LGSEC-2026-32: Replaced the ad-hoc string-scraper in `parseBootstrap` /
+ that correctly handles arbitrary whitespace, field ordering, nested objects,
+ escaped characters in string values, and unterminated-value attacks.
+ -/
+-import Grpc.Resolver
++module
++
++public import Grpc.Resolver
++
++public section
+ 
+ namespace Grpc.Xds
+ 
+diff --git a/Grpc/Xds/Discovery.lean b/Grpc/Xds/Discovery.lean
+index d12f8de..9964fc5 100644
+--- a/Grpc/Xds/Discovery.lean
++++ b/Grpc/Xds/Discovery.lean
+@@ -2,11 +2,15 @@
+ Copyright © 2026, Riley Betts Ltd (rileybetts.ai)
+ Released under Apache 2.0 license as described in the file LICENSE.
+ -/
+-import Proto.Wire
+-import Proto.WellKnown
+-import Bytes.Slice
+-import Grpc.Resolver
+-import Grpc.Tls
++module
++
++public import Proto.Wire
++public import Proto.WellKnown
++public import Bytes.Slice
++public import Grpc.Resolver
++public import Grpc.Tls
++
++public section
+ 
+ namespace Grpc.Xds.Discovery
+ 
+diff --git a/Grpc/XdsAds.lean b/Grpc/XdsAds.lean
+index e8eb4dc..0df3523 100644
+--- a/Grpc/XdsAds.lean
++++ b/Grpc/XdsAds.lean
+@@ -2,14 +2,18 @@
+ Copyright © 2026, Riley Betts Ltd (rileybetts.ai)
+ Released under Apache 2.0 license as described in the file LICENSE.
+ -/
+-import H2
+-import Hpack
+-import Grpc.Xds
+-import Grpc.Xds.Discovery
+-import Grpc.Metadata
+-import Grpc.Stream
+-import Grpc.Resolver
+-import Grpc.Tls
++module
++
++public import H2
++public import Hpack
++public import Grpc.Xds
++public import Grpc.Xds.Discovery
++public import Grpc.Metadata
++public import Grpc.Stream
++public import Grpc.Resolver
++public import Grpc.Tls
++
++public section
+ 
+ namespace Grpc.XdsAds
+ 
+diff --git a/H2.lean b/H2.lean
+index 7353ab9..d2d4df9 100644
+--- a/H2.lean
++++ b/H2.lean
+@@ -2,17 +2,21 @@
+ Copyright © 2026, Riley Betts Ltd (rileybetts.ai)
+ Released under Apache 2.0 license as described in the file LICENSE.
+ -/
+-import Bytes
+-import Hpack
+-import H2.Preface
+-import H2.Frame
+-import H2.Settings
+-import H2.Stream
+-import H2.Headers
+-import H2.Connection
+-import H2.Transport
+-import H2.Server
+-import H2.Client
++module
++
++public import Bytes
++public import Hpack
++public import H2.Preface
++public import H2.Frame
++public import H2.Settings
++public import H2.Stream
++public import H2.Headers
++public import H2.Connection
++public import H2.Transport
++public import H2.Server
++public import H2.Client
++
++@[expose] public section
+ 
+ namespace H2
+ def version : String := "0.1.0"
+diff --git a/H2/Client.lean b/H2/Client.lean
+index 4b099a4..6b1dab6 100644
+--- a/H2/Client.lean
++++ b/H2/Client.lean
+@@ -2,16 +2,20 @@
+ Copyright © 2026, Riley Betts Ltd (rileybetts.ai)
+ Released under Apache 2.0 license as described in the file LICENSE.
+ -/
+-import Std.Async.TCP
+-import Std.Net.Addr
+-import Bytes.Slice
+-import Bytes.Pool
+-import Hpack
+-import H2.Preface
+-import H2.Frame
+-import H2.Connection
+-import H2.Server
+-import H2.Transport
++module
++
++public import Std.Async.TCP
++public import Std.Net.Addr
++public import Bytes.Slice
++public import Bytes.Pool
++public import Hpack
++public import H2.Preface
++public import H2.Frame
++public import H2.Connection
++public import H2.Server
++public import H2.Transport
++
++@[expose] public section
+ 
+ open Std.Async
+ open Std.Net
+diff --git a/H2/Connection.lean b/H2/Connection.lean
+index 237f2c3..aa1b638 100644
+--- a/H2/Connection.lean
++++ b/H2/Connection.lean
+@@ -2,15 +2,19 @@
+ Copyright © 2026, Riley Betts Ltd (rileybetts.ai)
+ Released under Apache 2.0 license as described in the file LICENSE.
+ -/
+-import Std.Async.TCP
+-import Bytes.Slice
+-import Bytes.BE
+-import Bytes.Pool
+-import Hpack
+-import H2.Frame
+-import H2.Settings
+-import H2.Stream
+-import H2.Headers
++module
++
++public import Std.Async.TCP
++public import Bytes.Slice
++public import Bytes.BE
++public import Bytes.Pool
++public import Hpack
++public import H2.Frame
++public import H2.Settings
++public import H2.Stream
++public import H2.Headers
++
++public section
+ 
+ open Std.Async
+ 
+diff --git a/H2/Frame.lean b/H2/Frame.lean
+index 927c4fa..cce6e39 100644
+--- a/H2/Frame.lean
++++ b/H2/Frame.lean
+@@ -2,10 +2,14 @@
+ Copyright © 2026, Riley Betts Ltd (rileybetts.ai)
+ Released under Apache 2.0 license as described in the file LICENSE.
+ -/
+-import Bytes.Slice
+-import Bytes.BE
+-import Bytes.Pool
+-import H2.Settings
++module
++
++public import Bytes.Slice
++public import Bytes.BE
++public import Bytes.Pool
++public import H2.Settings
++
++@[expose] public section
+ 
+ namespace H2
+ 
+diff --git a/H2/Headers.lean b/H2/Headers.lean
+index e67f36e..d75f7b4 100644
+--- a/H2/Headers.lean
++++ b/H2/Headers.lean
+@@ -2,7 +2,11 @@
+ Copyright © 2026, Riley Betts Ltd (rileybetts.ai)
+ Released under Apache 2.0 license as described in the file LICENSE.
+ -/
+-import Hpack
++module
++
++public import Hpack
++
++public section
+ 
+ namespace H2
+ 
+diff --git a/H2/Preface.lean b/H2/Preface.lean
+index 14e0cfc..1b884ec 100644
+--- a/H2/Preface.lean
++++ b/H2/Preface.lean
+@@ -2,6 +2,10 @@
+ Copyright © 2026, Riley Betts Ltd (rileybetts.ai)
+ Released under Apache 2.0 license as described in the file LICENSE.
+ -/
++module
++
++
++@[expose] public section
+ namespace H2
+ 
+ def clientPreface : ByteArray :=
+diff --git a/H2/Server.lean b/H2/Server.lean
+index 98db7f8..b9c374f 100644
+--- a/H2/Server.lean
++++ b/H2/Server.lean
+@@ -2,16 +2,20 @@
+ Copyright © 2026, Riley Betts Ltd (rileybetts.ai)
+ Released under Apache 2.0 license as described in the file LICENSE.
+ -/
+-import Std.Async.TCP
+-import Std.Net.Addr
+-import Bytes.Slice
+-import Bytes.Pool
+-import Hpack
+-import Bytes.BE
+-import H2.Preface
+-import H2.Frame
+-import H2.Connection
+-import H2.Transport
++module
++
++public import Std.Async.TCP
++public import Std.Net.Addr
++public import Bytes.Slice
++public import Bytes.Pool
++public import Hpack
++public import Bytes.BE
++public import H2.Preface
++public import H2.Frame
++public import H2.Connection
++public import H2.Transport
++
++public section
+ 
+ open Std.Async
+ open Std.Net
+diff --git a/H2/Settings.lean b/H2/Settings.lean
+index dd205ab..06e9591 100644
+--- a/H2/Settings.lean
++++ b/H2/Settings.lean
+@@ -2,6 +2,10 @@
+ Copyright © 2026, Riley Betts Ltd (rileybetts.ai)
+ Released under Apache 2.0 license as described in the file LICENSE.
+ -/
++module
++
++
++@[expose] public section
+ namespace H2
+ 
+ structure Settings where
+diff --git a/H2/Stream.lean b/H2/Stream.lean
+index 1f85dae..8cd6bcd 100644
+--- a/H2/Stream.lean
++++ b/H2/Stream.lean
+@@ -2,8 +2,12 @@
+ Copyright © 2026, Riley Betts Ltd (rileybetts.ai)
+ Released under Apache 2.0 license as described in the file LICENSE.
+ -/
+-import Bytes.Slice
+-import Hpack
++module
++
++public import Bytes.Slice
++public import Hpack
++
++@[expose] public section
+ 
+ namespace H2
+ 
+diff --git a/H2/Transport.lean b/H2/Transport.lean
+index 3747fdd..1a3a9e8 100644
+--- a/H2/Transport.lean
++++ b/H2/Transport.lean
+@@ -2,7 +2,11 @@
+ Copyright © 2026, Riley Betts Ltd (rileybetts.ai)
+ Released under Apache 2.0 license as described in the file LICENSE.
+ -/
+-import Std.Async.TCP
++module
++
++public import Std.Async.TCP
++
++@[expose] public section
+ 
+ open Std.Async
+ 
+diff --git a/Hpack.lean b/Hpack.lean
+index 4ba86fa..34df677 100644
+--- a/Hpack.lean
++++ b/Hpack.lean
+@@ -2,12 +2,16 @@
+ Copyright © 2026, Riley Betts Ltd (rileybetts.ai)
+ Released under Apache 2.0 license as described in the file LICENSE.
+ -/
+-import Bytes.Slice
+-import Bytes.BE
+-import Hpack.StaticTable
+-import Hpack.Huffman
+-import Hpack.Decode
+-import Hpack.Encode
++module
++
++public import Bytes.Slice
++public import Bytes.BE
++public import Hpack.StaticTable
++public import Hpack.Huffman
++public import Hpack.Decode
++public import Hpack.Encode
++
++@[expose] public section
+ 
+ namespace Hpack
+ def version : String := "0.1.0"
+diff --git a/Hpack/Decode.lean b/Hpack/Decode.lean
+index 1f125c1..8077ac2 100644
+--- a/Hpack/Decode.lean
++++ b/Hpack/Decode.lean
+@@ -2,11 +2,15 @@
+ Copyright © 2026, Riley Betts Ltd (rileybetts.ai)
+ Released under Apache 2.0 license as described in the file LICENSE.
+ -/
+-import Bytes.Slice
+-import Bytes.BE
+-import Bytes.Pool
+-import Hpack.StaticTable
+-import Hpack.Huffman
++module
++
++public import Bytes.Slice
++public import Bytes.BE
++public import Bytes.Pool
++public import Hpack.StaticTable
++public import Hpack.Huffman
++
++@[expose] public section
+ 
+ namespace Hpack
+ 
+diff --git a/Hpack/Encode.lean b/Hpack/Encode.lean
+index 9e3b925..faa3664 100644
+--- a/Hpack/Encode.lean
++++ b/Hpack/Encode.lean
+@@ -2,10 +2,14 @@
+ Copyright © 2026, Riley Betts Ltd (rileybetts.ai)
+ Released under Apache 2.0 license as described in the file LICENSE.
+ -/
+-import Bytes.Slice
+-import Hpack.StaticTable
+-import Hpack.Decode
+-import Hpack.Huffman
++module
++
++public import Bytes.Slice
++public import Hpack.StaticTable
++public import Hpack.Decode
++public import Hpack.Huffman
++
++public section
+ 
+ namespace Hpack
+ 
+diff --git a/Hpack/Huffman.lean b/Hpack/Huffman.lean
+index 29671e7..4a6db44 100644
+--- a/Hpack/Huffman.lean
++++ b/Hpack/Huffman.lean
+@@ -6,7 +6,11 @@ LGSEC-2026-23: Replaced linear `fullTable` scan with a pre-built 256-wide
+ lookup trie (O(1) per consumed bit-group).  The decode path is now bounded by
+ input_bytes × 8 trie lookups — no per-symbol linear search.
+ -/
+-import Bytes.Slice
++module
++
++public import Bytes.Slice
++
++public section
+ 
+ namespace Hpack
+ namespace Huffman
+diff --git a/Hpack/StaticTable.lean b/Hpack/StaticTable.lean
+index 8a7e930..51c1bc9 100644
+--- a/Hpack/StaticTable.lean
++++ b/Hpack/StaticTable.lean
+@@ -2,7 +2,11 @@
+ Copyright © 2026, Riley Betts Ltd (rileybetts.ai)
+ Released under Apache 2.0 license as described in the file LICENSE.
+ -/
+-import Bytes.Slice
++module
++
++public import Bytes.Slice
++
++public section
+ 
+ namespace Hpack
+ 
+diff --git a/LeanGrpc.lean b/LeanGrpc.lean
+index a159358..1104fac 100644
+--- a/LeanGrpc.lean
++++ b/LeanGrpc.lean
+@@ -2,11 +2,15 @@
+ Copyright © 2026, Riley Betts Ltd (rileybetts.ai)
+ Released under Apache 2.0 license as described in the file LICENSE.
+ -/
+-import Bytes
+-import Hpack
+-import H2
+-import Proto
+-import Grpc
++module
++
++public import Bytes
++public import Hpack
++public import H2
++public import Proto
++public import Grpc
++
++@[expose] public section
+ 
+ /-- Umbrella library root. -/
+ def LeanGrpc.version : String :=
+diff --git a/Proto.lean b/Proto.lean
+index bf36769..7d30e7c 100644
+--- a/Proto.lean
++++ b/Proto.lean
+@@ -2,12 +2,16 @@
+ Copyright © 2026, Riley Betts Ltd (rileybetts.ai)
+ Released under Apache 2.0 license as described in the file LICENSE.
+ -/
+-import Bytes.Slice
+-import Bytes.Pool
+-import Proto.Wire
+-import Proto.Message
+-import Proto.RouteGuide
+-import Proto.WellKnown
++module
++
++public import Bytes.Slice
++public import Bytes.Pool
++public import Proto.Wire
++public import Proto.Message
++public import Proto.RouteGuide
++public import Proto.WellKnown
++
++@[expose] public section
+ 
+ /- Minimal protobuf wire codec for gRPC payloads.
+    Prefer Lean-zh/protobuf when toolchain versions match; this module keeps
+diff --git a/Proto/Message.lean b/Proto/Message.lean
+index c6fbd45..ed51ec0 100644
+--- a/Proto/Message.lean
++++ b/Proto/Message.lean
+@@ -2,8 +2,12 @@
+ Copyright © 2026, Riley Betts Ltd (rileybetts.ai)
+ Released under Apache 2.0 license as described in the file LICENSE.
+ -/
+-import Bytes.Slice
+-import Proto.Wire
++module
++
++public import Bytes.Slice
++public import Proto.Wire
++
++@[expose] public section
+ 
+ namespace Proto
+ 
+diff --git a/Proto/RouteGuide.lean b/Proto/RouteGuide.lean
+index 95fd526..ddbd3ca 100644
+--- a/Proto/RouteGuide.lean
++++ b/Proto/RouteGuide.lean
+@@ -2,8 +2,12 @@
+ Copyright © 2026, Riley Betts Ltd (rileybetts.ai)
+ Released under Apache 2.0 license as described in the file LICENSE.
+ -/
+-import Bytes.Slice
+-import Proto.Wire
++module
++
++public import Bytes.Slice
++public import Proto.Wire
++
++@[expose] public section
+ 
+ namespace Proto
+ 
+diff --git a/Proto/WellKnown.lean b/Proto/WellKnown.lean
+index cc07bde..2af1106 100644
+--- a/Proto/WellKnown.lean
++++ b/Proto/WellKnown.lean
+@@ -2,8 +2,12 @@
+ Copyright © 2026, Riley Betts Ltd (rileybetts.ai)
+ Released under Apache 2.0 license as described in the file LICENSE.
+ -/
+-import Proto.Wire
+-import Bytes.Slice
++module
++
++public import Proto.Wire
++public import Bytes.Slice
++
++@[expose] public section
+ 
+ namespace Proto.WellKnown
+ 
+diff --git a/Proto/Wire.lean b/Proto/Wire.lean
+index aa8a0c8..92ecbf4 100644
+--- a/Proto/Wire.lean
++++ b/Proto/Wire.lean
+@@ -2,8 +2,12 @@
+ Copyright © 2026, Riley Betts Ltd (rileybetts.ai)
+ Released under Apache 2.0 license as described in the file LICENSE.
+ -/
+-import Bytes.Slice
+-import Bytes.Pool
++module
++
++public import Bytes.Slice
++public import Bytes.Pool
++
++@[expose] public section
+ 
+ namespace Proto
+ namespace Wire
+@@ -157,7 +161,7 @@ def fieldBytes? (fields : Array Field) (n : Nat) : Option ByteArray :=
+         return some f.payload
+     return none
+ 
+-private def decodePackedUInt32 (payload : ByteArray) : Array UInt32 :=
++def decodePackedUInt32 (payload : ByteArray) : Array UInt32 :=
+   Id.run do
+     let s := Bytes.Slice.ofByteArray payload
+     let mut pos : Nat := 0

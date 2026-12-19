@@ -12,14 +12,14 @@ program
     {
       lib,
       writeShellApplication,
-      postgresql_17,
+      postgresql,
     }:
 
     writeShellApplication {
       name = "hydra-managed-warm-scaler-postgres";
       inheritPath = false;
       text = ''
-        exec ${lib.getExe program} ${postgresql_17}/bin/psql "$@"
+        exec ${lib.getExe program} ${postgresql}/bin/psql "$@"
       '';
     };
 }

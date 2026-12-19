@@ -1,4 +1,5 @@
 import HydraWorkerRpc.WorkerDispatch.Grpc
+import HydraWorkerRpcLaws.WorkerDispatch.Grpc
 
 open Lean (FromJson Json fromJson?)
 open Hydra.Agent.Control (Command DispatchHandle Reply)

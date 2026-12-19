@@ -1,0 +1,126 @@
+module
+
+public import HydraEvaluation.IetsInventoryProfile
+public import HydraEvaluation.Profiles.LaunchBinding
+public import HydraNix.IetsContext
+import HydraEvaluation.IetsInventoryJournal.Reader
+
+/-! A narrow pre-Start comparison for one direct controlled collector. The
+caller selects one output and protects the earlier stock observation. -/
+
+namespace Hydra.Evaluator.IetsInventoryProfile.Manifest
+
+open Lean IetsInventoryJournal
+
+/-- A literal top-level job with one declared output and direct member names. -/
+public structure Declared where
+  /-- Single path segment. -/
+  name : String
+  /-- Direct literal dependencies, empty on leaves. -/
+  members : List String
+  /-- Stock Nix derivation path. -/
+  drv : String
+  /-- The single named output, out. -/
+  output : String
+  deriving FromJson, ToJson
+
+/-- The complete job observation for this single-output stock declaration. -/
+public def Declared.job (entry : Declared) : Iets.Job :=
+  ⟨entry.drv, #[("out", some entry.output)]⟩
+
+/-- Run stock Nix independently of the collector. Reject traversal outside
+the finite top-level grammar. Only use a trusted self-contained expression
+and a provisioned stock executable, with matching evaluation semantics. -/
+public def declarations (stock expression : String)
+    (context : Option IetsContext.Launch := none) : IO (List Declared) := do
+  let inspect := r#"
+    { jobs }:
+    let literal = s: builtins.isString s && !(builtins.hasContext s) &&
+          builtins.match "[a-z]+" s != null;
+        read = name:
+          let j = jobs.${name};
+              members = if j._hydraAggregate or false then j.constituents
+                        else assert !(j ? constituents); [];
+          in assert literal name && j.type == "derivation" && j.outputs == ["out"];
+             assert !(j._hydraGlobConstituents or false) && builtins.all literal members;
+             { inherit name members; drv = j.drvPath; output = j.outPath; };
+    in map read (builtins.attrNames jobs)
+  "#
+  let raw ← IO.Process.run {
+    cmd := stock
+    inheritEnv := context.isNone
+    env := (context.map IetsContext.Launch.environment).getD #[]
+    cwd := context.map fun _ => ⟨"/"⟩
+    args := #["--eval", "--strict", "--json",
+      "--pure-eval", "--option", "allow-import-from-derivation", "false", "--arg", "jobs", expression,
+      "--expr", inspect] }
+  IO.ofExcept (Lean.Json.parse raw >>= Lean.fromJson?)
+
+/-- Exact comparison bytes. Authority for their original observation is external. -/
+public def encode {geometry : ShardPlanner.Geometry} (stock root : String) (expected : Invocation geometry)
+    (rows : List Declared) : ByteArray :=
+  let producer := expected.producer
+  let metadata := ("hydra.iets.literal.v1", stock, root, "out",
+    geometry.count, geometry.depth.toNat, expected.chunk.val, producer.authority,
+    producer.attempt.invocation, producer.attempt.number, producer.binding.data.map UInt8.toNat)
+  (Json.mkObj [("binding", toJson metadata), ("jobs", toJson rows)]).compress.toUTF8
+
+/-- Before Start, retain a fresh comparison in a private directory. Return
+the exact bytes to pin independently. A partial write blocks reuse. The
+caller serializes admission and protects the file across restart. -/
+public def prepare (path scratch : System.FilePath) (profile : Profiles.Profile)
+    (collector stock root : String) (attempt : Journal.Attempt) (operation : ByteArray) :
+    IO ByteArray := do
+  if ← path.pathExists then throw (IO.userError "manifest already exists")
+  let some mode ← IO.ofExcept (ofDescriptor profile.bindingDescriptor)
+    | throw (IO.userError "expected a mixed inventory profile")
+  let (none, binding) ← IO.ofExcept (profile.launchBinding collector)
+    | throw (IO.userError "expected a direct Iets collector")
+  unless mode.geometry.count == 1 && Profiles.validOperation operation &&
+      (System.FilePath.mk stock).isAbsolute do throw (IO.userError "invalid literal manifest context")
+  let some launch ← IO.ofExcept (IetsContext.fromDescriptor profile.bindingDescriptor
+    profile.source collector profile.evaluationArgs (some scratch))
+    | throw (IO.userError "expected a controlled input")
+  let args ← launch.prepare
+  let some expression := args.back? | throw (IO.userError "missing verified expression")
+  unless args.pop.back? == some "--expr" do throw (IO.userError "expected an inline expression")
+  let rows ← declarations stock expression (some launch)
+  unless rows.any (·.name == root) do throw (IO.userError "unknown aggregate root")
+  let invocation := mode.invocation attempt (Profiles.journalBinding binding (some operation))
+  let wire := encode stock root invocation rows
+  IO.FS.withFile path .writeNew fun handle => do
+    handle.write wire
+    handle.flush
+  return wire
+
+variable {geometry : ShardPlanner.Geometry}
+
+/-- Require every direct member without adding it to the selected outputs. -/
+public def requirements (rows : List Declared) : List JobRequirement :=
+  rows.map fun row => ⟨[row.name], row.members.map ([·])⟩
+
+private def agrees (projection : Projection geometry) (row : Declared) : Bool :=
+  match projection.answer [row.name] with
+  | some (.ok job) => job.drvPath == row.drv && job.outputs == #[("out", some row.output)]
+  | _ => false
+
+/-- Decode the stock declarations from the caller's earlier pin. Parsing
+does not authenticate the file or verify its launch binding. -/
+public def entries (wire : ByteArray) : Option (List Declared) := do
+  let text ← String.fromUTF8? wire
+  let json ← (Json.parse text).toOption
+  (json.getObjValAs? (List Declared) "jobs").toOption
+
+/-- Check the caller's original pin, independently reopened bytes, and
+the sealed journal. Return only the selected root at its physical ordinal.
+The other declarations constrain discovery without selecting more work. -/
+public def check (expected : Invocation geometry) (stock root : String) (pin wire : ByteArray)
+    (sealed : Sealed geometry) : Option (Row geometry) := do
+  guard (wire = pin ∧ geometry.count = 1)
+  let rows ← entries wire
+  guard (encode stock root expected rows = pin)
+  let p ← sealed.requireClosure expected [root] (requirements rows)
+  guard (rows.all (agrees p))
+  p.reportAt [root]
+
+end Hydra.Evaluator.IetsInventoryProfile.Manifest

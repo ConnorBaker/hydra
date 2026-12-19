@@ -1,0 +1,21 @@
+defaultTargets = ["HydraCompletionSql"]
+name = "hydra-lib-completion-sql"
+
+[leanOptions]
+warningAsError = true
+
+[[require]]
+name = "hydra-lib-completion-api"
+path = "../../api"
+
+[[require]]
+name = "hydra-lib-completion-promotion"
+path = "../../core"
+
+[[require]]
+name = "hydra-lib-sql-api"
+path = "../../../../substrates/sql/api"
+
+[[lean_lib]]
+globs = [ "HydraCompletionSql.+" ]
+name = "HydraCompletionSql"

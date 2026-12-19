@@ -1,13 +1,15 @@
 import HydraWorkerRpc.Grpc
-import HydraWebLaws.Jobsets.NamedResult
-import HydraWebLaws.Jobsets.NamedPublication
-import HydraWebLaws.Jobsets.NamedPublication.History
-import HydraWebLaws.Jobsets.NamedPublication.Enrollment
-import HydraWebLaws.Jobsets.NamedPublication.Receiving
-import HydraWebLaws.Jobsets.NamedPublication.Trigger
-import HydraWebLaws.Jobsets.ShardAllocation
-import HydraWebLaws.Jobsets.InvocationAllocation
-import HydraWebLaws.Jobsets.ScopedRegistration
+import HydraNotificationsJsonLaws.Journal
+import HydraWebGatewayLaws.Jobsets.NamedResult
+import HydraWebGatewayLaws.Jobsets.NamedPublication
+import HydraSystemLaws.Web.Jobsets.NamedPublication.History
+import HydraSystemLaws.Web.Jobsets.NamedPublication.Enrollment
+import HydraSystemLaws.Web.Jobsets.NamedPublication.Receiving
+import HydraSystemLaws.Web.Jobsets.NamedPublication.Trigger
+import HydraWebGatewayLaws.Jobsets.ShardAllocation
+import HydraWebGatewayLaws.Jobsets.InvocationAllocation
+import HydraWebGatewayLaws.Jobsets.ScopedRegistration
+import HydraWebGatewayLaws.Jobsets.CatalogSql
 import HydraWorkerRpcLaws.NamedObservation.Replay
 import HydraWorkerRecoveryPostgres.Routing
 import HydraWorkerRecoverySQLite.ReservationScope
@@ -17,9 +19,13 @@ import HydraCompletionApi.Reserved
 import HydraCompletionSQLite.ResourceReserved
 import HydraCompletionSQLite.Evidence
 import HydraDirect.Controller
+import HydraDirectLaws.Controller
+import HydraNixLaws.Realization
 import HydraQueue.NamedEvaluationMaterialization.PlacementSet
+import HydraQueueLaws.NamedEvaluationMaterialization.Successor.Reconciliation
 import HydraQueuePostgres.RegistrationAdmission.ManagedWarm.Group
-import HydraQueuePostgres.RegistrationAdmission.ManagedWarm.Dispatch
+import HydraQueuePostgresLaws.RegistrationAdmission.ManagedWarm.Group
+import HydraQueuePostgresLaws.Runtime.RegistrationAdmission.ManagedWarm.Dispatch
 import HydraQueuePostgres.RegistrationAdmission.PlacementSet
 import HydraQueuePostgres.NamedRealizationConsumer.ManagedObservation.PlacementSet
 import HydraQueuePostgres.NamedRealizationConsumer.ManagedObservation.Result
@@ -38,30 +44,34 @@ import HydraRegistryRpcLaws.JobsetRunRegistry.Latest
 import HydraRegistryRpcLaws.JobsetRunRegistry.History
 import HydraRegistryRpcLaws.JobsetRunRegistry.Lookup
 import HydraRegistryRpcLaws.JobsetRunRegistry.Page
-import HydraDeliveryLaws.NamedDelivery.Publication.Managed
-import HydraDelivery.NativePublication
+import HydraSystemLaws.Delivery.NamedDelivery.Publication.Managed
+import HydraDeliveryNix.NativePublication
+import HydraDeliveryNixLaws.NativePublication
+import HydraDeliveryNixLaws.NamedDelivery.Publication.Managed
 import HydraDeliveryPostgres.NamedDelivery.Managed
 import HydraDeliveryPostgres.NamedDelivery.Managed.PlacementSet
 import HydraDeliveryPostgres.NamedDelivery.Journal.Group
 import HydraDeliveryPostgres.NamedDelivery.Managed.GroupIssue
-import HydraWorkerFilesystemLaws.NixExecutionBoundary.Positive
+import HydraNixExecutionLaws.NixExecutionBoundary.Positive
 import HydraDeliveryPostgres.NativePublication
 import HydraDeliverySQLite.NativePublication
 import HydraNotifications.Notifications
-import HydraNotifications.Notifications.BuildDecisions
-import HydraNotifications.Notifications.Refinement
+import HydraNotificationsLaws.Notifications
+import HydraNotificationsLaws.Notifications.BuildDecisions
+import HydraNotificationsLaws.Notifications.Refinement
 import HydraNotificationsPostgres.Postgres
 import HydraNotificationsSQLite.SQLite
 import HydraNotificationsSQLite.BuildDecisions
-import HydraQueueLaws.BuildIngress.Acknowledgment
-import HydraQueueLaws.BuildIngress.Binding
-import HydraQueueLaws.BuildIngress.Correlation
-import HydraQueueLaws.BuildIngress.Default
-import HydraQueueLaws.BuildIngress.Grant
-import HydraQueueLaws.BuildIngress.Grpc
-import HydraQueueLaws.BuildIngress.Replay
-import HydraQueueLaws.BuildIngress.SQLite
-import HydraQueueLaws.BuildIngress.Served
+import HydraSystemLaws.Queue.BuildIngress.Acknowledgment
+import HydraSystemLaws.Queue.BuildIngress.Binding
+import HydraSystemLaws.Queue.BuildIngress.Correlation
+import HydraQueueRpcLaws.BuildIngress.Default
+import HydraSystemLaws.Queue.BuildIngress.Grant
+import HydraQueueRpcLaws.BuildIngress.Grpc
+import HydraSystemLaws.Queue.BuildIngress.Replay
+import HydraSystemLaws.Queue.BuildIngress.SQLite
+import HydraQueueRpcLaws.BuildIngress.Served
+import HydraQueueRpcLaws.BuildIngress.Receive
 import HydraQueueLaws.NamedEvaluationConsumer.Direct
 import HydraWeb.Jobsets.Notifications
 import HydraRegistryPostgres.JobsetRunRegistry
@@ -77,73 +87,85 @@ import HydraDelivery.RetainedPublication
 import HydraRegistrySQLite.JobsetRunRegistry
 import HydraRegistrySQLite.RealizationRegistration
 import HydraAdmissionSQLite.SharedRealization
-import HydraRegistry.StandingEvaluation
+import HydraRegistryLaws.StandingEvaluation
 import HydraJobsetApi.ActivityObservation
 import HydraJobsetApi.AttemptLogs
 import HydraJobsetSQLite.AttemptLogs
 import HydraJobsetApi.Service
 import HydraRegistryLaws.Protocol.JobsetRegistration.AllocationHistory
-import HydraRegistryLaws.Protocol.JobsetRegistration.Realization
+import HydraQueueLaws.Registry.Protocol.JobsetRegistration.Realization
 import HydraRegistryLaws.Protocol.JobsetRegistration.Traversal
 import HydraDirect.Scheduler
+import HydraDirectLaws.Scheduler
 import HydraStore.Retention
+import HydraStoreNixLaws.Retention
 import HydraStore.VerifiedTransfer
+import HydraStoreNixLaws.VerifiedTransfer
 import HydraTransport.Grpc
 import HydraTransport.Grpc.Replay
+import HydraTransportLaws.Grpc.Replay
 import HydraWebLocal.Http
-import HydraWebLaws.Http.AttemptLogs
-import HydraWebLaws.Http.Endpoint
-import HydraWebLaws.Http.Historical
-import HydraWebLaws.Http.Observation
-import HydraWebLaws.Http.ReadRecovery
+import HydraWebGatewayLaws.Http.AttemptLogs
+import HydraWebGatewayLaws.Http.Endpoint
+import HydraWebGatewayLaws.Http.Historical
+import HydraWebGatewayLaws.Http.Observation
+import HydraWebGatewayLaws.Http.ReadRecovery
 import HydraWebLocal.Jobsets
-import HydraWebLaws.Jobsets.DirectProfile
+import HydraWebLocalLaws.Jobsets.DirectProfile
+import HydraWebLocalLaws.Jobsets.OutputPath
+import HydraWebLocalLaws.Jobsets.Inventory
+import HydraWebLocalLaws.Jobsets.Timing
+import HydraWebGatewayLaws.Jobsets.SelectedPublication
+import HydraWebGatewayLaws.Jobsets.Publication
+import HydraWebGatewayLaws.Jobsets.Scoped
+import HydraWebGatewayLaws.Jobsets.NamedCatalog
+import HydraWebGatewayLaws.Jobsets.Verdict
 import HydraWeb.Jobsets.Durable
 import HydraWeb.Jobsets.DurableEvaluator
 import HydraWeb.Jobsets.Gateway
-import HydraWebLaws.Jobsets.GatewayObservation
+import HydraWebGatewayLaws.Jobsets.GatewayObservation
 import HydraWeb.Jobsets.IetsDurableEvaluator
-import HydraWebLaws.Jobsets.LocalObservation
-import HydraWebLaws.Jobsets.NativeAttribution
-import HydraWebLaws.Jobsets.NativeAttribution.Display
-import HydraWebLaws.Jobsets.NativeAttribution.Destination
-import HydraWebLaws.Jobsets.NativeAttribution.History
-import HydraWebLaws.Jobsets.NativeAttribution.Inventory
-import HydraWebLaws.Jobsets.NativeAttribution.Family
+import HydraWebLocalLaws.Jobsets.LocalObservation
+import HydraWebGatewayLaws.Jobsets.NativeAttribution
+import HydraSystemLaws.Web.Jobsets.NativeAttribution.Display
+import HydraSystemLaws.Web.Jobsets.NativeAttribution.Destination
+import HydraWebGatewayLaws.Jobsets.NativeAttribution.History
+import HydraWebGatewayLaws.Jobsets.NativeAttribution.Inventory
+import HydraSystemLaws.Web.Jobsets.NativeAttribution.Family
 import HydraRegistryStorageLaws.RealizationInventory
-import HydraWebLaws.Jobsets.NativeAttribution.Open
-import HydraWebLaws.Jobsets.NativeAttribution.Start
-import HydraWebLaws.Jobsets.NativeAttribution.Browser
-import HydraWebLaws.Jobsets.NativeAttribution.Retained
-import HydraWebLaws.Jobsets.NativeAttribution.Completion
-import HydraWebLaws.Jobsets.NativeAttribution.Caller
-import HydraWebLaws.Jobsets.NativeAttribution.Policy
-import HydraWebLaws.Jobsets.NativeAttribution.Recovery
+import HydraWebGatewayLaws.Jobsets.NativeAttribution.Open
+import HydraWebGatewayLaws.Jobsets.NativeAttribution.Start
+import HydraWebGatewayLaws.Jobsets.NativeAttribution.Browser
+import HydraSystemLaws.Web.Jobsets.NativeAttribution.Retained
+import HydraSystemLaws.Web.Jobsets.NativeAttribution.Completion
+import HydraSystemLaws.Web.Jobsets.NativeAttribution.Caller
+import HydraSystemLaws.Web.Jobsets.NativeAttribution.Policy
+import HydraSystemLaws.Web.Jobsets.NativeAttribution.Recovery
 import HydraWeb.Jobsets.NamedCatalog
 import HydraWeb.Jobsets.NamedQueue
 import HydraWeb.Jobsets.NamedResult
 import HydraWeb.Jobsets.PostgresCatalog
 import HydraWebLocal.Jobsets.Timing
 import HydraWeb.Jobsets.NativeAdmission
-import HydraWebLaws.Jobsets.NativeRegistration
-import HydraWebLaws.Jobsets.NotificationBackend
-import HydraWebLaws.Jobsets.NotificationSource
-import HydraWebLaws.Jobsets.NotificationDelivery
-import HydraWebLaws.Jobsets.NotificationService
-import HydraWebLaws.Jobsets.NotificationWriter
+import HydraWebGatewayLaws.Jobsets.NativeRegistration
+import HydraWebGatewayLaws.Jobsets.NotificationBackend
+import HydraWebGatewayLaws.Jobsets.NotificationSource
+import HydraWebGatewayLaws.Jobsets.NotificationDelivery
+import HydraWebGatewayLaws.Jobsets.NotificationService
+import HydraWebGatewayLaws.Jobsets.NotificationWriter
 import HydraWeb.Jobsets.NativeWorker
 import HydraWeb.Jobsets.PostgresMode
 import HydraWeb.Jobsets.Publication
 import HydraWeb.Jobsets.ReadDetail
-import HydraWebLaws.Jobsets.ReadObservation
+import HydraWebGatewayLaws.Jobsets.ReadObservation
 import HydraWeb.Jobsets.Recovery
 import HydraWeb.Jobsets.Remote
 import HydraWeb.Jobsets.Scoped
 import HydraQueuePostgres.NamedEvaluationMaterialization.Group
-import HydraQueuePostgres.NamedEvaluationMaterialization.Group.Observation
+import HydraQueuePostgresLaws.Runtime.NamedEvaluationMaterialization.Group.Observation
 import HydraQueuePostgres.NamedEvaluationMaterialization.Reconcile
 import HydraQueuePostgres.NamedEvaluationMaterialization.Roster
-import HydraQueuePostgres.NamedEvaluationMaterialization.Roster.Comparison
+import HydraQueuePostgresLaws.Runtime.NamedEvaluationMaterialization.Roster.Comparison
 import HydraQueuePostgres.NamedEvaluationMaterialization.ScheduledObservation
 import HydraQueuePostgres.NamedEvaluationMaterialization.Successor.Discovery
 import HydraQueuePostgres.NamedEvaluationMaterialization.Successor.ScheduledReserve
@@ -153,32 +175,64 @@ import HydraQueuePostgres.NamedEvaluationMaterialization.Successor.GroupObservat
 import HydraQueuePostgres.NamedEvaluationMaterialization.Successor.GroupPoll
 import HydraQueuePostgres.NamedEvaluationMaterialization.Successor.Poll
 import HydraWeb.Jobsets.SQLiteMode
-import HydraWebLaws.Jobsets.ScheduledRead
+import HydraWebGatewayLaws.Jobsets.ScheduledRead
 import HydraWeb.Jobsets.SharedResult
-import HydraWebLaws.Jobsets.SharedResult
-import HydraWebLaws.Jobsets.SharedRefusal
-import HydraWebLaws.Jobsets.ReservedPublication
-import HydraWebLaws.Jobsets.UnreservedResolution
-import HydraWebLaws.Jobsets.DecisionStatus
+import HydraWebGatewayLaws.Jobsets.SharedResult
+import HydraSystemLaws.Web.Jobsets.SharedRefusal
+import HydraSystemLaws.Web.Jobsets.ReservedPublication
+import HydraWebGatewayLaws.Jobsets.UnreservedResolution
+import HydraWebGatewayLaws.Jobsets.DecisionStatus
 import HydraWebLocal.Jobsets.Inventory
 import HydraWeb.Jobsets.Verdict
-import HydraWebLaws.Jobsets.PublicationReads
-import HydraWebLaws.Jobsets.PublicationReads.Capture
-import HydraWebLaws.Jobsets.PublicationReads.Run
-import HydraWebLaws.Jobsets.PublicationReads.Selected
-import HydraWebLaws.Jobsets.PublicationReads.Http
-import HydraWebLaws.Jobsets.PublicationReads.Trigger
-import HydraWebLaws.Jobsets.PublicationReads.Substitution
+import HydraSystemLaws.Web.Jobsets.PublicationReads
+import HydraSystemLaws.Web.Jobsets.PublicationReads.Capture
+import HydraSystemLaws.Web.Jobsets.PublicationReads.Run
+import HydraSystemLaws.Web.Jobsets.PublicationReads.Selected
+import HydraSystemLaws.Web.Jobsets.PublicationReads.Http
+import HydraSystemLaws.Web.Jobsets.PublicationReads.Trigger
+import HydraSystemLaws.Web.Jobsets.PublicationReads.Substitution
 import HydraWeb.Jobsets.SelectedPublication
-import HydraWebLaws.Jobsets.Refusal
+import HydraWebLocalLaws.Jobsets.Refusal
 import HydraWebLocal.Jobsets.OutputPath
 import VersoBlueprint
 import VersoManual
+import HydraAdmissionLaws.PreparedGrant
+import HydraDeliveryPostgresLaws.NamedDelivery.Journal
+import HydraDeliveryPostgresLaws.NamedDelivery.Journal.Group
+import HydraDeliveryPostgresLaws.NamedDelivery.Managed
+import HydraDeliveryPostgresLaws.NamedDelivery.Managed.GroupIssue
+import HydraDeliveryPostgresLaws.NamedDelivery.Managed.PlacementSet
+import HydraQueuePostgresLaws.NamedEvaluationMaterialization
+import HydraQueuePostgresLaws.NamedEvaluationMaterialization.Group
+import HydraQueuePostgresLaws.NamedEvaluationMaterialization.Reconcile
+import HydraQueuePostgresLaws.NamedEvaluationMaterialization.Roster
+import HydraQueuePostgresLaws.NamedEvaluationMaterialization.ScheduledObservation
+import HydraQueuePostgresLaws.NamedEvaluationMaterialization.Successor
+import HydraQueuePostgresLaws.NamedEvaluationMaterialization.Successor.Discovery
+import HydraQueuePostgresLaws.NamedEvaluationMaterialization.Successor.GroupObservation
+import HydraQueuePostgresLaws.NamedEvaluationMaterialization.Successor.Observation
+import HydraQueuePostgresLaws.NamedEvaluationMaterialization.Successor.Poll
+import HydraQueuePostgresLaws.NamedEvaluationMaterialization.Successor.ScheduledReserve
+import HydraQueuePostgresLaws.NamedEvaluationMaterialization.Successor.Selection
+import HydraQueuePostgresLaws.NamedRealizationConsumer
+import HydraQueuePostgresLaws.NamedRealizationConsumer.ManagedObservation
+import HydraQueuePostgresLaws.NamedRealizationConsumer.ManagedObservation.PlacementSet
+import HydraQueuePostgresLaws.NamedRealizationConsumer.ManagedObservation.Result
+import HydraQueuePostgresLaws.RegistrationAdmission
+import HydraQueuePostgresLaws.RegistrationAdmission.ManagedWarm
+import HydraQueuePostgresLaws.RegistrationAdmission.PlacementSet
+import HydraRegistryRpcLaws.JobsetRunRegistry.Grpc
+import HydraWebGatewayLaws.Jobsets.IetsDurableEvaluator
+import HydraWebGatewayLaws.Jobsets.NamedQueue
+import HydraWebGatewayLaws.Jobsets.NamedResult.Runtime
+import HydraWebGatewayLaws.Jobsets.NativeWorker
+import HydraWebGatewayLaws.Jobsets.Notifications
+import HydraWebGatewayLaws.Jobsets.Remote
+import HydraNotificationsSQLiteLaws.BuildDecisions
 
 open Verso.Genre Manual
 open Informal
 
-set_option verso.blueprint.project "HydraDocs"
 set_option verso.blueprint.autoDeps.expandUntagged false
 set_option verso.blueprint.externalCode.strictResolve true
 
@@ -459,7 +513,7 @@ A successful local Operations read returns the runtime’s declared execution pa
 Dropping every trigger ID at the local service boundary preserves the whole client program. At the durable service, only a missing ID or one empty after ASCII trimming behaves like omission. This comparison fixes the initial IO state. It does not compare successive triggers or erase IDs from caller requests.
 :::
 
-In `lean-tests/JobsetPlacement.lean`, the finite planner selects the first eligible worker. An injected empty plan defers the same request without calling a worker.
+In `lean-tests/gateways/JobsetPlacement.lean`, the finite planner selects the first eligible worker. An injected empty plan defers the same request without calling a worker.
 
 :::theorem "http-gateway-dispatch" (parent := "jobset-web-implementation") (uses := "jobset-gateway-checked-reply, typed-gateway-registration") (lean := "Hydra.Web.Http.dispatch, Hydra.Web.Http.Observation.operation, Hydra.Web.Http.Observation.dispatch_outcome, Hydra.Web.Http.Observation.dispatch_exchange, Hydra.Web.Http.Observation.detail_iff, Hydra.Web.Http.Observation.restart_support_visible, Hydra.Web.Http.Observation.registration_iff, Hydra.Web.Http.Observation.replay_lookup, Hydra.Web.Http.Observation.retry_registration, Hydra.Web.Http.Observation.exception_or_cut")
 The decoded handler calls the exact service command and checks its reply. Returned jobset details match both names and carry the service’s log and restart capabilities. Changing restart support changes the caller traces of a present jobset detail. An installed handler can still refuse a restart. Exceptions yield unavailability. Each result admits a complete projected exchange and caller trace. Loss cuts the caller session.
@@ -559,7 +613,7 @@ Follow the grouped read to the unique enrolled call. Without success the read en
 In `PlacementSetObservationPostgres.lean` the second alternative succeeds. The reader returns its synthetic evidence before and after release. The fixture crosses the dispatch, assignment and expected bytes and changes a terminal decision between reads. This adapter does not authenticate a producer, identify a running process or change the gateway configuration.
 :::
 
-:::theorem "managed-group-admission" (parent := "jobset-web-implementation") (uses := "managed-warm-group-transfer, postgres-placement-set-observation") (lean := "Hydra.Controller.DurableQueue.PostgresAdmission.ManagedWarm.Group, Hydra.Controller.DurableQueue.PostgresAdmission.ManagedWarm.Group.authenticateTransfer, Hydra.Controller.DurableQueue.PostgresAdmission.ManagedWarm.Group.eligible, Hydra.Controller.DurableQueue.PostgresAdmission.ManagedWarm.Group.eligible_cold, Hydra.Controller.DurableQueue.PostgresAdmission.ManagedWarm.Group.granted, Hydra.Controller.DurableQueue.PostgresAdmission.ManagedWarm.Group.visitPage")
+:::theorem "managed-group-admission" (parent := "jobset-web-implementation") (uses := "managed-warm-group-transfer, postgres-placement-set-observation, managed-group-successor-observation") (lean := "Hydra.Controller.DurableQueue.PostgresAdmission.ManagedWarm.Group, Hydra.Controller.DurableQueue.PostgresAdmission.ManagedWarm.Group.authenticateTransfer, Hydra.Controller.DurableQueue.PostgresAdmission.ManagedWarm.Group.eligible, Hydra.Controller.DurableQueue.PostgresAdmission.ManagedWarm.Group.eligible_cold, Hydra.Controller.DurableQueue.PostgresAdmission.ManagedWarm.Group.granted, Hydra.Controller.DurableQueue.PostgresAdmission.ManagedWarm.Group.visitPage")
 Each grant through grouped admission requires the protected registration point check and a successful eligibility check for that call after reservation. The {bpref "managed-warm-group-transfer"}[original ordered group] remains enrolled even when only one route can serve.
 :::
 
@@ -629,7 +683,7 @@ A refused alternative can precede reservation. The build stays pending until a t
 `ManagedGroupGateway.lean` uses PostgreSQL and the HTTP gateway with a read-only role. The fixture records a refusal, reserves the request and grants the second placement. A synthetic native receipt survives settlement and replacement. The fixture then injects a failed observation and substitutes a receipt from the refused dispatch to check both responses. In successor mode it reads the restarted capacity fixture with both evaluators offline and checks missing tickets, missing delivery, a hidden placement and a crossed authority.
 :::
 
-:::theorem "managed-group-publication-scope" (parent := "jobset-web-implementation") (uses := "managed-group-result-gateway, managed-group-assigned-issuer, named-publication-postgres") (lean := "Hydra.Controller.NamedDelivery.Postgres.Journal.ofPlacement, Hydra.Controller.NamedDelivery.Postgres.Journal.ofPlacement_checked, Hydra.Controller.NamedDelivery.Postgres.Journal.scheduledGroup, Hydra.Controller.NamedDelivery.Postgres.Journal.scheduledGroup_read")
+:::theorem "managed-group-publication-scope" (parent := "jobset-web-implementation") (uses := "managed-group-result-gateway, managed-group-assigned-issuer, managed-group-successor-observation, named-publication-postgres") (lean := "Hydra.Controller.NamedDelivery.Postgres.Journal.ofPlacement, Hydra.Controller.NamedDelivery.Postgres.Journal.ofPlacement_checked, Hydra.Controller.NamedDelivery.Postgres.Journal.scheduledGroup, Hydra.Controller.NamedDelivery.Postgres.Journal.scheduledGroup_read")
 The grouped journal scope uses all offers in enrollment order, the winning dispatch at assignment zero, its terminal artifact and the configured receiving directory. Recovery reads the protected trigger, inspects the registered child and checks the placement result in order. These separate reads require a continuous protected history and faithful clients.
 :::
 
@@ -827,14 +881,16 @@ Split on the comparison read for the registered proposal. For a replacement, fol
 
 In `managed-successor` an accepted row remains hidden through interruptions after registration and enrollment. After delivery the child survives loss of the reply and the original evaluator route cannot serve its journal. The fixture changes each producer field separately and hides the child or enrollment. It also supplies a separate release after the failed command exits and reads the child again without changing the predecessor hold.
 
-:::theorem "managed-group-successor-observation" (parent := "jobset-web-implementation") (uses := "managed-group-successor-selection, managed-warm-successor-observation, postgres-placement-set-observation") (lean := "Hydra.Controller.NamedEvaluationMaterialization.Postgres.Successor.Observation.inspectGroup, Hydra.Controller.NamedEvaluationMaterialization.Postgres.Successor.Observation.GroupAssociated, Hydra.Controller.NamedEvaluationMaterialization.Postgres.Successor.Observation.inspectedGroup")
-The read-only PostgreSQL observer requires assignment one and a pinned replacement authority. It checks the original trigger, placement, grant and enrollment before reading the transfer and canonical ticket. A missing ticket gives no producer. An accepted ticket without delivery reveals the producer alone. A returned child requires the matching delivery receipt, original logical registration, empty successor inventory and a checked observation of every alternative in the installed order.
+:::theorem "managed-group-successor-observation" (parent := "jobset-web-implementation") (uses := "managed-group-successor-selection, managed-warm-successor-observation, postgres-placement-set-observation, managed-group-selection-read") (lean := "Hydra.Controller.NamedEvaluationMaterialization.Postgres.Successor.Observation.inspectGroup, Hydra.Controller.NamedEvaluationMaterialization.Postgres.Successor.Observation.GroupAssociated, Hydra.Controller.NamedEvaluationMaterialization.Postgres.Successor.Observation.inspectedGroup, Hydra.Controller.NamedEvaluationMaterialization.Postgres.Successor.Observation.inspectAnyGroup, Hydra.Controller.NamedEvaluationMaterialization.Postgres.Successor.Observation.AnyGroupAssociated, Hydra.Controller.NamedEvaluationMaterialization.Postgres.Successor.Observation.inspectedAnyGroup, Hydra.Controller.NamedEvaluationMaterialization.Postgres.Successor.Observation.inspectedAnyGroup_observed, Hydra.Controller.NamedEvaluationMaterialization.Postgres.Successor.Observation.HigherAssignment, Hydra.Controller.NamedEvaluationMaterialization.Postgres.Successor.Observation.inspectAnyGroup_rejects_higher_assignment")
+The read-only PostgreSQL observer `inspectGroup` requires assignment one and a pinned replacement authority. It checks the original trigger, placement, grant and enrollment before reading the transfer and canonical ticket. A missing ticket gives no producer. An accepted ticket without delivery reveals the producer alone. A returned child requires the matching delivery receipt, original logical registration, empty successor inventory and a checked observation of every alternative in the installed order.
+
+Grouped transfer authentication, cache recovery, replanning, grouped assigned issuance and publication journal recovery use `inspectAnyGroup`, which reads the current winning assignment without pinning a replacement authority in advance. Assignment zero delegates to the {bpref "managed-group-selection-read"}[original grouped checkpoint], assignment one parses the replacement authority from the winning grant descriptor and delegates to `inspectGroup`, and any higher assignment fails closed. Both branches establish the same destination placement observation over the installed order.
 
 The association records the actual replacement authority, operation, attempt and source. The child keeps the original trigger attempt. Failure never selects a predecessor result. These successive reads rely on protected histories remaining continuous across calls. They establish neither a simultaneous snapshot nor permission to dispatch or settle work.
 :::
 
 :::proof "managed-group-successor-observation"
-Recover the unchanged rule and destination from group verification. Follow the exact trigger lookup and grant decision through ticket reconstruction. Substitute the delivery key from inventory and apply the complete placement observation theorem at that key.
+For `inspectGroup`, recover the unchanged rule and destination from group verification, follow the exact trigger lookup and grant decision through ticket reconstruction, substitute the delivery key from inventory and apply the complete placement observation theorem at that key. For `inspectAnyGroup`, split on the winning assignment: assignment zero reduces to `ScheduledObservation.inspectedGroup`, assignment one decodes the replacement work descriptor and authority and reduces to `inspectedGroup`, and any other assignment returns the unconfirmed-grant error immediately after the decision read.
 :::
 
 After restarting PostgreSQL without either evaluator, `ManagedEvaluationCapacity.lean` reads the delivered child under a role denied ledger updates. It rejects a changed authority, reordered or reduced policy, a hidden transfer, ticket, report row or second enrollment. Hiding only the delivery withholds the child.
@@ -883,7 +939,7 @@ Run `hydra-managed-warm-issuer-postgres POLICY TRIGGER_ID ORDER` on the assigned
 The issuer checks the original root path, NAR hash and size against the captured source before releasing provisional protection. Replay requires the original winner, registration and retained source. In `managed-http`, an altered terminal NAR leaves the provisional root intact. An absent provisional root before first handover and an incomplete prior issuance both prevent export. After source garbage collection the ordinary sender copies the closure. The receiver retains it and loses its reply. After receiving garbage collection, retry recovers the same reference without a second copy. This exercises one real two-path closure with simulated build and supervisor commands. Deployment still has to bind the protected worker to its physical store and reach the authorized receiver.
 :::
 
-:::theorem "managed-group-assigned-issuer" (parent := "jobset-web-implementation") (uses := "postgres-retired-placement, managed-warm-assigned-issuer, named-original-handover, named-delivery-issuance, named-publication-postgres") (lean := "Hydra.Controller.NamedDelivery.Postgres.Managed.placementQuery, Hydra.Controller.NamedDelivery.Postgres.Managed.placementQuery_checked, Hydra.Controller.NamedDelivery.Postgres.Managed.readGroup_checked, Hydra.Controller.NamedDelivery.Postgres.Managed.issueGroup, Hydra.Controller.NamedDelivery.Postgres.Managed.issueGroup_checked")
+:::theorem "managed-group-assigned-issuer" (parent := "jobset-web-implementation") (uses := "postgres-retired-placement, managed-warm-assigned-issuer, managed-group-successor-observation, named-original-handover, named-delivery-issuance, named-publication-postgres") (lean := "Hydra.Controller.NamedDelivery.Postgres.Managed.placementQuery, Hydra.Controller.NamedDelivery.Postgres.Managed.placementQuery_checked, Hydra.Controller.NamedDelivery.Postgres.Managed.readGroup_checked, Hydra.Controller.NamedDelivery.Postgres.Managed.issueGroup, Hydra.Controller.NamedDelivery.Postgres.Managed.issueGroup_checked")
 The grouped issuer reopens the protected trigger and uses the selected intent and child key returned by the grouped checkpoint reader. The {bpref "postgres-retired-placement"}[retired placement] supplies the named receipt, recorded worker instance and joined execution identity. The query preserves all original offers in order. The winning operation identifies one position. Its dispatch at assignment zero supplies the worker and descriptor for the successful receipt.
 
 Successful issuance checks the ordered claimant roster and original worker instance. It resolves the launch under the profile at that position and calls the {bpref "named-original-handover"}[original handover] with the same proposal, quiescence record and terminal artifact. The separate reads require stable, authenticated histories and the original local store and execution boundary.
@@ -1003,7 +1059,7 @@ At each build position, a provisional update changes only the activity trace and
 
 Set `localBuildProgress` to `true` for a local gateway without a worker pool. Refresh the run or latest steps to see build, substitution and copy starts and matching stops. Reads can skip intermediate states. A malformed suffix can withdraw a trace. Only the final observer supplies retained steps, and a running build’s provisional steps cannot select dependency logs.
 
-The local Nix adapter publishes changes synchronously while draining diagnostics. This can delay later receipt times. In `lean-tests/JobsetGateway.lean`, a gated pipe keeps the client running across both reads. The next invocation repeats an activity ID within its own stream and withdraws its trace. A lost dispatch reply still leaves the result unconfirmed.
+The local Nix adapter publishes changes synchronously while draining diagnostics. This can delay later receipt times. In `lean-tests/gateways/JobsetGateway.lean`, a gated pipe keeps the client running across both reads. The next invocation repeats an activity ID within its own stream and withdraws its trace. A lost dispatch reply still leaves the result unconfirmed.
 
 :::theorem "jobset-local-timing" (parent := "jobset-web-implementation") (uses := "local-running-history, jobset-job-projection") (lean := "Hydra.Jobset.Timing, Hydra.Web.Jobsets.Stamp.now, Hydra.Web.Jobsets.Stamp.start, Hydra.Web.Jobsets.Stamp.finish, Hydra.Web.Jobsets.Stamp.elapsed_iff")
 At each boundary the local service reads the wall clock and then a monotonic clock. With both wall readings, elapsed milliseconds are available exactly when the monotonic reading has not decreased. Equal readings give zero. Even if the wall clock moves backwards, the elapsed value is the difference of the monotonic readings.
@@ -1121,7 +1177,7 @@ Fix a protected row for the project, jobset and nonblank trigger token. Suppose 
 
 A stored JSON Boolean with extra whitespace can decode to the requested flag yet conflict with the gateway’s compact encoding. The current gateway writes the compact form.
 
-In `lean-tests/JobsetGateway.lean`, the registry saves run 8 and throws. The first response is unavailable. With the row retained, a gateway without the jobset replays run 8. An injected error reporter that clears the in-memory row leaves the first response unchanged and the retry reports an unknown jobset.
+In `lean-tests/gateways/JobsetGateway.lean`, the registry saves run 8 and throws. The first response is unavailable. With the row retained, a gateway without the jobset replays run 8. An injected error reporter that clears the in-memory row leaves the first response unchanged and the retry reports an unknown jobset.
 
 :::theorem "gateway-read-after-retry" (parent := "jobset-web-implementation") (uses := "gateway-protected-trigger, invoked-registration-history") (lean := "Hydra.Web.Jobsets.DurableService.Displayed, Hydra.Web.Jobsets.DurableService.readDetail, Hydra.Web.Jobsets.DurableService.absent, Hydra.Web.Jobsets.DurableService.detail_origin, Hydra.Web.Http.ReadRecovery.Protects, Hydra.Web.Http.ReadRecovery.latest, Hydra.Web.Http.ReadRecovery.retry_and_detail, Hydra.Web.Http.ReadRecovery.unprotected")
 Protect the scoped token, submission, attempt and binding behind a registration reply. An exact retry at another frontend with a covered lookup recovers the same invocation and reconciliation receipt.
@@ -1417,7 +1473,7 @@ If the registry call agrees with the chosen serial cut, the client returns the m
 With one reserved allocation, a fresh acceptance identifies the run stored after that command, including its submission and first binding. Protect that owner’s prefix across scopes. After promotion every serving view retains the run. Under the same exchange assumptions, retrying the same scoped trigger and submission against the active writer replays the original binding and in-range invocation even if the candidate changed.
 :::
 
-On SQLite and PostgreSQL, `lean-tests/JobsetRegistryGrpc.lean` captures the installed Register callback’s successful body before delivery. A second listener reads the run from the shared database. The captured body must encode fresh acceptance and differ from a replay of that run. Killing the first listener leaves the caller without a receipt. After another registration, retry through the survivor recovers the run by replay. This exercises a shared database without a change of writer epoch.
+On SQLite and PostgreSQL, `lean-tests/control/JobsetRegistryGrpc.lean` captures the installed Register callback’s successful body before delivery. A second listener reads the run from the shared database. The captured body must encode fresh acceptance and differ from a replay of that run. Killing the first listener leaves the caller without a receipt. After another registration, retry through the survivor recovers the run by replay. This exercises a shared database without a change of writer epoch.
 
 :::theorem "reserved-registration-reconstruction" (parent := "jobset-web-implementation") (uses := "reserved-registration-history") (lean := "Hydra.Protocol.JobsetRegistration.AllocationHistory.recover_iff, Hydra.Protocol.JobsetRegistration.AllocationHistory.scoped_view_reuses_invocation")
 Under the same range assignment, a replacement recovers the exact allocator state from the owner’s complete table at the cut. Use the lower bound for an empty table and one past the maximum otherwise. Replays and refusals need no separate log for these decisions.
@@ -1510,7 +1566,7 @@ Each intent must match the trigger and citation on evaluator grant, assignment, 
 :::definition "scheduled-report-reader" (parent := "jobset-web-implementation") (uses := "web-named-queue, sql-realization-registry") (lean := "Hydra.Web.Jobsets.NamedQueue.ReportReader, Hydra.Web.Jobsets.NamedQueue.selected, Hydra.Controller.PostgresRealizationRegistration.byAttemptUsing")
 After recovering a unique original grant, the gateway reads the registered reports for that invocation and attempt in registration order. It checks every citation before forwarding the array. A failed read or one incompatible row fails the observation. Even an empty successful read describes only the prefix registered so far.
 
-`lean-tests/NamedReports.lean` exercises SQLite and a fixed PostgreSQL writer across a database restart. It interleaves other invocations and retries and rejects a crossed grant or ordinal after a valid first row. The provider must return each intent with its original key. Citations cannot detect a reader swapping two keys. The fixture controls the trigger, report and reservation histories. Matching numeric keys and citations alone cannot establish that those histories belong together.
+`lean-tests/gateways/NamedReports.lean` exercises SQLite and a fixed PostgreSQL writer across a database restart. It interleaves other invocations and retries and rejects a crossed grant or ordinal after a valid first row. The provider must return each intent with its original key. Citations cannot detect a reader swapping two keys. The fixture controls the trigger, report and reservation histories. Matching numeric keys and citations alone cannot establish that those histories belong together.
 
 The SQLite browser queue and the {ref "postgres-ordinary-admission-deployment"}[ordinary PostgreSQL issuer] have separate installation paths. A PostgreSQL browser queue must bind the registry mode and disjoint request intervals to the same pool and reservation lineage, recheck enrollment before proposals, preserve report checkpoints and supply ordered decision and held grant reads. The launch journal must share the named ledger’s origin. Direct headless reconciliation and the replicated executor directory do not supply these guarantees.
 :::
@@ -2378,7 +2434,7 @@ A stale absence can echo exactly the bytes of a later query. Reusing the stream 
 
 For registration, require faithful indexed reads and serialized writes against checked ordered inventories in the realization range. Each lookup observes a snapshot between entry and return. A hit reads the winning bytes, which persist through return. An empty read can arrive after a concurrent registration has committed. On an approved miss the listener selects the exact target. A successful write uses those bytes, while a racing conflict requires a second read of the winner. Each registration path preserves the starting prefix. Require the operator to authorize the writer at the transaction and supply the original approval for retained rows. A later policy can withdraw the target without changing the replay.
 
-In `lean-tests/BuildIngress.py`, one listener delays an empty SQLite result until a second listener has committed the same build with different placements. The first listener loses the allocation race, reads the winner and replies with the same key. The fixture compares the full inventory and allocator before and after the first listener resumes.
+In `lean-tests/gateways/BuildIngress.py`, one listener delays an empty SQLite result until a second listener has committed the same build with different placements. The first listener loses the allocation race, reads the winner and replies with the same key. The fixture compares the full inventory and allocator before and after the first listener resumes.
 
 Start from a committed row even if the receipt was lost. A replacement continuing the protected prefix recovers the same evidence and key on a registered read. The allocator keeps keys unique, and exact replay works even after exhaustion. Recovery checks the caller’s saved build.
 
@@ -2392,7 +2448,7 @@ The Lean loopback caller retains the method and exact protobuf input. Each call 
 
 The unary decoder checks framing before the method checks the echo. A returned service refusal preserves its status and carries no data. A decoded Submit result or Observe answer agrees with the invoked operation given its intact gzip response, the request and reply representation premises, and the codec round trip at the receiver. These conditions use the client’s loopback authority and stream number. They cannot authenticate a remote listener.
 
-In `lean-tests/BuildIngress.lean`, two identical Observe calls use stream 1 on distinct connections. They receive absence and then a key mismatch. The fixture also preserves service refusals, discards a successful Submit reply and checks the caller’s explicit retry. The caller rejects a whole earlier response carrying a different call identifier, even when another client reuses the numeric handle.
+In `lean-tests/gateways/BuildIngress.lean`, two identical Observe calls use stream 1 on distinct connections. They receive absence and then a key mismatch. The fixture also preserves service refusals, discards a successful Submit reply and checks the caller’s explicit retry. The caller rejects a whole earlier response carrying a different call identifier, even when another client reuses the numeric handle.
 :::
 
 :::theorem "build-ingress-callback-exchange" (parent := "build-ingress-adapter") (uses := "build-ingress-owned-client, build-ingress-default-gzip, build-ingress-native-invocation, build-ingress-local-representation") (lean := "Hydra.Controller.BuildIngress.Native.Received.FromCallback, Hydra.Controller.BuildIngress.Native.Received.callback, Hydra.Controller.BuildIngress.Native.Received.callback_refusal, Hydra.Controller.BuildIngress.Native.Received.exchange, Hydra.Controller.BuildIngress.Native.GzipFaithful, Hydra.Controller.BuildIngress.Native.Received.invoked_submit, Hydra.Controller.BuildIngress.Native.Received.invoked_observe")
@@ -2402,7 +2458,7 @@ A service refusal identifies an invocation of the installed handler with empty d
 
 For an application answer, the callback compressed the installed handler’s payload and the caller decompressed the same bytes. A truncated length field would leave trailing bytes, which the unary reader rejects. Neither successful codec call is assumed. To identify the two messages, require a successful read of those compressed bytes to recover the original payload. This gives the scoped Submit invocation and its actual result. Observe additionally requires a limit below 2⁶⁴ bytes and a representable local observation. The accepted answer then identifies the scoped read, including the decision and any grant with its current charge flag.
 
-In `lean-tests/BuildIngress.lean`, an invalid digest causes a data-free unavailable response. Duplicating a gzip frame fails the unary check. A single intact frame reports the failed build and released charge.
+In `lean-tests/gateways/BuildIngress.lean`, an invalid digest causes a data-free unavailable response. Duplicating a gzip frame fails the unary check. A single intact frame reports the failed build and released charge.
 :::
 
 :::theorem "build-ingress-call-identifier" (parent := "build-ingress-adapter") (uses := "build-ingress-attempt, build-ingress-callback-exchange") (lean := "Hydra.Controller.BuildIngress.Native.tagged_start, Hydra.Controller.BuildIngress.Native.Correlation.fresh, Hydra.Controller.BuildIngress.Native.Correlation.serve, Hydra.Controller.BuildIngress.Native.Correlation.accept, Hydra.Controller.BuildIngress.Native.Correlation.intact, Hydra.Controller.BuildIngress.Native.Correlation.dispatch, Hydra.Controller.BuildIngress.Native.Received.Tagged, Hydra.Controller.BuildIngress.Native.Received.owner, Hydra.Controller.BuildIngress.Native.Received.tagged_refusal, Hydra.Controller.BuildIngress.Native.Received.tagged_submit, Hydra.Controller.BuildIngress.Native.Received.tagged_observe")
@@ -2412,7 +2468,7 @@ Assume an intact response from the configured callback on the same method, route
 :::
 
 :::proof "build-ingress-call-identifier"
-Remove the unique header on each side and apply the inner callback result. Distinct identifiers rule out a complete response from another such attempt. In `lean-tests/BuildIngress.lean`, ordinary metadata passes through and malformed or duplicate call headers stop Submit before dispatch. An earlier response body with the current identifier can still report an old absence for the same query. Changing the expected generation fails the request echo check.
+Remove the unique header on each side and apply the inner callback result. Distinct identifiers rule out a complete response from another such attempt. In `lean-tests/gateways/BuildIngress.lean`, ordinary metadata passes through and malformed or duplicate call headers stop Submit before dispatch. An earlier response body with the current identifier can still report an old absence for the same query. Changing the expected generation fails the request echo check.
 :::
 
 :::theorem "build-ingress-registered-success" (parent := "build-ingress-adapter") (uses := "build-ingress-call-identifier, build-ingress-native-handle-refinement, build-ingress-successful-dispatch") (lean := "Hydra.Controller.BuildIngress.Session.SubmittedBy.same_build, Hydra.Controller.BuildIngress.Native.Received.success_after_submit")
@@ -2424,7 +2480,7 @@ This conclusion needs both successful callbacks and an approved direct registrat
 :::proof "build-ingress-registered-success"
 When loading approvals, decode the generated evidence and compare the full build. An indexed replay and a second lookup after a conflict already decode the winning bytes. The retained registration thus determines the build even when the caller asks by token alone. The decision page reads the matching offer from those bytes.
 
-In `lean-tests/BuildIngress.py`, two approved policies share a derivation and expected output. Changing the policy under the original token conflicts. A fresh token can register the alternative. After restart with no approved targets, that registration has no grant while the original still reports its own success.
+In `lean-tests/gateways/BuildIngress.py`, two approved policies share a derivation and expected output. Changing the policy under the original token conflicts. A fresh token can register the alternative. After restart with no approved targets, that registration has no grant while the original still reports its own success.
 :::
 
 :::theorem "build-ingress-socket-replay" (parent := "build-ingress-adapter") (uses := "build-ingress-call-identifier, build-ingress-callback-exchange, build-ingress-owned-client") (lean := "Hydra.Transport.Grpc.Replay.Request, Hydra.Transport.Grpc.Replay.Capture, Hydra.Transport.Grpc.Replay.Capture.Waiting, Hydra.Transport.Grpc.Replay.server, Hydra.Transport.Grpc.Replay.client, Hydra.Transport.Grpc.Replay.check, Hydra.Transport.Grpc.Replay.checked, Hydra.Controller.BuildIngress.Native.Captured, Hydra.Controller.BuildIngress.Native.Received.PrefixCalls, Hydra.Controller.BuildIngress.Native.Received.replay, Hydra.Controller.BuildIngress.Native.Received.replayed")
@@ -2434,7 +2490,7 @@ Each DATA frame triggers a callback. Until the stream ends, the unary handler se
 
 The check uses the pinned HTTP/2 decoder and connection machine. The read bytes select the recorded request and determine the window updates. Framing the callback result with the response headers and send queue must reproduce the completed writes. Replaying those writes at the client must yield both the callback’s headers, body and trailers without reset and the owned caller’s wire response. Acceptance identifies the exact uncompressed request frame, the call identifier and the inner callback response. With the request deframing witness, {bpref "build-ingress-callback-exchange"}[the callback exchange] then identifies the gzip operations on the same compressed bytes or the handler’s refusal.
 
-In `lean-tests/BuildIngress.lean`, a loopback recorder keeps the callback return before injecting faults. The dropped Submit has a prepared registration and no complete reply. Its explicit retry reports that key on a new socket. Refusals replay successfully. Replaying an old absence with the current identifier can fool the caller, but fails the recorded comparison. Two standard requests deliberately reuse the same identifier and yield identical bytes. Their accepted socket numbers still distinguish the recordings.
+In `lean-tests/gateways/BuildIngress.lean`, a loopback recorder keeps the callback return before injecting faults. The dropped Submit has a prepared registration and no complete reply. Its explicit retry reports that key on a new socket. Refusals replay successfully. Replaying an old absence with the current identifier can fool the caller, but fails the recorded comparison. Two standard requests deliberately reuse the same identifier and yield identical bytes. Their accepted socket numbers still distinguish the recordings.
 
 Two owned Submit calls carry the same 40,000-character policy on independent sockets. Each reaches the service once after callbacks at 16,384 and 32,768 bytes. Removing window updates leaves a decodable response but fails replay. So do missing or reordered fragments, early stream closure, altered partial replies and a prefix trace from the other socket.
 :::

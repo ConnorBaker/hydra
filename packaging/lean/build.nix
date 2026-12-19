@@ -17,6 +17,9 @@ in
 {
   src,
   postPatch ? "",
+  cFiles ? [ ],
+  cFlags ? [ ],
+  extraLinkFlags ? [ ],
   meta ? { },
   ...
 }@args:
@@ -89,6 +92,7 @@ let
       "-L${dir}"
     ]) (lib.unique (map builtins.dirOf linked) ++ leanPaths)
     ++ linked
+    ++ extraLinkFlags
     ++ [
       "-lleanshared"
       "-lLake_shared"
@@ -101,6 +105,9 @@ let
       (removeAttrs args [
         "src"
         "postPatch"
+        "cFiles"
+        "cFlags"
+        "extraLinkFlags"
         "meta"
       ])
       // {
@@ -118,7 +125,7 @@ let
         };
         src = lib.fileset.toSource {
           root = src;
-          fileset = lib.fileset.unions (map (path: src + "/${path}") paths);
+          fileset = lib.fileset.unions (map (path: src + "/${path}") (paths ++ cFiles));
         };
         postPatch = if builtins.isFunction postPatch then postPatch paths else postPatch;
         # Lake consumes the projected dependencies via nixpkgs' --packages.
@@ -140,6 +147,15 @@ let
         # current package's own objects against its dependencies' shared outputs.
         postBuild = ''
           find .lake/build/ir -name '*.c.o.export' -type f | sort > objects
+        ''
+        + lib.optionalString (cFiles != [ ]) ''
+          mkdir -p .lake/build/c
+          for c_file in ${lib.escapeShellArgs cFiles}; do
+            c_obj=".lake/build/c/''${c_file}.o"
+            mkdir -p "$(dirname "$c_obj")"
+            "$CC" -fPIC -O2 -I"${leanToolchain}/include" ${lib.escapeShellArgs cFlags} -c "$c_file" -o "$c_obj"
+            printf '%s\n' "$c_obj" >> objects
+          done
         ''
         + (
           if isLibrary then
@@ -168,7 +184,7 @@ let
             ''
               # Native consumers link the DSO. Do not redistribute its object files.
               find "$out/.lake/build/ir" -name '*.c.o.export*' -delete
-              rm "$out/objects"
+              rm -rf "$out/.lake/build/c" "$out/objects"
             ''
           else
             ''
@@ -194,6 +210,7 @@ let
         // meta;
         passthru = {
           inherit files;
+          hasNative = cFiles != [ ] || lib.any (dep: dep.hasNative or false) deps;
         }
         // lib.optionalAttrs isLibrary {
           inherit linked grpc;

@@ -1,0 +1,26 @@
+defaultTargets = ["HydraDeliveryRpc"]
+name = "hydra-lib-delivery-rpc"
+
+[leanOptions]
+warningAsError = true
+
+[[require]]
+name = "hydra-lib-delivery"
+path = "../../core"
+
+[[require]]
+name = "hydra-lib-delivery-files"
+path = "../files"
+
+[[require]]
+name = "hydra-lib-transport"
+path = "../../../../substrates/protocol/implementations/grpc"
+
+[[require]]
+git = "https://github.com/RileyBetts/lean-grpc.git"
+name = "lean-grpc"
+rev = "2e7712ae2f43a26a03790b573e2d788616cef655"
+
+[[lean_lib]]
+globs = [ "HydraDeliveryRpc.+" ]
+name = "HydraDeliveryRpc"

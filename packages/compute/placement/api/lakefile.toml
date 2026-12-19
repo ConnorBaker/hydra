@@ -1,0 +1,9 @@
+defaultTargets = ["HydraPlacementApi"]
+name = "hydra-lib-placement-api"
+
+[leanOptions]
+warningAsError = true
+
+[[lean_lib]]
+globs = [ "HydraPlacementApi.+" ]
+name = "HydraPlacementApi"

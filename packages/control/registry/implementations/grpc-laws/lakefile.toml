@@ -1,0 +1,38 @@
+defaultTargets = ["HydraRegistryRpcLaws"]
+name = "hydra-lib-registry-rpc-laws"
+
+[leanOptions]
+warningAsError = true
+
+[[require]]
+name = "hydra-lib-foundation-proof"
+path = "../../../../foundation/proof"
+
+[[require]]
+name = "hydra-lib-registry-api"
+path = "../../api-runs"
+
+[[require]]
+name = "hydra-lib-registry-laws"
+path = "../../laws"
+
+[[require]]
+name = "hydra-lib-registry-rpc"
+path = "../grpc"
+
+[[require]]
+name = "hydra-lib-transport"
+path = "../../../../substrates/protocol/implementations/grpc"
+
+[[require]]
+name = "hydra-lib-transport-laws"
+path = "../../../../substrates/protocol/implementations/grpc-laws"
+
+[[require]]
+git = "https://github.com/RileyBetts/lean-grpc.git"
+name = "lean-grpc"
+rev = "2e7712ae2f43a26a03790b573e2d788616cef655"
+
+[[lean_lib]]
+globs = [ "HydraRegistryRpcLaws.+" ]
+name = "HydraRegistryRpcLaws"

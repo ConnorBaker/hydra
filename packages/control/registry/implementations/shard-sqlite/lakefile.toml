@@ -1,0 +1,42 @@
+defaultTargets = ["HydraRegistryShardSQLite"]
+name = "hydra-lib-registry-shard-sqlite"
+
+[leanOptions]
+warningAsError = true
+
+[[require]]
+name = "hydra-lib-evaluation"
+path = "../../../../compute/evaluation/core-journal"
+
+[[require]]
+name = "hydra-lib-evaluation-shards"
+path = "../../../../compute/evaluation/core-shards"
+
+[[require]]
+name = "hydra-lib-ingestion"
+path = "../../../../compute/evaluation/core-ingestion"
+
+[[require]]
+name = "hydra-lib-registry-shards"
+path = "../../core-shards"
+
+[[require]]
+name = "hydra-lib-sql-api"
+path = "../../../../substrates/sql/api"
+
+[[require]]
+name = "hydra-lib-sql-sqlite"
+path = "../../../../substrates/sql/implementations/sqlite"
+
+[[require]]
+name = "hydra-lib-store-api"
+path = "../../../../storage/store/api"
+
+[[require]]
+git = "https://github.com/leanprover-community/batteries"
+name = "batteries"
+rev = "18769424d1fbdc9c879be31a1c59d2f3aa5622b1"
+
+[[lean_lib]]
+globs = [ "HydraRegistryShardSQLite.+" ]
+name = "HydraRegistryShardSQLite"

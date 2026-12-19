@@ -1,3 +1,6 @@
+module
+
+import HydraFoundation.Cli
 import HydraPlacementRpc.Grpc
 import HydraPlacementRpc.Grpc.Upload
 import HydraQueueSQLite.DurableQueue
@@ -37,12 +40,12 @@ private def Config.storage (config : Config) : IO Storage := do
 
 /-- Inspect the original SQLite configuration without acquiring an epoch. -/
 private def inspectFile (file : System.FilePath) : IO UInt32 := do
-  let config ← IO.ofExcept ((Lean.Json.parse (← IO.FS.readFile file)).bind parseConfig)
+  let config ← Hydra.Cli.readJsonWith file parseConfig
   inspectPrepared (← config.storage) config.settings config.history config.scope
 
 /-- Run the warm-pool controller against the retained SQLite history. -/
 private def runFile (file : System.FilePath) (once : Bool) : IO UInt32 := do
-  let config ← IO.ofExcept ((Lean.Json.parse (← IO.FS.readFile file)).bind parseConfig)
+  let config ← Hydra.Cli.readJsonWith file parseConfig
   runPrepared (← config.storage) config.settings config.history config.scope once
 
 end Hydra.Controller.WarmPool
@@ -135,8 +138,7 @@ private def executeRealizations (file : String) (once : Bool) : IO UInt32 := do
   return 0
 
 private def jointVisit (file : String) (admit : Bool) : IO UInt32 := do
-  let json ← IO.ofExcept (Lean.Json.parse (← IO.FS.readFile file))
-  let some config ← IO.ofExcept (Hydra.Controller.JointRealizationConsumer.parse json)
+  let some config ← Hydra.Cli.readJsonWith file Hydra.Controller.JointRealizationConsumer.parse
     | throw (IO.userError "expected a jointRealization profile")
   unless (Hydra.Transport.Grpc.ipv4Address? config.host).isSome do
     throw (IO.userError "expected an IPv4 joint worker address")
@@ -154,33 +156,64 @@ private def jointVisit (file : String) (admit : Bool) : IO UInt32 := do
   | .historical .. => IO.println "historical"
   return 0
 
-def main : List String → IO UInt32
-  | ["--help"] | ["-h"] => IO.println usage *> pure 0
-  | ["directory", file, "refresh-kubernetes", pool, owner] =>
+private inductive SchedulerCommand where
+  | directoryK8s (file pool owner : String)
+  | directory (file : String) (args : List String)
+  | namedPins (file : String)
+  | warmPool (file : String) (once inspect : Bool)
+  | jointVisit (file : String) (admit : Bool)
+  | reconcile (file : String) (once : Bool)
+  | executeEvaluations (file : String) (once : Bool)
+  | replaceEvaluation (file request : String)
+  | retryEvaluation (file request : String)
+  | executeRealizations (file : String) (once : Bool)
+  | serve (address : String) (options : List String)
+
+private def parseArgs : List String → Except String SchedulerCommand
+  | ["directory", file, "refresh-kubernetes", pool, owner] => .ok (.directoryK8s file pool owner)
+  | "directory" :: file :: args => .ok (.directory file args)
+  | "directory" :: _ => Hydra.Cli.failUsage usage
+  | ["named-pins", file] => .ok (.namedPins file)
+  | "named-pins" :: _ => Hydra.Cli.failUsage usage
+  | ["warm-pool", file] => .ok (.warmPool file false false)
+  | ["warm-pool", file, "--once"] => .ok (.warmPool file true false)
+  | ["warm-pool", file, "--inspect"] => .ok (.warmPool file false true)
+  | "warm-pool" :: _ => Hydra.Cli.failUsage usage
+  | ["reconcile", file, "--joint", "--once"] => .ok (.jointVisit file true)
+  | ["reconcile", file] => .ok (.reconcile file false)
+  | ["reconcile", file, "--once"] => .ok (.reconcile file true)
+  | "reconcile" :: _ => Hydra.Cli.failUsage usage
+  | ["execute-evaluations", file] => .ok (.executeEvaluations file false)
+  | ["execute-evaluations", file, "--once"] => .ok (.executeEvaluations file true)
+  | "execute-evaluations" :: _ => Hydra.Cli.failUsage usage
+  | ["replace-evaluation", file, request] => .ok (.replaceEvaluation file request)
+  | "replace-evaluation" :: _ => Hydra.Cli.failUsage usage
+  | ["retry-evaluation", file, request] => .ok (.retryEvaluation file request)
+  | "retry-evaluation" :: _ => Hydra.Cli.failUsage usage
+  | ["execute-realizations", file, "--joint", "--once"] => .ok (.jointVisit file false)
+  | ["execute-realizations", file] => .ok (.executeRealizations file false)
+  | ["execute-realizations", file, "--once"] => .ok (.executeRealizations file true)
+  | "execute-realizations" :: _ => Hydra.Cli.failUsage usage
+  | address :: options => .ok (.serve address options)
+  | _ => Hydra.Cli.failUsage usage
+
+private def execute : SchedulerCommand → IO UInt32
+  | .directoryK8s file pool owner =>
     Hydra.Controller.ExecutorDirectory.Kubernetes.Command.runFile file pool owner
-  | "directory" :: file :: args => Hydra.Controller.ExecutorDirectory.Command.runFile file args
-  | "directory" :: _ => throw (IO.userError usage)
-  | ["named-pins", file] => Hydra.Controller.DurableQueue.Pins.runFile file
-  | "named-pins" :: _ => throw (IO.userError usage)
-  | ["warm-pool", file] => Hydra.Controller.WarmPool.runFile file false
-  | ["warm-pool", file, "--once"] => Hydra.Controller.WarmPool.runFile file true
-  | ["warm-pool", file, "--inspect"] => Hydra.Controller.WarmPool.inspectFile file
-  | "warm-pool" :: _ => throw (IO.userError usage)
-  | ["reconcile", file, "--joint", "--once"] => jointVisit file true
-  | ["reconcile", file] => reconcile file false
-  | ["reconcile", file, "--once"] => reconcile file true
-  | "reconcile" :: _ => throw (IO.userError usage)
-  | ["execute-evaluations", file] => executeEvaluations file false
-  | ["execute-evaluations", file, "--once"] => executeEvaluations file true
-  | "execute-evaluations" :: _ => throw (IO.userError usage)
-  | ["replace-evaluation", file, request] => do
+  | .directory file args => Hydra.Controller.ExecutorDirectory.Command.runFile file args
+  | .namedPins file => Hydra.Controller.DurableQueue.Pins.runFile file
+  | .warmPool file _ true => Hydra.Controller.WarmPool.inspectFile file
+  | .warmPool file once false => Hydra.Controller.WarmPool.runFile file once
+  | .jointVisit file admit => jointVisit file admit
+  | .reconcile file once => reconcile file once
+  | .executeEvaluations file once => executeEvaluations file once
+  | .replaceEvaluation file request => do
     let assignment ← Hydra.Controller.NamedEvaluationConsumer.replaceFile
       Hydra.Evaluator.IetsInventoryProfile.executionDecoder file request
       Hydra.Controller.DurableQueue.lastEvaluation evaluatorEndpoint
     IO.println assignment
     return 0
-  | "replace-evaluation" :: _ => throw (IO.userError usage)
-  | ["retry-evaluation", file, request] => do
+  | .retryEvaluation file request => do
     match ← Hydra.Controller.NamedEvaluationConsumer.retryFile
         Hydra.Evaluator.IetsInventoryProfile.executionDecoder file request
         Hydra.Controller.DurableQueue.lastEvaluation evaluatorEndpoint with
@@ -188,10 +221,8 @@ def main : List String → IO UInt32
     | .recorded assignment => IO.println s!"recorded {assignment}"
     | .transferred assignment => IO.println s!"transferred {assignment}"
     return 0
-  | "retry-evaluation" :: _ => throw (IO.userError usage)
-  | ["execute-realizations", file, "--joint", "--once"] => jointVisit file false
-  | ["execute-realizations", file] => executeRealizations file false
-  | ["execute-realizations", file, "--once"] => executeRealizations file true
-  | "execute-realizations" :: _ => throw (IO.userError usage)
-  | address :: options => serve address options
-  | _ => throw (IO.userError usage)
+  | .executeRealizations file once => executeRealizations file once
+  | .serve address options => serve address options
+
+public def main : List String → IO UInt32 :=
+  Hydra.Cli.dispatch usage parseArgs execute

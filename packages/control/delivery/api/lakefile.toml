@@ -1,0 +1,9 @@
+defaultTargets = ["HydraDeliveryApi"]
+name = "hydra-lib-delivery-api"
+
+[leanOptions]
+warningAsError = true
+
+[[lean_lib]]
+globs = [ "HydraDeliveryApi.+" ]
+name = "HydraDeliveryApi"

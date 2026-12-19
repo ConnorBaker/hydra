@@ -1,3 +1,6 @@
+module
+
+import HydraFoundation.Cli
 import HydraRegistry.JobsetRunRegistry.Allocation
 import HydraSqlPostgres.Service
 import HydraRegistryColocated.JobsetRunRegistry.ColocatedSQLite
@@ -79,23 +82,30 @@ private def serve (file bind : String) (bootstrap := false) : IO Unit := do
       pure (host, number)
   let some port := number.toNat? | throw (IO.userError "expected a decimal port")
   unless 0 < port && port < UInt16.size do throw (IO.userError "expected a port in 1 through 65535")
-  let json ← IO.ofExcept (Json.parse (← IO.FS.readFile file))
-  let fields ← IO.ofExcept json.getObj?
-  -- A misspelled or null assignment must not silently start an unbounded allocator.
-  for (field, _) in fields.toList do
-    unless #["authority", "backend", "executable", "database", "postgres", "colocatedGateway",
-        "invocationRanges", "admissionPolicy"].contains field do
-      throw (IO.userError s!"unknown trigger registry setting {field}")
-  -- Default only an omitted key. An explicit null still fails String decoding.
-  let config : Config ← IO.ofExcept (fromJson? (.obj (fields.insertIfNew "backend" (toJson "sqlite"))))
-  if fields.contains "admissionPolicy" && config.admissionPolicy.isNone then
-    throw (IO.userError "expected a registration admission policy")
-  if let some policy := fields.get? "admissionPolicy" then
-    for (field, _) in (← IO.ofExcept policy.getObj?).toList do
-      unless #["ledger", "quota"].contains field do
-        throw (IO.userError s!"unknown trigger admission policy setting {field}")
-  if fields.contains "invocationRanges" && config.invocationRanges.isNone then
-    throw (IO.userError "expected a nonempty invocationRanges array")
+  let config : Config ← Hydra.Cli.readJsonWith file fun json => Hydra.Config.decodeObj json fun fields =>
+    -- A misspelled or null assignment must not silently start an unbounded allocator.
+    let unknownFields := fields.foldl (init := .ok ()) fun acc field _ =>
+      if #["authority", "backend", "executable", "database", "postgres", "colocatedGateway",
+          "invocationRanges", "admissionPolicy"].contains field then acc
+      else acc *> .fail s!"unknown trigger registry setting {field}"
+    -- Default only an omitted key. An explicit null still fails String decoding.
+    let configCheck := (Hydra.Config.fieldD fields "backend" "sqlite").andThen fun backend =>
+      Hydra.Config.Validate.ofExcept (fromJson? (α := Config)
+        (.obj (fields.insertIfNew "backend" (toJson backend))))
+    (unknownFields *> configCheck).andThen fun parsed =>
+      let policyCheck := match fields.get? "admissionPolicy" with
+        | none => .ok ()
+        | some policy =>
+          if parsed.admissionPolicy.isNone then .fail "expected a registration admission policy"
+          else match policy.getObj? with
+            | .error err => .fail err
+            | .ok pFields => pFields.foldl (init := .ok ()) fun acc field _ =>
+              if #["ledger", "quota"].contains field then acc
+              else acc *> .fail s!"unknown trigger admission policy setting {field}"
+      let rangesCheck := Hydra.Config.Validate.guard
+        (!fields.contains "invocationRanges" || parsed.invocationRanges.isSome)
+        "expected a nonempty invocationRanges array"
+      policyCheck *> rangesCheck *> .ok parsed
   unless !config.authority.trimAscii.isEmpty && config.authority.utf8ByteSize ≤ 1024 do
     throw (IO.userError "expected a nonempty logical trigger registry authority of at most 1024 UTF-8 bytes")
   if config.colocatedGateway.getD false && !JobsetRunRegistry.ColocatedSQLite.localAddress host then
@@ -116,9 +126,12 @@ private def serve (file bind : String) (bootstrap := false) : IO Unit := do
     authority registry
   JobsetRunRegistry.Grpc.serveH2c listener { host, port := port.toUInt16 }
 
-def main : List String → IO Unit
-  | ["--help"] | ["-h"] => IO.println usage
-  | ["--initialize", config] => serve config "127.0.0.1:50080" true
-  | [config] => serve config "127.0.0.1:50080"
-  | [config, bind] => serve config bind
-  | _ => throw (IO.userError usage)
+private def parseArgs : List String → Except String (String × String × Bool)
+  | ["--initialize", config] => .ok (config, "127.0.0.1:50080", true)
+  | [config] => .ok (config, "127.0.0.1:50080", false)
+  | [config, bind] => .ok (config, bind, false)
+  | _ => Hydra.Cli.failUsage usage
+
+public def main : List String → IO Unit :=
+  Hydra.Cli.dispatchUnit usage parseArgs fun (config, bind, bootstrap) =>
+    serve config bind bootstrap

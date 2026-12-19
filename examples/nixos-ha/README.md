@@ -3,7 +3,7 @@
 This example runs the Lean jobset trigger registry behind one floating gRPC
 address. Two hosts each run Keepalived, HAProxy and a local registry. The
 preferred host has priority 150 and its peer has priority 100. Both registries
-use one PostgreSQL 17 writer with a synchronous physical standby. Ingress can
+use one PostgreSQL 18 writer with a synchronous physical standby. Ingress can
 move automatically. An operator coordinates **one planned writer handoff**
 from the original timeline after stopping submissions.
 
@@ -84,7 +84,7 @@ machines. Run the following commands as root on the indicated host.
 4. Activate both registry machines. Check `hydra-registry`, `haproxy` and
    `keepalived` with `systemctl status`. Verify that only the preferred
    machine owns the floating address with `ip -4 addr show dev eno1`.
-   Send [registry RPCs](../../packages/registry/implementations/grpc/HydraRegistryRpc/JobsetRunRegistry/registry.proto)
+   Send [registry RPCs](../../packages/control/registry/implementations/grpc/HydraRegistryRpc/JobsetRunRegistry/registry.proto)
    to `192.168.10.20:50081` using the configured authority and preserve the
    original scope, trigger and submission across retries.
 

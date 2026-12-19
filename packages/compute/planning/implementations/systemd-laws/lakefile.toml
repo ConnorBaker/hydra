@@ -1,0 +1,33 @@
+defaultTargets = ["HydraPlanningSystemdLaws"]
+name = "hydra-lib-planning-systemd-laws"
+
+[leanOptions]
+warningAsError = true
+
+[[require]]
+name = "hydra-lib-foundation-proof"
+path = "../../../../foundation/proof"
+
+[[require]]
+name = "hydra-lib-metering"
+path = "../../../metering/core"
+
+[[require]]
+name = "hydra-lib-metering-linux"
+path = "../../../metering/implementations/linux"
+
+[[require]]
+name = "hydra-lib-metering-linux-laws"
+path = "../../../metering/implementations/linux-laws"
+
+[[require]]
+name = "hydra-lib-planning"
+path = "../../core"
+
+[[require]]
+name = "hydra-lib-planning-systemd"
+path = "../systemd"
+
+[[lean_lib]]
+globs = [ "HydraPlanningSystemdLaws.+" ]
+name = "HydraPlanningSystemdLaws"

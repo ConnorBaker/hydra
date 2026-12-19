@@ -1,0 +1,25 @@
+defaultTargets = ["HydraNotificationsPostgres"]
+name = "hydra-lib-notifications-postgres"
+
+[leanOptions]
+warningAsError = true
+
+[[require]]
+name = "hydra-lib-notifications"
+path = "../../core"
+
+[[require]]
+name = "hydra-lib-notifications-json"
+path = "../json"
+
+[[require]]
+name = "hydra-lib-sql-api"
+path = "../../../../substrates/sql/api"
+
+[[require]]
+name = "hydra-lib-sql-postgres"
+path = "../../../../substrates/sql/implementations/postgres"
+
+[[lean_lib]]
+globs = [ "HydraNotificationsPostgres.+" ]
+name = "HydraNotificationsPostgres"

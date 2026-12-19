@@ -16,7 +16,7 @@ let
   iets = lib.getExe hydra.inputs.iets.packages.${system}.default;
   nix = "${pkgs.nix}/bin/nix";
   nixStore = "${pkgs.nix}/bin/nix-store";
-  psql = "${pkgs.postgresql_17}/bin/psql";
+  psql = "${pkgs.postgresql}/bin/psql";
   systemdRun = "${pkgs.systemd}/bin/systemd-run";
   postgres = {
     service = "writer";

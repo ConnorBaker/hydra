@@ -6,24 +6,27 @@ warningAsError = true
 
 [[require]]
 name = "hydra-lib-completion-api"
-path = "../../packages/completion/api"
+path = "../../packages/storage/completion/api"
 
 [[require]]
 name = "hydra-lib-elasticity-postgres"
-path = "../../packages/elasticity/implementations/postgres"
+path = "../../packages/control/elasticity/implementations/postgres"
+
+[[require]]
+name = "hydra-lib-foundation"
+path = "../../packages/foundation/core"
 
 [[require]]
 name = "hydra-lib-sql-postgres"
-path = "../../packages/sql/implementations/postgres"
+path = "../../packages/substrates/sql/implementations/postgres"
 
 [[require]]
 name = "hydra-lib-transport"
-path = "../../packages/protocol/implementations/grpc"
+path = "../../packages/substrates/protocol/implementations/grpc"
 
 [[require]]
 name = "hydra-lib-worker-rpc"
-path = "../../packages/worker/implementations/grpc"
-
+path = "../../packages/compute/worker/implementations/grpc"
 [[lean_exe]]
 moreLinkArgs = [ "-lssl", "-lcrypto", "-lleanshared", "-lLake_shared" ]
 name         = "hydra-managed-admission-postgres"

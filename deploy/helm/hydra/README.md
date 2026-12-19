@@ -340,7 +340,7 @@ It leaves managed warm execution and replica scaling disabled.
 The opt-in [managed warm host fixture](../../../nixos-tests/kubernetes-managed-warm-host.py)
 uses the same selectorless Service with a PostgreSQL managed warm pool on
 one fixed NixOS host. The test driver provisions one grant. Its
-[directory callback](../../../lean-tests/ManagedWarmHostDirectory.lean)
+[directory callback](../../../lean-tests/gateways/ManagedWarmHostDirectory.lean)
 checks the worker’s native pool identity and registers the Service address
 under the separate wire history, scope and claimant. The stock client
 checks that Start still fails until the gate admits that systemd invocation.

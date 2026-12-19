@@ -9,7 +9,7 @@
 let
   pkgs = nixpkgs.legacyPackages.${system};
   inherit (pkgs) lib;
-  postgres = pkgs.postgresql_17;
+  postgres = pkgs.postgresql;
   interpreter = leanRuntime.interpreterFor [ "nixos-tests/ManagedIetsPostgres.lean" ];
   state = "/var/lib/managed-iets-postgres";
   # Keep Iets itself behind the FIFO after it publishes the job.

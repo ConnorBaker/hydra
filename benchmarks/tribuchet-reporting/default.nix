@@ -6,7 +6,7 @@
 let
   source = file: builtins.path { path = "${tribuchet}/crates/tribuchet/src/${file}"; };
   claims = source "worker/resume/delivery/claim.rs";
-  interpreter = leanRuntime.interpreterFor [ "lean-tests/SQLiteEvidence.lean" ];
+  interpreter = leanRuntime.interpreterFor [ "lean-tests/control/SQLiteEvidence.lean" ];
   probe =
     pkgs.runCommand "tribuchet-report-claim"
       {
@@ -36,6 +36,6 @@ let
 in
 pkgs.runCommand "tribuchet-reporting-comparison" { } ''
   ${pkgs.coreutils}/bin/timeout --kill-after=5s 60s ${probe} \
-    ${pkgs.lib.getExe interpreter} ${../../lean-tests/SQLiteEvidence.lean} ${pkgs.sqlite.bin}/bin/sqlite3
+    ${pkgs.lib.getExe interpreter} ${../../lean-tests/control/SQLiteEvidence.lean} ${pkgs.sqlite.bin}/bin/sqlite3
   touch "$out"
 ''

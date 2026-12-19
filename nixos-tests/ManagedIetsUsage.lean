@@ -1,4 +1,4 @@
-import HydraEvaluationLinux.ManagedIets.Telemetry.Usage
+import HydraEvaluationLinuxLaws.Runtime.ManagedIets.Telemetry.Usage
 
 /-! Audit one still-streaming evaluation using the observer's retained
 files and the guest's independent reads around each sampler call. -/
@@ -36,19 +36,21 @@ private structure Expected where
 private def require (ok : Bool) (reason : String) : IO Unit := do
   unless ok do throw (IO.userError reason)
 
--- The attachment query precedes the two manager queries per reading.
+-- The two attachment queries precede the two manager queries per reading.
 -- An extra or missing query cannot silently shift the grouping.
 private def traceOf (expected : Expected) (pin : String) (reads : Array Sample) :
     Option CpuTrace := do
-  guard (reads.size == 51 && reads.all fun r =>
+  guard (reads.size == 52 && reads.all fun r =>
     r.unit == ManagedIets.commandUnit expected.nonce && r.invocation == expected.incarnation &&
     r.group == expected.group && r.epoch == expected.epoch)
-  let initial ← reads[0]?
-  let mut prior := initial
+  let opening ← reads[0]?
+  let closing ← reads[1]?
+  guard (opening.clockUsec ≤ closing.clockUsec ∧ opening.cpuUsec ≤ closing.cpuUsec)
+  let mut prior := closing
   let mut bands := #[]
   for i in [:25] do
-    let lo ← reads[2 * i + 1]?
-    let hi ← reads[2 * i + 2]?
+    let lo ← reads[2 * i + 2]?
+    let hi ← reads[2 * i + 3]?
     guard (prior.clockUsec ≤ lo.clockUsec ∧ prior.cpuUsec ≤ lo.cpuUsec)
     bands := bands.push (⟨lo.clockUsec, hi.clockUsec, lo.cpuUsec, hi.cpuUsec⟩ : CpuBand)
     prior := hi

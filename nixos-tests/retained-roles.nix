@@ -6,7 +6,7 @@
 }:
 let
   inherit (pkgs) lib;
-  postgres = pkgs.postgresql_17;
+  postgres = pkgs.postgresql;
   state = "/var/lib/hydra-retained";
   gateway = lib.getExe leanPrograms.hydra-web-gateway;
   host = memorySize: {

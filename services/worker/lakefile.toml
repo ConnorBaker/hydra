@@ -5,74 +5,81 @@ name           = "hydra-worker"
 warningAsError = true
 
 [[require]]
-git  = "https://github.com/RileyBetts/lean-grpc.git"
-name = "lean-grpc"
-rev  = "2e7712ae2f43a26a03790b573e2d788616cef655"
-
-[[require]]
 name = "hydra-lib-completion-postgres"
-path = "../../packages/completion/implementations/postgres"
+path = "../../packages/storage/completion/implementations/postgres"
 
 [[require]]
 name = "hydra-lib-completion-sqlite"
-path = "../../packages/completion/implementations/sqlite"
+path = "../../packages/storage/completion/implementations/sqlite"
 
 [[require]]
-name = "hydra-lib-delivery"
-path = "../../packages/store/delivery"
+name = "hydra-lib-delivery-files"
+path = "../../packages/control/delivery/implementations/files"
+
+[[require]]
+name = "hydra-lib-delivery-nix"
+path = "../../packages/control/delivery/implementations/nix"
 
 [[require]]
 name = "hydra-lib-delivery-rpc"
-path = "../../packages/store/implementations/delivery-grpc"
+path = "../../packages/control/delivery/implementations/grpc"
 
 [[require]]
 name = "hydra-lib-delivery-sqlite"
-path = "../../packages/store/implementations/delivery-sqlite"
+path = "../../packages/control/delivery/implementations/sqlite"
+
+[[require]]
+name = "hydra-lib-foundation"
+path = "../../packages/foundation/core"
 
 [[require]]
 name = "hydra-lib-nix-execution"
-path = "../../packages/nix/implementations/execution"
+path = "../../packages/compute/worker/implementations/nix-execution"
 
 [[require]]
 name = "hydra-lib-nix-execution-recovery"
-path = "../../packages/nix/implementations/execution-recovery"
+path = "../../packages/compute/worker/implementations/nix-execution-recovery"
 
 [[require]]
 name = "hydra-lib-store"
-path = "../../packages/store/implementations/nix"
+path = "../../packages/storage/store/implementations/nix"
 
 [[require]]
 name = "hydra-lib-transport"
-path = "../../packages/protocol/implementations/grpc"
+path = "../../packages/substrates/protocol/implementations/grpc"
 
 [[require]]
 name = "hydra-lib-worker"
-path = "../../packages/worker/core"
+path = "../../packages/compute/worker/core"
 
 [[require]]
 name = "hydra-lib-worker-filesystem"
-path = "../../packages/worker/implementations/filesystem"
+path = "../../packages/compute/worker/implementations/filesystem"
 
 [[require]]
 name = "hydra-lib-worker-recovery"
-path = "../../packages/worker/recovery/core"
+path = "../../packages/compute/worker/api-recovery"
 
 [[require]]
 name = "hydra-lib-worker-recovery-postgres"
-path = "../../packages/worker/implementations/recovery/postgres"
+path = "../../packages/compute/worker/implementations/recovery-postgres"
 
 [[require]]
 name = "hydra-lib-worker-recovery-sqlite"
-path = "../../packages/worker/implementations/recovery/sqlite"
+path = "../../packages/compute/worker/implementations/recovery-sqlite"
 
 [[require]]
 name = "hydra-lib-worker-rpc"
-path = "../../packages/worker/implementations/grpc"
+path = "../../packages/compute/worker/implementations/grpc"
 
 [[require]]
 name = "hydra-lib-worker-server"
-path = "../../packages/worker/implementations/server"
+path = "../../packages/compute/worker/implementations/server"
 
+[[require]]
+git = "https://github.com/RileyBetts/lean-grpc.git"
+name = "lean-grpc"
+rev = "2e7712ae2f43a26a03790b573e2d788616cef655"
 [[lean_exe]]
 moreLinkArgs = [ "-lssl", "-lcrypto", "-lleanshared", "-lLake_shared" ]
 name         = "hydra-worker"

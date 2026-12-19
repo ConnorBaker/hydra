@@ -1,68 +1,74 @@
+import HydraWorkerSession.Protocol.WorkerControl.Joint
+import HydraDeliveryLaws.Protocol.NamedDelivery
+import HydraAdmissionLaws.ReservationGrantTrace
 import Cslib.Languages.Mech.Choreography.Basic
 import HydraWorkerLaws.ExecutionAuthority.Caches
 import HydraWorkerLaws.ExecutionAuthority.CompletionExchange
-import HydraWorkerLaws.ExecutionAuthority.CompletionHandoff
+import HydraSystemLaws.Worker.ExecutionAuthority.CompletionHandoff
 import HydraWorkerLaws.ExecutionAuthority.CompletionSession
-import HydraElasticityLaws.WarmPool.Postgres.Completion
+import HydraElasticityPostgresLaws.Elasticity.WarmPool.Postgres.Completion
 import HydraWorkerLaws.WorkerDispatch.RecoveredReport
 import HydraWorkerLaws.ExecutionAuthority.Report
 import HydraWorkerRpcLaws.Grpc.RouteCheck
 import HydraWorkerRpcLaws.WorkerDispatch.Grpc.Completion
 import HydraWorkerRpcLaws.WorkerDispatch.Grpc.CompletionRecovery
 import HydraWorkerRpcLaws.WorkerDispatch.Grpc.Unavailable
-import HydraQueueLaws.NamedEvaluationMaterialization.Visit
-import HydraNotifications.Notifications.Subscribers.Recovery
+import HydraQueueSQLiteLaws.NamedEvaluationMaterialization.Visit
+import HydraNotificationsLaws.Notifications.Subscribers.Recovery
 import HydraRegistryLaws.ReconciliationTrace
-import HydraRegistryLaws.ReportMaterialization.History
-import HydraRegistryLaws.ReportMaterialization.Interrupted
-import HydraRegistryLaws.ReportMaterialization.Inventory
-import HydraRegistryLaws.ReportMaterialization.LostReply
-import HydraRegistryLaws.ReportMaterialization.Resumed
-import HydraRegistryLaws.ReportMaterialization.Runtime
-import HydraQueueLaws.ReportMaterialization.Streaming.Pass
-import HydraQueueLaws.ReportMaterialization.Streaming.Replay
+import HydraQueueLaws.Registry.ReportMaterialization.History
+import HydraQueueLaws.Registry.ReportMaterialization.Interrupted
+import HydraQueueLaws.Registry.ReportMaterialization.Inventory
+import HydraQueueLaws.Registry.ReportMaterialization.LostReply
+import HydraQueueLaws.Registry.ReportMaterialization.Resumed
+import HydraQueueLaws.Registry.ReportMaterialization.Runtime
+import HydraQueueSQLiteLaws.ReportMaterialization.Streaming.Pass
+import HydraQueueSQLiteLaws.ReportMaterialization.Streaming.Replay
 import HydraAdmission.ReservationGrantTrace
 import HydraWorker.WorkerDispatch
-import HydraQueue.WorkerDispatch.Projected
-import HydraQueueLaws.BuildIngress
+import HydraQueueLaws.WorkerDispatch.Projected
+import HydraQueueRpcLaws.BuildIngress
 import HydraCompletionApi.Delivery
+import HydraCompletionLaws.Delivery
+import HydraTransportLaws.Grpc.Routes
 import HydraIngestion.ReportDelivery
 import HydraIngestion.ReportStream
-import HydraEvaluationLaws.Protocol.AsyncEvaluationStart
+import HydraEvaluationSession.Protocol.AsyncEvaluationStart
 import HydraSessions.AuthorityCall
+import HydraEvaluationLaws.Protocol.EvaluationPrelaunch
 import HydraSessions.AuthorityCall.Projection
 import HydraSessions.AuthorityCall.Unary
-import HydraExecutionLaws.CausalAdmission.Discovery
-import HydraExecutionLaws.Protocol.CompletionRecovery
-import HydraExecutionLaws.Protocol.CompletionRecovery.Persistence
-import HydraExecutionLaws.Protocol.CompletionSession
-import HydraExecutionLaws.SuccessfulDispatch
+import HydraEvaluationLaws.Execution.CausalAdmission.Discovery
+import HydraAuthoritySession.Execution.Protocol.CompletionRecovery
+import HydraCompletionLaws.Execution.Protocol.CompletionRecovery.Persistence
+import HydraAuthoritySession.Execution.Protocol.CompletionSession
+import HydraAuthorityLaws.Execution.SuccessfulDispatch
 import HydraSessions.Dialogue
 import HydraSessions.Discovery
 import HydraSessions.DiscoveryProjection
-import HydraEvaluationLaws.Protocol.EvaluationPages
-import HydraEvaluationLaws.Protocol.EvaluationPrelaunch
+import HydraEvaluationSession.Protocol.EvaluationPages
+import HydraEvaluationSession.Protocol.EvaluationPrelaunch
 import HydraRegistryLaws.Protocol.EvaluationRecovery
 import HydraDirectorySession.Protocol.ExecutorRegistration
-import HydraWorkerLaws.Protocol.EvaluationSettlement
-import HydraWorkerLaws.Protocol.ManagedProgress
-import HydraEvaluationLaws.Protocol.EvaluationShard
-import HydraEvaluationLaws.Protocol.EvaluationStart
-import HydraEvaluationLaws.Protocol.EvaluationSweeps
+import HydraWorkerSession.Protocol.EvaluationSettlement
+import HydraWorkerSession.Protocol.ManagedProgress
+import HydraEvaluationSession.Protocol.EvaluationShard
+import HydraEvaluationSession.Protocol.EvaluationStart
+import HydraEvaluationSession.Protocol.EvaluationSweeps
 import HydraEvaluationLaws.Protocol.EvaluationSweeps.Causality
 import HydraSessions.JointObservation
-import HydraJobsetLaws.Protocol.JobsetGateway
+import HydraJobsetSession.Protocol.JobsetGateway
 import HydraJobsetLaws.Protocol.JobsetGateway.Handler
 import HydraJobsetLaws.Protocol.JobsetGateway.Occurrence
-import HydraJobsetLaws.Protocol.JobsetGateway.Service
+import HydraJobsetSession.Protocol.JobsetGateway.Service
 import HydraWebLocal.Http
-import HydraWebLaws.Http.Endpoint
-import HydraWebLaws.Http.AttemptLogs
-import HydraWebLaws.Http.Connection
-import HydraWebLaws.Http.Pipeline
-import HydraWebLaws.Http.Response
-import HydraWebLaws.Http.Historical
-import HydraWebLaws.Jobsets.NotificationRecovery
+import HydraWebGatewayLaws.Http.Endpoint
+import HydraWebGatewayLaws.Http.AttemptLogs
+import HydraWebGatewayLaws.Http.Connection
+import HydraWebGatewayLaws.Http.Pipeline
+import HydraWebGatewayLaws.Http.Response
+import HydraWebGatewayLaws.Http.Historical
+import HydraWebGatewayLaws.Jobsets.NotificationRecovery
 import HydraRegistryLaws.Protocol.JobsetRegistration
 import HydraRegistryLaws.Protocol.JobsetRegistration.Promotion
 import HydraRegistryLaws.Protocol.JobsetRegistration.Service
@@ -74,10 +80,10 @@ import HydraPlacementRpcLaws.Grpc.Upload.Cleanup
 import HydraPlacementRpcLaws.Grpc.Upload.Trace
 import HydraWorkerLaws.Protocol.NamedAuthority.Rebind
 import HydraWorkerLaws.Protocol.NamedAuthority.Unused
-import HydraWorkerLaws.Protocol.NamedAuthority.Staging
-import HydraDeliveryProtocolLaws.NamedDelivery.Confirmation
-import HydraDeliveryProtocolLaws.Protocol.NamedDelivery
-import HydraEvaluationLaws.Protocol.PagedReportDelivery
+import HydraNixExecutionLaws.Authority.Protocol.NamedAuthority.Staging
+import HydraDeliveryLaws.NamedDelivery.Confirmation
+import HydraDeliverySession.Protocol.NamedDelivery
+import HydraEvaluationSession.Protocol.PagedReportDelivery
 import HydraPlacementSession.Protocol.Placement
 import HydraPlacementLaws.Protocol.Placement.Scope
 import HydraPlacementSession.Protocol.Placement.Service
@@ -86,34 +92,34 @@ import HydraPlacementLaws.Protocol.PlacementUpload.Global
 import HydraPlacementLaws.Protocol.PlacementUpload.Session
 import HydraPlacementRpcLaws.Grpc.Upload.Session
 import HydraSessions.Progress
-import HydraEvaluationLaws.Protocol.RangeSession
-import HydraEvaluationLaws.Protocol.RangeSession.Global
-import HydraEvaluationLaws.Protocol.ReportMaterialization
-import HydraEvaluationLaws.Protocol.ReportMaterialization.Ordered
+import HydraEvaluationSession.Protocol.RangeSession
+import HydraEvaluationSession.Protocol.RangeSession.Global
+import HydraRegistryLaws.Protocol.ReportMaterialization
+import HydraRegistryLaws.Protocol.ReportMaterialization.Ordered
 import HydraSessions.ReceiptHandoff
 import HydraSessions.ReceiptHandoff.Retention
 import HydraSessions.RequestReply
-import HydraAuthority.Protocol.ReservationGrant
+import HydraAuthoritySession.Protocol.ReservationGrant
 import HydraEvaluationLaws.Protocol.ShardDelegation
 import HydraElasticityLaws.WarmPool.PressureTrace
-import HydraElasticity.Protocol.WarmPool
+import HydraElasticitySession.Protocol.WarmPool
 import HydraElasticityLaws.Protocol.WarmPool.Fleet
 import HydraElasticityLaws.Protocol.WarmPool.Inspection
-import HydraWorker.Protocol.WorkerControl
+import HydraWorkerSession.Protocol.WorkerControl
 import HydraWorker.Protocol.WorkerControl.ColdResult
-import HydraWorker.Protocol.WorkerControl.Exchange
-import HydraWorker.Protocol.WorkerControl.Scoped
+import HydraWorkerSession.Protocol.WorkerControl.Exchange
+import HydraWorkerSession.Protocol.WorkerControl.Scoped
 import HydraDocs.Diagrams.RangeData
 import HydraDocs.Diagrams.Render
 import HydraSessions.AuthorityCall.Reply
 import HydraEvaluationLaws.Protocol.EvaluationStartEdit
 import VersoBlueprint
 import VersoManual
+import HydraDirectoryLaws.Protocol.ExecutorRegistration
 
 open Verso.Genre Manual
 open Informal
 
-set_option verso.blueprint.project "HydraDocs"
 set_option verso.blueprint.autoDeps.expandUntagged false
 set_option verso.blueprint.externalCode.strictResolve true
 
@@ -325,7 +331,7 @@ The two calls can observe different service states. This check relates their val
 :::
 
 :::proof "jobset-restart-child"
-The registration check implies a valid parent, a greater child number and a distinct nonblank child epoch. These facts satisfy the ordinary run checker for an exact match. The follow-up then compares the entire parent handle. In `lean-tests/JobsetGateway.lean`, child 9 in epoch 457 cannot replace child 9 in epoch 456 even when both cite parent 7 in epoch 123.
+The registration check implies a valid parent, a greater child number and a distinct nonblank child epoch. These facts satisfy the ordinary run checker for an exact match. The follow-up then compares the entire parent handle. In `lean-tests/gateways/JobsetGateway.lean`, child 9 in epoch 457 cannot replace child 9 in epoch 456 even when both cite parent 7 in epoch 123.
 :::
 
 :::theorem "jobset-gateway-substitution" (parent := "jobset-gateway-protocol") (uses := "jobset-service-interface, jobset-gateway-checked-reply, jobset-gateway-exchange") (lean := "Hydra.Protocol.JobsetGateway.invoke, Hydra.Protocol.JobsetGateway.handle, Hydra.Protocol.JobsetGateway.handle_outcome, Hydra.Protocol.JobsetGateway.callerTraces, Hydra.Protocol.JobsetGateway.callerTraces_subset_iff, Hydra.Protocol.JobsetGateway.replies, Hydra.Protocol.JobsetGateway.replies_eq")
@@ -1022,7 +1028,7 @@ The old checkpoint remains and at least one registration occurred. Some represen
 A second successful step from the same checkpoint returns identical ordered pairs including repeats if fresh rows, interpretation, job observation, selector and evidence agree. Require the same callback law and, for every state represented before notification, a binding-preserving counterpart after repolling. Reader, limit, registry, callback and representation can change. No second notification is required.
 :::
 
-A replacement losing a binding may issue another key or reuse the original number. `lean-tests/ReportMaterialization.lean` checks keys, retained bindings and allocation cursor separately. The checkpoint alone cannot recover prior bindings.
+A replacement losing a binding may issue another key or reuse the original number. `lean-tests/control/ReportMaterialization.lean` checks keys, retained bindings and allocation cursor separately. The checkpoint alone cannot recover prior bindings.
 
 A notification can append to a log and throw. Exact receipt replay then permits a duplicate log entry. {bpref "report-materialization-runtime"}[Recovery] must account for durable effects.
 
@@ -1058,7 +1064,7 @@ Restart an {bpref "open-report-pass"}[open pass] from zero with the same attempt
 For an item registered in the first pass, require the second registration inventory to extend the first by a checked prefix comparison under the same bounds. Include the original receipt in the first inventory and all replay receipts for this item in the second. Replay returns the item exactly when the cursor passes that row, always with the original key. Callbacks can repeat. Independent registries can assign different keys to identical evidence.
 :::
 
-In `lean-tests/PositiveDiscovery.lean` a wrong authority echo, attempt, ordinal or repeated offset prevents reconstruction. With valid ranges the callback can return before notification fails. The old checkpoint then has no citation. Replay recovers the same key and a compatible repeat leaves the first citation intact.
+In `lean-tests/control/PositiveDiscovery.lean` a wrong authority echo, attempt, ordinal or repeated offset prevents reconstruction. With valid ranges the callback can return before notification fails. The old checkpoint then has no citation. Replay recovers the same key and a compatible repeat leaves the first citation intact.
 
 :::theorem "open-report-membership" (parent := "report-registration-protocol") (uses := "open-report-replay, qualified-acknowledged-range, absence-requires-coverage") (lean := "Hydra.Controller.ReportMaterialization.Streaming.Run.positive, Hydra.Controller.ReportMaterialization.Streaming.crossed, Hydra.Controller.ReportMaterialization.Streaming.Run.replay_membership, Hydra.Controller.ReportMaterialization.Streaming.Run.unseen")
 Apply an {bpref "qualified-acknowledged-range"}[unmarked relay] to the next protected row of an open pass. A decodable row from another attempt or source at that ordinal returns a remote error before registration. For a first positive answer at an unseen name, require the actual step and notification gate to succeed. The new checkpoint remains open, cites the original line and establishes membership under the original input. Every output selected by the supplied rules has a receipt in this page and a successful callback. The producer may have sealed by the time the callback returns.
@@ -1200,7 +1206,7 @@ Identify the listener for each Release and supply its serialized table history. 
 
 Release carries only the handle. Within one registration, match each successful allocation to a distinct event in the {bpref "placement-upload-allocation"}[reservation history]. Even if a new upload has the same header, a delayed Release for the removed entry cannot target it. The ordinary idle sweep can still expire it. A different registration has a separate history. If it holds the same handle in a receiving or finished entry after the sweep, Release can erase that entry.
 
-The loopback test in `lean-tests/PlacementUpload.lean` releases a completed upload and opens the same snapshot again. A delayed Release, Read and Finish for the old handle fail. The new upload accepts its first page. The test also checks a refused allocation, repeated suffix bytes and exhaustion. A separate table test bypasses issuance and reuses an erased handle. The delayed Release then erases the replacement and repeats its predecessor’s acknowledgement.
+The loopback test in `lean-tests/compute/PlacementUpload.lean` releases a completed upload and opens the same snapshot again. A delayed Release, Read and Finish for the old handle fail. The new upload accepts its first page. The test also checks a refused allocation, repeated suffix bytes and exhaustion. A separate table test bypasses issuance and reuses an erased handle. The delayed Release then erases the replacement and repeats its predecessor’s acknowledgement.
 :::
 
 :::theorem "grpc-placement-session-refinement" (parent := "placement-protocol") (uses := "paired-unary-placement, paired-placement-refusal, native-placement-routes, native-plan-callback, placement-call-origin, placement-owned-reply, placement-channel-reply, placement-upload-begin, placement-upload-edit-receipts, placement-upload-finish-fields, placement-upload-finish-receipt, placement-upload-receiving-refusal, placement-upload-reconnect, placement-upload-finish-retry, placement-upload-association, placement-upload-page-origins, placement-upload-first-fit, placement-upload-cleanup, placement-upload-release-attempt, placement-release-ownership, placement-upload-read-receipt, placement-upload-read-budget, unary-reused-connection, snapshot-placement-service, unary-placement-client, placement-upload-handler, placement-upload-recovery, placement-upload-table, placement-upload-input, placement-upload-caller-interruption, placement-upload-encoded-pages") (tags := "open-obligation")
@@ -1803,7 +1809,7 @@ A provider ignoring writes but changing versions can pass these IO checks. Physi
 :::theorem "warm-pool-pressure-failure" (parent := "warm-pool-sessions") (uses := "warm-pool-fleet-turn, warm-pool-pressure-grace") (lean := "Hydra.Protocol.WarmPool.Fleet.turn_check_error")
 If a configured pressure check throws an IO error, the turn behaves exactly like one with no signal and the previous watermark, starting after the check’s effects. Reconciliation still observes the worker’s own demand. Ledger and replica errors remain visible.
 
-The standard `checkPressure` already catches meter and source observation errors. An alternate check can throw directly. Without the handler in `Fleet.turn`, that exception skips reconciliation. In `lean-tests/BaselineRelay.lean` a charged standby still requests a replica after the exception. A second turn with an unavailable ledger returns the ledger error.
+The standard `checkPressure` already catches meter and source observation errors. An alternate check can throw directly. Without the handler in `Fleet.turn`, that exception skips reconciliation. In `lean-tests/control/BaselineRelay.lean` a charged standby still requests a replica after the exception. A second turn with an unavailable ledger returns the ledger error.
 
 A blocked check can still stall its lane. The {bpref "warm-pool-correspondence"}[provider] and {bpref "recording-forecast-correspondence"}[forecast] obligations remain open.
 :::

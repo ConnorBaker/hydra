@@ -13,18 +13,19 @@ import HydraQueueLaws.NamedEvaluationConsumer.JoinedRetry.Apply
 import HydraQueuePostgres.NamedEvaluationConsumer.Retry
 import HydraQueuePostgres.NamedEvaluationConsumer.Retry.Successor
 import HydraQueuePostgres.NamedEvaluationConsumer.Retry.Successor.Retirement
-import HydraQueueLaws.NamedEvaluationMaterialization.Delivery
-import HydraQueueLaws.NamedEvaluationMaterialization.Interrupted
-import HydraQueueLaws.NamedEvaluationMaterialization.ReceiptOrigin
-import HydraQueueLaws.NamedEvaluationMaterialization.OpenPrefix
-import HydraQueueLaws.NamedEvaluationMaterialization.Prior
-import HydraQueueLaws.NamedEvaluationMaterialization.Progress
-import HydraQueueLaws.NamedEvaluationMaterialization.RangeRecovery
-import HydraQueueLaws.NamedEvaluationMaterialization.Recovery
-import HydraQueueLaws.NamedEvaluationMaterialization.Refinement
+import HydraSystemLaws.Queue.NamedEvaluationMaterialization.Delivery
+import HydraQueueSQLiteLaws.NamedEvaluationMaterialization.Interrupted
+import HydraSystemLaws.Queue.NamedEvaluationMaterialization.ReceiptOrigin
+import HydraQueueSQLiteLaws.NamedEvaluationMaterialization.OpenPrefix
+import HydraQueueSQLiteLaws.NamedEvaluationMaterialization.Prior
+import HydraQueueSQLiteLaws.NamedEvaluationMaterialization.Progress
+import HydraSystemLaws.Queue.NamedEvaluationMaterialization.RangeRecovery
+import HydraSystemLaws.Queue.NamedEvaluationMaterialization.Recovery
+import HydraQueueSQLiteLaws.NamedEvaluationMaterialization.Refinement
 import HydraQueueSQLite.NamedEvaluationMaterialization.Journal
+import HydraEvaluationNixCacheLaws.ManagedIets.JoinReceipt
 import HydraEvaluationShards.ParallelEvaluation
-import HydraEvaluationRpcLaws.ParallelEvaluation.Observation
+import HydraSystemLaws.EvaluationRpc.ParallelEvaluation.Observation
 import HydraEvaluationRpcLaws.Page.Observation
 import HydraEvaluationRpcLaws.ReportRanges.Fallback
 import HydraEvaluationRpcLaws.ReportRanges.Serving
@@ -36,7 +37,7 @@ import HydraEvaluationRpcLaws.ReportRanges.Coverage
 import HydraEvaluationRpcLaws.ReportRanges.OpenSource
 import HydraEvaluationLaws.Remote.Inbox
 import HydraEvaluationLaws.Remote.JournalPrefix
-import HydraQueueLaws.ReportMaterialization.Derivation.Query
+import HydraQueueNixLaws.ReportMaterialization.Derivation.Query
 import HydraRegistryLaws.Protocol.EvaluationRecovery
 import HydraRegistryPostgres.RealizationRegistration
 import HydraRegistry.RealizationHandoff
@@ -45,37 +46,48 @@ import HydraAdmission.RemoteEvaluationWork.Descriptor
 import HydraAdmissionRpc.RemoteEvaluationWork.Grpc
 import HydraAdmission.RemoteEvaluationWork.NamedCapacity
 import HydraAdmission.RemoteEvaluationWork.NamedCapacity.Binding
-import HydraRegistryLaws.RemoteEvaluationWork.NamedCapacity.Restart
-import HydraRegistryLaws.RemoteEvaluationWork.NamedCapacity.Restart.Edit
-import HydraAdmissionRpcLaws.RemoteEvaluationWork.NamedCapacity.Restart
-import HydraAdmissionRpcLaws.RemoteEvaluationWork.NamedCapacity.Restart.Settlement
+import HydraSystemLaws.Registry.RemoteEvaluationWork.NamedCapacity.Restart
+import HydraSystemLaws.Registry.RemoteEvaluationWork.NamedCapacity.Restart.Edit
+import HydraSystemLaws.RemoteEvaluationWork.NamedCapacity.Restart
+import HydraSystemLaws.RemoteEvaluationWork.NamedCapacity.Restart.Settlement
 import HydraRegistryLaws.RemoteEvaluationWork.NamedCapacity.Settlement
 import HydraRegistryLaws.RemoteEvaluationWork.NamedCapacity.StartObservation
 import HydraAdmission.RemoteEvaluationWork.Quiescence
 import HydraQueue.ReportMaterialization
 import HydraQueue.ReportMaterialization.Core
-import HydraQueueLaws.ReportMaterialization.Streaming
+import HydraQueueSQLiteLaws.ReportMaterialization.Streaming
 import HydraRegistrySQLite.RealizationRegistration
-import HydraEvaluationShardSQLite.IetsCoverage
-import HydraEvaluationShardSQLite.IetsRun
-import HydraEvaluationShardSQLite.IetsRun.Audit
+import HydraRegistryShardSQLite.IetsCoverage
+import HydraRegistryShardSQLiteLaws.ShardAuthority.IetsCoverage
+import HydraRegistryShardSQLite.IetsRun
+import HydraRegistryShardSQLiteLaws.ShardAuthority.IetsRun
+import HydraRegistryShardSQLite.IetsRun.Audit
 import HydraEvaluationShards.ShardAuthority.JournalBinding
-import HydraEvaluationShards.ShardAuthority.Materialize
+import HydraRegistryShards.ShardAuthority.Materialize
 import HydraEvaluationLaws.ShardAuthority.Replacement
-import HydraEvaluationShardSQLite.Replacement
-import HydraEvaluationShardSQLite.ReplayCheckpoint
-import HydraEvaluationShardSQLite.Registry
-import HydraEvaluationShardLaws.ShardAuthority.Materialization
-import HydraEvaluationShardLaws.ShardAuthority.Refinement
-import HydraEvaluationShardLaws.ShardAuthority.ReportRefinement
-import HydraEvaluationShardLaws.ShardAuthority.SQLite
-import HydraEvaluationShardSQLite.Sealing
+import HydraRegistryShardSQLite.Replacement
+import HydraRegistryShardSQLite.ReplayCheckpoint
+import HydraRegistryShardSQLite.Registry
+import HydraRegistryShardSQLiteLaws.ShardAuthority.Materialization
+import HydraRegistryShardSQLiteLaws.ShardAuthority.Refinement
+import HydraRegistryShardSQLiteLaws.ShardAuthority.ReportRefinement
+import HydraRegistryShardSQLiteLaws.ShardAuthority.SQLite
+import HydraRegistryShardSQLite.Sealing
+import HydraRegistryShardSQLiteLaws.ShardAuthority.Sealing
 import HydraEvaluation.Capture
-import HydraNix.DerivationEvidence
-import HydraNix.Outputs
-import HydraNix.DerivationJson
-import HydraEvaluation.DerivationPublication
-import HydraEvaluation.DerivationPublication.Repair
+import HydraNixApi.DerivationEvidence
+import HydraNixApi.Outputs
+import HydraNixApi.DerivationJson
+import HydraEvaluationNixCache.DerivationPublication
+import HydraEvaluationNixCache.DerivationPublication.Repair
+import HydraEvaluationNixCacheLaws.DerivationPublication.Repair
+import HydraEvaluationNixCacheLaws.IetsInventoryProfile.Manifest
+import HydraEvaluationNixCacheLaws.IetsJournal
+import HydraWebGatewayLaws.Jobsets.ShardConfig
+import HydraStoreNixLaws.ArtifactTransfer
+import HydraEvaluationPostgresLaws.Protected.Reads
+import HydraNixLaws.Iets
+import HydraNixLaws.IetsContext
 import HydraEvaluationSQLite.DerivationPublication.Repair
 import HydraEvaluationRpc.Grpc
 import HydraEvaluationRpc.Grpc.Endpoint
@@ -90,47 +102,49 @@ import HydraEvaluationSQLiteLaws.ReportRanges
 import HydraEvaluationLaws.ReportRanges.Seal
 import HydraEvaluationLaws.ReportRanges.Session
 import HydraEvaluationRpc.Grpc.Start
-import HydraEvaluationRpcLaws.Start.Observation
-import HydraEvaluationRpcLaws.Start.Replay
-import HydraNix.Iets
+import HydraSystemLaws.EvaluationRpc.Start.Observation
+import HydraSystemLaws.EvaluationRpc.Start.Replay
+import HydraEvaluationNixCache.IetsBackend
 import HydraNix.IetsContext
 import HydraEvaluation.IetsInventory
 import HydraEvaluationLaws.IetsInventory.Agreement
-import HydraEvaluation.IetsInventoryJournal
+import HydraEvaluationNixCache.IetsInventoryJournal
 import HydraEvaluation.IetsInventoryJournal.Partition
-import HydraEvaluation.IetsInventoryLive
+import HydraEvaluationNixCache.IetsInventoryLive
 import HydraEvaluationApi.ExecutionEvidence
 import HydraEvaluation.IetsInventoryProfile
 import HydraEvaluation.IetsInventoryProfile.Binding
-import HydraEvaluation.IetsInventoryProfile.Manifest
-import HydraEvaluation.IetsJournal
+import HydraEvaluationNixCache.IetsInventoryProfile.Manifest
+import HydraEvaluationNixCache.IetsJournal
 import HydraEvaluationLaws.IetsStats
 import HydraIngestion.Ingestion
-import HydraEvaluation.InputStaging
+import HydraEvaluationNixCache.InputStaging
 import HydraEvaluationApi.Journal
 import HydraEvaluationApi.JournalAuthority
 import HydraEvaluationSQLite.JournalAuthority
 import HydraEvaluationLinux.ManagedIets
 import HydraEvaluationLinux.ManagedIets.Detached
-import HydraEvaluationLinux.ManagedIets.Observation
-import HydraEvaluationLinux.ManagedIets.Replay
-import HydraEvaluation.NixEvalJobs
+import HydraEvaluationLinuxLaws.ManagedIets
+import HydraEvaluationLinuxLaws.Runtime.ManagedIets.Observation
+import HydraEvaluationLinuxLaws.Runtime.ManagedIets.Replay
+import HydraEvaluationNixCache.NixEvalJobs
 import HydraEvaluationPostgres.Journal
 import HydraEvaluationPostgres.Protected
 import HydraEvaluationPostgres.Protected.Reads
 import HydraEvaluationApi.Prelaunch
-import HydraEvaluation.Profiles
-import HydraEvaluationLaws.Profiles.Attribution
+import HydraEvaluationNixCache.Profiles
+import HydraSystemLaws.Profiles.Attribution
 import HydraEvaluationApi.Profiles.Binding
-import HydraEvaluationLaws.Profiles.ManagedObservation
+import HydraSystemLaws.Profiles.ManagedObservation
 import HydraIngestion.Remote
 import HydraEvaluationApi.Remote.RecoveryPrefix
 import HydraEvaluationLaws.Remote.Poll
 import HydraEvaluationSQLite.Journal
-import HydraEvaluationShards.ShardPlanner
+import HydraEvaluationSQLiteLaws.Journal
+import HydraEvaluationLaws.ShardPlanner
 import HydraEvaluationLinux.Usage
 import HydraEvaluation.Usage.Execution
-import HydraEvaluationLaws.Protocol.EvaluationPrelaunch
+import HydraEvaluationSession.Protocol.EvaluationPrelaunch
 import HydraStore.ArtifactTransfer
 import HydraTransport.Grpc
 import HydraWeb.Jobsets.Durable
@@ -141,16 +155,25 @@ import HydraWeb.Jobsets.PostgresMode
 import HydraWeb.Jobsets.ShardConfig
 import HydraWeb.Jobsets.Sharded
 import HydraWeb.Jobsets.Remote
-import HydraWebLaws.Jobsets.ShardReattachment
+import HydraWebGatewayLaws.Jobsets.ShardReattachment
 import HydraEvaluationLaws.Remote.PageHistory
 import HydraEvaluationLaws.Remote.Replay
 import VersoBlueprint
 import VersoManual
+import HydraEvaluationLaws.ReportRanges.Reader
+import HydraEvaluationNixCacheLaws.InputStaging
+import HydraEvaluationNixCacheLaws.Profiles
+import HydraQueuePostgresLaws.NamedEvaluationConsumer
+import HydraQueuePostgresLaws.NamedEvaluationConsumer.Retry
+import HydraQueuePostgresLaws.NamedEvaluationConsumer.Retry.Successor
+import HydraQueuePostgresLaws.NamedEvaluationConsumer.Retry.Successor.Retirement
+import HydraQueuePostgresLaws.NamedEvaluationMaterialization
+import HydraWebGatewayLaws.Jobsets.IetsDurableEvaluator
+import HydraWebGatewayLaws.Jobsets.Remote
 
 open Verso.Genre Manual
 open Informal
 
-set_option verso.blueprint.project "HydraDocs"
 set_option verso.blueprint.autoDeps.expandUntagged false
 set_option verso.blueprint.externalCode.strictResolve true
 
@@ -915,7 +938,7 @@ Given a verified launch and prepared arguments, the Iets process request disable
 
 For direct attributed profiles, combine the {bpref "iets-controlled-v2-launch"}[verified raw context] with the versioned inventory descriptor. The worker checks the collector flag and one copy of the descriptor’s partition before the fixed evaluation options. After verifying the source and tool, it substitutes the expression for the source path. The environment sets `IETS_OFFLINE=1`, disables evaluator caching and fallback, and restricts Nix evaluation. The row limit remains part of the profile binding. Ordinary unqualified profiles retain their existing environment behavior. Managed execution still refuses mixed capture.
 
-With the pinned Lean environment, a local Nix daemon and writable scratch, run `lake env python3 lean-tests/IetsControlledInventory.py IETS SQLITE NIX_STORE` with absolute executable paths. A loopback server supplies a fresh fixed-hash input. Both unqualified pure collector calls exit successfully. Setting only `IETS_OFFLINE` changes the job into a diagnostic. Under either inherited setting the qualified worker reports the nested job and rejects the fetch without contacting the server. Removing forced recursion prevents profile installation. A wrong evaluator NAR produces a zero-row preparation refusal. The test covers these client settings on one host. Authenticating the store and the common input across hosts remains a deployment obligation.
+With the pinned Lean environment, a local Nix daemon and writable scratch, run `lake env python3 lean-tests/control/IetsControlledInventory.py IETS SQLITE NIX_STORE` with absolute executable paths. A loopback server supplies a fresh fixed-hash input. Both unqualified pure collector calls exit successfully. Setting only `IETS_OFFLINE` changes the job into a diagnostic. Under either inherited setting the qualified worker reports the nested job and rejects the fetch without contacting the server. Removing forced recursion prevents profile installation. A wrong evaluator NAR produces a zero-row preparation refusal. The test covers these client settings on one host. Authenticating the store and the common input across hosts remains a deployment obligation.
 
 :::theorem "iets-controlled-prelaunch-observation" (parent := "shard-discovery-implementation") (uses := "iets-controlled-v2-launch, absence-requires-coverage") (lean := "Hydra.Evaluator.IetsJournal.observeTerminal_process_error, Hydra.Evaluator.IetsJournal.TerminalOutcome.validReportCount, Hydra.Evaluator.IetsJournal.prelaunch_lookup_unknown")
 Preparation failure before spawn records terminal refusal with zero reports and all names unknown. Spawn or process I/O failure leaves the journal open. Direct-pool settlement and release require the original exact grant and release policy.
@@ -1130,7 +1153,7 @@ A fixed manifest and inventory yield exactly one of two results — a positive c
 Missing path, scalar and recursion-hidden derivation produced identical public `eval-jobs` streams and successful exits. Private branch inventories bind producer and segmented query. At split depth each lists only assigned children. Assuming faithful enumeration, covered omissions identify a missing next edge. Out-of-slice omissions, uninspected listed children and diagnostics establish no exclusion.
 :::
 
-Run `python3 lean-tests/IetsInventoryProbe.py IETS .lake/iets-inventory` with the pinned executable. Check those observations with `lake env lean --run lean-tests/IetsInventory.lean .lake/iets-inventory`.
+Run `python3 lean-tests/control/IetsInventoryProbe.py IETS .lake/iets-inventory` with the pinned executable. Check those observations with `lake env lean --run lean-tests/compute/IetsInventory.lean .lake/iets-inventory`.
 
 Optional `iets-with-branch-inventory` patches the pin. `--emit-branch-inventory` checks the worker path against the outstanding branch command and exports versioned JSONL through the shared emitter. Lean compares partition geometry and trusts the journal resolver for attribution. Probe with `--collector`. Requires worker traversal without aggregate rewriting.
 
@@ -1154,7 +1177,7 @@ Versioned direct mixed profiles fix authority and partition. Grants bind profile
 Replay preserves exactly the terminal row count, physical ordinals and resolved producer. Each exclusion cites a retained inventory whose same-invocation interpretation implies a missing edge. SQLite tests patched output, retention, replay bounds, partial slices and refusal of foreign managed attempt or source. Default web requirements remain finite positives.
 :::
 
-After the collector probe, run `lake env lean --run lean-tests/IetsInventoryJournal.lean SQLITE .lake/iets-inventory.sqlite3 .lake/iets-inventory` with the pinned SQLite executable.
+After the collector probe, run `lake env lean --run lean-tests/compute/IetsInventoryJournal.lean SQLITE .lake/iets-inventory.sqlite3 .lake/iets-inventory` with the pinned SQLite executable.
 
 :::theorem "iets-finite-discovery-coverage" (parent := "shard-discovery-implementation") (uses := "iets-mixed-inventory-observations, absence-requires-coverage") (lean := "Hydra.Evaluator.IetsInventoryJournal.Projection.answer, Hydra.Evaluator.IetsInventoryJournal.Projection.answer_row, Hydra.Evaluator.IetsInventoryJournal.Projection.discovery, Hydra.Evaluator.IetsInventoryJournal.Sealed.cover, Hydra.Evaluator.IetsInventoryJournal.Sealed.cover_sound")
 For a finite list of segmented names, first require a successful projection of the complete mixed journal. Each requested name needs an exact job row or a cited missing edge in the worker’s slice. Assume one input tree in which the requested positive rows describe real jobs, the cited slices faithfully enumerate their children and each requested job requires every edge on its path. Then the ordinary discovery lookup agrees with that tree on the requested names.

@@ -6,8 +6,8 @@
 }:
 let
   interpreter = leanRuntime.interpreterFor [
-    "lean-tests/NamedDelivery.lean"
-    "lean-tests/DeliveryRoutes.lean"
+    "lean-tests/control/NamedDelivery.lean"
+    "lean-tests/control/DeliveryRoutes.lean"
   ];
 in
 pkgs.runCommand "hydra-delivery-channel-check" { } ''
@@ -21,7 +21,7 @@ pkgs.runCommand "hydra-delivery-channel-check" { } ''
   ${pkgs.coreutils}/bin/timeout --kill-after=5s 180s \
     ${pkgs.python3}/bin/python3 ${./check.py} ${pkgs.lib.getExe channel} \
     ${pkgs.lib.getExe worker} ${pkgs.lib.getExe interpreter} \
-    ${../../lean-tests/NamedDelivery.lean} ${../../lean-tests/DeliveryRoutes.lean} \
+    ${../../lean-tests/control/NamedDelivery.lean} ${../../lean-tests/control/DeliveryRoutes.lean} \
     ${pkgs.nix}/bin/nix ${pkgs.nix}/bin/nix-store ${pkgs.openssl.bin}/bin/openssl
   touch "$out"
 ''

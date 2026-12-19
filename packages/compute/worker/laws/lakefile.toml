@@ -1,0 +1,45 @@
+defaultTargets = ["HydraWorkerLaws"]
+name = "hydra-lib-worker-laws"
+
+[leanOptions]
+warningAsError = true
+
+[[require]]
+name = "hydra-lib-authority"
+path = "../../../storage/authority/core"
+
+[[require]]
+name = "hydra-lib-authority-laws"
+path = "../../../storage/authority/laws"
+
+[[require]]
+name = "hydra-lib-authority-session"
+path = "../../../storage/authority/session"
+
+[[require]]
+name = "hydra-lib-completion-api"
+path = "../../../storage/completion/api"
+
+[[require]]
+name = "hydra-lib-completion-laws"
+path = "../../../storage/completion/laws"
+
+[[require]]
+name = "hydra-lib-foundation-proof"
+path = "../../../foundation/proof"
+
+[[require]]
+name = "hydra-lib-sessions"
+path = "../../../substrates/protocol/sessions"
+
+[[require]]
+name = "hydra-lib-worker"
+path = "../core"
+
+[[require]]
+name = "hydra-lib-worker-session"
+path = "../session"
+
+[[lean_lib]]
+globs = [ "HydraWorkerLaws.+" ]
+name = "HydraWorkerLaws"

@@ -243,7 +243,7 @@
             inherit (pkgs)
               lib
               stdenv
-              postgresql_17
+              postgresql
               pg-schema-diff
               ;
           }
@@ -291,7 +291,7 @@
             worker = packages.${system}.hydra-worker-unwrapped;
             channel = packages.${system}.hydra-delivery-channel;
           };
-          delivery-routes = import ./lean-tests/delivery-routes.nix {
+          delivery-routes = import ./lean-tests/control/delivery-routes.nix {
             inherit pkgs;
             leanRuntime = packages.${system}.hydra-lean-runtime;
             narTransfer = packages.${system}.hydra-nar-transfer;
@@ -300,19 +300,21 @@
           evaluator-registration = hydraJobs.nixosTests.evaluator-registration.${system};
           evaluator-start = hydraJobs.nixosTests.evaluator-start.${system};
           managed-iets-evaluator = hydraJobs.nixosTests.managed-iets-evaluator.${system};
-          managed-admission-service = import ./lean-tests/managed-admission-service.nix {
+          managed-admission-service = import ./lean-tests/control/managed-admission-service.nix {
             inherit pkgs;
             leanRuntime = packages.${system}.hydra-lean-runtime;
             service = packages.${system}.hydra-managed-admission-postgres;
           };
-          managed-warm-worker-service = import ./lean-tests/managed-warm-worker-service.nix {
+          managed-warm-worker-service = import ./lean-tests/control/managed-warm-worker-service.nix {
             inherit pkgs;
             leanRuntime = packages.${system}.hydra-lean-runtime;
             detachedWorker =
               pkgs.callPackage packages.${system}.hydra-lean-runtime.components.hydra-managed-warm-executor.wrap
-                { };
+                {
+                  leanGrpcZlibHelper = packages.${system}.hydra-lean-zlib-helper;
+                };
           };
-          notification-handoff = import ./lean-tests/notification-handoff.nix {
+          notification-handoff = import ./lean-tests/storage/notification-handoff.nix {
             inherit pkgs;
             inherit (packages.${system}.hydra-lean-runtime) programs;
             iets = iets.packages.${system}.default;
@@ -342,13 +344,13 @@
             leanRuntime = packages.${system}.hydra-lean-runtime;
             iets = iets.packages.${system}.default;
           };
-          evaluator-comparison = import ./lean-tests/NixEvalJobs.nix {
+          evaluator-comparison = import ./lean-tests/compute/NixEvalJobs.nix {
             inherit pkgs;
             leanRuntime = packages.${system}.hydra-lean-runtime;
             iets = iets.packages.${system}.default;
             nix-eval-jobs = packages.${system}.nix-eval-jobs;
           };
-          iets-inventory-journal = import ./lean-tests/iets-inventory-journal.nix {
+          iets-inventory-journal = import ./lean-tests/compute/iets-inventory-journal.nix {
             inherit pkgs;
             leanRuntime = packages.${system}.hydra-lean-runtime;
             iets = packages.${system}.iets-with-branch-inventory;
@@ -395,7 +397,7 @@
           sharded-inventory-gateway = hydraJobs.nixosTests.sharded-inventory-gateway.${system};
           reserved-grants = hydraJobs.nixosTests.reserved-grants.${system};
           scheduler-grpc = hydraJobs.nixosTests.scheduler-grpc.${system};
-          scheduler-highs = import ./lean-tests/scheduler-highs.nix {
+          scheduler-highs = import ./lean-tests/compute/scheduler-highs.nix {
             inherit pkgs;
             leanRuntime = packages.${system}.hydra-lean-runtime;
           };
@@ -547,10 +549,10 @@
         }
         // nixpkgs.lib.optionalAttrs (system == "aarch64-darwin") {
           hydra-darwin-process-telemetry =
-            pkgs.callPackage ./packages/metering/implementations/darwin/libproc/package.nix
+            pkgs.callPackage ./packages/compute/metering/implementations/darwin/libproc/package.nix
               {
                 inherit (leanFor.${system}) leanToolchain;
-                population = leanFor.${system}.interface.fromModules [ "HydraMetering.PhaseCharges" ];
+                population = leanFor.${system}.interface.fromModules [ "HydraMeteringLaws.PhaseCharges" ];
               };
         }
         // nixpkgs.lib.optionalAttrs (builtins.elem system linuxSystems) (
@@ -608,6 +610,10 @@
           };
           hydra-helm-examples = pkgs.callPackage ./nixos-tests/helm { };
           hydra-lean-runtime = leanRuntime;
+          hydra-lean-beam = pkgs.callPackage ./packaging/lean/beam.nix {
+            inherit (lean) leanToolchain;
+          };
+          hydra-lean-zlib-helper = pkgs.callPackage ./packaging/lean/zlib-helper.nix { };
           hydra-run = leanRuntime.components.hydra-run;
           hydra-build-ingress = pkgs.callPackage programs.hydra-build-ingress.wrap { };
           hydra-nar-transfer = pkgs.callPackage ./subprojects/nar-transfer/package.nix {
@@ -636,7 +642,7 @@
           hydra-postgres-promote = pkgs.callPackage programs.hydra-postgres-promote.wrap { };
           hydra-trigger-registry = pkgs.callPackage programs.hydra-trigger-registry.wrap { };
           hydra-trigger-registry-sqlite = pkgs.callPackage programs.hydra-trigger-registry.wrap {
-            postgresql_17 = null;
+            postgresql = null;
           };
           hydra-trigger-registry-postgres = pkgs.callPackage programs.hydra-trigger-registry.wrap {
             sqlite = null;
@@ -644,7 +650,9 @@
           hydra-evaluator-worker = pkgs.callPackage programs.hydra-lean-evaluator.wrap {
             iets = iets.packages.${system}.default;
           };
-          hydra-realization-worker = pkgs.callPackage programs.hydra-worker.wrap { };
+          hydra-realization-worker = pkgs.callPackage programs.hydra-worker.wrap {
+            leanGrpcZlibHelper = packages.${system}.hydra-lean-zlib-helper;
+          };
           hydra-web = web { };
           hydra-direct-gateway = pkgs.callPackage programs.hydra-direct-gateway.wrap {
             iets = iets.packages.${system}.default;
@@ -700,30 +708,36 @@
           };
           hydra-realization-worker-grpc-store = pkgs.callPackage programs.hydra-worker.wrap {
             nixTools = grpcNix;
+            leanGrpcZlibHelper = packages.${system}.hydra-lean-zlib-helper;
           };
           hydra-web-grpc-store = web { nixTools = grpcNix; };
         }
         // nixpkgs.lib.optionalAttrs (builtins.elem system linuxSystems) {
           hydra-local-build-manager =
-            pkgs.callPackage ./packages/nix/implementations/linux-process/package.nix
+            pkgs.callPackage ./packages/substrates/nix/implementations/linux-process/package.nix
               { };
-          hydra-managed-warm-executor = pkgs.callPackage programs.hydra-managed-warm-executor.wrap { };
+          hydra-managed-warm-executor = pkgs.callPackage programs.hydra-managed-warm-executor.wrap {
+            leanGrpcZlibHelper = packages.${system}.hydra-lean-zlib-helper;
+          };
           hydra-managed-warm-worker-postgres =
             pkgs.callPackage programs.hydra-managed-warm-worker-postgres.wrap
               {
                 detachedWorker = packages.${system}.hydra-managed-warm-executor;
+                leanGrpcZlibHelper = packages.${system}.hydra-lean-zlib-helper;
               };
           hydra-managed-warm-worker-postgres-local =
             pkgs.callPackage programs.hydra-managed-warm-worker-postgres.wrapLocal
               {
                 detachedWorker = packages.${system}.hydra-managed-warm-executor;
                 processManager = packages.${system}.hydra-local-build-manager;
+                leanGrpcZlibHelper = packages.${system}.hydra-lean-zlib-helper;
               };
           hydra-managed-warm-worker-postgres-pod =
             pkgs.callPackage programs.hydra-managed-warm-worker-postgres.wrapPod
               {
                 detachedWorker = packages.${system}.hydra-managed-warm-executor;
                 processManager = packages.${system}.hydra-local-build-manager;
+                leanGrpcZlibHelper = packages.${system}.hydra-lean-zlib-helper;
               };
           hydra-managed-warm-worker-postgres-pod-image =
             import ./services/managed-warm-worker-postgres/image.nix
@@ -736,6 +750,7 @@
           hydra-realization-worker-image = programs.hydra-worker.image {
             inherit pkgs;
             inherit (programs) hydra-managed-build;
+            leanGrpcZlibHelper = packages.${system}.hydra-lean-zlib-helper;
           };
           hydra-nixpkgs-release = import ./examples/nixpkgs-release {
             inherit pkgs;
@@ -923,9 +938,10 @@
         let
           pkgs = nixpkgs.legacyPackages.${system};
           inherit (leanFor.${system}) leanToolchain workspace;
+          leanBeamToolchain = packages.${system}.hydra-lean-beam;
           leanBeamSelection = pkgs.runCommand "hydra-beam-toolchain-selection" { } ''
             mkdir -p "$out/toolchains"
-            ln -s ${leanToolchain} "$out/toolchains/leanprover--lean4---v${leanToolchain.version}"
+            ln -s ${leanBeamToolchain} "$out/toolchains/leanprover--lean4---v${leanToolchain.version}"
           '';
           prepareLean = pkgs.writeShellApplication {
             name = "hydra-prepare-lean";
@@ -940,7 +956,8 @@
               for patch in \
                 ${./packaging/patches/lean-grpc-compression-pipes.patch} \
                 ${./packaging/patches/lean-grpc-finished-body.patch} \
-                ${./packaging/patches/lean-grpc-unary-encodings.patch}; do
+                ${./packaging/patches/lean-grpc-unary-encodings.patch} \
+                ${./packaging/patches/lean-grpc-module-system.patch}; do
                 if ! git -C "$grpc" apply --reverse --check "$patch" 2>/dev/null; then
                   git -C "$grpc" apply "$patch"
                 fi
@@ -948,7 +965,8 @@
               blueprint=.lake/packages/VersoBlueprint
               for patch in \
                 ${./packaging/patches/verso-blueprint-local-graph.patch} \
-                ${./packaging/patches/verso-blueprint-build-metadata.patch}; do
+                ${./packaging/patches/verso-blueprint-build-metadata.patch} \
+                ${./packaging/patches/verso-blueprint-v437-html.patch}; do
                 if ! git -C "$blueprint" apply --reverse --check "$patch" 2>/dev/null; then
                   git -C "$blueprint" apply "$patch"
                 fi
@@ -963,7 +981,7 @@
             LEAN_SRC_PATH = pkgs.lib.concatMapStringsSep ":" (pkg: pkg.path) workspace.libraries;
             HYDRA_GRAPH_ASSETS = import ./docs/manual/graph-assets.nix { inherit pkgs; };
             packages = [
-              leanToolchain
+              leanBeamToolchain
               prepareLean
               pkgs.git
               pkgs.curl
@@ -972,13 +990,18 @@
               pkgs.nodejs
               pkgs.pkg-config
             ];
-            buildInputs = [ pkgs.openssl ];
+            buildInputs = [
+              pkgs.openssl
+              pkgs.sqlite
+              pkgs.postgresql.dev
+              pkgs.postgresql.lib
+            ];
             # Beam finds the compiler named in lean-toolchain using this layout.
             ELAN_HOME = leanBeamSelection;
             LEAN_CC = "${pkgs.stdenv.cc}/bin/cc";
             # Search the same OpenSSL used for the gRPC headers before the
             # toolchain's bundled libraries. Load only the libraries in use.
-            NIX_CFLAGS_LINK = "-L${pkgs.lib.getLib pkgs.openssl}/lib";
+            NIX_CFLAGS_LINK = "-L${pkgs.lib.getLib pkgs.openssl}/lib -L${pkgs.lib.getLib pkgs.sqlite}/lib -L${pkgs.lib.getLib pkgs.postgresql}/lib";
             NIX_LDFLAGS_BEFORE =
               if pkgs.stdenv.hostPlatform.isDarwin then
                 "-dead_strip_dylibs -rpath ${leanToolchain}/lib/lean"

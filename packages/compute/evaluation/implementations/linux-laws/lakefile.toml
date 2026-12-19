@@ -1,0 +1,49 @@
+defaultTargets = ["HydraEvaluationLinuxLaws"]
+name = "hydra-lib-evaluation-linux-laws"
+
+[leanOptions]
+warningAsError = true
+
+[[require]]
+name = "hydra-lib-evaluation"
+path = "../../core-journal"
+
+[[require]]
+name = "hydra-lib-evaluation-api"
+path = "../../api"
+
+[[require]]
+name = "hydra-lib-evaluation-laws"
+path = "../../laws"
+
+[[require]]
+name = "hydra-lib-evaluation-linux"
+path = "../linux"
+
+[[require]]
+name = "hydra-lib-evaluation-nix-cache"
+path = "../nix-cache"
+
+[[require]]
+name = "hydra-lib-evaluation-sqlite"
+path = "../sqlite"
+
+[[require]]
+name = "hydra-lib-foundation-proof"
+path = "../../../../foundation/proof"
+
+[[require]]
+name = "hydra-lib-metering"
+path = "../../../metering/core"
+
+[[require]]
+name = "hydra-lib-metering-laws"
+path = "../../../metering/laws"
+
+[[require]]
+name = "hydra-lib-metering-linux-laws"
+path = "../../../metering/implementations/linux-laws"
+
+[[lean_lib]]
+globs = [ "HydraEvaluationLinuxLaws.+" ]
+name = "HydraEvaluationLinuxLaws"

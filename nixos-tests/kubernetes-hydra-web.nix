@@ -14,7 +14,7 @@ let
       pkgs.curl
       pkgs.bash
       pkgs.socat
-      pkgs.postgresql_17
+      pkgs.postgresql
       pkgs.dockerTools.fakeNss
     ];
   };
@@ -31,7 +31,7 @@ let
       inherit tools pgTimeouts;
     };
     inherit (tools) curl;
-    psql = "${pkgs.postgresql_17}/bin/psql";
+    psql = "${pkgs.postgresql}/bin/psql";
   };
 in
 {

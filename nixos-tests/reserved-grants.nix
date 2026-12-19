@@ -6,7 +6,7 @@
 
 let
   pkgs = nixpkgs.legacyPackages.${system};
-  postgresql = pkgs.postgresql_17;
+  postgresql = pkgs.postgresql;
   oneSlot = "hydra_reserved_one";
   twoSlots = "hydra_reserved_two";
   visibility = "hydra_reserved_visibility";

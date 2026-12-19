@@ -27,7 +27,7 @@ assert !separateEvaluator || publication;
 let
   pkgs = nixpkgs.legacyPackages.${system};
   inherit (pkgs) lib;
-  pg = pkgs.postgresql_17;
+  pg = pkgs.postgresql;
   gateway = leanRuntime.programs.hydra-web-gateway;
   replicated = writerLoss || gateways;
   remoteReceiver = archive || gateways;

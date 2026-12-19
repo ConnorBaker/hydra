@@ -1,0 +1,53 @@
+defaultTargets = ["HydraCompletionPostgresLaws"]
+name = "hydra-lib-completion-postgres-laws"
+
+[leanOptions]
+warningAsError = true
+
+[[require]]
+name = "hydra-lib-authority"
+path = "../../../authority/core"
+
+[[require]]
+name = "hydra-lib-authority-laws"
+path = "../../../authority/laws"
+
+[[require]]
+name = "hydra-lib-completion-api"
+path = "../../api"
+
+[[require]]
+name = "hydra-lib-completion-laws"
+path = "../../laws"
+
+[[require]]
+name = "hydra-lib-completion-postgres"
+path = "../postgres"
+
+[[require]]
+name = "hydra-lib-completion-promotion"
+path = "../../core"
+
+[[require]]
+name = "hydra-lib-completion-sql"
+path = "../sql"
+
+[[require]]
+name = "hydra-lib-completion-sql-laws"
+path = "../sql-laws"
+
+[[require]]
+name = "hydra-lib-foundation-proof"
+path = "../../../../foundation/proof"
+
+[[require]]
+name = "hydra-lib-sql"
+path = "../../../../substrates/sql/implementations/process"
+
+[[require]]
+name = "hydra-lib-sql-postgres"
+path = "../../../../substrates/sql/implementations/postgres"
+
+[[lean_lib]]
+globs = [ "HydraCompletionPostgresLaws.+" ]
+name = "HydraCompletionPostgresLaws"

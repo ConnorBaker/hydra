@@ -1,0 +1,25 @@
+defaultTargets = ["HydraAdmissionPostgres"]
+name = "hydra-lib-admission-postgres"
+
+[leanOptions]
+warningAsError = true
+
+[[require]]
+name = "hydra-lib-admission"
+path = "../../core"
+
+[[require]]
+name = "hydra-lib-completion-sql"
+path = "../../../../storage/completion/implementations/sql"
+
+[[require]]
+name = "hydra-lib-sql-api"
+path = "../../../../substrates/sql/api"
+
+[[require]]
+name = "hydra-lib-sql-postgres"
+path = "../../../../substrates/sql/implementations/postgres"
+
+[[lean_lib]]
+globs = [ "HydraAdmissionPostgres.+" ]
+name = "HydraAdmissionPostgres"

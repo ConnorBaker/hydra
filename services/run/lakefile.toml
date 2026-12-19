@@ -6,16 +6,19 @@ warningAsError = true
 
 [[require]]
 name = "hydra-lib-direct"
-path = "../../packages/jobset/direct"
+path = "../../packages/gateways/jobset/implementations/direct"
+
+[[require]]
+name = "hydra-lib-foundation"
+path = "../../packages/foundation/core"
 
 [[require]]
 name = "hydra-lib-nix-execution"
-path = "../../packages/nix/implementations/execution"
+path = "../../packages/compute/worker/implementations/nix-execution"
 
 [[require]]
 name = "hydra-lib-store-replica-sqlite"
-path = "../../packages/store/implementations/replica/sqlite"
-
+path = "../../packages/storage/store/implementations/replica-sqlite"
 [[lean_exe]]
 moreLinkArgs = [ "-lleanshared", "-lLake_shared" ]
 name         = "hydra-run"

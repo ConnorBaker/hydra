@@ -67,7 +67,7 @@ pkgs.writeShellApplication {
         fi
         umask 077
         export HYDRA_WEB_SQLITE=${pkgs.sqlite}/bin/sqlite3
-        export HYDRA_WEB_PSQL=${pkgs.postgresql_17}/bin/psql
+        export HYDRA_WEB_PSQL=${pkgs.postgresql}/bin/psql
         exec ${gateway} "$@"
       fi
       if [[ $1 == --provision-postgres-notifications ]]; then
@@ -76,7 +76,7 @@ pkgs.writeShellApplication {
           exit 2
         fi
         umask 077
-        export HYDRA_WEB_PSQL=${pkgs.postgresql_17}/bin/psql
+        export HYDRA_WEB_PSQL=${pkgs.postgresql}/bin/psql
         exec ${gateway} "$@"
       fi
       reconcile=false
@@ -104,7 +104,7 @@ pkgs.writeShellApplication {
     export HYDRA_WEB_NIX_STORE=${nixTools}/bin/nix-store
     ${remoteOnly ''
       export HYDRA_WEB_SQLITE=${pkgs.sqlite}/bin/sqlite3
-      export HYDRA_WEB_PSQL=${pkgs.postgresql_17}/bin/psql
+      export HYDRA_WEB_PSQL=${pkgs.postgresql}/bin/psql
     ''}
     export NIX_CONFIG="''${NIX_CONFIG:-}"$'\n'"extra-experimental-features = nix-command flakes"
     export NIX_SSL_CERT_FILE="''${NIX_SSL_CERT_FILE:-${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt}"

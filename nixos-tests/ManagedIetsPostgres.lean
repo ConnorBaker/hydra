@@ -1,7 +1,8 @@
 import HydraEvaluationRpc.Grpc.Client
 import HydraEvaluationRpc.Grpc.Start.Client
-import HydraEvaluation.ManagedIets.JoinReceipt
-import HydraEvaluation.IetsJournal
+import HydraEvaluationNixCache.ManagedIets.JoinReceipt
+import HydraEvaluationNixCache.IetsJournal
+import HydraEvaluationNixCacheLaws.ManagedIets.JoinReceipt
 
 /-! Authority-qualified observations for the managed PostgreSQL guest.
 The client keeps the first report as an independent byte witness. -/

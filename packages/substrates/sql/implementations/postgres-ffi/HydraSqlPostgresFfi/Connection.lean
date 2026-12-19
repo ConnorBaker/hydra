@@ -1,0 +1,117 @@
+module
+
+public import Init.System.IO
+
+/-! Persistent libpq C FFI connection adapter.
+Connects using an explicit `PGSERVICEFILE`, `service=<name>`, and
+`connect_timeout=5`, without logging credentials or service file contents. -/
+
+namespace Hydra.Sql.PostgresFfi
+
+private opaque ConnectionImpl.Pointed : NonemptyType.{0}
+
+/-- Persistent native `PGconn` owned by the C bridge. -/
+public def Connection : Type := ConnectionImpl.Pointed.type
+
+public instance : Nonempty Connection := ConnectionImpl.Pointed.property
+
+/-- Validate an explicit libpq service file path and simple service name
+without reading credentials. -/
+public def validateService (serviceFile : System.FilePath) (service : String) : IO Unit := do
+  unless serviceFile.isAbsolute do
+    throw (IO.userError "managed PostgreSQL requires an absolute service file path")
+  unless !service.isEmpty &&
+      service.toList.all (fun c => c.isAlphanum || c == '_' || c == '-') do
+    throw (IO.userError "managed PostgreSQL requires a simple libpq service name")
+
+@[extern "hydra_pg_open"]
+private opaque openRaw (serviceFile : @& System.FilePath) (service : @& String)
+    (connectTimeoutSec : UInt32) : IO Connection
+
+namespace Connection
+
+/-- Open a persistent `libpq` connection using `PGSERVICEFILE` + `service=<name>`
+and `connect_timeout` (default 5 seconds). -/
+public def «open» (serviceFile : System.FilePath) (service : String)
+    (connectTimeoutSec : UInt32 := 5) : IO Connection := do
+  validateService serviceFile service
+  openRaw serviceFile service connectTimeoutSec
+
+/-- Close the native `PGconn` idempotently. -/
+@[extern "hydra_pg_close"]
+public opaque close (conn : @& Connection) : IO Unit
+
+/-- Execute trusted SQL via `PQexec`, rejecting errors and unexpected warnings. -/
+@[extern "hydra_pg_exec"]
+public opaque exec (conn : @& Connection) (sql : @& String) : IO Unit
+
+/-- Execute trusted SQL via `PQexec` and return trimmed `|`-delimited rows. -/
+@[extern "hydra_pg_query_lines"]
+public opaque queryLines (conn : @& Connection) (sql : @& String) : IO String
+
+/-- Execute a single parameterized SQL statement via `PQexecParams`. -/
+@[extern "hydra_pg_exec_params"]
+public opaque execParams (conn : @& Connection) (sql : @& String)
+    (params : @& Array (Option String)) : IO Unit
+
+/-- Execute a single parameterized SQL query via `PQexecParams` and return
+trimmed `|`-delimited rows. -/
+@[extern "hydra_pg_query_lines_params"]
+public opaque queryLinesParams (conn : @& Connection) (sql : @& String)
+    (params : @& Array (Option String)) : IO String
+
+/-- Check whether the connection currently has an active or aborted transaction. -/
+@[extern "hydra_pg_in_transaction"]
+public opaque inTransaction (conn : @& Connection) : IO Bool
+
+/-- Open a connection, pass it to `act`, and always close it on exit. -/
+public def withConnection {α : Type} (serviceFile : System.FilePath) (service : String)
+    (act : Connection → IO α) (connectTimeoutSec : UInt32 := 5) : IO α := do
+  let conn ← «open» serviceFile service connectTimeoutSec
+  try
+    act conn
+  finally
+    conn.close
+
+/-- Run `act` inside a `READ COMMITTED` transaction with `search_path = pg_catalog, pg_temp`,
+`synchronous_commit = on`, and `client_min_messages = warning`. Commits on normal
+return and issues `ROLLBACK` on exception when a transaction is active. -/
+public def withTransaction {α : Type} (conn : Connection)
+    (act : Connection → IO α) (readOnly : Bool := false) : IO α := do
+  let access := if readOnly then "READ ONLY" else "READ WRITE"
+  try
+    conn.exec s!"SET client_min_messages = warning; BEGIN ISOLATION LEVEL READ COMMITTED {access}; SET LOCAL search_path = pg_catalog, pg_temp; SET LOCAL synchronous_commit = on;"
+    let value ← act conn
+    conn.exec "COMMIT;"
+    return value
+  catch err =>
+    try
+      if ← conn.inTransaction then
+        conn.exec "ROLLBACK;"
+    catch _ =>
+      pure ()
+    throw err
+
+/-- Execute trusted adapter SQL in one PostgreSQL transaction matching
+`Hydra.Sql.Postgres.transactionOn` semantics. -/
+public def transaction (conn : Connection) (statement : String)
+    (readOnly : Bool := false) : IO String :=
+  conn.withTransaction (readOnly := readOnly) fun c => c.queryLines statement
+
+/-- Execute a single parameterized SQL query inside a PostgreSQL transaction. -/
+public def transactionParams (conn : Connection) (sql : String)
+    (params : Array (Option String)) (readOnly : Bool := false) : IO String :=
+  conn.withTransaction (readOnly := readOnly) fun c => c.queryLinesParams sql params
+
+/-- Execute a parameterized read-only query inside a `READ ONLY` transaction with
+an optional local `statement_timeout` (in milliseconds). -/
+public def readOnlyQuery (conn : Connection) (sql : String)
+    (params : Array (Option String) := #[]) (timeoutMs : Nat := 0) : IO String :=
+  conn.withTransaction (readOnly := true) fun c => do
+    if timeoutMs > 0 then
+      c.exec s!"SET LOCAL statement_timeout = {min timeoutMs 2147483647};"
+    c.queryLinesParams sql params
+
+end Connection
+
+end Hydra.Sql.PostgresFfi

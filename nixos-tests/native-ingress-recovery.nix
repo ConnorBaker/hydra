@@ -21,7 +21,7 @@ let
   authority = "shared-trigger-history";
   listenerPort = 50080;
   ingressPort = 50081;
-  postgres = pkgs.postgresql_17;
+  postgres = pkgs.postgresql;
   serviceFile = pkgs.writeText "hydra-ingress-postgres.conf" ''
     [ingress]
     host=proxy
@@ -72,7 +72,7 @@ let
     pkgs.runCommand "hydra-native-ingress-client" { nativeBuildInputs = [ generator ]; }
       ''
         mkdir -p "$out"
-        cp ${../packages/registry/implementations/grpc/HydraRegistryRpc/JobsetRunRegistry/registry.proto} registry.proto
+        cp ${../packages/control/registry/implementations/grpc/HydraRegistryRpc/JobsetRunRegistry/registry.proto} registry.proto
         python -m grpc_tools.protoc --proto_path=. --python_out="$out" --grpc_python_out="$out" registry.proto
         cp ${./native-ingress-recovery.py} "$out/fixture.py"
       '';

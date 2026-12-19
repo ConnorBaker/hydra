@@ -1,4 +1,4 @@
-import HydraAuthority.Demand.Shared
+import HydraAuthorityLaws.Demand.Shared
 import HydraDocs.Diagrams.Flow
 
 namespace HydraDocs.Shared

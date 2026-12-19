@@ -70,7 +70,7 @@ in
       services.postgresql = {
         enable = true;
         enableTCPIP = true;
-        package = pkgs.postgresql_17;
+        package = pkgs.postgresql;
         ensureDatabases = [ "hydra" ];
         ensureUsers = [
           {
