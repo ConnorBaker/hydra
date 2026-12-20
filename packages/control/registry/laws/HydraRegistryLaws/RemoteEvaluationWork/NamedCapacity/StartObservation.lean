@@ -1,7 +1,7 @@
 module
 
 public import HydraAdmission.RemoteEvaluationWork.NamedCapacity
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 import all HydraAdmission.RemoteEvaluationWork
 import all HydraAdmission.RemoteEvaluationWork.NamedCapacity
 
@@ -13,8 +13,8 @@ namespace Hydra.Controller.RemoteEvaluationWork
 open Hydra.Evaluator
 open Hydra.Completion.ResourceReservation (Store)
 open Hydra.Completion.Authorized (Assignment)
-open Hydra.WP Std.WP
-local notation "Token" => ST.Internal.Void IO.RealWorld
+open Hydra.WP
+local notation "Token" => World
 
 variable {e : Type} {id : JournalAuthority.Id} {route : Protected e id}
   {call : GrantCall} {work : Descriptor} {store : Hydra.Completion.ReservedStore} {s t : Token}
@@ -32,28 +32,6 @@ The receipt lookup and dispatch check are successive observations. -/
     route.start ⟨work.attempt, work.profile⟩ work.profileBinding.toUTF8 work.operation v =
       .ok answer t
 
-section
-set_option experimental.vcgen true
-
-private theorem pure_apply {ε α : Type} (x : α) (s : Token) :
-    (pure x : EIO ε α) s = .ok x s := by
-  apply Triple.ok_of
-  vcgen
-
-private theorem bind_ok {ε α β : Type} {x : EIO ε α} {f : α → EIO ε β} {b : β} {s t : Token} :
-    (x >>= f) s = .ok b t ↔ ∃ a u, x s = .ok a u ∧ f a u = .ok b t := by
-  constructor
-  · intro h
-    apply Triple.of_ok h
-    vcgen
-    grind
-  · rintro ⟨a, u, hx, hf⟩
-    rw [EIO.bind_of_ok _ hx, hf]
-
-end
-
-/-- Both Begin variants check the interpreted descriptor
-and current dispatch even when the protected Start returned an error. -/
 private theorem beginUsing_sent {interpret : DescriptorInterpreter} {result : Except e Profiles.Admission}
     (decoded : interpret call.request.descriptor = .ok work)
     (ran : beginUsing interpret store (.bound route) call s = .ok (result.mapError Error.start) t) :
@@ -62,7 +40,7 @@ private theorem beginUsing_sent {interpret : DescriptorInterpreter} {result : Ex
   have lift_err_absurd {α : Type} {x : IO α} {err : Error e} {u v : Token}
       (h : (ExceptT.lift x : ExceptT (Error e) IO α).run u = .ok (.error err) v) : False := by
     rw [ExceptT.run_lift, map_eq_pure_bind] at h
-    obtain ⟨_, _, _, hp⟩ := bind_ok.mp h
+    obtain ⟨_, _, _, hp⟩ := EIO.bind_ok h
     cases (EIO.pure_ok hp).1
   have throw_not_start {α : Type} (err : Error e) (ne : ∀ a : e, err ≠ .start a)
       {a : e} {u v : Token}
@@ -71,7 +49,7 @@ private theorem beginUsing_sent {interpret : DescriptorInterpreter} {result : Ex
     exact ne a (Except.error.inj (EIO.pure_ok h).1)
   unfold beginUsing at ran
   rw [ExceptT.run_bind] at ran
-  obtain ⟨chkRes, u, hchk, body⟩ := bind_ok.mp ran
+  obtain ⟨chkRes, u, hchk, body⟩ := EIO.bind_ok ran
   cases chkRes with
   | error cerr =>
     obtain ⟨herr, rfl⟩ := EIO.pure_ok body
@@ -83,7 +61,7 @@ private theorem beginUsing_sent {interpret : DescriptorInterpreter} {result : Ex
       unfold checkedUsing at hchk
       simp only [decoded, Endpoint.check, Endpoint.claimant] at hchk
       rw [ExceptT.run_bind] at hchk
-      obtain ⟨_, _, first, rest⟩ := bind_ok.mp hchk
+      obtain ⟨_, _, first, rest⟩ := EIO.bind_ok hchk
       obtain ⟨hw, rfl⟩ := EIO.pure_ok first
       cases hw
       by_cases authority : work.authority = id.val
@@ -97,7 +75,7 @@ private theorem beginUsing_sent {interpret : DescriptorInterpreter} {result : Ex
         cases (EIO.pure_ok rest).1
       simp only [claimant, beq_self_eq_true, ↓reduceIte] at rest
       rw [ExceptT.run_bind] at rest
-      obtain ⟨recRes, v, hlookup, post⟩ := bind_ok.mp rest
+      obtain ⟨recRes, v, hlookup, post⟩ := EIO.bind_ok rest
       cases recRes with
       | error rerr =>
         obtain ⟨hre, _⟩ := EIO.pure_ok post
@@ -138,7 +116,7 @@ private theorem beginUsing_sent {interpret : DescriptorInterpreter} {result : Ex
     cases htup
     dsimp only [ExceptT.bindCont] at body
     rw [ExceptT.run_bind] at body
-    obtain ⟨selRes, w, hdisp, run⟩ := bind_ok.mp body
+    obtain ⟨selRes, w, hdisp, run⟩ := EIO.bind_ok body
     cases selRes with
     | error => exact False.elim (lift_err_absurd hdisp)
     | ok selected =>
@@ -152,7 +130,7 @@ private theorem beginUsing_sent {interpret : DescriptorInterpreter} {result : Ex
       split at run
       case isFalse =>
         rw [ExceptT.run_bind] at run
-        obtain ⟨res, w', hthrow, right⟩ := bind_ok.mp run
+        obtain ⟨res, w', hthrow, right⟩ := EIO.bind_ok run
         cases res with
         | ok =>
           change (pure (Except.error Error.notDispatched) : IO _) w = _ at hthrow
@@ -168,14 +146,14 @@ private theorem beginUsing_sent {interpret : DescriptorInterpreter} {result : Ex
       simp only [Bool.and_eq_true, beq_iff_eq] at matched
       obtain ⟨⟨⟨rfl, rfl⟩, rfl⟩, rfl⟩ := matched
       unfold Checked.start at run
-      obtain ⟨answer, z, routeCall, ret⟩ := bind_ok.mp run
-      obtain ⟨raw, z', protectedCall, done⟩ := bind_ok.mp routeCall
+      obtain ⟨answer, z, routeCall, ret⟩ := EIO.bind_ok run
+      obtain ⟨raw, z', protectedCall, done⟩ := EIO.bind_ok routeCall
       obtain ⟨hdone, rfl⟩ := EIO.pure_ok done
       cases hdone
       obtain ⟨hres, rfl⟩ := EIO.pure_ok ret
       have mapped : raw.map JournalAuthority.Receipt.value = result := by
         cases raw <;> cases result <;> cases hres <;> rfl
-      refine ⟨_, raw, ⟨authority, claimant, _, w, lookup, ?_, protectedCall⟩, mapped⟩
+      refine ⟨n, raw, ⟨authority, claimant, v, w, lookup, ?_, protectedCall⟩, mapped⟩
       rwa [claimant]
 
 /-- A direct protected Start follows an exact grant lookup and dispatch. -/

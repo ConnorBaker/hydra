@@ -139,9 +139,8 @@ public theorem ordered_entry {manager : ProcessManager} {request report : String
   case isFalse => exact by cases (EIO.bind_throw_eq _ _ _).symm.trans done
   rename_i canonical
   obtain ⟨worker, _, parsedWorker, done⟩ := EIO.bind_ok done
-  obtain ⟨cw⟩ := completed_admission_using done
-  rcases cw with ⟨config, scope, binding, installable, buildMode, link, result, u, v, _, _, dir,
-    _, sameScope, trace, reply, zero, reportEq⟩
+  obtain ⟨config, scope, binding, installable, buildMode, link, result, u, v, _, _, dir,
+    _, sameScope, trace, reply, zero, reportEq⟩ := completed_admission_using done
   obtain ⟨jsonPayload, handoff, origin, claim, path, _, e, b, c, w, derivation,
     parsedPayload, handedPayload, configEq, _, _, bindingEq, _,
     read, matched, decision, entry, joined⟩ := trace

@@ -75,12 +75,6 @@ public theorem authorized {source writer : Tx} {c : Config} {a b reply}
   · grind
   · exact ⟨_, by assumption, by grind⟩
 
-private theorem bind_ok_fst {α β : Type} {x : IO α} {k : α → IO β} {b : β} {s t : World}
-    (h : (x >>= k) s = .ok b t) : ∃ a u, x s = .ok a u ∧ k a u = .ok b t := by
-  apply Triple.of_ok h
-  vcgen
-  exact ⟨_, _, by assumption, by grind⟩
-
 /-- A returned enrollment requires a guarded query for its role. -/
 public theorem point {source : Tx} {c : Config} {call : Call} {a row b}
     (ok : PostgresEnrollment.lookup (atKey (read source c) call) call.key c.allocation a = .ok (some row) b) :
@@ -111,7 +105,7 @@ public theorem point {source : Tx} {c : Config} {call : Call} {a row b}
       rw [← hnone] at hmap
       cases hmap
     · dsimp only at hby
-      obtain ⟨answer, u, hran, _⟩ := bind_ok_fst hby
+      obtain ⟨answer, u, hran, _⟩ := EIO.bind_ok hby
       simp only [atKey, sel] at hran
       obtain ⟨guarded, formed, done⟩ := executed hran
       exact ⟨_, guarded, answer, u, formed, done⟩

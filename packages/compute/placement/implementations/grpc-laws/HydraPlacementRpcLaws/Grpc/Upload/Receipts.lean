@@ -85,14 +85,19 @@ private theorem Server.begin_refused_aux {wire : UploadHeader} {header : Header}
   rw [oneRequest_singleton]
   unfold handleMethod
   simp only [ite_eq_right (Nat.not_lt.mpr fits), decoded]
-  refine Hydra.WP.EIO.bind_ok_iff.mpr ⟨.error errStatus, b, ?_, by
-    simp only [notOk, Bool.false_eq_true, ↓reduceIte]
-    exact Hydra.WP.EIO.pure_eq _ _⟩
-  unfold begin
-  rw [checked]
-  dsimp only [ExceptT.run, Bind.bind, ExceptT.bind, ExceptT.mk]
-  refine Hydra.WP.EIO.bind_ok_iff.mpr ⟨.ok header, a, Hydra.WP.EIO.pure_eq _ _, ?_⟩
-  exact Hydra.WP.EIO.bind_ok_iff.mpr ⟨_, _, drawn, body⟩
+  have hbegin : (begin (State.mk policy table planner) limits wire input.size).run a = .ok (.error errStatus) b := by
+    unfold begin
+    rw [Hydra.WP.ExceptT.run_bind, Hydra.WP.EIO.bind_of_ok _
+      (by simp only [checked]; exact Hydra.WP.EIO.pure_eq (Except.ok header : Except Grpc.Status Header) _)]
+    dsimp only
+    rw [Hydra.WP.ExceptT.run_bind]
+    dsimp only [ExceptT.run, ExceptT.mk]
+    rw [Hydra.WP.EIO.bind_of_ok _ drawn]
+    dsimp only
+    exact body
+  rw [Hydra.WP.EIO.bind_of_ok _ hbegin]
+  simp only [notOk, Bool.false_eq_true, ↓reduceIte]
+  exact Hydra.WP.EIO.pure_eq _ _
 
 /-- Once the draw completes, a final cursor receipt too
 large for the reply budget returns at the draw's output world. -/
@@ -218,49 +223,35 @@ public theorem Server.begin_receipt
   cases found
   obtain ⟨input, wire, reply, single, decoded, ok, rfl⟩ := method_ok run good
   unfold begin at ok
-  cases parsed : openHeader wire with
-  | error =>
-    rw [parsed] at ok
-    dsimp only [ExceptT.run, Bind.bind, ExceptT.bind, ExceptT.mk] at ok
-    obtain ⟨_, _, h1, h2⟩ := Hydra.WP.EIO.bind_ok ok
-    obtain ⟨rfl, rfl⟩ := Hydra.WP.EIO.pure_ok h1
-    dsimp only [ExceptT.bindCont] at h2
-    cases (Hydra.WP.EIO.pure_ok h2).1
-  | ok header =>
-    rw [parsed] at ok
-    dsimp only [ExceptT.run, Bind.bind, ExceptT.bind, ExceptT.mk] at ok
-    obtain ⟨_, _, h1, ok⟩ := Hydra.WP.EIO.bind_ok ok
-    obtain ⟨rfl, rfl⟩ := Hydra.WP.EIO.pure_ok h1
-    dsimp only [ExceptT.bindCont] at ok
-    obtain ⟨result, middle, drawn, action⟩ := Hydra.WP.EIO.bind_ok ok
-    rcases result with _ | token
-    · cases (Hydra.WP.EIO.pure_ok action).1
-    dsimp only [ExceptT.bindCont] at action
-    split at action
-    · simp only [throw, throwThe, MonadExceptOf.throw, ExceptT.mk] at action
-      cases (Hydra.WP.EIO.pure_ok action).1
-    rename_i fits
-    split at action
-    · simp only [throw, throwThe, MonadExceptOf.throw, ExceptT.mk] at action
-      cases (Hydra.WP.EIO.pure_ok action).1
-    rename_i request
-    have accepted := Nat.le_of_not_gt request
-    obtain ⟨now, next, appliedOp⟩ := applied action
-    have committed := appliedOp.2.1
-    obtain ⟨raw, source, attributed, visible⟩ := begin_ok drawn committed
-    have same : reply = ack token header 0 header.requestCount := by
-      have hit := commit_ok committed
-      simp only [Edit.run, bind, Except.bind] at hit
-      repeat' first | contradiction | split at hit
-      cases hit
-      rfl
-    subst reply
-    have bounded := native.trans_lt (by decide : Envelope.nativeMaxBytes < UInt64.size)
-    refine ⟨table, input, wire, header, token, raw, middle, now, next, created, single,
-      decoded, parsed, source, attributed, appliedOp, visible, rfl, ?_, accepted,
-      (release_le_finish token header.requestCount).trans accepted, ?_⟩
-    · exact ack_fits bounded (Nat.le_of_not_gt fits) (Nat.zero_le _) (Nat.le_refl _)
-    · exact fun _ _ => ack_fits bounded (Nat.le_of_not_gt fits)
+  obtain ⟨header, mid0, hhdr, ok⟩ := Hydra.WP.ExceptT.bind_ok ok
+  dsimp only [ExceptT.run, ExceptT.mk] at hhdr
+  obtain ⟨parsed, rfl⟩ := Hydra.WP.EIO.pure_ok hhdr
+  obtain ⟨token, middle, drawn, action⟩ := Hydra.WP.ExceptT.bind_ok ok
+  split at action
+  · simp only [throw, throwThe, MonadExceptOf.throw, ExceptT.mk] at action
+    cases (Hydra.WP.EIO.pure_ok action).1
+  rename_i fits
+  split at action
+  · simp only [throw, throwThe, MonadExceptOf.throw, ExceptT.mk] at action
+    cases (Hydra.WP.EIO.pure_ok action).1
+  rename_i request
+  have accepted := Nat.le_of_not_gt request
+  obtain ⟨now, next, appliedOp⟩ := applied action
+  have committed := appliedOp.2.1
+  obtain ⟨raw, source, attributed, visible⟩ := begin_ok drawn committed
+  have same : reply = ack token header 0 header.requestCount := by
+    have hit := commit_ok committed
+    simp only [Edit.run, bind, Except.bind] at hit
+    repeat' first | contradiction | split at hit
+    cases hit
+    rfl
+  subst reply
+  have bounded := native.trans_lt (by decide : Envelope.nativeMaxBytes < UInt64.size)
+  refine ⟨table, input, wire, header, token, raw, middle, now, next, created, single,
+    decoded, parsed, source, attributed, appliedOp, visible, rfl, ?_, accepted,
+    (release_le_finish token header.requestCount).trans accepted, ?_⟩
+  · exact ack_fits bounded (Nat.le_of_not_gt fits) (Nat.zero_le _) (Nat.le_refl _)
+  · exact fun _ _ => ack_fits bounded (Nat.le_of_not_gt fits)
 
 /-- An error returned by the Begin endpoint ends the caller immediately,
 without identifying whether the server allocated an entry. -/
@@ -270,14 +261,15 @@ public theorem Client.begin_failed {snapshot : Snapshot} {err : PlanError}
     (failed : endpoint deadline "Begin" (header snapshot).encode a = .ok (.error err) b) :
     run endpoint deadline snapshot limits a = .ok (.error err) b := by
   unfold run
-  simp only [valid, Except.mapError, MonadExcept.ofExcept, ExceptT.mk]
-  dsimp only [Bind.bind, ExceptT.bind]
-  have unavailable : (ack "Begin" (header snapshot).encode
-      { call := endpoint deadline, limits, snapshot }).run a = .ok (.error err) b :=
-    Hydra.WP.EIO.bind_ok_iff.mpr ⟨_, _, failed, Hydra.WP.EIO.pure_eq _ _⟩
-  refine Hydra.WP.EIO.bind_ok_iff.mpr ⟨_, _, Hydra.WP.EIO.pure_eq _ _, ?_⟩
-  dsimp only [ExceptT.bindCont]
-  exact Hydra.WP.EIO.bind_ok_iff.mpr ⟨_, _, unavailable, Hydra.WP.EIO.pure_eq _ _⟩
+  rw [Hydra.WP.ExceptT.run_bind, Hydra.WP.EIO.bind_of_ok _
+    (by simp only [valid, Except.mapError, MonadExcept.ofExcept]
+        exact Hydra.WP.EIO.pure_eq (Except.ok () : Except PlanError Unit) a)]
+  dsimp only
+  rw [Hydra.WP.ExceptT.run_bind, Hydra.WP.EIO.bind_of_ok _
+    (show (ack "Begin" (header snapshot).encode { call := endpoint deadline, limits, snapshot }).run a =
+      .ok (.error err) b from (Hydra.WP.EIO.bind_of_ok _ failed).trans (Hydra.WP.EIO.pure_eq _ _))]
+  dsimp only
+  exact Hydra.WP.EIO.pure_eq (Except.error err : Except PlanError Snapshot.Plan) _
 
 open hydra_scheduler_v1 (UploadOutputPage)
 open Hydra.WP.ExceptT (bind_ok)
@@ -379,9 +371,8 @@ public theorem Server.hinted_read {caller : Limits} {token : String} {offset : N
   subst bytes
   rw [← sent] at codec
   cases fields : checkFields input #[text, text, text] with
-  | error => rw [fields] at parsed; cases parsed
-  | ok result =>
-    cases result
+  | error => simp [fields, SeqRight.seqRight, Except.bind] at parsed
+  | ok _ =>
     rw [fields] at parsed
     cases Prod.mk.inj (Except.ok.inj (codec.symm.trans parsed)) with
     | intro left right =>

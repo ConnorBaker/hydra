@@ -7,6 +7,7 @@ public import HydraQueuePostgres.NamedEvaluationMaterialization.Successor.Select
 import all HydraQueuePostgres.NamedEvaluationMaterialization.ManagedWarm
 public import HydraFoundationProof.WP
 import all HydraQueuePostgres.NamedEvaluationMaterialization.Successor.Poll
+public import HydraQueueLaws.NamedEvaluationMaterialization.Successor.Visit
 public import HydraQueuePostgresLaws.NamedEvaluationMaterialization
 public import HydraQueuePostgresLaws.NamedEvaluationMaterialization.ManagedWarm
 public import HydraQueuePostgresLaws.NamedEvaluationMaterialization.Roster
@@ -56,38 +57,39 @@ public theorem routed {c render original} {id : JournalAuthority.Id}
     {route : Protected ε id} {token result s t}
     (ok : poll c render original route token s = .ok result t) :
     Routed c render original route token result s t := by
-  apply Triple.of_ok ok
-  unfold poll NamedEvaluationMaterialization.Successor.pollM
-  cases enabled : c.successor
-  · vcgen
-  rename_i pair
-  rcases pair with ⟨target, repair⟩
-  vcgen
-  all_goals
-    subst_vars
-    obtain ⟨rfl, hclaim⟩ := (by assumption : target = id ∧ route.claimant = c.placement.claimant)
-  · refine ⟨repair, enabled, hclaim, _, _, _, by assumption, ?_, by assumption, _, by assumption⟩
-    cases repair
-    · apply False.elim
-      apply Triple.of_ok (by assumption : ticket c.link false _ _ = .ok true _)
-      unfold ticket
-      vcgen
-    · rfl
-  · refine ⟨repair, enabled, hclaim, _, _, _, by assumption, by grind, by grind, rfl⟩
-  · obtain ⟨d, a, b, hdisc, hvis, htick, hact⟩ : ∃ d a b,
-        discover c.link c.scope c.placement original _ token s = .ok (some d) a ∧
-        visitScheduled c.link c.scope c.placement original route d.request b = .ok _ _ ∧
-        ticket c.link repair d.receipt a = .ok false b ∧
-        d.active = true :=
-      ⟨_, _, _, by assumption, by assumption, by grind, by grind⟩
-    exact ⟨repair, enabled, hclaim, d, a, b, hdisc, htick, hact, hvis⟩
-  · refine ⟨repair, enabled, hclaim, ?_⟩
-    obtain ⟨opt, hopt, hnone⟩ :
-        ∃ opt, discover c.link c.scope c.placement original _ token s = .ok opt _ ∧
-          ∀ d, opt = some d → False :=
-      ⟨_, by assumption, by assumption⟩
-    cases opt
-    · exact hopt
-    · exact False.elim (hnone _ rfl)
+  unfold poll at ok
+  cases enabled : c.successor with
+  | none =>
+    simp only [enabled] at ok
+    exact False.elim (EIO.throw_ok_absurd ok)
+  | some pair =>
+    rcases pair with ⟨target, repair⟩
+    simp only [enabled] at ok
+    by_cases hguard : target = id ∧ route.claimant = c.placement.claimant
+    · simp only [hguard] at ok
+      rcases hguard with ⟨rfl, hclaim⟩
+      have hres := NamedEvaluationMaterialization.Successor.pollM_ok ok
+      cases result with
+      | ordinary => exact ⟨repair, enabled, hclaim, hres⟩
+      | repaired =>
+        obtain ⟨d, a, b, hdisc, htick, hrep⟩ := hres
+        obtain ⟨item, hitem⟩ := EIO.discard_ok hrep
+        have htrue : repair = true := by
+          cases repair
+          · apply False.elim
+            apply Triple.of_ok htick
+            unfold ticket
+            vcgen
+          · rfl
+        rw [← hclaim] at hitem
+        exact ⟨repair, enabled, hclaim, d, a, b, hdisc, htrue, htick, item, hitem⟩
+      | inactive =>
+        obtain ⟨d, a, hdisc, htick, hact⟩ := hres
+        exact ⟨repair, enabled, hclaim, d, a, t, hdisc, htick, hact, rfl⟩
+      | visited v =>
+        obtain ⟨d, a, b, hdisc, htick, hact, hvis⟩ := hres
+        exact ⟨repair, enabled, hclaim, d, a, b, hdisc, htick, hact, hvis⟩
+    · simp only [hguard, ↓reduceIte] at ok
+      exact False.elim (EIO.throw_bind_ok_absurd ok)
 
 end Hydra.Controller.NamedEvaluationMaterialization.Postgres.Successor

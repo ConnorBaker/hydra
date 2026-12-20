@@ -1822,4 +1822,148 @@ public theorem ReaderT.lift_ok_iff {ρ ε α : Type} {x : EIO ε α} {r : ρ} {a
     (MonadLift.monadLift x : ReaderT ρ (EIO ε) α).run r s = .ok a t ↔ x s = .ok a t :=
   Iff.rfl
 
+/-- Unfold `(x >>= k).run` in `OptionT m`. -/
+public theorem OptionT.run_bind {m : Type → Type} [Monad m] {α β : Type}
+    (x : OptionT m α) (k : α → OptionT m β) :
+    (x >>= k).run = (x.run >>= fun | none => pure none | some a => (k a).run) :=
+  congrArg (x.run >>= ·) (funext fun | none => rfl | some _ => rfl)
+
+/-- Unfold `(pure a : OptionT m α).run`. -/
+public theorem OptionT.run_pure {m : Type → Type} [Monad m] {α : Type} (a : α) :
+    (Pure.pure a : OptionT m α).run = pure (some a) := rfl
+
+/-- Unfold `(failure : OptionT m α).run`. -/
+public theorem OptionT.run_failure {m : Type → Type} [Monad m] {α : Type} :
+    (failure : OptionT m α).run = pure none := rfl
+
+/-- Unfold `(OptionT.lift x).run` on `ReaderT ρ m`. -/
+public theorem OptionT.run_lift_readerT {ρ : Type} {m : Type → Type} [Monad m] {α : Type}
+    (x : ReaderT ρ m α) (r : ρ) :
+    (OptionT.lift x).run.run r = (x.run r >>= fun a => pure (some a)) := rfl
+
+/-- Unfold `(OptionT.lift (liftM x : ReaderT ρ IO α)).run.run r`. -/
+public theorem OptionT.readerT_lift_io_run {ρ α : Type} (x : IO α) (r : ρ) :
+    (OptionT.lift (liftM x : ReaderT ρ IO α)).run.run r = (x >>= fun a => pure (some a)) := rfl
+
+/-- Unfold `(liftM x : OptionT (ReaderT ρ IO) α).run.run r`. -/
+public theorem OptionT.readerT_monadLift_io_run {ρ α : Type} (x : IO α) (r : ρ) :
+    (liftM x : OptionT (ReaderT ρ IO) α).run.run r = (x >>= fun a => pure (some a)) := rfl
+
+/-- Unfold `(x >>= k).run r` in `ReaderT ρ m`. -/
+public theorem ReaderT.run_bind {ρ : Type} {m : Type → Type} [Monad m] {α β : Type}
+    (x : ReaderT ρ m α) (k : α → ReaderT ρ m β) (r : ρ) :
+    (x >>= k).run r = (x.run r >>= fun a => (k a).run r) := rfl
+
+/-- Unfold `(pure a : ReaderT ρ m α).run r`. -/
+public theorem ReaderT.run_pure {ρ : Type} {m : Type → Type} [Monad m] {α : Type}
+    (a : α) (r : ρ) : (Pure.pure a : ReaderT ρ m α).run r = pure a := rfl
+
+/-- Unfold `(throw e : ReaderT ρ m α).run r`. -/
+public theorem ReaderT.run_throw {ρ ε : Type} {m : Type → Type} [Monad m] [MonadExceptOf ε m]
+    {α : Type} (e : ε) (r : ρ) : (throw e : ReaderT ρ m α).run r = throw e := rfl
+
+/-- Unfold `(MonadReader.read >>= k).run r` in `ReaderT ρ m`. -/
+public theorem ReaderT.run_read_bind {ρ : Type} {m : Type → Type} [Monad m] [LawfulMonad m]
+    {α : Type} (r : ρ) (k : ρ → ReaderT ρ m α) :
+    (MonadReader.read >>= k).run r = (k r).run r :=
+  pure_bind (m := m) r (fun env => (k env).run r)
+
+/-- Unfold `(x >>= k).run` in `ExceptT ε m`. -/
+public theorem ExceptT.run_bind {ε : Type} {m : Type → Type} [Monad m] {α β : Type}
+    (x : ExceptT ε m α) (k : α → ExceptT ε m β) :
+    (x >>= k).run = (x.run >>= fun | .error e => pure (.error e) | .ok a => (k a).run) :=
+  congrArg (x.run >>= ·) (funext fun | .error _ => rfl | .ok _ => rfl)
+
+/-- Unfold `(pure a : ExceptT ε m α).run`. -/
+public theorem ExceptT.run_pure {ε : Type} {m : Type → Type} [Monad m] {α : Type}
+    (a : α) : (Pure.pure a : ExceptT ε m α).run = pure (.ok a) := rfl
+
+/-- Unfold `(throw e : ExceptT ε m α).run`. -/
+public theorem ExceptT.run_throw {ε : Type} {m : Type → Type} [Monad m] {α : Type}
+    (e : ε) : (throw e : ExceptT ε m α).run = pure (.error e) := rfl
+
+/-- `ReaderT ρ (ExceptT ε IO)` throwing on the left of `>>=` yields an error. -/
+public theorem ReaderT.exceptT_throw_bind_error {ρ ε α β : Type} {r : ρ} {e : ε}
+    {k : α → ReaderT ρ (ExceptT ε IO) β} {s t : World} {out : Except ε β}
+    (h : ((throw e >>= k).run r).run s = .ok out t) : ∃ err, out = .error err := by
+  rw [ReaderT.run_bind, ReaderT.run_throw, ExceptT.run_bind, ExceptT.run_throw, pure_bind] at h
+  dsimp only at h
+  obtain ⟨he, _⟩ := EIO.pure_ok h
+  exact ⟨e, he.symm⟩
+
+/-- Unfold `MonadReader.read >>= k` in `OptionT (ReaderT ρ IO)`. -/
+public theorem OptionT.readerT_read_bind {ρ α : Type}
+    (r : ρ) (k : ρ → OptionT (ReaderT ρ IO) α) :
+    ((MonadReader.read : OptionT (ReaderT ρ IO) ρ) >>= k).run.run r = (k r).run.run r := by
+  rw [OptionT.run_bind, ReaderT.run_bind]
+  change (((Pure.pure r : IO ρ) >>= fun a => pure (some a)) >>= _) = _
+  rw [pure_bind, pure_bind]
+
+/-- Unfold `OptionT.mk (pure (some a)) >>= k` in `OptionT (ReaderT ρ IO)`. -/
+public theorem OptionT.readerT_mk_some_bind {ρ α β : Type}
+    (r : ρ) (a : α) (k : α → OptionT (ReaderT ρ IO) β) :
+    (OptionT.mk (pure (some a)) >>= k).run.run r = (k a).run.run r := by
+  rw [OptionT.run_bind, ReaderT.run_bind]
+  dsimp only [OptionT.run, ReaderT.run, OptionT.mk, ReaderT.pure]
+  exact pure_bind (m := IO) (some a) _
+
+/-- Binding after `throw` in `EIO` cannot return `.ok`. -/
+public theorem EIO.throw_bind_ok_absurd {ε α β : Type} {e : ε} {f : α → EIO ε β}
+    {b : β} {s t : World} (h : (throw e >>= f) s = .ok b t) : False := by
+  obtain ⟨_, _, ht, _⟩ := EIO.bind_ok h
+  exact EIO.throw_ok_absurd ht
+
+/-- `failure` in `OptionT (EIO ε)` cannot return `some`. -/
+public theorem OptionT.fail_EIO_some_absurd {ε α : Type} {x : α} {s t : World}
+    (h : (failure : OptionT (EIO ε) α).run s = .ok (some x) t) : False := by
+  cases (EIO.pure_ok (h := h)).1
+
+/-- Lifting a `throw` into `OptionT (EIO ε)` cannot return `some`. -/
+public theorem OptionT.lift_throw_EIO_some_absurd {ε α : Type} {e : ε} {x : α} {s t : World}
+    (h : (OptionT.lift (throw e : EIO ε α)).run s = .ok (some x) t) : False := by
+  obtain ⟨_, _, ht, _⟩ := EIO.bind_ok h
+  exact EIO.throw_ok_absurd ht
+
+/-- Invert `OptionT.run (IO.ofExcept x) s = .ok (some y) t`. -/
+public theorem OptionT.ofExcept_IO_some_ok {ε α : Type} [ToString ε] {x : Except ε (Option α)}
+    {y : α} {s t : World} (h : OptionT.run (IO.ofExcept x) s = .ok (some y) t) :
+    x = .ok (some y) ∧ s = t :=
+  IO.ofExcept_ok h
+
+/-- Relate `List.mapM` over `EIO` when each step relates its input/output and preserves `World`. -/
+public theorem List.mapM_EIO_ok {ε α β : Type} {f : α → EIO ε β} {xs : List α} {ys : List β}
+    {s t : World} (R : α → β → Prop)
+    (step : ∀ x y (u v : World), f x u = .ok y v → R x y ∧ u = v)
+    (run : xs.mapM f s = .ok ys t) :
+    xs.length = ys.length ∧ (∀ i (hx : i < xs.length) (hy : i < ys.length), R xs[i] ys[i]) ∧ s = t := by
+  induction xs generalizing s ys with
+  | nil =>
+    rw [List.mapM_nil] at run
+    obtain ⟨hm, rfl⟩ := EIO.pure_ok run
+    cases hm
+    exact ⟨rfl, fun i hx => absurd hx (by simp), rfl⟩
+  | cons x xs ih =>
+    rw [List.mapM_cons] at run
+    obtain ⟨y, u, first, rest⟩ := EIO.bind_ok run
+    obtain ⟨ys', v, tail, done⟩ := EIO.bind_ok rest
+    obtain ⟨hd, rfl⟩ := EIO.pure_ok done
+    cases hd
+    obtain ⟨h, rfl⟩ := step _ _ _ _ first
+    obtain ⟨hlen, hi, rfl⟩ := ih tail
+    refine ⟨by simp [hlen], fun i hx hy => ?_, rfl⟩
+    cases i with
+    | zero => exact h
+    | succ j => exact hi j (by simpa using hx) (by simpa using hy)
+
+/-- Relate `Array.mapM` over `EIO` when each step relates its input/output and preserves `World`. -/
+public theorem Array.mapM_EIO_ok {ε α β : Type} {f : α → EIO ε β} {xs : Array α} {ys : Array β}
+    {s t : World} (R : α → β → Prop)
+    (step : ∀ x y (u v : World), f x u = .ok y v → R x y ∧ u = v)
+    (run : xs.mapM f s = .ok ys t) :
+    xs.size = ys.size ∧ (∀ i (hx : i < xs.size) (hy : i < ys.size), R xs[i] ys[i]) ∧ s = t := by
+  have mapped : xs.toList.mapM f s = .ok ys.toList t := by
+    rw [← Array.toList_mapM, ← bind_pure_comp]
+    exact EIO.bind_ok_iff.mpr ⟨ys, t, run, EIO.pure_eq _ _⟩
+  exact List.mapM_EIO_ok R step mapped
+
 end Hydra.WP

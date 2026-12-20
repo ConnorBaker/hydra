@@ -75,11 +75,9 @@ public theorem intents_append (events : List Event) (event : Event) :
   simp only [intents, List.zipIdx_append, List.flatMap_append, List.zipIdx_singleton,
     List.flatMap_cons, List.flatMap_nil, List.append_nil, Nat.zero_add,
     List.take_append_of_le_length (le_refl events.length), List.take_length]
-  congr 1
-  apply List.flatMap_congr
+  congr 1; apply List.flatMap_congr
   rintro ⟨x, i⟩ mem
-  have bound := (List.mem_zipIdx mem).2.1
-  rw [List.take_append_of_le_length (by omega : i ≤ events.length)]
+  rw [List.take_append_of_le_length (by have := (List.mem_zipIdx mem).2.1; omega : i ≤ events.length)]
 
 variable {attempt source rules make}
 private theorem first_row {prior next : Table} {event : Event} {selected : Option Citation}
@@ -89,10 +87,8 @@ private theorem first_row {prior next : Table} {event : Event} {selected : Optio
     (domain : ∀ n, prior.reports[n]? = none ↔ ∀ e ∈ events, e.1.name ≠ n)
     (ok : Core.selectRow observeJob attempt prior ⟨events.length, interpret event⟩ = .ok (next, selected)) :
     requests (choose rules) make selected = firstRow attempt source rules make events event := by
-  have seen : events.any (fun e => e.1.name == event.1.name) = false ↔
-      prior.reports[event.1.name]? = none := by
-    rw [domain]
-    simp
+  have seen : events.any (fun e => e.1.name == event.1.name) = false ↔ prior.reports[event.1.name]? = none := by
+    rw [domain]; simp
   unfold firstRow
   cases sel : selected with
   | some c =>
@@ -100,8 +96,7 @@ private theorem first_row {prior next : Table} {event : Event} {selected : Optio
     obtain ⟨_, absent, job, good, cited⟩ :=
       (Hydra.Controller.NamedEvaluationMaterialization.OpenPrefix.cited_iff ..).mp ⟨next, ok⟩
     simp only [interpret] at absent good cited
-    rw [seen.mpr absent, cited, good, input]
-    rfl
+    rw [seen.mpr absent, cited, good, input]; rfl
   | none =>
     rw [sel] at ok
     by_cases new : prior.reports[event.1.name]? = none
@@ -196,8 +191,7 @@ private theorem rounds_returned {u t : World}
     intro p hp
     rcases List.mem_append.mp hp with prev | last
     · exact ih _ prev
-    · obtain rfl := List.mem_singleton.mp last
-      exact ⟨_, _, _, called, returned⟩
+    · obtain rfl := List.mem_singleton.mp last; exact ⟨_, _, _, called, returned⟩
 
 private theorem extend {start : Hydra.AuthorityPromotion.State ByteArray} {raw : Raw}
     {report : ByteArray} {event : Event} {s u t : World} {page : Page} {next : Local}
@@ -215,50 +209,40 @@ private theorem extend {start : Hydra.AuthorityPromotion.State ByteArray} {raw :
     · exact (Prod.mk.inj (value.symm.trans kept)).1
     · rw [kept] at value; cases value
   subst next
-  have index : state.cursor.next = events.length := by
-    simp [Remote.Cursor.next, ← before.received]
+  have index : state.cursor.next = events.length := by simp [Remote.Cursor.next, ← before.received]
   obtain ⟨_, r, _, _, _, _, _, _, _, _, p, _, att, ordinal, wire, store, ok, read, unmarked⟩ := observed
   have stored : (bytes ++ [report])[r.ordinal]? = some report := by
-    rw [ordinal, index, ← before.length, List.getElem?_append_right (le_refl _)]
-    simp
+    rw [ordinal, index, ← before.length, List.getElem?_append_right (le_refl _)]; simp
   obtain ⟨_, snap, _, _, _, _, _, eq⟩ := protected_pull covered stored wire store ok
-  rw [att, ordinal, ← before.binding] at eq
-  cases eq
+  rw [att, ordinal, ← before.binding] at eq; cases eq
   rw [show snap.terminal = none from unmarked] at read
   have poll := open_poll read decoded before.opened
   unfold step at done
   obtain ⟨progress, token, table, polled, folded, rounds, cursor, applied⟩ :=
     step_returns interpret observeJob registry (choose rules) make note _ _ _ _ done
-  rw [poll] at polled
-  cases polled
+  rw [poll] at polled; cases polled
   change page.state.table = table at applied
   simp only [List.foldlM_cons, List.foldlM_nil, bind_pure] at folded
   change appendRow interpret observeJob state.cursor.attempt (choose rules) make (state.table, [])
     ⟨state.cursor.next, event⟩ = some (table, page.registrations.toList.map Prod.fst) at folded
-  rw [index, before.attemptEq] at folded
-  unfold appendRow at folded
+  rw [index, before.attemptEq] at folded; unfold appendRow at folded
   cases selected : Core.selectRow observeJob attempt state.table ⟨events.length, interpret event⟩ with
   | error => simp [selected, Except.toOption] at folded
   | ok val =>
-    obtain ⟨tab, cited⟩ := val
-    simp [selected, Except.toOption] at folded
-    obtain ⟨rfl, items⟩ := folded
-    obtain ⟨phase, input, _⟩ := advance selected before.phase []
+    obtain ⟨tab, cited⟩ := val; simp [selected, Except.toOption] at folded
+    obtain ⟨rfl, items⟩ := folded; obtain ⟨phase, input, _⟩ := advance selected before.phase []
     refine ⟨by simp [before.decoded, decoded], ?_, by simp [before.length], by rw [cursor]; exact before.attemptEq,
       by rw [cursor]; exact before.binding, by simp [cursor, before.received], by rw [cursor],
       by rw [applied, input, before.input], by rw [applied, phase], ?_, ?_, ?_⟩
     · have prior := before.rebuilt
       unfold rebuild at prior ⊢
       rw [List.zipIdx_append, List.foldlM_append, prior, applied]
-      unfold interpret at selected
-      simp [selected, Except.toOption]
+      unfold interpret at selected; simp [selected, Except.toOption]
     · intro n
       rw [applied, (advance selected before.phase n).2.2, before.domain]
       simp only [List.forall_mem_append, List.forall_mem_singleton, interpret]
-    · rw [List.map_append, before.order, intents_append, ← items,
-        first_row before.phase before.input before.domain selected]
-    · intro p hp
-      rcases List.mem_append.mp hp with old | fresh
+    · rw [List.map_append, before.order, intents_append, ← items, first_row before.phase before.input before.domain selected]
+    · intro p hp; rcases List.mem_append.mp hp with old | fresh
       · exact before.receipts p old
       · exact rounds_returned rounds p fresh
 
@@ -269,10 +253,9 @@ public theorem Run.exact
     Exact attempt source encode registry rules make note bytes events pairs state := by
   induction run with
   | initial =>
-    refine ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, ?_, rfl, by simp⟩
-    simp [State.initial, Core.State.initial, Ingestion.ReportTable.initial]
-  | push _ covered decoded observed done kept ih =>
-    exact extend ih covered decoded observed done kept
+    exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl,
+      by simp [State.initial, Core.State.initial, Ingestion.ReportTable.initial], rfl, by simp⟩
+  | push _ covered decoded observed done kept ih => exact extend ih covered decoded observed done kept
 
 /-- Two completed passes over the same protected bytes reconstruct the
 same checkpoint and ordered intents. The readers, registration authorities
@@ -282,25 +265,15 @@ public theorem Run.replay {other : Writer} {callback : Note} {notify : Page → 
     (first : Run attempt source encode journal authority registry rules make note gate bytes events pairs state)
     (second : Run attempt source encode journal authority other rules make callback notify bytes entries again after) :
     events = entries ∧ state = after ∧ pairs.map Prod.fst = again.map Prod.fst := by
-  have a := first.exact
-  have b := second.exact
-  have eq : events = entries := (List.map_inj_right (fun _ _ => Except.ok.inj)).mp
-    (a.decoded.symm.trans b.decoded)
+  have a := first.exact; have b := second.exact
+  have eq : events = entries := (List.map_inj_right (fun _ _ => Except.ok.inj)).mp (a.decoded.symm.trans b.decoded)
   subst entries
   refine ⟨rfl, ?_, a.order.trans b.order.symm⟩
-  have table := Option.some.inj (a.rebuilt.symm.trans b.rebuilt)
-  have sameAttempt := a.attemptEq.trans b.attemptEq.symm
-  have sameSource := a.binding.trans b.binding.symm
-  have sameTerminal := a.opened.trans b.opened.symm
-  have sameRows := Array.toList_inj.mp (a.received.trans b.received.symm)
-  rcases state with ⟨⟨_,_,_,_⟩,_⟩
-  rcases after with ⟨⟨_,_,_,_⟩,_⟩
-  cases sameAttempt
-  cases sameSource
-  cases sameTerminal
-  cases sameRows
-  cases table
-  rfl
+  have h1 := a.attemptEq.trans b.attemptEq.symm; have h2 := a.binding.trans b.binding.symm
+  have h3 := a.opened.trans b.opened.symm; have h4 := Array.toList_inj.mp (a.received.trans b.received.symm)
+  have h5 := Option.some.inj (a.rebuilt.symm.trans b.rebuilt)
+  rcases state with ⟨⟨_,_,_,_⟩,_⟩; rcases after with ⟨⟨_,_,_,_⟩,_⟩
+  cases h1; cases h2; cases h3; cases h4; cases h5; rfl
 
 /-- The last page of a nonempty run has an applied open snapshot
 witness for the whole consumed prefix. It need only have been open at the
@@ -315,11 +288,9 @@ public theorem Run.applied
   | initial => contradiction
   | @push bytes events pairs prior raw start report event s u t page next earlier covered decoded observed done kept =>
     have facts := earlier.exact
-    have index : prior.cursor.next = bytes.length := by
-      simp [Remote.Cursor.next, facts.length, ← facts.received]
+    have index : prior.cursor.next = bytes.length := by simp [Remote.Cursor.next, facts.length, ← facts.received]
     have stored : (bytes ++ [report])[prior.cursor.next]? = some report := by
-      rw [index, List.getElem?_append_right (le_refl _)]
-      simp
+      rw [index, List.getElem?_append_right (le_refl _)]; simp
     obtain ⟨⟨snap, legal, applied, src, prefixRows, empty⟩, _⟩ := observed.poll
       (by rw [facts.binding]; exact covered) stored decoded facts.opened
     exact ⟨start, snap, legal, applied, covered, src.trans facts.binding, prefixRows, empty⟩
@@ -339,8 +310,7 @@ public theorem changed_prefix (attempt : Attempt) (source : InputView) (rules : 
   have replay := intents_append attempt source rules make [event] event
   have fresh := intents_append attempt source rules make [other] event
   simp only [List.cons_append, List.nil_append] at replay fresh
-  rw [replay, fresh]
-  simp [intents, firstRow, good, different, error, selected]
+  rw [replay, fresh]; simp [intents, firstRow, good, different, error, selected]
 
 open Hydra.Controller.NamedEvaluationMaterialization (mem_selectedOutputs_iff)
 
@@ -357,16 +327,14 @@ public theorem Exact.first_callback {item : Item Evidence} {key : Key}
         rule.name = event.1.name ∧ (rule.output,path) ∈ job.outputs ∧
         item = ⟨⟨attempt, event.1.name, rule.output⟩, item.ordinal,
           make ⟨attempt,source,item.ordinal,event.1.name,job⟩ rule.output⟩ := by
-  refine ⟨result.receipts _ entry, ?_⟩
-  rw [result.received]
+  refine ⟨result.receipts _ entry, ?_⟩; rw [result.received]
   have member : item ∈ pairs.map Prod.fst := List.mem_map.mpr ⟨_, entry, rfl⟩
   rw [result.order, intents] at member
   obtain ⟨⟨e,i⟩, index, chosen⟩ := List.mem_flatMap.mp member
   have row : events[i]? = some e := List.mem_zipIdx_iff_getElem?.mp index
   have bound : i < events.length := (List.getElem?_eq_some_iff.mp row).choose
   change item ∈ firstRow attempt source rules make (events.take i) e at chosen
-  unfold firstRow at chosen
-  split at chosen
+  unfold firstRow at chosen; split at chosen
   · contradiction
   · rename_i fresh
     cases good : e.1.result with
@@ -377,25 +345,18 @@ public theorem Exact.first_callback {item : Item Evidence} {key : Key}
       obtain ⟨⟨rule, mem, same, rfl⟩, path, provides⟩ :=
         (mem_selectedOutputs_iff ..).mp (Array.mem_toList_iff.mp sel)
       simp only [List.length_take_of_le bound.le]
-      refine ⟨e,row,?_,job,rule,path,good,mem,same,provides,rfl⟩
-      simpa using fresh
+      exact ⟨e, row, by simpa using fresh, job, rule, path, good, mem, same, provides, rfl⟩
 
 private theorem first_answer {table : Table}
     (classified : rebuild attempt source events = some table) (name : List String) :
     table.phase = .open ∧ table.reports[name]? =
       (events.find? (fun e => e.1.name == name)).map fun e => e.1.result := by
   induction events using List.reverseRecOn generalizing table with
-  | nil =>
-    simp [rebuild] at classified
-    subst table
-    simp [Ingestion.ReportTable.initial]
+  | nil => simp [rebuild] at classified; subst table; simp [Ingestion.ReportTable.initial]
   | append_singleton prior event ih =>
-    unfold rebuild at classified
-    rw [List.zipIdx_append, List.foldlM_append] at classified
+    unfold rebuild at classified; rw [List.zipIdx_append, List.foldlM_append] at classified
     cases before : rebuild attempt source prior with
-    | none =>
-      unfold rebuild at before
-      simp [before] at classified
+    | none => unfold rebuild at before; simp [before] at classified
     | some prev =>
       obtain ⟨phase, lookup⟩ := ih before
       unfold rebuild at before
@@ -405,8 +366,7 @@ private theorem first_answer {table : Table}
       | none =>
         simp [Core.selectRow, Ingestion.ReportTable.offer, phase, priorRow,
           Hydra.Evaluation.Phase.offerDisposition, Except.toOption] at classified
-        subst table
-        refine ⟨rfl, ?_⟩
+        subst table; refine ⟨rfl, ?_⟩
         by_cases same : event.1.name = name
         · subst name
           rw [priorRow] at lookup
@@ -418,8 +378,7 @@ private theorem first_answer {table : Table}
             simp [Core.selectRow, Ingestion.ReportTable.offer, phase, priorRow, answer,
               Hydra.Evaluation.Phase.offerDisposition, Except.toOption] at classified <;>
             split_ifs at classified <;> simp_all
-        subst table
-        refine ⟨phase, ?_⟩
+        subst table; refine ⟨phase, ?_⟩
         by_cases same : event.1.name = name
         · subst name
           rw [priorRow] at lookup
@@ -437,8 +396,7 @@ private theorem first_at {event : Event} {i : Nat}
   obtain ⟨bound, atRow⟩ := List.getElem?_eq_some_iff.mp row
   have asList : firstOrdinal state event.1.name =
       state.cursor.received.toList.findIdx? (fun e => e.1.name == event.1.name) := by
-    rw [← List.findIdx?_toArray, Array.toArray_toList]
-    rfl
+    rw [← List.findIdx?_toArray, Array.toArray_toList]; rfl
   rw [asList, List.findIdx?_eq_some_iff_getElem]
   constructor
   · rintro ⟨_, _, earlier⟩ e mem
@@ -446,8 +404,7 @@ private theorem first_at {event : Event} {i : Nat}
     simpa using earlier j (Nat.lt_of_lt_of_le lt (Nat.min_le_left ..))
   · intro prior
     refine ⟨bound, by simp [atRow], fun j h => ?_⟩
-    simpa using prior _ (List.mem_take_iff_getElem.mpr
-      ⟨j, Nat.lt_min.mpr ⟨h, Nat.lt_trans h bound⟩, rfl⟩)
+    simpa using prior _ (List.mem_take_iff_getElem.mpr ⟨j, Nat.lt_min.mpr ⟨h, Nat.lt_trans h bound⟩, rfl⟩)
 
 private theorem checked {n : List String} {i : Nat} {job : Iets.Job} {line : String}
     (result : Exact attempt source encode registry rules make note bytes events pairs state)
@@ -458,23 +415,15 @@ private theorem checked {n : List String} {i : Nat} {job : Iets.Job} {line : Str
   have accepted : state.table.reports[n]? = some (.ok job) := by
     rw [(first_answer result.rebuilt n).2, ← result.received]
     obtain ⟨bound, atRow⟩ := List.getElem?_eq_some_iff.mp row
-    have found : state.cursor.received.toList.find? (fun e => e.1.name == n) =
-        some (⟨n, .ok job⟩, line) := by
-      refine List.find?_eq_some_iff_getElem.mpr ⟨by simp, i, bound, atRow, ?_⟩
-      intro j h
-      simpa using prior _ (List.mem_take_iff_getElem.mpr
-        ⟨j, Nat.lt_min.mpr ⟨h, Nat.lt_trans h bound⟩, rfl⟩)
-    rw [found]
-    rfl
-  rw [Array.getElem?_toList] at row
-  unfold check
+    have found : state.cursor.received.toList.find? (fun e => e.1.name == n) = some (⟨n, .ok job⟩, line) := by
+      refine List.find?_eq_some_iff_getElem.mpr ⟨by simp, i, bound, atRow, fun j h => ?_⟩
+      simpa using prior _ (List.mem_take_iff_getElem.mpr ⟨j, Nat.lt_min.mpr ⟨h, Nat.lt_trans h bound⟩, rfl⟩)
+    rw [found]; rfl
+  rw [Array.getElem?_toList] at row; unfold check
   simp only [dite_eq_left result.attemptEq.symm, dite_eq_left result.binding.symm, dite_eq_left first]
   split
   · rename_i actual value text same
-    rw [same] at row
-    cases row
-    rw [dite_eq_left accepted]
-    exact ⟨_, rfl, rfl⟩
+    rw [same] at row; cases row; rw [dite_eq_left accepted]; exact ⟨_, rfl, rfl⟩
   · grind
 
 /-- At a completed open checkpoint, receipt membership together with its
@@ -490,39 +439,29 @@ public theorem Run.receipt_iff
     ∃ c, check state attempt (encode source) i name = some c ∧
       state.table.interpret.result.membership name = some (source, c.job) ∧
       output ∈ selectedOutputs rules name c.job ∧ evidence = make c.acceptedReport output := by
-  intro item
-  have result := run.exact
+  intro item; have result := run.exact
   constructor
   · rintro ⟨key, _, _, _, inPass, _⟩
     obtain ⟨_, ⟨⟨n, ans⟩, line⟩, row, first, job, rule, path, positive, member, same, provides, eq⟩ :=
       result.first_callback inPass
-    change ans = .ok job at positive
-    subst ans
+    change ans = .ok job at positive; subst ans
     change (⟨⟨attempt, name, output⟩, i, evidence⟩ : Item Evidence) =
       ⟨⟨attempt, n, rule.output⟩, i, make ⟨attempt,source,i,n,job⟩ rule.output⟩ at eq
     cases eq
     obtain ⟨c, ok, value⟩ := checked result row first
-    refine ⟨c, ok, by rw [c.membership, result.input], ?_, ?_⟩
-    · rw [value]
-      exact (mem_selectedOutputs_iff ..).mpr ⟨⟨rule, member, same, rfl⟩, path, provides⟩
-    · simp [PositiveDiscovery.Citation.acceptedReport, value, result.input]
+    refine ⟨c, ok, by rw [c.membership, result.input], ?_, by simp [PositiveDiscovery.Citation.acceptedReport, value, result.input]⟩
+    rw [value]; exact (mem_selectedOutputs_iff ..).mpr ⟨⟨rule, member, same, rfl⟩, path, provides⟩
   · rintro ⟨c, _, _, chosen, eq⟩
     have row : state.cursor.received.toList[i]? = some (⟨name, .ok c.job⟩, c.line) := by
       rw [Array.getElem?_toList, c.received]
-    have fresh : ∀ e ∈ state.cursor.received.toList.take i, e.1.name ≠ name :=
-      (first_at row).mp c.first
+    have fresh : ∀ e ∈ state.cursor.received.toList.take i, e.1.name ≠ name := (first_at row).mp c.first
     have member : item ∈ pairs.map Prod.fst := by
-      rw [result.order, ← result.received]
-      apply List.mem_flatMap.mpr
+      rw [result.order, ← result.received]; apply List.mem_flatMap.mpr
       refine ⟨(_,i), List.mem_zipIdx_iff_getElem?.mpr row, ?_⟩
-      change item ∈ firstRow attempt source rules make (state.cursor.received.toList.take i)
-        (⟨name, .ok c.job⟩, c.line)
-      have absent : (state.cursor.received.toList.take i).any (fun e => e.1.name == name) = false := by
-        simpa using fresh
-      unfold firstRow
-      simp only [absent, Bool.false_eq_true, ↓reduceIte]
-      apply List.mem_map.mpr
-      refine ⟨output, Array.mem_toList_iff.mpr chosen, ?_⟩
+      change item ∈ firstRow attempt source rules make (state.cursor.received.toList.take i) (⟨name, .ok c.job⟩, c.line)
+      have absent : (state.cursor.received.toList.take i).any (fun e => e.1.name == name) = false := by simpa using fresh
+      unfold firstRow; simp only [absent, Bool.false_eq_true, ↓reduceIte]
+      apply List.mem_map.mpr; refine ⟨output, Array.mem_toList_iff.mpr chosen, ?_⟩
       have bound := (List.getElem?_eq_some_iff.mp row).choose
       simp [item, List.length_take_of_le bound.le, eq, PositiveDiscovery.Citation.acceptedReport, result.input]
     obtain ⟨⟨intent, key⟩, mem, rfl⟩ := List.mem_map.mp member
@@ -555,25 +494,18 @@ public theorem Run.positive
         make ⟨attempt, source, bytes.length, name, job⟩ output⟩
       ∃ key a b d, (item, key) ∈ page.registrations.toList ∧ registry.ensure item a = .ok (.registered key) b ∧
         note item key b = .ok () d := by
-  intro seen
-  have facts := prior.exact
-  have index : state.cursor.next = bytes.length := by
-    simp [Remote.Cursor.next, facts.length, ← facts.received]
+  intro seen; have facts := prior.exact
+  have index : state.cursor.next = bytes.length := by simp [Remote.Cursor.next, facts.length, ← facts.received]
   have pull : OpenPull start journal authority raw state.cursor s u := by
-    unfold OpenPull
-    rw [facts.attemptEq, index]
-    exact relay
+    unfold OpenPull; rw [facts.attemptEq, index]; exact relay
   have run := prior.push covered parsed pull done kept
   have row : next.cursor.received.toList[bytes.length]? = some (⟨name, .ok job⟩, line) := by
-    rw [run.exact.received, facts.length, List.getElem?_append_right (le_refl _)]
-    simp
+    rw [run.exact.received, facts.length, List.getElem?_append_right (le_refl _)]; simp
   have unseen : ∀ e ∈ next.cursor.received.toList.take bytes.length, e.1.name ≠ name := by
     rw [run.exact.received, facts.length, List.take_append_of_le_length (le_refl _), List.take_length]
     exact (facts.domain name).mp fresh
   obtain ⟨c, valid, value⟩ := checked run.exact row unseen
-  have member := c.membership
-  rw [run.exact.input] at member
-  rw [Array.getElem?_toList, c.received] at row
+  have member := c.membership; rw [run.exact.input] at member; rw [Array.getElem?_toList, c.received] at row
   refine ⟨run, run.exact.opened, run.exact.phase, value ▸ member,
     ⟨c, valid, value, (Prod.mk.inj (Option.some.inj row)).2⟩, ?_⟩
   intro output selected item
@@ -600,50 +532,25 @@ public theorem crossed {actual : Attempt} {binding report : ByteArray}
       (fun c => selectedOutputs rules c.name c.job) make note s =
         .ok (.error (.remote (if actual = state.cursor.attempt then .wrongSource else .wrongAttempt))) u := by
   let err : Remote.Error := if actual = state.cursor.attempt then .wrongSource else .wrongAttempt
+  have hval : Remote.validatePage state.cursor.attempt state.cursor.source state.cursor.next
+      state.cursor.terminal ⟨actual, binding, state.cursor.next, #[⟨state.cursor.next, event⟩], none⟩ 1 =
+      .error err := by
+    by_cases same : actual = state.cursor.attempt
+    · simp [Remote.validatePage, err, same, wrong.resolve_left (not_not.mpr same)]
+      rfl
+    · simp [Remote.validatePage, err, same]; rfl
   have fresh : Remote.pollFresh (IetsJournal.reader raw) state.cursor.attempt state.cursor.source
       state.cursor.next state.cursor.terminal 1 s = .ok (.error err) u := by
     simp only [Remote.pollFresh, show ((1 : Nat) == 0) = false from rfl, Bool.false_eq_true, ↓reduceIte]
     erw [EIO.bind_of_ok _ (decoded (cursor := state.cursor) read parsed)]
-    by_cases same : actual = state.cursor.attempt
-    · have foreign := wrong.resolve_left (not_not.mpr same)
-      have hval : Remote.validatePage state.cursor.attempt state.cursor.source state.cursor.next
-          state.cursor.terminal
-          ⟨actual, binding, state.cursor.next, #[⟨state.cursor.next, event⟩], none⟩ 1 = .error err := by
-        simp [Remote.validatePage, err, same, foreign]
-        rfl
-      dsimp only
-      simp only [bne_self_eq_false, Bool.false_eq_true, ↓reduceIte]
-      rw [hval]
-      simp only [bind, Except.bind]
-      apply Triple.ok_of
-      set_option experimental.vcgen true in
-      vcgen
-    · have hval : Remote.validatePage state.cursor.attempt state.cursor.source state.cursor.next
-          state.cursor.terminal
-          ⟨actual, binding, state.cursor.next, #[⟨state.cursor.next, event⟩], none⟩ 1 = .error err := by
-        simp [Remote.validatePage, err, same]
-        rfl
-      dsimp only
-      simp only [bne_self_eq_false, Bool.false_eq_true, ↓reduceIte]
-      rw [hval]
-      simp only [bind, Except.bind]
-      apply Triple.ok_of
-      set_option experimental.vcgen true in
-      vcgen
-  have incomplete : state.cursor.outcome = none := by
-    simp [Remote.Cursor.outcome, Remote.Cursor.completedMarker, opened]
+    dsimp only; simp only [bne_self_eq_false, Bool.false_eq_true, ↓reduceIte, hval, bind, Except.bind]
+    exact EIO.pure_eq _ u
+  have incomplete : state.cursor.outcome = none := by simp [Remote.Cursor.outcome, Remote.Cursor.completedMarker, opened]
   have refused : Remote.poll (IetsJournal.reader raw) state.cursor 1 s = .ok (.error err) u := by
     simp only [Remote.poll, show ((1 : Nat) == 0) = false from rfl, Bool.false_eq_true, ↓reduceIte,
       incomplete, Option.isSome_none]
-    erw [EIO.bind_of_ok _ fresh]
-    apply Triple.ok_of
-    set_option experimental.vcgen true in
-    vcgen
-  unfold step Core.step
-  erw [EIO.bind_of_ok _ refused]
-  apply Triple.ok_of
-  set_option experimental.vcgen true in
-  vcgen
+    erw [EIO.bind_of_ok _ fresh]; exact EIO.pure_eq _ u
+  unfold step Core.step; erw [EIO.bind_of_ok _ refused]; exact EIO.pure_eq _ u
 
 /-- If the decoded prefix has no report at a name, even finishing that
 table with a producer outcome supplies no evidence of absence. -/

@@ -1,6 +1,7 @@
 module
 
 public import HydraQueue.NamedEvaluationMaterialization.Successor.VisitM
+public import HydraFoundationProof.WP
 public import Cslib.Foundations.Control.Monad.IsMonadHom
 import all HydraQueue.NamedEvaluationMaterialization.Successor.VisitM
 
@@ -212,5 +213,76 @@ public theorem pollM_trace_visited {Discovery Visit : Type}
     (pollM (tracePollOps (some d) ticket active visit)).run tr =
       (.visited (visit d), tr ++ [.discover, .ticket, .visit]) := by
   simp [pollM, tracePollOps, StateT.run, stateT_id_bind, stateT_id_map, ht, ha, List.append_assoc]
+
+/-- If `ops.recover` returns `none`, `visitM` returns `.skipped` immediately. -/
+public theorem visitM_ok_skipped_of_recover_none
+    {ε Recovered Store Admission Error Matched : Type} {Confirmed : Recovered → Type}
+    {ops : VisitOps (EIO ε) Recovered Store Admission Error Matched Confirmed}
+    {s t : Hydra.WP.World} (h : ops.recover s = .ok none t) :
+    visitM ops s = .ok .skipped t := by
+  unfold visitM
+  rw [Hydra.WP.EIO.bind_of_ok _ h]
+  exact Hydra.WP.EIO.pure_eq (VisitResult.skipped) t
+
+/-- Invert a successful `visitM` returning `.matched result` in `EIO`. -/
+public theorem visitM_ok_matched
+    {ε Recovered Store Admission Error Matched : Type} {Confirmed : Recovered → Type}
+    {ops : VisitOps (EIO ε) Recovered Store Admission Error Matched Confirmed}
+    {result : Matched} {s t : Hydra.WP.World}
+    (ok : visitM ops s = .ok (.matched result) t) :
+    ∃ rec store admission confirmed a b d f,
+      ops.recover s = .ok (some rec) a ∧ ops.reopen rec a = .ok store b ∧
+      ops.begin store rec b = .ok (some admission) d ∧
+      ops.compare rec d = .ok (.ok (some confirmed)) f ∧
+      ops.dispatched store rec f = .ok true t ∧
+      result = ops.finish rec admission confirmed := by
+  unfold visitM at ok
+  obtain ⟨_ | rec, a, hrec, rest⟩ := Hydra.WP.EIO.bind_ok ok
+  · cases (Hydra.WP.EIO.pure_ok rest).1
+  obtain ⟨store, b, hreopen, rest⟩ := Hydra.WP.EIO.bind_ok rest
+  obtain ⟨_ | adm, d, hbegin, rest⟩ := Hydra.WP.EIO.bind_ok rest
+  · cases (Hydra.WP.EIO.pure_ok rest).1
+  obtain ⟨cmp, f, hcmp, rest⟩ := Hydra.WP.EIO.bind_ok rest
+  rcases cmp with _ | _ | conf
+  · cases (Hydra.WP.EIO.pure_ok rest).1
+  · cases (Hydra.WP.EIO.pure_ok rest).1
+  obtain ⟨disp, g, hdisp, done⟩ := Hydra.WP.EIO.bind_ok rest
+  cases disp with
+  | false => cases (Hydra.WP.EIO.pure_ok done).1
+  | true =>
+    obtain ⟨hm, rfl⟩ := Hydra.WP.EIO.pure_ok done
+    exact ⟨rec, store, adm, conf, a, b, d, f, hrec, hreopen, hbegin, hcmp, hdisp,
+      (VisitResult.matched.inj hm).symm⟩
+
+/-- Invert any successful `pollM` in `EIO` into its four outcome branches. -/
+public theorem pollM_ok {ε Discovery Visit : Type}
+    {ops : PollOps (EIO ε) Discovery Visit} {result : PollResult Visit}
+    {s t : Hydra.WP.World} (ok : pollM ops s = .ok result t) :
+    match result with
+    | .ordinary => ops.discover s = .ok none t
+    | .repaired => ∃ d a b, ops.discover s = .ok (some d) a ∧
+        ops.ticket d a = .ok true b ∧ ops.repair d b = .ok () t
+    | .inactive => ∃ d a, ops.discover s = .ok (some d) a ∧
+        ops.ticket d a = .ok false t ∧ ops.active d = false
+    | .visited v => ∃ d a b, ops.discover s = .ok (some d) a ∧
+        ops.ticket d a = .ok false b ∧ ops.active d = true ∧ ops.visit d b = .ok v t := by
+  unfold pollM at ok
+  obtain ⟨_ | d, a, hdisc, rest⟩ := Hydra.WP.EIO.bind_ok ok
+  · obtain ⟨hr, rfl⟩ := Hydra.WP.EIO.pure_ok rest; cases hr; exact hdisc
+  obtain ⟨tick, b, htick, rest⟩ := Hydra.WP.EIO.bind_ok rest
+  cases tick with
+  | true =>
+    simp only [↓reduceIte] at rest
+    obtain ⟨_, c, hrep, done⟩ := Hydra.WP.EIO.bind_ok rest
+    obtain ⟨hr, rfl⟩ := Hydra.WP.EIO.pure_ok done; cases hr
+    exact ⟨d, a, b, hdisc, htick, hrep⟩
+  | false =>
+    cases hact : ops.active d <;>
+      simp only [Bool.false_eq_true, ↓reduceIte, hact, Bool.not_true, Bool.not_false] at rest
+    · obtain ⟨hr, rfl⟩ := Hydra.WP.EIO.pure_ok rest; cases hr
+      exact ⟨d, a, hdisc, htick, hact⟩
+    · obtain ⟨v, c, hvis, done⟩ := Hydra.WP.EIO.bind_ok rest
+      obtain ⟨hr, rfl⟩ := Hydra.WP.EIO.pure_ok done; cases hr
+      exact ⟨d, a, b, hdisc, htick, hact, hvis⟩
 
 end Hydra.Controller.NamedEvaluationMaterialization.Successor

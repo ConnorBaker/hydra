@@ -24,41 +24,14 @@ open Hydra.Completion ResourceReservedSQLite RemoteEvaluationWork Hydra.Evaluato
 open Filter Hydra.Semantics.KeysetScan
 open Hydra.WP Std.WP
 
-local notation "Token" => ST.Internal.Void IO.RealWorld
-
-section
-set_option experimental.vcgen true
-
-private theorem pure_apply {ε α : Type} (x : α) (s : Token) :
-    (pure x : EIO ε α) s = .ok x s := by
-  apply Triple.ok_of
-  vcgen
-
-private theorem bind_ok {ε α β : Type} {x : EIO ε α} {f : α → EIO ε β} {b : β} {s t : Token} :
-    (x >>= f) s = .ok b t ↔ ∃ a u, x s = .ok a u ∧ f a u = .ok b t := by
-  constructor
-  · intro h
-    apply Triple.of_ok h
-    vcgen
-    grind
-  · rintro ⟨a, u, hx, hf⟩
-    rw [EIO.bind_of_ok _ hx, hf]
-
-private theorem ofExcept_ok {ε α : Type} [ToString ε] (a : α) (s : Token) :
-    IO.ofExcept (Except.ok (ε := ε) a) s = .ok a s := by
-  apply Triple.ok_of
-  vcgen <;> grind
-
-end
-
 variable {e : Type} {id : JournalAuthority.Id} {remote : Protected e id}
   {store : ResourceReservation.Store} {row : RecordedGrant} {work : Descriptor}
-  {q : Seal → IO Bool} {enabled : Bool} {s u t : Token}
+  {q : Seal → IO Bool} {enabled : Bool} {s u t : World}
 
 /-- An observed protocol call includes the actual Begin result, even for a
 typed transport failure. A thrown IO exception supplies no such result. -/
 @[expose] public def Observed (store : ResourceReservation.Store) (remote : Protected e id)
-    (row : RecordedGrant) (q : Seal → IO Bool) (enabled : Bool) (s : Token) : Prop :=
+    (row : RecordedGrant) (q : Seal → IO Bool) (enabled : Bool) (s : World) : Prop :=
   ∃ u t, ∃ (reply : Except e Profiles.Admission),
     NamedCapacity.settleSuperseded IetsInventoryProfile.executionDecoder store (.bound remote) row.call row.assignment q enabled s =
       .ok (.ok .open) u ∧
@@ -74,8 +47,7 @@ public theorem no_dispatch
       ¬Observed store remote row q enabled s := by
   constructor
   · unfold advance advanceWithPolicy
-    refine bind_ok.mpr ⟨_, _, opened, ?_⟩
-    exact bind_ok.mpr ⟨_, _, stale, pure_apply _ t⟩
+    exact EIO.bind_ok_iff.mpr ⟨_, _, opened, EIO.bind_ok_iff.mpr ⟨_, _, stale, EIO.pure_eq _ t⟩⟩
   · rintro ⟨_, _, reply, first, second⟩
     cases first.symm.trans opened
     cases reply <;> cases second.symm.trans stale
@@ -87,20 +59,17 @@ public theorem awaiting {evidence : Seal}
     advance IetsInventoryProfile.executionDecoder store (.bound remote) row.call row.assignment q enabled s = .ok () t ∧
       ¬Observed store remote row q enabled s := by
   constructor
-  · unfold advance advanceWithPolicy
-    exact bind_ok.mpr ⟨_, _, waiting, pure_apply _ t⟩
-  · rintro ⟨_, _, _, first, _⟩
-    cases first.symm.trans waiting
+  · unfold advance advanceWithPolicy; exact EIO.bind_ok_iff.mpr ⟨_, _, waiting, EIO.pure_eq _ t⟩
+  · rintro ⟨_, _, _, first, _⟩; cases first.symm.trans waiting
 
 /-- An unavailable receipt, a failed journal check, or an IO error before
 Begin leaves no observed call. -/
 public theorem unavailable
     (failed : ∀ u, NamedCapacity.settleSuperseded IetsInventoryProfile.executionDecoder store (.bound remote) row.call row.assignment q enabled s ≠
-      .ok (.ok .open) u) : ¬Observed store remote row q enabled s := by
-  rintro ⟨v, _, _, first, _⟩
-  exact failed v first
+      .ok (.ok .open) u) : ¬Observed store remote row q enabled s :=
+  fun ⟨v, _, _, first, _⟩ => failed v first
 
-private theorem current_begin {v w : Token}
+private theorem current_begin {v w : World}
     (decoded : NamedCapacity.interpret row.call.request.descriptor = .ok work)
     (authority : work.authority = id.val)
     (claimant : row.call.request.claimant = remote.claimant)
@@ -118,24 +87,17 @@ private theorem current_begin {v w : Token}
     | ok answer t => exact ⟨answer, t, rfl⟩
     | error cause t => exact False.elim (responds cause t result)
   refine ⟨answer.map JournalAuthority.Receipt.value, t, ?_⟩
-  unfold NamedCapacity.begin beginUsing
-  rw [ExceptT.run_bind]
-  refine bind_ok.mpr ⟨.ok ⟨work, .bound remote authority, row.assignment⟩, v, ?_, ?_⟩
-  · unfold checkedUsing
-    simp only [decoded]
-    refine Hydra.WP.ExceptT.bind_ok_iff.mpr ⟨work, u, pure_apply _ u, ?_⟩
-    simp only [Endpoint.check, Endpoint.claimant, authority, ↓reduceDIte, claimant,
-      beq_self_eq_true, ↓reduceIte]
-    refine Hydra.WP.ExceptT.bind_ok_iff.mpr
-      ⟨some (GrantRecovery.Result.recorded (GrantRecovery.Receipt.granted row.assignment)), v,
-        Hydra.WP.ExceptT.lift_ok_iff.mpr receipt, pure_apply _ v⟩
-  · dsimp only [ExceptT.bindCont]
-    rw [ExceptT.run_bind]
-    refine bind_ok.mpr ⟨.ok (some ⟨row.call.operation, row.call.request.claimant, row.assignment,
+  unfold NamedCapacity.begin beginUsing; rw [ExceptT.run_bind]
+  refine EIO.bind_ok_iff.mpr ⟨.ok ⟨work, .bound remote authority, row.assignment⟩, v, ?_, ?_⟩
+  · unfold checkedUsing; simp only [decoded]
+    refine Hydra.WP.ExceptT.bind_ok_iff.mpr ⟨work, u, EIO.pure_eq _ u, ?_⟩
+    simp only [Endpoint.check, Endpoint.claimant, authority, ↓reduceDIte, claimant, beq_self_eq_true, ↓reduceIte]
+    exact Hydra.WP.ExceptT.bind_ok_iff.mpr ⟨_, v, Hydra.WP.ExceptT.lift_ok_iff.mpr receipt, EIO.pure_eq _ v⟩
+  · dsimp only [ExceptT.bindCont]; rw [ExceptT.run_bind]
+    refine EIO.bind_ok_iff.mpr ⟨.ok (some ⟨row.call.operation, row.call.request.claimant, row.assignment,
       row.call.request.descriptor⟩), w, Hydra.WP.ExceptT.lift_ok_iff.mpr (by simpa [claimant] using current), ?_⟩
-    dsimp only [ExceptT.bindCont]
-    simp only [Endpoint.claimant, claimant, beq_self_eq_true, Checked.start]
-    exact bind_ok.mpr ⟨_, t, bind_ok.mpr ⟨_, _, sent, pure_apply _ t⟩, pure_apply _ t⟩
+    dsimp only [ExceptT.bindCont]; simp only [Endpoint.claimant, claimant, beq_self_eq_true, Checked.start]
+    exact EIO.bind_ok_iff.mpr ⟨_, t, EIO.bind_ok_iff.mpr ⟨_, _, sent, EIO.pure_eq _ t⟩, EIO.pure_eq _ t⟩
 
 local notation "Ledger" => GrantRecovery.State UInt64 UInt64 String
 
@@ -175,7 +137,7 @@ receipt on the same history and observes the still current dispatch.
 No ordering between separate actors' IO tokens is presumed. -/
 @[expose] public def Target.Opportunity (x : Target e id) (exe : System.FilePath)
     (store : ResourceReservation.Store) (table : Std.HashMap String (Route × Endpoint e))
-    (history receipt dispatch : Ledger) (s : Token) : Prop :=
+    (history receipt dispatch : Ledger) (s : World) : Prop :=
   let g := x.grant
   let c := g.call
   table[x.work.authority]? = some (x.route, .bound x.remote) ∧
@@ -204,7 +166,7 @@ reaches the caller as a task failure, even though the call was made. -/
 /-- Observations of this very row task, including both the inner advance
 and the outer held-row action, with their actual world tokens. -/
 @[expose] public def Target.Issued (x : Target e id) (exe : System.FilePath)
-    (store : ResourceReservation.Store) (table : Std.HashMap String (Route × Endpoint e)) (s : Token) : Prop :=
+    (store : ResourceReservation.Store) (table : Std.HashMap String (Route × Endpoint e)) (s : World) : Prop :=
   let g := x.grant
   let q := fun z : Seal => z.quiescent (x.route.trustDirectSuccess.getD false)
   let enabled := x.route.enablePrelaunch.getD false
@@ -226,35 +188,23 @@ public theorem Target.Opportunity.issued (ready : x.Opportunity exe store table 
     (stored : history.records (x.grant.call.key, x.grant.call.operation) =
       some ⟨x.grant.call.request, .granted x.grant.assignment⟩) :
     x.Issued exe store table s := by
-  obtain ⟨lookup, a, u, v, w, selected, opened, later, _, found,
-    read, current, responds⟩ := ready
+  obtain ⟨lookup, a, u, v, w, selected, opened, later, _, found, read, current, responds⟩ := ready
   rw [GrantRecovery.State.lookupGrantReceipt_recorded _ _ _ _ _
     (GrantRecovery.State.records_survive_steps later stored)] at found
   rw [current] at read
   obtain ⟨reply, t, began⟩ := current_begin x.decoded x.authority x.claimant found read responds
-  obtain ⟨n, answer, sent, mapped⟩ := NamedCapacity.begin_sent (result := reply) x.decoded began
-  have ⟨_, _, _, _, recovered, _⟩ := sent
-  cases found.symm.trans recovered
-  subst reply
+  obtain ⟨_, answer, sent, _⟩ := NamedCapacity.begin_sent (result := reply) x.decoded began
+  have ⟨_, _, _, _, recovered, _⟩ := sent; cases found.symm.trans recovered; subst reply
   have advanced : advance IetsInventoryProfile.executionDecoder store (.bound x.remote) x.grant.call x.grant.assignment
       (·.quiescent (x.route.trustDirectSuccess.getD false)) (x.route.enablePrelaunch.getD false) a =
       finish (answer.map JournalAuthority.Receipt.value) t := by
-    unfold advance advanceWithPolicy
-    erw [EIO.bind_of_ok _ opened]
-    dsimp only
-    erw [EIO.bind_of_ok _ began]
-    cases answer with
-    | error _ => rfl
-    | ok _ => simp only [Except.map, Except.mapError, finish]
+    unfold advance advanceWithPolicy; erw [EIO.bind_of_ok _ opened]; dsimp only
+    erw [EIO.bind_of_ok _ began]; cases answer <;> simp [Except.map, Except.mapError, finish]
   refine ⟨lookup, a, u, t, answer, selected, opened, sent, began,
     ⟨u, t, answer.map JournalAuthority.Receipt.value, opened, began⟩, advanced, ?_⟩
-  unfold task advanceHeld
-  unfold selectEndpoint at selected
-  simp only [x.decoded]
-  erw [EIO.bind_of_ok _ (ofExcept_ok x.work s)]
-  simp only [lookup]
-  erw [EIO.bind_of_ok _ selected]
-  exact advanced
+  unfold task advanceHeld; unfold selectEndpoint at selected; simp only [x.decoded]
+  erw [EIO.bind_of_ok _ (by rw [IO.ofExcept_ok_eq, EIO.pure_eq])]; simp only [lookup]
+  erw [EIO.bind_of_ok _ selected]; exact advanced
 
 open Hydra.Protocol
 
@@ -276,9 +226,8 @@ typed observation, even if both clients have the same authority label. -/
 public theorem Target.no_start
     (localOnly : ∀ w answer t, x.remote.start ⟨x.work.attempt, x.work.profile⟩
       x.work.profileBinding.toUTF8 x.work.operation w ≠ .ok answer t) :
-    ¬x.Issued exe store table s := by
-  rintro ⟨_, _, _, _, _, _, _, ⟨_, _, _, _, _, _, sent⟩, _⟩
-  exact localOnly _ _ _ sent
+    ¬x.Issued exe store table s :=
+  fun ⟨_, _, _, _, _, _, _, ⟨_, _, _, _, _, _, sent⟩, _⟩ => localOnly _ _ _ sent
 
 /-- Neither a missing route nor a substituted recovery reader supplies
 the selected remote submission. -/
@@ -405,20 +354,16 @@ public theorem Sweep.Wins.exact (seen : p.Wins row start possible) (auth : p.Aut
   obtain ⟨first, bound, g, listed, sameKey, sameOp⟩ :=
     held_progress (exe := p.exe) (db := p.config.ledger) (hi := p.hi) (pin := some p.pin)
       p.key p.bottom row possible (fun _ => p.config.evaluationBatch.getD 8)
-      (fun i => p.marker (start+i)) (fun i => p.anchor (start+i))
-      (fun i => p.cut (start+i)) (fun i => p.suffix (start+i))
-      (fun i => p.fresh (start+i)) (fun i => p.requests (start+i)) (fun i => p.rows (start+i))
-      (fun i => p.next (start+i)) low UInt64.zero_le inRange distinguish
+      (fun i => p.marker (start+i)) (fun i => p.anchor (start+i)) (fun i => p.cut (start+i))
+      (fun i => p.suffix (start+i)) (fun i => p.fresh (start+i)) (fun i => p.requests (start+i))
+      (fun i => p.rows (start+i)) (fun i => p.next (start+i)) low UInt64.zero_le inRange distinguish
       (fun i h prior => ⟨p.batch.1, calls i h prior⟩)
-  let positions := fun i => (p.rows (start+i)).toList.map fun r => p.key r.anchor
-  have found : p.key row.anchor ∈ positions first :=
-    List.mem_map.mpr ⟨g, Array.mem_toList_iff.mpr listed, by
-      simp [RecordedGrant.anchor, sameKey, sameOp]⟩
-  have hit : ∃ i, p.key row.anchor ∈ positions i := ⟨first, found⟩
+  have found : p.key row.anchor ∈ (p.rows (start+first)).toList.map fun r => p.key r.anchor :=
+    List.mem_map.mpr ⟨g, Array.mem_toList_iff.mpr listed, by simp [RecordedGrant.anchor, sameKey, sameOp]⟩
+  have hit : ∃ i, p.key row.anchor ∈ (p.rows (start+i)).toList.map fun r => p.key r.anchor := ⟨first, found⟩
   let d := Nat.find hit
   have within : d ≤ p.delay row start possible := (Nat.find_min' hit found).trans bound
-  obtain ⟨_, _, _, _, _, u, t, reading, _⟩ :=
-    calls d within (fun _ before => Nat.find_min hit before)
+  obtain ⟨_, _, _, _, _, u, t, reading, _⟩ := calls d within (fun _ before => Nat.find_min hit before)
   obtain ⟨actual, member, eq⟩ := List.mem_map.mp (Nat.find_spec hit)
   have mem := Array.mem_toList_iff.mp member
   obtain ⟨key, operation⟩ := distinguish actual eq
@@ -426,15 +371,10 @@ public theorem Sweep.Wins.exact (seen : p.Wins row start possible) (auth : p.Aut
   have record := snapshots _ actual mem
   rw [key, operation, GrantRecovery.State.records_survive_steps (later (Nat.zero_le _)) stored] at record
   have same : actual = row := by
-    cases actual with | mk call assignment =>
-      cases call
-      cases row with | mk goal value =>
-        cases goal
-        simp at key operation record
-        simp [key, operation, record.1, record.2]
-  refine ⟨d, within, ⟨u, t, reading⟩, same ▸ mem, ?_⟩
-  intro j before member
-  exact Nat.find_min hit before (List.mem_map.mpr ⟨row, Array.mem_toList_iff.mpr member, rfl⟩)
+    rcases actual with ⟨⟨⟩, _⟩; rcases row with ⟨⟨⟩, _⟩
+    simp at key operation record; simp [key, operation, record.1, record.2]
+  exact ⟨d, within, ⟨u, t, reading⟩, same ▸ mem, fun j before member =>
+    Nat.find_min hit before (List.mem_map.mpr ⟨row, Array.mem_toList_iff.mpr member, rfl⟩)⟩
 
 /-- Opening the consumer's configured evaluator routes. -/
 public def configure (config : Config) (endpointFor : Route → Except String (Endpoint e)) :=
@@ -451,7 +391,7 @@ public structure Actor (e : Type) where
   /-- Map returned during initialization. -/
   table : Std.HashMap String (Route × Endpoint e)
   /-- The indicated call executes at this world token. -/
-  runs : Nat → RecordedGrant → Token → Prop
+  runs : Nat → RecordedGrant → World → Prop
 
 /-- One actor must serve the exact row at this visit. All authority reads
 are on the same history, possibly interleaved with other actors' reads. -/
@@ -485,17 +425,14 @@ public theorem Sweep.recurring
         x.Issued p.exe actor.store actor.table s ∧
         let request := EvaluationRecovery.request x.work
         (EvaluationStart.caller request heard).Tr .ready (.submit request) .awaiting := by
-  apply frequently_atTop.mpr
-  intro n
+  refine frequently_atTop.mpr fun n => ?_
   obtain ⟨i, after, cut, window, service⟩ := frequently_atTop.mp fair n
   obtain ⟨d, within, read, mem, firstHit⟩ := window.exact auth
   obtain ⟨actor, member, s, runs, pin, configured, j, first, k, last, ready⟩ := service d within firstHit mem
-  have stored := GrantRecovery.State.records_survive_steps
-    (auth.2.2.1 (Nat.zero_le (p.snapshot (i+d)))) auth.1
-  have issued := ready.issued stored
+  have issued := ready.issued (GrantRecovery.State.records_survive_steps
+    (auth.2.2.1 (Nat.zero_le (p.snapshot (i+d)))) auth.1)
   obtain ⟨_, _, _, _, _, _, _, _, _, _, _, current, _⟩ := ready
-  obtain ⟨_, _, _, _, _, _, _, _, _, submit⟩ := issued.submit heard
   exact ⟨i+d, by omega, read, mem, actor, member, s, runs, pin, configured,
-    ⟨k, first.trans last, current⟩, issued, submit⟩
+    ⟨k, first.trans last, current⟩, issued, (issued.submit heard).choose_spec.choose_spec.choose_spec.choose_spec.choose_spec.2.2.2.2⟩
 
 end Hydra.Controller.NamedEvaluationConsumer

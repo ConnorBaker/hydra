@@ -9,31 +9,13 @@ import all HydraEvaluationApi.Prelaunch
 import all HydraEvaluationApi.Terminal
 import all HydraAuthorityLaws.Execution.RequestResolution
 import all HydraAuthorityLaws.Execution.RequestResolution.Retirement
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 
 namespace Hydra.Controller.RemoteEvaluationWork.NamedCapacity
 
 open Hydra.Completion Hydra.Evaluator Hydra.RequestResolution
-open Hydra.WP Std.WP
-local notation "Token" => ST.Internal.Void IO.RealWorld
-
-section
-set_option experimental.vcgen true
-
-private theorem pure_apply {ε α : Type} (x : α) (s : Token) :
-    (pure x : EIO ε α) s = .ok x s := by
-  apply Triple.ok_of
-  vcgen
-
-private theorem bind_apply {ε α β : Type} (x : EIO ε α) (f : α → EIO ε β) (s : Token) :
-    (x >>= f) s = match x s with
-      | .ok a u => f a u
-      | .error e u => .error e u := by
-  cases hx : x s with
-  | ok a u => exact EIO.bind_of_ok _ hx
-  | error e u => exact EIO.bind_of_error _ hx
-
-end
+open Hydra.WP
+local notation "Token" => World
 
 private theorem checkedReceipt {id : JournalAuthority.Id} {route : Protected ε id}
     {store : ResourceReservation.Store} {call : GrantCall} {assignment : Authorized.Assignment}
@@ -46,12 +28,12 @@ private theorem checkedReceipt {id : JournalAuthority.Id} {route : Protected ε 
       .ok (.ok ⟨work, .bound route same, assignment⟩) u := by
   unfold checkedUsing
   simp only [decoded]
-  refine Hydra.WP.ExceptT.bind_ok_iff.mpr ⟨work, s, pure_apply _ s, ?_⟩
+  refine Hydra.WP.ExceptT.bind_ok_iff.mpr ⟨work, s, EIO.pure_eq _ s, ?_⟩
   simp only [Endpoint.check, Endpoint.claimant, same, ↓reduceDIte, claimant,
     beq_self_eq_true, ↓reduceIte]
   refine Hydra.WP.ExceptT.bind_ok_iff.mpr
     ⟨some (Completion.GrantRecovery.Result.recorded (Completion.GrantRecovery.Receipt.granted assignment)), u,
-      Hydra.WP.ExceptT.lift_ok_iff.mpr receipt, pure_apply _ u⟩
+      Hydra.WP.ExceptT.lift_ok_iff.mpr receipt, EIO.pure_eq _ u⟩
 
 /-- Reobserve one original command failure under its attributable grant.
 The callback's negative observation returns at that cut. A positive
@@ -93,18 +75,9 @@ public theorem one_shot_command_failure {id : JournalAuthority.Id} {route : Prot
   erw [bind_assoc, EIO.bind_of_ok _ quiescent]
   cases quiet
   · simp only [Bool.false_eq_true, ↓reduceIte, pure_bind]
-    exact pure_apply _ w
-  · simp only [↓reduceIte, bind_assoc]
-    erw [bind_apply, bind_apply]
-    cases h : store.authority.resolve call.key call.request.claimant assignment .failed w with
-    | error => erw [h]
-    | ok decision z =>
-      erw [h]
-      dsimp only
-      erw [bind_apply, bind_apply]
-      cases store.authority.release call.key assignment z with
-      | error => rfl
-      | ok released v => dsimp only; rw [EIO.bind_of_ok _ (pure_apply _ v)]
+    exact EIO.pure_eq _ w
+  · simp only [↓reduceIte, bind_assoc, pure_bind]
+    dsimp only [executionAdapter]
 
 /-- Classify the exact confirmed failure after the quiescence observation.
 Abstention ends the call without completion or release. A definitive result
@@ -152,24 +125,15 @@ public theorem retained_command_failure {id : JournalAuthority.Id} {route : Prot
   erw [EIO.bind_of_ok _ classified]
   simp only [pure_bind]
   cases ruling with
-  | abstain => exact pure_apply _ t
+  | abstain => exact EIO.pure_eq _ t
   | definitive =>
     erw [ExceptT.run_lift]
     rw [map_eq_pure_bind]
     unfold settleSeal
     dsimp only
-    erw [bind_assoc, EIO.bind_of_ok _ (pure_apply true t)]
-    simp only [↓reduceIte, bind_assoc]
-    erw [bind_apply, bind_apply]
-    cases h : store.authority.resolve call.key call.request.claimant assignment .failed t with
-    | error => erw [h]
-    | ok decision z =>
-      erw [h]
-      dsimp only
-      erw [bind_apply, bind_apply]
-      cases store.authority.release call.key assignment z with
-      | error => rfl
-      | ok released v => dsimp only; rw [EIO.bind_of_ok _ (pure_apply _ v)]
+    erw [bind_assoc, EIO.bind_of_ok _ (EIO.pure_eq true t)]
+    simp only [↓reduceIte, bind_assoc, pure_bind]
+    dsimp only [executionAdapter]
 
 /-- The terminal kind addressed by the ordinary one-shot failure rule. -/
 public abbrev CommandFailure := RemoteEvaluationWork.CommandFailure

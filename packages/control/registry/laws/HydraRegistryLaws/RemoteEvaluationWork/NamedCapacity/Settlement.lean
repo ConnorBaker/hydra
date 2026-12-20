@@ -29,51 +29,13 @@ namespace Hydra.Controller.RemoteEvaluationWork.NamedCapacity
 open Hydra.Evaluator
 open Hydra.Completion.ResourceReservation (Store)
 open Hydra.Completion.Authorized (Assignment)
-open Hydra.WP Std.WP
-local notation "Token" => ST.Internal.Void IO.RealWorld
+open Hydra.WP
+local notation "Token" => World
 
 variable {e : Type} {id : JournalAuthority.Id} {route : Protected e id}
   {call : GrantCall} {work : Descriptor} {store : Store} {s t u v w : Token}
   {assignment : Assignment} {answer : Except e (JournalAuthority.Receipt id Profiles.Admission)}
   {profile : Lean.Json} {n : Nat} {outcome : IetsJournal.TerminalOutcome} {join : Option IetsJournal.ExecutionJoin}
-
-section
-set_option experimental.vcgen true
-
-private theorem pure_apply {ε α : Type} (x : α) (s : Token) :
-    (pure x : EIO ε α) s = .ok x s := by
-  apply Triple.ok_of
-  vcgen
-
-private theorem throw_apply {ε α : Type} (e : ε) (s : Token) :
-    (throw e : EIO ε α) s = .error e s := by
-  apply Triple.error_of
-  vcgen
-
-private theorem bind_apply {ε α β : Type} (x : EIO ε α) (f : α → EIO ε β) (s : Token) :
-    (x >>= f) s = match x s with
-      | .ok a u => f a u
-      | .error e u => .error e u := by
-  cases hx : x s with
-  | ok a u => exact EIO.bind_of_ok _ hx
-  | error e u => exact EIO.bind_of_error _ hx
-
-private theorem bind_ok {ε α β : Type} {x : EIO ε α} {f : α → EIO ε β} {b : β} {s t : Token} :
-    (x >>= f) s = .ok b t ↔ ∃ a u, x s = .ok a u ∧ f a u = .ok b t := by
-  constructor
-  · intro h
-    apply Triple.of_ok h
-    vcgen
-    grind
-  · rintro ⟨a, u, hx, hf⟩
-    rw [EIO.bind_of_ok _ hx, hf]
-
-private theorem ofExcept_ok {ε α : Type} [ToString ε] (a : α) (s : Token) :
-    IO.ofExcept (Except.ok (ε := ε) a) s = .ok a s := by
-  apply Triple.ok_of
-  vcgen <;> grind
-
-end
 
 private theorem recheck (sent : Sent store route call work assignment answer s t)
     (decoded : interpret call.request.descriptor = .ok work)
@@ -83,12 +45,12 @@ private theorem recheck (sent : Sent store route call work assignment answer s t
       .ok (.ok ⟨work, .bound route sent.1, assignment⟩) v := by
   unfold checkedUsing
   simp only [decoded]
-  refine Hydra.WP.ExceptT.bind_ok_iff.mpr ⟨work, u, pure_apply _ u, ?_⟩
+  refine Hydra.WP.ExceptT.bind_ok_iff.mpr ⟨work, u, EIO.pure_eq _ u, ?_⟩
   simp only [Endpoint.check, Endpoint.claimant, sent.1, ↓reduceDIte, sent.2.1,
     beq_self_eq_true, ↓reduceIte]
   refine Hydra.WP.ExceptT.bind_ok_iff.mpr
     ⟨some (Hydra.Completion.GrantRecovery.Result.recorded (Hydra.Completion.GrantRecovery.Receipt.granted assignment)), v,
-      Hydra.WP.ExceptT.lift_ok_iff.mpr again, pure_apply _ v⟩
+      Hydra.WP.ExceptT.lift_ok_iff.mpr again, EIO.pure_eq _ v⟩
 
 private theorem observed (same : work.authority = id.val)
     (ordinary : IetsInventoryProfile.ofBinding work.profileBinding = .ok none)
@@ -104,12 +66,12 @@ private theorem observed (same : work.authority = id.val)
     unfold EvaluationWork.observe
     erw [EIO.bind_of_ok _ read]
     simp [Except.map, marker]
-    exact pure_apply _ w
+    exact EIO.pure_eq _ w
   simp only [observeSeal, observeWith, executionAdapter, IetsInventoryProfile.executionDecoder, ordinary, Checked.reader]
   unfold IetsJournal.executionReader IetsJournal.readWith at sealedPage
   refine Hydra.WP.ExceptT.bind_ok_iff.mpr
     ⟨.ok (.sealed ⟨d, n, outcome, join⟩), w, Hydra.WP.ExceptT.lift_ok_iff.mpr sealedPage, ?_⟩
-  exact pure_apply _ w
+  exact EIO.pure_eq _ w
 
 private theorem managed (profileRead : Lean.Json.parse work.profileBinding = .ok profile)
     (policy : ManagedIets.enabled (profile.getObjVal? "bindingDescriptor").toOption = .ok true)
@@ -145,15 +107,12 @@ private theorem managed (profileRead : Lean.Json.parse work.profileBinding = .ok
     | _ => simp [Lean.Json.getObjVal?, Pure.pure, Except.pure, Except.toOption] at policy
   obtain ⟨desc, parsedDesc, enabledDesc⟩ := descEq
   unfold Seal.quiescent
-  simp only [profileRead]
-  erw [EIO.bind_of_ok _ (ofExcept_ok profile w)]
-  rw [parsedDesc]
-  erw [EIO.bind_of_ok _ (ofExcept_ok (some desc) w)]
-  rw [enabledDesc]
+  rw [profileRead, IO.ofExcept_ok_eq, pure_bind, parsedDesc, IO.ofExcept_ok_eq, pure_bind,
+    enabledDesc]
   cases outcome with
   | prelaunchRejected reason => exact (command reason rfl).elim
-  | completed => rw [EIO.bind_of_ok _ (ofExcept_ok true w)]; exact pure_apply _ w
-  | commandFailed _ _ => rw [EIO.bind_of_ok _ (ofExcept_ok true w)]; exact pure_apply _ w
+  | completed => rw [IO.ofExcept_ok_eq, pure_bind]; exact EIO.pure_eq _ w
+  | commandFailed _ _ => rw [IO.ofExcept_ok_eq, pure_bind]; exact EIO.pure_eq _ w
 
 /-- A delayed or lost Start answer permits a new observation of the exact
 receipt and an attributed first page. For an ordinary managed command,
@@ -207,20 +166,20 @@ public theorem Sent.command (sent : Sent store route call work assignment answer
     (join := join) (n := n) profileRead policy command direct)]
   by_cases joined : join.isSome = true
   · simp only [joined, ↓reduceIte, bind_assoc]
-    erw [bind_apply, bind_apply]
+    erw [EIO.bind_eq, EIO.bind_eq]
     cases h : store.authority.resolve call.key call.request.claimant assignment proposal w with
     | error => erw [h]
     | ok decision z =>
       erw [h]
       dsimp only
-      erw [bind_apply, bind_apply]
+      erw [EIO.bind_eq, EIO.bind_eq]
       cases hrel : store.authority.release call.key assignment z with
       | ok released u' =>
         simp only [evidence]
-        rw [EIO.bind_of_ok _ (pure_apply _ u')]
+        rw [EIO.bind_of_ok _ (EIO.pure_eq _ u')]
       | error e u' => rfl
   · have bf : (false = true) = False := by decide
-    simp only [joined, bf, ↓reduceIte, pure_bind, evidence, pure_apply]
+    simp only [joined, bf, ↓reduceIte, pure_bind, evidence, EIO.pure_eq]
 
 open Hydra.Protocol.EvaluationPrelaunch
 
@@ -419,6 +378,6 @@ public theorem Sent.pending (sent : Sent store route call work assignment answer
   dsimp only
   simp only [beq_self_eq_true, ↓reduceIte]
   exact Hydra.WP.ExceptT.bind_ok_iff.mpr
-    ⟨.ok none, w, Hydra.WP.ExceptT.lift_ok_iff.mpr pending, pure_apply _ w⟩
+    ⟨.ok none, w, Hydra.WP.ExceptT.lift_ok_iff.mpr pending, EIO.pure_eq _ w⟩
 
 end Hydra.Controller.RemoteEvaluationWork.NamedCapacity

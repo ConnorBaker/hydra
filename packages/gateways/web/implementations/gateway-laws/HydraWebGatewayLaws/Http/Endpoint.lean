@@ -39,20 +39,12 @@ public theorem endpoint_iff (service : Service) (s : Token) (c : Command) (old s
     obtain ⟨_, _, _, _, rfl, answer, rfl, ⟨t, done⟩, _⟩ := exchange_inv trace
     rw [dispatch_outcome] at done
     refine ⟨rfl, ?_⟩
-    cases h : operation service c s with
-    | ok raw u => rw [h] at done; cases done; exact .inl ⟨_, _, rfl, rfl⟩
-    | error cause u => rw [h] at done; cases done; exact .inr ⟨_, _, rfl, rfl⟩
-  · have complete (answer : Result c) (done : dispatched service s c answer) :=
-      (exchange_trace _ c old answer done).imp (fun _ h => h.1)
-    rintro ⟨rfl, (⟨raw, t, ok, rfl⟩ | ⟨cause, u, failed, rfl⟩)⟩
-    · apply complete
-      unfold dispatched
-      rw [dispatch_outcome, ok]
-      exact ⟨_, rfl⟩
-    · apply complete
-      unfold dispatched
-      rw [dispatch_outcome, failed]
-      exact ⟨_, rfl⟩
+    cases h : operation service c s <;> rw [h] at done <;> cases done
+    · exact .inl ⟨_, _, rfl, rfl⟩
+    · exact .inr ⟨_, _, rfl, rfl⟩
+  · rintro ⟨rfl, (⟨raw, t, ok, rfl⟩ | ⟨cause, u, failed, rfl⟩)⟩
+    · exact (exchange_trace _ c old _ ⟨t, by show dispatch _ _ _ = _; rw [dispatch_outcome, ok]⟩).imp (fun _ h => h.1)
+    · exact (exchange_trace _ c old _ ⟨_, by show dispatch _ _ _ = _; rw [dispatch_outcome, failed]⟩).imp (fun _ h => h.1)
 
 /-- Compare one operations or latest-steps read on two services. The
 only visible distinction on failure is unavailability. -/
@@ -82,13 +74,10 @@ public theorem failed_read_is_not_absence {service : Service} {s u : Token} {p n
       possible (dispatched service s) .unavailable ∧
       ¬ possible (dispatched service s) (.observed none) := by
   intro c possible
-  have exception : operation service c s = .error cause u := failed
   refine ⟨(exchange_trace admissible c old (.observed none) True.intro).imp (fun _ h => h.1),
-    (endpoint_iff service s c old _ _).mpr ⟨rfl, .inr ⟨_, _, exception, rfl⟩⟩, ?_⟩
-  intro observed
+    (endpoint_iff service s c old _ _).mpr ⟨rfl, .inr ⟨_, _, failed, rfl⟩⟩, fun observed => ?_⟩
   obtain ⟨_, (⟨_, _, ok, _⟩ | ⟨_, _, _, bad⟩)⟩ := (endpoint_iff service s c old _ _).mp observed
-  · rw [exception] at ok
-    cases ok
+  · rw [show operation service c s = .error cause u from failed] at ok; cases ok
   · cases bad
 
 /-- A service might reuse a run number after replacement. If it returns
@@ -104,14 +93,11 @@ public theorem wrong_epoch {service : Service} {s t : Token} {p n epoch : String
       ∀ answer, [.request, .response (.observed answer)] ∉ callerTraces (dispatched service s) c := by
   intro c
   have failed : dispatch service c s = .ok .unavailable t := by
-    rw [dispatch_outcome]
-    simp [operation, c, invoke, read, checkReply, checkedRun, wrong]
-  refine ⟨(exchange_trace (dispatched service s) c old .unavailable ⟨t, failed⟩).imp
-    (fun _ h => h.1), ?_⟩
-  intro answer seen
+    rw [dispatch_outcome]; simp [operation, c, invoke, read, checkReply, checkedRun, wrong]
+  refine ⟨(exchange_trace (dispatched service s) c old .unavailable ⟨t, failed⟩).imp (fun _ h => h.1),
+    fun answer seen => ?_⟩
   obtain ⟨_, delivered⟩ := seen.2 (.observed answer) (by simp)
-  rw [failed] at delivered
-  cases delivered
+  rw [failed] at delivered; cases delivered
 
 /-- Another frontend using the same checked handler and service in the same
 initial state has the same one-call trace language, allowing reply loss.
@@ -140,45 +126,22 @@ public theorem historical_ok_iff {p n epoch segment : String} {id : Nat} {payloa
   by_cases valid : toString id = segment ∧ ¬epoch.trimAscii.isEmpty = true
   · obtain ⟨rfl, epochOk⟩ := valid
     simp only [Bool.not_eq_true] at epochOk
-    simp only [epochOk, bne_self_eq_false, Bool.or_self, Bool.false_eq_true, ite_false]
-    have io_bind_ok {α β : Type} {x : IO α} {f : α → IO β} {b : β} {u v : Token} :
-        (x >>= f) u = .ok b v ↔ ∃ a w, x u = .ok a w ∧ f a w = .ok b v := by
-      open Hydra.WP Std.WP in
-      constructor
-      · intro h; set_option experimental.vcgen true in apply Triple.of_ok h; vcgen; subst_vars; exact ⟨_, _, ‹_›, ‹_›⟩
-      · rintro ⟨a, w, hx, hf⟩; exact Hydra.WP.EIO.bind_of_ok _ hx ▸ hf
-    rw [io_bind_ok]
+    simp only [epochOk, bne_self_eq_false, Bool.or_self, Bool.false_eq_true, ite_false,
+      Hydra.WP.EIO.bind_ok_iff]
     constructor
-    · rintro ⟨response, u, called, rendered⟩
-      cases response with
-      | unavailable =>
-        exfalso; open Hydra.WP Std.WP in set_option experimental.vcgen true in
-          apply Triple.of_ok rendered; vcgen; simp_all
-      | observed response =>
-        cases response with
-        | none =>
-          exfalso; open Hydra.WP Std.WP in set_option experimental.vcgen true in
-            apply Triple.of_ok rendered; vcgen; simp_all
-        | some detail =>
-          obtain ⟨answer, logs⟩ := detail
-          have hok : (Std.Http.Status.ok, if logs then (toJson answer.val).setObjVal! "logsEnabled" true else toJson answer.val) =
-              (Std.Http.Status.ok, payload) ∧ u = t := by
-            simp only [withLogFlag] at rendered
-            open Hydra.WP Std.WP in set_option experimental.vcgen true in
-              apply Triple.of_ok rendered; vcgen <;> simp_all
-          obtain ⟨hpair, rfl⟩ := hok
-          exact ⟨trivial, by simp, _, _, called, (Prod.mk.inj hpair).2.symm⟩
+    · rintro ⟨(_ | reply) | _, u, called, rendered⟩
+      · cases (Hydra.WP.EIO.pure_ok rendered).1
+      · simp only [withLogFlag] at rendered
+        obtain ⟨hpair, rfl⟩ := Hydra.WP.EIO.pure_ok rendered
+        exact ⟨trivial, by simp, reply.1, reply.2, called, (Prod.mk.inj hpair).2.symm⟩
+      · cases (Hydra.WP.EIO.pure_ok rendered).1
     · rintro ⟨_, _, answer, logs, called, rfl⟩
-      refine ⟨_, _, called, ?_⟩
-      simp only [withLogFlag]
-      open Hydra.WP Std.WP in set_option experimental.vcgen true in apply Triple.ok_of; vcgen
+      exact ⟨_, _, called, by simp only [withLogFlag]; exact Hydra.WP.EIO.pure_eq _ _⟩
   · have invalid : epoch.trimAscii.isEmpty || toString id != segment := by
-      simp only [Bool.or_eq_true, bne_iff_ne]
-      tauto
+      simp only [Bool.or_eq_true, bne_iff_ne]; tauto
     simp only [invalid, ite_true]
     constructor
-    · intro bad
-      exfalso; open Hydra.WP Std.WP in set_option experimental.vcgen true in apply Triple.of_ok bad; vcgen; simp_all
+    · intro bad; cases (Hydra.WP.EIO.pure_ok bad).1
     · exact fun h => (valid ⟨h.1, h.2.1⟩).elim
 
 private theorem registered_reply {answer : Jobset.TriggerResult} {id : Nat} {replayed : Bool} :
@@ -186,17 +149,13 @@ private theorem registered_reply {answer : Jobset.TriggerResult} {id : Nat} {rep
       answer = .registered id replayed := by
   refine ⟨fun h => ?_, fun e => by rw [e]⟩
   cases answer with
-  | accepted other reused =>
-    have flag := congrArg (fun r => r.2.getObjVal? "durable") h
-    change Except.error _ = Except.ok _ at flag
-    cases flag
+  | accepted _ _ => cases (congrArg (fun r => r.2.getObjVal? "durable") h : Except.error _ = Except.ok _)
   | registered other r =>
-    have run := congrArg (fun x => x.2.getObjVal? "runId") h
-    have bit := congrArg (fun x => x.2.getObjVal? "replayed") h
-    change (Except.ok (.num ⟨other, 0⟩) : Except String Json) = .ok (.num ⟨id, 0⟩) at run
-    change (Except.ok (.bool r) : Except String Json) = .ok (.bool replayed) at bit
-    simp at run bit
-    rw [Int.ofNat.inj run, bit]
+    have run : (Except.ok (.num ⟨other, 0⟩) : Except String Json) = .ok (.num ⟨id, 0⟩) :=
+      congrArg (fun x => x.2.getObjVal? "runId") h
+    have bit : (Except.ok (.bool r) : Except String Json) = .ok (.bool replayed) :=
+      congrArg (fun x => x.2.getObjVal? "replayed") h
+    simp at run bit; rw [Int.ofNat.inj run, bit]
   | _ => cases h
 
 /-- After routing and reading the trigger body, the HTTP adapter constructs
@@ -212,35 +171,18 @@ public theorem submit_registered_iff {p n : String} {bytes : ByteArray} {id : Na
   cases parsed : Trigger.decode bytes with
   | error problem =>
     simp [Trigger.submit, parsed, Trigger.reply]
-    intro h
-    exfalso; open Hydra.WP Std.WP in set_option experimental.vcgen true in apply Triple.of_ok h; vcgen; simp_all
+    intro h; cases (Hydra.WP.EIO.pure_ok h).1
   | ok data =>
     obtain ⟨force, token⟩ := data
-    simp only [Trigger.submit, parsed]
-    have io_bind_ok {α β : Type} {x : IO α} {f : α → IO β} {b : β} {u v : Token} :
-        (x >>= f) u = .ok b v ↔ ∃ a w, x u = .ok a w ∧ f a w = .ok b v := by
-      open Hydra.WP Std.WP in
-      constructor
-      · intro h; set_option experimental.vcgen true in apply Triple.of_ok h; vcgen; subst_vars; exact ⟨_, _, ‹_›, ‹_›⟩
-      · rintro ⟨a, w, hx, hf⟩; exact Hydra.WP.EIO.bind_of_ok _ hx ▸ hf
-    rw [io_bind_ok]
-    simp only [Except.ok.injEq, Prod.mk.injEq]
+    simp only [Trigger.submit, parsed, Hydra.WP.EIO.bind_ok_iff, Except.ok.injEq, Prod.mk.injEq]
     constructor
-    · rintro ⟨answer, u, done, same⟩
-      cases answer with
-      | unavailable =>
-        exfalso; open Hydra.WP Std.WP in set_option experimental.vcgen true in
-          apply Triple.of_ok same; vcgen; simp_all [Trigger.reply]
-      | observed result =>
-        have hok : Trigger.reply result = Trigger.reply (.registered id replayed) ∧ u = t := by
-          open Hydra.WP Std.WP in set_option experimental.vcgen true in
-            apply Triple.of_ok same; vcgen <;> simp_all
-        obtain ⟨hrep, rfl⟩ := hok
+    · rintro ⟨result | _, u, done, same⟩
+      · obtain ⟨hrep, rfl⟩ := Hydra.WP.EIO.pure_ok same
         obtain rfl := registered_reply.mp hrep
         exact ⟨_, _, ⟨rfl, rfl⟩, done⟩
+      · cases (Hydra.WP.EIO.pure_ok same).1
     · rintro ⟨_, _, ⟨rfl, rfl⟩, done⟩
-      refine ⟨_, _, done, ?_⟩
-      open Hydra.WP Std.WP in set_option experimental.vcgen true in apply Triple.ok_of; vcgen
+      exact ⟨_, _, done, Hydra.WP.EIO.pure_eq _ _⟩
 
 /-- Hide the final IO state to recover the registered caller trace for
 the decoded force and explicit key. Losing this reply is possible.
@@ -265,18 +207,12 @@ public theorem registration_session_iff {p n : String} {bytes : ByteArray} {id :
       simp only [operation, invoke] at called
       cases result : service.trigger p n force none s with
       | error => rw [result] at called; cases called
-      | ok answer v =>
-        rw [result] at called
-        cases answer <;> simp [checkReply, checkedTrigger] at called
+      | ok answer v => rw [result] at called; cases answer <;> simp [checkReply, checkedTrigger] at called
     | some key =>
-      have seen : dispatched service s (.trigger p n force (some key)) (.observed (.registered id replayed)) :=
-        ⟨_, called⟩
-      refine ⟨force, key, decoded, ⟨⟨_, response_trace _⟩, by simpa using seen⟩,
-        ⟨⟨_, cut_trace _⟩, by simp⟩, ?_⟩
-      intro reused localTrace
+      refine ⟨force, key, decoded, ⟨⟨_, response_trace _⟩, by simpa using ⟨_, called⟩⟩,
+        ⟨⟨_, cut_trace _⟩, by simp⟩, fun reused localTrace => ?_⟩
       obtain ⟨_, other⟩ := localTrace.2 (.observed (.accepted id reused)) (by simp)
-      rw [called] at other
-      cases other
+      rw [called] at other; cases other
   · rintro ⟨force, key, decoded, ⟨_, visible⟩, _, _⟩
     obtain ⟨u, called⟩ := visible (.observed (.registered id replayed)) (by simp)
     exact ⟨u, submit_registered_iff.mpr ⟨_, _, decoded, called⟩⟩
@@ -286,7 +222,7 @@ public theorem submit_rejected {p n : String} {bytes : ByteArray} {reason : Json
     (invalid : Trigger.decode bytes = .error reason) :
     Trigger.submit service p n bytes s = .ok (.badRequest, reason) s := by
   simp only [Trigger.submit, invalid]
-  open Hydra.WP Std.WP in set_option experimental.vcgen true in exact Triple.ok_of (by vcgen)
+  exact Hydra.WP.EIO.pure_eq _ _
 
 end Requests
 
@@ -306,16 +242,10 @@ public theorem reuse_is_not_replay {service : Service} {s t : Token} {p n k : St
       [.request, .cut] ∈ traces ∧
       [.request, .response localReply] ∉ traces := by
   intro c localReply replay traces
-  have valid := (registration_iff.mp done).1
-  refine ⟨rfl, (checkedTrigger_registered_iff _ _ _ _ _ _).mpr (by simp [valid]),
-    ⟨⟨_, response_trace _⟩, ?_⟩, ⟨⟨_, cut_trace _⟩, by simp⟩, ?_⟩
-  · have allowed : dispatched service s c replay := ⟨_, done⟩
-    simpa using allowed
-  · intro seen
-    obtain ⟨_, bad⟩ := seen.2 localReply (by simp)
-    dsimp only [localReply, c] at bad
-    rw [done] at bad
-    cases bad
+  refine ⟨rfl, (checkedTrigger_registered_iff _ _ _ _ _ _).mpr (by simp [(registration_iff.mp done).1]),
+    ⟨⟨_, response_trace _⟩, by simpa using ⟨_, done⟩⟩, ⟨⟨_, cut_trace _⟩, by simp⟩, fun seen => ?_⟩
+  obtain ⟨_, bad⟩ := seen.2 localReply (by simp)
+  dsimp only [localReply, c] at bad; rw [done] at bad; cases bad
 
 private def selectRun? (p n : String) (index : Nat) (runs : Array Jobset.RunHandle) :
     Option Command := do
@@ -354,10 +284,7 @@ private theorem selected_iff {p n epoch : String} {id index : Nat}
         h.val.runs[index]? = some ⟨some epoch, id⟩ ∧ ¬epoch.trimAscii.isEmpty = true := by
   cases answer with
   | unavailable => simp [followRun?]
-  | observed reply =>
-    cases reply with
-    | none => simp [followRun?]
-    | some h => simp [followRun?, selectRun_iff]
+  | observed reply => cases reply <;> simp [followRun?, selectRun_iff]
 
 private theorem run_exchange_iff {service : Service} {t : Token}
     {p n epoch : String} {id : Nat} (answer : Reply (.run p n epoch id)) (old : Value) :
@@ -371,8 +298,7 @@ private theorem run_exchange_iff {service : Service} {t : Token}
   constructor
   · rintro ⟨_, trace⟩
     obtain ⟨_, _, _, _, _, _, eq, ⟨v, read⟩, _⟩ := exchange_inv trace
-    cases eq
-    exact ⟨v, (run_iff answer).mp read⟩
+    cases eq; exact ⟨v, (run_iff answer).mp read⟩
   · rintro ⟨v, read⟩
     exact (exchange_trace (dispatched service t) run old (.observed answer)
       ⟨v, (run_iff answer).mpr read⟩).imp (fun _ h => h.1)
@@ -406,14 +332,10 @@ public theorem history_run_iff (first second : Service) (s t : Token) (old next 
     exact ⟨⟨h.val, u, (history_iff _).mp seen, h.property.1, h.property.2, member⟩,
       valid, (run_exchange_iff answer next).mp ⟨final, lookup⟩⟩
   · rintro ⟨⟨h, u, seen, hp, hn, member⟩, valid, v, read⟩
-    let reply : Reply query := some ⟨h, hp, hn⟩
     obtain ⟨listed, history, stored, _⟩ := exchange_trace (dispatched first s) query old
-      (.observed reply) ⟨u, (history_iff reply).mpr seen⟩
-    obtain ⟨final, lookup⟩ :=
-      (run_exchange_iff (service := second) (t := t) answer next).mpr ⟨v, read⟩
-    refine ⟨_, listed, final, history, ?_, lookup⟩
-    rw [stored]
-    exact (selected_iff _).mpr ⟨⟨h, hp, hn⟩, rfl, member, valid⟩
+      (.observed (some ⟨h, hp, hn⟩)) ⟨u, (history_iff (some ⟨h, hp, hn⟩)).mpr seen⟩
+    obtain ⟨final, lookup⟩ := (run_exchange_iff (service := second) (t := t) answer next).mpr ⟨v, read⟩
+    exact ⟨_, listed, final, history, by rw [stored]; exact (selected_iff _).mpr ⟨⟨h, hp, hn⟩, rfl, member, valid⟩, lookup⟩
 
 /-- A delivered page result, including expiration, is the service's result
 at that exact continuation and width. -/
@@ -430,8 +352,7 @@ public theorem historyPage_iff {service : Service} {s t : Token} {p n : String}
     simp only [checkReply]
     split
     · simp [Subtype.ext_iff]
-    · have diff : raw ≠ answer.val := by rintro rfl; exact ‹¬_› answer.property
-      simp [diff]
+    · simp [show raw ≠ answer.val from by rintro rfl; exact ‹¬_› answer.property]
 
 /-- Selecting from a particular checked page uses the same caller rule
 as selecting from the full history. A later observation at that key can
@@ -459,15 +380,13 @@ public theorem page_run_iff (first second : Service) (s t : Token) (old next : V
   constructor
   · rintro ⟨listed, final, trace, picked, lookup⟩
     obtain ⟨_, _, _, _, _, _, eq, ⟨u, done⟩, stored, _⟩ := exchange_inv trace
-    cases eq
-    rw [stored] at picked
+    cases eq; rw [stored] at picked
     exact ⟨⟨u, (historyPage_iff response).mp done⟩, selectRun_iff.mp picked,
       (run_exchange_iff answer next).mp ⟨final, lookup⟩⟩
   · rintro ⟨⟨u, done⟩, picked, read⟩
     obtain ⟨listed, trace, stored, _⟩ := exchange_trace (dispatched first s) query old
       (.observed response) ⟨u, (historyPage_iff response).mpr done⟩
-    obtain ⟨final, lookup⟩ :=
-      (run_exchange_iff (service := second) (t := t) answer next).mpr read
+    obtain ⟨final, lookup⟩ := (run_exchange_iff (service := second) (t := t) answer next).mpr read
     exact ⟨listed, final, trace, by rw [stored]; exact selectRun_iff.mpr picked, lookup⟩
 
 /-- A job page can be delivered by the projected endpoints precisely when
@@ -485,31 +404,23 @@ public theorem job_page_iff (service : Service) (s : Token) (old : Value)
       page.history.project = p ∧ page.history.name = n ∧ page.job = job ∧
       page.valid cursor limit ∧ ∃ t, service.jobPage p n job cursor limit s = .ok (.page page) t := by
   intro query
-  have checked : jobPageMatches p n job cursor limit (.page page) ↔
-      page.history.project = p ∧ page.history.name = n ∧ page.job = job ∧
-      page.valid cursor limit := by simp [jobPageMatches, and_assoc]
-  constructor
-  · rintro ⟨valid, final, trace⟩
-    obtain ⟨hp, hn, hj, shape⟩ := checked.mp valid
-    refine ⟨hp, hn, hj, shape, ?_⟩
-    obtain ⟨_, _, _, _, _, _, eq, ⟨t, done⟩, _⟩ := exchange_inv trace
-    cases eq
-    rw [dispatch_outcome] at done
-    simp only [operation, query, invoke] at done
-    cases seen : service.jobPage p n job cursor limit s with
-    | error => rw [seen] at done; cases done
-    | ok raw u =>
-      rw [seen] at done
-      simp only [checkReply] at done
-      split at done <;> cases done
-      exact ⟨_, rfl⟩
-  · rintro ⟨hp, hn, hj, shape, t, read⟩
-    have valid := checked.mpr ⟨hp, hn, hj, shape⟩
-    refine ⟨valid, (exchange_trace (dispatched service s) query old
-      (.observed ⟨.page page, valid⟩) ?_).imp (fun _ h => h.1)⟩
-    refine ⟨t, ?_⟩
-    rw [dispatch_outcome]
-    simp [operation, query, invoke, read, checkReply, valid]
+  simp only [endpoint_iff, operation, query, invoke]
+  cases service.jobPage p n job cursor limit s with
+  | error => simp
+  | ok raw t =>
+    by_cases valid : jobPageMatches p n job cursor limit raw
+    · cases raw with
+      | unknown | expired => simp [checkReply, valid]
+      | page rawPage =>
+        simp [checkReply, valid]
+        simp only [jobPageMatches, beq_iff_eq, Bool.and_eq_true, and_assoc] at valid
+        constructor
+        · rintro ⟨_, rfl⟩; exact ⟨valid.1, valid.2.1, valid.2.2.1, valid.2.2.2, rfl⟩
+        · rintro ⟨hp, hn, hj, shape, _, rfl⟩
+          exact ⟨by simp [jobPageMatches, hp, hn, hj, shape], rfl⟩
+    · simp [checkReply, valid]
+      rintro hp hn hj shape ⟨_, rfl⟩
+      exact valid (by simp [jobPageMatches, hp, hn, hj, shape])
 
 /-- At the projected endpoints a missing log is possible only for a
 disabled reader or an explicit miss. A present checked log is the exact
@@ -525,10 +436,7 @@ public theorem log_exchange_iff (service : Service) (s : Token) (old : Value)
   rw [endpoint_iff]
   simp only [operation, invoke, Service.log]
   cases service.logReader with
-  | none =>
-    have disabled : (pure none : IO (Option Jobset.LogObservation)) s = .ok none s := by
-      open Hydra.WP Std.WP in set_option experimental.vcgen true in exact Triple.ok_of (by vcgen)
-    simp [disabled, checkReply]
+  | none => simp [Hydra.WP.EIO.pure_eq, checkReply]
   | some reader =>
     cases result : reader key s with
     | error => simp [result]
@@ -542,8 +450,7 @@ public theorem log_exchange_iff (service : Service) (s : Token) (old : Value)
         · cases answer with
           | none => simp [result, checkReply, good]
           | some log =>
-            have other : item ≠ log.val := by rintro rfl; exact good log.property
-            simp [result, checkReply, good, other]
+            simp [result, checkReply, good, show item ≠ log.val from by rintro rfl; exact good log.property]
 
 /-- Changing either advertised capability distinguishes a present jobset read. -/
 private theorem capabilities_visible {service other : Service} {s t : Token} (u : Token)
@@ -553,11 +460,9 @@ private theorem capabilities_visible {service other : Service} {s t : Token} (u 
     ¬ callerTraces (dispatched service s) (.read p n) ⊆
       callerTraces (dispatched other u) (.read p n) := by
   let answer : Result (.read p n) := .observed (some (detail, detailCapabilities service))
-  have seen : dispatched service s (.read p n) answer :=
-    ⟨t, (detail_iff (detail, detailCapabilities service)).mpr ⟨read, rfl⟩⟩
   intro compatible
   have possible : [.request, .response answer] ∈ callerTraces (dispatched service s) (.read p n) :=
-    ⟨⟨_, response_trace _⟩, by simpa using seen⟩
+    ⟨⟨_, response_trace _⟩, by simpa using ⟨t, (detail_iff (detail, detailCapabilities service)).mpr ⟨read, rfl⟩⟩⟩
   obtain ⟨_, done⟩ := (compatible possible).2 answer (by simp)
   exact changed ((detail_iff (detail, detailCapabilities service)).mp done).2
 
@@ -568,8 +473,8 @@ public theorem log_support_visible {service other : Service} {s t : Token} (u : 
     (read : service.read p n s = .ok (some detail.val) t)
     (changed : service.logsEnabled ≠ other.logsEnabled) :
     ¬ callerTraces (dispatched service s) (.read p n) ⊆
-      callerTraces (dispatched other u) (.read p n) := by
-  exact capabilities_visible (other := other) u detail read fun same =>
+      callerTraces (dispatched other u) (.read p n) :=
+  capabilities_visible (other := other) u detail read fun same =>
     changed (congrArg DetailCapabilities.logsEnabled same)
 
 /-- A present jobset distinguishes a mounted restart handler from no handler,
@@ -579,8 +484,8 @@ public theorem restart_support_visible {service other : Service} {s t : Token} (
     (read : service.read p n s = .ok (some detail.val) t)
     (changed : service.restart.isSome ≠ other.restart.isSome) :
     ¬ callerTraces (dispatched service s) (.read p n) ⊆
-      callerTraces (dispatched other u) (.read p n) := by
-  exact capabilities_visible (other := other) u detail read fun same =>
+      callerTraces (dispatched other u) (.read p n) :=
+  capabilities_visible (other := other) u detail read fun same =>
     changed (congrArg DetailCapabilities.restartEnabled same)
 
 /-- Both projected roles can exchange a catalog result exactly when the
@@ -599,10 +504,7 @@ public theorem catalog_exchange_iff (service : Service) (s : Token) (old : Value
   | error => simp
   | ok raw t =>
     by_cases valid : catalogMatches query raw
-    · simp [checkReply, valid]
-      exact fun _ => eq_comm
-    · simp [checkReply, valid]
-      rintro h rfl
-      exact valid h
+    · simp [checkReply, valid]; exact fun _ => eq_comm
+    · simp [checkReply, valid]; rintro h rfl; exact valid h
 
 end Hydra.Web.Http.Observation

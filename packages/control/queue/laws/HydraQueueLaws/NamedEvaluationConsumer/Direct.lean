@@ -10,36 +10,13 @@ import all HydraAdmission.RemoteEvaluationWork.NamedCapacity
 import all HydraAdmission.RemoteEvaluationWork
 import all HydraEvaluationApi.Prelaunch
 import all HydraEvaluationApi.ExecutionEvidence
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 
 namespace Hydra.Controller.NamedEvaluationConsumer
 
 open Hydra.Evaluator Hydra.Completion RemoteEvaluationWork
-open Hydra.WP Std.WP
-local notation "Token" => ST.Internal.Void IO.RealWorld
-
-section
-set_option experimental.vcgen true
-
-private theorem pure_apply {ε α : Type} (x : α) (s : Token) :
-    (pure x : EIO ε α) s = .ok x s := by
-  apply Triple.ok_of
-  vcgen
-
-private theorem bind_apply {ε α β : Type} (x : EIO ε α) (f : α → EIO ε β) (s : Token) :
-    (x >>= f) s = match x s with
-      | .ok a u => f a u
-      | .error e u => .error e u := by
-  cases hx : x s with
-  | ok a u => exact EIO.bind_of_ok _ hx
-  | error e u => exact EIO.bind_of_error _ hx
-
-private theorem ofExcept_ok {ε α : Type} [ToString ε] (a : α) (s : Token) :
-    IO.ofExcept (Except.ok (ε := ε) a) s = .ok a s := by
-  apply Triple.ok_of
-  vcgen <;> grind
-
-end
+open Hydra.WP
+local notation "Token" => World
 
 /-- A protected direct success alone takes the waiting branch. This visit
 returns at the seal observation, without calling either settlement port. -/
@@ -62,23 +39,19 @@ public theorem direct_waits {id : JournalAuthority.Id} {route : Protected ε id}
       .ok (.ok ⟨work, .bound route same, assignment⟩) u := by
     unfold checkedUsing
     simp only [decoded]
-    refine Hydra.WP.ExceptT.bind_ok_iff.mpr ⟨work, s, pure_apply _ s, ?_⟩
+    refine Hydra.WP.ExceptT.bind_ok_iff.mpr ⟨work, s, EIO.pure_eq _ s, ?_⟩
     simp only [Endpoint.check, Endpoint.claimant, same, ↓reduceDIte, claimant,
       beq_self_eq_true, ↓reduceIte]
     refine Hydra.WP.ExceptT.bind_ok_iff.mpr
       ⟨some (GrantRecovery.Result.recorded (GrantRecovery.Receipt.granted assignment)), u,
         Hydra.WP.ExceptT.lift_ok_iff.mpr receipt, ?_⟩
-    exact pure_apply _ u
+    exact EIO.pure_eq _ u
   have waiting : evidence.quiescent false t = .ok false t := by
     unfold Seal.quiescent
     dsimp only [evidence]
-    rw [binding]
-    erw [EIO.bind_of_ok _ (ofExcept_ok profile t)]
-    rw [parsed]
-    erw [EIO.bind_of_ok _ (ofExcept_ok descriptor t)]
-    rw [direct]
-    erw [EIO.bind_of_ok _ (ofExcept_ok false t)]
-    exact pure_apply false t
+    rw [binding, IO.ofExcept_ok_eq, pure_bind, parsed, IO.ofExcept_ok_eq, pure_bind,
+      direct, IO.ofExcept_ok_eq, pure_bind]
+    exact EIO.pure_eq false t
   have stalled : NamedCapacity.settleSuperseded decode store (.bound route) call assignment
       (·.quiescent false) false s = .ok (.ok (.awaitingQuiescence evidence)) t := by
     unfold NamedCapacity.settleSuperseded NamedCapacity.settleSupersededWithPolicy
@@ -92,13 +65,14 @@ public theorem direct_waits {id : JournalAuthority.Id} {route : Protected ε id}
     refine Hydra.WP.ExceptT.lift_ok_iff.mpr ?_
     change settleSeal _ _ _ _ t = _
     unfold settleSeal
-    erw [bind_apply]
+    erw [EIO.bind_eq]
     dsimp only
     rw [waiting]
     simp only [Bool.false_eq_true, ↓reduceIte]
-    exact pure_apply _ t
+    exact EIO.pure_eq _ t
   unfold advance advanceWithPolicy
+  unfold NamedCapacity.settleSuperseded at stalled
   erw [EIO.bind_of_ok _ stalled]
-  exact pure_apply () t
+  exact EIO.pure_eq () t
 
 end Hydra.Controller.NamedEvaluationConsumer

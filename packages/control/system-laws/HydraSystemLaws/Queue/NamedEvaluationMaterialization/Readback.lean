@@ -289,7 +289,7 @@ public theorem Opened.coverage {evidence : SQLite.Coverage}
   unfold SQLite.append at done
   cases action : SQLite.writePage sqlite ledger scope grant before page.reports page.terminal evidence s with
   | error cause u =>
-    erw [toBase_error _ action] at done
+    erw [EIO.bind_of_ok _ (EIO.lift_BaseIO_eq _ s), EIO.toBaseIO_eq_error.mpr action] at done
     exact absurd done interruption
   | ok val w =>
     cases val
@@ -476,35 +476,35 @@ public theorem Opened.append_error {error : IO.Error} (opened : Opened sqlite le
   unfold SQLite.append at failed
   cases write : SQLite.writePage sqlite ledger p grant before rows terminal evidence s with
   | ok value w =>
-    erw [toBase_ok _ write] at failed
+    erw [EIO.bind_of_ok _ (EIO.lift_BaseIO_eq _ s), EIO.toBaseIO_eq_ok.mpr write] at failed
     cases value
     dsimp only at failed
-    rw [pure_apply] at failed
+    rw [EIO.pure_eq] at failed
     cases failed
   | error cause u =>
     refine ⟨cause, u, ⟨_, write⟩, ?_⟩
-    erw [toBase_error _ write] at failed
+    erw [EIO.bind_of_ok _ (EIO.lift_BaseIO_eq _ s), EIO.toBaseIO_eq_error.mpr write] at failed
     change SQLite.interrupted (SQLite.readback sqlite ledger p grant before rows terminal) cause u =
       .error error t at failed
     unfold SQLite.interrupted at failed
     cases read : SQLite.readback sqlite ledger p grant before rows terminal u with
     | error e v =>
-      erw [toBase_error _ read] at failed
+      erw [EIO.bind_of_ok _ (EIO.lift_BaseIO_eq _ u), EIO.toBaseIO_eq_error.mpr read] at failed
       dsimp only at failed
-      rw [throw_apply] at failed
+      rw [EIO.throw_eq] at failed
       cases failed
       exact Or.inr (Or.inl ⟨e, read, rfl⟩)
     | ok pos v =>
-      erw [toBase_ok _ read] at failed
+      erw [EIO.bind_of_ok _ (EIO.lift_BaseIO_eq _ u), EIO.toBaseIO_eq_ok.mpr read] at failed
       cases pos with
       | none =>
         dsimp only at failed
-        rw [throw_apply] at failed
+        rw [EIO.throw_eq] at failed
         cases failed
         exact Or.inl ⟨read, rfl⟩
       | some pos =>
         dsimp only at failed
-        rw [throw_apply] at failed
+        rw [EIO.throw_eq] at failed
         cases failed
         exact Or.inr (Or.inr ⟨pos, read, opened.recorded read⟩)
 

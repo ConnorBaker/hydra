@@ -22,6 +22,7 @@ open Hydra.Protocol
 open Hydra.Scheduler.Envelope (Limits)
 open hydra_scheduler_v1 (UploadInputPage UploadPosition UploadAck UploadId)
 open Read (World Call)
+open Hydra.WP.EIO (bind_ok bind_of_ok pure_ok pure_eq)
 
 variable {call : Call} {token : String} {snapshot : Snapshot} {limits : Limits}
   {before after : World} {start next : Nat} {plan : Snapshot.Plan}
@@ -31,68 +32,16 @@ public def Acknowledged (call : Call) (method : String) (bytes : ByteArray)
     (before : World) (wire : UploadAck) (after : World) : Prop :=
   ∃ payload, call method bytes before = .ok (.ok payload) after ∧ decodeAck payload = .ok wire
 
-private theorem upload_bind_ok {α β : Type} {env : Read.UploadEnv} {x : Read.UploadM α}
-    {k : α → Read.UploadM β} {value : β}
-    (ok : ((x >>= k) env).run before = .ok (.ok value) after) :
-    ∃ a middle, (x env).run before = .ok (.ok a) middle ∧ (k a env).run middle = .ok (.ok value) after := by
-  obtain ⟨res, middle, hx, hk⟩ := Hydra.WP.EIO.bind_ok ok
-  cases res with
-  | error => cases (Hydra.WP.EIO.pure_ok hk).1
-  | ok a => exact ⟨a, middle, hx, hk⟩
-
-private theorem upload_bind_error {α β : Type} {env : Read.UploadEnv} {x : Read.UploadM α}
-    {k : α → Read.UploadM β} {err : PlanError}
-    (failed : ((x >>= k) env).run before = .ok (.error err) after) :
-    (x env).run before = .ok (.error err) after ∨
-      ∃ a middle, (x env).run before = .ok (.ok a) middle ∧ (k a env).run middle = .ok (.error err) after := by
-  obtain ⟨res, middle, hx, hk⟩ := Hydra.WP.EIO.bind_ok failed
-  cases res with
-  | error => obtain ⟨heq, rfl⟩ := Hydra.WP.EIO.pure_ok hk; cases heq; exact .inl hx
-  | ok a => exact .inr ⟨a, middle, hx, hk⟩
-
-private theorem except_bind_ok {α β : Type} {x : ExceptT PlanError IO α}
-    {k : α → ExceptT PlanError IO β} {value : β}
-    (ok : (x >>= k).run before = .ok (.ok value) after) :
-    ∃ a middle, x.run before = .ok (.ok a) middle ∧ (k a).run middle = .ok (.ok value) after := by
-  obtain ⟨res, middle, hx, hk⟩ := Hydra.WP.EIO.bind_ok ok
-  cases res with
-  | error => cases (Hydra.WP.EIO.pure_ok hk).1
-  | ok a => exact ⟨a, middle, hx, hk⟩
-
-private theorem except_bind_error {α β : Type} {x : ExceptT PlanError IO α}
-    {k : α → ExceptT PlanError IO β} {err : PlanError}
-    (failed : (x >>= k).run before = .ok (.error err) after) :
-    x.run before = .ok (.error err) after ∨
-      ∃ a middle, x.run before = .ok (.ok a) middle ∧ (k a).run middle = .ok (.error err) after := by
-  obtain ⟨res, middle, hx, hk⟩ := Hydra.WP.EIO.bind_ok failed
-  cases res with
-  | error => obtain ⟨heq, rfl⟩ := Hydra.WP.EIO.pure_ok hk; cases heq; exact .inl hx
-  | ok a => exact .inr ⟨a, middle, hx, hk⟩
-
-private theorem except_liftM_bind {α β : Type} {x : IO α} {k : α → ExceptT PlanError IO β}
-    {res : Except PlanError β}
-    (ok : ((liftM x : ExceptT PlanError IO α) >>= k).run before = .ok res after) :
-    ∃ a middle, x before = .ok a middle ∧ (k a).run middle = .ok res after := by
-  obtain ⟨val, _, h1, h2⟩ := Hydra.WP.EIO.bind_ok ok
-  obtain ⟨a, mid, hx, hp⟩ := Hydra.WP.EIO.bind_ok h1
-  obtain ⟨rfl, rfl⟩ := Hydra.WP.EIO.pure_ok hp
-  exact ⟨a, mid, hx, h2⟩
-
 private theorem ack_ok {env : Read.UploadEnv} {method : String} {bytes : ByteArray} {wire : UploadAck}
     (ok : (ack method bytes env).run before = .ok (.ok wire) after) :
     Acknowledged env.call method bytes before wire after := by
-  obtain ⟨payload, middle, received, step⟩ := upload_bind_ok ok
-  cases hdec : decodeAck payload with
-  | error =>
-    simp [hdec, MonadExcept.ofExcept, throw, throwThe, MonadExceptOf.throw,
-      pure] at step
-    cases (Hydra.WP.EIO.pure_ok step).1
-  | ok w =>
-    simp [hdec, MonadExcept.ofExcept, pure] at step
-    obtain ⟨hw, rfl⟩ := Hydra.WP.EIO.pure_ok step
-    cases hw
-    unfold Read.callMethod at received
-    exact ⟨payload, received, hdec⟩
+  unfold ack at ok
+  obtain ⟨payload, middle, received, step⟩ :=
+    Hydra.WP.ExceptT.bind_ok (x := Read.callMethod method bytes env) ok
+  rw [show ((MonadExcept.ofExcept (decodeAck payload) : Read.UploadM UploadAck) env).run =
+    pure (decodeAck payload) from by cases decodeAck payload <;> rfl] at step
+  obtain ⟨hdec, rfl⟩ := pure_ok step
+  exact ⟨payload, received, hdec⟩
 
 private theorem check_ok {wire : UploadAck} {offset total : Nat}
     (ok : check wire token snapshot offset total = .ok ()) :
@@ -127,18 +76,14 @@ private theorem append_ok {rows : List Snapshot.Request}
       before ⟨token, snapshot.id, toString next, toString snapshot.requests.size⟩ after := by
   unfold appendPage at ok
   dsimp only at ok
-  obtain ⟨wire, middle, received, step⟩ := except_bind_ok ok
-  cases hchk : check wire token snapshot next snapshot.requests.size with
-  | error =>
-    simp [hchk, MonadExcept.ofExcept, throw, throwThe, MonadExceptOf.throw,
-      pure] at step
-    cases (Hydra.WP.EIO.pure_ok step).1
-  | ok u =>
-    simp [hchk, MonadExcept.ofExcept, pure] at step
-    obtain ⟨_, rfl⟩ := Hydra.WP.EIO.pure_ok step
-    cases u
-    rw [← check_ok hchk]
-    exact ack_ok received
+  obtain ⟨wire, middle, received, step⟩ := Hydra.WP.ExceptT.bind_ok ok
+  rw [show (MonadExcept.ofExcept (check wire token snapshot next snapshot.requests.size) :
+      ExceptT PlanError IO Unit).run =
+    pure (check wire token snapshot next snapshot.requests.size) from by
+      cases check wire token snapshot next snapshot.requests.size <;> rfl] at step
+  obtain ⟨hchk, rfl⟩ := pure_ok step
+  rw [← check_ok hchk]
+  exact ack_ok received
 
 private theorem send_trace {rows : List Snapshot.Request} {fuel envelope : Nat}
     (cursor : next = start + rows.length) (remaining : next + fuel = snapshot.requests.size)
@@ -154,7 +99,7 @@ private theorem send_trace {rows : List Snapshot.Request} {fuel envelope : Nat}
     · subst next
       exact ⟨[rows], .cons (by omega) (append_ok ok) .nil, by simp [remaining]⟩
     · have empty : rows = [] := List.length_eq_zero_iff.mp (by omega)
-      obtain ⟨_, rfl⟩ := Hydra.WP.EIO.pure_ok ok
+      obtain ⟨_, rfl⟩ := pure_ok ok
       exact ⟨[], .nil, by simp [empty, remaining]⟩
   | succ fuel ih =>
     have lt : next < snapshot.requests.size := by omega
@@ -170,14 +115,15 @@ private theorem send_trace {rows : List Snapshot.Request} {fuel envelope : Nat}
         (start := start) (by simp [cursor, Nat.add_assoc]) remaining' (by simpa [encode] using ok)
       exact ⟨pages, calls, by simpa using eq⟩
     · split at ok
-      · obtain ⟨_, middle, received, step⟩ := upload_bind_ok ok
+      · obtain ⟨_, middle, received, step⟩ := Hydra.WP.ExceptT.bind_ok
+          (x := appendPage start next (encode snapshot rows) { call, limits, token, snapshot }) ok
         split at step
         · obtain ⟨pages, calls, eq⟩ := ih (rows := [snapshot.requests[next]])
               (start := next) rfl remaining' (by simpa [encode] using step)
           subst next
           exact ⟨rows :: pages, .cons (by omega) (append_ok received) calls, by simp [eq]⟩
-        · cases (Hydra.WP.EIO.pure_ok step).1
-      · cases (Hydra.WP.EIO.pure_ok ok).1
+        · cases (pure_ok step).1
+      · cases (pure_ok ok).1
 
 /-- The acknowledged request sequence assembles back to the offered snapshot. -/
 public theorem sendPages_trace
@@ -199,12 +145,9 @@ private theorem finish_ok {closed : UploadAck} {extent : Nat}
   | none => simp [parsed] at ok
   | some n =>
     by_cases le : n ≤ snapshot.requests.size
-    · cases h : check closed token snapshot 0 n with
-      | error => simp [parsed, le, h] at ok
-      | ok =>
-        simp [parsed, le, h] at ok
-        cases ok
-        exact ⟨le, check_ok h⟩
+    · cases h : check closed token snapshot 0 n <;> simp [parsed, le, h] at ok
+      cases ok
+      exact ⟨le, check_ok h⟩
     · simp [parsed, le] at ok
       cases ok
 
@@ -274,15 +217,17 @@ public theorem run_rejected {wire : UploadAck} {cause : PlanError}
     (bad : acceptBegin snapshot wire = .error cause) :
     run endpoint deadline snapshot limits before = .ok (.error cause) after := by
   unfold run
-  simp only [valid, Except.mapError, MonadExcept.ofExcept, ExceptT.mk]
-  dsimp only [Bind.bind, ExceptT.bind]
-  refine Hydra.WP.EIO.bind_ok_iff.mpr ⟨.ok (), before, Hydra.WP.EIO.pure_eq _ _, ?_⟩
-  dsimp only [ExceptT.bindCont]
-  refine Hydra.WP.EIO.bind_ok_iff.mpr ⟨.ok wire, after, received, ?_⟩
-  dsimp only [ExceptT.bindCont]
-  refine Hydra.WP.EIO.bind_ok_iff.mpr ⟨.error cause, after, ?_, Hydra.WP.EIO.pure_eq _ _⟩
-  simp only [bad]
-  exact Hydra.WP.EIO.pure_eq _ _
+  rw [Hydra.WP.ExceptT.run_bind, bind_of_ok _
+    (by simp only [valid, Except.mapError, MonadExcept.ofExcept]
+        exact pure_eq (Except.ok () : Except PlanError Unit) before)]
+  dsimp only
+  rw [Hydra.WP.ExceptT.run_bind, bind_of_ok _ received]
+  dsimp only
+  rw [Hydra.WP.ExceptT.run_bind, bind_of_ok _
+    (by simp only [bad, MonadExcept.ofExcept]
+        exact pure_eq (Except.error cause : Except PlanError (Opened snapshot)) after)]
+  dsimp only
+  exact pure_eq (Except.error cause : Except PlanError Snapshot.Plan) after
 
 /-- Ordinary returns use a handle only after the complete Begin check. -/
 public inductive Return (endpoint : Endpoint) (deadline : Nat) (snapshot : Snapshot) (limits : Limits)
@@ -317,41 +262,59 @@ public theorem run_return (ok : run endpoint deadline snapshot limits before = .
   unfold run at ok
   cases hv : snapshot.validate ⟨snapshot.id, #[]⟩ with
   | error cause =>
-    simp only [hv, Except.mapError, MonadExcept.ofExcept, ExceptT.mk] at ok
-    dsimp only [Bind.bind, ExceptT.bind] at ok
-    obtain ⟨_, _, eq, rest⟩ := Hydra.WP.EIO.bind_ok ok
-    obtain ⟨rfl, rfl⟩ := Hydra.WP.EIO.pure_ok eq
-    obtain ⟨rfl, rfl⟩ := Hydra.WP.EIO.pure_ok rest
+    rw [Hydra.WP.ExceptT.run_bind, bind_of_ok _
+      (by simp only [hv, Except.mapError, MonadExcept.ofExcept]
+          exact pure_eq (Except.error (.invalidRequest cause) : Except PlanError Unit) before)] at ok
+    obtain ⟨rfl, rfl⟩ := pure_ok ok
     exact .invalid hv
   | ok u =>
     cases u
-    simp only [hv, Except.mapError, MonadExcept.ofExcept, ExceptT.mk] at ok
-    dsimp only [Bind.bind, ExceptT.bind] at ok
-    obtain ⟨unitRes, mid0, hunit, ok⟩ := Hydra.WP.EIO.bind_ok ok
-    obtain ⟨rfl, rfl⟩ := Hydra.WP.EIO.pure_ok hunit
-    dsimp only [ExceptT.bindCont] at ok
-    obtain ⟨result, mid, received, step⟩ := Hydra.WP.EIO.bind_ok ok
+    rw [Hydra.WP.ExceptT.run_bind, bind_of_ok _
+      (by simp only [hv, Except.mapError, MonadExcept.ofExcept]
+          exact pure_eq (Except.ok () : Except PlanError Unit) before)] at ok
+    dsimp only at ok
+    rw [Hydra.WP.ExceptT.run_bind] at ok
+    obtain ⟨result, mid, received, step⟩ := bind_ok ok
     cases result with
     | error =>
-      obtain ⟨rfl, rfl⟩ := Hydra.WP.EIO.pure_ok step
+      obtain ⟨rfl, rfl⟩ := pure_ok step
       exact .failed hv received
     | ok wire =>
       dsimp only [ExceptT.bindCont] at step
-      obtain ⟨_, _, accepted, rest⟩ := Hydra.WP.EIO.bind_ok step
+      rw [Hydra.WP.ExceptT.run_bind] at step
+      obtain ⟨accRes, mid', accepted, rest⟩ := bind_ok step
       cases hacc : acceptBegin snapshot wire with
       | error cause =>
-        simp only [hacc] at accepted
-        obtain ⟨rfl, rfl⟩ := Hydra.WP.EIO.pure_ok accepted
-        obtain ⟨rfl, rfl⟩ := Hydra.WP.EIO.pure_ok rest
+        simp only [hacc, MonadExcept.ofExcept] at accepted
+        rw [Hydra.WP.ExceptT.run_throw] at accepted
+        obtain ⟨he, rfl⟩ := pure_ok accepted
+        cases he
+        obtain ⟨rfl, rfl⟩ := pure_ok rest
         exact .rejected hv (ack_ok received) hacc
       | ok opened =>
-        simp only [hacc] at accepted
-        obtain ⟨rfl, rfl⟩ := Hydra.WP.EIO.pure_ok accepted
+        simp only [hacc, MonadExcept.ofExcept] at accepted
+        rw [Hydra.WP.ExceptT.run_pure] at accepted
+        obtain ⟨ho, rfl⟩ := pure_ok accepted
+        cases ho
         dsimp only [ExceptT.bindCont] at rest
-        obtain ⟨res, last, body, rest⟩ := except_liftM_bind rest
-        obtain ⟨now, middle, clock, rest⟩ := except_liftM_bind rest
-        obtain ⟨reply, final, release, rest⟩ := except_liftM_bind rest
-        obtain ⟨rfl, rfl⟩ := Hydra.WP.EIO.pure_ok rest
+        rw [Hydra.WP.ExceptT.run_bind] at rest
+        obtain ⟨_, _, h1, rest⟩ := bind_ok rest
+        change (exchange (endpoint deadline) limits opened >>= fun a => pure (Except.ok a)) _ = _ at h1
+        obtain ⟨res, last, body, hp1⟩ := bind_ok h1
+        obtain ⟨rfl, rfl⟩ := pure_ok hp1
+        dsimp only [ExceptT.bindCont] at rest
+        rw [Hydra.WP.ExceptT.run_bind] at rest
+        obtain ⟨_, _, h2, rest⟩ := bind_ok rest
+        change ((liftM IO.monoMsNow : IO Nat) >>= fun a => pure (Except.ok a)) _ = _ at h2
+        obtain ⟨now, middle, clock, hp2⟩ := bind_ok h2
+        obtain ⟨rfl, rfl⟩ := pure_ok hp2
+        dsimp only [ExceptT.bindCont] at rest
+        rw [Hydra.WP.ExceptT.run_bind] at rest
+        obtain ⟨_, _, h3, rest⟩ := bind_ok rest
+        change (release (endpoint (min deadline (now + 250))) opened >>= fun a => pure (Except.ok a)) _ = _ at h3
+        obtain ⟨reply, final, release, hp3⟩ := bind_ok h3
+        obtain ⟨rfl, rfl⟩ := pure_ok hp3
+        obtain ⟨rfl, rfl⟩ := pure_ok rest
         exact .attempted (opened := opened) hv
           (by rw [acceptBegin_ok hacc]; exact ack_ok received) body
           ⟨now, middle, reply, clock, release⟩
@@ -367,23 +330,24 @@ public theorem run_success (ok : run endpoint deadline snapshot limits before = 
   cases run_return ok with
   | @attempted opened mid last _ _ valid received body cleanup =>
     unfold exchange exchangeM at body
-    obtain ⟨_, sealed, sentOk, step⟩ := upload_bind_ok body
-    obtain ⟨closed, startRead, closeOk, step⟩ := upload_bind_ok step
-    obtain ⟨extent, _, finish, step⟩ := upload_bind_ok step
-    cases hfin : finishExtent closed opened.wire.upload_id snapshot with
-    | error =>
-      simp [hfin, MonadExcept.ofExcept, throw, throwThe, MonadExceptOf.throw,
-        pure] at finish
-      cases (Hydra.WP.EIO.pure_ok finish).1
-    | ok n =>
-      simp [hfin, MonadExcept.ofExcept, pure] at finish
-      obtain ⟨hn, rfl⟩ := Hydra.WP.EIO.pure_ok finish
-      cases hn
-      obtain ⟨bound, echoed⟩ := finish_ok hfin
-      obtain ⟨pages, calls, assembled⟩ := sendPages_trace sentOk
-      exact ⟨valid, opened.wire.upload_id, extent, startRead, last,
-        ⟨opened.shape, bound, mid, sealed, pages, by rw [← check_ok opened.matched]; exact received,
-          calls, assembled, by rw [← echoed]; exact ack_ok closeOk⟩, step, cleanup⟩
+    obtain ⟨_, sealed, sentOk, step⟩ := Hydra.WP.ExceptT.bind_ok
+      (x := sendPagesM { call := endpoint deadline, limits, token := opened.wire.upload_id, snapshot }) body
+    obtain ⟨closed, startRead, closeOk, step⟩ := Hydra.WP.ExceptT.bind_ok
+      (x := ack "Finish" (UploadPosition.encode ⟨opened.wire.upload_id, toString snapshot.requests.size⟩)
+        { call := endpoint deadline, limits, token := opened.wire.upload_id, snapshot }) step
+    obtain ⟨extent, _, finish, step⟩ := Hydra.WP.ExceptT.bind_ok
+      (x := (MonadExcept.ofExcept (finishExtent closed opened.wire.upload_id snapshot) :
+        Read.UploadM Nat) { call := endpoint deadline, limits, token := opened.wire.upload_id, snapshot }) step
+    rw [show ((MonadExcept.ofExcept (finishExtent closed opened.wire.upload_id snapshot) :
+        Read.UploadM Nat) _).run =
+      pure (finishExtent closed opened.wire.upload_id snapshot) from by
+        cases finishExtent closed opened.wire.upload_id snapshot <;> rfl] at finish
+    obtain ⟨hfin, rfl⟩ := pure_ok finish
+    obtain ⟨bound, echoed⟩ := finish_ok hfin
+    obtain ⟨pages, calls, assembled⟩ := sendPages_trace sentOk
+    exact ⟨valid, opened.wire.upload_id, extent, startRead, last,
+      ⟨opened.shape, bound, mid, sealed, pages, by rw [← check_ok opened.matched]; exact received,
+        calls, assembled, by rw [← echoed]; exact ack_ok closeOk⟩, step, cleanup⟩
 
 open Proto.Wire (encodeVarint encodeString)
 
@@ -475,10 +439,6 @@ public theorem sendPages_congr {other : Call}
     sendPages call limits token snapshot = sendPages other limits token snapshot :=
   congrArg ExceptT.run (send_congr _ agree (by omega))
 
-private theorem string_size (acc : ByteArray) (field : Nat) (s : String) :
-    (encodeString acc field s).size = acc.size + Grpc.fieldBytes field s.utf8ByteSize := by
-  exact field_size acc field s.toUTF8
-
 /-- The preflight uses the exact encoded Finish size of every admissible
 handle. The Release payload is its first field. -/
 public theorem finishBytes_exact {count : Nat} (shape : tokenShape token = true) :
@@ -491,6 +451,9 @@ public theorem finishBytes_exact {count : Nat} (shape : tokenShape token = true)
     intro empty
     subst token
     contradiction
+  have string_size (acc : ByteArray) (field : Nat) (s : String) :
+      (encodeString acc field s).size = acc.size + Grpc.fieldBytes field s.utf8ByteSize :=
+    field_size acc field s.toUTF8
   simp [UploadPosition.encode, UploadId.encode, String.isEmpty_eq_false_iff.mpr nonempty,
     Nat.toString_eq_repr, String.isEmpty_eq_false_iff.mpr Nat.repr_ne_empty,
     Id.run, pure, string_size, size, finishBytes]
@@ -515,7 +478,7 @@ public theorem planBefore_trace {host : String} {address : Std.Net.SocketAddress
       Cleanup peer deadline token last after := by
   unfold planBefore at ok
   split at ok
-  · cases (Hydra.WP.EIO.pure_ok ok).1
+  · cases (pure_ok ok).1
   obtain ⟨_, token, extent, startRead, last, submitted, read, cleanup⟩ := run_success ok
   obtain ⟨pages, calls, reconstructed⟩ := Read.readPlan_trace read
   exact ⟨Response.caller_trace reconstructed, token, extent, startRead, last, pages,
@@ -550,19 +513,23 @@ private theorem ack_interrupted {env : Read.UploadEnv} {method : String} {bytes 
     (remote : Read.CallError err)
     (failed : (ack method bytes env).run before = .ok (.error err) after) :
     env.call method bytes before = .ok (.error err) after := by
-  rcases upload_bind_error failed with received | ⟨payload, middle, received, step⟩
-  · unfold Read.callMethod at received; exact received
-  · cases hdec : decodeAck payload with
-    | ok =>
-      simp [hdec, MonadExcept.ofExcept, pure] at step
-      cases (Hydra.WP.EIO.pure_ok step).1
+  unfold ack at failed
+  obtain ⟨res, _, received, step⟩ := bind_ok failed
+  cases res with
+  | error err' =>
+    obtain ⟨he, rfl⟩ := pure_ok step
+    cases he
+    exact received
+  | ok payload =>
+    dsimp only [ExceptT.bindCont] at step
+    cases hdec : decodeAck payload with
+    | ok => simp [hdec, MonadExcept.ofExcept] at step; cases (pure_ok step).1
     | error =>
-      simp [hdec, MonadExcept.ofExcept, throw, throwThe, MonadExceptOf.throw,
-        pure] at step
-      obtain ⟨hperr, _⟩ := Hydra.WP.EIO.pure_ok step
-      cases hperr
-      simp only [decodeAck] at hdec
-      cases remote <;> unfold Except.mapError at hdec <;> split at hdec <;> cases hdec
+      simp [hdec, MonadExcept.ofExcept, throw, throwThe, MonadExceptOf.throw] at step
+      obtain ⟨herr, _⟩ := pure_ok step
+      cases herr
+      cases remote <;> unfold decodeAck Except.mapError at hdec <;> dsimp only at hdec <;>
+        split at hdec <;> cases hdec
 
 private theorem check_not_interrupted {wire : UploadAck} {offset total : Nat}
     (remote : Read.CallError err)
@@ -578,17 +545,20 @@ private theorem append_interrupted {packed : ByteArray}
       .ok (.error err) after := by
   unfold appendPage at failed
   dsimp only at failed
-  rcases except_bind_error failed with received | ⟨wire, middle, received, step⟩
-  · exact ack_interrupted remote received
-  · cases hchk : check wire token snapshot next snapshot.requests.size with
-    | ok =>
-      simp [hchk, MonadExcept.ofExcept, pure] at step
-      cases (Hydra.WP.EIO.pure_ok step).1
+  obtain ⟨res, _, received, step⟩ := bind_ok failed
+  cases res with
+  | error err' =>
+    obtain ⟨he, rfl⟩ := pure_ok step
+    cases he
+    exact ack_interrupted remote received
+  | ok wire =>
+    dsimp only [ExceptT.bindCont] at step
+    cases hchk : check wire token snapshot next snapshot.requests.size with
+    | ok => simp [hchk, MonadExcept.ofExcept] at step; cases (pure_ok step).1
     | error =>
-      simp [hchk, MonadExcept.ofExcept, throw, throwThe, MonadExceptOf.throw,
-        pure] at step
-      obtain ⟨hperr, _⟩ := Hydra.WP.EIO.pure_ok step
-      cases hperr
+      simp [hchk, MonadExcept.ofExcept, throw, throwThe, MonadExceptOf.throw] at step
+      obtain ⟨herr, _⟩ := pure_ok step
+      cases herr
       exact (check_not_interrupted remote hchk).elim
 
 /-- A prefix of the unsent input ending with a failed nonempty page. -/
@@ -646,7 +616,7 @@ private theorem send_interrupted {rows : List Snapshot.Request} {fuel : Nat}
     rw [send] at failed
     split at failed
     · exact .inl (.failed (by omega) (append_interrupted remote failed))
-    · cases (Hydra.WP.EIO.pure_ok failed).1
+    · cases (pure_ok failed).1
   | succ fuel ih =>
     have lt : next < snapshot.requests.size := by omega
     have remaining' : (next + 1) + fuel = snapshot.requests.size := by omega
@@ -661,21 +631,30 @@ private theorem send_interrupted {rows : List Snapshot.Request} {fuel : Nat}
         (start := start) (by simp [cursor, Nat.add_assoc]) remaining' (by simpa [encode] using failed)
       simpa using rest
     · split at failed
-      · rcases upload_bind_error failed with received | ⟨_, middle, received, step⟩
-        · exact .inl (.failed (by omega) (append_interrupted remote received))
-        · split at step
-          · have rest := ih (rows := [snapshot.requests[next]])
-              (start := next) rfl remaining' (by simpa [encode] using step)
+      · obtain ⟨res, middle, received, step⟩ := bind_ok failed
+        cases res with
+        | error err' =>
+          obtain ⟨he, rfl⟩ := pure_ok step
+          cases he
+          exact .inl (.failed (by omega) (append_interrupted remote received))
+        | ok _ =>
+          dsimp only [ExceptT.bindCont] at step
+          split at step
+          · have step' : (send next (next + 1) (overhead token next)
+                (encodeRequestEntry snapshot.resources snapshot.requests[next]) fuel
+                { call, limits, token, snapshot }).run middle = .ok (.error err) after := step
+            have rest := ih (rows := [snapshot.requests[next]])
+              (start := next) rfl remaining' (by simpa [encode] using step')
             subst next
             rcases rest with stopped | refused
             · exact .inl (.next (by omega) (append_ok received) stopped)
             · exact .inr (.cons (by omega) (append_ok received) refused)
-          · obtain ⟨heq, rfl⟩ := Hydra.WP.EIO.pure_ok step
+          · obtain ⟨heq, rfl⟩ := pure_ok step
             cases heq
             subst next
             refine .inr (.cons (by omega) (append_ok received) ⟨rfl, [], _, _, .nil, rfl, ?_⟩)
             simpa using Nat.lt_of_not_ge (by assumption)
-      · obtain ⟨heq, rfl⟩ := Hydra.WP.EIO.pure_ok failed
+      · obtain ⟨heq, rfl⟩ := pure_ok failed
         cases heq
         have empty : rows = [] := List.length_eq_zero_iff.mp (by omega)
         subst rows
@@ -727,34 +706,46 @@ private theorem exchange_interrupted {opened : Opened snapshot} (remote : Read.C
     PackingRefusal call limits opened.wire.upload_id snapshot err 0 snapshot.requests.toList
       before after := by
   unfold exchange exchangeM at failed
-  rcases upload_bind_error failed with sentErr | ⟨_, sealed, sentOk, step⟩
-  · exact Or.imp_left ExchangeStopped.append (send_interrupted (rows := []) (start := 0) (next := 0)
-      (fuel := snapshot.requests.size)
-      remote rfl (by simp) sentErr)
-  · left
+  obtain ⟨r1, sealed, sentOk, step⟩ := bind_ok failed
+  cases r1 with
+  | error err' =>
+    obtain ⟨he, rfl⟩ := pure_ok step
+    cases he
+    exact Or.imp_left ExchangeStopped.append (send_interrupted (rows := []) (start := 0) (next := 0)
+      (fuel := snapshot.requests.size) remote rfl (by simp) sentOk)
+  | ok _ =>
+    left
+    dsimp only [ExceptT.bindCont] at step
     obtain ⟨pages, calls, assembled⟩ := sendPages_trace sentOk
-    rcases upload_bind_error step with closeErr | ⟨wire, startRead, closeOk, step⟩
-    · exact .finish calls assembled (ack_interrupted remote closeErr)
-    · rcases upload_bind_error step with finErr | ⟨extent, _, finish, step⟩
-      · cases hfin : finishExtent wire opened.wire.upload_id snapshot with
-        | ok =>
-          simp [hfin, MonadExcept.ofExcept, pure] at finErr
-          cases (Hydra.WP.EIO.pure_ok finErr).1
+    obtain ⟨r2, startRead, closeOk, step⟩ := bind_ok step
+    cases r2 with
+    | error err' =>
+      obtain ⟨he, rfl⟩ := pure_ok step
+      cases he
+      exact .finish calls assembled (ack_interrupted remote closeOk)
+    | ok closed =>
+      dsimp only [ExceptT.bindCont] at step
+      obtain ⟨r3, _, finish, step⟩ := bind_ok step
+      cases r3 with
+      | error err' =>
+        obtain ⟨he, rfl⟩ := pure_ok step
+        cases he
+        cases hfin : finishExtent closed opened.wire.upload_id snapshot with
+        | ok => simp [hfin, MonadExcept.ofExcept] at finish; cases (pure_ok finish).1
         | error =>
-          simp [hfin, MonadExcept.ofExcept, throw, throwThe, MonadExceptOf.throw,
-            pure] at finErr
-          obtain ⟨hperr, _⟩ := Hydra.WP.EIO.pure_ok finErr
-          cases hperr
+          simp [hfin, MonadExcept.ofExcept, throw, throwThe, MonadExceptOf.throw] at finish
+          obtain ⟨herr, _⟩ := pure_ok finish
+          cases herr
           exact (finish_not_interrupted remote hfin).elim
-      · cases hfin : finishExtent wire opened.wire.upload_id snapshot with
+      | ok extent =>
+        cases hfin : finishExtent closed opened.wire.upload_id snapshot with
         | error =>
-          simp [hfin, MonadExcept.ofExcept, throw, throwThe, MonadExceptOf.throw,
-            pure] at finish
-          cases (Hydra.WP.EIO.pure_ok finish).1
-        | ok n =>
-          simp [hfin, MonadExcept.ofExcept, pure] at finish
-          obtain ⟨hn, rfl⟩ := Hydra.WP.EIO.pure_ok finish
-          cases hn
+          simp [hfin, MonadExcept.ofExcept, throw, throwThe, MonadExceptOf.throw] at finish
+          cases (pure_ok finish).1
+        | ok actual =>
+          simp [hfin, MonadExcept.ofExcept] at finish
+          obtain ⟨he, rfl⟩ := pure_ok finish
+          cases he
           obtain ⟨bound, echoed⟩ := finish_ok hfin
           exact .read calls assembled (by rw [← echoed]; exact ack_ok closeOk) bound
             (Read.readPlan_callError remote step)
@@ -834,7 +825,7 @@ public theorem planBefore_interrupted {host : String} {address : Std.Net.SocketA
       | _ => False := by
   unfold planBefore at failed
   split at failed
-  · obtain ⟨heq, _⟩ := Hydra.WP.EIO.pure_ok failed; cases heq; cases remote
+  · obtain ⟨heq, _⟩ := pure_ok failed; cases heq; cases remote
   refine ⟨(run_interrupted remote failed).2, ?_⟩
   cases remote with
   | transport => exact .stepL RequestReply.request_step (.stepL ⟨.transportCut, rfl⟩ .refl)

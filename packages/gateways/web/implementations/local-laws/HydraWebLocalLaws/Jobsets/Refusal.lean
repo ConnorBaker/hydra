@@ -18,49 +18,22 @@ local notation "Token" => ST.Internal.Void IO.RealWorld
 section
 set_option experimental.vcgen true
 
-private theorem exceptT_base_bind_error {ε α β : Type} {x : ExceptT ε BaseIO α}
-    {k : α → ExceptT ε BaseIO β} {e : ε} {s t : Token}
-    (h : (x >>= k).run s = ⟨.error e, t⟩) :
-    x.run s = ⟨.error e, t⟩ ∨
-      ∃ a m, x.run s = ⟨.ok a, m⟩ ∧ (k a).run m = ⟨.error e, t⟩ := by
-  rw [ExceptT.run_bind, BaseIO.bind_eq] at h
-  cases hx : x.run s with
-  | mk res m =>
-    rw [hx] at h
-    cases res with
-    | error err =>
-      obtain ⟨herr, rfl⟩ := BaseIO.pure_mk_iff.mp h
-      cases herr
-      exact .inl rfl
-    | ok a => exact .inr ⟨a, m, rfl, h⟩
+private theorem exceptT_base_lift_bind {ε α β : Type} (x : BaseIO α)
+    (k : α → ExceptT ε BaseIO β) (s : Token) :
+    ((liftM x : ExceptT ε BaseIO α) >>= k).run s = (k (x s).val).run (x s).state := by
+  change ((ExceptT.lift x : ExceptT ε BaseIO α) >>= k).run s = _
+  rw [ExceptT.run_bind, BaseIO.bind_eq, ExceptT.run_lift, BaseIO.map_eq]
 
-private theorem exceptT_base_lift_error_absurd {ε α : Type} {x : BaseIO α} {e : ε} {s t : Token}
-    (h : (ExceptT.lift x : ExceptT ε BaseIO α).run s = ⟨.error e, t⟩) : False := by
-  rw [ExceptT.run_lift, BaseIO.map_eq] at h
-  cases (ST.Out.mk.inj h).1
+private theorem exceptT_base_throw_bind {ε α β : Type} (e : ε)
+    (k : α → ExceptT ε BaseIO β) (s : Token) :
+    ((throw e : ExceptT ε BaseIO α) >>= k).run s = ⟨.error e, s⟩ := by
+  rw [ExceptT.run_bind, ExceptT.run_throw, BaseIO.bind_eq, BaseIO.pure_eq]
+  exact BaseIO.pure_eq _ s
 
-private theorem exceptT_base_lift_ok {ε α : Type} {x : BaseIO α} {a : α} {s t : Token}
-    (h : (ExceptT.lift x : ExceptT ε BaseIO α).run s = ⟨.ok a, t⟩) :
-    x s = ⟨a, t⟩ := by
-  rw [ExceptT.run_lift, BaseIO.map_eq] at h
-  cases hx : x s with
-  | mk v u =>
-    rw [hx] at h
-    obtain ⟨h1, rfl⟩ := ST.Out.mk.inj h
-    cases h1
-    rfl
-
-private theorem exceptT_base_throw_ok_absurd {ε α : Type} {e : ε} {a : α} {s t : Token}
-    (h : (throw e : ExceptT ε BaseIO α).run s = ⟨.ok a, t⟩) : False := by
-  change (pure (Except.error e) : BaseIO _) s = _ at h
-  cases (BaseIO.pure_mk_iff.mp h).1
-
-private theorem exceptT_base_throw_error {ε α : Type} {e e' : ε} {s t : Token}
-    (h : (throw e : ExceptT ε BaseIO α).run s = ⟨.error e', t⟩) : e = e' ∧ s = t := by
-  change (pure (Except.error e) : BaseIO _) s = _ at h
-  obtain ⟨herr, rfl⟩ := BaseIO.pure_mk_iff.mp h
-  cases herr
-  exact ⟨rfl, rfl⟩
+private theorem exceptT_base_pure_bind {ε α β : Type} (a : α)
+    (k : α → ExceptT ε BaseIO β) (s : Token) :
+    ((pure a : ExceptT ε BaseIO α) >>= k).run s = (k a).run s := by
+  rw [ExceptT.run_bind, ExceptT.run_pure, BaseIO.bind_eq, BaseIO.pure_eq]
 
 private theorem Pool.run_refusal {α} (pool : Pool) (system : String) (work : Worker → IO α)
     (request : String) (s t : Token) (m : String) :
@@ -70,47 +43,41 @@ private theorem Pool.run_refusal {α} (pool : Pool) (system : String) (work : Wo
   · simp only [hsup, Bool.true_eq_false, false_and, iff_false]
     rintro ⟨e, h, he⟩
     unfold Pool.run at h
-    simp only [hsup, ↓reduceIte] at h
-    rcases exceptT_base_bind_error h with h1 | ⟨acq, u, _, h2⟩
-    · exact exceptT_base_lift_error_absurd h1
-    cases acq with
-    | error cause =>
-      rcases exceptT_base_bind_error h2 with h3 | ⟨_, _, h3, _⟩
-      · obtain ⟨rfl, _⟩ := exceptT_base_throw_error h3; cases he
-      · exact exceptT_base_throw_ok_absurd h3
-    | ok val =>
-      cases val with
-      | cancelled | deferred =>
-        rcases exceptT_base_bind_error h2 with h3 | ⟨_, _, h3, _⟩
-        · obtain ⟨rfl, _⟩ := exceptT_base_throw_error h3; cases he
-        · exact exceptT_base_throw_ok_absurd h3
-      | assigned index worker =>
-        rcases exceptT_base_bind_error h2 with h3 | ⟨⟨i, w⟩, v, hp, h4⟩
-        · cases (BaseIO.pure_mk_iff.mp h3).1
-        rcases exceptT_base_bind_error h4 with h5 | ⟨res, _, _, h6⟩
-        · exact exceptT_base_lift_error_absurd h5
-        cases res with
-        | error cause => obtain ⟨rfl, _⟩ := exceptT_base_throw_error h6; cases he
-        | ok value => cases (BaseIO.pure_mk_iff.mp h6).1
+    simp only [hsup, ↓reduceIte, exceptT_base_lift_bind] at h
+    split at h
+    · rw [exceptT_base_throw_bind] at h; cases h; cases he
+    · rw [exceptT_base_throw_bind] at h; cases h; cases he
+    · rw [exceptT_base_throw_bind] at h; cases h; cases he
+    · rw [exceptT_base_pure_bind, exceptT_base_lift_bind] at h
+      split at h
+      · rw [ExceptT.run_throw, BaseIO.pure_eq] at h; cases h; cases he
+      · rw [ExceptT.run_pure, BaseIO.pure_eq] at h; cases h
   · have hfalse : pool.supports system = false := Bool.eq_false_iff.mpr hsup
     simp only [hfalse, true_and]
-    constructor
-    · rintro ⟨e, h, he⟩
-      unfold Pool.run at h
-      simp only [hfalse, Bool.false_eq_true, ↓reduceIte] at h
-      rcases exceptT_base_bind_error h with h1 | ⟨_, _, h1, _⟩
-      · obtain ⟨rfl, rfl⟩ := exceptT_base_throw_error h1
-        cases he
-        exact ⟨rfl, rfl⟩
-      · exact (exceptT_base_throw_ok_absurd h1).elim
-    · rintro ⟨rfl, rfl⟩
-      refine ⟨.noEligibleWorker system, ?_, rfl⟩
-      unfold Pool.run
-      simp only [hfalse, Bool.false_eq_true, ↓reduceIte, ExceptT.run_bind]
-      change ((pure (Except.error (Error.noEligibleWorker system)) : BaseIO _) >>= ExceptT.bindCont _) s = _
-      rw [BaseIO.bind_eq, BaseIO.pure_eq]
-      dsimp only [ExceptT.bindCont]
-      exact BaseIO.pure_eq _ s
+    · constructor
+      · rintro ⟨_, h, he⟩
+        unfold Pool.run at h
+        simp only [hfalse, Bool.false_eq_true, ↓reduceIte, exceptT_base_throw_bind] at h
+        cases h; cases he; exact ⟨rfl, rfl⟩
+      · rintro ⟨rfl, rfl⟩
+        refine ⟨.noEligibleWorker system, ?_, rfl⟩
+        unfold Pool.run
+        simp only [hfalse, Bool.false_eq_true, ↓reduceIte, exceptT_base_throw_bind]
+
+private theorem Pool.realize_eq (pool : Pool) (nix : System.FilePath) (origin : Store.Nix.Client)
+    (storeDir : System.FilePath) (job : Evaluator.Iets.Job) (output : String)
+    (observer : Option Store.Realization.Observer) (s : Token) :
+    pool.realize nix origin storeDir job output observer s =
+      match Agent.requiredSystem nix origin storeDir job output s with
+      | .error cause u => ⟨.error (.requirementFailed cause), u⟩
+      | .ok system u =>
+        pool.run system (request := s!"{job.drvPath}^{output}") (fun worker =>
+          Agent.realizeFrom nix origin { origin with store := worker.store } storeDir job output observer) u := by
+  unfold Pool.realize
+  rw [exceptT_base_lift_bind, EIO.toBaseIO_eq]
+  cases Agent.requiredSystem nix origin storeDir job output s with
+  | error _ _ => rw [exceptT_base_throw_bind]
+  | ok _ _ => rw [exceptT_base_pure_bind]; rfl
 
 /-- The only terminal refusal is a returned requirement outside this pool's
 fixed inventory. It leaves the world token returned by the requirement check. -/
@@ -125,69 +92,24 @@ public theorem Pool.dispatch_failed_iff {Id Key Provenance : Type*} (pool : Pool
       ∃ e, pool.realize nix origin storeDir a.job a.selection.output observer s = ⟨.error e, t⟩ ∧
         e.failure = .failed m := by
     unfold Pool.dispatch
-    constructor
-    · intro h
-      apply Triple.of_ok h
-      vcgen
-      subst_vars
-      cases ‹Except Error (Observed Store.Realization.Bundle)› with
-      | ok _ => simp [Except.mapError, Except.map] at *
+    rw [EIO.bind_of_ok _ (EIO.lift_BaseIO_eq _ _), EIO.pure_ok_iff]
+    cases h : pool.realize nix origin storeDir a.job a.selection.output observer s with
+    | mk obs u =>
+      cases obs with
+      | ok _ => simp [Except.map, Except.mapError]
       | error e =>
-        simp only [Except.map, Except.mapError, Except.error.injEq] at *
-        exact ⟨e, ‹_›, ‹_›⟩
-    · rintro ⟨e, h, he⟩
-      apply Triple.ok_of
-      vcgen
-      · rename_i obs _ hobs
-        rw [h] at hobs
-        obtain ⟨rfl, rfl⟩ := ST.Out.mk.inj hobs
-        simp [Except.mapError, Except.map, he]
-      · rename_i obs _ hobs
-        rw [h] at hobs
-        obtain ⟨rfl, rfl⟩ := ST.Out.mk.inj hobs
-        rfl
-  rw [observation]
-  constructor
-  · rintro ⟨e, h, he⟩
-    unfold Pool.realize at h
-    rcases exceptT_base_bind_error h with h1 | ⟨sys, v, h1, h2⟩
-    · have h1' := h1
-      change (ExceptT.lift (Agent.requiredSystem nix origin storeDir a.job a.selection.output).toBaseIO).run s = _ at h1'
-      exact (exceptT_base_lift_error_absurd h1').elim
-    · have hreq' := exceptT_base_lift_ok h1
-      dsimp only at h2
-      cases sys with
-      | error cause =>
-        rcases exceptT_base_bind_error h2 with h3 | ⟨_, _, h3, _⟩
-        · obtain ⟨rfl, _⟩ := exceptT_base_throw_error h3; cases he
-        · exact (exceptT_base_throw_ok_absurd h3).elim
-      | ok s0 =>
-        rcases exceptT_base_bind_error h2 with h3 | ⟨sys', w, hp, h4⟩
-        · cases (BaseIO.pure_mk_iff.mp h3).1
-        · obtain ⟨hs, rfl⟩ := BaseIO.pure_mk_iff.mp hp
-          cases hs
-          dsimp only [ExceptT.run_mk] at h4
-          obtain ⟨hsup, rfl, hm⟩ := (Pool.run_refusal pool s0 _ _ v t m).mp ⟨_, h4, he⟩
-          exact ⟨s0, EIO.toBaseIO_eq_ok.mp hreq', hsup, hm⟩
-  · rintro ⟨system, hreq, hsup, rfl⟩
-    refine ⟨.noEligibleWorker system, ?_, rfl⟩
-    unfold Pool.realize
-    rw [ExceptT.run_bind]
-    have hreq' : (ExceptT.lift (Agent.requiredSystem nix origin storeDir a.job a.selection.output).toBaseIO :
-        ExceptT Error BaseIO _).run s = ⟨.ok (.ok system), t⟩ := by
-      rw [ExceptT.run_lift, BaseIO.map_eq, EIO.toBaseIO_eq_ok.mpr hreq]
-    erw [BaseIO.bind_of_mk _ hreq']
-    dsimp only [ExceptT.bindCont]
-    rw [ExceptT.run_bind]
-    rw [show (pure system : ExceptT Error BaseIO String).run = pure (.ok system) from rfl,
-      BaseIO.bind_eq, BaseIO.pure_eq]
-    dsimp only [ExceptT.bindCont, ExceptT.run_mk]
-    unfold Pool.run
-    simp only [hsup, Bool.false_eq_true, ↓reduceIte, ExceptT.run_bind]
-    change ((pure (Except.error (Error.noEligibleWorker system)) : BaseIO _) >>= ExceptT.bindCont _) t = _
-    rw [BaseIO.bind_eq, BaseIO.pure_eq]
-    dsimp only [ExceptT.bindCont]
-    exact BaseIO.pure_eq _ t
+        simp only [Except.map, Except.mapError, Except.error.injEq, ST.Out.mk.injEq]
+        exact ⟨fun ⟨he, rfl⟩ => ⟨e, ⟨rfl, rfl⟩, he⟩, fun ⟨e', ⟨he', hu⟩, hm⟩ => ⟨he'.symm ▸ hm, hu⟩⟩
+  rw [observation, Pool.realize_eq]
+  cases hreq : Agent.requiredSystem nix origin storeDir a.job a.selection.output s with
+  | error cause u =>
+    constructor
+    · rintro ⟨_, h, he⟩; cases h; cases he
+    · rintro ⟨_, h, _⟩; cases h
+  | ok system u =>
+    simp only [Pool.run_refusal]
+    exact ⟨fun ⟨hsup, rfl, hm⟩ => ⟨system, rfl, hsup, hm⟩,
+      fun ⟨_, h, hsup, hm⟩ => by obtain ⟨rfl, rfl⟩ := EST.Out.ok.inj h; exact ⟨hsup, rfl, hm⟩⟩
 
 end
 
@@ -207,12 +129,21 @@ private theorem Runtime.check_ne_failed (r : Runtime) (a : Admission)
     (b : Store.Realization.Bundle) (m : String) :
     r.checkRealization a b ≠ .error (.failed m) := by
   unfold Runtime.checkRealization
-  split
-  · dsimp only
-    split
-    · intro h; cases h
-    · split <;> intro h <;> cases h
-  · intro h; cases h
+  intro h
+  split at h
+  · dsimp only at h; repeat' (split at h <;> try cases h)
+  · cases h
+
+private theorem Runtime.call_error_of {r : Runtime} {a : Admission}
+    {call : IO (Except Failure Store.Realization.Bundle)} {f : Failure} {s t : Token}
+    (h : call s = .ok (.error f) t) :
+    ((do
+      let observed ← call.toBaseIO
+      return match observed with
+        | .error cause => .error (.unconfirmed cause.toString)
+        | .ok outcome => outcome >>= r.checkRealization a) :
+      BaseIO (Except Failure (ObservedRealization a))) s = ⟨.error f, t⟩ := by
+  rw [BaseIO.bind_of_mk _ (EIO.toBaseIO_eq_ok.mpr h), BaseIO.pure_eq]; rfl
 
 private theorem Runtime.call_failed (r : Runtime) (a : Admission)
     (call : IO (Except Failure Store.Realization.Bundle)) (s t : Token) (m : String) :
@@ -223,28 +154,13 @@ private theorem Runtime.call_failed (r : Runtime) (a : Admission)
         | .ok outcome => outcome >>= r.checkRealization a) :
       BaseIO (Except Failure (ObservedRealization a))) s = ⟨.error (.failed m), t⟩ ↔
       call s = .ok (.error (.failed m)) t := by
-  constructor
-  · intro h
-    apply Triple.of_BaseIO h
-    vcgen
-    · subst_vars
-      rename_i outcome u hcall heq
-      cases outcome with
-      | error f =>
-        change Except.error f = .error (.failed m) at heq
-        cases heq
-        exact hcall
-      | ok b =>
-        exfalso
-        exact Runtime.check_ne_failed r a b m heq
-    · subst_vars; rename_i heq; cases heq
-  · intro h
-    apply Triple.BaseIO_of
-    vcgen
-    · rename_i v u hcall; rw [h] at hcall; obtain ⟨rfl, rfl⟩ := EST.Out.ok.inj hcall; rfl
-    · rename_i v u hcall; rw [h] at hcall; obtain ⟨rfl, rfl⟩ := EST.Out.ok.inj hcall; rfl
-    · rename_i err u hcall; rw [h] at hcall; cases hcall
-    · rename_i err u hcall; rw [h] at hcall; cases hcall
+  rw [BaseIO.bind_eq, EIO.toBaseIO_eq, BaseIO.pure_eq]
+  cases call s with
+  | error cause u => simp
+  | ok outcome u =>
+    cases outcome with
+    | error f => simp [Bind.bind, Except.bind, eq_comm]
+    | ok b => simp [Bind.bind, Except.bind, Runtime.check_ne_failed]
 
 /-- A typed refusal comes exactly from the selected callback. Unavailable
 staging, IO exceptions and inconsistent success bundles cannot create one. -/
@@ -256,38 +172,35 @@ public theorem Runtime.observeBundleFrom_failed_iff (r : Runtime) (a : Admission
       | some origin => ∃ f, r.dispatchFrom = some f ∧ f origin observer a s = .ok (.error (.failed m)) t := by
   unfold Runtime.observeBundleFrom
   cases store with
-  | none =>
-    simp only [pure_bind]
-    exact r.call_failed a (r.dispatch observer a) s t m
+  | none => simp only [pure_bind]; exact r.call_failed a (r.dispatch observer a) s t m
   | some origin =>
     cases h : r.dispatchFrom with
-    | none =>
-      simp only [reduceCtorEq, false_and, exists_false, iff_false]
-      intro bad
-      apply Triple.of_BaseIO bad
-      vcgen
-      grind
-    | some f =>
-      simp only [Option.some.injEq, exists_eq_left', pure_bind]
-      exact r.call_failed a (f origin observer a) s t m
+    | none => simp [BaseIO.pure_eq]
+    | some f => simp only [Option.some.injEq, exists_eq_left', pure_bind]; exact r.call_failed a (f origin observer a) s t m
 
 private theorem inventory (workers : Array Worker) (planner : Planner)
     (pool : Pool) (s t : Token) (opened : Pool.openWith workers planner s = .ok pool t) :
     pool.workers = workers := by
-  have step {α β : Type} {x : IO α} {f : α → IO β} {b : β} {u v : Token}
-      (h : (x >>= f) u = .ok b v) : ∃ a w, x u = .ok a w ∧ f a w = .ok b v := by
-    apply Triple.of_ok h; vcgen; subst_vars; exact ⟨_, _, ‹_›, ‹_›⟩
-  unfold Pool.openWith at opened
-  dsimp only at opened
+  unfold Pool.openWith at opened; dsimp only at opened
   split at opened
-  · exfalso; apply Triple.of_ok opened; vcgen
-  · obtain ⟨_, _, _, opened⟩ := step opened
-    obtain ⟨_, _, _, opened⟩ := step opened
-    obtain ⟨_, _, _, opened⟩ := step opened
-    apply Triple.of_ok opened
-    vcgen
-    subst_vars
-    rfl
+  · exact (EIO.throw_bind_ok_absurd opened).elim
+  · obtain ⟨_, _, _, opened⟩ := EIO.bind_ok opened
+    obtain ⟨_, _, _, opened⟩ := EIO.bind_ok opened
+    obtain ⟨_, _, _, opened⟩ := EIO.bind_ok opened
+    apply Triple.of_ok opened; vcgen; subst_vars; rfl
+
+private theorem runtime_pools (c : Config) (processes : Option Evaluator.Iets.Processes)
+    (planner : Option Planner) (workers : Array Worker) (configured : c.workers = some workers)
+    (r : Runtime) (u v : Token) (started : c.runtime processes planner u = .ok r v) :
+    ∃ pool, planner.elim (Pool.open workers) (Pool.openWith workers) u = .ok pool v ∧
+      r.dispatch = pool.dispatch c.tools.nix ⟨c.tools.nixStore, c.tools.store⟩ c.tools.storeDir ∧
+      r.dispatchFrom = some (fun origin => pool.dispatch c.tools.nix ⟨c.tools.nixStore, origin⟩ c.tools.storeDir) := by
+  unfold Config.runtime at started; simp only [configured] at started
+  split at started
+  case isFalse => exfalso; apply Triple.of_ok started; vcgen
+  split at started
+  case isTrue => exfalso; apply Triple.of_ok started; vcgen
+  apply Triple.of_ok started; vcgen; subst_vars; exact ⟨_, ‹_›, rfl, rfl⟩
 
 /-- Any configured direct inventory uses that inventory's support declarations
 for the requirement read at the selected origin, including an explicit store. -/
@@ -300,32 +213,12 @@ public theorem Config.runtime_failed_iff (c : Config) (processes : Option Evalua
           c.tools.storeDir a.job a.selection.output s = .ok system t ∧
         workers.any (·.systems.contains system) = false ∧
         m = s!"no configured realization worker supports {system}" := by
-  unfold Config.runtime at started
-  simp only [configured] at started
-  split at started
-  case isFalse => exfalso; apply Triple.of_ok started; vcgen
-  split at started
-  case isTrue => exfalso; apply Triple.of_ok started; vcgen
-  have hpool : ∃ pool, planner.elim (Pool.open workers) (Pool.openWith workers) u = .ok pool v ∧
-      r.dispatch = pool.dispatch c.tools.nix ⟨c.tools.nixStore, c.tools.store⟩ c.tools.storeDir ∧
-      r.dispatchFrom = some (fun origin => pool.dispatch c.tools.nix ⟨c.tools.nixStore, origin⟩ c.tools.storeDir) := by
-    apply Triple.of_ok started
-    vcgen
-    subst_vars
-    exact ⟨_, ‹_›, rfl, rfl⟩
-  obtain ⟨pool, opened, hdisp, hdispFrom⟩ := hpool
-  have hw : pool.workers = workers := by
-    cases planner with
-    | none => exact inventory workers (pure ∘ Scheduler.Snapshot.planFast) pool _ _ opened
-    | some p => exact inventory workers p pool _ _ opened
+  obtain ⟨pool, opened, hdisp, hdispFrom⟩ := runtime_pools c processes planner workers configured r u v started
+  have hw : pool.workers = workers := by cases planner <;> exact inventory workers _ pool _ _ opened
   rw [Runtime.observeBundleFrom_failed_iff]
   cases store with
-  | none =>
-    rw [hdisp]
-    simp only [Option.getD, Pool.dispatch_failed_iff, Pool.supports, hw]
-  | some origin =>
-    rw [hdispFrom]
-    simp only [Option.getD, Option.some.injEq, exists_eq_left', Pool.dispatch_failed_iff, Pool.supports, hw]
+  | none => rw [hdisp]; simp only [Option.getD, Pool.dispatch_failed_iff, Pool.supports, hw]
+  | some _ => rw [hdispFrom]; simp only [Option.getD, Option.some.injEq, exists_eq_left', Pool.dispatch_failed_iff, Pool.supports, hw]
 
 /-- An unavailable requirement at the selected origin reaches the caller
 as an unconfirmed observation with the original diagnostic and world. -/
@@ -337,62 +230,16 @@ public theorem Config.requirement_error (c : Config) (processes : Option Evaluat
     (missing : Agent.requiredSystem c.tools.nix ⟨c.tools.nixStore, store.getD c.tools.store⟩
       c.tools.storeDir a.job a.selection.output s = .error cause t) :
     r.observeBundleFrom store a observer s = ⟨.error (.unconfirmed cause.toString), t⟩ := by
-  unfold Config.runtime at started
-  simp only [configured] at started
-  split at started
-  case isFalse => exfalso; apply Triple.of_ok started; vcgen
-  split at started
-  case isTrue => exfalso; apply Triple.of_ok started; vcgen
-  have hpool : ∃ pool : Pool,
-      r.dispatch = pool.dispatch c.tools.nix ⟨c.tools.nixStore, c.tools.store⟩ c.tools.storeDir ∧
-      r.dispatchFrom = some (fun origin => pool.dispatch c.tools.nix ⟨c.tools.nixStore, origin⟩ c.tools.storeDir) := by
-    apply Triple.of_ok started
-    vcgen
-    subst_vars
-    exact ⟨_, rfl, rfl⟩
-  obtain ⟨pool, hdisp, hdispFrom⟩ := hpool
-  have read : pool.realize c.tools.nix ⟨c.tools.nixStore, store.getD c.tools.store⟩
-      c.tools.storeDir a.job a.selection.output observer s = ⟨.error (.requirementFailed cause), t⟩ := by
-    unfold Pool.realize
-    rw [ExceptT.run_bind]
-    have hreq' : (ExceptT.lift (Agent.requiredSystem c.tools.nix ⟨c.tools.nixStore, store.getD c.tools.store⟩
-        c.tools.storeDir a.job a.selection.output).toBaseIO : ExceptT Error BaseIO _).run s =
-        ⟨.ok (.error cause), t⟩ := by
-      rw [ExceptT.run_lift, BaseIO.map_eq, EIO.toBaseIO_eq_error.mpr missing]
-    erw [BaseIO.bind_of_mk _ hreq']
-    dsimp only [ExceptT.bindCont]
-    rw [ExceptT.run_bind]
-    change ((pure (Except.error (Error.requirementFailed cause)) : BaseIO _) >>= ExceptT.bindCont _) t = _
-    rw [BaseIO.bind_eq, BaseIO.pure_eq]
-    dsimp only [ExceptT.bindCont]
-    exact BaseIO.pure_eq _ t
+  obtain ⟨pool, _, hdisp, hdispFrom⟩ := runtime_pools c processes planner workers configured r u v started
   have dispatch : pool.dispatch c.tools.nix ⟨c.tools.nixStore, store.getD c.tools.store⟩
       c.tools.storeDir observer a s = .ok (.error (.unconfirmed cause.toString)) t := by
-    apply Triple.ok_of
     unfold Pool.dispatch
-    vcgen
-    · rename_i obs _ hobs; rw [read] at hobs; cases hobs; rfl
-    · rename_i obs _ hobs; rw [read] at hobs; cases hobs; rfl
+    rw [EIO.bind_of_ok _ (EIO.lift_BaseIO_eq _ _), Pool.realize_eq, missing, EIO.pure_eq]
+    rfl
   unfold Runtime.observeBundleFrom
-  cases store with
-  | none =>
-    simp only [Option.getD] at dispatch
-    rw [hdisp]
-    apply Triple.BaseIO_of
-    vcgen
-    · rename_i obs _ hcall; rw [dispatch] at hcall; obtain ⟨rfl, rfl⟩ := EST.Out.ok.inj hcall; rfl
-    · rename_i obs _ hcall; rw [dispatch] at hcall; obtain ⟨rfl, rfl⟩ := EST.Out.ok.inj hcall; rfl
-    · rename_i err _ hcall; rw [dispatch] at hcall; cases hcall
-    · rename_i err _ hcall; rw [dispatch] at hcall; cases hcall
-  | some origin =>
-    simp only [Option.getD] at dispatch
-    rw [hdispFrom]
-    apply Triple.BaseIO_of
-    vcgen
-    · rename_i obs _ hcall; rw [dispatch] at hcall; obtain ⟨rfl, rfl⟩ := EST.Out.ok.inj hcall; rfl
-    · rename_i obs _ hcall; rw [dispatch] at hcall; obtain ⟨rfl, rfl⟩ := EST.Out.ok.inj hcall; rfl
-    · rename_i err _ hcall; rw [dispatch] at hcall; cases hcall
-    · rename_i err _ hcall; rw [dispatch] at hcall; cases hcall
+  cases store <;> simp only [Option.getD] at dispatch
+  · rw [hdisp]; simp only [pure_bind]; exact Runtime.call_error_of dispatch
+  · rw [hdispFrom]; simp only [pure_bind]; exact Runtime.call_error_of dispatch
 
 /-- Two callbacks with identical diagnostics can disagree on whether to
 keep recovering. The throwing convenience API erases that distinction. -/
@@ -402,28 +249,19 @@ public theorem Runtime.realize_forgets_failure (r : Runtime) (a : Admission) (m 
     refused.observeRealization a s = ⟨.error (.failed m), s⟩ ∧
     uncertain.observeRealization a s = ⟨.error (.unconfirmed m), s⟩ ∧
     refused.realize a s = uncertain.realize a s := by
-  have h1 : ({ r with dispatch := fun _ _ => pure (.error (.failed m)) } : Runtime).observeRealization a s =
-      ⟨.error (.failed m), s⟩ := by
+  have obs (f : Failure) : ({ r with dispatch := fun _ _ => pure (.error f) } : Runtime).observeRealization a s =
+      ⟨.error f, s⟩ := by
     apply Triple.BaseIO_of
     unfold Runtime.observeRealization Runtime.observeBundle Runtime.observeBundleFrom
     vcgen; rfl
-  have h2 : ({ r with dispatch := fun _ _ => pure (.error (.unconfirmed m)) } : Runtime).observeRealization a s =
-      ⟨.error (.unconfirmed m), s⟩ := by
-    apply Triple.BaseIO_of
-    unfold Runtime.observeRealization Runtime.observeBundle Runtime.observeBundleFrom
-    vcgen; rfl
-  refine ⟨h1, h2, ?_⟩
-  have hr1 : ({ r with dispatch := fun _ _ => pure (.error (.failed m)) } : Runtime).realize a s =
-      .error (IO.userError m) s := by
-    apply Triple.error_of
+  have rlz (f : Failure) (hf : f.message = m) :
+      ({ r with dispatch := fun _ _ => pure (.error f) } : Runtime).realize a s =
+        .error (IO.userError m) s := by
     unfold Runtime.realize
-    vcgen <;> grind [Failure.message]
-  have hr2 : ({ r with dispatch := fun _ _ => pure (.error (.unconfirmed m)) } : Runtime).realize a s =
-      .error (IO.userError m) s := by
-    apply Triple.error_of
-    unfold Runtime.realize
-    vcgen <;> grind [Failure.message]
-  exact hr1.trans hr2.symm
+    rw [EIO.bind_of_ok _ (EIO.lift_BaseIO_eq _ _), obs f]
+    dsimp only
+    rw [hf, EIO.throw_eq]
+  exact ⟨obs (.failed m), obs (.unconfirmed m), (rlz (.failed m) rfl).trans (rlz (.unconfirmed m) rfl).symm⟩
 
 end
 

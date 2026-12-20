@@ -7,6 +7,7 @@ import all HydraQueuePostgres.NamedEvaluationMaterialization.Successor
 import all HydraQueuePostgres.NamedEvaluationMaterialization.ManagedWarm
 public import HydraFoundationProof.WP
 import all HydraQueuePostgres.NamedEvaluationMaterialization.Successor.Visit
+public import HydraQueueLaws.NamedEvaluationMaterialization.Successor.Visit
 public import HydraQueuePostgresLaws.NamedEvaluationMaterialization
 public import HydraQueuePostgresLaws.NamedEvaluationMaterialization.ManagedWarm
 public import HydraQueuePostgresLaws.NamedEvaluationMaterialization.Successor
@@ -46,11 +47,8 @@ public theorem skipped_assignment {l : Transfer grouped} {i : Intent} {id : Jour
       pure_bind, Option.elim]
     apply Triple.ok_of
     vcgen
-  unfold visit NamedEvaluationMaterialization.Successor.visitM
-  dsimp only
-  rw [bind_assoc, EIO.bind_of_ok _ hnot]
-  apply Triple.ok_of
-  vcgen
+  unfold visit
+  exact NamedEvaluationMaterialization.Successor.visitM_ok_skipped_of_recover_none hnot
 
 /-- Point reads behind a successor visit. They neither allocate a
 replacement nor use the historical receipt as a dispatch permission. -/
@@ -63,25 +61,6 @@ public def Recovered (l : Transfer grouped) (i : Intent) {id : JournalAuthority.
     retainedPage l bound i r.original d = .ok r.retained e ∧
     recorded l i r e = .ok true t ∧ NamedCapacity.interpret r.successor.request.descriptor = .ok work
 
-private theorem optionT_fail_ne_some {α : Type} {s t : World} {x : α}
-    (h : (failure : OptionT (EIO IO.Error) α).run s = .ok (some x) t) : False := by
-  dsimp only [OptionT.run, Alternative.failure, OptionT.fail, OptionT.mk] at h
-  apply Triple.of_ok h
-  vcgen; grind
-
-private theorem optionT_lift_throw_ne_some {α : Type} {e : IO.Error} {s t : World} {x : α}
-    (h : (OptionT.lift (throw e : EIO IO.Error α)).run s = .ok (some x) t) : False := by
-  dsimp only [OptionT.run, OptionT.lift, OptionT.mk] at h
-  apply Triple.of_ok h
-  vcgen
-
-private theorem ofExcept_opt_ok {ε α : Type} [ToString ε] {x : Except ε (Option α)}
-    {y : α} {s t : World} (h : OptionT.run (IO.ofExcept x) s = .ok (some y) t) :
-    x = .ok (some y) ∧ s = t := by
-  dsimp only [OptionT.run] at h
-  apply Triple.of_ok h
-  vcgen <;> grind
-
 private theorem recovered {l : Transfer grouped} {i : Intent} {id : JournalAuthority.Id}
     {route : Protected ε id} {row : Row l i route.claimant} {r work} {s t : World}
     (ok : recover l i route row s = .ok (some (r, work)) t) :
@@ -93,19 +72,19 @@ private theorem recovered {l : Transfer grouped} {i : Intent} {id : JournalAutho
     try
       exfalso
       first
-      | exact optionT_fail_ne_some (by assumption)
-      | exact optionT_lift_throw_ne_some (by assumption)
+      | exact Hydra.WP.OptionT.fail_EIO_some_absurd (by assumption)
+      | exact Hydra.WP.OptionT.lift_throw_EIO_some_absurd (by assumption)
   · grind
   · grind
   · rename_i hpair _
     obtain ⟨hr, hw⟩ := Prod.mk.inj hpair
     subst hr hw
     subst_vars
-    obtain ⟨hcand, hs1⟩ := ofExcept_opt_ok
+    obtain ⟨hcand, hs1⟩ := Hydra.WP.OptionT.ofExcept_IO_some_ok
       (by assumption :
         OptionT.run (IO.ofExcept (do let a ← candidate i receipt.original id; pure (some a))) _ =
           .ok (some (decoded, receipt.successor)) _)
-    obtain ⟨hdec, hs2⟩ := ofExcept_opt_ok
+    obtain ⟨hdec, hs2⟩ := Hydra.WP.OptionT.ofExcept_IO_some_ok
       (by assumption :
         OptionT.run (IO.ofExcept (do let a ← NamedCapacity.interpret receipt.successor.request.descriptor; pure (some a))) _ =
           .ok (some decoded) _)
@@ -133,15 +112,31 @@ public theorem matched {l : Transfer grouped} {i : Intent} {id : JournalAuthorit
       Remote.RecoveryPrefix.compare (fun report => report.2.toUTF8) (IetsJournal.reader route.reader.reader)
         work.attempt work.source r.retained.reports i.frontier d = .ok (.ok (some result.confirmed)) f ∧
       store.authority.dispatch r.successor.key f = .ok (some (expected r.successor)) t := by
-  apply Triple.of_ok ok
-  unfold visit NamedEvaluationMaterialization.Successor.visitM
-  vcgen
-  all_goals try (exfalso; grind)
-  all_goals simp only [Visit.matched.injEq] at *
-  all_goals subst_vars
-  · exact (recovered (by assumption)).1
-  · exact (recovered (by assumption)).2.1
-  · obtain ⟨_, _, checked⟩ := recovered (by assumption)
-    exact ⟨_, _, _, _, _, checked, by assumption, by assumption, by assumption, by grind⟩
+  unfold visit at ok
+  obtain ⟨⟨rec, work⟩, store, admission, confirmed, a, b, d, f,
+      hrec, hreopen, hbegin, hcmp, hdisp, hfin⟩ :=
+    NamedEvaluationMaterialization.Successor.visitM_ok_matched ok
+  obtain ⟨hassign, hcall, checked⟩ := recovered hrec
+  obtain ⟨res, b', hbeg, hmatch⟩ := EIO.bind_ok hbegin
+  have hbeg' : NamedCapacity.begin (restricted store rec.successor) (.bound route) rec.successor b =
+      .ok (.ok admission) d := by
+    cases res with
+    | ok reply =>
+      dsimp only at hmatch
+      obtain ⟨hsome, rfl⟩ := EIO.pure_ok hmatch
+      cases hsome
+      exact hbeg
+    | error err =>
+      cases err <;> dsimp only at hmatch
+      all_goals
+        first
+        | cases (EIO.pure_ok hmatch).1
+        | exact False.elim (EIO.throw_ok_absurd hmatch)
+  obtain ⟨cur, f', hcur, hpure⟩ := EIO.bind_ok hdisp
+  obtain ⟨hdec, rfl⟩ := EIO.pure_ok hpure
+  simp only [decide_eq_true_eq] at hdec
+  subst hdec
+  subst hfin
+  exact ⟨hassign, hcall, store, a, b, d, f, checked, hreopen, hbeg', hcmp, hcur⟩
 
 end Hydra.Controller.NamedEvaluationMaterialization.Postgres.Successor

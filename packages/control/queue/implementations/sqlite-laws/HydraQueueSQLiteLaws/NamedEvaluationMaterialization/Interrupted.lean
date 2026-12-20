@@ -44,6 +44,17 @@ public def Interrupted (registry : Writer) (limits : Array Limit) (rules : Array
     (fun c => selectedOutputs rules c.name c.job) (build limits rules grant) (fun _ _ => pure ()) s =
       .ok (.error (.registrationIO n cause)) t
 
+private theorem attempt_refl (a : Journal.Attempt) : (a == a) = true := by
+  cases a; change ((_ == _) && (_ == _)) = true; simp
+
+private theorem attributed_ok {item : Pending} {u : World} {r}
+    (prod : item.origin.attempt = work.attempt)
+    (h : (attributedRegistry registry (parent grant) work.attempt).ensure item u = .ok r t) :
+    ∃ bytes, item.evidence = .ok bytes ∧ registry.ensure (rekey grant item bytes) u = .ok r t := by
+  simp only [attributedRegistry, prod, attempt_refl, ↓reduceIte] at h
+  obtain ⟨bytes, _, out, rec⟩ := EIO.bind_ok h
+  exact ⟨bytes, (IO.ofExcept_ok out).1, (IO.ofExcept_ok out).2 ▸ rec⟩
+
 private theorem Interrupted.classified (failed : Interrupted registry limits rules grant work prior rows s t n cause) :
     ∃ first, ∃ row : Journal.ReportAt (Iets.Report × String), ∃ later earlier, ∃ item : Pending, ∃ rest u,
       rows.toList = first ++ row :: later ∧ row.ordinal = n ∧ item.ordinal = n ∧
@@ -53,31 +64,20 @@ private theorem Interrupted.classified (failed : Interrupted registry limits rul
       ((∃ reason, item.evidence = .error reason ∧ cause = IO.userError reason ∧ u = t) ∨
         ∃ bytes, item.evidence = .ok bytes ∧ registry.ensure (rekey grant item bytes) u = .error cause t) := by
   unfold Interrupted at failed
-  obtain ⟨pairs, item, rest, first, row, later, z, next, u, split, atRow, atItem, producer,
-    previous, _, last, rounds, lost⟩ :=
-    Runtime.registerRows_lost _ _ _ _ _ _ _ _ _ _ _ failed
-  have fold : Classified limits rules grant work prior (first ++ [row]).toArray
-      (pairs.map Prod.fst ++ item :: rest) := by
-    refine ⟨next, ?_⟩
-    simp only [List.foldlM_append, previous, List.foldlM_cons,
-      List.foldlM_nil, Option.bind_eq_bind, Option.bind_some, last]
-    rfl
-  refine ⟨first, row, later, _, item, rest, u, split, atRow, atItem, fold, positive rounds, ?_⟩
-  have eq : (work.attempt == work.attempt) = true := by
-    change ((work.attempt.invocation == work.attempt.invocation) &&
-      (work.attempt.number == work.attempt.number)) = true
-    simp
-  simp only [attributedRegistry, producer, eq, ↓reduceIte] at lost
+  obtain ⟨pairs, item, rest, first, row, later, _, next, u, split, atRow, atItem, producer,
+    previous, _, last, rounds, lost⟩ := Runtime.registerRows_lost _ _ _ _ _ _ _ _ _ _ _ failed
+  refine ⟨first, row, later, _, item, rest, u, split, atRow, atItem,
+    ⟨next, by simp only [List.foldlM_append, previous, List.foldlM_cons,
+      List.foldlM_nil, Option.bind_eq_bind, Option.bind_some, last]; rfl⟩,
+    positive rounds, ?_⟩
+  simp only [attributedRegistry, producer, attempt_refl, ↓reduceIte] at lost
   cases h : item.evidence with
   | error reason =>
-    rw [h] at lost
-    erw [EIO.bind_of_error _ (IO.ofExcept_error_iff.mpr ⟨_, rfl, rfl, rfl⟩)] at lost
-    cases lost
-    exact Or.inl ⟨reason, rfl, rfl, rfl⟩
+    rw [h] at lost; erw [EIO.bind_of_error _ (IO.ofExcept_error_iff.mpr ⟨_, rfl, rfl, rfl⟩)] at lost
+    cases lost; exact .inl ⟨reason, rfl, rfl, rfl⟩
   | ok bytes =>
-    rw [h] at lost
-    erw [EIO.bind_of_ok _ (IO.ofExcept_ok_iff.mpr ⟨rfl, rfl⟩)] at lost
-    exact Or.inr ⟨bytes, rfl, lost⟩
+    rw [h] at lost; erw [EIO.bind_of_ok _ (IO.ofExcept_ok_iff.mpr ⟨rfl, rfl⟩)] at lost
+    exact .inr ⟨bytes, rfl, lost⟩
 
 /-- The confirmed parent calls form the ordered prefix before the interrupted
 selection. Local evidence rejection leaves the token unchanged. Otherwise
@@ -106,14 +106,8 @@ private theorem confirmed_at {items earlier : List Pending} {item : Pending}
   | push prior _ built receipt ih =>
     obtain ⟨tail, eq⟩ := selected
     cases tail using List.reverseRecOn with
-    | nil =>
-      rw [List.append_nil] at eq
-      obtain ⟨rfl, same⟩ := List.append_inj' eq rfl
-      cases same
-      exact ⟨_, _, _, _, prior, built, receipt⟩
-    | append_singleton rest final =>
-      rw [← List.append_assoc] at eq
-      exact ih ⟨rest, List.append_inj_left' eq rfl⟩
+    | nil => rw [List.append_nil] at eq; obtain ⟨rfl, ⟨⟩⟩ := List.append_inj' eq rfl; exact ⟨_, _, _, _, prior, built, receipt⟩
+    | append_singleton rest _ => rw [← List.append_assoc] at eq; exact ih ⟨rest, List.append_inj_left' eq rfl⟩
 
 /-- A successful append through the failed row rules out local evidence
 rejection. Both passes confirmed the same selection prefix. The underlying
@@ -143,18 +137,15 @@ public theorem Interrupted.retry {journal : SQLite.Journal} {other : Writer} {x 
   obtain ⟨first, row, later, earlier, item, rest, u, split, index, atItem, order, confirmed, failure⟩ :=
     failed.requests
   obtain ⟨seen, v, _, _, observed, bounds, classified, replay, _⟩ := done
-  have same := due_congr (agree seen v observed bounds first row later split index)
   obtain ⟨tail, eq⟩ := through first row later split index
-  rw [classified.exact, ← eq, due_append, same, order] at replay
-  obtain ⟨w, z, bytes, key, before, built, receipt⟩ := confirmed_at replay
-    (earlier := earlier) (item := item) (by simp)
+  rw [classified.exact, ← eq, due_append,
+    due_congr (agree seen v observed bounds first row later split index), order] at replay
+  obtain ⟨w, z, bytes, key, before, built, receipt⟩ := confirmed_at replay (earlier := earlier) (item := item) (by simp)
   rcases failure with ⟨_, rejected, _⟩ | ⟨_, ok, lost⟩
-  · rw [built] at rejected
-    contradiction
+  · simp [built] at rejected
   · cases built.symm.trans ok
     refine ⟨earlier, item, bytes, key, u, v, w, z, seen, ?_, atItem, built, confirmed, lost, observed, before, receipt⟩
-    rw [split, show first ++ row :: later = (first ++ [row]) ++ later by simp, due_append, order]
-    simp
+    rw [split, show first ++ row :: later = (first ++ [row]) ++ later by simp, due_append, order]; simp
 
 local notation "Model" => Hydra.Realization.Registration.State Journal.Attempt (List String) String ByteArray
 local notation "Row" => Journal.ReportAt (Iets.Report × String)
@@ -217,22 +208,18 @@ public theorem Interrupted.recovered {sqlite ledger : System.FilePath}
       ∀ first row later, rows.toList = first ++ row :: later → row.ordinal = n →
       ∀ r ∈ first ++ [row], demand limits rules grant work [] r ≠ [] →
         (r.report.1.name ∈ seen.toList.map (·.report.1.name) ↔
-          r.report.1.name ∈ prior.toList.map (·.report.1.name)) := by
-    intro seen u readAgain bound first row later split number r mem _
-    have asked := (through first row later split number).subset mem
-    have original : r ∈ rows.toList := by
-      rw [split]
-      exact (show first ++ [row] <+: first ++ row :: later from ⟨later, by simp⟩).subset mem
-    exact (again.agrees reopened readAgain bound r asked).trans (lookup.agrees opened read bounds r original).symm
-  obtain ⟨earlier, item, bytes, key, u, v, w, z, seen, dueNow, number, built, previous, lost, priorRead,
+          r.report.1.name ∈ prior.toList.map (·.report.1.name)) := fun seen u readAgain bound first row later split number r mem _ =>
+    (again.agrees reopened readAgain bound r ((through first row later split number).subset mem)).trans
+      (lookup.agrees opened read bounds r (by rw [split]; exact List.mem_append.mpr (by
+        rcases List.mem_append.mp mem with h | h <;> [exact .inl h; exact .inr (by simp_all)]))).symm
+  obtain ⟨earlier, item, bytes, _, u, v, w, z, seen, dueNow, number, built, previous, lost, priorRead,
     repeated, success⟩ := failed.retry done through agree
   obtain ⟨before, valid, _⟩ := represented previous start sound
   obtain ⟨calls, upper, next, later, hidden, linked⟩ :=
     commit earlier item bytes u seen v before dueNow number built previous valid lost priorRead
-  have saved := (Runtime.hidden_receipt calls hidden later).2
   obtain ⟨state, present, kept⟩ := represented repeated linked resumed
   obtain ⟨final, _, more, found⟩ := resumed w z z state _ _ present success (EIO.pure_eq _ _)
-  have same := more _ _ (kept _ _ saved)
+  have same := more _ _ (kept _ _ (Runtime.hidden_receipt calls hidden later).2)
   unfold Hydra.Protocol.ReportMaterialization.recorded at same found
   cases same.symm.trans found
   exact ⟨earlier, item, bytes, u, v, w, z, dueNow, number, built, previous, lost, repeated, success⟩
@@ -245,16 +232,13 @@ private theorem restored_at {pos : SQLite.Position}
     (bounds : ∀ row ∈ prior, row.ordinal < pos.next) :
     forIn prior (initial grant work) step s =
       .ok (prior.toList.foldl restore (initial grant work)) s := by
-  rw [← Array.forIn_toList]
-  simp only [← Array.mem_toList_iff] at bounds
-  generalize prior.toList = xs at *
-  generalize initial grant work = table
+  rw [← Array.forIn_toList]; simp only [← Array.mem_toList_iff] at bounds
+  generalize prior.toList = xs at *; generalize initial grant work = table
   induction xs generalizing table with
   | nil => rw [List.forIn_nil]; exact EIO.pure_eq _ _
   | cons row xs ih =>
     obtain ⟨lt, rest⟩ := List.forall_mem_cons.mp bounds
-    rw [List.forIn_cons, EIO.bind_of_ok _ (hstep row table lt)]
-    exact ih rest _
+    rw [List.forIn_cons, EIO.bind_of_ok _ (hstep row table lt)]; exact ih rest _
 
 /-- The registration loop returned normally, including evidence construction,
 before the consumer submitted this page to the checkpoint journal. -/
@@ -290,45 +274,28 @@ private theorem attributed_rounds {pairs : List (Pending × Hydra.Completion.Key
   induction rounds with
   | nil => exact ⟨[], .nil, by simp, rfl⟩
   | @push ps u v w item key _ registered returned ih =>
-    rw [EIO.pure_eq] at returned
-    cases returned
-    simp only [attributedRegistry] at registered
-    split at registered
-    · rename_i belongs
-      obtain ⟨bytes, start, output, receipt⟩ := EIO.bind_ok registered
-      obtain ⟨built, rfl⟩ := IO.ofExcept_ok output
-      obtain ⟨parents, prior, attributed, same⟩ := ih
-      refine ⟨_, .push prior receipt (EIO.pure_eq _ _), ?_, ?_⟩
-      · intro p h
-        rcases List.mem_append.mp h with old | fresh
-        · exact attributed p old
-        · obtain rfl := List.mem_singleton.mp fresh
-          rfl
-      · rw [same, List.map_append, List.map_singleton]
-        have source := attempt_eq belongs
-        cases item with
-        | mk origin ordinal evidence =>
-          cases origin
-          simp_all only [producerPair]
-    · exact False.elim (by rw [EIO.bind_throw_eq] at registered; cases registered)
+    obtain ⟨_, rfl⟩ := EIO.pure_ok returned
+    have source : item.origin.attempt = work.attempt := by
+      simp only [attributedRegistry] at registered; split at registered
+      · exact attempt_eq ‹_›
+      · exact False.elim (EIO.throw_bind_ok_absurd registered)
+    obtain ⟨bytes, built, receipt⟩ := attributed_ok source registered
+    obtain ⟨parents, prior, attributed, same⟩ := ih
+    refine ⟨_, .push prior receipt (EIO.pure_eq _ _), fun p h =>
+      (List.mem_append.mp h).elim (attributed p) (fun h => by obtain rfl := List.mem_singleton.mp h; rfl), ?_⟩
+    rw [same, List.map_append, List.map_singleton]
+    cases item with | mk origin _ _ => cases origin; simp_all [producerPair, rekey]
 
 private theorem mapped_receipts {sqlite : System.FilePath} {registrations : RegistrationSource}
     {pairs : Array (Pending × Hydra.Completion.Key)} {parents : List (ParentPair)}
     (same : pairs.toList = parents.map (producerPair work.attempt)) :
     (coverage registrations sqlite grant pairs).fresh = .ok (parents.map encodeReceipt).toArray := by
   let encode := fun (pair : Pending × Hydra.Completion.Key) => do
-    let bytes ← pair.1.evidence
-    pure (receipt (rekey grant pair.1 bytes) pair.2)
+    let bytes ← pair.1.evidence; pure (receipt (rekey grant pair.1 bytes) pair.2)
   have exactList (ps : List (ParentPair)) :
       (ps.map (producerPair work.attempt)).mapM encode = .ok (ps.map encodeReceipt) := by
-    induction ps with
-    | nil => rfl
-    | cons p rest ih =>
-      rw [List.map_cons, List.mapM_cons, ih]
-      rfl
-  change pairs.mapM encode = _
-  rw [Array.mapM_eq_mapM_toList, same, exactList]
-  rfl
+    induction ps with | nil => rfl | cons p rest ih => rw [List.map_cons, List.mapM_cons, ih]; rfl
+  change pairs.mapM encode = _; rw [Array.mapM_eq_mapM_toList, same, exactList]; rfl
 
 /-- The actual observation used for a grant's parent inventory. -/
 public def Inventory (sqlite : System.FilePath) (registrations : RegistrationSource)
@@ -353,11 +320,8 @@ public theorem SubmittedAs.encoded {sqlite : System.FilePath} {registrations : R
         Inventory sqlite registrations grant observed u v := by
   obtain ⟨after, pairs, loop, rfl, wrote⟩ := done
   obtain ⟨fold, rounds⟩ := Runtime.registerRows_returns _ _ _ _ _ _ _ _ _ _ _ loop
-  have classified : Classified limits rules grant work prior page.reports (pairs.toList.map Prod.fst) :=
-    ⟨after, fold⟩
   obtain ⟨parents, calls, source, same⟩ := attributed_rounds rounds
-  exact ⟨_, calls, source, by rw [← same, classified.exact], wrote,
-    mapped_receipts same, fun _ _ _ h => h⟩
+  exact ⟨_, calls, source, by rw [← same, Classified.exact ⟨after, fold⟩], wrote, mapped_receipts same, fun _ _ _ h => h⟩
 
 /-- Project the positively confirmed calls to the parent request and the
 actual key returned at each occurrence. -/
@@ -385,10 +349,7 @@ public theorem Registered.receipts
         i.evidence.toOption.map (rekey grant i)) := by
   obtain ⟨after, pairs, loop⟩ := done
   obtain ⟨fold, rounds⟩ := Runtime.registerRows_returns _ _ _ _ _ _ _ _ _ _ _ loop
-  have classified : Classified limits rules grant work prior rows (pairs.toList.map Prod.fst) :=
-    ⟨after, fold⟩
-  dsimp only
-  rw [← classified.exact]
+  dsimp only; rw [← Classified.exact ⟨after, fold⟩]
   exact (positive rounds).parentRounds
 
 /-- After a failed checkpoint append, a retry from the same frontier can
@@ -492,38 +453,18 @@ public theorem Rejected.requests (failed : Rejected registry limits rules grant 
   rcases stop with ⟨_, eq, bad, order, rounds⟩ |
       ⟨item, rest, next, u, _, producer, _, last, rounds, reply⟩
   · cases eq
-    refine ⟨first, _, [], t, ⟨_, split.symm⟩, ⟨z.1, ?_⟩, positive rounds,
-      .inl ⟨row, later, split, rfl, rfl, ?_⟩⟩
-    · rw [List.toList_toArray, List.append_nil, ← order]
-      exact previous
-    · unfold Core.selectRow at bad
-      dsimp only at bad
+    refine ⟨first, _, [], t, ⟨_, split.symm⟩, ⟨z.1, ?_⟩, positive rounds, .inl ⟨row, later, split, rfl, rfl, ?_⟩⟩
+    · rw [List.toList_toArray, List.append_nil, ← order]; exact previous
+    · unfold Core.selectRow at bad; dsimp only at bad
       repeat' split at bad
       all_goals cases bad
-      all_goals first | exact Or.inl rfl | exact Or.inr rfl
-  · refine ⟨first ++ [row], _, item :: rest, u, ⟨later, by simp [split]⟩, ⟨next, ?_⟩,
-      positive rounds, .inr ?_⟩
-    · simp only [List.foldlM_append, previous, List.foldlM_cons,
-        List.foldlM_nil, Option.bind_eq_bind, Option.bind_some, last]
-      rfl
-    have eq : (work.attempt == work.attempt) = true := by
-      change ((work.attempt.invocation == work.attempt.invocation) &&
-        (work.attempt.number == work.attempt.number)) = true
-      simp
+      all_goals first | exact .inl rfl | exact .inr rfl
+  · refine ⟨first ++ [row], _, item :: rest, u, ⟨later, by simp [split]⟩, ⟨next, ?_⟩, positive rounds, .inr ?_⟩
+    · simp only [List.foldlM_append, previous, List.foldlM_cons, List.foldlM_nil, Option.bind_eq_bind, Option.bind_some, last]; rfl
     cases reply with
     | unanswered => exact False.elim (other _ _ rfl)
-    | conflict answer | exhausted answer =>
-      simp only [attributedRegistry, producer, eq, ↓reduceIte] at answer
-      cases h : item.evidence with
-      | error =>
-        rw [h] at answer
-        erw [EIO.bind_of_error _ (IO.ofExcept_error_iff.mpr ⟨_, rfl, rfl, rfl⟩)] at answer
-        cases answer
-      | ok bytes =>
-        rw [h] at answer
-        erw [EIO.bind_of_ok _ (IO.ofExcept_ok_iff.mpr ⟨rfl, rfl⟩)] at answer
-        refine ⟨item, rest, bytes, rfl, h, ?_⟩
-        first | exact .inl ⟨rfl, answer⟩ | exact .inr ⟨rfl, answer⟩
+    | conflict answer => obtain ⟨bytes, built, ensured⟩ := attributed_ok producer answer; exact ⟨item, rest, bytes, rfl, built, .inl ⟨rfl, ensured⟩⟩
+    | exhausted answer => obtain ⟨bytes, built, ensured⟩ := attributed_ok producer answer; exact ⟨item, rest, bytes, rfl, built, .inr ⟨rfl, ensured⟩⟩
 
 /-- The named visit loses the distinction between exhaustion and conflict
 when it converts a registration refusal to a caller-visible diagnostic. -/
@@ -557,40 +498,25 @@ private theorem failedAtRegistration {ε : Type} {sqlite : System.FilePath} {reg
     (bounds : ∀ row ∈ prior, row.ordinal < pos.next) :
     Failed sqlite registrations store resolve journal registry limits config grant a t cause := by
   unfold Failed advance advanceUsing
-  have ok : IO.ofExcept (NamedCapacity.interpret grant.call.request.descriptor) a = .ok work a := by
-    rw [parsed, IO.ofExcept_ok_eq, EIO.pure_eq]
-  unfold Checked at checked
-  rw [EIO.bind_of_ok _ ok]
-  simp only [rulesFor, ← matched]
-  rw [EIO.bind_of_ok _ checked]
-  simp only [active, Bool.false_eq_true, ↓reduceIte, route]
-  rw [EIO.bind_of_ok _ confirmed]
+  rw [EIO.bind_of_ok _ (by rw [parsed, IO.ofExcept_ok_eq, EIO.pure_eq])]
+  simp only [rulesFor, ← matched]; rw [EIO.bind_of_ok _ checked]
+  simp only [active, Bool.false_eq_true, ↓reduceIte, route]; rw [EIO.bind_of_ok _ confirmed]
   simp only [beq_self_eq_true, ↓reduceIte]
-  have ordinary : IO.ofExcept (IetsInventoryProfile.ofBinding work.profileBinding) c = .ok none c := by
-    rw [mode, IO.ofExcept_ok_eq, EIO.pure_eq]
-  rw [EIO.bind_of_ok _ ordinary]
+  rw [EIO.bind_of_ok _ (by rw [mode, IO.ofExcept_ok_eq, EIO.pure_eq])]
   simp only [Option.isNone_none, ↓reduceIte]
-  rw [EIO.bind_of_ok _ frontier, EIO.bind_of_ok _ polled]
-  dsimp only
+  rw [EIO.bind_of_ok _ frontier, EIO.bind_of_ok _ polled]; dsimp only
   rw [EIO.bind_of_ok _ (EIO.pure_eq page e)]
-  simp only [proceed, Bool.false_eq_true, ↓reduceIte]
-  rw [EIO.bind_of_ok _ read]
+  simp only [proceed, Bool.false_eq_true, ↓reduceIte]; rw [EIO.bind_of_ok _ read]
   erw [EIO.bind_of_ok _ (restored_at (grant := grant) (work := work) (s := s)
     (step := fun row __s =>
       if row.ordinal < pos.next then pure (ForInStep.yield (__s.offer row.report.1.name row.report.1.result).2)
-      else do
-        throw (IO.userError "another consumer advanced the report cursor")
-        pure (ForInStep.yield (__s.offer row.report.1.name row.report.1.result).2))
+      else do throw (IO.userError "another consumer advanced the report cursor")
+              pure (ForInStep.yield (__s.offer row.report.1.name row.report.1.result).2))
     (fun row table lt => by simp only [lt, ↓reduceIte]; exact EIO.pure_eq _ _) bounds)]
-  rcases stop with ⟨reason, ⟨failed, _⟩, rfl⟩ | ⟨_, failed⟩ | ⟨v, _, after, pairs, completed, rfl, lost⟩
-  · erw [EIO.bind_of_ok _ failed]
-    cases reason <;> (dsimp only; exact EIO.throw_eq _ _)
-  · unfold Interrupted at failed
-    erw [EIO.bind_of_ok _ failed]
-    exact EIO.throw_eq _ _
-  · erw [EIO.bind_of_ok _ completed]
-    dsimp only
-    exact EIO.bind_of_error _ lost
+  rcases stop with ⟨reason, ⟨failed, _⟩, rfl⟩ | ⟨_, failed⟩ | ⟨_, _, _, _, completed, rfl, lost⟩
+  · erw [EIO.bind_of_ok _ failed]; cases reason <;> exact EIO.throw_eq _ _
+  · erw [EIO.bind_of_ok _ failed]; exact EIO.throw_eq _ _
+  · erw [EIO.bind_of_ok _ completed]; exact EIO.bind_of_error _ lost
 
 /-- After the selected visit's guards pass, an interruption exits the visit
 with the registration error and its final IO state. It does not authorize
@@ -615,11 +541,8 @@ public theorem Interrupted.aborts {ε : Type} {sqlite : System.FilePath} {regist
     (bounds : ∀ row ∈ prior, row.ordinal < pos.next) :
     Failed sqlite registrations store resolve journal registry limits config grant a t cause := by
   obtain ⟨first, row, later, _, _, _, _, split, _⟩ := failed.requests
-  have fresh : page.reports.isEmpty = false := by
-    rw [← Array.isEmpty_toList, split]
-    simp
-  exact failedAtRegistration (by simp [fresh]) (.inr (.inl ⟨n, failed⟩)) parsed matched checked active
-    route confirmed mode frontier polled read bounds
+  exact failedAtRegistration (by simp [show page.reports.isEmpty = false by rw [← Array.isEmpty_toList, split]; simp])
+    (.inr (.inl ⟨n, failed⟩)) parsed matched checked active route confirmed mode frontier polled read bounds
 
 /-- The rejected visit exits before submitting any checkpoint write. -/
 public theorem Rejected.aborts {ε : Type} {sqlite : System.FilePath} {registrations : RegistrationSource}
@@ -642,16 +565,10 @@ public theorem Rejected.aborts {ε : Type} {sqlite : System.FilePath} {registrat
     (bounds : ∀ row ∈ prior, row.ordinal < pos.next) :
     Failed sqlite registrations store resolve journal registry limits config grant a t (diagnostic reason) := by
   have fresh : page.reports.isEmpty = false := by
-    by_contra! empty
-    have eq : page.reports = #[] := by simpa using empty
-    obtain ⟨stop, _⟩ := failed
-    rw [eq] at stop
-    unfold Core.registerRows at stop
+    by_contra! empty; have eq : page.reports = #[] := by simpa using empty
+    obtain ⟨stop, _⟩ := failed; rw [eq] at stop; unfold Core.registerRows at stop
     simp only [← Array.forIn_toList, List.forIn_nil] at stop
-    erw [EIO.bind_of_ok _ (EIO.pure_eq _ _)] at stop
-    dsimp only at stop
-    rw [EIO.pure_eq] at stop
-    cases stop
+    erw [EIO.bind_of_ok _ (EIO.pure_eq _ _)] at stop; dsimp only at stop; rw [EIO.pure_eq] at stop; cases stop
   exact failedAtRegistration (by simp [fresh]) (.inl ⟨reason, failed, rfl⟩) parsed matched checked active
     route confirmed mode frontier polled read bounds
 

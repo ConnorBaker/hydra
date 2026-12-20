@@ -41,8 +41,7 @@ private theorem decoded_header {h : Header}
   cases count : position (Client.header snapshot).request_count with
   | error => simp [count, bind, Except.bind] at opened
   | ok n =>
-    have size : n = snapshot.requests.size := position_ok count
-    subst n
+    obtain rfl := position_ok count
     simp [count, codec, bind, Except.bind, Except.mapError] at opened
     split at opened
     · cases opened
@@ -108,19 +107,16 @@ public theorem InputDelivery.origin {initial : Entries}
     drawn, attributed, applied, entry, encoded, _⟩ := begin_receipt registered ran good delivery.1
   rw [allocated] at created
   cases created
-  have same : (Client.header snapshot).encode = input := by simpa using single
-  subst input
+  cases (by simpa using single : (Client.header snapshot).encode = input)
   cases fields : checkFields (Client.header snapshot).encode #[nested, text] with
-  | error => rw [fields] at parsed; cases parsed
-  | ok checked =>
-    cases checked
+  | error => simp [fields, SeqRight.seqRight, Except.bind] at parsed
+  | ok _ =>
     rw [fields] at parsed
     cases Except.ok.inj (outer.symm.trans parsed)
     cases decoded_header nestedCodec actual
     have sameToken : token = issued :=
       congrArg hydra_scheduler_v1.UploadAck.upload_id (Except.ok.inj (decoded.symm.trans (response issued encoded)))
-    subst issued
-    subst payload
+    subst issued payload
     exact ⟨a, b, status, raw, middle, now, ready, sent, paired, ran, good, drawn, attributed,
       applied, entry, AppendDelivery.appended registered allocated appends
         (later raw middle now ready drawn attributed applied)⟩
@@ -604,25 +600,26 @@ public theorem Input.throughFinish
   obtain ⟨distinct, count, recorded⟩ := pages.recorded
   obtain ⟨_, _, _, _, _, _, _, _, ⟨_, beginVisit⟩, _⟩ := origin
   have ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, ⟨_, finishVisit⟩, _⟩ := computed
-  have beginDispatch := (completed_iff.mp beginVisit).2.1
-  have finishDispatch := (completed_iff.mp finishVisit).2.1
-  have notBegin : firstKey ∉ keys := by
+  have notAppend {k : CallKey} {m : String} {req pay : ByteArray} {e x : World}
+      (dispatch : log.dispatch k = some ⟨"/hydra.scheduler.v1.SnapshotUpload/" ++ m, req, pay, e, x⟩)
+      (ne : "/hydra.scheduler.v1.SnapshotUpload/" ++ m ≠ "/hydra.scheduler.v1.SnapshotUpload/Append") :
+      k ∉ keys := by
     intro mem
-    obtain ⟨_, _, _, _, _, _, _, _, _, same, _⟩ := recorded firstKey mem
-    exact (by decide : "/hydra.scheduler.v1.SnapshotUpload/" ++ "Begin" ≠
-      "/hydra.scheduler.v1.SnapshotUpload/Append")
-      (congrArg Invocation.path (Option.some.inj (beginDispatch.symm.trans same)))
-  have notFinish : lastKey ∉ keys := by
-    intro mem
-    obtain ⟨_, _, _, _, _, _, _, _, _, same, _⟩ := recorded lastKey mem
-    exact (by decide : "/hydra.scheduler.v1.SnapshotUpload/" ++ "Finish" ≠
-      "/hydra.scheduler.v1.SnapshotUpload/Append")
-      (congrArg Invocation.path (Option.some.inj (finishDispatch.symm.trans same)))
+    obtain ⟨_, _, _, _, _, _, _, _, _, same, _⟩ := recorded k mem
+    exact ne (congrArg Invocation.path (Option.some.inj (dispatch.symm.trans same)))
+  have notBegin := notAppend (completed_iff.mp beginVisit).2.1 (by decide)
+  have notFinish := notAppend (completed_iff.mp finishVisit).2.1 (by decide)
   refine ⟨⟨?_, ?_⟩, count, first, last, rows, computed⟩
   · change (firstKey :: (keys ++ [lastKey])).Nodup
-    simp [List.nodup_append, distinct, notBegin, show firstKey ≠ lastKey from different]
-    rintro _ mem rfl
-    exact notFinish mem
+    rw [List.nodup_cons, List.nodup_append]
+    refine ⟨?_, distinct, List.nodup_singleton _, ?_⟩
+    · simp only [List.mem_append, List.mem_singleton, not_or]
+      exact ⟨notBegin, different⟩
+    · intro k hk b hb eq
+      simp only [List.mem_singleton] at hb
+      rw [hb] at eq
+      subst eq
+      exact notFinish hk
   · intro k mem
     change k ∈ firstKey :: (keys ++ [lastKey]) at mem
     simp only [List.mem_cons, List.mem_append, List.not_mem_nil, or_false] at mem

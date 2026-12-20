@@ -45,24 +45,12 @@ and the origin passed the launch's system and output checks. -/
     Store.DerivationReplica.stageAdvertised nix pair.1 pair.2 launch.request b = .ok receipt z ∧
     launch.prepare nix z = .ok prepared c
 
-private theorem discarded {α : Type} {action : IO α}
-    (ok : discard action s = .ok () t) : ∃ x, action s = .ok x t := by
-  change (do let _ ← action; pure () : IO Unit) s = _ at ok
-  obtain ⟨x, _, got, done⟩ := EIO.bind_ok ok
-  obtain ⟨_, rfl⟩ := EIO.pure_ok done
-  exact ⟨x, got⟩
-
 private theorem prepared
     (ok : prepareLaunch ⟨scope, .direct cache⟩ descriptor nix h b = .ok () c) :
     Staged nix scope cache descriptor h b c := by
-  unfold prepareLaunch at ok
-  obtain ⟨⟨expected, launch⟩, u, got, rest⟩ := EIO.bind_ok ok
-  obtain ⟨resolved, rfl⟩ := IO.ofExcept_ok got
-  dsimp only [endpoints] at rest
-  obtain ⟨_, z, copied, checked⟩ := EIO.bind_ok rest
-  obtain ⟨receipt, copied⟩ := discarded copied
-  obtain ⟨prepared, checked⟩ := discarded checked
-  exact ⟨expected, launch, receipt, prepared, z, resolve_exact resolved, resolved, copied, checked⟩
+  set_option experimental.vcgen true in
+  (apply Triple.of_ok ok; unfold prepareLaunch; vcgen); simp_all
+  exact ⟨_, _, _, _, _, resolve_exact ‹_›, ‹_›, ‹_›, ‹_›⟩
 
 private theorem staged_preflight
     (selected : ((·.1) <$> LaunchDescriptor.NamedCapacity.interpret h.dispatch.descriptor) =
@@ -72,14 +60,22 @@ private theorem staged_preflight
       h b = .ok true c) :
     Staged nix scope cache descriptor h b c := by
   unfold preflight at ready
-  obtain ⟨details, d, work, rest⟩ := EIO.bind_ok ready
-  simp only [selected] at work
-  obtain ⟨hdet, rfl⟩ := IO.ofExcept_ok work
-  cases hdet
-  rw [dynamic] at rest
-  obtain ⟨_, _, ran, done⟩ := EIO.bind_ok rest
-  obtain ⟨_, rfl⟩ := EIO.pure_ok done
-  exact prepared ran
+  simp only [selected, IO.ofExcept_ok_eq, pure_bind, dynamic] at ready
+  set_option experimental.vcgen true in
+  (apply Triple.of_ok ready; vcgen); simp_all
+  cases ‹PUnit›; exact prepared ‹_›
+
+private theorem checkLaunches_eq {Decision : Type} {x y : World}
+    {initial configured : ExecutionAuthority.Worker UInt64 UInt64 String Store.Realization.Bundle Decision}
+    (checked : checkLaunches initial nix scopes
+      (fun d => (·.1) <$> LaunchDescriptor.NamedCapacity.interpret d) x = .ok configured y)
+    (dynamic : scopeFor scopes descriptor = some ⟨scope, .direct cache⟩) :
+    configured = initial.withLaunchCheck
+      (preflight nix scopes (fun d => (·.1) <$> LaunchDescriptor.NamedCapacity.interpret d)) := by
+  unfold checkLaunches at checked
+  split at checked
+  · rename_i empty; simp [scopeFor, empty] at dynamic
+  exact (EIO.pure_ok checked).1.symm
 
 variable {worker : ExecutionAuthority.Worker UInt64 UInt64 String Store.Realization.Bundle}
   {route : Route} {call : Call}
@@ -89,23 +85,17 @@ private theorem current
     (probe : worker.Probed h s a b) :
     Delivered call a b (route, .current h) (.current true) := by
   obtain ⟨_, _, _, dispatch⟩ := probe
-  unfold ExecutionAuthority.Worker.UsesExecutionAt at uses
   rw [uses] at dispatch
   simp only [Route.execution, ↓reduceIte] at dispatch
   obtain ⟨reply, _, called, done⟩ := EIO.bind_ok dispatch
   cases reply with
   | current value =>
     cases value
-    · dsimp only at done
-      simp only [Bool.false_eq_true, ↓reduceIte] at done
+    · simp only [Bool.false_eq_true, ↓reduceIte] at done
       cases (EIO.pure_ok done).1
-    · dsimp only at done
-      simp only [↓reduceIte] at done
-      obtain ⟨_, rfl⟩ := EIO.pure_ok done
-      exact exchange_iff.mpr ⟨called, rfl⟩
-  | _ =>
-    dsimp only at done
-    exact False.elim (EIO.throw_ok_absurd done)
+    · simp only [↓reduceIte] at done
+      obtain ⟨_, rfl⟩ := EIO.pure_ok done; exact exchange_iff.mpr ⟨called, rfl⟩
+  | _ => exact (EIO.throw_ok_absurd done).elim
 
 /-- On a named worker configured for a direct cache, a fresh Start observed
 the dispatch as current, staged its exact work and passed the launch check
@@ -130,15 +120,12 @@ public theorem staged_start {opened installed x y z : World} {i : WorkerInstance
       configured.Handoff h z u v t := by
   have used := NamedAuthority.openNix_uses_journal created
   have guard := NamedAuthority.openNix_uses_execution created h
-  unfold checkLaunches at checked
-  split at checked
-  · rename_i empty
-    simp [scopeFor, empty] at dynamic
-  obtain ⟨rfl, rfl⟩ := EIO.pure_ok checked
+  have hcfg := checkLaunches_eq checked dynamic
+  subst hcfg
   obtain ⟨u, v, delivered, handoff⟩ := start_claim (used.withLaunchCheck _) started
   obtain ⟨a, b, c, probe, ready, pending⟩ := handoff.checked
-  refine ⟨a, b, c, u, v, probe, current guard probe, ?_, pending, delivered, handoff⟩
-  exact staged_preflight selected dynamic ready
+  exact ⟨a, b, c, u, v, probe, current guard probe, staged_preflight selected dynamic ready, pending,
+    delivered, handoff⟩
 
 /-- A managed boundary may use the same advertised transfer when origin
 and execution share a store. The exact dispatch is probed and prepared
@@ -157,11 +144,8 @@ public theorem managed_staged_start {Decision : Type} {x y z : World}
       Staged nix scope cache descriptor h b c ∧ initial.Rechecked h c u ∧
       claims.claim h.key h.dispatch (boundary.identity h) u = .ok .acquired v ∧
       configured.Handoff h z u v t := by
-  unfold checkLaunches at checked
-  split at checked
-  · rename_i empty
-    simp [scopeFor, empty] at dynamic
-  obtain ⟨rfl, rfl⟩ := EIO.pure_ok checked
+  have hcfg := checkLaunches_eq checked dynamic
+  subst hcfg
   obtain ⟨u, v, claim, handoff⟩ := (route.withLaunchCheck _).start started
   obtain ⟨a, b, c, probe, ready, pending⟩ := handoff.checked
   exact ⟨a, b, c, u, v, probe, staged_preflight selected dynamic ready, pending, claim, handoff⟩
@@ -188,21 +172,10 @@ public theorem retained_start {Decision : Type} {owner : InputRetention}
   obtain ⟨u, v, claim, handoff⟩ := (route.withLaunchCheck _).start started
   obtain ⟨a, b, f, probe, ready, pending⟩ := handoff.checked
   unfold InputRetention.preflight InputRetention.work at ready
-  obtain ⟨details, x, work, rest⟩ := EIO.bind_ok ready
-  simp only [selected] at work
-  obtain ⟨hdet, rfl⟩ := IO.ofExcept_ok work
-  cases hdet
-  rw [dynamic] at rest
-  dsimp only at rest
-  obtain ⟨⟨expected, launch⟩, y, got, rest⟩ := EIO.bind_ok rest
-  obtain ⟨resolved, rfl⟩ := IO.ofExcept_ok got
-  obtain ⟨receipt, c, staged, rest⟩ := EIO.bind_ok rest
-  obtain ⟨⟨registry, authority⟩, d, opened, rest⟩ := EIO.bind_ok rest
-  obtain ⟨pin, e, rooted, rest⟩ := EIO.bind_ok rest
-  obtain ⟨prepared, _, checked, done⟩ := EIO.bind_ok rest
-  obtain ⟨_, rfl⟩ := EIO.pure_ok done
-  exact ⟨expected, launch, a, b, c, d, e, _, u, v, receipt, registry, authority, pin, prepared,
-    probe, resolved, staged, opened, rooted, checked, pending, claim, handoff⟩
+  simp only [selected, IO.ofExcept_ok_eq, pure_bind, dynamic] at ready
+  set_option experimental.vcgen true in
+  (apply Triple.of_ok ready; vcgen); subst_vars
+  exact ⟨_, _, a, b, _, _, _, _, u, v, _, _, _, _, _, probe, ‹_›, ‹_›, ‹_›, ‹_›, ‹_›, pending, claim, handoff⟩
 
 /-- Retirement for an advertised profile passes through the original
 boundary's whole-attempt check, then the exact attached release. -/
@@ -218,47 +191,22 @@ public theorem retained_quiet {owner : InputRetention} {quiet}
       owner.registry nix scope a = .ok (registry, authority) b ∧
       authority.tryReleaseAttached (owner.boundary.occurrence h) (owner.attachment h) b =
         .ok .released t := by
-  unfold InputRetention.quiesce InputRetention.work at joined
-  obtain ⟨outcome, a, drained, rest⟩ := EIO.bind_ok joined
-  cases outcome with
-  | none => cases (EIO.pure_ok rest).1
-  | some receipt =>
-    dsimp only at rest
-    split at rest
-    · rename_i same
-      simp only [BEq.rfl, Bool.true_and, beq_iff_eq] at same
-      simp only [selected, dynamic] at rest
-      obtain ⟨result, u, ran, done⟩ := EIO.bind_ok rest
-      obtain ⟨hret, hut⟩ := EIO.pure_ok done
-      subst u
-      cases hret
-      have cleaned : owner.cleanup nix scope h a = .ok () t :=
-        EIO.lift_toBaseIO_ok ran
-      unfold InputRetention.cleanup at cleaned
-      obtain ⟨⟨registry, authority⟩, b, opened, rest⟩ := EIO.bind_ok cleaned
-      obtain ⟨result, _, released, done⟩ := EIO.bind_ok rest
-      cases result with
-      | released =>
-        obtain ⟨_, rfl⟩ := EIO.pure_ok done
-        exact ⟨same, a, b, registry, authority, drained, opened, released⟩
-      | _ => exact False.elim (EIO.throw_ok_absurd done)
-    · cases (EIO.pure_ok rest).1
+  unfold InputRetention.quiesce InputRetention.work InputRetention.cleanup at joined
+  simp only [selected, dynamic] at joined
+  set_option experimental.vcgen true in
+  (apply Triple.of_ok joined; vcgen) <;> simp_all
 
 /-- A cleanup error after a verified join is reported independently.
 The worker receives the original evidence even if diagnostic IO fails. -/
 public theorem cleanup_failed {owner : InputRetention} {quiet id} {error : IO.Error}
     (joined : owner.quiesce nix scopes id h s = .ok (some (quiet, .error error)) t) :
     ∃ u, (owner.managed nix scopes).quiesce id h s = .ok (some quiet) u := by
-  unfold InputRetention.managed
-  dsimp only
+  unfold InputRetention.managed; dsimp only
   let report := IO.eprintln s!"managed inputs {id.occurrence}: {error}"
   refine ⟨(report.toBaseIO t).state, ?_⟩
   rw [EIO.bind_of_ok _ joined]
   dsimp only
-  rw [EIO.bind_of_ok _ (by
-    change (discard (liftM report.toBaseIO : IO (Except IO.Error Unit)) : IO PUnit) t = _
-    rw [Functor.discard]
-    exact EIO.map_of_ok _ (EIO.lift_BaseIO_eq report.toBaseIO t))]
+  rw [EIO.bind_of_ok _ (EIO.discard_ok_iff.mpr ⟨_, EIO.lift_BaseIO_eq report.toBaseIO t⟩)]
   exact EIO.pure_eq (some quiet) _
 
 open Hydra.Agent.Recovery (ExecutionIdentity Journal)
@@ -277,26 +225,10 @@ public def InputClosed (journal : Journal UInt64 UInt64 String) (h : DispatchHan
 public theorem input_finished {journal : Journal UInt64 UInt64 String} {id : ExecutionIdentity}
     (ready : InputRetention.finished journal h id s = .ok true t) :
     InputClosed journal h id s t := by
-  unfold InputRetention.finished at ready
-  obtain ⟨status, u, read, ready⟩ := EIO.bind_ok ready
-  cases status with
-  | retiredUnused =>
-    obtain ⟨_, rfl⟩ := EIO.pure_ok ready
-    exact .inl read
-  | retiredClaimed =>
-    cases observed : journal.managed with
-    | none => rw [observed] at ready; cases (EIO.pure_ok ready).1
-    | some managed =>
-      rw [observed] at ready
-      obtain ⟨receipt, v, closed, done⟩ := EIO.bind_ok ready
-      cases receipt with
-      | none => cases (EIO.pure_ok done).1
-      | some receipt =>
-        obtain ⟨ok, eq⟩ := EIO.pure_ok done
-        subst v
-        simp only [Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq] at ok
-        exact .inr ⟨u, managed, receipt, read, observed, closed, ok⟩
-  | _ => cases (EIO.pure_ok ready).1
+  set_option experimental.vcgen true in
+  (apply Triple.of_ok ready; unfold InputRetention.finished; vcgen) <;> simp_all
+  · exact .inl ‹_›
+  · exact .inr ⟨_, _, _, ‹_›, ‹_›, ‹_›, ‹_›⟩
 
 /-- A failed advertised transfer ends this fresh Start at the failure's
 IO state, before the locked claim. It grants no authority to release. -/
@@ -313,21 +245,12 @@ public theorem staging_failed {Decision : Type} {x y : World} {error : IO.Error}
     (failed : Store.DerivationReplica.stageAdvertised nix (endpoints scope cache h).1
       (endpoints scope cache h).2 launch.request b = .error error t) :
     configured.start h s = .error error t := by
-  unfold checkLaunches at checked
-  split at checked
-  · rename_i empty
-    simp [scopeFor, empty] at dynamic
-  obtain ⟨rfl, rfl⟩ := EIO.pure_ok checked
+  rw [checkLaunches_eq checked dynamic]
   apply probe.failed
-  unfold preflight
-  rw [EIO.bind_of_ok _ (by simp only [selected]; exact IO.ofExcept_ok_iff.mpr ⟨rfl, rfl⟩)]
-  rw [dynamic]
-  dsimp only
-  rw [EIO.bind_of_error _ ?_]
-  unfold prepareLaunch
-  rw [EIO.bind_of_ok _ (by rw [resolved]; exact IO.ofExcept_ok_iff.mpr ⟨rfl, rfl⟩)]
-  dsimp only
-  exact EIO.bind_of_error _ (EIO.bind_of_error _ failed)
+  unfold preflight prepareLaunch
+  simp only [selected, IO.ofExcept_ok_eq, pure_bind, dynamic, resolved]
+  set_option experimental.vcgen true in
+  (apply Triple.error_of; vcgen) <;> simp_all
 
 /-- A transfer failure in the retaining launch check ends Start at that same
 IO state, before the registry is opened or the managed claim is attempted. -/
@@ -344,12 +267,9 @@ public theorem retained_staging_failed {Decision : Type} {owner : InputRetention
     (initial.withLaunchCheck (owner.preflight nix scopes)).start h s = .error error t := by
   apply probe.failed
   unfold InputRetention.preflight InputRetention.work
-  rw [EIO.bind_of_ok _ (by simp only [selected]; exact IO.ofExcept_ok_iff.mpr ⟨rfl, rfl⟩)]
-  rw [dynamic]
-  dsimp only
-  rw [EIO.bind_of_ok _ (by rw [resolved]; exact IO.ofExcept_ok_iff.mpr ⟨rfl, rfl⟩)]
-  dsimp only
-  exact EIO.bind_of_error _ failed
+  simp only [selected, IO.ofExcept_ok_eq, pure_bind, dynamic, resolved]
+  set_option experimental.vcgen true in
+  (apply Triple.error_of; vcgen) <;> simp_all
 
 open Hydra.Store.DerivationReplica
 open Hydra.Store.PublicationEvidence (Coherent)
@@ -412,24 +332,11 @@ public theorem Submitted.realized {u v : World} {job : NixSelection} {observer}
     ∃ trace a b, Agent.realizeFrom nix job.origin job.target job.storeDir job.job job.output
       trace a = .ok result b ∧ trace.isSome = observer.isSome := by
   have ran := posted.returned_iff.mp ran
-  unfold NixSelection.run NixSelection.runObserved at ran
-  cases observer with
-  | none =>
-    obtain ⟨_, _, read, rest⟩ := EIO.bind_ok ran
-    simp only [pure_bind] at rest
-    obtain ⟨rfl, rfl⟩ := EIO.pure_ok rest
-    exact ⟨none, _, _, read, rfl⟩
-  | some callback =>
-    obtain ⟨_, _, _, restRead⟩ := EIO.bind_ok ran
-    obtain ⟨_, _, found, finish⟩ := EIO.bind_ok restRead
-    obtain ⟨_, _, _, done⟩ := EIO.bind_ok finish
-    simp only [pure_bind] at done
-    split at done
-    · obtain ⟨_, _, _, ret⟩ := EIO.bind_ok done
-      obtain ⟨rfl, rfl⟩ := EIO.pure_ok ret
-      exact ⟨_, _, _, found, rfl⟩
-    · obtain ⟨rfl, rfl⟩ := EIO.pure_ok done
-      exact ⟨_, _, _, found, rfl⟩
+  set_option experimental.vcgen true in
+  (apply Triple.of_ok ran; unfold NixSelection.run NixSelection.runObserved; vcgen) <;>
+    (subst_vars; first
+      | exact ⟨none, _, _, ‹realizeFrom _ _ _ _ _ _ _ _ = _›, rfl⟩
+      | exact ⟨some _, _, _, ‹realizeFrom _ _ _ _ _ _ _ _ = _›, rfl⟩)
 
 /-- After selection, an IO error from the submitted action is the same
 error returned by realization. It leaves physical effects uncertain. -/
@@ -440,26 +347,11 @@ public theorem Submitted.failed {u v : World} {job : NixSelection} {observer}
     ∃ trace a, Agent.realizeFrom nix job.origin job.target job.storeDir job.job job.output
       trace a = .error error y ∧ trace.isSome = observer.isSome := by
   have ran := posted.returned_iff.mp ran
-  unfold NixSelection.run NixSelection.runObserved at ran
-  cases observer with
-  | none =>
-    rcases EIO.bind_error ran with failed | ⟨_, _, _, done⟩
-    · exact ⟨none, x, failed, rfl⟩
-    · simp only [pure_bind] at done
-      exact False.elim (EIO.pure_error_absurd done)
-  | some callback =>
-    rcases EIO.bind_error ran with failed | ⟨_, _, _, next⟩
-    · exact False.elim (EIO.lift_BaseIO_error_absurd failed)
-    rcases EIO.bind_error next with failed | ⟨_, _, _, finish⟩
-    · exact ⟨_, _, failed, rfl⟩
-    rcases EIO.bind_error finish with failed | ⟨_, _, _, done⟩
-    · exact False.elim (ST.Ref.get_EIO_error_absurd failed)
-    simp only [pure_bind] at done
-    split at done
-    · rcases EIO.bind_error done with failed | ⟨_, _, _, done⟩
-      · exact False.elim (EIO.lift_BaseIO_error_absurd failed)
-      · exact False.elim (EIO.pure_error_absurd done)
-    · exact False.elim (EIO.pure_error_absurd done)
+  set_option experimental.vcgen true in
+  (apply Triple.of_error ran; unfold NixSelection.run NixSelection.runObserved; vcgen) <;>
+    (subst_vars; first
+      | exact ⟨none, _, ‹realizeFrom _ _ _ _ _ _ _ _ = _›, rfl⟩
+      | exact ⟨some _, _, ‹realizeFrom _ _ _ _ _ _ _ _ = _›, rfl⟩)
 
 /-- Classify the returned action of this named dispatch. The command
 observation is internal to the worker. Posting alone supplies no return. -/
@@ -496,24 +388,17 @@ public theorem Submitted.observed {u v : World} {job : NixSelection} {publish}
       | some data => (publish h result data : IO Unit) c = .ok () y
       | none => c = y := by
   have ran := posted.returned_iff.mp ran
-  unfold NixSelection.run NixSelection.runObserved at ran
-  obtain ⟨seen, a, allocated, rest⟩ := EIO.bind_ok ran
-  obtain ⟨_, b, built, rest⟩ := EIO.bind_ok rest
-  obtain ⟨rows, c, read, rest⟩ := EIO.bind_ok rest
-  cases rows with
-  | none =>
-    obtain ⟨_, _, pair, done⟩ := EIO.bind_ok rest
-    obtain ⟨hpair, rfl⟩ := EIO.pure_ok pair
-    cases hpair
-    obtain ⟨rfl, rfl⟩ := EIO.pure_ok done
-    exact ⟨seen, a, b, _, none, allocated, NixInvocation.realized (by dsimp only at built; exact built), read, rfl⟩
-  | some data =>
-    obtain ⟨⟨⟩, _, called, rest⟩ := EIO.bind_ok rest
-    obtain ⟨_, _, pair, done⟩ := EIO.bind_ok rest
-    obtain ⟨hpair, rfl⟩ := EIO.pure_ok pair
-    cases hpair
-    obtain ⟨rfl, rfl⟩ := EIO.pure_ok done
-    exact ⟨seen, a, b, c, some data, allocated, NixInvocation.realized (by dsimp only at built; exact built), read, called⟩
+  set_option experimental.vcgen true in
+  (apply Triple.of_ok ran; unfold NixSelection.run NixSelection.runObserved; vcgen)
+  · subst_vars
+    exact ⟨_, _, _, _, some _, (EIO.lift_BaseIO_eq _ _).trans (by rw [‹IO.mkRef none x = _›]),
+      NixInvocation.realized ‹_›, ST.Ref.get_IO_eq_ok.mpr ‹_›,
+      (EIO.lift_BaseIO_eq _ _).trans (by rw [‹publish _ _ _ _ = _›])⟩
+  · subst_vars
+    obtain rfl : ‹Option (Array Store.Realization.Activity)› = none := by
+      cases ‹Option (Array Store.Realization.Activity)› <;> simp_all
+    exact ⟨_, _, _, _, none, (EIO.lift_BaseIO_eq _ _).trans (by rw [‹IO.mkRef none x = _›]),
+      NixInvocation.realized ‹_›, ST.Ref.get_IO_eq_ok.mpr ‹_›, rfl⟩
 
 /-- The worker service's pure selector chooses this same launch. Even
 an overlapping static profile cannot override a dynamic match. -/
@@ -562,12 +447,8 @@ public theorem staged_task {opened installed x y z : World} {i : WorkerInstance}
     probe, currentCall, resolved, copied, ready, rechecked, claim, posted, ?_⟩
   have choice := select_dynamic (profiles := profiles) (encoded := h.dispatch.descriptor)
     (work := fun value => (·.1) <$> LaunchDescriptor.NamedCapacity.interpret value)
-    selected dynamic (launch := launch) resolved
-  unfold checkLaunches at checked
-  split at checked
-  · rename_i empty
-    simp [scopeFor, empty] at dynamic
-  obtain ⟨rfl, rfl⟩ := EIO.pure_ok checked
+    selected dynamic resolved
+  have hcfg := checkLaunches_eq checked dynamic; subst hcfg
   unfold NamedAuthority.openNix NamedAuthority.openWorker openDirectWorker at created
   obtain ⟨_, _, _, rest⟩ := EIO.bind_ok created
   obtain ⟨_, _, _, done⟩ := EIO.bind_ok rest

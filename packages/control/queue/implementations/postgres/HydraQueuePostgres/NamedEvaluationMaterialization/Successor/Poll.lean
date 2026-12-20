@@ -15,15 +15,7 @@ namespace Hydra.Controller.NamedEvaluationMaterialization.Postgres.Successor
 open Hydra.Evaluator RemoteEvaluationWork
 
 /-- Outcomes of one opt-in roster callback. -/
-public inductive Poll where
-  /-- No successor transfer at the discovery read. Run ordinary reconciliation. -/
-  | ordinary
-  /-- A historical grant with no live visit or ticket to repair. -/
-  | inactive
-  /-- A visit of the pending winner. Even a matched prefix leaves the parent pending. -/
-  | visited (result : Visit)
-  /-- Confirmed registration and enrollment of an already accepted ticket. -/
-  | repaired
+public abbrev Poll := NamedEvaluationMaterialization.Successor.PollResult Visit
 
 /-- Test ticket presence for the original parent, rejecting an orphan
 delivery. A positive answer still requires full decoding at repair. -/
@@ -54,16 +46,12 @@ public def poll (c : Roster.Config) (render : Render) (original : JournalAuthori
   let some (target, repair) := c.successor | throw (IO.userError "missing successor policy")
   unless target = id ∧ route.claimant = c.placement.claimant do
     throw (IO.userError "crossed successor route")
-  match ← NamedEvaluationMaterialization.Successor.pollM {
-      discover := discover c.link c.scope c.placement original id token
-      ticket := fun d => ticket c.link repair d.receipt
-      repair := fun d => discard <| Selection.repair c.link render d.intent id route.claimant
-      active := Discovery.active
-      visit := fun d => visitScheduled c.link c.scope c.placement original route d.request
-    } with
-  | .ordinary => return .ordinary
-  | .inactive => return .inactive
-  | .visited v => return .visited v
-  | .repaired => return .repaired
+  NamedEvaluationMaterialization.Successor.pollM {
+    discover := discover c.link c.scope c.placement original id token
+    ticket := fun d => ticket c.link repair d.receipt
+    repair := fun d => discard <| Selection.repair c.link render d.intent id route.claimant
+    active := Discovery.active
+    visit := fun d => visitScheduled c.link c.scope c.placement original route d.request
+  }
 
 end Hydra.Controller.NamedEvaluationMaterialization.Postgres.Successor

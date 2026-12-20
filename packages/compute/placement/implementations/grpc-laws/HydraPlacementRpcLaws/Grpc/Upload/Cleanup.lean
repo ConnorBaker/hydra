@@ -56,9 +56,8 @@ public theorem Removed.stale {next final : Entries} {events : List Observation}
     (Edit.read ⟨token, toString offset⟩).commit host.policy time final = (.error missing, swept) := by
   obtain ⟨_, _, _, _, gone⟩ := removed
   obtain ⟨absent, rfl⟩ := later.absent gone
-  have miss : (Lifetime.sweep final time host.policy.idleMs)[token]? = none := by
-    simp [Lifetime.lookup_sweep, absent]
-  simp [Edit.commit, Edit.run, lookup, entry, miss, bind, Except.bind, throw, throwThe, MonadExceptOf.throw]
+  simp [Edit.commit, Edit.run, lookup, entry, Lifetime.lookup_sweep, absent,
+    bind, Except.bind, throw, throwThe, MonadExceptOf.throw]
 
 /-- Follow a successful registered Release back to the exact publication
 of the associated producer. The order premise excludes reallocation
@@ -80,8 +79,7 @@ public theorem Computed.removed {reply : ByteArray} {status : _root_.Grpc.Status
     release_receipt registered ran good
   rw [allocated] at created
   cases created
-  have same : (UploadId.mk token).encode = input := by simpa using single
-  subst input
+  cases (by simpa using single : (UploadId.mk token).encode = input)
   rw [codec] at parsed
   cases parsed
   obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, published, stored, _⟩ := computed
@@ -106,6 +104,7 @@ public theorem Computed.removed {reply : ByteArray} {status : _root_.Grpc.Status
 
 open hydra_scheduler_v1 (UploadPosition)
 open Hydra.Transport.Grpc (oneRequest)
+open _root_.Grpc.Server (findHandler)
 
 variable {next : Entries} {events : List Observation} {attempt : World} {input : ByteArray}
 
@@ -114,6 +113,25 @@ private theorem Removed.absent_after_sweep (removed : Removed host token snapsho
     (afterSweep host.table host.policy attempt)[token]? = none := by
   obtain ⟨_, _, _, _, gone⟩ := removed
   simp [afterSweep, Lifetime.lookup_sweep, (later.absent gone).1]
+
+private theorem missing_route {α β : Type} {path : String}
+    {fields : Array (Proto.Wire.WireType × Bool)} {decode : ByteArray → Except String α}
+    {handle : α → Nat → Transfer β} {encode : β → ByteArray} {req : α}
+    (found : findHandler host.server path =
+      some (.clientStream (oneRequest (handleMethod host.limits fields decode handle encode))))
+    (fits : input.size ≤ host.limits.requestBytes)
+    (decoded : (checkFields input fields *> decode input) = .ok req)
+    (rejected : (handle req input.size).run attempt =
+      .ok (.error ⟨.notFound, "unknown or expired placement upload", none⟩)
+        (afterRefusal host.table host.policy attempt)) :
+    Routes.Ran host.server path #[input] ByteArray.empty
+      ⟨.notFound, "unknown or expired placement upload", none⟩ attempt
+      (afterRefusal host.table host.policy attempt) := by
+  refine ⟨_, found, ?_⟩
+  rw [Hydra.Transport.Grpc.oneRequest_singleton]
+  unfold handleMethod
+  simp only [ite_eq_right (Nat.not_lt.mpr fits), decoded]
+  exact Hydra.WP.EIO.bind_ok_iff.mpr ⟨_, _, rejected, Hydra.WP.EIO.pure_eq _ _⟩
 
 /-- A Finish on this generation stops at the first unlock. The handler
 looks up the handle before parsing the position or calling the planner. -/
@@ -129,23 +147,17 @@ public theorem Removed.finish_missing {extent : String}
   obtain ⟨_, _, registered, allocated⟩ := host.installed
   let state := State.mk host.policy host.table host.planner
   let wire : UploadPosition := ⟨token, extent⟩
-  let missing : _root_.Grpc.Status := ⟨.notFound, "unknown or expired placement upload", none⟩
   have closed : (close state wire).run attempt =
-      .ok (.error missing) (afterRefusal host.table host.policy attempt) := by
+      .ok (.error ⟨.notFound, "unknown or expired placement upload", none⟩)
+        (afterRefusal host.table host.policy attempt) := by
     apply refused (op := .close wire)
     intro now
     simp [Edit.run, wire, entry, removed.absent_after_sweep later, bind, Except.bind]
     rfl
-  have rejected : (finish state wire).run attempt =
-      .ok (.error missing) (afterRefusal host.table host.policy attempt) := by
+  exact missing_route (position_routes registered allocated).1 fits decoded (by
     unfold finish
-    change ((close state wire).run >>= ExceptT.bindCont _) attempt = _
-    exact Hydra.WP.EIO.bind_ok_iff.mpr ⟨_, _, closed, Hydra.WP.EIO.pure_eq _ _⟩
-  refine ⟨_, (position_routes registered allocated).1, ?_⟩
-  rw [Hydra.Transport.Grpc.oneRequest_singleton]
-  unfold handleMethod
-  simp only [ite_eq_right (Nat.not_lt.mpr fits), decoded]
-  exact Hydra.WP.EIO.bind_ok_iff.mpr ⟨_, _, rejected, Hydra.WP.EIO.pure_eq _ _⟩
+    rw [Hydra.WP.ExceptT.run_bind, Hydra.WP.EIO.bind_of_ok _ closed]
+    exact Hydra.WP.EIO.pure_eq _ _)
 
 /-- A later Read cannot copy a page. A response copied before Release
 may still be delivered independently of this refusal. -/
@@ -161,24 +173,17 @@ public theorem Removed.read_missing {hint : Option Nat} {offset : String}
   obtain ⟨_, _, registered, allocated⟩ := host.installed
   let state := State.mk host.policy host.table host.planner
   let wire : UploadPosition := ⟨token, offset⟩
-  let missing : _root_.Grpc.Status := ⟨.notFound, "unknown or expired placement upload", none⟩
   have failed : (edit state (.read wire)).run attempt =
-      .ok (.error missing) (afterRefusal host.table host.policy attempt) := by
+      .ok (.error ⟨.notFound, "unknown or expired placement upload", none⟩)
+        (afterRefusal host.table host.policy attempt) := by
     apply refused (op := .read wire)
     intro now
     simp [Edit.run, lookup, wire, entry, removed.absent_after_sweep later, bind, Except.bind]
     rfl
-  have rejected : (read state host.limits (wire, hint)).run attempt =
-      .ok (.error missing) (afterRefusal host.table host.policy attempt) := by
-    change ((edit state (.read wire)).run >>= ExceptT.bindCont _) attempt = _
-    exact Hydra.WP.EIO.bind_ok_iff.mpr ⟨_, _, failed, Hydra.WP.EIO.pure_eq _ _⟩
-  refine ⟨_, (position_routes registered allocated).2, ?_⟩
-  rw [Hydra.Transport.Grpc.oneRequest_singleton]
-  unfold handleMethod
-  simp only [ite_eq_right (Nat.not_lt.mpr fits), decoded]
-  exact Hydra.WP.EIO.bind_ok_iff.mpr ⟨_, _, rejected, Hydra.WP.EIO.pure_eq _ _⟩
-
-open _root_.Grpc.Server (findHandler)
+  exact missing_route (position_routes registered allocated).2 fits decoded (by
+    unfold read
+    rw [Hydra.WP.ExceptT.run_bind, Hydra.WP.EIO.bind_of_ok _ failed]
+    exact Hydra.WP.EIO.pure_eq _ _)
 
 private theorem release_route (host : Listener) :
     let state := State.mk host.policy host.table host.planner
@@ -196,8 +201,7 @@ private theorem release_route (host : Listener) :
     obtain ⟨hr, _⟩ := Hydra.WP.EIO.pure_ok rest
     cases hr
     rfl
-  · obtain ⟨_, _, thrown, _⟩ := Hydra.WP.EIO.bind_ok registered
-    exact (Hydra.WP.EIO.throw_ok_absurd thrown).elim
+  · exact (Hydra.WP.EIO.throw_bind_ok_absurd registered).elim
 
 private theorem release_absent
     (gone : (afterSweep host.table host.policy attempt)[token]? = none)
@@ -205,20 +209,12 @@ private theorem release_absent
     (decoded : (checkFields input #[text] *> UploadId.decode input) = .ok ⟨token⟩) :
     Routes.Ran host.server "/hydra.scheduler.v1.SnapshotUpload/Release" #[input] ByteArray.empty
       ⟨.notFound, "unknown or expired placement upload", none⟩ attempt
-      (afterRefusal host.table host.policy attempt) := by
-  let state := State.mk host.policy host.table host.planner
-  let missing : _root_.Grpc.Status := ⟨.notFound, "unknown or expired placement upload", none⟩
-  have rejected : (release state ⟨token⟩).run attempt =
-      .ok (.error missing) (afterRefusal host.table host.policy attempt) := by
+      (afterRefusal host.table host.policy attempt) :=
+  missing_route (release_route host) fits decoded (by
     apply refused (op := .release token)
     intro now
     simp [Edit.run, entry, gone, bind, Except.bind]
-    rfl
-  refine ⟨_, release_route host, ?_⟩
-  rw [Hydra.Transport.Grpc.oneRequest_singleton]
-  unfold handleMethod
-  simp only [ite_eq_right (Nat.not_lt.mpr fits), decoded]
-  exact Hydra.WP.EIO.bind_ok_iff.mpr ⟨_, _, rejected, Hydra.WP.EIO.pure_eq _ _⟩
+    rfl)
 
 /-- Release cannot replay the earlier acknowledgement. Its only table
 effect is the idle sweep, which may remove other handles. -/
@@ -347,42 +343,51 @@ namespace Client
 /-- After the exchange, an ordinary cleanup result leaves the plan or
 error unchanged. This includes a reported transport cut. A thrown IO
 exception does not witness an ordinary cleanup result. -/
-private theorem liftM_of_ok {α : Type} {x : IO α} {a : α} {s t : World}
-    (h : x s = .ok a t) : (liftM x : ExceptT PlanError IO α).run s = .ok (.ok a) t :=
-  (Hydra.WP.EIO.bind_of_ok _ h).trans (Hydra.WP.EIO.pure_eq _ _)
+private theorem run_exchange_eq {endpoint : Endpoint} {deadline : Nat} {snapshot : Snapshot}
+    {limits : Envelope.Limits} {before middle last : World} {wire : UploadAck}
+    {opened : Opened snapshot} {outcome : Except PlanError Snapshot.Plan}
+    (valid : snapshot.validate ⟨snapshot.id, #[]⟩ = .ok ())
+    (began : (ack "Begin" (header snapshot).encode
+      { call := endpoint deadline, limits, snapshot }).run before = .ok (.ok wire) middle)
+    (selected : acceptBegin snapshot wire = .ok opened)
+    (exchanged : exchange (endpoint deadline) limits opened middle = .ok outcome last) :
+    run endpoint deadline snapshot limits before =
+      ((liftM IO.monoMsNow : IO Nat) >>= fun now =>
+        release (endpoint (min deadline (now + 250))) opened >>= fun _ =>
+        pure outcome) last := by
+  unfold run
+  rw [Hydra.WP.ExceptT.run_bind, Hydra.WP.EIO.bind_of_ok _
+    (by simp only [valid, Except.mapError, MonadExcept.ofExcept]
+        exact Hydra.WP.EIO.pure_eq (Except.ok () : Except PlanError Unit) _)]
+  dsimp only
+  rw [Hydra.WP.ExceptT.run_bind, Hydra.WP.EIO.bind_of_ok _ began]
+  dsimp only
+  rw [Hydra.WP.ExceptT.run_bind, Hydra.WP.EIO.bind_of_ok _
+    (by simp only [MonadExcept.ofExcept, selected]
+        exact Hydra.WP.EIO.pure_eq (Except.ok opened : Except PlanError (Opened snapshot)) _)]
+  dsimp only
+  rw [Hydra.WP.ExceptT.run_bind, Hydra.WP.EIO.bind_of_ok _
+    (show (liftM (m := IO) (exchange (endpoint deadline) limits opened) : ExceptT PlanError IO _).run middle =
+      .ok (.ok outcome) last from Hydra.WP.ExceptT.lift_ok_iff.mpr exchanged)]
+  dsimp only
+  have s1 : (liftM IO.monoMsNow : ExceptT PlanError IO Nat).run =
+      Except.ok <$> (liftM IO.monoMsNow : IO Nat) := rfl
+  have s2 (now : Nat) :
+      (liftM (m := IO) (release (endpoint (min deadline (now + 250))) opened) :
+        ExceptT PlanError IO (Except PlanError ByteArray)).run =
+      Except.ok <$> release (endpoint (min deadline (now + 250))) opened := rfl
+  rw [Hydra.WP.ExceptT.run_bind, s1, map_eq_pure_bind, bind_assoc]
+  refine congrFun (congrArg ((liftM IO.monoMsNow : IO Nat) >>= ·) (funext fun now => ?_)) last
+  rw [pure_bind]
+  dsimp only
+  rw [Hydra.WP.ExceptT.run_bind, s2, map_eq_pure_bind, bind_assoc]
+  refine congrArg (release (endpoint (min deadline (now + 250))) opened >>= ·) (funext fun _ => ?_)
+  rw [pure_bind]
+  rfl
 
-private theorem base_liftM_of_ok {α : Type} {x : BaseIO α} {a : α} {s t : World}
-    (h : (liftM x : IO α) s = .ok a t) :
-    (liftM x : ExceptT PlanError IO α).run s = .ok (.ok a) t := by
-  change ((liftM x : IO α) >>= fun a => pure (Except.ok a)) s = .ok (.ok a) t
-  exact (Hydra.WP.EIO.bind_of_ok _ h).trans (Hydra.WP.EIO.pure_eq _ _)
-
-private theorem exceptT_bind_of_ok {α β : Type} (x : ExceptT PlanError IO α)
-    (k : α → ExceptT PlanError IO β) {a : α} {s m : World}
-    (hx : x.run s = .ok (.ok a) m) :
-    (x >>= k).run s = (k a).run m :=
-  Hydra.WP.EIO.bind_of_ok _ hx
-
-private theorem exceptT_liftM_bind {α β : Type} {x : IO α} {k : α → ExceptT PlanError IO β}
-    {res : Except PlanError β} {s t : World}
-    (ok : ((liftM x : ExceptT PlanError IO α) >>= k).run s = .ok res t) :
-    ∃ a m, x s = .ok a m ∧ (k a).run m = .ok res t := by
-  obtain ⟨val, _, h1, h2⟩ := Hydra.WP.EIO.bind_ok ok
-  obtain ⟨a, m, hx, hp⟩ := Hydra.WP.EIO.bind_ok h1
-  obtain ⟨rfl, rfl⟩ := Hydra.WP.EIO.pure_ok hp
-  exact ⟨a, m, hx, h2⟩
-
-private theorem exceptT_base_liftM_bind {α β : Type} {x : BaseIO α} {k : α → ExceptT PlanError IO β}
-    {res : Except PlanError β} {s t : World}
-    (ok : ((liftM x : ExceptT PlanError IO α) >>= k).run s = .ok res t) :
-    ∃ a m, (liftM x : IO α) s = .ok a m ∧ (k a).run m = .ok res t := by
-  dsimp only [Bind.bind, ExceptT.bind, ExceptT.run] at ok
-  obtain ⟨val, _, h1, h2⟩ := Hydra.WP.EIO.bind_ok ok
-  change ((liftM x : IO α) >>= fun a => pure (Except.ok a)) s = .ok val _ at h1
-  obtain ⟨a, m, hx, hp⟩ := Hydra.WP.EIO.bind_ok h1
-  obtain ⟨rfl, rfl⟩ := Hydra.WP.EIO.pure_ok hp
-  exact ⟨a, m, hx, h2⟩
-
+/-- After the exchange, an ordinary cleanup result leaves the plan or
+error unchanged. This includes a reported transport cut. A thrown IO
+exception does not witness an ordinary cleanup result. -/
 public theorem run_after_exchange {endpoint : Endpoint} {deadline : Nat} {snapshot : Snapshot}
     {limits : Envelope.Limits} {before middle last after : World} {wire : UploadAck}
     {opened : Opened snapshot} {outcome observed : Except PlanError Snapshot.Plan}
@@ -393,21 +398,16 @@ public theorem run_after_exchange {endpoint : Endpoint} {deadline : Nat} {snapsh
     (exchanged : exchange (endpoint deadline) limits opened middle = .ok outcome last) :
     run endpoint deadline snapshot limits before = .ok observed after ↔
       observed = outcome ∧ Cleanup endpoint deadline opened.wire.upload_id last after := by
-  unfold run
-  rw [exceptT_bind_of_ok _ _ (by simp [valid, Except.mapError, MonadExcept.ofExcept]; exact Hydra.WP.EIO.pure_eq _ _)]
-  rw [exceptT_bind_of_ok _ _ began]
-  rw [exceptT_bind_of_ok _ _ (by simp [MonadExcept.ofExcept, selected]; exact Hydra.WP.EIO.pure_eq _ _)]
-  rw [exceptT_bind_of_ok _ _ (liftM_of_ok exchanged)]
+  rw [run_exchange_eq valid began selected exchanged]
   constructor
   · intro returned
-    obtain ⟨now, start, clock, rest⟩ := exceptT_base_liftM_bind returned
-    obtain ⟨reply, stop, attempted, done⟩ := exceptT_liftM_bind rest
+    obtain ⟨now, start, clock, rest⟩ := Hydra.WP.EIO.bind_ok returned
+    obtain ⟨reply, stop, attempted, done⟩ := Hydra.WP.EIO.bind_ok rest
     obtain ⟨hd, rfl⟩ := Hydra.WP.EIO.pure_ok done
     cases hd
     exact ⟨rfl, now, start, reply, clock, attempted⟩
   · rintro ⟨rfl, now, start, reply, clock, attempted⟩
-    rw [exceptT_bind_of_ok _ _ (base_liftM_of_ok clock)]
-    rw [exceptT_bind_of_ok _ _ (liftM_of_ok (x := release (endpoint (min deadline (now + 250))) opened) attempted)]
+    erw [Hydra.WP.EIO.bind_of_ok _ clock, Hydra.WP.EIO.bind_of_ok _ attempted]
     exact Hydra.WP.EIO.pure_eq _ _
 
 open Read (Call loop)
@@ -438,22 +438,17 @@ private theorem exceptT_bind_returns {α β : Type} {x : ExceptT PlanError IO α
     | .error _ => pure_returns
     | .ok a => rest a
 
-private theorem except_returns {α : Type} (e : Except PlanError α) :
-    Returns (MonadExcept.ofExcept e : ExceptT PlanError IO α).run := by
-  cases e <;> exact pure_returns
+private theorem ofExcept_returns {ε α : Type} (x : Except ε α) :
+    Returns (MonadExcept.ofExcept x : ExceptT ε IO α).run := by
+  cases x <;> simp [MonadExcept.ofExcept, throw, throwThe, MonadExceptOf.throw] <;> exact pure_returns
 
-private theorem upload_ofExcept_returns {α : Type} (env : Read.UploadEnv) (e : Except PlanError α) :
-    Returns ((MonadExcept.ofExcept e : Read.UploadM α) env).run := by
-  cases e <;> exact pure_returns
+private theorem ofExcept_readerT_returns {ε ρ α : Type} (x : Except ε α) (r : ρ) :
+    Returns ((MonadExcept.ofExcept x : ReaderT ρ (ExceptT ε IO) α) r).run := by
+  cases x <;> simp [MonadExcept.ofExcept, throw, throwThe, MonadExceptOf.throw] <;> exact pure_returns
 
-private theorem done_returns (env : Read.UploadEnv) (snapshot : Snapshot) (extent : Nat)
-    (rows : Response.Rows) : Returns (Read.done snapshot extent rows env).run := by
-  unfold Read.done
-  cases Response.complete snapshot extent rows <;> exact pure_returns
-
-private theorem liftM_returns {α : Type} {x : IO α} (rx : Returns x) :
-    Returns (liftM x : ExceptT PlanError IO α).run :=
-  bind_returns rx fun _ => pure_returns
+private theorem Checked_if_pure {α : Type} {c : Prop} [Decidable c] {a b : α} :
+    Returns (if c then pure a else pure b : IO α) := by
+  split <;> exact pure_returns
 
 private def Checked (call : Call) : Prop := ∀ method bytes, Returns (call method bytes)
 
@@ -465,23 +460,23 @@ private theorem native_checked (host : String) (address : Std.Net.SocketAddressV
   split
   · exact pure_returns
   unfold receive
-  apply bind_returns (base_returns _)
-  rintro (cause | (cause | response)) <;> dsimp only
-  · exact pure_returns
-  · exact pure_returns
-  split <;> try exact pure_returns
-  split <;> try exact pure_returns
-  split <;> exact pure_returns
+  refine bind_returns (base_returns _) fun
+    | .error _ | .ok (.error _) => pure_returns
+    | .ok (.ok _) => by
+      split <;> try exact pure_returns
+      split <;> try exact pure_returns
+      split <;> try exact pure_returns
+      exact Checked_if_pure
 
 variable {call : Call} {snapshot : Snapshot} {token : String} {limits : Limits}
 
 private theorem ack_returns (checked : Checked call) (method : String) (bytes : ByteArray) :
     Returns (ack method bytes { call, limits, token, snapshot }).run :=
-  exceptT_bind_returns (checked _ _) fun _ => upload_ofExcept_returns _ _
+  exceptT_bind_returns (checked _ _) fun payload => ofExcept_readerT_returns (decodeAck payload) _
 
 private theorem append_returns (checked : Checked call) (start next : Nat) (packed : ByteArray) :
     Returns (appendPage start next packed { call, limits, token, snapshot }).run :=
-  exceptT_bind_returns (ack_returns checked _ _) fun _ => except_returns _
+  exceptT_bind_returns (ack_returns checked _ _) fun _ => ofExcept_returns _
 
 private theorem send_returns (checked : Checked call) (start next envelope : Nat)
     (packed : ByteArray) (fuel : Nat) :
@@ -499,45 +494,35 @@ private theorem send_returns (checked : Checked call) (start next envelope : Nat
     · split
       · exact ih _ _ _ _
       split
-      · apply exceptT_bind_returns (append_returns checked _ _ _)
-        intro _
-        dsimp only
-        split
-        · exact ih _ _ _ _
-        · exact pure_returns
+      · refine exceptT_bind_returns (append_returns checked _ _ _) fun _ => by
+          dsimp only; split <;> [exact ih _ _ _ _; exact pure_returns]
       · exact pure_returns
     · exact pure_returns
 
 private theorem read_returns (checked : Checked call) (extent : Nat) (rows : Response.Rows)
     (fuel : Nat) : Returns (loop extent rows fuel { call, token, snapshot }).run := by
   induction fuel generalizing rows with
-  | zero => rw [loop]; exact done_returns _ _ _ _
+  | zero =>
+    rw [loop]
+    unfold Read.done
+    cases Response.complete snapshot extent rows <;> exact pure_returns
   | succ fuel ih =>
     rw [loop]
     dsimp only
     split
-    · exact done_returns _ _ _ _
-    apply exceptT_bind_returns (checked _ _)
-    intro payload
-    dsimp only
-    apply exceptT_bind_returns (upload_ofExcept_returns _ _)
-    intro _
-    apply exceptT_bind_returns (upload_ofExcept_returns _ _)
-    intro _
-    exact ih _
+    · unfold Read.done
+      cases Response.complete snapshot extent rows <;> exact pure_returns
+    refine exceptT_bind_returns (checked _ _) fun payload =>
+      exceptT_bind_returns (ofExcept_readerT_returns _ _) fun _ =>
+      exceptT_bind_returns (ofExcept_readerT_returns _ _) fun next => ih next
 
 private theorem exchange_returns (checked : Checked call) (opened : Opened snapshot) :
     Returns (exchange call limits opened) := by
   unfold exchange exchangeM sendPagesM
-  apply exceptT_bind_returns (send_returns checked _ _ _ _ _)
-  intro _
-  apply exceptT_bind_returns (ack_returns checked _ _)
-  intro _
-  dsimp only
-  apply exceptT_bind_returns (upload_ofExcept_returns _ _)
-  intro extent
-  unfold Read.readPlan
-  exact read_returns checked _ _ _
+  refine exceptT_bind_returns (send_returns checked _ _ _ _ _) fun _ =>
+    exceptT_bind_returns (ack_returns checked _ _) fun closed =>
+    exceptT_bind_returns (ofExcept_readerT_returns (finishExtent closed opened.wire.upload_id snapshot) _)
+      fun extent => read_returns checked extent _ _
 
 /-- In the Lean IO model the native upload adapter wraps even thrown transport
 errors as ordinary outcomes. This gives no network progress guarantee. -/
@@ -549,19 +534,13 @@ public theorem planBefore_returns (host : String) (address : Std.Net.SocketAddre
   split
   · exact pure_returns
   unfold run
-  apply exceptT_bind_returns (except_returns _)
-  intro _
-  apply exceptT_bind_returns (ack_returns (native_checked host address deadline limits) _ _)
-  intro _
-  apply exceptT_bind_returns (except_returns _)
-  intro opened
-  apply exceptT_bind_returns (liftM_returns (exchange_returns (native_checked host address deadline limits) opened))
-  intro result
-  apply exceptT_bind_returns (liftM_returns (base_returns IO.monoMsNow))
-  intro now
-  apply exceptT_bind_returns (liftM_returns (native_checked host address _ limits _ _))
-  intro _
-  exact pure_returns
+  refine exceptT_bind_returns (ofExcept_returns ((Snapshot.validate snapshot ⟨snapshot.id, #[]⟩).mapError PlanError.invalidRequest)) fun _ =>
+    exceptT_bind_returns (ack_returns (native_checked host address deadline limits) _ _) fun wire =>
+    exceptT_bind_returns (ofExcept_returns (acceptBegin snapshot wire)) fun opened =>
+    exceptT_bind_returns (bind_returns (exchange_returns (native_checked host address deadline limits) opened) fun _ => pure_returns) fun _ =>
+    exceptT_bind_returns (bind_returns (base_returns IO.monoMsNow) fun _ => pure_returns) fun now =>
+    exceptT_bind_returns (bind_returns (native_checked host address (min deadline (now + 250)) limits _ _) fun _ => pure_returns) fun _ =>
+    pure_returns
 
 /-- Once the native upload caller has checked Begin, even a transport failure in
 Release leaves the exchange result unchanged. The cleanup witness records
@@ -603,13 +582,8 @@ public theorem run_release_exception {endpoint : Endpoint} {deadline now : Nat}
     (thrown : endpoint (min deadline (now + 250)) "Release"
       (UploadId.encode ⟨opened.wire.upload_id⟩) start = .error cause after) :
     run endpoint deadline snapshot limits before = .error cause after := by
-  unfold run
-  rw [exceptT_bind_of_ok _ _ (by simp [valid, Except.mapError, MonadExcept.ofExcept]; exact Hydra.WP.EIO.pure_eq _ _)]
-  rw [exceptT_bind_of_ok _ _ began]
-  rw [exceptT_bind_of_ok _ _ (by simp [MonadExcept.ofExcept, selected]; exact Hydra.WP.EIO.pure_eq _ _)]
-  rw [exceptT_bind_of_ok _ _ (liftM_of_ok exchanged)]
-  rw [exceptT_bind_of_ok _ _ (base_liftM_of_ok clock)]
-  exact Hydra.WP.EIO.bind_of_error _ (Hydra.WP.EIO.bind_of_error _ thrown)
+  rw [run_exchange_eq valid began selected exchanged, Hydra.WP.EIO.bind_of_ok _ clock]
+  exact Hydra.WP.EIO.bind_of_error _ thrown
 
 end Client
 end Hydra.Scheduler.Grpc.Upload

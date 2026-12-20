@@ -35,15 +35,7 @@ public structure Comparison where
 
 /-- A deferred comparison can be retried on a later bounded turn.
 A rejected observation is distinct from an open short prefix. -/
-public inductive Visit where
-  /-- The held row did not qualify or a dispatch check failed. Start may already have occurred. -/
-  | skipped
-  /-- A poll returned no further reports before the successor covered the retained prefix. -/
-  | deferred
-  /-- The prefix comparison failed on a read, an empty prefix, a mismatch or an early seal. -/
-  | rejected (why : Remote.RecoveryPrefix.Error)
-  /-- The successor reproduced the retained prefix and a final read confirmed the expected dispatch. -/
-  | matched (result : Comparison)
+public abbrev Visit := NamedEvaluationMaterialization.Successor.VisitResult Comparison Remote.RecoveryPrefix.Error
 
 /-- Full pending dispatch for the first conditional assignment. -/
 public def expected (call : GrantCall) : GrantRecovery.Dispatch UInt64 UInt64 String :=
@@ -77,27 +69,23 @@ Recheck after polling before returning the matched observations. -/
 public def visit (l : Transfer grouped) (i : Intent) {id : JournalAuthority.Id} (route : Protected ε id)
     (row : Row l i route.claimant) : IO Visit := do
   let c := l.evaluator.config
-  match ← NamedEvaluationMaterialization.Successor.visitM
-      (Recovered := Receipt × Descriptor)
-      (Confirmed := fun rec => Remote.RecoveryPrefix.Confirmed
-        rec.2.attempt rec.2.source (fun row => row.2.toUTF8) rec.1.retained.reports) {
-      recover := recover l i route row
-      reopen := fun _ => ResourceReservedPostgres.reopen l.tx c.pool c.limits c.pin.identity
-      begin := fun store rec => do
-        match ← NamedCapacity.begin (restricted store rec.1.successor) (.bound route) rec.1.successor with
-        | .ok reply => pure (some reply)
-        | .error .notDispatched => pure none
-        | .error _ => throw (IO.userError "unconfirmed successor Start")
-      compare := fun rec =>
-        Remote.RecoveryPrefix.compare (fun report => report.2.toUTF8)
-          (IetsJournal.reader route.reader.reader) rec.2.attempt rec.2.source rec.1.retained.reports i.frontier
-      dispatched := fun store rec => do
-        return decide ((← store.authority.dispatch rec.1.successor.key) = some (expected rec.1.successor))
-      finish := fun rec admission confirmed => ⟨rec.1, rec.2, admission, confirmed⟩
-    } with
-  | .skipped => return .skipped
-  | .deferred => return .deferred
-  | .rejected reason => return .rejected reason
-  | .matched result => return .matched result
+  NamedEvaluationMaterialization.Successor.visitM
+    (Recovered := Receipt × Descriptor)
+    (Confirmed := fun rec => Remote.RecoveryPrefix.Confirmed
+      rec.2.attempt rec.2.source (fun row => row.2.toUTF8) rec.1.retained.reports) {
+    recover := recover l i route row
+    reopen := fun _ => ResourceReservedPostgres.reopen l.tx c.pool c.limits c.pin.identity
+    begin := fun store rec => do
+      match ← NamedCapacity.begin (restricted store rec.1.successor) (.bound route) rec.1.successor with
+      | .ok reply => pure (some reply)
+      | .error .notDispatched => pure none
+      | .error _ => throw (IO.userError "unconfirmed successor Start")
+    compare := fun rec =>
+      Remote.RecoveryPrefix.compare (fun report => report.2.toUTF8)
+        (IetsJournal.reader route.reader.reader) rec.2.attempt rec.2.source rec.1.retained.reports i.frontier
+    dispatched := fun store rec => do
+      return decide ((← store.authority.dispatch rec.1.successor.key) = some (expected rec.1.successor))
+    finish := fun rec admission confirmed => ⟨rec.1, rec.2, admission, confirmed⟩
+  }
 
 end Hydra.Controller.NamedEvaluationMaterialization.Postgres.Successor
