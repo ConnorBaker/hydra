@@ -58,38 +58,23 @@ public theorem routed {c render original} {id : JournalAuthority.Id}
     (ok : poll c render original route token s = .ok result t) :
     Routed c render original route token result s t := by
   unfold poll at ok
-  cases enabled : c.successor with
-  | none =>
-    simp only [enabled] at ok
-    exact False.elim (EIO.throw_ok_absurd ok)
-  | some pair =>
-    rcases pair with ⟨target, repair⟩
-    simp only [enabled] at ok
-    by_cases hguard : target = id ∧ route.claimant = c.placement.claimant
-    · simp only [hguard] at ok
-      rcases hguard with ⟨rfl, hclaim⟩
-      have hres := NamedEvaluationMaterialization.Successor.pollM_ok ok
-      cases result with
-      | ordinary => exact ⟨repair, enabled, hclaim, hres⟩
-      | repaired =>
-        obtain ⟨d, a, b, hdisc, htick, hrep⟩ := hres
-        obtain ⟨item, hitem⟩ := EIO.discard_ok hrep
-        have htrue : repair = true := by
-          cases repair
-          · apply False.elim
-            apply Triple.of_ok htick
-            unfold ticket
-            vcgen
-          · rfl
-        rw [← hclaim] at hitem
-        exact ⟨repair, enabled, hclaim, d, a, b, hdisc, htrue, htick, item, hitem⟩
-      | inactive =>
-        obtain ⟨d, a, hdisc, htick, hact⟩ := hres
-        exact ⟨repair, enabled, hclaim, d, a, t, hdisc, htick, hact, rfl⟩
-      | visited v =>
-        obtain ⟨d, a, b, hdisc, htick, hact, hvis⟩ := hres
-        exact ⟨repair, enabled, hclaim, d, a, b, hdisc, htick, hact, hvis⟩
-    · simp only [hguard, ↓reduceIte] at ok
-      exact False.elim (EIO.throw_bind_ok_absurd ok)
+  cases enabled : c.successor <;> simp only [enabled] at ok
+  · exact False.elim (EIO.throw_ok_absurd ok)
+  rename_i pair; rcases pair with ⟨target, repair⟩
+  by_cases hguard : target = id ∧ route.claimant = c.placement.claimant
+  · simp only [hguard] at ok; rcases hguard with ⟨rfl, hclaim⟩
+    have hres := NamedEvaluationMaterialization.Successor.pollM_ok ok
+    cases result with
+    | ordinary => exact ⟨repair, enabled, hclaim, hres⟩
+    | repaired =>
+      obtain ⟨d, a, b, hdisc, htick, hrep⟩ := hres
+      obtain ⟨item, hitem⟩ := EIO.discard_ok hrep
+      have htrue : repair = true := by
+        cases repair <;> [exact False.elim (by apply Triple.of_ok htick; unfold ticket; vcgen); rfl]
+      rw [← hclaim] at hitem
+      exact ⟨repair, enabled, hclaim, d, a, b, hdisc, htrue, htick, item, hitem⟩
+    | inactive => obtain ⟨d, a, hdisc, htick, hact⟩ := hres; exact ⟨repair, enabled, hclaim, d, a, t, hdisc, htick, hact, rfl⟩
+    | visited v => obtain ⟨d, a, b, hdisc, htick, hact, hvis⟩ := hres; exact ⟨repair, enabled, hclaim, d, a, b, hdisc, htick, hact, hvis⟩
+  · simp only [hguard, ↓reduceIte] at ok; exact False.elim (EIO.throw_bind_ok_absurd ok)
 
 end Hydra.Controller.NamedEvaluationMaterialization.Postgres.Successor

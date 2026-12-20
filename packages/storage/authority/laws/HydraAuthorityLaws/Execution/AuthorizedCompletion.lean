@@ -76,35 +76,25 @@ public theorem Step.assignmentCount_le {before after : State} (step : Step befor
     (key : Key) : assignmentCount before key ≤ assignmentCount after key := by
   cases step with
   | reserve target =>
-    unfold State.reserve
-    split
-    · rename_i atTarget
-      by_cases same : key = target
-      · subst target
-        simp [assignmentCount, atTarget, Entry.assignment]
+    unfold State.reserve; split
+    · by_cases same : key = target
+      · subst target; simp [assignmentCount, ‹_›, Entry.assignment]
       · simp [assignmentCount, Function.update_of_ne same]
     · exact Nat.le_refl _
   | assign target expected =>
-    unfold State.assign
-    split
-    · rename_i current atTarget
-      split
+    unfold State.assign; split
+    · rename_i current _; split
       · by_cases same : key = target
-        · subst target
-          cases current <;> simp [assignmentCount, atTarget, Entry.assignment]
+        · subst target; cases current <;> simp [assignmentCount, ‹_›, Entry.assignment]
         · simp [assignmentCount, Function.update_of_ne same]
       · exact Nat.le_refl _
     · exact Nat.le_refl _
   | resolve target assignment outcome =>
-    unfold State.resolve
-    split
+    unfold State.resolve; split
     · exact Nat.le_refl _
-    · rename_i current atTarget
-      split
-      · rename_i authorized
-        by_cases same : key = target
-        · subst target
-          simp [assignmentCount, atTarget, ← authorized, Entry.assignment]
+    · split
+      · by_cases same : key = target
+        · subst target; simp [assignmentCount, ‹_›, ← ‹some assignment = _›, Entry.assignment]
         · simp [assignmentCount, Function.update_of_ne same]
       · exact Nat.le_refl _
     · split <;> exact Nat.le_refl _
@@ -146,19 +136,13 @@ public theorem stale_through_steps {before after : State}
 private theorem Step.decisions_subset {before after : State} (step : Step before after) :
     before.history.decisions ⊆ after.history.decisions := by
   cases step with
-  | reserve key =>
-    rw [history_reserve]
-    exact before.history.decisions_subset_reserve key
-  | assign key expected =>
-    rw [history_assign]
+  | reserve key => rw [history_reserve]; exact before.history.decisions_subset_reserve key
+  | assign => rw [history_assign]
   | resolve key assignment outcome =>
-    have correspondence := resolve_history before key assignment outcome
-    dsimp only at correspondence
-    split at correspondence
-    · rw [show (before.resolve key assignment outcome).2.history = before.history
-        from congrArg Prod.snd correspondence]
-    · rw [show (before.resolve key assignment outcome).2.history =
-          (before.history.resolve key outcome).2 from congrArg Prod.snd correspondence]
+    have h := resolve_history before key assignment outcome
+    dsimp only at h; split at h
+    · rw [show (before.resolve key assignment outcome).2.history = before.history from congrArg Prod.snd h]
+    · rw [show (before.resolve key assignment outcome).2.history = (before.history.resolve key outcome).2 from congrArg Prod.snd h]
       exact before.history.decisions_subset_resolve key outcome
 
 /-- Every finite authority history preserves all caller-observable terminal decisions. -/
@@ -183,40 +167,20 @@ public theorem decisions_subset_steps {before after : State}
     intro before after step key rec h
     cases step with
     | reserve target =>
-      cases atTarget : before target with
-      | unknown =>
-        have diff : key ≠ target := by
-          intro same
-          subst same
-          simp [receipts, atTarget] at h
-        simpa [reserve, atTarget, receipts, Function.update_of_ne diff] using h
-      | pending _ | terminal _ _ =>
-        simpa [reserve, atTarget] using h
+      cases atTarget : before target <;> simp [reserve, atTarget] at h ⊢ <;> try exact h
+      have diff : key ≠ target := by rintro rfl; simp [receipts, atTarget] at h
+      simpa [receipts, Function.update_of_ne diff] using h
     | assign target expected =>
-      cases atTarget : before target with
-      | unknown | terminal _ _ => simpa [assign, atTarget] using h
-      | pending current =>
-        by_cases agrees : expected = current
-        · have diff : key ≠ target := by
-            intro same
-            subst same
-            simp [receipts, atTarget] at h
-          simpa [assign, atTarget, agrees, receipts, Function.update_of_ne diff] using h
-        · simpa [assign, atTarget, agrees] using h
+      cases atTarget : before target <;> simp [assign, atTarget] at h ⊢ <;> try exact h
+      split <;> try exact h
+      have diff : key ≠ target := by rintro rfl; simp [receipts, atTarget] at h
+      simpa [receipts, Function.update_of_ne diff] using h
     | resolve target assignment outcome =>
-      cases atTarget : before target with
-      | unknown => simpa [resolve, atTarget] using h
-      | pending current =>
-        by_cases auth : some assignment = current
-        · have diff : key ≠ target := by
-            intro same
-            subst same
-            simp [receipts, atTarget] at h
-          simpa [resolve, atTarget, auth, receipts, Function.update_of_ne diff] using h
-        · simpa [resolve, atTarget, auth] using h
-      | terminal assigned recorded =>
-        by_cases auth : assignment = assigned <;> by_cases same : outcome = recorded <;>
-          simpa [resolve, atTarget, auth, same] using h
+      cases atTarget : before target <;> simp [resolve, atTarget] at h ⊢ <;> try exact h
+      · split <;> try exact h
+        have diff : key ≠ target := by rintro rfl; simp [receipts, atTarget] at h
+        simpa [receipts, Function.update_of_ne diff] using h
+      · split <;> (try split) <;> exact h
 
 /-- Every finite history preserves all previously committed terminal receipts. -/
 public theorem receipts_preserves_steps {before after : State}
@@ -230,12 +194,10 @@ public theorem terminal_survives_steps {before after : State}
     {assignment : Assignment} {outcome : Outcome}
     (recorded : before key = .terminal assignment outcome) :
     after key = .terminal assignment outcome := by
-  have h : before.receipts key = some ⟨assignment, outcome⟩ := by simp [receipts, recorded]
-  have h' := receiptsHom.record_survives_steps steps h
+  have h' := receiptsHom.record_survives_steps steps (show before.receipts key = some ⟨assignment, outcome⟩ by simp [receipts, recorded])
   change after.receipts key = some ⟨assignment, outcome⟩ at h'
   cases atKey : after key <;> simp [receipts, atKey] at h'
-  obtain ⟨rfl, rfl⟩ := h'
-  rfl
+  obtain ⟨rfl, rfl⟩ := h'; rfl
 
 end Hydra.Completion.Authorized.State
 

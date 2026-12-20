@@ -117,25 +117,11 @@ public theorem matched {l : Transfer grouped} {i : Intent} {id : JournalAuthorit
       hrec, hreopen, hbegin, hcmp, hdisp, hfin⟩ :=
     NamedEvaluationMaterialization.Successor.visitM_ok_matched ok
   obtain ⟨hassign, hcall, checked⟩ := recovered hrec
-  obtain ⟨res, b', hbeg, hmatch⟩ := EIO.bind_ok hbegin
   have hbeg' : NamedCapacity.begin (restricted store rec.successor) (.bound route) rec.successor b =
       .ok (.ok admission) d := by
-    cases res with
-    | ok reply =>
-      dsimp only at hmatch
-      obtain ⟨hsome, rfl⟩ := EIO.pure_ok hmatch
-      cases hsome
-      exact hbeg
-    | error err =>
-      cases err <;> dsimp only at hmatch
-      all_goals
-        first
-        | cases (EIO.pure_ok hmatch).1
-        | exact False.elim (EIO.throw_ok_absurd hmatch)
-  obtain ⟨cur, f', hcur, hpure⟩ := EIO.bind_ok hdisp
-  obtain ⟨hdec, rfl⟩ := EIO.pure_ok hpure
-  simp only [decide_eq_true_eq] at hdec
-  subst hdec
+    apply Triple.of_ok hbegin; vcgen <;> grind
+  have hcur : store.authority.dispatch rec.successor.key f = .ok (some (expected rec.successor)) t := by
+    apply Triple.of_ok hdisp; vcgen; simp_all
   subst hfin
   exact ⟨hassign, hcall, store, a, b, d, f, checked, hreopen, hbeg', hcmp, hcur⟩
 

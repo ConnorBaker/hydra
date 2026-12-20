@@ -28,12 +28,11 @@ variable {j : Journal} {scope : Scope} {s t : World} {call : Call}
 public theorem pending {state : State scope}
     (read : j.load scope s = .ok (some state) t) (noneYet : state.first = none) :
     reader (j.lookup scope.directory scope.artifact) call scope.query s = ⟨.missing, t⟩ := by
-  apply missing
-  unfold lookup
-  refine Triple.ok_of ?_
-  have hload : j.load { query := scope.query, directory := scope.directory, artifact := scope.artifact } s =
+  apply missing; unfold lookup
+  exact Triple.ok_of (by
+    have hload : j.load { query := scope.query, directory := scope.directory, artifact := scope.artifact } s =
       .ok (some state) t := read
-  set_option experimental.vcgen true in vcgen <;> simp_all
+    set_option experimental.vcgen true in vcgen <;> simp_all)
 
 -- JSON comparison alone would not prove this. The assembler copies the
 -- original receipt without reserializing it, and all other fields are strings.
@@ -50,23 +49,14 @@ private theorem returned {order : Order} {reference : String}
     ∃ claim nonce report u, order.check = .ok claim ∧ claim.root = root ∧
       let q : Request := ⟨order, nonce, .observe reference⟩
       ∃ echo, call q u = .ok ⟨echo, .confirmed report⟩ t := by
-  apply Triple.of_ok ok
-  unfold observe
-  set_option experimental.vcgen true in vcgen
+  apply Triple.of_ok ok; unfold observe; set_option experimental.vcgen true in vcgen
   · contradiction
   · rename_i _ _ world hsend ack sent h1 h2
-    have prep : prepare order (some reference) = .ok session := by assumption
-    cases h1
-    cases h2
-    rw [sent] at hsend
-    obtain ⟨same, expected, checked, _⟩ := confirmed prep ack
-    obtain ⟨action, nonce, ⟨echo, outcome⟩, u', routed, request, reply, _⟩ :=
-      send_origin (session := session) (call := call) (p := .observe) (exchange_iff.mpr hsend)
-    rw [expected] at routed
-    change action = .observe reference at routed
-    change outcome = .confirmed ack.json at reply
-    subst action outcome
-    rw [same] at request
+    cases h1; cases h2; rw [sent] at hsend
+    obtain ⟨same, expected, checked, _⟩ := confirmed (by assumption) ack
+    obtain ⟨_, nonce, ⟨echo, _⟩, u', routed, request, reply, _⟩ :=
+      send_origin (call := call) (p := .observe) (exchange_iff.mpr hsend)
+    rw [expected] at routed; rw [same] at request; subst_vars
     exact ⟨_, nonce, _, u', checked, rfl, echo, exchange_iff.mp request⟩
 
 /-- The successful reader actually loaded a confirmed issue and challenged
@@ -89,18 +79,13 @@ public theorem observed
   have ⟨state, first, loaded, saved, horder⟩ : ∃ state : State scope, ∃ first,
       j.load scope s = .ok (some state) u ∧ state.first = some first ∧
       e = ⟨state.event.toRecord, state.winner, first, state.event.registration?⟩ := by
-    apply Triple.of_ok found
-    unfold lookup
-    set_option experimental.vcgen true in vcgen
-    · rename_i _ _ _ hload st _ hres _
-      cases hfirst : st.first <;> simp_all
+    apply Triple.of_ok found; unfold lookup; set_option experimental.vcgen true in vcgen
+    · rename_i _ _ _ _ st _ _ _; cases hfirst : st.first <;> simp_all
     · contradiction
   subst horder
   obtain ⟨_, _, _, _, _, _, _, _, _, _, claim, checked, artifact⟩ := state.bound
   obtain ⟨_, _, _, _, checked', rootEq, _⟩ := returned done
-  change state.event.order.check = _ at checked'
-  rw [checked] at checked'
-  cases checked'
+  rw [show state.event.order.check = _ from checked] at checked'; cases checked'
   exact ⟨state, first, _, ref, claim, loaded, saved, issued, pinned, checked, rootEq,
     rootEq.symm.trans artifact, done⟩
 

@@ -14,6 +14,7 @@ public import HydraQueuePostgresLaws.NamedEvaluationMaterialization.Group
 public import HydraQueuePostgresLaws.NamedEvaluationMaterialization.ManagedWarm
 public import HydraQueuePostgresLaws.NamedEvaluationMaterialization.Successor
 public import HydraQueuePostgresLaws.NamedEvaluationMaterialization.Successor.Observation
+import all HydraQueuePostgresLaws.NamedEvaluationMaterialization.Successor.Observation
 public import HydraQueuePostgresLaws.NamedEvaluationMaterialization.Successor.Selection
 public import HydraQueuePostgresLaws.Runtime.NamedEvaluationMaterialization.Group.Observation
 import all HydraQueuePostgresLaws.Runtime.NamedEvaluationMaterialization.Group.Observation
@@ -81,22 +82,23 @@ public theorem inspectedGroup {l render scope token placement original target p 
     (ok : inspectGroup l render scope token placement original target s = .ok (some (p, some (item, key))) t) :
     GroupAssociated l render scope token placement original target p item key s t := by
   unfold inspectGroup at ok; apply Triple.of_OptionT_some ok; vcgen
-  all_goals simp only [OptionT.lift_some_iff, IO.ofExcept_ok_iff, EIO.throw_eq] at *
+  all_goals simp only [OptionT.lift_some_iff, EIO.throw_eq] at *
   all_goals try (exfalso; grind)
-  obtain ⟨hdec, rfl⟩ := (by assumption : Selection.decode _ _ _ _ _ = .ok _ ∧ _)
-  subst_vars; dsimp only [OptionT.mk, OptionT.run] at *
-  obtain ⟨hp, hchild⟩ := Prod.mk.inj (by assumption : (p, some _) = (_, some _))
-  obtain ⟨hitem, hkey⟩ := Prod.mk.inj (Option.some.inj hchild)
-  rw [← hp, ← hitem, ← hkey]
+  dsimp only [OptionT.mk, OptionT.run] at *
+  subst_vars
+  obtain ⟨rfl, h1⟩ := Prod.mk.inj (by assumption : (_, _) = (_, some _))
+  have hobs := (by assumption : observeDelivered _ _ _ _ _ _ _ _ _ _ = EST.Out.ok (_, _) _)
+  rw [h1] at hobs
+  obtain ⟨d, c, key', e, hdec, horig, hsucc, htarget, hp, hdel, hinv, hitem, hlog, hfin⟩ :=
+    observeDelivered_checked hobs
   obtain ⟨hw1, hrcp, rfl⟩ := (by assumption : _ ∧ _ ∧ _ = some _)
-  obtain ⟨htarget, hsucc⟩ := (by assumption : _ = target ∧ _ = _)
   obtain ⟨rule, fleet, config⟩ := preserved (by assumption)
   obtain ⟨jobset, request⟩ := exactTrigger (by assumption)
-  obtain ⟨old, _, _, logical, _⟩ := Selection.decoded hdec
+  apply Triple.of_ok hfin; vcgen; subst_vars
   exact ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _,
-    by assumption, rule, fleet, config, by assumption, jobset, request, by assumption,
+    by assumption, rule, fleet, config, by assumption, rfl, rfl, by assumption,
     by assumption, by assumption, hw1, hrcp, by assumption, by assumption, hdec,
-    old, htarget, hsucc, rfl, by assumption, by assumption, rfl, logical,
+    horig, htarget _ rfl, hsucc, by rw [htarget _ rfl], hdel, hinv, rfl, hlog,
     ManagedObservation.observedGroup (by assumption)⟩
 
 /-- An unpinned grouped observation establishes either the assignment-zero
@@ -180,8 +182,7 @@ public theorem inspectAnyGroup_rejects_higher_assignment
     (higher : HigherAssignment l scope token placement original s t) :
     inspectAnyGroup l render scope token placement original s =
       .error (IO.userError "unconfirmed grouped evaluator grant") t := by
-  obtain ⟨link, a, trigger, b, call, expected, c, view, winner,
-    verified, found, proposed, seen, win, ne0, ne1⟩ := higher
+  obtain ⟨_, _, _, _, _, _, _, _, _, verified, found, proposed, seen, win, ne0, ne1⟩ := higher
   unfold inspectAnyGroup
   simp only [OptionT.run_bind, OptionT.run_lift, OptionT.run_mk, Option.elimM,
     Option.elim, bind_assoc, pure_bind]

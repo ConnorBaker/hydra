@@ -57,12 +57,29 @@ public def lookup (e : Ledger) (trigger : Trigger) : IO Run := do
       run.binding = trigger.run.binding do throw (IO.userError "scheduled trigger changed")
   return run
 
+/-- Decode and require a single scheduled evaluator placement from raw binding bytes. -/
+public def decodePlacement (binding : ByteArray) :
+    Except String (Lean.Json × EvaluationEnrollment.Placement) := do
+  let some text := String.fromUTF8? binding | throw "invalid scheduled binding"
+  let json ← Lean.Json.parse text
+  let .single enrolled ← EvaluationEnrollment.Schedule.decode json
+    | throw "expected one scheduled evaluator"
+  return (json, enrolled)
+
+/-- Look up a scheduled trigger, decode its single placement and verify it against
+the expected placement. -/
+public def lookupPlacement (e : Ledger) (scope : String) (token : ByteArray)
+    (placement : EvaluationEnrollment.Placement) : IO (Run × Lean.Json) := do
+  let source ← registry e
+  let some run ← source.lookup scope.toUTF8 token | throw (IO.userError "missing scheduled trigger")
+  let (registration, enrolled) ← IO.ofExcept (decodePlacement run.binding)
+  unless Lean.toJson enrolled == Lean.toJson placement do
+    throw (IO.userError "changed scheduled evaluation placement")
+  return (run, registration)
+
 private def offerFor (l : ManagedWarm.Transfer grouped) (scope : String) (run : Run) :
     IO (LiveAdmission.Placement UInt64 UInt64 String) := do
-  let some text := String.fromUTF8? run.binding | throw (IO.userError "invalid scheduled binding")
-  let json ← IO.ofExcept (Lean.Json.parse text)
-  let .single _ ← IO.ofExcept (EvaluationEnrollment.Schedule.decode json)
-    | throw (IO.userError "expected one scheduled evaluator")
+  let _ ← IO.ofExcept (decodePlacement run.binding)
   IO.ofExcept (verifySelections run.binding #[l.rule])
   let entry := PostgresEnrollment.Entry.evaluation scope.toUTF8 run.request run.binding run.attempt
   let offers ← entry.offers l.evaluator.config.limits
@@ -105,9 +122,7 @@ public def observe (l : ManagedWarm.Transfer grouped) (trigger : Trigger) {id : 
   let (call, original) ← proposal l trigger route
   let e := l.evaluator
   let c := e.config
-  let view ← ResourceReservedPostgres.Decision.read
-    (PostgresAdmission.Identity.ledger e.writer (PostgresAdmission.Identity.scope e.source e.writer c))
-    c.pin c.pool c.limits call
+  let view ← ResourceReservedPostgres.Decision.read e.readTx c.pin c.pool c.limits call
   if view.winner.isNone then return none
   unless view.receipt = some (.recorded (.granted 0)) ∧
       view.winner.map (·.row.call) = some call ∧

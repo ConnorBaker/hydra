@@ -3,13 +3,13 @@ module
 public import HydraTransport.Grpc.Callback
 public import HydraPlacementRpcLaws.Grpc.Unary
 public import HydraPlacementRpc.Grpc.Upload
-public import HydraPlacementRpcLaws.Grpc.Upload.Provenance
 public import HydraTransportLaws.Grpc.Callback
 public import HydraTransportLaws.Grpc.Routes
 public import HydraFoundationProof.WP
 import all HydraPlacementRpc.Grpc
 import all HydraPlacementRpc.Grpc.Upload
 import all HydraPlacementRpc.Grpc.Upload.Client
+import all HydraPlacementRpc.Grpc.Upload.Server
 import all HydraPlacementRpcLaws.Grpc.Unary
 import all HydraTransport.Grpc
 import all HydraTransport.Grpc.Callback
@@ -269,6 +269,45 @@ private theorem finish_ok {state : State} {wire : UploadPosition} {reply : Uploa
       cases hr
       exact action
 
+private theorem solve_ok {planner : Planner} {header : Hydra.Protocol.Placement.Upload.Header}
+    {pages : Array Hydra.Protocol.Placement.Upload.Page} {rows : Array ByteArray} {budget : Nat}
+    (ok : Upload.Server.solve planner budget header pages a = .ok (.ok rows) b) :
+    ∃ snapshot plan, Hydra.Protocol.Placement.Upload.assemble header pages.toList = some snapshot ∧
+      planner snapshot a = .ok (.ok plan) b ∧
+      snapshot.validate plan = .ok () ∧ rows = Upload.Delivery.encodeRows plan ∧
+      rows.foldl (fun size row => size + row.size) 0 ≤ budget := by
+  unfold Upload.Server.solve at ok
+  cases h : Hydra.Protocol.Placement.Upload.assemble header pages.toList with
+  | none => simp only [h] at ok; cases (EIO.pure_ok ok).1
+  | some s =>
+    cases valid : s.validate ⟨s.id, #[]⟩ with
+    | error => simp only [h, valid] at ok; cases (EIO.pure_ok ok).1
+    | ok =>
+      simp only [h, valid] at ok
+      rw [EIO.bind_of_ok _ (EIO.lift_BaseIO_eq _ _), EIO.toBaseIO_eq] at ok
+      cases heard : planner s a with
+      | error => rw [heard] at ok; dsimp only at ok; cases (EIO.pure_ok ok).1
+      | ok answer =>
+        rw [heard] at ok
+        dsimp only at ok
+        cases answer with
+        | error => cases (EIO.pure_ok ok).1
+        | ok candidate =>
+          cases checked : s.validate candidate with
+          | error =>
+            simp [checked, bind, Except.bind, Except.mapError] at ok
+            cases (EIO.pure_ok ok).1
+          | ok u =>
+            cases u
+            by_cases bound : (Upload.Delivery.encodeRows candidate).foldl
+                (fun size row => size + row.size) 0 > budget
+            · simp [checked, bind, Except.bind, Except.mapError, bound] at ok
+              cases (EIO.pure_ok ok).1
+            · simp [checked, bind, Except.bind, Except.mapError, bound] at ok
+              obtain ⟨hs, rfl⟩ := EIO.pure_ok ok
+              cases hs
+              exact ⟨s, candidate, rfl, heard, checked, rfl, Nat.le_of_not_gt bound⟩
+
 /-- The server emitted the count from this successful close. A replay
 uses a retained result. A fresh close calls solve before publishing. -/
 public theorem finish_route {policy : Upload.Policy} {u v : World}
@@ -315,7 +354,7 @@ public theorem finish_route {policy : Upload.Policy} {u v : World}
   rcases origin with replay | ⟨pages, mid, solved, stored, closed, computed, published⟩
   · exact .inl replay
   obtain ⟨snapshot, plan, assembled, produced, valid, rowsEq, _⟩ :=
-    Upload.Server.solve_ok computed
+    solve_ok computed
   exact .inr ⟨pages, mid, solved, stored, snapshot, plan, closed, assembled,
     (Placement.Service.exchange_iff ..).mpr ⟨produced, (snapshot.validate_iff _).mp valid⟩,
     rowsEq, published⟩

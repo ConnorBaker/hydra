@@ -203,27 +203,6 @@ public theorem grant_unique (steps : Relation.ReflTransGen State.Step .empty s)
     · exact ((grant_bound history prior).ne (first_grant edge issued old).1).elim
     · exact Option.some.inj ((first_grant edge issued old).2.symm.trans (first_grant edge also prior).2)
 
-private theorem terminal_kept {u v : Authorized.State} {d : Outcome}
-    (steps : Relation.ReflTransGen Authorized.State.Step u v) (terminal : u k = .terminal a d) :
-    v k = .terminal a d := by
-  induction steps with
-  | refl => exact terminal
-  | @tail prev _ _ edge ih =>
-    cases edge with
-    | reserve target =>
-      by_cases same : k = target
-      · subst same; simp [Authorized.State.reserve, ih]
-      · unfold Authorized.State.reserve; cases prev target <;> simp [same, ih]
-    | assign target _ =>
-      rw [State.authority_assign_entry]
-      by_cases same : k = target
-      · subst same; simp [Authorized.State.assign, ih]
-      · simp [same, ih]
-    | resolve target _ _ =>
-      by_cases same : k = target
-      · subst same; simp [Authorized.State.resolve, ih, apply_ite Prod.snd]
-      · unfold Authorized.State.resolve; split <;> first | exact ih | (split <;> simp [same, ih])
-
 /-- A first commit identifies the exact grant among all the generation's
 receipts. Through any legal suffix the winner and decision remain fixed,
 and exact grant replay does not restore dispatch eligibility. -/
@@ -250,7 +229,7 @@ public theorem committed_grant (steps : Relation.ReflTransGen State.Step .empty 
   have worker := won.2; simp [Projection.winner, project, latest, record] at worker
   have terminal : (s.resolve k who a d).2.authority k = .terminal a d := by
     simp [State.resolve, State.currentRecord, pending, latest, record, worker, Authorized.State.resolve]
-  have fixed := terminal_kept (State.authority_steps later) terminal
+  have fixed := Authorized.State.terminal_survives_steps (State.authority_steps later) terminal
   have suffix := Relation.ReflTransGen.head (State.Step.resolve s k who a d) later
   have reached := steps.trans suffix; have saved := State.records_survive_steps suffix record
   obtain ⟨op', req', current, assigned⟩ := (State.assigned_iff reached k a).mp (by rw [fixed]; rfl)
@@ -456,21 +435,17 @@ public theorem dispatch_project (steps : Relation.ReflTransGen State.Step .empty
   | unknown | terminal => simp [Projection.dispatch, State.pendingDispatch, project, entry, Authorized.Entry.observe]
   | pending current =>
     cases latest : s.latest k with
+    | none => cases current <;> simp_all [Projection.dispatch, State.pendingDispatch, State.currentRecord, project, Authorized.Entry.observe]
     | some op =>
       cases row : s.records (k, op) with
-      | none => cases current <;> simp_all [Projection.dispatch, State.pendingDispatch, State.currentRecord,
-          project, Authorized.Entry.observe]
+      | none => cases current <;> simp_all [Projection.dispatch, State.pendingDispatch, State.currentRecord, project, Authorized.Entry.observe]
       | some record =>
         rcases record with ⟨req, r⟩
         cases r with
+        | rejected => cases current <;> simp_all [Projection.dispatch, State.pendingDispatch, State.currentRecord, project, Authorized.Entry.observe]
         | granted n =>
           have won := (State.assigned_iff steps k n).mpr ⟨op, req, latest, row⟩
           simp [entry, Authorized.Entry.assignment] at won
-          simp [Projection.dispatch, State.pendingDispatch, State.currentRecord,
-            project, entry, latest, row, won, Authorized.Entry.observe]
-        | rejected => cases current <;> simp_all [Projection.dispatch, State.pendingDispatch,
-            State.currentRecord, project, Authorized.Entry.observe]
-    | none => cases current <;> simp_all [Projection.dispatch, State.pendingDispatch, State.currentRecord,
-        project, Authorized.Entry.observe]
+          simp [Projection.dispatch, State.pendingDispatch, State.currentRecord, project, entry, latest, row, won, Authorized.Entry.observe]
 
 end Hydra.Completion.GrantRecovery

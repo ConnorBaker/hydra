@@ -3,6 +3,7 @@ module
 public import HydraCompletionApi.Reservation
 public import HydraAuthority.WorkerExecution
 public import HydraCompletionApi.AuthorizedCompletion
+public import HydraAuthorityLaws.Execution.AuthorizedCompletion
 import all HydraCompletionApi.Reservation
 import all HydraAuthority.WorkerExecution
 import all HydraCompletionApi.AuthorizedCompletion
@@ -211,34 +212,12 @@ private def epoch (entry : Authorized.Entry) : ℕ := entry.assignment.elim 0 Na
 
 private theorem step_epoch {s t : State Context} (step : Step p s t) (key : Key) :
     epoch (s.authority key) ≤ epoch (t.authority key) := by
+  apply Authorized.State.assignmentCount_le_of_steps (before := s.authority) (after := t.authority) _ key
   cases step with
-  | worker | change => exact le_rfl
-  | reserve k =>
-    cases prior : s.authority k <;> simp only [Authorized.State.reserve, prior] <;>
-      try exact le_rfl
-    by_cases same : key = k <;> simp [same, prior, epoch, Authorized.Entry.assignment]
-  | grant a expected assigned _ =>
-    simp only [State.install, Authorized.State.assign]
-    split
-    · next current currentAt =>
-      split
-      · by_cases same : key = a.1
-        · subst key; cases current <;> simp [currentAt, epoch, Authorized.Entry.assignment]
-        · simp [same]
-      · exact le_rfl
-    · exact le_rfl
-  | resolve a outcome =>
-    simp only [Authorized.State.resolve]
-    split
-    · exact le_rfl
-    · next current currentAt =>
-      split
-      · next agree =>
-        by_cases same : key = a.1
-        · subst key; simp [currentAt, ← agree, epoch, Authorized.Entry.assignment]
-        · simp [same]
-      · exact le_rfl
-    · split_ifs <;> exact le_rfl
+  | reserve k => exact .single (.reserve s.authority k)
+  | grant a expected _ _ => exact .single (.assign s.authority a.1 expected)
+  | worker | change => exact .refl
+  | resolve a outcome => exact .single (.resolve s.authority a.1 a.2 outcome)
 
 /-- A successor assignment fences earlier permissions through every later
 policy change and recovery without making the old charge disappear. -/
@@ -281,37 +260,23 @@ public theorem first_lifetime (s : State Context) (key : Key)
       settled.reservation.held = s.reservation.held := by
   intro a installed issued active stopped settled
   obtain ⟨fresh, authorized, eligible, _⟩ := (Admissible.iff p s a).mp allowed
-  have granted : (s.authority.assign key none).1 = some 0 := by
-    simp [Authorized.State.assign, waiting]
-  have usable : MayUse p installed a := by
-    refine ⟨?_, Finset.mem_insert_self _ _, authorized, eligible, ready⟩
-    simp [installed, State.install, a, Authorized.State.assign, waiting]
+  have granted : (s.authority.assign key none).1 = some 0 := by simp [Authorized.State.assign, waiting]
+  have usable : MayUse p installed a := ⟨by simp [installed, State.install, a, Authorized.State.assign, waiting],
+    Finset.mem_insert_self _ _, authorized, eligible, ready⟩
   have initial : installed.phase a = .held := Function.update_self _ _ _
-  have pending : issued.phase a = .pending := by
-    simp [issued, State.advance, initial, Phase.advance]
-  have launched : active.phase a = .active := by
-    simp [active, State.advance, pending, Phase.advance, Phase.start]
-  have finished : stopped.phase a = .quiescent := by
-    simp [stopped, State.advance, launched, Phase.advance]
-  have issuedHeld : issued.reservation = installed.reservation := by
-    simp [issued, State.advance, initial, Phase.advance]
-  have activeHeld : active.reservation = installed.reservation := by
-    simp [active, State.advance, pending, Phase.advance, Phase.start, issuedHeld]
-  have stoppedHeld : stopped.reservation = installed.reservation := by
-    simp [stopped, State.advance, launched, Phase.advance, activeHeld]
-  have permitted : MayUse p issued a := by
-    unfold MayUse
-    rw [issuedHeld]
-    exact usable
+  have pending : issued.phase a = .pending := by simp [issued, State.advance, initial, Phase.advance]
+  have launched : active.phase a = .active := by simp [active, State.advance, pending, Phase.advance, Phase.start]
+  have finished : stopped.phase a = .quiescent := by simp [stopped, State.advance, launched, Phase.advance]
+  have issuedHeld : issued.reservation = installed.reservation := by simp [issued, State.advance, initial, Phase.advance]
+  have activeHeld : active.reservation = installed.reservation := by simp [active, State.advance, pending, Phase.advance, Phase.start, issuedHeld]
+  have stoppedHeld : stopped.reservation = installed.reservation := by simp [stopped, State.advance, launched, Phase.advance, activeHeld]
+  have permitted : MayUse p issued a := by unfold MayUse; rwa [issuedHeld]
   refine ⟨.grant s a none granted allowed, .worker installed a .begin usable.2.1 ⟨initial, usable⟩,
     .worker issued a .start permitted.2.1 ⟨pending, permitted⟩, launched,
-    .worker active a .confirmQuiescence ?_ trivial, .worker stopped a .settle ?_ trivial, ?_⟩
-  · rw [activeHeld]
-    exact usable.2.1
-  · rw [stoppedHeld]
-    exact usable.2.1
-  · simp only [settled, State.advance, stoppedHeld, finished, Phase.advance, ite_true]
-    exact Finset.erase_insert fresh
+    .worker active a .confirmQuiescence (activeHeld ▸ usable.2.1) trivial,
+    .worker stopped a .settle (stoppedHeld ▸ usable.2.1) trivial, ?_⟩
+  simp only [settled, State.advance, stoppedHeld, finished, Phase.advance, ite_true]
+  exact Finset.erase_insert fresh
 
 /-- A previously usable permission can become stale without any change to
 the held set or to the worker's local phase. Neither the phase nor the

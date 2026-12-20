@@ -224,8 +224,9 @@ public def decode (l : Transfer grouped) (render : Render) (trigger : Scheduled.
       trigger.run.attempt = item.registered.origin.attempt do throw "changed successor ticket"
   return ⟨i, target, r, compared, suffix, item⟩
 
-private def delivered (l : Transfer grouped) (i : Intent) (r : Receipt) (bytes : ByteArray)
-    (finish : Option UInt64) : IO (Option UInt64) := do
+/-- Read and optionally record delivery of the accepted successor ticket. -/
+public def deliveredUsing (tx : Sql.Postgres.Transaction) (l : Transfer grouped) (i : Intent)
+    (r : Receipt) (bytes : ByteArray) (finish : Option UInt64) : IO (Option UInt64) := do
   let guard ← IO.ofExcept (bound l i r)
   let matchesTicket := s!"{parent r} AND ticket = {blob bytes} AND {guard}"
   let record := match finish with
@@ -233,7 +234,7 @@ private def delivered (l : Transfer grouped) (i : Intent) (r : Receipt) (bytes :
     | some child => s!"INSERT INTO hydra_resource_reserved.successor_delivery
         SELECT request_id, generation, {child} FROM hydra_resource_reserved.successor_selection
           WHERE {matchesTicket} ON CONFLICT DO NOTHING;"
-  let reply ← l.tx s!"{record}
+  let reply ← tx s!"{record}
     SELECT coalesce((SELECT child::text FROM hydra_resource_reserved.successor_delivery
       WHERE {parent r}), 'pending') FROM hydra_resource_reserved.successor_selection
       WHERE {matchesTicket}" finish.isNone
@@ -241,6 +242,10 @@ private def delivered (l : Transfer grouped) (i : Intent) (r : Receipt) (bytes :
   let some child := reply.toNat? | throw (IO.userError "missing or changed successor ticket")
   unless toString child.toUInt64 == reply do throw (IO.userError "invalid delivered key")
   return some child.toUInt64
+
+private def delivered (l : Transfer grouped) (i : Intent) (r : Receipt) (bytes : ByteArray)
+    (finish : Option UInt64) : IO (Option UInt64) :=
+  deliveredUsing l.tx l i r bytes finish
 
 private def inventory (l : Transfer grouped) (d : Decoded) : IO (Option Key) := do
   let old ← IO.ofExcept d.receipt.original.work

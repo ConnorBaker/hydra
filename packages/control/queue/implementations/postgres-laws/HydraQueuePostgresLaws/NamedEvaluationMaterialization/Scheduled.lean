@@ -47,6 +47,33 @@ public theorem lookedUp {e : Ledger} {trigger s run t}
     simp_all
   · exact ⟨_, _, by assumption, by grind⟩
 
+/-- A successful placement binding decode recovered UTF-8 text, JSON and a single placement. -/
+public theorem decodedPlacement {binding : ByteArray} {json enrolled}
+    (ok : decodePlacement binding = .ok (json, enrolled)) :
+    ∃ text, String.fromUTF8? binding = some text ∧ Lean.Json.parse text = .ok json ∧
+      EvaluationEnrollment.Schedule.decode json = .ok (.single enrolled) := by
+  unfold decodePlacement at ok; dsimp only [Bind.bind, Except.bind] at ok
+  repeat' first | split at ok | contradiction
+  cases ok; exact ⟨_, by assumption, by assumption, by assumption⟩
+
+/-- A successful placement lookup checked the exact trigger, decoded its single
+placement and matched it against the requested placement. -/
+public theorem lookedUpPlacement {e : Ledger} {scope : String} {token : ByteArray}
+    {placement : EvaluationEnrollment.Placement} {s run registration t}
+    (ok : lookupPlacement e scope token placement s = .ok (run, registration) t) :
+    ∃ reg u text enrolled,
+      registry e s = .ok reg u ∧
+      reg.lookup scope.toUTF8 token u = .ok (some run) t ∧
+      String.fromUTF8? run.binding = some text ∧ Lean.Json.parse text = .ok registration ∧
+      EvaluationEnrollment.Schedule.decode registration = .ok (.single enrolled) ∧
+      (Lean.toJson enrolled == Lean.toJson placement) = true := by
+  apply Triple.of_ok ok; unfold lookupPlacement; vcgen
+  subst_vars
+  obtain ⟨hrun, hreg⟩ := Prod.mk.inj (by assumption : (_, _) = (run, _))
+  subst hrun hreg
+  obtain ⟨text, h1, h2, h3⟩ := decodedPlacement (by assumption)
+  exact ⟨_, _, text, _, by assumption, by assumption, h1, h2, h3, by assumption⟩
+
 private theorem offered {l : ManagedWarm.Transfer grouped} {scope run s offer t}
     (ok : offerFor l scope run s = .ok offer t) :
     ∃ u, (PostgresEnrollment.Entry.evaluation scope.toUTF8 run.request run.binding run.attempt).offers

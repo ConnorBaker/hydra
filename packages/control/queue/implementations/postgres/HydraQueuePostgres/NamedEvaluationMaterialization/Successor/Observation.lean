@@ -49,49 +49,42 @@ private def ticket (r : Reader) (g : Grant) : IO (Option ByteArray) := OptionT.r
   let some bytes := Sql.decodeBlob answer | OptionT.lift <| throw (IO.userError "invalid successor ticket")
   return bytes
 
--- Recheck exact bytes and the frozen prefix at the delivery receipt.
--- The writer's enrollment locks are not available on the read-only connection.
-
 private def deliveredUsing (tx : Sql.Postgres.Transaction) (link : ManagedWarm.Transfer grouped)
-    (d : Selection.Decoded) (bytes : ByteArray) :
-    IO (Option UInt64) := OptionT.run do
-  let guardSql ← OptionT.lift (IO.ofExcept (Selection.bound link d.intent d.receipt))
-  let key := d.receipt.original.call.key
-  let answer ← tx s!"SELECT coalesce((SELECT child::text
-    FROM hydra_resource_reserved.successor_delivery
-    WHERE request_id = {key.request} AND generation = {key.generation}), 'pending')
-    FROM hydra_resource_reserved.successor_selection
-    WHERE request_id = {key.request} AND generation = {key.generation}
-      AND ticket = decode('{Sql.encodeBlob bytes}', 'hex') AND {guardSql}" true
-  guard (answer != "pending")
-  let some id := answer.toNat? | OptionT.lift <| throw (IO.userError "missing or changed successor ticket")
-  unless toString id.toUInt64 == answer do OptionT.lift <| throw (IO.userError "invalid delivered child")
-  return id.toUInt64
+    (d : Selection.Decoded) (bytes : ByteArray) : IO (Option UInt64) :=
+  Selection.deliveredUsing tx link d.intent d.receipt bytes none
 
 private def delivered (r : Reader) (d : Selection.Decoded) (bytes : ByteArray) :=
   deliveredUsing r.tx r.link d bytes
+
+private def observeDelivered {α : Type} (tx : Sql.Postgres.Transaction)
+    (link : ManagedWarm.Transfer grouped) (render : Render) (trigger : Scheduled.Trigger)
+    (g : Grant) (winner : Call) (bytes : ByteArray) (expectedTarget : Option JournalAuthority.Id)
+    (finishChild : SelectedIntent → Key → IO α) :
+    IO (Producer × Option (SelectedIntent × α)) := do
+  let d ← IO.ofExcept (Selection.decode link render trigger g bytes)
+  unless expectedTarget.all (fun target => decide (d.target = target)) ∧
+      d.receipt.successor = winner do
+    throw (IO.userError "changed successor winner")
+  let producer : Producer := ⟨d.target.val, winner.operation, 1, d.suffix.attempt, d.suffix.source⟩
+  match ← deliveredUsing tx link d bytes with
+  | none => return (producer, none)
+  | some child =>
+    let some key ← Selection.inventory link d | throw (IO.userError "missing delivered child")
+    unless key.request = child do throw (IO.userError "different delivered child")
+    let item := d.selection.registered
+    return (producer, some (item, ← finishChild item key))
 
 private def fromTicket (r : Reader) (trigger : Scheduled.Trigger) (g : Grant)
     (winner : Call) : IO Result :=
   OptionT.run do
     OptionT.lift r.verifyPolicy
     let bytes ← OptionT.mk (ticket r g)
-    let d ← OptionT.lift (IO.ofExcept (Selection.decode r.link r.render trigger g bytes))
-    unless d.receipt.successor = winner do
-      OptionT.lift (throw (IO.userError "changed successor winner"))
-    let producer : Producer := ⟨d.target.val, winner.operation, 1, d.suffix.attempt, d.suffix.source⟩
-    match ← OptionT.lift (delivered r d bytes) with
-    | none => return (producer, none)
-    | some child =>
-      let some key ← OptionT.lift (Selection.inventory r.link d)
-        | OptionT.lift (throw (IO.userError "missing delivered child"))
-      unless key.request = child do
-        OptionT.lift (throw (IO.userError "different delivered child"))
-      let item := d.selection.registered
-      let offer ← OptionT.lift (Early.validateOffer r.destination.config r.rule item)
-      let call := ManagedWarm.proposal key offer
-      let _ ← OptionT.lift (ManagedObservation.progress r.results item call)
-      return (producer, some (item, call))
+    OptionT.lift <| observeDelivered r.tx r.link r.render trigger g winner bytes none
+      fun item key => do
+        let offer ← Early.validateOffer r.destination.config r.rule item
+        let call := ManagedWarm.proposal key offer
+        let _ ← ManagedObservation.progress r.results item call
+        return call
 
 /-- Read the original schedule or its single accepted replacement. Only
 assignment one may use a replacement ticket. An accepted but undelivered

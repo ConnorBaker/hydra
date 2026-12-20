@@ -20,9 +20,7 @@ open NamedRealizationConsumer.Postgres RemoteEvaluationWork
 
 open ManagedWarm (GroupLink)
 
-private def reader (link : GroupLink) :=
-  let e := link.evaluator
-  PostgresAdmission.Identity.ledger e.writer (PostgresAdmission.Identity.scope e.source e.writer e.config)
+private def reader (link : GroupLink) := link.evaluator.readTx
 
 -- Require an authorized conditional grant even before the ticket exists.
 -- Selection.bound rechecks the full frozen prefix at the delivery read.
@@ -71,22 +69,12 @@ public def inspectGroup (l : GroupLink) (render : Render) (scope : String) (toke
       OptionT.lift (throw (IO.userError "expected authorized grouped successor"))
     let g : Grant := ⟨call, 0, original.val⟩
     let bytes ← OptionT.mk (groupTicket link trigger original target g winner.row.call)
-    let d ← OptionT.lift (IO.ofExcept (Selection.decode link render trigger g bytes))
-    unless d.target = target ∧ d.receipt.successor = winner.row.call do
-      OptionT.lift (throw (IO.userError "changed grouped successor winner"))
-    let p : Producer := ⟨target.val, winner.row.call.operation, 1, d.suffix.attempt, d.suffix.source⟩
-    match ← OptionT.lift (deliveredUsing (reader link) link d bytes) with
-    | none => return (p, none)
-    | some child =>
-      let some key ← OptionT.lift (Selection.inventory link d)
-        | OptionT.lift (throw (IO.userError "missing delivered grouped child"))
-      unless key.request = child do
-        OptionT.lift (throw (IO.userError "different delivered grouped child"))
-      let item := d.selection.registered
-      let dest := link.destination
-      let _ ← OptionT.lift (ManagedObservation.observe (dest.writer · true) dest.config link.route.history
-        link.route.scope link.rule item key)
-      return (p, some (item, key))
+    OptionT.lift <| observeDelivered (reader link) link render trigger g winner.row.call bytes
+      (some target) fun item key => do
+        let dest := link.destination
+        let _ ← ManagedObservation.observe (dest.writer · true) dest.config link.route.history
+          link.route.scope link.rule item key
+        return key
 
 /-- Read the grouped trigger's current assignment-zero or assignment-one
 producer and any delivered child without requiring the caller to pin

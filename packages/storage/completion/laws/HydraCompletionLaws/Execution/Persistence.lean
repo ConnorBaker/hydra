@@ -237,8 +237,7 @@ public theorem basic_step (engine : Engine) : basic engine = step := by
   funext rows call
   cases call with
   | read => rfl
-  | reserve k =>
-    cases h : rows k <;> simp [basic, step, History.reserve, History.read, h]
+  | reserve k => cases h : rows k <;> simp [basic, step, History.reserve, History.read, h]
   | resolve k d =>
     cases engine <;> cases h : rows k <;>
       simp [basic, step, History.resolve, History.read, h, Prod.map, eq_comm] <;> grind
@@ -371,7 +370,7 @@ public theorem recovered_reads {calls order : List (Invocation Operation Answer)
   refine ⟨fun d observed => ?_, fun _ _ stored => State.records_survive_steps steps stored⟩
   change (journal.recover.authority k).observe = .terminal d at observed
   cases e : journal.recover.authority k <;> simp [e, Authorized.Entry.observe] at observed
-  have fixed := terminal_kept (State.authority_steps steps) e
+  have fixed := Authorized.State.terminal_survives_steps (State.authority_steps steps) e
   simp [later, Projection.dispatch, project, fixed, Authorized.Entry.observe, observed]
 
 end Hydra.Persistence.Sql

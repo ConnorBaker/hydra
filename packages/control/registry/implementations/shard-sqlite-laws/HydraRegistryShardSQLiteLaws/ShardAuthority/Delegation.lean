@@ -3,11 +3,52 @@ module
 public import HydraRegistryShardSQLiteLaws.ShardAuthority.ReportRefinement
 public import HydraEvaluation.IetsGeometry
 public import HydraEvaluationShards.ShardAuthority.Registry
+public import HydraRegistryLaws.Execution.RealizationRegistration
 import all HydraRegistryShardSQLiteLaws.ShardAuthority.ReportRefinement
 import all HydraEvaluationLaws.Execution.ShardAuthority
 import all HydraEvaluationLaws.Execution.ShardReportAuthority
 import all HydraEvaluationLaws.Execution.ShardReportIdentity
-public import HydraRegistryLaws.Execution.ShardReportRegistration
+import all HydraRegistryLaws.Execution.RealizationRegistration
+
+namespace Hydra.Evaluation.ShardReportIdentity
+
+open Hydra.Realization.Registration (Intent)
+
+/-- Construct a realization intent using the canonical citation. All selected
+names for one job are attributed to this same positive report. -/
+public def Report.intent {Parent Name Producer Fact Selection : Type*}
+    (canonical : Report Parent Name Producer Fact) (selection : Selection) :
+    Intent Parent Name Selection (Report Parent Name Producer Fact) :=
+  ⟨⟨canonical.parent, canonical.name, selection⟩, canonical.ordinal, canonical⟩
+
+/-- A compatible replacement reuses the original realization key by submitting
+the canonical evidence to the existing registration interface. Passing the
+replacement's physical citation as the selected intent would conflict. -/
+public theorem State.compatible_reuses_registration {Parent Name Producer Fact Selection : Type*}
+    [DecidableEq Parent] [DecidableEq Name] [DecidableEq Producer] [DecidableEq Fact] [DecidableEq Selection]
+    (state : State Parent Name Producer Fact)
+    (registry : Hydra.Realization.Registration.State Parent Name Selection (Report Parent Name Producer Fact))
+    (upper : Nat) (report canonical : Report Parent Name Producer Fact) (selection : Selection)
+    (key : Hydra.Completion.Key)
+    (fresh : state.receipts report.address = none)
+    (known : state.canonical report.logicalKey = some canonical)
+    (agrees : canonical.fact = report.fact)
+    (valid : state.Valid)
+    (different : canonical ≠ report)
+    (registered : registry.bindings (canonical.intent selection).origin =
+      some ⟨canonical.ordinal, canonical, key⟩) :
+    (state.admit report true).1 = .accepted canonical ∧
+      registry.ensure upper (canonical.intent selection) = (.registered key, registry) ∧
+      registry.ensure upper (report.intent selection) = (.conflict, registry) := by
+  refine ⟨(state.admit_compatible report canonical fresh known agrees).1,
+    registry.ensure_replay upper (canonical.intent selection) key registered, ?_⟩
+  have sameOrigin := Prod.mk.inj (valid.1 _ _ known).1
+  have sameIntentOrigin : (canonical.intent selection).origin = (report.intent selection).origin := by
+    simp [Report.intent, sameOrigin.1, sameOrigin.2]
+  exact registry.ensure_conflict upper (report.intent selection) ⟨canonical.ordinal, canonical, key⟩
+    (sameIntentOrigin ▸ registered) (fun same => different same.2)
+
+end Hydra.Evaluation.ShardReportIdentity
 
 namespace Hydra.Controller.ShardAuthority.Delegation
 
@@ -146,16 +187,12 @@ private theorem delegated {i covered evidence : String} {r : Row} {a : Assignmen
       (j ≠ i ∧ f.frontier j = some s) ∨ (next j = some s.scope ∧ s.worker = none) := by
     simp only [State.delegated, State.delegatingFrontier] at h
     split at h
-    · rename_i _ matched; cases h; exact .inr ⟨matched, rfl⟩
-    · split at h
-      · cases h
-      · exact .inl ⟨by assumption, h⟩
+    · cases h; exact .inr ⟨‹_›, rfl⟩
+    · split at h <;> [cases h; exact .inl ⟨‹_›, h⟩]
   have inside {j scope name} (new : next j = some scope) (mem : name ∈ c.policy.denote scope) :
       name ∈ c.policy.denote r.scope := union ▸ .inr ⟨j, scope, new, mem⟩
   refine ⟨⟨v.finite.union finite, ?_, ?_, ?_⟩, fun _ h => .inl h, ?_⟩
-  · intro j s h; rcases row h with ⟨_, hit⟩ | ⟨new, _⟩
-    · exact .inl (v.used j s hit)
-    · exact .inr ⟨_, new⟩
+  · intro j s h; rcases row h with ⟨_, hit⟩ | ⟨new, _⟩ <;> [exact .inl (v.used j s hit); exact .inr ⟨_, new⟩]
   · intro j s h w known; rcases row h with ⟨_, hit⟩ | ⟨_, waiting⟩
     · exact v.eligible j s hit w known
     · cases waiting.symm.trans known
@@ -251,11 +288,9 @@ private theorem many (v : Valid c s.1) (events : List (Event c)) :
   | nil => exact ⟨v, (unchanged v).2, rfl, fun _ _ hit => hit, .refl⟩
   | cons e _ ih => exact (one v e).trans (ih (one v e).valid)
 
-private theorem start (c : Config) : Valid c (initial c).1 := by
-  refine ⟨Set.finite_singleton _, ?_, ?_, ?_⟩
-  · simp [initial, State.initial]
-  · simp [initial, State.initial, Obligation.waiting]
-  · simp only [initial, State.initial]; intro i a left j b right; split at left <;> split at right <;> grind
+private theorem start (c : Config) : Valid c (initial c).1 :=
+  ⟨Set.finite_singleton _, by simp [initial, State.initial], by simp [initial, State.initial, Obligation.waiting],
+    by simp only [initial, State.initial]; intro i a left j b right; split at left <;> split at right <;> grind⟩
 
 /-- Replaying the suffix of a faithful joint checkpoint gives exactly the
 uncut state. The suffix can include rejected and replayed commands and

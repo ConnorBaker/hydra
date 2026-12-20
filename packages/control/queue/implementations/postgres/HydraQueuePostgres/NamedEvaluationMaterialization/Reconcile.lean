@@ -12,6 +12,18 @@ namespace Hydra.Controller.NamedEvaluationMaterialization.Postgres.Reconcile
 
 open Hydra.Evaluator DurableQueue RemoteEvaluationWork Checkpoint
 
+private def admitAndObserve (l : ManagedWarm.Transfer grouped) (trigger : Scheduled.Trigger)
+    {id : JournalAuthority.Id} (route : Protected ε id) (held : IO Unit) : IO (Option Grant) := do
+  let e := l.evaluator
+  let _ ← Scheduled.enroll l trigger route
+  let .stopped ← PostgresAdmission.Identity.runOnce e.source e.writer e.config 8 "evaluation"
+      (fun frame => pure frame.plan) (fun events => do
+        for event in events do
+          if let some cause := event.unavailable then throw cause)
+    | throw (IO.userError "interrupted evaluator admission")
+  held
+  Scheduled.observe l trigger route
+
 /-- Enroll and transfer only the named trigger. Admission and held visits each
 advance one bounded round for the whole dedicated evaluator roster. Return
 true for a confirmed transfer, independently of seal or physical release. -/
@@ -20,23 +32,11 @@ public def runOnce (l : ManagedWarm.Link) (render : Render) (scope : String) (to
     (decode : ExecutionDecoder) (quiescent : Seal → IO Bool) : IO Bool := do
   let e := l.evaluator
   ScheduledObservation.verifyTransfer l
-  let registry ← Scheduled.registry e
-  let some run ← registry.lookup scope.toUTF8 token | throw (IO.userError "missing scheduled trigger")
-  let some text := String.fromUTF8? run.binding | throw (IO.userError "invalid scheduled binding")
-  let .single enrolled ← IO.ofExcept (Lean.Json.parse text >>= EvaluationEnrollment.Schedule.decode)
-    | throw (IO.userError "expected one scheduled evaluator")
-  unless Lean.toJson enrolled == Lean.toJson placement do
-    throw (IO.userError "changed scheduled evaluation placement")
-  let trigger : Scheduled.Trigger := ⟨scope, token, run⟩
-  let _ ← Scheduled.enroll l trigger route
-  let .stopped ← PostgresAdmission.Identity.runOnce e.source e.writer e.config 8 "evaluation"
-      (fun frame => pure frame.plan) (fun events => do
-        for event in events do
-          if let some cause := event.unavailable then throw cause)
-    | throw (IO.userError "interrupted evaluator admission")
-  NamedEvaluationConsumer.Postgres.runOnce e.source e.writer e.config
-    #[Endpoint.bound route] decode quiescent 8
-  let some grant ← Scheduled.observe l trigger route | return false
+  let trigger : Scheduled.Trigger := ⟨scope, token, (← Scheduled.lookupPlacement e scope token placement).1⟩
+  let some grant ← admitAndObserve l trigger route
+    (NamedEvaluationConsumer.Postgres.runOnce e.source e.writer e.config
+      #[Endpoint.bound route] decode quiescent 8)
+    | return false
   return (← ManagedWarm.deliverIfReady l render grant route).isSome
 
 local notation "Call" => Hydra.GrantProposal.Call UInt64 UInt64 String
@@ -114,14 +114,7 @@ private def checkedTrigger (l : ManagedWarm.Link) (scope : String)
     (token : ByteArray) (placement : EvaluationEnrollment.Placement) : IO Scheduled.Trigger := do
   l.verify
   ScheduledObservation.verifyTransfer l
-  let registry ← Scheduled.registry l.evaluator
-  let some run ← registry.lookup scope.toUTF8 token | throw (IO.userError "missing scheduled trigger")
-  let some text := String.fromUTF8? run.binding | throw (IO.userError "invalid scheduled binding")
-  let .single enrolled ← IO.ofExcept (Lean.Json.parse text >>= EvaluationEnrollment.Schedule.decode)
-    | throw (IO.userError "expected one scheduled evaluator")
-  unless Lean.toJson enrolled == Lean.toJson placement do
-    throw (IO.userError "changed scheduled evaluation placement")
-  return ⟨scope, token, run⟩
+  return ⟨scope, token, (← Scheduled.lookupPlacement l.evaluator scope token placement).1⟩
 
 /-- Recover one previously accepted transfer. No producer endpoint, launch
 permission, new evaluation admission or observation of a fresh row is needed. -/
@@ -153,12 +146,9 @@ public def needsRecovery (l : ManagedWarm.Link) (render : Render) (scope : Strin
   let work ← IO.ofExcept g.work
   let start ← IO.ofExcept (ManagedWarm.resume l work snapshot)
   if start == snapshot.position.next then return false
-  let page ← IO.ofExcept (ManagedWarm.lastPage work snapshot)
-  let item ← IO.ofExcept (ManagedWarm.classify l render g page)
+  let (item, key) ← ManagedWarm.registeredSelection l render g work snapshot
+    "missing or ambiguous scheduled registration" "changed scheduled registration"
   let offer ← Early.validateOffer l.destination.config l.rule item
-  let [(saved, key)] := (← ManagedWarm.inventory l work).toList
-    | throw (IO.userError "missing or ambiguous scheduled registration")
-  unless saved = item do throw (IO.userError "changed scheduled registration")
   let child := ManagedWarm.proposal key offer
   let some enrolled ← PostgresAdmission.Enrollment.recover (ManagedWarm.writer l) l.target child
     | return true

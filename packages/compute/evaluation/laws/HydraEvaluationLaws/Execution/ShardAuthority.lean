@@ -364,28 +364,6 @@ public theorem perform_preserves_record (policy : Policy Id Worker Scope Evidenc
         (state.attempt policy command).1 other record recorded
   | some _ => simp [perform, op, recorded]
 
-omit state in
-/-- Single-command transitions of a shard authority state under a fixed policy. -/
-public inductive Step (policy : Policy Id Worker Scope Evidence Name) :
-    State Operation Id Worker Scope Evidence Name → State Operation Id Worker Scope Evidence Name → Prop where
-  /-- Apply a fresh command or replay/reject an existing operation identity. -/
-  | perform (s : State Operation Id Worker Scope Evidence Name)
-      (operation : Operation) (command : Command Id Worker Scope Evidence) :
-    Step policy s (s.perform policy operation command).2
-
-omit state in
-/-- Receipt-preservation witness for finite shard authority histories. -/
-public noncomputable def receiptsHom (policy : Policy Id Worker Scope Evidence Name) :
-    WithReceipts.Hom (State Operation Id Worker Scope Evidence Name) Operation
-      (Command Id Worker Scope Evidence) (Receipt Worker) where
-  records := State.records
-  step := Step policy
-  preserves {before after} step := by
-    cases step with
-    | perform operation command =>
-      intro other record recorded
-      exact before.perform_preserves_record policy operation other command record recorded
-
 /-- Opening a fresh assignment preserves the obligation and expires every
 older assignment, even if it names the same worker. -/
 public theorem claim_fences (policy : Policy Id Worker Scope Evidence Name)
@@ -582,50 +560,6 @@ public theorem readyToSeal_preserved (policy : Policy Id Worker Scope Evidence N
     rcases ready with ⟨closed, succeeded, coverage⟩
     cases command <;> simp [perform, saved, attempt, closed, readyToSeal, succeeded, coverage]
 
-private def examplePolicy : Policy Bool Unit Bool Unit Unit where
-  denote scope := if scope then Set.univ else ∅
-  certifies _ _ _ covered _ := covered = false
-
-private def exampleRoot : State Nat Bool Unit Bool Unit Unit :=
-  initial false true
-
-private noncomputable def exampleClaimed : State Nat Bool Unit Bool Unit Unit :=
-  (exampleRoot.perform examplePolicy 0 (.claim false 0 ())).2
-
-private def exampleSuccessors : Successors Bool Bool :=
-  fun key => if key then some true else none
-
-private def exampleRequest : Command Bool Unit Bool Unit :=
-  .settle false ⟨1, ()⟩ false () exampleSuccessors
-
-private theorem exampleFresh : exampleClaimed.records 1 = none := by
-  simp [exampleClaimed, exampleRoot, perform, initial, WithReceipts.replayOrRun, WithReceipts.updateKey]
-
-private theorem exampleSettled : (exampleClaimed.perform examplePolicy 1 exampleRequest).1 =
-    .recorded .settled := by
-  classical
-  let root : Obligation Bool Unit := ⟨true, 1, some ()⟩
-  have atRoot : exampleClaimed.frontier false = some root := by
-    simp [root, exampleClaimed, exampleRoot, perform, initial, attempt, replacement, Obligation.waiting]
-  have newKeys : exampleClaimed.successorsFresh exampleSuccessors false := by
-    intro id scope successor
-    cases id with
-    | false => simp [exampleSuccessors] at successor
-    | true =>
-      simp [exampleClaimed, exampleRoot, perform, initial, attempt, replacement, Obligation.waiting]
-  have covers : examplePolicy.denote false ∪ exampleSuccessors.names examplePolicy.denote =
-      examplePolicy.denote root.scope := by
-    have everywhere : exampleSuccessors.names examplePolicy.denote = Set.univ := by
-      ext name
-      simp only [Successors.names, Set.mem_ofPred_eq, Set.mem_univ, iff_true]
-      exact ⟨true, true, rfl, Set.mem_univ name⟩
-    rw [everywhere]
-    simp [examplePolicy, root]
-  have allowed : exampleClaimed.canDelegate examplePolicy false root ⟨1, ()⟩ false ()
-      exampleSuccessors :=
-    ⟨⟨rfl, rfl⟩, rfl, Set.toFinite _, newKeys, covers⟩
-  simp [exampleRequest, perform, exampleFresh, attempt, atRoot, allowed]
-
 /-- A fully delegated root has a successful receipt but keeps the parent
 open. Losing the reply preserves that result and keeps the same successor on
 retry. An altered command under the same identity conflicts. Deleting the
@@ -643,35 +577,39 @@ public theorem split_crash_collision_example :
         result.2.accounted policy.denote = Set.univ ∧
         ({ before with frontier := Function.update before.frontier false none } :
           State Nat Bool Unit Bool Unit Unit).accounted policy.denote = ∅ := by
-  refine ⟨exampleClaimed, examplePolicy, exampleRequest, ?_⟩
-  let result := exampleClaimed.perform examplePolicy 1 exampleRequest
-  have installed := exampleClaimed.settle_installs examplePolicy 1 false ⟨1, ()⟩ false ()
-    exampleSuccessors exampleFresh exampleSettled
-  change result.2.records 1 = some ⟨exampleRequest, .settled⟩ ∧ _ at installed
-  have successor : result.2.frontier true = some (.waiting true) := by
-    exact installed.2.2.2 true (by decide)
-  refine ⟨exampleSettled, installed.2.1, successor, ?_,
-    result.2.perform_replay examplePolicy 1 exampleRequest .settled installed.1,
-    result.2.perform_conflict examplePolicy 1 exampleRequest (.abandon false ⟨1, ()⟩)
-      .settled installed.1 (by simp [exampleRequest]), ?_, ?_⟩
-  · intro ready
-    have impossible := ready.1 true
-    rw [successor] at impossible
-    contradiction
-  · change result.2.accounted examplePolicy.denote = Set.univ
-    rw [exampleClaimed.perform_accounted]
-    change (exampleRoot.perform examplePolicy 0 (.claim false 0 ())).2.accounted
-      examplePolicy.denote = Set.univ
-    rw [exampleRoot.perform_accounted]
-    exact initial_accounted _ _ _
-  · have late :
-        Function.update exampleClaimed.frontier false none = fun _ => none := by
-      funext id
-      cases id <;>
-        simp [exampleClaimed, exampleRoot, perform, initial, attempt, replacement, Obligation.waiting]
-    rw [late]
-    simp [accounted, pendingNames, failedNames, exampleClaimed, exampleRoot, perform, initial, attempt,
-      replacement, Obligation.waiting]
+  let policy : Policy Bool Unit Bool Unit Unit :=
+    ⟨fun scope => if scope then Set.univ else ∅, fun _ _ _ covered _ => covered = false⟩
+  let root : State Nat Bool Unit Bool Unit Unit := initial false true
+  let before := (root.perform policy 0 (.claim false 0 ())).2
+  let next : Successors Bool Bool := fun key => if key then some true else none
+  let request : Command Bool Unit Bool Unit := .settle false ⟨1, ()⟩ false () next
+  have fresh : before.records 1 = none := by
+    simp [before, root, perform, initial, WithReceipts.replayOrRun, WithReceipts.updateKey]
+  have atRoot : before.frontier false = some ⟨true, 1, some ()⟩ := by
+    simp [before, root, perform, initial, attempt, replacement, Obligation.waiting]
+  have newKeys : before.successorsFresh next false := by
+    intro id scope succ; cases id <;> simp_all [next, before, root, perform, initial, attempt, replacement, Obligation.waiting]
+  have covers : policy.denote false ∪ next.names policy.denote = policy.denote true := by
+    ext name; simp [policy, Successors.names, next]
+  have allowed : before.canDelegate policy false ⟨true, 1, some ()⟩ ⟨1, ()⟩ false () next :=
+    ⟨⟨rfl, rfl⟩, rfl, Set.toFinite _, newKeys, covers⟩
+  have settled : (before.perform policy 1 request).1 = .recorded .settled := by
+    classical
+    simp [request, perform, fresh, attempt, atRoot, allowed]
+  have installed := before.settle_installs policy 1 false ⟨1, ()⟩ false () next fresh settled
+  let result := before.perform policy 1 request
+  have succ : result.2.frontier true = some (.waiting true) := installed.2.2.2 true (by decide)
+  refine ⟨before, policy, request, settled, installed.2.1, succ, fun r => ?_,
+    result.2.perform_replay policy 1 request .settled installed.1,
+    result.2.perform_conflict policy 1 request (.abandon false ⟨1, ()⟩) .settled installed.1 (by simp [request]),
+    ?_, ?_⟩
+  · have := r.1 true; rw [succ] at this; contradiction
+  · change result.2.accounted policy.denote = Set.univ
+    rw [before.perform_accounted, show before.accounted policy.denote = root.accounted policy.denote from root.perform_accounted ..,
+      initial_accounted]
+    simp [policy]
+  · simp [accounted, pendingNames, failedNames, before, root, perform, initial, attempt, replacement,
+      Obligation.waiting]
 
 end State
 end Hydra.Evaluation.ShardAuthority

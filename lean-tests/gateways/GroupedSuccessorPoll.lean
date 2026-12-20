@@ -271,30 +271,21 @@ def main (args : List String) : IO Unit := do
       let .error _ ← (ScheduledObservation.inspectGroup link render scope tok.toUTF8
           c.evaluationPlacement old.authority).toBaseIO
         | throw (IO.userError s!"expected assignment-0 inspectGroup to reject {tok}")
-    -- 2. inspectAnyGroup & authenticateTransfer succeed for manual assignment-1 ("ready").
-    let some (pReady, some (itemReady, keyReady)) ← Successor.Observation.inspectAnyGroup link render
-        scope "ready".toUTF8 c.evaluationPlacement old.authority
-      | throw (IO.userError "missing manual assignment-1 grouped transfer")
-    check (pReady.assignment == 1 && pReady.authority == next.authority.val && pReady.operation == 9)
-      "unexpected producer metadata on manual assignment-1 transfer"
-    PostgresAdmission.ManagedWarm.Group.authenticateTransfer link render scope c.evaluationPlacement
-      itemReady keyReady
-    -- 3. inspectAnyGroup & authenticateTransfer succeed for auto-select-group assignment-1 ("auto").
-    let some (pAuto, some (itemAuto, keyAuto)) ← Successor.Observation.inspectAnyGroup link render
-        scope "auto".toUTF8 c.evaluationPlacement old.authority
-      | throw (IO.userError "missing auto-select-group assignment-1 grouped transfer")
-    check (pAuto.assignment == 1 && pAuto.authority == next.authority.val)
-      "unexpected producer metadata on auto assignment-1 transfer"
-    PostgresAdmission.ManagedWarm.Group.authenticateTransfer link render scope c.evaluationPlacement
-      itemAuto keyAuto
-    -- 4. inspectAnyGroup & authenticateTransfer succeed for assignment-0 ("ordinary").
-    let some (pOrd, some (itemOrd, keyOrd)) ← Successor.Observation.inspectAnyGroup link render
-        scope "ordinary".toUTF8 c.evaluationPlacement old.authority
-      | throw (IO.userError "missing assignment-0 grouped transfer")
-    check (pOrd.assignment == 0 && pOrd.authority == old.authority.val)
-      "unexpected producer metadata on assignment-0 transfer"
-    PostgresAdmission.ManagedWarm.Group.authenticateTransfer link render scope c.evaluationPlacement
-      itemOrd keyOrd
+    let checkTransfer (tok : String) (expectedAssign : Nat) (expectedAuth : String)
+        (expectedOp : Option UInt64 := none) := do
+      let some (p, some (item, key)) ← Successor.Observation.inspectAnyGroup link render
+          scope tok.toUTF8 c.evaluationPlacement old.authority
+        | throw (IO.userError s!"missing {tok} grouped transfer")
+      check (p.assignment == expectedAssign && p.authority == expectedAuth &&
+          expectedOp.all (· == p.operation))
+        s!"unexpected producer metadata on {tok} transfer"
+      PostgresAdmission.ManagedWarm.Group.authenticateTransfer link render scope c.evaluationPlacement
+        item key
+      return (item, key)
+    -- 2-4. inspectAnyGroup & authenticateTransfer succeed for manual ("ready"), auto ("auto"), and assignment-0 ("ordinary").
+    let (itemReady, _) ← checkTransfer "ready" 1 next.authority.val (some 9)
+    let (itemAuto, keyAuto) ← checkTransfer "auto" 1 next.authority.val
+    discard <| checkTransfer "ordinary" 0 old.authority.val
     -- 5. Negative counterexamples fail closed.
     let .accepted _ false ← registered.register ("demo", "ci") "pending0" false
       | throw (IO.userError "fourth registration failed")

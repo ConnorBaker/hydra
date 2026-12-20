@@ -1,5 +1,4 @@
-import HydraPlacementRpcLaws.Grpc.Upload.Response
-import HydraPlacementRpcLaws.Grpc.Upload.Lifetime
+import HydraPlacementSession.Protocol.Placement.Service
 import HydraPlanning.PhaseAdvice
 import HydraPlacementRpc.Grpc.Upload
 import HydraPlacementRpc.Grpc.Upload.Response

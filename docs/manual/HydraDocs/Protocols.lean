@@ -75,8 +75,7 @@ import HydraRegistryLaws.Protocol.JobsetRegistryRead
 import HydraRegistryLaws.Protocol.JobsetRegistryRead.Projection
 import HydraRegistryLaws.Protocol.JobsetRegistryRead.Registration
 import HydraWorkerLaws.Protocol.NamedAuthority
-import HydraPlacementRpcLaws.Grpc.Upload.Cleanup
-import HydraPlacementRpcLaws.Grpc.Upload.Trace
+import HydraPlacementRpcLaws.Grpc.Upload
 import HydraWorkerLaws.Protocol.NamedAuthority.Rebind
 import HydraWorkerLaws.Protocol.NamedAuthority.Unused
 import HydraNixExecutionLaws.Authority.Protocol.NamedAuthority.Staging
@@ -89,7 +88,6 @@ import HydraPlacementSession.Protocol.Placement.Service
 import HydraPlacementSession.Protocol.PlacementUpload
 import HydraPlacementLaws.Protocol.PlacementUpload.Global
 import HydraPlacementLaws.Protocol.PlacementUpload.Session
-import HydraPlacementRpcLaws.Grpc.Upload.Session
 import HydraSessions.Progress
 import HydraEvaluationSession.Protocol.RangeSession
 import HydraEvaluationSession.Protocol.RangeSession.Global
@@ -1200,7 +1198,7 @@ For `planBefore` with valid input, a local size refusal can arise from the Finis
 Before the preflight checks, a 36-byte limit on an empty upload allowed Begin and blocked Finish and Release locally. The server retained the upload. Cleanup attempts give no deletion evidence.
 :::
 
-:::theorem "placement-release-ownership" (parent := "placement-protocol") (uses := "placement-upload-cleanup, placement-upload-allocation") (lean := "Hydra.Scheduler.Grpc.Upload.Server.Removed.release_reserved, Hydra.Scheduler.Grpc.Upload.Server.release_unallocated, Hydra.Scheduler.Grpc.Upload.Server.release_current, Hydra.Scheduler.Grpc.Upload.Server.Removed.release_reallocated")
+:::theorem "placement-release-ownership" (parent := "placement-protocol") (uses := "placement-upload-cleanup, placement-upload-allocation") (lean := "Hydra.Scheduler.Grpc.Upload.Server.release_current, Hydra.Scheduler.Grpc.Upload.Server.absent_of_changes, Hydra.Scheduler.Grpc.Upload.Server.missing_after_changes")
 Identify the listener for each Release and supply its serialized table history. Send one request within the byte limit that decodes to the original handle. On a replacement listener with no successful allocation of that handle since registration, Release commits the idle sweep and returns an empty body with `NOT_FOUND`. The same status follows a successful {bpref "placement-upload-cleanup"}[removal] without reallocation on the original listener.
 
 Release carries only the handle. Within one registration, match each successful allocation to a distinct event in the {bpref "placement-upload-allocation"}[reservation history]. Even if a new upload has the same header, a delayed Release for the removed entry cannot target it. The ordinary idle sweep can still expire it. A different registration has a separate history. If it holds the same handle in a receiving or finished entry after the sweep, Release can erase that entry.

@@ -83,12 +83,13 @@ def main (args : List String) : IO Unit := do
       sends.modify (·.push h)
       return .error (.unobserved (IO.userError "cut at worker"))⟩
     accept := fun _ _ => false }
+  let lane : PostgresAdmission.ManagedWarm.Lane := {
+    rule, verifyPolicy := pin.verify
+    authenticate item _ :=
+      check (item == (← selected item.origin.attempt.invocation)) "wrong selection" }
   let g : PostgresAdmission.ManagedWarm.Group := {
-    writer := tx, config := c, history := fleet.wireHistory, scope := fleet.scope, rule
-    owners := #[owner 19, owner 20]
-    verifyPolicy := pin.verify
-    authenticate item _ := do
-      check (item == (← selected item.origin.attempt.invocation)) "wrong selection"
+    writer := tx, config := c, history := fleet.wireHistory, scope := fleet.scope
+    claimants := #[19, 20], owners := #[owner 19, owner 20], lanes := #[lane]
     attach guarded := do
       let opened ← Managed.reopen guarded fleet 19
       return (opened.store, opened.capacity) }
@@ -107,7 +108,7 @@ def main (args : List String) : IO Unit := do
   check ((← journal.pending).isEmpty && (← inspect).winner.isNone) "cold grant"
   gate.reopen 20 original
   check (!(← g.eligible a) && (← g.eligible b)) "wrong offered claimant"
-  reject ({g with authenticate := fun _ _ => throw (IO.userError "crossed transfer")}.eligible b)
+  reject ({g with lanes := #[{lane with authenticate := fun _ _ => throw (IO.userError "crossed transfer")}]}.eligible b)
   let interrupted := {g with attach := fun guarded => do
     let (store, capacity) ← g.attach guarded
     return ({store with reserve := fun k => do
@@ -193,27 +194,36 @@ def main (args : List String) : IO Unit := do
   -- Cold grouped reservations: release both prior holds and close both gates,
   -- then verify disabled refusal, concurrent cold admission across distinct
   -- per-worker limits, dormant deferral without transport, and partial wake-up.
-  let settleHeld (target : Agent.Control.DispatchHandle) (claimant : UInt64) := do
+  let closeIdle (who : UInt64) := do
+    let d ← gate.observe who
+    check (← gate.closeIdle who d.generation) s!"failed to close idle claimant {who}"
+  let settleHeld (target : Agent.Control.DispatchHandle) (claimant : UInt64)
+      (receipt := "ok".toUTF8) := do
     let w ← Managed.reopen tx fleet claimant
-    let st ← w.journal.read target.key target.dispatch
-    match st with
-    | .unrecorded =>
-      discard <| w.journal.retire target.key target.dispatch
+    match ← w.journal.read target.key target.dispatch with
+    | .unrecorded => discard <| w.journal.retire target.key target.dispatch
     | .claimed =>
       discard <| w.journal.retire target.key target.dispatch
       let some m := w.journal.managed | throw (IO.userError "missing managed journal")
       let some perm ← m.read target.key target.dispatch | throw (IO.userError "missing managed claim")
-      let ok ← m.recordQuiet target.key target.dispatch ⟨perm.identity, "whole-action-joined"⟩
-      check ok "failed to record quiescence"
+      check (← m.recordQuiet target.key target.dispatch ⟨perm.identity, "whole-action-joined"⟩)
+        "failed to record quiescence"
     | _ => pure ()
-    discard <| pool.store.resolve target.key claimant 0 (.succeeded "ok".toUTF8)
-    discard <| pool.store.release target.key 0
+    discard <| pool.store.resolve target.key claimant target.dispatch.assignment (.succeeded receipt)
+    discard <| pool.store.release target.key target.dispatch.assignment
+  let verifySettled (who : UInt64) (target : Agent.Control.DispatchHandle)
+      (item : SelectedIntent) (key : Key) (expectedIdx : Nat) (receipt : ByteArray) := do
+    settleHeld target who receipt
+    let decode : (t : Agent.Control.DispatchHandle) → ByteArray → Option ByteArray :=
+      fun t b => if t == target && b == receipt then some b else none
+    let ⟨_, some decoded⟩ ← readPlacementResult decode read c fleet.wireHistory fleet.scope rule item key
+      | throw (IO.userError "readPlacementResult missed settled assignment 1")
+    check (decoded.index.val == expectedIdx && decoded.grant.row.assignment == 1 &&
+      decoded.evidence == receipt) "wrong decoded assignment 1 result"
   settleHeld h 20
   settleHeld (dispatch next.row.call 0) 19
-  let d19 ← gate.observe 19
-  let d20 ← gate.observe 20
-  check (← gate.closeIdle 19 d19.generation) "failed to close idle claimant 19"
-  check (← gate.closeIdle 20 d20.generation) "failed to close idle claimant 20"
+  closeIdle 19
+  closeIdle 20
 
   let (third, key3) ← register 3
   let (fourth, key4) ← register 4
@@ -261,8 +271,7 @@ def main (args : List String) : IO Unit := do
   let (odKey, odCall) :=
     if w3.row.call.request.claimant == 19 then (key3, w3.row.call) else (key4, w4.row.call)
   settleHeld (dispatch odCall 0) 19
-  let d19b ← gate.observe 19
-  check (← gate.closeIdle 19 d19b.generation) "close idle 19 before replan"
+  closeIdle 19
   let openPool (who : UInt64) := do
     let p ← Managed.reopen tx fleet who
     return (p.journal, p.store)
@@ -292,30 +301,15 @@ def main (args : List String) : IO Unit := do
   let claimedRes ← PostgresAdmission.ManagedWarm.Replan.retireAndReplan
     tx c fleet.wireHistory fleet.scope rule spotItem spotKey 19 (some 20) (fun _ => pure true) openPool
   check (claimedRes == .claimed) s!"replan touched already-claimed assignment 1: {repr claimedRes}"
-  -- Complete and settle assignment 1, and verify readPlacementResult decodes dispatch at assignment 1!
-  let receiptBytes := "repl-assignment-1".toUTF8
-  discard <| odPool.journal.retire h1.key h1.dispatch
-  let some odManaged := odPool.journal.managed | throw (IO.userError "missing managed journal")
-  check (← odManaged.recordQuiet h1.key h1.dispatch ⟨⟨"group", "od-repl"⟩, "whole-action-joined"⟩) "quiet 1"
-  discard <| pool.store.resolve h1.key 19 1 (.succeeded receiptBytes)
-  discard <| pool.store.release h1.key 1
-  let decode1 : (h : Agent.Control.DispatchHandle) → ByteArray → Option ByteArray :=
-    fun target b => if target == h1 && b == receiptBytes then some b else none
-  let ⟨_, some decoded1⟩ ← readPlacementResult decode1
-    read c fleet.wireHistory fleet.scope rule spotItem spotKey
-    | throw (IO.userError "readPlacementResult missed settled assignment 1")
-  check (decoded1.index.val == 0 && decoded1.grant.row.assignment == 1 &&
-    decoded1.evidence == receiptBytes) "wrong decoded assignment 1 result"
+  verifySettled 19 h1 spotItem spotKey 0 "repl-assignment-1".toUTF8
   IO.println "Spot no-show retired unused, fenced late Spot claim, replanned assignment 1 onto On-Demand, and settled"
 
   -- Item #5A: Charged worker Pod loss before durable join -> external Pod-loss
   -- retirement unblocks activationGuard, releases held capacity, and replans assignment 1!
   let vanishedPod ← IO.ofExcept (Agent.WorkerInstance.parse "vanished-spot-pod-uid")
   let freshPod ← IO.ofExcept (Agent.WorkerInstance.parse "fresh-replacement-pod-uid")
-  let d19c ← gate.observe 19
-  check (← gate.closeIdle 19 d19c.generation) "close idle 19 before lost-pod test"
-  let d20c ← gate.observe 20
-  check (← gate.closeIdle 20 d20c.generation) "close idle 20 before lost-pod test"
+  closeIdle 19
+  closeIdle 20
   gate.reopen 19 vanishedPod
   let (fifth, key5) ← register 5
   let seen5 := seen fifth key5
@@ -362,16 +356,5 @@ def main (args : List String) : IO Unit := do
   let p20 ← Managed.reopen tx fleet 20
   let .acquired ← p20.claimAt (fleet.route 20) original h5b.key h5b.dispatch ⟨"group", "fallback-5"⟩
     | throw (IO.userError "fallback 20 failed to claim assignment 1")
-  let receipt5 := "lost-pod-recovered-assignment-1".toUTF8
-  discard <| p20.journal.retire h5b.key h5b.dispatch
-  let some m20 := p20.journal.managed | throw (IO.userError "missing managed journal 20")
-  check (← m20.recordQuiet h5b.key h5b.dispatch ⟨⟨"group", "fallback-5"⟩, "whole-action-joined"⟩) "quiet 5"
-  discard <| pool.store.resolve h5b.key 20 1 (.succeeded receipt5)
-  discard <| pool.store.release h5b.key 1
-  let decode5 : (h : Agent.Control.DispatchHandle) → ByteArray → Option ByteArray :=
-    fun target b => if target == h5b && b == receipt5 then some b else none
-  let ⟨_, some decoded5⟩ ← readPlacementResult decode5 read c fleet.wireHistory fleet.scope rule fifth key5
-    | throw (IO.userError "readPlacementResult missed settled lost-pod fallback")
-  check (decoded5.index.val == 1 && decoded5.grant.row.assignment == 1 && decoded5.evidence == receipt5)
-    "wrong decoded lost-pod fallback result"
+  verifySettled 20 h5b fifth key5 1 "lost-pod-recovered-assignment-1".toUTF8
   IO.println "Vanished claimed Pod retired with external quiescence, unblocked activationGuard, replanned assignment 1 onto fallback, and settled"

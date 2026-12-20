@@ -97,7 +97,7 @@ public def Advanced (l : ManagedWarm.Link) (grant : Grant) (work : Descriptor) (
 private theorem advanced {grant work before page}
     (ok : ManagedWarm.advance l grant work before page s = .ok () t) :
     Advanced l grant work before page s t := by
-  unfold ManagedWarm.advance at ok; apply Triple.of_ReaderT_ok ok; unfold ManagedWarm.advanceM
+  apply Triple.of_ok ok; unfold ManagedWarm.advance
   rcases one : page.reports.toList with _ | ⟨row, _ | _⟩ <;> vcgen
   subst_vars
   obtain ⟨p, hp⟩ := Option.isSome_iff_exists.mp (by assumption : Option.isSome _ = true)
@@ -126,9 +126,7 @@ public def Visited (l : ManagedWarm.Link) (work : Descriptor) (grant : Grant)
 private theorem visited {work grant selected}
     (ok : ManagedWarm.nextPage l work grant route s = .ok selected t) :
     Visited l work grant route selected s t := by
-  unfold ManagedWarm.nextPage at ok; apply Triple.of_ReaderT_ok ok; unfold ManagedWarm.nextPageM
-  vcgen
-  all_goals try (exfalso; grind)
+  apply Triple.of_ok ok; unfold ManagedWarm.nextPage; vcgen <;> try (exfalso; grind)
   all_goals subst_vars
   all_goals refine ⟨_, _, _, _, _, _, _, by assumption, by assumption, by assumption, by assumption, by assumption, ?_⟩
   · simp only [Bool.and_eq_true, beq_iff_eq] at *; exact .inl ⟨by grind, by grind, by grind, by grind⟩
@@ -170,7 +168,7 @@ public theorem transfer {grant result}
     match result with
     | none => Awaiting l grant route s t
     | some (item, child) => Transferred l render grant route item child s t := by
-  apply Triple.of_ok ok; unfold ManagedWarm.deliverIfReady Delivery.deliverM; vcgen
+  apply Triple.of_ok ok; unfold ManagedWarm.deliverIfReady ManagedWarm.deliverTransfer Delivery.deliverM; vcgen
   all_goals try (exfalso; grind)
   all_goals subst_vars
   · obtain ⟨p, hp⟩ := Option.isSome_iff_exists.mp (by assumption : Option.isSome _ = true)
@@ -179,12 +177,11 @@ public theorem transfer {grant result}
     exact ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, p, _, by assumption, visited (by assumption),
       by assumption, by assumption, by assumption, by assumption, by assumption,
       Early.confirmed (by assumption), by assumption, hrb, rfl, by assumption⟩
-  · obtain ⟨opt, hnext, hnone⟩ : ∃ opt : Option Page,
-        ManagedWarm.nextPage l _ grant route _ = .ok opt _ ∧ (∀ page, opt = some page → False) :=
+  · obtain ⟨opt, hnext, _⟩ : ∃ opt : Option Page, ManagedWarm.nextPage l _ grant route _ = .ok opt _ ∧ (∀ page, opt = some page → False) :=
       ⟨_, by assumption, by assumption⟩
     cases opt with
     | none => exact ⟨_, _, by assumption, visited hnext⟩
-    | some p => exact absurd rfl (hnone p)
+    | some p => exact False.elim (by grind)
 
 /-- Point lookup and enrollment use the exact trigger. The ordinary
 admission and held visits that follow have the whole evaluator roster. -/
@@ -246,12 +243,13 @@ public theorem reconciled {sent}
     (ok : runOnce l render scope token placement route decode quiescent s = .ok sent t) :
     ∃ run u, Rounds l ⟨scope, token, run⟩ placement route decode quiescent s u ∧
       Result l render ⟨scope, token, run⟩ route sent u t := by
-  apply Triple.of_ok ok; unfold runOnce; vcgen
+  apply Triple.of_ok ok; unfold runOnce admitAndObserve; vcgen
   all_goals try (exfalso; grind)
   all_goals
     subst_vars
-    refine ⟨_, _, ⟨_, _, _, _, _, _, _, _, _, by assumption, by assumption, by assumption,
-      by assumption, by assumption, by assumption, by assumption, by assumption, by assumption⟩, ?_⟩
+    obtain ⟨_, _, _, _, hreg, hlook, hutf, hparse, hdec, heq⟩ := Scheduled.lookedUpPlacement (by assumption)
+    refine ⟨_, _, ⟨_, _, _, _, _, _, _, _, _, by assumption, hreg, hlook, hutf,
+      by simp only [Bind.bind, Except.bind, hparse, hdec], heq, by assumption, by assumption, by assumption⟩, ?_⟩
   · obtain ⟨authority, assigned, _, _, _, _, proposed, _⟩ := Scheduled.observed (by assumption)
     obtain ⟨_, _, _, _, _, original, _⟩ := Scheduled.proposed proposed
     refine .inr ⟨_, _, by assumption, authority, assigned, fun _ _ _ h => same_call h (by assumption),
@@ -260,12 +258,11 @@ public theorem reconciled {sent}
     cases hres : (by assumption : Option (SelectedIntent × Call)) with
     | none => simp only [Option.isSome_none, Bool.false_eq_true, ↓reduceIte]; rw [hres] at hdel; exact transfer hdel
     | some pair => simp only [Option.isSome_some, ↓reduceIte]; rw [hres] at hdel; exact ⟨pair.1, pair.2, transfer hdel⟩
-  · obtain ⟨opt, hobs, hnone⟩ : ∃ opt : Option Grant,
-        Scheduled.observe l _ route _ = .ok opt _ ∧ (∀ g, opt = some g → False) :=
+  · obtain ⟨opt, hobs, _⟩ : ∃ opt : Option Grant, Scheduled.observe l _ route _ = .ok opt _ ∧ (∀ g, opt = some g → False) :=
       ⟨_, by assumption, by assumption⟩
     cases opt with
     | none => exact .inl ⟨rfl, hobs⟩
-    | some g => exact absurd rfl (hnone g)
+    | some g => exact False.elim (by grind)
 
 /-- When a seal is visible the managed gate checks the count and
 continuity of the marker. Unless it observes the exact intent, it also
@@ -292,10 +289,7 @@ public theorem sealed_admission {grant item before marker} {page : Page}
     (sealed : page.terminal = some marker)
     (ok : ManagedWarm.appendFrom l grant item page s = .ok before t) :
     SealedAdmission l grant item page marker before s t := by
-  unfold ManagedWarm.appendFrom at ok
-  obtain ⟨work, u, hwork0, ok⟩ := EIO.bind_ok ok
-  have ⟨hgw, rfl⟩ : grant.work = .ok work ∧ s = u := by apply Triple.of_ok hwork0; vcgen <;> grind
-  apply Triple.of_ReaderT_ok ok; unfold ManagedWarm.appendFromM; vcgen
+  apply Triple.of_ok ok; unfold ManagedWarm.appendFrom; vcgen
   all_goals try (exfalso; grind)
   all_goals
     subst_vars
@@ -303,9 +297,9 @@ public theorem sealed_admission {grant item before marker} {page : Page}
     simp only [sealed, Bool.and_eq_true, Bool.or_eq_true, Option.isNone_iff_eq_none,
       decide_eq_true_eq, Option.all_some, Array.isEmpty_iff, beq_iff_eq] at *
     subst_vars
-    refine ⟨by grind, _, _, _, _, _, _, hgw, by assumption, by grind, by assumption, ?_⟩
+    refine ⟨by grind, _, _, _, _, _, _, by assumption, by assumption, by grind, by assumption, ?_⟩
   · exact .inr ⟨by grind, by assumption, by grind, by grind, by grind⟩
-  all_goals exact .inl ⟨by grind, by grind, by grind⟩
+  all_goals exact .inl ⟨by assumption, rfl, by assumption⟩
 
 /-- For ordinary delivery, if the page already carries a seal, the registration check must find
 the same intent before the command can confirm its key. An earlier open

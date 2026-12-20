@@ -55,17 +55,15 @@ public theorem replanned_after_unused_retirement
       store.grant key op {(o.inputs nextIdx).call.request with expected := some grant.row.assignment} y =
         .ok (.grant (.recorded (.granted nextAssign))) t ∧
       nextAssign = grant.row.assignment + 1 := by
-  apply Triple.of_ok ok
-  unfold retireAndReplan
-  vcgen
+  apply Triple.of_ok ok; unfold retireAndReplan retireTarget retireUnused; vcgen
   all_goals try (exfalso; grind)
   · grind
-  · obtain ⟨rfl, rfl, rfl⟩ := Outcome.replanned.inj (by assumption)
+  · obtain ⟨rfl, rfl, rfl⟩ := Outcome.replanned.inj ‹_›
     subst_vars
-    have hfound := of_decide_eq_true (Fin.find?_eq_some_iff.mp (by assumption)).1
-    refine ⟨_, _, _, _, _, _, _, _, _, _, _, ManagedObservation.observedGroup (by assumption),
-      by assumption, by grind, by grind, by grind, by assumption, by assumption, by assumption,
-      hfound.1, hfound.2, rfl, by assumption, by assumption, by grind⟩
+    have hfound := of_decide_eq_true (Fin.find?_eq_some_iff.mp ‹Fin.findSome? _ = some _›).1
+    exact ⟨_, _, _, _, _, _, _, _, _, _, _, ManagedObservation.observedGroup ‹_›,
+      ‹_›, by grind, by grind, by grind, ‹_›, ‹_›, ‹_›,
+      hfound.1, hfound.2, rfl, ‹_›, ‹_›, by grind⟩
 
 /-- A replacement grant after vanished-Pod loss is issued only after observing
 a pending held grant on `targetClaimant`, confirming the exact recorded worker
@@ -103,18 +101,15 @@ public theorem replanned_after_claimed_loss {Actor : Type} [BEq Actor] [LawfulBE
       store.grant key op {(o.inputs nextIdx).call.request with expected := some grant.row.assignment} v₇ =
         .ok (.grant (.recorded (.granted nextAssign))) t ∧
       nextAssign = grant.row.assignment + 1 := by
-  apply Triple.of_ok ok
-  unfold retireClaimedAndReplan
-  vcgen
+  apply Triple.of_ok ok; unfold retireClaimedAndReplan retireTarget retireClaimed; vcgen
   all_goals try (exfalso; grind)
   · grind
-  · simp only [Bool.and_eq_true, beq_iff_eq, Bool.not_eq_true', Bool.not_eq_false] at *
-    obtain ⟨rfl, rfl, rfl⟩ := ClaimedLossOutcome.replanned.inj (by assumption)
+  · simp only [Bool.and_eq_true, beq_iff_eq, Bool.not_eq_true'] at *
+    obtain ⟨rfl, rfl, rfl⟩ := ClaimedLossOutcome.replanned.inj ‹_›
     subst_vars
-    have hfound := of_decide_eq_true (Fin.find?_eq_some_iff.mp (by assumption)).1
-    refine ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _,
-      ManagedObservation.observedGroup (by assumption), by assumption, by grind, by grind, by grind,
-      by assumption, by assumption, by assumption, by assumption, by assumption, by assumption,
-      by assumption, hfound.1, hfound.2, rfl, by assumption, by assumption, by grind⟩
+    have hfound := of_decide_eq_true (Fin.find?_eq_some_iff.mp ‹Fin.findSome? _ = some _›).1
+    exact ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _,
+      ManagedObservation.observedGroup ‹_›, ‹_›, by grind, by grind, by grind,
+      ‹_›, ‹_›, ‹_›, ‹_›, ‹_›, ‹_›, ‹_›, hfound.1, hfound.2, rfl, ‹_›, ‹_›, by grind⟩
 
 end Hydra.Controller.DurableQueue.PostgresAdmission.ManagedWarm.Replan

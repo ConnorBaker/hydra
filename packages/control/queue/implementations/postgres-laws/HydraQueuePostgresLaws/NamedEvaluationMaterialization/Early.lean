@@ -46,10 +46,7 @@ set_option experimental.vcgen true
 public theorem confirmed {source : Tx} {c item key a b}
     (ok : confirm source c item a = .ok key b) :
     ensure source c item a = .ok (.registered key) b := by
-  apply Triple.of_ok ok
-  unfold confirm
-  vcgen
-  grind
+  apply Triple.of_ok ok; unfold confirm; vcgen; grind
 
 /-- An admitted child candidate has a confirmed receipt on the selected
 intent, followed by exact first-row readback and retained enrollment. -/
@@ -69,10 +66,7 @@ public theorem delivered {source writer : Tx} {c rule render g} {id : JournalAut
       child = ⟨child.key, offer.operation, ⟨offer.claimant, none, offer.descriptor⟩⟩ ∧
       PostgresAdmission.Identity.retain source writer c child
         ⟨.realization item, offer.id, offer.worker⟩ z = .ok () b := by
-  apply Triple.of_ok ok
-  unfold deliver Delivery.deliverM
-  vcgen
-  subst_vars
+  apply Triple.of_ok ok; unfold deliver Delivery.deliverM; vcgen; subst_vars
   obtain ⟨rfl, rfl⟩ := Prod.mk.inj (by assumption : (_, _) = (_, child))
   obtain ⟨p, hp⟩ := Option.isSome_iff_exists.mp (by assumption : Option.isSome _ = true)
   have hret := (by assumption : retained source writer c rule g _ _ = EST.Out.ok _ _)
@@ -94,13 +88,9 @@ public theorem prepared {source writer : Tx} {c rule g} {id : JournalAuthority.I
       verifySelections binding #[rule] = .ok () ∧
       (PostgresAdmission.Identity.port source writer c 1).check g.call u = .ok true v ∧
       cursor source writer c rule g v = .ok pos b := by
-  apply Triple.of_ok ok
-  unfold prepare prepareAgainst
-  vcgen
-  all_goals try (exfalso; grind)
+  apply Triple.of_ok ok; unfold prepare prepareAgainst; vcgen <;> try (exfalso; grind)
   · grind
-  · subst_vars
-    exact ⟨_, _, _, _, _, _, _, _, by assumption, by assumption, by assumption, by grind,
+  · subst_vars; exact ⟨_, _, _, _, _, _, _, _, by assumption, by assumption, by assumption, by grind,
       by assumption, by unfold cursor; assumption⟩
 
 end

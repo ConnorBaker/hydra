@@ -48,20 +48,15 @@ private theorem absent_step {s t : State Context} (step : Step p s t) (a : Attem
     a ∉ t.reservation.held := by
   cases step with
   | reserve | resolve | change => exact gone
-  | worker =>
-    simp only [State.advance]
-    split <;> simp [gone]
+  | worker => simp only [State.advance]; split <;> simp [gone]
   | grant b _ assign _ =>
     have ne : a ≠ b := by
       rintro rfl
       unfold Authorized.State.assign at assign
-      split at assign
-      · next current entry =>
-        split at assign
-        · have eq := Option.some.inj assign
-          exact (Nat.ne_of_lt issued) (by simpa [epoch, entry, Authorized.Entry.assignment] using eq.symm)
-        · contradiction
-      · contradiction
+      split at assign <;> try contradiction
+      next entry =>
+      split at assign <;> try contradiction
+      exact (Nat.ne_of_lt issued) (by simpa [epoch, entry, Authorized.Entry.assignment] using (Option.some.inj assign).symm)
     simpa [State.install, ne] using gone
 
 private theorem settled_after {s t : State Context} (path : Relation.ReflTransGen (Step p) s t)
@@ -84,9 +79,8 @@ public theorem release_after_start {s t : State Context} {xs : List (State Conte
       v.phase a = .quiescent := by
   have covered := List.IsChain.induction (Safe p) _ steps
     (fun _ _ step => safe_history p (.single step)) (fun _ => safe)
-  have settled : t.phase a = .settled := by
-    have ht := List.mem_of_getLast? last
-    exact Classical.byContradiction (fun ne => gone (((covered t ht).2 a).mpr ne))
+  have settled : t.phase a = .settled :=
+    Classical.byContradiction (fun ne => gone (((covered t (List.mem_of_getLast? last)).2 a).mpr ne))
   obtain ⟨pre, u, q, us, first, active, quiet, ending⟩ :=
     first_exit (fun z : State Context => (z.phase a).live) last live (by simp [settled, Phase.live])
   rw [first] at steps covered
@@ -94,8 +88,7 @@ public theorem release_after_start {s t : State Context} {xs : List (State Conte
   have held := ((covered u (by simp)).2 a).mpr (Phase.outstanding_holds (.inl active))
   obtain ⟨e, rfl, _⟩ := changes p change held (fun same => quiet (same.symm ▸ active))
   have event : e = .confirmQuiescence := by
-    cases old : u.phase a <;> cases e <;>
-      simp [State.advance, old, Phase.live, Phase.advance, Phase.start] at active quiet ⊢
+    cases old : u.phase a <;> cases e <;> simp [State.advance, old, Phase.live, Phase.advance, Phase.start] at active quiet ⊢
   subst e
   have ready : (u.advance a .confirmQuiescence).phase a = .quiescent := by
     cases old : u.phase a <;> simp [State.advance, old, Phase.live, Phase.advance] at active ⊢
@@ -105,8 +98,7 @@ public theorem release_after_start {s t : State Context} {xs : List (State Conte
   have member := ((covered v (by simp)).2 a).mpr (by simp [Phase.holds, quiescent])
   obtain ⟨e, rfl, effect⟩ := changes p (List.isChain_append_cons_cons.mp rest).2.1 member
     (fun same => changed (same.trans quiescent))
-  have event : e = .settle := by
-    cases e <;> simp [quiescent, Phase.advance, Phase.start] at effect ⊢
+  have event : e = .settle := by cases e <;> simp [quiescent, Phase.advance, Phase.start] at effect ⊢
   subst e
   exact ⟨pre, u, us, mid, v, post, first, active, second, quiescent⟩
 

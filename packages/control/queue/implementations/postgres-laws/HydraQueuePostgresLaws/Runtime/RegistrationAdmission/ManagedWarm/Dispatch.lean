@@ -7,7 +7,7 @@ public import HydraRegistryPostgres.JobsetRunRegistry
 import all HydraQueuePostgres.RegistrationAdmission.ManagedWarm.Group
 import all HydraQueuePostgres.NamedRealizationConsumer.ManagedWarm
 import all HydraCompletionPostgres.ResourceReserved
-import all HydraWorkerLaws.WorkerDispatch.Observation
+import HydraWorkerLaws.WorkerDispatch.Observation
 public import HydraFoundationProof.WP
 public import HydraQueuePostgresLaws.NamedRealizationConsumer
 public import HydraQueuePostgresLaws.NamedRealizationConsumer.ManagedObservation
@@ -21,27 +21,65 @@ namespace Hydra.Controller.DurableQueue.PostgresAdmission.ManagedWarm.Group
 open Hydra.Agent Hydra.Completion ResourceReservedPostgres NamedEvaluationMaterialization
 open NamedRealizationConsumer.Postgres
 open RealizationHandoff (SelectedIntent)
-
-local notation "Consumer" => NamedRealizationConsumer.Postgres.ManagedWarm.Owner
-
 open Std.Do Hydra.WP
 
 set_option experimental.vcgen true
 
+local notation "Consumer" => NamedRealizationConsumer.Postgres.ManagedWarm.Owner
+
+/-- A selected lane comes either from a single-lane group or uniquely from the
+lane in a shared fleet whose embedded report policy bytes match `item.evidence`. -/
+public theorem selectLane_exact {lanes : Array Lane} {item : SelectedIntent} {lane : Lane}
+    (ok : selectLane lanes item = .ok lane) :
+    lanes = #[lane] ∨
+    ∃ hex, policyHex item = .ok hex ∧
+      lanes.filter (fun l => l.policyBytes.any (fun bytes => Hydra.Sql.encodeBlob bytes == hex)) = #[lane] := by
+  unfold selectLane at ok
+  cases hlist : lanes.toList with
+  | nil => simp [hlist, Bind.bind, Except.bind] at ok; cases h : policyHex item <;> simp [h] at ok
+  | cons a rest =>
+    cases rest with
+    | nil =>
+      simp [hlist] at ok; cases ok
+      exact .inl (Array.ext' (by simpa using hlist))
+    | cons b tail =>
+      right
+      simp [hlist, Bind.bind, Except.bind] at ok
+      cases h : policyHex item with
+      | error e => simp [h] at ok
+      | ok hex =>
+        simp only [h] at ok
+        have hfilt_eq : (lanes.filter fun l =>
+            l.policyBytes.any (fun bytes => Hydra.Sql.encodeBlob bytes == hex)).toList =
+            (a :: b :: tail).filter (fun l =>
+              l.policyBytes.any (fun bytes => Hydra.Sql.encodeBlob bytes == hex)) := by
+          rw [← hlist, Array.toList_filter]
+        rw [← hfilt_eq] at ok
+        cases hfilt : (lanes.filter fun l =>
+            l.policyBytes.any (fun bytes => Hydra.Sql.encodeBlob bytes == hex)).toList with
+        | nil => rw [hfilt] at ok; cases ok
+        | cons x xs =>
+          cases xs with
+          | nil =>
+            rw [hfilt] at ok; cases ok
+            exact ⟨hex, rfl, Array.ext' (by simpa using hfilt)⟩
+          | cons y ys => rw [hfilt] at ok; cases ok
+
 variable {g : Group} {row : HeldPage.Row} {s t : World}
 
-/-- The exact registration, evaluator authentication and grouped comparison
-that a held visit performed before checking its worker endpoint, for any
-winning assignment (including replacement assignments after unused retirement). -/
+/-- The exact registration, lane selection, evaluator authentication and grouped
+comparison that a held visit performed before checking its worker endpoint, for
+any winning assignment (including replacement assignments after unused retirement). -/
 @[expose] public def Winner (g : Group) (row : HeldPage.Row) (s t : World) : Prop :=
   let scope := Identity.scope g.writer g.writer g.config .managedWarm
-  ∃ item u v,
-    ∃ o : ManagedObservation.Observation g.rule g.config.limits item row.call.key,
-    ∃ i : Fin g.rule.placements.size,
+  ∃ item lane u v,
+    ∃ o : ManagedObservation.Observation lane.rule g.config.limits item row.call.key,
+    ∃ i : Fin lane.rule.placements.size,
       Enrollment.recover (Identity.ledger g.writer scope) scope (ManagedObservation.originalCall row.call) s =
         .ok (some ⟨.realization item, (o.inputs i).id, (o.inputs i).worker⟩) u ∧
-      g.authenticate item row.call.key u = .ok () v ∧
-      ManagedObservation.Observed (g.writer · true) g.config g.history g.scope g.rule
+      selectLane g.lanes item = .ok lane ∧
+      lane.authenticate item row.call.key u = .ok () v ∧
+      ManagedObservation.Observed (g.writer · true) g.config g.history g.scope lane.rule
         item row.call.key o v t ∧
       o.winner = some (i, ⟨row, true⟩) ∧
       (o.inputs i).intent = item ∧
@@ -49,21 +87,39 @@ winning assignment (including replacement assignments after unused retirement). 
       ∀ j, (o.inputs j).call.operation = row.call.operation ↔ j = i
 
 private theorem winner (ok : g.current row s = .ok () t) : Winner g row s t := by
-  apply Triple.of_ok ok; unfold current comparison; vcgen; subst_vars
-  simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at *
-  rename_i expected item hexp _ _ hauth _ hobs i hfind hrec h1 h2
-  rcases expected with ⟨_, _, _⟩; dsimp only at hexp h1; subst hexp
-  rename_i o _ _ _
-  have hwin : o.winner.map Prod.snd = some ⟨row, true⟩ := by
-    have hc := (o.coherent i).2.1; rw [h2.2] at hc; exact hc.symm
+  have hwin : ∃ item lane id' worker' u v,
+      ∃ o : ManagedObservation.Observation lane.rule g.config.limits item row.call.key,
+      ∃ i : Fin lane.rule.placements.size, ∃ view,
+      Enrollment.recover (Identity.ledger g.writer (Identity.scope g.writer g.writer g.config .managedWarm))
+        (Identity.scope g.writer g.writer g.config .managedWarm) (ManagedObservation.originalCall row.call) s =
+        .ok (some ⟨.realization item, id', worker'⟩) u ∧
+      selectLane g.lanes item = .ok lane ∧
+      lane.authenticate item row.call.key u = .ok () v ∧
+      ManagedObservation.observe (g.writer · true) g.config g.history g.scope lane.rule
+        item row.call.key v = .ok o t ∧
+      o.views i = view ∧ view.winner = some ⟨row, true⟩ ∧
+      Fin.find? (n := lane.rule.placements.size)
+        (fun i => decide ((o.inputs i).call.operation = row.call.operation)) = some i ∧
+      id' = (o.inputs i).id ∧ worker' = (o.inputs i).worker := by
+    apply Triple.of_ok ok; unfold current comparison; vcgen; subst_vars
+    simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at *
+    rename_i expected item hexp hlane lane _ hauth _ hobs i hfind hrec h1 h2
+    rcases expected with ⟨_, _, _⟩; dsimp only at hexp h1; subst hexp
+    exact ⟨_, _, _, _, _, _, _, _, _, hrec, hlane, hauth, hobs, rfl, h2.2, hfind, h1.1.symm, h1.2.symm⟩
+  rcases hwin with ⟨item, lane, id', worker', u, v, o, i, view,
+    recovered, hlane, authenticated, grouped, hview, hwon, found, hid, hworker⟩
+  have wEq : o.winner.map Prod.snd = some ⟨row, true⟩ := by
+    have hc := (o.coherent i).2.1; rw [hview, hwon] at hc; exact hc.symm
   cases selected : o.winner with
-  | none => rw [selected] at hwin; contradiction
-  | some res =>
-    obtain ⟨j, grant⟩ := res; rw [selected] at hwin; cases hwin
+  | none => rw [selected] at wEq; contradiction
+  | some result =>
+    obtain ⟨j, grant⟩ := result; rw [selected] at wEq
+    obtain rfl : grant = ⟨row, true⟩ := Option.some.inj wEq
     obtain ⟨callAtEq, _, intent, _, _, _, unique⟩ := o.unique selected
-    have eq := (unique i).mp (of_decide_eq_true (Fin.find?_eq_some_iff.mp hfind).1)
-    subst j; rw [← h1.1, ← h1.2] at hrec
-    exact ⟨_, _, _, o, i, hrec, hauth, ManagedObservation.observedGroup hobs, selected, intent, callAtEq, unique⟩
+    have eq := (unique i).mp (of_decide_eq_true (Fin.find?_eq_some_iff.mp found).1)
+    subst j; rw [hid, hworker] at recovered
+    exact ⟨item, lane, u, v, o, i, recovered, hlane, authenticated,
+      ManagedObservation.observedGroup grouped, selected, intent, callAtEq, unique⟩
 
 open NamedEvaluationMaterialization.Postgres in
 /-- Specialize the authentication callback to the installed scheduled
@@ -111,32 +167,36 @@ public theorem command_checked
     NamedRealizationConsumer.Postgres.ManagedWarm.Owner.command_checked connected sent
   obtain ⟨x, current, accepted⟩ : ∃ x, g.current row a = .ok () x ∧ owner.verify row x = .ok () y := by
     change (g.current row >>= fun _ => owner.verify row) a = .ok () y at checked
-    apply Triple.of_ok checked; vcgen; subst_vars; exact ⟨_, by assumption, by assumption⟩
+    apply Triple.of_ok checked; vcgen; subst_vars; exact ⟨_, ‹_›, ‹_›⟩
   change row.call.request.claimant = owner.claimant at same
   refine ⟨rfl, ?_, same, x, y, z, view, winner current, accepted, decided, pending, won, recorded, held, out⟩
   rw [same]; exact address
 
 open NamedEvaluationMaterialization.Postgres in
-/-- With the scheduled callback installed, the evaluator inspection
-returned this placement's intent and child key. The actual dispatch
+/-- With the scheduled callback installed on a single-lane group, the evaluator
+inspection returned this placement's intent and child key. The actual dispatch
 uses its unique winning index and winning assignment in the full original group. -/
 public theorem Delivered.scheduled {link : Postgres.ManagedWarm.GroupLink} {render : Render}
-    {scope : String} {placement : EvaluationEnrollment.Placement}
+    {scope : String} {placement : EvaluationEnrollment.Placement} {pb vp rule}
     (sent : g.Delivered owner row h cmd reply a b)
-    (installed : g.authenticate = authenticateTransfer link render scope placement) :
+    (installed : g.lanes = #[⟨rule, pb, vp, authenticateTransfer link render scope placement⟩]) :
     ∃ token id grant item u v w,
-    ∃ o : ManagedObservation.Observation g.rule g.config.limits item row.call.key,
-    ∃ i : Fin g.rule.placements.size,
+    ∃ o : ManagedObservation.Observation rule g.config.limits item row.call.key,
+    ∃ i : Fin rule.placements.size,
       Successor.Observation.inspectAnyGroup link render scope token placement id u =
         .ok (some (grant, some (item, row.call.key))) v ∧
-      ManagedObservation.Observed (g.writer · true) g.config g.history g.scope g.rule
+      ManagedObservation.Observed (g.writer · true) g.config g.history g.scope rule
         item row.call.key o v w ∧
       o.winner = some (i, ⟨row, true⟩) ∧ (o.inputs i).intent = item ∧
       h = ⟨row.call.key, (o.inputs i).call.operation, (o.inputs i).call.request.claimant,
         row.assignment, (o.inputs i).call.request.descriptor⟩ ∧
       ∀ j, (o.inputs j).call.operation = h.dispatch.operation ↔ j = i := by
-  obtain ⟨rfl, _, w, _, _, _, ⟨item, _, v, o, i, _, auth, observed, won, intent, callAtEq, unique⟩, _⟩ := sent
-  rw [installed] at auth
+  obtain ⟨rfl, _, w, _, _, _, ⟨item, lane, _, v, o, i, _, hsel, auth, observed, won, intent, callAtEq, unique⟩, _⟩ := sent
+  rw [installed] at hsel
+  have hlane : lane = ⟨rule, pb, vp, authenticateTransfer link render scope placement⟩ := by
+    simp only [selectLane, pure, Except.pure] at hsel
+    exact (Except.ok.inj hsel).symm
+  cases hlane
   obtain ⟨token, _, _, id, u, grant, _, _, _, inspected⟩ := transfer auth
   refine ⟨token, id, grant, item, u, v, w, o, i, inspected, observed, won, intent, ?_, unique⟩
   rw [congrArg (·.operation) callAtEq, congrArg (·.request.claimant) callAtEq,
@@ -164,30 +224,31 @@ public theorem active_dispatch (ok : g.Active owner row s t) :
   apply Triple.of_ok ok; unfold NamedRealizationConsumer.Postgres.ManagedWarm.visit; vcgen
   all_goals try (exfalso; grind)
   subst_vars
-  obtain ⟨e, _, _, bound, _⟩ := WorkerDispatch.advance_observed (by assumption)
-  obtain ⟨_, delivered⟩ := command_checked (by assumption) bound
-  obtain ⟨n, receipt, dispatch⟩ := (WorkerDispatch.recover_iff ..).mp (by assumption)
+  obtain ⟨e, _, _, bound, _⟩ := WorkerDispatch.advance_observed ‹_›
+  obtain ⟨_, delivered⟩ := command_checked ‹_› bound
+  obtain ⟨n, receipt, dispatch⟩ := (WorkerDispatch.recover_iff ..).mp ‹_›
   cases (congrArg (fun h : Control.DispatchHandle => h.dispatch.assignment) (dispatch.symm.trans delivered.1))
-  exact ⟨_, _, _, _, _, _, _, _, receipt, by assumption, by assumption, delivered,
-    fun _ _ _ _ _ sent => command_checked (by assumption) sent⟩
+  exact ⟨_, _, _, _, _, _, _, _, receipt, ‹_›, ‹_›, delivered,
+    fun _ _ _ _ _ sent => command_checked ‹_› sent⟩
 
 /-- In cold grouped mode (`g.admissible = some check`), accepting an offer for
-admission still recovers the original realization enrollment, authenticates the
-evaluator transfer, observes an undecided grouped placement, verifies that the
-configured owner supports the work, and requires `check owner.claimant` to
-return `true`. Live dispatch (`active_dispatch`) still requires `checkedOwner`
-and `owner.challenge`. -/
+admission still recovers the original realization enrollment, resolves the lane,
+authenticates the evaluator transfer, observes an undecided grouped placement,
+verifies that the configured owner supports the work, and requires `check
+owner.claimant` to return `true`. Live dispatch (`active_dispatch`) still
+requires `checkedOwner` and `owner.challenge`. -/
 public theorem eligible_cold {g : Group} {check : UInt64 → IO Bool} {call : Decision.Call}
     {s t : World} (cold : g.admissible = some check) (ok : g.eligible call s = .ok true t) :
     call.request.expected.isNone ∧ ¬isEvaluationRequest call.key.request ∧
-    ∃ item u v w,
-    ∃ o : ManagedObservation.Observation g.rule g.config.limits item call.key,
-    ∃ i : Fin g.rule.placements.size, ∃ owner : Consumer, ∃ desc work,
+    ∃ item lane u v w,
+    ∃ o : ManagedObservation.Observation lane.rule g.config.limits item call.key,
+    ∃ i : Fin lane.rule.placements.size, ∃ owner : Consumer, ∃ desc work,
       let scope := Identity.scope g.writer g.writer g.config .managedWarm
       Enrollment.recover (Identity.ledger g.writer scope) scope (ManagedObservation.originalCall call) s =
         .ok (some ⟨.realization item, (o.inputs i).id, (o.inputs i).worker⟩) u ∧
-      g.authenticate item call.key u = .ok () v ∧
-      ManagedObservation.Observed (g.writer · true) g.config g.history g.scope g.rule
+      selectLane g.lanes item = .ok lane ∧
+      lane.authenticate item call.key u = .ok () v ∧
+      ManagedObservation.Observed (g.writer · true) g.config g.history g.scope lane.rule
         item call.key o v w ∧
       (o.inputs i).call.operation = call.operation ∧
       (o.views i).winner.isNone ∧ (o.views i).receipt.isNone ∧
@@ -201,10 +262,10 @@ public theorem eligible_cold {g : Group} {check : UInt64 → IO Bool} {call : De
   · subst_vars
     simp only [Bool.or_eq_true, Bool.and_eq_true, not_or, Bool.not_eq_true,
       Option.isNone_iff_eq_none, beq_iff_eq] at *
-    rename_i expected item hexp _ _ hauth _ hobs i hfind hown desc work hinterp hsupp _ hrec hchk _ h1 h2
+    rename_i expected item hexp hlane _ _ hauth _ hobs i hfind hown desc work hinterp hsupp _ hrec hchk _ h1 h2
     rcases expected with ⟨_, _, _⟩; dsimp only at hexp h1; subst hexp
     rw [← h1.1, ← h1.2] at hrec
-    exact ⟨item, _, _, _, _, i, owner, desc, work, hrec, hauth,
+    exact ⟨item, _, _, _, _, _, i, owner, desc, work, hrec, hlane, hauth,
       ManagedObservation.observedGroup hobs,
       (Fin.find?_eq_some_iff.mp hfind).1 |> of_decide_eq_true,
       h2.1, h2.2, hown, hinterp, hsupp, hchk⟩

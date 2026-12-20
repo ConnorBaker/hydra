@@ -26,14 +26,8 @@ public def scheduled (reader : ScheduledObservation.Reader) (project jobset toke
   reader.verifyPolicy
   let scope := (toJson (project, jobset)).compress
   let e := reader.evaluator
-  let registry ← Scheduled.registry ⟨fun sql _ => e.source sql, fun sql _ => e.ledger sql, e.config⟩
-  let some run ← registry.lookup scope.toUTF8 token.toUTF8
-    | throw (IO.userError "missing scheduled trigger")
-  let some text := String.fromUTF8? run.binding | throw (IO.userError "invalid scheduled binding")
-  let registration ← IO.ofExcept (Json.parse text)
-  let .single enrolled ← IO.ofExcept (EvaluationEnrollment.Schedule.decode registration)
-    | throw (IO.userError "expected one scheduled evaluator")
-  unless toJson enrolled == toJson placement do throw (IO.userError "changed evaluation placement")
+  let (run, registration) ← Scheduled.lookupPlacement
+    ⟨fun sql _ => e.source sql, fun sql _ => e.ledger sql, e.config⟩ scope token.toUTF8 placement
   let trigger : Scheduled.Trigger := ⟨scope, token.toUTF8, run⟩
   let some (_, some (item, call)) ← Successor.Observation.inspect reader trigger
     | throw (IO.userError "missing scheduled managed realization")

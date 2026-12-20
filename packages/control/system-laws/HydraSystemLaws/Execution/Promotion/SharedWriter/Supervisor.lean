@@ -130,8 +130,7 @@ private theorem refused (ticket : Ticket) (seen : Binding) (cuts)
   split <;> try rfl
   split
   · rfl
-  · rename_i decided
-    simp [unavailable] at decided
+  · rename_i decided; simp [unavailable] at decided
 
 /-- A stale claimant cannot obtain a dispatch decision for this switch,
 even after any further claim transitions. -/
@@ -255,9 +254,9 @@ public theorem install {d : Consumed s} {seen : Binding} {writer : Observation}
     split at snapshot <;> simp_all
   obtain ⟨_, active, retryBefore, retryAfter⟩ :=
     PromotionRoute.State.unobserved_install_recovery held unpublished matchesRoute
-  have installed := PromotionRoute.State.install_publishes held unpublished matchesRoute
   rw [(PartitionFence.check_sound checked).2.2.1] at active
-  exact ⟨retryBefore, installed.1, active, retryAfter⟩
+  exact ⟨retryBefore, (PromotionRoute.State.install_publishes held unpublished matchesRoute).1,
+    active, retryAfter⟩
 
 /-- A confirmation for this decision can publish a route independently.
 Interpret the checked gate watermark as the final journal cut. Every later

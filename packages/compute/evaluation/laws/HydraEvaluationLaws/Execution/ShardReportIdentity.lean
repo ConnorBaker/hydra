@@ -182,97 +182,59 @@ public theorem Extends.trans {first middle last : State Parent Name Producer Fac
 public theorem admit_extends (state : State Parent Name Producer Fact)
     (report : Report Parent Name Producer Fact) (authorized : Bool) :
     state.Extends (state.admit report authorized).2 := by
-  have same : state.Extends state :=
-    ⟨fun _ _ known => known, fun _ _ known => known⟩
-  have keepReceipt (fresh : state.receipts report.address = none) (receipt : Receipt Parent Name Producer Fact)
-      (key : Producer × Nat) (old : Receipt Parent Name Producer Fact) (known : state.receipts key = some old) :
-      Function.update state.receipts report.address (some receipt) key = some old := by
-    have different : key ≠ report.address := by
-      rintro rfl
-      simp [fresh] at known
-    rwa [Function.update_of_ne different]
+  have same : state.Extends state := ⟨fun _ _ h => h, fun _ _ h => h⟩
+  have keepR (fresh : state.receipts report.address = none) (v) :
+      ∀ x y, state.receipts x = some y → Function.update state.receipts report.address (some v) x = some y :=
+    fun x _ h => by rw [Function.update_of_ne (by rintro rfl; simp [fresh] at h)]; exact h
   cases prior : state.receipts report.address with
-  | some receipt =>
-    by_cases exactReport : receipt.submitted = report
-    all_goals simpa [admit, prior, exactReport] using same
+  | some receipt => by_cases eq : receipt.submitted = report <;> simpa [admit, prior, eq] using same
   | none =>
     cases authorized
     · simpa [admit, prior] using same
     · cases known : state.canonical report.logicalKey with
       | some canonical =>
         by_cases agrees : canonical.fact = report.fact
-        · simp [admit, prior, known, agrees]
-          exact ⟨fun _ _ old => old, keepReceipt prior _⟩
+        · simp [admit, prior, known, agrees]; exact ⟨fun _ _ h => h, keepR prior _⟩
         · simpa [admit, prior, known, agrees] using same
       | none =>
         simp [admit, prior, known]
-        refine ⟨?_, keepReceipt prior _⟩
-        intro key old oldKnown
-        have different : key ≠ report.logicalKey := by
-          rintro rfl
-          simp [known] at oldKnown
-        change Function.update state.canonical report.logicalKey (some report) key = some old
-        rwa [Function.update_of_ne different]
+        exact ⟨fun x _ h => by dsimp; rw [Function.update_of_ne (by rintro rfl; simp [known] at h)]; exact h, keepR prior _⟩
 
 /-- Admission preserves the interpretation of both indexes and their common
 citation. In particular, a held receipt cannot point at a later replacement. -/
 public theorem admit_preserves_valid (state : State Parent Name Producer Fact)
     (report : Report Parent Name Producer Fact) (authorized : Bool) (valid : state.Valid) :
     (state.admit report authorized).2.Valid := by
+  have ext := state.admit_extends report authorized
   cases occupied : state.receipts report.address with
-  | some prior =>
-    by_cases exactReport : prior.submitted = report
-    all_goals simpa [admit, occupied, exactReport] using valid
+  | some prior => by_cases h : prior.submitted = report <;> simpa [admit, occupied, h] using valid
   | none =>
     cases authorized
     · simpa [admit, occupied] using valid
-    · have extension := state.admit_extends report true
-      cases recalled : state.canonical report.logicalKey with
+    · cases recalled : state.canonical report.logicalKey with
       | some canonical =>
         by_cases agrees : canonical.fact = report.fact
-        · simp only [admit, occupied, recalled, agrees, Bool.not_true, Bool.false_eq_true, ite_false,
-            ite_true] at extension ⊢
-          constructor
-          · intro key original recorded
-            obtain ⟨sameKey, firstReceipt⟩ := valid.1 key original recorded
-            exact ⟨sameKey, extension.2 _ _ firstReceipt⟩
-          · intro address receipt recorded
-            change Function.update state.receipts report.address (some ⟨report, canonical⟩) address =
-              some receipt at recorded
-            by_cases same : address = report.address
-            · subst address
-              simp only [Function.update_self, Option.some.injEq] at recorded
-              subst receipt
-              exact ⟨rfl, recalled, agrees⟩
-            · rw [Function.update_of_ne same] at recorded
-              exact valid.2 address receipt recorded
+        · simp only [admit, occupied, recalled, agrees, Bool.not_true, Bool.false_eq_true, ite_false, ite_true] at ext ⊢
+          refine ⟨fun k c h => ⟨(valid.1 k c h).1, ext.2 _ _ (valid.1 k c h).2⟩, fun a r h => ?_⟩
+          dsimp only at h
+          by_cases same : a = report.address
+          · subst a; simp only [Function.update_self, Option.some.injEq] at h; subst r; exact ⟨rfl, recalled, agrees⟩
+          · rw [Function.update_of_ne same] at h; exact valid.2 a r h
         · simpa [admit, occupied, recalled, agrees] using valid
       | none =>
-        simp only [admit, occupied, recalled, Bool.not_true, Bool.false_eq_true, ite_false]
-          at extension ⊢
-        constructor
-        · intro key canonical recorded
-          change Function.update state.canonical report.logicalKey (some report) key =
-            some canonical at recorded
-          by_cases same : key = report.logicalKey
-          · subst key
-            simp only [Function.update_self, Option.some.injEq] at recorded
-            subst canonical
+        simp only [admit, occupied, recalled, Bool.not_true, Bool.false_eq_true, ite_false] at ext ⊢
+        refine ⟨fun k c h => ?_, fun a r h => ?_⟩
+        · dsimp only at h
+          by_cases same : k = report.logicalKey
+          · subst k; simp only [Function.update_self, Option.some.injEq] at h; subst c
             exact ⟨rfl, Function.update_self _ _ _⟩
-          · rw [Function.update_of_ne same] at recorded
-            obtain ⟨sameKey, firstReceipt⟩ := valid.1 key canonical recorded
-            exact ⟨sameKey, extension.2 _ _ firstReceipt⟩
-        · intro address receipt recorded
-          change Function.update state.receipts report.address (some ⟨report, report⟩) address =
-            some receipt at recorded
-          by_cases same : address = report.address
-          · subst address
-            simp only [Function.update_self, Option.some.injEq] at recorded
-            subst receipt
+          · rw [Function.update_of_ne same] at h; exact ⟨(valid.1 k c h).1, ext.2 _ _ (valid.1 k c h).2⟩
+        · dsimp only at h
+          by_cases same : a = report.address
+          · subst a; simp only [Function.update_self, Option.some.injEq] at h; subst r
             exact ⟨rfl, Function.update_self _ _ _, rfl⟩
-          · rw [Function.update_of_ne same] at recorded
-            obtain ⟨sameAddress, canonical, sameFact⟩ := valid.2 address receipt recorded
-            exact ⟨sameAddress, extension.1 _ _ canonical, sameFact⟩
+          · rw [Function.update_of_ne same] at h
+            obtain ⟨sa, c, sf⟩ := valid.2 a r h; exact ⟨sa, ext.1 _ _ c, sf⟩
 
 /-- An accepted reply cites the observed first report for its input fact.
 The new receipt and the original receipt can both be recovered by address. -/
@@ -287,8 +249,7 @@ public theorem accepted_cites (state : State Parent Name Producer Fact)
     cases occupied : state.receipts report.address with
     | some prior =>
       by_cases exactReport : prior.submitted = report
-      · have same : prior.canonical = canonical := by
-          simpa [admit, occupied, exactReport] using accepted
+      · have same : prior.canonical = canonical := by simpa [admit, occupied, exactReport] using accepted
         simpa [admit, occupied, exactReport, same] using
           show state.receipts report.address = some ⟨prior.submitted, prior.canonical⟩ from occupied
       · simp [admit, occupied, exactReport] at accepted
@@ -298,13 +259,11 @@ public theorem accepted_cites (state : State Parent Name Producer Fact)
       · cases recalled : state.canonical report.logicalKey with
         | none =>
           have same : report = canonical := by simpa [admit, occupied, recalled] using accepted
-          rw [← same]
-          exact (state.admit_first report occupied recalled).2.2
+          exact same ▸ (state.admit_first report occupied recalled).2.2
         | some original =>
           by_cases agrees : original.fact = report.fact
           · have same : original = canonical := by simpa [admit, occupied, recalled, agrees] using accepted
-            rw [← same]
-            exact (state.admit_compatible report original occupied recalled agrees).2.2
+            exact same ▸ (state.admit_compatible report original occupied recalled agrees).2.2
           · simp [admit, occupied, recalled, agrees] at accepted
   have nextValid := state.admit_preserves_valid report authorized valid
   obtain ⟨_, observed, agrees⟩ := nextValid.2 _ _ receipt
@@ -321,10 +280,8 @@ guard can change along the history, for example when a producer is replaced. -/
 public theorem extends_of_steps {before after : State Parent Name Producer Fact}
     (steps : Relation.ReflTransGen Step before after) : before.Extends after := by
   induction steps with
-  | refl => exact ⟨fun _ _ known => known, fun _ _ known => known⟩
-  | tail _ step ih =>
-    cases step with
-    | admit report authorized => exact ih.trans (admit_extends _ report authorized)
+  | refl => exact ⟨fun _ _ h => h, fun _ _ h => h⟩
+  | tail _ step ih => cases step with | admit r a => exact ih.trans (admit_extends _ r a)
 
 /-- Well-formed histories remain well-formed over any finite changes of
 authority and reports. -/
@@ -332,9 +289,7 @@ public theorem valid_of_steps {before after : State Parent Name Producer Fact}
     (steps : Relation.ReflTransGen Step before after) (valid : before.Valid) : after.Valid := by
   induction steps with
   | refl => exact valid
-  | tail _ step ih =>
-    cases step with
-    | admit report authorized => exact admit_preserves_valid _ report authorized ih
+  | tail _ step ih => cases step with | admit r a => exact admit_preserves_valid _ r a ih
 
 /-- A producer can recover its original receipt after a lost reply, even when
 a replacement has already supplied other accepted events. -/

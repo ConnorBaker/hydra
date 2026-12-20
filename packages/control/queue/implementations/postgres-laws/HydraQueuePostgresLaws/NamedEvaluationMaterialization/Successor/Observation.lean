@@ -44,26 +44,47 @@ public def Delivered (r : Reader) (trigger : Scheduled.Trigger) (g : Grant) (win
     call = ManagedWarm.proposal call.key offer ∧
     ManagedObservation.Confirmed r.results item call f view t
 
+private theorem observeDelivered_checked {α : Type} {tx} {link : ManagedWarm.Transfer grouped}
+    {render trigger g winner bytes expectedTarget} {finishChild : SelectedIntent → Key → IO α}
+    {p item res s t}
+    (ok : observeDelivered tx link render trigger g winner bytes expectedTarget finishChild s =
+      .ok (p, some (item, res)) t) :
+    ∃ d c key e,
+      Selection.decode link render trigger g bytes = .ok d ∧
+      d.receipt.original = g ∧ d.receipt.successor = winner ∧
+      (∀ target, expectedTarget = some target → d.target = target) ∧
+      p = ⟨d.target.val, winner.operation, 1, d.suffix.attempt, d.suffix.source⟩ ∧
+      deliveredUsing tx link d bytes s = .ok (some key.request) c ∧
+      Selection.inventory link d c = .ok (some key) e ∧
+      item = d.selection.registered ∧ item.origin.attempt = trigger.run.attempt ∧
+      finishChild item key e = .ok res t := by
+  apply Triple.of_ok ok; unfold observeDelivered; vcgen
+  all_goals try (exfalso; grind)
+  obtain ⟨rfl, h1⟩ := Prod.mk.inj (by assumption : (_, _) = (p, _))
+  obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Option.some.inj h1)
+  subst_vars
+  obtain ⟨original, _, _, logical, _⟩ := Selection.decoded (by assumption : Selection.decode _ _ _ _ _ = .ok _)
+  simp only [Option.all_eq_true, decide_eq_true_eq] at *
+  refine ⟨_, _, _, _, by assumption, original, by grind, ?_, rfl, by assumption, by assumption, rfl, logical, by assumption⟩
+  intro target ht; subst ht; grind
+
 private theorem fromTicket_checked {r trigger g winner p item call s t}
     (ok : fromTicket r trigger g winner s = .ok (some (p, some (item, call))) t) :
     Delivered r trigger g winner p item call s t := by
   unfold fromTicket at ok
   apply Triple.of_OptionT_some ok
   vcgen
-  all_goals simp only [OptionT.lift_some_iff, IO.ofExcept_ok_iff, EIO.throw_eq] at *
-  all_goals try (exfalso; grind)
-  obtain ⟨hdec, rfl⟩ := (by assumption : Selection.decode _ _ _ _ _ = .ok _ ∧ _)
-  subst_vars
+  simp only [OptionT.lift_some_iff] at *
   dsimp only [OptionT.mk, OptionT.run] at *
-  obtain ⟨rfl, hchild⟩ := Prod.mk.inj (by assumption : (_, _) = (p, some _))
-  obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Option.some.inj hchild)
-  obtain ⟨original, _, _, logical, _⟩ := Selection.decoded hdec
-  refine ⟨_, _, _, _, _, _, _, _, _, by assumption, by assumption, hdec, original,
-    rfl, rfl,
-    by dsimp only [call, ManagedWarm.proposal]; assumption,
-    by dsimp only [call, ManagedWarm.proposal]; assumption,
-    rfl, logical, by assumption, rfl,
-    ManagedObservation.observed (by assumption)⟩
+  subst_vars
+  obtain ⟨rfl, h1⟩ := Prod.mk.inj (by assumption : (_, _) = (_, some _))
+  have hobs := (by assumption : observeDelivered _ _ _ _ _ _ _ _ _ _ = EST.Out.ok (_, _) _)
+  rw [h1] at hobs
+  obtain ⟨d, c, key, e, hdec, horig, hsucc, _, hp, hdel, hinv, hitem, hlog, hfin⟩ :=
+    observeDelivered_checked hobs
+  apply Triple.of_ok hfin; vcgen; subst_vars
+  exact ⟨_, _, _, _, _, _, _, _, _, by assumption, by assumption, hdec, rfl, rfl, rfl,
+    hdel, hinv, rfl, hlog, by assumption, rfl, ManagedObservation.observed (by assumption)⟩
 
 /-- The ordinary observer still needs its original comparison. A replacement
 needs the original enrollment, the precise next winner and a delivered ticket. -/

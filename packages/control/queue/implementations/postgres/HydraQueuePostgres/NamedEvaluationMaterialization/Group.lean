@@ -70,21 +70,9 @@ private def confirmGroup (l : GroupLink) (item : SelectedIntent) (key : Key) : I
 private def deliverGroup (l : GroupLink) (render : Render) (g : Grant) {id : JournalAuthority.Id}
     (route : Protected ε id) : IO Bool := do
   let e := l.evaluator
-  let res ← Delivery.deliverM {
-    prepare := Early.prepareAgainst e.source e.writer e.config l.rule l.policy g route
-    poll := fun work => nextPage l work g route
-    classify := fun page => IO.ofExcept (classify l render g page)
-    validate := validateGroup l
-    originalPage := fun page item => originalPage l.tx l.policy g page item.evidence
-    ticket := appendFrom l g
-    accept := fun before page item => accept l.tx l.policy g before page item.evidence
-    confirm := Early.confirm l.destination.source l.destination.config
-    finish := fun before page item => finish l.tx l.policy g before page item.evidence
-    verify := fun page => do
-      unless (← readback l.tx l.policy g ⟨⟨page.start, none⟩, {page with terminal := none}⟩).isSome do
-        throw (IO.userError "unconfirmed managed group checkpoint")
-    retain := fun item _ key => confirmGroup l item key
-  }
+  let res ← deliverTransfer l render g route
+    (Early.prepareAgainst e.source e.writer e.config l.rule l.policy g route)
+    (validateGroup l) "unconfirmed managed group checkpoint" fun item _ key => confirmGroup l item key
   return res.isSome
 
 end ManagedWarm
@@ -94,11 +82,9 @@ public def ScheduledObservation.groupPolicyBytes (l : GroupLink) : ByteArray := 
 
 private def verifiedGroup (l : GroupLink) : IO GroupLink := do
   let link ← ManagedWarm.boundGroup l
-  let e := link.evaluator
-  let tx := PostgresAdmission.Identity.ledger e.writer (PostgresAdmission.Identity.scope e.source e.writer e.config)
   let table := ResourceReservedPostgres.table
   let expected := Hydra.Sql.encodeBlob (ScheduledObservation.groupPolicyBytes link)
-  let answer ← tx s!"SELECT 'matched'
+  let answer ← link.evaluator.readTx s!"SELECT 'matched'
     FROM {table}.pool p JOIN {table}.report_policy b
       ON b.singleton AND b.lineage = p.lineage AND b.binding = p.binding
     WHERE p.singleton AND b.policy = decode('{expected}', 'hex')" true
@@ -114,14 +100,7 @@ namespace Reconcile
 private def triggerAt (e : ManagedWarm.Ledger) (scope : String)
     (token : ByteArray) (placement : EvaluationEnrollment.Placement) : IO Scheduled.Trigger := do
   unless e.config.scopes.contains scope do throw (IO.userError "unserved evaluator scope")
-  let registry ← Scheduled.registry e
-  let some run ← registry.lookup scope.toUTF8 token | throw (IO.userError "missing scheduled trigger")
-  let some text := String.fromUTF8? run.binding | throw (IO.userError "invalid scheduled binding")
-  let .single enrolled ← IO.ofExcept (Lean.Json.parse text >>= EvaluationEnrollment.Schedule.decode)
-    | throw (IO.userError "expected one scheduled evaluator")
-  unless Lean.toJson enrolled == Lean.toJson placement do
-    throw (IO.userError "changed scheduled evaluation placement")
-  return ⟨scope, token, run⟩
+  return ⟨scope, token, (← Scheduled.lookupPlacement e scope token placement).1⟩
 
 /-- Reconstruct the original trigger under the complete installed group policy. -/
 public def groupTrigger (l : GroupLink) (scope : String) (token : ByteArray)
@@ -144,11 +123,8 @@ public def recoverGroup (l : GroupLink) (render : Render) (scope : String)
 
 private def alreadyDelivered (l : GroupLink) (render : Render) (g : Grant) (work : Descriptor)
     (snapshot : Snapshot) : IO Bool := do
-  let page ← IO.ofExcept (ManagedWarm.lastPage work snapshot)
-  let item ← IO.ofExcept (ManagedWarm.classify l render g page)
-  let [(saved, key)] := (← ManagedWarm.inventory l work).toList
-    | throw (IO.userError "missing or ambiguous grouped registration")
-  unless saved = item do throw (IO.userError "changed grouped selection")
+  let (item, key) ← ManagedWarm.registeredSelection l render g work snapshot
+    "missing or ambiguous grouped registration" "changed grouped selection"
   let d := l.destination
   let answer ← d.writer s!"SELECT CASE WHEN EXISTS (SELECT
       FROM {ResourceReservedPostgres.table}.proposal_enrollment
@@ -165,10 +141,8 @@ private def visitGroupUsing (l : GroupLink) (render : Render) (scope : String) (
     (placement : EvaluationEnrollment.Placement) {id : JournalAuthority.Id} (route : Protected ε id)
     (held : IO Unit) : IO Bool := do
   let link ← verifiedGroup l
-  let e := link.evaluator
-  let trigger ← triggerAt e scope token placement
-  let current ← Scheduled.observe link trigger route
-  if let some g := current then
+  let trigger ← triggerAt link.evaluator scope token placement
+  if let some g ← Scheduled.observe link trigger route then
     let (pending, snapshot) ← selectionStatus link.tx link.policy g
     let work ← IO.ofExcept g.work
     if pending then
@@ -178,14 +152,7 @@ private def visitGroupUsing (l : GroupLink) (render : Render) (scope : String) (
       if ← alreadyDelivered link render g work snapshot then held
       else restoreGroup link render g
       return true
-  discard <| Scheduled.enroll link trigger route
-  let .stopped ← PostgresAdmission.Identity.runOnce e.source e.writer e.config 8 "evaluation"
-      (fun frame => pure frame.plan) (fun events => do
-        for event in events do
-          if let some cause := event.unavailable then throw cause)
-    | throw (IO.userError "interrupted evaluator admission")
-  held
-  let some g ← Scheduled.observe link trigger route | return false
+  let some g ← admitAndObserve link trigger route held | return false
   ManagedWarm.deliverGroup link render g route
 
 /-- A retained selection can only repair its original group. Fresh work

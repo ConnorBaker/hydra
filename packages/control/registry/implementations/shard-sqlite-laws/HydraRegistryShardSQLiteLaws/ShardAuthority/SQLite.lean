@@ -34,8 +34,7 @@ private theorem openRegistry_ok {exe db : System.FilePath} {verify : CheckSettle
       port.snapshot = (fun parent => (snapshotM parent).run ⟨exe, path, pin⟩) := by
   unfold openRegistry at opened
   obtain ⟨path, _, _, built⟩ := EIO.bind_ok opened
-  obtain ⟨hb, _⟩ := EIO.pure_ok built
-  cases hb
+  obtain ⟨hb, _⟩ := EIO.pure_ok built; cases hb
   exact ⟨path, fun h => by simp [h], rfl, rfl⟩
 
 /-- A successful static registration or retry through the installed SQLite
@@ -84,11 +83,8 @@ public theorem roster_claim {verify : CheckSettlement} {report : Option CheckRep
     (called : port.submit parent operation (.claim id epoch worker) u = .ok answer v) :
     pin.parent.id = parent ∧ (id, worker) ∈ pin.members := by
   obtain ⟨path, _, hsubmit, _⟩ := openRegistry_ok opened
-  rw [hsubmit] at called
-  dsimp only at called
-  unfold apply applyM at called
-  rw [registryM_read_bind] at called
-  dsimp only [ReaderT.run] at called
+  rw [hsubmit] at called; dsimp only at called
+  unfold apply applyM at called; rw [registryM_read_bind] at called; dsimp only [ReaderT.run] at called
   by_contra invalid
   have denied : ¬ (pin.parent.id == parent && pin.admits (.claim id epoch worker)) = true := by
     simpa [Ledger.Roster.admits] using invalid
@@ -138,10 +134,7 @@ private theorem distinct_before {seen : Std.HashSet ReceiptKey} {before after : 
     · contradiction
     obtain ⟨absent, earlier⟩ := ih valid
     simp only [Std.HashSet.mem_insert, beq_iff_eq, not_or] at absent
-    exact ⟨absent.2, fun x mem => by
-      rcases List.mem_cons.mp mem with rfl | later
-      · exact Ne.symm absent.1
-      · exact earlier x later⟩
+    exact ⟨absent.2, fun x mem => (List.mem_cons.mp mem).elim (fun eq => eq ▸ Ne.symm absent.1) (earlier x)⟩
 
 private theorem fenced_before {live : Assignments} {before after : List Ledger.Committed}
     {r first : Ledger.Report} (valid : fenced live (before ++ .report r first :: after) = true) :

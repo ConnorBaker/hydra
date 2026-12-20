@@ -48,15 +48,13 @@ public theorem children_exact {rows : Array Ledger.Obligation}
   unfold children; constructor
   · intro found
     obtain ⟨⟨id, value⟩, hit, rfl⟩ := Option.map_eq_some_iff.mp found
-    have eq : id = i := by simpa using List.find?_some hit
-    exact eq ▸ List.mem_of_find?_eq_some hit
+    exact (by simpa using List.find?_some hit : id = i) ▸ List.mem_of_find?_eq_some hit
   · intro present
     cases hit : rows.toList.find? (·.id == i) with
     | none => simpa using List.find?_eq_none.mp hit _ present
     | some row =>
-      have same := Ledger.eq_of_obligation_key distinct row _ (List.mem_of_find?_eq_some hit)
-        present (by simpa using List.find?_some hit)
-      exact same ▸ rfl
+      exact (Ledger.eq_of_obligation_key distinct row _ (List.mem_of_find?_eq_some hit)
+        present (by simpa using List.find?_some hit)) ▸ rfl
 
 /-- A fixed partition starts with just its waiting peers. The manifest
 root describes the request and contributes no additional obligation. -/
@@ -80,9 +78,8 @@ public theorem peer_valid {scopes : Array Ledger.Obligation}
     (owner : List String → String)
     (routes : ∀ peer ∈ scopes, ∀ name ∈ c.policy.denote peer.scope, owner name = peer.id) :
     Valid c (peerFrontier scopes) := by
-  refine ⟨(scopes.toList.map Ledger.Obligation.id).finite_toSet.subset ?_, ?_, ?_, ?_⟩
-  · rintro i ⟨scope, hit⟩
-    exact List.mem_map_of_mem (f := Ledger.Obligation.id) ((children_exact distinct i scope).mp hit)
+  refine ⟨(scopes.toList.map Ledger.Obligation.id).finite_toSet.subset fun i ⟨scope, hit⟩ =>
+    List.mem_map_of_mem (f := Ledger.Obligation.id) ((children_exact distinct i scope).mp hit), ?_, ?_, ?_⟩
   · intro i r found; obtain ⟨scope, hit, _⟩ := Option.map_eq_some_iff.mp found; exact ⟨scope, hit⟩
   · intro i r found; obtain ⟨scope, _, rfl⟩ := Option.map_eq_some_iff.mp found; simp [Obligation.waiting]
   · intro i a found j b other name hx hy

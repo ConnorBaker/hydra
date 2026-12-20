@@ -44,38 +44,20 @@ public theorem scheduled_read {reader project jobset token placement target s se
       selected.directory = target.directory ∧ selected.artifact = receipt.result.artifact := by
   unfold scheduled at ok
   obtain ⟨⟨⟩, _, valid, ok⟩ := EIO.bind_ok ok
-  dsimp only at ok
-  obtain ⟨registry, _, opened, ok⟩ := EIO.bind_ok ok
-  obtain ⟨_ | run, _, looked, ok⟩ := EIO.bind_ok ok
-  · exact (EIO.throw_ok_absurd ok).elim
-  dsimp only at ok
-  cases decoded : String.fromUTF8? run.binding <;> rw [decoded] at ok
-  · exact (EIO.throw_ok_absurd ok).elim
-  dsimp only at ok
-  obtain ⟨registration, _, parsed, ok⟩ := EIO.bind_ok ok
-  obtain ⟨placement1 | _, _, schedule, ok⟩ := EIO.bind_ok ok
-  case alternatives => exact (EIO.throw_ok_absurd ok).elim
-  dsimp only at ok
-  by_cases eq : (toJson placement1 == toJson placement) = true
-  case neg =>
-    rw [ite_eq_right eq] at ok
-    obtain ⟨_, _, bad, _⟩ := EIO.bind_ok ok
-    exact (EIO.throw_ok_absurd bad).elim
-  rw [ite_eq_left eq] at ok
-  obtain ⟨_ | ⟨g, _ | ⟨i, c⟩⟩, _, seen, ok⟩ := EIO.bind_ok ok
+  obtain ⟨⟨run, registration⟩, _, looked, ok⟩ := EIO.bind_ok ok
+  obtain ⟨registry, _, text, enrolled, hreg, hlook, hutf, hparse, hdec, heq⟩ :=
+    Scheduled.lookedUpPlacement looked
+  obtain ⟨_ | ⟨_, _ | ⟨item, call⟩⟩, _, seen, ok⟩ := EIO.bind_ok ok
   · exact (EIO.throw_ok_absurd ok).elim
   · exact (EIO.throw_ok_absurd ok).elim
-  dsimp only at ok
-  obtain ⟨_ | r, _, read, ok⟩ := EIO.bind_ok ok
+  obtain ⟨_ | receipt, _, read, ok⟩ := EIO.bind_ok ok
   · exact (EIO.throw_ok_absurd ok).elim
-  dsimp only at ok
   obtain ⟨q, _, got, ok⟩ := EIO.bind_ok ok
   obtain ⟨query, rfl⟩ := DurableQueue.PostgresCursor.ofExcept_ok.mp got
-  obtain ⟨heq, rfl⟩ := EIO.pure_ok ok
-  cases heq
-  exact ⟨_, registry, _, run, _, _, registration, placement1, _, _, _, _, _, _, valid, opened, looked,
-    decoded, (DurableQueue.PostgresCursor.ofExcept_ok.mp parsed).1,
-    (DurableQueue.PostgresCursor.ofExcept_ok.mp schedule).1, eq, Successor.Observation.inspected seen,
+  obtain ⟨heq', rfl⟩ := EIO.pure_ok ok
+  cases heq'
+  exact ⟨_, registry, _, run, _, text, registration, enrolled, _, item, call, receipt, _, _,
+    valid, hreg, hlook, hutf, hparse, hdec, heq, Successor.Observation.inspected seen,
     ManagedObservation.recorded read, query, rfl, rfl⟩
 
 /-- The conditional insert and readback accepted this report. A concurrent
@@ -101,16 +83,10 @@ public theorem retry_confirmed {j : Journal} {scope : Scope} {call : Call} {stag
     obtain ⟨_, report, v, delivered, saved⟩ := Command.retry_pending rest
     exact ⟨state, u, report, v, read, h, delivered, saved⟩
   | some report =>
-    rw [h] at rest
-    cases check : state.event.order.checkReport report with
-    | error _ =>
-      simp only [Command.retry, check] at rest
-      obtain ⟨_, _, bad, _⟩ := EIO.bind_ok rest
-      exact (EIO.throw_ok_absurd bad).elim
-    | ok _ =>
-      simp only [Command.retry, check] at rest
-      obtain ⟨hskip, _⟩ := EIO.pure_ok rest
-      cases hskip
+    rw [h] at rest; simp only [Command.retry] at rest
+    cases check : state.event.order.checkReport report <;> simp only [check] at rest
+    · exact False.elim (EIO.throw_bind_ok_absurd rest)
+    · cases (EIO.pure_ok rest).1
 
 end Journal
 

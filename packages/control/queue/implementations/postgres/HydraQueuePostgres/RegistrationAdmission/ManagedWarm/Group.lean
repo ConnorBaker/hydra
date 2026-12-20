@@ -8,21 +8,38 @@ public import HydraQueuePostgres.NamedRealizationConsumer.ManagedObservation.Pla
 import all HydraQueuePostgres.RegistrationAdmission.ManagedWarm
 import all HydraQueuePostgres.NamedRealizationConsumer.ManagedWarm
 import HydraCompletionPostgres.ResourceReserved
+import HydraFoundation.Distinct
 import HydraRegistryPostgres.JobsetRunRegistry
+import Lean.Data.Json
 
-/-! One admission journal and one held cursor for the entire managed group.
-Availability filters the planner snapshot, never the retained set. -/
+/-! One admission journal and one held cursor for an ordered managed fleet,
+serving either one jobset lane or multiple independent jobset lanes keyed by
+their embedded report policy bytes. Availability filters the planner snapshot,
+never the retained set. -/
 
 namespace Hydra.Controller.DurableQueue.PostgresAdmission.ManagedWarm
 
 open Hydra.Completion ResourceReservedPostgres NamedEvaluationMaterialization
 open NamedRealizationConsumer.Postgres
+open RealizationHandoff (SelectedIntent)
 
 local notation "Tx" => Hydra.Sql.Postgres.Transaction
 local notation "Call" => Decision.Call
 local notation "Consumer" => NamedRealizationConsumer.Postgres.ManagedWarm.Owner
 
-/-- One owner per original placement in rule order and a shared fleet store. -/
+/-- One enrolled jobset lane attached to a managed destination fleet. -/
+public structure Lane where
+  /-- Complete selection and placement rule for this jobset. -/
+  rule : Rule
+  /-- Exact report policy bytes pinned on this jobset's evaluator ledger when sharing a fleet. -/
+  policyBytes : Option ByteArray := none
+  /-- Compare the installed transfer policy and fleet for this lane. -/
+  verifyPolicy : IO Unit
+  /-- Recover the evaluator grant and original child association. -/
+  authenticate : SelectedIntent → Key → IO Unit
+
+/-- One managed destination fleet (single-jobset or shared multi-jobset) with
+one owner per claimant in fleet order. -/
 public structure Group where
   /-- Co-located realization registry and managed ledger. -/
   writer : Tx
@@ -32,24 +49,19 @@ public structure Group where
   history : String
   /-- Execution scope shared by the ordered alternatives. -/
   scope : String
-  /-- Complete selection and placement rule. -/
-  rule : Rule
-  /-- Worker command ports in original rule order. -/
+  /-- Ordered worker claimants in the managed fleet. -/
+  claimants : Array UInt64
+  /-- Worker command ports in claimant order. -/
   owners : Array Consumer
-  /-- Compare the installed transfer policy and fleet. -/
-  verifyPolicy : IO Unit
-  /-- Recover the evaluator grant and original child association. -/
-  authenticate : RealizationHandoff.SelectedIntent → Key → IO Unit
+  /-- Enrolled jobset lanes targeting this fleet (one for single-jobset, ≥ 2 for shared). -/
+  lanes : Array Lane
   /-- Open reservation and capacity operations through the guarded writer. -/
   attach : Tx → IO (ReservedEvidenceStore UInt64 UInt64 String ByteArray ×
     IO (Array ResourceReservation.Load))
   /-- Optional admission-only availability check per claimant. When `none`,
-  admission requires the live `owner.challenge`. Cold grouped fleets supply a
-  non-disabled route check here while dispatch keeps live verification. -/
+  admission requires the live `owner.challenge`. -/
   admissible : Option (UInt64 → IO Bool) := none
-  /-- Optional dormant-route predicate for cold grouped visits. When `some p`,
-  a pending held grant whose claimant satisfies `p` is deferred without
-  failing the pass or contacting the worker; terminal grants still settle. -/
+  /-- Optional dormant-route predicate for cold grouped visits; terminal grants still settle. -/
   deferCold : Option (UInt64 → IO Bool) := none
 
 namespace Group
@@ -60,7 +72,7 @@ protected checkpoint and resulting child. A local registration alone
 does not authorize a transfer. -/
 public def authenticateTransfer (link : Postgres.ManagedWarm.GroupLink)
     (render : Render) (scope : String) (placement : EvaluationEnrollment.Placement)
-    (item : RealizationHandoff.SelectedIntent) (key : Key) : IO Unit := do
+    (item : SelectedIntent) (key : Key) : IO Unit := do
   let e := link.evaluator
   let n := item.origin.attempt.invocation
   unless n > 0 do throw (IO.userError "invalid grouped invocation")
@@ -74,9 +86,31 @@ public def authenticateTransfer (link : Postgres.ManagedWarm.GroupLink)
     | throw (IO.userError "missing grouped transfer")
   unless expected = item ∧ address = key do throw (IO.userError "changed grouped transfer")
 
+/-- Extract the hexadecimal report policy bytes embedded by `ManagedWarm.classify`
+in `item.evidence`'s `managedEvaluation` tuple. -/
+public def policyHex (item : SelectedIntent) : Except String String := do
+  let some text := String.fromUTF8? item.evidence | throw "invalid managed citation UTF-8"
+  let json ← Lean.Json.parse text
+  let arr ← json.getObjValAs? (Array Lean.Json) "managedEvaluation"
+  let some first := arr[0]? | throw "missing managedEvaluation policy"
+  first.getStr?
+
+/-- Select the configured lane for `item`. A single-lane group selects its sole
+lane directly; a shared fleet matches `item.evidence`'s embedded report policy
+bytes uniquely across `lanes`. -/
+public def selectLane (lanes : Array Lane) (item : SelectedIntent) : Except String Lane := do
+  match lanes.toList with
+  | [lane] => pure lane
+  | _ =>
+    let hex ← policyHex item
+    match (lanes.filter fun lane =>
+        lane.policyBytes.any (fun bytes => Hydra.Sql.encodeBlob bytes == hex)).toList with
+    | [lane] => pure lane
+    | [] => throw "realization belongs to an unconfigured jobset lane"
+    | _ => throw "ambiguous jobset lane policy"
 
 private def role (g : Group) : HeldRound.Role :=
-  .realization firstRealization lastRealization (g.rule.placements.map (·.claimant))
+  .realization firstRealization lastRealization g.claimants
 
 private def cursor (g : Group) : HeldRound.Postgres.Cursor.Scope :=
   ⟨g.role, g.config.pin, g.config.pool, g.config.limits, .managedWarm⟩
@@ -95,9 +129,10 @@ private def comparison (g : Group) (call : Call) : IO (Option Decision.View) := 
   let orig := ManagedObservation.originalCall call
   let some expected ← Enrollment.recover (Identity.ledger g.writer s) s orig | return none
   let .realization item := expected.entry | throw (IO.userError "expected a realization")
-  g.authenticate item call.key
-  let o ← ManagedObservation.observe (g.writer · true) c g.history g.scope g.rule item call.key
-  let some i := Fin.find? (n := g.rule.placements.size)
+  let lane ← IO.ofExcept (selectLane g.lanes item)
+  lane.authenticate item call.key
+  let o ← ManagedObservation.observe (g.writer · true) c g.history g.scope lane.rule item call.key
+  let some i := Fin.find? (n := lane.rule.placements.size)
       (fun i => decide ((o.inputs i).call.operation = call.operation)) | throw (IO.userError "unknown placement")
   unless (o.inputs i).id == expected.id && (o.inputs i).worker == expected.worker do
     throw (IO.userError "changed managed alternative")
@@ -147,13 +182,22 @@ private def visit (g : Group) (grant : HeldRound.Grant g.role g.config.pin) : IO
       if ← isDormant owner.claimant then return
   discard <| NamedRealizationConsumer.Postgres.ManagedWarm.visit (g.checkedOwner owner) g.config.pin row
 
-/-- Refuse a missing shared observer before making a fresh proposal. -/
+/-- Refuse a missing shared observer, mismatched roster, or colliding lane
+policies before making a fresh proposal. -/
 public def verify (g : Group) (batch : Nat) : IO Unit := do
-  let _ ← IO.ofExcept (PlacementSet.validate g.rule)
-  unless g.rule.placements.size > 1 && g.config.scopes.isEmpty && g.config.policy.isNone &&
-      g.owners.map (·.claimant) == g.rule.placements.map (·.claimant) do
+  unless g.claimants.size > 1 && g.config.scopes.isEmpty && g.config.policy.isNone &&
+      g.owners.map (·.claimant) == g.claimants && !g.lanes.isEmpty do
     throw (IO.userError "invalid grouped admission roster")
-  g.verifyPolicy
+  if g.lanes.size > 1 then
+    let some policies := g.lanes.mapM (·.policyBytes.map Hydra.Sql.encodeBlob)
+      | throw (IO.userError "shared grouped lanes require report policy bytes")
+    unless policies.allDistinct do
+      throw (IO.userError "shared grouped lanes must have distinct report policies")
+  for lane in g.lanes do
+    let _ ← IO.ofExcept (PlacementSet.validate lane.rule)
+    unless lane.rule.placements.map (·.claimant) == g.claimants do
+      throw (IO.userError "grouped lane claimants differ from fleet order")
+    lane.verifyPolicy
   discard <| HeldRound.Postgres.Cursor.openSource g.writer g.cursor batch
 
 /-- Recover pending proposals before considering fresh alternatives. -/
@@ -161,14 +205,15 @@ public def admit (g : Group) (limit : Nat)
     (planner : Hydra.Scheduler.Snapshot → IO (Except String Hydra.Scheduler.Snapshot.Plan))
     (observe : Array (AdmissionLoop.Observation UInt64 UInt64 String) → IO Unit) : IO Unit := do
   unless 0 < limit && limit ≤ 256 do throw (IO.userError "invalid admission batch")
+  let label := if g.lanes.size > 1 then "managed-shared-group" else "managed-group"
   let .stopped ← runAttached g.writer g.writer g.config g.attach (g.port limit)
-      (pure fun _ => true) "managed-group" planner observe (some g.eligibility)
-    | throw (IO.userError "interrupted managed group admission")
+      (pure fun _ => true) label planner observe (some g.eligibility)
+    | throw (IO.userError s!"interrupted {label} admission")
 
 /-- One cursor for every claimant. Each charged row is considered even
 if a different owner is unavailable. -/
 public def visitPage (g : Group) (batch : Nat) : IO Unit := do
-  g.verifyPolicy
+  for lane in g.lanes do lane.verifyPolicy
   let page ← HeldRound.Postgres.Cursor.openSource g.writer g.cursor batch
   HeldRound.run page g.visit g.config.pin.verify true
 
