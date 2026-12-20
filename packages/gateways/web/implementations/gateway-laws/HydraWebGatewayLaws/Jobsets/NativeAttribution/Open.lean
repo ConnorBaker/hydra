@@ -2,21 +2,14 @@ module
 
 public import HydraQueueLaws.Registry.PositiveDiscovery
 public import HydraWebGatewayLaws.Jobsets.NativeAttribution
-public import HydraAuthorityLaws.Execution.GrantRecovery
 public import HydraWebGatewayLaws.Jobsets.GatewayObservation
-public import HydraWeb.Jobsets.EvaluationAdmission
 public import HydraWeb.Jobsets.NativeAdmission
 public import HydraWeb.Jobsets.DurableEvaluator
 public import HydraAdmission.EvaluationEnrollment.Selection
-public import HydraQueue.ReportMaterialization
-public import HydraFoundationProof.WP
 public import HydraEvaluationLaws.Remote.Poll
 public import HydraQueueLaws.Registry.ReportMaterialization.Runtime
-import all HydraWeb.Jobsets.EvaluationAdmission
-import all HydraWeb.Jobsets.Durable
-import all HydraWebGatewayLaws.Jobsets.GatewayObservation
+import all HydraWebGatewayLaws.Jobsets.InvocationAllocation
 import all HydraWebGatewayLaws.Jobsets.NativeAttribution
-import all HydraQueue.ReportMaterialization
 import all HydraQueueLaws.Registry.ReportMaterialization.Runtime
 
 /-! Recover one registered selection while the single reserved evaluator's
@@ -54,48 +47,18 @@ public theorem checked_grant (decoded : DurableService.Decodes scope token x.run
       work.profileBinding.toUTF8 = r.binding.producer.journalSource ∧
       some work.operation = r.binding.producer.operation ∧
       work.source = r.binding.producer.reportSource := by
-  unfold Pool.forRun at issued
-  dsimp only at issued
-  split at issued
-  case isFalse => exfalso; open Hydra.WP Std.WP in set_option experimental.vcgen true in apply Triple.of_ok issued; vcgen
-  rename_i auth
-  cases operation : r.binding.producer.operation <;> rw [operation] at issued
-  case none => exfalso; open Hydra.WP Std.WP in set_option experimental.vcgen true in apply Triple.of_ok issued; vcgen
-  rename_i op
-  dsimp only at issued
-  unfold Pool.producer at issued
-  dsimp only at issued
-  split at issued
-  case isFalse => exfalso; open Hydra.WP Std.WP in set_option experimental.vcgen true in apply Triple.of_ok issued; vcgen
-  obtain ⟨work, _, created, next⟩ := EIO.bind_ok issued
-  obtain ⟨ep, w1, _, done⟩ := EIO.bind_ok next
-  have hdone : Producer.mk pool.store ep
-      ⟨⟨r.attempt.invocation, r.attempt.number⟩, 0, ⟨claimant, none, work.encode⟩⟩ = p ∧ w1 = t := by
-    open Hydra.WP Std.WP in set_option experimental.vcgen true in apply Triple.of_ok done; vcgen <;> simp_all
-  obtain ⟨hp, rfl⟩ := hdone
-  cases hp
-  have made : Descriptor.create r.attempt authority r.binding.producer.profile
-      r.binding.producer.journalSource op = .ok work := by
-    cases h : Descriptor.create r.attempt authority r.binding.producer.profile
-        r.binding.producer.journalSource op <;> rw [h] at created
-    · exfalso; open Hydra.WP Std.WP in set_option experimental.vcgen true in apply Triple.of_ok created; vcgen; simp_all
-    · rename_i desc
-      have hw : desc = work := by
-        open Hydra.WP Std.WP in set_option experimental.vcgen true in
-        exact (show desc = work ∧ _ from by apply Triple.of_ok created; vcgen; simp_all).1
-      rw [hw]
+  obtain ⟨auth, op, work, hop, made, grant⟩ := EvaluationAdmission.forRun_exact issued
   obtain ⟨attempt, journal, profile, bytes, same, src, _⟩ := EvaluationEnrollment.created made
   unfold Producer.checkOpen at checked
   obtain ⟨reply, w2, looked, ok⟩ := EIO.bind_ok checked
   split at ok
-  case h_2 => exfalso; open Hydra.WP Std.WP in set_option experimental.vcgen true in apply Triple.of_ok ok; vcgen
-  have hw2 : w2 = v := by
-    open Hydra.WP Std.WP in set_option experimental.vcgen true in
-    exact (show _ = () ∧ w2 = v from by apply Triple.of_ok ok; vcgen; simp_all).2
-  subst hw2
+  case h_2 => exact (EIO.throw_ok_absurd ok).elim
+  obtain ⟨_, rfl⟩ := EIO.pure_ok ok
+  change p.call = _ at grant
+  rw [grant] at looked
   simp only [Sample.attemptKey, ← decoded.attempt]
-  exact ⟨work, _, rfl, looked, beq_iff_eq.mp auth, attempt, journal, profile, bytes,
-    congrArg some same, by rw [ProducerBinding.reportSource, operation, src]⟩
+  exact ⟨work, _, grant, looked, auth, attempt, journal, profile, bytes,
+    hop.symm ▸ congrArg some same, by rw [ProducerBinding.reportSource, hop, src]⟩
 
 local notation "Event" => Iets.Report × String
 local notation "Row" => Journal.ReportAt Event

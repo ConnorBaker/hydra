@@ -9,6 +9,7 @@ import all HydraWorker.ExecutionAuthority.Core
 import all HydraAuthority.WorkerExecution
 public import HydraFoundationProof.WP
 import HydraFoundationProof.Mutex
+import all HydraWorkerLaws.ExecutionAuthority.Observation
 
 /-! Distinguish a settled cache hit from a release callback and the
 subsequent write. The callback observes the full handle, but a ledger
@@ -77,13 +78,12 @@ public theorem settlement_effect (ok : worker.settle h s = .ok (.settled release
     refine ⟨_, _, _, _, _, ‹_›, ‹_›, hfound, .inr ⟨hquiet, _, _, _, ?_, ‹worker.release h _ = .ok _ _›,
       post_exact hfound _ rfl, by
         rw [AtomicT.set_EIO_eq, Array.set!_eq_setIfInBounds]
-        dsimp +zetaDelta only [Phase.advance] at hset
-        rw [hquiet] at hset
-        rw [hset],
+        dsimp +zetaDelta only [Phase.advance] at hset; rw [hquiet] at hset; rw [hset],
       rfl, fun _ _ => by rw [hquiet]; exact .released _ rfl⟩⟩
   · exact .inr ⟨_, _, _, _, ‹_›, rfl, ‹_›, .inr ⟨rfl, _, ‹_›, ‹_›⟩⟩
   · exact .inr ⟨_, _, _, _, ‹_›, rfl, ‹_›, .inl ⟨‹_›, rfl⟩⟩
-  · exact .inl ⟨by cases htf : worker.terminalFailure with | none => rfl | some p => exact (‹∀ (c : UInt64) (d : Decision), worker.terminalFailure = some (c, d) → False› p.1 p.2 htf).elim, rfl⟩
+  · exact .inl ⟨by cases htf : worker.terminalFailure with | none => rfl | some p =>
+      exact (‹∀ (c : UInt64) (d : Decision), worker.terminalFailure = some (c, d) → False› p.1 p.2 htf).elim, rfl⟩
 
 end
 
@@ -99,10 +99,9 @@ public theorem SettlementEffect.released_now {Confirmed : Prop}
     (effect : worker.SettlementEffect h true s t) :
     ∃ u v, worker.Released h u v ∧
       Step Confirmed .quiescent .settle .settled := by
-  obtain ⟨_, _, _, _, _, _, _, _, cached | written⟩ := effect
+  obtain ⟨_, _, _, _, _, _, _, _, cached | ⟨phase, u, v, _, _, call, _, _, _, step⟩⟩ := effect
   · cases cached.2.1
-  · obtain ⟨phase, u, v, _, _, call, _, _, _, step⟩ := written
-    exact ⟨u, v, call, phase ▸ step rfl Confirmed⟩
+  · exact ⟨u, v, call, phase ▸ step rfl Confirmed⟩
 
 variable {Read : Type}
   {ledger : Hydra.Completion.ReservedStore UInt64 UInt64 String Decision Read}
@@ -117,26 +116,13 @@ public def ReleasesTo (worker : Worker UInt64 UInt64 String Output Decision)
 public theorem ReleasesTo.opened {execute trust launches}
     (opened : openWorker ledger execute trust launches s = .ok worker t) :
     worker.ReleasesTo ledger := by
-  unfold openWorker openDirectWorker at opened
-  obtain ⟨_, _, _, rest⟩ := EIO.bind_ok opened
-  obtain ⟨_, _, _, done⟩ := EIO.bind_ok rest
-  obtain ⟨rfl, rfl⟩ := EIO.pure_ok done
-  rfl
+  obtain ⟨_, rfl⟩ := openDirectWorker_eq opened; rfl
 
 /-- The managed constructor delegates to the same ledger operation. -/
 public theorem ReleasesTo.managed {launches boundary}
     (opened : openManagedWorker ledger launches boundary s = .ok worker t) :
     worker.ReleasesTo ledger := by
-  unfold openManagedWorker openManagedWorkerAt at opened
-  obtain ⟨_, _, _, rest⟩ := EIO.bind_ok opened
-  cases journal : launches.managed with
-  | none => rw [journal] at rest; exact False.elim (EIO.throw_ok_absurd rest)
-  | some log =>
-    rw [journal] at rest
-    obtain ⟨_, _, _, opened⟩ := EIO.bind_ok rest
-    obtain ⟨_, _, _, done⟩ := EIO.bind_ok opened
-    obtain ⟨rfl, rfl⟩ := EIO.pure_ok done
-    rfl
+  obtain ⟨_, _, _, rfl⟩ := openManagedWorkerAt_eq opened; rfl
 
 /-- Adding launch preflight leaves release unchanged. -/
 public theorem ReleasesTo.withLaunchCheck (route : worker.ReleasesTo ledger) (check) :
@@ -176,63 +162,58 @@ A claimed permission needs the same execution identity, even on replay. -/
 variable {launches : Journal UInt64 UInt64 String} {journal : ManagedJournal UInt64 UInt64 String}
   {boundary : ManagedExecution UInt64 UInt64 String Output} {b x y : World}
 
+section
+set_option experimental.vcgen true
+
 /-- A cold managed Bind installs the phase selected by its own reads. -/
 public theorem RetirementRoute.restored
     (route : worker.RetirementRoute launches journal boundary)
     (cold : worker.BindMiss h s b) (bound : worker.bind h s = .ok .bound t) :
     ∃ phase, worker.Attachment h s t true phase ∧ Restore h launches journal boundary b phase := by
   obtain ⟨a, rows, verified, fetched, miss⟩ := cold
-  unfold bind at bound
-  obtain ⟨z, locked, released⟩ := atomic_ok bound
-  obtain ⟨value, aa, checked, rest⟩ := atomic_bind locked
-  have checkedIO := atomic_lift_io_ok checked
-  rw [verified] at checkedIO
-  cases checkedIO
-  obtain ⟨_, _, got, branch⟩ := atomic_bind rest
-  have read := read_ok got
-  rw [fetched] at read
-  cases read
-  rw [miss] at branch
-  simp only [route.1, route.2] at branch
-  obtain ⟨perm, c, status, consider⟩ := atomic_bind branch
-  obtain ⟨kind, rfl, looked⟩ := AtomicT.some_mapM_lift_EIO_ok status
-  have inserted (p : Phase) (adm : p = .pending ∨ p = .active ∨ p = .quiescent)
-      (v : World) (done : Atomic (do
-        set (rows.push ⟨h, p, none⟩)
-        pure BindResult.bound) (Hydra.WP.Mutex.ref worker.entries) v .bound z) :
-      worker.Attachment h s t true p := by
-    obtain ⟨_, _, put, done⟩ := atomic_bind done
-    obtain ⟨_, hw⟩ := atomic_pure_ok done
-    rw [hw] at put
-    refine ⟨a, rows, b, z, verified, fetched, released, ?_⟩
-    rw [miss]
-    exact ⟨rfl, adm, v, put⟩
-  cases kind with
-  | unknown =>
-    simp only [Atomic, atomic_pure_bind] at consider
-    cases (atomic_pure_ok consider).1
-  | unrecorded =>
-    obtain ⟨current, v, _, rest⟩ := atomic_bind consider
-    by_cases now : current = some h.dispatch
-    · simp only [now, ↓reduceIte, Atomic, atomic_pure_bind] at rest
-      exact ⟨_, inserted _ (.inl rfl) v rest, _, _, looked, rfl⟩
-    · simp only [now, ↓reduceIte, Atomic, atomic_pure_bind] at rest
-      cases (atomic_pure_ok rest).1
-  | retiredUnused =>
-    simp only [Atomic, atomic_pure_bind] at consider
-    exact ⟨_, inserted _ (.inr (.inr rfl)) c consider, _, _, looked, rfl⟩
-  | claimed | retiredClaimed =>
-    obtain ⟨permission, v, read, rest⟩ := atomic_bind consider
-    cases permission with
-    | none =>
-      simp only [Option.map_none, Atomic, atomic_pure_bind] at rest
-      cases (atomic_pure_ok rest).1
-    | some claim =>
-      simp only [Option.map_some, Atomic, atomic_pure_bind] at rest
-      have facts := permission_read (journal := journal) (boundary := boundary) (handle := h)
-        (s := c) (t := v) (p := claim) (atomic_lift_io_ok read)
-      exact ⟨_, inserted (if claim.quiescence.isSome then .quiescent else .active)
-        (.inr (by split <;> simp)) v rest, _, _, looked, claim, v, facts.1, facts.2, rfl⟩
+  apply Triple.of_ok (P := id (∃ phase, worker.Attachment h s t true phase ∧
+      Restore h launches journal boundary b phase)) bound
+  unfold bind
+  vcgen
+  all_goals try contradiction
+  all_goals
+    have hchk : worker.verify _ = .ok () _ := ‹_›
+    cases verified.symm.trans hchk
+    have hread : ((Mutex.ref worker.entries).get : BaseIO _) _ = _ := ‹_›
+    cases fetched.symm.trans hread
+    try (rw [miss] at *; contradiction)
+  all_goals
+    simp only [route.1, route.2, Option.map_eq_some_iff, Option.some.injEq, Prod.mk.injEq] at *
+    try (obtain ⟨_, rfl, _⟩ := ‹∃ a, _ = some a ∧ _›)
+    try (obtain ⟨rfl, rfl⟩ := ‹journal = _ ∧ boundary = _›)
+    subst_vars
+    have hr := ‹ReaderT.run (Option.mapM (fun journal : Journal UInt64 UInt64 String =>
+      (monadLift (journal.read h.key h.dispatch) : Std.AtomicT _ IO _)) (some launches))
+      (Mutex.ref worker.entries) b = _›
+    obtain ⟨_, hreq, hread⟩ := AtomicT.some_mapM_lift_EIO_ok (x := launches.read h.key h.dispatch) hr
+    cases hreq
+  all_goals
+    have href := congrArg
+      (fun x : ST.Out IO.RealWorld Unit => (EST.Out.ok () x.state : EST.Out IO.Error IO.RealWorld Unit))
+      ‹ST.Ref.set (m := BaseIO) (Mutex.ref worker.entries) _ _ = _›
+  · exact ⟨_, ⟨a, rows, b, _, verified, fetched, rfl,
+        by rw [miss]; exact ⟨rfl, .inr (.inr rfl), _, by rw [AtomicT.set_EIO_eq]; exact href⟩⟩,
+      _, _, hread, rfl⟩
+  · have heq := ‹(if current = some h.dispatch then some Phase.pending else none) = some _›
+    by_cases hc : current = some h.dispatch
+    · simp only [hc, ↓reduceIte] at heq; cases heq
+      exact ⟨_, ⟨a, rows, b, _, verified, fetched, rfl,
+          by rw [miss]; exact ⟨rfl, .inl rfl, _, by rw [AtomicT.set_EIO_eq]; exact href⟩⟩,
+        _, _, hread, rfl⟩
+    · simp only [hc, ↓reduceIte] at heq; cases heq
+  all_goals
+    have hmp := ‹managedPermission journal boundary h _ = .ok (some _) _›
+    have facts := permission_read (journal := journal) (boundary := boundary) (handle := h) hmp
+    exact ⟨_, ⟨a, rows, b, _, verified, fetched, rfl,
+        by rw [miss]; exact ⟨rfl, .inr (by split <;> simp), _, by rw [AtomicT.set_EIO_eq]; exact href⟩⟩,
+      _, _, hread, _, _, facts.1, facts.2, rfl⟩
+
+end
 
 /-- An insertion witness fixes the verified miss, without assuming that
 arbitrary insertion witnesses identify the same phase. -/
@@ -242,9 +223,7 @@ public theorem Attachment.miss {phase}
   refine ⟨b, a, rows, ok, got, ?_⟩
   cases found : findEntry rows h with
   | none => rfl
-  | some pair =>
-    rw [found] at fresh
-    cases fresh.1
+  | some _ => rw [found] at fresh; cases fresh.1
 
 /-- Phase of the entry actually read under the settlement lock. -/
 public def SettleRead (worker : Worker UInt64 UInt64 String Output Decision)
@@ -267,21 +246,16 @@ public theorem RetirementRoute.reattached
     ∃ u v w, worker.SettleRead h x u .quiescent ∧ worker.SettlementGate h u v ∧
       ledger.release h.key h.dispatch.assignment v = .ok released w := by
   obtain ⟨p, inserted, source⟩ := route.restored cold bound
-  obtain ⟨a, rows, u, i, row, verified, fetched, found, hit | write⟩ := settlement_effect settled
+  obtain ⟨a, rows, u, i, row, verified, fetched, found, hit | ⟨quiet, v, w, _, gate, call, _⟩⟩ :=
+    settlement_effect settled
   · have same := kept p .settled u inserted source ⟨a, rows, i, row, verified, fetched, found, hit.1⟩
     subst p
     obtain ⟨kind, _, _, choice⟩ := source
     cases kind <;> simp only [reduceCtorEq] at choice
-    all_goals
-      obtain ⟨_, _, _, _, impossible⟩ := choice
-      split at impossible <;> contradiction
-  · obtain ⟨quiet, v, w, _, gate, call, _⟩ := write
-    have sample : worker.SettleRead h x u .quiescent :=
-      ⟨a, rows, i, row, verified, fetched, found, quiet⟩
+    all_goals obtain ⟨_, _, _, _, impossible⟩ := choice; split at impossible <;> contradiction
+  · have sample : worker.SettleRead h x u .quiescent := ⟨a, rows, i, row, verified, fetched, found, quiet⟩
     have same := kept p .quiescent u inserted source sample
-    subst p
-    unfold ReleasesTo at releases
-    rw [releases] at call
+    subst p; unfold ReleasesTo at releases; rw [releases] at call
     exact ⟨inserted, source, u, v, w, sample, gate, call⟩
 
 end Hydra.Agent.ExecutionAuthority.Worker

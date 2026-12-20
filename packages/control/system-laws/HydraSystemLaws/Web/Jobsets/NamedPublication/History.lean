@@ -329,17 +329,13 @@ private theorem unchanged {q : NamedResult.Query} (r : NamedResult.Result q)
   rw [BaseIO.bind_eq, BaseIO.pure_eq]
   split <;> rfl
 
-private theorem worker {observed : Option RunObservation} {started deadline : Nat}
+private theorem worker {started deadline : Nat}
     {intent : SelectedIntent} {key : Key} {p : Pending} {raw : Build} {a b : World}
-    (queue : RemoteService.scheduled service = some gateway)
-    (installed : RemoteService.namedPublication service = some observer)
-    (read : Hydra.Web.Jobsets.RemoteService.readBuild service observed started intent key (some (run, grant)) s = .ok p t)
+    (read : Hydra.Web.Jobsets.scheduledBuild gateway (some observer) started intent key (some (run, grant)) s = .ok p t)
     (done : (liftM (p.finish deadline) : IO Build) a = .ok raw b)
     (seen : Consulted p raw build pub) :
     Witness gateway observer run grant (intent, key) build pub := by
   apply Triple.of_ok read
-  unfold Hydra.Web.Jobsets.RemoteService.readBuild
-  simp only [queue, installed]
   unfold Hydra.Web.Jobsets.scheduledBuild
   set_option experimental.vcgen true in vcgen <;> simp_all
   · subst_vars
@@ -417,7 +413,7 @@ private theorem origin {shown : DurableService.Displayed run}
     obtain ⟨_, _, _, done⟩ := EIO.bind_ok inspected
     obtain ⟨hEq2, rfl⟩ := EIO.pure_ok done
     cases hEq2
-    exact ⟨_, _, _, _, granted, entry, worker queue installed checked finished (receipt _ deferred)⟩
+    exact ⟨_, _, _, _, granted, entry, worker checked finished (receipt _ deferred)⟩
 
 open Std.Http (URI)
 open Hydra.Web.Http.Observation

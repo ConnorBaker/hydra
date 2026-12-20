@@ -3,7 +3,6 @@ module
 public import HydraWeb.Jobsets.NotificationBinding
 public import HydraAuthorityLaws.AuthorityHandoff
 public import HydraFoundationProof.WP
-public import HydraCompletionApi.AuthorizedCompletion
 public import HydraAuthorityLaws.Execution.AuthorizedCompletion
 import all HydraWeb.Jobsets.NotificationSource
 import all HydraWeb.Jobsets.NotificationBinding
@@ -35,15 +34,8 @@ open Hydra.WP
 
 private theorem repeat_selections {α : Type} {result : Except String α} {a : α}
     {s t : World} (success : IO.ofExcept result s = .ok a t) (u : World) :
-    IO.ofExcept result u = .ok a u := by
-  cases result with
-  | error => exfalso; open Hydra.WP Std.WP in set_option experimental.vcgen true in apply Triple.of_ok success; vcgen; simp_all
-  | ok val =>
-    have hval : val = a := by
-      open Hydra.WP Std.WP in set_option experimental.vcgen true in
-      exact (show val = a ∧ s = t from by apply Triple.of_ok success; vcgen <;> simp_all).1
-    subst hval
-    open Hydra.WP Std.WP in set_option experimental.vcgen true in exact Triple.ok_of (by vcgen <;> simp_all)
+    IO.ofExcept result u = .ok a u :=
+  IO.ofExcept_ok_iff.mpr ⟨(IO.ofExcept_ok success).1, rfl⟩
 
 /-- Reproject the same retained selection from another source. The two
 completion calls use authorized snapshots along one handoff history. Each
@@ -76,33 +68,30 @@ public theorem project_after_handoff
   cases known : (view xs).read key with
   | unknown | pending =>
     rw [known] at issued
-    exfalso; open Hydra.WP Std.WP in set_option experimental.vcgen true in apply Triple.of_ok issued; vcgen; simp_all
+    cases (EIO.pure_ok issued).1
   | terminal outcome =>
     have later : (view ys).read key = .terminal outcome :=
       Authorized.State.decisions_subset_steps history (a := (key, outcome)) known
     rw [known] at issued
     rw [later]
     dsimp only at issued ⊢
-    rw [Hydra.WP.EIO.bind_of_ok _ original] at issued
-    rw [Hydra.WP.EIO.bind_of_ok _ recovered]
+    rw [EIO.bind_of_ok _ original] at issued
+    rw [EIO.bind_of_ok _ recovered]
     cases recognized : scopes.contains run.scope
-    · exfalso; simp only [recognized, Bool.false_eq_true, ↓reduceIte] at issued
-      open Hydra.WP Std.WP in set_option experimental.vcgen true in apply Triple.of_ok issued; vcgen; contradiction
+    · simp only [recognized, Bool.false_eq_true, ↓reduceIte] at issued
+      cases (EIO.pure_ok issued).1
     simp only [recognized, ↓reduceIte] at issued ⊢
     obtain ⟨selections, s, decoded, out⟩ := EIO.bind_ok issued
-    rw [Hydra.WP.EIO.bind_of_ok _ (repeat_selections decoded w)]
+    rw [EIO.bind_of_ok _ (repeat_selections decoded w)]
     cases accepted : (run.attempt == intent.origin.attempt &&
         selections.any fun s => s.name == intent.origin.name && s.output == intent.origin.selection)
-    · exfalso; simp only [accepted, Bool.false_eq_true, ↓reduceIte] at out
-      open Hydra.WP Std.WP in set_option experimental.vcgen true in apply Triple.of_ok out; vcgen
+    · simp only [accepted, Bool.false_eq_true, ↓reduceIte] at out
+      exact (EIO.throw_bind_ok_absurd out).elim
     simp only [accepted, ↓reduceIte] at out
     simp only [↓reduceIte, ← named]
-    have hok : some (⟨left.history, run.scope, intent.origin, key, outcome⟩ : Decision) = some row ∧ s = d := by
-      open Hydra.WP Std.WP in set_option experimental.vcgen true in
-      apply Triple.of_ok out
-      vcgen <;> simp_all
-    rw [hok.1]
-    open Hydra.WP Std.WP in set_option experimental.vcgen true in exact Triple.ok_of (by vcgen)
+    obtain ⟨hok, _⟩ := EIO.pure_ok out
+    cases hok
+    exact EIO.pure_eq _ _
 
 /-- Copies of a pending assignment can decide differently at the same
 epoch. Both snapshots authorize locally, but the second cannot follow the

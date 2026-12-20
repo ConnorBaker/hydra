@@ -30,19 +30,17 @@ private theorem decoded_failure {encoded : String} {protectedOutput : Bool}
     (toJson failure).compress = encoded ∧ failure.version = 1 ∧
     failure.exitCode ≠ 0 ∧ failure.exitCode < UInt32.size := by
   unfold decodeRetained at decoded
-  simp only [Option.bind_eq_bind, Option.bind_eq_some_iff] at decoded
-  obtain ⟨json, _, rest⟩ := decoded
+  obtain ⟨_, _, rest⟩ := Option.bind_eq_some_iff.mp (by simpa [Option.bind_eq_bind] using decoded)
   split at rest
-  case' h_1 =>
-    split at rest
-    case isTrue => cases rest
+  case' h_1 => split at rest; case isTrue => cases rest
   all_goals
-    obtain ⟨selected, _, branch⟩ := Option.bind_eq_some_iff.mp rest
+    obtain ⟨_, _, branch⟩ := Option.bind_eq_some_iff.mp rest
     split at branch
     case isFalse => cases branch
-    rename_i accepted
-    cases branch
-    simpa [and_assoc] using accepted
+    rename_i accepted; cases branch; simpa [and_assoc] using accepted
+
+section
+set_option experimental.vcgen true
 
 /-- An affirmative failure callback comes from the exact protected binding
 and matches the work fields of the freshly resolved local selection. This
@@ -65,38 +63,26 @@ public theorem joined_failure_of_open {config : Configuration} {resolve : String
   obtain ⟨_, u, _, rest⟩ := EIO.bind_ok opened
   obtain ⟨dir, v, reopened, done⟩ := EIO.bind_ok rest
   obtain ⟨hd, rfl⟩ := EIO.pure_ok done
-  cases hd
-  cases installed
-  dsimp only at ok
-  split at ok
-  case isFalse => exact False.elim (Triple.of_ok ok (Triple.pure false fun _ _ h _ => by cases h))
-  rename_i same
-  obtain ⟨_, w, checked, next⟩ := EIO.bind_ok ok
-  obtain ⟨encoded, x, found, rest⟩ := EIO.bind_ok next
-  cases encoded
-  case none => exact False.elim (Triple.of_ok rest (Triple.pure false fun _ _ h _ => by cases h))
-  rename_i bytes
-  dsimp only at rest
-  cases decoded : decodeRetained bytes protect <;> rw [decoded] at rest
-  case none => exact False.elim (Triple.of_ok rest (Triple.pure false fun _ _ h _ => by cases h))
-  rename_i command
-  cases command
-  case succeeded => exact False.elim (Triple.of_ok rest (Triple.pure false fun _ _ h _ => by cases h))
-  rename_i failure
-  obtain ⟨selected, y, resolved, returned⟩ := EIO.bind_ok rest
-  obtain ⟨accepted, rfl⟩ := EIO.pure_ok returned
-  obtain ⟨localStore, matching⟩ := Bool.and_eq_true_iff.mp accepted
-  obtain ⟨format, version, nonzero, size⟩ := decoded_failure decoded
-  obtain ⟨origin, z, ledger, ignored⟩ := EIO.bind_ok checked
-  obtain ⟨_, rfl⟩ := EIO.pure_ok ignored
-  refine ⟨dir, u, origin, _, x, selected, failure.exitCode, reopened, same, ledger, ?_,
-    resolved, localStore, nonzero, size⟩
-  have work := of_decide_eq_true matching
-  rw [← format] at found
-  cases failure
-  simp only at work version
+  cases hd; cases installed
+  apply Triple.of_ok (P := _root_.id (∃ dir u w x y selected code,
+      Boundary.reopen config.directory u = .ok dir v ∧
+      id = dir.identity ⟨h.key, h.dispatch⟩ ∧
+      dir.ledger s = .ok w x ∧
+      dir.recoverResult ⟨h.key, h.dispatch⟩ x = .ok (some (failureRecord selected code)) y ∧
+      resolve h.dispatch.descriptor y = .ok selected t ∧
+      supports selected = true ∧ code ≠ 0 ∧ code < UInt32.size)) ok
+  vcgen
+  dsimp only [_root_.id]
+  obtain ⟨format, _, nonzero, size⟩ :=
+    decoded_failure ‹decodeRetained _ protect = some (.joinedFailure _)›
+  simp_all only [Bool.and_eq_true, decide_eq_true_eq]
+  obtain ⟨localStore, matching⟩ := ‹_ ∧ _›
+  cases ‹JoinedFailure›
+  simp only at matching
   subst_vars
-  exact found
+  exact ⟨dir, u, _, _, _, _, _, reopened, rfl, ‹_›, ‹_›, ‹_›, localStore, nonzero, size⟩
+
+end
 
 end Hydra.Agent.NixExecutionBoundary
 

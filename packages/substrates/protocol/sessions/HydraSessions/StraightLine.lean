@@ -101,28 +101,21 @@ public theorem project_toChoreo {Pid : Type} [DecidableEq Pid] {S : Mech.Sig Pid
   | cons step tail ih =>
     cases step with
     | assign owner target expr =>
-      change (do
-        let next ← project role (toChoreo tail)
-        if h : owner = role then pure (.pre (.assign (h ▸ target) (h ▸ expr)) next)
-        else pure next) = some (Step.project role (.assign owner target expr) (endpoint tail role))
-      simp [ih, Step.project]
-      split_ifs <;> rfl
+      change (project role (toChoreo tail) >>= fun next =>
+        if h : owner = role then pure (.pre (.assign (h ▸ target) (h ▸ expr)) next) else pure next) = _
+      simp [ih, endpoint, Step.project]; split_ifs <;> rfl
     | com sender expr receiver target distinct =>
-      change (if sender = receiver then none else do
-        let next ← project role (toChoreo tail)
+      change (if sender = receiver then none else project role (toChoreo tail) >>= fun next =>
         if h : sender = role then pure (.pre (.sendValue receiver (h ▸ expr)) next)
         else if h : receiver = role then pure (.pre (.recvValue sender (h ▸ target)) next)
-        else pure next) = some (Step.project role (.com sender expr receiver target distinct) (endpoint tail role))
-      simp [distinct, ih, Step.project]
-      split_ifs <;> rfl
+        else pure next) = _
+      simp [distinct, ih, endpoint, Step.project]; split_ifs <;> rfl
     | sel sender receiver signal distinct =>
-      change (if sender = receiver then none else do
-        let next ← project role (toChoreo tail)
+      change (if sender = receiver then none else project role (toChoreo tail) >>= fun next =>
         if sender = role then pure (.pre (.sendLabel receiver signal) next)
         else if receiver = role then pure (.recvLabel sender [(signal, next)])
-        else pure next) = some (Step.project role (.sel sender receiver signal distinct) (endpoint tail role))
-      simp [distinct, ih, Step.project]
-      split_ifs <;> rfl
+        else pure next) = _
+      simp [distinct, ih, endpoint, Step.project]; split_ifs <;> rfl
 
 /-- Store-level transition semantics of a single straight-line step. -/
 public inductive Step.Enabled {Pid : Type} [DecidableEq Pid] {S : Mech.Sig Pid}
@@ -168,41 +161,22 @@ private theorem resume_assign {Pid : Type} [DecidableEq Pid] {S : Mech.Sig Pid}
     change endpoint rest role = Step.project role (.assign p x e) (endpoint rest role)
     simp [Step.project, hp]
 
-private theorem resume_com {Pid : Type} [DecidableEq Pid] {S : Mech.Sig Pid}
-    {SelLabel ProcName : Type} {α : Type} {p q : Pid} {e : S.Expr p α} {x : S.Var q α}
-    (distinct : p ≠ q) (rest : List (Step Pid S SelLabel)) :
+private theorem resume_pair {Pid : Type} [DecidableEq Pid] {S : Mech.Sig Pid}
+    {SelLabel ProcName : Type} (p q : Pid) (step : Step Pid S SelLabel)
+    (rest : List (Step Pid S SelLabel))
+    (hproj : ∀ role, p ≠ role → q ≠ role →
+      Step.project (ProcName := ProcName) role step (endpoint rest role) = endpoint rest role) :
     (endpoint (ProcName := ProcName) rest : Network Pid S SelLabel ProcName) =
-      Function.update (Function.update (endpoint (.com p e q x distinct :: rest)) p (endpoint rest p))
+      Function.update (Function.update (endpoint (step :: rest)) p (endpoint rest p))
         q (endpoint rest q) := by
   funext role
   by_cases hq : q = role
-  · subst hq
-    rw [Function.update_self]
+  · subst hq; rw [Function.update_self]
   · rw [Function.update_of_ne (Ne.symm hq)]
     by_cases hp : p = role
-    · subst hp
-      rw [Function.update_self]
+    · subst hp; rw [Function.update_self]
     · rw [Function.update_of_ne (Ne.symm hp)]
-      change endpoint rest role = Step.project role (.com p e q x distinct) (endpoint rest role)
-      simp [Step.project, hp, hq]
-
-private theorem resume_sel {Pid : Type} [DecidableEq Pid] {S : Mech.Sig Pid}
-    {SelLabel ProcName : Type} {p q : Pid} {l : SelLabel}
-    (distinct : p ≠ q) (rest : List (Step Pid S SelLabel)) :
-    (endpoint (ProcName := ProcName) rest : Network Pid S SelLabel ProcName) =
-      Function.update (Function.update (endpoint (.sel p q l distinct :: rest)) p (endpoint rest p))
-        q (endpoint rest q) := by
-  funext role
-  by_cases hq : q = role
-  · subst hq
-    rw [Function.update_self]
-  · rw [Function.update_of_ne (Ne.symm hq)]
-    by_cases hp : p = role
-    · subst hp
-      rw [Function.update_self]
-    · rw [Function.update_of_ne (Ne.symm hp)]
-      change endpoint rest role = Step.project role (.sel p q l distinct) (endpoint rest role)
-      simp [Step.project, hp, hq]
+      exact (hproj role hp hq).symm
 
 /-- An enabled head step induces a synchronous transition of the projected network. -/
 public theorem head_step {Pid : Type} [DecidableEq Pid] {S : Mech.Sig Pid}
@@ -222,7 +196,7 @@ public theorem head_step {Pid : Type} [DecidableEq Pid] {S : Mech.Sig Pid}
   | @com α p e q x distinct _ _ _ v eval hl hstore =>
     subst hl; subst hstore
     refine .com (Network.Tr.com (prP := endpoint rest p) (prQ := endpoint rest q) ?_ ?_
-      (resume_com distinct rest)) eval rfl
+      (resume_pair p q (.com p e q x distinct) rest (fun _ hp hq => by simp [Step.project, hp, hq]))) eval rfl
     · change Process.lts.Tr (Step.project p (.com p e q x distinct) (endpoint rest p)) _ _
       simp [Step.project]
       exact .pre
@@ -232,7 +206,7 @@ public theorem head_step {Pid : Type} [DecidableEq Pid] {S : Mech.Sig Pid}
   | @sel p q s distinct _ _ _ hl hstore =>
     subst hl; subst hstore
     refine .sel (Network.Tr.sel (prP := endpoint rest p) (prQ := endpoint rest q) ?_ ?_
-      (resume_sel distinct rest)) rfl
+      (resume_pair p q (.sel p q s distinct) rest (fun _ hp hq => by simp [Step.project, hp, hq]))) rfl
     · change Process.lts.Tr (Step.project p (.sel p q s distinct) (endpoint rest p)) _ _
       simp [Step.project]
       exact .pre
@@ -258,6 +232,22 @@ public theorem trace_sound {Pid : Type} [DecidableEq Pid] {S : Mech.Sig Pid}
   | .assign owner _ _ => role = owner
   | .com p _ q _ _ | .sel p q _ _ => role = p ∨ role = q
 
+private theorem endpoint_tr_inv {Pid : Type} [DecidableEq Pid] {S : Mech.Sig Pid}
+    {SelLabel ProcName : Type} {P : Step Pid S SelLabel → Prop} {Q : Prop}
+    {steps : List (Step Pid S SelLabel)} {role : Pid}
+    {act : Act Pid (S role) SelLabel} {next : Process Pid (S role) SelLabel ProcName}
+    (hP : ∀ s ∈ steps, P s)
+    (hstep : ∀ step rest, P step →
+      Process.lts.Tr (Step.project (ProcName := ProcName) role step (endpoint rest role)) act next →
+      Q ∨ Process.lts.Tr (endpoint rest role) act next)
+    (tr : Process.lts.Tr (endpoint steps role) act next) : Q := by
+  induction steps with
+  | nil => cases tr
+  | cons step tail ih =>
+    rcases hstep step tail (hP step List.mem_cons_self) tr with hQ | htail
+    · exact hQ
+    · exact ih (fun s hs => hP s (List.mem_cons_of_mem _ hs)) htail
+
 /-- A projected straight-line process performs no internal actions at any role other
 than the mediating hub. -/
 public theorem no_assign_of_touches {Pid : Type} [DecidableEq Pid] {S : Mech.Sig Pid}
@@ -265,31 +255,51 @@ public theorem no_assign_of_touches {Pid : Type} [DecidableEq Pid] {S : Mech.Sig
     {act : Act Pid (S role) SelLabel} {next : Process Pid (S role) SelLabel ProcName}
     (touches : ∀ s ∈ steps, s.Touches hub) (ne : role ≠ hub)
     (tr : Process.lts.Tr (endpoint steps role) act next) : act.isInternal = false := by
-  induction steps with
-  | nil => cases tr
-  | cons step tail ih =>
-    have hhead : step.Touches hub := touches step List.mem_cons_self
-    have htail : ∀ s ∈ tail, s.Touches hub := fun s hs => touches s (List.mem_cons_of_mem _ hs)
-    change Process.lts.Tr (Step.project role step (endpoint tail role)) act next at tr
-    cases step with
-    | assign owner target expr =>
-      have hne : owner ≠ role := fun h => ne (h.symm.trans hhead.symm)
-      simp only [Step.project, hne, ↓reduceDIte] at tr
-      exact ih htail tr
-    | com p e q x _ =>
-      simp only [Step.project] at tr
-      split at tr
-      · cases tr; rfl
-      · split at tr
-        · cases tr; rfl
-        · exact ih htail tr
-    | sel p q s _ =>
-      simp only [Step.project] at tr
-      split at tr
-      · cases tr; rfl
-      · split at tr
-        · cases tr; rfl
-        · exact ih htail tr
+  refine endpoint_tr_inv touches (fun step rest hhead htr => ?_) tr
+  cases step with
+  | assign owner _ _ =>
+    have hne : owner ≠ role := fun h => ne (h.symm.trans hhead.symm)
+    simp only [Step.project, hne, ↓reduceDIte] at htr
+    exact .inr htr
+  | com _ _ _ _ _ | sel _ _ _ _ =>
+    simp only [Step.project] at htr
+    split at htr
+    · cases htr; exact .inl rfl
+    · split at htr
+      · cases htr; exact .inl rfl
+      · exact .inr htr
+
+private def isSendAct {Pid : Type} {L : Mech.LocalSig} {SelLabel : Type} (r : Pid) :
+    Act Pid L SelLabel → Prop
+  | .sendValue q _ | .sendLabel q _ => q = r
+  | _ => False
+
+private def isRecvAct {Pid : Type} {L : Mech.LocalSig} {SelLabel : Type} (s : Pid) :
+    Act Pid L SelLabel → Prop
+  | .recvValue p _ | .recvLabel p _ => p = s
+  | _ => False
+
+private theorem via_hub_send {Pid : Type} [DecidableEq Pid] {S : Mech.Sig Pid}
+    {SelLabel ProcName : Type} {hub sender receiver : Pid} {steps : List (Step Pid S SelLabel)}
+    {act : Act Pid (S sender) SelLabel} {next : Process Pid (S sender) SelLabel ProcName}
+    (touches : ∀ s ∈ steps, s.Touches hub)
+    (send : Process.lts.Tr (endpoint steps sender) act next) (hs : isSendAct receiver act) :
+    sender = hub ∨ receiver = hub := by
+  refine endpoint_tr_inv touches (fun step rest hhead htr => ?_) send
+  cases step with
+  | assign _ _ _ =>
+    simp only [Step.project] at htr; split at htr
+    · cases htr; cases hs
+    · exact .inr htr
+  | com p _ q _ _ | sel p q _ _ =>
+    simp only [Step.project] at htr
+    split at htr
+    · rename_i hsp; cases htr; subst hsp
+      obtain rfl : q = receiver := hs
+      exact .inl (by simpa [Step.Touches, eq_comm] using hhead)
+    · split at htr
+      · cases htr; cases hs
+      · exact .inr htr
 
 /-- In a hub-mediated straight-line script, every value send involves the hub. -/
 public theorem via_hub_sendValue {Pid : Type} [DecidableEq Pid] {S : Mech.Sig Pid}
@@ -298,36 +308,8 @@ public theorem via_hub_sendValue {Pid : Type} [DecidableEq Pid] {S : Mech.Sig Pi
     {sender receiver : Pid} {α : Type} {expr : S.Expr sender α}
     {next : Process Pid (S sender) SelLabel ProcName}
     (send : Process.lts.Tr (endpoint steps sender) (.sendValue receiver expr) next) :
-    sender = hub ∨ receiver = hub := by
-  induction steps with
-  | nil => cases send
-  | cons step tail ih =>
-    have hhead : step.Touches hub := touches step List.mem_cons_self
-    have htail : ∀ s ∈ tail, s.Touches hub := fun s hs => touches s (List.mem_cons_of_mem _ hs)
-    change Process.lts.Tr (Step.project sender step (endpoint tail sender)) _ _ at send
-    cases step with
-    | assign owner target expr =>
-      simp only [Step.project] at send
-      split at send
-      · cases send
-      · exact ih htail send
-    | com p e q x _ =>
-      simp only [Step.project] at send
-      split at send
-      · rename_i hsp
-        cases send
-        subst hsp
-        simpa [Step.Touches, eq_comm] using hhead
-      · split at send
-        · cases send
-        · exact ih htail send
-    | sel p q l _ =>
-      simp only [Step.project] at send
-      split at send
-      · cases send
-      · split at send
-        · cases send
-        · exact ih htail send
+    sender = hub ∨ receiver = hub :=
+  via_hub_send touches send rfl
 
 /-- In a hub-mediated straight-line script, every label send involves the hub. -/
 public theorem via_hub_sendLabel {Pid : Type} [DecidableEq Pid] {S : Mech.Sig Pid}
@@ -336,36 +318,8 @@ public theorem via_hub_sendLabel {Pid : Type} [DecidableEq Pid] {S : Mech.Sig Pi
     {sender receiver : Pid} {signal : SelLabel}
     {next : Process Pid (S sender) SelLabel ProcName}
     (send : Process.lts.Tr (endpoint steps sender) (.sendLabel receiver signal) next) :
-    sender = hub ∨ receiver = hub := by
-  induction steps with
-  | nil => cases send
-  | cons step tail ih =>
-    have hhead : step.Touches hub := touches step List.mem_cons_self
-    have htail : ∀ s ∈ tail, s.Touches hub := fun s hs => touches s (List.mem_cons_of_mem _ hs)
-    change Process.lts.Tr (Step.project sender step (endpoint tail sender)) _ _ at send
-    cases step with
-    | assign owner target expr =>
-      simp only [Step.project] at send
-      split at send
-      · cases send
-      · exact ih htail send
-    | com p e q l _ =>
-      simp only [Step.project] at send
-      split at send
-      · cases send
-      · split at send
-        · cases send
-        · exact ih htail send
-    | sel p q l _ =>
-      simp only [Step.project] at send
-      split at send
-      · rename_i hsp
-        cases send
-        subst hsp
-        simpa [Step.Touches, eq_comm] using hhead
-      · split at send
-        · cases send
-        · exact ih htail send
+    sender = hub ∨ receiver = hub :=
+  via_hub_send touches send rfl
 
 private def isCondAct {Pid : Type} {L : Mech.LocalSig} {SelLabel : Type} :
     Act Pid L SelLabel → Prop
@@ -377,30 +331,57 @@ private theorem endpoint_not_cond {Pid : Type} [DecidableEq Pid] {S : Mech.Sig P
     {act : Act Pid (S role) SelLabel} {next : Process Pid (S role) SelLabel ProcName}
     (hcond : isCondAct act)
     (tr : Process.lts.Tr (endpoint steps role) act next) : False := by
-  induction steps with
-  | nil => cases tr
-  | cons s tl ih =>
-    change Process.lts.Tr (Step.project role s (endpoint tl role)) _ _ at tr
-    cases s with
-    | assign =>
-      simp only [Step.project] at tr
-      split at tr
-      · cases tr; cases hcond
-      · exact ih tr
-    | com =>
-      simp only [Step.project] at tr
-      split at tr
-      · cases tr; cases hcond
-      · split at tr
-        · cases tr; cases hcond
-        · exact ih tr
-    | sel =>
-      simp only [Step.project] at tr
-      split at tr
-      · cases tr; cases hcond
-      · split at tr
-        · cases tr; cases hcond
-        · exact ih tr
+  refine endpoint_tr_inv (P := fun _ => True) (fun _ _ => trivial) (fun step rest _ htr => ?_) tr
+  cases step <;> simp only [Step.project] at htr <;> repeat' (split at htr)
+  all_goals first | exact .inr htr | (cases htr; cases hcond)
+
+private theorem sync_step_head {Pid : Type} [DecidableEq Pid] {S : Mech.Sig Pid}
+    {SelLabel ProcName : Type} {hub sender receiver : Pid}
+    {step : Step Pid S SelLabel} {rest : List (Step Pid S SelLabel)}
+    {actS : Act Pid (S sender) SelLabel} {nextS : Process Pid (S sender) SelLabel ProcName}
+    {actR : Act Pid (S receiver) SelLabel} {nextR : Process Pid (S receiver) SelLabel ProcName}
+    (hhead : step.Touches hub) (involved : sender = hub ∨ receiver = hub)
+    (send : Process.lts.Tr (Step.project sender step (endpoint rest sender)) actS nextS)
+    (recv : Process.lts.Tr (Step.project receiver step (endpoint rest receiver)) actR nextR)
+    (hs : isSendAct receiver actS) (hr : isRecvAct sender actR) :
+    (∃ (α : Type) (e : S.Expr sender α) (x : S.Var receiver α) (d : sender ≠ receiver),
+      step = .com sender e receiver x d) ∨
+    (∃ (s : SelLabel) (d : sender ≠ receiver), step = .sel sender receiver s d) := by
+  cases step with
+  | assign owner target expr =>
+    have hit : sender = owner ∨ receiver = owner := by
+      rcases involved with rfl | rfl <;> simp [hhead.symm]
+    rcases hit with rfl | rfl
+    · simp only [Step.project, ↓reduceDIte] at send; cases send; cases hs
+    · simp only [Step.project, ↓reduceDIte] at recv; cases recv; cases hr
+  | com p expr q target distinct =>
+    have hit : sender = p ∨ sender = q ∨ receiver = p ∨ receiver = q := by
+      rcases involved with rfl | rfl <;> rcases hhead with rfl | rfl <;> simp
+    rcases hit with rfl | rfl | rfl | rfl
+    · simp only [Step.project, ↓reduceDIte] at send; cases send
+      obtain rfl : q = receiver := hs
+      exact .inl ⟨_, expr, target, distinct, rfl⟩
+    · simp only [Step.project, distinct, ↓reduceDIte] at send; cases send; cases hs
+    · simp only [Step.project, ↓reduceDIte] at recv; cases recv; cases hr
+    · simp only [Step.project, distinct, ↓reduceDIte] at recv; cases recv
+      obtain rfl : p = sender := hr
+      exact .inl ⟨_, expr, target, distinct, rfl⟩
+  | sel p q s distinct =>
+    have hit : sender = p ∨ sender = q ∨ receiver = p ∨ receiver = q := by
+      rcases involved with rfl | rfl <;> rcases hhead with rfl | rfl <;> simp
+    rcases hit with rfl | rfl | rfl | rfl
+    · simp only [Step.project, ↓reduceIte] at send; cases send
+      obtain rfl : q = receiver := hs
+      exact .inr ⟨s, distinct, rfl⟩
+    · simp only [Step.project, distinct, ↓reduceIte] at send; cases send; cases hs
+    · simp only [Step.project, ↓reduceIte] at recv; cases recv; cases hr
+    · simp only [Step.project, distinct, ↓reduceIte] at recv
+      cases recv with
+      | recvLabel branch =>
+        simp only [List.mem_singleton, Prod.mk.injEq] at branch
+        obtain ⟨rfl, _⟩ := branch
+        obtain rfl : p = sender := hr
+        exact .inr ⟨_, distinct, rfl⟩
 
 /-- Under hub mediation, any first synchronous step of the projected network
 must execute the head step of the choreography. -/
@@ -434,14 +415,10 @@ public theorem head_only {Pid : Type} [DecidableEq Pid] {S : Mech.Sig Pid}
             refine ⟨.assign eval rfl write, ?_⟩
             rw [hn]
             exact (resume_assign rest).symm
-          | com p expr q target distinct =>
+          | com p expr q target distinct | sel p q s distinct =>
             rcases hhead with rfl | rfl
-            · simp only [Step.project, ↓reduceDIte] at act; cases act
-            · simp only [Step.project, distinct, ↓reduceDIte] at act; cases act
-          | sel p q s distinct =>
-            rcases hhead with rfl | rfl
-            · simp only [Step.project, ↓reduceIte] at act; cases act
-            · simp only [Step.project, distinct, ↓reduceIte] at act; cases act
+            · simp only [Step.project, ↓reduceDIte, ↓reduceIte] at act; cases act
+            · simp only [Step.project, distinct, ↓reduceDIte, ↓reduceIte] at act; cases act
         · have hfalse := no_assign_of_touches touches hr act
           simp [hfalse] at internal
   | com sender receiver v =>
@@ -450,108 +427,47 @@ public theorem head_only {Pid : Type} [DecidableEq Pid] {S : Mech.Sig Pid}
       cases net with
       | com send recv hn =>
         have involved := via_hub_sendValue touches send
-        cases step with
-        | assign owner target expr =>
-          change Process.lts.Tr (Step.project sender (.assign owner target expr) (endpoint rest sender)) _ _ at send
-          change Process.lts.Tr (Step.project receiver (.assign owner target expr) (endpoint rest receiver)) _ _ at recv
-          have hit : sender = owner ∨ receiver = owner := by
-            rcases involved with rfl | rfl <;> simp [hhead.symm]
-          rcases hit with rfl | rfl
-          · simp only [Step.project, ↓reduceDIte] at send; cases send
-          · simp only [Step.project, ↓reduceDIte] at recv; cases recv
-        | com p expr q target distinct =>
-          have hit : sender = p ∨ sender = q ∨ receiver = p ∨ receiver = q := by
-            rcases involved with rfl | rfl <;> rcases hhead with rfl | rfl <;> simp
-          change Process.lts.Tr (Step.project sender (.com p expr q target distinct) (endpoint rest sender)) _ _ at send
-          change Process.lts.Tr (Step.project receiver (.com p expr q target distinct) (endpoint rest receiver)) _ _ at recv
-          rcases hit with rfl | rfl | rfl | rfl
-          · simp only [Step.project, ↓reduceDIte] at send
-            cases send
-            simp only [Step.project, distinct, ↓reduceDIte] at recv
-            cases recv
-            refine ⟨?_, ?_⟩
-            · exact .com distinct eval rfl write
-            · rw [hn]
-              exact (resume_com distinct rest).symm
-          · simp only [Step.project, distinct, ↓reduceDIte] at send
-            cases send
-          · simp only [Step.project, ↓reduceDIte] at recv
-            cases recv
-          · simp only [Step.project, distinct, ↓reduceDIte] at recv
-            cases recv
-            simp only [Step.project, ↓reduceDIte] at send
-            cases send
-            refine ⟨?_, ?_⟩
-            · exact .com distinct eval rfl write
-            · rw [hn]
-              exact (resume_com distinct rest).symm
-        | sel p q s distinct =>
-          have hit : sender = p ∨ sender = q ∨ receiver = p ∨ receiver = q := by
-            rcases involved with rfl | rfl <;> rcases hhead with rfl | rfl <;> simp
-          change Process.lts.Tr (Step.project sender (.sel p q s distinct) (endpoint rest sender)) _ _ at send
-          change Process.lts.Tr (Step.project receiver (.sel p q s distinct) (endpoint rest receiver)) _ _ at recv
-          rcases hit with rfl | rfl | rfl | rfl
-          · simp only [Step.project, ↓reduceIte] at send; cases send
-          · simp only [Step.project, distinct, ↓reduceIte] at send; cases send
-          · simp only [Step.project, ↓reduceIte] at recv; cases recv
-          · simp only [Step.project, distinct, ↓reduceIte] at recv; cases recv
+        rcases sync_step_head hhead involved send recv rfl rfl with
+          ⟨_, e, x, distinct, rfl⟩ | ⟨s, distinct, rfl⟩
+        · have hresume := (resume_pair (ProcName := ProcName) sender receiver
+            (.com sender e receiver x distinct) rest
+            (fun _ hp hq => by simp [Step.project, hp, hq])).symm
+          change Process.lts.Tr (Step.project sender (.com sender e receiver x distinct) (endpoint rest sender)) _ _ at send
+          change Process.lts.Tr (Step.project receiver (.com sender e receiver x distinct) (endpoint rest receiver)) _ _ at recv
+          simp only [Step.project, ↓reduceDIte] at send
+          cases send
+          simp only [Step.project, distinct, ↓reduceDIte] at recv
+          cases recv
+          refine ⟨.com distinct eval rfl write, ?_⟩
+          rw [hn]
+          exact hresume
+        · change Process.lts.Tr (Step.project sender (.sel sender receiver s distinct) (endpoint rest sender)) _ _ at send
+          simp only [Step.project, ↓reduceIte] at send; cases send
   | sel sender receiver sig =>
     cases tr with
     | sel net write =>
       cases net with
       | sel send recv hn =>
         have involved := via_hub_sendLabel touches send
-        cases step with
-        | assign owner target expr =>
-          change Process.lts.Tr (Step.project sender (.assign owner target expr) (endpoint rest sender)) _ _ at send
-          change Process.lts.Tr (Step.project receiver (.assign owner target expr) (endpoint rest receiver)) _ _ at recv
-          have hit : sender = owner ∨ receiver = owner := by
-            rcases involved with rfl | rfl <;> simp [hhead.symm]
-          rcases hit with rfl | rfl
-          · simp only [Step.project, ↓reduceDIte] at send; cases send
-          · simp only [Step.project, ↓reduceDIte] at recv; cases recv
-        | com p expr q target distinct =>
-          have hit : sender = p ∨ sender = q ∨ receiver = p ∨ receiver = q := by
-            rcases involved with rfl | rfl <;> rcases hhead with rfl | rfl <;> simp
-          change Process.lts.Tr (Step.project sender (.com p expr q target distinct) (endpoint rest sender)) _ _ at send
-          change Process.lts.Tr (Step.project receiver (.com p expr q target distinct) (endpoint rest receiver)) _ _ at recv
-          rcases hit with rfl | rfl | rfl | rfl
-          · simp only [Step.project, ↓reduceDIte] at send; cases send
-          · simp only [Step.project, distinct, ↓reduceDIte] at send; cases send
-          · simp only [Step.project, ↓reduceDIte] at recv; cases recv
-          · simp only [Step.project, distinct, ↓reduceDIte] at recv; cases recv
-        | sel p q s distinct =>
-          have hit : sender = p ∨ sender = q ∨ receiver = p ∨ receiver = q := by
-            rcases involved with rfl | rfl <;> rcases hhead with rfl | rfl <;> simp
-          change Process.lts.Tr (Step.project sender (.sel p q s distinct) (endpoint rest sender)) _ _ at send
-          change Process.lts.Tr (Step.project receiver (.sel p q s distinct) (endpoint rest receiver)) _ _ at recv
-          rcases hit with rfl | rfl | rfl | rfl
-          · simp only [Step.project, ↓reduceIte] at send
-            cases send
-            simp only [Step.project, distinct, ↓reduceIte] at recv
-            cases recv with
-            | recvLabel branch =>
-              simp only [List.mem_singleton, Prod.mk.injEq] at branch
-              obtain ⟨_, rfl⟩ := branch
-              refine ⟨?_, ?_⟩
-              · exact .sel distinct rfl write
-              · rw [hn]
-                exact (resume_sel distinct rest).symm
-          · simp only [Step.project, distinct, ↓reduceIte] at send
-            cases send
-          · simp only [Step.project, ↓reduceIte] at recv
-            cases recv
-          · simp only [Step.project, distinct, ↓reduceIte] at recv
-            cases recv with
-            | recvLabel branch =>
-              simp only [List.mem_singleton, Prod.mk.injEq] at branch
-              obtain ⟨rfl, rfl⟩ := branch
-              simp only [Step.project, ↓reduceIte] at send
-              cases send
-              refine ⟨?_, ?_⟩
-              · exact .sel distinct rfl write
-              · rw [hn]
-                exact (resume_sel distinct rest).symm
+        rcases sync_step_head hhead involved send recv rfl rfl with
+          ⟨_, e, x, distinct, rfl⟩ | ⟨s, distinct, rfl⟩
+        · change Process.lts.Tr (Step.project sender (.com sender e receiver x distinct) (endpoint rest sender)) _ _ at send
+          simp only [Step.project, ↓reduceDIte] at send; cases send
+        · have hresume := (resume_pair (ProcName := ProcName) sender receiver
+            (.sel sender receiver s distinct) rest
+            (fun _ hp hq => by simp [Step.project, hp, hq])).symm
+          change Process.lts.Tr (Step.project sender (.sel sender receiver s distinct) (endpoint rest sender)) _ _ at send
+          change Process.lts.Tr (Step.project receiver (.sel sender receiver s distinct) (endpoint rest receiver)) _ _ at recv
+          simp only [Step.project, ↓reduceIte] at send
+          cases send
+          simp only [Step.project, distinct, ↓reduceIte] at recv
+          cases recv with
+          | recvLabel branch =>
+            simp only [List.mem_singleton, Prod.mk.injEq] at branch
+            obtain ⟨_, rfl⟩ := branch
+            refine ⟨.sel distinct rfl write, ?_⟩
+            rw [hn]
+            exact hresume
 
 /-- Every finite run of a hub-mediated straight-line network consumes a prefix
 of the steps with a matching global trace and leaves the projected suffix. -/
@@ -586,15 +502,7 @@ private theorem head_sender_nonnil {Pid : Type} [DecidableEq Pid] {S : Mech.Sig 
     (rest : List (Step Pid S SelLabel)) :
     ∃ p, endpoint (ProcName := ProcName) (step :: rest) p ≠ .nil := by
   cases step with
-  | assign p _ _ =>
-    refine ⟨p, ?_⟩
-    simp [endpoint, Step.project]
-  | com p _ _ _ _ =>
-    refine ⟨p, ?_⟩
-    simp [endpoint, Step.project]
-  | sel p _ _ _ =>
-    refine ⟨p, ?_⟩
-    simp [endpoint, Step.project]
+  | assign p _ _ | com p _ _ _ _ | sel p _ _ _ => exact ⟨p, by simp [endpoint, Step.project]⟩
 
 /-- Every terminating run of a hub-mediated straight-line network executes
 every step in order. -/

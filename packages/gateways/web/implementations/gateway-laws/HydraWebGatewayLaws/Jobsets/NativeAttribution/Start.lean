@@ -1,19 +1,13 @@
 module
 
 public import HydraWebGatewayLaws.Http.Endpoint
-public import HydraWebGatewayLaws.Jobsets.GatewayObservation
 public import HydraWebGatewayLaws.Jobsets.ScheduledRead
 public import HydraWebGatewayLaws.Jobsets.NativeAttribution.History
-public import HydraWebGatewayLaws.Http.ReadRecovery
 public import HydraWeb.Jobsets.IetsDurableEvaluator
-public import HydraWeb.Jobsets.Remote
-import HydraFoundationProof.WP
-public import HydraWebGatewayLaws.Jobsets.IetsDurableEvaluator
-public import HydraWebGatewayLaws.Jobsets.Remote
-import all HydraWeb.Jobsets.IetsDurableEvaluator
-import all HydraWeb.Jobsets.DurableEvaluator
 import all HydraWebGatewayLaws.Jobsets.ScheduledRead
 import all HydraWebGatewayLaws.Jobsets.NativeAttribution.History
+import all HydraWeb.Jobsets.IetsDurableEvaluator
+import all HydraWeb.Jobsets.DurableEvaluator
 
 /-! A direct evaluator Start observed after a registered HTTP trigger.
 The recovery call can use a replacement service. Pair one receipt on the

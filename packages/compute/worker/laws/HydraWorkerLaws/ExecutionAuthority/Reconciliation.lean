@@ -9,6 +9,7 @@ import all HydraWorkerSession.Protocol.WorkerControl
 import all HydraAuthority.WorkerExecution
 public import HydraFoundationProof.WP
 import HydraFoundationProof.Mutex
+import all HydraWorkerLaws.ExecutionAuthority.Observation
 
 namespace Hydra.Agent.ExecutionAuthority.Worker
 open Hydra.Completion
@@ -119,16 +120,10 @@ public theorem reconciled_page {lineage execution launches check}
         (worker.withLaunchCheck check).Reconciled release journal boundary member h a b u v := by
   obtain ⟨journal, selected, bindings, read, managed, listed, member, mem, a, b, called⟩ :=
     page_binding run settled
-  unfold openManagedWorkerAt at opened
-  obtain ⟨_, _, _, rest⟩ := EIO.bind_ok opened
-  cases found : launches.managed <;> rw [found] at rest
-  case none => exact False.elim (EIO.throw_ok_absurd rest)
-  obtain ⟨_, _, _, post⟩ := EIO.bind_ok rest
-  obtain ⟨_, _, _, done⟩ := EIO.bind_ok post
-  obtain ⟨rfl, rfl⟩ := EIO.pure_ok done
+  obtain ⟨_, _, found, rfl⟩ := openManagedWorkerAt_eq opened
   cases managed
   obtain ⟨u, v, recovered⟩ := reconcile_row (release := release) rfl rfl called.1
-  exact ⟨_, bindings, read, rfl, listed, member, mem, a, b, u, v, called, recovered⟩
+  exact ⟨_, bindings, read, found, listed, member, mem, a, b, u, v, called, recovered⟩
 
 open Hydra.Protocol.WorkerControl.Managed
 

@@ -1,21 +1,10 @@
 module
 
-public import HydraJobsetApi.AttemptLogs
 public import HydraSessions.AuthorityCall
 public import HydraWebGatewayLaws.Http.Historical
-public import HydraWebGatewayLaws.Http.StdHttpBridge
-public import HydraWebLocal.Http
-import HydraFoundationProof.WP
-import HydraWebGatewayLaws.Http.AsyncBridge
 import all HydraJobsetApi.AttemptLogs
 import all HydraSessions.AuthorityCall
-import all HydraWebLocal.Http
 import all HydraWebGatewayLaws.Http.Historical
-import all HydraWebGatewayLaws.Http.StdHttpBridge
-import all Lean.Data.Json.Printer
-import all Std.Http.Data.Body.Full
-import all Std.Http.Data.Response
-import all Std.Http.Server.Connection
 
 /-! One explicitly addressed jobset log at the HTTP callback. -/
 
@@ -42,17 +31,6 @@ public noncomputable instance : Server.Handler AttemptGateway where
   responseBodyInstance := inferInstance
   onRequest := attemptOnRequest
 
-private theorem jsonDone (status : Std.Http.Status) (payload : Json) (ctx : CancellationContext) (s : Token) :
-    ∃ response t, jsonResponse status payload none ctx s = ⟨.pure (.ok response), t⟩ ∧
-      response.line.status = status ∧ StdHttpBridge.bodyData response.body = payload.compress.toUTF8 := by
-  unfold jsonResponse Body.Full.ofString
-  dsimp only [MonadLift.monadLift, monadLift, liftM, Bind.bind, ReaderT.bind,
-    Pure.pure, ReaderT.pure]
-  change ∃ response t, (((liftM (Std.Mutex.new Body.Full.State.ready) : Async _) >>= _) >>= _) s = _ ∧ _
-  rw [easync_bind_left (lift_baseIO_async (Std.Mutex.new Body.Full.State.ready) s),
-    bindEAsync (easync_pure_def _ _)]
-  exact ⟨_, _, easync_pure_def _ _, rfl, rfl⟩
-
 variable {reader : Option Reader} {req : Request Body.Stream}
   {path : URI.Path} {query : Option URI.Query} {s t : Token} {bytes : ByteArray}
   {binding : LogBinding} {answer : AttemptLogs.Observation}
@@ -75,7 +53,7 @@ public theorem capability (service : Hydra.Jobset.Service) (reader : Option Read
     dsimp only
     rw [parts, method]
     rfl
-  obtain ⟨response, t, rendered, result⟩ := jsonDone .ok payload ctx s
+  obtain ⟨response, t, rendered, result⟩ := Observation.jsonDone .ok payload ctx s
   refine ⟨response, t, ?_, result⟩
   unfold Server.Handler.onRequest instHandlerAttemptGateway attemptOnRequest attemptGateway
   cases reader <;> change (tryCatch (route service req _) _) ctx s = _ <;>
@@ -196,7 +174,7 @@ public theorem exchange (ctx : CancellationContext) (old : Value LogBinding Atte
     service_trace allowed old⟩
   unfold respond
   erw [bindIO done]
-  exact jsonDone _ _ ctx t
+  exact Observation.jsonDone _ _ ctx t
 
 namespace Bindings
 
@@ -267,7 +245,7 @@ public theorem exchange (ctx : CancellationContext) (old : Value Discovery.StepK
   unfold respondBindings
   erw [bindIO seen]
   cases h : bindingsReply answer with
-  | mk status payload => simp only; exact jsonDone _ _ ctx t
+  | mk status payload => simp only; exact Observation.jsonDone _ _ ctx t
 
 end Bindings
 

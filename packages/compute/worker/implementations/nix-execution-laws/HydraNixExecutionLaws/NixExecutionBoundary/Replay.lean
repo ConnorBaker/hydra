@@ -48,14 +48,11 @@ public theorem replay_iff {receipt : NativeResult.Receipt h} {other : DispatchHa
       cases observed
       rcases allowed with impossible | impossible | impossible <;> cases impossible
   · rintro ⟨rfl, rfl, rfl⟩
-    simp only [InterpretedCompletion, Hydra.Agent.Grpc.interpret]
-    rw [map_eq_pure_bind, EIO.bind_of_ok _ (show Hydra.Agent.Grpc.completeEvidenced worker read nix other
-        receipt.result.evidence .exact s = .ok (.decided .alreadyCommitted) finish from ?_)]
-    · exact Triple.ok_of (Triple.pure _ fun _ h => by subst h; exact ⟨rfl, rfl⟩)
-    unfold Hydra.Agent.Grpc.completeEvidenced
-    rw [EIO.bind_of_ok _ seen]
-    simp only [decoded, ↓reduceIte]
-    exact Triple.ok_of (Triple.pure _ fun _ h => by subst h; exact ⟨rfl, rfl⟩)
+    set_option experimental.vcgen true in
+    (apply Triple.ok_of
+     unfold Hydra.Agent.Grpc.interpret Hydra.Agent.Grpc.completeEvidenced
+     vcgen) <;> simp_all
+    exact False.elim (‹∀ r : NativeResult.Receipt other, ¬ _ = some r› _ ‹some _ = _›.symm)
 
 /-- From the writer's interpreted request through a later historical
 replay. The authority must explain this invocation's grant, guard and

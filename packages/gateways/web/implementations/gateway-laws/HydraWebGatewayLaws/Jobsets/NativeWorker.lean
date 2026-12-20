@@ -1,30 +1,11 @@
 module
 
 public import HydraWeb.Jobsets.NativeWorker
-public import HydraAdmission.LiveAdmission
-public import HydraCompletionApi.AuthorizedCompletion
 public import HydraAuthorityLaws.Execution.AuthorizedCompletion
-import HydraFoundation.Hex
-public import HydraWebLocal.Jobsets.OutputPath
-public import HydraWorkerRecoverySQLite.Recovery
-public import HydraWorkerRecoveryPostgres.Service
-public import HydraWorkerRecoveryPostgres.Evidence
-public import HydraNixExecution.LaunchScope
-public import HydraCompletionSQLite.Reserved
-public import HydraDeliverySQLite.NativePublication
-public import HydraDeliveryPostgres.NativePublication
-public import HydraWorkerRpc.WorkerDispatch.Grpc
-public import HydraTransport.Grpc
-public import HydraWebLocal.Jobsets
-public import HydraWeb.Jobsets.EvaluationAdmission
-public import HydraWeb.Jobsets.PostgresMode
-public import HydraWeb.Jobsets.SQLiteMode
-public import HydraFoundationProof.WP
 public import HydraWorkerRpcLaws.WorkerDispatch.Grpc
 public import HydraWorkerLaws.WorkerDispatch.Grant
 public import HydraAdmissionLaws.LiveAdmission
 public import HydraWebLocalLaws.Jobsets
-import HydraAuthorityLaws.Execution.AuthorizedCompletion
 import all HydraWeb.Jobsets.NativeWorker
 import all HydraWeb.Jobsets.EvaluationAdmission
 import all HydraAdmission.LiveAdmission
@@ -91,25 +72,17 @@ public theorem authorize_some_iff (work : Array (LiveAdmission.Work UInt64 UInt6
   simp
   split <;> rename_i h
   · simp only [h, true_and]
-    cases hsub : submit s with
-    | mk res u =>
-      have hlift : (liftM submit : IO _) s = .ok res u := by
-        open Hydra.WP Std.WP in set_option experimental.vcgen true in
-        exact Triple.ok_of (by vcgen <;> simp_all)
-      change (liftM submit >>= fun r => pure (some r) : IO _) s = .ok (some result) t ↔ _
-      rw [Hydra.WP.EIO.bind_of_ok _ hlift]
-      constructor
-      · intro hok
-        have heq : some res = some result ∧ u = t := by
-          open Hydra.WP Std.WP in set_option experimental.vcgen true in apply Triple.of_ok hok; vcgen <;> simp_all
-        obtain ⟨hres, rfl⟩ := heq
-        cases hres
-        rfl
-      · rintro ⟨rfl, rfl⟩
-        open Hydra.WP Std.WP in set_option experimental.vcgen true in exact Triple.ok_of (by vcgen)
+    rw [map_eq_pure_bind, Hydra.WP.EIO.bind_ok_iff]
+    constructor
+    · rintro ⟨res, u, hlift, done⟩
+      obtain ⟨hres, rfl⟩ := Hydra.WP.EIO.pure_ok done
+      cases hres
+      exact Hydra.WP.EIO.lift_BaseIO_ok hlift
+    · intro hsub
+      exact ⟨result, t, Hydra.WP.EIO.lift_BaseIO_eq _ s |>.trans (by rw [hsub]),
+        Hydra.WP.EIO.pure_eq _ _⟩
   · simp only [h, false_and, iff_false]
-    intro bad
-    exfalso; open Hydra.WP Std.WP in set_option experimental.vcgen true in apply Triple.of_ok bad; vcgen; simp_all
+    exact fun bad => by cases (Hydra.WP.EIO.pure_ok bad).1
 
 end Hydra.Web.Jobsets.NativeAdmission
 
@@ -128,14 +101,12 @@ public theorem Pool.advanceGranted_receipt (pool : Pool) (key : Key) (job : Iets
   unfold advanceGranted at advanced
   cases fixed : pool.launchOffer job output with
   | error e =>
-    rw [fixed] at advanced
-    exfalso; open Hydra.WP Std.WP in set_option experimental.vcgen true in apply Triple.of_ok advanced; vcgen <;> simp_all
+    rw [fixed, Hydra.WP.IO.ofExcept_eq] at advanced
+    exact (Hydra.WP.EIO.throw_bind_ok_absurd advanced).elim
   | ok pair =>
     obtain ⟨expected, offer⟩ := pair
     rw [fixed] at advanced
-    have hof : (IO.ofExcept (Except.ok (expected, offer) : Except String _) : IO _) s = .ok (expected, offer) s := by
-      open Hydra.WP Std.WP in set_option experimental.vcgen true in exact Triple.ok_of (by vcgen <;> simp_all)
-    rw [Hydra.WP.EIO.bind_of_ok _ hof] at advanced
+    rw [Hydra.WP.EIO.bind_of_ok _ (Hydra.WP.IO.ofExcept_ok_iff.mpr ⟨rfl, rfl⟩)] at advanced
     dsimp only at advanced
     cases receipt : pool.recovered (offer.firstCall key) s with
     | error e u =>
@@ -144,8 +115,7 @@ public theorem Pool.advanceGranted_receipt (pool : Pool) (key : Key) (job : Iets
     | ok seen u =>
       rw [Hydra.WP.EIO.bind_of_ok _ receipt] at advanced
       cases seen with
-      | unobserved | refused _ =>
-        exfalso; open Hydra.WP Std.WP in set_option experimental.vcgen true in apply Triple.of_ok advanced; vcgen
+      | unobserved | refused _ => cases (Hydra.WP.EIO.pure_ok advanced).1
       | granted grant =>
         refine ⟨offer, grant.handle.dispatch.assignment, u, by unfold Pool.offer; rw [fixed]; rfl, ?_⟩
         unfold recovered at receipt
@@ -174,9 +144,7 @@ public theorem Pool.advanceGranted_missing (pool : Pool) (key : Key) (job : Iets
     cases offered
     unfold advanceGranted
     rw [fixed]
-    have hof : (IO.ofExcept (Except.ok (expected, offer) : Except String _) : IO _) s = .ok (expected, offer) s := by
-      open Hydra.WP Std.WP in set_option experimental.vcgen true in exact Triple.ok_of (by vcgen <;> simp_all)
-    rw [Hydra.WP.EIO.bind_of_ok _ hof]
+    rw [Hydra.WP.EIO.bind_of_ok _ (Hydra.WP.IO.ofExcept_ok_iff.mpr ⟨rfl, rfl⟩)]
     dsimp only
     have absent : pool.recovered (offer.firstCall key) s = .ok .unobserved t := by
       have noGrant {D R : Type} (store : ReservedStore UInt64 UInt64 String D R) (call : FirstCall)
@@ -184,11 +152,11 @@ public theorem Pool.advanceGranted_missing (pool : Pool) (key : Key) (job : Iets
           recover store call s = .ok .unobserved t := by
         unfold recover
         rw [Hydra.WP.EIO.bind_of_ok _ noneSeen]
-        open Hydra.WP Std.WP in set_option experimental.vcgen true in exact Triple.ok_of (by vcgen)
+        exact Hydra.WP.EIO.pure_eq _ _
       unfold recovered
       unfold lookupGrantReceipt at missing
       cases h : Hydra.Web.Jobsets.NativeWorker.Pool.store pool <;> rw [h] at missing <;> exact noGrant _ _ missing
     rw [Hydra.WP.EIO.bind_of_ok _ absent]
-    open Hydra.WP Std.WP in set_option experimental.vcgen true in exact Triple.ok_of (by vcgen)
+    exact Hydra.WP.EIO.pure_eq _ _
 
 end Hydra.Web.Jobsets.NativeWorker

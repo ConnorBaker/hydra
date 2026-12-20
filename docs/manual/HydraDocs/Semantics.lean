@@ -2,7 +2,7 @@ import HydraAdmissionLaws.SharedSubscribers
 import HydraEvaluationLaws.Execution.JobPublication.Reads
 import HydraSystemLaws.Store.PublicationRefinement.Joint.Interval
 import HydraSystemLaws.Web.Jobsets.NativeAttribution.Destination
-import HydraSystemLaws.Delivery.NamedDelivery.Publication.Subscriber
+import HydraSystemLaws.Delivery.NamedDelivery.Publication
 import HydraAdmission.SharedSubscribers
 import HydraAdmissionSQLiteLaws.Runtime.Subscribers
 import HydraAdmissionSQLiteLaws.Runtime.SubscriberController

@@ -487,19 +487,19 @@ public theorem openCallWith_confirmed
     exact ⟨x, y, capture⟩
 
 private theorem different_tail {α β : Type}
-    {x : EST IO.Error IO.RealWorld α} {f g : α → EST IO.Error IO.RealWorld β}
+    {x : IO α} {f g : α → IO β}
     (h : (x >>= f) s ≠ (x >>= g) s) : ∃ v u, x s = .ok v u ∧ f v u ≠ g v u := by
-  rw [EST.bind_eq, EST.bind_eq] at h
+  rw [EIO.bind_eq, EIO.bind_eq] at h
   cases seen : x s <;> rw [seen] at h
   · exact ⟨_, _, rfl, h⟩
   · exact (h rfl).elim
 
 private theorem different_head {α β : Type}
-    {x y : EST IO.Error IO.RealWorld α} {f : α → EST IO.Error IO.RealWorld β}
+    {x y : IO α} {f : α → IO β}
     (h : (x >>= f) s ≠ (y >>= f) s) : x s ≠ y s := by
   intro eq
   apply h
-  rw [EST.bind_eq, EST.bind_eq, eq]
+  rw [EIO.bind_eq, EIO.bind_eq, eq]
 
 private theorem missed
     (h : localStep order claim registry none none s = .ok none t) :

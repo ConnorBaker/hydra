@@ -73,8 +73,7 @@ public theorem observed_of_retire
     Observed dir h q := by
   set_option experimental.vcgen true in
   (apply Triple.of_ok ok; unfold Boundary.retire; vcgen) <;>
-    simp only [Option.some.injEq, reduceCtorEq] at * <;>
-    subst_vars
+    simp only [Option.some.injEq, reduceCtorEq] at * <;> subst_vars
   · exact ⟨rfl, _, s, _, _, _, _, _, _, ‹_›, ‹_›,
       by simp only [‹Option.isNone _ = true›, ↓reduceIte]; exact EIO.discard_ok_iff.mpr ⟨_, ‹_›⟩,
       by simpa [eq_of_beq ‹_›] using ‹readIfPresent _ _ = _›, .inl ⟨eq_of_beq ‹_›, rfl⟩⟩
@@ -341,8 +340,7 @@ public theorem unconfirmed {a b c : World}
     congrFun (Hydra.WP.OptionT.run_bind x k) s
   rw [obind, EIO.bind_of_ok _ (by simp only [route.1]; exact EIO.pure_eq _ _)]; dsimp only
   rw [obind, EIO.bind_of_ok _ (by
-    dsimp only [OptionT.run, OptionT.mk]
-    rw [EIO.bind_of_ok _ claim]; simp only [Option.filter_some, decide_true, ↓reduceIte]; exact EIO.pure_eq _ _)]
+    dsimp only [OptionT.run, OptionT.mk]; rw [EIO.bind_of_ok _ claim]; simp only [Option.filter_some, decide_true, ↓reduceIte]; exact EIO.pure_eq _ _)]
   simp only [Option.isNone_none, ↓reduceIte]
   rw [obind, EIO.bind_of_ok _ (OptionT.lift_some_iff.mpr retired)]; dsimp only
   rw [obind, EIO.bind_of_ok _ (by simp only [guard]; exact EIO.pure_eq _ _)]; dsimp only
@@ -376,11 +374,8 @@ public theorem confirmed_active {config : Configuration} {resolve : String → I
   subst phase; rw [state'] at quiet
   obtain ⟨_, _, got, _, saved | ⟨_, x, q, y, z, retired, callback, same, recorded⟩⟩ :=
     quiet.resolve_left (by decide)
-  · rw [claim] at got
-    cases got
-    cases saved
-  · rw [claim] at got
-    cases got
+  · rw [claim] at got; cases got; cases saved
+  · rw [claim] at got; cases got
     obtain ⟨dir, _, _, _, _, seen⟩ := observed_of_open opened callback
     exact ⟨x, q, y, z, dir, retired, callback, same, recorded, seen,
       fun _ _ _ _ _ fence _ action => seen.fences fence action⟩

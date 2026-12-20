@@ -321,7 +321,7 @@ public theorem discontinuity (o : Origin) :
   rintro ⟨events, finish, run, halt, prior, endAt, _⟩
   obtain ⟨q, trace, ⟨_, old, eq, _⟩, _⟩ := sound run halt
   rw [endAt] at eq; cases eq
-  cases trace with | cons first rest => cases rest with | cons last done => cases done; cases first <;> cases last
+  cases trace with | stepL first rest => cases rest with | stepL last done => cases done; cases first <;> cases last
 
 /-- Before a response, identical public labels allow distinct worker phases. -/
 public theorem incomplete (o : Origin) (v : Origin → Prop) (admitted : Bool) :

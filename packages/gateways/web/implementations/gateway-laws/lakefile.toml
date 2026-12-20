@@ -13,14 +13,6 @@ name = "hydra-lib-admission-laws"
 path = "../../../../control/admission/laws"
 
 [[require]]
-name = "hydra-lib-admission-postgres"
-path = "../../../../control/admission/implementations/postgres"
-
-[[require]]
-name = "hydra-lib-admission-sqlite"
-path = "../../../../control/admission/implementations/sqlite"
-
-[[require]]
 name = "hydra-lib-authority"
 path = "../../../../storage/authority/core"
 
@@ -37,40 +29,16 @@ name = "hydra-lib-completion-laws"
 path = "../../../../storage/completion/laws"
 
 [[require]]
-name = "hydra-lib-completion-postgres"
-path = "../../../../storage/completion/implementations/postgres"
-
-[[require]]
 name = "hydra-lib-completion-postgres-laws"
 path = "../../../../storage/completion/implementations/postgres-laws"
-
-[[require]]
-name = "hydra-lib-completion-sqlite"
-path = "../../../../storage/completion/implementations/sqlite"
 
 [[require]]
 name = "hydra-lib-completion-sqlite-laws"
 path = "../../../../storage/completion/implementations/sqlite-laws"
 
 [[require]]
-name = "hydra-lib-delivery-postgres"
-path = "../../../../control/delivery/implementations/postgres"
-
-[[require]]
-name = "hydra-lib-delivery-sqlite"
-path = "../../../../control/delivery/implementations/sqlite"
-
-[[require]]
 name = "hydra-lib-direct"
 path = "../../../jobset/implementations/direct"
-
-[[require]]
-name = "hydra-lib-elasticity"
-path = "../../../../control/elasticity/core"
-
-[[require]]
-name = "hydra-lib-elasticity-files"
-path = "../../../../control/elasticity/implementations/files"
 
 [[require]]
 name = "hydra-lib-evaluation"
@@ -85,16 +53,8 @@ name = "hydra-lib-evaluation-laws"
 path = "../../../../compute/evaluation/laws"
 
 [[require]]
-name = "hydra-lib-evaluation-rpc"
-path = "../../../../compute/evaluation/implementations/grpc"
-
-[[require]]
 name = "hydra-lib-evaluation-session"
 path = "../../../../compute/evaluation/session"
-
-[[require]]
-name = "hydra-lib-foundation"
-path = "../../../../foundation/core"
 
 [[require]]
 name = "hydra-lib-foundation-proof"
@@ -113,28 +73,12 @@ name = "hydra-lib-jobset-session"
 path = "../../../jobset/session"
 
 [[require]]
-name = "hydra-lib-nix-api"
-path = "../../../../substrates/nix/api"
-
-[[require]]
-name = "hydra-lib-nix-execution"
-path = "../../../../compute/worker/implementations/nix-execution"
-
-[[require]]
 name = "hydra-lib-nix-execution-laws"
 path = "../../../../compute/worker/implementations/nix-execution-laws"
 
 [[require]]
 name = "hydra-lib-notifications"
 path = "../../../../storage/notifications/core"
-
-[[require]]
-name = "hydra-lib-notifications-json"
-path = "../../../../storage/notifications/implementations/json"
-
-[[require]]
-name = "hydra-lib-notifications-json-laws"
-path = "../../../../storage/notifications/implementations/json-laws"
 
 [[require]]
 name = "hydra-lib-notifications-laws"
@@ -155,10 +99,6 @@ path = "../../../../storage/notifications/implementations/sqlite"
 [[require]]
 name = "hydra-lib-notifications-sqlite-laws"
 path = "../../../../storage/notifications/implementations/sqlite-laws"
-
-[[require]]
-name = "hydra-lib-planning"
-path = "../../../../compute/planning/core"
 
 [[require]]
 name = "hydra-lib-queue"
@@ -193,10 +133,6 @@ name = "hydra-lib-registry-laws"
 path = "../../../../control/registry/laws"
 
 [[require]]
-name = "hydra-lib-registry-postgres"
-path = "../../../../control/registry/implementations/storage-postgres"
-
-[[require]]
 name = "hydra-lib-registry-realization-api"
 path = "../../../../control/registry/api-realizations"
 
@@ -205,28 +141,12 @@ name = "hydra-lib-registry-rpc-laws"
 path = "../../../../control/registry/implementations/grpc-laws"
 
 [[require]]
-name = "hydra-lib-registry-sqlite"
-path = "../../../../control/registry/implementations/storage-sqlite"
-
-[[require]]
 name = "hydra-lib-registry-storage-laws"
 path = "../../../../control/registry/implementations/storage-laws"
 
 [[require]]
-name = "hydra-lib-semantics"
-path = "../../../../foundation/semantics"
-
-[[require]]
 name = "hydra-lib-sessions"
 path = "../../../../substrates/protocol/sessions"
-
-[[require]]
-name = "hydra-lib-sql-postgres"
-path = "../../../../substrates/sql/implementations/postgres"
-
-[[require]]
-name = "hydra-lib-transport"
-path = "../../../../substrates/protocol/implementations/grpc"
 
 [[require]]
 name = "hydra-lib-web"
@@ -249,24 +169,8 @@ name = "hydra-lib-worker-laws"
 path = "../../../../compute/worker/laws"
 
 [[require]]
-name = "hydra-lib-worker-recovery-postgres"
-path = "../../../../compute/worker/implementations/recovery-postgres"
-
-[[require]]
-name = "hydra-lib-worker-recovery-sqlite"
-path = "../../../../compute/worker/implementations/recovery-sqlite"
-
-[[require]]
-name = "hydra-lib-worker-rpc"
-path = "../../../../compute/worker/implementations/grpc"
-
-[[require]]
 name = "hydra-lib-worker-rpc-laws"
 path = "../../../../compute/worker/implementations/grpc-laws"
-
-[[require]]
-name = "hydra-lib-worker-server"
-path = "../../../../compute/worker/implementations/server"
 
 [[require]]
 name = "hydra-lib-worker-server-laws"

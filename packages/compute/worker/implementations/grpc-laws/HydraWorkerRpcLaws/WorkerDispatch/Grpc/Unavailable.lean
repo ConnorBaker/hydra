@@ -53,13 +53,11 @@ public theorem unobserved {response : _root_.Grpc.CallResult}
     (viaGrpc call scope).send h (.complete e) a =
       ⟨.error (.unobserved (IO.userError s!"gRPC worker call failed: {response.status.message}")), b⟩ := by
   unfold Refusal.RoundTrip at codec
-  simp only [viaGrpc, Refusal.base_bind, Agent.Grpc.callVia, codec, ↓reduceIte,
-    Refusal.caught_bind, called, status]
   obtain ⟨⟨code, _, _⟩, _, _, _⟩ := response
-  change code = .unavailable at status
-  subst code
-  rw [ite_eq_right (by decide), EIO.pure_eq]
-  exact BaseIO.pure_eq _ _
+  cases (status : code = .unavailable)
+  simp only [viaGrpc, BaseIO.bind_eq, EIO.toBaseIO_eq, Agent.Grpc.callVia, codec, ↓reduceIte]
+  rw [EIO.bind_of_ok _ (by rw [EIO.lift_BaseIO_eq, EIO.toBaseIO_eq_ok.mpr called])]
+  dsimp only; rw [ite_eq_right (by decide), EIO.pure_eq]; exact BaseIO.pure_eq _ _
 
 /-- Before dispatch, neither the mounted handler nor recorder runs. -/
 public theorem before (server : _root_.Grpc.Server) (record : H2.StreamResponse → IO Unit)
@@ -94,15 +92,12 @@ public theorem after {server : _root_.Grpc.Server} {stream : UInt32} {wire : Byt
       l.runIn mode (encodeRequest ⟨h, .complete e⟩ scope) entered = .ok (body, status) exited ∧
       status.code = .ok ∧
       Accepts scope (.completion (.decided .committed)) ⟨h, .complete e⟩ body := by
-  unfold peer at served
-  simp only [↓reduceIte] at served
+  unfold peer at served; simp only [↓reduceIte] at served
   obtain ⟨res, u, ran, rest⟩ := EIO.bind_ok served
   obtain ⟨_, _, recorded, ret⟩ := EIO.bind_ok rest
-  obtain ⟨heq, rfl⟩ := EIO.pure_ok ret
-  cases heq
+  obtain ⟨heq, rfl⟩ := EIO.pure_ok ret; cases heq
   obtain ⟨ok, matchCodec⟩ := checked res u ran recorded
-  obtain ⟨input, output, status, entered, exited, ra, wa, decoded, original, good, encoded, _⟩ :=
-    mounted.callback path ran ok
+  obtain ⟨_, output, status, entered, exited, _, _, decoded, original, good, encoded, _⟩ := mounted.callback path ran ok
   obtain ⟨rfl, recognized⟩ := matchCodec _ _ _ _ _ _ _ decoded original good encoded
   exact ⟨rfl, entered, exited, output, status, original, good, recognized⟩
 
@@ -162,15 +157,12 @@ public theorem recovered {store : Authority} {g : Grant}
     intro proposed
     obtain ⟨status, ran, same⟩ := proposed response called
     obtain ⟨_, _, served, ok, _⟩ := first
-    cases ran.symm.trans served
-    rw [ok, unavailable] at same
-    contradiction
+    cases ran.symm.trans served; rw [ok, unavailable] at same; contradiction
   obtain ⟨receipt, _, _, v, u, _, _, _, _, _, guard, _, lookupAgain, done, _, read, projected⟩ :=
-    Paired.recovered_retry recovered reachable reflects uses codec first nonempty pinnedStore samePin
-      rfl paired received aligned
+    Paired.recovered_retry recovered reachable reflects uses codec first nonempty pinnedStore samePin rfl paired received aligned
   have checked := (answered_iff.mp (projected (.request ⟨g.handle, .complete e⟩))).2
-  refine ⟨unobserved codec called unavailable, notPaired, lookupAgain, receipt, v, u, guard, done, read, ?_⟩
-  exact .stepL ⟨.request, rfl⟩ (.stepL ⟨.transportCut, rfl⟩
-    (.stepL ⟨.retry, rfl⟩ (.stepL ⟨.response reply ⟨received, checked.2⟩, rfl⟩ .refl)))
+  exact ⟨unobserved codec called unavailable, notPaired, lookupAgain, receipt, v, u, guard, done, read,
+    .stepL ⟨.request, rfl⟩ (.stepL ⟨.transportCut, rfl⟩
+      (.stepL ⟨.retry, rfl⟩ (.stepL ⟨.response reply ⟨received, checked.2⟩, rfl⟩ .refl)))⟩
 
 end Hydra.Controller.WorkerDispatch.Client.Completion.Unavailable

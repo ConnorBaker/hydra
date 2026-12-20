@@ -1,9 +1,7 @@
 module
 
-public import HydraWeb.Jobsets.Remote
 public import HydraWebGatewayLaws.Jobsets.ReadObservation
 public import HydraQueueLaws.Registry.RealizationInventory
-public import HydraFoundationProof.WP
 public import HydraWebGatewayLaws.Jobsets.Remote
 import all HydraWeb.Jobsets.Verdict
 
@@ -51,8 +49,7 @@ private theorem finished {deadline : Nat} {xs ys : Array Build} {s t : World}
   intro i left right
   obtain ⟨_, _, same⟩ := pairs.get left right
   dsimp only at same
-  open Hydra.WP Std.WP in set_option experimental.vcgen true in
-  apply Triple.of_ok same; vcgen; rename_i h _; exact h
+  exact (BaseIO.pure_mk_iff.mp (EIO.lift_BaseIO_ok same)).1
 
 variable {service : RemoteService} {reserved : Hydra.Web.Jobsets.ReservedPublication} {s t : World}
 
@@ -95,8 +92,8 @@ public theorem selected_history {project jobset epoch : String} {id : Nat} {deta
   · apply (mapped mappedRequests).imp
     rintro ⟨intent, key⟩ request ⟨x, y, call⟩
     obtain ⟨evidence, z, parsed, ok⟩ := EIO.bind_ok call
-    open Hydra.WP Std.WP in set_option experimental.vcgen true in
-    apply Triple.of_ok ok; vcgen; rename_i hreq _; rw [← hreq]
+    obtain ⟨hreq, _⟩ := EIO.pure_ok ok
+    rw [← hreq]
     exact ⟨_, _, _, parsed, rfl, rfl, rfl⟩
   split at h
   case' isFalse =>
@@ -108,8 +105,8 @@ public theorem selected_history {project jobset epoch : String} {id : Nat} {deta
   all_goals
     obtain ⟨_, _, _, h⟩ := EIO.bind_ok h
     obtain ⟨_, _, second, h⟩ := EIO.bind_ok h
-    open Hydra.WP Std.WP in set_option experimental.vcgen true in
-    apply Triple.of_ok h; vcgen; rename_i hshown _; rw [← hshown]
+    obtain ⟨hshown, _⟩ := EIO.pure_ok h
+    rw [← hshown]
     rw [finished second] at selected
     exact selected
 

@@ -4,7 +4,6 @@ public import HydraWorkerRpc.WorkerDispatch.Grpc
 public import HydraTransport.Grpc.Routes
 public import HydraTransportLaws.Grpc.Routes
 public import HydraTransportLaws.Grpc.Unary
-public import HydraWorkerRpcLaws.WorkerDispatch.Grpc
 import all HydraWorker.ReservationScope.Core
 import all HydraWorkerRpc.Grpc
 import all HydraWorkerRpc.WorkerDispatch.Grpc
@@ -80,17 +79,6 @@ public def Guard.declined (guard : Guard) (permitted launch : Bool) : Prop :=
   | .scope => permitted = false
   | .launch => permitted = true ∧ launch = false
 
-private theorem pure_step {α β : Type} (a : α) (f : α → IO β) :
-    ((pure a : IO α) >>= f) s = f a s := by
-  rw [pure_bind]
-
-private theorem caught_bind {α β : Type} (x : IO α) (f : Except IO.Error α → IO β) :
-    ((liftM x.toBaseIO : IO _) >>= f) s = match x s with
-      | .ok a u => f (.ok a) u
-      | .error e u => f (.error e) u := by
-  rw [EIO.bind_of_ok f ((EIO.lift_BaseIO_eq x.toBaseIO s).trans (by rw [EIO.toBaseIO_eq]))]
-  cases x s <;> rfl
-
 /-- A refusal leaves only the route read at the server IO boundaries.
 Every substitution of the command handler yields the identical refusal. -/
 public def Declined (guard : Guard) (pinned : Option String) (allowed : String → Bool)
@@ -102,6 +90,9 @@ public def Declined (guard : Guard) (pinned : Option String) (allowed : String �
         (allowed q.handle.dispatch.descriptor) ∧
       ∀ other, serve pinned allowed route other (encodeRequest q scope) s = .ok (body, status) t
 
+section
+set_option experimental.vcgen true
+
 /-- Neither a failed route read nor an executed command can return
 one of the two pre-execution codes from this registration. -/
 public theorem served {body : ByteArray} {status : Status}
@@ -109,56 +100,27 @@ public theorem served {body : ByteArray} {status : Status}
     (run : serve pinned allowed route handle (encodeRequest q scope) s = .ok (body, status) t)
     (code : status.code = guard.code) :
     Declined guard pinned allowed route q scope body status s t := by
-  unfold Declined
   unfold RoundTrip at codec
-  simp only [serve, Agent.Grpc.registerControl, Agent.Grpc.registerScopedControl,
-    serve_register, codec] at run ⊢
-  cases route
-  case' none =>
-    simp only [pure_step] at run ⊢
-    refine ⟨pinned, none, ?_⟩
-  case' some a =>
-    cases read : a.read s
-    case error e u =>
-      simp only [caught_bind, read] at run
-      obtain ⟨heq, _⟩ := EIO.pure_ok run
-      cases heq
-      cases guard <;> cases code
-    case' ok pair u =>
-      obtain ⟨id, active⟩ := pair
-      simp only [caught_bind, read, pure_step] at run ⊢
-      refine ⟨some id, active, ?_⟩
-  all_goals
-    split at run
-    · next permitted =>
-      split at run
-      · simp only [caught_bind] at run
-        split at run
-        · rename_i reply _ _
-          cases encoded : checkedReply q reply scope <;> rw [encoded] at run
-          · obtain ⟨heq, _⟩ := EIO.pure_ok run
-            cases heq
-            cases guard <;> cases code
-          · obtain ⟨heq, _⟩ := EIO.pure_ok run
-            cases heq
-            cases guard <;> cases code
-        · obtain ⟨heq, _⟩ := EIO.pure_ok run
-          cases heq
-          cases guard <;> cases code
-      · next denied =>
-        obtain ⟨heq, rfl⟩ := EIO.pure_ok run
-        cases heq
-        cases guard <;> cases code
-        refine ⟨rfl, ?_, ⟨permitted, Bool.eq_false_iff.mpr denied⟩, ?_⟩
-        · first | exact ⟨rfl, rfl, rfl⟩ | exact ⟨_, rfl, read⟩
-        · intro other; rw [ite_eq_left permitted, ite_eq_right denied]; exact EIO.pure_eq _ _
-    · next denied =>
-      obtain ⟨heq, rfl⟩ := EIO.pure_ok run
-      cases heq
-      cases guard <;> cases code
-      refine ⟨rfl, ?_, Bool.eq_false_iff.mpr denied, ?_⟩
-      · first | exact ⟨rfl, rfl, rfl⟩ | exact ⟨_, rfl, read⟩
-      · intro other; rw [ite_eq_right denied]; exact EIO.pure_eq _ _
+  simp only [serve, Agent.Grpc.registerControl, Agent.Grpc.registerScopedControl, serve_register] at run
+  apply Triple.of_ok (P := id (Declined guard pinned allowed route q scope body status s t)) run
+  rw [codec]
+  dsimp only
+  vcgen
+  all_goals dsimp only [id]
+  all_goals simp only [Prod.mk.injEq] at *
+  all_goals obtain ⟨rfl, rfl⟩ := ‹_ = body ∧ _ = status›
+  all_goals subst_vars
+  all_goals cases guard <;> cases code
+  all_goals first
+    | refine ⟨pinned, none, rfl, ⟨rfl, rfl, rfl⟩, ?_, fun other => ?_⟩
+    | refine ⟨some _, _, rfl, ⟨_, rfl, ‹_›⟩, ?_, fun other => ?_⟩
+  all_goals first
+    | (simp_all [Guard.declined]; done)
+    | (simp_all [serve, Agent.Grpc.registerControl, Agent.Grpc.registerScopedControl, serve_register]; done)
+    | (simp_all [serve, Agent.Grpc.registerControl, Agent.Grpc.registerScopedControl, serve_register]
+       rw [EIO.bind_of_ok _ (by
+         rw [EIO.lift_BaseIO_eq, EIO.toBaseIO_eq_ok.mpr ‹_ = EST.Out.ok (_ : String × Option String) _›])]
+       simp_all [EIO.pure_eq])
 
 private theorem classified {err : Agent.Grpc.Error}
     (eq : Hydra.Controller.WorkerDispatch.failure err = guard.refusal) :
@@ -170,13 +132,6 @@ private theorem classified {err : Agent.Grpc.Error}
     cases guard <;> cases h : status.code <;> rw [h] at eq <;> first | rfl | cases eq
   | _ => cases guard <;> cases eq
 
-private theorem base_bind {α β : Type} (act : IO α) (f : Except IO.Error α → BaseIO β) :
-    (act.toBaseIO >>= f) s = match act s with
-      | .ok a u => f (.ok a) u
-      | .error e u => f (.error e) u := by
-  rw [BaseIO.bind_eq, EIO.toBaseIO_eq]
-  cases act s <;> rfl
-
 variable {call : Call}
 
 /-- A refusal fixes the status returned by the callback on the exact encoded
@@ -186,42 +141,27 @@ public theorem refused
     RoundTrip q scope ∧
     ∃ result, call serviceName methodName (encodeRequest q scope) s = .ok result t ∧
       result.status.code = guard.code := by
-  simp only [viaGrpc, base_bind] at run
-  cases h : Agent.Grpc.callVia call q scope s with
-  | error e u =>
-    rw [h] at run
-    obtain ⟨heq, _⟩ := BaseIO.pure_mk_iff.mp run
-    cases guard <;> cases heq
-  | ok reply u =>
-    rw [h] at run
-    cases reply with
-    | ok => cases (BaseIO.pure_mk_iff.mp run).1
-    | error err =>
-      obtain ⟨eq, state⟩ := BaseIO.pure_mk_iff.mp run
-      injection eq with refusal
-      obtain ⟨status, rfl, code⟩ := classified refusal
-      subst u
-      simp only [Agent.Grpc.callVia] at h
-      cases valid : decodeRequest (encodeRequest q scope) <;> rw [valid] at h <;>
-        [cases (EIO.pure_ok h).1; skip]
-      simp only at h
-      split at h <;> [skip; cases (EIO.pure_ok h).1]
-      refine ⟨?_, ?_⟩
-      · unfold RoundTrip; rw [valid]; congr 1
-      simp only [caught_bind] at h
-      split at h
-      · next result _ called =>
-        split at h
-        · split at h
-          · cases decoded : decodeReply q result.message scope <;> rw [decoded] at h <;>
-              cases (EIO.pure_ok h).1
-          · obtain ⟨heq, rfl⟩ := EIO.pure_ok h
-            cases heq
-        · obtain ⟨heq, rfl⟩ := EIO.pure_ok h
-          cases heq
-          exact ⟨_, called, code⟩
-      · obtain ⟨heq, _⟩ := EIO.pure_ok h
-        cases heq
+  apply Triple.of_BaseIO (P := id (RoundTrip q scope ∧
+      ∃ result, call serviceName methodName (encodeRequest q scope) s = .ok result t ∧
+        result.status.code = guard.code)) run
+  unfold viaGrpc Agent.Grpc.callVia
+  vcgen
+  all_goals dsimp only [id]
+  all_goals simp only [Except.mapError, Except.error.injEq] at *
+  all_goals try {
+    cases hdec : decodeReply { handle := q.handle, command := q.command } (‹_root_.Grpc.CallResult›).message scope
+    · simp [hdec] at *
+      obtain ⟨_, hc, _⟩ := classified ‹Hydra.Controller.WorkerDispatch.failure _ = guard.refusal›
+      cases hc
+    · simp [hdec] at *
+  }
+  all_goals
+    obtain ⟨status, hstatus, code⟩ := classified ‹Hydra.Controller.WorkerDispatch.failure _ = guard.refusal›
+    try (cases hstatus; done)
+  cases hstatus; subst_vars
+  exact ⟨by unfold RoundTrip; rw [‹decodeRequest _ = .ok _›]; congr 1, _, ‹_›, code⟩
+
+end
 
 /-- A designated server invocation, with IO states independent of the
 client. The listener must select this worker and its Control registration. -/
@@ -270,6 +210,9 @@ public theorem paired_refusal {i : Invocation}
   exact ⟨result, body, status, called, code, same.trans code,
     served codec ran (same.trans code)⟩
 
+section
+set_option experimental.vcgen true
+
 /-- Shared inversion for any OK `registerScopedControl` invocation over an
 explicit `RouteAuthority` and non-empty scope. -/
 public theorem scoped_ok {pinned : Option String} {handle : String → Request → IO Reply}
@@ -290,35 +233,46 @@ public theorem scoped_ok {pinned : Option String} {handle : String → Request �
   simp only [Agent.Grpc.registerScopedControl] at found
   rw [← hpath, Transport.Grpc.Routes.lookup_registerUnary_empty] at found
   cases Option.some.inj found
-  rw [Transport.Grpc.oneRequest_singleton, codec] at ran
-  cases seen : authority.read s with
-  | error =>
-    simp only [caught_bind, seen] at ran
-    obtain ⟨hpair, _⟩ := EIO.pure_ok ran
-    cases hpair
-    cases good
-  | ok pair u =>
-    obtain ⟨history, activation⟩ := pair
-    simp only [caught_bind, pure_step, seen] at ran
-    split at ran
-    · next permit =>
-      split at ran
-      · next okAllowed =>
-        simp only [caught_bind] at ran
-        split at ran
-        · rename_i reply v applied
-          cases encoded : checkedReply q reply scope <;> rw [encoded] at ran
-          · obtain ⟨hpair, _⟩ := EIO.pure_ok ran; cases hpair; cases good
-          · obtain ⟨hpair, rfl⟩ := EIO.pure_ok ran
-            cases hpair
-            obtain ⟨pin, checked⟩ := Agent.ReservationScope.permitsWorker_iff.mp permit
-            cases activation with
-            | none => simp [Agent.ReservationScope.permits, active] at checked
-            | some enabled =>
-              obtain ⟨rfl, claimant⟩ := Agent.ReservationScope.permits_scoped_iff.mp checked
-              exact ⟨u, reply, history, rfl, pin, claimant, okAllowed, applied, encoded⟩
-        · obtain ⟨hpair, _⟩ := EIO.pure_ok ran; cases hpair; cases good
-      · obtain ⟨hpair, _⟩ := EIO.pure_ok ran; cases hpair; cases good
-    · obtain ⟨hpair, _⟩ := EIO.pure_ok ran; cases hpair; cases good
+  rw [Transport.Grpc.oneRequest_singleton] at ran
+  apply Triple.of_ok (P := id (∃ u reply history, authority.read s = .ok (history, some scope) u ∧
+      pinned = some history ∧ authority.claimant = q.handle.dispatch.claimant ∧
+      allowed q.handle.dispatch.descriptor = true ∧
+      handle scope q u = .ok reply t ∧ checkedReply q reply scope = .ok body)) ran
+  rw [codec]
+  dsimp only
+  vcgen
+  all_goals dsimp only [id]
+  all_goals simp only [Prod.mk.injEq] at *
+  all_goals obtain ⟨rfl, rfl⟩ := ‹_ = body ∧ _ = status›
+  all_goals try (cases good; done)
+  subst_vars
+  obtain ⟨pin, checked⟩ := Agent.ReservationScope.permitsWorker_iff.mp ‹Agent.ReservationScope.permitsWorker _ _ _ _ _ _ = true›
+  cases ‹Option String› with
+  | none => simp [Agent.ReservationScope.permits, active] at checked
+  | some enabled =>
+    obtain ⟨rfl, claimant⟩ := Agent.ReservationScope.permits_scoped_iff.mp checked
+    exact ⟨_, _, _, ‹_›, pin, claimant, ‹_›, ‹_›, ‹_›⟩
+
+end
+
+/-- Route-lookup wrapper around `scoped_ok` for registered Control handlers. -/
+public theorem control_ok {pinned : Option String} {handle : String → Request → IO Reply}
+    {allowed : String → Bool} {authority : RouteAuthority} {q : Request} {scope : String}
+    {body : ByteArray} {status : Status} {s t : World}
+    (codec : RoundTrip q scope) (active : scope.isEmpty = false)
+    (ran : (match Transport.Grpc.Routes.lookup
+        (Agent.Grpc.registerScopedControl _root_.Grpc.Server.empty pinned handle allowed (some authority))
+        "/hydra.worker.v1.RealizationWorker/Control" with
+      | some (.clientStream f) => f #[encodeRequest q scope]
+      | _ => throw (IO.userError "Control callback missing")) s = .ok (body, status) t)
+    (good : status.code = .ok) :
+    ∃ u reply history, authority.read s = .ok (history, some scope) u ∧
+      pinned = some history ∧ authority.claimant = q.handle.dispatch.claimant ∧
+      allowed q.handle.dispatch.descriptor = true ∧
+      handle scope q u = .ok reply t ∧ checkedReply q reply scope = .ok body := by
+  have hpath : s!"/{serviceName}/{methodName}" = "/hydra.worker.v1.RealizationWorker/Control" := rfl
+  simp only [Agent.Grpc.registerScopedControl] at ran ⊢
+  rw [← hpath, Transport.Grpc.Routes.lookup_registerUnary_empty] at ran
+  exact scoped_ok codec active ⟨_, hpath ▸ Transport.Grpc.Routes.lookup_registerUnary_empty .., ran⟩ good
 
 end Hydra.Controller.WorkerDispatch.Client.Refusal

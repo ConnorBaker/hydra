@@ -2,14 +2,9 @@ module
 
 public import HydraWeb.Jobsets.Sharded
 public import HydraWebGatewayLaws.Jobsets.ShardConfig
-public import HydraEvaluationLaws.Remote.Poll
 public import HydraEvaluationLaws.Remote.PageHistory
-import HydraFoundationProof.WP
-import all HydraEvaluationApi.Journal
-import all HydraEvaluationApi.Remote
 import all HydraWeb.Jobsets.Sharded
 import all HydraEvaluationLaws.Remote.Poll
-import all Init.Data.ByteArray.Basic
 
 /-! A relocated listener can confirm one journal page without answering Start.
 The deployment must establish physical routing and continuity of the history. -/

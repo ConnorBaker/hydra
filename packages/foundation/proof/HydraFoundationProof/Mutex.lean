@@ -25,56 +25,6 @@ public theorem Mutex.atomically_def {m : Type → Type} [Monad m] [MonadLiftT Ba
   unfold Mutex.ref Std.Mutex.atomically
   rfl
 
-/-- Unfold `Std.Mutex.tryAtomically` in any lifted monad using `Mutex.ref`. -/
-public theorem Mutex.tryAtomically_def {m : Type → Type} [Monad m] [MonadLiftT BaseIO m] [MonadFinally m]
-    {α β : Type} (mtx : Std.Mutex α) (k : Std.AtomicT α m β) :
-    mtx.tryAtomically k = (do
-      if ← mtx.mutex.tryLock then
-        try some <$> k (Mutex.ref mtx) finally mtx.mutex.unlock
-      else return none) := by
-  unfold Mutex.ref Std.Mutex.tryAtomically
-  rfl
-
-/-- Unfold `Std.Mutex.atomicallyOnce` in any lifted monad. -/
-public theorem Mutex.atomicallyOnce_def {m : Type → Type} [Monad m] [MonadLiftT BaseIO m] [MonadFinally m]
-    {α β : Type} (mtx : Std.Mutex α) (condvar : Std.Condvar)
-    (pred : Std.AtomicT α m Bool) (k : Std.AtomicT α m β) :
-    mtx.atomicallyOnce condvar pred k =
-      let _ : MonadLift BaseIO (Std.AtomicT α m) := ⟨liftM⟩
-      mtx.atomically (do condvar.waitUntil mtx pred; k) := by
-  unfold Std.Mutex.atomicallyOnce
-  rfl
-
-/-- Underlying `IO.Ref` created by `Std.Mutex.new a s`. -/
-public theorem Mutex.new_val_ref {α : Type} (a : α) (s : World) :
-    Mutex.ref (Std.Mutex.new a s).val = (IO.mkRef a s).val := by
-  unfold Mutex.ref Std.Mutex.new
-  dsimp only [Bind.bind, Functor.map, instMonadBaseIO, instMonadBaseIO._aux_13,
-    instMonadBaseIO._aux_1, ST.bind, ST.pure]
-  cases IO.mkRef a s
-  cases Std.BaseMutex.new _
-  rfl
-
-/-- Underlying `BaseMutex` created by `Std.Mutex.new a s`. -/
-public theorem Mutex.new_val_mutex {α : Type} (a : α) (s : World) :
-    (Std.Mutex.new a s).val.mutex = (Std.BaseMutex.new (IO.mkRef a s).state).val := by
-  unfold Std.Mutex.new
-  dsimp only [Bind.bind, Functor.map, instMonadBaseIO, instMonadBaseIO._aux_13,
-    instMonadBaseIO._aux_1, ST.bind, ST.pure]
-  cases IO.mkRef a s
-  cases Std.BaseMutex.new _
-  rfl
-
-/-- Final `World` token produced by `Std.Mutex.new a s`. -/
-public theorem Mutex.new_state {α : Type} (a : α) (s : World) :
-    (Std.Mutex.new a s).state = (Std.BaseMutex.new (IO.mkRef a s).state).state := by
-  unfold Std.Mutex.new
-  dsimp only [Bind.bind, Functor.map, instMonadBaseIO, instMonadBaseIO._aux_13,
-    instMonadBaseIO._aux_1, ST.bind, ST.pure]
-  cases IO.mkRef a s
-  cases Std.BaseMutex.new _
-  rfl
-
 /-- Exact `BaseIO` transition of `Std.Mutex.atomically`. -/
 public theorem Mutex.atomically_BaseIO_eq {α β : Type} (m : Std.Mutex α)
     (body : Std.AtomicT α BaseIO β) (s : World) :
@@ -89,25 +39,6 @@ public theorem Mutex.atomically_BaseIO_val {α β : Type} (m : Std.Mutex α)
     (body : Std.AtomicT α BaseIO β) (s : World) :
     (m.atomically body s).val = (body (Mutex.ref m) (m.mutex.lock s).state).val := by
   rw [Mutex.atomically_BaseIO_eq]
-
-/-- Invert a `BaseIO` `Std.Mutex.atomically` result `⟨r, t⟩`. -/
-public theorem Mutex.atomically_BaseIO_ok {α β : Type} {m : Std.Mutex α}
-    {body : Std.AtomicT α BaseIO β} {r : β} {s t : World}
-    (ok : m.atomically body s = .mk r t) :
-    ∃ u, body (Mutex.ref m) (m.mutex.lock s).state = .mk r u ∧ (m.mutex.unlock u).state = t := by
-  rw [Mutex.atomically_BaseIO_eq] at ok
-  cases h : body (Mutex.ref m) (m.mutex.lock s).state with
-  | mk r' u => rw [h] at ok; obtain ⟨rfl, rfl⟩ := ST.Out.mk.inj ok; exact ⟨u, rfl, rfl⟩
-
-/-- Exact `BaseIO` characterization of `Std.Mutex.atomically`. -/
-public theorem Mutex.atomically_BaseIO_ok_iff {α β : Type} {m : Std.Mutex α}
-    {body : Std.AtomicT α BaseIO β} {r : β} {s t : World} :
-    m.atomically body s = .mk r t ↔
-      ∃ u, body (Mutex.ref m) (m.mutex.lock s).state = .mk r u ∧ (m.mutex.unlock u).state = t :=
-  ⟨Mutex.atomically_BaseIO_ok, fun ⟨_, hbody, ht⟩ => by
-    rw [Mutex.atomically_BaseIO_eq, hbody]
-    dsimp only
-    rw [ht]⟩
 
 /-- Exact `EIO` transition of `Std.Mutex.atomically`, unlocking on both `.ok` and `.error`. -/
 public theorem Mutex.atomically_eq {ε α β : Type} (m : Std.Mutex α)
@@ -133,34 +64,6 @@ public theorem Mutex.atomically_ok {ε α β : Type} {m : Std.Mutex α}
   cases h : body (Mutex.ref m) (m.mutex.lock s).state with
   | ok r' u => rw [h] at ok; obtain ⟨rfl, rfl⟩ := EST.Out.ok.inj ok; exact ⟨u, rfl, rfl⟩
   | error e u => rw [h] at ok; cases ok
-
-/-- Exact `.ok` characterization of `Std.Mutex.atomically` in `EIO`. -/
-public theorem Mutex.atomically_ok_iff {ε α β : Type} {m : Std.Mutex α}
-    {body : Std.AtomicT α (EIO ε) β} {r : β} {s t : World} :
-    m.atomically body s = .ok r t ↔
-      ∃ u, body (Mutex.ref m) (m.mutex.lock s).state = .ok r u ∧ (m.mutex.unlock u).state = t :=
-  ⟨Mutex.atomically_ok, fun ⟨_, hbody, ht⟩ => by
-    rw [Mutex.atomically_eq, hbody]
-    exact congrArg (EST.Out.ok _) ht⟩
-
-/-- Invert a failing `EIO` `Std.Mutex.atomically` call. -/
-public theorem Mutex.atomically_error {ε α β : Type} {m : Std.Mutex α}
-    {body : Std.AtomicT α (EIO ε) β} {e : ε} {s t : World}
-    (err : m.atomically body s = .error e t) :
-    ∃ u, body (Mutex.ref m) (m.mutex.lock s).state = .error e u ∧ (m.mutex.unlock u).state = t := by
-  rw [Mutex.atomically_eq] at err
-  cases h : body (Mutex.ref m) (m.mutex.lock s).state with
-  | ok r u => rw [h] at err; cases err
-  | error e' u => rw [h] at err; obtain ⟨rfl, rfl⟩ := EST.Out.error.inj err; exact ⟨u, rfl, rfl⟩
-
-/-- Exact `.error` characterization of `Std.Mutex.atomically` in `EIO`. -/
-public theorem Mutex.atomically_error_iff {ε α β : Type} {m : Std.Mutex α}
-    {body : Std.AtomicT α (EIO ε) β} {e : ε} {s t : World} :
-    m.atomically body s = .error e t ↔
-      ∃ u, body (Mutex.ref m) (m.mutex.lock s).state = .error e u ∧ (m.mutex.unlock u).state = t :=
-  ⟨Mutex.atomically_error, fun ⟨_, hbody, ht⟩ => by
-    rw [Mutex.atomically_eq, hbody]
-    exact congrArg (EST.Out.error _) ht⟩
 
 /-- Exact `BaseIO` transition of `Std.Mutex.tryAtomically`. -/
 public theorem Mutex.tryAtomically_BaseIO_eq {α β : Type} (m : Std.Mutex α)
@@ -231,19 +134,15 @@ public theorem AtomicT.bind_of_error {ε α β γ : Type} {r : IO.Ref α}
 public theorem AtomicT.bind_ok {ε α β γ : Type} {r : IO.Ref α}
     {x : Std.AtomicT α (EIO ε) β} {f : β → Std.AtomicT α (EIO ε) γ}
     {c : γ} {s t : World} :
-    (x >>= f) r s = .ok c t ↔ ∃ b u, x r s = .ok b u ∧ f b r u = .ok c t := by
-  change EST.bind (x r) (fun b => f b r) s = .ok c t ↔ _
-  unfold EST.bind
-  cases x r s <;> simp [and_assoc]
+    (x >>= f) r s = .ok c t ↔ ∃ b u, x r s = .ok b u ∧ f b r u = .ok c t :=
+  EIO.bind_ok_iff
 
 /-- Invert a failing `Std.AtomicT α (EIO ε)` bind. -/
 public theorem AtomicT.bind_error {ε α β γ : Type} {r : IO.Ref α}
     {x : Std.AtomicT α (EIO ε) β} {f : β → Std.AtomicT α (EIO ε) γ}
     {e : ε} {s t : World} :
-    (x >>= f) r s = .error e t ↔ x r s = .error e t ∨ ∃ b u, x r s = .ok b u ∧ f b r u = .error e t := by
-  change EST.bind (x r) (fun b => f b r) s = .error e t ↔ _
-  unfold EST.bind
-  cases x r s <;> simp [and_assoc]
+    (x >>= f) r s = .error e t ↔ x r s = .error e t ∨ ∃ b u, x r s = .ok b u ∧ f b r u = .error e t :=
+  EIO.bind_error_iff
 
 /-- Unfold `get` on `Std.AtomicT` to `IO.Ref.get`. -/
 public theorem AtomicT.get_apply {α : Type} {m : Type → Type} [MonadLiftT (ST IO.RealWorld) m]
@@ -251,14 +150,6 @@ public theorem AtomicT.get_apply {α : Type} {m : Type → Type} [MonadLiftT (ST
     (get : Std.AtomicT α m α) r = r.get := by
   change StateRefT'.get r = r.get
   unfold StateRefT'.get
-  rfl
-
-/-- Unfold `set` on `Std.AtomicT` to `IO.Ref.set`. -/
-public theorem AtomicT.set_apply {α : Type} {m : Type → Type} [MonadLiftT (ST IO.RealWorld) m]
-    (v : α) (r : IO.Ref α) :
-    (set v : Std.AtomicT α m Unit) r = r.set v := by
-  change StateRefT'.set v r = r.set v
-  unfold StateRefT'.set
   rfl
 
 /-- Unfold `modifyGet` on `Std.AtomicT` to `IO.Ref.modifyGet`. -/
@@ -281,16 +172,6 @@ public theorem AtomicT.modify_apply {α : Type} {m : Type → Type} [MonadLiftT 
 public theorem AtomicT.pure_apply {α β : Type} {m : Type → Type} [Monad m]
     (a : β) (r : IO.Ref α) :
     (pure a : Std.AtomicT α m β) r = pure a := rfl
-
-/-- Unfold `liftM` on `Std.AtomicT`. -/
-public theorem AtomicT.lift_apply {α β : Type} {m : Type → Type}
-    (x : m β) (r : IO.Ref α) :
-    (liftM x : Std.AtomicT α m β) r = x := by rfl
-
-/-- Unfold `f <$> x` on `Std.AtomicT`. -/
-public theorem AtomicT.map_apply {α β γ : Type} {m : Type → Type} [Monad m]
-    (f : β → γ) (x : Std.AtomicT α m β) (r : IO.Ref α) :
-    (f <$> x : Std.AtomicT α m γ) r = f <$> x r := rfl
 
 /-- Evaluate `pure` on `Std.AtomicT α BaseIO`. -/
 public theorem AtomicT.pure_BaseIO_eq {α β : Type} (a : β) (r : IO.Ref α) (s : World) :
@@ -324,20 +205,11 @@ public theorem AtomicT.lift_BaseIO_ok {α β : Type} {x : BaseIO β} {r : IO.Ref
     {s t : World} (h : (liftM x : Std.AtomicT α BaseIO β) r s = .mk b t) : x s = .mk b t :=
   h
 
-/-- Evaluate `(liftM x : Std.AtomicT α (EIO ε) β)` when `x : BaseIO β`. -/
-public theorem AtomicT.lift_BaseIO_EIO_eq {ε α β : Type} (x : BaseIO β) (r : IO.Ref α) (s : World) :
-    (liftM x : Std.AtomicT α (EIO ε) β) r s = .ok (x s).val (x s).state := by
-  change BaseIO.toEIO x s = _
-  unfold BaseIO.toEIO
-  cases x s
-  rfl
-
 /-- Invert `(liftM x : Std.AtomicT α (EIO ε) β) r s = .ok b t` when `x : BaseIO β`. -/
 public theorem AtomicT.lift_BaseIO_EIO_ok {ε α β : Type} {x : BaseIO β} {r : IO.Ref α} {b : β}
     {s t : World} (h : (liftM x : Std.AtomicT α (EIO ε) β) r s = .ok b t) : x s = .mk b t := by
-  rw [AtomicT.lift_BaseIO_EIO_eq] at h
-  cases hx : x s with
-  | mk a u => rw [hx] at h; obtain ⟨rfl, rfl⟩ := EST.Out.ok.inj h; rfl
+  change BaseIO.toEIO x s = .ok b t at h
+  exact BaseIO.toEIO_eq_ok.mp h
 
 /-- Evaluate `(liftM x : Std.AtomicT α (EIO ε) β)` when `x : EIO ε β`. -/
 public theorem AtomicT.lift_EIO_eq {ε α β : Type} (x : EIO ε β) (r : IO.Ref α) (s : World) :
@@ -375,7 +247,8 @@ public theorem AtomicT.some_mapM_lift_EIO_of_ok {ε α β : Type} {x : EIO ε β
 public theorem AtomicT.map_lift_BaseIO_val {α β γ : Type} (f : β → γ) (x : BaseIO β)
     (r : IO.Ref α) (s : World) :
     ((f <$> (liftM x : Std.AtomicT α BaseIO β)) r s).val = f (x s).val := by
-  rw [AtomicT.map_apply, AtomicT.lift_apply, map_eq_pure_bind]
+  change ((f <$> x) s).val = f (x s).val
+  rw [map_eq_pure_bind]
   change ((ST.bind x fun b => ST.pure (f b)) s).val = f (x s).val
   unfold ST.bind ST.pure
   cases x s
@@ -385,7 +258,8 @@ public theorem AtomicT.map_lift_BaseIO_val {α β γ : Type} (f : β → γ) (x 
 public theorem AtomicT.map_ne_absurd {ε α β γ : Type} {f : β → γ} {x : Std.AtomicT α (EIO ε) β}
     {r : IO.Ref α} {s t : World} {c : γ}
     (h : (f <$> x) r s = .ok c t) (hne : ∀ b, f b ≠ c) : False := by
-  rw [AtomicT.map_apply, map_eq_pure_bind] at h
+  change (f <$> x r) s = .ok c t at h
+  rw [map_eq_pure_bind] at h
   cases hx : x r s with
   | error e u => rw [EIO.bind_of_error _ hx] at h; cases h
   | ok b u =>
@@ -406,7 +280,6 @@ public theorem AtomicT.get_EIO_of_mk {ε α : Type} {r : IO.Ref α} {v : α} {s 
 /-- Evaluate `(set v : Std.AtomicT α (EIO ε) Unit) r s`. -/
 public theorem AtomicT.set_EIO_eq {ε α : Type} (v : α) (r : IO.Ref α) (s : World) :
     (set v : Std.AtomicT α (EIO ε) Unit) r s = .ok () ((r.set v : BaseIO Unit) s).state := by
-  rw [AtomicT.set_apply]
   change BaseIO.toEIO (r.set v : BaseIO Unit) s = _
   unfold BaseIO.toEIO
   cases (r.set v : BaseIO Unit) s with
@@ -423,20 +296,6 @@ public theorem AtomicT.get_ok {ε α : Type} {r : IO.Ref α} {v : α} {s t : Wor
   | mk a u =>
     rw [hget] at h
     obtain ⟨rfl, rfl⟩ := EST.Out.ok.inj h
-    rfl
-
-/-- Recover the underlying `BaseIO` write from a `Std.AtomicT α (EIO ε)` `set`. -/
-public theorem AtomicT.set_ok {ε α : Type} {r : IO.Ref α} {v : α} {s t : World}
-    (h : (set v : Std.AtomicT α (EIO ε) Unit) r s = .ok () t) :
-    (r.set v : BaseIO Unit) s = .mk () t := by
-  rw [AtomicT.set_apply] at h
-  change BaseIO.toEIO (r.set v : BaseIO Unit) s = .ok () t at h
-  unfold BaseIO.toEIO at h
-  cases hset : (r.set v : BaseIO Unit) s with
-  | mk a u =>
-    cases a
-    rw [hset] at h
-    obtain ⟨_, rfl⟩ := EST.Out.ok.inj h
     rfl
 
 public instance AtomicT.instWP {α β : Type} {m : Type → Type} {Pred EPosts : Type}
@@ -539,18 +398,23 @@ public theorem Spec.stateRefT_modifyGet_BaseIO {α β : Type} (f : α → β × 
       post eposts :=
   Spec.atomicT_modifyGet_BaseIO f post eposts
 
+private theorem Triple.atomicT_of_BaseIO_lift {ε α β : Type}
+    (x : Std.AtomicT α BaseIO β) (y : Std.AtomicT α (EIO ε) β)
+    {pre : IO.Ref α → World → Prop} {post : β → IO.Ref α → World → Prop} {eposts : ε → World → Prop}
+    (hy : ∀ r, y r = MonadLift.monadLift (x r)) (ht : Triple x pre post estack⟨⟩) :
+    Triple y pre post eposts :=
+  Triple.intro fun r s h => by
+    rw [AtomicT.wp_apply_eq, hy]
+    exact (Spec.monadLift_BaseIO_EIO (ε := ε) (x r) (fun a => post a r) eposts).le_wp s
+      (by simpa [AtomicT.wp_apply_eq] using ht.le_wp r s h)
+
 @[spec]
 public theorem Spec.atomicT_get_EIO {ε α : Type}
     (post : α → IO.Ref α → World → Prop) (eposts : ε → World → Prop) :
     Triple (get : Std.AtomicT α (EIO ε) α)
       (fun r s => ∀ a u, (r.get : BaseIO α) s = .mk a u → post a r u)
-      post eposts := by
-  refine Triple.intro fun r s h => ?_
-  rw [AtomicT.wp_apply_eq, EIO.wp_apply_eq]
-  change match BaseIO.toEIO (r.get : BaseIO α) s with | .ok a u => post a r u | .error e u => eposts e u
-  unfold BaseIO.toEIO
-  cases hget : (r.get : BaseIO α) s with
-  | mk a u => exact h a u hget
+      post eposts :=
+  Triple.atomicT_of_BaseIO_lift get get (fun _ => rfl) (Spec.atomicT_get_BaseIO post estack⟨⟩)
 
 @[spec]
 public theorem Spec.stateRefT_get_EIO {ε α : Type}
@@ -565,13 +429,9 @@ public theorem Spec.atomicT_set_EIO {ε α : Type} (v : α)
     (post : PUnit → IO.Ref α → World → Prop) (eposts : ε → World → Prop) :
     Triple (set v : Std.AtomicT α (EIO ε) Unit)
       (fun r s => ∀ u, (r.set v : BaseIO Unit) s = .mk () u → post () r u)
-      post eposts := by
-  refine Triple.intro fun r s h => ?_
-  rw [AtomicT.wp_apply_eq, EIO.wp_apply_eq]
-  change match BaseIO.toEIO (r.set v : BaseIO Unit) s with | .ok () u => post () r u | .error e u => eposts e u
-  unfold BaseIO.toEIO
-  cases hset : (r.set v : BaseIO Unit) s with
-  | mk a u => cases a; exact h u hset
+      post eposts :=
+  Triple.atomicT_of_BaseIO_lift (set v) (set v) (fun _ => rfl)
+    (Spec.atomicT_set_BaseIO v post estack⟨⟩)
 
 @[spec]
 public theorem Spec.stateRefT_set_EIO {ε α : Type} (v : α)
@@ -586,13 +446,9 @@ public theorem Spec.atomicT_modifyGet_EIO {ε α β : Type} (f : α → β × α
     (post : β → IO.Ref α → World → Prop) (eposts : ε → World → Prop) :
     Triple (modifyGet f : Std.AtomicT α (EIO ε) β)
       (fun r s => ∀ b u, (r.modifyGet f : BaseIO β) s = .mk b u → post b r u)
-      post eposts := by
-  refine Triple.intro fun r s h => ?_
-  rw [AtomicT.wp_apply_eq, EIO.wp_apply_eq]
-  change match BaseIO.toEIO (r.modifyGet f : BaseIO β) s with | .ok b u => post b r u | .error e u => eposts e u
-  unfold BaseIO.toEIO
-  cases hmod : (r.modifyGet f : BaseIO β) s with
-  | mk b u => exact h b u hmod
+      post eposts :=
+  Triple.atomicT_of_BaseIO_lift (modifyGet f) (modifyGet f) (fun _ => rfl)
+    (Spec.atomicT_modifyGet_BaseIO f post estack⟨⟩)
 
 @[spec]
 public theorem Spec.stateRefT_modifyGet_EIO {ε α β : Type} (f : α → β × α)
@@ -757,11 +613,8 @@ public theorem Spec.mutex_new_EIO {ε α : Type} (a : α)
     (post : Std.Mutex α → World → Prop) (eposts : ε → World → Prop) :
     Triple (liftM (Std.Mutex.new a) : EIO ε (Std.Mutex α))
       (fun s => ∀ m u, Std.Mutex.new a s = .mk m u → post m u)
-      post eposts := by
-  refine Triple.intro fun s h => ?_
-  apply (Spec.monadLift_BaseIO_EIO (ε := ε) (Std.Mutex.new a) post eposts).le_wp s
-  rw [BaseIO.wp_apply_eq]
-  cases hm : Std.Mutex.new a s with
-  | mk m u => exact h m u hm
+      post eposts :=
+  Triple.intro fun s h => (Spec.monadLift_BaseIO_EIO (ε := ε) (Std.Mutex.new a) post eposts).le_wp s
+    ((Spec.mutex_new_BaseIO a post estack⟨⟩).le_wp s h)
 
 end Hydra.WP

@@ -1,7 +1,5 @@
 module
 
-public import HydraFoundationProof.WP
-public import HydraWeb.Jobsets.Remote
 public import HydraWebGatewayLaws.Jobsets.Remote
 import all HydraDirect.JobsetDispatch
 import all HydraWeb.Jobsets.Remote.Execution
@@ -25,25 +23,36 @@ open Hydra.WP
   ⟨⟨run.attempt.invocation.toNat, run.binding.source, run.binding.arguments⟩,
     ⟨intent.origin.name, intent.origin.selection⟩, ⟨evidence.derivationPath, evidence.outputs⟩⟩
 
+private theorem tryFinally_cleanup_err {β : Type} {x : IO β} {cleanup : IO Unit}
+    {s u v : World} {e : IO.Error}
+    (hx : (∃ b, x s = .ok b u) ∨ (∃ e', x s = .error e' u)) (hc : cleanup u = .error e v) :
+    tryFinally x cleanup s = .error e v := by
+  open Hydra.WP Std.WP in
+  apply Triple.error_of
+  refine Triple.intro fun w hw => ?_
+  cases hw
+  refine (Spec.tryFinally x cleanup (fun _ _ => False) (fun err z => err = e ∧ z = v)).le_wp s ?_
+  refine (Spec.tryFinally'_EIO x (fun _ => cleanup) (fun _ _ => False) (fun err z => err = e ∧ z = v)).le_wp s ?_
+  rw [EIO.wp_apply_eq]
+  rcases hx with ⟨b, hxb⟩ | ⟨e', hxe⟩
+  · rw [hxb]; dsimp only; rw [EIO.wp_apply_eq, hc]; exact ⟨rfl, rfl⟩
+  · rw [hxe]; dsimp only; rw [EIO.wp_apply_eq, hc]; exact ⟨rfl, rfl⟩
+
 private theorem through {α β} {f : IO α} {a : α} {s t : World}
     (k : α → IO β) (cleanup : IO Unit) (h : f s = .ok a t) :
     tryFinally (f >>= k) cleanup s = tryFinally (k a) cleanup t := by
-  open Hydra.WP Std.WP in
   have hb := EIO.bind_of_ok k h
-  set_option experimental.vcgen true in
   cases hk : k a t with
   | ok b u => cases hc : cleanup u with
     | ok _ v => exact (EIO.tryFinally_ok_of (hb.trans hk) hc).trans (EIO.tryFinally_ok_of hk hc).symm
     | error e v =>
-      have h1 : tryFinally (f >>= k) cleanup s = .error e v := Triple.error_of (by vcgen <;> simp_all)
-      have h2 : tryFinally (k a) cleanup t = .error e v := Triple.error_of (by vcgen <;> simp_all)
-      exact h1.trans h2.symm
+      exact (tryFinally_cleanup_err (.inl ⟨b, hb.trans hk⟩) hc).trans
+        (tryFinally_cleanup_err (.inl ⟨b, hk⟩) hc).symm
   | error e u => cases hc : cleanup u with
     | ok _ v => exact (EIO.tryFinally_error_of (hb.trans hk) hc).trans (EIO.tryFinally_error_of hk hc).symm
     | error e' v =>
-      have h1 : tryFinally (f >>= k) cleanup s = .error e' v := Triple.error_of (by vcgen <;> simp_all)
-      have h2 : tryFinally (k a) cleanup t = .error e' v := Triple.error_of (by vcgen <;> simp_all)
-      exact h1.trans h2.symm
+      exact (tryFinally_cleanup_err (.inr ⟨e, hb.trans hk⟩) hc).trans
+        (tryFinally_cleanup_err (.inr ⟨e, hk⟩) hc).symm
 
 variable {service : RemoteService} {run : DurableReceipt} {intent : SelectedIntent}
   {key : Key} {runtime : Runtime} {evidence : WorkEvidence} {origin : String}
@@ -101,30 +110,6 @@ public def noteUnconfirmed (service : RemoteService) (run : DurableReceipt) (key
     (message : String) : IO Unit :=
   tryFinally (note service run key message) (clear service run key)
 
-include direct decoded plain reserved assigned active in
-/-- An unconfirmed worker read contributes a diagnostic only, even after
-acquiring the first assignment. The remaining branch makes no resolve call. -/
-public theorem unconfirmed {message : String}
-    (seen : runtime.observeBundleFrom evidence.originStore (admission run intent evidence) none y =
-      ⟨.error (.unconfirmed message), z⟩) :
-    Hydra.Web.Jobsets.RemoteService.buildUnreserved service run intent key s =
-      noteUnconfirmed service run key message z := by
-  unfold Hydra.Web.Jobsets.RemoteService.buildUnreserved
-  rw [EIO.bind_of_ok _ direct]
-  dsimp only
-  rw [EIO.bind_of_ok _ decoded]
-  simp only [plain]
-  rw [EIO.bind_of_ok _ reserved, EIO.bind_of_ok _ assigned]
-  dsimp only
-  unfold Hydra.Web.Jobsets.RemoteService.observeBuild Hydra.Web.Jobsets.RemoteService.withBuildActivity
-  rw [EIO.bind_of_ok _ (a := ()) (t := y) (by rw [EIO.lift_BaseIO_eq, active]), bind_assoc]
-  erw [through _ _ (a := .error (.unconfirmed message)) (t := z) (by erw [EIO.lift_BaseIO_eq, seen]; rfl)]
-  unfold noteUnconfirmed note
-  simp only [Except.map, Except.mapError]
-  apply congrArg (fun (action : IO Unit) => tryFinally action (clear service run key) z)
-  funext state
-  exact EIO.bind_of_ok _ (EIO.pure_eq (some (Except.error message)) state)
-
 /-- Offer an explicit refusal for the acquired assignment. Acknowledgment
 and the currentness of the assignment are the authority's responsibility. -/
 public def recordRefusal (service : RemoteService) (run : DurableReceipt) (key : Key)
@@ -136,13 +121,16 @@ public def recordRefusal (service : RemoteService) (run : DurableReceipt) (key :
     (clear service run key)
 
 include direct decoded plain reserved assigned active in
-/-- A typed refusal goes to the scalar authority as a failure proposal for
-this key and assignment. Its diagnostic is visible only after acknowledgement. -/
-public theorem refused {message : String}
+private theorem buildUnreserved_observed {failure : JobsetDispatch.Failure}
     (seen : runtime.observeBundleFrom evidence.originStore (admission run intent evidence) none y =
-      ⟨.error (.failed message), z⟩) :
-    Hydra.Web.Jobsets.RemoteService.buildUnreserved service run intent key s =
-      recordRefusal service run key assignment message z := by
+      ⟨.error failure, z⟩) :
+    match failure with
+    | .unconfirmed message =>
+      Hydra.Web.Jobsets.RemoteService.buildUnreserved service run intent key s =
+        noteUnconfirmed service run key message z
+    | .failed message =>
+      Hydra.Web.Jobsets.RemoteService.buildUnreserved service run intent key s =
+        recordRefusal service run key assignment message z := by
   unfold Hydra.Web.Jobsets.RemoteService.buildUnreserved
   rw [EIO.bind_of_ok _ direct]
   dsimp only
@@ -152,17 +140,45 @@ public theorem refused {message : String}
   dsimp only
   unfold Hydra.Web.Jobsets.RemoteService.observeBuild Hydra.Web.Jobsets.RemoteService.withBuildActivity
   rw [EIO.bind_of_ok _ (a := ()) (t := y) (by rw [EIO.lift_BaseIO_eq, active]), bind_assoc]
-  erw [through _ _ (a := .error (.failed message)) (t := z) (by erw [EIO.lift_BaseIO_eq, seen]; rfl)]
-  unfold recordRefusal clear note
-  simp only [Except.map, Except.mapError, JobsetDispatch.Failure.message]
-  rw [bind_assoc]
-  apply congrArg (fun (action : IO Unit) => tryFinally action (clear service run key) z)
-  funext state
-  cases hres : (Hydra.Web.Jobsets.Stores.completion (RemoteService.stores service)).resolve key assignment .failed state with
-  | error => rw [EIO.bind_of_error _ hres, EIO.bind_of_error _ hres]
-  | ok r =>
-    rw [EIO.bind_of_ok _ hres, EIO.bind_of_ok _ hres]
-    split <;> simp only [pure_bind]
+  erw [through _ _ (a := .error failure) (t := z) (by erw [EIO.lift_BaseIO_eq, seen]; rfl)]
+  cases failure with
+  | unconfirmed message =>
+    unfold noteUnconfirmed note
+    apply congrArg (tryFinally · (clear service run key) z)
+    funext state
+    simp only [Except.map, Except.mapError]
+    exact EIO.bind_of_ok _ (EIO.pure_eq _ state)
+  | failed message =>
+    unfold recordRefusal note
+    apply congrArg (tryFinally · (clear service run key) z)
+    funext state
+    simp only [Except.map, Except.mapError, JobsetDispatch.Failure.message]
+    rw [bind_assoc]
+    cases hres : (Hydra.Web.Jobsets.Stores.completion (RemoteService.stores service)).resolve key assignment .failed state with
+    | error => rw [EIO.bind_of_error _ hres, EIO.bind_of_error _ hres]
+    | ok r =>
+      rw [EIO.bind_of_ok _ hres, EIO.bind_of_ok _ hres]
+      split <;> simp only [pure_bind]
+
+include direct decoded plain reserved assigned active in
+/-- An unconfirmed worker read contributes a diagnostic only, even after
+acquiring the first assignment. The remaining branch makes no resolve call. -/
+public theorem unconfirmed {message : String}
+    (seen : runtime.observeBundleFrom evidence.originStore (admission run intent evidence) none y =
+      ⟨.error (.unconfirmed message), z⟩) :
+    Hydra.Web.Jobsets.RemoteService.buildUnreserved service run intent key s =
+      noteUnconfirmed service run key message z :=
+  buildUnreserved_observed direct decoded plain reserved assigned active seen
+
+include direct decoded plain reserved assigned active in
+/-- A typed refusal goes to the scalar authority as a failure proposal for
+this key and assignment. Its diagnostic is visible only after acknowledgement. -/
+public theorem refused {message : String}
+    (seen : runtime.observeBundleFrom evidence.originStore (admission run intent evidence) none y =
+      ⟨.error (.failed message), z⟩) :
+    Hydra.Web.Jobsets.RemoteService.buildUnreserved service run intent key s =
+      recordRefusal service run key assignment message z :=
+  buildUnreserved_observed direct decoded plain reserved assigned active seen
 
 /-- The scalar provider's retained pending assignment cannot be reopened as
 an unassigned generation by reserve followed by first assignment. Combined

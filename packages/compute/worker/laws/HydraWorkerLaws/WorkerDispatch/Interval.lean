@@ -22,7 +22,7 @@ variable {Op Claimant Work : Type*} [DecidableEq Op] [DecidableEq Claimant] [Dec
   {r : Record Claimant Work}
 
 omit [DecidableEq Op] [DecidableEq Claimant] [DecidableEq Work] in
-private theorem pending_iff_record :
+public theorem pending_iff_record :
     s.pendingDispatch k = some d ↔ s.authority k = .pending (some d.assignment) ∧
       s.latest k = some d.operation ∧ ∃ expected, s.records (k, d.operation) =
         some ⟨⟨d.claimant, expected, d.descriptor⟩, .granted d.assignment⟩ := by

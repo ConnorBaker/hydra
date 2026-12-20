@@ -2,7 +2,6 @@ module
 
 public import HydraWebGatewayLaws.Http.Historical
 public import HydraWebGatewayLaws.Jobsets.NativeAttribution.Start
-import HydraFoundationProof.WP
 import HydraWebGatewayLaws.Http.AsyncBridge
 import all HydraWebLocal.Http
 import all HydraWeb.Jobsets.Gateway
@@ -52,10 +51,10 @@ private theorem no_local_acceptance {initial : DurableService} {wake} {id reused
         | accepted receipt flag =>
           dsimp only at next
           cases matchReceipt : DurableService.check (p, n) key false receipt <;> rw [matchReceipt] at next
-          · exfalso; open Hydra.WP Std.WP in set_option experimental.vcgen true in apply Triple.of_ok next; vcgen
-          · exfalso; open Hydra.WP Std.WP in set_option experimental.vcgen true in apply Triple.of_ok next; vcgen; simp_all
-        | _ =>
-          exfalso; open Hydra.WP Std.WP in set_option experimental.vcgen true in apply Triple.of_ok next; vcgen; simp_all
+          · exact (Hydra.WP.EIO.throw_ok_absurd next).elim
+          · obtain ⟨_, _, _, done⟩ := Hydra.WP.EIO.bind_ok next
+            cases (Hydra.WP.EIO.pure_ok done).1
+        | _ => cases (Hydra.WP.EIO.pure_ok next).1
     · split at called <;> cases called
 
 private theorem accepted_submission {initial : DurableService} {wake} {ctx : CancellationContext}
@@ -80,20 +79,17 @@ private theorem accepted_submission {initial : DurableService} {wake} {ctx : Can
     simp only [Trigger.submit, decoded] at submitted
     obtain ⟨result, u, call, rendered⟩ := Hydra.WP.EIO.bind_ok_iff.mp submitted
     cases result with
-    | unavailable => exfalso; open Hydra.WP Std.WP in set_option experimental.vcgen true in apply Triple.of_ok rendered; vcgen; simp_all
+    | unavailable => cases (Hydra.WP.EIO.pure_ok rendered).1
     | observed answer =>
       cases answer with
       | accepted id reused => exact (no_local_acceptance start call).elim
       | registered id replayed =>
-        have hok : Trigger.reply (.registered id replayed) = (.accepted, payload) ∧ u = w := by
-          open Hydra.WP Std.WP in set_option experimental.vcgen true in apply Triple.of_ok rendered; vcgen <;> simp_all
-        obtain ⟨hrep, rfl⟩ := hok
+        obtain ⟨hrep, rfl⟩ := Hydra.WP.EIO.pure_ok rendered
         cases hrep
         exact ⟨_, _, rfl, rfl⟩
       | _ =>
-        exfalso
-        open Hydra.WP Std.WP in set_option experimental.vcgen true in apply Triple.of_ok rendered; vcgen
-        rename_i h _; dsimp only [Trigger.reply] at h; cases h
+        have hrep := (Hydra.WP.EIO.pure_ok rendered).1
+        dsimp only [Trigger.reply] at hrep; cases hrep
   | error e w =>
     rw [Hydra.WP.EIO.toBaseIO_eq_error.mpr submitted] at taken
     cases taken

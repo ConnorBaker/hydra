@@ -1,12 +1,10 @@
 module
 
 public import HydraWebGatewayLaws.Http.ReadRecovery
-public import HydraFoundationProof.WP
 import all HydraWebGatewayLaws.Http.ReadRecovery
 import all HydraWebGatewayLaws.Jobsets.GatewayObservation
 import all HydraWeb.Jobsets.Gateway
 import all HydraWeb.Jobsets.Durable
-import HydraSemantics.KeysetScan
 
 /-! Trace the checked trigger and historical run handlers across a
 replacement. The caller supplies protection and a serving registry page
@@ -74,10 +72,7 @@ private theorem singleton (uses : service.Uses registry)
     simp only [utf]
     exact decoded.2 t
   simp [Array.mapM, Array.mapM.map]
-  open Hydra.WP Std.WP in
-  set_option experimental.vcgen true in
-  apply Triple.ok_of; vcgen <;>
-    (first | (rename_i h; erw [one] at h; cases h; rfl) | (rename_i h; erw [one] at h; cases h))
+  exact Hydra.WP.EIO.map_of_ok (fun a => #[a]) one
 
 /-- For the invocation returned by the trigger, a present historical
 answer uses the exact receipt passed to reconciliation. The run handler

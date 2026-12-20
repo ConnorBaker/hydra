@@ -9,6 +9,7 @@ import all HydraCompletionApi.GrantRecovery
 public import HydraAuthorityLaws.Execution.GrantRecovery
 import all HydraCompletionApi.AuthorizedCompletion
 import HydraAuthorityLaws.Execution.AuthorizedCompletion
+public import HydraWorkerLaws.WorkerDispatch.Interval
 
 /-! Ordinary completion reports after an interruption. The installed worker
 call, the named server call and the ordered ledger interpretation are separate
@@ -31,25 +32,12 @@ private theorem original (issued : s.pendingDispatch h.key = some h.dispatch)
     (steps : Relation.ReflTransGen State.Step s t)
     (current : (t.authority h.key).assignment = some h.dispatch.assignment) :
     winner t h := by
+  obtain ⟨pending, latest_s, _, stored⟩ := GrantRecovery.State.pending_iff_record.mp issued
   have latest := CompletionHistory.same_latest steps (k := h.key) (by
-    simp only [assignmentCount, current, State.pending_dispatch_authority _ _ issued]
-    simp [Authorized.Entry.assignment])
-  unfold winner GrantRecovery.State.currentRecord
-  rw [latest]
-  unfold State.pendingDispatch at issued
-  split at issued
-  · rename_i a op row pending found
-    split at issued
-    · rename_i granted
-      unfold GrantRecovery.State.currentRecord at found
-      split at found
-      · contradiction
-      · rename_i number eq
-        simp at found
-        obtain ⟨record, rfl⟩ := found
-        simp [State.records_survive_steps steps record, granted, ← Option.some.inj issued]
-    · contradiction
-  · contradiction
+    dsimp only [Authorized.Entry.assignment] at current
+    simp [assignmentCount, current, pending, Authorized.Entry.assignment])
+  simp [winner, GrantRecovery.State.currentRecord, latest, latest_s,
+    State.records_survive_steps steps stored]
 
 /-- A report for an issued handle either finds a replacement, commits the
 pending assignment, or compares against its terminal decision. Intervening
@@ -74,9 +62,8 @@ public theorem after_dispatch (issued : s.pendingDispatch h.key = some h.dispatc
     have won := original issued steps found
     unfold winner at won
     rw [← later.guarded]
-    cases entry : t.authority h.key <;> simp [entry, Authorized.Entry.assignment] at found
-    · simp [State.resolve, entry, won, found, Authorized.State.resolve]
-    · simp [State.resolve, entry, won, found, Authorized.State.resolve]
+    cases entry : t.authority h.key <;> simp [entry, Authorized.Entry.assignment] at found <;>
+      simp [State.resolve, entry, won, found, Authorized.State.resolve]
 
 /-- For the exact dispatch in the same history, staleness detects
 replacement even if the successor has already resolved. -/
@@ -103,26 +90,12 @@ public theorem after_hidden_commit {u : Ledger} {e : Outcome}
       (u.resolve h.key h.dispatch.claimant h.dispatch.assignment e).2 t)
     (later : worker.Report h d r t) :
     r = if d = e then .alreadyCommitted else .conflict := by
-  have terminal : (u.resolve h.key h.dispatch.claimant h.dispatch.assignment e).2.authority h.key =
-      .terminal h.dispatch.assignment e := by
-    unfold State.resolve at committed ⊢
-    split at committed
-    · contradiction
-    split at committed
-    case isFalse => contradiction
-    rename_i won
-    have active := (Authorized.State.resolve_commits_iff u.authority h.key h.dispatch.assignment e).mp committed
-    simp [Authorized.State.resolve, active, won]
-  have last := (keep terminal after).1
+  have last := (keep (committed_authority committed).2.2.1 after).1
   have steps := (before.tail (.resolve u h.key h.dispatch.claimant h.dispatch.assignment e)).trans after
   rcases after_dispatch issued steps later with ⟨_, a, assigned, older⟩ | ⟨_, pending⟩ | ⟨_, entry, answer⟩
-  · simp [last, Authorized.Entry.assignment] at assigned
-    exact False.elim (Nat.lt_irrefl _ (assigned ▸ older))
-  · rw [last] at pending
-    contradiction
-  · rw [last] at entry
-    cases entry
-    exact answer
+  · simp [last, Authorized.Entry.assignment] at assigned; exact False.elim (Nat.lt_irrefl _ (assigned ▸ older))
+  · rw [last] at pending; contradiction
+  · rw [last] at entry; cases entry; exact answer
 
 open Hydra.Agent.NamedAuthority Hydra.Protocol.NamedAuthority Hydra.WP
 

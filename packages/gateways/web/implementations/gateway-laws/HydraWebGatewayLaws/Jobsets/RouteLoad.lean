@@ -1,13 +1,7 @@
 module
 
 public import HydraWeb.Jobsets.RouteLoad
-public import HydraJobsetApi.Service
-public import HydraPlanning.Planning.Baseline.Json
-public import HydraElasticity.WarmPool.Pressure
-public import HydraElasticityFiles.WarmPool.Pressure
-public import HydraQueue.NamedRealizationConsumer.Route
 public import HydraFoundationProof.WP
-public import Std.Time
 import all HydraWeb.Jobsets.RouteLoad
 import all HydraQueue.NamedRealizationConsumer.Route
 
@@ -77,9 +71,7 @@ public theorem observe_exact {sources : Array Source} {read : Reader} {verify : 
   unfold observe at ok
   obtain ⟨samples, a, readings, ok⟩ := Hydra.WP.EIO.bind_ok ok
   obtain ⟨cut, u, stamp, ok⟩ := Hydra.WP.EIO.bind_ok ok
-  have hok : project sources samples cut = rows ∧ u = t := by
-    open Hydra.WP Std.WP in set_option experimental.vcgen true in apply Triple.of_ok ok; vcgen <;> subst_vars <;> rfl
-  obtain ⟨rfl, hu⟩ := hok
+  obtain ⟨rfl, hu⟩ := Hydra.WP.EIO.pure_ok ok
   subst u
   refine ⟨project_claimants .., samples, a, cut, readings, rfl, ?_⟩
   rintro ms rfl

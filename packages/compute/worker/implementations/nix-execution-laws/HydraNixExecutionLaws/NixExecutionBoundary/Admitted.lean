@@ -36,14 +36,15 @@ private theorem admitted_readback (worker : WorkerInstance) (occurrence : Recove
     (endpoint : AdmissionEndpoint) : AdmittedRead (admittedRead worker occurrence endpoint)
       endpoint worker occurrence := by
   intro history scope host claimant port timeoutMs grant claim s t read
-  unfold admittedRead at read
-  obtain ⟨observed, _, called, returned⟩ := EIO.bind_ok read
-  cases observed with
-  | none => cases (EIO.pure_ok returned).1
-  | some value =>
-    obtain ⟨hval, rfl⟩ := EIO.pure_ok returned
-    cases hval
-    exact ⟨⟨value, called⟩, value.property, rfl⟩
+  set_option experimental.vcgen true in
+  (apply Triple.of_ok (P := id ((∃ observed,
+      (endpoint host port.toUInt16 timeoutMs).readLaunchableAt ⟨history, scope, claimant⟩
+        worker grant occurrence s = .ok (some observed) t) ∧
+      claim.identity = occurrence ∧ claim.quiescence = none)) read
+   unfold admittedRead; vcgen)
+  · dsimp only [id]; cases ‹some _ = some claim›; subst_vars
+    exact ⟨⟨_, ‹_›⟩, (‹{ observed : Recovery.ExecutionIdentity // observed = occurrence }›).property, rfl⟩
+  · contradiction
 
 /-- For the remote route of the decoded execution payload, the entry trace
 includes the actual managed admission call and ties it to the local decision. -/
@@ -134,46 +135,34 @@ public theorem ordered_entry {manager : ProcessManager} {request report : String
       result.exitCode = 0 ∧ result.report = report := by
   unfold execute at done
   obtain ⟨json, _, parsed, done⟩ := EIO.bind_ok done
-  obtain ⟨input, _, decodedInput, done⟩ := EIO.bind_ok done
-  split at done
-  case isFalse => exact by cases (EIO.bind_throw_eq _ _ _).symm.trans done
+  obtain ⟨input, _, decodedInput, ok⟩ := EIO.bind_ok done
+  split at ok
+  case isFalse => exact by cases (EIO.bind_throw_eq _ _ _).symm.trans ok
   rename_i canonical
-  obtain ⟨worker, _, parsedWorker, done⟩ := EIO.bind_ok done
+  obtain ⟨worker, _, parsedWorker, ok⟩ := EIO.bind_ok ok
   obtain ⟨config, scope, binding, installable, buildMode, link, result, u, v, _, _, dir,
-    _, sameScope, trace, reply, zero, reportEq⟩ := completed_admission_using done
-  obtain ⟨jsonPayload, handoff, origin, claim, path, _, e, b, c, w, derivation,
-    parsedPayload, handedPayload, configEq, _, _, bindingEq, _,
-    read, matched, decision, entry, joined⟩ := trace
+    _, sameScope, ⟨jsonPayload, handoff, origin, claim, path, _, e, b, c, w, derivation,
+      parsedPayload, handedPayload, configEq, _, _, bindingEq, _, read, matched, decision, entry, joined⟩,
+    reply, zero, reportEq⟩ := completed_admission_using ok
   cases mode : config.launches with
   | remoteNamed history scope claimant host port timeoutMs =>
-    simp only [mode, operations, observeNamed] at read
-    split at read
-    case isFalse =>
-      obtain ⟨_, _, impossible, _⟩ := EIO.bind_ok read
-      exact False.elim (EIO.throw_ok_absurd impossible)
-    rename_i pinned
-    obtain ⟨_, _, queried, done⟩ := EIO.bind_ok read
-    obtain ⟨heq, hw⟩ := EIO.pure_ok done
-    cases heq
-    rw [hw] at queried
+    rw [mode] at read
+    obtain ⟨_, _, rooted, _, queried⟩ := ClaimRead.remote read
     obtain ⟨⟨observed, called⟩, same, _⟩ := admitted_readback _ _ _ queried
-    have rooted : link.isSome = true := (Bool.and_eq_true_iff.mp pinned).2
     rw [rooted] at joined
     obtain _ | root := link
     · cases rooted
     rw [← sameScope] at reply
-    have sameOccurrence := same.symm.trans matched
-    refine ⟨_, worker, _, _, _, dir, binding, path, e, b, c, history, scope, host, claimant,
+    refine ⟨_, worker, _, _, _, dir, binding, path, _, b, c, history, scope, host, claimant,
       port, timeoutMs, observed, config, installable, buildMode, root, result, u, v,
       ⟨json, input, (IO.ofExcept_ok parsed).1, (IO.ofExcept_ok decodedInput).1, canonical,
         (IO.ofExcept_ok parsedWorker).1, rfl, rfl, rfl, rfl⟩,
       same.symm.trans matched,
       ⟨jsonPayload, handoff, parsedPayload, handedPayload,
         (congrArg ExecutionConfig.launches configEq).trans mode, bindingEq⟩,
-      called, decision, entry.linked,
-      ⟨path, b, c, w, handoff.work, derivation, decision, joined⟩, mode, entry, ?_⟩
-    rw [sameOccurrence]
-    exact ⟨reply, zero, reportEq⟩
+      called, decision, entry.linked, ⟨path, b, c, w, handoff.work, derivation, decision, joined⟩,
+      mode, entry, ?_⟩
+    rw [same.symm.trans matched]; exact ⟨reply, zero, reportEq⟩
 
 /-- The slim invocation reads admission for its decoded route and original
 actor. The matched occurrence enters the shared local decision and writes

@@ -1,8 +1,6 @@
 module
 
-public import HydraWeb.Jobsets.Remote
 public import HydraWebGatewayLaws.Jobsets.Remote
-public import HydraFoundationProof.WP
 import HydraWebLocalLaws.Jobsets.Inventory
 import all HydraCompletionApi.AuthorizedCompletion
 import all HydraJobsetApi.Service.Types
@@ -68,9 +66,9 @@ public theorem scheduled {gateway started context winner outcome message evidenc
   cases outcome
   · contradiction
   · dsimp only [directStatus, Build.scheduled]
-    open Hydra.WP Std.WP in set_option experimental.vcgen true in exact Triple.ok_of (by vcgen; simp)
+    exact Hydra.WP.EIO.pure_eq _ _
   · dsimp only [directStatus, Build.scheduled]
-    open Hydra.WP Std.WP in set_option experimental.vcgen true in exact Triple.ok_of (by vcgen)
+    exact Hydra.WP.EIO.pure_eq _ _
 
 /-- The same keyed authority read supplies the pending diagnostic. Neither
 a missing entry nor an assignment probes a result or publication. -/
@@ -90,9 +88,9 @@ public theorem scheduledPending {gateway started context entry message evidence}
   simp only [Hydra.Web.Jobsets.RemoteService.readBuild, configured, scheduledBuild]
   rw [Hydra.WP.EIO.bind_of_ok _ progress, Hydra.WP.EIO.bind_of_ok _ decoded]
   rcases entry with _ | (_ | _) | _
-  · simp only [Authorized.Entry.assignment]; open Hydra.WP Std.WP in set_option experimental.vcgen true in exact Triple.ok_of (by vcgen; simp_all)
-  · simp only [Authorized.Entry.assignment]; open Hydra.WP Std.WP in set_option experimental.vcgen true in exact Triple.ok_of (by vcgen; simp_all)
-  · simp only [Authorized.Entry.assignment]; open Hydra.WP Std.WP in set_option experimental.vcgen true in exact Triple.ok_of (by vcgen; simp_all)
+  · simp only [Authorized.Entry.assignment]; exact Hydra.WP.EIO.pure_eq _ _
+  · simp only [Authorized.Entry.assignment]; exact Hydra.WP.EIO.pure_eq _ _
+  · simp only [Authorized.Entry.assignment]; exact Hydra.WP.EIO.pure_eq _ _
   · simp [Authorized.Entry.observe] at openDecision
 
 /-- Only a complete accounted inventory with a successful evaluation

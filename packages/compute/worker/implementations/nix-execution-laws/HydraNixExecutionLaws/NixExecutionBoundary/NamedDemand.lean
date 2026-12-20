@@ -59,40 +59,23 @@ public def Joined (session : Session) (h : DispatchHandle) (terminal : Terminal)
     terminal.owner = subject session.origin session.directory.name h ∧
     readReference (subject session.origin session.directory.name h) terminal.reference = some terminal.rows
 
-private theorem bind_guard {ε α : Type} {p : Prop} [Decidable p]
-    {k : Unit → OptionT (EIO ε) α} {v : α} {s t : World}
-    (h : (guard p >>= k).run s = .ok (some v) t) :
-    p ∧ (k ()).run s = .ok (some v) t := by
-  obtain ⟨_, _, g, rest⟩ := OptionT.bind_some h
-  obtain ⟨hp, rfl⟩ := OptionT.guard_some g
-  exact ⟨hp, rest⟩
-
-private theorem bind_opt {ε α β : Type} {o : Option α} {k : α → OptionT (EIO ε) β}
-    {v : β} {s t : World} (h : (OptionT.mk (pure o) >>= k).run s = .ok (some v) t) :
-    ∃ a, o = some a ∧ (k a).run s = .ok (some v) t := by
-  obtain ⟨a, _, hp, rest⟩ := OptionT.bind_some h
-  obtain ⟨rfl, rfl⟩ := OptionT.pure_some hp
-  exact ⟨a, rfl, rest⟩
-
-private theorem bind_lift {ε α β : Type} {x : EIO ε α} {k : α → OptionT (EIO ε) β}
-    {v : β} {s t : World} (h : (OptionT.lift x >>= k).run s = .ok (some v) t) :
-    ∃ a u, x s = .ok a u ∧ (k a).run u = .ok (some v) t := by
-  obtain ⟨a, u, hx, rest⟩ := OptionT.bind_some h
-  exact ⟨a, u, OptionT.lift_some hx, rest⟩
-
 public theorem retained_joined (ok : session.retained h s = .ok (some terminal) t) :
     Joined session h terminal := by
   unfold Session.retained recover at ok
-  obtain ⟨_, _, _, ok⟩ := bind_lift ok
+  obtain ⟨_, _, _, ok⟩ := OptionT.bind_some ok
   obtain ⟨text, _, read, ok⟩ := OptionT.bind_some ok
-  obtain ⟨_, _, ok⟩ := bind_opt ok
-  obtain ⟨checks, ok⟩ := bind_guard ok
+  obtain ⟨_, _, hp1, ok⟩ := OptionT.bind_some ok
+  obtain ⟨_, rfl⟩ := OptionT.pure_some hp1
+  obtain ⟨_, _, g1, ok⟩ := OptionT.bind_some ok
+  obtain ⟨checks, rfl⟩ := OptionT.guard_some g1
   obtain ⟨h1, rfl⟩ := EIO.pure_ok ok
   cases h1
-  obtain ⟨_, read⟩ := bind_guard read
+  obtain ⟨_, _, g2, read⟩ := OptionT.bind_some read
+  obtain ⟨_, rfl⟩ := OptionT.guard_some g2
   obtain ⟨claim, _, lookup, read⟩ := OptionT.bind_some read
-  obtain ⟨same, read⟩ := bind_guard read
-  obtain ⟨_, _, _, read⟩ := bind_lift read
+  obtain ⟨_, _, g3, read⟩ := OptionT.bind_some read
+  obtain ⟨same, rfl⟩ := OptionT.guard_some g3
+  obtain ⟨_, _, _, read⟩ := OptionT.bind_some read
   exact ⟨claim, _, _, _, _, lookup, same, by rw [checks.1]; exact recorded read,
     checks.2.1, by rw [← checks.2.1]; exact checks.2.2⟩
 
@@ -120,12 +103,15 @@ public theorem completed {expected} (ok : session.complete h expected s = .ok (s
       (result = .committed ∨ result = .alreadyCommitted) ∧
       session.ledger.read h.key d = .ok (.terminal (.succeeded terminal.reference)) e := by
   unfold Session.complete at ok
-  obtain ⟨answer, _, proposed, ok⟩ := bind_lift ok
+  obtain ⟨answer, _, hprop, ok⟩ := OptionT.bind_some ok
+  have proposed := OptionT.lift_some hprop
   split at ok
   case h_2 => cases (EIO.pure_ok ok).1
-  obtain ⟨accepted, ok⟩ := bind_guard ok
+  obtain ⟨_, _, g1, ok⟩ := OptionT.bind_some ok
+  obtain ⟨accepted, rfl⟩ := OptionT.guard_some g1
   obtain ⟨winner, _, read, ok⟩ := OptionT.bind_some ok
-  obtain ⟨same, ok⟩ := bind_guard ok
+  obtain ⟨_, _, g2, ok⟩ := OptionT.bind_some ok
+  obtain ⟨same, rfl⟩ := OptionT.guard_some g2
   obtain ⟨h1, rfl⟩ := EIO.pure_ok ok
   cases h1
   unfold Session.committed at read
@@ -143,11 +129,15 @@ public theorem completed {expected} (ok : session.complete h expected s = .ok (s
   rw [eq_of_beq same] at proposed
   obtain ⟨_, reply, _, _, _, _, _, policy, guard⟩ := Worker.complete_proposed proposed
   unfold Session.classify at policy
-  obtain ⟨text, _, policy⟩ := bind_opt policy
+  obtain ⟨text, _, hp1, policy⟩ := OptionT.bind_some policy
+  obtain ⟨_, rfl⟩ := OptionT.pure_some hp1
   obtain ⟨original, _, kept, policy⟩ := OptionT.bind_some policy
-  obtain ⟨matched, policy⟩ := bind_guard policy
-  obtain ⟨fresh, _, captured, policy⟩ := bind_lift policy
-  obtain ⟨confirmed, _, policy⟩ := bind_opt policy
+  obtain ⟨_, _, g3, policy⟩ := OptionT.bind_some policy
+  obtain ⟨matched, rfl⟩ := OptionT.guard_some g3
+  obtain ⟨fresh, _, hcap, policy⟩ := OptionT.bind_some policy
+  have captured := OptionT.lift_some hcap
+  obtain ⟨confirmed, _, hp2, policy⟩ := OptionT.bind_some policy
+  obtain ⟨_, rfl⟩ := OptionT.pure_some hp2
   obtain ⟨equality, rfl⟩ := EIO.pure_ok policy
   have references := Evidenced.Decision.succeeded.inj (Option.some.inj equality)
   have first := retained_joined kept

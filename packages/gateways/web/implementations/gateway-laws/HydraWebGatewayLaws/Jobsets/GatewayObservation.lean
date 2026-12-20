@@ -12,10 +12,7 @@ namespace Hydra.Web.Jobsets.DurableService
 
 open Hydra.Controller.JobsetRunRegistry (Registry Run)
 
-open Hydra.WP Std.WP
-
-section
-set_option experimental.vcgen true
+open Hydra.WP
 
 variable {service : DurableService} {wake : DurableReceipt → BaseIO Bool}
   {project name token : String} {force replayed : Bool} {id : Nat} {s t : World}
@@ -49,7 +46,8 @@ public theorem registered_iff (valid : ¬ token.trimAscii.isEmpty = true) :
   · rintro ⟨⟨receipt, eq⟩, u, call, rfl, rfl⟩
     rw [EIO.bind_of_ok _ call]
     simp only [check, dite_eq_left eq]
-    exact Triple.ok_of (by vcgen; simp_all)
+    rw [EIO.bind_of_ok _ (EIO.discard_ok_iff.mpr ⟨(wake receipt u).val, EIO.lift_BaseIO_eq _ u⟩),
+      EIO.pure_eq]
 
 /-- The existing authority returned this run at the configured project,
 jobset and occurrence token, with the exact force request and successful
@@ -81,9 +79,10 @@ private theorem openDurable_fields {jobsets registry resolve}
     service.registry = registry ∧ service.jobsets = jobsets ∧ service.resolve = resolve := by
   unfold openDurable at opened
   split at opened
-  · exfalso; apply Triple.of_ok opened; vcgen
+  · exact (EIO.throw_bind_ok_absurd opened).elim
   obtain ⟨_, _, _, created⟩ := EIO.bind_ok opened
-  apply Triple.of_ok created; vcgen <;> subst_vars <;> rfl
+  obtain ⟨rfl, rfl⟩ := EIO.pure_ok created
+  exact ⟨rfl, rfl, rfl⟩
 
 /-- Recover the actual registry used by the configured service. -/
 public theorem opened {jobsets registry resolve}
@@ -179,16 +178,18 @@ public theorem invalid_operation {scope : Scope} {registry binding operation} {u
   erw [EIO.bind_of_ok _ miss]
   simp only [found]
   split
-  · exact .inl (Triple.ok_of (by vcgen))
+  · exact .inl (EIO.pure_eq _ _)
   · right
     erw [EIO.bind_of_ok _ resolved]
     split
-    · exact Triple.exists_error_of (by vcgen)
-    · have hcand : service.candidate ⟨jobset.source, jobset.arguments, jobset.selections, producer⟩ =
-          .error "invalid retained evaluation operation token" := by
-        simp [given, candidate, malformed]; rfl
-      rw [hcand]
-      exact Triple.exists_error_of (by vcgen <;> simp_all)
+    · exact ⟨_, EIO.bind_throw_eq _ _ _⟩
+    · split
+      · exact ⟨_, EIO.bind_throw_eq _ _ _⟩
+      · have hcand : service.candidate ⟨jobset.source, jobset.arguments, jobset.selections, producer⟩ =
+            .error "invalid retained evaluation operation token" := by
+          simp [given, candidate, malformed]; rfl
+        rw [hcand, IO.ofExcept_eq]
+        exact ⟨_, EIO.bind_throw_eq _ _ _⟩
 
 /-- A positive trigger obtained its run by a scoped lookup or a scoped
 Ensure after an empty lookup. Fresh replies must return the actual candidate.
@@ -216,12 +217,8 @@ private theorem decode_ok {α} [Lean.FromJson α] {bytes : ByteArray} {x : α}
   | some str =>
     rw [text] at ok
     simp only at ok ⊢
-    cases d : Lean.Json.parse str >>= Lean.fromJson? (α := α) with
-    | error => rw [d] at ok; exfalso; apply Triple.of_ok ok; vcgen; simp_all
-    | ok value =>
-      rw [d] at ok
-      have ⟨rfl, rfl⟩ : value = x ∧ s = t := by apply Triple.of_ok ok; vcgen <;> simp_all
-      exact ⟨rfl, fun _ => Triple.ok_of (by vcgen <;> simp_all)⟩
+    obtain ⟨d, rfl⟩ := IO.ofExcept_ok ok
+    exact ⟨rfl, fun _ => IO.ofExcept_ok_iff.mpr ⟨d, rfl⟩⟩
 
 private theorem receipt_ok {scope : Scope} {r : DurableReceipt} {run}
     (ok : receipt scope token run s = .ok r t) : s = t ∧ Decodes scope token run r := by
@@ -270,15 +267,7 @@ public theorem register_recorded {scope : Scope} {r : DurableReceipt} {registry}
       split at afterResolve; · exact (EIO.throw_bind_ok_absurd afterResolve).elim
       split at afterResolve; · exact (EIO.throw_bind_ok_absurd afterResolve).elim
       obtain ⟨proposal, z, prepared, submitted⟩ := EIO.bind_ok afterResolve
-      have result : service.candidate ⟨jobset.source, jobset.arguments, jobset.selections, producer⟩ =
-          .ok proposal ∧ resolved = z := by
-        cases h : service.candidate ⟨jobset.source, jobset.arguments, jobset.selections, producer⟩ with
-        | error => rw [h] at prepared; exfalso; apply Triple.of_ok prepared; vcgen; simp_all
-        | ok bytes =>
-          rw [h] at prepared
-          have hok : bytes = proposal ∧ resolved = z := by apply Triple.of_ok prepared; vcgen <;> simp_all
-          exact ⟨congrArg Except.ok hok.1, hok.2⟩
-      obtain ⟨matchesCandidate, rfl⟩ := result
+      obtain ⟨matchesCandidate, rfl⟩ := IO.ofExcept_ok prepared
       obtain ⟨recorded, v, ensure, post⟩ := EIO.bind_ok submitted
       cases recorded with
       | conflict | exhausted => cases (EIO.pure_ok post).1
@@ -325,8 +314,6 @@ public theorem conflict_of_lookup {registry : Registry ByteArray ByteArray ByteA
     simp only [bne_iff_ne, ne_eq, changed, not_false_eq_true, ↓reduceIte, EIO.pure_eq]
   simp only [trigger, Option.filter, valid, Bool.not_false, ↓reduceIte]
   rw [EIO.bind_of_ok _ refused]
-  exact Triple.ok_of (by vcgen)
-
-end
+  exact EIO.pure_eq _ _
 
 end Hydra.Web.Jobsets.DurableService

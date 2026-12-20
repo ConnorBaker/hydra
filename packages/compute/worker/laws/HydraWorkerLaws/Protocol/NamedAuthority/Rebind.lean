@@ -11,6 +11,7 @@ public import HydraFoundationProof.WP
 public import HydraFoundationProof.Mutex
 public import HydraWorkerLaws.ExecutionAuthority.Completion
 public import HydraWorkerLaws.NamedAuthority.Completion
+import all HydraWorkerLaws.ExecutionAuthority.Observation
 
 /-! A replacement direct worker checks the journal only after a cache miss.
 An insertion is a local attachment. A fresh claim still guards Start.
@@ -78,10 +79,10 @@ public theorem bind_uncached {p : Recovery.Permission}
     AtomicT.bind_of_ok _ perm]
   cases p with
   | unknown | claimed | retiredClaimed =>
-    simp only [Worker.atomic_pure_bind]
+    simp only [AtomicT.pure_bind_eq]
     exact ⟨_, by rw [AtomicT.pure_eq]⟩
   | retiredUnused =>
-    simp only [Worker.atomic_pure_bind, AtomicT.bind_of_ok _ (AtomicT.set_EIO_eq _ _ _)]
+    simp only [AtomicT.pure_bind_eq, AtomicT.bind_of_ok _ (AtomicT.set_EIO_eq _ _ _)]
     refine ⟨_, by rw [AtomicT.pure_eq], a, rows, b, _, checked, read, rfl, ?_⟩
     rw [miss]
     exact ⟨rfl, .inr (.inr rfl), c, AtomicT.set_EIO_eq _ _ _⟩
@@ -91,7 +92,7 @@ public theorem bind_uncached {p : Recovery.Permission}
         (Mutex.ref worker.entries) c = .ok (if current then some h.dispatch else none) d := by
       rw [AtomicT.lift_EIO_eq]; exact current_read heard
     cases current <;> simp only [AtomicT.bind_of_ok _ result, Bool.false_eq_true,
-      ↓reduceIte, reduceCtorEq, Worker.atomic_pure_bind]
+      ↓reduceIte, reduceCtorEq, AtomicT.pure_bind_eq]
     · exact ⟨_, by rw [AtomicT.pure_eq]⟩
     · simp only [AtomicT.bind_of_ok _ (AtomicT.set_EIO_eq _ _ _)]
       refine ⟨_, by rw [AtomicT.pure_eq], a, rows, b, _, checked, read, rfl, ?_⟩
@@ -134,10 +135,7 @@ public def UsesRelease (worker : Worker UInt64 UInt64 String Output)
 public theorem openWorker_uses_release {execute trust}
     (opened : Agent.NamedAuthority.openWorker route call execute trust source s = .ok worker a) :
     UsesRelease worker route call := by
-  unfold Agent.NamedAuthority.openWorker openDirectWorker at opened
-  obtain ⟨_, _, _, rest⟩ := EIO.bind_ok opened
-  obtain ⟨_, _, _, ret⟩ := EIO.bind_ok rest
-  obtain ⟨rfl, rfl⟩ := EIO.pure_ok ret
+  obtain ⟨_, rfl⟩ := Agent.ExecutionAuthority.Worker.openDirectWorker_eq opened
   exact ⟨rfl, rfl⟩
 
 /-- The fresh launch check leaves settlement unchanged. -/
@@ -148,16 +146,12 @@ public theorem UsesRelease.withLaunchCheck (uses : UsesRelease worker route call
 /-- A retry reading the settled tombstone finishes after the verified cache read. -/
 public theorem settle_cached (cached : Cached worker h s .settled) :
     ∃ t, worker.settle h s = .ok (.settled false) t := by
-  obtain ⟨a, rows, b, i, row, checked, read, found, same, phase⟩ := cached
+  obtain ⟨a, rows, b, i, row, checked, read, found, _, phase⟩ := cached
   refine ⟨(worker.entries.mutex.unlock b).state, ?_⟩
-  apply Triple.ok_of
-  unfold Worker.settle
-  vcgen
+  apply Triple.ok_of; unfold Worker.settle; vcgen
   all_goals
-    have hchk : worker.verify _ = .ok () _ := ‹_›
-    cases checked.symm.trans hchk
-    have hread : ((Mutex.ref worker.entries).get : BaseIO _) _ = _ := ‹_›
-    cases read.symm.trans hread
+    cases checked.symm.trans (‹worker.verify _ = .ok () _›)
+    cases read.symm.trans (‹((Mutex.ref worker.entries).get : BaseIO _) _ = _›)
     simp_all [findExact, Option.filter_some]
   grind
 
@@ -204,20 +198,17 @@ public theorem settle_cases {t result}
   all_goals subst_vars
   · exact .inl ⟨rfl, cached_exact ‹_› ‹_› ‹_› ‹_›⟩
   · have hrel : worker.release h _ = .ok released _ := ‹_›
-    rw [uses.1] at hrel
-    unfold Route.release at hrel
+    rw [uses.1] at hrel; unfold Route.release at hrel
     obtain ⟨reply, _, ran, ret⟩ := EIO.bind_ok hrel
     cases reply <;> try exact False.elim (EIO.throw_ok_absurd ret)
-    obtain ⟨heq, rfl⟩ := EIO.pure_ok ret
-    cases heq
+    obtain ⟨heq, rfl⟩ := EIO.pure_ok ret; cases heq
     have hfound : findExact _ h = some (_, _) := ‹_›
     have hquiet : _ = Phase.quiescent := ‹_›
     have hset : (ST.Ref.set (Mutex.ref worker.entries) _ : BaseIO Unit) _ = .mk () _ := ‹_›
     refine .inr ⟨_, _, exchange_iff.mpr ⟨ran, rfl⟩, _, _, _, _, _, ‹_›, ‹_›, hfound, hquiet,
       Worker.post_exact hfound _ rfl, ?_, rfl⟩
     rw [AtomicT.set_EIO_eq, Array.set!_eq_setIfInBounds]
-    dsimp +zetaDelta only [Phase.advance] at hset
-    rw [hquiet] at hset
+    dsimp +zetaDelta only [Phase.advance] at hset; rw [hquiet] at hset
     exact congrArg (EST.Out.ok () ∘ ST.Out.state) hset
 
 end

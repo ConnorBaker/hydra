@@ -6,6 +6,7 @@ public import HydraFoundationProof.WP
 import all HydraWorker.ExecutionAuthority.Core
 import all HydraWorker.ExecutionAuthority.Completion
 public import HydraWorkerLaws.ExecutionAuthority.Observation
+import all HydraWorkerLaws.ExecutionAuthority.Observation
 
 namespace Hydra.Agent.ExecutionAuthority.Worker
 
@@ -112,11 +113,7 @@ public theorem ordinary_uses_execution {Read : Type} {ledger : ReservedStore UIn
     {launches : Option (Recovery.Journal UInt64 UInt64 String)}
     (h : openWorker ledger execute attest launches s = .ok worker t) :
     worker.UsesExecution ledger.execution := by
-  unfold openWorker openDirectWorker at h
-  obtain ⟨_, _, _, rest⟩ := EIO.bind_ok h
-  obtain ⟨_, _, _, ret⟩ := EIO.bind_ok rest
-  obtain ⟨rfl, rfl⟩ := EIO.pure_ok ret
-  exact fun _ => rfl
+  obtain ⟨_, rfl⟩ := openDirectWorker_eq h; exact fun _ => rfl
 
 /-- A managed worker may use a different guard for each exact dispatch. -/
 public theorem managed_uses_execution_at {lineage execution release}
@@ -125,16 +122,7 @@ public theorem managed_uses_execution_at {lineage execution release}
     (h : openManagedWorkerAt lineage execution release launches boundary s = .ok worker t)
     (handle : DispatchHandle) :
     worker.UsesExecutionAt handle (execution handle) := by
-  unfold openManagedWorkerAt at h
-  obtain ⟨_, _, _, rest⟩ := EIO.bind_ok h
-  cases managed : launches.managed with
-  | none => rw [managed] at rest; exact absurd (EIO.throw_ok_absurd rest) False.elim
-  | some journal =>
-    rw [managed] at rest
-    obtain ⟨_, _, _, next⟩ := EIO.bind_ok rest
-    obtain ⟨_, _, _, ret⟩ := EIO.bind_ok next
-    obtain ⟨rfl, rfl⟩ := EIO.pure_ok ret
-    rfl
+  obtain ⟨_, _, _, rfl⟩ := openManagedWorkerAt_eq h; rfl
 
 /-- Managed opening also keeps this ledger's execution authority. -/
 public theorem managed_uses_execution {Read : Type} {ledger : ReservedStore UInt64 UInt64 String Decision Read}

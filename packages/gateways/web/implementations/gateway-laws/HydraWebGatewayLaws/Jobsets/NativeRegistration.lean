@@ -2,7 +2,6 @@ module
 
 public import HydraWebGatewayLaws.Jobsets.SQLiteLoopback
 public import HydraWebGatewayLaws.Jobsets.GatewayObservation
-public import HydraFoundationProof.WP
 
 /-! Native registry client calls behind one successful gateway trigger.
 The gateway must use the opened route. Delivery to a physical listener,

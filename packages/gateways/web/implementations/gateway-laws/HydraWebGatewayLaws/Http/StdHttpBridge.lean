@@ -31,17 +31,9 @@ public noncomputable def ConnHandlerState.running {β : Type}
     (task : Task (Except IO.Error (Response β))) : ConnHandlerState β :=
   Connection.HandlerState.running task
 
-public noncomputable def ConnHandlerState.abandoned {β : Type}
-    (task : Task (Except IO.Error (Response β))) : ConnHandlerState β :=
-  Connection.HandlerState.abandoned task
-
 public noncomputable def ConnHandlerState.abandon {β : Type}
     (state : ConnHandlerState β) : ConnHandlerState β :=
   Connection.HandlerState.abandon state
-
-public noncomputable def ConnHandlerState.isRunning {β : Type}
-    (state : ConnHandlerState β) : Bool :=
-  Connection.HandlerState.isRunning state
 
 public noncomputable def ConnState (β : Type) : Type :=
   Connection.ConnectionState β
@@ -170,15 +162,5 @@ public noncomputable def handleRecvEvent {σ β : Type} [Handler σ] [Body β]
     (handler : σ) (config : Std.Http.Config) (event : ConnRecv β)
     (state : ConnState β) : Async (ConnState β × Bool) :=
   Connection.handleRecvEvent handler config event state
-
-public noncomputable def applyResponse {β : Type} [Body β]
-    (machine : H1.Machine .receiving) (response : Response β) :
-    Async (H1.Machine .receiving × Option β) :=
-  Connection.applyResponse machine response
-
-public noncomputable def tryDrainBody {β : Type} [Body β]
-    (machine : H1.Machine .receiving) (body : β) :
-    Async (H1.Machine .receiving × Option β) :=
-  Connection.tryDrainBody machine body
 
 end Hydra.Web.Http.StdHttpBridge

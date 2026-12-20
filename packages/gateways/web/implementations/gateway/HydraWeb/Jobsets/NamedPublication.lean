@@ -58,17 +58,10 @@ def enrich (deadlineMs : Nat) (pending : Array Pending) (builds : Array Build) :
 /-- Check the actual launch record, including the history epoch. Keep its
 original JSON for the issuer comparison, including scheduler fields that
 the typed launch binding does not retain. -/
-def registration (sqlite database : System.FilePath) (run : DurableReceipt) : IO Json := do
-  let some retained ← SQLiteJobsetRunRegistry.lookupExisting sqlite database
-      (toJson run.scope).compress.toUTF8 run.triggerId.toUTF8
-    | throw (IO.userError "missing named publication registration")
-  let some text := String.fromUTF8? retained.binding
-    | throw (IO.userError "invalid named publication registration")
-  let raw ← IO.ofExcept (Json.parse text)
-  let typed : LaunchBinding ← IO.ofExcept (fromJson? raw)
-  unless retained.attempt == run.attempt && retained.request == run.request && typed == run.binding do
-    throw (IO.userError "named publication registration changed")
-  return raw
+def registration (sqlite database : System.FilePath) (run : DurableReceipt) : IO Json :=
+  (·.2) <$> run.verifyRegistration (SQLiteJobsetRunRegistry.lookupExisting sqlite database)
+    "missing named publication registration" "invalid named publication registration"
+    "named publication registration changed"
 
 /-- Recover the exact checkpoint that preceded issuance. The ordinary
 gateway reader has already projected the raw citation to work evidence.

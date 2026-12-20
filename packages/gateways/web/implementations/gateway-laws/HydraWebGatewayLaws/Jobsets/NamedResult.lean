@@ -1,10 +1,7 @@
 module
 
-public import HydraWeb.Jobsets.NamedResult
-public import HydraWorkerServer.Grpc
 public import HydraWorkerServerLaws.Grpc
 public import HydraWebGatewayLaws.Jobsets.NamedResult.Runtime
-public import HydraFoundationProof.WP
 import HydraNixExecutionLaws.NativeResult
 import all HydraWeb.Jobsets.NamedResult
 

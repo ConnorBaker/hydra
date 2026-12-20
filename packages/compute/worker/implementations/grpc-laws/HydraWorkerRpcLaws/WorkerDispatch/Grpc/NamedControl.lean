@@ -112,17 +112,11 @@ private theorem invoked {body : ByteArray} {status : _root_.Grpc.Status}
     ∃ u reply, Permitted l q scope s u ∧ l.control scope q u = .ok reply t ∧
       checkedReply q reply scope = .ok body := by
   rw [register_scoped] at ran
-  unfold atControl at ran
+  unfold atControl Agent.Grpc.registerScopedControl at ran
   have hpath : s!"/{serviceName}/{methodName}" = "/hydra.worker.v1.RealizationWorker/Control" := rfl
-  have ran' : Transport.Grpc.Routes.Ran
-      (Agent.Grpc.registerScopedControl _root_.Grpc.Server.empty l.worker.ledgerIdentity
-        l.control l.allowed (some l.route))
-      "/hydra.worker.v1.RealizationWorker/Control" #[encodeRequest q scope] body status s t := by
-    simp only [Agent.Grpc.registerScopedControl] at ran ⊢
-    rw [← hpath, Transport.Grpc.Routes.lookup_registerUnary_empty] at ran
-    exact ⟨_, hpath ▸ Transport.Grpc.Routes.lookup_registerUnary_empty .., ran⟩
+  rw [← hpath, Transport.Grpc.Routes.lookup_registerUnary_empty] at ran
   obtain ⟨u, reply, history, seen, pin, claimant, allowed, applied, encoded⟩ :=
-    Refusal.scoped_ok codec active ran' good
+    Refusal.scoped_ok codec active ⟨_, hpath ▸ Transport.Grpc.Routes.lookup_registerUnary_empty .., ran⟩ good
   exact ⟨u, reply, ⟨history, seen, pin, claimant, allowed⟩, applied, encoded⟩
 
 /-- This callback response was emitted by this specific Control invocation.
@@ -145,20 +139,11 @@ public theorem Paired.control (pair : Paired server call q scope a b s t)
         Answered (fun cmd answer => cmd = q ∧ l.control scope cmd u = .ok answer t)
           q old [reply] reply := by
   obtain ⟨response, sent, good, accepted, _⟩ := viaGrpc_answered received
-  have pairedUnary :
-      Transport.Grpc.PairedUnary (call serviceName methodName)
-        (fun bytes => atControl (l.register _root_.Grpc.Server.empty) bytes)
-        (encodeRequest q scope) a b s t := by
-    intro resp hresp
-    obtain ⟨status, run, code⟩ := pair resp hresp
-    rw [installed, ← Transport.Grpc.oneRequest_singleton (atControl (l.register _root_.Grpc.Server.empty))] at run
-    exact ⟨status, run, code⟩
-  obtain ⟨status, run, code⟩ := pairedUnary.handler_ok sent good
-  obtain ⟨u, actual, permitted, action, encoded⟩ :=
-    invoked (viaGrpc_request received) active run code
+  obtain ⟨status, run, code⟩ := pair response sent
+  rw [installed] at run
+  obtain ⟨u, actual, permitted, action, encoded⟩ := invoked (viaGrpc_request received) active run (code.trans good)
   have checked := (Client.checked_reply encoded).2
-  unfold Accepts at checked accepted
-  cases Except.ok.inj (checked.symm.trans accepted)
+  unfold Accepts at checked accepted; cases Except.ok.inj (checked.symm.trans accepted)
   exact ⟨u, permitted, action, fun _ => answered_iff.mpr ⟨rfl, rfl, action⟩⟩
 
 private theorem nonobserve {q : Request} (other : q.command ≠ .observe) :
@@ -166,10 +151,7 @@ private theorem nonobserve {q : Request} (other : q.command ≠ .observe) :
   unfold Listener.control
   cases l.winner with
   | none => rfl
-  | some winner =>
-    unfold Agent.Grpc.managedControl
-    cases q with
-    | mk h c => cases c <;> first | (exact (other rfl).elim) | simp
+  | some _ => unfold Agent.Grpc.managedControl; cases q; cases ‹Agent.Control.Command› <;> first | exact (other rfl).elim | simp
 
 private theorem ordinary_step {cmd : Agent.Control.Command} {α : Type}
     {step : IO α} {wrap : α → Reply} {reply : Reply}
@@ -238,23 +220,16 @@ public theorem Paired.observe (pair : Paired server call ⟨h, .observe⟩ scope
   | none => exact .inl (cached (by simpa [Listener.control, mode] using action))
   | some winner =>
     have served : Agent.Grpc.managedControl l.worker winner scope ⟨h, .observe⟩ u =
-        .ok (.observation (some snap)) t := by
-      simpa [Listener.control, mode] using action
-    have unfolded := served
-    unfold Agent.Grpc.managedControl at unfolded
+        .ok (.observation (some snap)) t := by simpa [Listener.control, mode] using action
+    have unfolded := served; unfold Agent.Grpc.managedControl at unfolded
     obtain ⟨initial, v, first, done⟩ := EIO.bind_ok unfolded
     cases initial <;> try exact False.elim (by cases (EIO.pure_ok done).1)
     case observation seen =>
       cases seen with
-      | some sample =>
-        obtain ⟨heq, rfl⟩ := EIO.pure_ok done
-        cases heq
-        exact .inl (cached first)
+      | some _ => obtain ⟨heq, rfl⟩ := EIO.pure_ok done; cases heq; exact .inl (cached first)
       | none =>
-        obtain ⟨value, bundle, evidence, got, result, check, eq⟩ :=
-          Agent.Grpc.managed_after_miss first served
-        exact .inr ⟨winner, v, value, bundle, evidence, rfl,
-          first, (Worker.observeRetired_source got).1, result, check, eq⟩
+        obtain ⟨value, bundle, evidence, got, result, check, eq⟩ := Agent.Grpc.managed_after_miss first served
+        exact .inr ⟨winner, v, value, bundle, evidence, rfl, first, (Worker.observeRetired_source got).1, result, check, eq⟩
 
 /-- An attributed settlement reply requires that exact worker call. The
 settlement law must still justify any release and physical quiescence. -/
@@ -281,30 +256,18 @@ public theorem settlement_without_pairing (grant : Grant) (scope : String) (s : 
     | .confirmQuiescence => .phase (some .quiescent)
     | .settle => .settlement (.settled true)
     | _ => .observation none, ?_⟩
-  have lift_pure : ∀ {α : Type} (a : α) (u : World),
-      (liftM (pure a : BaseIO α) : IO α) u = .ok a u := fun a u =>
-    (EIO.lift_BaseIO_eq (pure a) u).trans (by rw [BaseIO.pure_eq])
   have call_ok : ∀ (c : Command) (r : Reply) (u : World),
       (liftM (pure (.ok r) : BaseIO (Except Hydra.Agent.Control.Failure Reply)) >>= fun __do_lift =>
         (pure (Except.mapError (Error.command c) __do_lift) : IO (Except Error Reply))) u =
-      .ok (.ok r) u := fun c r u => by
-    rw [EIO.bind_of_ok _ (lift_pure _ _)]
+      .ok (.ok r) u := fun _ _ u => by
+    rw [EIO.bind_of_ok _ ((EIO.lift_BaseIO_eq (pure _) u).trans (by rw [BaseIO.pure_eq]))]
     exact EIO.pure_eq _ _
   dsimp only [Client.retire, Client.bind, Client.call]
   rw [ExceptT.run_bind, EIO.bind_of_ok _ (by
     rw [ExceptT.run_bind, EIO.bind_of_ok _ (by rw [ExceptT.run_mk]; exact call_ok _ _ _)]
-    dsimp only
     exact EIO.pure_eq _ _)]
-  dsimp only
   simp only [↓reduceIte]
-  rw [ExceptT.run_bind, EIO.bind_of_ok _ (by rw [ExceptT.run_mk]; exact call_ok _ _ _)]
-  dsimp only
-  simp only [Option.isSome_some, ↓reduceIte]
-  rw [ExceptT.run_bind, EIO.bind_of_ok _ (by rw [ExceptT.run_mk]; exact call_ok _ _ _)]
-  dsimp only
-  rw [ExceptT.run_bind, EIO.bind_of_ok _ (by rw [ExceptT.run_mk]; exact call_ok _ _ _)]
-  dsimp only
-  rw [ExceptT.run_pure]
-  exact EIO.pure_eq _ _
+  repeat (rw [ExceptT.run_bind, EIO.bind_of_ok _ (by rw [ExceptT.run_mk]; exact call_ok _ _ _)]; dsimp only; try simp only [Option.isSome_some, ↓reduceIte])
+  rw [ExceptT.run_pure]; exact EIO.pure_eq _ _
 
 end Hydra.Controller.WorkerDispatch.Client.NamedControl

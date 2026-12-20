@@ -93,20 +93,13 @@ then decodes the body against the request made with this challenge. -/
 public theorem client_received {cmd : Command} {reply : Reply}
     (ok : client endpoint route cmd s = .ok reply t) :
     ∃ q bytes, Received endpoint route cmd s t q bytes ∧ decodeReply q bytes = .ok reply := by
-  unfold client at ok
-  obtain ⟨nonce, u, drawn, ok⟩ := EIO.bind_ok ok
-  obtain ⟨decoded, _, read, ok⟩ := EIO.bind_ok ok
-  obtain ⟨checked, rfl⟩ := IO.ofExcept_ok read
-  split at ok
-  case isFalse =>
-    obtain ⟨_, _, herr, _⟩ := EIO.bind_ok ok
-    exact False.elim (EIO.throw_ok_absurd herr)
-  subst decoded
-  obtain ⟨deadline, v, clock, ok⟩ := EIO.bind_ok ok
-  obtain ⟨body, _, sent, ok⟩ := EIO.bind_ok ok
-  rw [Transport.Grpc.UnaryEndpoint.callBodyBefore_eq] at sent
-  obtain ⟨accepted, rfl⟩ := IO.ofExcept_ok ok
-  exact ⟨_, _, ⟨nonce, u, deadline, v, drawn, rfl, checked, clock, sent⟩, accepted⟩
+  set_option experimental.vcgen true in
+  (apply Triple.of_ok (P := id (∃ q bytes, Received endpoint route cmd s t q bytes ∧ decodeReply q bytes = .ok reply)) ok
+   unfold client; vcgen)
+  dsimp only [id]; cases ‹(_, _) = (route, cmd)›; subst_vars
+  have hsent := ‹unaryEndpoint.callBodyBefore endpoint _ _ Transport.Grpc.systemResolve _ = _›
+  rw [Transport.Grpc.UnaryEndpoint.callBodyBefore_eq] at hsent
+  exact ⟨_, _, ⟨_, _, _, _, ‹_›, rfl, ‹_›, (EIO.lift_BaseIO_eq _ _).trans (by rw [‹endpoint.deadline _ = _›]), hsent⟩, ‹_›⟩
 
 /-- A transport binds the body to this invocation of the installed handler.
 It need not know the semantic resolution result. -/
@@ -115,44 +108,34 @@ public def Paired (endpoint : Transport.Grpc.Endpoint) (route : Route) (cmd : Co
   ∀ q bytes, Received endpoint route cmd s t q bytes →
     ∃ status, invoke callback q x = .ok (bytes, status) y ∧ status.code = .ok
 
+section
+set_option experimental.vcgen true
+
 /-- Invert the installed callback and discriminate the actual tag in the
 returned bytes. Both session roles observe the same resolution receipt. -/
 public theorem Paired.resolve (paired : Paired endpoint route (.resolve h decision) s t callback x y)
     (returned : client endpoint route (.resolve h decision) s = .ok (.resolve result) t) :
     Delivered callback x y (route, .resolve h decision) (.resolve result) := by
   obtain ⟨request, body, seen, accepted⟩ := client_received returned
-  obtain ⟨nonce, u, deadline, v, hdraw, hreq, decoded, hclk, hsent⟩ := seen
-  have pairedBody :
-      Transport.Grpc.PairedUnaryBody
-        (fun req => unaryEndpoint.callBodyBefore endpoint deadline req)
-        (handle callback) request v t x y := by
-    intro bytes hcall
-    dsimp only at hcall
-    rw [Transport.Grpc.UnaryEndpoint.callBodyBefore_eq] at hcall
-    obtain ⟨status, called, ok⟩ :=
-      paired request bytes ⟨nonce, u, deadline, v, hdraw, hreq, decoded, hclk, hcall⟩
-    rw [invoke_eq_oneRequest] at called
-    exact ⟨status, called, ok⟩
-  obtain ⟨status, called, ok⟩ := pairedBody.handler_ok
-    (by rw [Transport.Grpc.UnaryEndpoint.callBodyBefore_eq]; exact hsent)
+  obtain ⟨status, called, ok⟩ := paired request body seen
+  obtain ⟨_, _, _, _, _, _, decoded, _, _⟩ := seen
   obtain ⟨_, _, _, _, canonical⟩ := decodeReply_exact accepted
-  unfold handle at called
-  rw [decoded] at called
-  dsimp only at called
-  obtain ⟨reply, _, ran, done⟩ := EIO.bind_ok called
-  cases reply with
-  | error => cases (EIO.pure_ok done).1; cases ok
-  | ok reply =>
-    dsimp only at done
-    split at done
-    case isFalse => cases (EIO.pure_ok done).1; cases ok
-    cases reply with
-    | resolve got =>
-      obtain ⟨heq, rfl⟩ := EIO.pure_ok done
-      cases heq
-      cases resolve_injective canonical
-      exact exchange_iff.mpr ⟨EIO.lift_toBaseIO_ok ran, rfl⟩
-    | _ => contradiction
+  rw [invoke_eq_oneRequest, Transport.Grpc.oneRequest_singleton] at called
+  apply Triple.of_ok (P := id (Delivered callback x y (route, .resolve h decision) (.resolve result))) called
+  unfold handle
+  rw [decoded]
+  dsimp only
+  vcgen
+  all_goals dsimp only [id]
+  all_goals simp only [Prod.mk.injEq] at *
+  all_goals try (obtain ⟨rfl, rfl⟩ := ‹_ = body ∧ _ = status›; cases ok; done)
+  obtain ⟨rfl, rfl⟩ := ‹_ = body ∧ _ = status›
+  cases ‹NamedAuthority.Reply› <;> try contradiction
+  cases resolve_injective canonical
+  subst_vars
+  exact exchange_iff.mpr ⟨‹_›, rfl⟩
+
+end
 
 variable {worker : ExecutionAuthority.Worker UInt64 UInt64 String Output}
     {classify : Except IO.Error Output → IO (Option Outcome)}
@@ -172,9 +155,9 @@ public theorem configured {created installed : ExecutionAuthority.Worker UInt64 
     installed.UsesExecutionAt h (route.execution (client endpoint) h) := by
   have guard := openNix_uses_execution opened h
   unfold LaunchScope.Preparation.checkLaunches at checked
-  split at checked
-  · obtain ⟨rfl, rfl⟩ := EIO.pure_ok checked; exact guard
-  · obtain ⟨rfl, rfl⟩ := EIO.pure_ok checked; exact guard.withLaunchCheck _
+  split at checked <;> obtain ⟨rfl, rfl⟩ := EIO.pure_ok checked
+  · exact guard
+  · exact guard.withLaunchCheck _
 
 /-- Pair the return of this proposal's guard with the corresponding server
 invocation. The journal and ledger actions follow from the installed callback,

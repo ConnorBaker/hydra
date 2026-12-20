@@ -2,16 +2,11 @@ module
 
 public import HydraWeb.Jobsets.IndependentRegistry
 public import HydraWebGatewayLaws.Jobsets.InvocationAllocation
-public import HydraAuthorityLaws.Execution.GrantRecovery
 public import HydraRegistryRpcLaws.JobsetRunRegistry.History
 public import HydraRegistryStorageLaws.JobsetTransfer
 public import HydraAuthorityLaws.Execution.ExecutionSettlement
-public import HydraFoundationProof.WP
-import all HydraRegistry.JobsetRunRegistry.Allocation
 import all HydraRegistryRpcLaws.JobsetRunRegistry.Observation
 import all HydraWeb.Jobsets.EvaluationAdmission
-import all HydraWeb.Jobsets.IndependentRegistry
-import all HydraWeb.Jobsets.Gateway
 
 /-! Replay across independently opened, scoped registration and admission
 authorities. The PostgreSQL registration port and the reserved store are

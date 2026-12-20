@@ -1,6 +1,5 @@
-import HydraSystemLaws.Queue.NamedEvaluationMaterialization.OpenRange
-import HydraSystemLaws.Queue.NamedEvaluationMaterialization.ReceiptOrigin
-import HydraSystemLaws.Queue.NamedEvaluationMaterialization.RangeRecovery
+import HydraSystemLaws.Queue.NamedEvaluationMaterialization.History
+import HydraSystemLaws.Queue.NamedEvaluationMaterialization.Recovery
 import VersoBlueprint
 import VersoManual
 

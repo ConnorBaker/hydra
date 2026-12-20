@@ -77,26 +77,21 @@ private theorem client_ok {endpoint : Transport.Grpc.Endpoint} {deadline : Nat}
       fetch endpoint deadline (encodeRequest q) u = .ok reply v ∧
       candidate reply = some (q, rows) ∧
       (liftM IO.monoMsNow : IO Nat) v = .ok after t ∧ after < deadline := by
-  unfold client at ok
+  unfold client read at ok
   obtain ⟨before, u, hFirst, ok⟩ := OptionT.bind_some ok
-  obtain ⟨_, u', g1, ok⟩ := OptionT.bind_some ok
+  obtain ⟨_, _, g1, ok⟩ := OptionT.bind_some ok
   obtain ⟨early, rfl⟩ := OptionT.guard_some g1
   obtain ⟨answer, v, delivered, ok⟩ := OptionT.bind_some ok
-  obtain ⟨after, z, hLast, ok⟩ := OptionT.bind_some ok
-  have last := OptionT.lift_some hLast
-  obtain ⟨_, z', g2, ok⟩ := OptionT.bind_some ok
+  obtain ⟨after, _, hLast, ok⟩ := OptionT.bind_some ok
+  obtain ⟨_, _, g2, ok⟩ := OptionT.bind_some ok
   obtain ⟨timely, rfl⟩ := OptionT.guard_some g2
-  obtain ⟨hrow, rfl⟩ := EIO.pure_ok ok
-  cases Option.some.inj hrow
-  unfold read at delivered
-  obtain ⟨out, a, hRaw, heard⟩ := OptionT.bind_some delivered
-  have raw := EIO.lift_BaseIO_ok (OptionT.lift_some hRaw)
-  cases out with
-  | error => cases (OptionT.pure_some heard).1
-  | ok reply =>
-    obtain ⟨accepted, rfl⟩ := OptionT.pure_some heard
-    exact ⟨_, _, _, _, _, OptionT.lift_some hFirst, early,
-      EIO.toBaseIO_eq_ok.mp raw, decode_iff.mp accepted, last, timely⟩
+  cases Option.some.inj (EIO.pure_ok ok).1; cases (EIO.pure_ok ok).2
+  obtain ⟨_ | reply, _, hRaw, heard⟩ := OptionT.bind_some delivered
+  · cases (OptionT.pure_some heard).1
+  obtain ⟨accepted, rfl⟩ := OptionT.pure_some heard
+  exact ⟨_, _, _, _, _, OptionT.lift_some hFirst, early,
+    EIO.toBaseIO_eq_ok.mp (EIO.lift_BaseIO_ok (OptionT.lift_some hRaw)),
+    decode_iff.mp accepted, OptionT.lift_some hLast, timely⟩
 
 variable {identity : Option String} {authority : RouteAuthority} {allowed : String → Bool}
 
@@ -125,8 +120,7 @@ private theorem handler_ok {request : ByteArray} {status : _root_.Grpc.Status}
     obtain ⟨heq, rfl⟩ := EIO.pure_ok rest
     cases heq
     unfold handleAuthorized at hAuth
-    obtain ⟨out, u, hRaw, rest0⟩ := OptionT.bind_some hAuth
-    have observed := EIO.lift_BaseIO_ok (OptionT.lift_some hRaw)
+    obtain ⟨out, _, hRaw, rest0⟩ := OptionT.bind_some hAuth
     cases out with
     | error => cases (OptionT.pure_some rest0).1
     | ok state =>
@@ -140,7 +134,6 @@ private theorem handler_ok {request : ByteArray} {status : _root_.Grpc.Status}
       | some scope =>
         obtain ⟨rfl, claimant⟩ := ReservationScope.permits_scoped_iff.mp access
         obtain ⟨answer, _, hCall, tail⟩ := OptionT.bind_some rest1
-        have lookup := EIO.lift_BaseIO_ok (OptionT.lift_some hCall)
         cases answer with
         | error => cases (OptionT.pure_some tail).1
         | ok found =>
@@ -152,9 +145,9 @@ private theorem handler_ok {request : ByteArray} {status : _root_.Grpc.Status}
             obtain ⟨_, _, g3, tail⟩ := OptionT.bind_some tail
             obtain ⟨_, rfl⟩ := OptionT.guard_some g3
             obtain ⟨heq1, rfl⟩ := EIO.pure_ok tail
-            exact ⟨q, items, ⟨_, _, pin, EIO.toBaseIO_eq_ok.mp observed, claimant, profile,
-              EIO.toBaseIO_eq_ok.mp lookup⟩, (Option.some.inj heq1).symm,
-              (Bool.and_eq_true_iff.mp encodable).2⟩
+            exact ⟨q, items, ⟨_, _, pin, EIO.toBaseIO_eq_ok.mp (EIO.lift_BaseIO_ok (OptionT.lift_some hRaw)),
+              claimant, profile, EIO.toBaseIO_eq_ok.mp (EIO.lift_BaseIO_ok (OptionT.lift_some hCall))⟩,
+              (Option.some.inj heq1).symm, (Bool.and_eq_true_iff.mp encodable).2⟩
 
 /-- The reply codec preserves the fields carried by the protocol on a
 successful decode. Unsupported metadata is excluded by the handler. -/

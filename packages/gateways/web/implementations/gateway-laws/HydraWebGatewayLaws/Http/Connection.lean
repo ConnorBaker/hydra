@@ -2,22 +2,7 @@ module
 
 public import HydraJobsetLaws.Protocol.JobsetGateway.Occurrence
 public import HydraWebGatewayLaws.Http.AttemptLogs
-public import HydraWebGatewayLaws.Http.Historical
-public import HydraWebGatewayLaws.Http.StdHttpBridge
-import HydraFoundationProof.WP
-import HydraWebGatewayLaws.Http.AsyncBridge
-import all HydraJobsetApi.Protocol.JobsetGateway.Core
-import all HydraSessions.AuthorityCall
-import all HydraWebLocal.Http
 import all HydraWebGatewayLaws.Http.AttemptLogs
-import all HydraWebGatewayLaws.Http.Endpoint
-import all HydraWebGatewayLaws.Http.Historical
-import all HydraWebGatewayLaws.Http.StdHttpBridge
-import all Lean.Data.Json.Printer
-import all Std.Http.Data.Body.Full
-import all Std.Http.Data.Body.Stream
-import all Std.Http.Data.Response
-import all Std.Http.Server.Connection
 
 /-! Serial GET observations on one HTTP/1 connection. Replay uses the installed
 machine on recorded reads and the full response from the installed callback.
@@ -238,28 +223,27 @@ open Hydra.Jobset.AttemptLogs Hydra.Protocol.AuthorityCall
 
 private theorem discoveryReturns (reader : Option Reader) (key : Discovery.StepKey) (s : Token) :
     ∃ answer t, Discovery.observe reader key s = .ok answer t := by
-  open Hydra.WP Std.WP in
   cases reader with
-  | none =>
-    refine ⟨.unsupported, s, ?_⟩
-    unfold Discovery.observe
-    exact Triple.ok_of (by set_option experimental.vcgen true in vcgen)
+  | none => exact ⟨.unsupported, s, Hydra.WP.EIO.pure_eq _ _⟩
   | some port =>
     unfold Discovery.observe
     dsimp only
     cases call : port.bindings key.val s with
     | error err t =>
       refine ⟨.unavailable, t, ?_⟩
-      set_option experimental.vcgen true in apply Triple.ok_of; vcgen <;>
-        (first | (rename_i h _; rw [call] at h; cases h) | (rename_i h; rw [call] at h; cases h; rfl))
+      rw [Hydra.WP.EIO.bind_of_ok _ (Hydra.WP.EIO.lift_BaseIO_eq _ s |>.trans
+        (by rw [Hydra.WP.EIO.toBaseIO_eq_error.mpr call]))]
+      exact Hydra.WP.EIO.pure_eq _ _
     | ok rows t =>
       by_cases checked : Discovery.valid key rows
       · refine ⟨.found ⟨rows, checked⟩, t, ?_⟩
-        set_option experimental.vcgen true in apply Triple.ok_of; vcgen <;>
-          (first | (rename_i h _; rw [call] at h; cases h; first | rfl | contradiction) | (rename_i h; rw [call] at h; cases h))
+        rw [Hydra.WP.EIO.bind_of_ok _ (Hydra.WP.EIO.lift_BaseIO_eq _ s |>.trans
+          (by rw [Hydra.WP.EIO.toBaseIO_eq_ok.mpr call]))]
+        simp only [checked, ↓reduceDIte, Hydra.WP.EIO.pure_eq]
       · refine ⟨.unavailable, t, ?_⟩
-        set_option experimental.vcgen true in apply Triple.ok_of; vcgen <;>
-          (first | (rename_i h _; rw [call] at h; cases h; first | rfl | exact absurd ‹_› checked) | (rename_i h; rw [call] at h; cases h))
+        rw [Hydra.WP.EIO.bind_of_ok _ (Hydra.WP.EIO.lift_BaseIO_eq _ s |>.trans
+          (by rw [Hydra.WP.EIO.toBaseIO_eq_ok.mpr call]))]
+        simp only [checked, Bool.false_eq_true, ↓reduceDIte, Hydra.WP.EIO.pure_eq]
 
 /-- Replay and the mounted callback agree on the observation at the exact
 step. The position is recorded and the callback's evaluation is a premise. -/

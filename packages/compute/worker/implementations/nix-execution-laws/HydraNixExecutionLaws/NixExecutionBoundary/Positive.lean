@@ -80,10 +80,8 @@ public theorem recorded {dir : Boundary} {grant : Binding} {encoded : String}
       rw [h] at data <;> cases data; rfl
   split at check
   all_goals
-    rename_i hleg
-    split at check <;> try cases check
-    rename_i checked
-    simp only [Bool.and_eq_true, beq_iff_eq] at checked
+    rename_i hleg; split at check <;> try cases check
+    rename_i checked; simp only [Bool.and_eq_true, beq_iff_eq] at checked
     refine ⟨_, _, _, _, _, text, record, ‹_›, ‹_›, ‹_›, utf, parsedOk, ?_, checked.1.2,
       checked.2, Option.some.inj check⟩
   · exact .inl ⟨beq_iff_eq.mp hleg, checked.1.1⟩
@@ -142,15 +140,12 @@ private theorem recovered_join {dir : Boundary} {id : ExecutionIdentity}
       same, ledger, ?_, OptionT.lift_some hResolve, supported, ?_⟩
     · rw [← decoded_success decoded] at found
       change transcript.work = Work.ofSelection selected at work
-      cases transcript
-      simp only at work
-      subst_vars
-      exact found
+      cases transcript; simp only at work; subst_vars; exact found
     · unfold Result.Payload.interpret at interpreted
-      cases accepted : Agent.interpretRealization selected.target selected.storeDir selected.job
+      cases h : Agent.interpretRealization selected.target selected.storeDir selected.job
           selected.output transcript.derivation transcript.report with
-      | error => simp [accepted, Except.toOption] at interpreted
-      | ok => simpa [accepted, Except.toOption] using interpreted
+      | error => simp [h, Except.toOption] at interpreted
+      | ok => simp only [h, Except.toOption, Option.some.injEq] at interpreted; exact congrArg Except.ok interpreted
 
 end
 
@@ -171,8 +166,7 @@ public theorem success_of_open {id : ExecutionIdentity} {recover}
   obtain ⟨_, u, _, rest⟩ := EIO.bind_ok opened
   obtain ⟨dir, v, reopened, done⟩ := EIO.bind_ok rest
   obtain ⟨hd, rfl⟩ := EIO.pure_ok done
-  cases hd
-  cases installed
+  cases hd; cases installed
   obtain ⟨origin, w, x, selected, payload, trace⟩ := recovered_join ok
   exact ⟨dir, u, origin, w, x, selected, payload, reopened, trace⟩
 
@@ -250,6 +244,16 @@ private theorem readback {Decision : Type} {worker : Worker UInt64 UInt64 String
   exact ⟨dir, y, p, x, origin, w, z, selected, payload, reopened, read, same, identity,
     ledger, found, recorded found, rest⟩
 
+private theorem managed_handoff {launcher : Native} {original : Adapter}
+    {initial : Recovery.Journal UInt64 UInt64 String} {c d : World}
+    (source : launcher.RetirementRoute initial journal original)
+    (started : launcher.start h c = .ok .started d) :
+    ∃ u v, journal.claim h.key h.dispatch (original.identity h) u = .ok .acquired v ∧
+      launcher.Handoff h c u v d := by
+  obtain ⟨u, v, claimed, posted⟩ := Worker.start_handoff started (by rw [Worker.Journaled, source.1]; rfl)
+  unfold Worker.Acquired at claimed; rw [source.2] at claimed
+  exact ⟨u, v, claimed, posted⟩
+
 /-- An observed task submission and a successful cold completion. The
 worker instances and cache histories may differ. The caller supplies the
 shared managed journal, matching boundary identity and both completed
@@ -284,10 +288,7 @@ public theorem taskless_completion {launcher : Native} {original : Adapter}
       worker.Guard h (.succeeded bytes) result j t ∧
       (result = .committed ∨ result = .alreadyCommitted) := by
   constructor
-  · have logged : launcher.Journaled := by rw [Worker.Journaled, source.1]; rfl
-    obtain ⟨u, v, claimed, posted⟩ := Worker.start_handoff started logged
-    unfold Worker.Acquired at claimed
-    rw [source.2] at claimed
+  · obtain ⟨u, v, claimed, posted⟩ := managed_handoff source started
     exact ⟨u, v, preserved ▸ claimed, posted⟩
   obtain ⟨receipt, echoOk, decision, phase, output, i, j, observed, _, evidence, capture, guard⟩ :=
     Hydra.Agent.Grpc.Completion.fresh_proposal returned
@@ -398,15 +399,11 @@ public theorem ordered_taskless_completion {launcher : Native} {original : Adapt
       ∃ p output z y x r, history.row j = some p ∧ p.identity = adapter.identity h ∧
         worker.AtSample h s z y ∧ journal.read h.key h.dispatch y = .ok (some p) x ∧
         Readback config resolve protect b journal h (adapter.identity h) output y r := by
-  have logged : launcher.Journaled := by rw [Worker.Journaled, source.1]; rfl
-  obtain ⟨u, v, claimed, posted⟩ := Worker.start_handoff started logged
-  unfold Worker.Acquired at claimed
-  rw [source.2] at claimed
+  obtain ⟨u, v, claimed, posted⟩ := managed_handoff source started
   have fresh := cuts.claim u v claimed posted
   obtain ⟨_, _, _, _, output, r, _, observed, _⟩ := Hydra.Agent.Grpc.Completion.fresh_proposal returned
   obtain ⟨z, y, sample, got⟩ := recovered empty observed
-  have saved := readback opened route got
-  obtain ⟨_, _, p, x, _, _, _, _, _, _, read, same, _⟩ := saved
+  obtain ⟨_, _, p, x, _, _, _, _, _, _, read, same, _⟩ := readback opened route got
   have present := cuts.read z y p x sample read
   obtain ⟨lt, identity⟩ := fresh.before present
   exact ⟨lt, identity.trans same, fresh, p, output, z, y, x, r, present, same, sample, read,
@@ -447,30 +444,21 @@ public theorem retired_readback {serving : Worker UInt64 UInt64 String Bundle}
       Readback config resolve protect b journal h (adapter.identity h) bundle y t := by
   obtain ⟨⟨j, m, l, v, w, x, z, claim, entries, u, managed, launch, verify, won, retired,
     read, matched, quiet, created, obs⟩, _⟩ := Worker.observeRetired_source observed
-  rw [route.1] at launch
-  cases launch
-  rw [route.2] at managed
-  cases managed
+  cases launch.symm.trans route.1; cases managed.symm.trans route.2
   obtain ⟨k, y, row, check, seen, same, why⟩ := Worker.recover_or_local obs
   have actual := congrArg ST.Out.val seen
   obtain ⟨rows, i, entry, arr, found, _⟩ := Worker.local_read actual
-  have mem := (Worker.member found).1
-  rw [← arr] at found
-  have eq : rows = #[⟨h, .quiescent, none⟩] := arr.symm.trans (fresh entries z u k created check)
-  rw [eq] at mem
-  simp at mem
-  subst entry
-  have localRow := Worker.get_row found actual
-  subst row
+  have mem := (Worker.member found).1; rw [← arr] at found
+  rw [arr.symm.trans (fresh entries z u k created check)] at mem
+  simp at mem; subst entry; cases Worker.get_row found actual
   rcases why with ⟨impossible, _⟩ | ⟨_, saved⟩
-  · simp only [Entry.observe, BaseIO.bind_eq, BaseIO.pure_eq] at impossible
-    cases impossible
+  · simp only [Entry.observe, BaseIO.bind_eq, BaseIO.pure_eq] at impossible; cases impossible
   obtain ⟨id, _ | ref⟩ := claim
   · contradiction
-  dsimp only at matched
-  subst id
+  dsimp only at matched; subst id
   simp only [Entry.observe, BaseIO.bind_eq, BaseIO.pure_eq] at same
-  refine ⟨same.symm, v, w, x, z, ref, y, ?_, won, retired, read, readback opened route saved⟩
-  exact ⟨verify, entries, u, _, created, k, check, rfl, congrArg ST.Out.state seen⟩
+  exact ⟨same.symm, v, w, x, z, ref, y,
+    ⟨verify, entries, u, _, created, k, check, rfl, congrArg ST.Out.state seen⟩,
+    won, retired, read, readback opened route saved⟩
 
 end Hydra.Agent.NixExecutionBoundary

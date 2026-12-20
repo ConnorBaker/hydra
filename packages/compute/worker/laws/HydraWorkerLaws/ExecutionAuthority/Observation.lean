@@ -61,27 +61,79 @@ private theorem member {rows : Array (Entry UInt64 UInt64 String Output)} {i row
   obtain ⟨⟨_, _, _, got, rfl, rfl⟩, rfl⟩ := found
   exact ⟨Array.mem_of_getElem? got, rfl⟩
 
+private theorem openDirectWorker_eq {lineage execution release execute attest launches}
+    (opened : openDirectWorker (Output := Output) (Decision := Decision)
+      lineage execution release execute attest launches s = .ok worker t) :
+    ∃ entries, worker = ⟨lineage, execution, release, execute, attest, launches, none, entries, none, none⟩ := by
+  unfold openDirectWorker at opened
+  obtain ⟨_, _, _, rest⟩ := EIO.bind_ok opened
+  obtain ⟨entries, _, _, done⟩ := EIO.bind_ok rest
+  obtain ⟨rfl, rfl⟩ := EIO.pure_ok done
+  exact ⟨entries, rfl⟩
+
+private theorem openManagedWorkerAt_eq {lineage execution release launches boundary}
+    (opened : openManagedWorkerAt (Output := Output) (Decision := Decision)
+      lineage execution release launches boundary s = .ok worker t) :
+    ∃ j entries, launches.managed = some j ∧
+      worker = ⟨lineage, execution, release, (fun h => boundary.execute (boundary.identity h) h),
+        (fun _ _ => pure false), some launches, some (j, boundary), entries, none, none⟩ := by
+  unfold openManagedWorkerAt at opened
+  obtain ⟨_, _, _, rest⟩ := EIO.bind_ok opened
+  cases found : launches.managed <;> simp only [found] at rest
+  · exact absurd (EIO.throw_ok_absurd rest) False.elim
+  · rename_i j
+    obtain ⟨_, _, _, post⟩ := EIO.bind_ok rest
+    obtain ⟨entries, _, _, done⟩ := EIO.bind_ok post
+    obtain ⟨rfl, rfl⟩ := EIO.pure_ok done
+    exact ⟨j, entries, rfl, rfl⟩
+
+private theorem observe_cases {value : Observation Output}
+    (h : worker.observe handle s = .ok (some value) t) :
+    ∃ u y row, worker.verify s = .ok () u ∧ worker.observeLocal handle u = ⟨some row, y⟩ ∧
+      row.phase = value.phase ∧ ((row = value ∧ (y = t ∨ row.reply.any (·.isOk) = false)) ∨
+        (row.reply.any (·.isOk) = false ∧ row.phase ≠ .pending ∧ row.phase ≠ .held ∧
+          ∃ j boundary recover permission w output,
+            worker.managed = some (j, boundary) ∧ boundary.recoverResult = some recover ∧
+            j.read handle.key handle.dispatch y = .ok (some permission) w ∧
+            permission.identity = boundary.identity handle ∧
+            recover (boundary.identity handle) handle w = .ok (some output) t ∧
+            value = ⟨row.phase, some (.ok output)⟩)) := by
+  unfold observe at h
+  obtain ⟨_, u, check, rest⟩ := EIO.bind_ok h
+  obtain ⟨_ | row, y, localIO, ret⟩ := EIO.bind_ok rest
+  · cases (EIO.pure_ok ret).1
+  refine ⟨u, y, row, check, EIO.lift_BaseIO_ok localIO, ?_⟩
+  simp only at ret
+  split at ret
+  · obtain ⟨heq, rfl⟩ := EIO.pure_ok ret; cases Option.some.inj heq; exact ⟨rfl, .inl ⟨rfl, .inl rfl⟩⟩
+  · rename_i need
+    cases hm : worker.managed <;> simp only [hm] at ret
+    · obtain ⟨heq, rfl⟩ := EIO.pure_ok ret; cases Option.some.inj heq; exact ⟨rfl, .inl ⟨rfl, .inl rfl⟩⟩
+    · rename_i jb
+      cases hr : jb.2.recoverResult <;> simp only [hr] at ret
+      · obtain ⟨heq, rfl⟩ := EIO.pure_ok ret; cases Option.some.inj heq; exact ⟨rfl, .inl ⟨rfl, .inl rfl⟩⟩
+      · obtain ⟨attempt, z, action, reply⟩ := EIO.bind_ok ret
+        simp only [Bool.or_eq_true, beq_iff_eq] at need
+        have noOk : row.reply.any (·.isOk) = false := Bool.eq_false_iff.mpr (fun h => need (.inl (.inl h)))
+        split at reply <;> (obtain ⟨heq, rfl⟩ := EIO.pure_ok reply; cases Option.some.inj heq)
+        · obtain ⟨claim, w, seen, got⟩ := OptionT.bind_some (EIO.lift_toBaseIO_ok action)
+          unfold managedPermission at seen
+          obtain ⟨_ | p, v, read, done⟩ := EIO.bind_ok seen
+          · cases (EIO.pure_ok done).1
+          obtain ⟨eq, rfl⟩ := EIO.pure_ok done
+          obtain ⟨hp, same⟩ := Option.filter_eq_some_iff.mp eq
+          cases hp
+          have same := of_decide_eq_true same
+          exact ⟨rfl, .inr ⟨noOk, fun h => need (.inl (.inr h)), fun h => need (.inr h),
+            jb.1, jb.2, _, claim, v, _, rfl, hr, read, same, same ▸ got, rfl⟩⟩
+        · exact ⟨rfl, .inl ⟨rfl, .inr noOk⟩⟩
+
 private theorem local_phase {value : Observation Output}
     (h : worker.observe handle s = .ok (some value) t) :
     ∃ u row, worker.verify s = .ok () u ∧ (worker.observeLocal handle u).val = some row ∧
-      row.phase = value.phase := by
-  unfold observe at h
-  obtain ⟨_, u, check, rest⟩ := EIO.bind_ok h
-  obtain ⟨seen, v, localIO, ret⟩ := EIO.bind_ok rest
-  cases seen with
-  | none => cases (EIO.pure_ok ret).1
-  | some row =>
-    refine ⟨u, row, check, congrArg ST.Out.val (EIO.lift_BaseIO_ok localIO), ?_⟩
-    simp only at ret
-    split at ret
-    · obtain ⟨heq, _⟩ := EIO.pure_ok ret; cases heq; rfl
-    · cases hm : worker.managed <;> simp only [hm] at ret
-      · obtain ⟨heq, _⟩ := EIO.pure_ok ret; cases heq; rfl
-      · rename_i jb
-        cases hr : jb.2.recoverResult <;> simp only [hr] at ret
-        · obtain ⟨heq, _⟩ := EIO.pure_ok ret; cases heq; rfl
-        · obtain ⟨_, _, _, reply⟩ := EIO.bind_ok ret
-          split at reply <;> (obtain ⟨heq, _⟩ := EIO.pure_ok reply; cases heq; rfl)
+      row.phase = value.phase :=
+  let ⟨u, _, row, v, seen, hp, _⟩ := observe_cases h
+  ⟨u, row, v, congrArg ST.Out.val seen, hp⟩
 
 end
 
@@ -148,14 +200,11 @@ public theorem observeRetired_source
   obtain ⟨read, u, actual, checked⟩ := EIO.bind_ok found
   obtain ⟨ok, rfl⟩ := EIO.pure_ok checked
   obtain ⟨rfl, identity⟩ := Option.filter_eq_some_iff.mp ok
-  rw [chosen] at hWin
-  rw [retired] at hPerm
+  rw [chosen] at hWin; rw [retired] at hPerm
   refine ⟨⟨journal, boundary, launches, a, b, c, _, claim, entries, u', managed, launch,
     verify, hWin, hPerm, actual, of_decide_eq_true identity, quiet, created, result⟩, ?_⟩
   cases hrep : value.reply with
   | none => simp [hrep] at success
-  | some r =>
-    rw [hrep] at success
-    cases r with | error => cases success | ok out => exact ⟨out, rfl⟩
+  | some r => rw [hrep] at success; cases r with | error => cases success | ok out => exact ⟨out, rfl⟩
 
 end Hydra.Agent.ExecutionAuthority.Worker

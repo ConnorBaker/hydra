@@ -24,15 +24,10 @@ public theorem via_observation {scope : String}
       .ok (.ok (.observation (some snap))) t) :
     Hydra.Agent.Grpc.callVia call ⟨h, .observe⟩ scope s =
       .ok (.ok (.observation (some snap))) t := by
-  simp only [ScopedTransport.viaGrpc, Client.viaGrpc] at sent
-  have hbase := BaseIO.toIO_eq_ok.mp sent
-  rw [BaseIO.bind_eq, EIO.toBaseIO_eq] at hbase
-  cases hcall : Hydra.Agent.Grpc.callVia call ⟨h, .observe⟩ scope s <;> rw [hcall] at hbase
-  · obtain ⟨heq, rfl⟩ := BaseIO.pure_mk_iff.mp hbase
-    rename_i reply _
-    cases reply <;> cases heq
-    rfl
-  · cases (BaseIO.pure_mk_iff.mp hbase).1
+  simp only [ScopedTransport.viaGrpc, Client.viaGrpc, BaseIO.toIO_eq_ok,
+    BaseIO.bind_eq, EIO.toBaseIO_eq] at sent
+  cases hcall : Hydra.Agent.Grpc.callVia call ⟨h, .observe⟩ scope s <;>
+    simp_all [BaseIO.pure_mk_iff]
 
 end GrpcObservation
 

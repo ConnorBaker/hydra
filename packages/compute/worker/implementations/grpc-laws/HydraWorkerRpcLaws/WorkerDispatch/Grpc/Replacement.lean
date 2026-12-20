@@ -43,10 +43,7 @@ public def Started (l : Listener) (h : DispatchHandle) (scope : String) (s t : W
 private theorem started (first : Started l h scope s t) (live : scope.isEmpty = false) :
     ∃ u, Permitted l scope h s u ∧ l.worker.start h u = .ok .started t := by
   obtain ⟨codec, _, _, ran, ok, checked⟩ := first
-  obtain ⟨u, actual, allowed, command, encoded⟩ := Completion.invoked live codec ran ok
-  have decoded := (Completion.checked_reply encoded).2
-  unfold Accepts at decoded checked
-  cases Except.ok.inj (checked.symm.trans decoded)
+  obtain ⟨u, allowed, command⟩ := Completion.emitted_interpreted live codec ran ok checked
   exact ⟨u, allowed, command.start⟩
 
 /-- Recovery controller's adjacent calls and acceptance of the exact output. -/
@@ -193,48 +190,43 @@ public theorem after_recovery {store : ReservedEvidenceStore UInt64 UInt64 Strin
         Exchange.network.MTr (Exchange.initial verified origin origin .pending commands) events finish ∧
         Exchange.completed origin .active finish ∧
         Exchange.reports verified origin .pending commands events .active := by
-  obtain ⟨assignment, lookup, handle⟩ := (recover_iff ..).mp won
+  obtain ⟨_, lookup, handle⟩ := (recover_iff ..).mp won
   obtain ⟨u, initial, launched⟩ := started first live
   obtain ⟨_, _, _, handed⟩ := ExecutionAuthority.Worker.start_handoff launched journal
   obtain ⟨e, b, o, r, clientCalls⟩ := calls ok
   obtain ⟨i, j, k, m, n, z, bindPair, observePair, completePair, continuity⟩ := linked e b o r clientCalls
   have trace := clientCalls
-  obtain ⟨localReply, bound, observed, _, sent⟩ := trace
+  obtain ⟨localReply, bound, observed, _, sent⟩ := clientCalls
   obtain ⟨v, bindRoute, bind⟩ := bindPair.interpreted (received bound) live
   obtain ⟨w, observeRoute, observe⟩ := observePair.interpreted (received observed) live
   obtain ⟨q, completeRoute, complete⟩ := completePair.interpreted (received sent) live
-  obtain ⟨keep, agree, endRead, terminal⟩ := continuity u v w q initial bindRoute observeRoute completeRoute
+  obtain ⟨keep, agree, _, terminal⟩ := continuity u v w q initial bindRoute observeRoute completeRoute
   obtain ⟨reply, rfl⟩ := (Completion.interpreted_terminal terminal).mp complete
-  obtain ⟨already, receipt, decoded, exactReply, encoded⟩ :=
-    replay positive (Control.Reply.completion.inj reply.symm)
+  obtain ⟨already, receipt, decoded, exactReply, encoded⟩ := replay positive (Control.Reply.completion.inj reply.symm)
   obtain ⟨inserted, attached, attachment⟩ := ExecutionAuthority.Worker.bind_attachment bind.bind
   obtain ⟨⟨phase, action⟩, read, samePhase, evidence⟩ := Agent.Grpc.interpreted_observation observe.observation
-  have aligned := agree _ _ _ attachment read
-  change attached = phase at aligned
-  subst attached
+  cases (agree _ _ _ attachment read : attached = phase)
   rcases action with _ | (_ | bundle)
   · simp [localReply] at evidence
   · simp [localReply] at evidence
-  · obtain ⟨echo, named, echoed⟩ := evidence
-    rw [localReply] at echoed
-    cases echoed
+  · obtain ⟨_, named, echoed⟩ := evidence
+    rw [localReply] at echoed; cases echoed
     obtain ⟨active, origin⟩ := ExecutionAuthority.Worker.start_origin launched journal keep read
     obtain rfl := active rfl
     obtain ⟨drv, outputs⟩ := NativeResult.evidenceOf_exact named
     have checked := initial
-    obtain ⟨_, _, _, claimant, descriptor⟩ := checked
+    obtain ⟨_, _, _, claimant, descriptor⟩ := initial
     rw [handle] at claimant descriptor
-    refine ⟨by rw [pinned]; exact same, by rw [handle]; exact lookup, by rw [handle], claimant,
-      descriptor, samePhase.symm, already, e, b, o, r, i, j, k, m, n, _, u, v, w, q, inserted,
-      bundle, receipt, clientCalls, bindPair, observePair, completePair, route same initial,
-      route same bindRoute, route same observeRoute, route same completeRoute, launched,
-      handed.pending, bind.bind, attachment, read, origin, drv, outputs, terminal, decoded,
-      exactReply, encoded, selected (by rw [handle]) exactReply, ?_⟩
-    have trace : Trace (verified (lineage.identity, grant.handle)) .pending
+    have progTrace : Trace (verified (lineage.identity, grant.handle)) .pending
         [.start, .bind, .observe, .complete e] .active :=
       .cons (.started .pending) (.cons (.rebound .active (by decide))
         (.cons (.observed _) (.cons (.completed .active e) (.nil .active))))
-    exact ⟨trace, Exchange.realizes trace⟩
+    exact ⟨by rw [pinned]; exact same, by rw [handle]; exact lookup, by rw [handle], claimant,
+      descriptor, samePhase.symm, already, e, b, o, r, i, j, k, m, n, _, u, v, w, q, inserted,
+      bundle, receipt, trace, bindPair, observePair, completePair, route same checked,
+      route same bindRoute, route same observeRoute, route same completeRoute, launched,
+      handed.pending, bind.bind, attachment, read, origin, drv, outputs, terminal, decoded,
+      exactReply, encoded, selected (by rw [handle]) exactReply, progTrace, Exchange.realizes progTrace⟩
 
 open Hydra.Agent.ExecutionAuthority
 open Hydra.Agent.ExecutionAuthority.CompletionHistory (Ledger retained positive_read)
@@ -333,10 +325,7 @@ private theorem Probe.step {visit : Invocation} {image : Image} {u : World}
     ∀ snapshot, visit.reply = .observation (some snapshot) → snapshot.phase = .active := by
   obtain ⟨command, reply, a, b, heard⟩ := visit
   obtain ⟨codec, ⟨_, _, run, ok, checked⟩, kind⟩ := probe
-  obtain ⟨v, _, auth, actual, encoded⟩ := Completion.invoked live codec run ok
-  have decoded := (Completion.checked_reply encoded).2
-  unfold Accepts at checked decoded
-  cases Except.ok.inj (checked.symm.trans decoded)
+  obtain ⟨v, auth, actual⟩ := Completion.emitted_interpreted live codec run ok checked
   refine ⟨⟨v, route pin auth⟩, ?_⟩
   dsimp only at kind ⊢
   rcases kind with ⟨rfl, rfl, input⟩ | ⟨rfl, ⟨seen, rfl⟩, input⟩
@@ -356,10 +345,8 @@ private theorem checked {cmd : Command} {reply : Reply} {i j : World}
     (sent : Sent (viaGrpc call scope) h cmd reply a b) :
     Refusal.RoundTrip ⟨h, cmd⟩ scope ∧
     ∃ body status, l.run (encodeRequest ⟨h, cmd⟩ scope) i = .ok (body, status) j ∧
-      status.code = .ok ∧ Accepts scope reply ⟨h, cmd⟩ body := by
-  obtain ⟨response, called, good, decoded, _⟩ := viaGrpc_answered (received sent)
-  obtain ⟨status, ran, same⟩ := pair response called
-  exact ⟨viaGrpc_request (received sent), _, _, ran, same.trans good, decoded⟩
+      status.code = .ok ∧ Accepts scope reply ⟨h, cmd⟩ body :=
+  Completion.Paired.checked pair (received sent)
 
 /-- Guarded routes whose effects remain in the authorized history. -/
 public def stable (path : Scoped.Route) : Prop := path.permitted ∧ path.observed = path.destination
@@ -398,22 +385,16 @@ private theorem liftSteps {path : Scoped.Route} {state : Scoped.State}
     | nil => exact .refl
     | cons v vs ih =>
       refine .stepL ⟨guard, atCache, later v (by simp), ?_⟩ (ih (fun w hw => later w (by simp [hw])))
-      funext origin
-      simp only [visit, Scoped.Delivery.apply]
-      split
-      · subst origin
-        exact atCache
+      funext origin; simp only [visit, Scoped.Delivery.apply]; split
+      · subst origin; exact atCache
       · rfl
   have active : first.apply state path.cache = .active := by simp [first, Scoped.Delivery.apply]
-  have run : (Scoped.session stable verified).MTr state (deliveries path (launch :: rest))
-      (first.apply state) :=
+  have run : (Scoped.session stable verified).MTr state (deliveries path (launch :: rest)) (first.apply state) :=
     .stepL ⟨guard, pending, start, rfl⟩ (loop _ active)
   have last : first.apply state path.target = .active := by rw [← same]; exact active
-  refine ⟨⟨_, run, last⟩, ?_⟩
   have trace := Scoped.project_trace aligned path.target run
-  have beginAt : state path.target = .pending := by rw [← same]; exact pending
-  rw [beginAt, last] at trace
-  simpa [deliveries, Scoped.Delivery.commandFor, List.filterMap_map, Function.comp_def] using trace
+  rw [show state path.target = .pending from same ▸ pending, last] at trace
+  exact ⟨⟨_, run, last⟩, by simpa [deliveries, Scoped.Delivery.commandFor, List.filterMap_map, Function.comp_def] using trace⟩
 
 /-- The handler order, including all intermediate probes, projects to a
 single destination session. Assume a stable destination separately from
@@ -452,10 +433,7 @@ public theorem Ordered.scoped
   let attach : Invocation := ⟨.bind, .binding .bound, i, j, true⟩
   let sample : Invocation := ⟨.observe, .observation (some snap), k, m, true⟩
   let last : Invocation := ⟨.complete e, .completion (.decided result), n, z, true⟩
-  let middle := retries ++ [attach, sample]
-  have events : log = launch :: (middle ++ [last]) :=
-    hlog.trans (by simp [middle, launch, attach, sample, last])
-  have all (visit) (mem : visit ∈ middle) : Probe l scope h image visit := by
+  have all (visit) (mem : visit ∈ retries ++ [attach, sample]) : Probe l scope h image visit := by
     rcases List.mem_append.mp mem with earlier | final
     · exact probes _ earlier
     simp only [List.mem_cons, List.not_mem_nil, or_false] at final
@@ -464,23 +442,24 @@ public theorem Ordered.scoped
       exact ⟨checkedBind.1, checkedBind.2, .inl ⟨rfl, rfl, bindAt⟩⟩
     · have checkedObserve := checked observe observed
       exact ⟨checkedObserve.1, checkedObserve.2, .inr ⟨rfl, ⟨snap, rfl⟩, observeAt⟩⟩
-  have steps (v) (mem : v ∈ middle) :=
+  have middleSteps (v) (mem : v ∈ retries ++ [attach, sample]) :=
     (all v mem).step live journal pin (post u auth) start (verified path.cache)
   obtain ⟨_, _, _, handoff⟩ := ExecutionAuthority.Worker.start_handoff start journal
   have ran : Caches.Event.Ran l.worker (history, h) ⟨.start .pending .started, heard, u, y⟩ :=
     ⟨pin, journal, start, handoff.pending⟩
-  rw [events]
+  rw [show log = launch :: ((retries ++ [attach, sample]) ++ [last]) from
+    hlog.trans (by simp [launch, attach, sample, last])]
   refine ⟨already, ?_, liftSteps guard pending (Caches.Event.step ran _) ?_⟩
   · intro v mem
-    simp only [List.mem_cons, List.mem_append, List.not_mem_nil, or_false] at mem
-    rcases mem with rfl | mid | rfl
+    simp only [List.mem_cons] at mem
+    rcases mem with rfl | mem
     · exact ⟨⟨u, route pin auth⟩, by simp [launch]⟩
-    · exact ⟨(steps v mid).1, (steps v mid).2.2⟩
-    · exact ⟨⟨q, route pin allowed⟩, by simp [last]⟩
+    rcases List.mem_append.mp mem with mid | final
+    · exact ⟨(middleSteps v mid).1, (middleSteps v mid).2.2⟩
+    · cases List.mem_singleton.mp final; exact ⟨⟨q, route pin allowed⟩, by simp [last]⟩
   · intro v mem
     rcases List.mem_append.mp mem with mid | final
-    · exact (steps v mid).2.1
-    · obtain rfl := List.mem_singleton.mp final
-      exact .completed .active e
+    · exact (middleSteps v mid).2.1
+    · cases List.mem_singleton.mp final; exact .completed .active e
 
 end Hydra.Controller.WorkerDispatch.Client.Replacement

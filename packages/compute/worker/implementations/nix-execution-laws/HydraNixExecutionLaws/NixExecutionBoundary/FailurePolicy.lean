@@ -45,38 +45,23 @@ public theorem negative_page {permission : ManagedPermission} {recover}
   unfold ManagedSource at installed
   unfold UsesExecutionAt at uses
   have entry : (worker.withTerminalJoinedFailure h.dispatch.claimant).recoverBinding journal adapter
-      ⟨h.key, h.dispatch, (adapter.identity h).occurrence⟩ true a =
-      .ok (h, .ok .busy) t := by
+      ⟨h.key, h.dispatch, (adapter.identity h).occurrence⟩ true a = .ok (h, .ok .busy) t := by
     unfold recoverBinding
-    rw [EIO.bind_eq, EIO.lift_BaseIO_eq]
-    rw [(EIO.toBaseIO_eq_ok (a := Settlement.busy) (t := t)).mpr ?_]
+    rw [EIO.bind_eq, EIO.lift_BaseIO_eq, (EIO.toBaseIO_eq_ok (a := Settlement.busy) (t := t)).mpr ?_]
     · exact EIO.pure_eq _ _
     · simp only [withTerminalJoinedFailure, uses, ↓reduceIte, callback]
-      rw [EIO.bind_of_ok _ current]
-      simp only [↓reduceIte]
-      rw [EIO.bind_of_ok _ (show managedPermission journal adapter h b = .ok (some permission) c from ?_)]
-      · simp only [Option.isSome_some, ↓reduceIte]
-        rw [EIO.bind_of_ok _ negative]
-        exact EIO.pure_eq _ _
-      · unfold managedPermission
-        rw [EIO.bind_of_ok _ claim]
-        simp only [Option.filter, same, decide_true, ↓reduceIte]
-        exact EIO.pure_eq _ _
+      rw [EIO.bind_of_ok _ current, ite_eq_left rfl, EIO.bind_of_ok _ (by
+        unfold managedPermission; rw [EIO.bind_of_ok _ claim]
+        simp only [Option.filter, same, decide_true, ↓reduceIte]; exact EIO.pure_eq _ _)]
+      simp only [Option.isSome_some, ↓reduceIte]
+      rw [EIO.bind_of_ok _ negative]; exact EIO.pure_eq _ _
   unfold reconcileManagedPage
-  rw [show (worker.withTerminalJoinedFailure h.dispatch.claimant).managed = some (journal, adapter)
-    from installed]
+  rw [show (worker.withTerminalJoinedFailure h.dispatch.claimant).managed = some (journal, adapter) from installed]
   dsimp only
-  rw [EIO.bind_of_ok _ page]
-  rw [EIO.bind_of_ok _ (show Array.mapM
-      (fun binding => (worker.withTerminalJoinedFailure h.dispatch.claimant).recoverBinding journal adapter binding true)
-      #[⟨h.key, h.dispatch, (adapter.identity h).occurrence⟩] a = .ok #[(h, .ok .busy)] t from ?_)]
-  · exact EIO.pure_eq _ _
-  rw [Array.mapM, Array.mapM.map, dite_eq_left (by simp)]
-  rw [show (#[⟨h.key, h.dispatch, (adapter.identity h).occurrence⟩] :
-      Array (ManagedBinding UInt64 UInt64 String))[0] =
-      ⟨h.key, h.dispatch, (adapter.identity h).occurrence⟩ from rfl]
-  rw [EIO.bind_of_ok _ entry]
-  rw [Array.mapM.map, dite_eq_right (by simp)]
+  rw [EIO.bind_of_ok _ page, EIO.bind_of_ok _ (by
+    rw [Array.mapM_eq_mapM_toList]; exact EIO.map_of_ok _ (by
+      simp only [List.mapM_cons, List.mapM_nil, pure_bind]
+      rw [EIO.bind_of_ok _ entry]; exact EIO.pure_eq _ _))]
   exact EIO.pure_eq _ _
 
 /-- The fields needed to attribute a negative result. The directory and

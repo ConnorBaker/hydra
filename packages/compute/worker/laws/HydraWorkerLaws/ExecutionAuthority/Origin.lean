@@ -43,51 +43,21 @@ public theorem Recovered.calls {output u v} (saved : worker.Recovered h output a
       permission.identity = boundary.identity h ∧
       recover (boundary.identity h) h x = .ok (some output) b := by
   obtain ⟨j, m, recover, permission, x, route, configured, read, same, result⟩ := saved
-  unfold Acquired at claimed
-  rw [route] at claimed
+  rw [Acquired, route] at claimed
   exact ⟨j, m, recover, permission, x, configured, claimed, read, same, result⟩
-
-private theorem recovery {j : Recovery.ManagedJournal UInt64 UInt64 String}
-    {m : ManagedExecution UInt64 UInt64 String Output} {recover output}
-    (managed : worker.managed = some (j, m))
-    (configured : m.recoverResult = some recover)
-    (ok : (OptionT.run do
-      let claim ← OptionT.mk (managedPermission j m h)
-      OptionT.mk (recover claim.identity h) : IO (Option Output)) a = .ok (some output) b) :
-    worker.Recovered h output a b := by
-  obtain ⟨claim, u, seen, got⟩ := OptionT.bind_some ok
-  unfold managedPermission at seen
-  obtain ⟨_ | p, v, read, done⟩ := EIO.bind_ok seen
-  · cases (EIO.pure_ok done).1
-  obtain ⟨eq, rfl⟩ := EIO.pure_ok done
-  obtain ⟨hp, same⟩ := Option.filter_eq_some_iff.mp eq
-  cases hp
-  have same := of_decide_eq_true same
-  exact ⟨_, _, _, _, _, managed, configured, read, same, same ▸ got⟩
 
 private theorem recover_or_local {phase : Phase} {output : Output}
     (observed : worker.observe h a = .ok (some ⟨phase, some (.ok output)⟩) b) :
     ∃ x y row, worker.verify a = .ok () x ∧ worker.observeLocal h x = ⟨some row, y⟩ ∧
       row.phase = phase ∧ ((row.reply = some (.ok output) ∧ y = b) ∨
         (row.reply.any (·.isOk) = false ∧ worker.Recovered h output y b)) := by
-  unfold observe at observed
-  obtain ⟨_, x, valid, rest⟩ := EIO.bind_ok observed
-  obtain ⟨_ | row, y, localIO, result⟩ := EIO.bind_ok rest
-  · cases (EIO.pure_ok result).1
-  refine ⟨x, y, row, valid, EIO.lift_BaseIO_ok localIO, ?_⟩
-  simp only at result
-  split at result
-  · obtain ⟨heq, rfl⟩ := EIO.pure_ok result; cases Option.some.inj heq; exact ⟨rfl, .inl ⟨rfl, rfl⟩⟩
-  · rename_i need
-    cases hm : worker.managed <;> simp only [hm] at result
-    · obtain ⟨heq, rfl⟩ := EIO.pure_ok result; cases Option.some.inj heq; exact ⟨rfl, .inl ⟨rfl, rfl⟩⟩
-    · rename_i jm
-      cases hr : jm.2.recoverResult <;> simp only [hr] at result
-      · obtain ⟨heq, rfl⟩ := EIO.pure_ok result; cases Option.some.inj heq; exact ⟨rfl, .inl ⟨rfl, rfl⟩⟩
-      · obtain ⟨attempt, z, action, returned⟩ := EIO.bind_ok result
-        split at returned <;> (obtain ⟨heq, rfl⟩ := EIO.pure_ok returned; cases Option.some.inj heq)
-        · exact ⟨rfl, .inr ⟨by simp at need; exact need.1.1, recovery hm hr (EIO.lift_toBaseIO_ok action)⟩⟩
-        · simp at need; exact Bool.noConfusion (show true = false from need.1.1)
+  obtain ⟨x, y, row, valid, localIO, rfl, ⟨eqRow, rfl | empty⟩ |
+      ⟨empty, _, _, j, boundary, recover, permission, w, out, managed, configured, read, same, got, eq⟩⟩ :=
+    observe_cases observed
+  · exact ⟨x, y, row, valid, localIO, rfl, .inl ⟨congrArg (·.reply) eqRow, rfl⟩⟩
+  · rw [eqRow] at empty; cases empty
+  · cases eq
+    exact ⟨x, y, row, valid, localIO, rfl, .inr ⟨empty, _, _, _, _, _, managed, configured, read, same, got⟩⟩
 
 /-- The first exact hit retains its action between the Start write
 and the observation's locked read. Require phase continuity separately
@@ -167,17 +137,14 @@ public theorem start_origin {keepPhase : Bool} {phase : Phase} {output : Output}
     (keepPhase → phase = .active) ∧ worker.Origin h output s t a b := by
   obtain ⟨u, v, claimed, handed⟩ := start_handoff began journal
   obtain ⟨x, y, localRow, valid, seen, eq, why⟩ := recover_or_local observed
-  have prior := handed
-  obtain ⟨rows, i, row, action, written, read, old, pending, rfl, hit, write, release⟩ := prior
-  have snapshot := congrArg ST.Out.val seen
-  obtain ⟨_, n, after, rfl, found, _⟩ := local_read snapshot
+  obtain ⟨rows, i, row, _, written, read, old, pending, rfl, hit, write, release⟩ := handed
+  have snapshot := congrArg ST.Out.val seen; obtain ⟨_, n, after, rfl, found, _⟩ := local_read snapshot
   obtain ⟨task, unchanged⟩ := preserved rows i row u v written x read old pending claimed write release
     valid _ _ _ _ hit found
-  have obs := get_row found snapshot
-  subst localRow
-  rw [sample_action task] at why
+  cases get_row found snapshot; rw [sample_action task] at why
   exact ⟨fun kept => eq.symm.trans ((phase_eq _ _).trans (unchanged kept)), u, v, _, y, claimed,
-    handed, ⟨x, valid, rfl, congrArg ST.Out.state seen⟩, why⟩
+    ⟨rows, i, row, _, written, read, old, pending, rfl, hit, write, release⟩,
+    ⟨x, valid, rfl, congrArg ST.Out.state seen⟩, why⟩
 
 /-- A locked cache image in array order. Include every entry so that a
 read cannot silently skip an earlier conflicting binding. Task equality
@@ -242,8 +209,7 @@ public theorem Posted.rebound (posted : worker.Posted h s t snapshot)
   obtain ⟨i, row, hit, active⟩ := posted.hit start journal
   obtain ⟨x, rows, _, _, verified, read, _, found⟩ := attached
   rw [← seen x verified, read, restore] at hit
-  obtain ⟨prior, _⟩ := Option.filter_eq_some_iff.mp hit
-  rw [prior] at found
+  rw [(Option.filter_eq_some_iff.mp hit).1] at found
   exact ⟨found.1, found.2.2.1.symm.trans active⟩
 
 /-- A positive observation samples the active phase at that locked read.
@@ -255,8 +221,7 @@ public theorem Posted.observed (posted : worker.Posted h s t snapshot)
   obtain ⟨i, row, hit, active⟩ := posted.hit start journal
   obtain ⟨x, _, check, value, same⟩ := local_phase read
   obtain ⟨_, _, _, rfl, found, phase⟩ := local_read value
-  rw [← input x check, restore] at hit
-  cases hit.symm.trans found
+  rw [← input x check, restore] at hit; cases hit.symm.trans found
   exact same.symm.trans (phase.symm.trans active)
 
 /-- The task and phase in the observed entry follow from the two actual

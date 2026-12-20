@@ -37,7 +37,7 @@ public theorem reclaim_ready_iff :
     · subst_vars
       simp_all
   · rintro ⟨u, reply, released⟩
-    exact (EST.bind_of_ok _ reply).trans ((EST.bind_of_ok _ released).trans (EST.pure_eq _ t))
+    exact (EIO.bind_of_ok _ reply).trans ((EIO.bind_of_ok _ released).trans (EIO.pure_eq _ t))
 
 /-- Ordered retirement calls on one binding, threading the world from the
 first retirement to the point immediately before physical release. -/
@@ -56,11 +56,11 @@ private theorem retireTogether_ready_iff [DecidableEq Op] {actual : Owner Op} :
     rw [retireTogether, ReadyCalls]
     constructor
     · intro ok
-      obtain ⟨h1, h2⟩ := EST.pure_ok ok
+      obtain ⟨h1, h2⟩ := EIO.pure_ok ok
       cases h1
       exact ⟨rfl, h2⟩
     · rintro ⟨rfl, rfl⟩
-      exact EST.pure_eq (Retirement.ready actual) s
+      exact EIO.pure_eq (Retirement.ready actual) s
   | cons a rest ih =>
     rw [retireTogether, ReadyCalls]
     constructor
@@ -71,7 +71,7 @@ private theorem retireTogether_ready_iff [DecidableEq Op] {actual : Owner Op} :
       · subst_vars; exact ⟨_, ‹_›, (ih.mp ‹_›).2⟩
       all_goals (subst_vars; simp_all)
     · rintro ⟨rfl, u, reply, calls⟩
-      exact (EST.bind_of_ok _ reply).trans (by simpa using ih.mpr ⟨rfl, calls⟩)
+      exact (EIO.bind_of_ok _ reply).trans (by simpa using ih.mpr ⟨rfl, calls⟩)
 
 /-- Acknowledgment is equivalent to exact agreement in roster order
 followed by a successful release of the same owner and reference. -/
@@ -98,14 +98,14 @@ public theorem reclaimTogether_error_of_ready [DecidableEq Op] {u : World} {e : 
   unfold reclaimTogether reclaim
   constructor
   · intro failed
-    rcases EST.bind_error_iff.mp failed with early | ⟨_, _, reply, rest⟩
+    rcases EIO.bind_error_iff.mp failed with early | ⟨_, _, reply, rest⟩
     · cases ready.symm.trans early
     cases ready.symm.trans reply
-    rcases EST.bind_error_iff.mp rest with released | ⟨_, _, _, impossible⟩
+    rcases EIO.bind_error_iff.mp rest with released | ⟨_, _, _, impossible⟩
     · exact released
-    · exact (EST.pure_error_absurd impossible).elim
+    · exact (EIO.pure_error_absurd impossible).elim
   · intro failed
-    exact (EST.bind_of_ok _ ready).trans (EST.bind_of_error _ failed)
+    exact (EIO.bind_of_ok _ ready).trans (EIO.bind_of_error _ failed)
 
 private theorem ReadyCalls.member (calls : ReadyCalls owner ref others s t)
     (mem : authority ∈ others) :
@@ -207,10 +207,10 @@ public theorem reclaim_blocked {status : Retirement Op} (denied : ∀ o, status 
     (reply : authority.retire ref s = .ok status t) :
     reclaim authority backend ref s = .ok status t := by
   unfold reclaim
-  refine (EST.bind_of_ok _ reply).trans ?_
+  refine (EIO.bind_of_ok _ reply).trans ?_
   cases status with
   | ready o => exact (denied o rfl).elim
-  | _ => exact EST.pure_eq _ t
+  | _ => exact EIO.pure_eq _ t
 
 end Hydra.Completion.ManagedRetention
 

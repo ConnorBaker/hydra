@@ -9,6 +9,7 @@ import all HydraWorker.ExecutionAuthority.Completion
 public import HydraFoundationProof.WP
 import all HydraWorker.NamedAuthority.Completion
 public import HydraWorkerLaws.ExecutionAuthority.Completion
+import all HydraWorkerLaws.ExecutionAuthority.Observation
 
 namespace Hydra.Agent.NamedAuthority
 
@@ -31,10 +32,7 @@ private theorem installed
     (opened : openWorker route call execute trust source s = .ok worker t) :
     UsesJournal worker route call source ∧
     ∀ h, worker.UsesExecutionAt h (route.execution call h) := by
-  unfold openWorker openDirectWorker at opened
-  obtain ⟨_, _, _, rest⟩ := EIO.bind_ok opened
-  obtain ⟨_, _, _, ret⟩ := EIO.bind_ok rest
-  obtain ⟨rfl, rfl⟩ := EIO.pure_ok ret
+  obtain ⟨_, rfl⟩ := ExecutionAuthority.Worker.openDirectWorker_eq opened
   exact ⟨⟨rfl, rfl⟩, fun _ => rfl⟩
 
 /-- Opening the worker fixes the claim source in its launch journal. -/

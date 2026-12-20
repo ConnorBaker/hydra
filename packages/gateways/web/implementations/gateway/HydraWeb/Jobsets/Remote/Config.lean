@@ -106,30 +106,7 @@ structure RemoteConfig where
 
 instance : FromJson RemoteConfig where
   fromJson? json := Hydra.Config.decodeObj json fun fields =>
-    let mkConfig
-        (plannedRealization headlessReconciliation : Bool)
-        (evaluator : Option RemoteEvaluator)
-        (retainedEvaluators : Array RemoteEvaluator)
-        (profiles : Array RemoteProfile)
-        (shards : Array ShardConfig.Policy)
-        (shardReplayReports reportReconstructionBytes : Option Nat)
-        (registry : RemoteRegistry)
-        (notifications : Option BuildNotifications.Config)
-        (independentRegistry : Option EvaluationAdmission.RegistryRoute)
-        (triggerRegistry : Option JobsetRunRegistry.ColocatedSQLite.Route)
-        (reservations : Option RemoteReservations)
-        (publication : Option Publication.Config)
-        (evaluationAdmission : Option EvaluationAdmission.Config)
-        (readGrants : Bool)
-        (namedQueue : Option NamedQueue.Config)
-        (realizationWorker : Option NativeWorker.Config) : RemoteConfig :=
-      { plannedRealization, headlessReconciliation, evaluator, retainedEvaluators, profiles,
-        shards, shardReplayReports, reportReconstructionBytes, registry, notifications,
-        independentRegistry, triggerRegistry, reservations, publication, evaluationAdmission,
-        readGrants, namedQueue, realizationWorker }
-    mkConfig <$>
-      Hydra.Config.fieldD fields "plannedRealization" false <*>
-      Hydra.Config.fieldD fields "headlessReconciliation" false <*>
+    RemoteConfig.mk <$>
       Hydra.Config.optField fields "evaluator" <*>
       Hydra.Config.fieldD fields "retainedEvaluators" #[] <*>
       Hydra.Config.fieldD fields "profiles" #[] <*>
@@ -138,14 +115,16 @@ instance : FromJson RemoteConfig where
       Hydra.Config.optField fields "reportReconstructionBytes" <*>
       Hydra.Config.field fields "registry" <*>
       Hydra.Config.optField fields "notifications" <*>
-      Hydra.Config.optField fields "independentRegistry" <*>
       Hydra.Config.optField fields "triggerRegistry" <*>
+      Hydra.Config.optField fields "independentRegistry" <*>
       Hydra.Config.optField fields "reservations" <*>
       Hydra.Config.optField fields "publication" <*>
       Hydra.Config.optField fields "evaluationAdmission" <*>
-      Hydra.Config.fieldD fields "readGrants" false <*>
+      Hydra.Config.optField fields "realizationWorker" <*>
       Hydra.Config.optField fields "namedQueue" <*>
-      Hydra.Config.optField fields "realizationWorker"
+      Hydra.Config.fieldD fields "readGrants" false <*>
+      Hydra.Config.fieldD fields "headlessReconciliation" false <*>
+      Hydra.Config.fieldD fields "plannedRealization" false
 
 /-- Apply the native reader default to all routes, including relocated shards. -/
 @[expose] public def RemoteConfig.reconstructionBytes (remote : RemoteConfig) : Nat :=

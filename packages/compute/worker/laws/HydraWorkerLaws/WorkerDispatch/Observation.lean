@@ -110,32 +110,28 @@ private theorem lifted_policy {action : IO Bool} {b : Bool} (h : action s = .ok 
 variable {accept : Evidence → IO Bool} {snapshot : Snapshot} {started : Option StartResult}
   {completion : Option CompletionReply}
 
+section
+set_option experimental.vcgen true
+
 private theorem proposal_ok {seen start}
     (h : Succeeds (client.propose grant accept seen start)
       (.observed (some snapshot) started completion) s t) :
     seen = some snapshot ∧ start = started ∧
       Proposal client grant.handle accept snapshot completion s t := by
-  unfold Client.propose at h
-  split at h
-  · rename_i e he
-    obtain ⟨r, u, test, ret⟩ := ExceptT.bind_ok h
-    rcases r with _ | (_ | _)
-    · exact (throw_not ret).elim
-    · obtain ⟨⟨⟩, rfl⟩ := pure_ok ret
-      simp only [Option.bind_some] at he
-      exact ⟨rfl, rfl, by unfold Proposal; rw [he]; exact policy test⟩
-    · obtain ⟨r, _, call, done⟩ := ExceptT.bind_ok ret
-      cases r <;> try exact (throw_not done).elim
-      obtain ⟨⟨⟩, rfl⟩ := pure_ok done
-      simp only [Option.bind_some] at he
-      exact ⟨rfl, rfl, by unfold Proposal; rw [he]; exact ⟨_, policy test, call_ok call⟩⟩
-  · rename_i _ he
-    obtain ⟨⟨⟩, rfl⟩ := pure_ok h
-    simp only [Option.bind_some] at he
-    refine ⟨rfl, rfl, ?_⟩
-    unfold Proposal
-    split
-    · exact (he _ ‹_›).elim
+  apply Triple.of_ExceptT_ok (P := id (seen = some snapshot ∧ start = started ∧
+      Proposal client grant.handle accept snapshot completion s t)) h
+  unfold Client.propose Client.call
+  vcgen
+  all_goals
+    simp only [Progress.observed.injEq, Except.ok.injEq, id] at *
+    obtain ⟨rfl, rfl, _⟩ := ‹seen = some snapshot ∧ _›
+    subst_vars
+    refine ⟨rfl, rfl, ?_⟩; unfold Proposal
+  · rw [‹snapshot.localReply = some (Except.ok _)›]; exact ‹accept _ _ = .ok false _›
+  · rw [‹snapshot.localReply = some (Except.ok _)›]; exact ⟨_, ‹accept _ _ = .ok true _›,
+      call_ok (show Succeeds (client.call grant (.complete _)) (.completion _) _ _ from ‹_›)⟩
+  · split
+    · exact False.elim (‹∀ (e : Evidence), _ = some (Except.ok e) → False› _ (by simpa using ‹_ = _›))
     · exact ⟨rfl, rfl⟩
 
 /-- Direct calls between a positive bind and the final observation. Only a
@@ -167,33 +163,28 @@ private theorem advance_checked
       CheckedBeforeObservation client grant.handle snapshot started b u ∧
       Sent client grant.handle .observe (.observation (some snapshot)) u v ∧
       Proposal client grant.handle accept snapshot completion v t := by
-  unfold Client.advance at h
-  obtain ⟨binding, b, initiated, afterBind⟩ := ExceptT.bind_ok h
-  split at afterBind
-  case isFalse =>
-    obtain ⟨eq, _⟩ := pure_ok afterBind
-    contradiction
-  subst binding
-  obtain ⟨seen, u, initial, afterRead⟩ := ExceptT.bind_ok afterBind
-  split at afterRead
-  · rename_i pending
-    obtain ⟨r, v, start, rest⟩ := ExceptT.bind_ok afterRead
-    cases r <;> try
-      obtain ⟨_, _, thrown, _⟩ := ExceptT.bind_ok rest
-      exact (throw_not thrown).elim
-    obtain ⟨_, w, fresh, done⟩ := ExceptT.bind_ok rest
-    obtain ⟨rfl, rfl, proposal⟩ := proposal_ok done
-    cases seen with
-    | none => contradiction
-    | some first =>
-      simp at pending
-      exact ⟨(read fresh).2, _, _, _, bound initiated,
-        ⟨_, _, pending, (read initial).2, (read initial).1, call_ok start⟩,
-        (read fresh).1, proposal⟩
-  · rename_i ordinary
-    obtain ⟨rfl, rfl, proposal⟩ := proposal_ok afterRead
-    simp at ordinary
-    exact ⟨(read initial).2, _, _, _, bound initiated, ⟨ordinary, rfl⟩, (read initial).1, proposal⟩
+  apply Triple.of_ExceptT_ok (P := id (snapshot.replyFitsPhase = true ∧
+      ∃ b u v, Sent client grant.handle .bind (.binding .bound) s b ∧
+        CheckedBeforeObservation client grant.handle snapshot started b u ∧
+        Sent client grant.handle .observe (.observation (some snapshot)) u v ∧
+        Proposal client grant.handle accept snapshot completion v t)) h
+  unfold Client.bind Client.observe Client.call
+  vcgen
+  all_goals try contradiction
+  all_goals
+    subst_vars
+    simp only [Option.any_eq_true, Option.all_eq_true, id] at *
+    obtain ⟨rfl, rfl, prop⟩ := proposal_ok ‹(client.propose grant accept _ _).run _ = _›
+    refine ⟨‹∀ y, some snapshot = some y → y.replyFitsPhase = true› snapshot rfl, _, _, _,
+      call_ok (show Succeeds (client.call grant .bind) (.binding .bound) _ _ from ‹_›), ?_,
+      call_ok (show Succeeds (client.call grant .observe) (.observation (some snapshot)) _ _ from ‹_›), prop⟩
+  · obtain ⟨first, hmem, hp⟩ := ‹∃ y, _ = some y ∧ _›; cases hmem
+    exact ⟨first, _, by simpa using hp, ‹∀ y, some first = some y → y.replyFitsPhase = true› first rfl,
+      call_ok (show Succeeds (client.call grant .observe) (.observation (some first)) _ _ from ‹_›),
+      call_ok (show Succeeds (client.call grant .start) (.start _) _ _ from ‹_›)⟩
+  · exact ⟨fun hp => ‹¬ ∃ y, some snapshot = some y ∧ _› ⟨snapshot, rfl, by simp [hp]⟩, rfl⟩
+
+end
 
 /-- Even a custom adapter cannot return a local result through advance
 at a phase preceding launch. No continuity between distinct caches is needed. -/

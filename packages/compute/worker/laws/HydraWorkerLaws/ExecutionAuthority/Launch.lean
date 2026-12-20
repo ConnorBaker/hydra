@@ -5,6 +5,7 @@ public import HydraFoundationProof.Mutex
 import all HydraWorker.ExecutionAuthority.Core
 import all HydraAuthority.WorkerExecution
 public import HydraWorkerLaws.ExecutionAuthority.Observation
+import all HydraWorkerLaws.ExecutionAuthority.Observation
 
 /-! Recover the locked cache read and physical handoff from actual worker
 calls. A completed handler may have lost its reply to the controller.
@@ -19,44 +20,6 @@ open Hydra.WP Std.WP
 variable {Output Decision : Type}
     {worker : Worker UInt64 UInt64 String Output Decision}
     {handle : DispatchHandle} {s t : World}
-
-private theorem atomic_ok {α β} {m : Std.Mutex α} {body : Std.AtomicT α IO β}
-    {r : β} (ok : m.atomically body s = .ok r t) :
-    ∃ u, body (Mutex.ref m) (m.mutex.lock s).state = .ok r u ∧ (m.mutex.unlock u).state = t :=
-  Mutex.atomically_ok ok
-
-private abbrev Atomic {α β} (m : Std.AtomicT α IO β) (ref : IO.Ref α) (s : World) (r : β) (t : World) := m ref s = .ok r t
-
-private theorem atomic_bind {α β γ} {ref : IO.Ref α} {m : Std.AtomicT α IO β}
-    {f : β → Std.AtomicT α IO γ} {r : γ} (h : (m >>= f) ref s = .ok r t) :
-    ∃ b u, m ref s = .ok b u ∧ Atomic (f b) ref u r t :=
-  AtomicT.bind_ok.mp h
-
-private theorem atomic_pure_bind {α β γ} (x : β) (f : β → Std.AtomicT α IO γ) (r : IO.Ref α) (s : World) :
-    (pure x >>= f) r s = f x r s :=
-  AtomicT.pure_bind_eq x f r s
-
-private theorem atomic_pure_ok {α β} {a b : β} {r : IO.Ref α} {s t : World}
-    (h : (pure a : Std.AtomicT α IO β) r s = .ok b t) : a = b ∧ s = t :=
-  AtomicT.pure_ok h
-
-private theorem atomic_lift_baseIO_ok {α β} {x : BaseIO β} {r : IO.Ref α} {b : β} {s t : World}
-    (h : (liftM x : Std.AtomicT α IO β) r s = .ok b t) : x s = .mk b t :=
-  AtomicT.lift_BaseIO_EIO_ok h
-
-private theorem atomic_lift_io_ok {α β} {x : IO β} {r : IO.Ref α} {b : β} {s t : World}
-    (h : (liftM x : Std.AtomicT α IO β) r s = .ok b t) : x s = .ok b t :=
-  AtomicT.lift_EIO_ok h
-
-private theorem atomic_map_pure_ne {α β γ} {f : β → γ} {x : Std.AtomicT α IO β}
-    {r : IO.Ref α} {s t : World} {c : γ}
-    (h : (f <$> x) r s = .ok c t) (hne : ∀ b, f b ≠ c) : False :=
-  AtomicT.map_ne_absurd h hne
-
-private theorem read_ok {α} {ref : IO.Ref α} {rows : α}
-    (h : (get : Std.AtomicT α IO α) ref s = .ok rows t) :
-    (ref.get : BaseIO α) s = ⟨rows, t⟩ :=
-  AtomicT.get_ok h
 
 /-- The worker uses a launch journal. -/
 public def Journaled (worker : Worker UInt64 UInt64 String Output Decision) : Prop :=
@@ -134,73 +97,55 @@ private theorem sample_unique {r1 r2 : Bool} {xs1 xs2 : Entries Output} {u1 u2 :
   obtain ⟨_, _, v1, e1, g1⟩ := s1; obtain ⟨_, _, v2, e2, g2⟩ := s2
   cases v1.symm.trans v2; cases e1.symm.trans e2; cases g1.symm.trans g2; exact ⟨rfl, rfl, rfl⟩
 
+private theorem set_EIO_of_ref {ε α : Type} {v : α} {r : IO.Ref α} {u z : World}
+    (h : ST.Ref.set (m := BaseIO) r v u = { val := (), state := z }) :
+    (set v : Std.AtomicT α (EIO ε) Unit) r u = .ok () z := by
+  rw [AtomicT.set_EIO_eq]; exact congrArg (fun x : ST.Out IO.RealWorld Unit => EST.Out.ok () x.state) h
+
+section
+set_option experimental.vcgen true
+
 /-- Every fresh start under a launch journal, including one with a lost
 reply, acquired permission and posted work on the exact cache entry. -/
 public theorem start_handoff
     (ok : worker.start handle s = .ok .started t)
     (journ : worker.Journaled) :
     ∃ u v, worker.Acquired handle u v ∧ worker.Handoff handle s u v t := by
-  unfold start at ok
-  obtain ⟨_, a, check, rest⟩ := EIO.bind_ok ok
-  obtain ⟨ready, b, eligible, body⟩ := EIO.bind_ok rest
-  obtain ⟨endLock, locked, released⟩ := atomic_ok body
-  obtain ⟨rows, u, got, branch⟩ := atomic_bind locked
-  have read : sample worker handle s ready rows u := ⟨a, b, check, eligible, read_ok got⟩
-  split at branch
-  case h_2 => cases (atomic_pure_ok branch).1
-  split at branch
-  case isTrue => cases (atomic_pure_ok branch).1
-  split at branch
-  split at branch
-  case h_2 => cases (atomic_pure_ok branch).1
-  case h_3 => cases (atomic_pure_ok branch).1
-  rename_i _ i row found _ _ next _ phase
-  have eq : row.phase = .pending ∧ next = .active := by
-    revert phase; cases row.phase <;> simp [Phase.start, eq_comm]
-  obtain ⟨pending, rfl⟩ := eq
-  split at branch
-  case isFalse => cases (atomic_pure_ok branch).1
-  subst ready
-  have finish (v : World) (claim : worker.Acquired handle u v)
-      (action : Atomic (do
-        let task ← IO.asTask (worker.execute handle) (prio := .dedicated)
-        set (rows.set! i { row with phase := .active, action := some task })
-        pure StartResult.started) (Mutex.ref worker.entries) v .started endLock) :
-      ∃ u v, worker.Acquired handle u v ∧ worker.Handoff handle s u v t := by
-    obtain ⟨task, z, created, rest⟩ := atomic_bind action
-    obtain ⟨⟨⟩, w, wrote, done⟩ := atomic_bind rest
-    obtain ⟨_, hw⟩ := atomic_pure_ok done; rw [hw] at wrote
-    have createdBase := atomic_lift_baseIO_ok created
-    cases hlaunched : IO.asTask (worker.execute handle) (prio := .dedicated) v with
-    | mk lv ls =>
-      rw [hlaunched] at createdBase
-      obtain ⟨rfl, rfl⟩ := ST.Out.mk.inj createdBase
-      exact ⟨u, v, claim, rows, i, row, _, endLock, read, found, pending, by rw [hlaunched],
-        post_exact found _ rfl, by rw [hlaunched]; exact wrote, released⟩
-  dsimp only at branch
-  split at branch
-  · rename_i journal boundary managed
-    obtain ⟨_, v, acquired, action⟩ := atomic_bind branch
-    split at action
-    case isFalse => cases (atomic_pure_ok action).1
-    subst_vars; exact finish v (by unfold Acquired; rw [managed]; exact atomic_lift_io_ok acquired) action
-  · rename_i noManaged
-    split at branch
-    · rename_i journal hasJournal
-      obtain ⟨_, v, acquired, action⟩ := atomic_bind branch
-      split at action
-      case isFalse => cases (atomic_pure_ok action).1
-      subst_vars
-      refine finish v ?_ action
-      unfold Acquired
-      cases hm : worker.managed with
-      | none => exact ⟨journal, hasJournal, atomic_lift_io_ok acquired⟩
-      | some pair => exact (noManaged pair.1 pair.2 hm).elim
-    · rename_i absent
-      unfold Journaled at journ
-      cases he : worker.launches with
-      | none => simp [he] at journ
-      | some journal => exact (absent journal he).elim
+  apply Triple.of_ok (P := id (∃ u v, worker.Acquired handle u v ∧ worker.Handoff handle s u v t)) ok
+  unfold start
+  vcgen
+  all_goals dsimp only [id]
+  all_goals try contradiction
+  all_goals try {
+    subst_vars
+    have hcontra := ‹∀ (j : Recovery.Journal UInt64 UInt64 String), worker.launches = some j → False›
+    obtain ⟨j, hj⟩ := Option.isSome_iff_exists.mp (by simpa [Journaled] using journ)
+    exact False.elim (hcontra j hj)
+  }
+  all_goals try {
+    have hpend : (‹Entry UInt64 UInt64 String Output›).phase = .pending := by
+      cases hp : (‹Entry UInt64 UInt64 String Output›).phase <;> simp_all [Phase.start]
+    simp_all [Phase.start]
+  }
+  all_goals
+    have hpend : (‹Entry UInt64 UInt64 String Output›).phase = .pending := by
+      cases hp : (‹Entry UInt64 UInt64 String Output›).phase <;> simp_all [Phase.start]
+    subst_vars
+    refine ⟨_, _, ?_, _, _, _, _, _, ⟨_, _, ‹_›, ‹_›, ‹_›⟩, ‹_›, hpend,
+      congrArg (fun x : ST.Out IO.RealWorld (Task (Except IO.Error Output)) => x.val)
+        ‹(worker.execute handle).asTask Task.Priority.dedicated _ = _›,
+      post_exact (row := ‹Entry UInt64 UInt64 String Output›) ‹_› _ rfl, by
+        simp only [Phase.start, hpend] at *
+        rw [Array.set!_eq_setIfInBounds]
+        simp only [‹(worker.execute handle).asTask Task.Priority.dedicated _ = _›]
+        exact set_EIO_of_ref (ε := IO.Error) (by assumption),
+      rfl⟩
+  · unfold Acquired; rw [‹worker.managed = some _›]
+    exact ‹Recovery.ManagedJournal.claim _ _ _ _ _ = .ok .acquired _›
+  · unfold Acquired
+    cases hm : worker.managed
+    · exact ⟨_, ‹worker.launches = some _›, ‹Recovery.Journal.claim _ _ _ _ = .ok .acquired _›⟩
+    · exact absurd hm (‹∀ j b, worker.managed = some (j, b) → False› _ _)
 
 /-- A fresh Start requires a pending entry in the locked read.
 The earlier eligibility check may refer to a different state. -/
@@ -229,59 +174,29 @@ three possible initial phases. The statement does not require a delivered
 response or rule out a second worker with a different cache. -/
 public theorem bind_attachment (ok : worker.bind handle s = .ok .bound t) :
     ∃ inserted p, worker.Attachment handle s t inserted p := by
-  unfold bind at ok
-  obtain ⟨z, locked, released⟩ := atomic_ok ok
-  obtain ⟨_, a, checked, rest⟩ := atomic_bind locked
-  obtain ⟨rows, b, got, branch⟩ := atomic_bind rest
-  have read := read_ok got
-  cases found : findEntry rows handle with
-  | some pair =>
-    obtain ⟨i, row⟩ := pair
-    rw [found] at branch; simp only at branch
-    have result : (if row.handle = handle then BindResult.bound else .conflict) = .bound ∧ b = z :=
-      atomic_pure_ok branch
-    simp at result
-    refine ⟨false, row.phase, a, rows, b, z, atomic_lift_io_ok checked, read, released, ?_⟩
-    rw [found]; exact ⟨rfl, result.1, rfl, result.2⟩
-  | none =>
-    rw [found] at branch; simp only at branch
-    obtain ⟨perm, c, _, consider⟩ := atomic_bind branch
-    have pushed (p : Phase) (adm : p = .pending ∨ p = .active ∨ p = .quiescent)
-        (u : World) (done : Atomic (do
-          set (rows.push ⟨handle, p, none⟩)
-          pure BindResult.bound) (Mutex.ref worker.entries) u .bound z) :
-        ∃ inserted p, worker.Attachment handle s t inserted p := by
-      obtain ⟨⟨⟩, hw, wrote, done⟩ := atomic_bind done
-      obtain ⟨_, hdone⟩ := atomic_pure_ok done; rw [hdone] at wrote
-      refine ⟨true, p, a, rows, b, z, atomic_lift_io_ok checked, read, released, ?_⟩
-      rw [found]; exact ⟨rfl, adm, _, wrote⟩
-    cases perm with
-    | none =>
-      obtain ⟨current, u, _, result⟩ := atomic_bind consider
-      by_cases h : current = some handle.dispatch <;>
-        simp only [h, ↓reduceIte, Atomic, atomic_pure_bind] at result
-      · exact pushed _ (.inl rfl) u result
-      · cases (atomic_pure_ok result).1
-    | some kind => cases kind with
-      | unknown => simp only [Atomic, atomic_pure_bind] at consider; cases (atomic_pure_ok consider).1
-      | retiredUnused => simp only [Atomic, atomic_pure_bind] at consider; exact pushed _ (.inr (.inr rfl)) c consider
-      | unrecorded =>
-        obtain ⟨current, u, _, result⟩ := atomic_bind consider
-        by_cases h : current = some handle.dispatch <;>
-          simp only [h, ↓reduceIte, Atomic, atomic_pure_bind] at result
-        · exact pushed _ (.inl rfl) u result
-        · cases (atomic_pure_ok result).1
-      | claimed | retiredClaimed =>
-        simp only at consider
-        split at consider
-        case h_2 => simp only [Atomic, atomic_pure_bind] at consider; cases (atomic_pure_ok consider).1
-        obtain ⟨managed, u, _, result⟩ := atomic_bind consider
-        cases managed with
-        | none => simp only [Option.map_none, Atomic, atomic_pure_bind] at result; cases (atomic_pure_ok result).1
-        | some claim =>
-          simp only [Option.map_some, Atomic, atomic_pure_bind] at result
-          exact pushed (if claim.quiescence.isSome then .quiescent else .active)
-            (.inr (by split <;> simp)) u result
+  apply Triple.of_ok (P := id (∃ inserted p, worker.Attachment handle s t inserted p)) ok
+  unfold bind
+  vcgen
+  all_goals dsimp only [id]
+  all_goals try contradiction
+  all_goals subst_vars
+  · exact ⟨false, _, _, _, _, _, ‹_›, ‹_›, rfl, by
+      rw [‹findEntry _ handle = some _›]
+      exact ⟨rfl, by split_ifs at ‹(if _ then _ else _) = _›; simp_all, rfl, rfl⟩⟩
+  all_goals {
+    have hnone : findEntry entries handle = none := by
+      cases hfe : findEntry entries handle with | none => rfl | some p => cases p; simp_all
+    exact ⟨true, _, _, _, _, _, ‹_›, ‹_›, rfl, by
+      rw [hnone]
+      refine ⟨rfl, ?_, _, set_EIO_of_ref (ε := IO.Error)
+        ‹ST.Ref.set (m := BaseIO) (Mutex.ref worker.entries) _ _ = _›⟩
+      first
+      | (cases ‹Option Recovery.ManagedPermission› <;> simp_all; split_ifs at * <;> simp_all)
+      | (split_ifs at *; simp_all)
+      | simp⟩
+  }
+
+end
 
 /-- The pending read is recoverable from the exact task submission alone. -/
 public theorem Handoff.pending {u v} (handoff : worker.Handoff handle s u v t) :
@@ -300,10 +215,7 @@ public theorem opened {execute attest}
     (opened : openWorker store execute attest (some journal) s = .ok worker t) :
     worker.Journaled ∧ ∀ (h : DispatchHandle) u v, worker.Acquired h u v ↔
       journal.claim h.key h.dispatch u = .ok .acquired v := by
-  unfold openWorker at opened
-  obtain ⟨_, _, _, rest⟩ := EIO.bind_ok opened
-  obtain ⟨_, _, _, done⟩ := EIO.bind_ok rest
-  obtain ⟨rfl, rfl⟩ := EIO.pure_ok done
+  obtain ⟨_, rfl⟩ := openDirectWorker_eq opened
   exact ⟨rfl, fun h u v => by simp [Acquired]⟩
 
 /-- The managed claim and the posted action use one journal and one
@@ -317,15 +229,8 @@ public def ManagedLaunch (worker : Worker UInt64 UInt64 String Output Decision)
 private theorem managedAt {lineage execution release boundary}
     (opened : openManagedWorkerAt lineage execution release journal boundary s = .ok worker t) :
     ∃ j, journal.managed = some j ∧ worker.ManagedLaunch journal j boundary := by
-  unfold openManagedWorkerAt at opened
-  obtain ⟨_, _, _, rest⟩ := EIO.bind_ok opened
-  cases found : journal.managed <;> simp only [found] at rest
-  · exact absurd (EIO.throw_ok_absurd rest) False.elim
-  · rename_i j
-    obtain ⟨_, _, _, post⟩ := EIO.bind_ok rest
-    obtain ⟨_, _, _, done⟩ := EIO.bind_ok post
-    obtain ⟨rfl, rfl⟩ := EIO.pure_ok done
-    exact ⟨j, rfl, rfl, rfl, fun _ => rfl⟩
+  obtain ⟨j, _, found, rfl⟩ := openManagedWorkerAt_eq opened
+  exact ⟨j, found, rfl, rfl, fun _ => rfl⟩
 
 /-- Opening the local worker installs the journal capability and the
 boundary action together, independently of its completion guard. -/
@@ -379,47 +284,38 @@ public def Missing (worker : Worker UInt64 UInt64 String Output Decision)
     (handle : DispatchHandle) (s : World) : Prop :=
   ∃ ready rows u, sample worker handle s ready rows u ∧ findExact rows handle = none
 
+section
+set_option experimental.vcgen true
+
 /-- A returned Start result either arises from a local read, or reports
 unavailability after a cache miss. A miss is outside the attached session. -/
 public theorem start_read {result} (ok : worker.start handle s = .ok result t) :
     (∃ p, worker.StartRead handle s p) ∨ (worker.Missing handle s ∧ result = .unavailable) := by
-  unfold start at ok
-  obtain ⟨_, a, check, rest⟩ := EIO.bind_ok ok
-  obtain ⟨ready, b, eligible, body⟩ := EIO.bind_ok rest
-  obtain ⟨_, locked, _⟩ := atomic_ok body
-  obtain ⟨rows, u, got, branch⟩ := atomic_bind locked
-  have read : sample worker handle s ready rows u := ⟨a, b, check, eligible, read_ok got⟩
-  cases found : findExact rows handle with
-  | none =>
-    rw [found] at branch
-    obtain ⟨rfl, _⟩ := atomic_pure_ok branch
-    exact .inr ⟨⟨ready, rows, _, read, found⟩, rfl⟩
-  | some pair => exact .inl ⟨pair.2.phase, ready, rows, u, pair.1, pair.2, read, found, rfl⟩
+  apply Triple.of_ok (P := id ((∃ p, worker.StartRead handle s p) ∨
+      (worker.Missing handle s ∧ result = .unavailable))) ok
+  unfold start
+  vcgen
+  all_goals subst_vars
+  all_goals first
+    | exact .inl ⟨_, _, _, _, _, _, ⟨_, _, ‹_›, ‹_›, ‹_›⟩, ‹_›, rfl⟩
+    | exact .inr ⟨⟨_, _, _, ⟨_, _, ‹_›, ‹_›, ‹_›⟩, by
+        cases h : findExact _ handle with | none => rfl | some p => cases p; simp_all⟩, rfl⟩
 
 /-- An existing action reply is impossible from a pending cache entry,
 even if a different worker has already consumed the same grant. -/
 public theorem pending_not_existing (seen : worker.StartRead handle s .pending)
     (t : World) : worker.start handle s ≠ .ok .existing t := by
   intro ok
-  unfold start at ok
-  obtain ⟨_, a, verify, rest⟩ := EIO.bind_ok ok
-  obtain ⟨ready, b, eligible, body⟩ := EIO.bind_ok rest
-  obtain ⟨_, locked, _⟩ := atomic_ok body
-  obtain ⟨rows, u, got, branch⟩ := atomic_bind locked
-  obtain ⟨_, _, _, _, _, s', found, pending⟩ := seen
-  obtain ⟨rfl, rfl, rfl⟩ := sample_unique ⟨a, b, verify, eligible, read_ok got⟩ s'
-  rw [found] at branch
-  simp [pending, Phase.start] at branch
-  split at branch
-  case isFalse => cases (atomic_pure_ok branch).1
-  split at branch
-  case' h_2 => split at branch
+  apply Triple.of_ok (P := id False) ok
+  unfold start
+  vcgen
+  all_goals dsimp only [id]
+  all_goals try contradiction
   all_goals
-    obtain ⟨_, _, _, result⟩ := atomic_bind branch
-    split at result
-    case isFalse => cases (atomic_pure_ok result).1
-    obtain ⟨_, _, _, posted⟩ := atomic_bind result
-    exact False.elim (atomic_map_pure_ne posted (by simp))
+    obtain ⟨_, _, _, _, _, s2, here, hp⟩ := seen
+    obtain ⟨rfl, rfl, rfl⟩ := sample_unique ⟨_, _, ‹_›, ‹_›, ‹_›⟩ s2
+    cases (‹findExact _ handle = some _›).symm.trans here
+    simp_all [Phase.start]
 
 /-- Action presence at the second, locked Start read. The preflight
 check can already have failed before this read. -/
@@ -434,16 +330,17 @@ public theorem active_retry {present : Bool} {result : StartResult}
     (ok : worker.start handle s = .ok result t)
     (seen : worker.StartRead handle s .active) (kept : worker.StartAction handle s present) :
     result = if present then .existing else .unavailable := by
-  unfold start at ok
-  obtain ⟨_, a, verify, rest⟩ := EIO.bind_ok ok
-  obtain ⟨ready, b, eligible, body⟩ := EIO.bind_ok rest
-  obtain ⟨_, locked, _⟩ := atomic_ok body
-  obtain ⟨rows, u, got, branch⟩ := atomic_bind locked
-  obtain ⟨_, _, _, _, row, read, found, phase⟩ := seen
-  have action := kept _ _ _ _ _ read found
-  obtain ⟨rfl, rfl, rfl⟩ := sample_unique ⟨a, b, verify, eligible, read_ok got⟩ read
-  rw [found] at branch; subst present
-  cases act : row.action <;> simp [phase, act, Phase.start] at branch ⊢ <;>
-    exact (atomic_pure_ok branch).1.symm
+  apply Triple.of_ok (P := id (result = if present then .existing else .unavailable)) ok
+  unfold start
+  vcgen
+  all_goals
+    obtain ⟨_, _, _, w, row, s2, here, hp⟩ := seen
+    have action := kept _ _ _ _ _ s2 here
+    obtain ⟨rfl, rfl, rfl⟩ := sample_unique ⟨_, _, ‹_›, ‹_›, ‹_›⟩ s2
+    simp only [here] at *
+    cases hact : row.action <;> simp_all [Phase.start]
+  exact absurd ‹some _ = _›.symm (‹∀ fst row, ¬_ = some (fst, row)› _ _)
+
+end
 
 end Hydra.Agent.ExecutionAuthority.Worker

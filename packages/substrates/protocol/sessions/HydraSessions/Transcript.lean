@@ -108,28 +108,6 @@ private theorem globalTrace_labels {Role Val : Type} [DecidableEq Role]
         cases eval
         simp [label, ih rest]
 
-private theorem steps_append_iff {Role Val : Type}
-    (roles : Val → Role × Role) (distinct : ∀ m, (roles m).1 ≠ (roles m).2)
-    {messages : List Val}
-    {stepPrior stepRest : List (StraightLine.Step Role (sig Role Val) Empty)}
-    (h : steps roles distinct messages = stepPrior ++ stepRest) :
-    ∃ prior rest, messages = prior ++ rest ∧
-      stepPrior = steps roles distinct prior ∧ stepRest = steps roles distinct rest := by
-  induction messages generalizing stepPrior stepRest with
-  | nil =>
-    cases stepPrior <;> cases stepRest <;> simp [steps] at h
-    exact ⟨[], [], rfl, rfl, rfl⟩
-  | cons m tail ih =>
-    cases stepPrior with
-    | nil =>
-      simp only [List.nil_append] at h
-      exact ⟨[], m :: tail, rfl, rfl, h.symm⟩
-    | cons s sp =>
-      simp only [steps, List.map_cons, List.cons_append, List.cons.injEq] at h
-      obtain ⟨rfl, htail⟩ := h
-      obtain ⟨prior, rest, eq, hp, hr⟩ := ih htail
-      exact ⟨m :: prior, rest, by simp [eq], by simp [steps, hp], hr⟩
-
 /-- Under hub mediation, every finite run consumes a prefix of the transcript
 and leaves the projected suffix. -/
 public theorem residual {Role Val : Type} [DecidableEq Role]
@@ -147,9 +125,9 @@ public theorem residual {Role Val : Type} [DecidableEq Role]
     obtain ⟨m, _, rfl⟩ := List.mem_map.mp hs
     exact (viaHub m).imp Eq.symm Eq.symm
   obtain ⟨stepPrior, stepRest, eq, gt, finalNet⟩ := StraightLine.trace_residual touches run
-  obtain ⟨prior, rest, msgEq, hp, hr⟩ := steps_append_iff roles distinct eq
-  rw [hp] at gt
-  rw [hr] at finalNet
+  obtain ⟨prior, rest, msgEq, hp, hr⟩ := List.map_eq_append_iff.mp eq
+  rw [← hp] at gt
+  rw [← hr] at finalNet
   exact ⟨prior, rest, msgEq, globalTrace_labels gt, finalNet⟩
 
 /-- Under hub mediation, a terminating run cannot omit, reorder, or invent a communication. -/

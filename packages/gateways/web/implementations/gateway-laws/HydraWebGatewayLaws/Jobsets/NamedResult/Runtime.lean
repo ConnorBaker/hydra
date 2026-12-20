@@ -1,12 +1,6 @@
 module
 
 public import HydraWeb.Jobsets.NamedResult
-public import HydraJobsetApi.Service
-public import HydraWorkerRpc.Grpc.Activities
-public import HydraWorker.LaunchDescriptor.NamedCapacity
-public import HydraWorkerRpc.WorkerDispatch.Grpc
-public import HydraNixApi.DerivationEvidence
-public import HydraFoundationProof.WP
 public import HydraWorkerRpcLaws.WorkerDispatch.Grpc
 import all HydraJobsetApi.Service.Types
 import all HydraWeb.Jobsets.NamedResult
@@ -117,11 +111,29 @@ public theorem probe_observed {q : Query} {scope : String} {h : DispatchHandle} 
       (transport.send scope h .observe).toIO s = .ok (.ok (.observation (some snap))) t ∧
       snap.localReply = some (.ok r.evidence) ∧ snap.phase ≠ .held ∧ snap.phase ≠ .pending := by
   unfold probe at got
-  open Hydra.WP Std.WP in set_option experimental.vcgen true in
-  apply Triple.of_ok got
-  vcgen <;> simp_all [Snapshot.replyFitsPhase] <;> subst_vars
-  · rfl
-  · exact ⟨_, Hydra.WP.BaseIO.toIO_eq_ok.mpr ‹_›, ‹_›, ‹_›⟩
+  obtain ⟨reply, u, sent, rest⟩ := EIO.bind_ok got
+  cases reply with
+  | error => cases (EIO.pure_ok rest).1
+  | ok body =>
+    cases body <;> try cases (EIO.pure_ok rest).1
+    rename_i m
+    cases m with
+    | none => cases (EIO.pure_ok rest).1
+    | some snap =>
+      dsimp only at rest
+      split at rest <;> try cases (EIO.pure_ok rest).1
+      rename_i fits
+      cases hrep : snap.localReply <;> try (rw [hrep] at rest; cases (EIO.pure_ok rest).1)
+      rename_i rep
+      cases rep with
+      | error => rw [hrep] at rest; cases (EIO.pure_ok rest).1
+      | ok ev =>
+        rw [hrep] at rest; dsimp only at rest
+        split at rest
+        · obtain ⟨hr, rfl⟩ := EIO.pure_ok rest; cases hr
+          simp [Snapshot.replyFitsPhase, hrep] at fits
+          exact ⟨rfl, snap, sent, hrep, fits.1, fits.2⟩
+        · cases (EIO.pure_ok rest).1
 
 /-- A positive result from the live probe came from a successful unary
 observation of exactly the supplied dispatch, under its original scope. -/

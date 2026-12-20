@@ -191,16 +191,30 @@ def Gateway.restart (gateway : Gateway) (config : Config) (service : DurableServ
     let some schedule := restartSchedule config.evaluation grant.authority fresh | return none
     return some (NamedQueue.enroll { config with evaluation := schedule } service)
 
+/-- Verify a retained launch registration against the durable receipt and decode its raw JSON. -/
+@[expose, reducible]
+def _root_.Hydra.Web.Jobsets.DurableReceipt.verifyRegistration
+    (lookup : ByteArray → ByteArray → IO (Option (JobsetRunRegistry.Run ByteArray ByteArray)))
+    (run : DurableReceipt) (missingMsg invalidMsg mismatchMsg : String)
+    (requireEpoch : Bool := false) :
+    IO (JobsetRunRegistry.Run ByteArray ByteArray × Json) := do
+  let some registered ← lookup (toJson run.scope).compress.toUTF8 run.triggerId.toUTF8
+    | throw (IO.userError missingMsg)
+  let some text := String.fromUTF8? registered.binding
+    | throw (IO.userError invalidMsg)
+  let raw ← IO.ofExcept (Json.parse text)
+  let retained : LaunchBinding ← IO.ofExcept (fromJson? raw)
+  unless registered.attempt == run.attempt && registered.request == run.request &&
+      retained == run.binding && (!requireEpoch || retained.producer.historyEpoch.isSome) do
+    throw (IO.userError mismatchMsg)
+  return (registered, raw)
+
 /-- Recover the offers for this registered trigger, independently of current policy. -/
 def registeredOffers (registry : JobsetRunRegistry.Registry ByteArray ByteArray ByteArray ByteArray)
     (config : Config) (run : DurableReceipt) : IO (Array EvaluationEnrollment.GrantOffer) := do
-  let some registered ← registry.lookup (toJson run.scope).compress.toUTF8 run.triggerId.toUTF8
-    | throw (IO.userError "missing scheduled evaluator enrollment")
-  let json ← IO.ofExcept (parse registered.binding)
-  let retained : LaunchBinding ← IO.ofExcept (fromJson? json)
-  unless registered.attempt == run.attempt && registered.request == run.request &&
-      retained == run.binding do
-    throw (IO.userError "scheduled registration does not match this trigger")
+  let (_, json) ← run.verifyRegistration registry.lookup
+    "missing scheduled evaluator enrollment" "invalid scheduled work binding"
+    "scheduled registration does not match this trigger"
   IO.ofExcept (offers config json run.attempt)
 
 /-- Recover the original grant from the committed roster, independent of

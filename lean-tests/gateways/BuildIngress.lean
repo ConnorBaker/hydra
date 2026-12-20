@@ -1,4 +1,4 @@
-import HydraSystemLaws.Queue.BuildIngress.Replay
+import HydraSystemLaws.Queue.BuildIngress.Acknowledgment
 import HydraQueueRpc.BuildIngress
 import HydraQueueRpc.BuildIngress.Receive
 

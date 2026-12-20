@@ -2,21 +2,12 @@ module
 
 public import HydraWebGatewayLaws.Http.Endpoint
 public import HydraWebGatewayLaws.Http.StdHttpBridge
-public import HydraWebLocal.Http
-import HydraFoundationProof.WP
 import HydraFoundationProof.Mutex
 import HydraWebGatewayLaws.Http.AsyncBridge
-import all HydraJobsetApi.Protocol.JobsetGateway.Core
-import all HydraJobsetApi.Service
-import all HydraJobsetApi.Service.Types
 import all HydraWebGatewayLaws.Http.Endpoint
 import all HydraWebGatewayLaws.Http.StdHttpBridge
-import all HydraWebLocal.Http
-import all Lean.Data.Json.Printer
-import all Std.Http.Data.Body.Full
 import all Std.Http.Data.Body.Stream
 import all Std.Http.Data.Response
-import all Std.Http.Server.Connection
 
 /-! Correspondence at the boundary between the HTTP server and the jobset service. -/
 
@@ -65,7 +56,7 @@ public theorem direct_lift {α : Type} (action : IO α) (ctx : CancellationConte
       Hydra.WP.EIO.toBaseIO_eq_error.mpr done]
     dsimp only; rw [Hydra.WP.BaseIO.pure_eq]; exact ⟨rfl, rfl⟩
 
-private theorem jsonDone (status : Status) (payload : Json) (ctx : CancellationContext) (s : Token) :
+public theorem jsonDone (status : Status) (payload : Json) (ctx : CancellationContext) (s : Token) :
     ∃ response t, jsonResponse status payload none ctx s = ⟨.pure (.ok response), t⟩ ∧
       response.line.status = status ∧ StdHttpBridge.bodyData response.body = payload.compress.toUTF8 := by
   unfold jsonResponse Body.Full.ofString

@@ -1,15 +1,8 @@
 module
 
 public import HydraWebGatewayLaws.Http.Connection
-public import HydraWebGatewayLaws.Http.StdHttpBridge
-import HydraFoundationProof.WP
-import HydraWebGatewayLaws.Http.AsyncBridge
 import all HydraWebGatewayLaws.Http.Connection
-import all HydraWebGatewayLaws.Http.Historical
-import all HydraWebGatewayLaws.Http.StdHttpBridge
-import all Std.Http.Data.Body.Full
 import all Std.Http.Protocol.H1
-import all Std.Http.Server.Connection
 
 /-! A selected gateway reply at the HTTP/1 connection loop. Model the
 installed response event separately from successful transport delivery. -/
@@ -151,19 +144,10 @@ private theorem refreshed {fresh : State}
   unfold StdHttpBridge.ConnState at st fresh
   unfold StdHttpBridge.refreshDate Connection.refreshDate at date
   split at date
-  · open Hydra.WP Std.WP in
-    set_option experimental.vcgen true in
-    apply Triple.of_ok date; vcgen <;> (subst_vars; rfl)
-  have step {α β : Type} {x : IO α} {f : α → IO β} {b : β} {u v : World}
-      (hx : (x >>= f) u = .ok b v) : ∃ a w, x u = .ok a w ∧ f a w = .ok b v := by
-    open Hydra.WP Std.WP in
-    set_option experimental.vcgen true in
-    apply Triple.of_ok hx; vcgen; subst_vars; exact ⟨_, _, ‹_›, ‹_›⟩
-  obtain ⟨_, _, _, rest⟩ := step date
+  · obtain ⟨rfl, rfl⟩ := Hydra.WP.EIO.pure_ok date; exact ⟨rfl, rfl, rfl, rfl⟩
+  obtain ⟨_, _, _, rest⟩ := Hydra.WP.EIO.bind_ok date
   dsimp only at rest
-  split at rest <;>
-    (open Hydra.WP Std.WP in set_option experimental.vcgen true in
-      apply Triple.of_ok rest; vcgen <;> (subst_vars; rfl))
+  split at rest <;> (obtain ⟨rfl, rfl⟩ := Hydra.WP.EIO.pure_ok rest; exact ⟨rfl, rfl, rfl, rfl⟩)
 
 /-- Ordinary connection state immediately after a protocol step. -/
 public noncomputable def stepped (st : State) : State :=

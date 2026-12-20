@@ -51,9 +51,9 @@ public theorem registered_enrollment {roster : Array GrantOffer} {u : World}
     (read : NamedQueue.registeredOffers registry cfg run s = .ok roster t) :
     raw.attempt = run.attempt ∧ NamedQueue.decodeOffers cfg raw.binding run.attempt = .ok roster ∧ t = u := by
   apply Triple.of_ok read
-  unfold NamedQueue.registeredOffers
+  unfold NamedQueue.registeredOffers Hydra.Web.Jobsets.DurableReceipt.verifyRegistration
   set_option experimental.vcgen true in vcgen <;>
-    simp_all [scopeBytes, encode, NamedQueue.decodeOffers, Bind.bind, Except.bind]
+    simp_all [scopeBytes, encode, NamedQueue.decodeOffers, NamedQueue.parse, Bind.bind, Except.bind]
 
 /-- The original roster, its ordered grant scan and the report read that
 immediately followed it. No choice of a latest run is involved. -/

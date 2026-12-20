@@ -2,8 +2,6 @@ module
 
 public import HydraSystemLaws.Web.Jobsets.NamedPublication.History
 public import HydraSystemLaws.Delivery.NamedDelivery.Grpc
-public import HydraSystemLaws.Delivery.NamedDelivery.Issue.Delivery
-public import HydraSystemLaws.Delivery.NamedDelivery.Publication.Subscriber
 public import HydraSystemLaws.Store.PublicationRefinement.Joint.Interval
 import all HydraSystemLaws.Delivery.NamedDelivery.Publication
 import all HydraSystemLaws.Delivery.NamedDelivery.Grpc

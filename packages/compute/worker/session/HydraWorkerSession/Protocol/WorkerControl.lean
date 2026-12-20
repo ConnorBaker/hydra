@@ -66,13 +66,38 @@ public inductive Step (Confirmed : Prop) : Phase → Command → Phase → Prop 
   | released (phase : Phase) (quiescent : phase = .quiescent) :
     Step Confirmed phase .settle (phase.advance (.settle : Event Unit))
 
+/-- The command-labelled view of one held execution. -/
+public def session (Confirmed : Prop) : Cslib.LTS Phase Command := ⟨Step Confirmed⟩
+
 /-- A finite command trace with a checked execution phase at each boundary. -/
-public inductive Trace (Confirmed : Prop) : Phase → List Command → Phase → Prop where
-  /-- The empty trace remains in its starting phase. -/
-  | nil (phase : Phase) : Trace Confirmed phase [] phase
-  /-- Compose a command step with the rest of the session. -/
-  | cons : Step Confirmed before command next → Trace Confirmed next commands final →
-      Trace Confirmed before (command :: commands) final
+@[expose] public def Trace (Confirmed : Prop) : Phase → List Command → Phase → Prop :=
+  (session Confirmed).MTr
+
+/-- The empty trace remains in its starting phase. -/
+public theorem Trace.nil {Confirmed : Prop} (phase : Phase) : Trace Confirmed phase [] phase :=
+  .refl
+
+/-- Compose a command step with the rest of the session. -/
+public theorem Trace.cons {Confirmed : Prop} {before : Phase} {command : Command} {next : Phase}
+    {commands : List Command} {final : Phase}
+    (step : Step Confirmed before command next) (rest : Trace Confirmed next commands final) :
+    Trace Confirmed before (command :: commands) final :=
+  .stepL step rest
+
+@[induction_eliminator]
+public theorem Trace.recOn {Confirmed : Prop}
+    {motive : ∀ {before : Phase} {commands : List Command} {final : Phase},
+      Trace Confirmed before commands final → Prop}
+    (nil : ∀ (phase : Phase), motive (Trace.nil phase))
+    (cons : ∀ {before : Phase} {command : Command} {next : Phase}
+      {commands : List Command} {final : Phase}
+      (step : Step Confirmed before command next) (rest : Trace Confirmed next commands final),
+      motive rest → motive (Trace.cons step rest))
+    {before : Phase} {commands : List Command} {final : Phase}
+    (trace : Trace Confirmed before commands final) : motive trace := by
+  induction trace with
+  | refl => exact nil _
+  | stepL step rest ih => exact cons step rest ih
 
 /-- A live attempt reaches settlement in this sequence only with the explicit
 quiescence premise for the step after revocation. -/
@@ -109,22 +134,11 @@ public theorem live_without_quiescence {before after : Phase} {commands : List C
     | cons step _ ih => exact ih (step.keeps_live_without_quiescence live)
   exact ⟨afterLive, Phase.outstanding_holds (.inl afterLive)⟩
 
-/-- The command-labelled view of one held execution. -/
-public def session (Confirmed : Prop) : Cslib.LTS Phase Command := ⟨Step Confirmed⟩
-
 /-- Local traces and CSLib multi-step transitions describe exactly the same
 command lists and endpoint phases for one cache. -/
 public theorem trace_iff_mtr {Confirmed : Prop} {before after : Phase} {commands : List Command} :
-    Trace Confirmed before commands after ↔ (session Confirmed).MTr before commands after := by
-  constructor
-  · intro trace
-    induction trace with
-    | nil => exact .refl
-    | cons step _ ih => exact .stepL step ih
-  · intro path
-    induction path with
-    | refl => exact .nil _
-    | stepL step _ ih => exact .cons step ih
+    Trace Confirmed before commands after ↔ (session Confirmed).MTr before commands after :=
+  Iff.rfl
 
 section Replay
 

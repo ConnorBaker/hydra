@@ -1,12 +1,7 @@
 module
 
-public import HydraJobsetSession.Protocol.JobsetGateway.Service
 public import HydraWebGatewayLaws.Http.Observation
-import HydraFoundationProof.WP
-import all HydraJobsetApi.Protocol.JobsetGateway.Core
 import all HydraJobsetLaws.Protocol.JobsetGateway.Handler
-import all HydraJobsetSession.Protocol.JobsetGateway
-import all HydraJobsetSession.Protocol.JobsetGateway.Service
 import all HydraWebGatewayLaws.Http.Observation
 import all HydraWebLocal.Http
 import all Lean.Data.Json.Basic

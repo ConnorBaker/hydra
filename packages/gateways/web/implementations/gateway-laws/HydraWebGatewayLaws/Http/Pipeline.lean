@@ -1,13 +1,8 @@
 module
 
 public import HydraWebGatewayLaws.Http.Response
-public import HydraWebGatewayLaws.Http.StdHttpBridge
-import HydraFoundationProof.WP
 import HydraWebGatewayLaws.Http.AsyncBridge
-import all HydraWebGatewayLaws.Http.Response
 import all HydraWebGatewayLaws.Http.StdHttpBridge
-import all Std.Http.Data.Body.Stream
-import all Std.Http.Protocol.H1
 import all Std.Http.Server.Connection
 
 namespace Hydra.Web.Http.Observation.Pipeline

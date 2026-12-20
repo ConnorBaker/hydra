@@ -54,65 +54,59 @@ public theorem keep {k : Key} {a : Authorized.Assignment}
     cases step with
     | reserve key =>
       by_cases eq : k = key
-      · subst key
-        simp [State.reserve, Authorized.State.reserve, atKey, latest]
+      · subst key; simp [State.reserve, Authorized.State.reserve, atKey, latest]
       · cases found : mid.authority key <;> simp [State.reserve, Authorized.State.reserve, found, atKey, latest, eq]
     | grant key op request =>
-      unfold State.grant
-      split
+      unfold State.grant; split
       · by_cases eq : k = key
-        · subst key
-          simp [GrantRecovery.State.remember, Authorized.State.assign, atKey, latest]
+        · subst key; simp [GrantRecovery.State.remember, Authorized.State.assign, atKey, latest]
         · simp only [Prod.map_snd, id_eq, GrantRecovery.State.remember]
-          constructor
-          · rw [GrantRecovery.State.authority_assign_entry]
-            simp [eq, atKey]
-          · split <;> simp [eq, latest]
+          refine ⟨by rw [GrantRecovery.State.authority_assign_entry]; simp [eq, atKey], ?_⟩
+          split <;> simp [eq, latest]
       · exact ⟨atKey, latest⟩
     | resolve key who assignment result =>
       have unchanged : (mid.authority.resolve key assignment result).2 k = .terminal a d := by
         by_cases eq : k = key
-        · subst key
-          simp [Authorized.State.resolve, atKey]; split <;> exact atKey
-        · unfold Authorized.State.resolve
-          split <;> (try split) <;> simp [atKey, Function.update_of_ne eq]
-      unfold State.resolve
-      split <;> (try split) <;> simp [unchanged, atKey, latest]
+        · subst key; simp [Authorized.State.resolve, atKey]; split <;> exact atKey
+        · unfold Authorized.State.resolve; split <;> (try split) <;> simp [atKey, Function.update_of_ne eq]
+      unfold State.resolve; split <;> (try split) <;> simp [unchanged, atKey, latest]
 
 private def winner (s : Ledger) (h : DispatchHandle) : Prop :=
   (s.currentRecord h.key).map (fun (_, row) => (row.request.claimant, row.receipt)) =
     some (h.dispatch.claimant, .granted h.dispatch.assignment)
 
-private theorem pending (first : worker.Report h d .committed s) :
-    s.authority h.key = .pending (some h.dispatch.assignment) ∧ winner s h := by
-  have answer := first.guarded
+private theorem committed_authority {s : Ledger} {h : DispatchHandle} {d : Outcome}
+    (ok : (s.resolve h.key h.dispatch.claimant h.dispatch.assignment d).1 = .committed) :
+    s.authority h.key = .pending (some h.dispatch.assignment) ∧ winner s h ∧
+      (s.resolve h.key h.dispatch.claimant h.dispatch.assignment d).2.authority h.key =
+        .terminal h.dispatch.assignment d ∧
+      winner (s.resolve h.key h.dispatch.claimant h.dispatch.assignment d).2 h := by
   have won : winner s h := by
-    by_contra absent
-    unfold winner at absent
-    cases known : s.authority h.key <;> simp [State.resolve, known, absent] at answer
+    by_contra absent; unfold winner at absent
+    cases known : s.authority h.key <;> simp [State.resolve, known, absent] at ok
   unfold winner at won
-  cases known : s.authority h.key with
-  | unknown => simp [State.resolve, known] at answer
-  | pending assigned =>
-    by_cases same : some h.dispatch.assignment = assigned
-    · exact ⟨by rw [same], won⟩
-    · simp [State.resolve, known, won, Authorized.State.resolve, same] at answer
-  | terminal a value =>
-    simp [State.resolve, known, won, Authorized.State.resolve] at answer
-    split_ifs at answer
+  have active : s.authority h.key = .pending (some h.dispatch.assignment) := by
+    cases known : s.authority h.key with
+    | unknown => simp [State.resolve, known] at ok
+    | pending assigned =>
+      by_cases same : some h.dispatch.assignment = assigned
+      · exact same ▸ rfl
+      · simp [State.resolve, known, won, Authorized.State.resolve, same] at ok
+    | terminal _ _ => simp [State.resolve, known, won, Authorized.State.resolve] at ok; split_ifs at ok
+  have eqRes : (s.resolve h.key h.dispatch.claimant h.dispatch.assignment d).2 =
+      { s with authority := Function.update s.authority h.key (.terminal h.dispatch.assignment d) } := by
+    unfold State.resolve; rw [ite_eq_left won]; simp [Authorized.State.resolve, active]
+  exact ⟨active, won, by simp [eqRes], by rw [eqRes]; exact won⟩
+
+private theorem pending (first : worker.Report h d .committed s) :
+    s.authority h.key = .pending (some h.dispatch.assignment) ∧ winner s h :=
+  let ⟨a, w, _⟩ := committed_authority first.guarded; ⟨a, w⟩
 
 private theorem retained (first : worker.Report h d .committed s)
     (steps : Relation.ReflTransGen State.Step
       (s.resolve h.key h.dispatch.claimant h.dispatch.assignment d).2 t) :
     t.authority h.key = .terminal h.dispatch.assignment d ∧ winner t h := by
-  obtain ⟨before, eligible⟩ := first.pending
-  have recorded :
-      let committed := (s.resolve h.key h.dispatch.claimant h.dispatch.assignment d).2
-      committed.authority h.key = .terminal h.dispatch.assignment d ∧ winner committed h := by
-    unfold winner at eligible
-    simp [State.resolve, before, eligible, Authorized.State.resolve]
-    exact eligible
-  obtain ⟨terminal, bound⟩ := recorded
+  obtain ⟨terminal, bound⟩ := (committed_authority first.guarded).2.2
   obtain ⟨last, latest⟩ := keep terminal steps
   refine ⟨last, ?_⟩
   unfold winner GrantRecovery.State.currentRecord at bound ⊢

@@ -6,7 +6,7 @@ public import Init.System.ST
 import all Init.System.IO
 import all Init.System.ST
 
-/-! Weakest-precondition (`Std.WP`) support for `EST`, `EIO`, and `BaseIO`
+/-! Weakest-precondition (`Std.WP`) support for `EIO` and `BaseIO`
 over opaque `WorldToken` / `World` tokens, enabling `vcgen`-based proofs
 without exposing private `Init.System.IO` / `Init.System.ST` internals. -/
 
@@ -50,105 +50,38 @@ public instance : LawfulMonad BaseIO := by
     unfold ST.bind
     cases x s; rfl
 
-public instance EST.wpInst {ε σ α : Type} :
-    WP (EST ε σ α) α (WorldToken σ → Prop) (ε → WorldToken σ → Prop) where
-  trans x := PredTrans.mk (fun post eposts s => match x s with
-    | .ok a s' => post a s'
-    | .error e s' => eposts e s') fun hpost heposts s => by
-    cases hxs : x s with
-    | ok a s' => simpa [hxs] using hpost a s'
-    | error e s' => simpa [hxs] using heposts e s'
-
-/-- Unfold `wp` on an `EST` action directly to its `EST.Out` match. -/
-@[simp, grind =]
-public theorem EST.wp_apply_eq {ε σ α : Type} (x : EST ε σ α)
-    (post : α → WorldToken σ → Prop) (eposts : ε → WorldToken σ → Prop) (s : WorldToken σ) :
-    wp x post eposts s = match x s with
-      | .ok a s' => post a s'
-      | .error e s' => eposts e s' := by
-  simp only [WP.wp, WP.trans, PredTrans.apply_mk]
-
-public instance EST.instWPMonad {ε σ : Type} :
-    WPMonad (EST ε σ) (WorldToken σ → Prop) (ε → WorldToken σ → Prop) where
-  toWP _ := inferInstance
-  pure_le_wp_pure x post eposts s := by rw [EST.wp_apply_eq]; exact id
-  bind_le_wp_bind x f post eposts s := by
-    rw [EST.wp_apply_eq, EST.wp_apply_eq]
-    have hbind : (x >>= f) s = match x s with | .ok a s' => f a s' | .error e s' => .error e s' := by
-      show EST.bind x f s = _; unfold EST.bind; cases x s <;> rfl
-    rw [hbind]
-    cases hxs : x s with
-    | ok a s' => dsimp only; rw [EST.wp_apply_eq]; exact id
-    | error e s' => exact id
-
-public instance EST.instWPConjunctive {ε σ α : Type} (x : EST ε σ α) : WPConjunctive x where
-  wp_meet_wp_le Q₁ Q₂ E₁ E₂ s := by
-    simp only [WP.trans_apply_eq, EST.wp_apply_eq, meet_apply]
-    cases x s <;> exact PartialOrder.rel_refl
-
 public instance EIO.wpInst {ε α : Type} : WP (EIO ε α) α (World → Prop) (ε → World → Prop) where
   trans x := PredTrans.mk (fun post eposts s => match x s with
-    | .ok a s' => post a s'
-    | .error e s' => eposts e s') fun hpost heposts s => by
-    cases hxs : x s with
-    | ok a s' => simpa [hxs] using hpost a s'
-    | error e s' => simpa [hxs] using heposts e s'
+    | .ok a s' => post a s' | .error e s' => eposts e s') fun hpost heposts s => by
+    cases hxs : x s
+    · simpa [hxs] using hpost _ _
+    · simpa [hxs] using heposts _ _
 
 /-- Unfold `wp` on an `EIO` action directly to its `EST.Out` match. -/
 @[simp, grind =]
 public theorem EIO.wp_apply_eq {ε α : Type} (x : EIO ε α)
     (post : α → World → Prop) (eposts : ε → World → Prop) (s : World) :
     wp x post eposts s = match x s with
-      | .ok a s' => post a s'
-      | .error e s' => eposts e s' := by
+      | .ok a s' => post a s' | .error e s' => eposts e s' := by
   simp only [WP.wp, WP.trans, PredTrans.apply_mk]
 
 public instance EIO.instWPMonad {ε : Type} : WPMonad (EIO ε) (World → Prop) (ε → World → Prop) where
   toWP _ := inferInstance
-  pure_le_wp_pure x post eposts s := by
-    rw [EIO.wp_apply_eq]
-    show post x s → match EST.pure x s with | .ok a s' => post a s' | .error e s' => eposts e s'
-    exact id
+  pure_le_wp_pure x post eposts s := by rw [EIO.wp_apply_eq]; exact id
   bind_le_wp_bind x f post eposts s := by
     rw [EIO.wp_apply_eq, EIO.wp_apply_eq]
     have hbind : (x >>= f) s = match x s with | .ok a s' => f a s' | .error e s' => .error e s' := by
       show EST.bind x f s = _; unfold EST.bind; cases x s <;> rfl
-    rw [hbind]
-    cases hxs : x s with
-    | ok a s' => dsimp only; rw [EIO.wp_apply_eq]; exact id
-    | error e s' => exact id
+    rw [hbind]; cases x s <;> simp [EIO.wp_apply_eq]
 
 public instance EIO.instWPConjunctive {ε α : Type} (x : EIO ε α) : WPConjunctive x where
   wp_meet_wp_le Q₁ Q₂ E₁ E₂ s := by
     simp only [WP.trans_apply_eq, EIO.wp_apply_eq, meet_apply]
     cases x s <;> exact PartialOrder.rel_refl
 
-private theorem Triple.of_EST {ε α : Type} {x : EIO ε α}
-    {pre : World → Prop} {post : α → World → Prop} {eposts : ε → World → Prop}
-    (ht : @Triple (World → Prop) (ε → World → Prop) (EST ε IO.RealWorld α) α _ _
-      x EST.wpInst pre post eposts) :
-    Triple x pre post eposts := by
-  refine Triple.intro fun s hs => ?_
-  have h := ht.le_wp s hs
-  rw [EST.wp_apply_eq (σ := IO.RealWorld) (x := (x : EST ε IO.RealWorld α))] at h
-  rw [EIO.wp_apply_eq]
-  cases hxs : x s <;> simpa [hxs] using h
-
-private theorem Triple.to_EST {ε α : Type} {x : EIO ε α}
-    {pre : World → Prop} {post : α → World → Prop} {eposts : ε → World → Prop}
-    (ht : Triple x pre post eposts) :
-    @Triple (World → Prop) (ε → World → Prop) (EST ε IO.RealWorld α) α _ _
-      x EST.wpInst pre post eposts := by
-  refine Triple.intro fun s hs => ?_
-  have h := ht.le_wp s hs
-  rw [EIO.wp_apply_eq] at h
-  rw [EST.wp_apply_eq (σ := IO.RealWorld) (x := (x : EST ε IO.RealWorld α))]
-  cases hxs : x s <;> simpa [hxs] using h
-
 public instance BaseIO.wpInst {α : Type} : WP (BaseIO α) α (World → Prop) EStack⟨⟩ where
   trans x := PredTrans.mk (fun post _ s => match x s with | .mk a s' => post a s') fun hpost _ s => by
-    cases hxs : x s with
-    | mk a s' => simpa [hxs] using hpost a s'
+    cases hxs : x s; simpa [hxs] using hpost _ _
 
 /-- Unfold `wp` on a `BaseIO` action directly to its `ST.Out` match. -/
 @[simp, grind =]
@@ -164,9 +97,7 @@ public instance BaseIO.instWPMonad : WPMonad BaseIO (World → Prop) EStack⟨�
     rw [BaseIO.wp_apply_eq, BaseIO.wp_apply_eq]
     have hbind : (x >>= f) s = match x s with | .mk a s' => f a s' := by
       show ST.bind x f s = _; unfold ST.bind; cases x s; rfl
-    rw [hbind]
-    cases hxs : x s with
-    | mk a s' => dsimp only; rw [BaseIO.wp_apply_eq]; exact id
+    rw [hbind]; cases x s; simp [BaseIO.wp_apply_eq]
 
 public instance BaseIO.instWPConjunctive {α : Type} (x : BaseIO α) : WPConjunctive x where
   wp_meet_wp_le Q₁ Q₂ E₁ E₂ s := by
@@ -175,36 +106,12 @@ public instance BaseIO.instWPConjunctive {α : Type} (x : BaseIO α) : WPConjunc
     exact PartialOrder.rel_refl
 
 @[spec]
-public theorem Spec.throw_EST {ε σ α : Type} (e : ε)
-    (post : α → WorldToken σ → Prop) (eposts : ε → WorldToken σ → Prop) :
-    Triple (MonadExceptOf.throw e : EST ε σ α) (eposts e) post eposts := by
-  refine Triple.intro fun s h => ?_
-  rw [EST.wp_apply_eq]
-  exact h
-
-@[spec]
 public theorem Spec.throw_EIO {ε α : Type} (e : ε)
     (post : α → World → Prop) (eposts : ε → World → Prop) :
-    Triple (MonadExceptOf.throw e : EIO ε α) (eposts e) post eposts :=
-  Triple.of_EST (Spec.throw_EST (σ := IO.RealWorld) e post eposts)
-
-@[spec]
-public theorem Spec.tryCatch_EST {ε σ α : Type} (x : EST ε σ α) (h : ε → EST ε σ α)
-    (post : α → WorldToken σ → Prop) (eposts : ε → WorldToken σ → Prop) :
-    Triple (MonadExceptOf.tryCatch x h)
-      (fun s => wp x post (fun e s' => wp (h e) post eposts s') s)
-      post eposts := by
-  refine Triple.intro fun s hs => ?_
-  rw [EST.wp_apply_eq] at hs ⊢
-  change match EST.tryCatch x h s with | .ok a s' => post a s' | .error e s' => eposts e s'
-  unfold EST.tryCatch
-  cases hxs : x s with
-  | ok a s' => rw [hxs] at hs; exact hs
-  | error e s' =>
-    rw [hxs] at hs
-    dsimp only at hs
-    rw [EST.wp_apply_eq] at hs
-    exact hs
+    Triple (MonadExceptOf.throw e : EIO ε α) (eposts e) post eposts := by
+  refine Triple.intro fun s h => ?_
+  rw [EIO.wp_apply_eq]
+  exact h
 
 @[spec]
 public theorem Spec.tryCatch_EIO {ε α : Type} (x : EIO ε α) (h : ε → EIO ε α)
@@ -212,28 +119,17 @@ public theorem Spec.tryCatch_EIO {ε α : Type} (x : EIO ε α) (h : ε → EIO 
     Triple (MonadExceptOf.tryCatch x h)
       (fun s => wp x post (fun e s' => wp (h e) post eposts s') s)
       post eposts := by
-  refine Triple.of_EST (Triple.intro fun s hs => ?_)
-  rw [EIO.wp_apply_eq] at hs
-  refine (Spec.tryCatch_EST (σ := IO.RealWorld) x h post eposts).le_wp s ?_
-  rw [EST.wp_apply_eq (σ := IO.RealWorld) (x := (x : EST ε IO.RealWorld α))]
+  refine Triple.intro fun s hs => ?_
+  rw [EIO.wp_apply_eq] at hs ⊢
+  change match EST.tryCatch x h s with | .ok a s' => post a s' | .error e s' => eposts e s'
+  unfold EST.tryCatch
   cases hxs : x s with
-  | ok a s' => simpa [hxs] using hs
+  | ok a s' => rw [hxs] at hs; exact hs
   | error e s' =>
-    have hs' : wp (h e) post eposts s' := by simpa [hxs] using hs
-    rw [EIO.wp_apply_eq] at hs'
-    let he : EST ε IO.RealWorld α := h e
-    have hs'' : @WP.wp (EST ε IO.RealWorld α) α (World → Prop) (ε → World → Prop) _ _ EST.wpInst he post eposts s' := by
-      rw [EST.wp_apply_eq]
-      cases hhe : (h e) s' <;> simpa [he, hhe] using hs'
-    exact hs''
-
-@[spec]
-public theorem Spec.tryCatch_MonadExcept_EST {ε σ α : Type} (x : EST ε σ α) (h : ε → EST ε σ α)
-    (post : α → WorldToken σ → Prop) (eposts : ε → WorldToken σ → Prop) :
-    Triple (MonadExcept.tryCatch x h)
-      (fun s => wp x post (fun e s' => wp (h e) post eposts s') s)
-      post eposts :=
-  Spec.tryCatch_EST x h post eposts
+    rw [hxs] at hs
+    dsimp only at hs
+    rw [EIO.wp_apply_eq] at hs
+    exact hs
 
 @[spec]
 public theorem Spec.tryCatch_MonadExcept_EIO {ε α : Type} (x : EIO ε α) (h : ε → EIO ε α)
@@ -244,14 +140,6 @@ public theorem Spec.tryCatch_MonadExcept_EIO {ε α : Type} (x : EIO ε α) (h :
   Spec.tryCatch_EIO x h post eposts
 
 @[spec]
-public theorem Spec.tryCatchThe_EST {ε σ α : Type} (x : EST ε σ α) (h : ε → EST ε σ α)
-    (post : α → WorldToken σ → Prop) (eposts : ε → WorldToken σ → Prop) :
-    Triple (tryCatchThe ε x h)
-      (fun s => wp x post (fun e s' => wp (h e) post eposts s') s)
-      post eposts :=
-  Spec.tryCatch_EST x h post eposts
-
-@[spec]
 public theorem Spec.tryCatchThe_EIO {ε α : Type} (x : EIO ε α) (h : ε → EIO ε α)
     (post : α → World → Prop) (eposts : ε → World → Prop) :
     Triple (tryCatchThe ε x h)
@@ -260,51 +148,12 @@ public theorem Spec.tryCatchThe_EIO {ε α : Type} (x : EIO ε α) (h : ε → E
   Spec.tryCatch_EIO x h post eposts
 
 @[spec]
-public theorem Spec.orElse_EST {ε σ α : Type} (x : EST ε σ α) (h : Unit → EST ε σ α)
-    (post : α → WorldToken σ → Prop) (eposts : ε → WorldToken σ → Prop) :
-    Triple (OrElse.orElse x h)
-      (fun s => wp x post (fun _ s' => wp (h ()) post eposts s') s)
-      post eposts := by
-  refine Triple.intro fun s hs => ?_
-  rw [EST.wp_apply_eq] at hs ⊢
-  change match EST.tryCatch x (fun _ => h ()) s with | .ok a s' => post a s' | .error e s' => eposts e s'
-  unfold EST.tryCatch
-  cases hxs : x s with
-  | ok a s' => rw [hxs] at hs; exact hs
-  | error e s' =>
-    rw [hxs] at hs
-    dsimp only at hs
-    rw [EST.wp_apply_eq] at hs
-    exact hs
-
-@[spec]
 public theorem Spec.orElse_EIO {ε α : Type} (x : EIO ε α) (h : Unit → EIO ε α)
     (post : α → World → Prop) (eposts : ε → World → Prop) :
     Triple (OrElse.orElse x h)
       (fun s => wp x post (fun _ s' => wp (h ()) post eposts s') s)
-      post eposts := by
-  refine Triple.of_EST (Triple.intro fun s hs => ?_)
-  rw [EIO.wp_apply_eq] at hs
-  refine (Spec.orElse_EST (σ := IO.RealWorld) x h post eposts).le_wp s ?_
-  rw [EST.wp_apply_eq (σ := IO.RealWorld) (x := (x : EST ε IO.RealWorld α))]
-  cases hxs : x s with
-  | ok a s' => simpa [hxs] using hs
-  | error e s' =>
-    have hs' : wp (h ()) post eposts s' := by simpa [hxs] using hs
-    rw [EIO.wp_apply_eq] at hs'
-    let h0 : EST ε IO.RealWorld α := h ()
-    have hs'' : @WP.wp (EST ε IO.RealWorld α) α (World → Prop) (ε → World → Prop) _ _ EST.wpInst h0 post eposts s' := by
-      rw [EST.wp_apply_eq]
-      cases hhe : (h ()) s' <;> simpa [h0, hhe] using hs'
-    exact hs''
-
-@[spec]
-public theorem Spec.hOrElse_EST {ε σ α : Type} (x h : EST ε σ α)
-    (post : α → WorldToken σ → Prop) (eposts : ε → WorldToken σ → Prop) :
-    Triple (x <|> h)
-      (fun s => wp x post (fun _ s' => wp h post eposts s') s)
       post eposts :=
-  Spec.orElse_EST x (fun _ => h) post eposts
+  Spec.tryCatch_EIO x (fun _ => h ()) post eposts
 
 @[spec]
 public theorem Spec.hOrElse_EIO {ε α : Type} (x h : EIO ε α)
@@ -315,33 +164,6 @@ public theorem Spec.hOrElse_EIO {ε α : Type} (x h : EIO ε α)
   Spec.orElse_EIO x (fun _ => h) post eposts
 
 @[spec]
-public theorem Spec.tryFinally'_EST {ε σ α β : Type} (x : EST ε σ α) (f : Option α → EST ε σ β)
-    (post : α × β → WorldToken σ → Prop) (eposts : ε → WorldToken σ → Prop) :
-    Triple (tryFinally' x f)
-      (wp x
-        (fun a s' => wp (f (some a)) (fun b s'' => post (a, b) s'') eposts s')
-        (fun e s' => wp (f none) (fun _ s'' => eposts e s'') eposts s'))
-      post eposts := by
-  refine Triple.intro fun s hs => ?_
-  rw [EST.wp_apply_eq] at hs ⊢
-  dsimp only [MonadFinally.tryFinally', instMonadFinallyEST]
-  cases hxs : x s with
-  | ok a s' =>
-    rw [hxs] at hs
-    dsimp only at hs ⊢
-    rw [EST.wp_apply_eq] at hs
-    cases hfs : f (some a) s' with
-    | ok b s'' => rw [hfs] at hs; exact hs
-    | error e s'' => rw [hfs] at hs; exact hs
-  | error e s' =>
-    rw [hxs] at hs
-    dsimp only at hs ⊢
-    rw [EST.wp_apply_eq] at hs
-    cases hfs : f none s' with
-    | ok _ s'' => rw [hfs] at hs; exact hs
-    | error e' s'' => rw [hfs] at hs; exact hs
-
-@[spec]
 public theorem Spec.tryFinally'_EIO {ε α β : Type} (x : EIO ε α) (f : Option α → EIO ε β)
     (post : α × β → World → Prop) (eposts : ε → World → Prop) :
     Triple (tryFinally' x f)
@@ -349,29 +171,16 @@ public theorem Spec.tryFinally'_EIO {ε α β : Type} (x : EIO ε α) (f : Optio
         (fun a s' => wp (f (some a)) (fun b s'' => post (a, b) s'') eposts s')
         (fun e s' => wp (f none) (fun _ s'' => eposts e s'') eposts s'))
       post eposts := by
-  refine Triple.of_EST (Triple.intro fun s hs => ?_)
-  rw [EIO.wp_apply_eq] at hs
-  refine (Spec.tryFinally'_EST (σ := IO.RealWorld) x f post eposts).le_wp s ?_
-  rw [EST.wp_apply_eq (σ := IO.RealWorld) (x := (x : EST ε IO.RealWorld α))]
+  refine Triple.intro fun s hs => ?_
+  rw [EIO.wp_apply_eq] at hs ⊢
+  dsimp only [MonadFinally.tryFinally', instMonadFinallyEIO, instMonadFinallyEIO._aux_1]
   cases hxs : x s with
   | ok a s' =>
-    have hs' : wp (f (some a)) (fun b s'' => post (a, b) s'') eposts s' := by simpa [hxs] using hs
-    rw [EIO.wp_apply_eq] at hs'
-    let fs : EST ε IO.RealWorld β := f (some a)
-    have hs'' : @WP.wp (EST ε IO.RealWorld β) β (World → Prop) (ε → World → Prop) _ _ EST.wpInst fs
-        (fun b s'' => post (a, b) s'') eposts s' := by
-      rw [EST.wp_apply_eq]
-      cases hf : (f (some a)) s' <;> simpa [fs, hf] using hs'
-    exact hs''
+    rw [hxs] at hs; dsimp only at hs ⊢; rw [EIO.wp_apply_eq] at hs
+    cases hfs : f (some a) s' <;> rw [hfs] at hs <;> exact hs
   | error e s' =>
-    have hs' : wp (f none) (fun _ s'' => eposts e s'') eposts s' := by simpa [hxs] using hs
-    rw [EIO.wp_apply_eq] at hs'
-    let fn : EST ε IO.RealWorld β := f none
-    have hs'' : @WP.wp (EST ε IO.RealWorld β) β (World → Prop) (ε → World → Prop) _ _ EST.wpInst fn
-        (fun _ s'' => eposts e s'') eposts s' := by
-      rw [EST.wp_apply_eq]
-      cases hf : (f none) s' <;> simpa [fn, hf] using hs'
-    exact hs''
+    rw [hxs] at hs; dsimp only at hs ⊢; rw [EIO.wp_apply_eq] at hs
+    cases hfs : f none s' <;> rw [hfs] at hs <;> exact hs
 
 @[spec]
 public theorem Spec.tryFinally'_BaseIO {α β : Type} (x : BaseIO α) (f : Option α → BaseIO β)
@@ -402,24 +211,16 @@ public theorem Spec.tryFinally {m : Type → Type} {Pred EPosts : Type} [Monad m
   exact WPMonad.map_le_wp_map (fun p => p.1) (tryFinally' x (fun _ => finalizer)) post eposts
 
 @[spec]
-public theorem Spec.ofExcept_EST {ε σ α : Type} (e : Except ε α)
-    (post : α → WorldToken σ → Prop) (eposts : ε → WorldToken σ → Prop) :
-    Triple (MonadExcept.ofExcept e : EST ε σ α)
-      (fun s => (∀ a, e = .ok a → post a s) ∧ (∀ err, e = .error err → eposts err s))
-      post eposts := by
-  refine Triple.intro fun s ⟨hok, herr⟩ => ?_
-  rw [EST.wp_apply_eq]
-  cases he : e with
-  | ok a => exact hok a he
-  | error err => exact herr err he
-
-@[spec]
 public theorem Spec.ofExcept_EIO {ε α : Type} (e : Except ε α)
     (post : α → World → Prop) (eposts : ε → World → Prop) :
     Triple (MonadExcept.ofExcept e : EIO ε α)
       (fun s => (∀ a, e = .ok a → post a s) ∧ (∀ err, e = .error err → eposts err s))
-      post eposts :=
-  Triple.of_EST (Spec.ofExcept_EST (σ := IO.RealWorld) e post eposts)
+      post eposts := by
+  refine Triple.intro fun s ⟨hok, herr⟩ => ?_
+  rw [EIO.wp_apply_eq]
+  cases he : e with
+  | ok a => exact hok a he
+  | error err => exact herr err he
 
 @[spec]
 public theorem Spec.ofExcept_IO {ε α : Type} [ToString ε] (e : Except ε α)
@@ -545,24 +346,16 @@ public theorem Spec.read_MonadReader_ReaderT {m : Type u → Type v} {Pred EPost
   Std.WP.Spec.read_ReaderT post
 
 @[spec low]
-public theorem Spec.call_EST {ε σ α : Type} (x : EST ε σ α)
-    (post : α → WorldToken σ → Prop) (eposts : ε → WorldToken σ → Prop) :
-    Triple x
-      (fun s => (∀ a s', x s = .ok a s' → post a s') ∧ (∀ e s', x s = .error e s' → eposts e s'))
-      post eposts := by
-  refine Triple.intro fun s ⟨hok, herr⟩ => ?_
-  rw [EST.wp_apply_eq]
-  cases hxs : x s with
-  | ok a s' => exact hok a s' hxs
-  | error e s' => exact herr e s' hxs
-
-@[spec low]
 public theorem Spec.call_EIO {ε α : Type} (x : EIO ε α)
     (post : α → World → Prop) (eposts : ε → World → Prop) :
     Triple x
       (fun s => (∀ a s', x s = .ok a s' → post a s') ∧ (∀ e s', x s = .error e s' → eposts e s'))
-      post eposts :=
-  Triple.of_EST (Spec.call_EST (σ := IO.RealWorld) x post eposts)
+      post eposts := by
+  refine Triple.intro fun s ⟨hok, herr⟩ => ?_
+  rw [EIO.wp_apply_eq]
+  cases hxs : x s with
+  | ok a s' => exact hok a s' hxs
+  | error e s' => exact herr e s' hxs
 
 @[spec low]
 public theorem Spec.call_BaseIO {α : Type} (x : BaseIO α)
@@ -622,22 +415,6 @@ public theorem Spec.call_ReaderT {ρ ε α : Type} (x : ReaderT ρ (EIO ε) α)
 
 -- `Mutex.atomically` specs live in `HydraFoundationProof.Mutex` to keep `Mutex` internals isolated.
 
-/-- Evaluate an `EST` bind after the first action has returned `.ok a t`. -/
-public theorem EST.bind_of_ok {ε σ α β : Type} {x : EST ε σ α} {a : α} {s t : WorldToken σ}
-    (f : α → EST ε σ β) (h : x s = .ok a t) :
-    (x >>= f) s = f a t := by
-  change EST.bind x f s = f a t
-  unfold EST.bind
-  rw [h]
-
-/-- Evaluate an `EST` bind after the first action has returned `.error e t`. -/
-public theorem EST.bind_of_error {ε σ α β : Type} {x : EST ε σ α} {e : ε} {s t : WorldToken σ}
-    (f : α → EST ε σ β) (h : x s = .error e t) :
-    (x >>= f) s = .error e t := by
-  change EST.bind x f s = .error e t
-  unfold EST.bind
-  rw [h]
-
 /-- Evaluate an `EIO` bind after the first action has returned `.ok a t`. -/
 public theorem EIO.bind_of_ok {ε α β : Type} {x : EIO ε α} {a : α} {s t : World}
     (f : α → EIO ε β) (h : x s = .ok a t) :
@@ -675,145 +452,71 @@ public theorem EIO.toBaseIO_eq_error {ε α : Type} {x : EIO ε α} {e : ε} {s 
     ST.Out.mk (Except.error e) t ↔ _
   cases x s <;> simp
 
-/-- Backward outcome inversion for an `EST` action returning `.ok a t`. -/
-public theorem Triple.of_EST_ok {ε σ α : Type} {x : EST ε σ α} {a : α} {s t : WorldToken σ} {P : Prop}
-    (h : x s = .ok a t)
-    (ht : Triple x (fun u => u = s) (fun r u => r = a → u = t → P) (fun _ _ => True)) :
-    P := by
-  have hwp := ht.le_wp s rfl
-  rw [EST.wp_apply_eq, h] at hwp
-  exact hwp rfl rfl
-
-/-- Backward outcome inversion for an `EST` action returning `.error e t`. -/
-public theorem Triple.of_EST_error {ε σ α : Type} {x : EST ε σ α} {e : ε} {s t : WorldToken σ} {P : Prop}
-    (h : x s = .error e t)
-    (ht : Triple x (fun u => u = s) (fun _ _ => True) (fun err u => err = e → u = t → P)) :
-    P := by
-  have hwp := ht.le_wp s rfl
-  rw [EST.wp_apply_eq, h] at hwp
-  exact hwp rfl rfl
-
 /-- Backward outcome inversion for an `EIO` action returning `.ok a t`,
 driving `vcgen` over the action's monadic structure. -/
 public theorem Triple.of_ok {ε α : Type} {x : EIO ε α} {a : α} {s t : World} {P : Prop}
     (h : x s = .ok a t)
     (ht : Triple x (fun u => u = s) (fun r u => r = a → u = t → P) (fun _ _ => True)) :
-    P :=
-  Triple.of_EST_ok h (Triple.to_EST ht)
+    P := by
+  have hwp := ht.le_wp s rfl; rw [EIO.wp_apply_eq, h] at hwp; exact hwp rfl rfl
 
 /-- Backward outcome inversion for an `EIO` action returning `.error e t`,
 driving `vcgen` over the action's monadic structure. -/
 public theorem Triple.of_error {ε α : Type} {x : EIO ε α} {e : ε} {s t : World} {P : Prop}
     (h : x s = .error e t)
     (ht : Triple x (fun u => u = s) (fun _ _ => True) (fun err u => err = e → u = t → P)) :
-    P :=
-  Triple.of_EST_error h (Triple.to_EST ht)
+    P := by
+  have hwp := ht.le_wp s rfl; rw [EIO.wp_apply_eq, h] at hwp; exact hwp rfl rfl
 
 /-- Backward outcome inversion for a `BaseIO` action returning `⟨a, t⟩`. -/
 public theorem Triple.of_BaseIO {α : Type} {x : BaseIO α} {a : α} {s t : World} {P : Prop}
     (h : x s = .mk a t)
     (ht : Triple x (fun u => u = s) (fun r u => r = a → u = t → P) estack⟨⟩) :
     P := by
-  have hwp := ht.le_wp s rfl
-  rw [BaseIO.wp_apply_eq, h] at hwp
-  exact hwp rfl rfl
+  have hwp := ht.le_wp s rfl; rw [BaseIO.wp_apply_eq, h] at hwp; exact hwp rfl rfl
 
 /-- Forward `BaseIO` verification via `Triple` and `vcgen`. -/
 public theorem Triple.BaseIO_of {α : Type} {x : BaseIO α} {a : α} {s t : World}
     (ht : Triple x (fun u => u = s) (fun r u => r = a ∧ u = t) estack⟨⟩) :
     x s = .mk a t := by
-  have hwp := ht.le_wp s rfl
-  rw [BaseIO.wp_apply_eq] at hwp
-  cases hxs : x s with
-  | mk r u => rw [hxs] at hwp; obtain ⟨rfl, rfl⟩ := hwp; rfl
-
-/-- Forward `.ok` verification for `EST` via `Triple` and `vcgen`. -/
-public theorem Triple.EST_ok_of {ε σ α : Type} {x : EST ε σ α} {a : α} {s t : WorldToken σ}
-    (ht : Triple x (fun u => u = s) (fun r u => r = a ∧ u = t) (fun _ _ => False)) :
-    x s = .ok a t := by
-  have hwp := ht.le_wp s rfl
-  rw [EST.wp_apply_eq] at hwp
-  cases hxs : x s with
-  | ok r u => rw [hxs] at hwp; obtain ⟨rfl, rfl⟩ := hwp; rfl
-  | error e u => rw [hxs] at hwp; exact False.elim hwp
+  have hwp := ht.le_wp s rfl; rw [BaseIO.wp_apply_eq] at hwp
+  cases hxs : x s with | mk r u => rw [hxs] at hwp; obtain ⟨rfl, rfl⟩ := hwp; rfl
 
 /-- Forward `.ok` verification via `Triple` and `vcgen`. -/
 public theorem Triple.ok_of {ε α : Type} {x : EIO ε α} {a : α} {s t : World}
     (ht : Triple x (fun u => u = s) (fun r u => r = a ∧ u = t) (fun _ _ => False)) :
-    x s = .ok a t :=
-  Triple.EST_ok_of (Triple.to_EST ht)
-
-/-- Forward `.error` existence for `EST` via `Triple` and `vcgen`. -/
-public theorem Triple.EST_exists_error_of {ε σ α : Type} {x : EST ε σ α} {s t : WorldToken σ}
-    (ht : Triple x (fun u => u = s) (fun _ _ => False) (fun _ u => u = t)) :
-    ∃ e, x s = .error e t := by
-  have hwp := ht.le_wp s rfl
-  rw [EST.wp_apply_eq] at hwp
+    x s = .ok a t := by
+  have hwp := ht.le_wp s rfl; rw [EIO.wp_apply_eq] at hwp
   cases hxs : x s with
-  | ok r u => rw [hxs] at hwp; exact False.elim hwp
-  | error e u => rw [hxs] at hwp; subst hwp; exact ⟨e, rfl⟩
-
-/-- Forward `.error` verification for `EST` via `Triple` and `vcgen`. -/
-public theorem Triple.EST_error_of {ε σ α : Type} {x : EST ε σ α} {e : ε} {s t : WorldToken σ}
-    (ht : Triple x (fun u => u = s) (fun _ _ => False) (fun err u => err = e ∧ u = t)) :
-    x s = .error e t := by
-  have hwp := ht.le_wp s rfl
-  rw [EST.wp_apply_eq] at hwp
-  cases hxs : x s with
-  | ok r u => rw [hxs] at hwp; exact False.elim hwp
-  | error err u => rw [hxs] at hwp; obtain ⟨rfl, rfl⟩ := hwp; rfl
+  | ok r u => rw [hxs] at hwp; obtain ⟨rfl, rfl⟩ := hwp; rfl
+  | error e u => rw [hxs] at hwp; exact False.elim hwp
 
 /-- Forward `.error` existence via `Triple` and `vcgen`. -/
 public theorem Triple.exists_error_of {ε α : Type} {x : EIO ε α} {s t : World}
     (ht : Triple x (fun u => u = s) (fun _ _ => False) (fun _ u => u = t)) :
-    ∃ e, x s = .error e t :=
-  Triple.EST_exists_error_of (Triple.to_EST ht)
+    ∃ e, x s = .error e t := by
+  have hwp := ht.le_wp s rfl; rw [EIO.wp_apply_eq] at hwp
+  cases hxs : x s with
+  | ok r u => rw [hxs] at hwp; exact False.elim hwp
+  | error e u => rw [hxs] at hwp; subst hwp; exact ⟨e, rfl⟩
 
 /-- Forward `.error` verification via `Triple` and `vcgen`. -/
 public theorem Triple.error_of {ε α : Type} {x : EIO ε α} {e : ε} {s t : World}
     (ht : Triple x (fun u => u = s) (fun _ _ => False) (fun err u => err = e ∧ u = t)) :
-    x s = .error e t :=
-  Triple.EST_error_of (Triple.to_EST ht)
-
-/-- Bidirectional `.ok` characterization for `EST` via `Triple` and `vcgen`. -/
-public theorem Triple.EST_iff_ok {ε σ α : Type} {x : EST ε σ α} {a : α} {s t : WorldToken σ} {P : Prop}
-    (ht : Triple x (fun u => u = s) (fun r u => (r = a ∧ u = t) ↔ P) (fun _ _ => ¬P)) :
-    x s = .ok a t ↔ P := by
-  have hwp := ht.le_wp s rfl
-  rw [EST.wp_apply_eq] at hwp
+    x s = .error e t := by
+  have hwp := ht.le_wp s rfl; rw [EIO.wp_apply_eq] at hwp
   cases hxs : x s with
-  | ok r u =>
-    rw [hxs] at hwp
-    simpa [EST.Out.ok.injEq] using hwp
-  | error e u =>
-    rw [hxs] at hwp
-    exact iff_of_false (by intro h; cases h) hwp
-
-/-- Bidirectional `.error` characterization for `EST` via `Triple` and `vcgen`. -/
-public theorem Triple.EST_iff_error {ε σ α : Type} {x : EST ε σ α} {e : ε} {s t : WorldToken σ} {P : Prop}
-    (ht : Triple x (fun u => u = s) (fun _ _ => ¬P) (fun err u => (err = e ∧ u = t) ↔ P)) :
-    x s = .error e t ↔ P := by
-  have hwp := ht.le_wp s rfl
-  rw [EST.wp_apply_eq] at hwp
-  cases hxs : x s with
-  | ok r u =>
-    rw [hxs] at hwp
-    exact iff_of_false (by intro h; cases h) hwp
-  | error err u =>
-    rw [hxs] at hwp
-    simpa [EST.Out.error.injEq] using hwp
+  | ok r u => rw [hxs] at hwp; exact False.elim hwp
+  | error err u => rw [hxs] at hwp; obtain ⟨rfl, rfl⟩ := hwp; rfl
 
 /-- Bidirectional `.ok` characterization for `EIO` via `Triple` and `vcgen`. -/
 public theorem Triple.iff_ok {ε α : Type} {x : EIO ε α} {a : α} {s t : World} {P : Prop}
     (ht : Triple x (fun u => u = s) (fun r u => (r = a ∧ u = t) ↔ P) (fun _ _ => ¬P)) :
-    x s = .ok a t ↔ P :=
-  Triple.EST_iff_ok (Triple.to_EST ht)
-
-/-- Bidirectional `.error` characterization for `EIO` via `Triple` and `vcgen`. -/
-public theorem Triple.iff_error {ε α : Type} {x : EIO ε α} {e : ε} {s t : World} {P : Prop}
-    (ht : Triple x (fun u => u = s) (fun _ _ => ¬P) (fun err u => (err = e ∧ u = t) ↔ P)) :
-    x s = .error e t ↔ P :=
-  Triple.EST_iff_error (Triple.to_EST ht)
+    x s = .ok a t ↔ P := by
+  have hwp := ht.le_wp s rfl; rw [EIO.wp_apply_eq] at hwp
+  cases hxs : x s with
+  | ok r u => rw [hxs] at hwp; simpa [EST.Out.ok.injEq] using hwp
+  | error e u => rw [hxs] at hwp; exact iff_of_false (by intro h; cases h) hwp
 
 /-- Backward outcome inversion for an `ExceptT` action returning `.ok (.ok a) t`. -/
 public theorem Triple.of_ExceptT_ok {ε ε' α : Type} {x : ExceptT ε (EIO ε') α}
@@ -823,8 +526,7 @@ public theorem Triple.of_ExceptT_ok {ε ε' α : Type} {x : ExceptT ε (EIO ε')
       (fun _ _ => True, fun _ _ => True)) :
     P := by
   have hwp := (Spec.run_ExceptT x _ _).le_wp s (ht.le_wp s rfl)
-  rw [EIO.wp_apply_eq, h] at hwp
-  exact hwp rfl rfl
+  rw [EIO.wp_apply_eq, h] at hwp; exact hwp rfl rfl
 
 /-- Backward outcome inversion for an `ExceptT` action returning `.ok (.error e) t`. -/
 public theorem Triple.of_ExceptT_error {ε ε' α : Type} {x : ExceptT ε (EIO ε') α}
@@ -834,19 +536,7 @@ public theorem Triple.of_ExceptT_error {ε ε' α : Type} {x : ExceptT ε (EIO �
       (fun err u => err = e → u = t → P, fun _ _ => True)) :
     P := by
   have hwp := (Spec.run_ExceptT x _ _).le_wp s (ht.le_wp s rfl)
-  rw [EIO.wp_apply_eq, h] at hwp
-  exact hwp rfl rfl
-
-/-- Backward outcome inversion for an `ExceptT` action returning an underlying `.error e' t`. -/
-public theorem Triple.of_ExceptT_ioError {ε ε' α : Type} {x : ExceptT ε (EIO ε') α}
-    {e' : ε'} {s t : World} {P : Prop}
-    (h : x.run s = .error e' t)
-    (ht : Triple x (fun u => u = s) (fun _ _ => True)
-      (fun _ _ => True, fun err u => err = e' → u = t → P)) :
-    P := by
-  have hwp := (Spec.run_ExceptT x _ _).le_wp s (ht.le_wp s rfl)
-  rw [EIO.wp_apply_eq, h] at hwp
-  exact hwp rfl rfl
+  rw [EIO.wp_apply_eq, h] at hwp; exact hwp rfl rfl
 
 /-- Backward outcome inversion for an `OptionT` action returning `.ok (some a) t`. -/
 public theorem Triple.of_OptionT_some {ε α : Type} {x : OptionT (EIO ε) α}
@@ -856,30 +546,7 @@ public theorem Triple.of_OptionT_some {ε α : Type} {x : OptionT (EIO ε) α}
       (fun _ _ => True, fun _ _ => True)) :
     P := by
   have hwp := (Spec.run_OptionT x _ _).le_wp s (ht.le_wp s rfl)
-  rw [EIO.wp_apply_eq, h] at hwp
-  exact hwp rfl rfl
-
-/-- Backward outcome inversion for an `OptionT` action returning `.ok none t`. -/
-public theorem Triple.of_OptionT_none {ε α : Type} {x : OptionT (EIO ε) α}
-    {s t : World} {P : Prop}
-    (h : x.run s = .ok none t)
-    (ht : Triple x (fun u => u = s) (fun _ _ => True)
-      (fun _ u => u = t → P, fun _ _ => True)) :
-    P := by
-  have hwp := (Spec.run_OptionT x _ _).le_wp s (ht.le_wp s rfl)
-  rw [EIO.wp_apply_eq, h] at hwp
-  exact hwp rfl
-
-/-- Backward outcome inversion for an `OptionT` action returning an underlying `.error e t`. -/
-public theorem Triple.of_OptionT_ioError {ε α : Type} {x : OptionT (EIO ε) α}
-    {e : ε} {s t : World} {P : Prop}
-    (h : x.run s = .error e t)
-    (ht : Triple x (fun u => u = s) (fun _ _ => True)
-      (fun _ _ => True, fun err u => err = e → u = t → P)) :
-    P := by
-  have hwp := (Spec.run_OptionT x _ _).le_wp s (ht.le_wp s rfl)
-  rw [EIO.wp_apply_eq, h] at hwp
-  exact hwp rfl rfl
+  rw [EIO.wp_apply_eq, h] at hwp; exact hwp rfl rfl
 
 /-- Backward outcome inversion for a `ReaderT` action returning `.ok a t`. -/
 public theorem Triple.of_ReaderT_ok {ρ ε α : Type} {x : ReaderT ρ (EIO ε) α} {r : ρ}
@@ -888,61 +555,19 @@ public theorem Triple.of_ReaderT_ok {ρ ε α : Type} {x : ReaderT ρ (EIO ε) �
     (ht : Triple x (fun u v => u = r ∧ v = s) (fun res _ v => res = a → v = t → P) (fun _ _ => True)) :
     P := by
   have hwp := ht.le_wp r s ⟨rfl, rfl⟩
-  simp only [WP.wp, WP.trans, PredTrans.apply_mk] at hwp
-  rw [h] at hwp
-  exact hwp rfl rfl
-
-/-- Backward outcome inversion for a `ReaderT` action returning `.error e t`. -/
-public theorem Triple.of_ReaderT_error {ρ ε α : Type} {x : ReaderT ρ (EIO ε) α} {r : ρ}
-    {e : ε} {s t : World} {P : Prop}
-    (h : x.run r s = .error e t)
-    (ht : Triple x (fun u v => u = r ∧ v = s) (fun _ _ _ => True) (fun err u => err = e → u = t → P)) :
-    P := by
-  have hwp := ht.le_wp r s ⟨rfl, rfl⟩
-  simp only [WP.wp, WP.trans, PredTrans.apply_mk] at hwp
-  rw [h] at hwp
-  exact hwp rfl rfl
+  simp only [WP.wp, WP.trans, PredTrans.apply_mk] at hwp; rw [h] at hwp; exact hwp rfl rfl
 
 /-! ## `Returns` and operational bridge lemmas -/
 
-/-- Outcome predicate for `EST` returning `.ok a t` from state `s`. -/
-@[expose] public def EST.Returns {ε σ α : Type} (x : EST ε σ α) (a : α)
-    (s t : WorldToken σ) : Prop :=
-  x s = .ok a t
-
 /-- Outcome predicate for `EIO` returning `.ok a t` from state `s`. -/
-public abbrev EIO.Returns {ε α : Type} (x : EIO ε α) (a : α)
+@[expose] public def EIO.Returns {ε α : Type} (x : EIO ε α) (a : α)
     (s t : World) : Prop :=
-  EST.Returns x a s t
+  x s = .ok a t
 
 /-- Outcome predicate for `BaseIO` returning `⟨a, t⟩` from state `s`. -/
 @[expose] public def BaseIO.Returns {α : Type} (x : BaseIO α) (a : α)
     (s t : World) : Prop :=
   x s = .mk a t
-
-/-- Evaluate `pure` on `EST`. -/
-public theorem EST.pure_eq {ε σ α : Type} (a : α) (s : WorldToken σ) :
-    (pure a : EST ε σ α) s = .ok a s := by
-  change EST.pure a s = .ok a s
-  rfl
-
-/-- Invert a successful `EST` `pure`. -/
-public theorem EST.pure_ok {ε σ α : Type} {a b : α} {s t : WorldToken σ}
-    (h : (pure a : EST ε σ α) s = .ok b t) : a = b ∧ s = t := by
-  rw [EST.pure_eq] at h
-  exact EST.Out.ok.inj h
-
-/-- Characterization of `EST` `pure` returning `.ok b t`. -/
-@[grind =]
-public theorem EST.pure_ok_iff {ε σ α : Type} {a b : α} {s t : WorldToken σ} :
-    (pure a : EST ε σ α) s = .ok b t ↔ a = b ∧ s = t :=
-  ⟨EST.pure_ok, fun ⟨h1, h2⟩ => h1 ▸ h2 ▸ EST.pure_eq a s⟩
-
-/-- A `pure` action in `EST` cannot return `.error`. -/
-public theorem EST.pure_error_absurd {ε σ α : Type} {a : α} {e : ε} {s t : WorldToken σ}
-    (h : (pure a : EST ε σ α) s = .error e t) : False := by
-  rw [EST.pure_eq] at h
-  cases h
 
 /-- Evaluate `pure` on `EIO`. -/
 public theorem EIO.pure_eq {ε α : Type} (a : α) (s : World) :
@@ -981,25 +606,6 @@ public theorem BaseIO.pure_mk_iff {α : Type} {a b : α} {s t : World} :
   rw [BaseIO.pure_eq]
   simp [ST.Out.mk.injEq]
 
-/-- Evaluate `throw` on `EST`. -/
-public theorem EST.throw_eq {ε σ α : Type} (e : ε) (s : WorldToken σ) :
-    (throw e : EST ε σ α) s = .error e s := by
-  change EST.throw e s = .error e s
-  rfl
-
-/-- A `throw` action in `EST` cannot return `.ok`. -/
-public theorem EST.throw_ok_absurd {ε σ α : Type} {e : ε} {a : α} {s t : WorldToken σ}
-    (h : (throw e : EST ε σ α) s = .ok a t) : False := by
-  rw [EST.throw_eq] at h
-  cases h
-
-/-- Characterization of `EST` `throw` returning `.error e' t`. -/
-@[grind =]
-public theorem EST.throw_error_iff {ε σ α : Type} {e e' : ε} {s t : WorldToken σ} :
-    (throw e : EST ε σ α) s = .error e' t ↔ e = e' ∧ s = t := by
-  rw [EST.throw_eq]
-  simp [EST.Out.error.injEq]
-
 /-- Evaluate `throw` on `EIO`. -/
 public theorem EIO.throw_eq {ε α : Type} (e : ε) (s : World) :
     (throw e : EIO ε α) s = .error e s := by
@@ -1018,61 +624,6 @@ public theorem EIO.throw_error_iff {ε α : Type} {e e' : ε} {s t : World} :
     (throw e : EIO ε α) s = .error e' t ↔ e = e' ∧ s = t := by
   rw [EIO.throw_eq]
   simp [EST.Out.error.injEq]
-
-/-- Full expansion of `EST` bind. -/
-public theorem EST.bind_eq {ε σ α β : Type} (x : EST ε σ α) (f : α → EST ε σ β)
-    (s : WorldToken σ) :
-    (x >>= f) s = match x s with
-      | .ok a u => f a u
-      | .error e u => .error e u := by
-  cases hx : x s with
-  | ok a u => exact EST.bind_of_ok f hx
-  | error e u => exact EST.bind_of_error f hx
-
-/-- Invert a successful `EST` bind. -/
-public theorem EST.bind_ok {ε σ α β : Type} {x : EST ε σ α} {f : α → EST ε σ β}
-    {b : β} {s t : WorldToken σ} (h : (x >>= f) s = .ok b t) :
-    ∃ a u, x s = .ok a u ∧ f a u = .ok b t := by
-  rw [EST.bind_eq] at h
-  cases hx : x s with
-  | ok a u => rw [hx] at h; exact ⟨a, u, rfl, h⟩
-  | error e u => rw [hx] at h; cases h
-
-/-- Characterization of `EST` bind returning `.ok b t`. -/
-@[grind =]
-public theorem EST.bind_ok_iff {ε σ α β : Type} {x : EST ε σ α} {f : α → EST ε σ β}
-    {b : β} {s t : WorldToken σ} :
-    (x >>= f) s = .ok b t ↔ ∃ a u, x s = .ok a u ∧ f a u = .ok b t :=
-  ⟨EST.bind_ok, fun ⟨_, _, hx, hf⟩ => (EST.bind_of_ok f hx).trans hf⟩
-
-/-- Invert a failing `EST` bind. -/
-public theorem EST.bind_error {ε σ α β : Type} {x : EST ε σ α} {f : α → EST ε σ β}
-    {e : ε} {s t : WorldToken σ} (h : (x >>= f) s = .error e t) :
-    x s = .error e t ∨ ∃ a u, x s = .ok a u ∧ f a u = .error e t := by
-  rw [EST.bind_eq] at h
-  cases hx : x s with
-  | ok a u => rw [hx] at h; exact .inr ⟨a, u, rfl, h⟩
-  | error e' u =>
-    rw [hx] at h
-    dsimp only at h
-    obtain ⟨rfl, rfl⟩ := EST.Out.error.inj h
-    exact .inl rfl
-
-/-- Characterization of `EST` bind returning `.error e t`. -/
-@[grind =]
-public theorem EST.bind_error_iff {ε σ α β : Type} {x : EST ε σ α} {f : α → EST ε σ β}
-    {e : ε} {s t : WorldToken σ} :
-    (x >>= f) s = .error e t ↔ x s = .error e t ∨ ∃ a u, x s = .ok a u ∧ f a u = .error e t :=
-  ⟨EST.bind_error, fun h => by
-    rcases h with hx | ⟨a, u, hx, hf⟩
-    · exact EST.bind_of_error f hx
-    · exact (EST.bind_of_ok f hx).trans hf⟩
-
-/-- Evaluate an `EST` bind starting with `throw e`. -/
-public theorem EST.bind_throw_eq {ε σ α β : Type} (e : ε) (f : α → EST ε σ β)
-    (s : WorldToken σ) :
-    ((throw e : EST ε σ α) >>= f) s = .error e s :=
-  EST.bind_of_error f (EST.throw_eq e s)
 
 /-- Full expansion of `EIO` bind. -/
 public theorem EIO.bind_eq {ε α β : Type} (x : EIO ε α) (f : α → EIO ε β) (s : World) :
@@ -1166,22 +717,6 @@ public theorem BaseIO.map_eq {α β : Type} (f : α → β) (x : BaseIO α) (s :
   rw [map_eq_pure_bind, BaseIO.bind_eq, BaseIO.pure_eq]
 
 @[simp, grind =]
-public theorem EST.Returns.pure_iff {ε σ α : Type} {a b : α} {s t : WorldToken σ} :
-    EST.Returns (pure a : EST ε σ α) b s t ↔ a = b ∧ s = t :=
-  EST.pure_ok_iff
-
-@[simp, grind =]
-public theorem EST.Returns.throw_iff {ε σ α : Type} {e : ε} {a : α} {s t : WorldToken σ} :
-    EST.Returns (throw e : EST ε σ α) a s t ↔ False :=
-  ⟨EST.throw_ok_absurd, False.elim⟩
-
-@[simp, grind =]
-public theorem EST.Returns.bind_iff {ε σ α β : Type} {x : EST ε σ α} {f : α → EST ε σ β}
-    {b : β} {s t : WorldToken σ} :
-    EST.Returns (x >>= f) b s t ↔ ∃ a u, EST.Returns x a s u ∧ EST.Returns (f a) b u t :=
-  EST.bind_ok_iff
-
-@[simp, grind =]
 public theorem BaseIO.Returns.pure_iff {α : Type} {a b : α} {s t : World} :
     BaseIO.Returns (pure a : BaseIO α) b s t ↔ a = b ∧ s = t :=
   BaseIO.pure_mk_iff
@@ -1214,22 +749,11 @@ public theorem BaseIO.toEIO_eq_ok {ε α : Type} {x : BaseIO α} {a : α} {s t :
   cases x s
   simp [EST.Out.ok.injEq, ST.Out.mk.injEq]
 
-/-- `BaseIO.toEIO` cannot return `.error`. -/
-public theorem BaseIO.toEIO_error_absurd {ε α : Type} {x : BaseIO α} {e : ε} {s t : World}
-    (h : (x.toEIO : EIO ε α) s = .error e t) : False := by
-  rw [BaseIO.toEIO_eq] at h
-  cases h
-
 /-- Unfold `BaseIO.toIO` on `s`. -/
 @[grind =]
 public theorem BaseIO.toIO_eq {α : Type} (x : BaseIO α) (s : World) :
     x.toIO s = .ok (x s).val (x s).state :=
   BaseIO.toEIO_eq x s
-
-/-- `BaseIO.toIO` cannot return `.error`. -/
-public theorem BaseIO.toIO_error_absurd {α : Type} {x : BaseIO α} {e : IO.Error} {s t : World}
-    (h : x.toIO s = .error e t) : False :=
-  BaseIO.toEIO_error_absurd h
 
 /-- Unfold `EIO.toBaseIO` on `s`. -/
 @[grind =]
@@ -1254,8 +778,9 @@ public theorem EIO.lift_BaseIO_ok {ε α : Type} {x : BaseIO α} {a : α} {s t :
 
 /-- `(liftM x : EIO ε α)` cannot return `.error` when `x : BaseIO α`. -/
 public theorem EIO.lift_BaseIO_error_absurd {ε α : Type} {x : BaseIO α} {e : ε} {s t : World}
-    (h : (liftM x : EIO ε α) s = .error e t) : False :=
-  BaseIO.toEIO_error_absurd h
+    (h : (liftM x : EIO ε α) s = .error e t) : False := by
+  rw [EIO.lift_BaseIO_eq] at h
+  cases h
 
 /-- Recover `x s = .ok a t` from `(liftM x.toBaseIO : IO (Except IO.Error α)) s = .ok (.ok a) t`. -/
 public theorem EIO.lift_toBaseIO_ok {α : Type} {x : IO α} {a : α} {s t : World}
@@ -1282,81 +807,50 @@ public theorem EIO.discard_ok_iff {ε α : Type} {x : EIO ε α} {s t : World} :
     change (Function.const α PUnit.unit <$> x) s = .ok () t
     rw [map_eq_pure_bind, EIO.bind_of_ok _ hx, EIO.pure_eq]⟩
 
-/-- Invert a successful `tryFinally` in `EST`. -/
-public theorem EST.tryFinally_ok {ε σ α : Type} {x : EST ε σ α} {cleanup : EST ε σ Unit}
-    {a : α} {s t : WorldToken σ} (h : tryFinally x cleanup s = .ok a t) :
-    ∃ u, x s = .ok a u ∧ cleanup u = .ok () t := by
-  apply Triple.of_EST_ok h
-  refine Triple.intro fun w hw => ?_
-  cases hw
-  refine (Spec.tryFinally x cleanup
-    (fun r v => r = a → v = t → ∃ u, x s = .ok a u ∧ cleanup u = .ok () t)
-    (fun _ _ => True)).le_wp s ?_
-  refine (Spec.tryFinally'_EST x (fun _ => cleanup)
-    (fun p v => p.1 = a → v = t → ∃ u, x s = .ok a u ∧ cleanup u = .ok () t)
-    (fun _ _ => True)).le_wp s ?_
-  rw [EST.wp_apply_eq]
-  cases hxs : x s with
-  | error e u =>
-    dsimp only
-    rw [EST.wp_apply_eq]
-    cases cleanup u <;> trivial
-  | ok r u =>
-    dsimp only
-    rw [EST.wp_apply_eq]
-    cases hcu : cleanup u with
-    | error e v => trivial
-    | ok u' v => cases u'; intro hr hv; subst hr hv; exact ⟨u, rfl, hcu⟩
-
-/-- Construct a successful `tryFinally` in `EST`. -/
-public theorem EST.tryFinally_ok_of {ε σ α β : Type} {x : EST ε σ α} {cleanup : EST ε σ β}
-    {a : α} {b : β} {s u t : WorldToken σ}
-    (hx : x s = .ok a u) (hc : cleanup u = .ok b t) :
-    tryFinally x cleanup s = .ok a t := by
-  apply Triple.EST_ok_of
-  refine Triple.intro fun w hw => ?_
-  cases hw
-  refine (Spec.tryFinally x cleanup (fun r v => r = a ∧ v = t) (fun _ _ => False)).le_wp s ?_
-  refine (Spec.tryFinally'_EST x (fun _ => cleanup) (fun p v => p.1 = a ∧ v = t)
-    (fun _ _ => False)).le_wp s ?_
-  rw [EST.wp_apply_eq, hx]
-  dsimp only
-  rw [EST.wp_apply_eq, hc]
-  exact ⟨rfl, rfl⟩
-
-/-- Construct a failing `tryFinally` in `EST` when the main action fails and cleanup succeeds. -/
-public theorem EST.tryFinally_error_of {ε σ α β : Type} {x : EST ε σ α} {cleanup : EST ε σ β}
-    {e : ε} {b : β} {s u t : WorldToken σ}
-    (hx : x s = .error e u) (hc : cleanup u = .ok b t) :
-    tryFinally x cleanup s = .error e t := by
-  apply Triple.EST_error_of
-  refine Triple.intro fun w hw => ?_
-  cases hw
-  refine (Spec.tryFinally x cleanup (fun _ _ => False) (fun err v => err = e ∧ v = t)).le_wp s ?_
-  refine (Spec.tryFinally'_EST x (fun _ => cleanup) (fun _ _ => False)
-    (fun err v => err = e ∧ v = t)).le_wp s ?_
-  rw [EST.wp_apply_eq, hx]
-  dsimp only
-  rw [EST.wp_apply_eq, hc]
-  exact ⟨rfl, rfl⟩
+private theorem EIO.tryFinally_wp {ε α β : Type} (x : EIO ε α) (cleanup : EIO ε β)
+    (post : α → World → Prop) (eposts : ε → World → Prop) :
+    Triple (tryFinally x cleanup)
+      (wp x (fun a s' => wp cleanup (fun _ s'' => post a s'') eposts s')
+        (fun e s' => wp cleanup (fun _ s'' => eposts e s'') eposts s'))
+      post eposts :=
+  Triple.intro fun s hs =>
+    (Spec.tryFinally x cleanup post eposts).le_wp s
+      ((Spec.tryFinally'_EIO x (fun _ => cleanup) (fun p => post p.1) eposts).le_wp s hs)
 
 /-- Invert a successful `tryFinally` in `EIO`. -/
 public theorem EIO.tryFinally_ok {ε α : Type} {x : EIO ε α} {cleanup : EIO ε Unit}
     {a : α} {s t : World} (h : tryFinally x cleanup s = .ok a t) :
-    ∃ u, x s = .ok a u ∧ cleanup u = .ok () t :=
-  EST.tryFinally_ok h
+    ∃ u, x s = .ok a u ∧ cleanup u = .ok () t := by
+  have hwp := (EIO.tryFinally_wp x cleanup
+    (fun r v => r = a → v = t → ∃ u, x s = .ok a u ∧ cleanup u = .ok () t)
+    (fun _ _ => True)).le_wp s ?_
+  · rw [EIO.wp_apply_eq, h] at hwp; exact hwp rfl rfl
+  · rw [EIO.wp_apply_eq]
+    cases hxs : x s with
+    | error e u => dsimp only; rw [EIO.wp_apply_eq]; cases cleanup u <;> trivial
+    | ok r u =>
+      dsimp only; rw [EIO.wp_apply_eq]
+      cases hcu : cleanup u with
+      | error e v => trivial
+      | ok u' v => cases u'; intro hr hv; subst hr hv; exact ⟨u, rfl, hcu⟩
 
 /-- Construct a successful `tryFinally` in `EIO`. -/
 public theorem EIO.tryFinally_ok_of {ε α β : Type} {x : EIO ε α} {cleanup : EIO ε β}
     {a : α} {b : β} {s u t : World} (hx : x s = .ok a u) (hc : cleanup u = .ok b t) :
-    tryFinally x cleanup s = .ok a t :=
-  EST.tryFinally_ok_of hx hc
+    tryFinally x cleanup s = .ok a t := by
+  refine Triple.ok_of (Triple.intro fun w hw => ?_)
+  cases hw
+  refine (EIO.tryFinally_wp x cleanup (fun r v => r = a ∧ v = t) (fun _ _ => False)).le_wp s ?_
+  rw [EIO.wp_apply_eq, hx]; dsimp only; rw [EIO.wp_apply_eq, hc]; exact ⟨rfl, rfl⟩
 
 /-- Construct a failing `tryFinally` in `EIO` when the main action fails and cleanup succeeds. -/
 public theorem EIO.tryFinally_error_of {ε α β : Type} {x : EIO ε α} {cleanup : EIO ε β}
     {e : ε} {b : β} {s u t : World} (hx : x s = .error e u) (hc : cleanup u = .ok b t) :
-    tryFinally x cleanup s = .error e t :=
-  EST.tryFinally_error_of hx hc
+    tryFinally x cleanup s = .error e t := by
+  refine Triple.error_of (Triple.intro fun w hw => ?_)
+  cases hw
+  refine (EIO.tryFinally_wp x cleanup (fun _ _ => False) (fun err v => err = e ∧ v = t)).le_wp s ?_
+  rw [EIO.wp_apply_eq, hx]; dsimp only; rw [EIO.wp_apply_eq, hc]; exact ⟨rfl, rfl⟩
 
 /-- Unfold `IO.ofExcept`. -/
 public theorem IO.ofExcept_eq {ε α : Type} [ToString ε] (e : Except ε α) :
@@ -1412,14 +906,6 @@ public theorem IO.FS.withFile_eq {α : Type} (fn : System.FilePath) (mode : IO.F
   unfold IO.FS.withFile
   rfl
 
-/-- Invert a successful `IO.FS.withFile`. -/
-public theorem IO.FS.withFile_ok {α : Type} {fn : System.FilePath} {mode : IO.FS.Mode}
-    {f : IO.FS.Handle → IO α} {a : α} {s t : World}
-    (h : IO.FS.withFile fn mode f s = .ok a t) :
-    ∃ hnd u, IO.FS.Handle.mk fn mode s = .ok hnd u ∧ f hnd u = .ok a t := by
-  rw [IO.FS.withFile_eq] at h
-  exact EIO.bind_ok h
-
 /-- Characterization of `IO.FS.withFile` returning `.ok a t`. -/
 @[grind =]
 public theorem IO.FS.withFile_ok_iff {α : Type} {fn : System.FilePath} {mode : IO.FS.Mode}
@@ -1446,27 +932,6 @@ public theorem Spec.withFile {α : Type} (fn : System.FilePath) (mode : IO.FS.Mo
   rw [IO.FS.withFile_eq]
   exact Spec.bind (IO.FS.Handle.mk fn mode) f
 
-/-- Unfold `ST.Ref.get` in any lifted monad to `liftM (ST.Prim.Ref.get r)`. -/
-public theorem ST.Ref.get_lift_eq {σ α : Type} {m : Type → Type} [Monad m] [MonadLiftT (ST σ) m]
-    (r : ST.Ref σ α) :
-    (r.get : m α) = liftM (ST.Prim.Ref.get r) := by
-  unfold ST.Ref.get
-  rfl
-
-/-- Unfold `ST.Ref.set` in any lifted monad to `liftM (ST.Prim.Ref.set r a)`. -/
-public theorem ST.Ref.set_lift_eq {σ α : Type} {m : Type → Type} [Monad m] [MonadLiftT (ST σ) m]
-    (r : ST.Ref σ α) (a : α) :
-    (r.set a : m Unit) = liftM (ST.Prim.Ref.set r a) := by
-  unfold ST.Ref.set
-  rfl
-
-/-- Unfold `ST.Ref.modify` in any lifted monad to `liftM (ST.Prim.Ref.modify r f)`. -/
-public theorem ST.Ref.modify_lift_eq {σ α : Type} {m : Type → Type} [Monad m] [MonadLiftT (ST σ) m]
-    (r : ST.Ref σ α) (f : α → α) :
-    (r.modify f : m Unit) = liftM (ST.Prim.Ref.modify r f) := by
-  unfold ST.Ref.modify
-  rfl
-
 /-- Unfold `ST.Ref.modifyGet` in any lifted monad to `liftM (ST.Prim.Ref.modifyGet r f)`. -/
 public theorem ST.Ref.modifyGet_lift_eq {σ α β : Type} {m : Type → Type} [Monad m] [MonadLiftT (ST σ) m]
     (r : ST.Ref σ α) (f : α → β × α) :
@@ -1474,23 +939,11 @@ public theorem ST.Ref.modifyGet_lift_eq {σ α β : Type} {m : Type → Type} [M
   unfold ST.Ref.modifyGet
   rfl
 
-/-- Evaluate `(r.get : IO α)` in terms of `(r.get : BaseIO α).toIO`. -/
-public theorem ST.Ref.get_IO_eq {α : Type} (r : IO.Ref α) (s : World) :
-    (r.get : IO α) s = (r.get : BaseIO α).toIO s := by
-  change BaseIO.toEIO (ST.Prim.Ref.get r) s = _
-  rfl
-
 /-- Equivalence between `(r.get : IO α) s = .ok a t` and `(r.get : BaseIO α) s = .mk a t`. -/
 @[grind =]
 public theorem ST.Ref.get_IO_eq_ok {α : Type} {r : IO.Ref α} {a : α} {s t : World} :
     (r.get : IO α) s = .ok a t ↔ (r.get : BaseIO α) s = .mk a t :=
   BaseIO.toIO_eq_ok
-
-/-- `(r.get : EIO ε α)` cannot return `.error`. -/
-public theorem ST.Ref.get_EIO_error_absurd {ε α : Type} {r : IO.Ref α} {e : ε} {s t : World}
-    (h : (r.get : EIO ε α) s = .error e t) : False := by
-  rw [ST.Ref.get_lift_eq] at h
-  exact EIO.lift_BaseIO_error_absurd (x := (ST.Prim.Ref.get r : BaseIO α)) h
 
 /-- Evaluate `(r.set a : IO Unit)` in terms of `(r.set a : BaseIO Unit).toIO`. -/
 public theorem ST.Ref.set_IO_eq {α : Type} (r : IO.Ref α) (a : α) (s : World) :
@@ -1550,15 +1003,11 @@ public theorem ST.Ref.modify_BaseIO_eq {α : Type} (r : IO.Ref α) (f : α → �
   cases hget : (ST.Prim.Ref.get r : BaseIO α) s with
   | mk v u => dsimp only
 
-/-- Evaluate `(r.modify f : IO Unit)` in terms of `get` and `set`. -/
-@[grind =]
-public theorem ST.Ref.modify_IO_eq {α : Type} (r : IO.Ref α) (f : α → α) (s : World) :
-    (r.modify f : IO Unit) s =
-      let rd := (r.get : BaseIO α) s
-      let wr := (r.set (f rd.val) : BaseIO Unit) rd.state
-      .ok () wr.state := by
-  change BaseIO.toEIO (r.modify f : BaseIO Unit) s = _
-  rw [BaseIO.toEIO_eq, ST.Ref.modify_BaseIO_eq]
+private theorem Triple.of_BaseIO_lift {ε α : Type} (x : BaseIO α)
+    {pre : World → Prop} {post : α → World → Prop} {eposts : ε → World → Prop}
+    (ht : Triple x pre post estack⟨⟩) :
+    Triple (MonadLift.monadLift x : EIO ε α) pre post eposts :=
+  Triple.intro fun s h => (Spec.monadLift_BaseIO_EIO (ε := ε) x post eposts).le_wp s (ht.le_wp s h)
 
 @[spec]
 public theorem Spec.stRef_get_BaseIO {α : Type} (r : IO.Ref α)
@@ -1573,15 +1022,8 @@ public theorem Spec.stRef_get_EIO {ε α : Type} (r : IO.Ref α)
     (post : α → World → Prop) (eposts : ε → World → Prop) :
     Triple (r.get : EIO ε α)
       (fun s => ∀ a u, (r.get : BaseIO α) s = .mk a u → post a u)
-      post eposts := by
-  refine Triple.intro fun s h => ?_
-  rw [EIO.wp_apply_eq]
-  change match (r.get : BaseIO α).toEIO s with
-    | .ok a u => post a u
-    | .error e u => eposts e u
-  rw [BaseIO.toEIO_eq]
-  cases hget : (r.get : BaseIO α) s with
-  | mk a u => exact h a u hget
+      post eposts :=
+  Triple.of_BaseIO_lift _ (Spec.stRef_get_BaseIO r post estack⟨⟩)
 
 @[spec]
 public theorem Spec.stRef_set_BaseIO {α : Type} (r : IO.Ref α) (a : α)
@@ -1599,15 +1041,8 @@ public theorem Spec.stRef_set_EIO {ε α : Type} (r : IO.Ref α) (a : α)
     (post : PUnit → World → Prop) (eposts : ε → World → Prop) :
     Triple (r.set a : EIO ε Unit)
       (fun s => ∀ u, (r.set a : BaseIO Unit) s = .mk () u → post () u)
-      post eposts := by
-  refine Triple.intro fun s h => ?_
-  rw [EIO.wp_apply_eq]
-  change match (r.set a : BaseIO Unit).toEIO s with
-    | .ok _ u => post () u
-    | .error e u => eposts e u
-  rw [BaseIO.toEIO_eq]
-  cases hset : (r.set a : BaseIO Unit) s with
-  | mk u' u => cases u'; exact h u hset
+      post eposts :=
+  Triple.of_BaseIO_lift _ (Spec.stRef_set_BaseIO r a post estack⟨⟩)
 
 @[spec]
 public theorem Spec.stRef_modifyGet_BaseIO {α β : Type} (r : IO.Ref α) (f : α → β × α)
@@ -1632,14 +1067,8 @@ public theorem Spec.stRef_modifyGet_EIO {ε α β : Type} (r : IO.Ref α) (f : �
         let res := f rd.val
         let wr := (r.set res.2 : BaseIO Unit) rd.state
         post res.1 wr.state)
-      post eposts := by
-  refine Triple.intro fun s h => ?_
-  rw [EIO.wp_apply_eq]
-  change match (r.modifyGet f : BaseIO β).toEIO s with
-    | .ok b u => post b u
-    | .error e u => eposts e u
-  rw [BaseIO.toEIO_eq, ST.Ref.modifyGet_BaseIO_eq]
-  exact h
+      post eposts :=
+  Triple.of_BaseIO_lift _ (Spec.stRef_modifyGet_BaseIO r f post estack⟨⟩)
 
 @[spec]
 public theorem Spec.stRef_modify_BaseIO {α : Type} (r : IO.Ref α) (f : α → α)
@@ -1662,14 +1091,8 @@ public theorem Spec.stRef_modify_EIO {ε α : Type} (r : IO.Ref α) (f : α → 
         let rd := (r.get : BaseIO α) s
         let wr := (r.set (f rd.val) : BaseIO Unit) rd.state
         post () wr.state)
-      post eposts := by
-  refine Triple.intro fun s h => ?_
-  rw [EIO.wp_apply_eq]
-  change match (r.modify f : BaseIO Unit).toEIO s with
-    | .ok _ u => post () u
-    | .error e u => eposts e u
-  rw [BaseIO.toEIO_eq, ST.Ref.modify_BaseIO_eq]
-  exact h
+      post eposts :=
+  Triple.of_BaseIO_lift _ (Spec.stRef_modify_BaseIO r f post estack⟨⟩)
 
 @[spec]
 public theorem Spec.io_mkRef_BaseIO {α : Type} (a : α)
@@ -1684,15 +1107,8 @@ public theorem Spec.io_mkRef_EIO {ε α : Type} (a : α)
     (post : IO.Ref α → World → Prop) (eposts : ε → World → Prop) :
     Triple (IO.mkRef a : EIO ε (IO.Ref α))
       (fun s => ∀ r u, (IO.mkRef a : BaseIO (IO.Ref α)) s = .mk r u → post r u)
-      post eposts := by
-  refine Triple.intro fun s h => ?_
-  rw [EIO.wp_apply_eq]
-  change match (IO.mkRef a : BaseIO (IO.Ref α)).toEIO s with
-    | .ok r u => post r u
-    | .error e u => eposts e u
-  rw [BaseIO.toEIO_eq]
-  cases hr : (IO.mkRef a : BaseIO (IO.Ref α)) s with
-  | mk r u => exact h r u hr
+      post eposts :=
+  Triple.of_BaseIO_lift _ (Spec.io_mkRef_BaseIO a post estack⟨⟩)
 
 /-- Invert a successful `OptionT (EIO ε)` bind returning `some v`. -/
 public theorem OptionT.bind_some {ε α β : Type} {x : OptionT (EIO ε) α} {k : α → OptionT (EIO ε) β}
@@ -1835,15 +1251,6 @@ public theorem OptionT.run_pure {m : Type → Type} [Monad m] {α : Type} (a : �
 /-- Unfold `(failure : OptionT m α).run`. -/
 public theorem OptionT.run_failure {m : Type → Type} [Monad m] {α : Type} :
     (failure : OptionT m α).run = pure none := rfl
-
-/-- Unfold `(OptionT.lift x).run` on `ReaderT ρ m`. -/
-public theorem OptionT.run_lift_readerT {ρ : Type} {m : Type → Type} [Monad m] {α : Type}
-    (x : ReaderT ρ m α) (r : ρ) :
-    (OptionT.lift x).run.run r = (x.run r >>= fun a => pure (some a)) := rfl
-
-/-- Unfold `(OptionT.lift (liftM x : ReaderT ρ IO α)).run.run r`. -/
-public theorem OptionT.readerT_lift_io_run {ρ α : Type} (x : IO α) (r : ρ) :
-    (OptionT.lift (liftM x : ReaderT ρ IO α)).run.run r = (x >>= fun a => pure (some a)) := rfl
 
 /-- Unfold `(liftM x : OptionT (ReaderT ρ IO) α).run.run r`. -/
 public theorem OptionT.readerT_monadLift_io_run {ρ α : Type} (x : IO α) (r : ρ) :

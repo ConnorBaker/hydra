@@ -290,21 +290,8 @@ def openScheduledGatewayFor (jobsets : Array Jobset) (remote : RemoteConfig)
   let accounts ← Std.Mutex.new ({} : Std.HashMap Scope AccountingCache)
   let readRun (historical : Bool) : (r : DurableReceipt) → IO (DurableService.Displayed r) := fun r => do
     let (scheduled, mounted) ← forRun r
-    let observer := if historical then mounted else none
-    let some (grant, rows, result) ← RemoteEvaluator.inspect #[route] scheduled.evaluation r remote.reconstructionBytes
-      | return displayRun r ⟨.pending, some "Awaiting an evaluator grant"⟩ #[] (.pending none) none
-    let (evaluation, marker) := classifyEvaluation result
-    let started ← IO.monoMsNow
-    let pending ← rows.mapM fun (intent, key) => scheduledBuild scheduled observer started intent key (some (r, grant))
-    let accounting ← match marker with
-      | some (terminal, session) => readAccounting accounts recovery r (some grant) session terminal rows
-      | none => pure (.pending none)
-    let deadline := (← IO.monoMsNow) + 1000
-    let builds ← pending.mapM (·.finish deadline)
-    let shown ← match observer with
-      | none => pure builds
-      | some o => NamedPublication.enrich o.deadlineMs pending builds
-    return displayRun r evaluation shown accounting none
+    readScheduledRun #[route] remote.reconstructionBytes scheduled (if historical then mounted else none)
+      accounts recovery none r
   let readHolds : IO (Option (Array RouteHold)) := OptionT.run do
     let (claimant, read) ← OptionT.mk (pure holdReader)
     let counts ← OptionT.lift read.toBaseIO

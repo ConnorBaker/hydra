@@ -124,37 +124,30 @@ public theorem Paired.recovered_retry {store : Authority} {g : Grant}
           ⟨other, .complete submitted⟩ old [reply] reply := by
   obtain ⟨⟨_, _, record, pending, prior⟩, replay⟩ := recovered_issue recovered reflects (grants reachable)
   obtain ⟨_, _, ran, ok, checked⟩ := first
-  obtain ⟨p, actual, ⟨id, original, pin, _⟩, command, encoded⟩ := invoked nonempty codec ran ok
-  have decoded := (checked_reply encoded).2
-  unfold Accepts at checked decoded
-  cases Except.ok.inj (checked.symm.trans decoded)
-  obtain ⟨receipt, echo, historical | fresh⟩ :=
+  obtain ⟨p, allowed, command⟩ := emitted_interpreted nonempty codec ran ok checked
+  obtain ⟨id, original, pin, _⟩ := allowed
+  obtain ⟨receipt, echo, historical | ⟨initial, w, seen, _, captured⟩⟩ :=
     Agent.Grpc.interpreted_completion command (.inl rfl)
   · cases historical.1
-  obtain ⟨initial, w, seen, _, captured⟩ := fresh
   have capture := captured
   obtain ⟨_, _, _, v, _, _, _, _, guard⟩ := captured
   have resolved := guard.call_at uses
   obtain ⟨u, permitted, interpreted⟩ := paired.interpreted received nonempty
-  obtain ⟨before, path, decision, suffix, z, read⟩ := aligned receipt v u resolved permitted
-  obtain ⟨phase, terminal, unchanged⟩ :=
-    confirmed_from_grant pending (prior.trans (grants path)) (.inl decision) suffix
+  obtain ⟨before, path, decision, suffix, _, read⟩ := aligned receipt v u resolved permitted
+  obtain ⟨phase, terminal, unchanged⟩ := confirmed_from_grant pending (prior.trans (grants path)) (.inl decision) suffix
   have history := (path.tail (.resolve before g.handle.key g.handle.dispatch.claimant
     g.handle.dispatch.assignment (.succeeded receipt.encode))).trans suffix
   rw [terminal, ← sameKey] at read
   obtain ⟨answer, rfl⟩ := (interpreted_terminal read).mp interpreted
   obtain ⟨second, replacement, pinned, _⟩ := permitted
-  have same := Option.some.inj (pin.symm.trans (samePin.trans pinned))
-  subst second
-  have retainedGrant := GrantRecovery.State.records_survive_steps (prior.trans (grants history)) record
-  have laterLookup := cut.authority.lookupGrantReceipt_recorded _ _ _ _ retainedGrant
+  cases Option.some.inj (pin.symm.trans (samePin.trans pinned))
+  have laterLookup := cut.authority.lookupGrantReceipt_recorded _ _ _ _
+    (GrantRecovery.State.records_survive_steps (prior.trans (grants history)) record)
   refine ⟨receipt, id, p, v, u, pinnedStore.trans pin, original, replacement,
-    ⟨initial, w, seen, capture⟩, echo, resolved,
-    replay _ (grants history), ?_,
+    ⟨initial, w, seen, capture⟩, echo, resolved, replay _ (grants history), ?_,
     phase, unchanged, read, fun _ => answered_iff.mpr ⟨rfl, rfl, answer⟩⟩
-  intro replacementStore m n observed
-  rw [laterLookup] at observed
-  obtain ⟨assignment, _, handle⟩ := (recover_iff ..).mp recovered
+  intro replacementStore m n observed; rw [laterLookup] at observed
+  obtain ⟨_, _, handle⟩ := (recover_iff ..).mp recovered
   exact (recover_iff ..).mpr ⟨_, observed, by rw [handle]⟩
 
 open Hydra.Agent.Grpc (serviceName methodName)
@@ -164,7 +157,9 @@ private theorem viaGrpc_cut {cmd : Agent.Control.Command} {why : IO.Error}
     (failed : call serviceName methodName (encodeRequest ⟨h, cmd⟩ scope) a = .error why b) :
     (viaGrpc call scope).send h cmd a = ⟨.error (.unobserved why), b⟩ := by
   unfold Refusal.RoundTrip at codec
-  simp only [viaGrpc, Refusal.base_bind, Agent.Grpc.callVia, codec, ↓reduceIte, Refusal.caught_bind, failed]
+  simp only [viaGrpc, BaseIO.bind_eq, EIO.toBaseIO_eq, Agent.Grpc.callVia, codec, ↓reduceIte]
+  rw [EIO.bind_of_ok _ (by rw [EIO.lift_BaseIO_eq, EIO.toBaseIO_eq_error.mpr failed])]
+  dsimp only
   rw [EIO.pure_eq]
   exact BaseIO.pure_eq _ _
 
@@ -194,19 +189,8 @@ private theorem Paired.masked_answer {cmd : Agent.Control.Command} {response : _
   cases hres
   obtain ⟨status, ran, same⟩ := paired _ returned
   refine ⟨viaGrpc_cut codec ?_, codec, _, _, ran, same.trans ok, accepted⟩
-  apply Triple.error_of
-  refine Triple.bind (call serviceName methodName (encodeRequest ⟨h, cmd⟩ scope)) _
-    (fun r u => r = response ∧ u = b)
-    (Triple.intro fun u hu => by rw [hu, EIO.wp_apply_eq, returned]; exact ⟨rfl, rfl⟩)
-    fun r => Triple.intro fun u ⟨hr, hu⟩ => ?_
-  rw [hr, hu]
-  exact (Triple.bind (captured.set (some response) : IO Unit) (fun _ => throw why)
-    (fun _ v => v = c)
-    (Triple.intro fun v hv => by rw [← hv, EIO.wp_apply_eq, recorded])
-    fun _ => Triple.intro fun v hv => by
-      rw [hv]
-      exact (Spec.throw_EIO (ε := IO.Error) why (fun _ _ => False)
-        (fun err u' => err = why ∧ u' = c)).le_wp c ⟨rfl, rfl⟩).le_wp b rfl
+  rw [EIO.bind_of_ok _ returned, EIO.bind_of_ok _ recorded]
+  exact EIO.throw_eq _ _
 
 /-- A monitor checks the response retained before the caller's transport
 failure. Attribute the successful underlying invocation, never the error,
@@ -264,12 +248,8 @@ public theorem MonitoredStart.started {why captured c}
     StartCuts call h scope why captured a c ∧
       ∃ u, Permitted l scope h s u ∧ l.worker.start h u = .ok .started t := by
   obtain ⟨_, _, _, _, paired, returned, recorded, retained, monitor⟩ := seen
-  obtain ⟨lost, codec, _, _, ran, good, checked⟩ :=
-    paired.masked_answer returned recorded retained monitor
-  obtain ⟨u, actual, allowed, command, encoded⟩ := invoked nonempty codec ran good
-  have decoded := (checked_reply encoded).2
-  unfold Accepts at decoded checked
-  cases Except.ok.inj (checked.symm.trans decoded)
+  obtain ⟨lost, codec, _, _, ran, good, checked⟩ := paired.masked_answer returned recorded retained monitor
+  obtain ⟨u, allowed, command⟩ := emitted_interpreted nonempty codec ran good checked
   exact ⟨⟨viaGrpc_cut codec (EIO.throw_eq why _), lost⟩, u, allowed, command.start (nix := l.nix) (read := l.read)⟩
 
 /-- An exact retry after the masked response has its own route check.
@@ -292,11 +272,10 @@ public theorem MonitoredStart.retried {why captured c} {again : Call} {z : World
         result = if present then .existing else .unavailable := by
   obtain ⟨cuts, u, first, started⟩ := seen.started nonempty
   obtain ⟨v, later, command⟩ := paired.interpreted heard nonempty
-  have invoked := command.start (nix := retry.nix) (read := retry.read)
-  refine ⟨cuts, ?_, u, v, first, started, later, invoked,
-    fun _ => ExecutionAuthority.Worker.active_retry invoked⟩
-  exact .stepL ⟨.request, rfl⟩ (.stepL ⟨.transportCut, rfl⟩
-    (.stepL ⟨.retry, rfl⟩ (.stepL ⟨.response _ heard, rfl⟩ .refl)))
+  refine ⟨cuts, .stepL ⟨.request, rfl⟩ (.stepL ⟨.transportCut, rfl⟩
+    (.stepL ⟨.retry, rfl⟩ (.stepL ⟨.response _ heard, rfl⟩ .refl))),
+    u, v, first, started, later, command.start (nix := retry.nix) (read := retry.read),
+    fun _ => ExecutionAuthority.Worker.active_retry (command.start (nix := retry.nix) (read := retry.read))⟩
 
 /-- The same caller failure can precede submission or follow a checked
 commit. In the latter run, retry exactly this request after the protected
@@ -356,9 +335,9 @@ public theorem Paired.interrupted_retry {store : Authority} {g : Grant}
     recovered_retry recovered reachable reflects uses codec first nonempty pinnedStore samePin
       rfl paired received aligned
   have checked := (answered_iff.mp (projected (.request ⟨g.handle, .complete e⟩))).2
-  refine ⟨viaGrpc_cut codec (EIO.throw_eq why _), lost, receipt, v, u, guard, done, read, ?_⟩
-  exact .stepL ⟨.request, rfl⟩ (.stepL ⟨.transportCut, rfl⟩
-    (.stepL ⟨.retry, rfl⟩ (.stepL ⟨.response reply ⟨received, checked.2⟩, rfl⟩ .refl)))
+  exact ⟨viaGrpc_cut codec (EIO.throw_eq why _), lost, receipt, v, u, guard, done, read,
+    .stepL ⟨.request, rfl⟩ (.stepL ⟨.transportCut, rfl⟩
+      (.stepL ⟨.retry, rfl⟩ (.stepL ⟨.response reply ⟨received, checked.2⟩, rfl⟩ .refl)))⟩
 
 open Hydra.Transport.Grpc (oneRequest oneRequest_ok)
 open Hydra.Transport.Grpc.Routes (lookup requestPath)

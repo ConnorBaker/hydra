@@ -27,7 +27,7 @@ import HydraNotifications.Notifications.Subscribers
 import HydraNotificationsLaws.Notifications.Subscribers
 import HydraRegistryRealizationApi.RealizationRegistration
 import HydraQueueLaws.NamedEvaluationMaterialization.PlacementSet.Resolution
-import HydraSystemLaws.Queue.NamedEvaluationMaterialization.RangeRecovery
+import HydraSystemLaws.Queue.NamedEvaluationMaterialization.Recovery
 import HydraSystemLaws.Queue.NamedRealizationConsumer.CompletionCut
 import HydraQueueLaws.Registry.ReportMaterialization.Ordered
 import HydraQueueLaws.Registry.ReportMaterialization.Recovery
@@ -61,8 +61,7 @@ import HydraPlacement.Snapshot
 import HydraStoreApi.Capabilities
 import HydraStoreLaws.Capabilities
 import HydraMetering.PhaseSampler
-import HydraWebGatewayLaws.Jobsets.NotificationInterleaving
-import HydraWebGatewayLaws.Jobsets.NotificationRetry
+import HydraWebGatewayLaws.Jobsets.NotificationRecovery
 import VersoBlueprint
 import VersoManual
 import HydraNotificationsLaws.Notifications.Runtime

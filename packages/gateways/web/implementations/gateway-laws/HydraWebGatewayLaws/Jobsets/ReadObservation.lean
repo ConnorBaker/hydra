@@ -6,7 +6,6 @@ import all HydraJobsetApi.Service.Types
 import all HydraRegistryApi.JobsetRunRegistry
 import all HydraRegistryLaws.Protocol.JobsetRegistryRead
 public import HydraWebGatewayLaws.Jobsets.GatewayObservation
-public import HydraFoundationProof.WP
 import all HydraWebGatewayLaws.Jobsets.GatewayObservation
 import all HydraWeb.Jobsets.ReadDetail
 import all HydraWeb.Jobsets.Durable

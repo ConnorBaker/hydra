@@ -13,6 +13,7 @@ public import HydraAuthorityLaws.Execution.GrantRecovery
 public import HydraAuthorityLaws.Execution.AuthorizedCompletion
 import all HydraCompletionApi.AuthorizedCompletion
 public import HydraWorkerLaws.ExecutionAuthority.Completion
+public import HydraWorkerLaws.WorkerDispatch.Interval
 
 /-! A worker resolves by generation, claimant and assignment. Recover the
 operation and descriptor from the dispatch observed in the same history. -/
@@ -119,25 +120,13 @@ private theorem confirmed_from_grant {first : GrantRecovery.State UInt64 UInt64 
   have latest := same_latest history (k := h.key) (by
     simp [assignmentCount, assigned, decided, Authorized.Entry.assignment])
   have seen := retained suffix (positive_read positive)
-  obtain ⟨key, dispatch⟩ := h
-  simp only at *
-  unfold GrantRecovery.State.pendingDispatch at pending
-  split at pending <;> try contradiction
-  rename_i n op record entry current
-  split at pending <;> try contradiction
-  rename_i granted
-  cases pending
-  unfold GrantRecovery.State.currentRecord at current
-  split at current <;> try contradiction
-  rename_i original
-  simp at current
-  obtain ⟨stored, rfl⟩ := current
+  obtain ⟨_, original, _, stored⟩ := GrantRecovery.State.pending_iff_record.mp pending
   have kept := GrantRecovery.State.records_survive_steps history stored
   rw [original] at latest
   refine ⟨?_, seen, t.resolve_replay _ _ _ _ ?_ seen⟩
-  · simp [completed, seen, latest, kept, granted, decided, Evidenced.Decision.status, guard]
+  · simp [completed, seen, latest, kept, decided, Evidenced.Decision.status, guard]
   · simp [Evidenced.Decision.status, GrantRecovery.State.resolve, decided,
-      GrantRecovery.State.currentRecord, latest, kept, granted, Authorized.State.resolve]
+      GrantRecovery.State.currentRecord, latest, kept, Authorized.State.resolve]
 
 /-- A pending dispatch and a successful guard in the same history fix the
 entire terminal session. The same guarded retry confirms without mutation. -/

@@ -194,15 +194,17 @@ public theorem ClaimRead.remote {history scope claimant host port timeoutMs bind
     origin = some ("hydra_resource_reserved", history) ∧ binding.dispatch.claimant = claimant ∧
       rooted = true ∧ ∃ u, remote history scope claimant host port timeoutMs
         ⟨binding.key, binding.dispatch⟩ u = .ok (some claim) t := by
-  unfold ClaimRead LaunchLedger.observeWithReader observeNamed at read
-  dsimp only at read
-  split at read
-  · rename_i pinned
-    obtain ⟨_, _, got, done⟩ := EIO.bind_ok read
-    obtain ⟨heq, rfl⟩ := EIO.pure_ok done; cases heq
-    simp only [Bool.and_eq_true, beq_iff_eq] at pinned
-    exact ⟨pinned.1.1, pinned.1.2, pinned.2, _, got⟩
-  · exact (EIO.throw_bind_ok_absurd read).elim
+  set_option experimental.vcgen true in
+  (apply Triple.of_ok (P := id (origin = some ("hydra_resource_reserved", history) ∧
+      binding.dispatch.claimant = claimant ∧ rooted = true ∧
+      ∃ u, remote history scope claimant host port timeoutMs
+        ⟨binding.key, binding.dispatch⟩ u = .ok (some claim) t)) read
+   unfold LaunchLedger.observeWithReader observeNamed; vcgen)
+  · dsimp only [id]
+    simp only [Bool.and_eq_true, beq_iff_eq] at *
+    rcases ‹(_ ∧ _) ∧ _› with ⟨⟨rfl, rfl⟩, rfl⟩
+    cases ‹ClaimObservation.observed _ = _›; subst ‹_ = t›
+    exact ⟨rfl, rfl, rfl, _, ‹_›⟩
 
 /-- Publish the exact binding at the resolved decision path and return
 from the staging cleanup before beginning the selected action. -/
@@ -330,6 +332,17 @@ public theorem ClaimedJoin.entry {request config dir binding report rooted b t r
   exact fence.exclusive path k target admitted
     (fence.retained previous path k seen target fence.ordered (fence.read previous seen))
 
+private theorem ClaimedJoinUsing.mono [FromJson Ledger] {request : String} {config : ExecutionConfig Ledger}
+    {dir : Boundary} {binding : Binding} {report : String} {rooted : Bool} {b t : World}
+    {ops : LedgerOperations Ledger} {e₁ e₂ : Boundary → Binding → System.FilePath → World → Prop}
+    (imp : ∀ {d g p w}, e₁ d g p w → e₂ d g p w)
+    (h : ClaimedJoinUsing request config dir binding report rooted b t ops e₁) :
+    ClaimedJoinUsing request config dir binding report rooted b t ops e₂ := by
+  obtain ⟨json, handoff, origin, claim, path, c, e, g, k, w, derivation,
+    a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12⟩ := h
+  exact ⟨json, handoff, origin, claim, path, c, e, g, k, w, derivation,
+    a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, imp a11, a12⟩
+
 set_option maxHeartbeats 1200000 in
 /-- A completed invocation checked the ledger and observed the matching
 claim before its exclusive admission. The resulting manager report and
@@ -379,60 +392,50 @@ private theorem completed_admission_using [FromJson Ledger] [ToJson Ledger]
     split at ok; case h_2 => exact (EIO.throw_ok_absurd ok).elim
     split at ok; case isFalse => exact (EIO.throw_bind_ok_absurd ok).elim
     rename_i matched
-    obtain ⟨result, _, action, ok⟩ := EIO.bind_ok ok
-    cases result with
-    | none => exact (EIO.throw_ok_absurd ok).elim
-    | some result =>
-      obtain ⟨text, _, returned, ok⟩ := EIO.bind_ok ok
-      obtain ⟨htext, rfl⟩ := EIO.pure_ok ok; cases htext
-      obtain ⟨rfl, rfl⟩ := IO.ofExcept_ok returned
-      unfold Boundary.runRetaining at action
-      obtain ⟨decision, _, decisionRead, action⟩ := EIO.bind_ok action
-      obtain ⟨_, _, admitted, action⟩ := EIO.bind_ok action
-      split at action; case isFalse => cases (EIO.pure_ok action).1
-      rename_i won; rw [won] at admitted
-      obtain ⟨⟨output, kept⟩, _, action, endRun⟩ := EIO.bind_ok action
-      obtain ⟨_, _, _, endRun⟩ := EIO.bind_ok endRun
-      obtain ⟨⟨⟩, _, written, endRun⟩ := EIO.bind_ok endRun
-      obtain ⟨hsum, rfl⟩ := EIO.pure_ok endRun; cases hsum
-      obtain ⟨capture, _, capturedAt, action⟩ := EIO.bind_ok action
-      cases capture with
+    obtain ⟨_ | result, _, action, ok⟩ := EIO.bind_ok ok
+    · exact (EIO.throw_ok_absurd ok).elim
+    obtain ⟨text, _, returned, ok⟩ := EIO.bind_ok ok
+    obtain ⟨htext, rfl⟩ := EIO.pure_ok ok; cases htext
+    obtain ⟨rfl, rfl⟩ := IO.ofExcept_ok returned
+    unfold Boundary.runRetaining at action
+    obtain ⟨decision, _, decisionRead, action⟩ := EIO.bind_ok action
+    obtain ⟨_, _, admitted, action⟩ := EIO.bind_ok action
+    split at action; case isFalse => cases (EIO.pure_ok action).1
+    rename_i won; rw [won] at admitted
+    obtain ⟨⟨output, kept⟩, _, action, endRun⟩ := EIO.bind_ok action
+    obtain ⟨_, _, _, endRun⟩ := EIO.bind_ok endRun
+    obtain ⟨⟨⟩, _, written, endRun⟩ := EIO.bind_ok endRun
+    obtain ⟨hsum, rfl⟩ := EIO.pure_ok endRun; cases hsum
+    obtain ⟨_ | captured, _, capturedAt, action⟩ := EIO.bind_ok action
+    · cases (EIO.pure_ok action).1
+    obtain ⟨link, _, linkRead, action⟩ := EIO.bind_ok action
+    have linkMode : link.isSome = protectedInput.isSome := by
+      first | (obtain ⟨_, _, _, d⟩ := EIO.bind_ok linkRead; exact (EIO.pure_ok d).1 ▸ rfl)
+            | exact (EIO.pure_ok linkRead).1 ▸ rfl
+    obtain ⟨observed, _, joined, action⟩ := EIO.bind_ok action
+    split at action; case isTrue => cases (EIO.pure_ok action).1
+    rename_i zero
+    obtain ⟨returned, keptEq⟩ : observed.report = report ∧
+        kept = some (Transcript.encode ⟨selected.work, captured.json, report⟩ link.isSome) := by
+      generalize interpretRealization _ _ _ _ _ _ = answer at action
+      cases answer with
       | error => cases (EIO.pure_ok action).1
-      | ok captured =>
-        obtain ⟨link, _, linkRead, action⟩ := EIO.bind_ok action
-        have linkMode : link.isSome = protectedInput.isSome := by
-          first | (obtain ⟨_, _, _, d⟩ := EIO.bind_ok linkRead; exact (EIO.pure_ok d).1 ▸ rfl)
-                | exact (EIO.pure_ok linkRead).1 ▸ rfl
-        obtain ⟨observed, _, joined, action⟩ := EIO.bind_ok action
-        split at action; case isTrue => cases (EIO.pure_ok action).1
-        rename_i zero
-        obtain ⟨returned, keptEq⟩ : observed.report = report ∧
-            kept = some (Transcript.encode ⟨selected.work, captured.json, report⟩ link.isSome) := by
-          generalize interpretRealization _ _ _ _ _ _ = answer at action
-          cases answer with
-          | error => cases (EIO.pure_ok action).1
-          | ok bundle =>
-            cases enabled : link.isSome with
-            | false => rw [enabled] at action; obtain ⟨hact, rfl⟩ := EIO.pure_ok action; cases hact; exact ⟨rfl, rfl⟩
-            | true =>
-              rw [enabled] at action
-              rcases bundle with ⟨_, _, _, _, outputs⟩
-              rcases outputs with ⟨_ | ⟨⟨name, path⟩, _ | _⟩⟩ <;>
-                obtain ⟨_, _, checked, done⟩ := EIO.bind_ok action <;>
-                first
-                | exact (EIO.throw_ok_absurd checked).elim
-                | (obtain ⟨hdone, rfl⟩ := EIO.pure_ok done; cases hdone; exact ⟨rfl, rfl⟩)
-        subst kept
-        refine ⟨_, _, ⟨selected.handle.key, selected.handle.dispatch⟩, _, _, _, _, _, _, _, _,
-          boundary, reopened, eq_of_beq sameScope,
-          ⟨_, _, _, _, decision, _, _, _, _, _, captured.json, (IO.ofExcept_ok parsed).1, raw,
-            rfl, (eq_of_beq sameScope).symm, rfl, rfl, pinned, by rw [linkMode]; exact observedClaim,
-            matched, decisionRead, ?_, by simpa [selected] using written⟩,
-          manager_reply joined, by simpa using zero, returned⟩
-        refine ⟨selected.work.selection (protectedInput.getD selected.configuration.nix), _, captured,
-          protectedInput, _, _, admitted, capturedAt, rfl, ?_⟩
-        rw [← matched]
-        exact linkRead
+      | ok bundle =>
+        cases enabled : link.isSome with
+        | false => rw [enabled] at action; obtain ⟨hact, rfl⟩ := EIO.pure_ok action; cases hact; exact ⟨rfl, rfl⟩
+        | true =>
+          rw [enabled] at action; rcases bundle with ⟨_, _, _, _, outputs⟩
+          rcases outputs with ⟨_ | ⟨⟨name, path⟩, _ | _⟩⟩ <;> obtain ⟨_, _, checked, done⟩ := EIO.bind_ok action <;>
+            first | exact (EIO.throw_ok_absurd checked).elim
+                  | (obtain ⟨hdone, rfl⟩ := EIO.pure_ok done; cases hdone; exact ⟨rfl, rfl⟩)
+    subst kept
+    refine ⟨_, _, ⟨selected.handle.key, selected.handle.dispatch⟩, _, _, _, _, _, _, _, _,
+      boundary, reopened, eq_of_beq sameScope,
+      ⟨_, _, _, _, decision, _, _, _, _, _, captured.json, (IO.ofExcept_ok parsed).1, raw,
+        rfl, (eq_of_beq sameScope).symm, rfl, rfl, pinned, by rw [linkMode]; exact observedClaim,
+        matched, decisionRead, ⟨selected.work.selection (protectedInput.getD selected.configuration.nix),
+          _, captured, protectedInput, _, _, admitted, capturedAt, rfl, by rw [← matched]; exact linkRead⟩,
+        by simpa [selected] using written⟩, manager_reply joined, by simpa using zero, returned⟩
 
 /-- The configured detached provider is a specialization of the common
 admission and join path. -/
@@ -446,15 +449,10 @@ public theorem completed_admission_with_reader {request report : String} {s t : 
       ManagerReply config unit installable mode link observed u v ∧
         observed.exitCode = 0 ∧ observed.report = report := by
   obtain ⟨config, scope, binding, installable, mode, link, observed, u, v, a, b, dir,
-    reopened, sameScope, ⟨json, handoff, origin, claim, path, c, e, g, k, w, derivation,
-      parsed, handedJson, configEq, scopeEq, originEq, bindingEq,
-      pinned, observedClaim, claimId, target, entry, written⟩,
-    reply, zero, reportEq⟩ := completed_admission_using (ops := ledgerOperations remote) ok
+    reopened, sameScope, trace, reply, zero, reportEq⟩ :=
+    completed_admission_using (ops := ledgerOperations remote) ok
   exact ⟨config, scope, binding, installable, mode, link, observed, u, v, a, b, dir,
-    reopened, sameScope, ⟨json, handoff, origin, claim, path, c, e, g, k, w, derivation,
-      parsed, handedJson, configEq, scopeEq, originEq, bindingEq,
-      pinned, observedClaim, claimId, target, entry.linked, written⟩,
-    reply, zero, reportEq⟩
+    reopened, sameScope, ClaimedJoinUsing.mono (fun e => e.linked) trace, reply, zero, reportEq⟩
 
 /-- Without a remote reader the same admission check still applies. -/
 public theorem completed_admission {request report : String} {s t : World}

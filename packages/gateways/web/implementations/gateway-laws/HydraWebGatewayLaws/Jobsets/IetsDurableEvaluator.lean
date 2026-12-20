@@ -2,12 +2,6 @@ module
 
 public import HydraWeb.Jobsets.IetsDurableEvaluator
 public import HydraFoundationProof.WP
-public import HydraQueue.ReportMaterialization
-public import HydraEvaluationRpc.Grpc.Endpoint
-public import HydraEvaluation.Profiles.LaunchBinding
-public import HydraEvaluation.IetsJournal.Reader
-public import HydraWeb.Jobsets.DurableEvaluator
-public import HydraWeb.Jobsets.EvaluationAdmission
 import all HydraWeb.Jobsets.IetsDurableEvaluator
 import all HydraWeb.Jobsets.DurableEvaluator
 
@@ -66,13 +60,9 @@ public theorem observer_connected {authority endpoint winner encode reconstructi
       exact (Hydra.WP.EIO.throw_ok_absurd hthrow).elim
     obtain ⟨route, w, connected, done⟩ := Hydra.WP.EIO.bind_ok last
     simp only [Option.mapM] at done
-    have hok : ∃ (provider : String)
-        (ev : DurableEvaluator (Iets.Report × String) Iets.Job Iets.Diagnostic Iets.Job ByteArray),
-        attached = DurableEvaluator.session run ev ∧ ev.source = run.binding.producer.reportSource ∧
-        ev.reader = journal provider route.reader ∧ w = t := by
-      open Hydra.WP Std.WP in set_option experimental.vcgen true in
-      apply Triple.of_ok done; vcgen; subst_vars; exact ⟨_, _, rfl, rfl, rfl, rfl⟩
-    obtain ⟨provider, ev, rfl, hsrc, hread, rfl⟩ := hok
-    exact ⟨provider, route, _, ev, connected, rfl, hsrc, hread⟩
+    rw [Hydra.WP.EIO.bind_of_ok _ (Hydra.WP.EIO.pure_eq _ _)] at done
+    obtain ⟨hatt, rfl⟩ := Hydra.WP.EIO.pure_ok done
+    cases hatt
+    exact ⟨_, route, _, _, connected, rfl, rfl, rfl⟩
 
 end Hydra.Web.Jobsets.IetsDurableEvaluator
