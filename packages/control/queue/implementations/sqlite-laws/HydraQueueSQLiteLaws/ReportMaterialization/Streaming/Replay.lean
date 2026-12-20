@@ -1,9 +1,9 @@
 module
 
 public import HydraQueueSQLiteLaws.ReportMaterialization.Streaming.Pass
-public import HydraQueueLaws.Registry.ReportMaterialization.Inventory
+public import HydraQueueLaws.Registry.ReportMaterialization.Recovery
 import all HydraQueueSQLiteLaws.ReportMaterialization.Streaming.Pass
-import all HydraQueueLaws.Registry.ReportMaterialization.Interrupted
+import all HydraQueueLaws.Registry.ReportMaterialization.Runtime
 import all HydraQueueLaws.Registry.PositiveDiscovery
 import all HydraIngestion.Remote
 import all HydraRegistryLaws.Execution.RealizationRegistration

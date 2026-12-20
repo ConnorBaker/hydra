@@ -2,9 +2,9 @@ module
 
 public import HydraQueueSQLiteLaws.NamedEvaluationMaterialization.Visit
 public import HydraQueueSQLiteLaws.NamedEvaluationMaterialization.Prior
-public import HydraQueueLaws.Registry.ReportMaterialization.History
+public import HydraQueueLaws.Registry.ReportMaterialization.Runtime
 public import HydraEvaluation.IetsInventoryProfile.Binding
-import all HydraQueueLaws.Registry.ReportMaterialization.Interrupted
+import all HydraQueueLaws.Registry.ReportMaterialization.Recovery
 import all HydraRegistryLaws.Protocol.ReportMaterialization
 public import HydraFoundationProof.WP
 import all HydraQueue.ReportMaterialization.Core

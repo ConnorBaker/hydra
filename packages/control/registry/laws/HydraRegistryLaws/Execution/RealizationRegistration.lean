@@ -2,6 +2,7 @@ module
 
 public import HydraRegistryRealizationApi.Types
 import all HydraRegistryRealizationApi.Types
+public import HydraSemantics.WithReceipts
 
 /-! A recoverable registration binds a realization intent to a completion
 generation. The report address and attributed payload remain evidence for the
@@ -10,6 +11,7 @@ binding. Current demand, placement, and assignment are separate decisions. -/
 namespace Hydra.Realization.Registration
 
 open Hydra.Completion (Key)
+open Hydra.Semantics.WithReceipts
 
 /-- Immutable evidence and its associated completion generation. -/
 public structure Binding (Evidence : Type*) where
@@ -47,166 +49,126 @@ public def Valid (state : State Attempt Name Selection Evidence) : Prop :=
 public theorem valid_empty (first : Nat) : (empty first : State Attempt Name Selection Evidence).Valid := by
   simp [Valid, empty]
 
+private abbrev toBA (s : State Attempt Name Selection Evidence) :
+    BoundedAllocator.State (Origin Attempt Name Selection) (Nat × Evidence) Key :=
+  ⟨s.next, fun o => (s.bindings o).map fun b => ⟨(b.ordinal, b.evidence), b.key⟩⟩
+
+private abbrev ofBA (s : BoundedAllocator.State (Origin Attempt Name Selection) (Nat × Evidence) Key) :
+    State Attempt Name Selection Evidence :=
+  ⟨s.next, fun o => (s.records o).map fun r => ⟨r.request.1, r.request.2, r.receipt⟩⟩
+
+private abbrev mkKey {upper : Nat} (n : Nat) (h : n < min upper UInt64.size) : Key :=
+  ⟨UInt64.ofNatLT n (Nat.lt_of_lt_of_le h (Nat.min_le_right _ _)), 0⟩
+
+private theorem ofBA_update [DecidableEq (Origin Attempt Name Selection)]
+    (state : State Attempt Name Selection Evidence) (next : Nat)
+    (origin : Origin Attempt Name Selection) (ordinal : Nat) (evidence : Evidence) (key : Key) :
+    ofBA ⟨next, Function.update (toBA state).records origin (some ⟨(ordinal, evidence), key⟩)⟩ =
+      ⟨next, Function.update state.bindings origin (some ⟨ordinal, evidence, key⟩)⟩ := by
+  refine congrArg (State.mk next) (funext fun o => ?_)
+  by_cases h : o = origin <;> cases ho : state.bindings o <;> simp [h, ho]
+
+private theorem toBA_ofBA (s : BoundedAllocator.State (Origin Attempt Name Selection) (Nat × Evidence) Key) :
+    toBA (ofBA s) = s :=
+  congrArg (BoundedAllocator.State.mk s.next) (funext fun o => by cases ho : s.records o <;> simp [ho])
+
+private theorem valid_iff_ba (state : State Attempt Name Selection Evidence) :
+    state.Valid ↔ BoundedAllocator.ValidRel (fun k : Key => k.request.toNat) (· = ·) (toBA state) := by
+  constructor <;> rintro ⟨h₁, h₂⟩ <;> refine ⟨fun o r hr => ?_, fun l r r₁ r₂ hr₁ hr₂ eq => ?_⟩
+  · obtain ⟨b, hb, rfl⟩ := Option.map_eq_some_iff.mp hr; exact h₁ o b hb
+  · obtain ⟨b₁, hb₁, rfl⟩ := Option.map_eq_some_iff.mp hr₁
+    obtain ⟨b₂, hb₂, rfl⟩ := Option.map_eq_some_iff.mp hr₂; exact h₂ l r b₁ b₂ hb₁ hb₂ eq
+  · exact h₁ o ⟨(r.ordinal, r.evidence), r.key⟩ (by simp [hr])
+  · exact h₂ l r ⟨(r₁.ordinal, r₁.evidence), r₁.key⟩ ⟨(r₂.ordinal, r₂.evidence), r₂.key⟩
+      (by simp [hr₁]) (by simp [hr₂]) eq
+
 variable [DecidableEq (Origin Attempt Name Selection)] [DecidableEq Evidence]
 
-/-- Replay the immutable binding or allocate a fresh request at generation zero.
-The exclusive upper bound is fixed by the configured registration scope. -/
+/-- Replay the immutable binding or allocate a fresh request at generation zero. -/
 public def ensure (state : State Attempt Name Selection Evidence) (upper : Nat)
-    (intent : Intent Attempt Name Selection Evidence) :
-    Result × State Attempt Name Selection Evidence :=
-  match state.bindings intent.origin with
-  | some bound =>
-    if bound.ordinal = intent.ordinal ∧ bound.evidence = intent.evidence then
-      (.registered bound.key, state)
-    else
-      (.conflict, state)
-  | none =>
-    if room : state.next < upper ∧ state.next < UInt64.size then
-      let key : Key := ⟨UInt64.ofNatLT state.next room.2, 0⟩
-      let bound : Binding Evidence := ⟨intent.ordinal, intent.evidence, key⟩
-      (.registered key, ⟨state.next.succ, Function.update state.bindings intent.origin (some bound)⟩)
-    else
-      (.exhausted, state)
+    (intent : Intent Attempt Name Selection Evidence) : Result × State Attempt Name Selection Evidence :=
+  let (out, next) := BoundedAllocator.allocate (toBA state) (min upper UInt64.size)
+    intent.origin (intent.ordinal, intent.evidence) mkKey
+  (match out with | .fresh k | .replay k => .registered k | .conflict => .conflict | .exhausted => .exhausted,
+    match out with | .fresh _ => ofBA next | _ => state)
 
-/-- An exact replay recovers the original key with no state change, even after
-the allocator has exhausted its range. -/
+/-- An exact replay recovers the original key with no state change, even after exhaustion. -/
 public theorem ensure_replay (state : State Attempt Name Selection Evidence) (upper : Nat)
     (intent : Intent Attempt Name Selection Evidence) (key : Key)
     (recorded : state.bindings intent.origin = some ⟨intent.ordinal, intent.evidence, key⟩) :
     state.ensure upper intent = (.registered key, state) := by
-  simp [ensure, recorded]
+  rw [ensure, BoundedAllocator.allocate_replay (key := intent.origin) (receipt := key) mkKey (by simp [recorded])]
 
-/-- Changing the accepted ordinal or evidence for a bound origin conflicts
-and preserves the original binding. -/
+/-- Changing the accepted ordinal or evidence for a bound origin conflicts and preserves the binding. -/
 public theorem ensure_conflict (state : State Attempt Name Selection Evidence) (upper : Nat)
     (intent : Intent Attempt Name Selection Evidence) (bound : Binding Evidence)
     (recorded : state.bindings intent.origin = some bound)
     (different : ¬ (bound.ordinal = intent.ordinal ∧ bound.evidence = intent.evidence)) :
     state.ensure upper intent = (.conflict, state) := by
-  simp [ensure, recorded, different]
+  rw [ensure, BoundedAllocator.allocate_conflict (key := intent.origin)
+    (record := ⟨(bound.ordinal, bound.evidence), bound.key⟩) mkKey (by simp [recorded])
+    (fun eq => different (Prod.mk.inj eq))]
 
-/-- New registrations install exactly their first binding and advance the
-cursor in the unbounded integer representation. -/
+/-- New registrations install their first binding and advance the cursor. -/
 public theorem ensure_fresh (state : State Attempt Name Selection Evidence) (upper : Nat)
-    (intent : Intent Attempt Name Selection Evidence)
-    (unseen : state.bindings intent.origin = none)
+    (intent : Intent Attempt Name Selection Evidence) (unseen : state.bindings intent.origin = none)
     (room : state.next < upper ∧ state.next < UInt64.size) :
     let key : Key := ⟨UInt64.ofNatLT state.next room.2, 0⟩
     state.ensure upper intent = (.registered key, ⟨state.next.succ,
       Function.update state.bindings intent.origin (some ⟨intent.ordinal, intent.evidence, key⟩)⟩) := by
-  simp [ensure, unseen, room]
+  rw [ensure, BoundedAllocator.allocate_fresh (by simp [unseen] : (toBA state).records _ = _) (Nat.lt_min.mpr room)]
+  exact Prod.ext rfl (ofBA_update state state.next.succ intent.origin intent.ordinal intent.evidence _)
 
-/-- Fresh requests are refused once the configured limit or the key type's
-limit is reached. The state and previous bindings are preserved. -/
+/-- Fresh requests are refused once the configured or key-type limit is reached. -/
 public theorem ensure_exhausted (state : State Attempt Name Selection Evidence) (upper : Nat)
-    (intent : Intent Attempt Name Selection Evidence)
-    (unseen : state.bindings intent.origin = none)
+    (intent : Intent Attempt Name Selection Evidence) (unseen : state.bindings intent.origin = none)
     (full : ¬ (state.next < upper ∧ state.next < UInt64.size)) :
     state.ensure upper intent = (.exhausted, state) := by
-  simp [ensure, unseen, full]
+  rw [ensure, BoundedAllocator.allocate_exhausted (key := intent.origin) mkKey
+    (by simp [unseen]) (by simpa [Nat.lt_min] using full)]
 
 /-- The first binding remains available through further registrations. -/
 public theorem binding_preserved (state : State Attempt Name Selection Evidence) (upper : Nat)
     (intent : Intent Attempt Name Selection Evidence) (origin : Origin Attempt Name Selection)
     (bound : Binding Evidence) (recorded : state.bindings origin = some bound) :
     (state.ensure upper intent).2.bindings origin = some bound := by
-  cases existing : state.bindings intent.origin with
-  | none =>
-    have different : origin ≠ intent.origin := by
-      intro same
-      subst origin
-      rw [existing] at recorded
-      contradiction
-    simp only [ensure, existing]
-    split
-    · simpa only [Function.update_of_ne different] using recorded
-    · exact recorded
-  | some prior =>
-    simp only [ensure, existing]
-    split <;> exact recorded
-
-omit [DecidableEq Evidence] in
-private theorem valid_insert (state : State Attempt Name Selection Evidence)
-    (intent : Intent Attempt Name Selection Evidence) (range : state.next < UInt64.size)
-    (valid : state.Valid) :
-    let key : Key := ⟨UInt64.ofNatLT state.next range, 0⟩
-    (⟨state.next.succ,
-      Function.update state.bindings intent.origin (some ⟨intent.ordinal, intent.evidence, key⟩)⟩ :
-        State Attempt Name Selection Evidence).Valid := by
-  intro key
-  have allocated : key.request.toNat = state.next := UInt64.toNat_ofNatLT
-  have differentKey {origin : Origin Attempt Name Selection} {bound : Binding Evidence}
-      (recorded : state.bindings origin = some bound) : bound.key ≠ key := by
-    intro same
-    have previous := valid.1 origin bound recorded
-    rw [same, allocated] at previous
-    exact (Nat.lt_irrefl _ previous)
-  refine ⟨?_, ?_⟩
-  · intro origin bound recorded
-    by_cases same : origin = intent.origin
-    · subst origin
-      simp only [Function.update_self, Option.some.injEq] at recorded
-      rw [← recorded]
-      exact allocated ▸ Nat.lt_succ_self state.next
-    · simp only [Function.update_of_ne same] at recorded
-      exact Nat.lt_succ_of_lt (valid.1 origin bound recorded)
-  · intro left right first second leftRecorded rightRecorded keyEqual
-    by_cases sameLeft : left = intent.origin <;> by_cases sameRight : right = intent.origin
-    · exact sameLeft.trans sameRight.symm
-    · subst left
-      simp only [Function.update_self, Option.some.injEq] at leftRecorded
-      simp only [Function.update_of_ne sameRight] at rightRecorded
-      rw [← leftRecorded] at keyEqual
-      exact (differentKey rightRecorded keyEqual.symm).elim
-    · subst right
-      simp only [Function.update_self, Option.some.injEq] at rightRecorded
-      simp only [Function.update_of_ne sameLeft] at leftRecorded
-      rw [← rightRecorded] at keyEqual
-      exact (differentKey leftRecorded keyEqual).elim
-    · simp only [Function.update_of_ne sameLeft] at leftRecorded
-      simp only [Function.update_of_ne sameRight] at rightRecorded
-      exact valid.2 left right first second leftRecorded rightRecorded keyEqual
+  have pres := BoundedAllocator.allocate_preserves (toBA state) (min upper UInt64.size)
+    intent.origin (intent.ordinal, intent.evidence) mkKey origin
+    ⟨(bound.ordinal, bound.evidence), bound.key⟩ (by simp [recorded])
+  dsimp only [ensure]
+  cases BoundedAllocator.allocate (toBA state) (min upper UInt64.size)
+    intent.origin (intent.ordinal, intent.evidence) mkKey |>.1 <;> simp_all
 
 /-- Registration preserves key uniqueness and the frontier for fresh allocation. -/
 public theorem ensure_preserves_valid (state : State Attempt Name Selection Evidence) (upper : Nat)
     (intent : Intent Attempt Name Selection Evidence) (valid : state.Valid) :
     (state.ensure upper intent).2.Valid := by
-  cases existing : state.bindings intent.origin with
-  | none =>
-    by_cases room : state.next < upper ∧ state.next < UInt64.size
-    · rw [ensure_fresh state upper intent existing room]
-      exact valid_insert state intent room.2 valid
-    · rw [ensure_exhausted state upper intent existing room]
-      exact valid
-  | some bound =>
-    simp only [ensure, existing]
-    split <;> exact valid
+  have v := BoundedAllocator.allocate_preserves_validRel (sameKey := (· = ·))
+    (fun {a b : Key} h => congrArg (fun k : Key => k.request.toNat) h)
+    (min upper UInt64.size) intent.origin (intent.ordinal, intent.evidence) (mkReceipt := mkKey)
+    (fun _ _ => UInt64.toNat_ofNatLT) ((valid_iff_ba state).mp valid)
+  dsimp only [ensure]
+  cases BoundedAllocator.allocate (toBA state) (min upper UInt64.size)
+    intent.origin (intent.ordinal, intent.evidence) mkKey |>.1
+  · rw [valid_iff_ba, toBA_ofBA]; exact v
+  all_goals exact valid
 
-/-- After granting the last identifier in the fixed range, an unbound origin
-is refused and replay of the final binding still returns its original key. -/
+/-- After granting the last id in range, an unbound origin is refused and replay succeeds. -/
 public theorem last_id_then_exhausted (state : State Attempt Name Selection Evidence) (upper : Nat)
-    (first second : Intent Attempt Name Selection Evidence)
-    (last : state.next.succ = min upper UInt64.size)
-    (firstUnseen : state.bindings first.origin = none)
-    (secondUnseen : state.bindings second.origin = none)
+    (first second : Intent Attempt Name Selection Evidence) (last : state.next.succ = min upper UInt64.size)
+    (firstUnseen : state.bindings first.origin = none) (secondUnseen : state.bindings second.origin = none)
     (distinct : second.origin ≠ first.origin) :
     let step := state.ensure upper first
     ∃ key, step.1 = .registered key ∧ key.request.toNat = state.next ∧
       step.2.ensure upper second = (.exhausted, step.2) ∧
       step.2.ensure upper first = (.registered key, step.2) := by
-  have room : state.next < upper ∧ state.next < UInt64.size :=
-    Nat.lt_min.mp (last ▸ Nat.lt_succ_self state.next)
-  have full : ¬ (state.next.succ < upper ∧ state.next.succ < UInt64.size) := by
-    intro spare
-    exact Nat.lt_irrefl _ (last.symm ▸ Nat.lt_min.mpr spare)
-  dsimp only
-  rw [ensure_fresh state upper first firstUnseen room]
-  refine ⟨_, rfl, UInt64.toNat_ofNatLT, ?_, ?_⟩
-  · apply ensure_exhausted
-    · simpa only [Function.update_of_ne distinct] using secondUnseen
-    · exact full
-  · apply ensure_replay
-    exact Function.update_self _ _ _
+  have room : state.next < upper ∧ state.next < UInt64.size := Nat.lt_min.mp (last ▸ Nat.lt_succ_self _)
+  have full : ¬ (state.next.succ < upper ∧ state.next.succ < UInt64.size) :=
+    fun spare => Nat.lt_irrefl _ (last.symm ▸ Nat.lt_min.mpr spare)
+  dsimp only; rw [ensure_fresh state upper first firstUnseen room]
+  exact ⟨_, rfl, UInt64.toNat_ofNatLT,
+    ensure_exhausted _ upper second (by simpa [Function.update_of_ne distinct] using secondUnseen) full,
+    ensure_replay _ upper first _ (Function.update_self ..)⟩
 
 end State
 

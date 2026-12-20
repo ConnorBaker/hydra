@@ -1,13 +1,14 @@
 module
 
+public import HydraFoundationProof.WP
+public import HydraQueue.ReportMaterialization.Core
 public import HydraRegistryLaws.ReportMaterializationRefinement
+public import HydraRegistryLaws.Protocol.ReportMaterialization.Ordered
+import all HydraRegistryLaws.Execution.RealizationRegistration
 import all HydraRegistryLaws.Protocol.ReportMaterialization
 
-/-! A receipt-only consumer of a framed page of stable observations.
-The batch fixes the ordered selections and their exact citations. This
-models the registration exchange, independently of when the consumer
-detects a bad report. Journal replay, selection and callback side effects
-have their own correspondence obligations. -/
+/-! Receipt-only ordered registration passes, history-based continuity, and
+full realization inventory checks. -/
 
 namespace Hydra.Controller.ReportMaterialization.Recovery
 
@@ -43,20 +44,15 @@ private theorem committed {item : Item} {key : Key}
   cases h : state.bindings item.origin with
   | some bound =>
     by_cases same : bound.ordinal = item.ordinal ∧ bound.evidence = item.evidence
-    · have binding : recorded state item bound.key := by
-        simp [recorded, h, ← same.1, ← same.2]
-      rw [state.ensure_replay upper item bound.key binding] at commit
-      cases commit
-      exact binding
-    · rw [state.ensure_conflict upper item bound h same] at commit
-      cases commit
+    · rcases bound with ⟨o, ev, k⟩; simp only at same; obtain ⟨rfl, rfl⟩ := same
+      rw [state.ensure_replay upper item k h] at commit
+      cases commit; exact h
+    · rw [state.ensure_conflict upper item bound h same] at commit; cases commit
   | none =>
     by_cases room : state.next < upper ∧ state.next < UInt64.size
     · rw [state.ensure_fresh upper item h room] at commit
-      cases commit
-      simp [recorded]
-    · rw [state.ensure_exhausted upper item h room] at commit
-      cases commit
+      cases commit; simp [recorded]
+    · rw [state.ensure_exhausted upper item h room] at commit; cases commit
 
 /-- Every successful call still has its exact binding after the entire prefix. -/
 public theorem Calls.recorded_all (calls : Calls upper start final receipts) :
@@ -67,8 +63,7 @@ public theorem Calls.recorded_all (calls : Calls upper start final receipts) :
     intro pair member
     rcases List.mem_append.mp member with prior | last
     · have kept := state.binding_preserved upper item _ _ (ih pair prior)
-      rw [commit] at kept
-      exact kept
+      rwa [commit] at kept
     · obtain rfl := List.mem_singleton.mp last
       exact committed commit
 
@@ -80,9 +75,8 @@ public theorem retry_of_recorded (state : Registry) (limit : Nat)
   induction receipts using List.reverseRecOn with
   | nil => exact .nil
   | append_singleton earlier last ih =>
-    obtain ⟨item, key⟩ := last
     exact .snoc (ih fun p h => kept p (List.mem_append_left _ h))
-      (state.ensure_replay limit item key (kept (item, key) (by simp)))
+      (state.ensure_replay limit last.1 last.2 (kept last (by simp)))
 
 /-- How this pass ended. Failure of a callback says nothing about effects
 it may have performed before the exception. -/
@@ -173,8 +167,7 @@ private theorem working (selected : Set Item)
   | append_singleton earlier last ih =>
     obtain ⟨item, key⟩ := last
     have split : seen (earlier ++ [(item, key)]) = insert item (seen earlier) := by
-      ext
-      simp [seen, or_comm]
+      ext; simp [seen, or_comm]
     rw [split] at chosen ⊢
     obtain ⟨member, prior⟩ := Set.insert_subset_iff.mp chosen
     exact .tail (.tail (ih prior fun p h => kept p (List.mem_append_left _ h))
@@ -210,14 +203,12 @@ public theorem blocked_retry (run : Run upper start final batch.intents pass)
     (advance batch encode before run).getD (batch.cursor, before) = (batch.cursor, before) ∧
     Calls limit final final pass.committed := by
   have blocked : advance batch encode before run = none := by
-    unfold advance
-    split
+    unfold advance; split
     · rename_i good
       rcases stop with failed | mismatch | ⟨cause, conflict⟩
       · exact absurd good.1 failed
       · exact absurd good.2 mismatch
-      · rw [conflict]
-        rfl
+      · simp [conflict, Except.toOption]
     · rfl
   exact ⟨blocked, by rw [blocked]; rfl, run.retry limit⟩
 
@@ -236,12 +227,10 @@ public theorem projected (run : Run upper start final batch.intents pass)
   split at step
   · rename_i good
     cases accepted : acceptReports before batch.page.reports.toList with
-    | error cause => rw [accepted] at step; contradiction
+    | error => rw [accepted] at step; contradiction
     | ok table =>
-      rw [accepted] at step
-      cases step
-      have all := run.ending
-      rw [good.1] at all
+      rw [accepted] at step; cases step
+      have all := run.ending; rw [good.1] at all
       have returned : pass.confirmed = pass.returned := by simp [Pass.confirmed, good.1]
       have equal : batch.selected = seen pass.confirmed := by
         change batch.intents = pass.returned.map Prod.fst at all
@@ -289,21 +278,460 @@ public theorem duplicate_loss {item : Item} {key : Key}
   let pair := (item, key)
   let loss : Pass Item := ⟨[pair], .lost pair⟩
   have binding := committed first
-  have run : Run upper start final batch.intents loss := by
-    refine ⟨?_, ?_, trivial⟩
-    · exact Calls.snoc (Calls.snoc .nil first) (final.ensure_replay upper item key binding)
-    · rw [twice]
-      exact List.prefix_refl _
+  have run : Run upper start final batch.intents loss :=
+    ⟨Calls.snoc (Calls.snoc .nil first) (final.ensure_replay upper item key binding),
+      by rw [twice]; exact List.prefix_refl _, trivial⟩
   refine ⟨run, (blocked_retry batch encode before run (Or.inl (by simp [loss])) upper).1, ?_,
     (retry_complete_iff batch encode before run after upper).mpr ⟨twice.symm, source, accepted⟩⟩
   have chosen : item ∈ batch.selected := by simp [Batch.selected, twice]
   have equal : batch.selected = seen loss.confirmed := by
-    ext
-    simp [Batch.selected, twice, seen, loss, Pass.confirmed, pair]
+    ext; simp [Batch.selected, twice, seen, loss, Pass.confirmed, pair]
   have prior := working batch.selected equal.symm.subset run.confirmed
   have sent := prior.tail (show Hydra.Protocol.ReportMaterialization.Step batch.selected
     (recorded final) (fun _ => False) _ (.working (insert item (seen loss.confirmed))
       (seen loss.confirmed)) from ⟨.request item chosen⟩)
   exact (sent.tail ⟨.replyLost item (Set.mem_insert _ _)⟩).tail ⟨.checkpoint equal.subset⟩
 
+section Ordered
+
+open _root_.Hydra.Protocol.ReportMaterialization
+open _root_.Hydra.Protocol.ReportMaterialization.Ordered (Event Prefix session round success prefix_trace checkpoint_iff)
+
+omit [DecidableEq (Origin Attempt Name Selection)] [DecidableEq Evidence]
+  [DecidableEq Name] [DecidableEq (Except Diagnostic Job)] in
+/-- Candidate events before validating the report guard. Only a complete
+exchange proposes a checkpoint. A lost reply reveals no key. An interruption
+specifies the returned prefix alone, leaving any in-flight call unspecified. -/
+public def Pass.proposal (pass : Pass α) : List (Ordered.Event α) :=
+  let earlier := Ordered.Event.page :: pass.returned.flatMap Ordered.round
+  match pass.exit with
+  | .interrupted => earlier
+  | .lost (item, _) => earlier ++ [.request item, .lost item]
+  | .refused item => earlier ++ [.request item, .refused item]
+  | .callbackFailed (item, key) =>
+    earlier ++ [.request item, .receipt item key, .callbackFailed]
+  | .pageFailed => earlier ++ [.pageFailed]
+  | .complete => Ordered.success pass.returned
+
+omit [DecidableEq (Origin Attempt Name Selection)] [DecidableEq Evidence]
+  [DecidableEq Name] [DecidableEq (Except Diagnostic Job)] in
+/-- Only a normal exit proposes a checkpoint. -/
+public theorem Pass.checkpoint_mem (pass : Pass α) :
+    Ordered.Event.checkpoint ∈ pass.proposal ↔ pass.exit = .complete := by
+  obtain ⟨returned, exit⟩ := pass
+  cases exit <;> simp [proposal, Ordered.success, List.mem_flatMap, Ordered.round]
+
+private def returnedPair : Ordered.Event α → Option (α × Key)
+  | .returned item key => some (item, key)
+  | _ => none
+
+private theorem success_returns (pairs : List (α × Key)) :
+    (Ordered.success pairs).filterMap returnedPair = pairs := by
+  unfold Ordered.success
+  split <;> simp [returnedPair, List.filterMap_flatMap, Ordered.round]
+
+omit [DecidableEq (Origin Attempt Name Selection)] [DecidableEq Evidence]
+  [DecidableEq Name] [DecidableEq (Except Diagnostic Job)] in
+/-- A checkpointed word itself determines the complete list of returned
+receipts. The observer needs no information about unobserved calls. -/
+public theorem Pass.ordered_returns (pass : Pass α) {items : List α}
+    {recorded : α → Key → Prop} {guard : Prop} {p : Ordered.Prefix items []}
+    (trace : (Ordered.session items recorded guard).MTr .ready pass.proposal (.checkpointed p)) :
+    pass.exit = .complete ∧ p.returned = pass.returned := by
+  have word := ((Ordered.checkpoint_iff p _).mp trace).1
+  have complete := pass.checkpoint_mem.mp (by rw [word]; simp [Ordered.success])
+  rw [proposal, complete] at word
+  refine ⟨complete, ?_⟩
+  simpa only [success_returns] using congrArg (List.filterMap returnedPair) word.symm
+
+omit [DecidableEq Name] [DecidableEq (Except Diagnostic Job)] in
+/-- Every incomplete exchange has an ordered trace, independently of the
+report guard. Interruption records a prefix which might still admit an
+extension. The other failures are observed explicitly in the word. -/
+public theorem Run.failure_trace {items : List Item}
+    (run : Run upper start final items pass) (incomplete : pass.exit ≠ .complete) (guard : Prop) :
+    ∃ t, (Ordered.session items (recorded final) guard).MTr .ready pass.proposal t := by
+  obtain ⟨returned, exit⟩ := pass
+  have kept : ∀ pair ∈ returned, recorded final pair.1 pair.2 :=
+    fun pair member => run.confirmed pair ((Pass.prefixes _).1.subset member)
+  have ordering := run.order
+  have ending := run.ending
+  cases exit with
+  | complete => contradiction
+  | interrupted =>
+    obtain ⟨tail, split⟩ := ordering
+    exact ⟨_, Ordered.prefix_trace (rest := tail) ⟨returned, split⟩ kept⟩
+  | refused item =>
+    obtain ⟨tail, split, _⟩ := ending
+    let p : Ordered.Prefix items (item :: tail) := ⟨returned, split.symm⟩
+    exact ⟨_, (Cslib.LTS.MTr.append_iff _).mpr ⟨_, Ordered.prefix_trace p kept,
+      .stepL (.request p) (.stepL (.refused p) .refl)⟩⟩
+  | lost pair =>
+    obtain ⟨item, key⟩ := pair
+    obtain ⟨tail, split⟩ := ordering
+    let p : Ordered.Prefix items (item :: tail) :=
+      ⟨returned, by simpa [Pass.committed] using split⟩
+    exact ⟨_, (Cslib.LTS.MTr.append_iff _).mpr ⟨_, Ordered.prefix_trace p kept,
+      .stepL (.request p) (.stepL (.lost p) .refl)⟩⟩
+  | callbackFailed pair =>
+    obtain ⟨item, key⟩ := pair
+    obtain ⟨tail, split⟩ := ordering
+    let p : Ordered.Prefix items (item :: tail) :=
+      ⟨returned, by simpa [Pass.committed, Pass.confirmed] using split⟩
+    have receipt := run.confirmed (item, key) (by simp [Pass.confirmed])
+    exact ⟨_, (Cslib.LTS.MTr.append_iff _).mpr ⟨_, Ordered.prefix_trace p kept,
+      .stepL (.request p) (.stepL (.receipt p receipt) (.stepL (.callbackFailed p key) .refl))⟩⟩
+  | pageFailed =>
+    obtain ⟨split, nonempty⟩ := ending
+    let p : Ordered.Prefix items [] := ⟨returned, by simpa using split.symm⟩
+    have present : p.returned ≠ [] := fun empty =>
+      nonempty (split.trans (by rw [show returned = [] from empty]; rfl))
+    exact ⟨_, (Cslib.LTS.MTr.append_iff _).mpr ⟨_, Ordered.prefix_trace p kept,
+      .stepL (.pageFailed p present) .refl⟩⟩
+
+/-- Check the source and the full ordered report fold independently of
+registration, including for a page with no selected intents. -/
+public def ReportGuard (after : Table) : Prop :=
+  encode before.source = batch.cursor.source ∧
+    acceptReports before batch.page.reports.toList = .ok after
+
+/-- For this pass, advancement is equivalent to an ordered checkpoint
+on its proposed events with the same returned receipts and final registry.
+An interrupted prefix may still admit an extension in the session. -/
+public theorem advance_iff_ordered (after : Table)
+    (run : Run upper start final batch.intents pass) :
+    advance batch encode before run = some (batch.next, after) ↔
+    ∃ p : Ordered.Prefix batch.intents [],
+      (Ordered.session batch.intents (recorded final) (ReportGuard batch encode before after)).MTr
+        .ready pass.proposal (.checkpointed p) := by
+  constructor
+  · intro step
+    obtain ⟨_, complete, confirmed, all, guard, _⟩ := projected batch encode before run step
+    let p : Ordered.Prefix batch.intents [] := ⟨pass.returned, by simpa using all⟩
+    refine ⟨p, (Ordered.checkpoint_iff p _).mpr
+      ⟨by simp [Pass.proposal, complete, p], ⟨guard.sourceMatches, guard.reportsAccepted⟩, ?_⟩⟩
+    simpa only [confirmed, p] using run.confirmed
+  · rintro ⟨p, trace⟩
+    obtain ⟨_, ⟨source, accepted⟩, _⟩ := (Ordered.checkpoint_iff p _).mp trace
+    have complete := (pass.ordered_returns trace).1
+    simp [advance, complete, source, accepted, Except.toOption]
+
+/-- Any successful ordered word justified by a fixed registry admits
+a new pass with exactly these events and keys, starting and ending in
+that registry. This infers no previous allocation or callback history. -/
+public theorem ordered_replay (after : Table) {p : Ordered.Prefix batch.intents []}
+    {events : List (Ordered.Event (Obligation Name Selection Evidence))}
+    (trace : (Ordered.session batch.intents (recorded final) (ReportGuard batch encode before after)).MTr
+      .ready events (.checkpointed p)) (limit : Nat) :
+    let pass : Pass (Obligation Name Selection Evidence) := ⟨p.returned, .complete⟩
+    ∃ replay : Run limit final final batch.intents pass,
+      pass.proposal = events ∧ advance batch encode before replay = some (batch.next, after) := by
+  intro pass
+  obtain ⟨word, _, kept⟩ := (Ordered.checkpoint_iff p _).mp trace
+  have all : p.returned.map Prod.fst = batch.intents := by simpa using p.split
+  have run : Run limit final final batch.intents pass :=
+    ⟨retry_of_recorded final limit kept, by rw [← all]; exact List.prefix_refl _, all.symm⟩
+  have same : pass.proposal = events := word.symm
+  refine ⟨run, same, (advance_iff_ordered batch encode before after run).mpr ⟨p, ?_⟩⟩
+  rwa [same]
+
+end Ordered
+
 end Hydra.Controller.ReportMaterialization.Recovery
+
+namespace Hydra.Controller.ReportMaterialization.Runtime
+
+open Hydra.Completion (Key)
+open Hydra.Controller.RealizationHandoff (Registry)
+open Hydra.Evaluator.Journal (Attempt)
+open Hydra.Protocol.ReportMaterialization (recorded)
+open Hydra.Realization.Registration (Intent Origin)
+open Hydra.WP
+
+variable {Selection Evidence : Type}
+local notation "Item" => Intent Attempt (List String) Selection Evidence
+local notation "Model" => Hydra.Realization.Registration.State Attempt (List String) Selection Evidence
+local notation "Provider" => Registry Attempt (List String) Selection Evidence
+
+/-- Earlier bindings remain exact. Other origins and the allocation cursor
+may change. -/
+@[expose] public def Keeps (before after : Model) : Prop :=
+  ∀ item key, recorded before item key → recorded after item key
+
+/-- Local provider obligation. From a represented registry, a positive reply
+followed by a normally returning receipt callback leaves a represented
+extension containing that exact binding. No requirement on other replies. -/
+@[expose] public def Reflects (rep : World → Model → Prop) (registry : Provider)
+    (callback : Item → Key → IO Unit) : Prop :=
+  ∀ u v w state item key, rep u state →
+    registry.ensure item u = .ok (.registered key) v →
+    callback item key v = .ok () w →
+    ∃ next, rep w next ∧ Keeps state next ∧ recorded next item key
+
+variable [DecidableEq (Origin Attempt (List String) Selection)] [DecidableEq Evidence]
+
+public theorem same_pairs (state : Model) (xs ys : List (Item × Key))
+    (same : xs.map Prod.fst = ys.map Prod.fst)
+    (first : ∀ p ∈ xs, recorded state p.1 p.2)
+    (second : ∀ p ∈ ys, recorded state p.1 p.2) :
+    xs = ys := by
+  induction xs generalizing ys with
+  | nil => simpa using same.symm
+  | cons x xs ih =>
+    cases ys with
+    | nil => simp at same
+    | cons y ys =>
+      obtain ⟨i, k⟩ := x; obtain ⟨j, l⟩ := y
+      simp only [List.map_cons, List.cons.injEq] at same
+      obtain ⟨rfl, same⟩ := same
+      cases (state.ensure_replay 0 i k (first (i, k) (by simp))).symm.trans
+        (state.ensure_replay 0 i l (second (i, l) (by simp)))
+      rw [ih ys same (fun p h => first p (List.mem_cons_of_mem _ h))
+        (fun p h => second p (List.mem_cons_of_mem _ h))]
+
+/-- The reference transitions linearized between observations, including
+other clients, negative replies and changed allocation limits. -/
+@[expose] public def history (initial : Model) (calls : List (Nat × Item)) : Model :=
+  calls.foldl (fun state call => (state.ensure call.1 call.2).2) initial
+
+/-- Every earlier binding survives a finite reference history. -/
+public theorem history_keeps (initial : Model) (calls : List (Nat × Item)) :
+    Keeps initial (history initial calls) := by
+  induction calls generalizing initial with
+  | nil => exact fun _ _ h => h
+  | cons call rest ih =>
+    intro item key binding
+    exact ih _ item key (initial.binding_preserved call.1 call.2 _ _ binding)
+
+/-- A positive transition between two histories preserves the starting
+bindings and establishes its own receipt, even if the reply goes unseen. -/
+public theorem hidden_receipt {initial next : Model} {item : Item} {key : Key} {limit : Nat}
+    (prior : List (Nat × Item))
+    (positive : (history initial prior).ensure limit item = (.registered key, next))
+    (later : List (Nat × Item)) :
+    Keeps initial (history next later) ∧ recorded (history next later) item key := by
+  have one : Recovery.Calls limit (history initial prior) next [(item, key)] := .snoc .nil positive
+  refine ⟨?_, history_keeps next later _ _ (one.recorded_all (item, key) (by simp))⟩
+  intro old k h
+  have kept := (history initial prior).binding_preserved limit item _ _ (history_keeps initial prior old k h)
+  rw [positive] at kept
+  exact history_keeps next later _ _ kept
+
+/-- A successful exchange satisfies `Reflects` when its positive reply has
+a reference linearization point and all intervening operations through
+callback return are reference transitions. -/
+public theorem reflects_of_history (rep : World → Model → Prop)
+    (provider : Provider) (callback : Item → Key → IO Unit)
+    (linear : ∀ u v w state item key, rep u state →
+      provider.ensure item u = .ok (.registered key) v → callback item key v = .ok () w →
+      ∃ prior limit next later, (history state prior).ensure limit item = (.registered key, next) ∧
+        rep w (history next later)) :
+    Reflects rep provider callback := by
+  intro u v w state item key represented success returned
+  obtain ⟨prior, limit, next, later, positive, finish⟩ :=
+    linear u v w state item key represented success returned
+  exact ⟨_, finish, hidden_receipt prior positive later⟩
+
+end Hydra.Controller.ReportMaterialization.Runtime
+
+namespace Hydra.Controller.ReportMaterialization.Inventory
+
+open Hydra.Completion (Key)
+open Hydra.Controller.RealizationHandoff (Registry)
+open Hydra.Evaluator.Journal (Attempt)
+open Hydra.Protocol.ReportMaterialization (recorded)
+open Hydra.Realization.Registration (Intent State)
+open Hydra.Controller.ReportMaterialization.Runtime
+open Hydra.WP
+
+variable {Selection Evidence : Type} [DecidableEq Selection] [DecidableEq Evidence]
+local notation "Item" => Intent Attempt (List String) Selection Evidence
+local notation "Model" => Hydra.Realization.Registration.State Attempt (List String) Selection Evidence
+local notation "Row" => (Item × Key)
+
+private def insertRow (upper : Nat) (state : Model) (row : Row) : Option Model :=
+  if (state.bindings row.1.origin).isSome then none
+  else
+    let (answer, next) := state.ensure upper row.1
+    if answer = .registered row.2 then some next else none
+
+/-- Reconstruct a registry from a complete inventory. Both bounds are
+inclusive. Widen before incrementing the last request identifier. Reject
+even identical repetitions of an origin, since inventory rows represent
+bindings rather than individual calls. -/
+public def check (first last : UInt64) (rows : Array Row) : Option Model :=
+  if first ≤ last then
+    rows.toList.foldlM (insertRow (last.toNat + 1)) (.empty first.toNat)
+  else none
+
+/-- Both snapshots reconstruct under the same bounds and every earlier
+row remains exactly at its old position. -/
+public def continues (first last : UInt64) (before after : Array Row) : Bool :=
+  (check first last before).isSome && (check first last after).isSome &&
+    decide (before.toList <+: after.toList)
+
+private theorem inserted {upper : Nat} {state next : Model} {row : Row}
+    (ok : insertRow upper state row = some next) :
+    state.ensure upper row.1 = (.registered row.2, next) ∧
+    next.next = state.next + 1 ∧ next.next ≤ upper ∧
+    state.bindings row.1.origin = none ∧
+    ∀ item key, recorded next item key ↔ recorded state item key ∨ (item, key) = row := by
+  obtain ⟨chosen, assigned⟩ := row
+  cases h : state.bindings chosen.origin with
+  | some => simp [insertRow, h] at ok
+  | none =>
+    by_cases room : state.next < upper ∧ state.next < UInt64.size
+    · have alloc := state.ensure_fresh upper chosen h room
+      simp [insertRow, h, alloc] at ok
+      obtain ⟨rfl, rfl⟩ := ok
+      refine ⟨alloc, rfl, room.1, rfl, fun item key => ?_⟩
+      obtain ⟨origin, _, _⟩ := item; obtain ⟨selected, _, _⟩ := chosen
+      by_cases e : origin = selected <;> simp [recorded, h, e, and_assoc, eq_comm]
+    · simp [insertRow, h, state.ensure_exhausted upper chosen h room] at ok
+
+private theorem reconstruction (upper first : Nat) (rows : List Row) (final : Model) (range : first ≤ upper)
+    (ok : rows.foldlM (insertRow upper) (.empty first) = some final) :
+    final.Valid ∧ final.next = first + rows.length ∧ final.next ≤ upper ∧
+      rows.Pairwise (fun a b => a.1.origin ≠ b.1.origin) ∧
+      ∀ item key, recorded final item key ↔ (item, key) ∈ rows := by
+  induction rows using List.reverseRecOn generalizing final with
+  | nil =>
+    cases ok
+    exact ⟨State.valid_empty _, rfl, range, .nil, by simp [recorded, State.empty]⟩
+  | append_singleton prior last ih =>
+    rw [List.foldlM_append] at ok
+    obtain ⟨state, h, step⟩ := Option.bind_eq_some_iff.mp ok
+    obtain ⟨commit, count, bound, fresh, exactRow⟩ := inserted (by simpa using step)
+    obtain ⟨valid, size, _, unique, earlier⟩ := ih state h
+    have valid' := state.ensure_preserves_valid upper last.1 valid
+    rw [commit] at valid'
+    refine ⟨valid', by simp [count, size, Nat.add_assoc], bound, ?_, fun item key => by simp [exactRow, earlier]⟩
+    refine List.pairwise_append.mpr ⟨unique, by simp, ?_⟩
+    rintro ⟨i, k⟩ hi b hb eq
+    obtain rfl := List.mem_singleton.mp hb
+    have known := (earlier i k).mpr hi
+    unfold recorded at known
+    rw [show i.origin = b.1.origin from eq, fresh] at known
+    contradiction
+
+variable {first last : UInt64}
+    {rows before after : Array (Intent Attempt (List String) Selection Evidence × Key)}
+    {state final : Hydra.Realization.Registration.State Attempt (List String) Selection Evidence}
+
+/-- The reconstructed model has unique keys, no repeated origin in the
+input and a bounded allocation cursor equal to the first ID plus the row count. -/
+public theorem check_valid (ok : check first last rows = some state) :
+    first ≤ last ∧ state.Valid ∧ state.next = first.toNat + rows.size ∧
+      state.next ≤ last.toNat + 1 ∧ rows.toList.Pairwise (fun a b => a.1.origin ≠ b.1.origin) := by
+  unfold check at ok; split at ok
+  · rename_i h
+    obtain ⟨valid, count, bound, unique, _⟩ :=
+      reconstruction _ _ _ _ (Nat.le_succ_of_le (UInt64.le_iff_toNat_le.mp h)) ok
+    exact ⟨h, valid, by simpa using count, bound, unique⟩
+  · contradiction
+
+/-- The keys and immutable citations in the model are exactly the rows
+of this inventory, including ordinal and evidence. -/
+public theorem check_exact (ok : check first last rows = some state) (item : Item) (key : Key) :
+    recorded state item key ↔ (item, key) ∈ rows := by
+  unfold check at ok; split at ok
+  · rename_i h
+    obtain ⟨_, _, _, _, exactRows⟩ :=
+      reconstruction _ _ _ _ (Nat.le_succ_of_le (UInt64.le_iff_toNat_le.mp h)) ok
+    simpa using exactRows item key
+  · contradiction
+
+private theorem extension {upper : Nat} (tail : List Row)
+    (ok : tail.foldlM (insertRow upper) state = some final) :
+    history state (tail.map fun r => (upper, r.1)) = final := by
+  induction tail generalizing state with
+  | nil => cases ok; rfl
+  | cons row tail ih =>
+    rw [List.foldlM_cons] at ok
+    obtain ⟨next, h, rest⟩ := Option.bind_eq_some_iff.mp ok
+    change history (state.ensure upper row.1).2 (tail.map fun r => (upper, r.1)) = _
+    rw [(inserted h).1]
+    exact ih rest
+
+/-- A successful comparison explains the later observation by replaying
+just its new rows from the earlier model at the configured bound. -/
+public theorem continues_history (ok : continues first last before after = true) :
+    ∃ initial next tail,
+      check first last before = some initial ∧ check first last after = some next ∧
+      before.toList ++ tail = after.toList ∧
+      history initial (tail.map fun r => (last.toNat + 1, r.1)) = next := by
+  simp only [continues, Bool.and_eq_true, Option.isSome_iff_exists, decide_eq_true_eq] at ok
+  obtain ⟨⟨⟨initial, old⟩, ⟨next, new⟩⟩, tail, split⟩ := ok
+  refine ⟨initial, next, tail, old, new, split, ?_⟩
+  have range := (check_valid old).1
+  rw [check, ite_eq_left range] at old new
+  rw [← split, List.foldlM_append, old] at new
+  exact extension tail new
+
+/-- A reference explanation of the observed update can include the exact
+item and key as a final replay. Its physical writer is unknown. -/
+public theorem explains_receipt (ok : continues first last before after = true)
+    (item : Item) (key : Key) (present : (item, key) ∈ after) :
+    ∃ initial next prior,
+      check first last before = some initial ∧ check first last after = some next ∧
+      (history initial prior).ensure (last.toNat + 1) item = (.registered key, next) := by
+  obtain ⟨initial, next, tail, old, new, _, h⟩ := continues_history ok
+  refine ⟨initial, next, tail.map (fun r => (last.toNat + 1, r.1)), old, new, ?_⟩
+  rw [h]
+  exact next.ensure_replay _ _ _ ((check_exact new item key).mpr present)
+
+local notation "Provider" => Registry Attempt (List String) Selection Evidence
+
+/-- Read a new inventory and check its prefix and receipt against the
+supplied observations. IO exceptions propagate. This diagnostic read does
+not reserve a key or guarantee that a later read sees the same rows. -/
+public def confirm (registry : Provider) (first last : UInt64) (before : Array Row)
+    (item : Item) (key : Key) : IO (Option (Array Row)) := do
+  let after ← registry.observe
+  if continues first last before after && after.any (fun row => decide (row = (item, key))) then
+    return some after
+  return none
+
+/-- A normal confirmation used this exact provider observation, and the
+two inventories admit a history ending with the indicated receipt. -/
+public theorem confirm_result {registry : Provider} {item : Item} {key : Key} {s t : World}
+    (ok : confirm registry first last before item key s = .ok (some after) t) :
+    registry.observe s = .ok after t ∧ continues first last before after = true ∧
+      (item, key) ∈ after ∧
+      ∃ initial next prior, check first last before = some initial ∧
+        check first last after = some next ∧
+        (history initial prior).ensure (last.toNat + 1) item = (.registered key, next) := by
+  apply Triple.of_ok ok
+  unfold confirm
+  set_option experimental.vcgen true in vcgen <;> simp_all [Bool.and_eq_true, Array.any_eq_true]
+  · obtain ⟨_, _, _, heq⟩ := ‹continues _ _ _ _ = true ∧ _›
+    exact heq ▸ Array.getElem_mem ‹_›
+  · obtain ⟨ext, _, _, heq⟩ := ‹continues _ _ _ _ = true ∧ _›
+    obtain ⟨i, n, p, h1, h2, h3⟩ := explains_receipt ext _ _ (heq ▸ Array.getElem_mem ‹_›)
+    exact ⟨i, h1, n, h2, p, h3⟩
+
+/-- A view reconstructed from a supplied observation at an IO boundary.
+The relation `samples` associates boundary tokens with inventory rows.
+Its justification belongs to the observer, which must supply complete
+ordered snapshots at the relevant boundaries. -/
+@[expose] public def Observed (first last : UInt64) (samples : World → Array Row → Prop)
+    (u : World) (state : Model) : Prop :=
+  ∃ rows, samples u rows ∧ check first last rows = some state
+
+/-- The runtime's positive callback law follows when each observed
+exchange passes the prefix and receipt checks. The observer must supply
+evidence at each exchange, including repeated registrations. -/
+public theorem reflects_of_observations (first last : UInt64) (samples : World → Array Row → Prop)
+    (registry : Provider) (callback : Item → Key → IO Unit)
+    (observations : ∀ u v w before item key, samples u before →
+      registry.ensure item u = .ok (.registered key) v → callback item key v = .ok () w →
+      ∃ after, samples w after ∧ continues first last before after = true ∧ (item, key) ∈ after) :
+    Reflects (Observed first last samples) registry callback := by
+  apply reflects_of_history
+  rintro u v w state item key ⟨prior, sample, checked⟩ reply returned
+  obtain ⟨now, seen, extension, present⟩ := observations u v w prior item key sample reply returned
+  obtain ⟨initial, next, calls, old, new, linear⟩ := explains_receipt extension item key present
+  rw [old] at checked; cases checked
+  exact ⟨calls, last.toNat + 1, next, [], linear, now, seen, new⟩
+
+end Hydra.Controller.ReportMaterialization.Inventory

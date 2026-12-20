@@ -3,7 +3,6 @@ import HydraRegistryLaws.Execution.ReleaseValidator
 import HydraRegistryLaws.Execution.ReleaseValidator.Joint
 import HydraRegistryLaws.StandingEvaluation.Release
 import HydraRegistryLaws.StandingEvaluation.Release.Journal
-import HydraRegistryLaws.StandingEvaluation.Release.Delivery
 import HydraEvaluation.IetsJournal.Reader
 import HydraEvaluationSQLite.Journal
 

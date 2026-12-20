@@ -1,21 +1,20 @@
 module
 
-public import HydraEvaluationSession.Protocol.PagedReportDelivery
 public import HydraEvaluationApi.JournalAuthority
+public import HydraEvaluationSession.Protocol.PagedReportDelivery
+public import HydraFoundationProof.WP
+import all HydraEvaluationApi.Journal
 import all HydraEvaluationApi.JournalAuthority
-import all HydraEvaluationSession.Protocol.PagedReportDelivery
-import all HydraEvaluationSession.Protocol.EvaluationPages
-import all HydraIngestion.Remote
 import all HydraEvaluationApi.Remote
+import all HydraEvaluationSession.Protocol.EvaluationPages
+import all HydraEvaluationSession.Protocol.PagedReportDelivery
+import all HydraIngestion.Remote
 import all HydraIngestion.ReportDelivery
 import all HydraIngestion.ReportStream
-public import HydraFoundationProof.WP
 
-/-! Acceptance and delivery at the journal reader. The poller can retain a
-marker from an older read while accepting fresh rows. The projected reply
-uses the reader's actual page. The inbox receives the marker only after
-the last declared row. Journal consistency and producer attribution remain
-separate from this local validation. -/
+/-! Acceptance, delivery, and replay at the journal reader. The poller can
+retain a marker from an older read while accepting fresh rows. Readers and
+limits can change across calls, and retries preserve the cursor. -/
 
 namespace Hydra.Evaluator.Remote.Poll
 
@@ -27,10 +26,6 @@ section Validation
 
 variable {S R O : Type} [DecidableEq S] [DecidableEq O]
     {before : EvaluationPages.Cursor S O} {limit : Nat} {page : Page S R O}
-
-private theorem bind_ok {α β : Type} {x : Except Error α} {f : α → Except Error β} {b : β}
-    (ok : (x >>= f) = .ok b) : ∃ a, x = .ok a ∧ f a = .ok b := by
-  cases x <;> simp_all [bind, Except.bind]
 
 private theorem ordinals {rows : Array (ReportAt R)} {start stop : Nat}
     {f : ReportAt R → Nat → Except Error (ForInStep Nat)}
@@ -45,13 +40,14 @@ private theorem ordinals {rows : Array (ReportAt R)} {start stop : Nat}
   | nil => simp
   | cons x xs ih =>
     intro n ok i h; rw [List.forIn_cons] at ok
-    obtain ⟨result, one, rest⟩ := bind_ok ok; obtain ⟨ord, rfl⟩ := step x n result one
-    cases i with
-    | zero => simpa using ord
-    | succ j => simpa [Nat.add_assoc, Nat.add_comm, Nat.add_left_comm] using ih (n + 1) rest j (by simpa using h)
-
-private theorem thrown {α β : Type} (e : Error) (f : α → Except Error β) :
-    (throw e >>= f) = .error e := rfl
+    cases hfx : f x n with
+    | error => simp [hfx, bind, Except.bind] at ok
+    | ok result =>
+      simp only [hfx, bind, Except.bind] at ok
+      obtain ⟨ord, rfl⟩ := step x n result hfx
+      cases i with
+      | zero => simpa using ord
+      | succ j => simpa [Nat.add_assoc, Nat.add_comm, Nat.add_left_comm] using ih (n + 1) ok j (by simpa using h)
 
 private theorem valid {marker : Option (Terminal O)}
     (start : page.start = before.ordinal)
@@ -59,26 +55,26 @@ private theorem valid {marker : Option (Terminal O)}
     (gap : ∀ m, marker = some m → before.ordinal < m.reportCount → 0 < page.reports.size) :
     marker = (before.advance page).terminal ∧ EvaluationPages.Accepts before limit page := by
   unfold validatePage at ok
-  simp only [thrown, pure_bind] at ok
+  have hthrown : ∀ {α β : Type} (e : Error) (f : α → Except Error β), (throw e >>= f) = .error e := fun _ _ => rfl
+  simp only [hthrown, pure_bind] at ok
   iterate 5 (split at ok <;> try contradiction)
   rename_i _ att src _ size
   have rows : page.reports.size ≤ limit := Nat.le_of_not_gt size
   cases old : before.terminal <;> cases raw : page.terminal <;> simp only [old, raw] at ok
   all_goals repeat split at ok <;> try contradiction
   all_goals
-    obtain ⟨last, loop, returned⟩ := bind_ok ok
-    cases returned
-    have positions := ordinals loop (by
-      intro row n result step
-      split at step
-      · rename_i equal
-        cases step
-        exact ⟨beq_iff_eq.mp equal, rfl⟩
-      · contradiction)
-    rw [start] at positions
-    clear ok loop
-    refine ⟨?_, att, src, start, rows, positions, ?_, ?_, ?_⟩ <;>
-      simp [EvaluationPages.Cursor.advance, old, raw] at * <;> first | assumption | omega | grind
+    simp only [Bind.bind, Except.bind, Pure.pure, Except.pure] at ok
+    split at ok
+    · simp at ok
+    · rename_i loop
+      cases ok
+      have positions := ordinals loop (by
+        intro row n result step; split at step
+        · cases step; exact ⟨beq_iff_eq.mp ‹_›, rfl⟩
+        · contradiction)
+      rw [start] at positions
+      refine ⟨?_, att, src, start, rows, positions, ?_, ?_, ?_⟩ <;>
+        simp [EvaluationPages.Cursor.advance, old, raw] at * <;> first | assumption | omega | grind
 
 variable {reader : Reader S R O} {s t : World}
 
@@ -102,28 +98,22 @@ public theorem fresh
       (∀ m, marker = some m → before.ordinal < m.reportCount → 0 < raw.reports.size) ∧
       page = {raw with terminal := marker} := by
     apply Triple.of_ok ok
-    unfold pollFresh
-    vcgen
-    all_goals try grind
+    unfold pollFresh; vcgen; all_goals try grind
     subst_vars
     rename_i pageRaw _ hres _
     cases observed : validatePage before.attempt before.source before.ordinal before.terminal pageRaw limit with
     | error => simp [observed, Bind.bind, Except.bind] at hres
     | ok marker =>
-      refine ⟨pageRaw, ?_, by assumption, ?_, marker, observed, ?_, ?_⟩
-      · simp only [beq_iff_eq] at *; omega
-      · simp only [bne_iff_ne, ne_eq, not_not] at *; grind
-      · rintro m hme unread
+      refine ⟨pageRaw, by simp only [beq_iff_eq] at *; omega, by assumption,
+        by simp only [bne_iff_ne, ne_eq, not_not] at *; grind, marker, observed, ?_, ?_⟩
+      · rintro m rfl unread
         by_contra empty
-        subst hme
         have absent : pageRaw.reports.isEmpty = true :=
           Array.isEmpty_iff.mpr (Array.eq_empty_of_size_eq_zero (by omega))
         simp only [observed, Bind.bind, Except.bind, Pure.pure, Except.pure, absent, unread,
           decide_true, Bool.and_self, ↓reduceIte] at hres
         cases hres
-      · cases marker <;>
-          simp only [observed, Bind.bind, Except.bind, Pure.pure, Except.pure] at hres <;>
-          grind
+      · cases marker <;> simp only [observed, Bind.bind, Except.bind, Pure.pure, Except.pure] at hres <;> grind
   obtain ⟨raw, pos, read, start, marker, observed, gap, rfl⟩ := hspec
   obtain ⟨eq, good⟩ := valid start observed gap
   exact ⟨pos, raw, read, good, by rw [← eq]⟩
@@ -147,10 +137,7 @@ public theorem observed
       .ok (.ok page) t ∧
       progress = ⟨⟨cursor.attempt, cursor.source,
         cursor.received ++ page.reports.map (·.report), page.terminal⟩, page.reports⟩ := by
-    apply Triple.of_ok run
-    unfold poll
-    vcgen
-    all_goals grind
+    apply Triple.of_ok run; unfold poll; vcgen; all_goals grind
   obtain ⟨page, read, rfl⟩ := hread
   obtain ⟨pos, raw, got, good, rfl⟩ := fresh (before := position cursor) read
   exact ⟨pos, raw, got, good, rfl, rfl, by simp [position, Cursor.next, EvaluationPages.Cursor.advance]⟩
@@ -187,13 +174,10 @@ public theorem response
       ∃ reply : EvaluationPages.Message R (.awaiting (position cursor) limit) (phase progress.cursor),
         reply.response = some (.page raw) := by
   obtain ⟨pos, raw, read, good, _, _, next⟩ := observed active run
-  refine ⟨pos, raw, read, ?_⟩
-  unfold phase
+  refine ⟨pos, raw, read, ?_⟩; unfold phase
   by_cases done : progress.cursor.outcome.isSome
-  · have closed := next ▸ (drained _).mp done
-    rw [ite_eq_left done, next]; exact ⟨.finish _ _ _ good closed, rfl⟩
-  · have pending := next ▸ mt (drained _).mpr done
-    rw [ite_eq_right done, next]; exact ⟨.more _ _ _ good pending, rfl⟩
+  · rw [ite_eq_left done, next]; exact ⟨.finish _ _ _ good (next ▸ (drained _).mp done), rfl⟩
+  · rw [ite_eq_right done, next]; exact ⟨.more _ _ _ good (next ▸ mt (drained _).mpr done), rfl⟩
 
 /-- The accepted pull and page have exactly the implementation's delivery
 list. This models the inbox only. Application callbacks are separate. -/
@@ -209,19 +193,14 @@ public theorem projection [DecidableEq N] [DecidableEq J] [DecidableEq D]
       (transport interpret).MTr (.ready (position cursor), state) labels
         (Phase.afterPage (position progress.cursor), state.run (progress.delivery interpret)) := by
   obtain ⟨pos, raw, read, good, rows, _, next⟩ := observed active run
-  refine ⟨raw, read, ?_⟩
-  dsimp only
-  rw [next]
+  refine ⟨raw, read, ?_⟩; dsimp only; rw [next]
   have same := page_deliveries_match_progress interpret raw (position cursor) progress rows
     (congrArg EvaluationPages.Cursor.ordinal next) (congrArg EvaluationPages.Cursor.terminal next)
   have pull : (transport interpret).Tr (.ready (position cursor), state) (.pull limit)
       (.reading (position cursor) limit, state) := ⟨Read.pull _ _ pos, rfl⟩
-  refine ⟨?_, .stepL pull (.stepL ?_ .refl)⟩
-  · rw [← same]
-    simp [deliveries, Language.Hom.lift_eq_flatMap, events]
-  · refine ⟨Read.page _ _ _ good, ?_⟩
-    rw [← same]
-    simp [deliveries, Language.Hom.lift_eq_flatMap]
+  refine ⟨by rw [← same]; simp [deliveries, Language.Hom.lift_eq_flatMap, events],
+    .stepL pull (.stepL ⟨Read.page _ _ _ good,
+      by rw [← same]; simp [deliveries, Language.Hom.lift_eq_flatMap]⟩ .refl)⟩
 
 section
 set_option experimental.vcgen true
@@ -232,8 +211,7 @@ public theorem cached (reader : Reader S R O) (s : World)
     (done : cursor.outcome.isSome) (positive : 0 < limit) :
     ∃ progress, poll reader cursor limit s = .ok (.ok progress) s ∧
       progress.cursor = cursor ∧ progress.reports = #[] := by
-  refine ⟨⟨cursor, #[]⟩, ?_, rfl, rfl⟩
-  apply Triple.ok_of
+  refine ⟨⟨cursor, #[]⟩, Triple.ok_of ?_, rfl, rfl⟩
   unfold poll
   simp only [show (limit == 0) = false by simp; omega, Bool.false_eq_true, done, ↓reduceIte]
   vcgen
@@ -247,13 +225,9 @@ public theorem failed {cause : IO.Error}
       EvaluationPages.Path R (.ready (position cursor)) (.retry (position cursor)) := by
   have hinfo : ∃ _ : 0 < limit, cursor.outcome = none ∧
       reader.readPage cursor.attempt cursor.next limit s = .error cause t := by
-    apply Triple.of_error run
-    unfold poll pollFresh
-    vcgen
-    all_goals try grind
+    apply Triple.of_error run; unfold poll pollFresh; vcgen; all_goals try grind
     cases hc : cursor.outcome <;> simp_all
-  exact ⟨hinfo.1, hinfo.2.1, hinfo.2.2,
-    .tail (.single ⟨.pull _ _ hinfo.1⟩) ⟨.transportFailure _ _⟩⟩
+  exact ⟨hinfo.1, hinfo.2.1, hinfo.2.2, .tail (.single ⟨.pull _ _ hinfo.1⟩) ⟨.transportFailure _ _⟩⟩
 
 end
 
@@ -268,8 +242,7 @@ omit [DecidableEq S] [DecidableEq R] [DecidableEq O] in
 public theorem afterPage {c : Cursor S R O} (active : c.outcome = none) :
     Phase.afterPage (position c) = .ready (position c) := by
   have empty : c.completedMarker = none := by simpa [Cursor.outcome] using active
-  change (if c.completedMarker.isSome then _ else _) = _
-  simp [empty]
+  change (if c.completedMarker.isSome then _ else _) = _; simp [empty]
 
 end Delivery
 
@@ -303,7 +276,7 @@ private theorem pending [DecidableEq N] [DecidableEq J] [DecidableEq D]
       (interpret r.report).2))).marker = state.marker := by
   induction rows generalizing state with
   | nil => rfl
-  | cons r rows ih => exact ih (state.deliver (.report _ _ _))
+  | cons _ _ ih => exact ih (state.deliver (.report _ _ _))
 
 /-- If the first row reports a job and the next pull fails, the inbox
 has no end marker and keeps that job visible through any later deliveries.
@@ -323,22 +296,20 @@ public theorem interrupted [DecidableEq S] [DecidableEq O] [DecidableEq R]
     ∀ later, ((State.initial.run (p.delivery interpret ++ later)).project source).discovery.lookup name =
       .present job := by
   classical
-  have active : (Cursor.initial (Report := R) (Outcome := O) attempt binding).outcome = none := rfl
-  obtain ⟨_, raw, read, _, rows, _, advanced⟩ := observed active first
+  obtain ⟨_, raw, read, _, rows, _, advanced⟩ :=
+    observed (cursor := Cursor.initial (Report := R) (Outcome := O) attempt binding) rfl first
   obtain ⟨_, openCursor, failure, _⟩ := failed cut
-  have same : p.cursor.attempt = attempt := by
-    exact congrArg EvaluationPages.Cursor.attempt advanced
+  have same : p.cursor.attempt = attempt := congrArg EvaluationPages.Cursor.attempt advanced
   have unsealed : p.cursor.completedMarker = none := by simpa [Cursor.outcome] using openCursor
   rw [same] at failure
-  refine ⟨⟨raw, read, rows ▸ head⟩, failure, ?_, ?_⟩
-  · simp only [Progress.delivery, unsealed, Option.map_none, Option.toList_none, List.append_nil]
-    exact pending State.initial p.reports.toList interpret
-  · intro later
-    simp only [Progress.delivery, head, List.map_cons, positive, List.cons_append]
-    apply Reports.lookup_present_of_received _ _ _ row.ordinal
-    apply kept (state := (State.initial : State N J D O).deliver (.report row.ordinal name (.ok job)))
-    exact Reports.receive_fresh Reports.empty none row.ordinal name (.ok job) rfl
-      (by simp [Reports.empty]) (by simp [Reports.empty])
+  refine ⟨⟨raw, read, rows ▸ head⟩, failure,
+    by simp only [Progress.delivery, unsealed, Option.map_none, Option.toList_none, List.append_nil]
+       exact pending State.initial p.reports.toList interpret, fun later => ?_⟩
+  simp only [Progress.delivery, head, List.map_cons, positive, List.cons_append]
+  apply Reports.lookup_present_of_received _ _ _ row.ordinal
+  apply kept (state := (State.initial : State N J D O).deliver (.report row.ordinal name (.ok job)))
+  exact Reports.receive_fresh Reports.empty none row.ordinal name (.ok job) rfl
+    (by simp [Reports.empty]) (by simp [Reports.empty])
 
 /-- A completed open poll delivers an end event at the retained count.
 The response that supplied the last rows need not itself repeat the marker. -/
@@ -385,11 +356,10 @@ variable {authority : JournalAuthority.Id} {handle : JournalAuthority.Reader aut
 /-- The exact byte check needs no fingerprint assumption. -/
 public theorem evidence_id (page : Page ByteArray ByteArray ByteArray) :
     page.evidence id = page := by
-  cases page
-  simp [Page.evidence]
+  cases page; simp [Page.evidence]
 
 /-- One encoded component of this observation. -/
-public def Payload (page : Page ByteArray ByteArray ByteArray) (bytes : ByteArray) : Prop :=
+@[expose] public def Payload (page : Page ByteArray ByteArray ByteArray) (bytes : ByteArray) : Prop :=
   page.source = bytes ∨ (∃ row ∈ page.reports, row.report = bytes) ∨
     ∃ marker, page.terminal = some marker ∧ marker.outcome = bytes
 
@@ -399,25 +369,23 @@ public theorem evidence_exact {seen trusted : Page ByteArray ByteArray ByteArray
     (same : seen.evidence identify = trusted.evidence identify)
     (separates : ∀ x y, Payload seen x → Payload trusted y → identify x = identify y → x = y) :
     seen = trusted := by
-  obtain ⟨a, x, n, xs, s⟩ := seen
-  obtain ⟨b, y, m, ys, t⟩ := trusted
+  obtain ⟨a, x, n, xs, s⟩ := seen; obtain ⟨b, y, m, ys, t⟩ := trusted
   simp only [Page.evidence, Page.mk.injEq] at same
   obtain ⟨rfl, source, rfl, rows, marker⟩ := same
   refine Page.mk.injEq .. |>.mpr ⟨rfl, separates _ _ (.inl rfl) (.inl rfl) source, rfl, ?_, ?_⟩
-  · apply Array.ext
-    · simpa using congrArg Array.size rows
+  · apply Array.ext (by simpa using congrArg Array.size rows)
     intro i hi hj
     have row := congrArg (·[i]?) rows
     simp only [Array.getElem?_map, Array.getElem?_eq_getElem hi, Array.getElem?_eq_getElem hj,
       Option.map_some, Option.some.injEq, ReportAt.mk.injEq] at row
-    have eq := separates _ _ (.inr (.inl ⟨xs[i], Array.getElem_mem hi, rfl⟩))
-      (.inr (.inl ⟨ys[i], Array.getElem_mem hj, rfl⟩)) row.2
-    exact congrArg₂ ReportAt.mk row.1 eq
+    exact congrArg₂ ReportAt.mk row.1
+      (separates _ _ (.inr (.inl ⟨xs[i], Array.getElem_mem hi, rfl⟩))
+        (.inr (.inl ⟨ys[i], Array.getElem_mem hj, rfl⟩)) row.2)
   · cases s <;> cases t <;> simp only [Option.map_some, Option.map_none, Option.some.injEq,
       Terminal.mk.injEq] at marker ⊢ <;> try contradiction
     rename_i left right
-    have eq := separates _ _ (.inr (.inr ⟨left, rfl, rfl⟩)) (.inr (.inr ⟨right, rfl, rfl⟩)) marker.2
-    exact congrArg₂ Terminal.mk marker.1 eq
+    exact congrArg₂ Terminal.mk marker.1
+      (separates _ _ (.inr (.inr ⟨left, rfl, rfl⟩)) (.inr (.inr ⟨right, rfl, rfl⟩)) marker.2)
 
 variable [DecidableEq α]
 
@@ -433,12 +401,9 @@ private theorem verifyPage_readPage_eq :
         pure answer) s := by
   unfold JournalAuthority.Reader.verifyPage
   rw [JournalAuthority.Reader.reader_checkPages]
-  unfold JournalAuthority.checkPages
-  dsimp only
+  unfold JournalAuthority.checkPages; dsimp only
   refine congrArg (fun k => (handle.reader.readPage attempt start limit >>= k) s) (funext fun answer => ?_)
-  cases answer with
-  | page page => dsimp only; split <;> simp
-  | _ => rfl
+  cases answer with | page => dsimp only; split <;> simp | _ => rfl
 
 section
 set_option experimental.vcgen true
@@ -450,10 +415,8 @@ public theorem verified_page {page : Page ByteArray ByteArray ByteArray} :
       handle.reader.readPage attempt start limit s = .ok (.page page) t ∧
       page.evidence identify = expected := by
   rw [verifyPage_readPage_eq]
-  constructor
-  · intro run; apply Triple.of_ok run; vcgen; all_goals grind
-  · rintro ⟨read, same⟩
-    rw [EIO.bind_of_ok _ read]; dsimp only; rw [ite_eq_left same, EIO.pure_eq]
+  exact ⟨fun run => by apply Triple.of_ok run; vcgen; all_goals grind,
+    fun ⟨read, same⟩ => by rw [EIO.bind_of_ok _ read]; dsimp only; rw [ite_eq_left same, EIO.pure_eq]⟩
 
 /-- A mismatch fails after the original read, before polling can consume
 the page. There is no extra read or replacement observation. -/
@@ -498,5 +461,142 @@ public theorem verified {cursor : Cursor ByteArray ByteArray ByteArray}
   exact ⟨page, original, same, rows, received, next⟩
 
 end Verification
+
+section Replay
+
+variable {S R O : Type} [DecidableEq S] [DecidableEq R] [DecidableEq O]
+
+/-- Fresh rows observed across polls, starting at a possibly resumed cursor.
+Readers and limits can change. A retry after an IO failure keeps the cursor. -/
+public inductive Calls (first : Cursor S R O) (initial : World) :
+    List (ReportAt R) → Cursor S R O → World → Prop where
+  /-- Start from the supplied cursor without consuming any new rows. -/
+  | start : Calls first initial [] first initial
+  /-- Append exactly the reports returned by a successful poll of the active cursor. -/
+  | step {rows cursor s t} {reader : Reader S R O} {limit} {p : Progress S R O}
+      (prior : Calls first initial rows cursor s) (active : cursor.outcome = none)
+      (ok : poll reader cursor limit s = .ok (.ok p) t) :
+      Calls first initial (rows ++ p.reports.toList) p.cursor t
+  /-- Application work or an idle wait that leaves the cursor in use. -/
+  | between {rows cursor s t} {action : IO Unit}
+      (prior : Calls first initial rows cursor s) (ran : action s = .ok () t) :
+      Calls first initial rows cursor t
+  /-- An I/O failure advances the external state but retains the cursor for retry. -/
+  | retry {rows cursor s t} {reader : Reader S R O} {limit} {cause : IO.Error}
+      (prior : Calls first initial rows cursor s)
+      (cut : poll reader cursor limit s = .error cause t) :
+      Calls first initial rows cursor t
+
+omit [DecidableEq R] in
+private theorem page_prefix (prior journal : List R) (rows : List (ReportAt R))
+    (ordinal : ∀ i (h : i < rows.length), rows[i].ordinal = prior.length + i) :
+    prior ++ rows.map (·.report) <+: journal ↔
+      prior <+: journal ∧ ∀ row ∈ rows, journal[row.ordinal]? = some row.report := by
+  constructor
+  · intro all
+    refine ⟨(List.prefix_append _ _).trans all, fun row mem => ?_⟩
+    obtain ⟨i, h, rfl⟩ := List.mem_iff_getElem.mp mem
+    rw [ordinal i h]
+    have same := List.prefix_iff_getElem?.mp all (prior.length + i) (by simpa using h)
+    simpa [List.getElem_append_right] using same
+  · rintro ⟨before, fresh⟩
+    apply List.prefix_iff_getElem?.mpr
+    intro i h
+    by_cases old : i < prior.length
+    · rw [List.getElem_append_left old]; exact List.prefix_iff_getElem?.mp before i old
+    · simp only [List.length_append, List.length_map] at h
+      have inside : i - prior.length < rows.length := by omega
+      have same := fresh rows[i - prior.length] (List.getElem_mem inside)
+      rw [ordinal _ inside, Nat.add_sub_of_le (by omega)] at same
+      rw [List.getElem_append_right (by omega), List.getElem_map]; exact same
+
+variable {first last : Cursor S R O} {initial final : World} {rows : List (ReportAt R)}
+
+/-- Starting at any retained cursor, successful polls append precisely the
+fresh reports in ordinal order. Empty pages and I/O failures consume no positions.
+This local check permits changes of reader and page limit. -/
+public theorem Calls.positions (calls : Calls first initial rows last final) :
+    last.received.toList = first.received.toList ++ rows.map (·.report) ∧
+    last.next = first.next + rows.length ∧
+    rows.map ReportAt.ordinal = List.range' first.next rows.length := by
+  induction calls with
+  | start => simp
+  | between _ _ ih | retry _ _ ih => exact ih
+  | @step rows cursor s t reader limit p _ active ok ih =>
+    obtain ⟨_, raw, _, good, same, appended, _⟩ := observed active ok
+    have page : raw.reports.toList.map ReportAt.ordinal = List.range' cursor.next raw.reports.size := by
+      apply List.ext_getElem (by simp)
+      intro i hi _; simpa [position] using good.contiguous ⟨i, by simpa using hi⟩
+    simp only [same, List.map_append, List.length_append, Array.length_toList, page]
+    refine ⟨by simp [appended, ih.1], ?_, ?_⟩
+    · simp only [Cursor.next, appended, Array.size_append, Array.size_map]
+      exact (congrArg (· + raw.reports.size) ih.2.1).trans (Nat.add_assoc _ _ _)
+    · rw [ih.2.2, ih.2.1]
+      simpa only [one_mul] using List.range'_append (s := first.next) (step := 1)
+        (m := rows.length) (n := raw.reports.size)
+
+/-- An independent journal explains the retained prefix exactly when it
+agrees with the resumed rows and every newly observed report at its ordinal. -/
+public theorem Calls.prefix_iff (calls : Calls first initial rows last final) (journal : List R) :
+    last.received.toList <+: journal ↔
+      first.received.toList <+: journal ∧ ∀ row ∈ rows, journal[row.ordinal]? = some row.report := by
+  obtain ⟨appended, _, ordinals⟩ := calls.positions
+  rw [appended]; apply page_prefix
+  intro i h; simpa [List.getElem?_eq_getElem h, h, Cursor.next] using congrArg (·[i]?) ordinals
+
+/-- At completion the retained seal must also declare the journal length.
+The final reader need not have supplied the seal. -/
+public theorem Calls.complete_iff (calls : Calls first initial rows last final)
+    {outcome : O} (done : last.outcome = some outcome) (journal : List R) :
+    last.received.toList = journal ↔
+      last.terminal = some ⟨journal.length, outcome⟩ ∧
+      first.received.toList <+: journal ∧ ∀ row ∈ rows, journal[row.ordinal]? = some row.report := by
+  rw [← calls.prefix_iff]
+  cases marker : last.terminal with
+  | none => simp [Cursor.outcome, Cursor.completedMarker, marker] at done
+  | some m =>
+    obtain ⟨count, value⟩ := m
+    simp [Cursor.outcome, Cursor.completedMarker, marker, Cursor.next] at done
+    obtain ⟨rfl, rfl⟩ := done
+    exact ⟨fun h => h ▸ ⟨rfl, List.prefix_rfl⟩, fun ⟨same, pre⟩ => pre.eq_of_length (by simpa using same)⟩
+
+section
+set_option experimental.vcgen true
+
+/-- Two readers offer the same attempt, source, count and outcome.
+Each supplies a row from its own constant two-row journal. Polling
+the first and resuming with the second completes a different list. -/
+public theorem mixed_readers (s : World) :
+    let attempt : Attempt := ⟨1, 1⟩
+    let start : Cursor Unit Bool Unit := Cursor.initial attempt ()
+    let reader (value : Bool) : Reader Unit Bool Unit :=
+      ⟨fun requested n limit => do
+        if requested != attempt then return .unknown
+        if n > 2 then return .offsetAhead 2
+        let batch := if n < 2 && limit > 0 then #[⟨n, value⟩] else #[]
+        return .page ⟨attempt, (), n, batch, some ⟨2, ()⟩⟩⟩
+    ∃ p q : Progress Unit Bool Unit,
+      poll (reader false) start 1 s = .ok (.ok p) s ∧ p.cursor.outcome = none ∧
+      poll (reader true) p.cursor 1 s = .ok (.ok q) s ∧
+      Calls start s [⟨0, false⟩, ⟨1, true⟩] q.cursor s ∧
+      q.cursor.outcome = some () ∧ q.cursor.received = #[false, true] ∧
+      ∀ value, q.cursor.received ≠ #[value, value] := by
+  intro attempt start reader
+  let p : Progress Unit Bool Unit := ⟨⟨attempt, (), #[false], some ⟨2, ()⟩⟩, #[⟨0, false⟩]⟩
+  let q : Progress Unit Bool Unit := ⟨⟨attempt, (), #[false, true], some ⟨2, ()⟩⟩, #[⟨1, true⟩]⟩
+  have first : poll (reader false) start 1 s = .ok (.ok p) s := by
+    apply Triple.ok_of; unfold poll pollFresh; vcgen; all_goals cbv at *
+    all_goals simp_all (config := { zetaDelta := true }) [Cursor.initial, Cursor.next]
+    subst_vars; simp
+  have next : poll (reader true) p.cursor 1 s = .ok (.ok q) s := by
+    apply Triple.ok_of; unfold poll pollFresh; vcgen; all_goals cbv at *
+    all_goals simp_all (config := { zetaDelta := true }) [Cursor.next]
+    subst_vars; simp
+  exact ⟨p, q, first, rfl, next, Calls.step (Calls.step .start rfl first) rfl next, rfl, rfl,
+    fun value => by cases value <;> decide⟩
+
+end
+
+end Replay
 
 end Hydra.Evaluator.Remote.Poll

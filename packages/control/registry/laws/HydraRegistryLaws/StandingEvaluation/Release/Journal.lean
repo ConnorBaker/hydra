@@ -3,8 +3,8 @@ module
 public import HydraRegistryLaws.StandingEvaluation
 public import HydraRegistryLaws.StandingEvaluation.Release
 public import HydraIngestion.Remote
-public import HydraEvaluationLaws.Remote.Replay
-public import HydraEvaluationLaws.Remote.JournalPrefix
+public import HydraEvaluationLaws.Remote.Poll
+public import HydraEvaluationLaws.Remote.PageHistory
 public import HydraEvaluationApi.JournalAuthority
 import all HydraAuthority.AuthorityPromotion
 import all HydraEvaluationSession.Protocol.EvaluationPages
@@ -12,6 +12,8 @@ import all HydraIngestion.Remote
 import all HydraRegistryLaws.StandingEvaluation
 public import HydraFoundationProof.WP
 import all HydraRegistryLaws.StandingEvaluation.Release
+import all HydraRegistryLaws.Execution.ReleaseValidator
+import all HydraRegistryLaws.Execution.ReleaseValidator.Joint
 
 /-! Recover direct release citations from a completed evaluator cursor.
 The retained order and the independent inventory have different roles. -/
@@ -219,10 +221,9 @@ private theorem pull_step {id : JournalAuthority.Id} {handle : JournalAuthority.
     ∃ page u, Remote.poll handle.reader cursor limit s = .ok (.ok page) u ∧
       pull handle limit page.cursor n u = .ok (some last) t := by
   simp only [pull, openC, Option.isSome_none, Bool.false_eq_true, ↓reduceIte] at read
-  obtain ⟨reply, u, poll, next⟩ := EIO.bind_ok read
-  cases reply with
-  | error => cases (EIO.pure_ok next).1
-  | ok page => exact ⟨page, u, poll, next⟩
+  apply Triple.of_ok read
+  set_option experimental.vcgen true in
+  vcgen <;> simp_all
 
 private theorem pulled {cursor last : Raw} {rows : List (Journal.ReportAt ByteArray)} {initial : World}
     (storage : ∀ offset u v page, handle.reader.readPage run.attempt offset limit u =
@@ -232,10 +233,21 @@ private theorem pulled {cursor last : Raw} {rows : List (Journal.ReportAt ByteAr
     (read : pull handle limit cursor fuel s = .ok (some last) t) :
     ∃ allRows, Reads state (.initial run.attempt run.binding) initial allRows last t := by
   induction fuel generalizing cursor rows s with
-  | zero => rw [pull] at read; obtain ⟨h, rfl⟩ := EIO.pure_ok read; cases h; exact ⟨_, prior⟩
+  | zero =>
+    rw [pull] at read
+    apply Triple.of_ok read
+    set_option experimental.vcgen true in
+    vcgen
+    simp_all
+    exact ⟨_, prior⟩
   | succ fuel ih =>
     by_cases openC : cursor.outcome.isSome
-    · rw [pull, ite_eq_left openC] at read; obtain ⟨h, rfl⟩ := EIO.pure_ok read; cases h; exact ⟨_, prior⟩
+    · rw [pull, ite_eq_left openC] at read
+      apply Triple.of_ok read
+      set_option experimental.vcgen true in
+      vcgen
+      simp_all
+      exact ⟨_, prior⟩
     · have openNone : cursor.outcome = none := by simpa using openC
       obtain ⟨page, u, poll, next⟩ := pull_step openNone read
       obtain ⟨_, raw, _, _, _, _, step⟩ := Remote.Poll.observed openNone poll
@@ -251,7 +263,13 @@ private theorem firstBinding {raw : Raw} {success : ByteArray}
     (done : raw.outcome = some success) :
     ProtectedReplay state (.initial run.attempt run.binding) [] := by
   cases fuel with
-  | zero => rw [pull] at read; cases (EIO.pure_ok read).1; cases done
+  | zero =>
+    rw [pull] at read
+    apply Triple.of_ok read
+    set_option experimental.vcgen true in
+    vcgen
+    cases ‹some _ = some _›
+    cases done
   | succ n =>
     obtain ⟨page, u, poll, _⟩ := pull_step rfl read
     obtain ⟨_, first, got, good, _⟩ := Remote.Poll.observed rfl poll
@@ -273,22 +291,9 @@ private theorem readWith_ok {check : List ByteArray → Bool} {m : Manifest} {p 
       project m p (fun bytes => (decode bytes).getD ([], none)) direct success raw = some answer ∧
       u = t := by
   unfold readWith at read
-  split at read
-  case isFalse => cases (EIO.pure_ok read).1
-  rename_i route
-  obtain ⟨result, u, poll, accept⟩ := EIO.bind_ok read
-  cases result with
-  | none => cases (EIO.pure_ok accept).1
-  | some raw =>
-    dsimp only at accept
-    split at accept
-    case isFalse => cases (EIO.pure_ok accept).1
-    rename_i valid
-    split at accept
-    case isFalse => cases (EIO.pure_ok accept).1
-    rename_i exactRows
-    obtain ⟨projected, rfl⟩ := EIO.pure_ok accept
-    exact ⟨raw, u, route.1, route.2.1, route.2.2, poll, valid, exactRows, projected, rfl⟩
+  apply Triple.of_ok read
+  set_option experimental.vcgen true in
+  vcgen <;> simp_all
 
 private theorem readWith_mono {c₁ c₂ : List ByteArray → Bool} {m : Manifest} {p : Preview ByteArray J}
     {decode : ByteArray → Option (Path × Option J)} {direct : J → String → Option (String × String)}
@@ -302,8 +307,8 @@ private theorem readWith_mono {c₁ c₂ : List ByteArray → Bool} {m : Manifes
       .ok (some answer) t := by
   obtain ⟨raw, u, cut, owner, pin, poll, valid, exactRows, projected, rfl⟩ := readWith_ok read
   simp only [readWith, cut, owner, pin, and_self, ↓reduceIte]
-  exact EIO.bind_ok_iff.mpr ⟨some raw, u, poll, by
-    simp [valid, imp _ exactRows, projected, EIO.pure_eq]⟩
+  erw [EIO.bind_of_ok _ poll]
+  simp [valid, imp _ exactRows, projected, EIO.pure_eq]
 
 private theorem checked (check : List ByteArray → Bool) {p : Preview ByteArray J}
     {decode : ByteArray → Option (Path × Option J)}
@@ -340,27 +345,20 @@ private theorem checked (check : List ByteArray → Bool) {p : Preview ByteArray
   rw [cw.sAttempt, cw.sSource, cw.count, cw.reports, allRows]
   refine ⟨allRows ▸ exactRows, rfl, cw.cut.trans cut, served.1, Prod.ext owner key.symm, cw.source, pin,
     cw.binding.symm.trans original, (replay_prefix trace protectedRows applied).1, terminal,
-    by rw [← allRows]; simp, ?_, ?_, rfl⟩
-  · rw [← allRows]; intro row mem
-    obtain ⟨i, inside, rfl⟩ := Array.mem_iff_getElem.mp (Array.mem_toList_iff.mp mem)
+    by rw [← allRows]; simp, fun row mem => ?_, ?_, rfl⟩
+  · rw [← allRows] at mem; obtain ⟨i, inside, rfl⟩ := Array.mem_iff_getElem.mp (Array.mem_toList_iff.mp mem)
     exact Array.all_eq_true.mp valid i inside
   · rw [← allRows, matchesInventory_iff]
     exact ⟨(replay_prefix trace protectedRows applied).1.trans (cw.binding.symm.trans original).symm,
       cw.distinct, by simpa [Function.comp_def] using cw.preview, cw.unique,
       by simpa [Function.comp_def] using cw.covers, cw.jobs⟩
 
-/-- Successful bounded replay preserves the registered attempt and the
-whole order of a served journal at the independently assigned epoch.
-The protected prefix contains at least the original begin. The actual
-pages and marker must have a storage explanation at the same cut. -/
 public theorem complete {p : Preview ByteArray J} {decode : ByteArray → Option (Path × Option J)}
     {success : ByteArray} {encode : Source → ByteArray} {producer : String} {epoch : Nat}
     {snap : Remote.PageHistory.Snapshot} {answer : Seal}
-    (storage : ∀ offset u v page, handle.reader.readPage run.attempt offset limit u =
-      .ok (.page page) v → CoveredPage state page)
+    (storage : ∀ offset u v page, handle.reader.readPage run.attempt offset limit u = .ok (.page page) v → CoveredPage state page)
     (served : state.CanServe epoch (Remote.PageHistory.log run.attempt snap))
-    (read : readSeal m p decode direct success encode run producer epoch handle limit fuel s =
-      .ok (some answer) t) :
+    (read : readSeal m p decode direct success encode run producer epoch handle limit fuel s = .ok (some answer) t) :
     answer.cut = (id.val, epoch) ∧ epoch = state.writer.epoch ∧
     answer.attempt = (producer, run.attempt.invocation.toNat, run.attempt.number.toNat) ∧
     (m.candidates.lookup answer.attempt).map Prod.fst = some answer.source ∧
@@ -369,47 +367,36 @@ public theorem complete {p : Preview ByteArray J} {decode : ByteArray → Option
     (∀ row ∈ snap.rows, (decode row).isSome) ∧
     matchesInventory p.binding snap.source (names m) (p.jobs.map fun (n, j) => (n, some j))
       (inventory m (fun bytes => (decode bytes).getD ([], none)) snap.rows) ∧
-    answer.reports = snap.rows.map (citation m (fun bytes => (decode bytes).getD ([], none)) direct) := by
-  exact (checked m direct (fun _ => true) storage served read).2.2
+    answer.reports = snap.rows.map (citation m (fun bytes => (decode bytes).getD ([], none)) direct) :=
+  (checked m direct (fun _ => true) storage served read).2.2
 
-/-- A complete discovery read is also a selected-only read with the same
-effect trace. The independently supplied order lists every required name
-once. Every declared job is recovered together with the physical position
-and bytes at that name, including jobs with no direct receipt. -/
 public theorem full_inventory {full : Inventory J} {p : Preview ByteArray J}
     {decode : ByteArray → Option (Path × Option J)} {success : ByteArray}
     {encode : Source → ByteArray} {producer : String} {epoch : Nat}
     {snap : Remote.PageHistory.Snapshot} {answer : Seal}
-    (storage : ∀ offset u v page, handle.reader.readPage run.attempt offset limit u =
-      .ok (.page page) v → CoveredPage state page)
+    (storage : ∀ offset u v page, handle.reader.readPage run.attempt offset limit u = .ok (.page page) v → CoveredPage state page)
     (served : state.CanServe epoch (Remote.PageHistory.log run.attempt snap))
-    (read : readFull full m p decode direct success encode run producer epoch handle limit fuel s =
-      .ok (some answer) t) :
-    readSeal m p decode direct success encode run producer epoch handle limit fuel s =
-      .ok (some answer) t ∧
+    (read : readFull full m p decode direct success encode run producer epoch handle limit fuel s = .ok (some answer) t) :
+    readSeal m p decode direct success encode run producer epoch handle limit fuel s = .ok (some answer) t ∧
     full.order.Nodup ∧ full.order.Perm full.required ∧ full.order.Perm (full.jobs.map Prod.fst) ∧
-    (∀ (i : Nat) bytes n j, snap.rows[i]? = some bytes → decode bytes = some (n, some j) →
-      full.order[i]? = some n) ∧
+    (∀ (i : Nat) bytes n j, snap.rows[i]? = some bytes → decode bytes = some (n, some j) → full.order[i]? = some n) ∧
     ∀ n j, (n, j) ∈ full.jobs ↔ ∃ (i : Nat) (bytes : ByteArray), full.order[i]? = some n ∧
       snap.rows[i]? = some bytes ∧ decode bytes = some (n, some j) := by
   have agree := (checked m direct (full.agrees decode) storage served read).1
   refine ⟨readWith_mono (fun _ _ => rfl) read, ?_⟩
   unfold Inventory.agrees matchesInventory at agree
-  obtain ⟨order, unique, names, jobs⟩ := of_decide_eq_true agree
-  rw [← order]
+  obtain ⟨order, unique, names, jobs⟩ := of_decide_eq_true agree; rw [← order]
   refine ⟨names.symm.nodup unique, names, by simpa [Function.comp_def] using jobs.map Prod.fst,
     fun i bytes n j pos parsed => by simp [List.getElem?_map, pos, parsed], fun n j => ?_⟩
   have mem := jobs.mem_iff (a := (n, some j))
   simp only [List.mem_map, Prod.mk.injEq, Option.some.injEq] at mem
   constructor
-  · intro member
-    obtain ⟨bytes, inside, eq⟩ := mem.mpr ⟨(n, j), member, rfl, rfl⟩
+  · intro member; obtain ⟨bytes, inside, eq⟩ := mem.mpr ⟨(n, j), member, rfl, rfl⟩
     obtain ⟨i, pos⟩ := List.mem_iff_getElem?.mp inside
     refine ⟨i, bytes, by simp [List.getElem?_map, pos, eq], pos, ?_⟩
     cases h : decode bytes <;> simp_all
   · rintro ⟨i, bytes, _, pos, parsed⟩
-    obtain ⟨⟨a, b⟩, inside, rfl, rfl⟩ := mem.mp ⟨bytes, List.mem_of_getElem? pos, by simp [parsed]⟩
-    exact inside
+    obtain ⟨⟨a, b⟩, inside, rfl, rfl⟩ := mem.mp ⟨bytes, List.mem_of_getElem? pos, by simp [parsed]⟩; exact inside
 
 /-- Compare a complete preview against the original submitted declarations.
 Keep the ordered publication selection. Preview jobs may be reordered.
@@ -467,30 +454,33 @@ public theorem accepted_positions [DecidableEq Submission]
     (protected_retry stored covered steps current run.binding).1)
   subst run
   unfold readAccepted at read
-  cases accepted : restore original.request with
-  | none => simp only [accepted] at read; cases (EIO.pure_ok read).1
-  | some submitted =>
-    obtain ⟨source, selected, jobs⟩ := submitted
-    simp only [accepted] at read
+  rcases accepted : restore original.request with _ | ⟨source, selected, jobs⟩ <;> rw [accepted] at read
+  · apply Triple.of_ok read
+    set_option experimental.vcgen true in
+    vcgen; all_goals simp_all
+  · simp only at read
     split at read
-    case isFalse => cases (EIO.pure_ok read).1
-    rename_i compare
-    obtain ⟨rfl, rfl, perm⟩ := compare
-    obtain ⟨_, unique, required, order, indexed, allJobs⟩ := full_inventory m direct storage served read
-    obtain ⟨_, fromPreview, _, _, attempt, _, encoded, _, binding, outcome, _, _, _, reports⟩ :=
-      checked m direct (full.agrees decode) storage served read
-    rw [fromPreview] at encoded
-    refine ⟨rfl, read, attempt, fromPreview, encoded, binding, outcome, jobs, rfl, perm, unique, required,
-      order.trans (perm.map Prod.fst).symm, fun n j => ?_⟩
-    rw [perm.mem_iff, allJobs]
-    constructor
-    · rintro ⟨i, bytes, found, pos, parsed⟩
-      obtain ⟨bound, eq⟩ := List.getElem?_eq_some_iff.mp found
-      have index : full.order.idxOf n = i := by rw [← eq, unique.idxOf_getElem i bound]
-      rw [index]
-      exact ⟨bytes, pos, parsed, by rw [reports, List.getElem?_map, pos]; rfl⟩
-    · rintro ⟨bytes, pos, parsed, _⟩
-      exact ⟨_, bytes, indexed _ _ _ _ pos parsed, pos, parsed⟩
+    · rename_i compare
+      obtain ⟨rfl, rfl, perm⟩ := compare
+      have read' := read
+      obtain ⟨_, unique, required, order, indexed, allJobs⟩ := full_inventory m direct storage served read
+      obtain ⟨_, fromPreview, _, _, attempt, _, encoded, _, binding, outcome, _, _, _, reports⟩ :=
+        checked m direct (full.agrees decode) storage served read
+      rw [fromPreview] at encoded
+      refine ⟨rfl, read', attempt, fromPreview, encoded, binding, outcome, jobs, rfl, perm, unique, required,
+        order.trans (perm.map Prod.fst).symm, fun n j => ?_⟩
+      rw [perm.mem_iff, allJobs]
+      constructor
+      · rintro ⟨i, bytes, found, pos, parsed⟩
+        obtain ⟨bound, eq⟩ := List.getElem?_eq_some_iff.mp found
+        have index : full.order.idxOf n = i := by rw [← eq, unique.idxOf_getElem i bound]
+        rw [index]
+        exact ⟨bytes, pos, parsed, by rw [reports, List.getElem?_map, pos]; rfl⟩
+      · rintro ⟨bytes, pos, parsed, _⟩
+        exact ⟨_, bytes, indexed _ _ _ _ pos parsed, pos, parsed⟩
+    · apply Triple.of_ok read
+      set_option experimental.vcgen true in
+      vcgen; all_goals simp_all
 
 /-- Link the winning receipt list to the actual bounded read that supplied
 its lookup. Recover the registered source and the original raw report at
@@ -516,18 +506,12 @@ public theorem winner {p : Preview ByteArray J} {decode : ByteArray → Option (
       snap.rows[row.2.job.ordinal]? = some bytes ∧ decode bytes = some (row.1, some job) ∧
       m.selection.lookup row.1 = some row.2.job.output ∧
       direct job row.2.job.output = some (row.2.job.derivation, row.2.artifact) := by
-  obtain ⟨_, _, _, _, ⟨answer, got, acut, attempt, source, _, receipts⟩, _⟩ :=
-    (Assembly.winners built a rows).mp selected
+  obtain ⟨_, _, _, _, ⟨answer, got, acut, attempt, source, _, receipts⟩, _⟩ := (Assembly.winners built a rows).mp selected
   rw [got] at read
-  obtain ⟨owner, now, key, binding, encoded, _, pin, done, _, _, _, reports⟩ :=
-    complete m direct storage served read
-  rw [attempt, source] at binding
-  rw [source] at encoded
-  refine ⟨acut.symm.trans (by rw [owner, now]), attempt.symm.trans key, binding,
-    encoded, pin, done, ?_⟩
-  intro row member
-  have pos := receipts row member
-  rw [reports, List.getElem?_map] at pos
+  obtain ⟨owner, now, key, binding, encoded, _, pin, done, _, _, _, reports⟩ := complete m direct storage served read
+  rw [attempt, source] at binding; rw [source] at encoded
+  refine ⟨acut.symm.trans (by rw [owner, now]), attempt.symm.trans key, binding, encoded, pin, done, fun row member => ?_⟩
+  have pos := receipts row member; rw [reports, List.getElem?_map] at pos
   obtain ⟨bytes, atRow, result⟩ := Option.map_eq_some_iff.mp pos
   simp only [citation, citeOutput] at result
   cases parsed : decode bytes with
@@ -537,43 +521,83 @@ public theorem winner {p : Preview ByteArray J} {decode : ByteArray → Option (
     · simp [parsed] at result
     · cases found : m.selection.lookup name with
       | none => simp [parsed, found] at result
-      | some output =>
-        cases supplied : direct j output with
+      | some output => cases supplied : direct j output with
         | none => simp [parsed, found, supplied] at result
-        | some pair =>
-          obtain ⟨drv, art⟩ := pair
-          simp [parsed, found, supplied] at result
-          obtain ⟨rfl, rfl, rfl, rfl⟩ := result
-          exact ⟨bytes, j, atRow, parsed, found, supplied⟩
+        | some pair => obtain ⟨drv, art⟩ := pair; simp [parsed, found, supplied] at result
+                       obtain ⟨rfl, rfl, rfl, rfl⟩ := result; exact ⟨bytes, j, atRow, parsed, found, supplied⟩
 
-/-- Each selected winning receipt is a member of the complete preview
-at the very position checked against the registered journal. -/
 public theorem full_winner {full : Inventory J} {p : Preview ByteArray J} {decode : ByteArray → Option (Path × Option J)}
     {success : ByteArray} {encode : Source → ByteArray} {producer : String} {epoch : Nat}
     {snap : Remote.PageHistory.Snapshot} {o : Observations} {check : Joint.Check}
     {cut revision : String × Nat} {input : Assembly} {lookup : Read}
     {entries : List (Attempt × List (Path × Receipt))} {a : Attempt} {rows : List (Path × Receipt)}
-    (storage : ∀ offset u v page, handle.reader.readPage run.attempt offset limit u =
-      .ok (.page page) v → CoveredPage state page)
+    (storage : ∀ offset u v page, handle.reader.readPage run.attempt offset limit u = .ok (.page page) v → CoveredPage state page)
     (served : state.CanServe epoch (Remote.PageHistory.log run.attempt snap))
-    (read : readFull full m p decode direct success encode run producer epoch handle limit fuel s =
-      .ok (lookup a) t)
-    (built : Assembly.validate m o check cut lookup revision input = some entries)
-    (selected : (a, rows) ∈ entries) :
-    ∀ row ∈ rows, ∃ bytes job,
-      snap.rows[row.2.job.ordinal]? = some bytes ∧ decode bytes = some (row.1, some job) ∧
+    (read : readFull full m p decode direct success encode run producer epoch handle limit fuel s = .ok (lookup a) t)
+    (built : Assembly.validate m o check cut lookup revision input = some entries) (selected : (a, rows) ∈ entries) :
+    ∀ row ∈ rows, ∃ bytes job, snap.rows[row.2.job.ordinal]? = some bytes ∧ decode bytes = some (row.1, some job) ∧
       full.order[row.2.job.ordinal]? = some row.1 ∧ (row.1, job) ∈ full.jobs ∧
-      m.selection.lookup row.1 = some row.2.job.output ∧
-      direct job row.2.job.output = some (row.2.job.derivation, row.2.artifact) := by
+      m.selection.lookup row.1 = some row.2.job.output ∧ direct job row.2.job.output = some (row.2.job.derivation, row.2.artifact) := by
   obtain ⟨_, _, _, _, ⟨answer, got, _⟩, _⟩ := (Assembly.winners built a rows).mp selected
-  rw [got] at read
-  obtain ⟨base, _, _, _, position, allJobs⟩ := full_inventory m direct storage served read
-  rw [← got] at base
-  obtain ⟨_, _, _, _, _, _, cited⟩ := winner m direct storage served base built selected
-  intro row member
-  obtain ⟨bytes, job, pos, parsed, picked⟩ := cited row member
+  rw [got] at read; obtain ⟨base, _, _, _, position, allJobs⟩ := full_inventory m direct storage served read
+  rw [← got] at base; obtain ⟨_, _, _, _, _, _, cited⟩ := winner m direct storage served base built selected
+  intro row member; obtain ⟨bytes, job, pos, parsed, picked⟩ := cited row member
   have name := position _ _ _ _ pos parsed
   exact ⟨bytes, job, pos, parsed, name, (allJobs _ _).mpr ⟨_, bytes, name, pos, parsed⟩, picked⟩
+
+private theorem preview_job {J : Type} [DecidableEq J] {m : Manifest} {p : Preview ByteArray J}
+    {decode : ByteArray → Option (Path × Option J)} {snap : Remote.PageHistory.Snapshot}
+    {name : Path} {job : J} {bytes : ByteArray} {index : Nat} {output : String}
+    (agree : matchesInventory p.binding snap.source (names m) (p.jobs.map fun (n, j) => (n, some j))
+      (inventory m (fun bs => (decode bs).getD ([], none)) snap.rows))
+    (atRow : snap.rows[index]? = some bytes) (decoded : decode bytes = some (name, some job))
+    (selected : m.selection.lookup name = some output) : p.jobs.lookup name = some job := by
+  obtain ⟨_, _, distinct, _, _, same⟩ := (matchesInventory_iff ..).mp agree
+  have kept : name ∈ names m := by obtain ⟨_, _, eq, _⟩ := List.lookup_eq_some_iff.mp selected; simp [names, eq]
+  have hit := (same name (some job)).mp (List.mem_filter.mpr
+    ⟨List.mem_map.mpr ⟨bytes, List.mem_of_getElem? atRow, by simp [decoded]⟩, by simpa using kept⟩)
+  exact Assembly.lookup_member (by simpa [Function.comp_def] using distinct) (by simpa using hit)
+
+public theorem delivered {J M Submission : Type} [DecidableEq J] [DecidableEq M]
+    {m : Manifest} {p : Preview ByteArray J} {decode : ByteArray → Option (Path × Option J)}
+    {direct : J → String → Option (String × String)} {success : ByteArray} {encode : Source → ByteArray}
+    {producer : String} {epoch : Nat} {id : JournalAuthority.Id} {handle : JournalAuthority.Reader id}
+    {run : JobsetRunRegistry.Run Submission ByteArray} {state : AuthorityPromotion.State Entry}
+    {limit fuel : Nat} {s t : Hydra.WP.World} {snap : Remote.PageHistory.Snapshot} {o : Observations}
+    {check : Joint.Check} {cut revision : String × Nat} {input : Assembly} {lookup : Read}
+    {entries : List (Attempt × List (Path × Receipt))} {a : Attempt} {rows : List (Path × Receipt)}
+    {origin received : List (String × M × List String)} {root : String}
+    (storage : ∀ offset u v page, handle.reader.readPage run.attempt offset limit u = .ok (.page page) v → CoveredPage state page)
+    (served : state.CanServe epoch (Remote.PageHistory.log run.attempt snap))
+    (read : readSeal m p decode direct success encode run producer epoch handle limit fuel s = .ok (lookup a) t)
+    (built : Assembly.validate m o check cut lookup revision input = some entries) (selected : (a, rows) ∈ entries)
+    (table : input.receiver.objects = Assembly.objects received)
+    (copy : matchesCopy m.destination input.receiver.cut root origin received) :
+    cut = (id.val, state.writer.epoch) ∧ a = (producer, run.attempt.invocation.toNat, run.attempt.number.toNat) ∧
+    (m.candidates.lookup a).map Prod.fst = some (o.scan a).source ∧ p.binding = run.binding ∧
+    encode (o.scan a).source = run.binding ∧ snap.source = run.binding ∧ snap.outcome = some success ∧
+    rows.map Prod.fst = names m ∧
+    (∀ other ∈ Joint.candidates m o (confirmed o check cut lookup), ((policy m o).expected other.1).2 ≤ ((policy m o).expected a).2) ∧
+    input.receiver.cut = m.destination ∧ Assembly.Usable input.receiver rows ∧
+    ∀ row ∈ rows, row.2 ∈ input.receipts ∧ ∃ bytes job value deps,
+      snap.rows[row.2.job.ordinal]? = some bytes ∧ decode bytes = some (row.1, some job) ∧
+      p.jobs.lookup row.1 = some job ∧ m.selection.lookup row.1 = some row.2.job.output ∧
+      direct job row.2.job.output = some (row.2.job.derivation, row.2.artifact) ∧
+      origin.lookup row.2.artifact = some (value, deps) ∧ received.lookup row.2.artifact = some (value, deps) ∧
+      input.receiver.objects.lookup row.2.artifact = some deps := by
+  obtain ⟨bound, key, candidate, encoded, source, done, cited⟩ := winner m direct storage served read built selected
+  obtain ⟨_, _, _, order, ⟨answer, found, _⟩, _⟩ := (Assembly.winners built a rows).mp selected
+  rw [found] at read; obtain ⟨_, _, _, _, _, binding, _, _, _, _, agree, _⟩ := complete m direct storage served read
+  obtain ⟨dest, issued, usable⟩ := Assembly.at_receiver built selected
+  refine ⟨bound, key, candidate, binding, encoded, source, done, by rw [← order]; simp [Joint.rows, Function.comp_def],
+    fun other mem => by rw [(Assembly.observed built).2] at selected
+                        exact of_decide_eq_true (List.all_eq_true.mp (List.mem_filter.mp selected).2 other mem),
+    dest, usable, fun row member => ?_⟩
+  obtain ⟨bytes, job, pos, parsed, output, decl⟩ := cited row member
+  obtain ⟨_, roots, available, _⟩ := (AddressedClosure.usable_iff_exists_closed_subset ..).mp usable
+  obtain ⟨value, deps, first, second, refs⟩ := Assembly.metadata table copy (available (roots ⟨row, member, rfl⟩))
+  exact ⟨issued row member, bytes, job, value, deps, pos, parsed, preview_job agree pos parsed output,
+    output, decl, first, second, refs⟩
 
 end Replay
 

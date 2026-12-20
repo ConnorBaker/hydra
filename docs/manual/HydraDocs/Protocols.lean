@@ -16,11 +16,7 @@ import HydraWorkerRpcLaws.WorkerDispatch.Grpc.Unavailable
 import HydraQueueSQLiteLaws.NamedEvaluationMaterialization.Visit
 import HydraNotificationsLaws.Notifications.Subscribers.Recovery
 import HydraRegistryLaws.ReconciliationTrace
-import HydraQueueLaws.Registry.ReportMaterialization.History
-import HydraQueueLaws.Registry.ReportMaterialization.Interrupted
-import HydraQueueLaws.Registry.ReportMaterialization.Inventory
-import HydraQueueLaws.Registry.ReportMaterialization.LostReply
-import HydraQueueLaws.Registry.ReportMaterialization.Resumed
+import HydraQueueLaws.Registry.ReportMaterialization.Recovery
 import HydraQueueLaws.Registry.ReportMaterialization.Runtime
 import HydraQueueSQLiteLaws.ReportMaterialization.Streaming.Pass
 import HydraQueueSQLiteLaws.ReportMaterialization.Streaming.Replay

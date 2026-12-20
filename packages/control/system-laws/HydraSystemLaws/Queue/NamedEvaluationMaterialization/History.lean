@@ -9,8 +9,8 @@ public import HydraSystemLaws.Registry.RemoteEvaluationWork.NamedCapacity.Restar
 import all HydraAdmission.RemoteEvaluationWork.Descriptor
 import all HydraCompletionApi.Completion
 import all HydraEvaluationSession.Protocol.EvaluationPages
-import all HydraQueueLaws.Registry.ReportMaterialization.History
-import all HydraQueueLaws.Registry.ReportMaterialization.Interrupted
+import all HydraQueueLaws.Registry.ReportMaterialization.Recovery
+import all HydraQueueLaws.Registry.ReportMaterialization.Runtime
 import all HydraQueueSQLite.NamedEvaluationMaterialization.Journal
 import all HydraQueueSQLiteLaws.NamedEvaluationMaterialization.Interrupted
 import all HydraQueueSQLiteLaws.NamedEvaluationMaterialization.Prior

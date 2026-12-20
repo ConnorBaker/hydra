@@ -1,8 +1,9 @@
 module
 
 public import HydraRegistryLaws.Protocol.JobsetRegistration.AllocationHistory
-public import HydraQueueLaws.Registry.ReportMaterialization.History
-import all HydraQueueLaws.Registry.ReportMaterialization.History
+public import HydraQueueLaws.Registry.ReportMaterialization.Recovery
+import all HydraQueueLaws.Registry.ReportMaterialization.Recovery
+import all HydraQueueLaws.Registry.ReportMaterialization.Runtime
 import all HydraAuthority.AuthorityPromotion
 import all HydraRegistryLaws.Protocol.JobsetRegistration.AllocationHistory
 import all HydraRegistryLaws.Protocol.JobsetRegistration.Service

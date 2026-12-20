@@ -526,7 +526,7 @@ def check_component_imports(graph, roots, libraries):
         ),
         "hydra-lib-evaluation-shards": (*shard_peers, *shard_storage),
         "hydra-lib-registry-shard-sqlite": shard_peers,
-        "HydraRegistryShardSQLiteLaws.ShardAuthority.ReportRefinement": shard_storage,
+        "HydraRegistryShardSQLiteLaws.ShardAuthority.Recovery": shard_storage,
         "hydra-lib-evaluation-sqlite": (
             "hydra-lib-evaluation-postgres", "hydra-lib-evaluation-rpc", "hydra-lib-evaluation-shards",
         ),

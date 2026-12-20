@@ -5,8 +5,8 @@ public import HydraQueueSQLiteLaws.ReportMaterialization.Streaming
 public import HydraSystemLaws.Queue.NamedEvaluationMaterialization.History
 import all HydraEvaluationApi.Remote
 import all HydraIngestion.Remote
-import all HydraQueueLaws.Registry.ReportMaterialization.History
-import all HydraQueueLaws.Registry.ReportMaterialization.Interrupted
+import all HydraQueueLaws.Registry.ReportMaterialization.Recovery
+import all HydraQueueLaws.Registry.ReportMaterialization.Runtime
 import all HydraQueueSQLite.NamedEvaluationMaterialization
 import all HydraQueueSQLiteLaws.NamedEvaluationMaterialization.Interrupted
 import all HydraQueueSQLiteLaws.NamedEvaluationMaterialization.Prior

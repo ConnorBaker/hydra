@@ -2,7 +2,7 @@ module
 
 import HydraFoundationProof.WP
 public import HydraEvaluationRpcLaws.ReportRanges.Serving
-public import HydraEvaluationLaws.Remote.JournalPrefix
+public import HydraEvaluationLaws.Remote.PageHistory
 public import HydraEvaluationPostgres.Journal
 public import HydraEvaluationPostgres.Protected
 public import HydraEvaluationPostgres.Protected.Reads

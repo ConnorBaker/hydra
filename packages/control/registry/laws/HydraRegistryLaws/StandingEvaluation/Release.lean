@@ -36,16 +36,11 @@ family. Every qualifying pair survives, including lower-ranked revisions. -/
 public theorem sources (accepted : List Request) (pair : String × String) :
     pair ∈ (snapshot m o check accepted).qualified ↔
     ∃ r ∈ results m o check, (r.source.id, r.source.effectiveInputs) = pair := by
-  rw [snapshot, List.mem_map]
-  constructor
-  · rintro ⟨⟨a, rows⟩, mem, rfl⟩
-    obtain ⟨r, chosen, yes, _⟩ := (Joint.mem_candidates m o check).mp mem
-    obtain rfl := Joint.observed m o check yes
-    exact ⟨_, ⟨a, chosen, yes⟩, rfl⟩
-  · rintro ⟨r, ⟨a, chosen, yes⟩, rfl⟩
-    obtain rfl := Joint.observed m o check yes
-    exact ⟨(a, Joint.rows m o chosen), (Joint.mem_candidates m o check).mpr
-      ⟨_, chosen, yes, rfl⟩, rfl⟩
+  rw [snapshot, List.mem_map]; constructor
+  · rintro ⟨⟨a, rows⟩, mem, rfl⟩; obtain ⟨r, chosen, yes, _⟩ := (Joint.mem_candidates m o check).mp mem
+    obtain rfl := Joint.observed m o check yes; exact ⟨_, ⟨a, chosen, yes⟩, rfl⟩
+  · rintro ⟨r, ⟨a, chosen, yes⟩, rfl⟩; obtain rfl := Joint.observed m o check yes
+    exact ⟨(a, Joint.rows m o chosen), (Joint.mem_candidates m o check).mpr ⟨_, chosen, yes, rfl⟩, rfl⟩
 
 /-- Compute exactly the requests still outstanding at this observation,
 without assuming that a selected greatest release covers every request. -/
@@ -100,12 +95,9 @@ public theorem citations_iff (a : Attempt) (receipts : List (Path × Receipt)) :
     citations o cut read a receipts = some true ↔ Cited o cut read a receipts := by
   cases h : read a with
   | none => simp [citations, Cited, h]
-  | some s =>
-    simp [citations, Cited, h, guard]
-    split <;> simp_all [List.all_eq_true]
+  | some s => simp [citations, Cited, h, guard]; split <;> simp_all [List.all_eq_true]
 
-/-- A negative answer requires a bound, full-length projection and a
-specific citation that fails there. It says nothing about other families. -/
+/-- A negative answer requires a bound, full-length projection and a specific citation that fails there. -/
 public theorem negative_iff (a : Attempt) (receipts : List (Path × Receipt)) :
     citations o cut read a receipts = some false ↔
     ∃ s, read a = some s ∧ s.cut = cut ∧ s.attempt = a ∧
@@ -114,39 +106,27 @@ public theorem negative_iff (a : Attempt) (receipts : List (Path × Receipt)) :
         some (some (row.1, row.2.job.derivation, row.2.job.output, row.2.artifact)) := by
   cases h : read a with
   | none => simp [citations, h]
-  | some s =>
-    simp [citations, h, guard]
-    split <;> simp_all [List.all_eq_false]
+  | some s => simp [citations, h, guard]; split <;> simp_all [List.all_eq_false]
 
-/-- Unavailable evidence is independent of the receipts. A missing row
-within a matching complete projection instead refutes its citation. -/
+/-- Unavailable evidence is independent of the receipts. -/
 public theorem unavailable_iff (a : Attempt) (receipts : List (Path × Receipt)) :
     citations o cut read a receipts = none ↔
     ¬ ∃ s, read a = some s ∧ s.cut = cut ∧ s.attempt = a ∧
       s.source = (o.scan a).source ∧ s.count = s.reports.length := by
-  cases h : read a with
-  | none => simp [citations, h]
-  | some s =>
-    simp [citations, h, guard]
+  cases h : read a <;> simp [citations, *, guard]
 
-/-- Check journal evidence together with the existing family constraint
-before ranking or projecting sources for standing demand. -/
+/-- Check journal evidence together with the existing family constraint before ranking. -/
 public def confirmed : Joint.Check := fun a receipts =>
   check a receipts && citations o cut read a receipts == some true
 
-/-- The extra guard neither substitutes a different family nor changes
-the policy's ordinary registration, destination and scan requirements. -/
+/-- The extra guard neither substitutes a different family nor changes ordinary requirements. -/
 public theorem qualifies_iff (a : Attempt) (r) (chosen : Joint.Family m o) :
     (Joint.constrained m o (confirmed o check cut read)).qualifies a r chosen ↔
-    (Joint.constrained m o check).qualifies a r chosen ∧
-      Cited o cut read a (Joint.rows m o chosen) := by
+    (Joint.constrained m o check).qualifies a r chosen ∧ Cited o cut read a (Joint.rows m o chosen) := by
   rw [← citations_iff]
-  simp only [Joint.constrained, Hydra.Release.Policy.qualifies, confirmed,
-    Bool.and_eq_true, beq_iff_eq]
-  tauto
+  simp only [Joint.constrained, Hydra.Release.Policy.qualifies, confirmed, Bool.and_eq_true, beq_iff_eq]; tauto
 
-/-- Compare ranks only among the original qualifying families whose
-own selected receipts are independently cited. Equal ranks survive. -/
+/-- Compare ranks only among the original qualifying families whose selected receipts are cited. -/
 public theorem mem_validate_iff (a : Attempt) (receipts : List (Path × Receipt)) :
     (a, receipts) ∈ Joint.validate m o (confirmed o check cut read) ↔
     ∃ r chosen, (Joint.constrained m o check).qualifies a r chosen ∧
@@ -154,36 +134,24 @@ public theorem mem_validate_iff (a : Attempt) (receipts : List (Path × Receipt)
       ∀ b s family, (Joint.constrained m o check).qualifies b s family →
         Cited o cut read b (Joint.rows m o family) →
         ((policy m o).expected b).2 ≤ ((policy m o).expected a).2 := by
-  rw [Joint.mem_validate]
-  let p := Joint.constrained m o (confirmed o check cut read)
-  constructor
-  · rintro ⟨r, chosen, ⟨yes, best⟩, rfl⟩
-    obtain ⟨yes, cited⟩ := (qualifies_iff ..).mp ((p.accepts_iff ..).mp yes)
-    refine ⟨r, chosen, yes, rfl, cited, ?_⟩
-    exact fun b s family ok seen =>
-      best b s family ((p.accepts_iff ..).mpr ((qualifies_iff ..).mpr ⟨ok, seen⟩))
+  rw [Joint.mem_validate]; let p := Joint.constrained m o (confirmed o check cut read); constructor
+  · rintro ⟨r, chosen, ⟨yes, best⟩, rfl⟩; obtain ⟨yes, cited⟩ := (qualifies_iff ..).mp ((p.accepts_iff ..).mp yes)
+    exact ⟨r, chosen, yes, rfl, cited, fun b s fam ok seen => best b s fam ((p.accepts_iff ..).mpr ((qualifies_iff ..).mpr ⟨ok, seen⟩))⟩
   · rintro ⟨r, chosen, yes, rfl, cited, best⟩
-    refine ⟨r, chosen, ⟨(p.accepts_iff ..).mpr ((qualifies_iff ..).mpr ⟨yes, cited⟩), ?_⟩, rfl⟩
-    intro b s family accepted
-    obtain ⟨ok, seen⟩ := (qualifies_iff ..).mp ((p.accepts_iff ..).mp accepted)
-    exact best b s family ok seen
+    refine ⟨r, chosen, ⟨(p.accepts_iff ..).mpr ((qualifies_iff ..).mpr ⟨yes, cited⟩), fun b s fam acc => ?_⟩, rfl⟩
+    obtain ⟨ok, seen⟩ := (qualifies_iff ..).mp ((p.accepts_iff ..).mp acc); exact best b s fam ok seen
 
-/-- Characterize standing demand against the original release semantics
-and independent journal, without discarding older accepted revisions. -/
-public theorem outstanding_iff (accepted : List Request) (permits : Request → String × String → Bool)
-    (q : Request) :
+/-- Characterize standing demand against the original release semantics and independent journal. -/
+public theorem outstanding_iff (accepted : List Request) (permits : Request → String × String → Bool) (q : Request) :
     q ∈ (snapshot m o (confirmed o check cut read) accepted).outstanding permits ↔
     q ∈ accepted ∧ ¬ ∃ a r chosen, (Joint.constrained m o check).qualifies a r chosen ∧
-      Cited o cut read a (Joint.rows m o chosen) ∧
-      permits q (r.source.id, r.source.effectiveInputs) = true := by
+      Cited o cut read a (Joint.rows m o chosen) ∧ permits q (r.source.id, r.source.effectiveInputs) = true := by
   have eq := Set.ext_iff.mp (outstanding m o (confirmed o check cut read) accepted permits) q
-  simp only [Set.mem_ofPred_eq, StandingDemand.outstanding, StandingDemand.discharged,
-    Set.mem_sdiff, results] at eq
+  simp only [Set.mem_ofPred_eq, StandingDemand.outstanding, StandingDemand.discharged, Set.mem_sdiff, results] at eq
   rw [eq]
   exact and_congr_right fun _ => not_congr
-    ⟨fun ⟨r, ⟨a, chosen, y⟩, p⟩ =>
-      let ⟨y, c⟩ := (qualifies_iff ..).mp y; ⟨a, r, chosen, y, c, p⟩,
-    fun ⟨a, r, chosen, y, c, p⟩ => ⟨r, ⟨a, chosen, (qualifies_iff ..).mpr ⟨y, c⟩⟩, p⟩⟩
+    ⟨fun ⟨r, ⟨a, chosen, y⟩, p⟩ => let ⟨y, c⟩ := (qualifies_iff ..).mp y; ⟨a, r, chosen, y, c, p⟩,
+     fun ⟨a, r, chosen, y, c, p⟩ => ⟨r, ⟨a, chosen, (qualifies_iff ..).mpr ⟨y, c⟩⟩, p⟩⟩
 
 /-- Context supplied with a direct copy. The registration key is local to
 one registry. Neither the output path nor its contents determine the attempt. -/
@@ -348,30 +316,22 @@ public theorem complete (ok : validate m o check cut read revision input = some 
     p.Compatible input.delivery revision ∧
       ∀ a r family, (p.delivered input.delivery).accepts a r family ↔ p.accepts a r family := by
   intro p
-  obtain ⟨h, _⟩ := observed ok
-  obtain ⟨first, second, _, _, _, _, _, _, _, _, _, _, issued, all, _⟩ := h
+  obtain ⟨⟨_, _, _, _, _, _, _, _, _, _, _, _, issued, all, _⟩, _⟩ := observed ok
   have same : input.delivery.left ∪ input.delivery.right = p.left ∪ p.right := by
     change Receipt.witness '' {r | r ∈ input.left.batch.successes} ∪
       Receipt.witness '' {r | r ∈ input.right.batch.successes} =
       Receipt.witness '' {r | r ∈ o.left.successes} ∪ Receipt.witness '' {r | r ∈ o.right.successes}
-    rw [← Set.image_union, ← Set.image_union]
-    congr 1
-    ext r
+    rw [← Set.image_union, ← Set.image_union]; congr 1; ext r
     simp only [Set.mem_union, Set.mem_ofPred_eq, ← List.mem_append]
     exact ⟨fun mem => (contains_iff ..).mp (issued r mem), fun mem => (contains_iff ..).mp (all r mem)⟩
   have support : p.Compatible input.delivery revision := by
-    refine ⟨first, second, ?_⟩
-    intro a r _
+    refine ⟨(observed ok).1.1, (observed ok).1.2.1, fun a r _ => ?_⟩
     apply (Hydra.Release.View.merge_supportedBy_iff ..).mp
     simp only [Hydra.Release.View.SupportedBy, Hydra.Release.View.merge, Hydra.Release.Policy.batch,
       Set.union_self, Set.subset_def, Set.mem_union, Set.mem_ofPred_eq]
-    have eq := Set.ext_iff.mp same
-    simp only [Set.mem_union] at eq
-    grind
-  refine ⟨support, support.complete_iff.mpr ?_⟩
-  intro a r family yes n
-  rw [same]
-  exact ((((p.accepts_iff ..).mp yes).2.2.2.2.1 n).1)
+    have eq := Set.ext_iff.mp same; simp only [Set.mem_union] at eq; grind
+  refine ⟨support, support.complete_iff.mpr fun a r family yes n => ?_⟩
+  rw [same]; exact ((((p.accepts_iff ..).mp yes).2.2.2.2.1 n).1)
 
 /-- Membership uses the same receipts, journal and joint constraint,
 including every tied family at the greatest qualifying rank. -/
@@ -405,21 +365,68 @@ public theorem received (ok : validate m o check cut read revision input = some 
   obtain ⟨_, family, yes, order, cited, _⟩ := (winners ok a rows).mp winner
   refine ⟨left, right, dest, cited, ?_, Joint.received m o (confirmed o check cut read)
     (Joint.validated m o _ (same ▸ winner)) declared resolve available included sameRefs sameResolve⟩
-  rw [← order]
-  intro row mem
-  obtain ⟨name, _, rfl⟩ := List.mem_map.mp mem
+  rw [← order]; intro row mem; obtain ⟨name, _, rfl⟩ := List.mem_map.mp mem
   let n : (policy m o).selected.toFinset := ⟨name.val, List.mem_toFinset.mpr name.property⟩
   have delivered := (yes.2.2.2.2.1 n).1
   change family n ∈ Receipt.witness '' {r | r ∈ o.left.successes} ∪
     Receipt.witness '' {r | r ∈ o.right.successes} at delivered
   have found : ∃ r ∈ o.left.successes ++ o.right.successes, r.witness = family n := by
-    rcases delivered with ⟨r, mem, eq⟩ | ⟨r, mem, eq⟩
-    · exact ⟨r, List.mem_append_left _ mem, eq⟩
-    · exact ⟨r, List.mem_append_right _ mem, eq⟩
+    rcases delivered with ⟨r, mem, eq⟩ | ⟨r, mem, eq⟩ <;>
+      exact ⟨r, by first | exact List.mem_append_left _ mem | exact List.mem_append_right _ mem, eq⟩
   obtain ⟨r, mem, eq⟩ := found
   change Receipt.mk (family n).key (family n).job (family n).artifact ∈ input.receipts
-  rw [← eq]
-  exact (contains_iff ..).mp (all r mem)
+  rw [← eq]; exact (contains_iff ..).mp (all r mem)
+
+public theorem lookup_member {α β : Type} [BEq α] [LawfulBEq α] {xs : List (α × β)}
+    {key : α} {value : β} (unique : (xs.map Prod.fst).Nodup) (member : (key, value) ∈ xs) :
+    xs.lookup key = some value := by
+  induction xs with
+  | nil => contradiction
+  | cons head tail ih =>
+    obtain ⟨absent, distinct⟩ := List.nodup_cons.mp unique
+    rcases List.mem_cons.mp member with rfl | later
+    · simp [List.lookup]
+    exact (by simp [List.lookup, beq_eq_false_iff_ne.mpr (fun eq => absent (List.mem_map.mpr ⟨_, later, eq⟩)),
+      ih distinct later])
+
+public def Usable (d : Destination) (rows : List (Path × Receipt)) : Prop :=
+  AddressedClosure.usable (fun x => {y | y ∈ (d.objects.lookup x).getD []}) some
+    {x | x ∈ d.objects.map Prod.fst} {artifact | ∃ row ∈ rows, row.2.artifact = artifact}
+
+public theorem at_receiver {m : Manifest} {o : Observations} {check : Joint.Check}
+    {cut revision : String × Nat} {input : Assembly} {lookup : Read}
+    {entries : List (Attempt × List (Path × Receipt))} {a : Attempt} {rows : List (Path × Receipt)}
+    (ok : validate m o check cut lookup revision input = some entries) (selected : (a, rows) ∈ entries) :
+    input.receiver.cut = m.destination ∧ (∀ row ∈ rows, row.2 ∈ input.receipts) ∧ Usable input.receiver rows := by
+  obtain ⟨⟨_, _, _, _, _, _, _, _, _, _, _, perm, _, _, coherent, _⟩, _⟩ := observed ok
+  simp only [Assembly.coherent, Hydra.Release.Validator.context, closed, Bool.and_eq_true, decide_eq_true_eq] at coherent
+  have distinct : (o.destination.objects.map Prod.fst).Nodup := coherent.1.1.1.2.1
+  have keys := perm.map Prod.fst
+  have refs : Set.EqOn (fun x => {y | y ∈ (input.receiver.objects.lookup x).getD []})
+      (policy m o).destination.references (policy m o).destination.accepted := by
+    intro path inside
+    obtain ⟨⟨key, deps⟩, member, rfl⟩ := List.mem_map.mp (show path ∈ o.destination.objects.map Prod.fst from inside)
+    change {y | y ∈ (input.receiver.objects.lookup key).getD []} = {y | y ∈ (o.destination.objects.lookup key).getD []}
+    rw [lookup_member distinct member, lookup_member (keys.symm.nodup distinct) (perm.mem_iff.mpr member)]
+  obtain ⟨_, _, dest, _, issued, usable⟩ := received ok selected _ some
+    {x | x ∈ input.receiver.objects.map Prod.fst} (fun _ h => keys.mem_iff.mpr h) refs (fun _ _ => rfl)
+  exact ⟨dest, issued, usable⟩
+
+public def objects {M : Type} (table : List (String × M × List String)) := table.map fun row => (row.1, row.2.2)
+
+public theorem metadata {M : Type} [DecidableEq M] {m : Manifest} {input : Assembly}
+    {origin received : List (String × M × List String)} {root : String}
+    (table : input.receiver.objects = objects received)
+    (copy : matchesCopy m.destination input.receiver.cut root origin received)
+    {path : String} (present : path ∈ input.receiver.objects.map Prod.fst) :
+    ∃ value deps, origin.lookup path = some (value, deps) ∧ received.lookup path = some (value, deps) ∧
+      input.receiver.objects.lookup path = some deps := by
+  simp only [matchesCopy, matchesInventory, Bool.and_eq_true, decide_eq_true_eq] at copy
+  obtain ⟨⟨_, distinct, _, perm⟩, _⟩ := copy; rw [table] at present ⊢
+  have keys : (objects received).map Prod.fst = received.map Prod.fst := by simp [objects, Function.comp_def]
+  rw [keys] at present; obtain ⟨⟨key, value, deps⟩, member, rfl⟩ := List.mem_map.mp present
+  exact ⟨value, deps, lookup_member ((perm.map Prod.fst).nodup distinct) (perm.mem_iff.mp member),
+    lookup_member distinct member, lookup_member (keys.symm ▸ distinct) (List.mem_map.mpr ⟨_, member, rfl⟩)⟩
 
 end Assembly
 

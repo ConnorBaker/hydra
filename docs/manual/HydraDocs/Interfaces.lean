@@ -29,7 +29,6 @@ import HydraRegistryRealizationApi.RealizationRegistration
 import HydraQueueLaws.NamedEvaluationMaterialization.PlacementSet.Resolution
 import HydraSystemLaws.Queue.NamedEvaluationMaterialization.Recovery
 import HydraSystemLaws.Queue.NamedRealizationConsumer.CompletionCut
-import HydraQueueLaws.Registry.ReportMaterialization.Ordered
 import HydraQueueLaws.Registry.ReportMaterialization.Recovery
 import HydraQueueLaws.Registry.ReportMaterialization.Runtime
 import HydraRegistryLaws.ReportMaterializationRefinement
@@ -40,11 +39,8 @@ import HydraAuthorityLaws.Execution.BackendSubstitution
 import HydraAuthorityLaws.Execution.BackendSubstitution.Ports
 import HydraCompletionLaws.Execution.BackendSubstitution.Refinement
 import HydraCompletionLaws.Execution.CompletionContext
-import HydraAuthorityLaws.Execution.GrantAuthorization.Handoff
-import HydraAuthorityLaws.Execution.GrantAuthorization.History
+import HydraAuthorityLaws.Execution.GrantAuthorization
 import HydraAuthorityLaws.Execution.GrantAuthorization.Recovery
-import HydraAuthorityLaws.Execution.GrantAuthorization.Release
-import HydraAuthorityLaws.Execution.GrantAuthorization.Replay
 import HydraAuthorityLaws.Execution.InvocationHistory
 import HydraAuthority.InvocationNamespace
 import HydraAuthorityLaws.InvocationNamespace

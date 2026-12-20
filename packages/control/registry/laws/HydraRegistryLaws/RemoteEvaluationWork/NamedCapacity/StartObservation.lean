@@ -37,124 +37,50 @@ private theorem beginUsing_sent {interpret : DescriptorInterpreter} {result : Ex
     (ran : beginUsing interpret store (.bound route) call s = .ok (result.mapError Error.start) t) :
     ∃ n answer, Sent store route call work n answer s t ∧
       answer.map JournalAuthority.Receipt.value = result := by
-  have lift_err_absurd {α : Type} {x : IO α} {err : Error e} {u v : Token}
-      (h : (ExceptT.lift x : ExceptT (Error e) IO α).run u = .ok (.error err) v) : False := by
-    rw [ExceptT.run_lift, map_eq_pure_bind] at h
-    obtain ⟨_, _, _, hp⟩ := EIO.bind_ok h
-    cases (EIO.pure_ok hp).1
-  have throw_not_start {α : Type} (err : Error e) (ne : ∀ a : e, err ≠ .start a)
-      {a : e} {u v : Token}
-      (h : (throw err : ExceptT (Error e) IO α).run u = .ok (.error (.start a)) v) : False := by
-    change (pure (Except.error err) : IO _) u = _ at h
-    exact ne a (Except.error.inj (EIO.pure_ok h).1)
   unfold beginUsing at ran
-  rw [ExceptT.run_bind] at ran
-  obtain ⟨chkRes, u, hchk, body⟩ := EIO.bind_ok ran
-  cases chkRes with
-  | error cerr =>
-    obtain ⟨herr, rfl⟩ := EIO.pure_ok body
+  dsimp only [Except.mapError] at ran
+  by_cases auth : work.authority = id.val <;> by_cases claim : call.request.claimant = route.claimant
+  · set_option experimental.vcgen true in
     cases result with
-    | ok => cases herr
-    | error a =>
-      have herr' : cerr = Error.start a := Except.error.inj herr
-      subst herr'
-      unfold checkedUsing at hchk
-      simp only [decoded, Endpoint.check, Endpoint.claimant] at hchk
-      rw [ExceptT.run_bind] at hchk
-      obtain ⟨_, _, first, rest⟩ := EIO.bind_ok hchk
-      obtain ⟨hw, rfl⟩ := EIO.pure_ok first
-      cases hw
-      by_cases authority : work.authority = id.val
-      case neg =>
-        simp only [authority, ↓reduceDIte] at rest
-        cases (EIO.pure_ok rest).1
-      simp only [authority, ↓reduceDIte, Option.pure_def] at rest
-      by_cases claimant : call.request.claimant = route.claimant
-      case neg =>
-        simp [claimant] at rest
-        cases (EIO.pure_ok rest).1
-      simp only [claimant, beq_self_eq_true, ↓reduceIte] at rest
-      rw [ExceptT.run_bind] at rest
-      obtain ⟨recRes, v, hlookup, post⟩ := EIO.bind_ok rest
-      cases recRes with
-      | error rerr =>
-        obtain ⟨hre, _⟩ := EIO.pure_ok post
-        have hre' : rerr = Error.start a := Except.error.inj hre
-        subst hre'
-        exact False.elim (lift_err_absurd hlookup)
-      | ok receipt =>
-        dsimp only at post
-        rcases receipt with _ | ⟨⟨⟨assignment⟩ | _⟩ | _ | _⟩
-        · exact False.elim (throw_not_start .unconfirmedGrant (fun _ h => by cases h) post)
-        · cases (EIO.pure_ok post).1
-        · exact False.elim (throw_not_start .unconfirmedGrant (fun _ h => by cases h) post)
-        · exact False.elim (throw_not_start .unconfirmedGrant (fun _ h => by cases h) post)
-        · exact False.elim (throw_not_start .unconfirmedGrant (fun _ h => by cases h) post)
-  | ok checkedTuple =>
-    unfold checkedUsing at hchk
-    simp only [decoded, Endpoint.check, Endpoint.claimant] at hchk
-    obtain ⟨_, _, first, rest⟩ := Hydra.WP.ExceptT.bind_ok hchk
-    obtain ⟨hwork, rfl⟩ := EIO.pure_ok first
-    cases hwork
-    by_cases authority : work.authority = id.val
-    case neg =>
-      simp only [authority, ↓reduceDIte] at rest
-      change (pure (Except.error _) : IO _) s = _ at rest
-      cases (EIO.pure_ok rest).1
-    simp only [authority, ↓reduceDIte, Option.pure_def] at rest
-    by_cases claimant : call.request.claimant = route.claimant
-    case neg =>
-      simp [claimant] at rest
-      cases (EIO.pure_ok rest).1
-    simp only [claimant, beq_self_eq_true, ↓reduceIte] at rest
-    obtain ⟨receipt, v, hlookup, post⟩ := Hydra.WP.ExceptT.bind_ok rest
-    have lookup := Hydra.WP.ExceptT.lift_ok_iff.mp hlookup
-    rcases receipt with _ | ⟨⟨⟨assignment⟩ | _⟩ | _ | _⟩ <;>
-      try (dsimp only at post; change (pure (Except.error _) : IO _) v = _ at post; cases (EIO.pure_ok post).1)
-    dsimp only at post
-    obtain ⟨htup, rfl⟩ := EIO.pure_ok post
-    cases htup
-    dsimp only [ExceptT.bindCont] at body
-    rw [ExceptT.run_bind] at body
-    obtain ⟨selRes, w, hdisp, run⟩ := EIO.bind_ok body
-    cases selRes with
-    | error => exact False.elim (lift_err_absurd hdisp)
-    | ok selected =>
-      have dispatch := Hydra.WP.ExceptT.lift_ok_iff.mp hdisp
-      obtain _ | dispatchValue := selected
-      · cases result with
-        | ok => cases (EIO.pure_ok run).1
-        | error _ => exact False.elim (throw_not_start .notDispatched (fun _ h => by cases h) run)
-      obtain ⟨op, who, n, descriptor⟩ := dispatchValue
-      dsimp only at run
-      split at run
-      case isFalse =>
-        rw [ExceptT.run_bind] at run
-        obtain ⟨res, w', hthrow, right⟩ := EIO.bind_ok run
-        cases res with
-        | ok =>
-          change (pure (Except.error Error.notDispatched) : IO _) w = _ at hthrow
-          cases (EIO.pure_ok hthrow).1
-        | error e' =>
-          change (pure (Except.error Error.notDispatched) : IO _) w = _ at hthrow
-          obtain ⟨he', _⟩ := EIO.pure_ok hthrow
-          cases he'
-          obtain ⟨hfin, _⟩ := EIO.pure_ok right
-          cases result <;> cases hfin
-      rename_i matched
-      dsimp only [ExceptT.run_mk] at run
-      simp only [Bool.and_eq_true, beq_iff_eq] at matched
-      obtain ⟨⟨⟨rfl, rfl⟩, rfl⟩, rfl⟩ := matched
-      unfold Checked.start at run
-      obtain ⟨answer, z, routeCall, ret⟩ := EIO.bind_ok run
-      obtain ⟨raw, z', protectedCall, done⟩ := EIO.bind_ok routeCall
-      obtain ⟨hdone, rfl⟩ := EIO.pure_ok done
-      cases hdone
-      obtain ⟨hres, rfl⟩ := EIO.pure_ok ret
-      have mapped : raw.map JournalAuthority.Receipt.value = result := by
-        cases raw <;> cases result <;> cases hres <;> rfl
-      refine ⟨n, raw, ⟨authority, claimant, v, w, lookup, ?_, protectedCall⟩, mapped⟩
-      rwa [claimant]
+    | ok val =>
+      apply Triple.of_ExceptT_ok (x := _) ran
+      unfold checkedUsing Checked.start
+      simp only [decoded, Endpoint.check, Endpoint.claimant, Option.pure_def]
+      vcgen; simp_all
+      apply Triple.of_ExceptT_ok (α := (w : Descriptor) × Checked e w × Assignment) ‹_›
+      vcgen; simp_all
+      cases (‹_› : (⟨work, _⟩ : (w : Descriptor) × Checked e w × Assignment) = _)
+      apply Triple.of_ok (α := Except (Error e) Profiles.Admission) ‹_›
+      vcgen; simp_all [Sent]
+      cases ‹Completion.GrantRecovery.Dispatch UInt64 UInt64 String›
+      cases ‹Except e (JournalAuthority.Receipt id Profiles.Admission)› <;> simp_all [Except.map]
+    | error err =>
+      apply Triple.of_ExceptT_error (x := _) ran
+      unfold checkedUsing Checked.start
+      simp only [decoded, Endpoint.check, Endpoint.claimant, Option.pure_def]
+      vcgen; all_goals simp_all
+      · apply Triple.of_ExceptT_ok (α := (w : Descriptor) × Checked e w × Assignment) ‹_›
+        vcgen; simp_all
+        cases (‹_› : (⟨work, _⟩ : (w : Descriptor) × Checked e w × Assignment) = _)
+        apply Triple.of_ok (α := Except (Error e) Profiles.Admission) ‹_›
+        vcgen; simp_all [Sent]
+        cases ‹Completion.GrantRecovery.Dispatch UInt64 UInt64 String›
+        cases ‹Except e (JournalAuthority.Receipt id Profiles.Admission)› <;> simp_all [Except.map]
+      · apply Triple.of_ExceptT_error (α := (w : Descriptor) × Checked e w × Assignment) ‹_›
+        vcgen; simp_all
+  all_goals
+    set_option experimental.vcgen true in
+    cases result with
+    | ok val =>
+      apply Triple.of_ExceptT_ok (x := _) ran
+      unfold checkedUsing Checked.start
+      simp only [decoded, Endpoint.check, Endpoint.claimant, Option.pure_def]
+      vcgen; simp_all [EIO.pure_ok_iff]
+    | error err =>
+      apply Triple.of_ExceptT_error (x := _) ran
+      unfold checkedUsing Checked.start
+      simp only [decoded, Endpoint.check, Endpoint.claimant, Option.pure_def]
+      vcgen; all_goals simp_all [EIO.pure_ok_iff]
 
 /-- A direct protected Start follows an exact grant lookup and dispatch. -/
 public theorem begin_sent {result : Except e Profiles.Admission}

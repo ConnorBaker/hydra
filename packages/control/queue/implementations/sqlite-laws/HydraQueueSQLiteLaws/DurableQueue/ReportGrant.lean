@@ -2,7 +2,8 @@ module
 
 public import HydraQueueSQLite.DurableQueue
 public import HydraQueueSQLite.DurableQueue.Identity
-public import HydraQueueLaws.Registry.ReportMaterialization.Interrupted
+public import HydraQueueLaws.Registry.ReportMaterialization.Recovery
+public import HydraQueueLaws.Registry.ReportMaterialization.Runtime
 public import HydraQueueLaws.DurableQueue.RegistrationBinding
 public import HydraRegistryLaws.GrantRecoveryTrace
 public import HydraRegistrySQLite.RealizationRegistration
@@ -14,7 +15,8 @@ import all HydraQueue.DurableQueue.EnrollmentPlacements
 import all HydraRegistryLaws.GrantRecoveryTrace
 import all HydraAdmission.PreparedGrant
 import all HydraAdmission.AdmissionLoop
-import all HydraQueueLaws.Registry.ReportMaterialization.Interrupted
+import all HydraQueueLaws.Registry.ReportMaterialization.Recovery
+import all HydraQueueLaws.Registry.ReportMaterialization.Runtime
 import all HydraRegistryLaws.Protocol.ReportMaterialization
 import all HydraRegistryLaws.Execution.RealizationRegistration
 public import HydraFoundationProof.WP

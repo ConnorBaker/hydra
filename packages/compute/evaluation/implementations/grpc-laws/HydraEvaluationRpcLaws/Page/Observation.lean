@@ -4,10 +4,10 @@ import Batteries.Lean.LawfulMonad
 import Init.Internal.Order.While
 public import HydraFoundationProof.WP
 public import HydraEvaluationRpc.Grpc
-public import HydraEvaluationLaws.Remote.JournalPrefix
+public import HydraEvaluationLaws.Remote.PageHistory
 import all HydraEvaluationRpc.Grpc
 import all HydraEvaluationRpc.Grpc.Client
-import all HydraEvaluationLaws.Remote.JournalPrefix
+import all HydraEvaluationLaws.Remote.PageHistory
 import all HydraEvaluation.JournalAuthority.Wire
 import all HydraEvaluationApi.JournalAuthority
 import all HydraEvaluationApi.Journal

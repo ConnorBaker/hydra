@@ -1,12 +1,11 @@
 module
 
 public import HydraRegistryRealizationApi.RealizationRegistration
-public import HydraQueueLaws.Registry.ReportMaterialization.History
+public import HydraQueueLaws.Registry.ReportMaterialization.Recovery
 public import Mathlib.Data.List.Forall2
 import all HydraRegistryLaws.Protocol.ReportMaterialization
-import all HydraQueueLaws.Registry.ReportMaterialization.History
+import all HydraQueueLaws.Registry.ReportMaterialization.Recovery
 import all HydraQueueLaws.Registry.ReportMaterialization.Runtime
-import all HydraQueueLaws.Registry.ReportMaterialization.Interrupted
 public import HydraFoundationProof.WP
 
 /-! Sound realization inventory entries from one protected registration

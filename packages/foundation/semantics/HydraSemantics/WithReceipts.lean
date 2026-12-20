@@ -189,4 +189,131 @@ public theorem lookup_survives_steps [DecidableEq Request] (h : Hom State Key Re
 
 end Hom
 
+section BoundedAllocator
+namespace BoundedAllocator
+
+public structure State (Key Request Receipt : Type*) where
+  next : Nat
+  records : Map Key Request Receipt
+
+public inductive Outcome (Receipt : Type*) where
+  | fresh (receipt : Receipt) | replay (receipt : Receipt) | conflict | exhausted
+  deriving DecidableEq, Repr
+
+variable {Key Request Receipt : Type*}
+
+@[expose] public def empty (first : Nat) : State Key Request Receipt := ⟨first, WithReceipts.empty⟩
+
+@[expose] public def allocate [DecidableEq Key] [DecidableEq Request]
+    (state : State Key Request Receipt) (bound : Nat) (key : Key) (request : Request)
+    (mkReceipt : (n : Nat) → n < bound → Receipt) : Outcome Receipt × State Key Request Receipt :=
+  match state.records key with
+  | some record => if record.request = request then (.replay record.receipt, state) else (.conflict, state)
+  | none => if room : state.next < bound then
+      let receipt := mkReceipt state.next room
+      (.fresh receipt, ⟨state.next.succ, updateKey state.records key (some ⟨request, receipt⟩)⟩)
+    else (.exhausted, state)
+
+@[expose] public def ValidRel (idOf : Receipt → Nat) (sameKey : Receipt → Receipt → Prop)
+    (state : State Key Request Receipt) : Prop :=
+  (∀ key rec, state.records key = some rec → idOf rec.receipt < state.next) ∧
+  (∀ k₁ k₂ r₁ r₂, state.records k₁ = some r₁ → state.records k₂ = some r₂ → sameKey r₁.receipt r₂.receipt → k₁ = k₂)
+
+@[expose] public def Valid (idOf : Receipt → Nat) (state : State Key Request Receipt) : Prop :=
+  ValidRel idOf (fun a b => idOf a = idOf b) state
+
+public theorem valid_empty (idOf : Receipt → Nat) (first : Nat) :
+    Valid idOf (empty first : State Key Request Receipt) := by simp [Valid, ValidRel, empty, WithReceipts.empty]
+
+variable [DecidableEq Key] [DecidableEq Request]
+
+public theorem allocate_fresh {state : State Key Request Receipt} {bound : Nat} {key : Key} {request : Request}
+    {mkReceipt : (n : Nat) → n < bound → Receipt} (unseen : state.records key = none) (room : state.next < bound) :
+    allocate state bound key request mkReceipt = (.fresh (mkReceipt state.next room),
+      ⟨state.next.succ, Function.update state.records key (some ⟨request, mkReceipt state.next room⟩)⟩) := by
+  simp [allocate, unseen, room, updateKey_eq_update]
+
+public theorem allocate_replay {state : State Key Request Receipt} {bound : Nat} {key : Key} {request : Request}
+    {receipt : Receipt} (mkReceipt : (n : Nat) → n < bound → Receipt) (recorded : state.records key = some ⟨request, receipt⟩) :
+    allocate state bound key request mkReceipt = (.replay receipt, state) := by simp [allocate, recorded]
+
+public theorem allocate_conflict {state : State Key Request Receipt} {bound : Nat} {key : Key} {request : Request}
+    {record : Record Request Receipt} (mkReceipt : (n : Nat) → n < bound → Receipt)
+    (recorded : state.records key = some record) (different : record.request ≠ request) :
+    allocate state bound key request mkReceipt = (.conflict, state) := by simp [allocate, recorded, different]
+
+public theorem allocate_exhausted {state : State Key Request Receipt} {bound : Nat} {key : Key} {request : Request}
+    (mkReceipt : (n : Nat) → n < bound → Receipt) (unseen : state.records key = none) (full : ¬ state.next < bound) :
+    allocate state bound key request mkReceipt = (.exhausted, state) := by simp [allocate, unseen, full]
+
+public theorem allocate_preserves (state : State Key Request Receipt) (bound : Nat) (key : Key)
+    (request : Request) (mkReceipt : (n : Nat) → n < bound → Receipt) :
+    Preserves state.records (allocate state bound key request mkReceipt).2.records := by
+  cases atKey : state.records key with
+  | some r => by_cases eq : r.request = request <;> simp [allocate, atKey, eq, Preserves.refl]
+  | none =>
+    by_cases room : state.next < bound
+    · intro k r h; have diff : k ≠ key := fun same => by subst k; rw [atKey] at h; contradiction
+      simpa [allocate_fresh atKey room, Function.update_of_ne diff] using h
+    · simp [allocate_exhausted mkReceipt atKey room, Preserves.refl]
+
+public theorem allocate_preserves_validRel {idOf : Receipt → Nat} {sameKey : Receipt → Receipt → Prop}
+    (proj : ∀ {a b}, sameKey a b → idOf a = idOf b) {state : State Key Request Receipt} (bound : Nat)
+    (key : Key) (request : Request) {mkReceipt : (n : Nat) → n < bound → Receipt}
+    (freshId : ∀ n (h : n < bound), idOf (mkReceipt n h) = n) (valid : ValidRel idOf sameKey state) :
+    ValidRel idOf sameKey (allocate state bound key request mkReceipt).2 := by
+  cases atKey : state.records key with
+  | some existing => by_cases eq : existing.request = request <;> simpa [allocate, atKey, eq] using valid
+  | none =>
+    by_cases room : state.next < bound
+    case neg => simpa [allocate_exhausted mkReceipt atKey room] using valid
+    rw [allocate_fresh atKey room]
+    have alloc : idOf (mkReceipt state.next room) = state.next := freshId _ room
+    refine ⟨fun k r h => ?_, fun k₁ k₂ r₁ r₂ h₁ h₂ same => ?_⟩
+    · by_cases eq : k = key
+      · subst k; simp_all; subst r; simp [freshId]
+      · simp_all; exact Nat.lt_succ_of_lt (valid.1 k r h)
+    · by_cases e₁ : k₁ = key <;> by_cases e₂ : k₂ = key
+      · exact e₁.trans e₂.symm
+      · subst k₁; simp only [Function.update_self, Option.some.injEq, Function.update_of_ne e₂] at h₁ h₂
+        subst r₁; exact (Nat.lt_irrefl _ (((proj same).symm.trans alloc) ▸ valid.1 k₂ r₂ h₂)).elim
+      · subst k₂; simp only [Function.update_of_ne e₁, Function.update_self, Option.some.injEq] at h₁ h₂
+        subst r₂; exact (Nat.lt_irrefl _ (((proj same).trans alloc) ▸ valid.1 k₁ r₁ h₁)).elim
+      · simp only [Function.update_of_ne e₁, Function.update_of_ne e₂] at h₁ h₂; exact valid.2 k₁ k₂ r₁ r₂ h₁ h₂ same
+
+public theorem allocate_preserves_valid {idOf : Receipt → Nat} {state : State Key Request Receipt}
+    (bound : Nat) (key : Key) (request : Request) {mkReceipt : (n : Nat) → n < bound → Receipt}
+    (freshId : ∀ n (h : n < bound), idOf (mkReceipt n h) = n) (valid : Valid idOf state) :
+    Valid idOf (allocate state bound key request mkReceipt).2 :=
+  allocate_preserves_validRel (fun h => h) bound key request freshId valid
+
+public theorem last_then_exhausted {state : State Key Request Receipt} {bound : Nat} {k₁ k₂ : Key} {r₁ r₂ : Request}
+    (mkReceipt : (n : Nat) → n < bound → Receipt) (last : state.next.succ = bound)
+    (unseen₁ : state.records k₁ = none) (unseen₂ : state.records k₂ = none) (distinct : k₂ ≠ k₁) :
+    let step := allocate state bound k₁ r₁ mkReceipt
+    ∃ receipt, step.1 = .fresh receipt ∧ receipt = mkReceipt state.next (last ▸ Nat.lt_succ_self state.next) ∧
+      allocate step.2 bound k₂ r₂ mkReceipt = (.exhausted, step.2) ∧
+      allocate step.2 bound k₁ r₁ mkReceipt = (.replay receipt, step.2) := by
+  have room : state.next < bound := last ▸ Nat.lt_succ_self state.next
+  dsimp only; rw [allocate_fresh unseen₁ room]
+  exact ⟨_, rfl, rfl, allocate_exhausted mkReceipt (by simpa [Function.update_of_ne distinct] using unseen₂)
+    (last ▸ Nat.lt_irrefl _), allocate_replay mkReceipt (Function.update_self ..)⟩
+
+omit [DecidableEq Key] [DecidableEq Request] in
+public theorem recover_iff (idOf : Receipt → Nat) (first : Nat) (s₁ s₂ : State Key Request Receipt)
+    (h₁ : (∀ k r, s₁.records k = some r → idOf r.receipt < s₁.next) ∧
+      ((s₁.next = first ∧ ∀ k, s₁.records k = none) ∨ ∃ k r, s₁.records k = some r ∧ idOf r.receipt + 1 = s₁.next)) :
+    s₂ = s₁ ↔ (∀ k, s₂.records k = s₁.records k) ∧
+      (∀ k r, s₂.records k = some r → idOf r.receipt < s₂.next) ∧
+      ((s₂.next = first ∧ ∀ k, s₂.records k = none) ∨ ∃ k r, s₂.records k = some r ∧ idOf r.receipt + 1 = s₂.next) := by
+  refine ⟨by rintro rfl; exact ⟨fun _ => rfl, h₁⟩, fun ⟨rows, above, alt⟩ => congrArg₂ State.mk ?_ (funext rows)⟩
+  rcases alt with ⟨start, empty⟩ | ⟨k, r, stored, last⟩ <;> rcases h₁.2 with ⟨start', empty'⟩ | ⟨j, t, kept, top⟩
+  · exact start.trans start'.symm
+  · cases (empty j).symm.trans ((rows j).trans kept)
+  · cases stored.symm.trans ((rows k).trans (empty' k))
+  · have := h₁.1 k r ((rows k).symm.trans stored); have := above j t ((rows j).trans kept); omega
+
+end BoundedAllocator
+end BoundedAllocator
+
 end Hydra.Semantics.WithReceipts

@@ -1,12 +1,12 @@
 module
 
-public import HydraEvaluationLaws.ReportRanges.JournalPull
 public import HydraEvaluationSQLite.Journal
 import all HydraEvaluationSQLite.Journal
 import all HydraEvaluationApi.JournalAuthority
 import HydraEvaluationSQLite.JournalAuthority
 import all HydraEvaluation.ReportRanges.Reader
-import all HydraEvaluationLaws.ReportRanges.History
+import all HydraEvaluationLaws.ReportRanges.Refinement
+import all HydraEvaluationLaws.ReportRanges.Reader
 public import HydraEvaluationLaws.ReportRanges.Reader
 import HydraFoundationProof.WP
 

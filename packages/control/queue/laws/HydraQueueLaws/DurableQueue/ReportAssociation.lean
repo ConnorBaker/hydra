@@ -5,10 +5,12 @@ public import HydraFoundationProof.WP
 public import HydraNixApi.Report
 public import HydraQueue.DurableQueue.RealizationEnrollment
 public import HydraQueue.DurableQueue.Capacity.Placements
-public import HydraQueueLaws.Registry.ReportMaterialization.Interrupted
+public import HydraQueueLaws.Registry.ReportMaterialization.Recovery
+public import HydraQueueLaws.Registry.ReportMaterialization.Runtime
 public import HydraRegistryLaws.Protocol.ReportMaterialization
 public import HydraRegistryLaws.Execution.RealizationRegistration
-import all HydraQueueLaws.Registry.ReportMaterialization.Interrupted
+import all HydraQueueLaws.Registry.ReportMaterialization.Recovery
+import all HydraQueueLaws.Registry.ReportMaterialization.Runtime
 import all HydraRegistryLaws.Protocol.ReportMaterialization
 import all HydraRegistryLaws.Execution.RealizationRegistration
 

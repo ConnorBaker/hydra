@@ -8,7 +8,6 @@ import HydraAdmissionSQLiteLaws.Runtime.Subscribers
 import HydraAdmissionSQLiteLaws.Runtime.SubscriberController
 import HydraRegistry.JobsetRunRegistry.Allocation
 import HydraEvaluationShards.ShardAuthority.Registry
-import HydraRegistryShardSQLiteLaws.ShardAuthority.Delegation
 import HydraRegistryShardSQLiteLaws.ShardAuthority.Recovery
 import HydraRegistryShardSQLiteLaws.ShardAuthority.SQLite
 import HydraRegistryShardSQLite.Delegation
@@ -25,7 +24,6 @@ import HydraEvaluationLaws.Execution.EvaluationRecovery
 import HydraAuthorityLaws.Execution.ExecutionAuthority
 import HydraAuthorityLaws.Execution.ExecutionSettlement
 import HydraAuthorityLaws.Execution.GrantAuthorization
-import HydraAuthorityLaws.Execution.GrantAuthorization.Release
 import HydraAuthorityLaws.JobsetRun
 import HydraStoreLaws.Execution.JointExecution
 import HydraPlacementLaws.Execution.PlacementAuthority
@@ -83,7 +81,6 @@ import HydraPlacement.Snapshot
 import HydraPlacementLaws.Visits
 import HydraRegistryLaws.StandingEvaluation.Release
 import HydraRegistryLaws.StandingEvaluation.Release.Journal
-import HydraRegistryLaws.StandingEvaluation.Release.Delivery
 import HydraPlacement.BudgetSelection
 import HydraPlacementLaws.BudgetSelection
 import HydraMeteringLaws.Attribution
