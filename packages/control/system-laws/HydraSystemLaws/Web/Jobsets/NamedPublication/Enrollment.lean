@@ -6,6 +6,7 @@ public import HydraWebGatewayLaws.Jobsets.ScheduledRead
 public import HydraRegistryLaws.Protocol.JobsetRegistration.AllocationHistory
 public import HydraRegistryLaws.RemoteEvaluationWork.NamedCapacity.StartObservation
 public import HydraFoundationProof.WP
+public import HydraAuthorityLaws.Execution.GrantRecovery
 import all HydraWebGatewayLaws.Http.ReadRecovery
 import all HydraWebGatewayLaws.Jobsets.NativeAttribution.History
 import all HydraWeb.Jobsets.NamedQueue

@@ -1,8 +1,7 @@
 module
 
-public import HydraAuthority.Fencing
+public import HydraFoundationAlgebras.FencedCell
 public import HydraAuthority.WorkerExecution
-import all HydraAuthority.Fencing
 import all HydraAuthority.WorkerExecution
 
 /-!
@@ -19,6 +18,7 @@ inventory readings, and evidence for closure of the launch boundary.
 namespace Hydra.WorkerRecovery
 
 open WorkerExecution
+open Hydra.Semantics.FencedCell (Cell)
 
 /-- Physical occurrences for one attempt at a single observation. Identities
 distinguish distinct work, including work behind an external executor. -/
@@ -124,16 +124,16 @@ effect that records the confirmation. Confirmation precedes settlement.
 Specification-only (`noncomputable`): `Observation.Eligible` branches on `Set Occurrence`
 membership/subset, `Attempt` equality without `[DecidableEq Attempt]`, and an arbitrary
 `launchClosed : Prop`, so this is a semantic model transition rather than a runtime op. -/
-public noncomputable def confirm (state : Fencing.State (HeldExecution Attempt))
+public noncomputable def confirm (state : Cell (HeldExecution Attempt))
     (required : Set Occurrence) (launchClosed : Prop) (observation : Observation Attempt Occurrence) :
-    Fencing.State (HeldExecution Attempt) :=
+    Cell (HeldExecution Attempt) :=
   open Classical in
   if observation.Eligible state.observation.attempt required launchClosed then
     state.publish observation.epoch { state.observation with phase := quiesce state.observation.phase }
   else state
 
 /-- Epoch mismatch or missing eligibility leaves the entire state unchanged. -/
-public theorem confirm_refused (state : Fencing.State (HeldExecution Attempt))
+public theorem confirm_refused (state : Cell (HeldExecution Attempt))
     (required : Set Occurrence) (launchClosed : Prop) (observation : Observation Attempt Occurrence)
     (refused : observation.epoch ≠ state.epoch ∨
       ¬ observation.Eligible state.observation.attempt required launchClosed) :
@@ -141,41 +141,41 @@ public theorem confirm_refused (state : Fencing.State (HeldExecution Attempt))
   classical
   rcases refused with stale | incomplete
   · by_cases eligible : observation.Eligible state.observation.attempt required launchClosed
-    · simp [confirm, eligible, Fencing.State.publish, stale]
+    · simp [confirm, eligible, Cell.publish, stale]
     · simp [confirm, eligible]
   · simp [confirm, incomplete]
 
 /-- A report for a different attempt cannot change this hold, even at the
 correct epoch with complete inventory and a closed launch boundary. -/
-public theorem confirm_wrong_attempt (state : Fencing.State (HeldExecution Attempt))
+public theorem confirm_wrong_attempt (state : Cell (HeldExecution Attempt))
     (required : Set Occurrence) (launchClosed : Prop) (observation : Observation Attempt Occurrence)
     (mismatch : observation.attempt ≠ state.observation.attempt) :
     confirm state required launchClosed observation = state :=
   confirm_refused state required launchClosed observation (.inr fun eligible => mismatch eligible.1)
 
 /-- Confirmation leaves the identity retained at the effect unchanged. -/
-public theorem confirm_preserves_attempt (state : Fencing.State (HeldExecution Attempt))
+public theorem confirm_preserves_attempt (state : Cell (HeldExecution Attempt))
     (required : Set Occurrence) (launchClosed : Prop) (observation : Observation Attempt Occurrence) :
     (confirm state required launchClosed observation).observation.attempt = state.observation.attempt := by
   classical
   by_cases eligible : observation.Eligible state.observation.attempt required launchClosed
   · by_cases authorized : observation.epoch = state.epoch <;>
-      simp [confirm, eligible, Fencing.State.publish, authorized]
+      simp [confirm, eligible, Cell.publish, authorized]
   · simp [confirm, eligible]
 
 /-- A matched confirmation records quiescence. Measuring a snapshot alone
 does not modify the phase or release the reservation. -/
-public theorem confirm_accepted (state : Fencing.State (HeldExecution Attempt))
+public theorem confirm_accepted (state : Cell (HeldExecution Attempt))
     (required : Set Occurrence) (launchClosed : Prop) (observation : Observation Attempt Occurrence)
     (held : state.observation.phase.holds) (epoch : observation.epoch = state.epoch)
     (eligible : observation.Eligible state.observation.attempt required launchClosed) :
     (confirm state required launchClosed observation).observation.phase = .quiescent := by
   classical
-  simp [confirm, eligible, Fencing.State.publish, epoch, quiesce_ready held]
+  simp [confirm, eligible, Cell.publish, epoch, quiesce_ready held]
 
 /-- An accepted recovery confirmation retires the exact identity for all
 subsequent events. A delayed start cannot create another execution. -/
-public theorem confirmed_attempt_stays_retired (state : Fencing.State (HeldExecution Attempt))
+public theorem confirmed_attempt_stays_retired (state : Cell (HeldExecution Attempt))
     (required : Set Occurrence) (launchClosed : Prop) (observation : Observation Attempt Occurrence)
     (held : state.observation.phase.holds) (epoch : observation.epoch = state.epoch)
     (eligible : observation.Eligible state.observation.attempt required launchClosed) {Reference : Type*}
@@ -186,24 +186,11 @@ public theorem confirmed_attempt_stays_retired (state : Fencing.State (HeldExecu
   rw [confirm_accepted state required launchClosed observation held epoch eligible]
   exact Phase.delayed_start_after_retirement events (by simp [Phase.retired])
 
-/-- Once a newer epoch has been installed, the older snapshot cannot change
-the hold even after more authority or publication steps at the boundary. -/
-public theorem stale_confirmation_after_install {before after : Fencing.State (HeldExecution Attempt)}
-    {installed : Nat} (required : Set Occurrence) (launchClosed : Prop)
-    (observation : Observation Attempt Occurrence) (older : observation.epoch < installed)
-    (steps : Relation.ReflTransGen Fencing.State.Step (before.install installed) after) :
-    confirm after required launchClosed observation = after := by
-  classical
-  by_cases eligible : observation.Eligible after.observation.attempt required launchClosed
-  · simp only [confirm, ite_eq_left eligible]
-    exact Fencing.State.stale_after_install older steps _
-  · simp [confirm, eligible]
-
 /-- From a potentially live phase, recovery followed by settlement releases
 the hold exactly when the candidate passes the whole-attempt guard. Under a
 faithful snapshot the accepted release has no remaining physical work or
 exercisable permission at that boundary. -/
-public theorem recovery_releases_iff (state : Fencing.State (HeldExecution Attempt))
+public theorem recovery_releases_iff (state : Cell (HeldExecution Attempt))
     (required : Set Occurrence) (launchClosed : Prop) (observation : Observation Attempt Occurrence)
     (live : state.observation.phase.live) :
     ¬ ((confirm state required launchClosed observation).observation.phase.advance
@@ -228,7 +215,7 @@ public theorem recovery_releases_iff (state : Fencing.State (HeldExecution Attem
 
 /-- Releasing a formerly live hold under a valid recovery observation accounts
 for both kinds of occurrence and establishes the closed launch boundary. -/
-public theorem recovery_release_sound (state : Fencing.State (HeldExecution Attempt))
+public theorem recovery_release_sound (state : Cell (HeldExecution Attempt))
     (required : Set Occurrence) (launchClosed : Prop) (observation : Observation Attempt Occurrence)
     (actual : Inventory Occurrence) (live : state.observation.phase.live)
     (faithful : observation.Interprets actual) (all : actual.outstanding ⊆ required)

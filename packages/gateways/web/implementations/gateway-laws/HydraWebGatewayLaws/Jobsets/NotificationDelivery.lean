@@ -20,7 +20,7 @@ inbox. The two replacements may use different clients and IO states. -/
 
 namespace Hydra.Web.Jobsets.BuildNotifications.Subscription
 
-open Hydra.Controller.Notifications
+open Hydra.Controller.Notifications Hydra.Semantics
 open BuildDecisions
 open BuildDecisions.V1 (outboxScope inboxScope)
 
@@ -206,23 +206,23 @@ public theorem sweep_empty_iff :
 
 private theorem committed {before : History} {row : Row} {reply : WriteResult}
     (accepted : reply = .recorded ∨ reply = .replayed)
-    (decision : (before.acknowledge row row).1 = reply) :
-    (before.acknowledge row row).2 row.id = some ⟨row.binding, some row⟩ := by
+    (decision : (before.acknowledge row.id row.binding row).1 = reply) :
+    (before.acknowledge row.id row.binding row).2 row.id = some ⟨row.binding, some row⟩ := by
   subst reply
   cases known : before row.id with
-  | none => simp [State.acknowledge, known] at accepted
-  | some entry =>
-    obtain ⟨binding, receipt⟩ := entry
-    by_cases same : binding = row.binding
-    · subst binding
-      cases receipt with
-      | none => simp [State.acknowledge, known]
-      | some prior =>
-        by_cases eq : prior = row
-        · subst prior
-          simp [State.acknowledge, known]
-        · simp [State.acknowledge, known, eq] at accepted
-    · simp [State.acknowledge, known, same] at accepted
+    | none => simp [TwoStageLedger.Keyed.State.acknowledge, known] at accepted
+    | some entry =>
+      obtain ⟨binding, receipt⟩ := entry
+      by_cases same : binding = row.binding
+      · subst binding
+        cases receipt with
+        | none => simp [TwoStageLedger.Keyed.State.acknowledge, TwoStageLedger.Keyed.updateEntry, known]
+        | some prior =>
+          by_cases eq : prior = row
+          · subst prior
+            simp [TwoStageLedger.Keyed.State.acknowledge, known]
+          · simp [TwoStageLedger.Keyed.State.acknowledge, known, eq] at accepted
+      · simp [TwoStageLedger.Keyed.State.acknowledge, known, same] at accepted
 
 /-- A recorded or replayed sender acknowledgement in a returned pass
 identifies an admitted, verified occurrence. If the sender operation
@@ -238,10 +238,10 @@ public theorem Pass.after_acknowledgement
     (accepted : reply = .recorded ∨ reply = .replayed)
     (preserved : ∀ (row : Row) i j, row.id = (event, route.subscriber) →
       (first.sender (outboxScope history route.subscriber)).acknowledge row row i = .ok reply j →
-      ∃ before : History, (before.acknowledge row row).1 = reply ∧
-        Relation.ReflTransGen Runtime.Update (before.acknowledge row row).2 current)
+      ∃ before : History, (before.acknowledge row.id row.binding row).1 = reply ∧
+        Relation.ReflTransGen Runtime.Update (before.acknowledge row.id row.binding row).2 current)
     (read : (next.sender (outboxScope history route.subscriber)).pending next.start = .ok inventory u)
-    (complete : ∀ row, row ∈ inventory ↔ row ∈ current.journal.pending)
+    (complete : ∀ row : Row, row ∈ inventory ↔ (row.id, row.binding) ∈ current.journal.pending)
     (unique : (inventory.map Occurrence.id).Nodup) :
     event.history = history ∧
     ∃ payload a b c d e status downstream,
@@ -253,7 +253,7 @@ public theorem Pass.after_acknowledgement
       inbox.lookup row.id c = .ok (some ⟨row.binding, downstream⟩) d ∧
       sender.acknowledge row row d = .ok reply e ∧
       current row.id = some ⟨row.binding, some row⟩ ∧
-      current.acknowledge row row = (.replayed, current) ∧
+      current.acknowledge row.id row.binding row = (.replayed, current) ∧
       row.id ∉ replies.map Prod.fst := by
   obtain ⟨source, _, _, _, payload, a, b, c, d, e, status, downstream, _, _,
     found, admitted, valid, checked, submitted⟩ := BuildDecisions.acknowledged first.reconciled member
@@ -280,7 +280,7 @@ public theorem Pass.retry_iff
     (pass : Pass route journal history s results t)
     (row : Row) (known : current row.id = some ⟨row.binding, receipt⟩)
     (read : (pass.sender (outboxScope history route.subscriber)).pending pass.start = .ok inventory u)
-    (complete : ∀ r, r ∈ inventory ↔ r ∈ current.journal.pending)
+    (complete : ∀ r : Row, r ∈ inventory ↔ (r.id, r.binding) ∈ current.journal.pending)
     (unique : (inventory.map Occurrence.id).Nodup) :
     (results.map Prod.fst).Nodup ∧
     (row.id ∈ results.map Prod.fst ↔ receipt = none) ∧
@@ -291,7 +291,7 @@ public theorem Pass.retry_iff
     simp
   · intro pending
     subst receipt
-    exact coverage row ((current.mem_pending_iff row).mpr known)
+    exact coverage row ((TwoStageLedger.Keyed.State.mem_pending_iff current row.id row.binding).mpr known)
 
 private theorem updates (initial : History) (committed : List Row) :
     Relation.ReflTransGen Runtime.Update initial
@@ -312,23 +312,23 @@ public theorem Pass.after_cut
     (next : Pass ⟨route.subscriber, other⟩ replacement history x replies y)
     (commits : List Row)
     (read : (first.sender (outboxScope history route.subscriber)).pending first.start = .ok inventory u)
-    (full : ∀ r, r ∈ inventory ↔ r ∈ initial.journal.pending)
+    (full : ∀ r : Row, r ∈ inventory ↔ (r.id, r.binding) ∈ initial.journal.pending)
     (unique : (inventory.map Occurrence.id).Nodup)
     (again : (next.sender (outboxScope history route.subscriber)).pending next.start = .ok remaining v)
-    (complete : ∀ r, r ∈ remaining ↔
-      r ∈ (commits.foldl (acceptVerified some) initial).journal.pending)
+    (complete : ∀ r : Row, r ∈ remaining ↔
+      (r.id, r.binding) ∈ (commits.foldl (acceptVerified some) initial).journal.pending)
     (once : (remaining.map Occurrence.id).Nodup)
     (row : Row) (owed : row ∈ inventory) :
     first.attempted row ∧ (replies.map Prod.fst).Nodup ∧
       (next.attempted row ↔ row ∉ commits) := by
   have pending := (full row).mp owed
-  have known := (initial.mem_pending_iff row).mp pending
+  have known := (TwoStageLedger.Keyed.State.mem_pending_iff initial row.id row.binding).mp pending
   obtain ⟨receipt, retained⟩ := Inbox.present (row := row) ⟨_, known⟩ (updates initial commits)
   obtain ⟨nodup, keys, retried⟩ := next.retry_iff row retained again complete once
   refine ⟨(Runtime.complete_sweep initial read full unique first.reconciled).2.2 row pending, nodup, ?_⟩
   have missing : receipt = none ↔ row ∉ commits := by
     have h := pending_after_receipts (fun row => row) initial commits row
-    rw [State.mem_pending_iff, retained] at h
+    rw [TwoStageLedger.Keyed.State.mem_pending_iff, retained] at h
     simpa [pending] using h
   constructor
   · rintro ⟨_, _, result, _, member⟩

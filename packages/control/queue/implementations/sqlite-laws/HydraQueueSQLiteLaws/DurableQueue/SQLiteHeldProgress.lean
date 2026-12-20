@@ -1,9 +1,7 @@
 module
 
 public import HydraCompletionSQLite.ResourceReserved
-public import HydraRegistryLaws.JobsetRunRegistry.HeldRevisits
-import all HydraRegistryLaws.JobsetRunRegistry.HeldRevisits
-import all HydraRegistryLaws.JobsetRunRegistry.Recovery
+public import HydraSemantics.KeysetScan
 import all HydraCompletionSQLite.ResourceReserved
 import HydraSqlApi.Identifier
 public import HydraFoundationProof.WP
@@ -18,7 +16,7 @@ The result only needs the finite interval up to the first hit. -/
 
 namespace Hydra.Completion.ResourceReservedSQLite
 
-open Hydra.Controller.JobsetRunRegistry.Recovery
+open Hydra.Semantics.KeysetScan
 open Hydra.WP Std.WP
 
 /-- The held scan's separate observation of the highest charged request. -/
@@ -188,7 +186,7 @@ private theorem revisit {cursor : Nat → K} {suffix fresh result : Nat → List
     change cursor (n + i + 1) = advance id (newPos i) (newPage i)
     rw [move]
     simp [advance, last]⟩
-  obtain ⟨l, m, stop, before, _, hit, bound⟩ := held_revisit old next target low (by
+  obtain ⟨l, m, stop, before, _, hit, bound⟩ := Sweep.held_revisit old next target low (by
     intro i h
     cases i with
     | zero => exact restart.2.1

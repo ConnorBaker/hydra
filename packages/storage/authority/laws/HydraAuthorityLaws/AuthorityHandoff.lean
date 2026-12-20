@@ -1,8 +1,8 @@
 module
 
 public import HydraAuthority.AuthorityPromotion
+public import HydraSemantics.FencedCell
 import all HydraAuthority.AuthorityPromotion
-import all HydraAuthority.Fencing
 import Mathlib.Data.List.Induction
 
 /-!
@@ -17,6 +17,8 @@ protected prefix and the new route is published.
 -/
 
 namespace Hydra.AuthorityHandoff
+
+open Hydra.Semantics.FencedCell (Cell)
 
 /-- Admission of new routes and operations arriving on previously issued routes. -/
 public inductive Admission where
@@ -64,7 +66,7 @@ public def close (state : State Entry) (cut : List Entry)
   ⟨state.authority.protect state.authority.writer.epoch cut allowed, .fenced⟩
 
 /-- Open the new authority at the route publication point. -/
-public def publish (state : State Entry) (candidate : Fencing.State (List Entry))
+public def publish (state : State Entry) (candidate : Cell (List Entry))
     (allowed : state.authority.CanPromote candidate) : State Entry :=
   ⟨state.authority.promote candidate allowed, .serving⟩
 
@@ -87,7 +89,7 @@ public inductive Step : State Entry → State Entry → Prop where
       Step state (state.close cut allowed)
   /-- Publish a newer, covering authority after old admission is closed. -/
   | publish (state : State Entry) (closed : state.admission = .fenced)
-      (candidate : Fencing.State (List Entry)) (allowed : state.authority.CanPromote candidate) :
+      (candidate : Cell (List Entry)) (allowed : state.authority.CanPromote candidate) :
       Step state (state.publish candidate allowed)
 
 private theorem Step.refines {before after : State Entry} (step : Step before after) :
@@ -102,7 +104,7 @@ private theorem Step.refines {before after : State Entry} (step : Step before af
 private theorem append_epoch (before : State Entry) (epoch : Nat) (batch : List Entry)
     (allowed : before.CanUse epoch) :
     (before.authority.append epoch batch).writer.epoch = before.authority.writer.epoch := by
-  simp [AuthorityPromotion.State.append, Fencing.State.publish, allowed.2]
+  simp [AuthorityPromotion.State.append, Cell.publish, allowed.2]
 
 /-- The epoch changes only in a publication from a fenced state. A
 candidate does not acquire authority during private preparation. -/

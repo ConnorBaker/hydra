@@ -4,7 +4,7 @@ public import HydraElasticityLaws.WarmPool.History
 public import HydraElasticitySession.Protocol.WarmPool
 import all HydraElasticitySession.Protocol.WarmPool
 import all HydraAuthority.WorkerExecution
-import all HydraAuthority.Fencing
+import HydraSemantics.FencedCell
 import all HydraElasticity.WarmPool
 import all HydraElasticityLaws.WarmPool.Verified
 public import HydraFoundationProof.WP
@@ -17,6 +17,7 @@ The provider check concerns desired replicas, before physical deletion. -/
 namespace Hydra.Controller.WarmPool.Contraction
 
 open Hydra.WorkerExecution Hydra.Agent History Hydra.WP Std.WP
+open Hydra.Semantics.FencedCell (Cell)
 
 /-- Even expired idle advice cannot select a close after the demand read
 finds a charge and a different serving instance. Keep the set call's
@@ -104,15 +105,15 @@ public theorem openings (moves : ∀ i < commit, GateMove gate version close i) 
       cases moves n last with
       | unchanged same => rw [same]
       | enroll owner installed => rw [installed]; exact Nat.le_max_left ..
-      | shut owner closed => rw [closed]; unfold Fencing.State.publish; split <;> exact le_rfl
-      | reopen _ _ _ _ _ _ _ _ _ _ _ _ _ pub => rw [pub]; unfold Fencing.State.publish; split <;> exact le_rfl
+      | shut owner closed => rw [closed]; unfold Cell.publish; split <;> exact le_rfl
+      | reopen _ _ _ _ _ _ _ _ _ _ _ _ _ pub => rw [pub]; unfold Cell.publish; split <;> exact le_rfl
   intro i lo hi off on
   cases moves i hi with
   | unchanged same => simp [same, off] at on
-  | enroll owner installed => simp [installed, Fencing.State.install, off] at on
+  | enroll owner installed => simp [installed, Cell.install, off] at on
   | shut owner closed =>
     rw [closed] at on
-    unfold Fencing.State.publish at on
+    unfold Cell.publish at on
     split at on <;> simp [off] at on
   | reopen owner before ready view fresh inst pair seen issued serial first second command pub =>
     unfold request at command
@@ -331,7 +332,7 @@ the close if its turns overlap. The old and current reads differ, yet
 the provider version still matches the pending zero request. -/
 public theorem unsynchronized :
     let executor : WorkerInstance := ⟨"old", by decide⟩
-    let closed : Fencing.State Bool := ⟨2, false⟩
+    let closed : Cell Bool := ⟨2, false⟩
     let versions := fun i : Nat => if i = 0 then "a" else "b"
     let view : View := ⟨versions 0, true, some executor⟩
     let fresh : View := ⟨versions 1, true, some executor⟩

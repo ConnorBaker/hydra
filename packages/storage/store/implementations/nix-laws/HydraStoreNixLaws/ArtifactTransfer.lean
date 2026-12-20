@@ -3,7 +3,6 @@ module
 public import HydraNixApi.Nix.Path
 public import HydraStore.ArtifactTransfer
 public import HydraStoreLaws.Availability
-public import HydraStoreNixLaws.Closure
 public import HydraStoreNixLaws.PublicationEvidence.Capture
 import all HydraStore.ArtifactTransfer
 import all HydraNix.Nix
@@ -182,13 +181,6 @@ public theorem closures_eq_iff {α : Type*} (left right : α → α → Prop) :
       ⟨x, root, Relation.ReflTransGen.lift' (p := p) id h x y path⟩
   exact ⟨fun h => ⟨forward h, forward (fun roots => (h roots).symm)⟩,
     fun h roots => Set.Subset.antisymm (back h.1 roots) (back h.2 roots)⟩
-
-/-- Operator-level equivalence for `closures_eq_iff`. -/
-public theorem closures_eq_iff_op {α : Type*} (left right : α → α → Prop) :
-    Closure.referenceClosureOp left = Closure.referenceClosureOp right ↔
-      left ≤ Relation.ReflTransGen right ∧ right ≤ Relation.ReflTransGen left := by
-  rw [← closures_eq_iff left right]
-  exact ⟨fun h roots => DFunLike.congr_fun h roots, fun h => ClosureOperator.ext _ _ h⟩
 
 /-- An assembled graph need only agree with the store on the objects it
 reaches. Complete outgoing rows there exclude every omitted dependency. -/
@@ -513,26 +505,5 @@ public theorem auditSelection_closure
   apply closure_of_rows
   rw [← exactRows]
   exact direct.references faithful canonical
-
-/-- Operator-level formulation of `auditSelection_closure`: the audited table's
-key set is closed under `tableClosureOp`, equals the operator closure of the
-selected root paths, and agrees with any faithful direct observation. -/
-public theorem auditSelection_closureOp
-    (ok : receipt.auditSelection client s = .ok () t)
-    (canonical : ∀ x ∈ receipt.table.keys, (pathName? receipt.scope.storeDir x).isSome) :
-    ∃ u during, RequisiteCalls client receipt.table receipt.roots.toList s u ∧
-      DirectCalls client receipt.table receipt.table.keys u t during ∧
-      let rootPaths : Set String := {x | x ∈ receipt.roots.toList.map Artifact.path}
-      (Closure.tableClosureOp receipt.table).IsClosed {x | x ∈ receipt.table.keys} ∧
-      Closure.tableClosureOp receipt.table rootPaths = {x | x ∈ receipt.table.keys} ∧
-      ∀ actual, DirectObservation client receipt.scope.storeDir actual during →
-        Closure.tableClosureOp receipt.table rootPaths =
-          Closure.referenceClosureOp actual rootPaths := by
-  obtain ⟨_, _, exactRows, _, _, _, _⟩ := auditSelection_calls ok
-  obtain ⟨u, during, recursive, direct, hobs⟩ := auditSelection_closure ok canonical
-  refine ⟨u, during, recursive, direct, ?_, exactRows.symm,
-    fun actual faith => exactRows.symm.trans (hobs actual faith)⟩
-  rw [exactRows]
-  exact (Closure.tableClosureOp receipt.table).isClosed_closure _
 
 end Hydra.Store.Nix

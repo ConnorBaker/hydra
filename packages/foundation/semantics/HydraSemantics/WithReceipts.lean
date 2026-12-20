@@ -1,5 +1,6 @@
 module
 
+public import HydraFoundationAlgebras.WithReceipts
 public import Mathlib.Logic.Function.Basic
 public import Mathlib.Logic.Relation
 
@@ -11,69 +12,17 @@ same-request differing receipts conflict, and differing requests mismatch. -/
 
 namespace Hydra.Semantics.WithReceipts
 
-/-- Outcome of proposing a `(request, receipt)` commit at a receipted key. -/
-public inductive Result where
-  /-- No entry existed yet, so the request and receipt were recorded. -/
-  | fresh
-  /-- The key already held this exact request and receipt. -/
-  | replay
-  /-- The key already held the same request with a different receipt. -/
-  | conflict
-  /-- The key was already bound to a different request. -/
-  | mismatch
-  deriving DecidableEq, BEq, Repr
-
-/-- An immutable request-and-receipt pair retained at a key. -/
-@[ext]
-public structure Record (Request Receipt : Type*) where
-  /-- The immutable request bound to the key. -/
-  request : Request
-  /-- The immutable receipt recorded for that request. -/
-  receipt : Receipt
-  deriving DecidableEq, Repr
-
-/-- A total map from keys to optional immutable receipt records. -/
-public abbrev Map (Key Request Receipt : Type*) := Key → Option (Record Request Receipt)
-
 section Core
 
 variable {Key Request Receipt : Type*}
 
-/-- The empty receipt map with no recorded keys. -/
-@[expose] public def empty : Map Key Request Receipt := fun _ => none
-
-/-- Classify a proposed `(request, receipt)` against an already recorded entry. -/
-@[expose] public def Record.classify [DecidableEq Request] [DecidableEq Receipt]
-    (record : Record Request Receipt) (request : Request) (receipt : Receipt) : Result :=
-  if record.request ≠ request then .mismatch
-  else if record.receipt = receipt then .replay
-  else .conflict
-
-/-- Look up the receipt recorded for an exact request at `key`. -/
-@[expose] public def lookup [DecidableEq Request]
-    (map : Map Key Request Receipt) (key : Key) (request : Request) : Option Receipt :=
-  match map key with
-  | none => none
-  | some record => if record.request = request then some record.receipt else none
-
-/-- Commit a `(request, receipt)` pair if `key` is fresh, or classify against the existing record. -/
-@[expose] public def commit [DecidableEq Key] [DecidableEq Request] [DecidableEq Receipt]
-    (map : Map Key Request Receipt) (key : Key) (request : Request) (receipt : Receipt) :
-    Result × Map Key Request Receipt :=
-  match map key with
-  | none => (.fresh, Function.update map key (some ⟨request, receipt⟩))
-  | some record => (record.classify request receipt, map)
-
-/-- A map transition preserves every previously recorded `(request, receipt)` entry. -/
-@[expose] public def Preserves (before after : Map Key Request Receipt) : Prop :=
-  ∀ key record, before key = some record → after key = some record
-
-public theorem Preserves.refl (map : Map Key Request Receipt) : Preserves map map :=
-  fun _ _ recorded => recorded
-
-public theorem Preserves.trans {a b c : Map Key Request Receipt}
-    (ab : Preserves a b) (bc : Preserves b c) : Preserves a c :=
-  fun key record recorded => bc key record (ab key record recorded)
+private theorem updateKey_eq_update [DecidableEq Key]
+    (map : Map Key Request Receipt) (key : Key) (value : Option (Record Request Receipt)) :
+    updateKey map key value = Function.update map key value := by
+  funext k
+  by_cases h : k = key
+  · subst h; simp [updateKey]
+  · simp [updateKey, h]
 
 /-- A request-scoped lookup returns `none` exactly when no matching record is stored. -/
 public theorem lookup_eq_none_iff [DecidableEq Request]
@@ -118,7 +67,7 @@ public theorem commit_fresh [DecidableEq Key] [DecidableEq Request] [DecidableEq
     {map : Map Key Request Receipt} {key : Key} (fresh : map key = none)
     (request : Request) (receipt : Receipt) :
     commit map key request receipt = (.fresh, Function.update map key (some ⟨request, receipt⟩)) := by
-  simp [commit, fresh]
+  simp [commit, fresh, updateKey_eq_update]
 
 /-- Replaying the exact same request and receipt returns `.replay` without changing the map. -/
 public theorem commit_replay [DecidableEq Key] [DecidableEq Request] [DecidableEq Receipt]
@@ -155,9 +104,46 @@ public theorem commit_preserves [DecidableEq Key] [DecidableEq Request] [Decidab
       subst same
       rw [atKey] at h
       contradiction
-    simpa [commit, atKey, Function.update_of_ne diff] using h
+    simpa [commit, atKey, updateKey_eq_update, Function.update_of_ne diff] using h
   | some existing =>
     simpa [commit, atKey] using Preserves.refl map
+
+/-- Every `replayOrRun` step preserves all previously recorded entries. -/
+public theorem replayOrRun_preserves [DecidableEq Key] [DecidableEq Request]
+    (map : Map Key Request Receipt) (key : Key) (request : Request) (compute : Receipt) :
+    Preserves map (replayOrRun map key request compute).2 := by
+  cases atKey : map key with
+  | none =>
+    intro other rec h
+    have diff : other ≠ key := by
+      intro same; subst same; rw [atKey] at h; contradiction
+    simpa [replayOrRun, atKey, updateKey_eq_update, Function.update_of_ne diff] using h
+  | some existing =>
+    by_cases eq : existing.request = request <;>
+      simpa [replayOrRun, atKey, eq] using Preserves.refl map
+
+/-- Replaying or running at a fresh key records `compute` and returns `.recorded compute`. -/
+public theorem replayOrRun_fresh [DecidableEq Key] [DecidableEq Request]
+    {map : Map Key Request Receipt} {key : Key} (fresh : map key = none)
+    (request : Request) (compute : Receipt) :
+    replayOrRun map key request compute =
+      (.recorded compute, Function.update map key (some ⟨request, compute⟩)) := by
+  simp [replayOrRun, fresh, updateKey_eq_update]
+
+/-- Replaying the exact same request returns the original recorded receipt without changing `map`. -/
+public theorem replayOrRun_replay [DecidableEq Key] [DecidableEq Request]
+    {map : Map Key Request Receipt} {key : Key} {request : Request} {receipt : Receipt}
+    (recorded : map key = some ⟨request, receipt⟩) (compute : Receipt) :
+    replayOrRun map key request compute = (.recorded receipt, map) := by
+  simp [replayOrRun, recorded]
+
+/-- Proposing a different request at an occupied key returns `.conflict` without changing `map`. -/
+public theorem replayOrRun_conflict [DecidableEq Key] [DecidableEq Request]
+    {map : Map Key Request Receipt} {key : Key} {record : Record Request Receipt}
+    {request : Request} (recorded : map key = some record) (different : record.request ≠ request)
+    (compute : Receipt) :
+    replayOrRun map key request compute = (.conflict, map) := by
+  simp [replayOrRun, recorded, different]
 
 end Core
 

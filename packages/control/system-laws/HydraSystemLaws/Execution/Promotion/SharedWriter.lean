@@ -1,6 +1,7 @@
 module
 
 public import HydraCompletionLaws.PromotionRefinement
+public import HydraSemantics.FencedCell
 public import Mathlib.Data.List.Perm.Basic
 import all HydraCompletionPromotion.Coordinator
 import all HydraAuthorityLaws.AuthorityHandoff
@@ -20,6 +21,8 @@ invariants across scopes, those observations need a shared authority.
 -/
 
 namespace Hydra.Completion.Promotion.SharedWriter
+
+open Hydra.Semantics.FencedCell (Cell)
 
 /-- One checked pre-activation observation for each request in a frozen
 inventory. Each affected scope occurs once. -/
@@ -88,12 +91,12 @@ public theorem Prepared.permits_all {inventory : List Request} (prepared : Prepa
 prefixes. Fencing and covering one can leave a cached old route authoritative
 for the other, whose observations the candidate would lose. -/
 public theorem scope_fence_does_not_cover_shared_writer :
-    ∃ (fenced omitted : AuthorityHandoff.State Nat) (candidate : Fencing.State (List Nat)),
+    ∃ (fenced omitted : AuthorityHandoff.State Nat) (candidate : Cell (List Nat)),
       fenced.admission = .fenced ∧ fenced.authority.CanPromote candidate ∧
       omitted.CanAuthorize 0 [1] ∧ ¬ omitted.authority.CanPromote candidate := by
   let fenced : AuthorityHandoff.State Nat := ⟨⟨⟨0, [0]⟩, [0], List.prefix_rfl⟩, .fenced⟩
   let omitted : AuthorityHandoff.State Nat := ⟨⟨⟨0, [1]⟩, [1], List.prefix_rfl⟩, .serving⟩
-  let candidate : Fencing.State (List Nat) := ⟨1, [0]⟩
+  let candidate : Cell (List Nat) := ⟨1, [0]⟩
   have lost : ¬ ([1] : List Nat) <+: [0] := by decide
   exact ⟨fenced, omitted, candidate, rfl, ⟨Nat.zero_lt_one, List.prefix_rfl⟩,
     ⟨⟨AuthorityHandoff.Admission.noConfusion, rfl⟩, rfl, List.prefix_rfl, List.prefix_rfl⟩,
@@ -297,21 +300,21 @@ namespace Claim
 /-- One supervisor cell per exact protected preparation. The epoch is
 the current claimant generation. The observation records consumption.
 An unconsumed cell permits a fresh claim, even after a claimant exit. -/
-public def take (s : Fencing.State Bool) : Option (Fencing.State Bool) :=
+public def take (s : Cell Bool) : Option (Cell Bool) :=
   if s.observation then none else some (s.install (s.epoch + 1))
 
 /-- Only a successful commit of this transition permits a physical send.
 Generation zero denotes a preparation with no claimant. -/
-public def consume (s : Fencing.State Bool) (generation : Nat) : Option (Fencing.State Bool) :=
+public def consume (s : Cell Bool) (generation : Nat) : Option (Cell Bool) :=
   if s.observation = false ∧ generation ≠ 0 ∧ generation = s.epoch then
     some (s.publish generation true)
   else none
 
 /-- Successful transitions of one retained cell. Refusals leave it unchanged. -/
-public def Step (before after : Fencing.State Bool) : Prop :=
+public def Step (before after : Cell Bool) : Prop :=
   take before = some after ∨ ∃ g, consume before g = some after
 
-private theorem refines : Step ≤ Fencing.State.Step := by
+private theorem refines : Step ≤ Cell.Step := by
   intro before after h
   rcases h with h | ⟨g, h⟩
   · unfold take at h
@@ -327,7 +330,7 @@ private theorem refines : Step ≤ Fencing.State.Step := by
 
 /-- A successful takeover enables the new holder and fences all earlier
 claimants, even if they resume before the new holder consumes its claim. -/
-public theorem takeover {before next : Fencing.State Bool} (ok : take before = some next) :
+public theorem takeover {before next : Cell Bool} (ok : take before = some next) :
     (consume next next.epoch).isSome ∧
     ∀ later, Relation.ReflTransGen Step next later →
       ∀ g ≤ before.epoch, consume later g = none := by
@@ -337,16 +340,16 @@ public theorem takeover {before next : Fencing.State Bool} (ok : take before = s
   · next available =>
     cases ok
     constructor
-    · simp [consume, Fencing.State.install, available]
+    · simp [consume, Cell.install, available]
     · intro later steps g older
-      have le := Fencing.State.epoch_le_of_steps (Relation.ReflTransGen.mono refines _ _ steps)
+      have le := Cell.epoch_le_of_steps (Relation.ReflTransGen.mono refines _ _ steps)
       have lt : g < later.epoch := Nat.lt_of_lt_of_le (Nat.lt_succ_of_le older)
-        ((Nat.le_max_right _ _).trans le)
-      simp [consume, lt.ne]
+        (Nat.le_trans (Nat.le_max_right _ _) le)
+      simp [consume, Nat.ne_of_lt lt]
 
 /-- Consumption permanently prevents both takeover and another send
 permission, including during the interval before the first command. -/
-public theorem consumed {before next later : Fencing.State Bool} {g : Nat}
+public theorem consumed {before next later : Cell Bool} {g : Nat}
     (ok : consume before g = some next) (steps : Relation.ReflTransGen Step next later) :
     take later = none ∧ ∀ generation, consume later generation = none := by
   induction steps with
@@ -355,7 +358,7 @@ public theorem consumed {before next later : Fencing.State Bool} {g : Nat}
     split at ok
     · next valid =>
       cases ok
-      simp [take, consume, Fencing.State.publish, valid.2.2]
+      simp [take, consume, Cell.publish, valid.2.2]
     · contradiction
   | tail _ step ih =>
     rcases step with ok | ⟨g, ok⟩

@@ -7,7 +7,7 @@ public import HydraAuthority.AuthorityPromotion
 import all HydraRegistryLaws.Protocol.JobsetRegistryRead
 import all HydraRegistryLaws.Protocol.JobsetRegistration
 import all HydraRegistryApi.JobsetRunRegistry
-import all HydraRegistryLaws.JobsetRunRegistry.Recovery
+import HydraSemantics.KeysetScan
 import all HydraAuthority.AuthorityPromotion
 import Mathlib.Logic.Function.Basic
 
@@ -20,6 +20,7 @@ cut independently. A transport error does not establish any of them. -/
 namespace Hydra.Protocol.JobsetRegistryRead
 
 open Hydra.Controller.JobsetRunRegistry
+open Hydra.Semantics
 open Hydra.Evaluator.Journal (Attempt)
 open JobsetRegistration
 
@@ -110,11 +111,11 @@ public theorem next_after_prefix (view : View) (scope : Scope) (rows : List Entr
       rcases List.mem_append.mp mem with h | h
       · exact Nat.le_of_lt ((List.pairwise_append.mp sorted).2.2 earlier h cut (by simp))
       · exact (List.mem_singleton.mp h) ▸ le_refl _
-  have skipped : Recovery.pending invocation (cursor rows).toNat rows = [] :=
+  have skipped : KeysetScan.pending invocation (cursor rows).toNat rows = [] :=
     List.filter_eq_nil_iff.mpr fun earlier mem h =>
       Nat.not_lt_of_ge (bounds.1 earlier mem) (of_decide_eq_true h)
-  unfold Recovery.pending at skipped
-  simp [observe, Recovery.page, Recovery.pending, ← split, List.filter_append, skipped,
+  unfold KeysetScan.pending at skipped
+  simp [observe, KeysetScan.page, KeysetScan.pending, ← split, List.filter_append, skipped,
     bounds.2]
 
 /-- Protect the registration before depending on it, even when its

@@ -2,6 +2,7 @@ module
 
 import HydraEvaluationLaws.Execution.CausalAdmission
 import HydraCompletionApi.GrantRecovery
+import HydraAuthorityLaws.Execution.GrantRecovery
 import HydraEvaluationLaws.Execution.JobPublication
 import HydraAuthorityLaws.StandingDemand
 import HydraSystemLaws.Execution.JobsetFlow

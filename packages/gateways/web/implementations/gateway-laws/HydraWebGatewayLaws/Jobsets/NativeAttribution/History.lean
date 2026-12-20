@@ -6,6 +6,7 @@ import all HydraWebGatewayLaws.Http.ReadRecovery
 import all HydraWebGatewayLaws.Jobsets.GatewayObservation
 import all HydraWeb.Jobsets.Gateway
 import all HydraWeb.Jobsets.Durable
+import HydraSemantics.KeysetScan
 
 /-! Trace the checked trigger and historical run handlers across a
 replacement. The caller supplies protection and a serving registry page
@@ -53,8 +54,8 @@ public theorem protected_page (served : Serves issued before scope view)
     have := of_decide_eq_true h
     omega
   have keep : invocation (key, run) - 1 < invocation (key, run) := by omega
-  simp [observe, Controller.JobsetRunRegistry.Recovery.page,
-    Controller.JobsetRunRegistry.Recovery.pending, split, List.filter_append, cursor, skipped, keep]
+  simp [observe, Hydra.Semantics.KeysetScan.page,
+    Hydra.Semantics.KeysetScan.pending, split, List.filter_append, cursor, skipped, keep]
 
 variable {service : DurableService} {registry : Port} {s t : World}
   {p n token : String} {r : DurableReceipt}

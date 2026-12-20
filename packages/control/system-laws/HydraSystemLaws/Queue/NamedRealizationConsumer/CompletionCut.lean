@@ -2,6 +2,7 @@ module
 
 public import HydraWorkerLaws.WorkerDispatch.Observation
 public import HydraWorkerLaws.ExecutionAuthority.Report
+public import HydraAuthorityLaws.Execution.GrantRecovery
 public import HydraWorkerRpcLaws.WorkerDispatch.Grpc.NamedControl
 public import HydraQueueNixLaws.NamedRealizationConsumer.Replay
 public import HydraFoundationProof.WP

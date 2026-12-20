@@ -1,9 +1,14 @@
 module
 
+public import HydraAuthority.AuthorityPromotion
 public import HydraAuthority.CompletionJournal
+public import HydraAuthorityLaws.CompletionJournal
+public import HydraAuthorityLaws.Execution.GrantRecovery
 import HydraCompletionApi.AuthorizedCompletion
+import HydraAuthorityLaws.Execution.AuthorizedCompletion
 import HydraCompletionApi.Completion
 import all HydraAuthority.CompletionJournal
+import all HydraCompletionApi.AuthorizedCompletion
 import HydraCompletionApi.GrantRecovery
 
 /-!
@@ -132,6 +137,90 @@ public theorem protected_prefix_permits_conflicting_writers :
       GrantRecovery.State.empty, GrantRecovery.State.currentRecord, Authorized.State.resolve,
       Authorized.State.assign, Authorized.State.reserve, Authorized.State.empty,
       Authorized.State.read, Authorized.State.history, Authorized.Entry.observe,
-      Completion.History.read, Function.update_self]
+      Completion.History.read, Semantics.WithReceipts.updateKey, Function.update_self]
 
 end Hydra.Completion.Journal.Failover
+
+namespace Hydra.AuthorityPromotion
+
+open Hydra.Completion
+
+variable {Operation Claimant Descriptor : Type*}
+variable [DecidableEq Operation] [DecidableEq Claimant] [DecidableEq Descriptor]
+
+/-- Two observations through the active authority in one history see an
+extension of the earlier completion state. This applies to an earlier read
+that exposed a terminal decision despite the resolver losing its own reply. -/
+public theorem completion_observations_survive
+    {before after : State (Journal.Command Operation Claimant Descriptor)}
+    {oldEpoch servedEpoch : Nat} {oldSnapshot servedSnapshot : Journal Operation Claimant Descriptor}
+    (oldRead : before.CanServe oldEpoch oldSnapshot)
+    (history : Relation.ReflTransGen State.Step (before.protect oldEpoch oldSnapshot oldRead) after)
+    (served : after.CanServe servedEpoch servedSnapshot) :
+    Journal.repliesFrom GrantRecovery.State.empty oldSnapshot <+:
+        Journal.repliesFrom GrantRecovery.State.empty servedSnapshot ∧
+      oldSnapshot.recover.authority.history.decisions ⊆ servedSnapshot.recover.authority.history.decisions :=
+  Journal.Failover.acknowledged_observations_survive List.prefix_rfl
+    List.prefix_rfl (State.served_prefix_of_steps history served)
+
+/-- A later authoritative read of the same generation returns the very
+terminal decision that the earlier protected read exposed. -/
+public theorem terminal_read_survives
+    {before after : State (Journal.Command Operation Claimant Descriptor)}
+    {oldEpoch servedEpoch : Nat} {oldSnapshot servedSnapshot : Journal Operation Claimant Descriptor}
+    (oldRead : before.CanServe oldEpoch oldSnapshot)
+    (history : Relation.ReflTransGen State.Step (before.protect oldEpoch oldSnapshot oldRead) after)
+    (served : after.CanServe servedEpoch servedSnapshot) (key : Key) (outcome : Outcome)
+    (observed : oldSnapshot.recover.authority.read key = .terminal outcome) :
+    servedSnapshot.recover.authority.read key = .terminal outcome := by
+  have preserved := (completion_observations_survive oldRead history served).2
+  exact preserved (a := (key, outcome)) observed
+
+/-- An exact grant receipt covered by the watermark is still present at an
+authoritative read after any finite history of covered promotions and appends.
+Exact retry preserves the recovered state. -/
+public theorem completion_receipt_survives
+    {before after : State (Journal.Command Operation Claimant Descriptor)}
+    (original : Journal Operation Claimant Descriptor) (key : Key) (operation : Operation)
+    (request : GrantRecovery.Request Claimant Descriptor)
+    (protectedGrant : (original.commit (.grant key operation request)).2 <+: before.protectedLog)
+    (history : Relation.ReflTransGen State.Step before after)
+    {epoch : Nat} {snapshot : Journal Operation Claimant Descriptor}
+    (served : after.CanServe epoch snapshot) :
+    let result := (original.recover.grant key operation request).1
+    snapshot.recover.lookupGrantReceipt key operation request = some result ∧
+      snapshot.recover.grant key operation request = (result, snapshot.recover) :=
+  (Journal.Failover.acknowledged_grant_survives original key operation request protectedGrant
+    List.prefix_rfl (State.served_prefix_of_steps history served)).2
+
+/-- A receiver may have durably received the deciding command while its read
+snapshot still shows the generation pending. The stale snapshot cannot serve,
+even if a router supplies the expected epoch, or activate a newer writer. -/
+public theorem received_does_not_mean_applied :
+    let key : Key := ⟨0, 0⟩
+    let request : GrantRecovery.Request Unit Unit := ⟨(), none, ()⟩
+    let pending : Journal Unit Unit Unit := [.reserve key, .grant key () request]
+    let decided := (pending.commit (.resolve key () 0 .succeeded)).2
+    let active : State (Journal.Command Unit Unit Unit) :=
+      ⟨⟨1, decided⟩, decided, List.prefix_rfl⟩
+    active.CanServe 1 decided ∧ pending <+: decided ∧
+      decided.recover.authority.read key = .terminal .succeeded ∧
+      pending.recover.authority.read key = .pending ∧
+      ¬ active.CanServe 1 pending ∧ ¬ active.CanPromote ⟨2, pending⟩ := by
+  intro key request pending decided active
+  have longer : ¬ decided <+: pending := by
+    intro impossible
+    have bound := impossible.length_le
+    simp [decided, Journal.commit] at bound
+    exact (Nat.not_succ_le_self _) bound
+  refine ⟨⟨rfl, List.prefix_rfl, List.prefix_rfl⟩, List.prefix_append _ _,
+    ?_, ?_, fun served => longer served.2.1, fun eligible => longer eligible.2⟩ <;>
+    simp [decided, pending, request, key, Journal.commit, Journal.recover, Journal.replayFrom,
+      Journal.Command.run, GrantRecovery.State.resolve, GrantRecovery.State.grant,
+      GrantRecovery.State.remember, GrantRecovery.State.reserve, GrantRecovery.State.empty,
+      GrantRecovery.State.currentRecord, Authorized.State.resolve, Authorized.State.assign,
+      Authorized.State.reserve, Authorized.State.empty, Authorized.State.read,
+      Authorized.State.history, Authorized.Entry.observe, Completion.History.read,
+      Hydra.Semantics.WithReceipts.updateKey]
+
+end Hydra.AuthorityPromotion

@@ -233,7 +233,7 @@ private theorem grant_records_other
     have different : other ≠ (call.key, call.operation) := distinct
     cases existing : authority.completion.records (call.key, call.operation) with
     | none => simp [GrantRecovery.State.grant, GrantRecovery.State.remember, existing,
-        Function.update_of_ne different]
+        Hydra.Semantics.WithReceipts.updateKey, different]
     | some _ => simp [GrantRecovery.State.grant, existing]
   unfold ReservedGrant.State.reserveGrant
   split

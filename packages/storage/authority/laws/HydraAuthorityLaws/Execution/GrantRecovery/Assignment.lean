@@ -1,7 +1,9 @@
 module
 
 public import HydraCompletionApi.GrantRecovery
+public import HydraAuthorityLaws.Execution.GrantRecovery
 import all HydraCompletionApi.GrantRecovery
+import all HydraAuthorityLaws.Execution.GrantRecovery
 import all HydraCompletionApi.AuthorizedCompletion
 
 /-! Recover a generation's current assignment from the winning operation,
@@ -52,19 +54,19 @@ private theorem linked (steps : Relation.ReflTransGen State.Step .empty s) (k : 
           | some n =>
             simp [assigned] at latest
             subst fresh
-            simp [assigned] at won
+            simp [assigned, Semantics.WithReceipts.updateKey] at won
             simp [Authorized.Entry.assignment, won]
           | none =>
             simp [assigned] at latest
             by_cases eq : op = fresh
             · subst op
-              simp [assigned] at won
-            · simp [Function.update_of_ne, eq] at won
+              simp [assigned, Semantics.WithReceipts.updateKey] at won
+            · simp [Semantics.WithReceipts.updateKey, eq] at won
               simpa using ih latest won
         · rw [ite_eq_right same]
-          simp [Function.update_of_ne, same] at won
+          simp [Semantics.WithReceipts.updateKey, same] at won
           cases assigned : (prev.authority.assign target request.expected).1 <;>
-            simp [assigned, Function.update_of_ne, same] at latest <;>
+            simp [assigned, same] at latest <;>
             exact ih latest won
 
 /-- The latest grant recovers precisely the current assignment, including

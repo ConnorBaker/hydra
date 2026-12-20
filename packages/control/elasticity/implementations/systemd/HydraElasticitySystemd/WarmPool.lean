@@ -15,6 +15,7 @@ fencing before repair. Physical retirement is the caller's responsibility. -/
 namespace Hydra.Controller.WarmPool.Systemd
 
 open Hydra.Agent (WorkerInstance)
+open Hydra.Semantics.FencedCell
 
 open Lifecycle
 
@@ -47,13 +48,13 @@ private structure Stamp where
 
 /-- Canonical comparison token returned by inspection. -/
 public def encode (v : Version) : String :=
-  (toJson (⟨v.installation, v.claimant, v.owner, v.revision,
-    v.actor.map (·.text)⟩ : Stamp)).compress
+  (toJson (⟨v.value.installation, v.value.claimant, v.owner, v.revision,
+    v.value.actor.map (·.text)⟩ : Stamp)).compress
 
 private def decode (text : String) : IO Version := do
   let v : Stamp ← IO.ofExcept ((Json.parse text).bind fromJson?)
   let actor ← v.actor.mapM fun value => IO.ofExcept (WorkerInstance.parse value)
-  let version := Version.mk v.installation v.claimant v.owner v.revision actor
+  let version : Version := ⟨v.owner, v.revision, ⟨v.installation, v.claimant, actor⟩⟩
   unless encode version == text do throw (IO.userError "noncanonical worker version")
   return version
 
@@ -64,7 +65,7 @@ private structure Record where
   deriving FromJson, ToJson
 
 private def record : State → Record
-  | .pending r => ⟨encode r.before, some r.desired, none⟩
+  | .pending _ r => ⟨encode r.before, some r.desired, none⟩
   | .stable v prior => ⟨encode v, none, prior.map fun r => (encode r.before, r.desired)⟩
 
 private def regular (path : System.FilePath) : IO Bool := do
@@ -102,11 +103,11 @@ private def readStable (c : Config) : IO (Version × Option Request) := do
   unless (toJson row).compress == bytes && row.pending.isNone do
     throw (IO.userError "invalid or unresolved worker journal")
   let v ← decode row.version
-  unless v.installation == c.identity && v.claimant == c.claimant do
+  unless v.value.installation == c.identity && v.value.claimant == c.claimant do
     throw (IO.userError "crossed worker installation")
   let some (text, desired) := row.prior | return (v, none)
   let r := Request.mk (← decode text) desired
-  unless acknowledge r v.actor == some (.stable v (some r)) do
+  unless acknowledge r v.value.actor == some (.stable v (some r)) do
     throw (IO.userError "invalid worker receipt")
   return (v, some r)
 
@@ -166,13 +167,13 @@ public def serving (c : Config) (actor : WorkerInstance) (ss : System.FilePath)
   return (← observe) == some before
 
 private def confirm (c : Config) (v : Version) : IO Unit := do
-  unless (← current c) == v.actor do throw (IO.userError "worker occurrence changed")
+  unless (← current c) == v.value.actor do throw (IO.userError "worker occurrence changed")
 
 /-- Explicit, one-time installation for an inactive unit with a fresh ID. -/
 public def install (c : Config) : IO Unit := withLock c do
   if (← regular c.journal) || (← current c).isSome then
     throw (IO.userError "worker installation is not empty")
-  save c (.stable ⟨c.identity, c.claimant, 0, 0, none⟩ none)
+  save c (.stable ⟨0, 0, ⟨c.identity, c.claimant, none⟩⟩ none)
 
 /-- Independently reread the live occurrence and the retained comparison token. -/
 public def inspect (c : Config) : IO String := withLock c do
@@ -184,7 +185,7 @@ public def inspect (c : Config) : IO String := withLock c do
 handoffs cannot silently supersede a newer controller. -/
 public def acquire (c : Config) (expected : String) : IO Nat := withLock c do
   let (v, prior) ← readStable c
-  let some next := replace (.stable v prior) (← decode expected)
+  let some next := TwoPhaseCAS.replace (.stable v prior) (← decode expected)
     | throw (IO.userError "superseded worker owner")
   confirm c v
   save c next
@@ -193,23 +194,23 @@ public def acquire (c : Config) (expected : String) : IO Nat := withLock c do
 /-- Exact last acknowledgment, independently of the live unit. No new effect. -/
 public def acknowledged (c : Config) (expected : String) (desired : Bool) : IO Bool := withLock c do
   let (v, prior) ← readStable c
-  return (receipt (.stable v prior) ⟨← decode expected, desired⟩).isSome
+  return (TwoPhaseCAS.receipt (.stable v prior) ⟨← decode expected, desired⟩).isSome
 
 private def owned (c : Config) (owner : Nat) (claimant : UInt64) : IO (Version × Option Request) := do
   let (v, prior) ← readStable c
-  unless owner > 0 && owner == v.owner && claimant == v.claimant do
+  unless owner > 0 && owner == v.owner && claimant == v.value.claimant do
     throw (IO.userError "stale worker owner or wrong claimant")
   return (v, prior)
 
 private def applyLocked (c : Config) (v : Version) (prior : Option Request) (r : Request)
     (authorize : Request → IO Unit) : IO Unit := do
   let desired := r.desired
-  let some pending := beginWrite (.stable v prior) r
+  let some pending := TwoPhaseCAS.beginWrite (.stable v prior) r.before r
     | throw (IO.userError "stale worker version")
   authorize r
   confirm c v
   save c pending
-  if desired != v.actor.isSome then
+  if desired != v.value.actor.isSome then
     discard <| control c #[if desired then "start" else "stop"]
   let some next := acknowledge r (← current c)
     | throw (IO.userError "unconfirmed worker transition")
@@ -222,7 +223,7 @@ enter the callback. A no-effect turn still fences the previous owner. -/
 public def turn (c : Config) (expected : String)
     (decide : Version → IO (Option Bool × α)) : IO α := withLock c do
   let (v, prior) ← readStable c
-  let some (.stable next none) := replace (.stable v prior) (← decode expected)
+  let some (.stable next none) := TwoPhaseCAS.replace (.stable v prior) (← decode expected)
     | throw (IO.userError "superseded worker turn")
   confirm c v
   save c (.stable next none)
@@ -241,7 +242,7 @@ public def provider (c : Config) (owner : Nat) (ready : WorkerInstance → IO Bo
   observe claimant := withLock c do
     let (v, _) ← owned c owner claimant
     confirm c v
-    let some actor := v.actor | return ⟨encode v, false, none⟩
+    let some actor := v.value.actor | return ⟨encode v, false, none⟩
     let serving ← ready actor
     confirm c v
     return ⟨encode v, true, if serving then some actor else none⟩

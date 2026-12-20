@@ -16,7 +16,9 @@ import HydraRegistryShardSQLiteLaws.ShardAuthority.Refinement
 import HydraSystemLaws.Execution.Denotation
 import HydraEvaluationLaws.Execution.CausalAdmission
 import HydraEvaluationLaws.Execution.CausalAdmission.Recovery
-import HydraAuthority.CompletionFailover
+import HydraAuthorityLaws.CompletionFailover
+import HydraAuthorityLaws.CompletionJournal
+import HydraAuthorityLaws.DispatchDiscovery
 import HydraAuthorityLaws.Execution.ConcurrentGrants
 import HydraIngestion.EvaluationFailover
 import HydraEvaluationLaws.Execution.EvaluationRecovery
@@ -50,9 +52,10 @@ import HydraStoreLaws.AdmissibleRealization
 import HydraStoreLaws.Availability
 import HydraStoreLaws.Realization
 import HydraFoundationProof.Demand
-import HydraCompletionLaws.Delivery
+import HydraSemantics.TwoStageLedger
+import HydraSemantics.KeysetScan
 import HydraCompletionLaws.Capacity
-import HydraCompletionLaws.AuthorizedCompletion
+import HydraAuthorityLaws.Execution.AuthorizedCompletion
 import HydraAuthorityLaws.ExecutionAdmission
 import HydraRegistryLaws.Execution.RealizationRegistration
 import HydraCompletionLaws.Execution.ReservedEvidence
@@ -65,7 +68,6 @@ import HydraMeteringLaws.UsageCommit
 import HydraMeteringLaws.UsageEndpoints
 import HydraMeteringLaws.UsageRefresh
 import HydraMeteringLaws.UsageWindow
-import HydraNotificationsLaws.Notifications.KeyedUpdate
 import HydraAuthority.WorkerExecution
 import HydraPlacementLaws.Admission
 import HydraPlacementLaws.Admission.Dispatch
@@ -79,9 +81,6 @@ import HydraPlacement.Placement
 import HydraPlacement.Placement.Validation
 import HydraPlacement.Snapshot
 import HydraPlacementLaws.Visits
-import HydraRegistryLaws.JobsetRunRegistry.HeldRevisits
-import HydraRegistryLaws.JobsetRunRegistry.Recovery
-import HydraRegistryLaws.JobsetRunRegistry.Revisits
 import HydraRegistryLaws.StandingEvaluation.Release
 import HydraRegistryLaws.StandingEvaluation.Release.Journal
 import HydraRegistryLaws.StandingEvaluation.Release.Delivery
@@ -1492,22 +1491,22 @@ In `SharedRealization.lean` pause Begin after reading a live offer. In one run t
 Dispatch and delivery
 :::
 
-:::definition "dispatch-obligation" (parent := "dispatch-and-delivery") (lean := "Hydra.Delivery.Journal, Hydra.Delivery.Journal.pending, Hydra.Delivery.Journal.record, Hydra.Delivery.Journal.acknowledge, Hydra.Delivery.Journal.candidates")
+:::definition "dispatch-obligation" (parent := "dispatch-and-delivery") (lean := "Hydra.Semantics.TwoStageLedger.Journal, Hydra.Semantics.TwoStageLedger.Journal.pending, Hydra.Semantics.TwoStageLedger.Journal.record, Hydra.Semantics.TwoStageLedger.Journal.acknowledge, Hydra.Semantics.TwoStageLedger.Journal.candidates")
 An occurrence identity fixes meaning and destination across retries. Acknowledging an unknown identity has no effect. Wake-ups suggest candidates. Journal reads determine their status.
 :::
 
-:::theorem "recoverable-dispatch" (parent := "dispatch-and-delivery") (uses := "dispatch-obligation") (lean := "Hydra.Delivery.Journal.record_acknowledge_comm, Hydra.Delivery.Journal.candidates_cover_iff, Hydra.Delivery.no_record_from_pending")
+:::theorem "recoverable-dispatch" (parent := "dispatch-and-delivery") (uses := "dispatch-obligation") (lean := "Hydra.Semantics.TwoStageLedger.Journal.record_acknowledge_comm, Hydra.Semantics.TwoStageLedger.Journal.candidates_cover_iff, Hydra.Semantics.TwoStageLedger.no_record_from_pending")
 `Outstanding = committed ∖ acknowledged`. Recording and acknowledging commute on disjoint identities.
 At one journal observation, reconciliation finds all outstanding occurrences iff the hints cover them.
 The difference alone loses replay information. Fresh and acknowledged identities are both absent. Recording should add only the fresh one.
 :::
 
-:::theorem "independent-notification-orders" (parent := "dispatch-and-delivery") (uses := "recoverable-dispatch") (lean := "Hydra.KeyedUpdate.foldl_eq_of_permutation")
+:::theorem "independent-notification-orders" (parent := "dispatch-and-delivery") (uses := "recoverable-dispatch") (lean := "Hydra.Semantics.TwoStageLedger.Keyed.foldl_eq_of_permutation")
 Each accepted command reads and changes only its own journal entry. With at most one distinct command per identity, every batch permutation yields the same journal. Identical repetitions are allowed. Different authorities may host the entries.
 With complete pending inventory and independent receipt evidence, hints may reorder the sweep without changing its final journal. Scheduling, receiver effect order and uncertain acknowledgments require separate contracts.
 :::
 
-:::theorem "exactly-once-recovery-counterexample" (parent := "dispatch-and-delivery") (uses := "recoverable-dispatch") (lean := "Hydra.Delivery.no_exactly_once_from_recovered_pending")
+:::theorem "exactly-once-recovery-counterexample" (parent := "dispatch-and-delivery") (uses := "recoverable-dispatch") (lean := "Hydra.Semantics.TwoStageLedger.no_exactly_once_from_recovered_pending")
 A cut before sending and a cut after one effect before acknowledgment can leave identical queues and occurrence identities. If each successful resend adds an effect, no policy using just those observations guarantees exactly one in both cases.
 :::
 
@@ -1908,13 +1907,13 @@ Recurring reports and recurring contacts can miss each other forever. The counte
 
 ### Ordered page coverage
 
-:::theorem "jobset-recovery-no-skip" (parent := "planning-and-progress") (lean := "Hydra.Controller.JobsetRunRegistry.Recovery.confirmed_prefix, Hydra.Controller.JobsetRunRegistry.Recovery.resume_at_cut, Hydra.Controller.JobsetRunRegistry.Recovery.page_at_cut_empty_iff, Hydra.Controller.JobsetRunRegistry.Recovery.eventual_coverage, Hydra.Controller.JobsetRunRegistry.Recovery.advance_after_refusal_skips, Hydra.Controller.JobsetRunRegistry.Recovery.moving_cut_can_prevent_wraparound, Hydra.Controller.JobsetRunRegistry.Recovery.page_at_cut")
+:::theorem "jobset-recovery-no-skip" (parent := "planning-and-progress") (lean := "Hydra.Semantics.KeysetScan.confirmed_prefix, Hydra.Semantics.KeysetScan.resume_at_cut, Hydra.Semantics.KeysetScan.page_at_cut_empty_iff, Hydra.Semantics.KeysetScan.eventual_coverage, Hydra.Semantics.KeysetScan.advance_after_refusal_skips, Hydra.Semantics.KeysetScan.moving_cut_can_prevent_wraparound, Hydra.Semantics.KeysetScan.page_at_cut")
 Exact keyset pages over an immutable ordered prefix ignore appends above the cut. Advancing through confirmed receipts preserves the ordered remainder. An empty eligible page at positive limit proves exhaustion. Eventual confirmation of a nonempty prefix of each nonempty remainder gives finite traversal.
 
 Advancing past two offers after the first declines loses both. A moving cut can outrun one confirmation per page forever.
 :::
 
-:::theorem "registration-attempt-rank" (parent := "planning-and-progress") (uses := "jobset-recovery-no-skip") (lean := "Hydra.Controller.JobsetRunRegistry.Recovery.page_of_least, Hydra.Controller.JobsetRunRegistry.Recovery.winsBefore, Hydra.Controller.JobsetRunRegistry.Recovery.attempted_at_cut, Hydra.Controller.JobsetRunRegistry.Recovery.attempted_of_least, Hydra.Controller.JobsetRunRegistry.Recovery.skipped_least")
+:::theorem "registration-attempt-rank" (parent := "planning-and-progress") (uses := "jobset-recovery-no-skip") (lean := "Hydra.Semantics.KeysetScan.page_of_least, Hydra.Semantics.KeysetScan.winsBefore, Hydra.Semantics.KeysetScan.attempted_at_cut, Hydra.Semantics.KeysetScan.attempted_of_least, Hydra.Semantics.KeysetScan.skipped_least")
 Fix one traversal of a strictly ordered registration history. Retain the original rows through the cut. Later arrivals must have higher keys. Order all comparisons on this cursor by their effect at the authority, counting a committed advance even when the reply was lost. Idle slots and lost comparisons leave the cursor unchanged. Project later traversals to idle slots after this one finishes.
 
 An original row after the cursor whose key matches a lower bound on every remaining key is the exact width-one page, even with later appends. This suffices for the page premise without consecutive invocation numbers.
@@ -1924,11 +1923,11 @@ Each win must advance to the least remaining row on the exact width-one page and
 For the {bpref "managed-warm-trigger-roster"}[scheduled trigger scan], pair each winner with its actual callback, even on a failed visit. Establish the common revision order, correspondence of committed updates including lost replies, and fidelity of the row and minimum observations separately. With invocations 7 and 42, a page returning only 42 from the beginning passes width, membership and bound checks. Both point reads of 42 can agree while that advance skips 7. Coverage of attempts gives no grant, release or physical start.
 :::
 
-:::theorem "finite-report-sweep" (parent := "planning-and-progress") (uses := "jobset-recovery-no-skip") (lean := "Hydra.Controller.JobsetRunRegistry.Recovery.coverage_at_finite_cut")
+:::theorem "finite-report-sweep" (parent := "planning-and-progress") (uses := "jobset-recovery-no-skip") (lean := "Hydra.Semantics.KeysetScan.coverage_at_finite_cut")
 Fix a finite set of possible keys for one round. Each read may see a different strictly ordered subset. Take a positive page limit and advance to the last key of each nonempty page. With `N` possible keys, at most `N` advances precede the first empty suffix. Every key initially ahead and continuously visible through that read occurs on a returned page.
 :::
 
-:::theorem "held-grant-revisit" (parent := "planning-and-progress") (uses := "finite-report-sweep") (lean := "Hydra.Controller.JobsetRunRegistry.Recovery.Sweep, Hydra.Controller.JobsetRunRegistry.Recovery.Sweep.rows, Hydra.Controller.JobsetRunRegistry.Recovery.held_revisit, Hydra.Controller.JobsetRunRegistry.Recovery.absent_at_restart")
+:::theorem "held-grant-revisit" (parent := "planning-and-progress") (uses := "finite-report-sweep") (lean := "Hydra.Semantics.KeysetScan.Sweep, Hydra.Semantics.KeysetScan.Sweep.rows, Hydra.Semantics.KeysetScan.Sweep.held_revisit, Hydra.Semantics.KeysetScan.absent_at_restart")
 Suppose each round reads strictly ordered snapshots from a finite set of possible keys. Use a positive page limit and advance to the last key returned. At the first empty suffix, start a new round below the target key. In this new round, the target must be visible on every read that starts below it.
 
 The new round reaches the target. Count nonempty pages from the current cursor up to but excluding the page that reaches it in the new round. This count is bounded by the number of possible keys above the current cursor in this round plus the number below the target in the new round.

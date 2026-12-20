@@ -2,7 +2,7 @@ import HydraCompletionPostgres.Store
 import HydraCompletionLaws.RecoverableRows
 import HydraCompletionPostgresLaws.RecoverableResolution
 import HydraCompletionPostgresLaws.RoutedDispatch
-import HydraCompletionApi.GrantRecovery.Assignment
+import HydraAuthorityLaws.Execution.GrantRecovery.Assignment
 import HydraCompletionSQLite.PromotionRoute
 import HydraCompletionLaws.PromotionRoute
 import HydraCompletionPostgres.Reserved
@@ -21,6 +21,7 @@ import HydraAdmission.Recoverable
 import HydraAdmissionSQLite.GrantProposalJournal
 import HydraAdmissionSQLite.SharedRealization
 import HydraAuthority.CompletionJournal
+import HydraAuthorityLaws.CompletionJournal
 import HydraCompletionLaws.Execution.Persistence
 import VersoBlueprint
 import VersoManual

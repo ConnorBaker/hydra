@@ -68,7 +68,7 @@ private def symbol (fn : Expr) : MetaM String := do
       `Hydra.JobsetObservation.Verdict.succeeded, `Hydra.Demand.ofSupports, `Hydra.JobsetObservation.allRequired,
       `Hydra.JobsetObservation.Premise.accounted, `Hydra.JobsetObservation.Premise.satisfied,
       `Hydra.EvaluationCost.cpuTotal, `Hydra.StandingDemand.outstanding, `Hydra.StandingDemand.discharged,
-      `Hydra.Delivery.Journal.pending, `Hydra.Delivery.Journal.occurred, `Hydra.Delivery.Journal.acknowledged,
+      `Hydra.Semantics.TwoStageLedger.Journal.pending, `Hydra.Semantics.TwoStageLedger.Journal.occurred, `Hydra.Semantics.TwoStageLedger.Journal.acknowledged,
       `Hydra.BackendSubstitution.RefinesBy, `Hydra.BackendSubstitution.contract,
       `Hydra.BackendSubstitution.observations, `Hydra.Service.denotation, `Hydra.Service.Refines,
       `Hydra.Service.prefixes, `Set, `List, `Nat, `Finset, `List.filterMap, `List.length, `Sum, `Option, `Set.range,

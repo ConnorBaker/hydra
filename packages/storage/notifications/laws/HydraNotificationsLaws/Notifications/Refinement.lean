@@ -2,13 +2,14 @@ module
 
 public import HydraNotifications.Notifications
 public import HydraNotificationsLaws.Notifications
-public import HydraNotificationsLaws.Notifications.KeyedUpdate
 import all HydraNotifications.Notifications
 import Mathlib.Data.List.Nodup
 
 /-! Order independence of the journal effect of verified notification receipts. -/
 
 namespace Hydra.Controller.Notifications
+
+open Hydra.Semantics
 
 variable {Id Destination Payload Receipt : Type}
 variable [DecidableEq Id] [DecidableEq Destination] [DecidableEq Payload] [DecidableEq Receipt]
@@ -21,7 +22,7 @@ public def acceptVerified
     State Id Destination Payload Receipt :=
   match receiptFor occurrence with
   | none => state
-  | some receipt => (state.acknowledge occurrence receipt).2
+  | some receipt => (state.acknowledge occurrence.id occurrence.binding receipt).2
 
 private theorem acceptVerified_local
     (receiptFor : Occurrence Id Destination Payload → Option Receipt)
@@ -32,12 +33,19 @@ private theorem acceptVerified_local
   | none => simp [acceptVerified, returned, Function.update_eq_self]
   | some _ =>
     cases found : state occurrence.id with
-    | none => simp [acceptVerified, returned, State.acknowledge, found]
+    | none => simp [acceptVerified, returned, TwoStageLedger.Keyed.State.acknowledge, found]
     | some entry =>
       by_cases sameBinding : entry.binding = occurrence.binding
-      · cases prior : entry.receipt <;>
-          simp [acceptVerified, returned, State.acknowledge, found, sameBinding, prior]
-      · simp [acceptVerified, returned, State.acknowledge, found, sameBinding]
+      · cases prior : entry.receipt with
+        | none =>
+          funext k
+          by_cases hk : k = occurrence.id <;>
+            simp [acceptVerified, returned, TwoStageLedger.Keyed.State.acknowledge,
+              TwoStageLedger.Keyed.updateEntry, found, sameBinding, prior, hk, Function.update]
+        | some prior =>
+          simp [acceptVerified, returned, TwoStageLedger.Keyed.State.acknowledge,
+            found, sameBinding, prior]
+      · simp [acceptVerified, returned, TwoStageLedger.Keyed.State.acknowledge, found, sameBinding]
 
 /-- With one row per identity and a fixed receipt observation per row,
 permuting the authoritative inventory preserves the exact final journal.
@@ -49,7 +57,7 @@ public theorem verified_batch_perm
     (unique : (inventory.map Occurrence.id).Nodup) (order : inventory.Perm reordered) :
     inventory.foldl (acceptVerified receiptFor) initial =
       reordered.foldl (acceptVerified receiptFor) initial :=
-  KeyedUpdate.foldl_eq_of_permutation Occurrence.id
+  TwoStageLedger.Keyed.foldl_eq_of_permutation Occurrence.id
     (fun occurrence entry => acceptVerified receiptFor (fun _ => entry) occurrence occurrence.id)
     (acceptVerified receiptFor) initial order
     (fun _ firstMember _ secondMember => List.inj_on_of_nodup_map unique firstMember secondMember)
@@ -95,15 +103,16 @@ private theorem batch_entry (receiptFor : Row → Option Receipt)
       cases found : initial id with
       | none =>
         cases offer : receiptFor ⟨id, binding⟩ <;>
-          simp [acceptVerified, offer, State.acknowledge, found]
+          simp [acceptVerified, offer, TwoStageLedger.Keyed.State.acknowledge, found]
       | some entry =>
         obtain ⟨stored, prior⟩ := entry
         by_cases good : stored = binding
         · subst stored
           cases prior <;> cases offer : receiptFor ⟨id, binding⟩ <;>
-            simp [acceptVerified, offer, State.acknowledge, found]
+            simp [acceptVerified, offer, TwoStageLedger.Keyed.State.acknowledge,
+              TwoStageLedger.Keyed.updateEntry, found]
         · cases prior <;> cases offer : receiptFor ⟨id, binding⟩ <;>
-            simp [acceptVerified, offer, State.acknowledge, found, good]
+            simp [acceptVerified, offer, TwoStageLedger.Keyed.State.acknowledge, found, good]
     · rw [acceptVerified_local, Function.update_of_ne same]
       simp [same]
 
@@ -114,13 +123,14 @@ receipt function. This compares final states only. -/
 public theorem verified_batch_eq_iff (initial : Ledger)
     (left right : Row → Option Receipt) (xs ys : List Row) :
     xs.foldl (acceptVerified left) initial = ys.foldl (acceptVerified right) initial ↔
-      ∀ row ∈ initial.journal.pending,
+      ∀ row : Row, (row.id, row.binding) ∈ initial.journal.pending →
         (if row ∈ xs then left row else none) = (if row ∈ ys then right row else none) := by
   constructor
   · intro eq row pending
     obtain ⟨id, binding⟩ := row
-    have found : initial id = some ⟨binding, none⟩ := (initial.mem_pending_iff _).mp pending
-    simpa only [batch_entry, found, Option.some.injEq, Entry.mk.injEq, true_and]
+    have found : initial id = some ⟨binding, none⟩ :=
+      (TwoStageLedger.Keyed.State.mem_pending_iff initial id binding).mp pending
+    simpa only [batch_entry, found, Option.some.injEq, TwoStageLedger.Keyed.Entry.mk.injEq, true_and]
       using congrFun eq id
   · intro agree
     funext id
@@ -129,7 +139,8 @@ public theorem verified_batch_eq_iff (initial : Ledger)
     | none => rfl
     | some entry =>
       obtain ⟨binding, _ | receipt⟩ := entry
-      · simp only [agree ⟨id, binding⟩ ((initial.mem_pending_iff _).mpr found)]
+      · simp only [agree ⟨id, binding⟩
+          ((TwoStageLedger.Keyed.State.mem_pending_iff initial id binding).mpr found)]
       · rfl
 
 variable (receipt : Occurrence Id Destination Payload → Receipt)
@@ -139,19 +150,24 @@ local notation "accept" => acceptVerified (fun row => some (receipt row))
 /-- Only the actual committed sender writes remove occurrences from pending.
 A missing reply by itself identifies no such write. -/
 public theorem pending_after_receipts (initial : Ledger) (committed : List Row) (row : Row) :
-    row ∈ (committed.foldl accept initial).journal.pending ↔
-    row ∈ initial.journal.pending ∧ row ∉ committed := by
+    (row.id, row.binding) ∈ (committed.foldl accept initial).journal.pending ↔
+    (row.id, row.binding) ∈ initial.journal.pending ∧ row ∉ committed := by
   induction committed generalizing initial with
   | nil => simp
   | cons first rest ih =>
     rw [List.foldl_cons, ih]
-    have pending := congrArg Hydra.Delivery.Queue.pending
-      (initial.journal.recover_acknowledge {first})
-    change (initial.journal.acknowledge {first}).pending =
-      initial.journal.pending \ {first} at pending
-    simp only [acceptVerified, State.journal_acknowledge, pending, Set.mem_sdiff,
+    have pending := congrArg TwoStageLedger.Queue.pending
+      (initial.journal.recover_acknowledge {(first.id, first.binding)})
+    change (initial.journal.acknowledge {(first.id, first.binding)}).pending =
+      initial.journal.pending \ {(first.id, first.binding)} at pending
+    simp only [acceptVerified, TwoStageLedger.Keyed.State.journal_acknowledge, pending, Set.mem_sdiff,
       Set.mem_singleton_iff, List.mem_cons]
-    tauto
+    constructor
+    · rintro ⟨⟨hmem, hne⟩, hnot⟩
+      exact ⟨hmem, fun h => h.elim (fun heq => hne (by cases heq; rfl)) hnot⟩
+    · rintro ⟨hmem, hnot⟩
+      refine ⟨⟨hmem, fun heq => hnot (.inl ?_)⟩, fun h => hnot (.inr h)⟩
+      cases row; cases first; simp_all
 
 /-- Starting with a complete unique pending inventory, commit a subset of
 its exact receipts and make no other sender changes. Processing the remaining
@@ -159,10 +175,11 @@ complete inventory with the same receipts then recovers the exact sender
 state of an uninterrupted batch, regardless of the recovery hints. -/
 public theorem replay_remaining (initial : Ledger) (inventory committed remaining : List Row)
     (hints : List Id)
-    (complete : ∀ row, row ∈ inventory ↔ row ∈ initial.journal.pending)
+    (complete : ∀ row, row ∈ inventory ↔ (row.id, row.binding) ∈ initial.journal.pending)
     (unique : (inventory.map Occurrence.id).Nodup)
     (subset : committed ⊆ inventory) (once : committed.Nodup)
-    (current : ∀ row, row ∈ remaining ↔ row ∈ (committed.foldl accept initial).journal.pending)
+    (current : ∀ row, row ∈ remaining ↔
+      (row.id, row.binding) ∈ (committed.foldl accept initial).journal.pending)
     (dedup : (remaining.map Occurrence.id).Nodup) :
     let recovered := (prioritize hints remaining).foldl accept (committed.foldl accept initial)
     recovered = inventory.foldl accept initial ∧ recovered.journal.pending = ∅ := by
@@ -182,90 +199,14 @@ public theorem replay_remaining (initial : Ledger) (inventory committed remainin
   rw [List.foldl_append] at same
   dsimp only
   rw [hint_order_preserves_journal _ _ _ dedup, ← same]
-  refine ⟨rfl, Set.eq_empty_of_forall_notMem fun r => ?_⟩
-  rw [pending_after_receipts, complete]
-  exact fun pair => pair.2 pair.1
+  refine ⟨rfl, Set.eq_empty_of_forall_notMem fun ⟨id, binding⟩ => ?_⟩
+  have h := pending_after_receipts receipt initial inventory ⟨id, binding⟩
+  rw [complete] at h
+  exact fun mem => (h.mp mem).2 (h.mp mem).1
 
 end Recovery
 
-/-- Permuting proposals of different receipts for the same occurrence can
-change its retained evidence. Both executions retain the first receipt. -/
-public theorem conflicting_receipts_are_order_sensitive :
-    let occurrence : Occurrence Unit Unit Unit := ⟨(), (), ()⟩
-    let pending : State Unit Unit Unit Bool := fun _ => some ⟨occurrence.binding, none⟩
-    let first := (pending.acknowledge occurrence false).2
-    let second := (pending.acknowledge occurrence true).2
-    (first.acknowledge occurrence true).2 () = some ⟨occurrence.binding, some false⟩ ∧
-      (second.acknowledge occurrence false).2 () = some ⟨occurrence.binding, some true⟩ := by
-  exact ⟨rfl, rfl⟩
-
-omit [DecidableEq Receipt] in
-/-- The replay bit of a record tests only the binding, whether pending
-or already acknowledged. -/
-private theorem record_replayed (state : State Id Destination Payload Receipt)
-    (row : Occurrence Id Destination Payload) :
-    (state.record row).1 = .replayed ↔ ∃ prior, state row.id = some ⟨row.binding, prior⟩ := by
-  cases found : state row.id with
-  | none => simp [State.record, found]
-  | some entry =>
-    obtain ⟨binding, prior⟩ := entry
-    simp [State.record, found]
-
-/-- The replay bit of an acknowledgement also tests the exact receipt. -/
-private theorem acknowledgement_replayed (state : State Id Destination Payload Receipt)
-    (row : Occurrence Id Destination Payload) (receipt : Receipt) :
-    (state.acknowledge row receipt).1 = .replayed ↔
-      state row.id = some ⟨row.binding, some receipt⟩ := by
-  cases found : state row.id with
-  | none => simp [State.acknowledge, found]
-  | some entry =>
-    obtain ⟨binding, prior⟩ := entry
-    by_cases same : binding = row.binding
-    · cases prior <;> simp [State.acknowledge, found, same]
-    · simp [State.acknowledge, found, same]
-
-/-- At one identity the two replay tests characterize the whole retained
-entry. Each proposal starts independently from the compared state. No
-lookup, inventory, post-state or failed write outcome is observed. -/
-public theorem replay_tests_iff (left right : State Id Destination Payload Receipt) (id : Id) :
-    (∀ binding, let row := (⟨id, binding⟩ : Occurrence Id Destination Payload)
-      ((left.record row).1 = .replayed ↔ (right.record row).1 = .replayed) ∧
-      ∀ receipt, (left.acknowledge row receipt).1 = .replayed ↔
-        (right.acknowledge row receipt).1 = .replayed) ↔ left id = right id := by
-  simp only [record_replayed, acknowledgement_replayed]
-  constructor
-  · intro agree
-    cases l : left id with
-    | none =>
-      cases r : right id with
-      | none => rfl
-      | some e =>
-        obtain ⟨b, p⟩ := e
-        obtain ⟨_, bad⟩ := (agree b).1.mpr ⟨p, r⟩
-        cases l.symm.trans bad
-    | some e =>
-      obtain ⟨b, p⟩ := e
-      obtain ⟨q, found⟩ := (agree b).1.mp ⟨p, l⟩
-      cases p with
-      | some receipt => exact ((agree b).2 receipt |>.mp l).symm
-      | none =>
-        cases q with
-        | none => exact found.symm
-        | some receipt => cases l.symm.trans ((agree b).2 receipt |>.mpr found)
-  · intro same
-    simp [same]
-
-/-- Two acknowledged entries have the same occurrence and acknowledgement
-sets. A consumer retry of its original receipt still distinguishes them. -/
-public theorem same_journal_different_retry :
-    let row : Occurrence Unit Unit Unit := ⟨(), (), ()⟩
-    let pending : State Unit Unit Unit Bool := fun _ => some ⟨row.binding, none⟩
-    let left := (pending.acknowledge row false).2
-    let right := (pending.acknowledge row true).2
-    left.journal = right.journal ∧
-    left.record row = (.replayed, left) ∧ right.record row = (.replayed, right) ∧
-    left.acknowledge row false = (.replayed, left) ∧ right.acknowledge row false = (.conflict, right) := by
-  refine ⟨?_, rfl, rfl, rfl, rfl⟩
-  simp only [State.journal_acknowledge]
+export Hydra.Semantics.TwoStageLedger.Keyed
+  (conflicting_receipts_are_order_sensitive replay_tests_iff same_journal_different_retry)
 
 end Hydra.Controller.Notifications

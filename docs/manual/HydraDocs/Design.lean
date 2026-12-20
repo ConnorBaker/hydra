@@ -1,8 +1,7 @@
 import HydraSemantics.BackendContract
 import HydraCompletionApi.Capacity
 import HydraCompletionLaws.Capacity
-import HydraCompletionApi.Delivery
-import HydraCompletionLaws.Delivery
+import HydraSemantics.TwoStageLedger
 import HydraFoundation.Demand
 import HydraFoundationProof.Demand
 import HydraStoreApi.Evaluation
@@ -182,7 +181,7 @@ If publication is required, an accepted request needs {bpref "standing-release"}
 
 Shared work remains due while any {bpref "authorized-demand-withdrawal"}[reason] survives. Here each delivery event identifies a subscriber generation and an occurrence.
 
-{formula}`Hydra.Delivery.Journal.pending`
+{formula}`Hydra.Semantics.TwoStageLedger.Journal.pending`
 
 One {bpref "standing-delivery-recovery"}[subscriber’s receipt] leaves the others’ obligations intact. Withdrawal alone gives no authority to stop active work.
 

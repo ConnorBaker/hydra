@@ -14,9 +14,11 @@ import all HydraRegistryLaws.GrantRecoveryTrace
 import all HydraAuthorityLaws.Execution.ConcurrentGrants
 import all HydraAuthorityLaws.Execution.InvocationHistory
 import all HydraCompletionApi.Completion
-import all HydraAuthority.CompletionFailover
+import all HydraAuthorityLaws.CompletionFailover
 import all HydraAuthority.CompletionJournal
+import HydraAuthorityLaws.CompletionJournal
 import all HydraCompletionApi.GrantRecovery
+public import HydraAuthorityLaws.Execution.GrantRecovery
 import all HydraCompletionApi.AuthorizedCompletion
 public import HydraFoundationProof.WP
 public import HydraWorkerLaws.WorkerDispatch.Grant

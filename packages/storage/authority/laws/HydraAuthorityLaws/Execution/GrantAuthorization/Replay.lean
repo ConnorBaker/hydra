@@ -2,10 +2,13 @@ module
 
 public import HydraAuthorityLaws.AuthorityHandoff
 public import HydraAuthority.CompletionJournal
+import HydraAuthorityLaws.CompletionJournal
 public import Mathlib.Order.Filter.AtTopBot.Basic
 import all HydraAuthorityLaws.AuthorityHandoff
 import all HydraAuthority.AuthorityPromotion
 import all HydraAuthority.CompletionJournal
+import HydraAuthorityLaws.CompletionJournal
+public import HydraAuthorityLaws.Execution.GrantRecovery
 import all HydraCompletionApi.GrantRecovery
 import all HydraCompletionApi.AuthorizedCompletion
 

@@ -14,7 +14,7 @@ import all HydraNotifications.Notifications.Runtime
 
 namespace Hydra.Controller.Notifications.Runtime
 
-open Hydra.WP Std.WP
+open Hydra.WP Std.WP Hydra.Semantics
 
 variable {Id Destination Payload Receipt : Type}
 
@@ -222,12 +222,12 @@ has a corresponding attempt on its immutable destination and payload. -/
 public theorem complete_sweep {inventory : List Row} {u : World}
     (state : Ledger)
     (read : store.pending s = .ok inventory u)
-    (complete : ∀ row, row ∈ inventory ↔ row ∈ state.journal.pending)
+    (complete : ∀ row, row ∈ inventory ↔ (row.id, row.binding) ∈ state.journal.pending)
     (unique : (inventory.map Occurrence.id).Nodup)
     (run : reconcile store receiver hints s = ⟨.ok results, t⟩) :
     (results.map Prod.fst).Nodup ∧
       (∀ id, id ∈ results.map Prod.fst ↔ ∃ binding, state id = some ⟨binding, none⟩) ∧
-      ∀ row ∈ state.journal.pending, ∃ x y result,
+      ∀ row : Row, (row.id, row.binding) ∈ state.journal.pending → ∃ x y result,
         (attempt store receiver row).toBaseIO x = ⟨result, y⟩ ∧ (row.id, result) ∈ results := by
   have trace := reconcile_trace store receiver hints s
   rw [read] at trace
@@ -241,9 +241,9 @@ public theorem complete_sweep {inventory : List Row} {u : World}
     rw [perm.mem_iff, List.mem_map]
     constructor
     · rintro ⟨⟨_, binding⟩, mem, rfl⟩
-      exact ⟨binding, (State.mem_pending_iff ..).mp ((complete _).mp mem)⟩
+      exact ⟨binding, (TwoStageLedger.Keyed.State.mem_pending_iff ..).mp ((complete _).mp mem)⟩
     · rintro ⟨binding, found⟩
-      exact ⟨⟨id, binding⟩, (complete _).mpr ((State.mem_pending_iff ..).mpr found), rfl⟩
+      exact ⟨⟨id, binding⟩, (complete _).mpr ((TwoStageLedger.Keyed.State.mem_pending_iff ..).mpr found), rfl⟩
   · intro row pending
     exact walk.attempted row ((prioritize_perm ..).mem_iff.mpr ((complete row).mpr pending))
 
@@ -265,19 +265,19 @@ public theorem retained (steps : Relation.ReflTransGen Update initial later)
     cases step with
     | record row =>
       by_cases same : row.id = id
-      · simp [State.record, same, ih]
-      · unfold State.record
-        split <;> simp [Function.update, Ne.symm same, ih]
+      · simp [TwoStageLedger.Keyed.State.record, same, ih]
+      · unfold TwoStageLedger.Keyed.State.record
+        split <;> simp [TwoStageLedger.Keyed.updateEntry, Ne.symm same, ih]
     | acknowledge row r =>
       by_cases same : row.id = id
-      · simp [State.acknowledge, same, ih]
+      · simp [TwoStageLedger.Keyed.State.acknowledge, same, ih]
         split <;> exact ih
-      · unfold State.acknowledge
+      · unfold TwoStageLedger.Keyed.State.acknowledge
         split
         · exact ih
         · split
           · exact ih
-          · split <;> simp [Function.update, Ne.symm same, ih]
+          · split <;> simp [TwoStageLedger.Keyed.updateEntry, Ne.symm same, ih]
 
 /-- A committed receipt survives every modeled update even if the writer's
 reply was lost. A replacement with a complete current inventory omits its
@@ -286,13 +286,15 @@ public theorem retained_receipt {inventory : List Row} {u : World} (row : Row)
     (known : initial row.id = some ⟨row.binding, some receipt⟩)
     (steps : Relation.ReflTransGen Update initial later)
     (read : store.pending s = .ok inventory u)
-    (complete : ∀ r, r ∈ inventory ↔ r ∈ later.journal.pending)
+    (complete : ∀ r : Row, r ∈ inventory ↔ (r.id, r.binding) ∈ later.journal.pending)
     (unique : (inventory.map Occurrence.id).Nodup)
     (run : reconcile store receiver hints s = ⟨.ok results, t⟩) :
     later row.id = some ⟨row.binding, some receipt⟩ ∧
-      later.acknowledge row receipt = (.replayed, later) ∧ row.id ∉ results.map Prod.fst := by
+      later.acknowledge row.id row.binding receipt = (.replayed, later) ∧
+      row.id ∉ results.map Prod.fst := by
   have same := retained steps known
-  refine ⟨same, later.acknowledge_replay row receipt same, fun included => ?_⟩
+  refine ⟨same, TwoStageLedger.Keyed.State.acknowledge_replay later row.id row.binding receipt same,
+    fun included => ?_⟩
   obtain ⟨_, found⟩ := ((complete_sweep later read complete unique run).2.1 row.id).mp included
   cases same.symm.trans found
 
@@ -523,34 +525,34 @@ public theorem reconcile_partition {store : Store Id Destination Payload Receipt
     reconcile store receiver hints s =
       (do
         let hinted ← (inventory.filter fun occ : Row => hints.contains occ.id).mapM
-          (oneWithM EIO.toBaseIO store.toM receiver.toM)
+          (oneWithM EIO.toBaseIO store receiver)
         let rest ← (inventory.filter fun occ : Row => !hints.contains occ.id).mapM
-          (oneWithM EIO.toBaseIO store.toM receiver.toM)
+          (oneWithM EIO.toBaseIO store receiver)
         pure (Except.ok (hinted ++ rest)) : BaseIO _) u := by
   cases hres : ((prioritize hints inventory).mapM
-      (oneWithM EIO.toBaseIO store.toM receiver.toM) : BaseIO _) u with
+      (oneWithM EIO.toBaseIO store receiver) : BaseIO _) u with
   | mk out v =>
     have hrun : reconcile store receiver hints s = ⟨.ok out, v⟩ := by
       unfold reconcile
       exact (BaseIO.bind_of_mk _ (EIO.toBaseIO_eq_ok.mpr read)).trans
         ((BaseIO.bind_of_mk _ hres).trans (Triple.BaseIO_of (by vcgen)))
     have hpart :
-        ((prioritize hints inventory).mapM (oneWithM EIO.toBaseIO store.toM receiver.toM) >>=
+        ((prioritize hints inventory).mapM (oneWithM EIO.toBaseIO store receiver) >>=
           fun xs => pure (Except.ok (ε := IO.Error) xs) : BaseIO _) =
         (do
           let hinted ← (inventory.filter fun occ : Row => hints.contains occ.id).mapM
-            (oneWithM EIO.toBaseIO store.toM receiver.toM)
+            (oneWithM EIO.toBaseIO store receiver)
           let rest ← (inventory.filter fun occ : Row => !hints.contains occ.id).mapM
-            (oneWithM EIO.toBaseIO store.toM receiver.toM)
+            (oneWithM EIO.toBaseIO store receiver)
           pure (Except.ok (ε := IO.Error) (hinted ++ rest)) : BaseIO _) := by
       unfold prioritize
       rw [List.mapM_append]
       simp only [bind_assoc, pure_bind]
     have hrhs : (do
         let hinted ← (inventory.filter fun occ : Row => hints.contains occ.id).mapM
-          (oneWithM EIO.toBaseIO store.toM receiver.toM)
+          (oneWithM EIO.toBaseIO store receiver)
         let rest ← (inventory.filter fun occ : Row => !hints.contains occ.id).mapM
-          (oneWithM EIO.toBaseIO store.toM receiver.toM)
+          (oneWithM EIO.toBaseIO store receiver)
         pure (Except.ok (ε := IO.Error) (hinted ++ rest)) : BaseIO _) u = ⟨.ok out, v⟩ := by
       rw [← hpart]
       exact (BaseIO.bind_of_mk _ hres).trans (Triple.BaseIO_of (by vcgen))

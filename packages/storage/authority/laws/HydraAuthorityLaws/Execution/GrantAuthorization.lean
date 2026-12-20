@@ -88,8 +88,8 @@ private theorem grant_other_key (s : S) (call other : Call) (different : call.ke
       · split <;> simp [different]
       · rfl
     simp only [GrantRecovery.State.grant, fresh, Prod.map, GrantRecovery.State.remember, id_eq,
-      Function.update_of_ne (pairs _), GrantRecovery.State.pendingDispatch, authority,
-      GrantRecovery.State.currentRecord]
+      Semantics.WithReceipts.updateKey, pairs, GrantRecovery.State.pendingDispatch, authority,
+      GrantRecovery.State.currentRecord, ↓reduceIte]
     simp [ite_apply, different]
 
 variable [Fintype Resource] [AddCommMonoid Quantity] [LE Quantity] [DecidableLE Quantity]

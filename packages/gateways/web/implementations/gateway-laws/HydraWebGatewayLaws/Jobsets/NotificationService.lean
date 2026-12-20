@@ -23,7 +23,7 @@ availability and a protected sender history across replacement. -/
 
 namespace Hydra.Web.Jobsets.BuildNotifications.Subscription
 
-open Filter Hydra.Controller.Notifications
+open Filter Hydra.Controller.Notifications Hydra.Semantics
 open BuildDecisions
 open BuildDecisions.V1 (outboxScope inboxScope)
 
@@ -50,7 +50,7 @@ public structure Visit (row : Row) where
   /-- Evidence for that actual inventory call. -/
   inventory : ∃ rows u,
     (pass.sender (outboxScope row.id.1.history row.id.2)).pending pass.start = .ok rows u ∧
-    (∀ r, r ∈ rows ↔ r ∈ state.journal.pending) ∧ (rows.map Occurrence.id).Nodup
+    (∀ r : Row, r ∈ rows ↔ (r.id, r.binding) ∈ state.journal.pending) ∧ (rows.map Occurrence.id).Nodup
 
 namespace Visit
 
@@ -93,8 +93,8 @@ between inventories. No commitment is inferred from an IO error. -/
 public def Corresponds (v : Visit row) (later : History) : Prop :=
   ∀ reply, (row.id, .ok (.acknowledgement reply)) ∈ v.results →
     ∃ writing : History, Relation.ReflTransGen Runtime.Update v.state writing ∧
-      (writing.acknowledge row row).1 = reply ∧
-      Relation.ReflTransGen Runtime.Update (writing.acknowledge row row).2 later
+      (writing.acknowledge row.id row.binding row).1 = reply ∧
+      Relation.ReflTransGen Runtime.Update (writing.acknowledge row.id row.binding row).2 later
 
 /-- The occurrence is settled in the retained sender and absent from this
 pass's results. Its downstream processing is independent. -/
@@ -165,17 +165,17 @@ public theorem progress (v next : Visit row)
   obtain ⟨receipt, hit⟩ := Inbox.present (row := row) ⟨none, owed⟩ before
   cases receipt with
   | none =>
-    have ack : (writing.acknowledge row row).2 row.id = some ⟨row.binding, some row⟩ := by
-      simp [State.acknowledge, hit]
-    exact ⟨⟨reply, member, .inl (by rw [← answer]; simp [State.acknowledge, hit])⟩,
+    have ack : (writing.acknowledge row.id row.binding row).2 row.id = some ⟨row.binding, some row⟩ := by
+      simp [TwoStageLedger.Keyed.State.acknowledge, TwoStageLedger.Keyed.updateEntry, hit]
+    exact ⟨⟨reply, member, .inl (by rw [← answer]; simp [TwoStageLedger.Keyed.State.acknowledge, hit])⟩,
       next.kept ack after⟩
   | some r =>
-    have ack : (writing.acknowledge row row).2 row.id = some ⟨row.binding, some r⟩ := by
-      simp [State.acknowledge, hit]
+    have ack : (writing.acknowledge row.id row.binding row).2 row.id = some ⟨row.binding, some r⟩ := by
+      simp [TwoStageLedger.Keyed.State.acknowledge, hit]
     obtain ⟨latest, skip⟩ := next.kept ack after
     have eq := canonical r latest
     subst r
-    exact ⟨⟨reply, member, .inr (by rw [← answer]; simp [State.acknowledge, hit])⟩,
+    exact ⟨⟨reply, member, .inr (by rw [← answer]; simp [TwoStageLedger.Keyed.State.acknowledge, hit])⟩,
       latest, skip⟩
 
 /-- From any pending cut, recurring joint opportunities suffice for permanent
@@ -250,10 +250,12 @@ private def sample (s : World) (cause : IO.Error) (write admit : Bool) : Visit i
   state := waiting
   inventory := by
     refine ⟨[item], s, EIO.pure_eq .., ?_, by simp⟩
-    rintro ⟨id, binding⟩
-    rw [State.mem_pending_iff]
-    by_cases eq : id = item.id
-    · subst id
+    intro r
+    rw [TwoStageLedger.Keyed.State.mem_pending_iff]
+    by_cases eq : r.id = item.id
+    · cases r with | mk id binding =>
+      dsimp only at eq
+      subst id
       simp [waiting, item, eq_comm]
     · simp [waiting, Function.update, eq]
       exact fun h => eq (congrArg Occurrence.id h)
@@ -279,13 +281,13 @@ private def done (s : World) (cause : IO.Error) : Visit item :=
       simp only [prioritize, List.filter] at walk
       cases walk
       exact hrec⟩
-    state := (waiting.acknowledge item item).2
+    state := (waiting.acknowledge item.id item.binding item).2
     inventory := by
       refine ⟨[], s, EIO.pure_eq .., ?_, by simp⟩
       intro r
-      rw [State.mem_pending_iff]
+      rw [TwoStageLedger.Keyed.State.mem_pending_iff]
       by_cases eq : r.id = item.id <;>
-        simp [State.acknowledge, waiting, Function.update, eq] }
+        simp [TwoStageLedger.Keyed.State.acknowledge, TwoStageLedger.Keyed.updateEntry, waiting, Function.update, eq] }
 
 /-- A joint opportunity and subsequent replacement satisfying every
 progress premise, with a recorded sender reply and an empty next sweep. -/
@@ -304,9 +306,9 @@ public theorem joint (s : World) (cause : IO.Error) :
   · intro reply member
     simp [sample] at member
     subst reply
-    exact ⟨waiting, .refl, by simp [State.acknowledge, waiting], .refl⟩
-  · simp [done, State.acknowledge, waiting, eq_comm]
-  · simp [Settled, done, State.acknowledge, waiting]
+    exact ⟨waiting, .refl, by simp [TwoStageLedger.Keyed.State.acknowledge, waiting], .refl⟩
+  · simp [done, TwoStageLedger.Keyed.State.acknowledge, TwoStageLedger.Keyed.updateEntry, waiting, eq_comm]
+  · simp [Settled, done, TwoStageLedger.Keyed.State.acknowledge, TwoStageLedger.Keyed.updateEntry, waiting]
 
 /-- Separate recurring availability does not guarantee service. Both
 journals reopen on every sweep. On contact rounds the sender fails,

@@ -17,7 +17,7 @@ public import HydraNotificationsLaws.Notifications.Runtime
 
 namespace Hydra.Controller.Notifications.Inbox
 
-open Hydra.Protocol
+open Hydra.Protocol Hydra.Semantics
 open Hydra.WP Std.WP
 
 variable {Id Destination Payload Evidence : Type}
@@ -143,7 +143,7 @@ recipient model can decline evidence exactly for a conflicting binding.
 The attempt then ends at that write, before verification. -/
 public theorem no_receipt_iff {before : State Id Destination Payload Evidence} {a b : World}
     (pending : sender.lookup row.id s = .ok (some ⟨row.binding, none⟩) a)
-    (record : inbox.record row a = .ok (before.record row).1 b) :
+    (record : inbox.record row a = .ok (before.record row.id row.binding).1 b) :
     attempt sender (receiver inbox) row s = .ok .noReceipt t ↔
       t = b ∧ ∃ entry, before row.id = some entry ∧ entry.binding ≠ row.binding := by
   unfold attempt
@@ -160,7 +160,7 @@ public theorem no_receipt_iff {before : State Id Destination Payload Evidence} {
       obtain ⟨st, w, hrec, hret⟩ := EIO.bind_ok hdel
       rw [record] at hrec
       obtain ⟨hst, rfl⟩ := EST.Out.ok.inj hrec
-      have hconf : (before.record row).1 = .conflict ∧ b = u := by
+      have hconf : (before.record row.id row.binding).1 = .conflict ∧ b = u := by
         cases st with
         | conflict =>
           have hb : b = u := by apply Triple.of_ok hret; vcgen; simp_all
@@ -170,15 +170,16 @@ public theorem no_receipt_iff {before : State Id Destination Payload Evidence} {
         | unknown =>
           exfalso
           cases hit : before row.id with
-          | none => simp [State.record, hit] at hst
+          | none => simp [TwoStageLedger.Keyed.State.record, hit] at hst
           | some entry =>
-            by_cases eq : entry.binding = row.binding <;> simp [State.record, hit, eq] at hst
+            by_cases eq : entry.binding = row.binding <;>
+              simp [TwoStageLedger.Keyed.State.record, hit, eq] at hst
       obtain ⟨hconf, rfl⟩ := hconf
       cases hit : before row.id with
-      | none => simp [State.record, hit] at hconf
+      | none => simp [TwoStageLedger.Keyed.State.record, hit] at hconf
       | some entry =>
         by_cases eq : entry.binding = row.binding
-        · simp [State.record, hit, eq] at hconf
+        · simp [TwoStageLedger.Keyed.State.record, hit, eq] at hconf
         · exact ⟨rfl, entry, rfl, eq⟩
     | some ev =>
       exfalso
@@ -190,7 +191,8 @@ public theorem no_receipt_iff {before : State Id Destination Payload Evidence} {
         obtain ⟨_, _, _, hfin⟩ := EIO.bind_ok hlast
         exfalso; apply Triple.of_ok hfin; vcgen; simp_all
   · rintro ⟨rfl, entry, hit, wrong⟩
-    rw [before.record_known row entry hit, ite_eq_right wrong] at record
+    rw [TwoStageLedger.Keyed.State.record_known before row.id row.binding entry hit,
+      ite_eq_right wrong] at record
     have hdel : (receiver inbox).deliver row a = .ok none t := by
       unfold receiver; dsimp only
       rw [EIO.bind_of_ok _ record]
@@ -216,18 +218,18 @@ public theorem present {initial later : State Id Destination Payload Evidence}
     | record other =>
       refine ⟨prior, ?_⟩
       by_cases same : other.id = row.id
-      · simp [State.record, same, hit]
-      · unfold State.record
-        split <;> simp [Function.update, Ne.symm same, hit]
+      · simp [TwoStageLedger.Keyed.State.record, same, hit]
+      · unfold TwoStageLedger.Keyed.State.record
+        split <;> simp [TwoStageLedger.Keyed.updateEntry, Ne.symm same, hit]
     | acknowledge other value =>
       by_cases same : other.id = row.id
-      · simp [State.acknowledge, same, hit]
+      · simp [TwoStageLedger.Keyed.State.acknowledge, same, hit]
         split
-        · cases prior <;> simp [hit, Function.update]
+        · cases prior <;> simp [hit, TwoStageLedger.Keyed.updateEntry]
         · exact ⟨_, hit⟩
       · refine ⟨prior, ?_⟩
-        unfold State.acknowledge
-        repeat split <;> try simp [Function.update, Ne.symm same, hit]
+        unfold TwoStageLedger.Keyed.State.acknowledge
+        repeat split <;> try simp [TwoStageLedger.Keyed.updateEntry, Ne.symm same, hit]
 
 /-- Suppose a lost recipient reply followed an actual admission. After
 replacement a retry can submit the same evidence without another deposit.
@@ -243,37 +245,38 @@ public theorem recover
     (first : previous.lookup row.id start = .ok (some ⟨row.binding, none⟩) looked)
     (lost : original.record row looked = .error cause failed)
     (fresh : initial row.id = none)
-    (history : Relation.ReflTransGen Runtime.Update (initial.record row).2 before)
+    (history : Relation.ReflTransGen Runtime.Update (initial.record row.id row.binding).2 before)
     (pending : sender.lookup row.id s = .ok (some ⟨row.binding, none⟩) a)
-    (record : inbox.record row a = .ok (before.record row).1 b)
-    (interleaved : Relation.ReflTransGen Runtime.Update (before.record row).2 checked)
+    (record : inbox.record row a = .ok (before.record row.id row.binding).1 b)
+    (interleaved : Relation.ReflTransGen Runtime.Update (before.record row.id row.binding).2 checked)
     (lookup : inbox.lookup row.id b = .ok (checked row.id) c)
     (eligible : writing row.id = some ⟨row.binding, none⟩ ∨
       writing row.id = some ⟨row.binding, some row⟩)
-    (responded : sender.acknowledge row row c = .ok (writing.acknowledge row row).1 t)
-    (preserved : Relation.ReflTransGen Runtime.Update (writing.acknowledge row row).2 later) :
+    (responded : sender.acknowledge row row c = .ok (writing.acknowledge row.id row.binding row).1 t)
+    (preserved : Relation.ReflTransGen Runtime.Update (writing.acknowledge row.id row.binding row).2 later) :
     attempt previous (receiver original) row start = .error cause failed ∧
-    before.record row = (.replayed, before) ∧
+    before.record row.id row.binding = (.replayed, before) ∧
     inbox.record row a = .ok .replayed b ∧
     (∃ reply, attempt sender (receiver inbox) row s = .ok (.acknowledgement reply) t ∧
       (reply = .recorded ∨ reply = .replayed)) ∧
-    later row.id = some ⟨row.binding, some row⟩ ∧ row ∉ later.journal.pending ∧
+    later row.id = some ⟨row.binding, some row⟩ ∧ (row.id, row.binding) ∉ later.journal.pending ∧
     (RequestReply.caller row (Accepts (checked row.id))).MTr .ready
       [.request row, .response row] (.accepted row) := by
-  have deposited : (initial.record row).2 row.id = some ⟨row.binding, none⟩ := by
-    simp [State.record, fresh]
+  have deposited : (initial.record row.id row.binding).2 row.id = some ⟨row.binding, none⟩ := by
+    simp [TwoStageLedger.Keyed.State.record, TwoStageLedger.Keyed.updateEntry, fresh]
   obtain ⟨prior, found⟩ := present (row := row) ⟨_, deposited⟩ history
-  have replay : before.record row = (.replayed, before) := by
-    simp [State.record, found]
+  have replay : before.record row.id row.binding = (.replayed, before) := by
+    simp [TwoStageLedger.Keyed.State.record, found]
   rw [replay] at record interleaved
   obtain ⟨current, read⟩ := present (row := row) ⟨_, found⟩ interleaved
-  have committed : ((writing.acknowledge row row).1 = .recorded ∨
-      (writing.acknowledge row row).1 = .replayed) ∧
-      (writing.acknowledge row row).2 row.id = some ⟨row.binding, some row⟩ := by
-    rcases eligible with live | live <;> simp [State.acknowledge, live]
+  have committed : ((writing.acknowledge row.id row.binding row).1 = .recorded ∨
+      (writing.acknowledge row.id row.binding row).1 = .replayed) ∧
+      (writing.acknowledge row.id row.binding row).2 row.id = some ⟨row.binding, some row⟩ := by
+    rcases eligible with live | live <;>
+      simp [TwoStageLedger.Keyed.State.acknowledge, TwoStageLedger.Keyed.updateEntry, live]
   have known := Runtime.retained preserved committed.2
   refine ⟨interrupted first lost, replay, record, ⟨_, attempt_iff.mpr ?_, committed.1⟩,
-    known, by rw [State.mem_pending_iff, known]; simp,
+    known, by rw [TwoStageLedger.Keyed.State.mem_pending_iff, known]; simp,
     RequestReply.response_trace ⟨rfl, current, read⟩⟩
   rw [read] at lookup
   exact ⟨a, b, c, .replayed, current, pending, record, .inr rfl, lookup, responded⟩
@@ -285,10 +288,10 @@ one attempt at its indicated cut. -/
 public theorem processing_independent :
     let item : Occurrence Unit Unit Unit := ⟨(), (), ()⟩
     let empty : State Unit Unit Unit Bool := fun _ => none
-    let admitted := (empty.record item).2
-    let processed := (admitted.acknowledge item true).2
-    (admitted.acknowledge item true).1 = .recorded ∧
-    (processed.acknowledge item true).1 = .replayed ∧
+    let admitted := (empty.record item.id item.binding).2
+    let processed := (admitted.acknowledge item.id item.binding true).2
+    (admitted.acknowledge item.id item.binding true).1 = .recorded ∧
+    (processed.acknowledge item.id item.binding true).1 = .replayed ∧
     ∃ outbox : Store Unit Unit Unit (Occurrence Unit Unit Unit),
       ∀ cut ∈ [admitted, processed],
         (RequestReply.caller item (Accepts (cut item.id))).MTr .ready
@@ -300,12 +303,14 @@ public theorem processing_independent :
   intro item empty admitted processed
   let pending : State Unit Unit Unit (Occurrence Unit Unit Unit) := fun _ => some ⟨item.binding, none⟩
   let outbox : Store Unit Unit Unit (Occurrence Unit Unit Unit) :=
-    ⟨fun r => pure (pending.record r).1, fun r e => pure (pending.acknowledge r e).1,
+    ⟨fun r => pure (pending.record r.id r.binding).1,
+      fun r e => pure (pending.acknowledge r.id r.binding e).1,
       fun id => pure (pending id), pure [item]⟩
   refine ⟨rfl, rfl, outbox, ?_⟩
   intro cut member
   let destination : Store Unit Unit Unit Bool :=
-    ⟨fun r => pure (cut.record r).1, fun r e => pure (cut.acknowledge r e).1,
+    ⟨fun r => pure (cut.record r.id r.binding).1,
+      fun r e => pure (cut.acknowledge r.id r.binding e).1,
       fun id => pure (cut id), pure (if cut item.id = some ⟨item.binding, none⟩ then [item] else [])⟩
   have known : ∃ downstream, cut item.id = some ⟨item.binding, downstream⟩ := by
     simp only [List.mem_cons, List.not_mem_nil, or_false] at member
@@ -316,7 +321,7 @@ public theorem processing_independent :
   refine ⟨RequestReply.response_trace ⟨rfl, _, read⟩, destination, ?_⟩
   intro u
   have replay : destination.record item u = .ok .replayed u := by
-    simp only [destination, State.record, read, ite_true]
+    simp only [destination, TwoStageLedger.Keyed.State.record, read, ite_true]
     set_option experimental.vcgen true in
     apply Triple.ok_of; vcgen
   have hlook : destination.lookup item.id u = .ok (cut item.id) u := by
@@ -326,7 +331,7 @@ public theorem processing_independent :
   refine ⟨replay, hlook, attempt_iff.mpr ⟨u, u, u, _, downstream, ?_, replay, .inr rfl, ?_, ?_⟩⟩
   · simp only [outbox, pending]; set_option experimental.vcgen true in apply Triple.ok_of; vcgen
   · rw [← read]; exact hlook
-  · simp only [outbox, pending, State.acknowledge]; set_option experimental.vcgen true in apply Triple.ok_of; vcgen
+  · simp only [outbox, pending, TwoStageLedger.Keyed.State.acknowledge]; set_option experimental.vcgen true in apply Triple.ok_of; vcgen
 
 omit [DecidableEq Evidence] in
 /-- Any monad homomorphism commutes with `Inbox.receiverM`. -/

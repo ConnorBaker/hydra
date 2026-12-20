@@ -44,9 +44,9 @@ cannot cause a deposit or verify an acknowledgement. -/
     if row.id.2 = row.binding.destination then (Inbox.receiverM (route row.id.2)).verify row receipt
     else pure false
 
-/-- Viewing `Subscribers.receiver` as `ReceiverM IO` agrees definitionally with `receiverM`. -/
+/-- `Subscribers.receiver` agrees definitionally with `receiverM`. -/
 public theorem receiver_toM (route : Subscriber → InboxStore) :
-    (receiver route).toM = receiverM (fun s => (route s).toM) :=
+    receiver route = receiverM route :=
   rfl
 
 end Hydra.Controller.Notifications.Subscribers

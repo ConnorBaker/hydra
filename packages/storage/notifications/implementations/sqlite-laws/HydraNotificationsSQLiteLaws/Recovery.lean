@@ -18,7 +18,7 @@ namespace Hydra.Controller.Notifications.SQLite
 open Lean (ToJson FromJson)
 
 open JournalJson
-open Hydra.WP Std.WP
+open Hydra.WP Std.WP Hydra.Semantics
 
 section
 set_option experimental.vcgen true
@@ -48,33 +48,34 @@ public theorem commit_scope (table : String → Raw) (scope : String) (row : Raw
       (effect (table (encodeScope scope)) row receipt).2 ∧
     ∀ other, other ≠ scope →
       commit table scope row receipt (encodeScope other) = table (encodeScope other) := by
-  refine ⟨Function.update_self .., fun other ne => ?_⟩
-  exact Function.update_of_ne (fun eq => ne (distinct eq)) _ _
+  refine ⟨by simp [commit], fun other ne => ?_⟩
+  simp [commit, distinct.ne ne]
 
 /-- The conflict check for a repeated insert ignores a later receipt. -/
 public theorem effect_record (raw : Raw) (row : RawRow) :
-    effect raw row none = Prod.map tag id (raw.record row) := by
+    effect raw row none = Prod.map tag id (raw.record row.id row.binding) := by
   cases found : raw row.id with
-  | none => simp [effect, State.record, found, tag]
+  | none => simp [effect, TwoStageLedger.Keyed.State.record, found, tag]
   | some entry =>
     by_cases same : entry.binding = row.binding <;>
-      simp [effect, State.record, found, same, tag]
+      simp [effect, TwoStageLedger.Keyed.State.record, found, same, tag]
 
 /-- The update requires a matching binding and a null receipt. Replaying
 the first acknowledgement compares all three retained fields. -/
 public theorem effect_acknowledge (raw : Raw) (row : RawRow) (receipt : String) :
-    effect raw row (some receipt) = Prod.map tag id (raw.acknowledge row receipt) := by
+    effect raw row (some receipt) = Prod.map tag id (raw.acknowledge row.id row.binding receipt) := by
   cases found : raw row.id with
-  | none => simp [effect, State.acknowledge, found, tag]
+  | none => simp [effect, TwoStageLedger.Keyed.State.acknowledge, found, tag]
   | some entry =>
     obtain ⟨binding, prior⟩ := entry
     by_cases same : binding = row.binding
     · subst binding
       cases prior with
-      | none => simp [effect, State.acknowledge, found, tag]
+      | none => simp [effect, TwoStageLedger.Keyed.State.acknowledge, found, tag]
       | some r =>
-        by_cases eq : r = receipt <;> simp [effect, State.acknowledge, found, eq, tag]
-    · simp [effect, State.acknowledge, found, same, tag]
+        by_cases eq : r = receipt <;>
+          simp [effect, TwoStageLedger.Keyed.State.acknowledge, found, eq, tag]
+    · simp [effect, TwoStageLedger.Keyed.State.acknowledge, found, same, tag]
 
 section
 set_option experimental.vcgen true
@@ -145,7 +146,7 @@ variable [DecidableEq I] [DecidableEq D] [DecidableEq P] [DecidableEq R]
 
 /-- Convert the status from the insert or its fallback SELECT. -/
 public theorem Record.result (h : Record history scope raw after state row s t) :
-    (history.store scope : Store I D P R).record row s = .ok (state.record row).1 t := by
+    (history.store scope : Store I D P R).record row s = .ok (state.record row.id row.binding).1 t := by
   obtain ⟨snap, _, run⟩ := h
   rw [effect_record] at run
   rw [← (snap.rep.record snap.key snap.dest snap.payload row).1]
@@ -164,7 +165,8 @@ public theorem LostRecord.result {cause : IO.Error}
 
 /-- The actual result distinguishes exact replay from conflict and absence. -/
 public theorem Acknowledge.result (h : Acknowledge history scope raw after state row receipt s t) :
-    (history.store scope : Store I D P R).acknowledge row receipt s = .ok (state.acknowledge row receipt).1 t := by
+    (history.store scope : Store I D P R).acknowledge row receipt s =
+      .ok (state.acknowledge row.id row.binding receipt).1 t := by
   obtain ⟨snap, _, run⟩ := h
   rw [effect_acknowledge] at run
   rw [← (snap.rep.acknowledge snap.key snap.dest snap.payload snap.evidence row receipt).1]
@@ -197,7 +199,7 @@ omit [DecidableEq I] [DecidableEq D] [DecidableEq P] [DecidableEq R] in
 /-- Project the witnessed commit to the encoded journal. -/
 public theorem Record.effect
     (h : Record history scope raw after state row s t) :
-    after = (raw.record (encodeRow row)).2 := by
+    after = (raw.record (encodeRow row).id (encodeRow row).binding).2 := by
   rw [h.2.1, effect_record]
   rfl
 
@@ -206,7 +208,7 @@ omit [DecidableEq R] in
 /-- Interpret the durable cut independently of delivery of its reply. -/
 public theorem Record.committed
     (h : Record history scope raw after state row s t) :
-    Represents after (state.record row).2 := by
+    Represents after (state.record row.id row.binding).2 := by
   rw [h.effect]
   have snap := h.1
   exact (snap.rep.record snap.key snap.dest snap.payload row).2
@@ -216,7 +218,7 @@ omit [DecidableEq I] [DecidableEq D] [DecidableEq P] [DecidableEq R] in
 /-- Project the witnessed commit to the encoded journal. -/
 public theorem LostRecord.effect {cause : IO.Error}
     (h : LostRecord history scope raw after state row cause s t) :
-    after = (raw.record (encodeRow row)).2 := by
+    after = (raw.record (encodeRow row).id (encodeRow row).binding).2 := by
   rw [h.2.1, effect_record]
   rfl
 
@@ -225,7 +227,7 @@ omit [DecidableEq R] in
 /-- Interpret the durable cut independently of delivery of its reply. -/
 public theorem LostRecord.committed {cause : IO.Error}
     (h : LostRecord history scope raw after state row cause s t) :
-    Represents after (state.record row).2 := by
+    Represents after (state.record row.id row.binding).2 := by
   rw [h.effect]
   have snap := h.1
   exact (snap.rep.record snap.key snap.dest snap.payload row).2
@@ -235,14 +237,14 @@ omit [DecidableEq I] [DecidableEq D] [DecidableEq P] [DecidableEq R] in
 /-- Project the witnessed commit to the encoded journal. -/
 public theorem Acknowledge.effect
     (h : Acknowledge history scope raw after state row receipt s t) :
-    after = (raw.acknowledge (encodeRow row) (encode receipt)).2 := by
+    after = (raw.acknowledge (encodeRow row).id (encodeRow row).binding (encode receipt)).2 := by
   rw [h.2.1, effect_acknowledge]
   rfl
 
 /-- Interpret the durable cut independently of delivery of its reply. -/
 public theorem Acknowledge.committed
     (h : Acknowledge history scope raw after state row receipt s t) :
-    Represents after (state.acknowledge row receipt).2 := by
+    Represents after (state.acknowledge row.id row.binding receipt).2 := by
   rw [h.effect]
   have snap := h.1
   exact (snap.rep.acknowledge snap.key snap.dest snap.payload snap.evidence row receipt).2
@@ -252,14 +254,14 @@ omit [DecidableEq I] [DecidableEq D] [DecidableEq P] [DecidableEq R] in
 /-- Project the witnessed commit to the encoded journal. -/
 public theorem LostAcknowledge.effect {cause : IO.Error}
     (h : LostAcknowledge history scope raw after state row receipt cause s t) :
-    after = (raw.acknowledge (encodeRow row) (encode receipt)).2 := by
+    after = (raw.acknowledge (encodeRow row).id (encodeRow row).binding (encode receipt)).2 := by
   rw [h.2.1, effect_acknowledge]
   rfl
 
 /-- Interpret the durable cut independently of delivery of its reply. -/
 public theorem LostAcknowledge.committed {cause : IO.Error}
     (h : LostAcknowledge history scope raw after state row receipt cause s t) :
-    Represents after (state.acknowledge row receipt).2 := by
+    Represents after (state.acknowledge row.id row.binding receipt).2 := by
   rw [h.effect]
   have snap := h.1
   exact (snap.rep.acknowledge snap.key snap.dest snap.payload snap.evidence row receipt).2
@@ -281,7 +283,8 @@ public def Pending (history : History) (scope : String) (raw : Raw) (state : Led
 keys. The read may return an empty inventory. -/
 public theorem Pending.inventory (h : Pending history scope raw state s t) :
     ∃ rows, (history.store scope : Store I D P R).pending s = .ok rows t ∧
-      (∀ r, r ∈ rows ↔ r ∈ state.journal.pending) ∧ (rows.map Occurrence.id).Nodup := by
+      (∀ r, r ∈ rows ↔ (r.id, r.binding) ∈ state.journal.pending) ∧
+      (rows.map Occurrence.id).Nodup := by
   obtain ⟨snap, table, entries, lines, answer, rfl, scan, unique, run, count, fields⟩ := h
   obtain ⟨filtered, keys⟩ := scopedEntries_scan scope scan unique
   have frame := PendingAnswer.of_table filtered keys count fields

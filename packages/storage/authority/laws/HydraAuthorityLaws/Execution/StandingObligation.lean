@@ -1,9 +1,8 @@
 module
 
 public import HydraAuthorityLaws.Execution.RequestResolution
-public import HydraCompletionApi.Delivery
+public import HydraSemantics.TwoStageLedger
 public import HydraAuthority.WorkerExecution
-import all HydraCompletionApi.Delivery
 import all HydraAuthority.WorkerExecution
 import all HydraAuthorityLaws.Execution.RequestResolution
 import all HydraCompletionApi.EvidencedCompletion
@@ -21,6 +20,8 @@ namespace Hydra.StandingObligation
 open Completion (Key)
 open RequestResolution (Request)
 open WorkerExecution (Phase Event)
+open Hydra.Semantics
+open Hydra.Semantics.TwoStageLedger (Journal Change)
 
 section Selection
 
@@ -97,11 +98,11 @@ public structure Policy (Occurrence Work : Type*) where
 /-- Recovered, unacknowledged occurrences in the current service window
 justify every associated work item. Withdrawal is applied separately. -/
 public def owing (policy : Policy Occurrence Work)
-    (journal : Delivery.Journal (Key × Occurrence)) (now : Nat) : SetRel Key Work :=
+    (journal : TwoStageLedger.Journal (Key × Occurrence)) (now : Nat) : SetRel Key Work :=
   {p | ∃ c, (p.1,c) ∈ journal.recover.pending ∧
     policy.opens (p.1,c) ≤ now ∧ now < policy.expires (p.1,c) ∧ ((p.1,c),p.2) ∈ policy.supports}
 
-variable {policy : Policy Occurrence Work} {journal : Delivery.Journal (Key × Occurrence)}
+variable {policy : Policy Occurrence Work} {journal : TwoStageLedger.Journal (Key × Occurrence)}
   {now : Nat} {active : Set Key} {key : Key} {c : Occurrence} {work : Work}
 
 /-- Exact recovery at the effect from the underlying occurrence and receipt
@@ -111,8 +112,8 @@ public theorem reason_iff :
       key ∈ active ∧ ∃ c, (key,c) ∈ journal.occurred ∧ (key,c) ∉ journal.acknowledged ∧
         policy.opens (key,c) ≤ now ∧ now < policy.expires (key,c) ∧
         ((key,c),work) ∈ policy.supports := by
-  simp only [StandingPolicy.mem_reasons_iff, owing, Delivery.Journal.recover,
-    Delivery.Journal.pending, Set.mem_ofPred_eq, Set.mem_sdiff, and_assoc]
+  simp only [StandingPolicy.mem_reasons_iff, owing, TwoStageLedger.Journal.recover,
+    TwoStageLedger.Journal.pending, Set.mem_ofPred_eq, Set.mem_sdiff, and_assoc]
 
 /-- Record or retry a selected batch. Previously accepted receipts survive. -/
 public theorem pending_record {batch : Set (Key × Occurrence)} :
@@ -124,7 +125,7 @@ public theorem pending_record {batch : Set (Key × Occurrence)} :
 public theorem pending_ack {event : Key × Occurrence} :
     (key,c) ∈ (journal.acknowledge {event}).recover.pending ↔
       (key,c) ∈ journal.recover.pending ∧ (key,c) ≠ event := by
-  simp only [Delivery.Journal.recover_acknowledge, Delivery.Queue.acknowledge,
+  simp only [TwoStageLedger.Journal.recover_acknowledge, TwoStageLedger.Queue.acknowledge,
     Set.mem_sdiff, Set.mem_singleton_iff]
 
 /-- Recheck the complete relation at the execution boundary. Permission
@@ -225,7 +226,7 @@ and withdraws. A second subscriber still owed that very occurrence keeps
 the permission intact throughout the service window at each such check. -/
 public theorem selected_shared
     {terms : Policy (Citation Id Input Name Job Output Destination) Work}
-    {log : Delivery.Journal (Key × Citation Id Input Name Job Output Destination)}
+    {log : TwoStageLedger.Journal (Key × Citation Id Input Name Job Output Destination)}
     {other : Key} (authorized : request.authorizesWithdrawal key principal)
     (different : other ≠ key) (live : other ∈ active)
     (first : wants key citation.source citation.name citation.output citation.destination)
@@ -279,7 +280,7 @@ public theorem decision_race :
 /-- Live reasons for this execution are indexed by subscriber and
 occurrence. Several such reasons can belong to one generation. -/
 public def liveReasons (policy : Policy Occurrence Work)
-    (journal : Delivery.Journal (Key × Occurrence)) (now : Nat)
+    (journal : TwoStageLedger.Journal (Key × Occurrence)) (now : Nat)
     (active : Set Key) (work : Work) : Set (Key × Occurrence) :=
   {r | r.1 ∈ active ∧ r ∈ journal.recover.pending ∧
     policy.opens r ≤ now ∧ now < policy.expires r ∧ (r, work) ∈ policy.supports}
@@ -294,7 +295,7 @@ public theorem retire_after_ack_iff (receipts : Set (Key × Occurrence)) :
       ¬ liveReasons policy journal now active work ⊆ receipts := by
     rw [Set.not_subset]
     simp only [StandingPolicy.mem_image_iff_reasons, Set.nonempty_def, StandingPolicy.mem_reasons_iff,
-      owing, Delivery.Journal.recover_acknowledge, Delivery.Queue.acknowledge, Set.mem_ofPred_eq,
+      owing, TwoStageLedger.Journal.recover_acknowledge, TwoStageLedger.Queue.acknowledge, Set.mem_ofPred_eq,
       Set.mem_sdiff, liveReasons]
     constructor
     · rintro ⟨k, live, c, ⟨due, unpaid⟩, window⟩
@@ -309,7 +310,7 @@ preserves each live reason for this execution. Extra reasons are safe for
 this implication. Necessity allows arbitrary sets of matching receipts. -/
 public theorem retirement_safe_iff
     (policy index : Policy Occurrence Work)
-    (original recovered : Delivery.Journal (Key × Occurrence))
+    (original recovered : TwoStageLedger.Journal (Key × Occurrence))
     (now : Nat) (active : Set Key) (work : Work) :
     (∀ survivors ⊆ active, ∀ receipts,
       reconcile True (owing index (recovered.acknowledge receipts) now) survivors work .pending =
@@ -327,7 +328,7 @@ public theorem retirement_safe_iff
 /-- A recovered check covering an unacknowledged survivor changes no
 execution phase, even when interruption would otherwise be permitted. -/
 public theorem survivor_keeps_phase
-    {index : Policy Occurrence Work} {original recovered : Delivery.Journal (Key × Occurrence)}
+    {index : Policy Occurrence Work} {original recovered : TwoStageLedger.Journal (Key × Occurrence)}
     {survivors : Set Key} {receipts : Set (Key × Occurrence)} {event : Key × Occurrence}
     (cover : liveReasons policy original now active work ⊆ liveReasons index recovered now active work)
     (live : event ∈ liveReasons policy original now active work)
@@ -337,7 +338,7 @@ public theorem survivor_keeps_phase
   obtain ⟨_, due, window⟩ := cover live
   have keep : work ∈ (owing index (recovered.acknowledge receipts) now).image survivors := by
     refine ⟨event.1, remains, event.2, ?_, window⟩
-    rw [Delivery.Journal.recover_acknowledge]
+    rw [TwoStageLedger.Journal.recover_acknowledge]
     exact ⟨due, unpaid⟩
   simp [reconcile, keep]
 
@@ -347,11 +348,11 @@ only the complete journal still allows a start. -/
 public theorem same_subscribers_lost_start (owner other : Key) (different : other ≠ owner) :
     let request : Request Unit Unit Nat := ⟨owner, (), (), none, none⟩
     let terms : Policy Bool Unit := ⟨fun _ => 0, fun _ => 1, Set.univ⟩
-    let recovered : Delivery.Journal (Key × Bool) :=
+    let recovered : TwoStageLedger.Journal (Key × Bool) :=
       ⟨{(owner, false), (other, false)}, ∅, Set.empty_subset _⟩
     let original := recovered.record {(other, true)}
     let remaining := request.withdraw owner () {owner, other}
-    let after := fun (log : Delivery.Journal (Key × Bool)) =>
+    let after := fun (log : TwoStageLedger.Journal (Key × Bool)) =>
       reconcile True (owing terms (log.acknowledge {(other, false)}) 0) remaining () .pending
     owing terms original 0 = owing terms recovered 0 ∧
       (after original).start = (.started, .active) ∧
@@ -368,16 +369,16 @@ public theorem same_subscribers_lost_start (owner other : Key) (different : othe
   have retired : after recovered = .quiescent := by
     apply (retire_after_ack_iff _).mpr
     rintro ⟨k, x⟩
-    simp [liveReasons, active, terms, recovered, Delivery.Journal.recover, Delivery.Journal.pending]
+    simp [liveReasons, active, terms, recovered, TwoStageLedger.Journal.recover, TwoStageLedger.Journal.pending]
     grind
   refine ⟨?_, by simp [after, reconcile, live, Phase.start], by rw [retired]; rfl⟩
   ext ⟨k, w⟩
-  simp [owing, terms, original, recovered, Delivery.Journal.record,
-    Delivery.Journal.recover, Delivery.Journal.pending, Bool.exists_bool]
+  simp [owing, terms, original, recovered, TwoStageLedger.Journal.record,
+    TwoStageLedger.Journal.recover, TwoStageLedger.Journal.pending, Bool.exists_bool]
 
 section Replay
 
-open Delivery (Journal Change)
+open TwoStageLedger (Journal Change)
 
 /-- A receipt in the original journal makes an occurrence irrelevant to
 premature interruption. Otherwise the recovered journal must agree on both
@@ -558,7 +559,7 @@ public theorem stop_iff_no_live :
     liveReasons policy journal now active work = ∅ := by
   have stop : reconcile True (owing policy journal now) active work .pending = .quiescent ↔
       liveReasons policy journal now active work = ∅ := by
-    simpa [Delivery.Journal.acknowledge] using (retire_after_ack_iff (policy := policy) (journal := journal)
+    simpa [TwoStageLedger.Journal.acknowledge] using (retire_after_ack_iff (policy := policy) (journal := journal)
       (now := now) (active := active) (work := work) ∅)
   rw [← stop]
   unfold reconcile
@@ -572,7 +573,7 @@ have permission to interrupt, and stopping still holds its charge. -/
 public theorem stop_through_iff {horizon : Nat}
     (checked : liveReasons policy journal now active work = ∅) :
     (∀ effect, now ≤ effect → effect ≤ horizon → ∀ survivors ⊆ active,
-      ∀ later : Delivery.Journal (Key × Occurrence),
+      ∀ later : TwoStageLedger.Journal (Key × Occurrence),
         later.recover.pending ⊆ journal.recover.pending →
         reconcile True (owing policy later effect) survivors work .pending = .quiescent ∧
         reconcile True (owing policy later effect) survivors work .active = .stopping) ↔
@@ -608,7 +609,7 @@ public theorem withdrawal_window (owner other : Key) (different : other ≠ owne
     let survivors := request.withdraw owner () {owner, other}
     let terms : Policy Unit Unit :=
       ⟨fun event => if event.1 = owner then 0 else 1, fun _ => 2, Set.univ⟩
-    let log : Delivery.Journal (Key × Unit) :=
+    let log : TwoStageLedger.Journal (Key × Unit) :=
       ⟨{(owner, ()), (other, ())}, ∅, Set.empty_subset _⟩
     let check := fun t => reconcile True (owing terms log t) survivors ()
     request.authorizesWithdrawal owner () ∧

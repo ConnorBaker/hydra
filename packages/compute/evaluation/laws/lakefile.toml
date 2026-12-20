@@ -57,6 +57,10 @@ name = "hydra-lib-sessions"
 path = "../../../substrates/protocol/sessions"
 
 [[require]]
+name = "hydra-lib-semantics"
+path = "../../../foundation/semantics"
+
+[[require]]
 name = "hydra-lib-store-api"
 path = "../../../storage/store/api"
 

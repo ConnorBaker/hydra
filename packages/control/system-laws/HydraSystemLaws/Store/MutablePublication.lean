@@ -1,6 +1,7 @@
 module
 
 public import HydraStore.MutablePublication
+public import HydraSemantics.FencedCell
 public import HydraSystemLaws.Store.NamedReceipt.Guard
 public import HydraStoreNixLaws.PublicationEvidence.Capture
 public import HydraSystemLaws.Store.PublicationRefinement.Joint.Interval
@@ -13,6 +14,7 @@ public import HydraFoundationProof.WP
 namespace Hydra.Store.MutablePublication
 
 open Hydra.Store Hydra.Store.Retention Hydra.Fencing
+open Hydra.Semantics.FencedCell (Cell)
 open Hydra.WP Std.WP
 
 variable {registry : Registry} {id : Destination} {q : Update Release} {retained : Retained}
@@ -22,7 +24,7 @@ variable {registry : Registry} {id : Destination} {q : Update Release} {retained
 associated with the exact rename. -/
 public def Commit (registry : Registry) (id : Destination) (q : Update Release)
     (retained : Retained) (s t : World) : Prop :=
-  ∃ (before : State (Option Release)) (live : PublicationEvidence.Receipt),
+  ∃ (before : Cell (Option Release)) (live : PublicationEvidence.Receipt),
     ∃ u v w,
       IO.FS.readFile (file registry id.name) s = .ok (encode registry id before) u ∧
       q.destination = id ∧ q.epoch = before.epoch ∧ q.incumbent = before.observation ∧
@@ -35,7 +37,7 @@ public def Commit (registry : Registry) (id : Destination) (q : Update Release)
         (encode registry id ⟨before.epoch, some q.next⟩) v = .ok () w ∧
       IO.FS.rename ((file registry id.name).toString ++ ".new") (file registry id.name) w = .ok () t
 
-private theorem read_exact {state : State (Option Release)}
+private theorem read_exact {state : Cell (Option Release)}
     (ok : readLocked registry id s = .ok state t) :
     IO.FS.readFile (file registry id.name) s = .ok (encode registry id state) t := by
   unfold readLocked at ok
@@ -122,7 +124,7 @@ public def Observed (registry : Registry) (id : Destination) (raw : String) (s t
 
 /-- A successful adapter read returns the head represented by the
 canonical record read under this registry's lock. -/
-public theorem observed {head : State (Option Release)}
+public theorem observed {head : Cell (Option Release)}
     (ok : read registry id s = .ok head t) :
     Observed registry id (encode registry id head) s t := by
   obtain ⟨lock, u, v, w, opened, enter, body, leave⟩ := lock_ok ok
@@ -131,7 +133,7 @@ public theorem observed {head : State (Option Release)}
 /-- The installation effect ends at rename, even if unlock or delivery
 of the acknowledgement subsequently fails. -/
 public def Installed (registry : Registry) (id : Destination) (epoch : Nat)
-    (before : State (Option Release)) (s t : World) : Prop :=
+    (before : Cell (Option Release)) (s t : World) : Prop :=
   ∃ u v, IO.FS.readFile (file registry id.name) s = .ok (encode registry id before) u ∧
     IO.FS.writeFile ((file registry id.name).toString ++ ".new")
       (encode registry id (before.install epoch)) u = .ok () v ∧
@@ -156,7 +158,7 @@ that the rename installed the bytes staged here and that its input was
 the previous head, without intervening writers or rollback. -/
 public inductive Renamed (registry : Registry) (id : Destination) : String → String → Prop where
   /-- The endpoint of the installation body extracted by `installed`. -/
-  | installation {epoch : Nat} {before : State (Option Release)} {s t : World} (effect : Installed registry id epoch before s t) :
+  | installation {epoch : Nat} {before : Cell (Option Release)} {s t : World} (effect : Installed registry id epoch before s t) :
       Renamed registry id (encode registry id before) (encode registry id (before.install epoch))
   /-- The endpoint of the publication body extracted by `published`. -/
   | publication {q : Update Release} {retained : Retained} {s t : World} (effect : Commit registry id q retained s t) :
@@ -165,7 +167,7 @@ public inductive Renamed (registry : Registry) (id : Destination) : String → S
 
 /-- Epoch can advance without changing a release. An occupied head stays
 occupied, retaining the entire value unless the rank strictly increases. -/
-public def Ordered (before after : State (Option Release)) : Prop :=
+public def Ordered (before after : Cell (Option Release)) : Prop :=
   before.epoch ≤ after.epoch ∧ ∀ old, before.observation = some old →
     ∃ next, after.observation = some next ∧ (old = next ∨ old.rank < next.rank)
 
@@ -191,7 +193,7 @@ public theorem Commit.compared (effect : Commit registry id q retained s t) :
   exact ⟨⟨u, by rw [same, incumbent]; exact got⟩, by rw [incumbent]; exact later⟩
 
 private theorem reached (faithful : Function.Injective (encode registry id))
-    {before : State (Option Release)} {raw}
+    {before : Cell (Option Release)} {raw}
     (steps : Relation.ReflTransGen (Renamed registry id) (encode registry id before) raw) :
     ∃ after, raw = encode registry id after ∧ Ordered before after := by
   induction steps with
@@ -202,7 +204,7 @@ private theorem reached (faithful : Function.Injective (encode registry id))
     | installation effect =>
       obtain rfl := faithful same
       refine ⟨_, rfl, ordered_trans previous ?_⟩
-      rw [State.install_eq]
+      rw [Cell.install_eq]
       exact ⟨Nat.le_max_left .., fun old present => ⟨old, present, .inl rfl⟩⟩
     | publication effect =>
       obtain rfl := faithful same
@@ -212,7 +214,7 @@ private theorem reached (faithful : Function.Injective (encode registry id))
 /-- At a later publication rename on the same history, the installed
 epoch still fences older writers. A previously visible release must be
 strictly outranked, even after intervening installations or publications. -/
-public theorem Installed.fences {epoch : Nat} {before : State (Option Release)} {u v : World}
+public theorem Installed.fences {epoch : Nat} {before : Cell (Option Release)} {u v : World}
     (installation : Installed registry id epoch before s t)
     (publication : Commit registry id q retained u v)
     (faithful : Function.Injective (encode registry id))
@@ -224,7 +226,7 @@ public theorem Installed.fences {epoch : Nat} {before : State (Option Release)} 
   obtain rfl := faithful same
   obtain ⟨_, last, since⟩ := reached faithful between
   obtain rfl := faithful last
-  rw [State.install_eq] at since
+  rw [Cell.install_eq] at since
   refine ⟨(Nat.le_max_right ..).trans since.1, ?_⟩
   intro old visible
   obtain ⟨mid, present, prior⟩ := order.2 old visible
@@ -236,7 +238,7 @@ public theorem Installed.fences {epoch : Nat} {before : State (Option Release)} 
 /-- Relate two actual successful reads. Assume unambiguous encoding
 and reachability by the file effects between their two locked
 observations. No inference about the bytes at the store follows. -/
-public theorem ordered_reads {before after : State (Option Release)} {u v : World}
+public theorem ordered_reads {before after : Cell (Option Release)} {u v : World}
     (first : read registry id s = .ok before t) (last : read registry id u = .ok after v)
     (faithful : Function.Injective (encode registry id))
     (serialized : ∀ x y, Observed registry id x s t → Observed registry id y u v →
@@ -410,7 +412,7 @@ public theorem Held.commit_effect (held : Held registry id q retained s t) :
 
 /-- A single local transition, indexed by its call and exact prefix. -/
 @[expose] public def Change.Effect (change : Change) (registry : Registry) (id : Destination)
-    (s t : World) (before after : State (Option Release)) : Prop :=
+    (s t : World) (before after : Cell (Option Release)) : Prop :=
   match change with
   | .install epoch =>
     after = before.install epoch ∧ ∃ lock u v,
@@ -443,7 +445,7 @@ public theorem Change.Occurs.refines {change : Change} (event : change.Occurs re
       ⟨x, y, read_exact got, staged, renamed⟩
     refine ⟨before, before.install epoch, ⟨rfl, lock, u, v, opened, enter, installed⟩,
       .installation installed, ?_⟩
-    rw [State.install_eq]
+    rw [Cell.install_eq]
     exact ⟨Nat.le_max_left .., fun old present => ⟨old, present, .inl rfl⟩⟩
   | publish q retained =>
     unfold Occurs runWith at event
@@ -488,3 +490,24 @@ public theorem Change.Occurs.refines {change : Change} (event : change.Occurs re
         identity, checked, by rwa [← beq_iff_eq.mp same], table, live, effect⟩
 
 end Hydra.Store.MutablePublication
+
+namespace Hydra.Fencing
+
+open Hydra.Semantics.FencedCell (Cell)
+
+/-- No delayed update can lower the release. A changed incumbent or a
+superseded epoch leaves the whole state unchanged. -/
+public theorem Update.delayed {Value : Type*} [DecidableEq Value]
+    (q : Update Value) (atName : Destination) (rank : Value → Nat)
+    (before after : Cell (Option Value)) (steps : Relation.ReflTransGen Cell.Step before after)
+    (old : Value) (visible : after.observation = some old) :
+    q.apply atName rank after = after ∨
+      (q.epoch ≥ before.epoch ∧ q.incumbent = some old ∧ rank old < rank q.next ∧
+        q.apply atName rank after = ⟨after.epoch, some q.next⟩) := by
+  by_cases ok : q.accept atName rank after
+  · obtain ⟨_, epoch, incumbent, newer⟩ := (accept_iff ..).mp ok
+    exact .inr ⟨epoch.symm ▸ Cell.epoch_le_of_steps steps, incumbent.trans visible,
+      newer old visible, (committed ok).1⟩
+  exact .inl (by simp [apply, ok])
+
+end Hydra.Fencing

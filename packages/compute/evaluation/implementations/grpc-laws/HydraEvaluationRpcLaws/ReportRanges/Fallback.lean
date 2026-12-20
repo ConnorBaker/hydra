@@ -465,7 +465,7 @@ public theorem applied {state : State Entry} {producer x y source written outcom
   have prefixRows : cut.protectedLog <+: snap.source :: snap.rows := by
     rw [same]
     exact List.cons_prefix_cons.mpr ⟨rfl, pre⟩
-  let candidate : Hydra.Fencing.State (List ByteArray) := ⟨1, snap.source :: snap.rows⟩
+  let candidate : Hydra.Semantics.FencedCell.Cell (List ByteArray) := ⟨1, snap.source :: snap.rows⟩
   have move : cut.CanPromote candidate := ⟨Nat.lt_succ_self 0, prefixRows⟩
   exact ⟨_, _, .single (.promote _ candidate move), rfl, prefixRows, List.prefix_rfl⟩
 

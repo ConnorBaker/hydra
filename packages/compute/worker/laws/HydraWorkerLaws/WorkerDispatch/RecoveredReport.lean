@@ -8,6 +8,8 @@ import all HydraWorkerLaws.ExecutionAuthority.CompletionSession
 import all HydraWorkerLaws.WorkerDispatch.Interval
 import all HydraCompletionApi.Reserved
 import all HydraCompletionApi.GrantRecovery
+public import HydraAuthorityLaws.Execution.GrantRecovery
+public import HydraAuthorityLaws.Execution.AuthorizedCompletion
 import all HydraCompletionApi.AuthorizedCompletion
 public import HydraWorkerLaws.WorkerDispatch.Grant
 public import HydraFoundationProof.WP
@@ -64,7 +66,7 @@ public theorem issued_of_record (steps : ReflTransGen Step empty state)
               obtain ⟨rfl, rfl⟩ := stored
               exact before.fresh_grant_dispatch key op _ _ prior granted
         · unfold grant at record
-          split at record <;> simp [remember, Function.update_of_ne same, prior] at record
+          split at record <;> simp [remember, Semantics.WithReceipts.updateKey, same, prior] at record
 
 omit [DecidableEq Op] in
 private theorem record_of_lookup

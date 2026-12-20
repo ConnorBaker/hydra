@@ -78,7 +78,7 @@ public theorem unprotected (cut : Cut issued scope) (seen : row ∈ cut.rows)
     (empty : cut.active.protectedLog = []) :
     ∃ next : Cut issued scope, Step issued scope cut.active next.active ∧
       cut.epoch < next.epoch ∧ next.rows = [] ∧ ¬ cut.rows <+: next.rows := by
-  let replica : Fencing.State (List Row) := ⟨cut.active.writer.epoch + 1, []⟩
+  let replica : Hydra.Semantics.FencedCell.Cell (List Row) := ⟨cut.active.writer.epoch + 1, []⟩
   have eligible : cut.active.CanPromote replica :=
     ⟨Nat.lt_succ_self _, empty ▸ List.prefix_rfl⟩
   have step : Step issued scope cut.active (cut.active.promote replica eligible) :=

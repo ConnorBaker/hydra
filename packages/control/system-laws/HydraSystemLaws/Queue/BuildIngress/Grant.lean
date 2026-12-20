@@ -328,7 +328,7 @@ private def comparison (record : GrantRecovery.Record UInt64 String) (p : Offer)
   else .recorded record.receipt
 
 private theorem compare_record (record : GrantRecovery.Record UInt64 String) (p : Offer) :
-    comparison record p = record.classify ⟨p.claimant, none, p.descriptor⟩ := by
+    comparison record p = GrantRecovery.Record.classify record ⟨p.claimant, none, p.descriptor⟩ := by
   obtain ⟨⟨who, expected, descriptor⟩, receipt⟩ := record
   simp only [comparison, GrantRecovery.Record.classify, GrantRecovery.Request.mk.injEq]
   split_ifs <;> grind

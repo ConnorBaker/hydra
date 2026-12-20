@@ -13,8 +13,9 @@ import all HydraWorker.NamedAuthority.Completion
 import all HydraWorkerLaws.ExecutionAuthority.Report
 import all HydraWorkerLaws.ExecutionAuthority.ReportCut
 import all HydraCompletionApi.GrantRecovery
+public import HydraAuthorityLaws.Execution.GrantRecovery
 import all HydraCompletionApi.AuthorizedCompletion
-import HydraCompletionLaws.AuthorizedCompletion
+import HydraAuthorityLaws.Execution.AuthorizedCompletion
 import all HydraCompletionApi.Completion
 import all HydraCompletionApi.Reserved
 import all HydraCompletionLaws.Execution.Protocol.CompletionRecovery.Persistence

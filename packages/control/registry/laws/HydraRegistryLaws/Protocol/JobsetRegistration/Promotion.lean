@@ -6,7 +6,7 @@ import all HydraRegistryLaws.Protocol.JobsetRegistryRead
 import all HydraRegistryLaws.Protocol.JobsetRegistration.Service
 import all HydraRegistryLaws.Protocol.JobsetRegistration
 import all HydraAuthority.AuthorityPromotion
-import all HydraAuthority.Fencing
+import HydraSemantics.FencedCell
 
 /-!
 # Scoped registrations across writer promotion
@@ -31,6 +31,7 @@ namespace Hydra.Protocol.JobsetRegistration.Promotion
 open Hydra.Controller.JobsetRunRegistry (Run)
 open Hydra.Evaluator.Journal (Attempt)
 open JobsetRegistryRead (Snapshot invocation observe cursor)
+open Hydra.Semantics.FencedCell (Cell)
 
 variable {Scope Trigger Request Binding : Type}
 local notation "Input" => Service.Command (Scope × Trigger) Request Binding
@@ -127,7 +128,7 @@ private theorem Valid.takePrefix {xs ys : List Entry} (valid : Valid issued scop
 
 private theorem appended (commit : Commit issued scope before epoch row) :
     (before.append epoch [row]).writer.observation = before.writer.observation ++ [row] := by
-  simp [AuthorityPromotion.State.append, Fencing.State.publish, commit.fence]
+  simp [AuthorityPromotion.State.append, Cell.publish, commit.fence]
 
 private theorem Valid.step (valid : Valid issued scope before.writer.observation)
     (advance : Step issued scope before after) : Valid issued scope after.writer.observation := by
@@ -238,7 +239,7 @@ uninvoked suffix and lets it serve the invented row. No cut generated
 from this same set of invocations can contain that row. -/
 public theorem uninvoked_suffix (cut : Cut issued scope)
     (absent : ¬ issued ⟨⟨(scope, row.1), row.2.request⟩, row.2.binding⟩ row.2.attempt) :
-    let candidate : Fencing.State (List Entry) :=
+    let candidate : Cell (List Entry) :=
       ⟨cut.active.writer.epoch + 1, cut.active.writer.observation ++ [row]⟩
     ∃ allowed : cut.active.CanPromote candidate,
       (cut.active.promote candidate allowed).CanServe candidate.epoch candidate.observation ∧

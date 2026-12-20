@@ -19,6 +19,7 @@ import HydraRegistryLaws.GrantRecoveryTrace
 import HydraRegistryApi.JobsetRunRegistry
 import HydraNotifications.Notifications
 import HydraNotificationsLaws.Notifications
+import HydraSemantics.TwoStageLedger
 import HydraNotifications.Notifications.Inbox
 import HydraNotificationsLaws.Notifications.Observation
 import HydraNotifications.Notifications.Runtime
@@ -869,7 +870,7 @@ Delivery and notifications
 *Recover.* Enumerate the complete scoped {bpref "recoverable-dispatch"}[pending set]. An {bpref "exactly-once-recovery-counterexample"}[external effect] can precede acknowledgement. Specify record survival, receipt meaning and conditions for delivery progress.
 :::
 
-:::theorem "notification-inventory-reconciliation" (parent := "delivery-contracts") (uses := "notification-contract, recoverable-dispatch") (lean := "Hydra.Controller.Notifications.State.mem_pending_iff, Hydra.Controller.Notifications.State.journal_acknowledge, Hydra.Controller.Notifications.State.acknowledge_replay, Hydra.Controller.Notifications.prioritize_perm, Hydra.Controller.Notifications.historical_hints_insufficient")
+:::theorem "notification-inventory-reconciliation" (parent := "delivery-contracts") (uses := "notification-contract, recoverable-dispatch") (lean := "Hydra.Semantics.TwoStageLedger.Keyed.State.mem_pending_iff, Hydra.Semantics.TwoStageLedger.Keyed.State.journal_acknowledge, Hydra.Semantics.TwoStageLedger.Keyed.State.acknowledge_replay, Hydra.Controller.Notifications.prioritize_perm, Hydra.Controller.Notifications.historical_hints_insufficient")
 Typed pending entries match the delivery journal. Exact acknowledgement replay preserves state. Hints permute entries without changing multiplicity. Their historical union can cover the final pending set even if each earlier sweep missed an occurrence.
 :::
 

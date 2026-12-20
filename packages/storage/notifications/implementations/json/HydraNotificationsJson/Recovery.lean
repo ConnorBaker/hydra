@@ -41,7 +41,7 @@ public def LookupAnswer (entry : Option (Entry String String String)) (answer : 
 alone cannot exclude a duplicate in place of an omitted row. -/
 public structure PendingAnswer (raw : Raw) (separator answer : String) : Prop where
   snapshot : ∃ (rows : List RawRow) (lines : List String),
-    (∀ r, r ∈ rows ↔ r ∈ raw.journal.pending) ∧
+    (∀ r, r ∈ rows ↔ raw r.id = some ⟨r.binding, none⟩) ∧
     (rows.map Occurrence.id).Nodup ∧
     answer.splitOn "\n" = toString lines.length :: lines ∧
     List.Forall₂ (fun r (line : String) => line.splitOn separator =

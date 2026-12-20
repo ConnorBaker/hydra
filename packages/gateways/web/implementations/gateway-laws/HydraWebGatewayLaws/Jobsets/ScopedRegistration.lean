@@ -2,6 +2,7 @@ module
 
 public import HydraWeb.Jobsets.IndependentRegistry
 public import HydraWebGatewayLaws.Jobsets.InvocationAllocation
+public import HydraAuthorityLaws.Execution.GrantRecovery
 public import HydraRegistryRpcLaws.JobsetRunRegistry.History
 public import HydraRegistryStorageLaws.JobsetTransfer
 public import HydraAuthorityLaws.Execution.ExecutionSettlement

@@ -157,6 +157,7 @@ import HydraElasticityLaws.WarmPool.Incarnation
 import HydraElasticity.WarmPool.Host
 import HydraElasticity.WarmPool.Lifecycle
 import HydraElasticityLaws.WarmPool.Lifecycle
+import HydraSemantics.FencedCell
 import HydraElasticitySystemd.WarmPool
 import HydraElasticity.WarmPool.Inspection
 import HydraElasticityKubernetes.WarmPool
@@ -2472,7 +2473,7 @@ Recover the reconciler’s branch and reduce it through the close. Project the r
 In `WarmPool.lean`, delay the zero request, grant new work and replace the scaler. With activation first, the stale zero fails. With zero first, the simulated provider accepts it and SQLite still reports the full charge, a closed gate and no permission. Bypassing activation and reopening directly under the current epoch admits the old executor’s serialized claim at desired zero. The fixture starts no worker process.
 :::
 
-:::theorem "warm-pool-actuator-version" (parent := "warm-pool-implementation") (uses := "warm-pool-history, warm-pool-delayed-deletion") (lean := "Hydra.Controller.WarmPool.Lifecycle.Version, Hydra.Controller.WarmPool.Lifecycle.Request, Hydra.Controller.WarmPool.Lifecycle.State, Hydra.Controller.WarmPool.Lifecycle.accepted, Hydra.Controller.WarmPool.Lifecycle.blocked, Hydra.Controller.WarmPool.Lifecycle.handedOver, Hydra.Controller.WarmPool.Lifecycle.consumed")
+:::theorem "warm-pool-actuator-version" (parent := "warm-pool-implementation") (uses := "warm-pool-history, warm-pool-delayed-deletion") (lean := "Hydra.Controller.WarmPool.Lifecycle.Version, Hydra.Controller.WarmPool.Lifecycle.Request, Hydra.Controller.WarmPool.Lifecycle.State, Hydra.Semantics.FencedCell.TwoPhaseCAS.accepted, Hydra.Semantics.FencedCell.TwoPhaseCAS.blocked, Hydra.Semantics.FencedCell.TwoPhaseCAS.handedOver, Hydra.Semantics.FencedCell.TwoPhaseCAS.consumed")
 Reserving a provider effect requires a stable version that matches the installation, claimant, owner, revision and observed worker lifetime, including absence. Handoff rejects requests from every previous owner even if the worker is unchanged. A pending request blocks handoff, another reservation and receipt lookup. A successful acknowledgment consumes the version even when the desired state stays the same. The exact request can retrieve the resulting receipt.
 :::
 
@@ -2480,7 +2481,7 @@ Reserving a provider effect requires a stable version that matches the installat
 Split on the provider state and unfold each comparison. Handoff advances the owner and acknowledgment advances the revision. In either case equality with the earlier value would contradict strict increase. The acknowledgment lemma concerns the result of validating an observation. The actuator is responsible for associating it with the pending request.
 :::
 
-:::theorem "warm-pool-actuator-owner-history" (parent := "warm-pool-implementation") (uses := "warm-pool-actuator-version") (lean := "Hydra.Controller.WarmPool.Lifecycle.Step, Hydra.Controller.WarmPool.Lifecycle.stale_after_handoff, Hydra.Controller.WarmPool.Lifecycle.stale_after_successor_write")
+:::theorem "warm-pool-actuator-owner-history" (parent := "warm-pool-implementation") (uses := "warm-pool-actuator-version") (lean := "Hydra.Semantics.FencedCell.TwoPhaseCAS.Step, Hydra.Semantics.FencedCell.TwoPhaseCAS.stale_after_handoff, Hydra.Controller.WarmPool.Lifecycle.stale_after_successor_write")
 After handoff, the actuator refuses to reserve a request bearing an earlier owner number through any finite sequence of successful reservations, acknowledgments or later handoffs. Immediately after a successor's acknowledgment, the successor can recover its exact receipt and the predecessor's write is still refused. The actuator must separately account for requests already submitted to the provider and keep receipts promised beyond that observation.
 :::
 

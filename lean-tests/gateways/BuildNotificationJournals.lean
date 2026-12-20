@@ -111,7 +111,8 @@ private def copiedSender (sqlite root : System.FilePath) : IO Unit := do
     | throw (IO.userError "new sender replaced the original roster")
   let processed := {row with binding := {row.binding with
     payload := {row.binding.payload with decision := "processed"}}}
-  for (path, expected) in [(original, WriteResult.recorded), (copy, .replayed)] do
+  for (path, expected) in
+      [(original, Hydra.Semantics.TwoStageLedger.Keyed.WriteResult.recorded), (copy, .replayed)] do
     let config : BuildNotifications.Config := {
       sender := .sqlite ⟨path, sender.identity⟩
       subscribers := #[⟨subscriber, .sqlite ⟨inbox, recipient.identity⟩⟩] }

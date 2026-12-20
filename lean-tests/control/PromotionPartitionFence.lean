@@ -15,7 +15,7 @@ private inductive Call
   deriving DecidableEq, Repr
 
 private def claims : IO Unit := do
-  let initial : Hydra.Fencing.State Bool := ⟨0, false⟩
+  let initial : Hydra.Semantics.FencedCell.Cell Bool := ⟨0, false⟩
   require (SharedWriter.Claim.consume initial 0).isNone "unclaimed preparation authorized dispatch"
   let some first := SharedWriter.Claim.take initial | throw (IO.userError "initial claim failed")
   let some retry := SharedWriter.Claim.take first | throw (IO.userError "takeover failed")

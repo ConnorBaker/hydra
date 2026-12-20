@@ -46,9 +46,9 @@ Check the exact occurrence against a fresh read even on replay. -/
     let some entry ← inbox.lookup row.id | return false
     return decide (entry.binding = row.binding)
 
-/-- Viewing `Inbox.receiver` as `ReceiverM IO` agrees definitionally with `receiverM`. -/
+/-- `Inbox.receiver` agrees definitionally with `receiverM`. -/
 public theorem receiver_toM (inbox : DestinationStore) :
-    (receiver inbox).toM = receiverM inbox.toM :=
+    receiver inbox = receiverM inbox :=
   rfl
 
 end Hydra.Controller.Notifications.Inbox

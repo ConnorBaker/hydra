@@ -7,6 +7,7 @@ import all HydraRegistryRpcLaws.JobsetRunRegistry.Grpc
 import all HydraRegistryRpcLaws.JobsetRunRegistry.Inventory
 import all HydraRegistryRpcLaws.JobsetRunRegistry.Observation
 import all HydraTransport.Grpc
+import HydraSemantics.KeysetScan
 public import HydraFoundationProof.WP
 
 /-! A bounded Page call on the trigger registry. A successful exchange can
@@ -361,13 +362,13 @@ public theorem Exchange.at_cut {calls : List Invocation}
     ∀ row ∈ rows,
       Issued authority calls ⟨⟨(scope, row.1), row.2.request⟩, row.2.binding⟩ row.2.attempt := by
   have same := (EST.Out.ok.inj ((exchange.provider got).symm.trans served)).1
-  rw [same, observe, Recovery.page]
+  rw [same, observe, _root_.Hydra.Semantics.KeysetScan.page]
   have width : min limit Grpc.maxPageSize = 0 ↔ limit = 0 := by
     unfold Grpc.maxPageSize
     omega
   constructor
   · simp [← Array.toList_inj, List.take_eq_nil_iff, width,
-      Recovery.pending, List.filter_eq_nil_iff, Promotion.snapshot]
+      _root_.Hydra.Semantics.KeysetScan.pending, List.filter_eq_nil_iff, Promotion.snapshot]
   · intro row mem
     have selected := List.mem_of_mem_take (by simpa only [List.mem_toArray] using mem)
     exact (cuts scope).origin (List.mem_filter.mp selected).1
@@ -489,6 +490,6 @@ public theorem changed_prefix (scope a b x y : ByteArray) (apart : a ≠ b) (cha
       observe right (.lookup scope a) = some ⟨a, y, ⟨1, 0⟩⟩ ∧
       observe left (.lookup scope a) ≠ observe right (.lookup scope a) := by
   refine ⟨history scope a b x apart, history scope a b y apart, ?_⟩
-  simp [observe, history, Recovery.page, Recovery.pending, invocation, changed]
+  simp [observe, history, _root_.Hydra.Semantics.KeysetScan.page, _root_.Hydra.Semantics.KeysetScan.pending, invocation, changed]
 
 end Hydra.Controller.JobsetRunRegistry.GrpcObservation.Page

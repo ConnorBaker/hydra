@@ -9,6 +9,10 @@ name = "hydra-lib-directory-api"
 path = "../../directory/api"
 
 [[require]]
+name = "hydra-lib-foundation-algebras"
+path = "../../../foundation/core-algebras"
+
+[[require]]
 name = "hydra-lib-planning"
 path = "../../../compute/planning/core"
 

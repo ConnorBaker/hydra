@@ -21,7 +21,7 @@ second physical copy carrying the same identity.
 
 namespace Hydra.Controller.Notifications.Postgres
 
-open JournalJson
+open JournalJson Hydra.Semantics
 
 open Lean (ToJson FromJson)
 
@@ -38,7 +38,7 @@ public inductive Locked (hash : String → Int) (key : String) : Raw → Raw →
   | start (raw) : Locked hash key raw raw
   | peer {snapshot before id} (prior : Locked hash key snapshot before)
       (other : hash id ≠ hash key) (entry : Entry String String String) :
-      Locked hash key snapshot (Function.update before id (some entry))
+      Locked hash key snapshot (TwoStageLedger.Keyed.updateEntry before id (some entry))
 
 /-- The two statements share one key lock. A missing receipt argument
 requests INSERT, a supplied receipt requests the conditional UPDATE. -/
@@ -87,7 +87,7 @@ public def Mutation.answer (op : Mutation) (snapshot : Raw) : String :=
 public def Mutation.commit (op : Mutation) (snapshot before : Raw) : Raw :=
   match op.written snapshot with
   | none => before
-  | some entry => Function.update before op.row.id (some entry)
+  | some entry => TwoStageLedger.Keyed.updateEntry before op.row.id (some entry)
 
 /-- The four successful output spellings accepted by the client. -/
 public def tag : WriteResult → String
@@ -99,8 +99,8 @@ public def tag : WriteResult → String
 /-- Scoped raw journal operation observed at commit. -/
 public def Mutation.change (op : Mutation) (raw : Raw) : WriteResult × Raw :=
   match op.receipt with
-  | none => raw.record op.row
-  | some receipt => raw.acknowledge op.row receipt
+  | none => raw.record op.row.id op.row.binding
+  | some receipt => raw.acknowledge op.row.id op.row.binding receipt
 
 /-- The transaction's raw post-state and exact CASE result. At this cut
 the WITH statement has a fresh snapshot after lock acquisition, and peers

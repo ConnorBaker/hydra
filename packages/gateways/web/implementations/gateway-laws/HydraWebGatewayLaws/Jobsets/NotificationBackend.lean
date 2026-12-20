@@ -29,7 +29,7 @@ The deployment supplies that order and protects each history on restart. -/
 
 namespace Hydra.Web.Jobsets.BuildNotifications.Subscription.Backend
 
-open Filter Hydra.Controller.Notifications Recovery
+open Filter Hydra.Controller.Notifications Recovery Hydra.Semantics
 open BuildDecisions JournalJson
 open BuildDecisions.V1 (outboxScope inboxScope)
 open scoped Hydra.Controller.Notifications.OccurrenceJson
@@ -137,7 +137,8 @@ private theorem Pending.answer {client : Client} {scope : String} {raw : Raw} {s
     {s t : World}
     (call : Pending client scope raw state s t) :
     ∃ rows, (client.store scope).pending s = .ok rows t ∧
-      (∀ r, r ∈ rows ↔ r ∈ state.journal.pending) ∧ (rows.map Occurrence.id).Nodup := by
+      (∀ r : Row, r ∈ rows ↔ (r.id, r.binding) ∈ state.journal.pending) ∧
+      (rows.map Occurrence.id).Nodup := by
   cases client with
   | sqlite => exact SQLite.Pending.inventory call
   | postgres => exact Postgres.Pending.inventory call
@@ -167,7 +168,7 @@ public def Record (client : Client) (scope : String) (raw after : Raw) (state : 
 private theorem Record.answer {client : Client} {scope : String} {raw after : Raw} {state : History}
     {r : Row} {s t : World}
     (call : Record client scope raw after state r s t) :
-    (client.store scope).record r s = .ok (state.record r).1 t := by
+    (client.store scope).record r s = .ok (state.record r.id r.binding).1 t := by
   cases client with
   | sqlite => exact SQLite.Record.result call
   | postgres => exact Postgres.Record.result call
@@ -175,7 +176,7 @@ private theorem Record.answer {client : Client} {scope : String} {raw after : Ra
 private theorem Record.effect {client : Client} {scope : String} {raw after : Raw} {state : History}
     {r : Row} {s t : World}
     (call : Record client scope raw after state r s t) :
-    after = (raw.record (encodeRow r)).2 := by
+    after = (raw.record (encodeRow r).id (encodeRow r).binding).2 := by
   cases client with
   | sqlite => exact SQLite.Record.effect call
   | postgres => exact Postgres.Record.effect call
@@ -190,7 +191,7 @@ public def Acknowledge (client : Client) (scope : String) (raw after : Raw) (sta
 private theorem Acknowledge.answer {client : Client} {scope : String} {raw after : Raw} {state : History}
     {r : Row} {s t : World}
     (call : Acknowledge client scope raw after state r s t) :
-    (client.store scope).acknowledge r r s = .ok (state.acknowledge r r).1 t := by
+    (client.store scope).acknowledge r r s = .ok (state.acknowledge r.id r.binding r).1 t := by
   cases client with
   | sqlite => exact SQLite.Acknowledge.result call
   | postgres => exact Postgres.Acknowledge.result call
@@ -198,7 +199,7 @@ private theorem Acknowledge.answer {client : Client} {scope : String} {raw after
 private theorem Acknowledge.effect {client : Client} {scope : String} {raw after : Raw} {state : History}
     {r : Row} {s t : World}
     (call : Acknowledge client scope raw after state r s t) :
-    after = (raw.acknowledge (encodeRow r) (encode r)).2 := by
+    after = (raw.acknowledge (encodeRow r).id (encodeRow r).binding (encode r)).2 := by
   cases client with
   | sqlite => exact SQLite.Acknowledge.effect call
   | postgres => exact Postgres.Acknowledge.effect call
@@ -207,10 +208,10 @@ private theorem Acknowledge.effect {client : Client} {scope : String} {raw after
 downstream receipts. Only the outbox has a verification restriction. -/
 public inductive Incoming : Raw → Raw → Prop where
   /-- Attempt to store the occurrence in the inbox. -/
-  | deposit (q : Raw) (r : Row) : Incoming q (q.record (encodeRow r)).2
+  | deposit (q : Raw) (r : Row) : Incoming q (q.record (encodeRow r).id (encodeRow r).binding).2
   /-- Submit downstream evidence for an inbox entry. -/
   | process (q : Raw) (r evidence : Row) :
-      Incoming q (q.acknowledge (encodeRow r) (encode evidence)).2
+      Incoming q (q.acknowledge (encodeRow r).id (encodeRow r).binding (encode evidence)).2
 
 private theorem incoming {q q' : Raw} {h : History} (fmt : Format)
     (rep : Represents q h) (steps : Relation.ReflTransGen Incoming q q') :
@@ -246,7 +247,7 @@ inbox's intervening mutations, which may include downstream processing. -/
 public inductive Commit : Tables → Tables → Prop where
   /-- Publish or retry one encoded obligation. -/
   | publish (db : Tables) (r : Row) :
-      Commit db {db with outbox := (db.outbox.record (encodeRow r)).2}
+      Commit db {db with outbox := (db.outbox.record (encodeRow r).id (encodeRow r).binding).2}
   /-- Apply one authorized recipient operation. -/
   | recipient (db : Tables) (q : Raw) (step : Incoming db.inbox q) :
       Commit db {db with inbox := q}
@@ -257,7 +258,7 @@ public inductive Commit : Tables → Tables → Prop where
       (verified : (BuildDecisions.receiver r.id.1.history r.id.2
         (client.store inboxScope)).verify r e s = .ok true t)
       (since : Relation.ReflTransGen Incoming prior db.inbox) :
-      Commit db {db with outbox := (db.outbox.acknowledge (encodeRow r) (encode e)).2}
+      Commit db {db with outbox := (db.outbox.acknowledge (encodeRow r).id (encodeRow r).binding (encode e)).2}
 
 /-- Lift a finite raw interleaving to a typed history, starting only
 with the initial representation. Replacement can leave both tables unchanged. -/
@@ -384,14 +385,14 @@ public theorem replacement (fmt : Format) (run : Round row last)
       .ok run.results run.finish ∧
     ((last.cut.sender row.id = some ⟨row.binding, none⟩ ∧ run.pass.attempted row) ∨
       (run.visit.Settled ∧ Admitted last.cut.inbox row ∧
-        last.cut.sender.acknowledge row row = (.replayed, last.cut.sender))) := by
+        last.cut.sender.acknowledge row.id row.binding row = (.replayed, last.cut.sender))) := by
   refine ⟨run.visit.returned, ?_⟩
   obtain ⟨_, _, read, full, unique⟩ := run.visit.inventory
   rcases recover (row := row) owed (interval fmt first.model changes) with pending | ⟨ack, seen⟩
   · exact .inl ⟨pending, (run.pass.retry_iff row pending read full unique).2.2 rfl⟩
   · exact .inr ⟨⟨ack, fun hit => by
       cases (run.pass.retry_iff row ack read full unique).2.1.mp hit⟩,
-      seen, by simp [State.acknowledge, ack]⟩
+      seen, by simp [TwoStageLedger.Keyed.State.acknowledge, ack]⟩
 
 /-- Successful SQL responses on the branch reached at the actual walk
 position. A peer receipt at recheck needs no further calls. Otherwise
@@ -453,7 +454,7 @@ public theorem recurring (fmt : Format) (cuts : Nat → Snapshot)
     (target : row.binding.destination = row.id.2)
     (changes : ∀ i, Relation.ReflTransGen Commit (cuts i).tables (cuts (i+1)).tables)
     (start : Nat) (owed : (cuts start).cut.sender row.id = some ⟨row.binding, none⟩)
-    (opportunities : (∀ i ≥ start, row ∈ (cuts i).cut.sender.journal.pending) →
+    (opportunities : (∀ i ≥ start, (row.id, row.binding) ∈ (cuts i).cut.sender.journal.pending) →
       ∃ᶠ i in atTop, eligible i ∧ Opportunity (runs i) (cuts (i+1))) :
     ∀ᶠ i in atTop, (runs i).visit.Settled ∧ Admitted (cuts i).cut.inbox row := by
   apply Recovery.recurring (fun i => (runs i).visit) (fun i => (cuts i).cut) eligible target
@@ -469,12 +470,12 @@ public theorem retry (fmt : Format) (run : Round row last)
     (owed : first.cut.sender row.id = some ⟨row.binding, none⟩)
     (fresh : first.cut.inbox row.id = none)
     (steps : Relation.ReflTransGen Commit
-      {first.tables with inbox := (first.tables.inbox.record (encodeRow row)).2} last.tables) :
-    last.cut.inbox.record row = (.replayed, last.cut.inbox) ∧
-      ((row ∈ last.cut.sender.journal.pending ∧ run.pass.attempted row) ∨
-        (run.visit.Settled ∧ last.cut.sender.acknowledge row row = (.replayed, last.cut.sender))) := by
+      {first.tables with inbox := (first.tables.inbox.record (encodeRow row).id (encodeRow row).binding).2} last.tables) :
+    last.cut.inbox.record row.id row.binding = (.replayed, last.cut.inbox) ∧
+      (((row.id, row.binding) ∈ last.cut.sender.journal.pending ∧ run.pass.attempted row) ∨
+        (run.visit.Settled ∧ last.cut.sender.acknowledge row.id row.binding row = (.replayed, last.cut.sender))) := by
   apply Recovery.replacement run.visit owed fresh _ rfl
-  exact interval (db := {first.tables with inbox := (first.tables.inbox.record (encodeRow row)).2})
+  exact interval (db := {first.tables with inbox := (first.tables.inbox.record (encodeRow row).id (encodeRow row).binding).2})
     fmt ⟨first.model.sender,
     (first.model.recipient.record fmt.key fmt.destination fmt.payload row).2⟩ steps
 
@@ -490,7 +491,7 @@ private theorem Lost.answer {client : Client} {scope : String} {raw after : Raw}
     {r : Row} {cause : IO.Error} {s t : World}
     (call : Lost client scope raw after state r cause s t) :
     (client.store scope).acknowledge r r s = .error cause t ∧
-      after = (raw.acknowledge (encodeRow r) (encode r)).2 := by
+      after = (raw.acknowledge (encodeRow r).id (encodeRow r).binding (encode r)).2 := by
   cases client with
   | sqlite => exact ⟨SQLite.LostAcknowledge.result call, SQLite.LostAcknowledge.effect call⟩
   | postgres => exact ⟨Postgres.LostAcknowledge.result call, Postgres.LostAcknowledge.effect call⟩
@@ -510,12 +511,12 @@ public theorem lost (fmt : Format) (run : Round row first) (next : Round row las
       first.tables.outbox first.cut.sender row.id s a)
     (deposit : Record run.subscriber inboxScope first.tables.inbox inboxAfter
       first.cut.inbox row a b)
-    (read : Lookup run.subscriber inboxScope inboxAfter (first.cut.inbox.record row).2 row.id b c)
+    (read : Lookup run.subscriber inboxScope inboxAfter (first.cut.inbox.record row.id row.binding).2 row.id b c)
     (failed : Lost run.publisher (outboxScope row.id.1.history row.id.2)
       first.tables.outbox senderAfter first.cut.sender row cause c d)
     (steps : Relation.ReflTransGen Commit ⟨senderAfter, inboxAfter⟩ last.tables) :
     (row.id, .error cause) ∈ run.results ∧ next.visit.Settled ∧
-      last.cut.inbox.record row = (.replayed, last.cut.inbox) := by
+      last.cut.inbox.record row.id row.binding = (.replayed, last.cut.inbox) := by
   have senderEq : sender run.visit = run.publisher.store (outboxScope row.id.1.history row.id.2) :=
     congrFun run.opened _
   have inboxEq : Recovery.inbox run.visit = run.subscriber.store inboxScope := congrFun run.connected _
@@ -526,8 +527,8 @@ public theorem lost (fmt : Format) (run : Round row first) (next : Round row las
         (by rw [inboxEq]; exact deposit.answer) (by rw [inboxEq]; exact read.answer)
         (by rw [senderEq]; exact error)
   rw [effect, deposit.effect] at steps
-  have path : Path ⟨(first.cut.sender.acknowledge row row).2, (first.cut.inbox.record row).2⟩
-      last.cut := interval fmt
+  have path : Path ⟨(first.cut.sender.acknowledge row.id row.binding row).2,
+      (first.cut.inbox.record row.id row.binding).2⟩ last.cut := interval fmt
     ⟨(first.model.sender.acknowledge fmt.key fmt.destination fmt.payload fmt.receipt row row).2,
       (first.model.recipient.record fmt.key fmt.destination fmt.payload row).2⟩ steps
   have retained := Runtime.retained (Writer.updates (projections path).1) ack
@@ -535,6 +536,6 @@ public theorem lost (fmt : Format) (run : Round row first) (next : Round row las
   obtain ⟨_, _, scan, full, unique⟩ := next.visit.inventory
   exact ⟨member, ⟨retained, fun hit => by
     cases (next.pass.retry_iff row retained scan full unique).2.1.mp hit⟩,
-    by simp [State.record, kept]⟩
+    by simp [TwoStageLedger.Keyed.State.record, kept]⟩
 
 end Hydra.Web.Jobsets.BuildNotifications.Subscription.Backend

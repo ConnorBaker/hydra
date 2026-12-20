@@ -275,6 +275,37 @@ public theorem attempted_of_least (key : Row → Key) (cut : Key) (retained : Li
 
 end Scan
 
+section RelScan
+
+/-- Pagination on any list ordered by an asymmetric decidable relation `lt`
+concatenates the confirmed prefix with the next filtered page without skipping
+or duplicating items. -/
+public theorem take_add_filter_lt {α : Type*} (lt : α → α → Bool) (items : List α) (n m : Nat)
+    {r : α} (irrefl : ∀ x, lt x x = false)
+    (ordered : items.Pairwise fun a b => lt a b = true ∧ lt b a = false)
+    (last : (items.take n).getLast? = some r) :
+    items.take n ++ ((items.filter fun b => lt r b).take m) = items.take (n + m) := by
+  obtain ⟨pre, split⟩ := List.getLast?_eq_some_iff.mp last
+  have eq : pre ++ [r] ++ items.drop n = items := by
+    rw [← split]
+    exact List.take_append_drop n _
+  have sorted := ordered
+  rw [← eq] at sorted
+  obtain ⟨front, _, cross⟩ := List.pairwise_append.mp sorted
+  have earlier := (List.pairwise_append.mp front).2.2
+  have suffix : (items.filter fun b => lt r b) = items.drop n := by
+    conv => lhs; rw [← eq]
+    rw [List.filter_append, List.filter_eq_nil_iff.mpr, List.nil_append, List.filter_eq_self.mpr]
+    · exact fun b mem => (cross r (by simp) b mem).1
+    · intro a mem
+      rcases List.mem_append.mp mem with h | h
+      · exact Bool.not_eq_true _ |>.mpr (by simpa using (earlier a h r (by simp)).2)
+      · obtain rfl := List.mem_singleton.mp h
+        simp [irrefl]
+  rw [List.take_add, suffix]
+
+end RelScan
+
 section FiniteCut
 
 variable {Key : Type*} [LinearOrder Key]

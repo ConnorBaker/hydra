@@ -15,6 +15,7 @@ import all HydraSystemLaws.Web.Jobsets.NativeAttribution.Retained
 import HydraWebGatewayLaws.Http.AsyncBridge
 import all Std.Http.Data.Body.Full
 public import HydraFoundationProof.WP
+public import HydraAuthorityLaws.Execution.GrantRecovery
 
 /-! A registered trigger and one historical caller observation, after
 request decoding and before rendering. The registration history and the

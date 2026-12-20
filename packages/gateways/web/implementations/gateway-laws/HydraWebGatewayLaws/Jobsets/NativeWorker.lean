@@ -2,6 +2,8 @@ module
 
 public import HydraWeb.Jobsets.NativeWorker
 public import HydraAdmission.LiveAdmission
+public import HydraCompletionApi.AuthorizedCompletion
+public import HydraAuthorityLaws.Execution.AuthorizedCompletion
 import HydraFoundation.Hex
 public import HydraWebLocal.Jobsets.OutputPath
 public import HydraWorkerRecoverySQLite.Recovery
@@ -22,7 +24,7 @@ public import HydraWorkerRpcLaws.WorkerDispatch.Grpc
 public import HydraWorkerLaws.WorkerDispatch.Grant
 public import HydraAdmissionLaws.LiveAdmission
 public import HydraWebLocalLaws.Jobsets
-import HydraCompletionLaws.AuthorizedCompletion
+import HydraAuthorityLaws.Execution.AuthorizedCompletion
 import all HydraWeb.Jobsets.NativeWorker
 import all HydraWeb.Jobsets.EvaluationAdmission
 import all HydraAdmission.LiveAdmission

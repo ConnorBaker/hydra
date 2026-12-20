@@ -4,6 +4,7 @@ public import HydraCompletionPostgres.ResourceReserved.HeldPage
 import all HydraCompletionPostgres.ResourceReserved.HeldPage
 import all HydraCompletionPostgres.ResourceReserved
 public import HydraFoundationProof.WP
+import HydraSemantics.KeysetScan
 
 namespace Hydra.Completion.ResourceReservedPostgres.HeldPage
 
@@ -103,27 +104,13 @@ public theorem continuation {w : Window} {held : Row → Bool} {grants : List Ro
     (last : ((inventory w held grants).take n).getLast? = some r) :
     let items := inventory w held grants
     items.take n ++ ((items.filter fun b => r.position.before b.position).take m) =
-      items.take (n + m) := by
-  let items := inventory w held grants
-  have all : Ordered items := List.Pairwise.filter _ ordered
-  obtain ⟨pre, split⟩ := List.getLast?_eq_some_iff.mp last
-  have eq : pre ++ [r] ++ items.drop n = items := by rw [← split]; exact List.take_append_drop n _
-  have sorted := all
-  unfold Ordered at sorted
-  rw [← eq] at sorted
-  obtain ⟨front, _, cross⟩ := List.pairwise_append.mp sorted
-  have earlier := (List.pairwise_append.mp front).2.2
-  have suffix : (items.filter fun b => r.position.before b.position) = items.drop n := by
-    conv => lhs; rw [← eq]
-    rw [List.filter_append, List.filter_eq_nil_iff.mpr, List.nil_append, List.filter_eq_self.mpr]
-    · exact fun b mem => (cross r (by simp) b mem).1
-    · intro a mem
-      rcases List.mem_append.mp mem with h | h
-      · exact (earlier a h r (by simp)).2
-      · obtain rfl := List.mem_singleton.mp h
-        simp [Position.before, Std.lt_irrefl]
-  change items.take n ++ _ = items.take (n + m)
-  rw [List.take_add, suffix]
+      items.take (n + m) :=
+  Hydra.Semantics.KeysetScan.take_add_filter_lt (fun a b => a.position.before b.position)
+    (inventory w held grants) n m (fun x => by simp [Position.before, Std.lt_irrefl])
+    (by
+      have all : Ordered (inventory w held grants) := List.Pairwise.filter _ ordered
+      exact all.imp fun h => ⟨h.1, Bool.eq_false_iff.mpr h.2⟩)
+    last
 
 /-- The SQL correspondence obligation for this call. The snapshot supplies
 the original successful comparisons and the physical holds in this history.

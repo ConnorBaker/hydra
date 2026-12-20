@@ -70,8 +70,9 @@ private theorem grant_agrees (agree : Matches scope s t) (call : Call)
     refine ⟨trivial, fun _ => ⟨rfl, entries, ?_⟩⟩
     intro k hk op req
     by_cases same : (k, op) = (call.key, call.operation)
-    · simp [GrantRecovery.State.lookupGrantReceipt, same]
-    · simp only [GrantRecovery.State.lookupGrantReceipt, Function.update_of_ne same]
+    · simp [GrantRecovery.State.lookupGrantReceipt, Hydra.Semantics.WithReceipts.updateKey, same]
+    · simp only [GrantRecovery.State.lookupGrantReceipt, Hydra.Semantics.WithReceipts.updateKey,
+        same, ↓reduceIte]
       exact agree.receipts _ hk op req
 
 variable [Fintype Resource] [AddCommMonoid Quantity] [LE Quantity] [DecidableLE Quantity]

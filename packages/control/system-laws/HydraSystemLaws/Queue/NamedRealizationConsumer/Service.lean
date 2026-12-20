@@ -8,6 +8,7 @@ public import HydraWorkerServer.Grpc
 public import HydraWorker.LaunchDescriptor.NamedCapacity
 public import HydraWorkerServerLaws.Grpc
 public import HydraFoundationProof.WP
+public import HydraAuthorityLaws.Execution.GrantRecovery
 
 namespace Hydra.Controller.NamedRealizationConsumer.Service
 

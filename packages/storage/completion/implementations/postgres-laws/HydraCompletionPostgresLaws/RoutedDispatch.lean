@@ -2,12 +2,14 @@ module
 
 public import HydraAuthorityLaws.AuthorityHandoff
 public import HydraAuthority.CompletionJournal
+import HydraAuthorityLaws.CompletionJournal
 public import HydraCompletionPostgres.Launch
 public import HydraCompletionPostgresLaws.RecoverableResolution
 public import HydraCompletionSql.Codec
-public import HydraCompletionApi.GrantRecovery.Assignment
+public import HydraAuthorityLaws.Execution.GrantRecovery.Assignment
 import all HydraAuthorityLaws.AuthorityHandoff
 import all HydraAuthority.CompletionJournal
+import HydraAuthorityLaws.CompletionJournal
 import all HydraCompletionApi.AuthorizedCompletion
 import all HydraCompletionApi.GrantRecovery
 import all HydraCompletionLaws.RecoverableRows

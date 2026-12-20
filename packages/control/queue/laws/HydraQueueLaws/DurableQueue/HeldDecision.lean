@@ -1,9 +1,7 @@
 module
 
 public import HydraPlacementLaws.Admission.Dispatch
-public import HydraRegistryLaws.JobsetRunRegistry.HeldRevisits
-import all HydraRegistryLaws.JobsetRunRegistry.HeldRevisits
-import all HydraRegistryLaws.JobsetRunRegistry.Recovery
+public import HydraSemantics.KeysetScan
 
 /-! Held pages and service of a remembered dispatch. The time index
 counts winning scan calls. The supplied cuts and projected rows must
@@ -14,7 +12,7 @@ namespace Hydra.CausalAdmission.Held
 
 open Cslib Scheduler SchedulerProgress Completion Filter
 open GrantAuthorization (Live)
-open Controller.JobsetRunRegistry.Recovery (Sweep held_revisit)
+open Hydra.Semantics.KeysetScan (Sweep)
 
 variable {K : Type} [LinearOrder K] {R : Type} {c : Candidate}
   {run : ωSequence (Scope R)} {available : ωSequence Bool}
@@ -52,7 +50,7 @@ public theorem Window.hit {start : Nat} {old fresh : Sweep K}
     (ready : ∀ d ≤ budget key old fresh, available (start + d) = true) :
     ∃ d ≤ budget key old fresh, contact pages key c available (start + d) = true := by
   obtain ⟨n, m, empty, prior, prefixPages, found, bound⟩ :=
-    held_revisit old fresh key w.low w.visible
+    Sweep.held_revisit old fresh key w.low w.visible
   obtain ⟨rows, unique⟩ := w.restart n empty prior m prefixPages (List.ne_nil_of_mem found) bound
   rw [← rows] at found
   obtain ⟨⟨_, other⟩, mem, rfl⟩ := List.mem_map.mp found

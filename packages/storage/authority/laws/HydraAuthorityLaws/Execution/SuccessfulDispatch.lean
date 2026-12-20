@@ -1,6 +1,8 @@
 module
 
 public import HydraCompletionApi.GrantRecovery
+public import HydraAuthorityLaws.Execution.GrantRecovery
+public import HydraAuthorityLaws.Execution.AuthorizedCompletion
 import all HydraCompletionApi.GrantRecovery
 import all HydraCompletionApi.AuthorizedCompletion
 import all HydraCompletionApi.Completion

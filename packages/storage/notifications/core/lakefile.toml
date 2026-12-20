@@ -5,8 +5,8 @@ name = "hydra-lib-notifications"
 warningAsError = true
 
 [[require]]
-name = "hydra-lib-completion-api"
-path = "../../completion/api"
+name = "hydra-lib-foundation-algebras"
+path = "../../../foundation/core-algebras"
 
 [[lean_lib]]
 globs = [ "HydraNotifications.+" ]

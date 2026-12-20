@@ -131,7 +131,7 @@ private theorem handoff_ok {c : HostConfig} {psql expected holder confirm s t re
       IO.FS.Handle.mk (System.FilePath.mk (c.actuator.journal.toString ++ ".lock")) .append a =
         .ok h b ∧ h.tryLock true b = .ok true d ∧
       Systemd.Comparison c.actuator expected v d u ∧ Systemd.encode v = expected ∧
-      v.claimant = c.route.claimant ∧
+      v.value.claimant = c.route.claimant ∧
       c.controllerTerm = some prior ∧ c.intent u = .ok text p ∧
       Json.parse text = .ok intent ∧
       intent.getObjValAs? Lease.Term "fromTerm" = .ok prior ∧
@@ -198,7 +198,7 @@ private theorem hostTurn_stopped {c : HostConfig} {psql nixStore expected s t}
       IO.FS.Handle.mk (System.FilePath.mk (c.actuator.journal.toString ++ ".lock")) .append a =
         .ok h b ∧ h.tryLock true b = .ok true d ∧
       Systemd.Comparison c.actuator expected v d u ∧ Systemd.encode v = expected ∧
-      v.claimant = c.route.claimant ∧
+      v.value.claimant = c.route.claimant ∧
       c.desired u = .ok false p ∧
       (match c.controllerTerm with
        | none => Postgres.Managed.Intake.acquire (c.postgres.connection psql).transaction c.fleet p =
@@ -206,8 +206,8 @@ private theorem hostTurn_stopped {c : HostConfig} {psql nixStore expected s t}
        | some term => Postgres.Managed.Intake.Lease.Enrollment
           (c.postgres.connection psql).transaction c.fleet term owner p q) ∧
       ExecutorDirectory.Postgres.openWith owner.ordered c.directoryId q = .ok directory r ∧
-      Host.Stopped (c.controls psql nixStore owner directory) v.actor r w ∧
-      (match v.actor with
+      Host.Stopped (c.controls psql nixStore owner directory) v.value.actor r w ∧
+      (match v.value.actor with
         | none => effect = none ∧
             Systemd.Applied c.actuator {v with owner := v.owner + 1} none w e
         | some _ => effect = some false ∧
@@ -229,15 +229,15 @@ private theorem hostTurn_stopped {c : HostConfig} {psql nixStore expected s t}
     cases assigned : c.controllerTerm <;> rw [assigned] at epoch
     · exact epoch
     · exact Postgres.Managed.Intake.Lease.acquired epoch
-  cases live : v.actor with
+  cases live : v.value.actor with
   | none =>
     have no : effect = none := by simpa [live] using branch
-    rw [no, live] at applied
+    rw [no] at applied
     exact ⟨no, applied⟩
   | some actor =>
     have stop : effect = some false := by simpa [live] using branch
-    rw [stop, live] at applied
-    exact ⟨stop, applied.stopped (live := actor) rfl⟩
+    rw [stop] at applied
+    exact ⟨stop, applied.stopped (live := actor) live⟩
 
 
 end Hydra.Controller.SchedulerPostgresHost

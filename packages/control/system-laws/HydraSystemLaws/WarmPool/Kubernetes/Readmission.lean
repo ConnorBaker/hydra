@@ -6,7 +6,7 @@ public import HydraElasticitySession.Protocol.WarmPool
 import all HydraElasticitySQLite.WarmPool
 import all HydraWorkerRecoverySQLite.Recovery.WarmSQLite
 import HydraCompletionSQLite.History
-import all HydraAuthority.Fencing
+import HydraSemantics.FencedCell
 public import HydraFoundationProof.WP
 public import HydraElasticityLaws.Protocol.WarmPool
 
@@ -18,6 +18,7 @@ namespace Hydra.Controller.WarmPool.Kubernetes
 
 open Hydra.Agent Hydra.Agent.Recovery.WarmSQLite Hydra.Completion Hydra.Completion.SQLiteHistory
 open Hydra.WP Std.WP
+open Hydra.Semantics.FencedCell (Cell)
 
 /-- The two SQLite commands share a pinned ledger and absolute database.
 The worker update uses the epoch requested by this enrollment and the
@@ -134,17 +135,17 @@ public theorem readmission {i : WorkerInstance}
 
 /-- Project the named SQLite binding to the open bit used by the
 contraction history. Retain epochs even while the gate is closed. -/
-@[expose] public def gates (rows : Nat → Fencing.State (Option WorkerInstance)) :
+@[expose] public def gates (rows : Nat → Cell (Option WorkerInstance)) :
     History.Gate := fun n => ⟨(rows n).epoch, (rows n).observation.isSome⟩
 
 /-- On a valid active row, a stale command changes zero rows even if its
 requested Pod already matches. The reply distinguishes this case. -/
-@[expose] public def guardedUpdate (row : Fencing.State (Option WorkerInstance)) (owner : Nat)
-    (uid : WorkerInstance) : Fencing.State (Option WorkerInstance) × String :=
+@[expose] public def guardedUpdate (row : Cell (Option WorkerInstance)) (owner : Nat)
+    (uid : WorkerInstance) : Cell (Option WorkerInstance) × String :=
   if owner = row.epoch then (⟨row.epoch, some uid⟩, "1") else (row, "0")
 
 variable {uid : WorkerInstance} {prior : Nat}
-    {rows : Nat → Fencing.State (Option WorkerInstance)} {versions : Nat → String}
+    {rows : Nat → Cell (Option WorkerInstance)} {versions : Nat → String}
     {read close install before ready commit : Nat}
 
 /-- Pair the successful commands with their atomic effects in one valid
@@ -191,9 +192,9 @@ public theorem Readmission.refines
     simpa [guardedUpdate, current] using (congrArg Prod.fst published.symm)
   refine ⟨.enroll (prior + 1) ?_, .reopen (prior + 1) before ready first fresh uid br rp owner
     (fun _ _ => ci.trans ib.le) initial.symm last.symm ?_ ?_, by rw [result], by rw [result], ?_⟩
-  · simp [gates, enrolled, Fencing.State.install, Nat.max_eq_right (Nat.le_succ_of_le counter)]
+  · simp [gates, enrolled, Cell.install, Nat.max_eq_right (Nat.le_succ_of_le counter)]
   · simp [Contraction.request, desired, changed, serving]
-  · simp [gates, result, Fencing.State.publish, current]
+  · simp [gates, result, Cell.publish, current]
   obtain ⟨exe, args, configured, exactCall⟩ := closing_zero created key turn cached
   have apart := (Contraction.separated_iff versions).mpr unique before ready br
     (by rw [initial, last]; exact Ne.symm changed)

@@ -351,7 +351,7 @@ def hostTurn (c : HostConfig) (psql nixStore : System.FilePath) (expected : Stri
     let desired ← c.desired
     let owner ← c.acquire psql
     let directory ← ExecutorDirectory.Postgres.openWith owner.ordered c.directoryId
-    return hostReply (← WarmPool.Host.decide (c.controls psql nixStore owner directory) desired observed.actor)
+    return hostReply (← WarmPool.Host.decide (c.controls psql nixStore owner directory) desired observed.value.actor)
 
 
 end Hydra.Controller.SchedulerPostgresHost

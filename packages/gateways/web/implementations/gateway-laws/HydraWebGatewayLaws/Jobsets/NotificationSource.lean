@@ -3,6 +3,8 @@ module
 public import HydraWeb.Jobsets.NotificationBinding
 public import HydraAuthorityLaws.AuthorityHandoff
 public import HydraFoundationProof.WP
+public import HydraCompletionApi.AuthorizedCompletion
+public import HydraAuthorityLaws.Execution.AuthorizedCompletion
 import all HydraWeb.Jobsets.NotificationSource
 import all HydraWeb.Jobsets.NotificationBinding
 import all HydraAuthorityLaws.AuthorityHandoff

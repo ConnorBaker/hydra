@@ -10,6 +10,7 @@ import all HydraRegistryRpcLaws.JobsetRunRegistry.Inventory
 import all HydraRegistryRpcLaws.JobsetRunRegistry.Latest
 import all HydraRegistryRpcLaws.JobsetRunRegistry.Lookup
 import all HydraRegistryRpcLaws.JobsetRunRegistry.Page
+import HydraSemantics.KeysetScan
 public import HydraFoundationProof.WP
 
 /-! One committed order per registry owner. Every registration occurrence
@@ -251,12 +252,12 @@ public theorem page {after : UInt64} {limit : Nat} {found : Array Entry}
     ∀ row ∈ found, h.Origin cut.events scope row.1 row.2 := by
   have same := applied found (exchange.provider visible)
   refine ⟨same, ?_⟩
-  rw [same, observe, Recovery.page]
+  rw [same, observe, _root_.Hydra.Semantics.KeysetScan.page]
   have width : min limit Grpc.maxPageSize = 0 ↔ limit = 0 := by
     unfold Grpc.maxPageSize
     omega
   constructor
-  · simp [← Array.toList_inj, List.take_eq_nil_iff, width, Recovery.pending, List.filter_eq_nil_iff]
+  · simp [← Array.toList_inj, List.take_eq_nil_iff, width, _root_.Hydra.Semantics.KeysetScan.pending, List.filter_eq_nil_iff]
   · intro row member
     have selected := List.mem_of_mem_take (by simpa only [List.mem_toArray] using member)
     exact cut.source (List.mem_filter.mp selected).1

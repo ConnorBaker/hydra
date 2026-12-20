@@ -16,7 +16,7 @@ namespace Hydra.Controller.Notifications.SQLite
 
 open Lean (ToJson FromJson)
 
-open JournalJson
+open JournalJson Hydra.Semantics
 
 /-- The guarded runner and the expected pin are retained at every use.
 The path is the one resolved at resume time. -/
@@ -76,7 +76,7 @@ public def effect (raw : Raw) (row : RawRow) (receipt : Option String) : String 
     | none => decide (old = none)
     | some _ => decide (old = some ⟨row.binding, none⟩)
   if changes then
-    ("recorded", Function.update raw row.id (some ⟨row.binding, receipt⟩))
+    ("recorded", TwoStageLedger.Keyed.updateEntry raw row.id (some ⟨row.binding, receipt⟩))
   else
     let answer := match old with
       | none => "unknown"
@@ -90,7 +90,7 @@ under the SQLite write lock. The caller supplies the actual commit order. -/
 public def commit (table : String → Raw) (scope : String) (row : RawRow)
     (receipt : Option String) : String → Raw :=
   let key := encodeScope scope
-  Function.update table key (effect (table key) row receipt).2
+  fun k => if k = key then (effect (table key) row receipt).2 else table k
 
 /-- Output spelling of a successful transaction. -/
 public def tag : WriteResult → String

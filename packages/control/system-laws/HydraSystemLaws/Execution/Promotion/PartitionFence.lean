@@ -220,7 +220,11 @@ public theorem permanent {request : Request} {cut : Cut} {fence : Fence} {s late
   induction history with
   | refl =>
     have confirmed := (check_sound accepted).2.1
-    refine ⟨?_, ?_, ?_, confirmed⟩ <;> simp [confirm] at confirmed <;> tauto
+    simp only [confirm] at confirmed
+    split at confirmed
+    · rename_i h
+      exact ⟨h.1, h.2.1, h.2.2, by simp [confirm, h]⟩
+    · contradiction
   | tail _ step ih =>
     obtain ⟨writer, held, stopped, confirmed⟩ := ih
     cases step with

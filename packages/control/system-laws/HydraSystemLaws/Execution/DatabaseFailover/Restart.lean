@@ -6,7 +6,7 @@ import all HydraCompletionLaws.Execution.Persistence
 import all HydraCompletionApi.Completion
 import all HydraAuthorityLaws.AuthorityHandoff
 import all HydraAuthority.AuthorityPromotion
-import all HydraAuthority.Fencing
+import HydraSemantics.FencedCell
 
 /-! Audit a cooperative handoff with a full copy at the closed cut.
 The provider supplies independent physical identities, complete decoded
@@ -15,6 +15,7 @@ observations and evidence of exclusion. An audit cannot create a fence. -/
 namespace Hydra.Persistence.Failover
 
 open Completion ConcurrentGrants Sql
+open Hydra.Semantics.FencedCell (Cell)
 open Completion.Promotion (VerifiedPromotion Position Route)
 
 private theorem stillKnown (rows : History) (c : Call) (k : Key)
@@ -252,7 +253,7 @@ private theorem switch {before : AuthorityHandoff.State Call} {prior : List Call
   have cut : saved.authority.CanServe saved.authority.writer.epoch prior :=
     ⟨rfl, List.prefix_rfl, allowed.2.2.2⟩
   let closed := saved.close prior cut
-  let target : Fencing.State (List Call) := ⟨fresh.route.epoch, prior⟩
+  let target : Cell (List Call) := ⟨fresh.route.epoch, prior⟩
   have eligible : closed.authority.CanPromote target :=
     ⟨lt_of_eq_of_lt allowed.1.2.symm advance, List.prefix_rfl⟩
   let installed := closed.publish target eligible
@@ -263,11 +264,11 @@ private theorem switch {before : AuthorityHandoff.State Call} {prior : List Call
     (Relation.ReflTransGen.single (.publish closed rfl target eligible)).tail
       (.append installed _ more useNew), rfl, ?_⟩
   have appended : after.authority.writer = (⟨fresh.route.epoch, prior ++ more⟩ :
-      Fencing.State (List Call)) := by
+      Cell (List Call)) := by
     change target.publish fresh.route.epoch (prior ++ more) = _
-    simp [Fencing.State.publish, target]
-  exact ⟨⟨useNew.1, congrArg Fencing.State.epoch appended.symm⟩,
-    congrArg Fencing.State.epoch appended.symm, List.prefix_append prior more,
+    simp [Cell.publish, target]
+  exact ⟨⟨useNew.1, congrArg Cell.epoch appended.symm⟩,
+    congrArg Cell.epoch appended.symm, List.prefix_append prior more,
     by rw [appended]⟩
 
 local notation "Calls" => List (Invocation Call Reply)

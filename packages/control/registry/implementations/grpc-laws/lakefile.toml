@@ -21,6 +21,10 @@ name = "hydra-lib-registry-rpc"
 path = "../grpc"
 
 [[require]]
+name = "hydra-lib-semantics"
+path = "../../../../foundation/semantics"
+
+[[require]]
 name = "hydra-lib-transport"
 path = "../../../../substrates/protocol/implementations/grpc"
 

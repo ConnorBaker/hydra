@@ -251,7 +251,7 @@ private theorem Preserves.refl (state : State) : Preserves state state :=
 
 private theorem Preserves.trans {a b c : State} (ab : Preserves a b) (bc : Preserves b c) :
     Preserves a c :=
-  ⟨ab.1.trans bc.1, bc.2.1.trans ab.2.1, fun k r h => bc.2.2 k r (ab.2.2 k r h)⟩
+  ⟨Nat.le_trans ab.1 bc.1, bc.2.1.trans ab.2.1, fun k r h => bc.2.2 k r (ab.2.2 k r h)⟩
 
 private theorem begin_preserves (state : State) (request : Request) :
     Preserves state (state.begin request).2 := by
@@ -440,8 +440,8 @@ private theorem excluded_after_close {before closed after : AuthorityHandoff.Sta
   change before.authority.writer.epoch ≤ closed.authority.writer.epoch at le
   have le' := (AuthorityPromotion.State.preserves_of_steps (AuthorityHandoff.State.refines history)).1
   intro stale
-  have eq := Nat.le_antisymm (authorized.1.2.trans_le le)
-    (le'.trans_eq stale.2.symm)
+  have eq := Nat.le_antisymm (Nat.le_trans (Nat.le_of_eq authorized.1.2) le)
+    (Nat.le_trans le' (Nat.le_of_eq stale.2.symm))
   exact AuthorityHandoff.State.cached_route_fenced fenced history (eq ▸ stale)
 
 /-- After the route service closes, a cached client loses admission. Every
@@ -556,7 +556,7 @@ private theorem State.same_of_active {before after : State} {route : Route} {cut
         exact Request.epoch_advances p.ready.valid
       have next : (mid.install p).2.current = route := by grind [State.view]
       rw [next, ← first] at lt
-      exact (lt.not_ge le).elim
+      exact (Nat.not_le_of_lt lt le).elim
 
 /-- Two matching active views in the same history force every intervening
 state to agree, including its complete receipt history. -/
@@ -625,7 +625,7 @@ public theorem same_route_different_retry :
         Promotion.run (retry other) backend request s = .ok (.published other.receipt) s := by
   let request : Request := ⟨"retry", "scope", ⟨"old", 0⟩, ⟨"new", 1⟩, ⟨"L", 1⟩⟩
   let ready : Ready := ⟨request, ⟨request, request.watermark⟩, ⟨request, .standby, request.watermark⟩,
-    rfl, rfl, ⟨rfl, le_rfl⟩, rfl, ⟨rfl, le_rfl⟩⟩
+    rfl, rfl, ⟨rfl, Nat.le_refl _⟩, rfl, ⟨rfl, Nat.le_refl _⟩⟩
   let promotion := fun (n : Nat) => VerifiedPromotion.mk ready ⟨request, .writer, ⟨"L", n + 1⟩⟩
     rfl rfl ⟨rfl, by change 1 ≤ n + 1; omega⟩
   refine ⟨request, promotion 0, promotion 1, rfl, rfl, rfl, rfl, rfl, rfl, ?_, fun backend s => ?_⟩

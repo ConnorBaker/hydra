@@ -13,6 +13,8 @@ decision through coordinator restart. -/
 
 namespace Hydra.Completion.Promotion.SharedWriter
 
+open Hydra.Semantics.FencedCell (Cell)
+
 /-- Independent observations for one scope at the consumption boundary.
 The provider authenticates the restart hold and old process termination. -/
 public structure RouteCut where
@@ -64,7 +66,7 @@ public structure Switch where
   /-- Original standby observations for the frozen inventory. -/
   evidence : List Ready
   /-- Retained command claim before consumption. -/
-  cell : Fencing.State Bool
+  cell : Cell Bool
 
 /-- The current generation can name only the original retained evidence.
 Each fence and replay observation already includes the exact request. -/
@@ -84,7 +86,7 @@ public structure Consumed (s : Switch) where
   /-- The claimant names the retained switch and replay observations. -/
   bound : ticket = s.ticket
   /-- Command claim after the successful transition. -/
-  cell : Fencing.State Bool
+  cell : Cell Bool
   /-- Checked coverage of the entire route inventory. -/
   prepared : Prepared s.binding.plan.routes
   /-- Activation matched the retained transfer and observed plan. -/
@@ -133,7 +135,7 @@ private theorem refused (ticket : Ticket) (seen : Binding) (cuts)
 
 /-- A stale claimant cannot obtain a dispatch decision for this switch,
 even after any further claim transitions. -/
-public theorem Switch.stale {first later : Fencing.State Bool}
+public theorem Switch.stale {first later : Cell Bool}
     (take : Claim.take s.cell = some first)
     (history : Relation.ReflTransGen Claim.Step first later)
     (ticket : Ticket) (old : ticket.generation ≤ s.cell.epoch) (seen : Binding) (cuts) :
@@ -164,7 +166,7 @@ namespace Consumed
 
 /-- The decision survives restart. No later claimant can consume the same
 command cell, including while the first sender has yet to issue its call. -/
-public theorem frozen (d : Consumed s) (edits : List Plan) {later : Fencing.State Bool}
+public theorem frozen (d : Consumed s) (edits : List Plan) {later : Cell Bool}
     (history : Relation.ReflTransGen Claim.Step d.cell later) :
     s.binding.plan.Same (edits.foldl Plan.update d.observed.plan) ∧
       Claim.take later = none ∧ ∀ ticket seen cuts,

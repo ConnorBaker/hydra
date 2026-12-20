@@ -2,8 +2,10 @@ module
 
 public import HydraAuthorityLaws.Execution.InvocationHistory
 public import HydraCompletionLaws.RecoverableRows
+import HydraAuthorityLaws.Execution.AuthorizedCompletion
 import all HydraCompletionLaws.RecoverableRows
 import all HydraAuthority.CompletionJournal
+import HydraAuthorityLaws.CompletionJournal
 import all HydraCompletionApi.GrantRecovery
 import all HydraAuthority.AuthorityPromotion
 import all HydraCompletionApi.Completion

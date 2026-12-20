@@ -1,11 +1,10 @@
 module
 
 public import HydraRegistryApi.JobsetRunRegistry
-public import HydraRegistryLaws.JobsetRunRegistry.Recovery
+public import HydraSemantics.KeysetScan
 public import HydraSessions.RequestReply
 public import HydraSessions.AuthorityCall
 import all HydraRegistryApi.JobsetRunRegistry
-import all HydraRegistryLaws.JobsetRunRegistry.Recovery
 
 /-! A caller reads an already selected logical registry. Each successful
 read observes one supplied committed snapshot. The command on the reply
@@ -18,6 +17,7 @@ and place no restriction on the meaning of jobsets in general. -/
 namespace Hydra.Protocol.JobsetRegistryRead
 
 open Hydra.Controller.JobsetRunRegistry
+open Hydra.Semantics
 
 /-- One scoped read, including every selector used by the caller. -/
 public inductive Command (Scope Trigger : Type) where
@@ -80,7 +80,7 @@ public def observe (view : View) : (query : Query) → Reply Request Binding que
     ((view.rows scope).find? (fun row => decide (row.1 = trigger))).map Prod.snd
   | .latest scope => (view.rows scope).getLast?
   | .page scope after limit =>
-    (Recovery.page invocation after.toNat limit (view.rows scope)).toArray
+    (KeysetScan.page invocation after.toNat limit (view.rows scope)).toArray
   | .inventory scope => view.listing scope
 
 /-- An accepted observation belongs to this exact query and snapshot. -/
@@ -167,7 +167,7 @@ public theorem page_at_cut (before later : View) (scope : Scope) (after : UInt64
     · exact Nat.le_of_lt ((List.pairwise_append.mp initial).2.2 row earlier cut (by simp))
     · exact (List.mem_singleton.mp last) ▸ le_refl _
   simp only [observe, List.toList_toArray, ← extended]
-  exact Recovery.page_at_cut invocation after.toNat (invocation cut) limit
+  exact KeysetScan.page_at_cut invocation after.toNat (invocation cut) limit
     _ _ below above
 
 /-- A previously found run is stable when the queried scope appends
@@ -195,12 +195,12 @@ public theorem skipped_first (view : View) (scope : Scope) (first second : Entry
   have lt := (List.pairwise_cons.mp ordered).1 second (by simp)
   have later := Nat.lt_trans positive lt
   have after : observe view (.page scope first.2.attempt.invocation 1) = #[second] := by
-    change (Recovery.page invocation (invocation first) 1 (view.rows scope)).toArray = _
-    simp [Recovery.page, Recovery.pending, rows, lt]
+    change (KeysetScan.page invocation (invocation first) 1 (view.rows scope)).toArray = _
+    simp [KeysetScan.page, KeysetScan.pending, rows, lt]
   refine ⟨later, after, ?_⟩
   intro events trace
   have eq := eq_of_heq (Sigma.mk.inj ((accepted_iff _ _ _ _).mp trace).2).2
   have ne : second ≠ first := fun h => (Nat.ne_of_lt lt) (congrArg invocation h.symm)
-  simp [observe, Recovery.page, Recovery.pending, rows, positive, later, ne] at eq
+  simp [observe, KeysetScan.page, KeysetScan.pending, rows, positive, later, ne] at eq
 
 end Hydra.Protocol.JobsetRegistryRead

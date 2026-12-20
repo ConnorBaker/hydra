@@ -160,13 +160,13 @@ public theorem unchecked_writer (bytes : ByteArray) :
       GrantRecovery.State.grant, GrantRecovery.State.remember, GrantRecovery.State.reserve,
       Evidenced.State.reserve, Evidenced.State.empty, GrantRecovery.State.empty,
       Authorized.State.assign, Authorized.State.reserve, Authorized.State.empty,
-      Authorized.State.resolve, Function.update_self]
+      Authorized.State.resolve, Semantics.WithReceipts.updateKey, Function.update_self]
   refine ⟨h1, positive_read (.inl h1), ?_⟩
   simp [accepted, next, original, k, Evidenced.State.resolve, Evidenced.Decision.status,
     GrantRecovery.State.resolve, GrantRecovery.State.currentRecord, Evidenced.State.record,
     Evidenced.State.grant, GrantRecovery.State.grant, GrantRecovery.State.remember,
     GrantRecovery.State.reserve, Evidenced.State.reserve, Evidenced.State.empty,
     GrantRecovery.State.empty, Authorized.State.assign, Authorized.State.reserve,
-    Authorized.State.empty, Authorized.State.resolve, Function.update_self]
+    Authorized.State.empty, Authorized.State.resolve, Semantics.WithReceipts.updateKey, Function.update_self]
 
 end Hydra.Agent.ExecutionAuthority.CompletionHistory

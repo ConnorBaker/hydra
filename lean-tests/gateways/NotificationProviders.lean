@@ -246,7 +246,7 @@ private def admission (mode history : String) (sender inbox : JournalAccess) : I
           let reply ← ledger.record row
           require (reply == .recorded) "expected the first inbox admission"
           if row == returned then return reply
-        let pending := some (Entry.mk row.binding (none : Option BuildDecisions.Row))
+        let pending : Option (Entry _ _ BuildDecisions.Row) := some ⟨row.binding, none⟩
         require ((← target.lookup row.id) == (if row == admitted then pending else none) &&
           (← outbox.lookup row.id) == pending) "wrong first deposit cut"
         throw (IO.userError "uncertain inbox admission")
@@ -623,13 +623,13 @@ private def interrupted (mode history gate : String) (sender inbox blocked : Jou
           if ← ready.pathExists then break
           IO.sleep 20
         require (← ready.pathExists) "SQLite worker did not reach the admission cut"
-        let expected := if committed then some (Entry.mk row.binding (none : Option BuildDecisions.Row)) else none
+        let expected : Option (Entry _ _ BuildDecisions.Row) := if committed then some ⟨row.binding, none⟩ else none
         require ((← witness.lookup row.id) == expected && (← target.lookup row.id) == expected &&
           (← target.pending).contains row == committed && (← outbox.pending) == [row])
           "wrong first effect or sender already settled"
         let [(key, .ok (.acknowledgement .recorded))] ← route.sweep sender history
           | throw (IO.userError "peer did not settle the pending sender")
-        let reply := if committed then WriteResult.replayed else .recorded
+        let reply : WriteResult := if committed then .replayed else .recorded
         require (key == row.id && (← calls.get) == #[(row, reply)] && (← outbox.pending).isEmpty)
           "peer changed the admission order"
         require (!(← IO.hasFinished task)) "first sweep returned before peer settlement"

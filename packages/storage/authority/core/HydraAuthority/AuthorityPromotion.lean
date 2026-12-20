@@ -1,11 +1,7 @@
 module
 
-public import HydraAuthority.CompletionFailover
-public import HydraAuthority.Fencing
-import HydraCompletionApi.AuthorizedCompletion
-import HydraCompletionApi.Completion
-import all HydraAuthority.CompletionJournal
-import all HydraAuthority.Fencing
+public import HydraFoundationAlgebras.FencedCell
+public import Mathlib.Logic.Relation
 
 /-!
 # Promotion of a journal authority
@@ -29,10 +25,12 @@ alone supplies no read observation. External publication has its own fence.
 
 namespace Hydra.AuthorityPromotion
 
+open Hydra.Semantics.FencedCell (Cell)
+
 /-- One active journal and the prefix the service promises to preserve. -/
 public structure State (Entry : Type*) where
   /-- The active epoch and the journal it interprets. -/
-  writer : Fencing.State (List Entry)
+  writer : Cell (List Entry)
   /-- The journal prefix that covers the protected observations. -/
   protectedLog : List Entry
   /-- The active journal includes every protected position. -/
@@ -49,7 +47,7 @@ between the observation watermark and the active journal. -/
 
 /-- Activation requires a newer epoch and an applied journal that includes
 the existing observation watermark. -/
-@[expose] public def CanPromote (state : State Entry) (candidate : Fencing.State (List Entry)) : Prop :=
+@[expose] public def CanPromote (state : State Entry) (candidate : Cell (List Entry)) : Prop :=
   state.writer.epoch < candidate.epoch ∧ state.protectedLog <+: candidate.observation
 
 /-- Add the batch using the same atomic epoch check as guarded publication.
@@ -59,19 +57,19 @@ public def append (state : State Entry) (epoch : Nat) (batch : List Entry) : Sta
     protectedLog := state.protectedLog
     covers := by
       by_cases authorized : epoch = state.writer.epoch
-      · simpa [Fencing.State.publish, authorized] using
+      · simpa [Cell.publish, authorized] using
           state.covers.trans (List.prefix_append state.writer.observation batch)
-      · simpa [Fencing.State.publish, authorized] using state.covers }
+      · simpa [Cell.publish, authorized] using state.covers }
 
 /-- Protect an applied observation from the active epoch before exposing it.
 The watermark covers every earlier exposed prefix as well. -/
-public def protect (state : State Entry) (epoch : Nat) (snapshot : List Entry)
+@[expose] public def protect (state : State Entry) (epoch : Nat) (snapshot : List Entry)
     (allowed : state.CanServe epoch snapshot) : State Entry :=
   ⟨state.writer, snapshot, allowed.2.2⟩
 
 /-- Switch the active writer, preserving the already protected observations.
 The candidate may take a different continuation beyond the protected prefix. -/
-public def promote (state : State Entry) (candidate : Fencing.State (List Entry))
+@[expose] public def promote (state : State Entry) (candidate : Cell (List Entry))
     (allowed : state.CanPromote candidate) : State Entry :=
   ⟨candidate, state.protectedLog, allowed.2⟩
 
@@ -79,7 +77,7 @@ public def promote (state : State Entry) (candidate : Fencing.State (List Entry)
 public theorem append_stale (state : State Entry) {epoch : Nat} (older : epoch < state.writer.epoch)
     (batch : List Entry) : state.append epoch batch = state := by
   cases state
-  simp [append, Fencing.State.publish, Nat.ne_of_lt older]
+  simp [append, Cell.publish, Nat.ne_of_lt older]
 
 /-- State transitions of the observable journal authority. An adapter must
 interpret admission of a writer, a commit, and its observation in this order. -/
@@ -91,14 +89,16 @@ public inductive Step : State Entry → State Entry → Prop where
   | protect (state : State Entry) (epoch : Nat) (snapshot : List Entry)
       (allowed : state.CanServe epoch snapshot) : Step state (state.protect epoch snapshot allowed)
   /-- Make an eligible candidate the active writer. -/
-  | promote (state : State Entry) (candidate : Fencing.State (List Entry))
+  | promote (state : State Entry) (candidate : Cell (List Entry))
       (allowed : state.CanPromote candidate) : Step state (state.promote candidate allowed)
 
 private theorem Step.preserves {before after : State Entry} (step : Step before after) :
     before.writer.epoch ≤ after.writer.epoch ∧ before.protectedLog <+: after.protectedLog := by
   cases step with
-  | append epoch batch =>
-      exact ⟨Fencing.State.epoch_le_of_steps (.single (.publish _ epoch _)), List.prefix_rfl⟩
+  | append epoch _ =>
+      refine ⟨?_, List.prefix_rfl⟩
+      unfold State.append Cell.publish
+      split <;> exact Nat.le_refl _
   | protect _ _ allowed => exact ⟨Nat.le_refl _, allowed.2.1⟩
   | promote _ allowed => exact ⟨Nat.le_of_lt allowed.1, List.prefix_rfl⟩
 
@@ -110,7 +110,7 @@ public theorem preserves_of_steps {before after : State Entry}
   induction history with
   | refl => exact ⟨Nat.le_refl _, List.prefix_rfl⟩
   | tail _ step ih =>
-      exact ⟨ih.1.trans step.preserves.1, ih.2.trans step.preserves.2⟩
+      exact ⟨Nat.le_trans ih.1 step.preserves.1, ih.2.trans step.preserves.2⟩
 
 /-- An authoritative view in any later state covers the earlier watermark. -/
 public theorem served_prefix_of_steps {before after : State Entry}
@@ -122,7 +122,7 @@ public theorem served_prefix_of_steps {before after : State Entry}
 /-- After promotion, a delayed append from the replaced writer is inert at any
 later authority state. Its old epoch cannot serve an authoritative read either. -/
 public theorem old_epoch_fenced {before after : State Entry}
-    {candidate : Fencing.State (List Entry)} (admitted : before.CanPromote candidate)
+    {candidate : Cell (List Entry)} (admitted : before.CanPromote candidate)
     (history : Relation.ReflTransGen Step (before.promote candidate admitted) after)
     (batch delayedSnapshot : List Entry) :
     after.append before.writer.epoch batch = after ∧
@@ -132,89 +132,5 @@ public theorem old_epoch_fenced {before after : State Entry}
   exact ⟨after.append_stale older batch, fun served => (Nat.ne_of_lt older) served.1⟩
 
 end State
-
-section Completion
-
-open Hydra.Completion
-
-variable {Operation Claimant Descriptor : Type*}
-variable [DecidableEq Operation] [DecidableEq Claimant] [DecidableEq Descriptor]
-
-/-- Two observations through the active authority in one history see an
-extension of the earlier completion state. This applies to an earlier read
-that exposed a terminal decision despite the resolver losing its own reply. -/
-public theorem completion_observations_survive
-    {before after : State (Journal.Command Operation Claimant Descriptor)}
-    {oldEpoch servedEpoch : Nat} {oldSnapshot servedSnapshot : Journal Operation Claimant Descriptor}
-    (oldRead : before.CanServe oldEpoch oldSnapshot)
-    (history : Relation.ReflTransGen State.Step (before.protect oldEpoch oldSnapshot oldRead) after)
-    (served : after.CanServe servedEpoch servedSnapshot) :
-    Journal.repliesFrom GrantRecovery.State.empty oldSnapshot <+:
-        Journal.repliesFrom GrantRecovery.State.empty servedSnapshot ∧
-      oldSnapshot.recover.authority.history.decisions ⊆ servedSnapshot.recover.authority.history.decisions :=
-  Journal.Failover.acknowledged_observations_survive List.prefix_rfl
-    List.prefix_rfl (State.served_prefix_of_steps history served)
-
-/-- A later authoritative read of the same generation returns the very
-terminal decision that the earlier protected read exposed. -/
-public theorem terminal_read_survives
-    {before after : State (Journal.Command Operation Claimant Descriptor)}
-    {oldEpoch servedEpoch : Nat} {oldSnapshot servedSnapshot : Journal Operation Claimant Descriptor}
-    (oldRead : before.CanServe oldEpoch oldSnapshot)
-    (history : Relation.ReflTransGen State.Step (before.protect oldEpoch oldSnapshot oldRead) after)
-    (served : after.CanServe servedEpoch servedSnapshot) (key : Key) (outcome : Outcome)
-    (observed : oldSnapshot.recover.authority.read key = .terminal outcome) :
-    servedSnapshot.recover.authority.read key = .terminal outcome := by
-  have preserved := (completion_observations_survive oldRead history served).2
-  exact preserved (a := (key, outcome)) observed
-
-/-- An exact grant receipt covered by the watermark is still present at an
-authoritative read after any finite history of covered promotions and appends.
-Exact retry preserves the recovered state. -/
-public theorem completion_receipt_survives
-    {before after : State (Journal.Command Operation Claimant Descriptor)}
-    (original : Journal Operation Claimant Descriptor) (key : Key) (operation : Operation)
-    (request : GrantRecovery.Request Claimant Descriptor)
-    (protectedGrant : (original.commit (.grant key operation request)).2 <+: before.protectedLog)
-    (history : Relation.ReflTransGen State.Step before after)
-    {epoch : Nat} {snapshot : Journal Operation Claimant Descriptor}
-    (served : after.CanServe epoch snapshot) :
-    let result := (original.recover.grant key operation request).1
-    snapshot.recover.lookupGrantReceipt key operation request = some result ∧
-      snapshot.recover.grant key operation request = (result, snapshot.recover) :=
-  (Journal.Failover.acknowledged_grant_survives original key operation request protectedGrant
-    List.prefix_rfl (State.served_prefix_of_steps history served)).2
-
-/-- A receiver may have durably received the deciding command while its read
-snapshot still shows the generation pending. The stale snapshot cannot serve,
-even if a router supplies the expected epoch, or activate a newer writer. -/
-public theorem received_does_not_mean_applied :
-    let key : Key := ⟨0, 0⟩
-    let request : GrantRecovery.Request Unit Unit := ⟨(), none, ()⟩
-    let pending : Journal Unit Unit Unit := [.reserve key, .grant key () request]
-    let decided := (pending.commit (.resolve key () 0 .succeeded)).2
-    let active : State (Journal.Command Unit Unit Unit) :=
-      ⟨⟨1, decided⟩, decided, List.prefix_rfl⟩
-    active.CanServe 1 decided ∧ pending <+: decided ∧
-      decided.recover.authority.read key = .terminal .succeeded ∧
-      pending.recover.authority.read key = .pending ∧
-      ¬ active.CanServe 1 pending ∧ ¬ active.CanPromote ⟨2, pending⟩ := by
-  intro key request pending decided active
-  have longer : ¬ decided <+: pending := by
-    intro impossible
-    have bound := impossible.length_le
-    simp [decided, Journal.commit] at bound
-    exact (Nat.not_succ_le_self _) bound
-  refine ⟨⟨rfl, List.prefix_rfl, List.prefix_rfl⟩, List.prefix_append _ _,
-    ?_, ?_, fun served => longer served.2.1, fun eligible => longer eligible.2⟩ <;>
-    simp [decided, pending, request, key, Journal.commit, Journal.recover, Journal.replayFrom,
-      Journal.Command.run, GrantRecovery.State.resolve, GrantRecovery.State.grant,
-      GrantRecovery.State.remember, GrantRecovery.State.reserve, GrantRecovery.State.empty,
-      GrantRecovery.State.currentRecord, Authorized.State.resolve, Authorized.State.assign,
-      Authorized.State.reserve, Authorized.State.empty, Authorized.State.read,
-      Authorized.State.history, Authorized.Entry.observe, Completion.History.read,
-      Function.update_self, Option.map_some]
-
-end Completion
 
 end Hydra.AuthorityPromotion

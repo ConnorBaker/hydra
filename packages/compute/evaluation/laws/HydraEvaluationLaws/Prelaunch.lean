@@ -4,7 +4,7 @@ public import HydraEvaluationApi.Prelaunch.Model
 public import HydraAuthority.AuthorityPromotion
 public import HydraEvaluationApi.Journal
 import all HydraAuthority.AuthorityPromotion
-import all HydraAuthority.Fencing
+import HydraSemantics.FencedCell
 import all HydraEvaluationApi.Prelaunch.Model
 
 namespace Hydra.Evaluation.Prelaunch
@@ -107,6 +107,7 @@ public theorem never_both (attempt : Id) (source delayed : Source) (outcome : Ou
     (begin_survives attempt delayed beginIn created)
 
 open AuthorityPromotion
+open Hydra.Semantics.FencedCell (Cell)
 
 /-- Every authoritative snapshot after any sequence of appends, protections
 and promotions retains the stopped binding. Exact retry recovers it. A
@@ -158,7 +159,7 @@ public theorem unprotected_stop_can_disappear (attempt : Id) (source : Source) (
     let producer : List Command := [(attempt, .producer source)]
     let initial : State Command := ⟨⟨0, []⟩, [], List.prefix_rfl⟩
     let before := initial.append 0 stopped
-    let candidate : Fencing.State (List Command) := ⟨1, []⟩
+    let candidate : Cell (List Command) := ⟨1, []⟩
     before.CanServe 0 stopped ∧
       replay attempt stopped = some (.stopped source outcome) ∧
       ∃ allowed : before.CanPromote candidate,
@@ -180,7 +181,7 @@ public theorem protected_retry_after_promotion (attempt : Id) (source : Source) 
     let stopped : List Command := [(attempt, .stopped source outcome)]
     let initial : State Command := ⟨⟨0, stopped⟩, [], List.nil_prefix⟩
     let later := stopped ++ [(attempt, .producer source)]
-    let candidate : Fencing.State (List Command) := ⟨1, later⟩
+    let candidate : Cell (List Command) := ⟨1, later⟩
     ∃ after : State Command, Relation.ReflTransGen State.Step initial after ∧
       after.writer = candidate ∧ after.CanServe 1 later ∧
       replay attempt later = some (.stopped source outcome) ∧

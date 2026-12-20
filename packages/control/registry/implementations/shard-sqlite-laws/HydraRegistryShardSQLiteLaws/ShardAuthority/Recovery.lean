@@ -395,8 +395,10 @@ public theorem command_unused_from (empty : ∀ id, base.records id = none) {op 
       · simpa only [refused, Function.update_of_ne ne]
       · unfold State.perform
         split
-        · split <;> exact prior
-        · exact (Function.update_of_ne ne _ _).trans prior
+        · exact prior
+        · rename_i absent
+          simp [Hydra.Semantics.WithReceipts.replayOrRun, absent,
+            Hydra.Semantics.WithReceipts.updateKey, ne, prior]
 
 /-- Restoring a prefix can only install receipts at the submitted
 producer's address, independently of the returned canonical citation. -/

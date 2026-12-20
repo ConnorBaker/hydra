@@ -19,6 +19,7 @@ import all HydraWorker.WorkerDispatch.Grant
 import all HydraWorkerLaws.WorkerDispatch.Observation
 import all HydraWorker.WorkerDispatch
 import all HydraCompletionApi.GrantRecovery
+public import HydraAuthorityLaws.Execution.GrantRecovery
 import all HydraCompletionApi.AuthorizedCompletion
 import all HydraWorkerLaws.ExecutionAuthority.Report
 import all Init.Control.Except
@@ -101,7 +102,8 @@ public theorem reserved {C R : Type} [Fintype R]
       some row.assignment at assigned
     simp [journal, GrantRecovery.State.grant, GrantRecovery.State.remember, fresh, placement, assigned]
     funext key
-    by_cases same : key = (row.call.key, row.call.operation) <;> simp [same]
+    by_cases same : key = (row.call.key, row.call.operation) <;>
+      simp [Semantics.WithReceipts.updateKey, same]
   · rw [installed]
     simp [placement]
   · rw [replay, ← granted]

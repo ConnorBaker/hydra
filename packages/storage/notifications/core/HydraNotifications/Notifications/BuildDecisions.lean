@@ -54,9 +54,9 @@ The subscriber receiver also checks the destination against the key. -/
   { deliver := fun row => if accepts row then routed.deliver row else pure none
     verify := fun row receipt => if accepts row then routed.verify row receipt else pure false }
 
-/-- Viewing `BuildDecisions.receiver` as `ReceiverM IO` agrees definitionally with `receiverM`. -/
+/-- `BuildDecisions.receiver` agrees definitionally with `receiverM`. -/
 theorem receiver_toM (history : String) (subscriber : Subscriber) (inbox : Ledger) :
-    (receiver history subscriber inbox).toM = receiverM history subscriber inbox.toM :=
+    receiver history subscriber inbox = receiverM history subscriber inbox :=
   rfl
 
 /-- Check a specific acknowledgement against the selected receiver,
@@ -72,10 +72,10 @@ even after the occurrence has left the sender's pending inventory. -/
   let current ← outbox.lookup row.id
   if current = some ⟨row.binding, some row⟩ then recipient.verify row row else pure false
 
-/-- `BuildDecisions.retained` agrees definitionally with `retainedM` on `.toM`. -/
+/-- `BuildDecisions.retained` agrees definitionally with `retainedM`. -/
 theorem retained_eq_retainedM (outbox : Ledger)
     (recipient : Receiver (Event × Subscriber) Subscriber Payload Row) (row : Row) :
-    retained outbox recipient row = retainedM outbox.toM recipient.toM row :=
+    retained outbox recipient row = retainedM outbox recipient row :=
   rfl
 
 end Hydra.Controller.Notifications.BuildDecisions

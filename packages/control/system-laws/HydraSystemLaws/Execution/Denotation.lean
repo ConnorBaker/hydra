@@ -3,6 +3,7 @@ module
 public import HydraStoreApi.AdmissibleRealization
 public import HydraStoreApi.AddressedClosure
 public import HydraCompletionApi.AuthorizedCompletion
+public import HydraAuthorityLaws.Execution.GrantRecovery
 public import HydraAuthorityLaws.AuthorityHandoff
 public import HydraAuthority.AuthorityPromotion
 public import HydraStoreApi.Availability
@@ -15,16 +16,17 @@ public import HydraEvaluationLaws.Execution.CausalAdmission
 public import HydraEvaluationLaws.Execution.CausalAdmission.Recovery
 public import HydraCompletionApi.Completion
 public import HydraCompletionLaws.Execution.CompletionContext
-public import HydraAuthority.CompletionFailover
+public import HydraAuthorityLaws.CompletionFailover
 public import HydraAuthorityLaws.Configuration
 public import HydraAuthority.CompletionJournal
+public import HydraAuthorityLaws.CompletionJournal
 public import HydraAuthorityLaws.Execution.ConcurrentGrants
-public import HydraCompletionApi.Delivery
-public import HydraCompletionLaws.Execution.DeliveryRecovery
+public import HydraSemantics.TwoStageLedger
 public import HydraFoundation.Demand
 public import HydraAuthorityLaws.Demand.Shared
 public import HydraEvaluationLaws.Execution.DiscoveryCoverage
 public import HydraAuthority.DispatchDiscovery
+public import HydraAuthorityLaws.DispatchDiscovery
 public import HydraEvaluationLaws.Execution.DistributedEvaluation
 public import HydraStoreApi.Evaluation
 public import HydraMetering.EvaluationCost
@@ -36,7 +38,7 @@ public import HydraCompletionApi.EvidencedCompletion
 public import HydraAuthority.ExecutionAdmission
 public import HydraAuthorityLaws.Execution.ExecutionAuthority
 public import HydraAuthorityLaws.Execution.ExecutionSettlement
-public import HydraAuthority.Fencing
+public import HydraSemantics.FencedCell
 public import HydraSemantics.FiniteSupport
 public import HydraAuthorityLaws.Execution.GrantAuthorization
 public import HydraAuthority.GrantProposal
@@ -47,7 +49,6 @@ public import HydraSystemLaws.Execution.JobsetFlow
 public import HydraAuthorityLaws.JobsetObservation
 public import HydraAuthorityLaws.JobsetRun
 public import HydraEvaluationLaws.Execution.JobPublication
-public import HydraAuthorityLaws.Execution.JobPublication.Fencing
 public import HydraEvaluationLaws.Execution.JobPublication.Reads
 public import HydraEvaluationLaws.Execution.JobPublication.Retained
 public import HydraEvaluationLaws.Execution.JobPublication.Substitution

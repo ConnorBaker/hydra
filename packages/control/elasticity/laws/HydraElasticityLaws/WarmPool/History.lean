@@ -2,10 +2,9 @@ module
 
 public import HydraElasticityLaws.WarmPool.Verified
 public import HydraFoundationProof.WP
-public import HydraAuthority.Fencing
+public import HydraSemantics.FencedCell
 public import HydraAuthority.WorkerExecution
 import all HydraAuthority.WorkerExecution
-import all HydraAuthority.Fencing
 import all HydraWorkerRecovery.WorkerInstance
 import all HydraElasticity.WarmPool
 
@@ -18,10 +17,11 @@ write changes the provider state. Gate epochs distinguish successive writers. -/
 namespace Hydra.Controller.WarmPool.History
 
 open Hydra.WorkerExecution
+open Hydra.Semantics.FencedCell (Cell)
 open Hydra.WP Std.WP
 
 /-- A gate history includes the epoch authorized at each cut. -/
-public abbrev Gate := Nat → Fencing.State Bool
+public abbrev Gate := Nat → Cell Bool
 
 /-- A provider version identifies one interval of the ordered history. -/
 @[expose] public def NoABA (version : Nat → String) : Prop :=
@@ -61,7 +61,7 @@ public theorem closed_until {gate : Gate} {version : Nat → String} {read close
       obtain ⟨before, ready, epoch, pair, seen, change, prior, mono, write⟩ :=
         opens i start last prev current
       by_cases old : before < close
-      · rw [write, Fencing.State.publish_stale _ (Nat.lt_of_lt_of_le (prior old) mono), prev] at current
+      · rw [write, Cell.publish_stale _ (Nat.lt_of_lt_of_le (prior old) mono), prev] at current
         contradiction
       · exact (change ((unique read ready commit (by omega) (by omega) cas).trans
           (unique read before commit (by omega) (by omega) cas).symm)).elim
@@ -200,7 +200,7 @@ public theorem later_launch :
    .inr (.inr ⟨.pending, .start, rfl, rfl, fun _ => rfl⟩), .inl trivial⟩
 
 /-- Epoch two has closed this gate at cut one. It opens at five. -/
-@[expose] public def exampleGate (i : Nat) : Fencing.State Bool := ⟨2, decide (5 ≤ i)⟩
+@[expose] public def exampleGate (i : Nat) : Cell Bool := ⟨2, decide (5 ≤ i)⟩
 
 /-- A delayed writer can create this opening even at an unchanged
 contraction version if the update ignores the replacement epoch. -/

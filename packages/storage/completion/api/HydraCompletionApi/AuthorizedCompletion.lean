@@ -1,7 +1,6 @@
 module
 
 public import HydraCompletionApi.Completion
-public import Mathlib.Logic.Relation
 import all HydraCompletionApi.Completion
 
 /-!
@@ -166,106 +165,8 @@ public theorem assign_successor (state : State) (key : Key) (assignment : Assign
       (state.assign key (some assignment)).2 key = .pending (some assignment.succ) := by
   simp [assign, current]
 
-/-- Reservation, assignment, and resolution are the transitions of this state. -/
-public inductive Step : State → State → Prop where
-  | reserve (state : State) (key : Key) : Step state (state.reserve key)
-  | assign (state : State) (key : Key) (expected : Option Assignment) :
-    Step state (state.assign key expected).2
-  | resolve (state : State) (key : Key) (assignment : Assignment) (outcome : Outcome) :
-    Step state (state.resolve key assignment outcome).2
-
-private def assignmentCount (state : State) (key : Key) : Nat :=
+@[expose] public def assignmentCount (state : State) (key : Key) : Nat :=
   (state key).assignment.elim 0 Nat.succ
-
-private theorem Step.assignmentCount_le {before after : State} (step : Step before after)
-    (key : Key) : assignmentCount before key ≤ assignmentCount after key := by
-  cases step with
-  | reserve target =>
-    unfold State.reserve
-    split
-    · rename_i atTarget
-      by_cases same : key = target
-      · subst target
-        simp [assignmentCount, atTarget, Entry.assignment]
-      · simp [assignmentCount, Function.update_of_ne same]
-    · exact Nat.le_refl _
-  | assign target expected =>
-    unfold State.assign
-    split
-    · rename_i current atTarget
-      split
-      · by_cases same : key = target
-        · subst target
-          cases current <;> simp [assignmentCount, atTarget, Entry.assignment]
-        · simp [assignmentCount, Function.update_of_ne same]
-      · exact Nat.le_refl _
-    · exact Nat.le_refl _
-  | resolve target assignment outcome =>
-    unfold State.resolve
-    split
-    · exact Nat.le_refl _
-    · rename_i current atTarget
-      split
-      · rename_i authorized
-        by_cases same : key = target
-        · subst target
-          simp [assignmentCount, atTarget, ← authorized, Entry.assignment]
-        · simp [assignmentCount, Function.update_of_ne same]
-      · exact Nat.le_refl _
-    · split <;> exact Nat.le_refl _
-
-private theorem assignmentCount_le_of_steps {before after : State}
-    (steps : Relation.ReflTransGen Step before after) (key : Key) :
-    assignmentCount before key ≤ assignmentCount after key := by
-  induction steps with
-  | refl => exact Nat.le_refl _
-  | tail _ step ih => exact Nat.le_trans ih (step.assignmentCount_le key)
-
-/-- A superseded assignment stays stale through every later finite history for
-the same generation, including when the later assignment has committed. -/
-public theorem stale_through_steps {before after : State}
-    (steps : Relation.ReflTransGen Step before after) (key : Key) {previous current : Assignment}
-    (assigned : (before key).assignment = some current) (superseded : previous < current)
-    (outcome : Outcome) : after.resolve key previous outcome = (.stale, after) := by
-  have bound := assignmentCount_le_of_steps steps key
-  unfold assignmentCount at bound
-  rw [assigned] at bound
-  cases recorded : (after key).assignment with
-  | none => simp [recorded] at bound
-  | some latest =>
-    rw [recorded] at bound
-    have older : previous < latest := Nat.lt_of_lt_of_le superseded (Nat.le_of_succ_le_succ bound)
-    apply resolve_stale after key previous outcome
-    · intro unknown
-      rw [unknown] at recorded
-      contradiction
-    · simpa [recorded] using Nat.ne_of_lt older
-
-private theorem Step.decisions_subset {before after : State} (step : Step before after) :
-    before.history.decisions ⊆ after.history.decisions := by
-  cases step with
-  | reserve key =>
-    rw [history_reserve]
-    exact before.history.decisions_subset_reserve key
-  | assign key expected =>
-    rw [history_assign]
-  | resolve key assignment outcome =>
-    have correspondence := resolve_history before key assignment outcome
-    dsimp only at correspondence
-    split at correspondence
-    · rw [show (before.resolve key assignment outcome).2.history = before.history
-        from congrArg Prod.snd correspondence]
-    · rw [show (before.resolve key assignment outcome).2.history =
-          (before.history.resolve key outcome).2 from congrArg Prod.snd correspondence]
-      exact before.history.decisions_subset_resolve key outcome
-
-/-- Every finite authority history preserves all caller-observable terminal decisions. -/
-public theorem decisions_subset_steps {before after : State}
-    (steps : Relation.ReflTransGen Step before after) :
-    before.history.decisions ⊆ after.history.decisions := by
-  induction steps with
-  | refl => exact Set.Subset.rfl
-  | tail _ step ih => exact ih.trans step.decisions_subset
 
 end State
 

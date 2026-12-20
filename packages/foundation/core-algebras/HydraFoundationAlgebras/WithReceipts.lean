@@ -1,0 +1,101 @@
+module
+
+/-! Immutable keyed receipts: core types, lookup, commit, and idempotent replay-or-run combinator. -/
+
+namespace Hydra.Semantics.WithReceipts
+
+universe u v w
+
+/-- Outcome of proposing a `(request, receipt)` commit at a receipted key. -/
+public inductive Result where
+  /-- No entry existed yet, so the request and receipt were recorded. -/
+  | fresh
+  /-- The key already held this exact request and receipt. -/
+  | replay
+  /-- The key already held the same request with a different receipt. -/
+  | conflict
+  /-- The key was already bound to a different request. -/
+  | mismatch
+  deriving DecidableEq, BEq, Repr
+
+/-- Outcome of replaying or computing a receipt for `(key, request)`. -/
+public inductive ReplayResult (Receipt : Type u) where
+  /-- The original or newly computed receipt for this key and request. -/
+  | recorded (receipt : Receipt)
+  /-- The key already held a different request. -/
+  | conflict
+  deriving DecidableEq, BEq, Repr
+
+/-- An immutable request-and-receipt pair retained at a key. -/
+@[ext]
+public structure Record (Request : Type u) (Receipt : Type v) where
+  /-- The immutable request bound to the key. -/
+  request : Request
+  /-- The immutable receipt recorded for that request. -/
+  receipt : Receipt
+  deriving DecidableEq, Repr
+
+/-- A total map from keys to optional immutable receipt records. -/
+public abbrev Map (Key : Type u) (Request : Type v) (Receipt : Type w) :=
+  Key → Option (Record Request Receipt)
+
+section Core
+
+variable {Key : Type u} {Request : Type v} {Receipt : Type w}
+
+/-- Update a single key in a receipt map without importing `Mathlib`. -/
+@[expose] public def updateKey [DecidableEq Key]
+    (map : Map Key Request Receipt) (key : Key) (value : Option (Record Request Receipt)) :
+    Map Key Request Receipt :=
+  fun other => if other = key then value else map other
+
+/-- The empty receipt map with no recorded keys. -/
+@[expose] public def empty : Map Key Request Receipt := fun _ => none
+
+/-- Classify a proposed `(request, receipt)` against an already recorded entry. -/
+@[expose] public def Record.classify [DecidableEq Request] [DecidableEq Receipt]
+    (record : Record Request Receipt) (request : Request) (receipt : Receipt) : Result :=
+  if record.request ≠ request then .mismatch
+  else if record.receipt = receipt then .replay
+  else .conflict
+
+/-- Look up the receipt recorded for an exact request at `key`. -/
+@[expose] public def lookup [DecidableEq Request]
+    (map : Map Key Request Receipt) (key : Key) (request : Request) : Option Receipt :=
+  match map key with
+  | none => none
+  | some record => if record.request = request then some record.receipt else none
+
+/-- Commit a `(request, receipt)` pair if `key` is fresh, or classify against the existing record. -/
+@[expose] public def commit [DecidableEq Key] [DecidableEq Request] [DecidableEq Receipt]
+    (map : Map Key Request Receipt) (key : Key) (request : Request) (receipt : Receipt) :
+    Result × Map Key Request Receipt :=
+  match map key with
+  | none => (.fresh, updateKey map key (some ⟨request, receipt⟩))
+  | some record => (record.classify request receipt, map)
+
+/-- Replay the recorded receipt if `(key, request)` already exists, record `compute` if `key`
+is fresh, or return `.conflict` if `key` holds a different request. -/
+@[expose] public def replayOrRun [DecidableEq Key] [DecidableEq Request]
+    (map : Map Key Request Receipt) (key : Key) (request : Request) (compute : Receipt) :
+    ReplayResult Receipt × Map Key Request Receipt :=
+  match map key with
+  | none => (.recorded compute, updateKey map key (some ⟨request, compute⟩))
+  | some record =>
+    if record.request = request then (.recorded record.receipt, map)
+    else (.conflict, map)
+
+/-- A map transition preserves every previously recorded `(request, receipt)` entry. -/
+@[expose] public def Preserves (before after : Map Key Request Receipt) : Prop :=
+  ∀ key record, before key = some record → after key = some record
+
+public theorem Preserves.refl (map : Map Key Request Receipt) : Preserves map map :=
+  fun _ _ recorded => recorded
+
+public theorem Preserves.trans {a b c : Map Key Request Receipt}
+    (ab : Preserves a b) (bc : Preserves b c) : Preserves a c :=
+  fun key record recorded => bc key record (ab key record recorded)
+
+end Core
+
+end Hydra.Semantics.WithReceipts

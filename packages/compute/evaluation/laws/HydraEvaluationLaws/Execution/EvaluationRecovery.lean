@@ -112,7 +112,7 @@ public theorem replacement_granted (limit : Context → Resource → Quantity)
     simp only [effect, State.reserveGrant, fresh, accepted, compared, assign, Option.elim_some,
       ite_true]
     simp [GrantRecovery.State.grant, fresh, GrantRecovery.State.remember,
-      Function.update_of_ne distinct, live.1]
+      Hydra.Semantics.WithReceipts.updateKey, distinct, live.1]
   exact ⟨granted, GrantAuthorization.live_through_history limit charge authorized eligible
     s next _ [] fresh granted (by simp), live.fresh_disjoint limit charge authorized eligible fresh granted,
     congrArg Reservation.State.held installed.1, retained,

@@ -5,11 +5,12 @@ import all HydraQueueSQLiteLaws.DurableQueue.SQLiteHeldProgress.Service
 import HydraFoundationProof.WP
 import all HydraCompletionSQLite.ResourceReserved
 import all HydraQueueSQLiteLaws.DurableQueue.SQLiteHeldProgress
+import HydraSemantics.KeysetScan
 import Mathlib.Data.Finset.Card
 
 namespace Hydra.Completion.ResourceReservedSQLite
 
-open Controller.JobsetRunRegistry.Recovery
+open Hydra.Semantics.KeysetScan
 open Hydra.WP Std.WP
 
 variable {K : Type} [LinearOrder K] {s : Scan K} {target : RecordedGrant}

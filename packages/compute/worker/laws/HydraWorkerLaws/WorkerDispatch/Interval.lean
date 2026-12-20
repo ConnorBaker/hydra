@@ -6,6 +6,7 @@ public import HydraCompletionApi.ResourceReservation
 public import HydraAuthorityLaws.Execution.ExecutionSettlement
 public import HydraFoundationProof.WP
 import all HydraCompletionApi.GrantRecovery
+public import HydraAuthorityLaws.Execution.GrantRecovery
 import all HydraCompletionApi.AuthorizedCompletion
 import all HydraAuthorityLaws.Execution.ExecutionAuthority
 import all HydraCompletionApi.Capacity
@@ -164,7 +165,7 @@ public theorem recovered_interval (store : ResourceReservation.Store)
     obtain ⟨op, _, win⟩ := joined _ read
     rw [Option.some.inj (op.symm.trans latest), record] at win
     cases winner
-    simp_all only [Option.some.injEq, GrantRecovery.Record.mk.injEq,
+    simp_all only [Option.some.injEq, Semantics.WithReceipts.Record.mk.injEq,
       GrantRecovery.Request.mk.injEq, GrantRecovery.Receipt.granted.injEq]
   · by_contra gone
     apply no_regrant p (g.handle.key, g.handle.dispatch.assignment) _ before gone after held

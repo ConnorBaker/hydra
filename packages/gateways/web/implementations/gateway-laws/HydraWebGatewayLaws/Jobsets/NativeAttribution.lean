@@ -5,6 +5,7 @@ public import HydraEvaluationApi.Journal
 public import HydraRegistryLaws.Protocol.JobsetRegistration.AllocationHistory
 public import HydraWorkerServer.Grpc.Completion
 public import HydraCompletionApi.EvidencedCompletion
+public import HydraAuthorityLaws.Execution.GrantRecovery
 public import HydraWorkerLaws.ExecutionAuthority.Report
 public import HydraNixExecutionLaws.NativeResult
 public import HydraWorkerServerLaws.Grpc
@@ -150,7 +151,7 @@ public theorem recovered (first : Seen a s x) (second : Seen a t y) (steps : Ext
   have key : x.attemptKey = y.attemptKey := by simp only [Sample.attemptKey, run]
   rw [key] at grant
   have eq := Option.some.inj (grant.symm.trans second.evaluator)
-  simp only [GrantRecovery.Record.mk.injEq, GrantRecovery.Receipt.granted.injEq] at eq
+  simp only [Semantics.WithReceipts.Record.mk.injEq, GrantRecovery.Receipt.granted.injEq] at eq
   have selected := preserved.selection
   have origin : x.origin = y.origin := by simp only [Sample.origin, run, same.2.1, same.2.2]
   rw [origin] at selected
@@ -166,7 +167,7 @@ public theorem recovered (first : Seen a s x) (second : Seen a t y) (steps : Ext
   have saved := preserved.granted
   rw [matchResult.1] at saved
   have prior := Option.some.inj (saved.symm.trans second.granted)
-  simp only [GrantRecovery.Record.mk.injEq, GrantRecovery.Request.mk.injEq, true_and, and_true] at prior
+  simp only [Semantics.WithReceipts.Record.mk.injEq, GrantRecovery.Request.mk.injEq, true_and, and_true] at prior
   exact ⟨same, run, eq.1, eq.2, bound.1, bound.2.1, prior, matchResult.1, bytes, matchResult.2⟩
 
 /-- Conversely the same terminal reference can belong to only one original

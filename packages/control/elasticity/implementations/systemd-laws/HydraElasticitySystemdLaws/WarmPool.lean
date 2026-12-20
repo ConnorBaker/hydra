@@ -12,6 +12,7 @@ public import HydraFoundationProof.WP
 namespace Hydra.Controller.WarmPool.Systemd
 
 open Hydra.Agent (WorkerInstance)
+open Hydra.Semantics.FencedCell
 
 open Lifecycle
 
@@ -78,7 +79,7 @@ public theorem turn_ok {expected : String} {choose : Version → IO (Option Bool
   obtain ⟨request, q, decoded, cmp⟩ := EIO.bind_ok step
   by_cases same : v = request
   · subst request
-    simp only [replace, ↓reduceIte] at cmp
+    simp only [TwoPhaseCAS.replace, ↓reduceIte] at cmp
     obtain ⟨_, r, current, checked⟩ := EIO.bind_ok cmp
     obtain ⟨_, u, saved, ready⟩ := EIO.bind_ok checked
     obtain ⟨⟨effect, answer⟩, w, callback, act⟩ := EIO.bind_ok ready
@@ -86,15 +87,15 @@ public theorem turn_ok {expected : String} {choose : Version → IO (Option Bool
       ⟨prior, p, q, r, observed, decoded, current, saved⟩, ?_⟩
     cases effect <;> obtain ⟨_, _, applied, endState⟩ := EIO.bind_ok act <;>
       obtain ⟨eqA, rfl⟩ := EIO.pure_ok endState <;> cases eqA <;> exact ⟨callback, applied, unlock⟩
-  · simp only [replace, same, ↓reduceIte] at cmp; apply Triple.of_ok cmp; vcgen
+  · simp only [TwoPhaseCAS.replace, same, ↓reduceIte] at cmp; apply Triple.of_ok cmp; vcgen
 
 /-- The synchronous manager command lies between a recorded pending
 request and the observation of absence. Only then is the receipt saved. -/
 public def Stopped (c : Config) (v : Version) (s t : World) : Prop :=
   let r : Request := ⟨v, false⟩
-  let after := {v with revision := v.revision + 1, actor := none}
+  let after : Version := {v with revision := v.revision + 1, value := {v.value with actor := none}}
   ∃ a b output d e, confirm c v s = .ok () a ∧
-    save c (.pending r) a = .ok () b ∧
+    save c (.pending r.before r) a = .ok () b ∧
     IO.Process.run {cmd := c.systemctl.toString, args := #["stop", c.unit]} none b = .ok output d ∧
     current c d = .ok none e ∧ acknowledge r none = some (.stable after (some r)) ∧
     save c (.stable after (some r)) e = .ok () t
@@ -102,9 +103,9 @@ public def Stopped (c : Config) (v : Version) (s t : World) : Prop :=
 /-- Specialize only to a live version and an actual Stop decision. A
 pending record alone cannot establish command delivery or completion. -/
 public theorem Applied.stopped {v : Version} {live : WorkerInstance}
-    (applied : Applied c v (some false) s t) (present : v.actor = some live) :
+    (applied : Applied c v (some false) s t) (present : v.value.actor = some live) :
     Stopped c v s t := by
-  simp only [Applied, applyLocked, beginWrite, ↓reduceIte, present, Option.isSome_some,
+  simp only [Applied, applyLocked, TwoPhaseCAS.beginWrite, ↓reduceIte, present, Option.isSome_some,
     Bool.false_eq_true, ne_eq, not_false_eq_true, bne_iff_ne] at applied
   obtain ⟨_, _, pureOk, step⟩ := EIO.bind_ok applied
   obtain ⟨_, rfl⟩ := EIO.pure_ok pureOk
@@ -124,7 +125,8 @@ public theorem Applied.stopped {v : Version} {live : WorkerInstance}
 the entire observed version. -/
 public theorem Comparison.version {expected v}
     (h : Comparison c expected v s t) : encode v = expected ∧
-    v.installation = (toJson (c.installation, c.unit)).compress ∧ v.claimant = c.claimant := by
+    v.value.installation = (toJson (c.installation, c.unit)).compress ∧
+    v.value.claimant = c.claimant := by
   obtain ⟨prior, a, _, _, read, parsed, _⟩ := h
   constructor
   · unfold decode at parsed
@@ -143,7 +145,7 @@ public theorem Comparison.version {expected v}
   · apply Triple.of_ok file; vcgen
   obtain ⟨_, _, _, raw⟩ := EIO.bind_ok file
   obtain ⟨_, _, _, row⟩ := EIO.bind_ok raw
-  have okCheck : (v.installation == c.identity && v.claimant == c.claimant) = true := by
+  have okCheck : (v.value.installation == c.identity && v.value.claimant == c.claimant) = true := by
     apply Triple.of_ok row
     vcgen
     · rename_i hEq _; cases hEq; assumption

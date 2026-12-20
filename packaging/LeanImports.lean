@@ -134,10 +134,13 @@ private def classifyPackage (pkg : Package) : IO Arch := do
   match parts with
   | ["packages", "foundation", sub] =>
     match sub with
-    | "core" => return ⟨"foundation", 0, "core", true⟩
     | "semantics" => return ⟨"foundation", 0, "semantics", false⟩
     | "proof" => return ⟨"foundation", 0, "proof", false⟩
-    | _ => throw (IO.userError s!"{pkg.dir}: invalid foundation leaf {sub}")
+    | _ =>
+      if sub == "core" || sub.startsWith "core-" then
+        return ⟨"foundation", 0, "core", true⟩
+      else
+        throw (IO.userError s!"{pkg.dir}: invalid foundation leaf {sub}")
   | ["packages", "control", "system-laws"] =>
     return ⟨"control", 4, "system-laws", false⟩
   | ["packages", plane, _, leaf] =>
@@ -185,7 +188,7 @@ private def checkArchitecture (key : String) (pkg : Package) (dep : Option Packa
     if pkg.name != dst.name then
       if imp.importAll && srcArch.isRuntime then
         throw (IO.userError s!"{key}: runtime package {pkg.dir} ({srcArch.leaf}) cannot `import all` cross-package {imp.module} ({dst.dir})")
-      unless leafAllows srcArch.leaf dstArch.leaf (dst.dir == "packages/foundation/core") do
+      unless leafAllows srcArch.leaf dstArch.leaf (dstArch.plane == "foundation" && dstArch.leaf == "core") do
         throw (IO.userError s!"{key}: layer violation {pkg.dir} ({srcArch.leaf}) -> {dst.dir} ({dstArch.leaf})")
       if srcArch.isRuntime && dst.dir == "packages/foundation/proof" then
         throw (IO.userError s!"{key}: runtime package {pkg.dir} cannot import foundation/proof ({imp.module})")

@@ -19,7 +19,7 @@ as evidence even if its reply is lost. -/
 
 namespace Hydra.Web.Jobsets.BuildNotifications.Subscription
 
-open Filter Hydra.Controller.Notifications
+open Filter Hydra.Controller.Notifications Hydra.Semantics
 open BuildDecisions
 
 open Hydra.WP
@@ -106,12 +106,12 @@ Verification constrains the evidence supplied by the submitter.
 A lost reply permits a committed step or no change. -/
 public inductive Step : History → History → Prop where
   /-- A scan may publish any binding, including a retry or conflict. -/
-  | publish (state : History) (row : Row) : Step state (state.record row).2
+  | publish (state : History) (row : Row) : Step state (state.record row.id row.binding).2
   /-- A gateway may submit after its guarded verification succeeds. -/
   | submit (state : History) (row evidence : Row)
       {history : String} {sub : Subscriber} {inbox : Ledger} {s t : World}
       (verified : (BuildDecisions.receiver history sub inbox).verify row evidence s = .ok true t) :
-      Step state (state.acknowledge row evidence).2
+      Step state (state.acknowledge row.id row.binding evidence).2
 
 /-- An existing receipt must match the entire occurrence, including its binding. -/
 public def Canonical (state : History) (row : Row) : Prop :=
@@ -125,9 +125,9 @@ public theorem empty (row : Row) : Canonical (fun _ => none) row := by
   cases impossible
 
 private theorem acknowledge_exact {state : History} {other : Row}
-    (known : Canonical state row) : Canonical (state.acknowledge other other).2 row := by
+    (known : Canonical state row) : Canonical (state.acknowledge other.id other.binding other).2 row := by
   intro evidence hit
-  unfold State.acknowledge at hit
+  unfold TwoStageLedger.Keyed.State.acknowledge at hit
   split at hit
   · exact known evidence hit
   split at hit
@@ -135,13 +135,13 @@ private theorem acknowledge_exact {state : History} {other : Row}
   next same =>
     split at hit
     · by_cases key : row.id = other.id
-      · simp [key] at hit
+      · simp [TwoStageLedger.Keyed.updateEntry, key] at hit
         obtain ⟨binding, rfl⟩ := hit
         have eq := (of_not_not same).symm.trans binding
         cases row
         cases other
         simp_all
-      · exact known evidence (by simpa [Function.update_of_ne key] using hit)
+      · exact known evidence (by simpa [TwoStageLedger.Keyed.updateEntry, key] using hit)
     · exact known evidence hit
 
 /-- For each key, any finite interleaving preserves a clean prior state.
@@ -154,11 +154,11 @@ public theorem preserved (known : Canonical initial row)
     cases step with
     | publish other =>
       intro evidence hit
-      unfold State.record at hit
+      unfold TwoStageLedger.Keyed.State.record at hit
       split at hit
       · by_cases key : row.id = other.id
-        · simp [key] at hit
-        · exact ih evidence (by simpa [Function.update_of_ne key] using hit)
+        · simp [TwoStageLedger.Keyed.updateEntry, key] at hit
+        · exact ih evidence (by simpa [TwoStageLedger.Keyed.updateEntry, key] using hit)
       · exact ih evidence hit
     | submit other evidence verified =>
       rw [exact_receipt verified]
@@ -206,17 +206,18 @@ generic writes an exact retry conflicts and the key stays out of pending. -/
 public theorem wrong_first {wrong : Row}
     (owed : initial row.id = some ⟨row.binding, none⟩)
     (different : wrong ≠ row)
-    (steps : Relation.ReflTransGen Runtime.Update (initial.acknowledge row wrong).2 later) :
-    (initial.acknowledge row wrong).1 = .recorded ∧
+    (steps : Relation.ReflTransGen Runtime.Update (initial.acknowledge row.id row.binding wrong).2 later) :
+    (initial.acknowledge row.id row.binding wrong).1 = .recorded ∧
     later row.id = some ⟨row.binding, some wrong⟩ ∧
-    later.acknowledge row row = (.conflict, later) ∧
-    row ∉ later.journal.pending ∧ ¬ Relation.ReflTransGen Step initial later := by
-  have recorded : (initial.acknowledge row wrong).2 row.id = some ⟨row.binding, some wrong⟩ := by
-    simp [State.acknowledge, owed]
+    later.acknowledge row.id row.binding row = (.conflict, later) ∧
+    (row.id, row.binding) ∉ later.journal.pending ∧ ¬ Relation.ReflTransGen Step initial later := by
+  have recorded : (initial.acknowledge row.id row.binding wrong).2 row.id = some ⟨row.binding, some wrong⟩ := by
+    simp [TwoStageLedger.Keyed.State.acknowledge, TwoStageLedger.Keyed.updateEntry, owed]
   have kept := Runtime.retained steps recorded
-  refine ⟨by simp [State.acknowledge, owed], kept, later.acknowledge_conflict row kept different,
+  refine ⟨by simp [TwoStageLedger.Keyed.State.acknowledge, owed], kept,
+    TwoStageLedger.Keyed.State.acknowledge_conflict later row.id row.binding kept different,
     ?_, fun writers => different (preserved (pending owed) writers wrong kept)⟩
-  simp [State.mem_pending_iff, kept]
+  simp [TwoStageLedger.Keyed.State.mem_pending_iff, kept]
 
 open BuildDecisions.V1 (inboxScope)
 
@@ -233,7 +234,7 @@ public theorem replacement (v : Visit row)
       ∀ (sender inbox : Ledger) (s u : World),
         sender.lookup row.id s = .ok (v.state row.id) u → test sender inbox s = .ok false u) ∨
     (row.id ∉ v.results.map Prod.fst ∧ v.state row.id = some ⟨row.binding, some row⟩ ∧
-      v.state.acknowledge row row = (.replayed, v.state) ∧
+      v.state.acknowledge row.id row.binding row = (.replayed, v.state) ∧
       ∀ (sender inbox : Ledger) (s u t : World) (later admitted checked : History),
         row.binding.destination = row.id.2 →
         Relation.ReflTransGen Runtime.Update v.state later →
@@ -259,7 +260,8 @@ public theorem replacement (v : Visit row)
     have eq := preserved (pending owed) writers evidence hit
     subst evidence
     right
-    refine ⟨(fun member => by cases keys.mp member), hit, by simp [State.acknowledge, hit], ?_⟩
+    refine ⟨(fun member => by cases keys.mp member), hit,
+      by simp [TwoStageLedger.Keyed.State.acknowledge, hit], ?_⟩
     intro sender inbox s u t later admitted checked target after lookup bound continued seen
     obtain ⟨receipt, kept⟩ := Inbox.present (row := row) bound continued
     rw [Runtime.retained after hit] at lookup
@@ -310,14 +312,14 @@ public theorem conflicting_admission {a b : World} {other : Row} {before : Histo
     (known : ∃ downstream, initial other.id = some ⟨other.binding, downstream⟩)
     (key : other.id = row.id) (different : other.binding ≠ row.binding)
     (continued : Relation.ReflTransGen Runtime.Update initial before)
-    (record : (pass.inbox inboxScope).record row a = .ok (before.record row).1 b) :
-    before.record row = (.conflict, before) ∧
+    (record : (pass.inbox inboxScope).record row a = .ok (before.record row.id row.binding).1 b) :
+    before.record row.id row.binding = (.conflict, before) ∧
     (pass.inbox inboxScope).record row a = .ok .conflict b ∧
     ∃ tail, results = (row.id, .ok .noReceipt) :: tail := by
   obtain ⟨_, hit⟩ := Inbox.present (row := other) known continued
   rw [key] at hit
-  have refused : before.record row = (.conflict, before) := by
-    simp [State.record, hit, different]
+  have refused : before.record row.id row.binding = (.conflict, before) := by
+    simp [TwoStageLedger.Keyed.State.record, hit, different]
   obtain ⟨_, _, tail, eq, tried⟩ := first_result pass read
   have reply := (Inbox.no_receipt_iff (t := b) pending record).mpr ⟨rfl, _, hit, different⟩
   rw [routed source subscriber target, Hydra.WP.EIO.toBaseIO_eq_ok.mpr reply] at tried
@@ -363,16 +365,16 @@ public theorem replay_admission {a b c d : World} {prior : Row}
       .ok (some ⟨row.binding, none⟩) a)
     (stored : initial row.id = some ⟨row.binding, some prior⟩)
     (resumed : Relation.ReflTransGen Runtime.Update initial before)
-    (record : (pass.inbox inboxScope).record row a = .ok (before.record row).1 b)
-    (continued : Relation.ReflTransGen Runtime.Update (before.record row).2 checked)
+    (record : (pass.inbox inboxScope).record row a = .ok (before.record row.id row.binding).1 b)
+    (continued : Relation.ReflTransGen Runtime.Update (before.record row.id row.binding).2 checked)
     (lookup : (pass.inbox inboxScope).lookup row.id b = .ok (checked row.id) c)
     (submit : (pass.sender (outboxScope history route.subscriber)).acknowledge row row c =
       .ok reply d) :
     (pass.inbox inboxScope).record row a = .ok .replayed b ∧
     (pass.inbox inboxScope).lookup row.id b = .ok (some ⟨row.binding, some prior⟩) c ∧
     ∃ tail, results = (row.id, .ok (.acknowledgement reply)) :: tail := by
-  have replay : before.record row = (.replayed, before) := by
-    simp [State.record, Runtime.retained resumed stored]
+  have replay : before.record row.id row.binding = (.replayed, before) := by
+    simp [TwoStageLedger.Keyed.State.record, Runtime.retained resumed stored]
   rw [replay] at record continued
   rw [Runtime.retained continued (Runtime.retained resumed stored)] at lookup
   obtain ⟨_, _, tail, eq, tried⟩ := first_result pass read

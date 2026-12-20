@@ -3,6 +3,7 @@ module
 public import HydraNixExecution.LaunchScope.Preparation
 public import HydraNixExecution.NamedAuthority
 public import HydraWorkerLaws.ExecutionAuthority.CompletionExchange
+public import HydraAuthorityLaws.Execution.GrantRecovery
 public import HydraWorkerRpc.NamedAuthority.Grpc
 public import HydraWorkerRpcLaws.NamedAuthority.Grpc
 public import HydraTransport.Grpc.Routes

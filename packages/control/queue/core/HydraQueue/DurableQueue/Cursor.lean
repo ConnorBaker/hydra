@@ -24,19 +24,7 @@ public structure WindowCursorM (m : Type → Type) where
 
 /-- One consideration cursor observation. Advancing compares with the exact
 observed revision, even when an intervening scan has returned to this anchor. -/
-public structure WindowCursor where
-  /-- Start the next scan strictly after this generation identifier. -/
-  after : Option String
-  /-- Advance from this observation. A newer revision leaves the cursor unchanged. -/
-  advance : String → IO Bool
-  /-- Visit requests in their supplied order when the source is an indexed page. -/
-  orderedPage : Bool := false
-
-/-- Embed an `IO` `WindowCursor` into `WindowCursorM IO`. -/
-@[expose] public def WindowCursor.toM (c : WindowCursor) : WindowCursorM IO where
-  after := c.after
-  advance := c.advance
-  orderedPage := c.orderedPage
+public abbrev WindowCursor := WindowCursorM IO
 
 /-- Read one bounded page at the observed anchor in an arbitrary monad `m`. -/
 @[expose] public def WindowCursorM.withPageM {m : Type → Type} [Monad m] {α β : Type}

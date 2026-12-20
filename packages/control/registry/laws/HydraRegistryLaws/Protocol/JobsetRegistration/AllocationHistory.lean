@@ -404,7 +404,7 @@ if the first writer failed to protect the registration before launch. -/
 public theorem unprotected_promotion (a : Allocation) (single : a.first = a.last) :
     let cmd : Bool → Service.Command (Bool × Unit) Unit Unit := fun b => ⟨⟨(b, ()), ()⟩, ()⟩
     let initial : AuthorityPromotion.State _ := ⟨⟨0, [cmd false]⟩, [], List.nil_prefix⟩
-    let fresh : Hydra.Fencing.State _ := ⟨1, []⟩
+    let fresh : Hydra.Semantics.FencedCell.Cell _ := ⟨1, []⟩
     let run : Run Unit Unit := ⟨(), (), ⟨a.first.toUInt64, 0⟩⟩
     initial.CanPromote fresh ∧
       (recover a initial.writer.observation).history (false, ()) = some run ∧

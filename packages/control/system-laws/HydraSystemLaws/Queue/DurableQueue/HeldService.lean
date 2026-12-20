@@ -8,7 +8,8 @@ public import HydraQueue.DurableQueue.HeldRound
 public import HydraQueueLaws.Registry.RealizationInventory
 public import HydraQueueLaws.DurableQueue.HeldDecision
 public import HydraCompletionApi.GrantRecovery
-public import HydraRegistryLaws.JobsetRunRegistry.HeldRevisits
+public import HydraAuthorityLaws.Execution.GrantRecovery
+public import HydraSemantics.KeysetScan
 public import HydraFoundationProof.WP
 public import HydraQueueLaws.DurableQueue.HeldRound
 import all HydraQueue.DurableQueue.HeldRound
@@ -199,7 +200,7 @@ variable {K : Type} [LinearOrder K]
 
 section Submission
 
-open DurableQueue DurableQueue.HeldRound JobsetRunRegistry.Recovery
+open DurableQueue DurableQueue.HeldRound Hydra.Semantics.KeysetScan
 open Hydra.CausalAdmission.Held Hydra.WP
 local notation "Ledger" => GrantRecovery.State UInt64 UInt64 String
 local notation "Steps" => Relation.ReflTransGen GrantRecovery.State.Step
@@ -317,7 +318,7 @@ public theorem held_submission (target : Grant role pin)
   have recorded (j) := GrantRecovery.State.records_survive_steps (extendsLedger j) stored
   obtain ⟨i, reached, visit⟩ := fair.visit run fun infinite pending => by
     obtain ⟨start, later, old, fresh, low, visible, _, returned, keeps⟩ := window infinite pending
-    obtain ⟨n, m, empty, prior, prefixPages, found, bound⟩ := held_revisit old fresh _ low visible
+    obtain ⟨n, m, empty, prior, prefixPages, found, bound⟩ := Sweep.held_revisit old fresh _ low visible
     have rows := returned n empty prior m prefixPages (List.ne_nil_of_mem found) bound
     rw [← rows] at found
     obtain ⟨other, mem, eq⟩ := List.mem_map.mp found
@@ -404,7 +405,7 @@ private theorem Opportunity.visit {target : Grant role pin} {pages : Nat → Arr
       (g.call.key, g.call.operation) = (target.call.key, target.call.operation) → g = target) :
     ∃ j, lo ≤ j ∧ j < hi ∧ eligible j ∧ target ∈ pages j := by
   obtain ⟨old, fresh, fits, low, visible, _, returned, keep⟩ := window
-  obtain ⟨n, m, empty, prior, prefixPages, found, bound⟩ := held_revisit old fresh _ low visible
+  obtain ⟨n, m, empty, prior, prefixPages, found, bound⟩ := Sweep.held_revisit old fresh _ low visible
   have rows := returned n empty prior m prefixPages (List.ne_nil_of_mem found) bound
   rw [← rows] at found
   obtain ⟨other, mem, eq⟩ := List.mem_map.mp found

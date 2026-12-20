@@ -7,16 +7,6 @@ import all HydraQueue.DurableQueue.Cursor
 
 namespace Hydra.Controller.DurableQueue
 
-/-- `WindowCursor.withPage` agrees with `WindowCursorM.withPageM` after lifting
-the observed cursor through `WindowCursor.toM`. -/
-public theorem WindowCursor.withPage_eq_withPageM {α β : Type}
-    (observe : IO WindowCursor) (read : Option String → IO (Array α × Option String))
-    (visit : Array α → (IO β → IO β) → IO β) :
-    WindowCursor.withPage observe read visit =
-      WindowCursorM.withPageM (WindowCursor.toM <$> observe) read visit := by
-  simp only [WindowCursor.withPage, WindowCursorM.withPageM, map_eq_pure_bind, bind_assoc, pure_bind]
-  rfl
-
 /-- Translating `observe`, `read`, `visit`, and the cursor's `advance` action
 along a monad homomorphism commutes with `WindowCursorM.withPageM`. -/
 public theorem WindowCursorM.map_withPageM {m n : Type → Type} [Monad m] [Monad n]

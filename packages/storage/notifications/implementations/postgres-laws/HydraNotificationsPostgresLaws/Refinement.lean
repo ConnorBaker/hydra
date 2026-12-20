@@ -17,7 +17,7 @@ namespace Hydra.Controller.Notifications.Postgres
 open JournalJson
 
 open Lean (ToJson FromJson)
-open Hydra.WP Std.WP
+open Hydra.WP Std.WP Hydra.Semantics
 
 section
 set_option experimental.vcgen true
@@ -44,7 +44,8 @@ public theorem Locked.stable {hash : String → Int} {key : String} {snapshot be
   induction lock with
   | start => rfl
   | peer _ other _ ih =>
-    rw [Function.update_of_ne (fun eq => other (congrArg _ eq.symm)), ih]
+    have diff : key ≠ _ := fun eq => other (congrArg _ eq.symm)
+    simp [TwoStageLedger.Keyed.updateEntry, diff, ih]
 
 /-- The post-lock READ COMMITTED snapshot suffices for both the exact
 reply and the resulting table. The earlier lineage check has no such role. -/
@@ -58,16 +59,19 @@ public theorem Mutation.refines (op : Mutation) {hash : String → Int} {snapsho
   cases found : before row.id with
   | none =>
     cases evidence <;>
-      simp [answer, fallback, commit, written, change, stable, found, State.record, State.acknowledge, tag]
+      simp [answer, fallback, commit, written, change, stable, found,
+        TwoStageLedger.Keyed.State.record, TwoStageLedger.Keyed.State.acknowledge, tag]
   | some entry =>
     obtain ⟨binding, prior⟩ := entry
     by_cases same : binding = row.binding
     · subst binding
       cases evidence <;> cases prior <;>
-        simp [answer, fallback, commit, written, change, stable, found, State.record, State.acknowledge, tag]
+        simp [answer, fallback, commit, written, change, stable, found,
+          TwoStageLedger.Keyed.State.record, TwoStageLedger.Keyed.State.acknowledge, tag]
       split <;> simp_all
     · cases evidence <;>
-        simp [answer, fallback, commit, written, change, stable, found, State.record, State.acknowledge,
+        simp [answer, fallback, commit, written, change, stable, found,
+          TwoStageLedger.Keyed.State.record, TwoStageLedger.Keyed.State.acknowledge,
           same, tag]
 
 /-- With a stale snapshot an INSERT can lose the uniqueness race
@@ -77,10 +81,10 @@ public theorem stale_snapshot (row : RawRow) (snapshot before : Raw)
     (stale : snapshot row.id = none) (winner : before row.id = some ⟨row.binding, none⟩) :
     (Mutation.mk row none).written before = none ∧
     fallback ⟨row, none⟩ snapshot = "unknown" ∧
-    (before.record row).1 = .replayed ∧
+    (before.record row.id row.binding).1 = .replayed ∧
     ∀ hash, ¬Locked hash row.id snapshot before := by
   refine ⟨by simp [Mutation.written, winner], by simp [fallback, stale],
-    by simp [State.record, winner], ?_⟩
+    by simp [TwoStageLedger.Keyed.State.record, winner], ?_⟩
   intro hash held
   have same := held.stable
   simp [stale, winner] at same
@@ -222,7 +226,8 @@ public theorem Lookup.result (h : Lookup history scope raw state id s t) :
 /-- Complete inventory from the single SELECT, with no duplicate identity. -/
 public theorem Pending.inventory (h : Pending history scope raw state s t) :
     ∃ rows, (history.store scope : Store I D P R).pending s = .ok rows t ∧
-      (∀ r, r ∈ rows ↔ r ∈ state.journal.pending) ∧ (rows.map Occurrence.id).Nodup := by
+      (∀ r, r ∈ rows ↔ (r.id, r.binding) ∈ state.journal.pending) ∧
+      (rows.map Occurrence.id).Nodup := by
   obtain ⟨_, _, _, answer, rfl, scan, primary, run, count, fields⟩ := h.run
   obtain ⟨entries, keys⟩ := scopedEntries_scan scope scan primary
   have frame := PendingAnswer.of_table entries keys count fields
@@ -239,21 +244,21 @@ section
 omit [DecidableEq I] [DecidableEq D] [DecidableEq P] [DecidableEq R] in
 /-- The commit table is determined by the raw INSERT rule. -/
 public theorem Record.effect (h : Record history scope raw after state row s t) :
-    after = (raw.record (encodeRow row)).2 := by
+    after = (raw.record (encodeRow row).id (encodeRow row).binding).2 := by
   obtain ⟨_, done, _⟩ := h.run
   exact done.effect.2
 
 omit [DecidableEq I] [DecidableEq D] [DecidableEq P] [DecidableEq R] in
 /-- A reply loss does not undo an independently established INSERT commit. -/
 public theorem LostRecord.effect (h : LostRecord history scope raw after state row error s t) :
-    after = (raw.record (encodeRow row)).2 := by
+    after = (raw.record (encodeRow row).id (encodeRow row).binding).2 := by
   obtain ⟨_, done, _⟩ := h.run
   exact done.effect.2
 
 omit [DecidableEq I] [DecidableEq D] [DecidableEq P] [DecidableEq R] in
 /-- A committed UPDATE retains every prior receipt. -/
 public theorem Acknowledge.effect (h : Acknowledge history scope raw after state row receipt s t) :
-    after = (raw.acknowledge (encodeRow row) (encode receipt)).2 := by
+    after = (raw.acknowledge (encodeRow row).id (encodeRow row).binding (encode receipt)).2 := by
   obtain ⟨_, done, _⟩ := h.run
   exact done.effect.2
 
@@ -262,7 +267,7 @@ omit [DecidableEq I] [DecidableEq D] [DecidableEq P] [DecidableEq R] in
 determines retry behavior when the first client saw an error. -/
 public theorem LostAcknowledge.effect
     (h : LostAcknowledge history scope raw after state row receipt error s t) :
-    after = (raw.acknowledge (encodeRow row) (encode receipt)).2 := by
+    after = (raw.acknowledge (encodeRow row).id (encodeRow row).binding (encode receipt)).2 := by
   obtain ⟨_, done, _⟩ := h.run
   exact done.effect.2
 
@@ -270,7 +275,7 @@ end
 
 /-- Typed result of the production INSERT operation. -/
 public theorem Record.result (h : Record history scope raw after state row s t) :
-    (history.store scope : Store I D P R).record row s = .ok (state.record row).1 t := by
+    (history.store scope : Store I D P R).record row s = .ok (state.record row.id row.binding).1 t := by
   obtain ⟨answer, done, run⟩ := h.run
   rw [record_sql h.toJournal, ← (h.represents.record h.key h.destination h.payload row).1]
   rw [done.effect.1] at run
@@ -279,7 +284,7 @@ public theorem Record.result (h : Record history scope raw after state row s t) 
 /-- Typed result of the production conditional UPDATE operation. -/
 public theorem Acknowledge.result (h : Acknowledge history scope raw after state row receipt s t) :
     (history.store scope : Store I D P R).acknowledge row receipt s =
-      .ok (state.acknowledge row receipt).1 t := by
+      .ok (state.acknowledge row.id row.binding receipt).1 t := by
   obtain ⟨answer, done, run⟩ := h.run
   rw [acknowledge_sql h.toJournal,
     ← (h.represents.acknowledge h.key h.destination h.payload h.evidence row receipt).1]
@@ -306,26 +311,26 @@ section
 omit [DecidableEq R] in
 /-- The typed ledger represents this exact raw post-state. -/
 public theorem Record.committed (h : Record history scope raw after state row s t) :
-    Represents after (state.record row).2 :=
+    Represents after (state.record row.id row.binding).2 :=
   h.effect.symm ▸ (h.represents.record h.key h.destination h.payload row).2
 
 omit [DecidableEq R] in
 /-- Retain an unobserved INSERT commit as the next starting state. -/
 public theorem LostRecord.committed (h : LostRecord history scope raw after state row error s t) :
-    Represents after (state.record row).2 :=
+    Represents after (state.record row.id row.binding).2 :=
   h.effect.symm ▸ (h.represents.record h.key h.destination h.payload row).2
 
 end
 
 /-- The typed ledger carries the first exact receipt across this commit. -/
 public theorem Acknowledge.committed (h : Acknowledge history scope raw after state row receipt s t) :
-    Represents after (state.acknowledge row receipt).2 :=
+    Represents after (state.acknowledge row.id row.binding receipt).2 :=
   h.effect.symm ▸ (h.represents.acknowledge h.key h.destination h.payload h.evidence row receipt).2
 
 /-- Retain an unobserved UPDATE commit as the next starting state. -/
 public theorem LostAcknowledge.committed
     (h : LostAcknowledge history scope raw after state row receipt error s t) :
-    Represents after (state.acknowledge row receipt).2 :=
+    Represents after (state.acknowledge row.id row.binding receipt).2 :=
   h.effect.symm ▸ (h.represents.acknowledge h.key h.destination h.payload h.evidence row receipt).2
 
 /-- The database aborted this transaction. Equality concerns the cuts
@@ -364,10 +369,10 @@ public theorem LostAcknowledge.retry
       next row.id = some ⟨row.binding, some receipt⟩ ∧ Represents final next := by
   have eq := retry.represents.unique lost.committed lost.destination lost.payload lost.evidence
   have retained : next row.id = some ⟨row.binding, some receipt⟩ := by
-    simp [eq, State.acknowledge, pending]
+    simp [eq, TwoStageLedger.Keyed.State.acknowledge, TwoStageLedger.Keyed.updateEntry, pending]
   have result := retry.result
   have kept := retry.committed
-  simp [State.acknowledge, retained] at result kept
+  simp [TwoStageLedger.Keyed.State.acknowledge, retained] at result kept
   exact ⟨result, retained, kept⟩
 
 end Hydra.Controller.Notifications.Postgres

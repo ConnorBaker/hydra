@@ -1,6 +1,7 @@
 module
 
-public import HydraCompletionApi.GrantRecovery.Assignment
+public import HydraAuthorityLaws.Execution.GrantRecovery.Assignment
+public import HydraAuthorityLaws.Execution.AuthorizedCompletion
 import all HydraCompletionApi.GrantRecovery
 import all HydraCompletionApi.AuthorizedCompletion
 import all HydraCompletionApi.Completion
@@ -186,14 +187,17 @@ private theorem first_grant {t : State Op Worker Work} (edge : State.Step s t)
     · by_cases same : (k, op) = (target, fresh)
       · obtain ⟨rfl, rfl⟩ := Prod.mk.inj same
         cases current : s.authority k with
-        | unknown | terminal => simp [State.remember, Authorized.State.assign, current] at issued
+        | unknown | terminal =>
+          simp [State.remember, Authorized.State.assign, current, Semantics.WithReceipts.updateKey] at issued
         | pending prev =>
           by_cases eq : request.expected = prev
-          · simp [State.remember, Authorized.State.assign, current, eq] at issued
+          · simp [State.remember, Authorized.State.assign, current, eq,
+              Semantics.WithReceipts.updateKey] at issued
             simp [State.remember, Authorized.State.assign, current, eq,
               Authorized.State.assignmentCount, Authorized.Entry.assignment, issued.2]
-          · simp [State.remember, Authorized.State.assign, current, eq] at issued
-      · exact (absent (by simpa [State.remember, Function.update_of_ne same] using issued)).elim
+          · simp [State.remember, Authorized.State.assign, current, eq,
+              Semantics.WithReceipts.updateKey] at issued
+      · exact (absent (by simpa [State.remember, Semantics.WithReceipts.updateKey, same] using issued)).elim
     · exact (absent issued).elim
 
 private theorem grant_bound (steps : Relation.ReflTransGen State.Step .empty s)
@@ -217,7 +221,7 @@ public theorem grant_unique (steps : Relation.ReflTransGen State.Step .empty s)
     op = other ∧ req = alt := by
   suffices eq : op = other by
     subst other
-    exact ⟨rfl, (Record.mk.inj (Option.some.inj (issued.symm.trans also))).1⟩
+    exact ⟨rfl, (Semantics.WithReceipts.Record.mk.inj (Option.some.inj (issued.symm.trans also))).1⟩
   induction steps with
   | refl => simp [State.empty] at issued
   | @tail prev next history edge ih =>
@@ -495,10 +499,14 @@ public theorem grant_project (steps : Relation.ReflTransGen State.Step .empty s)
   cases h : s.records (k, op) with
   | some record => simp [project, h, Record.classify, Prod.map]
   | none =>
+    have recEq : ∀ v, Function.update s.records (k, op) v =
+        Semantics.WithReceipts.updateKey s.records (k, op) v := fun v => by
+      funext x; by_cases hx : x = (k, op) <;>
+        simp [Semantics.WithReceipts.updateKey, Function.update, hx]
     cases entry : s.authority k with
     | unknown | terminal =>
       simp [project, h, State.remember, Authorized.State.assign, entry,
-        Authorized.Entry.observe, Prod.map]
+        Authorized.Entry.observe, Prod.map, recEq]
     | pending current =>
       have unchanged : ∀ n, (fun key =>
           (Function.update s.authority k (.pending (some n)) key).observe) =
@@ -506,9 +514,13 @@ public theorem grant_project (steps : Relation.ReflTransGen State.Step .empty s)
         intro n
         funext key
         by_cases eq : key = k <;> simp [eq, entry, Authorized.Entry.observe]
+      have latestEq : Function.update s.latest k (some op) =
+          fun other => if other = k then some op else s.latest other := by
+        funext other; by_cases h : other = k <;> simp [h]
       by_cases eq : req.expected = current <;>
         simp [project, h, State.remember, Authorized.State.assign, entry, eq,
-          Authorized.Entry.observe, Authorized.Entry.assignment, Prod.map]
+          Authorized.Entry.observe, Authorized.Entry.assignment, Prod.map,
+          recEq, latestEq]
       exact (unchanged _).symm
 
 /-- Dispatch joins a pending generation to its own latest operation. -/

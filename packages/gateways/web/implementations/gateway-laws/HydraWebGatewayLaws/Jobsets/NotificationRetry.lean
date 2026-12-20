@@ -24,7 +24,7 @@ namespace Hydra.Web.Jobsets.BuildNotifications.Subscription.Retry
 open Hydra.Controller.Notifications BuildDecisions JournalJson
 open BuildDecisions.V1 (outboxScope inboxScope)
 open scoped Hydra.Controller.Notifications.OccurrenceJson
-open Backend Recovery Interleaving
+open Backend Recovery Interleaving Hydra.Semantics
 
 open Hydra.WP
 local notation "Between" => Relation.ReflTransGen Commit
@@ -54,7 +54,7 @@ public inductive Stop (client : Client) (before : Snapshot) (row : Row)
 
 /-- The post-call cut, before any peer work. -/
 public def post (c : Cut) (r : Row) (committed : Bool) : Cut :=
-  if committed then {c with inbox := (c.inbox.record r).2} else c
+  if committed then {c with inbox := (c.inbox.record r.id r.binding).2} else c
 
 variable {row : Row} {initial before restart current : Snapshot} {cause : IO.Error}
   {s a : World} {committed : Bool} {after : Raw}
@@ -62,7 +62,7 @@ variable {row : Row} {initial before restart current : Snapshot} {cause : IO.Err
 private theorem hidden_answer {client : Client} {t : World}
     (call : Hidden client before after row cause s t) :
     (client.store inboxScope).record row s = .error cause t ∧
-      after = (before.tables.inbox.record (encodeRow row)).2 := by
+      after = (before.tables.inbox.record (encodeRow row).id (encodeRow row).binding).2 := by
   cases client with
   | sqlite => exact ⟨SQLite.LostRecord.result call, SQLite.LostRecord.effect call⟩
   | postgres => exact ⟨Postgres.LostRecord.result call, Postgres.LostRecord.effect call⟩
@@ -80,14 +80,14 @@ private theorem stopped (fmt : Format) (run : Round row initial)
     (row.id, .error cause) ∈ run.results ∧
     Models ⟨before.tables.outbox, after⟩ (post before.cut row committed) ∧
     Path before.cut (post before.cut row committed) ∧
-    row ∈ (post before.cut row committed).sender.journal.pending := by
+    (row.id, row.binding) ∈ (post before.cut row committed).sender.journal.pending := by
   have out : sender run.visit = run.publisher.store (outboxScope row.id.1.history row.id.2) :=
     congrFun run.opened _
   have inn : Recovery.inbox run.visit = run.subscriber.store inboxScope := congrFun run.connected _
   have denied {t : World} (err : (run.subscriber.store inboxScope).record row a = .error cause t) :=
     (interrupted run.visit target pos owed fresh (by rw [out]; exact lookup.answer)
       (by rw [inn]; exact err) (a := a) (b := t) (cause := cause)).1
-  have pending := (before.cut.sender.mem_pending_iff row).mpr owed
+  have pending := (TwoStageLedger.Keyed.State.mem_pending_iff before.cut.sender row.id row.binding).mpr owed
   have changed := (before.model.recipient.record fmt.key fmt.destination fmt.payload row).2
   cases failure with
   | absent failed => exact ⟨denied failed, before.model, .refl, pending⟩
@@ -103,7 +103,8 @@ private theorem stopped (fmt : Format) (run : Round row initial)
     rw [Writer.routed (route := ⟨row.id.2, run.recipient⟩) rfl rfl target, out, inn]
     have found := lookup.answer
     rw [owed] at found
-    exact Inbox.confirmation_error found sql.answer (.inl (by simp [State.record, fresh])) failed
+    exact Inbox.confirmation_error found sql.answer
+      (.inl (by simp [TwoStageLedger.Keyed.State.record, fresh])) failed
 
 /-- Read, deposit, confirm and submit at this position of the reopened
 sweep. The two scoped tables are framed during the four calls. Supply
@@ -117,7 +118,7 @@ public structure Contact (retry : Round row restart) (current last : Snapshot)
     Record retry.subscriber inboxScope current.tables.inbox last.tables.inbox
       current.cut.inbox row u v ∧
     Lookup retry.subscriber inboxScope last.tables.inbox
-      (current.cut.inbox.record row).2 row.id v w ∧
+      (current.cut.inbox.record row.id row.binding).2 row.id v w ∧
     Acknowledge retry.publisher (outboxScope row.id.1.history row.id.2)
       current.tables.outbox last.tables.outbox current.cut.sender row w t
 
@@ -158,21 +159,22 @@ public theorem contact (fmt : Format) (retry : Round row restart)
   rw [← deposit.effect] at rep
   let check : Snapshot :=
     ⟨⟨current.tables.outbox, last.tables.inbox⟩,
-     ⟨current.cut.sender, (current.cut.inbox.record row).2⟩, current.model.sender, rep⟩
-  have stored : Reply current.cut row (current.cut.inbox.record row).1 ∧
+     ⟨current.cut.sender, (current.cut.inbox.record row.id row.binding).2⟩, current.model.sender, rep⟩
+  have stored : Reply current.cut row (current.cut.inbox.record row.id row.binding).1 ∧
       Admitted check.cut.inbox row := by
     rcases compatible with empty | ⟨receipt, known⟩
-    · exact ⟨.inl ⟨empty, by simp [State.record, empty]⟩, none, by simp [check, State.record, empty]⟩
-    · exact ⟨.inr ⟨⟨_, known⟩, by simp [State.record, known]⟩, receipt,
-        by simp [check, State.record, known]⟩
+    · exact ⟨.inl ⟨empty, by simp [TwoStageLedger.Keyed.State.record, empty]⟩, none,
+        by simp [check, TwoStageLedger.Keyed.State.record, TwoStageLedger.Keyed.updateEntry, empty]⟩
+    · exact ⟨.inr ⟨⟨_, known⟩, by simp [TwoStageLedger.Keyed.State.record, known]⟩, receipt,
+        by simp [check, TwoStageLedger.Keyed.State.record, known]⟩
   have verified : (BuildDecisions.receiver row.id.1.history row.id.2
       (retry.subscriber.store inboxScope)).verify row row v = .ok true w := by
     simp only [BuildDecisions.receiver, Subscribers.receiver, beq_self_eq_true,
       Bool.and_self, ite_true, target]
     exact Inbox.verified_iff.mpr ⟨_, read.answer, rfl, stored.2⟩
   have accepted := submit.answer
-  have ack : (current.cut.sender.acknowledge row row).1 = .recorded := by
-    simp [State.acknowledge, owed]
+  have ack : (current.cut.sender.acknowledge row.id row.binding row).1 = .recorded := by
+    simp [TwoStageLedger.Keyed.State.acknowledge, owed]
   rw [ack] at accepted
   have inn : Recovery.inbox retry.visit = retry.subscriber.store inboxScope :=
     congrFun retry.connected _
@@ -182,16 +184,16 @@ public theorem contact (fmt : Format) (retry : Round row restart)
   rw [owed] at pending
   obtain ⟨downstream, kept⟩ := stored.2
   have checked := read.answer
-  rw [show (current.cut.inbox.record row).2 row.id = _ from kept] at checked
-  have evidence : Confirmed retry (current.cut.inbox.record row).1 s t := by
+  rw [show (current.cut.inbox.record row.id row.binding).2 row.id = _ from kept] at checked
+  have evidence : Confirmed retry (current.cut.inbox.record row.id row.binding).1 s t := by
     unfold Confirmed
     rw [out, inn]
     exact ⟨u, v, w, downstream, pending, deposit.answer, checked, accepted⟩
   refine ⟨t, _, evidence, stored.1, ?_,
     .cons (b := check) rfl rfl (.deposit rfl deposit deposit.answer rfl)
       (.cons rfl rfl (.submit rfl rep read verified .refl submit accepted rfl) (.nil _))⟩
-  have ok : (current.cut.inbox.record row).1 = .recorded ∨
-      (current.cut.inbox.record row).1 = .replayed := stored.1.imp And.right And.right
+  have ok : (current.cut.inbox.record row.id row.binding).1 = .recorded ∨
+      (current.cut.inbox.record row.id row.binding).1 = .replayed := stored.1.imp And.right And.right
   unfold handler
   rw [out, inn]
   exact BuildDecisions.acknowledgement_iff.mpr ⟨rfl, rfl, target, u, v, w, _, downstream,
@@ -240,7 +242,8 @@ public theorem distinguish (fmt : Format) (run : Round row initial)
   · rw [same]; exact (interval fmt initial.model h.prior).trans path
   · rw [same]; cases committed <;> exact h.owed
   · rw [h.read.answer, same]
-    cases committed <;> simp [post, State.record, h.fresh]
+    cases committed <;>
+      simp [post, TwoStageLedger.Keyed.State.record, TwoStageLedger.Keyed.updateEntry, h.fresh]
 
 /-- The same independent read cannot support both explanations, even
 if different post-snapshots or end tokens were proposed for it. -/
@@ -287,7 +290,7 @@ public theorem cold (fmt : Format) (run : Round row initial) (retry : Round row 
   have replay (yes : committed = true) : Admitted current.cut.inbox row := by
     apply Inbox.present (row := row) _ (projections (first.trans prior)).2
     rw [same, yes]
-    exact ⟨none, by simp [post, State.record, h.fresh]⟩
+    exact ⟨none, by simp [post, TwoStageLedger.Keyed.State.record, TwoStageLedger.Keyed.updateEntry, h.fresh]⟩
   have valid : current.cut.inbox row.id = none ∨ Admitted current.cut.inbox row := by
     cases e : committed with
     | true => exact .inr (replay e)
@@ -300,8 +303,8 @@ public theorem cold (fmt : Format) (run : Round row initial) (retry : Round row 
   obtain ⟨execution, done⟩ := trace.refines fmt
   have settled : last.cut.sender row.id = some ⟨row.binding, some row⟩ := by
     rw [← show _ = last.cut from congrArg Prod.snd execution]
-    change (current.cut.sender.acknowledge row row).2 row.id = _
-    simp [State.acknowledge, pending]
+    change (current.cut.sender.acknowledge row.id row.binding row).2 row.id = _
+    simp [TwoStageLedger.Keyed.State.acknowledge, TwoStageLedger.Keyed.updateEntry, pending]
   have admitted : Admitted last.cut.inbox row := by
     rcases recover (row := row) pending done with left | right
     · simp [settled] at left
@@ -331,16 +334,17 @@ public theorem peer_settled (fmt : Format) (run : Round row initial)
     (gap : Between processed.tables restart.tables)
     {recipient : Client}
     (again : Record recipient inboxScope restart.tables.inbox after restart.cut.inbox row s a) :
-    let deposit := if committed then WriteResult.replayed else .recorded
+    let deposit : WriteResult := if committed then .replayed else .recorded
     (row.id, .error cause) ∈ run.results ∧
     (row.id, .ok (.acknowledgement .recorded)) ∈ peer.results ∧
     (∃ start finish, Position peer.visit start ∧ Confirmed peer deposit start finish) ∧
     Trace (clients peer) observed
       [(⟨0, .deposit, row⟩, deposit), (⟨0, .submit, row⟩, .recorded)] last ∧
-    last.cut = ⟨(before.cut.sender.acknowledge row row).2, (before.cut.inbox.record row).2⟩ ∧
+    last.cut = ⟨(before.cut.sender.acknowledge row.id row.binding row).2,
+      (before.cut.inbox.record row.id row.binding).2⟩ ∧
     Path initial.cut restart.cut ∧ reopened.visit.Settled ∧
     restart.cut.inbox row.id = some ⟨row.binding, some receipt⟩ ∧
-    restart.cut.inbox.record row = (.replayed, restart.cut.inbox) ∧
+    restart.cut.inbox.record row.id row.binding = (.replayed, restart.cut.inbox) ∧
     (recipient.store inboxScope).record row s = .ok .replayed a ∧
     (BuildDecisions.receiver row.id.1.history row.id.2 (recipient.store inboxScope)).deliver row s =
       .ok (some row) a ∧ after = restart.tables.inbox := by
@@ -350,7 +354,7 @@ public theorem peer_settled (fmt : Format) (run : Round row initial)
     exact failure.fresh
   obtain ⟨error, answer, path, settled, _, _, start, finish, reply, pos, confirmed, status, forced, trace⟩ :=
     cold fmt run peer target failure .refl .refl owed (fun no => .inl (empty no)) ready
-  have result : reply = if committed then WriteResult.replayed else .recorded := by
+  have result : reply = if committed then TwoStageLedger.Keyed.WriteResult.replayed else .recorded := by
     cases eq : committed with
     | true => exact forced eq
     | false =>
@@ -359,20 +363,22 @@ public theorem peer_settled (fmt : Format) (run : Round row initial)
       · rw [empty eq] at present
         contradiction
   subst reply
-  have journals : last.cut = ⟨(before.cut.sender.acknowledge row row).2, (before.cut.inbox.record row).2⟩ := by
+  have journals : last.cut = ⟨(before.cut.sender.acknowledge row.id row.binding row).2,
+      (before.cut.inbox.record row.id row.binding).2⟩ := by
     rw [← show _ = last.cut from congrArg Prod.snd (trace.refines fmt).1]
-    change Cut.mk (observed.cut.sender.acknowledge row row).2 (observed.cut.inbox.record row).2 = _
+    change Cut.mk (observed.cut.sender.acknowledge row.id row.binding row).2
+      (observed.cut.inbox.record row.id row.binding).2 = _
     rw [same]
     cases committed
     · rfl
-    · simp [post, State.record, failure.fresh]
+    · simp [post, TwoStageLedger.Keyed.State.record, TwoStageLedger.Keyed.updateEntry, failure.fresh]
   have first := interval fmt last.model work
   have second := interval fmt processed.model gap
   have suffix := first.trans second
   have kept := Runtime.retained (projections second).2 consumer
   have known := Runtime.retained (Writer.updates (projections suffix).1) settled
-  have replay : restart.cut.inbox.record row = (.replayed, restart.cut.inbox) := by
-    simp [State.record, kept]
+  have replay : restart.cut.inbox.record row.id row.binding = (.replayed, restart.cut.inbox) := by
+    simp [TwoStageLedger.Keyed.State.record, kept]
   have returned : (recipient.store inboxScope).record row s = .ok .replayed a := by
     simpa only [replay] using again.answer
   obtain ⟨_, _, read, full, unique⟩ := reopened.visit.inventory
@@ -386,7 +392,7 @@ public theorem peer_settled (fmt : Format) (run : Round row initial)
   · rw [again.effect]
     have raw := (restart.model.recipient.record fmt.key fmt.destination fmt.payload row).1
     rw [replay] at raw
-    unfold State.record at raw ⊢
+    unfold TwoStageLedger.Keyed.State.record at raw ⊢
     split at raw <;> first | contradiction | rfl
 
 /-- Even a reader of both complete later journals cannot decide which
@@ -396,14 +402,14 @@ public theorem peer_fill (c : Cut) (r : Row) (fresh : c.inbox r.id = none) :
     let later := post c r true
     post c r false ≠ later ∧
     Path (post c r false) later ∧ Path (post c r true) later ∧
-    later.inbox.record r = (.replayed, later.inbox) ∧
+    later.inbox.record r.id r.binding = (.replayed, later.inbox) ∧
     ¬ ∃ infer : Cut → Bool, ∀ committed cut,
       Path (post c r committed) cut → infer cut = committed := by
   intro later
   have filled : Path (post c r false) later := .single (.recipient c _ (.record _ r))
   have stored : later.inbox r.id = some ⟨r.binding, none⟩ := by
-    simp [later, post, State.record, fresh]
-  refine ⟨?_, filled, .refl, by simp [State.record, stored], ?_⟩
+    simp [later, post, TwoStageLedger.Keyed.State.record, TwoStageLedger.Keyed.updateEntry, fresh]
+  refine ⟨?_, filled, .refl, by simp [TwoStageLedger.Keyed.State.record, stored], ?_⟩
   · intro eq
     rw [← eq] at stored
     simp [post, fresh] at stored

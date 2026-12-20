@@ -39,7 +39,7 @@ public instance (position required : Position) : Decidable (position.Covers requ
 /-- Coverage is transitive on the same history. -/
 public theorem Position.Covers.trans {a b c : Position} (ab : a.Covers b) (bc : b.Covers c) :
     a.Covers c :=
-  ⟨ab.1.trans bc.1, bc.2.trans ab.2⟩
+  ⟨ab.1.trans bc.1, Nat.le_trans bc.2 ab.2⟩
 
 /-- A writer incarnation named by one route. -/
 public structure Route where
@@ -75,7 +75,7 @@ public def Request.valid (request : Request) : Bool :=
 public theorem Request.epoch_advances {request : Request} (valid : request.valid = true) :
     request.expected.epoch < request.candidate.epoch := by
   simp only [Request.valid, Bool.and_eq_true, decide_eq_true_eq] at valid
-  tauto
+  exact valid.1.1.1.1.1
 
 /-- Evidence from the authority capable of excluding the former writer and
 closing old acknowledgement admission for this exact operation. -/

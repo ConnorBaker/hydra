@@ -1,6 +1,7 @@
 module
 
 public import HydraAuthority.Fencing.Publication
+public import HydraFoundationAlgebras.FencedCell
 public import HydraStore.Retention
 import all HydraStore.Retention
 import Lean.Data.Json
@@ -15,6 +16,7 @@ durability guarantee. -/
 namespace Hydra.Store.MutablePublication
 
 open Hydra.Store Hydra.Store.Retention Hydra.Fencing Lean
+open Hydra.Semantics.FencedCell (Cell)
 
 /-- A visible value binds one release rank to the exact retention operation.
 Equal artifact metadata at another operation cannot stand in for it. -/
@@ -51,16 +53,16 @@ public def file (registry : Registry) (name : String) : System.FilePath :=
   registry.directory / (".publication-" ++ name)
 
 /-- Canonical serving record, including registry, name and history. -/
-public def encode (registry : Registry) (id : Destination) (state : State (Option Release)) : String :=
+public def encode (registry : Registry) (id : Destination) (state : Cell (Option Release)) : String :=
   let record : Record := ⟨id.history, id.name, registry.destination, registry.directory.toString,
     registry.client.store, registry.storeDir.toString, state.epoch, state.observation⟩
   (toJson record).compress
 
-private def readLocked (registry : Registry) (id : Destination) : IO (State (Option Release)) := do
+private def readLocked (registry : Registry) (id : Destination) : IO (Cell (Option Release)) := do
   unless validKey id.name && validIdentity id.history do throw (IO.userError "invalid publication name")
   let raw ← IO.FS.readFile (file registry id.name)
   let saved : Record ← IO.ofExcept (Json.parse raw >>= fromJson?)
-  let state : State (Option Release) := ⟨saved.epoch, saved.visible⟩
+  let state : Cell (Option Release) := ⟨saved.epoch, saved.visible⟩
   unless encode registry id state == raw do throw (IO.userError "publication history changed")
   return state
 
@@ -76,7 +78,7 @@ public def create (registry : Registry) (name : String) (epoch : Nat) : IO Desti
     return id
 
 /-- Observe the current pointer. This read supplies no fresh retention. -/
-public def read (registry : Registry) (id : Destination) : IO (State (Option Release)) :=
+public def read (registry : Registry) (id : Destination) : IO (Cell (Option Release)) :=
   registry.withLock (readLocked registry id)
 
 /-- Trusted installation fences older writers and preserves the incumbent. -/

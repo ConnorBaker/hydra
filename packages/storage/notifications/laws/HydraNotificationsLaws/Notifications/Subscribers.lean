@@ -15,7 +15,7 @@ public import HydraFoundationProof.WP
 
 namespace Hydra.Controller.Notifications.Subscribers
 
-open Hydra.Protocol Hydra.WP
+open Hydra.Protocol Hydra.WP Hydra.Semantics
 
 variable {Event Subscriber Payload Evidence : Type}
 local notation "Row" => Occurrence (Event × Subscriber) Subscriber Payload
@@ -94,10 +94,10 @@ public theorem after_cut
     (owed : before (event, first) = some ⟨⟨first, payload⟩, none⟩)
     (other : before (event, second) = some ⟨⟨second, payload⟩, none⟩)
     (history : Relation.ReflTransGen Runtime.Update
-      (before.acknowledge (occurrence event first payload)
-        (occurrence event first payload)).2 current)
+      (before.acknowledge (occurrence event first payload).id
+        (occurrence event first payload).binding (occurrence event first payload)).2 current)
     (read : sender.pending s = .ok inventory u)
-    (complete : ∀ row, row ∈ inventory ↔ row ∈ current.journal.pending)
+    (complete : ∀ row, row ∈ inventory ↔ (row.id, row.binding) ∈ current.journal.pending)
     (unique : (inventory.map Occurrence.id).Nodup)
     (sweep : reconcile sender (receiver route) hints s = ⟨.ok results, t⟩) :
     current (event, first) = some ⟨⟨first, payload⟩, some (occurrence event first payload)⟩ ∧
@@ -109,10 +109,12 @@ public theorem after_cut
           x = ⟨result, y⟩ ∧ ((event, second), result) ∈ results) := by
   let a := occurrence event first payload
   let b := occurrence event second payload
-  have kept : (before.acknowledge a a).2 a.id = some ⟨a.binding, some a⟩ := by
-    simp [a, occurrence, State.acknowledge, owed]
-  have untouched : (before.acknowledge a a).2 b.id = some ⟨b.binding, none⟩ := by
-    simp [a, b, occurrence, State.acknowledge, owed, Function.update, Ne.symm different, other]
+  have kept : (before.acknowledge a.id a.binding a).2 a.id = some ⟨a.binding, some a⟩ := by
+    simp [a, occurrence, TwoStageLedger.Keyed.State.acknowledge,
+      TwoStageLedger.Keyed.updateEntry, owed]
+  have untouched : (before.acknowledge a.id a.binding a).2 b.id = some ⟨b.binding, none⟩ := by
+    simp [a, b, occurrence, TwoStageLedger.Keyed.State.acknowledge,
+      TwoStageLedger.Keyed.updateEntry, owed, Ne.symm different, other]
   obtain ⟨known, _, absent⟩ := Runtime.retained_receipt a kept history read complete unique sweep
   obtain ⟨receipt, binding⟩ := Inbox.present (row := b) ⟨_, untouched⟩ history
   obtain ⟨once, keys, covered⟩ := Runtime.complete_sweep current read complete unique sweep
@@ -123,7 +125,7 @@ public theorem after_cut
   · intro pending
     subst receipt
     obtain ⟨x, y, result, step, member⟩ :=
-      covered b ((current.mem_pending_iff b).mpr binding)
+      covered b ((TwoStageLedger.Keyed.State.mem_pending_iff ..).mpr binding)
     refine ⟨x, y, result, ?_, member⟩
     unfold b at step
     rw [routed] at step

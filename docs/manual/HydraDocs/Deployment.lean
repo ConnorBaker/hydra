@@ -1,5 +1,6 @@
 import HydraAuthority.Fencing.Publication
-import HydraAuthorityLaws.Fencing
+import HydraAuthorityLaws.CompletionFailover
+import HydraSemantics.FencedCell
 import HydraEvaluationLaws.Execution.AuthorityPromotion
 import HydraSystemLaws.Store.MutablePublication
 import HydraQueueSQLiteLaws.DurableQueue.SQLiteHeldProgress.Window
@@ -10,7 +11,6 @@ import HydraCompletionPostgres.Store
 import HydraCompletionPostgres.Promotion
 import HydraSystemLaws.Execution.DatabaseFailover
 import HydraSystemLaws.Execution.DatabaseFailover.Restart
-import HydraAuthorityLaws.Execution.JobPublication.Fencing
 import HydraSystemLaws.Execution.Promotion.PartitionFence
 import HydraSystemLaws.Execution.Promotion.SharedWriter
 import HydraSystemLaws.Execution.Promotion.SharedWriter.Supervisor
@@ -638,21 +638,21 @@ The builder can send NARs directly to S3. Recover at each destination by checkin
 
 Guard mutable publication with a conditional pointer update or a destination fence. Install the successor token before its assignment takes effect there. Validate and write atomically. Ledger updates alone cannot inform a destination, and a delayed request can outlive a controller precheck. [Burrows, The Chubby lock service, section 2.4](https://www.usenix.org/legacy/event/osdi06/tech/full_papers/burrows/burrows_html/index.html)
 
-:::definition "destination-publication-authority" (parent := "deployment-refinement") (lean := "Hydra.Fencing.State, Hydra.Fencing.State.install, Hydra.Fencing.State.publish")
+:::definition "destination-publication-authority" (parent := "deployment-refinement") (lean := "Hydra.Semantics.FencedCell.Cell, Hydra.Semantics.FencedCell.Cell.install, Hydra.Semantics.FencedCell.Cell.publish")
 One destination stores an authorized epoch and visible value. Trusted installation advances the epoch monotonically. A publication updates the value only at the installed epoch.
 
 A delayed same-epoch publication can overwrite a newer release. Monotone release order requires a release comparison at pointer update.
 :::
 
-:::theorem "stale-publication-preserves-state" (parent := "deployment-refinement") (uses := "destination-publication-authority") (lean := "Hydra.Fencing.State.stale_after_install")
+:::theorem "stale-publication-preserves-state" (parent := "deployment-refinement") (uses := "destination-publication-authority") (lean := "Hydra.Semantics.FencedCell.Cell.stale_after_install")
 After epoch installation and any finite sequence of installs and guarded publications, publishing under an older epoch leaves the entire destination state unchanged.
 :::
 
-:::theorem "precheck-does-not-fence" (parent := "deployment-refinement") (uses := "destination-publication-authority") (lean := "Hydra.Fencing.precheck_does_not_fence")
+:::theorem "precheck-does-not-fence" (parent := "deployment-refinement") (uses := "destination-publication-authority") (lean := "Hydra.Semantics.FencedCell.Cell.precheck_does_not_fence")
 An old assignment can pass a precheck, pause through successor installation and publication, then overwrite the new value unconditionally. The destination guard preserves the successor state.
 :::
 
-:::theorem "delayed-publication-order" (parent := "deployment-refinement") (uses := "destination-publication-authority") (lean := "Hydra.Fencing.State.steps_iff_epoch_le, Hydra.Fencing.State.publish_preserves_iff, Hydra.Fencing.State.delayed_preserves_iff")
+:::theorem "delayed-publication-order" (parent := "deployment-refinement") (uses := "destination-publication-authority") (lean := "Hydra.Semantics.FencedCell.Cell.steps_iff_epoch_le, Hydra.Semantics.FencedCell.Cell.publish_preserves_iff, Hydra.Semantics.FencedCell.Cell.delayed_preserves_iff")
 Assign each visible value a natural number for its release order. At the write, the epoch guard preserves that order exactly when the request epoch differs from the current one or the proposed release is at least as new as the visible release.
 
 Any state with an equal or greater epoch is reachable by installing that epoch and publishing there. A request that matched the epoch at its precheck therefore preserves release order after *every* finite delay allowed by this model exactly when its proposed release ranks at least as high as every possible value. At one epoch a writer can publish release two before a delayed request for release one arrives. Equal ranks alone do not establish value identity.
@@ -670,7 +670,7 @@ This interpretation assumes trusted installation, authorized writers and release
 In `StoreRetention.lean`, a delayed higher release misses its incumbent, an older writer loses authority and identical metadata cannot substitute for another binding. A replacement reader sees the historical pointer after release. Another update using that released handle fails. Serving later requires its own availability guarantee.
 :::
 
-:::theorem "mutable-head-history" (parent := "deployment-refinement") (uses := "retained-pointer-commit, guarded-release-order") (lean := "Hydra.Fencing.State.install_eq, Hydra.Store.MutablePublication.Observed, Hydra.Store.MutablePublication.observed, Hydra.Store.MutablePublication.Installed, Hydra.Store.MutablePublication.installed, Hydra.Store.MutablePublication.Commit.compared, Hydra.Store.MutablePublication.Renamed, Hydra.Store.MutablePublication.Ordered, Hydra.Store.MutablePublication.Installed.fences, Hydra.Store.MutablePublication.ordered_reads")
+:::theorem "mutable-head-history" (parent := "deployment-refinement") (uses := "retained-pointer-commit, guarded-release-order") (lean := "Hydra.Semantics.FencedCell.Cell.install_eq, Hydra.Store.MutablePublication.Observed, Hydra.Store.MutablePublication.observed, Hydra.Store.MutablePublication.Installed, Hydra.Store.MutablePublication.installed, Hydra.Store.MutablePublication.Commit.compared, Hydra.Store.MutablePublication.Renamed, Hydra.Store.MutablePublication.Ordered, Hydra.Store.MutablePublication.Installed.fences, Hydra.Store.MutablePublication.ordered_reads")
 Consider two successful reads of one local name in the same registry and history. Assume canonical records identify their states unambiguously. Suppose the bytes observed under the first lock reach those observed under the second by a finite sequence of installation and publication renames.
 
 The second epoch is at least the first. Every later publication along such a history must meet or exceed an installed epoch and strictly outrank its incumbent if one existed. An occupied head stays occupied. Its entire release, including the retention reference and ordered roots, is unchanged or its rank strictly increases. These comparisons give no assurance that a reader can still fetch the artifact.

@@ -8,8 +8,10 @@ import all HydraCompletionLaws.Execution.Persistence
 import all HydraAuthorityLaws.Execution.ConcurrentGrants
 import all HydraAuthorityLaws.Execution.InvocationHistory
 import all HydraAuthority.CompletionJournal
+import HydraAuthorityLaws.CompletionJournal
 import all HydraCompletionApi.AuthorizedCompletion
 import all HydraCompletionApi.GrantRecovery
+public import HydraAuthorityLaws.Execution.GrantRecovery
 import all HydraCompletionApi.EvidencedCompletion
 import all HydraCompletionApi.Completion
 import all HydraAdmission.Recoverable

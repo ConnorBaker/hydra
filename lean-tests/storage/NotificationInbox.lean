@@ -282,8 +282,8 @@ private def legacyReceipt : IO Unit := do
   let other := Subscribers.occurrence {original with kind := "build-decision"} sub restored.binding.payload
   let changed := Subscribers.occurrence original sub {restored.binding.payload with decision := "success"}
   let empty : State _ _ _ BuildDecisions.Row := fun _ => none
-  let ledger := (empty.record restored).2
-  require ((ledger.record other).1 == .recorded && (ledger.record changed).1 == .conflict)
+  let ledger := (empty.record restored.id restored.binding).2
+  require ((ledger.record other.id other.binding).1 == .recorded && (ledger.record changed.id changed.binding).1 == .conflict)
     "aliased two event kinds or discarded a decision conflict"
 
 -- The same physical inbox can contain an exact prior admission from

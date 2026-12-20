@@ -1,6 +1,7 @@
 module
 
 public import HydraAuthority.WorkerRecovery
+public import HydraSemantics.FencedCell
 public import Mathlib.Data.Set.Lattice.Indexed
 import all HydraAuthority.WorkerRecovery
 
@@ -78,3 +79,23 @@ public theorem staggered_quiet_without_fences :
   · simp [Inventory.outstanding]
 
 end Hydra.WorkerRecovery.RoutedQuiescence
+
+namespace Hydra.WorkerRecovery
+
+open Hydra.Semantics.FencedCell (Cell)
+
+/-- Once a newer epoch has been installed, the older snapshot cannot change
+the hold even after more authority or publication steps at the boundary. -/
+public theorem stale_confirmation_after_install {Attempt Occurrence : Type*}
+    {before after : Cell (HeldExecution Attempt)}
+    {installed : Nat} (required : Set Occurrence) (launchClosed : Prop)
+    (observation : Observation Attempt Occurrence) (older : observation.epoch < installed)
+    (steps : Relation.ReflTransGen Cell.Step (before.install installed) after) :
+    confirm after required launchClosed observation = after := by
+  classical
+  by_cases eligible : observation.Eligible after.observation.attempt required launchClosed
+  · simp only [confirm, ite_eq_left eligible]
+    exact Cell.stale_after_install older steps _
+  · simp [confirm, eligible]
+
+end Hydra.WorkerRecovery

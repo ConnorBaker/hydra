@@ -1,5 +1,6 @@
 module
 
+public import HydraFoundationAlgebras.TwoStageLedger
 public import HydraSemantics.WithReceipts
 public import Init.Data.List.Perm
 public import Mathlib.Data.Set.Lattice.Disjoint
@@ -189,66 +190,23 @@ namespace Keyed
 
 open _root_.Hydra.Semantics.WithReceipts (Map Hom)
 
-/-- Outcome of recording an entry or acknowledging it with a receipt. -/
-public inductive WriteResult where
-  /-- The operation first recorded this binding or receipt. -/
-  | recorded
-  /-- This exact value already has a durable record. -/
-  | replayed
-  /-- A durable binding or receipt differs from the supplied value. -/
-  | conflict
-  /-- The acknowledgement has no recorded occurrence. -/
-  | unknown
-  deriving DecidableEq, Repr
-
-/-- One committed binding and any receipt already accepted for it. -/
-@[ext]
-public structure Entry (Value Receipt : Type*) where
-  /-- Immutable binding for the entry's key. -/
-  binding : Value
-  /-- The exact accepted acknowledgement, if one was recorded. -/
-  receipt : Option Receipt
-  deriving DecidableEq, Repr
-
-/-- Reference representation of the immutable entry at each key. -/
-public abbrev State (Key Value Receipt : Type*) := Key → Option (Entry Value Receipt)
-
 section Model
 
 variable {Key Value Receipt : Type*}
+
+private theorem updateEntry_eq_update [DecidableEq Key]
+    (state : State Key Value Receipt) (key : Key) (value : Option (Entry Value Receipt)) :
+    updateEntry state key value = Function.update state key value := by
+  funext k
+  by_cases h : k = key
+  · subst h; simp [updateEntry]
+  · simp [updateEntry, h]
 
 /-- Interpret the keyed records as a set-level `Journal` over `(Key × Value)`. -/
 @[expose] public def State.journal (state : State Key Value Receipt) : Journal (Key × Value) where
   occurred := { pair | ∃ entry, state pair.1 = some entry ∧ entry.binding = pair.2 }
   acknowledged := { pair | ∃ receipt, state pair.1 = some ⟨pair.2, some receipt⟩ }
   known := fun _ ⟨receipt, found⟩ => ⟨⟨_, some receipt⟩, found, rfl⟩
-
-/-- Record a binding at `key` if that slot is fresh, or classify against the existing entry. -/
-@[expose] public def State.record [DecidableEq Key] [DecidableEq Value]
-    (state : State Key Value Receipt) (key : Key) (binding : Value) :
-    WriteResult × State Key Value Receipt :=
-  match state key with
-  | none => (.recorded, Function.update state key (some ⟨binding, none⟩))
-  | some entry => (if entry.binding = binding then .replayed else .conflict, state)
-
-/-- Acknowledge a binding at `key` with `receipt`, preserving the first accepted receipt. -/
-@[expose] public def State.acknowledge [DecidableEq Key] [DecidableEq Value] [DecidableEq Receipt]
-    (state : State Key Value Receipt) (key : Key) (binding : Value) (receipt : Receipt) :
-    WriteResult × State Key Value Receipt :=
-  match state key with
-  | none => (.unknown, state)
-  | some entry =>
-    if entry.binding ≠ binding then (.conflict, state)
-    else match entry.receipt with
-      | none => (.recorded, Function.update state key (some ⟨entry.binding, some receipt⟩))
-      | some prior => (if prior = receipt then .replayed else .conflict, state)
-
-/-- Project acknowledged entries to a `WithReceipts.Map`. -/
-@[expose] public def State.receipts (state : State Key Value Receipt) :
-    Map Key Value Receipt :=
-  fun key => match state key with
-    | some ⟨binding, some receipt⟩ => some ⟨binding, receipt⟩
-    | _ => none
 
 /-- Transitions of a keyed two-stage ledger. -/
 public inductive Step [DecidableEq Key] [DecidableEq Value] [DecidableEq Receipt] :
@@ -273,7 +231,8 @@ public inductive Step [DecidableEq Key] [DecidableEq Value] [DecidableEq Receipt
           intro same
           subst same
           simp [State.receipts, atKey] at h
-        simpa [State.record, atKey, State.receipts, Function.update_of_ne diff] using h
+        simpa [State.record, atKey, State.receipts, updateEntry_eq_update,
+          Function.update_of_ne diff] using h
       | some entry =>
         simpa [State.record, atKey] using h
     | acknowledge key binding receipt =>
@@ -288,7 +247,7 @@ public inductive Step [DecidableEq Key] [DecidableEq Value] [DecidableEq Receipt
               intro same
               subst same
               simp [State.receipts, atKey] at h
-            simpa [State.acknowledge, atKey, sameBinding, State.receipts,
+            simpa [State.acknowledge, atKey, sameBinding, State.receipts, updateEntry_eq_update,
               Function.update_of_ne diff] using h
           | some prior =>
             simpa [State.acknowledge, atKey, sameBinding] using h
@@ -308,7 +267,7 @@ public theorem State.mem_pending_iff (state : State Key Value Receipt) (key : Ke
 public theorem State.journal_record_fresh [DecidableEq Key] [DecidableEq Value]
     (state : State Key Value Receipt) (key : Key) (binding : Value) (fresh : state key = none) :
     (state.record key binding).2.journal = state.journal.record {(key, binding)} := by
-  simp only [State.record, fresh]
+  simp only [State.record, fresh, updateEntry_eq_update]
   apply Journal.ext
   · ext candidate
     by_cases same : candidate.1 = key
@@ -338,7 +297,7 @@ public theorem State.journal_acknowledge_fresh [DecidableEq Key] [DecidableEq Va
     (receipt : Receipt) (pending : state key = some ⟨binding, none⟩) :
     (state.acknowledge key binding receipt).2.journal =
       state.journal.acknowledge {(key, binding)} := by
-  simp only [State.acknowledge, pending, ne_eq, not_true_eq_false, ite_false]
+  simp only [State.acknowledge, pending, ne_eq, not_true_eq_false, ite_false, updateEntry_eq_update]
   apply Journal.ext
   · ext candidate
     by_cases same : candidate.1 = key
@@ -433,7 +392,7 @@ private theorem Step.preserves_present [DecidableEq Key] [DecidableEq Value] [De
       exact ⟨receipt, by simp [State.record, present], .inr rfl⟩
     · cases atK : before k with
       | none =>
-        exact ⟨receipt, by simp [State.record, atK, Function.update_of_ne (Ne.symm eq), present],
+        exact ⟨receipt, by simp [State.record, atK, updateEntry_eq_update, Function.update_of_ne (Ne.symm eq), present],
           .inr rfl⟩
       | some _ =>
         exact ⟨receipt, by simp [State.record, atK, present], .inr rfl⟩
@@ -443,7 +402,7 @@ private theorem Step.preserves_present [DecidableEq Key] [DecidableEq Value] [De
       cases receipt with
       | none =>
         by_cases same : binding = b
-        · exact ⟨some r, by simp [State.acknowledge, present, same], .inl rfl⟩
+        · exact ⟨some r, by simp [State.acknowledge, present, same, updateEntry], .inl rfl⟩
         · exact ⟨none, by simp [State.acknowledge, present, same], .inl rfl⟩
       | some prior =>
         by_cases same : binding = b
@@ -459,7 +418,8 @@ private theorem Step.preserves_present [DecidableEq Key] [DecidableEq Value] [De
         · cases prior : e.receipt with
           | none =>
             exact ⟨receipt, by
-              simp [State.acknowledge, atK, sameB, prior, Function.update_of_ne (Ne.symm eq), present],
+              simp [State.acknowledge, atK, sameB, prior, updateEntry_eq_update,
+                Function.update_of_ne (Ne.symm eq), present],
               .inr rfl⟩
           | some _ =>
             exact ⟨receipt, by simp [State.acknowledge, atK, sameB, prior, present], .inr rfl⟩

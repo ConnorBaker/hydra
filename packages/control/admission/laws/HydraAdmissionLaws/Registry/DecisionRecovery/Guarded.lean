@@ -11,8 +11,11 @@ import all HydraCompletionApi.Execution
 import all HydraCompletionApi.EvidencedCompletion
 import all HydraCompletionApi.AuthorizedCompletion
 import all HydraCompletionApi.GrantRecovery
+public import HydraAuthorityLaws.Execution.GrantRecovery
+public import HydraAuthorityLaws.Execution.AuthorizedCompletion
 import all HydraCompletionApi.Completion
 import all HydraAuthority.CompletionJournal
+import HydraAuthorityLaws.CompletionJournal
 import all HydraAuthority.AuthorityPromotion
 import all HydraAuthorityLaws.Execution.InvocationHistory
 import all HydraAuthorityLaws.Execution.ConcurrentGrants
@@ -253,7 +256,7 @@ private theorem same_latest {p q : GrantRecovery.State Op Worker Work}
               simp [assignmentCount, Authorized.State.assign, entry, expected, Authorized.Entry.assignment]
                 at equal
           · contradiction
-        · exact Function.update_of_ne key _ _
+        · exact ite_eq_right key
       · rfl
 
 private theorem same_dispatch {op : Op} {req : GrantRecovery.Request Worker Work}

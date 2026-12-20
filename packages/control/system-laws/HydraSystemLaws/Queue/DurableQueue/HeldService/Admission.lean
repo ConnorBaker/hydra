@@ -227,7 +227,7 @@ open Hydra.StandingObligation in
 /-- Expiry can leave a pending journal entry without a startable task.
 Such a row alone cannot establish persistent eligibility. -/
 public theorem expired_without_start {Occurrence Job : Type} {policy : Policy Occurrence Job}
-    {journal : Delivery.Journal (Completion.Key × Occurrence)}
+    {journal : Hydra.Semantics.TwoStageLedger.Journal (Completion.Key × Occurrence)}
     {now : Nat} {active : Set Completion.Key} {key : Completion.Key} {x : Occurrence} {job : Job}
     {batch : Set (Completion.Key × Occurrence)}
     (lapsed : ∀ k y, ((k,y),job) ∈ policy.supports → policy.expires (k,y) ≤ now)

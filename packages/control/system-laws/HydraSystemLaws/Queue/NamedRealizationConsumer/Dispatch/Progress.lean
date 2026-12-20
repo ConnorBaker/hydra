@@ -5,7 +5,7 @@ public import HydraSystemLaws.Queue.DurableQueue.HeldService
 import HydraFoundationProof.WP
 import all HydraSystemLaws.Queue.NamedRealizationConsumer.Dispatch
 import all HydraSystemLaws.Queue.DurableQueue.HeldService
-import all HydraRegistryLaws.JobsetRunRegistry.Recovery
+import HydraSemantics.KeysetScan
 
 /-! Reconcile an issued realization that keeps returning a pending
 observation. A winning marker and a scheduled task are separate events. -/
@@ -133,8 +133,8 @@ Keeping the first anchor suffices on each of these ordered snapshots. -/
 public theorem reset_starves (n : Nat) :
     let held := [1, 2, n+3]
     held.Pairwise (· < ·) ∧ 2 ∈ held ∧
-    JobsetRunRegistry.Recovery.page id 0 1 held = [1] ∧
-    JobsetRunRegistry.Recovery.page id 1 1 held = [2] := by
-  simp [JobsetRunRegistry.Recovery.page, JobsetRunRegistry.Recovery.pending]
+    Hydra.Semantics.KeysetScan.page id 0 1 held = [1] ∧
+    Hydra.Semantics.KeysetScan.page id 1 1 held = [2] := by
+  simp [Hydra.Semantics.KeysetScan.page, Hydra.Semantics.KeysetScan.pending]
 
 end Hydra.Controller.NamedRealizationConsumer.Dispatch

@@ -123,6 +123,7 @@ let
             p:
             p == path
             || p == "packages/foundation/core"
+            || lib.hasPrefix "packages/foundation/core-" p
             || (
               lib.hasPrefix "packages/" p
               && !(lib.hasInfix "/implementations/" p)

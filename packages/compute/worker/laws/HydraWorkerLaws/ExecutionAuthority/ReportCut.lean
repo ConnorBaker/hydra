@@ -6,8 +6,9 @@ public import HydraFoundationProof.WP
 import all HydraWorkerLaws.ExecutionAuthority.Report
 import all HydraWorkerLaws.ExecutionAuthority.CompletionSession
 import all HydraCompletionApi.GrantRecovery
+public import HydraAuthorityLaws.Execution.GrantRecovery
 import all HydraCompletionApi.AuthorizedCompletion
-import HydraCompletionLaws.AuthorizedCompletion
+import HydraAuthorityLaws.Execution.AuthorizedCompletion
 
 /-! Ordinary completion reports after an interruption. The installed worker
 call, the named server call and the ordered ledger interpretation are separate

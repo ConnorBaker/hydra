@@ -12,7 +12,7 @@ import all HydraRegistryLaws.Protocol.JobsetRegistration
 import all HydraRegistryLaws.Protocol.JobsetRegistration.Service
 import all HydraRegistryLaws.Protocol.JobsetRegistration.AllocationHistory
 import all HydraRegistryLaws.Protocol.JobsetRegistryRead
-import all HydraRegistryLaws.JobsetRunRegistry.Recovery
+import HydraSemantics.KeysetScan
 import all Grpc.Health
 import all Grpc.Server
 import all HydraTransport.Grpc
@@ -181,6 +181,7 @@ public theorem replayed {calls : List Invocation} {before epoch} {run : Run Byte
   exact ⟨rfl, response⟩
 
 open Hydra.Protocol.JobsetRegistryRead
+open Hydra.Semantics
 
 /-- Both observations preserve uniqueness. Inventory can permute the
 registrations and paging can select only a sublist of the snapshot. -/
@@ -197,7 +198,7 @@ public theorem snapshot_distinct (view : Snapshot ByteArray ByteArray ByteArray 
   · exact (Grpc.distinct_iff _).mpr
       ⟨triggers.perm ((view.complete scope).symm.map _), invocations.perm ((view.complete scope).symm.map _)⟩
   · rw [Grpc.distinct_iff]
-    simp only [observe, Recovery.page, Recovery.pending, List.toList_toArray]
+    simp only [observe, KeysetScan.page, KeysetScan.pending, List.toList_toArray]
     have sub := (List.take_sublist limit
       ((view.rows scope).filter fun row => decide (after.toNat < invocation row))).trans
       (List.filter_sublist ..)

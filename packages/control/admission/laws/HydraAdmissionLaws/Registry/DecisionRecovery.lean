@@ -6,9 +6,11 @@ import all HydraAdmission.Recoverable
 import all HydraCompletionApi.Execution
 import all HydraAuthority.AuthorityPromotion
 import all HydraCompletionApi.AuthorizedCompletion
-import HydraCompletionLaws.AuthorizedCompletion
+import HydraAuthorityLaws.Execution.AuthorizedCompletion
+public import HydraAuthorityLaws.Execution.GrantRecovery
 import all HydraCompletionApi.GrantRecovery
 import all HydraAuthority.CompletionJournal
+import HydraAuthorityLaws.CompletionJournal
 import all HydraAuthorityLaws.Execution.InvocationHistory
 import all HydraAuthorityLaws.Execution.ConcurrentGrants
 public import HydraFoundationProof.WP
@@ -119,9 +121,9 @@ private theorem origin_step (cmd : Journal.Command Op Worker Work)
         | none =>
           by_cases same : op = id
           · subst id
-            simp [ha] at win
-          · simpa [Winner, ha, same] using win
-      · simpa [Winner, ite_apply, eq] using win
+            simp [ha, Semantics.WithReceipts.updateKey] at win
+          · simpa [Winner, ha, Semantics.WithReceipts.updateKey, same] using win
+      · simpa [Winner, ite_apply, Semantics.WithReceipts.updateKey, eq] using win
     · exact win
   | resolve key worker a o =>
     simp only [Winner, Journal.Command.run, State.resolve, Prod.map, id_eq] at win ⊢

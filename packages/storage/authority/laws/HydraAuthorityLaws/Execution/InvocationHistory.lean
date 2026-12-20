@@ -2,8 +2,11 @@ module
 
 public import HydraAuthorityLaws.Execution.ConcurrentGrants
 public import HydraAuthority.AuthorityPromotion
+public import HydraAuthority.CompletionJournal
 import all HydraAuthorityLaws.Execution.ConcurrentGrants
 import all HydraAuthority.CompletionJournal
+import HydraAuthorityLaws.CompletionJournal
+public import HydraAuthorityLaws.Execution.GrantRecovery
 import all HydraCompletionApi.GrantRecovery
 import all HydraAuthority.AuthorityPromotion
 
@@ -172,7 +175,7 @@ private theorem recorded_in_log (journal : Journal Op Worker Work)
     | grant k o r =>
       simp only [Journal.Command.run, State.grant] at next
       split at next
-      · simp only [Prod.map, id_eq, GrantRecovery.State.remember, Function.update_apply] at next
+      · simp only [Prod.map, id_eq, GrantRecovery.State.remember, Semantics.WithReceipts.updateKey] at next
         split at next
         · rename_i same
           obtain ⟨rfl, rfl⟩ := Prod.mk.inj same

@@ -1,6 +1,6 @@
 module
 
-public import HydraCompletionApi.Delivery
+public import HydraFoundationAlgebras.TwoStageLedger
 public import Init.System.IO
 
 /-!
@@ -16,7 +16,7 @@ public section
 
 namespace Hydra.Controller.Notifications
 
-open Hydra.Delivery
+open Hydra.Semantics
 
 /-- The effect owed under one occurrence identity. -/
 structure Binding (Destination Payload : Type) where
@@ -36,43 +36,11 @@ structure Occurrence (Id Destination Payload : Type) where
   deriving DecidableEq
 
 /-- One committed binding and any receipt already accepted for it. -/
-structure Entry (Destination Payload Receipt : Type) where
-  /-- Immutable effect for the entry's identity. -/
-  binding : Binding Destination Payload
-  /-- The exact accepted acknowledgement, if one was recorded. -/
-  receipt : Option Receipt
-  deriving DecidableEq
+abbrev Entry (Destination Payload Receipt : Type) :=
+  TwoStageLedger.Keyed.Entry (Binding Destination Payload) Receipt
 
 /-- Outcome of recording an occurrence or acknowledging it. -/
-inductive WriteResult where
-  /-- The operation first recorded this value. -/
-  | recorded
-  /-- This exact value already has a durable record. -/
-  | replayed
-  /-- A durable binding or receipt differs from the supplied value. -/
-  | conflict
-  /-- The acknowledgement has no recorded occurrence. -/
-  | unknown
-  deriving DecidableEq, Repr
-
-/-- Operations at one logical journal. Each write is a comparison and effect
-at one committed state. An I/O failure can leave that effect uncertain. A
-backend states which reads and immutable receipts it preserves across
-replacement. Neither the wake-up mechanism nor the destination's transport
-participates in those writes. -/
-structure Store (Id Destination Payload Receipt : Type) where
-  /-- Bind a new key, replay its binding, or report a conflict. -/
-  record : Occurrence Id Destination Payload → IO WriteResult
-  /-- Accept supplied evidence for the exact occurrence. An adapter must trust
-  the caller's validation or check the evidence itself. A different receipt
-  conflicts and preserves the first accepted receipt. -/
-  acknowledge : Occurrence Id Destination Payload → Receipt → IO WriteResult
-  /-- Observe a retained entry at one committed state. An error gives no such
-  observation. -/
-  lookup : Id → IO (Option (Entry Destination Payload Receipt))
-  /-- Read every unacknowledged occurrence in the configured finite scope
-  once, from one committed view. An empty result is a positive observation. -/
-  pending : IO (List (Occurrence Id Destination Payload))
+abbrev WriteResult := TwoStageLedger.Keyed.WriteResult
 
 /-- Effect-polymorphic journal operations parameterized by monad `m`. -/
 structure StoreM (m : Type → Type u) (Id Destination Payload Receipt : Type) where
@@ -85,14 +53,13 @@ structure StoreM (m : Type → Type u) (Id Destination Payload Receipt : Type) w
   /-- Read every unacknowledged occurrence in the configured finite scope once. -/
   pending : m (List (Occurrence Id Destination Payload))
 
-/-- View an `IO` store as a `StoreM IO`. -/
-@[expose] def Store.toM {Id Destination Payload Receipt : Type}
-    (store : Store Id Destination Payload Receipt) :
-    StoreM IO Id Destination Payload Receipt where
-  record := store.record
-  acknowledge := store.acknowledge
-  lookup := store.lookup
-  pending := store.pending
+/-- Operations at one logical journal. Each write is a comparison and effect
+at one committed state. An I/O failure can leave that effect uncertain. A
+backend states which reads and immutable receipts it preserves across
+replacement. Neither the wake-up mechanism nor the destination's transport
+participates in those writes. -/
+abbrev Store (Id Destination Payload Receipt : Type) :=
+  StoreM IO Id Destination Payload Receipt
 
 /-- Transport a `StoreM m` along a natural transformation `f : ∀ {α}, m α → n α`. -/
 @[expose] def StoreM.map {m : Type → Type _} {n : Type → Type _} {Id Destination Payload Receipt : Type}
@@ -103,58 +70,9 @@ structure StoreM (m : Type → Type u) (Id Destination Payload Receipt : Type) w
   lookup id := f (store.lookup id)
   pending := f store.pending
 
-section Model
-
-variable {Id Destination Payload Receipt : Type}
-variable [DecidableEq Id] [DecidableEq Destination] [DecidableEq Payload] [DecidableEq Receipt]
-
 /-- Reference representation of the immutable entry at each identity. -/
 abbrev State (Id Destination Payload Receipt : Type) :=
-  Id → Option (Entry Destination Payload Receipt)
-
-/-- Interpret the durable records as the existing occurrence and
-acknowledgement sets. Identity alone cannot interpret a message. -/
-def State.journal (state : State Id Destination Payload Receipt) :
-    Journal (Occurrence Id Destination Payload) where
-  occurred := { occurrence | ∃ entry, state occurrence.id = some entry ∧
-    entry.binding = occurrence.binding }
-  acknowledged := { occurrence | ∃ receipt, state occurrence.id =
-    some ⟨occurrence.binding, some receipt⟩ }
-  known := fun _ ⟨receipt, found⟩ => ⟨⟨_, some receipt⟩, found, rfl⟩
-
-/-- An occurrence's supplied binding is used only when its slot is fresh. -/
-def State.record (state : State Id Destination Payload Receipt)
-    (occurrence : Occurrence Id Destination Payload) :
-    WriteResult × State Id Destination Payload Receipt :=
-  match state occurrence.id with
-  | none => (.recorded, Function.update state occurrence.id (some ⟨occurrence.binding, none⟩))
-  | some entry => (if entry.binding = occurrence.binding then .replayed else .conflict, state)
-
-/-- Acknowledgement validates the immutable binding first and retains the
-first accepted receipt. Receipt admissibility is the caller's premise. -/
-def State.acknowledge (state : State Id Destination Payload Receipt)
-    (occurrence : Occurrence Id Destination Payload) (receipt : Receipt) :
-    WriteResult × State Id Destination Payload Receipt :=
-  match state occurrence.id with
-  | none => (.unknown, state)
-  | some entry =>
-    if entry.binding ≠ occurrence.binding then (.conflict, state)
-    else match entry.receipt with
-      | none => (.recorded, Function.update state occurrence.id (some ⟨entry.binding, some receipt⟩))
-      | some prior => (if prior = receipt then .replayed else .conflict, state)
-
-end Model
-
-/-- A delivery adapter can supply evidence of an effect already performed
-under the identity. A failed send or absent receipt leaves the effect
-uncertain. If retries must have one effect, the destination enforces
-idempotence or durable deduplication at that effect. A receiver shared by
-several journals must keep their retry key namespaces distinct. -/
-structure Receiver (Id Destination Payload Receipt : Type) where
-  /-- Deliver or recover evidence for the exact occurrence. -/
-  deliver : Occurrence Id Destination Payload → IO (Option Receipt)
-  /-- Check that supplied receipt evidence establishes the required effect. -/
-  verify : Occurrence Id Destination Payload → Receipt → IO Bool
+  TwoStageLedger.Keyed.State Id (Binding Destination Payload) Receipt
 
 /-- Effect-polymorphic delivery adapter parameterized by monad `m`. -/
 structure ReceiverM (m : Type → Type u) (Id Destination Payload Receipt : Type) where
@@ -163,12 +81,13 @@ structure ReceiverM (m : Type → Type u) (Id Destination Payload Receipt : Type
   /-- Check that supplied receipt evidence establishes the required effect. -/
   verify : Occurrence Id Destination Payload → Receipt → m Bool
 
-/-- View an `IO` receiver as a `ReceiverM IO`. -/
-@[expose] def Receiver.toM {Id Destination Payload Receipt : Type}
-    (receiver : Receiver Id Destination Payload Receipt) :
-    ReceiverM IO Id Destination Payload Receipt where
-  deliver := receiver.deliver
-  verify := receiver.verify
+/-- A delivery adapter can supply evidence of an effect already performed
+under the identity. A failed send or absent receipt leaves the effect
+uncertain. If retries must have one effect, the destination enforces
+idempotence or durable deduplication at that effect. A receiver shared by
+several journals must keep their retry key namespaces distinct. -/
+abbrev Receiver (Id Destination Payload Receipt : Type) :=
+  ReceiverM IO Id Destination Payload Receipt
 
 /-- Transport a `ReceiverM m` along a natural transformation `f : ∀ {α}, m α → n α`. -/
 @[expose] def ReceiverM.map {m : Type → Type _} {n : Type → Type _} {Id Destination Payload Receipt : Type}
@@ -227,13 +146,13 @@ that race and validates any authority needed at the effect. -/
   unless ← receiver.verify occurrence receipt do return .rejectedReceipt
   return .acknowledgement (← store.acknowledge occurrence receipt)
 
-/-- `attempt` agrees definitionally with `attemptM` on `Store.toM` and `Receiver.toM`. -/
+/-- `attempt` agrees definitionally with `attemptM`. -/
 theorem attempt_eq_attemptM {Id Destination Payload Receipt : Type}
     [DecidableEq Destination] [DecidableEq Payload]
     (store : Store Id Destination Payload Receipt)
     (receiver : Receiver Id Destination Payload Receipt)
     (occurrence : Occurrence Id Destination Payload) :
-    attempt store receiver occurrence = attemptM store.toM receiver.toM occurrence :=
+    attempt store receiver occurrence = attemptM store receiver occurrence :=
   rfl
 
 /-- Read the authoritative finite inventory, then attempt each row once in
@@ -279,13 +198,13 @@ each per-row call to return or fail for later rows to make progress. -/
     return .ok (← (prioritize hints inventory).mapM fun occurrence =>
       (occurrence.id, ·) <$> catchErr (attemptM store receiver occurrence))
 
-/-- `reconcile` agrees definitionally with `sweepWithM EIO.toBaseIO` on `.toM` handlers. -/
+/-- `reconcile` agrees definitionally with `sweepWithM EIO.toBaseIO`. -/
 theorem reconcile_eq_sweepWithM {Id Destination Payload Receipt : Type} [BEq Id]
     [DecidableEq Destination] [DecidableEq Payload]
     (store : Store Id Destination Payload Receipt)
     (receiver : Receiver Id Destination Payload Receipt) (hints : List Id) :
     reconcile store receiver hints =
-      sweepWithM EIO.toBaseIO store.toM receiver.toM hints := by
+      sweepWithM EIO.toBaseIO store receiver hints := by
   unfold reconcile sweepWithM
   congr 1; funext inventory
   cases inventory <;> rfl

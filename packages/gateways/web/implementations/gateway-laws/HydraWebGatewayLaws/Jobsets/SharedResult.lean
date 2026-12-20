@@ -156,7 +156,7 @@ public theorem Lease.withdrawals [DecidableEq Principal] [DecidableEq Occurrence
     (requests : Key → Hydra.RequestResolution.Request Principal Intent Time)
     (owners : ∀ r ∈ group.members, (requests r.key).authorizesWithdrawal r.key r.owner)
     (receipts : List (Key × Occurrence)) (policy : Policy Occurrence Work)
-    (journal : Hydra.Delivery.Journal (Key × Occurrence)) (now : Nat) (active : Set Key)
+    (journal : Hydra.Semantics.TwoStageLedger.Journal (Key × Occurrence)) (now : Nat) (active : Set Key)
     (work : Work)
     (cut : ∀ r, r ∈ group.reasons receipts ↔ r ∈ liveReasons policy journal now active work)
     (commands : List (Key × Principal)) (allowed : Bool) :

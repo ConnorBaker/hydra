@@ -2,6 +2,7 @@ module
 
 public import HydraCompletionPromotion.Coordinator
 public import HydraAuthorityLaws.AuthorityHandoff
+public import HydraSemantics.FencedCell
 import all HydraCompletionPromotion.Coordinator
 import all HydraAuthorityLaws.AuthorityHandoff
 
@@ -44,7 +45,7 @@ public theorem VerifiedPromotion.denotesPublish
     ∃ after, before.Step after ∧ after.route = some promotion.ready.request.candidate.epoch ∧
       after.authority.protectedLog = journal promotion.ready.fence.watermark ∧
       after.authority.writer.observation = journal promotion.activated.applied := by
-  let candidate : Fencing.State (List Entry) :=
+  let candidate : Hydra.Semantics.FencedCell.Cell (List Entry) :=
     ⟨promotion.ready.request.candidate.epoch, journal promotion.activated.applied⟩
   have eligible : before.authority.CanPromote candidate :=
     promotion.denotesCanPromote before.authority journal sameEpoch (finalCut ▸ List.prefix_rfl) prefixSound

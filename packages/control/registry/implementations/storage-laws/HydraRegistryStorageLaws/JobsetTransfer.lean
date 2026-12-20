@@ -11,6 +11,7 @@ import all HydraRegistryLaws.Protocol.JobsetRegistration.Service
 import all HydraRegistryPostgres.JobsetRunRegistry
 import all HydraRegistryStorage.JobsetRunRegistry
 public import HydraFoundationProof.WP
+import HydraSemantics.KeysetScan
 
 /-! Successful calls through an assigned PostgreSQL listener. The provider
 supplies the serialization position and the transmitted SQL fields at that
@@ -216,7 +217,7 @@ including the original trigger, submission and winning binding. -/
 public def PageFields (pin : Assignment) (prior : List Input) (scope : ByteArray)
     (after : UInt64) (limit : Nat) (answer : String) : Prop :=
   List.Forall₂ EntryFields (if answer.isEmpty then [] else answer.splitOn "\n")
-    (Recovery.page invocation after.toNat (min limit maxPageSize) (rows pin.allocation prior scope))
+    (_root_.Hydra.Semantics.KeysetScan.page invocation after.toNat (min limit maxPageSize) (rows pin.allocation prior scope))
 
 private theorem decodeLines {lines : List String} {entries : List Entry}
     (sql : List.Forall₂ EntryFields lines entries)
@@ -244,7 +245,7 @@ private theorem decodePage {answer : String} (sql : PageFields pin prior scope a
     have h := sql.length_eq
     have absent := List.length_eq_zero_iff.mp h.symm
     rw [observe]
-    change _ = pure (Recovery.page invocation after.toNat (min limit maxPageSize)
+    change _ = pure (_root_.Hydra.Semantics.KeysetScan.page invocation after.toNat (min limit maxPageSize)
       (rows pin.allocation prior scope)).toArray
     rw [absent]
   · rename_i nonempty
@@ -284,16 +285,16 @@ public theorem page_applied (opened : recoverAssigned execute pin s = .ok port t
   · rename_i skip
     obtain ⟨hr, _⟩ := EIO.pure_ok returned
     rw [← hr]
-    rw [observe, Recovery.page]
+    rw [observe, _root_.Hydra.Semantics.KeysetScan.page]
     rcases skip with rfl | high
     · simp
-    have none : Recovery.pending invocation after.toNat (rows pin.allocation prior scope) = [] := by
+    have none : _root_.Hydra.Semantics.KeysetScan.pending invocation after.toNat (rows pin.allocation prior scope) = [] := by
       apply List.filter_eq_nil_iff.mpr
       rintro ⟨key, run⟩ mem
       have bound := (in_assignment (mem_rows.mp mem)).2.trans (signed_ceiling pin.allocation)
       have upper : 9223372036854775807 ≤ after.toNat := high
       exact fun h => (not_lt_of_ge (bound.trans upper)) (of_decide_eq_true h)
-    change #[] = ((Recovery.pending invocation after.toNat (rows pin.allocation prior scope)).take _).toArray
+    change #[] = ((_root_.Hydra.Semantics.KeysetScan.pending invocation after.toNat (rows pin.allocation prior scope)).take _).toArray
     rw [none]
     simp
   · rename_i active

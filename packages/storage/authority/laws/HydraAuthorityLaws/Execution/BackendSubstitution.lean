@@ -1,7 +1,7 @@
 module
 
 public import HydraSemantics.BackendSubstitution
-public import HydraAuthority.CompletionFailover
+public import HydraAuthorityLaws.CompletionFailover
 import all HydraCompletionApi.Completion
 import all HydraSemantics.BackendSubstitution
 

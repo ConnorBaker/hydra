@@ -14,7 +14,7 @@ its own acknowledgement committed. These are separate observations. -/
 
 namespace Hydra.Controller.Notifications.Subscribers
 
-open Hydra.Protocol
+open Hydra.Protocol Hydra.Semantics
 open Hydra.WP Std.WP
 
 section Acknowledgement
@@ -134,12 +134,14 @@ public theorem second_admission {Evidence : Type}
     (inbox : State (Event × Subscriber) Subscriber Payload Evidence)
     (first second : Event) (sub : Subscriber) (body : Payload)
     (left : inbox (first, sub) = none) (right : inbox (second, sub) = none) :
-    ((inbox.record (occurrence first sub body)).2.record (occurrence second sub body)).1 =
+    ((inbox.record (occurrence first sub body).id (occurrence first sub body).binding).2.record
+      (occurrence second sub body).id (occurrence second sub body).binding).1 =
       if first = second then .replayed else .recorded := by
   by_cases same : first = second
   · subst second
-    simp [State.record, occurrence, left]
-  · simp [State.record, occurrence, left, Function.update, Ne.symm same, right, same]
+    simp [TwoStageLedger.Keyed.State.record, TwoStageLedger.Keyed.updateEntry, occurrence, left]
+  · simp [TwoStageLedger.Keyed.State.record, TwoStageLedger.Keyed.updateEntry, occurrence,
+      left, Ne.symm same, right, same]
 
 /-- Within one logical inbox, a stable event key distinguishes all
 independent publications exactly when it is injective on their identities.
@@ -149,8 +151,8 @@ public theorem independent_admissions_iff (Evidence : Type)
     Function.Injective key ↔
       ∀ x y, x ≠ y → ∀ inbox : State (Event × Subscriber) Subscriber Payload Evidence,
         inbox (key x, sub) = none → inbox (key y, sub) = none →
-        ((inbox.record (occurrence (key x) sub body)).2.record
-          (occurrence (key y) sub body)).1 = .recorded := by
+        ((inbox.record (occurrence (key x) sub body).id (occurrence (key x) sub body).binding).2.record
+          (occurrence (key y) sub body).id (occurrence (key y) sub body).binding).1 = .recorded := by
   constructor
   · intro separate x y distinct inbox left right
     rw [second_admission inbox _ _ _ _ left right, ite_eq_right (separate.ne distinct)]
@@ -167,8 +169,10 @@ public theorem paired_admissions {Evidence : Type}
     (inbox : State (Nat × Subscriber) Subscriber Payload Evidence)
     (left : inbox (Nat.pair x.1 x.2, sub) = none)
     (right : inbox (Nat.pair y.1 y.2, sub) = none) :
-    ((inbox.record (occurrence (Nat.pair x.1 x.2) sub body)).2.record
-      (occurrence (Nat.pair y.1 y.2) sub body)).1 = .recorded :=
+    ((inbox.record (occurrence (Nat.pair x.1 x.2) sub body).id
+        (occurrence (Nat.pair x.1 x.2) sub body).binding).2.record
+      (occurrence (Nat.pair y.1 y.2) sub body).id
+      (occurrence (Nat.pair y.1 y.2) sub body).binding).1 = .recorded :=
   (independent_admissions_iff Evidence Nat.pairEquiv sub body).mp
     Nat.pairEquiv.injective x y distinct inbox left right
 
@@ -186,7 +190,8 @@ record operation, including replay or conflict. Its reply may be lost.
 Interruption before reaching this subscriber leaves the slot unchanged. -/
 public def project (before : Sender) (event : Event) (sub : Subscriber)
     (committed : Option Payload) : Sender :=
-  committed.elim before fun body => (before.record (occurrence event sub body)).2
+  committed.elim before fun body =>
+    (before.record (occurrence event sub body).id (occurrence event sub body).binding).2
 
 /-- A terminal decision alone does not put a missing subscriber in a sweep.
 Given sound projection from the retained source, a returned complete sweep
@@ -205,7 +210,8 @@ public theorem projection_cut
     (sound : ∀ body, committed = some body → source event = some body)
     (missing : before (event, sub) = none)
     (read : sender.pending s = .ok inventory u)
-    (complete : ∀ row, row ∈ inventory ↔ row ∈ (project before event sub committed).journal.pending)
+    (complete : ∀ row, row ∈ inventory ↔
+      (row.id, row.binding) ∈ (project before event sub committed).journal.pending)
     (unique : (inventory.map Occurrence.id).Nodup)
     (sweep : reconcile sender (receiver route) hints s = ⟨.ok results, t⟩) :
     (results.map Prod.fst).Nodup ∧
@@ -218,13 +224,17 @@ public theorem projection_cut
       read complete unique sweep
   refine ⟨once, ?_, ?_⟩
   · rw [keys]
-    cases committed <;> simp [project, State.record, occurrence, missing]
+    cases committed <;> simp [project, TwoStageLedger.Keyed.State.record,
+      TwoStageLedger.Keyed.updateEntry, occurrence, missing]
   · intro recorded
     obtain ⟨body, effect⟩ := Option.isSome_iff_exists.mp recorded
     have same := Option.some.inj (terminal.symm.trans (sound body effect))
     subst body
     obtain ⟨x, y, result, step, member⟩ := covered (occurrence event sub payload)
-      (by rw [State.mem_pending_iff]; simp [effect, project, State.record, occurrence, missing])
+      (by
+        rw [TwoStageLedger.Keyed.State.mem_pending_iff]
+        simp [effect, project, TwoStageLedger.Keyed.State.record,
+          TwoStageLedger.Keyed.updateEntry, occurrence, missing])
     rw [routed] at step
     exact ⟨x, y, result, step, member⟩
 
@@ -236,14 +246,15 @@ public theorem reproject
     {before later : Sender} {event : Event} {sub : Subscriber} {first actual : Payload}
     (missing : before (event, sub) = none)
     (updates : Relation.ReflTransGen Runtime.Update (project before event sub (some first)) later) :
-    later.record (occurrence event sub actual) =
+    later.record (occurrence event sub actual).id (occurrence event sub actual).binding =
       (if first = actual then .replayed else .conflict, later) := by
   let row := occurrence event sub first
   have recorded : project before event sub (some first) row.id = some ⟨row.binding, none⟩ := by
-    simp [project, State.record, row, occurrence, missing]
+    simp [project, TwoStageLedger.Keyed.State.record, TwoStageLedger.Keyed.updateEntry,
+      row, occurrence, missing]
   obtain ⟨receipt, kept⟩ := Inbox.present (row := row) ⟨none, recorded⟩ updates
   simp only [row, occurrence] at kept
-  simp [State.record, occurrence, kept]
+  simp [TwoStageLedger.Keyed.State.record, occurrence, kept]
 
 end Projection
 

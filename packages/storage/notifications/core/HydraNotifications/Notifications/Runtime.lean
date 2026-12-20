@@ -47,7 +47,7 @@ private def one (row : Row) : BaseIO (Id × Result) :=
   (row.id, ·) <$> catchErr (attemptM store receiver row)
 
 private theorem one_eq_oneWithM (row : Row) :
-    one store receiver row = oneWithM EIO.toBaseIO store.toM receiver.toM row :=
+    one store receiver row = oneWithM EIO.toBaseIO store receiver row :=
   rfl
 
 section Preservation
@@ -58,9 +58,10 @@ variable [DecidableEq Id] [DecidableEq Receipt]
 justify this relation across storage or listener replacement. -/
 public inductive Update : Ledger → Ledger → Prop where
   /-- Register or retry a binding. -/
-  | record (state : Ledger) (row : Row) : Update state (state.record row).2
+  | record (state : Ledger) (row : Row) : Update state (state.record row.id row.binding).2
   /-- Submit a receipt, possibly conflicting with the retained one. -/
-  | acknowledge (state : Ledger) (row : Row) (r : Receipt) : Update state (state.acknowledge row r).2
+  | acknowledge (state : Ledger) (row : Row) (r : Receipt) :
+      Update state (state.acknowledge row.id row.binding r).2
 
 end Preservation
 

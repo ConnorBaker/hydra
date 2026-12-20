@@ -87,7 +87,7 @@ public theorem served_iff (exact : state.protectedLog = log attempt prior) :
     | none =>
       obtain ⟨tail, rows⟩ := ext.rows
       simp [log, Snapshot.terminal, h, ← rows, ext.source, List.append_assoc]
-  let candidate : Hydra.Fencing.State (List Entry) := ⟨state.writer.epoch + 1, log attempt later⟩
+  let candidate : Hydra.Semantics.FencedCell.Cell (List Entry) := ⟨state.writer.epoch + 1, log attempt later⟩
   have move : state.CanPromote candidate := ⟨Nat.lt_succ_self _, allowed⟩
   exact ⟨_, candidate.epoch, .single (.promote state candidate move), rfl, allowed, List.prefix_rfl⟩
 

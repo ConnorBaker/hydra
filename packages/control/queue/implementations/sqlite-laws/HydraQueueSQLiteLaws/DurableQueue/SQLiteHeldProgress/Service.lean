@@ -7,6 +7,7 @@ public import HydraQueueSQLite.NamedRealizationConsumer
 import all HydraCompletionSQLite.ResourceReserved
 import all HydraCompletionApi.GrantRecovery
 public import HydraQueueSQLiteLaws.NamedRealizationConsumer
+import HydraSemantics.KeysetScan
 
 /-! From winning SQLite held reads to polling opportunities. One trace
 covers one pinned ledger and claimant roster. Successful worker service,
@@ -15,7 +16,7 @@ the authority remain separate obligations. -/
 
 namespace Hydra.Completion.ResourceReservedSQLite
 
-open Cslib Filter Controller.JobsetRunRegistry.Recovery
+open Cslib Filter Hydra.Semantics.KeysetScan
 open Controller.NamedRealizationConsumer
 open CausalAdmission
 

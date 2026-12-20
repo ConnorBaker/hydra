@@ -4,6 +4,7 @@ public import HydraQueue.NamedEvaluationMaterialization.PlacementSet
 public import HydraCompletionApi.EvidencedCompletion
 import all HydraCompletionApi.AuthorizedCompletion
 import all HydraCompletionApi.GrantRecovery
+public import HydraAuthorityLaws.Execution.GrantRecovery
 import all HydraCompletionApi.EvidencedCompletion
 
 /-! Resolve an enrolled alternative against the assignment at the comparison.
@@ -108,7 +109,7 @@ public theorem replaced {cut : Ledger} {i : Fin rule.placements.size}
   have kept : next.2.records (key, (group i).call.operation) =
       some ⟨(group i).call.request, .granted 0⟩ := by
     simp [next, GrantRecovery.State.grant, fresh, GrantRecovery.State.remember,
-      Function.update, distinct, recorded]
+      Semantics.WithReceipts.updateKey, distinct, recorded]
   have assigned := next.2.pending_dispatch_authority key dispatch
   exact GrantRecovery.State.replay_superseded steps key _ _ outcome kept
     (newer := 1) (by rw [assigned]; rfl) (by decide)

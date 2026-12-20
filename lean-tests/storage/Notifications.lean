@@ -15,9 +15,9 @@ private def check (holds : Bool) (message : String) : IO Unit :=
   unless holds do throw (IO.userError message)
 
 private def testStore (ledger : IO.Ref TestState) : TestStore where
-  record := fun occurrence => ledger.modifyGet fun state => state.record occurrence
+  record := fun occurrence => ledger.modifyGet fun state => state.record occurrence.id occurrence.binding
   acknowledge := fun occurrence receipt => do
-    let result ← ledger.modifyGet fun state => state.acknowledge occurrence receipt
+    let result ← ledger.modifyGet fun state => state.acknowledge occurrence.id occurrence.binding receipt
     if occurrence.id == 2 && result == .recorded then
       throw (IO.userError "acknowledgement committed before reply loss")
     return result
@@ -68,7 +68,7 @@ def main : IO Unit := do
   | _ => throw (IO.userError "a missed wake-up prevented recovery of the remaining occurrence")
   check ((← store.acknowledge first 1) == .replayed) "exact receipt replay was refused"
   check ((← store.acknowledge first 7) == .conflict) "a conflicting receipt was accepted"
-  check ((← store.lookup first.id).bind Entry.receipt == some 1)
+  check ((← store.lookup first.id).bind (·.receipt) == some 1)
     "the first accepted receipt changed"
   check ((← store.record first) == .replayed) "exact occurrence replay was refused"
   match ← reconcile store receiver [1, 2, 1, 77] with

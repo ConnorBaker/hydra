@@ -2,6 +2,7 @@ module
 
 public import HydraQueueLaws.Registry.PositiveDiscovery
 public import HydraWebGatewayLaws.Jobsets.NativeAttribution
+public import HydraAuthorityLaws.Execution.GrantRecovery
 public import HydraWebGatewayLaws.Jobsets.GatewayObservation
 public import HydraWeb.Jobsets.EvaluationAdmission
 public import HydraWeb.Jobsets.NativeAdmission
@@ -321,7 +322,7 @@ public theorem Seen.from_open {allocation : JobsetRunRegistry.Allocation} {cut :
     checked_grant decoded issued checked
   have grant := reflected.evaluator _ _ uses looked
   have eq := Option.some.inj (seen.evaluator.symm.trans grant)
-  simp only [Completion.GrantRecovery.Record.mk.injEq, Completion.GrantRecovery.Receipt.granted.injEq] at eq
+  simp only [Semantics.WithReceipts.Record.mk.injEq, Completion.GrantRecovery.Receipt.granted.injEq] at eq
   obtain ⟨⟨page, stop, read, attempt, journal, row, member, positive, sourceEq, retained⟩, i, j, k, ensured, callback⟩ :=
     applied.positive selected
   have registered := reflected.intent ⟨_, _, ensured⟩

@@ -9,7 +9,9 @@ import all HydraAdmission.ReservationGrantTrace
 public import HydraAuthoritySession.Protocol.ReservationGrant
 import all HydraAuthoritySession.Protocol.ReservationGrant
 import all HydraCompletionApi.GrantRecovery
+public import HydraAuthorityLaws.Execution.GrantRecovery
 import all HydraAuthority.CompletionJournal
+import HydraAuthorityLaws.CompletionJournal
 import all HydraCompletionApi.AuthorizedCompletion
 import all HydraAuthorityLaws.Execution.InvocationHistory
 import all HydraAuthorityLaws.Execution.ConcurrentGrants

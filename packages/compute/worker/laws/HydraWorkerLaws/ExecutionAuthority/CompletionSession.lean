@@ -9,6 +9,8 @@ import all HydraWorkerLaws.ExecutionAuthority.Report
 import all HydraCompletionApi.Execution
 import all HydraCompletionApi.EvidencedCompletion
 import all HydraCompletionApi.GrantRecovery
+public import HydraAuthorityLaws.Execution.GrantRecovery
+public import HydraAuthorityLaws.Execution.AuthorizedCompletion
 import all HydraCompletionApi.AuthorizedCompletion
 public import HydraWorkerLaws.ExecutionAuthority.Completion
 
@@ -72,7 +74,7 @@ private theorem same_latest {p q : GrantRecovery.State UInt64 UInt64 String}
               simp [assignmentCount, Authorized.State.assign, entry, expected, Authorized.Entry.assignment]
                 at equal
           · contradiction
-        · exact Function.update_of_ne key _ _
+        · exact ite_eq_right key
       · rfl
 
 private theorem accepted

@@ -2,6 +2,7 @@ module
 
 public import HydraAuthority.SharedAdmission
 public import HydraAuthorityLaws.Execution.StandingObligation
+public import HydraSemantics.TwoStageLedger
 public import HydraEvaluationLaws.Execution.CausalAdmission
 public import HydraAuthorityLaws.Execution.ExecutionAuthority
 import all HydraAuthorityLaws.Execution.ExecutionAuthority
@@ -9,7 +10,6 @@ import all HydraCompletionApi.AuthorizedCompletion
 import all HydraCompletionApi.Capacity
 import all HydraAuthority.SharedAdmission
 import all HydraAuthority.WorkerExecution
-import all HydraCompletionApi.Delivery
 import all HydraAuthorityLaws.Execution.StandingObligation
 import all HydraEvaluationLaws.Execution.CausalAdmission
 import all HydraAuthorityLaws.Execution.GrantAuthorization
@@ -22,6 +22,7 @@ remaining subscribers. -/
 namespace Hydra.SharedAdmission.Ledger
 
 open Completion StandingObligation GrantProposal WorkerExecution
+open Hydra.Semantics
 
 variable {P O I W D : Type} (ledger : Ledger P O I W D)
 
@@ -44,7 +45,7 @@ variable [DecidableEq O] (receipts : List (Key × O))
 this execution are registered, filter out the withdrawn generations and
 the exact accepted receipts. The complete cut is an adapter obligation. -/
 public theorem reasons_iff {Work : Type} (policy : Policy O Work)
-    (journal : Delivery.Journal (Key × O)) (now : Nat) (work : Work)
+    (journal : TwoStageLedger.Journal (Key × O)) (now : Nat) (work : Work)
     (complete : ∀ r, r ∈ ledger.members.map (fun s => (s.key, s.occurrence)) ↔
       r ∈ journal.occurred ∧ policy.opens r ≤ now ∧ now < policy.expires r ∧
         (r, work) ∈ policy.supports)
@@ -52,13 +53,13 @@ public theorem reasons_iff {Work : Type} (policy : Policy O Work)
     r ∈ ledger.reasons receipts ↔
       r ∈ liveReasons policy journal now {k | k ∉ ledger.withdrawn} work := by
   simp only [reasons, List.mem_filter, decide_eq_true_eq, complete, paid, liveReasons,
-    Set.mem_ofPred_eq, Delivery.Journal.recover, Delivery.Journal.pending, Set.mem_sdiff]
+    Set.mem_ofPred_eq, TwoStageLedger.Journal.recover, TwoStageLedger.Journal.pending, Set.mem_sdiff]
   tauto
 
 /-- Under that correspondence, pending revocation requires both
 permission and absence of any live reason at the effect. -/
 public theorem revoke_iff {Work : Type} {policy : Policy O Work}
-    {journal : Delivery.Journal (Key × O)} {now : Nat} {work : Work}
+    {journal : TwoStageLedger.Journal (Key × O)} {now : Nat} {work : Work}
     (exactCut : ∀ r, r ∈ ledger.reasons receipts ↔
       r ∈ liveReasons policy journal now {k | k ∉ ledger.withdrawn} work)
     (interrupt : Bool) :
@@ -235,7 +236,7 @@ public theorem interrupt_pending (allowed : Bool) :
 independently authorized active set exactly when both tests agree on
 emptiness at the effect. This comparison does not cover later changes. -/
 public theorem interrupt_iff {Work : Type} (policy : Policy O Work)
-    (journal : Delivery.Journal (Key × O)) (now : Nat) (active : Set Key) (work : Work)
+    (journal : TwoStageLedger.Journal (Key × O)) (now : Nat) (active : Set Key) (work : Work)
     (allowed : Bool) :
     (∀ phase, ledger.interrupt receipts ledger.binding allowed phase =
       reconcile (allowed = true) (owing policy journal now) active work phase) ↔
@@ -312,7 +313,7 @@ windows and sharing relation at the effect. The fold changes none of them. -/
 public theorem withdrawal_trace {Work : Type}
     (requests : Key → Request P Intent Time)
     (owners : ∀ s ∈ ledger.members, (requests s.key).authorizesWithdrawal s.key s.owner)
-    (policy : Policy O Work) (journal : Delivery.Journal (Key × O)) (now : Nat)
+    (policy : Policy O Work) (journal : TwoStageLedger.Journal (Key × O)) (now : Nat)
     (active : Set Key) (work : Work)
     (cut : ∀ r, r ∈ ledger.reasons receipts ↔ r ∈ liveReasons policy journal now active work)
     (commands : List (Key × P)) (allowed : Bool) :
@@ -466,8 +467,8 @@ public inductive Change (P O : Type) where
 /-- Withdrawal changes demand but supplies no receipt. Only a known
 occurrence can enter the delivery journal's acknowledgements. -/
 @[expose] public def applyChange
-    (state : Ledger P O I W D × Delivery.Journal (Key × O)) (change : Change P O) :
-    Ledger P O I W D × Delivery.Journal (Key × O) :=
+    (state : Ledger P O I W D × TwoStageLedger.Journal (Key × O)) (change : Change P O) :
+    Ledger P O I W D × TwoStageLedger.Journal (Key × O) :=
   match change with
   | .withdraw key principal => (state.1.withdraw key principal, state.2)
   | .acknowledge key occurrence => (state.1, state.2.acknowledge {(key, occurrence)})
@@ -498,7 +499,7 @@ private theorem withdrawn_iff (a : Subscriber P O) (member : a ∈ ledger.member
     by_contra live
     exact denied ⟨live, List.any_eq_true.mpr ⟨a, member, by simp⟩⟩
 
-variable (journal : Delivery.Journal (Key × O)) (changes : List (Change P O))
+variable (journal : TwoStageLedger.Journal (Key × O)) (changes : List (Change P O))
     (a : Subscriber P O) (member : a ∈ ledger.members)
     (known : (a.key, a.occurrence) ∈ journal.occurred)
 
@@ -515,7 +516,7 @@ public theorem subscriber_replay :
     ((a.key, a.occurrence) ∈ final.2.recover.acknowledged ↔
       (a.key, a.occurrence) ∈ journal.acknowledged ∨ .acknowledge a.key a.occurrence ∈ changes) := by
   induction changes generalizing ledger journal with
-  | nil => simp [Delivery.Journal.recover]
+  | nil => simp [TwoStageLedger.Journal.recover]
   | cons change rest ih =>
     rw [List.foldl_cons]
     cases change with
@@ -528,7 +529,7 @@ public theorem subscriber_replay :
       simpa [applyChange, same.1, same.2, withdrawn_iff ledger a member, or_assoc] using h
     | acknowledge key token =>
       have h := ih ledger (journal.acknowledge {(key,token)}) member known
-      simpa [applyChange, Delivery.Journal.acknowledge, known, or_assoc] using h
+      simpa [applyChange, TwoStageLedger.Journal.acknowledge, known, or_assoc] using h
 
 include member known in
 /-- Rebuild receipts for this subscriber from the retained journal.

@@ -48,7 +48,7 @@ public theorem ReadCut.released {cut : ReadCut} {s t : World}
   obtain ⟨⟨directory, db, system, standby, active, checkpoint, receiving, target⟩,
     offset, parsed, covers, rfl, rfl⟩ := success
   exact ⟨covers, row, read, directory, db, system, standby, active, checkpoint, receiving,
-    or_iff_not_imp_left.mpr target, Option.bind_eq_some_iff.mpr parsed, rfl, rfl⟩
+    Classical.em _ |>.elim Or.inl (fun h => Or.inr (target h)), Option.bind_eq_some_iff.mpr parsed, rfl, rfl⟩
 
 /-- The writer batch returned this exact scalar and the following
 insertion bound at the expected gate. The caller supplies the physical

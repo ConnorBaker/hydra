@@ -28,8 +28,7 @@ import HydraAdmission.ReservationGrantTrace
 import HydraWorker.WorkerDispatch
 import HydraQueueLaws.WorkerDispatch.Projected
 import HydraQueueRpcLaws.BuildIngress
-import HydraCompletionApi.Delivery
-import HydraCompletionLaws.Delivery
+import HydraSemantics.TwoStageLedger
 import HydraTransportLaws.Grpc.Routes
 import HydraIngestion.ReportDelivery
 import HydraIngestion.ReportStream
@@ -1889,7 +1888,7 @@ Protocol delivery and replay
 
 Delivery tracks acknowledgments by occurrence. Wake-ups are advisory. A {bpref "standing-delivery-recovery"}[service window] can expire with delivery pending. Interrupting shared work requires authority and a fresh check of {bpref "standing-execution-races"}[remaining demand].
 
-:::theorem "delivery-record-refinement" (parent := "protocol-delivery-recovery") (uses := "dispatch-obligation") (lean := "Hydra.Delivery.Journal.recover, Hydra.Delivery.Journal.recover_record, Hydra.Delivery.Journal.recover_acknowledge, Hydra.Delivery.Journal.recover_applyChanges")
+:::theorem "delivery-record-refinement" (parent := "protocol-delivery-recovery") (uses := "dispatch-obligation") (lean := "Hydra.Semantics.TwoStageLedger.Journal.recover, Hydra.Semantics.TwoStageLedger.Journal.recover_record, Hydra.Semantics.TwoStageLedger.Journal.recover_acknowledge, Hydra.Semantics.TwoStageLedger.Journal.recover_applyChanges")
 Recovery preserves acknowledgments. Pending occurrences equal recorded occurrences minus acknowledged occurrences. Recovery commutes with recording, acknowledgment and every finite sequence of these operations.
 :::
 

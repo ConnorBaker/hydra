@@ -2,6 +2,7 @@ module
 
 public import HydraStoreApi.Availability
 public import Mathlib.Data.Set.Finite.Basic
+public import Mathlib.Order.Closure
 import all HydraStoreApi.Availability
 
 /-! Union, finite-certificate, and counterexample laws for reference closure usability. -/
@@ -44,6 +45,42 @@ public theorem finite_usable_iff_exists_finite_closed_subset (refersTo : Artifac
       (usable_iff_exists_closed_subset _ _ _).mpr ⟨certificate, coversRoots, Set.Subset.rfl, closed⟩
     have inCertificate := (usable_iff _ _ _).mp usableInCertificate
     exact ⟨finite.subset inCertificate, (usable_iff _ _ _).mpr (inCertificate.trans present)⟩
+
+/-- The Mathlib `ClosureOperator` induced by `referenceClosure refersTo` via
+`ClosureOperator.ofPred`, with closed sets equal to `refersTo`-closed sets. -/
+@[expose] public def referenceClosureOp (refersTo : Artifact → Artifact → Prop) :
+    ClosureOperator (Set Artifact) :=
+  ClosureOperator.ofPred
+    (referenceClosure refersTo)
+    (fun S => ∀ ⦃parent child⦄, parent ∈ S → refersTo parent child → child ∈ S)
+    (fun _ x hx => (mem_referenceClosure ..).mpr ⟨x, hx, .refl⟩)
+    (fun _ _ _ hx step => by
+      obtain ⟨root, hroot, path⟩ := (mem_referenceClosure ..).mp hx
+      exact (mem_referenceClosure ..).mpr ⟨root, hroot, path.tail step⟩)
+    (fun _ _ sub closed =>
+      (usable_iff ..).mp ((usable_iff_exists_closed_subset ..).mpr ⟨_, sub, Set.Subset.rfl, closed⟩))
+
+@[simp] public theorem referenceClosureOp_apply (refersTo : Artifact → Artifact → Prop)
+    (roots : Set Artifact) :
+    referenceClosureOp refersTo roots = referenceClosure refersTo roots := rfl
+
+/-- `referenceClosureOp` is lower adjoint to `usableRoots`. -/
+public theorem referenceClosureOp_gc (refersTo : Artifact → Artifact → Prop) :
+    GaloisConnection (referenceClosureOp refersTo) (usableRoots refersTo) :=
+  fun roots available =>
+    (usable_iff refersTo available roots).symm.trans
+      (usable_iff_subset_usableRoots refersTo available roots)
+
+/-- Usability is equivalent to the existence of a `referenceClosureOp`-closed
+certificate covering the roots inside `available`. -/
+public theorem usable_iff_isClosed_subset (refersTo : Artifact → Artifact → Prop)
+    (available roots : Set Artifact) :
+    usable refersTo available roots ↔
+      ∃ certificate : Set Artifact,
+        (referenceClosureOp refersTo).IsClosed certificate ∧
+        roots ⊆ certificate ∧ certificate ⊆ available := by
+  rw [usable_iff_exists_closed_subset]
+  exact ⟨fun ⟨c, h1, h2, h3⟩ => ⟨c, h3, h1, h2⟩, fun ⟨c, h1, h2, h3⟩ => ⟨c, h2, h3, h1⟩⟩
 
 /-- A present root with a missing reference refutes the root-presence criterion. -/
 public theorem root_presence_is_insufficient :

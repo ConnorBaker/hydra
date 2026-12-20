@@ -213,6 +213,10 @@ name = "hydra-lib-registry-storage-laws"
 path = "../../../../control/registry/implementations/storage-laws"
 
 [[require]]
+name = "hydra-lib-semantics"
+path = "../../../../foundation/semantics"
+
+[[require]]
 name = "hydra-lib-sessions"
 path = "../../../../substrates/protocol/sessions"
 

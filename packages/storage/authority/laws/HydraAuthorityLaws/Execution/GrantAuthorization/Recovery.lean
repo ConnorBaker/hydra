@@ -1,7 +1,9 @@
 module
 
 public import HydraAuthorityLaws.Execution.InvocationHistory
-public import HydraCompletionApi.GrantRecovery.Assignment
+public import HydraAuthorityLaws.Execution.GrantRecovery.Assignment
+public import HydraAuthorityLaws.Execution.GrantRecovery
+public import HydraAuthorityLaws.Execution.AuthorizedCompletion
 public import HydraAuthorityLaws.AuthorityHandoff
 import all HydraAuthorityLaws.Execution.InvocationHistory
 import all HydraAuthorityLaws.Execution.ConcurrentGrants
@@ -12,6 +14,7 @@ import all HydraAuthorityLaws.AuthorityHandoff
 import all HydraAuthority.AuthorityPromotion
 import all HydraAuthority.GrantProposal
 import all HydraAuthority.CompletionJournal
+import HydraAuthorityLaws.CompletionJournal
 
 /-!
 # Protected assignment recovery
@@ -319,11 +322,11 @@ private theorem new_entry {cmd : Command}
       by_cases room : s.held.card < slots
       · have missing := (State.lookupGrantReceipt_eq_none_iff ..).mp old
         simp only [step, submit, old, ite_eq_left room, Prod.map, id_eq, State.grant,
-          missing, State.remember, Function.update_apply] at stored
+          missing, State.remember, Semantics.WithReceipts.updateKey] at stored
         split at stored
         · rename_i same
           obtain ⟨key, op⟩ := Prod.mk.inj same
-          obtain ⟨req, value⟩ := Record.mk.inj (Option.some.inj stored)
+          obtain ⟨req, value⟩ := Semantics.WithReceipts.Record.mk.inj (Option.some.inj stored)
           have equal : submitted = c := by
             cases submitted; cases c; simp_all
           subst submitted

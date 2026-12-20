@@ -4,6 +4,7 @@ public import HydraRegistryLaws.RemoteEvaluationWork.NamedCapacity.StartObservat
 public import HydraAdmission.EvaluationEnrollment.Selection
 public import HydraWeb.Jobsets.EvaluationAdmission
 public import HydraFoundationProof.WP
+public import HydraAuthorityLaws.Execution.GrantRecovery
 public import HydraWebGatewayLaws.Jobsets.ShardAllocation
 public import HydraWebGatewayLaws.Jobsets.GatewayObservation
 public import HydraRegistryLaws.Protocol.JobsetRegistration.AllocationHistory

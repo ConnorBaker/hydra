@@ -3,6 +3,8 @@ module
 public import HydraWorker.ExecutionAuthority.Completion
 public import HydraAuthoritySession.Execution.Protocol.CompletionSession
 import all HydraCompletionApi.GrantRecovery
+public import HydraAuthorityLaws.Execution.GrantRecovery
+public import HydraAuthorityLaws.Execution.AuthorizedCompletion
 import all HydraCompletionApi.AuthorizedCompletion
 import all HydraCompletionApi.Completion
 public import HydraWorkerLaws.ExecutionAuthority.Completion
@@ -65,7 +67,7 @@ public theorem keep {k : Key} {a : Authorized.Assignment}
           constructor
           · rw [GrantRecovery.State.authority_assign_entry]
             simp [eq, atKey]
-          · split <;> simp [Function.update_of_ne eq, latest]
+          · split <;> simp [eq, latest]
       · exact ⟨atKey, latest⟩
     | resolve key who assignment result =>
       have unchanged : (mid.authority.resolve key assignment result).2 k = .terminal a d := by

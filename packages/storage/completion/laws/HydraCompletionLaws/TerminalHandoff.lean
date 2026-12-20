@@ -2,8 +2,10 @@ module
 
 public import HydraCompletionLaws.RecoverableRows
 public import HydraAuthorityLaws.AuthorityHandoff
+public import HydraAuthority.CompletionJournal
 import all HydraAuthorityLaws.AuthorityHandoff
 import all HydraAuthority.CompletionJournal
+import HydraAuthorityLaws.CompletionJournal
 import all HydraCompletionApi.GrantRecovery
 import all HydraCompletionApi.AuthorizedCompletion
 import all HydraCompletionLaws.RecoverableRows
@@ -109,11 +111,11 @@ public theorem record_origin {log : Log} {op : Op} {req : Request Worker Work} {
       · rename_i fresh
         by_cases same : (k, op) = (target, id)
         · obtain ⟨rfl, rfl⟩ := Prod.mk.inj same
-          simp [State.remember] at saved
+          simp [State.remember, Semantics.WithReceipts.updateKey] at saved
           obtain ⟨rfl, rfl⟩ := saved
           exact ⟨prior, List.prefix_rfl, fresh,
             congrArg Prod.fst (State.fresh_grant_refines _ _ _ _ fresh)⟩
-        · exact (held (by simpa [State.remember, Function.update_of_ne same] using saved)).elim
+        · exact (held (by simpa [State.remember, Semantics.WithReceipts.updateKey, same] using saved)).elim
       · exact (held saved).elim
 
 /-- After closing admission, a later authorized snapshot includes the

@@ -4,8 +4,9 @@ public import HydraQueueLaws.DurableQueue.HeldDecision
 import HydraPlacementLaws.Admission.FramedPolling
 import all HydraCompletionApi.AuthorizedCompletion
 import all HydraCompletionApi.GrantRecovery
-import all HydraRegistryLaws.JobsetRunRegistry.HeldRevisits
-import all HydraRegistryLaws.JobsetRunRegistry.Recovery
+public import HydraAuthorityLaws.Execution.GrantRecovery
+public import HydraAuthorityLaws.Execution.AuthorizedCompletion
+public import HydraSemantics.KeysetScan
 
 /-! The observation at a successful held poll is local to that step.
 Follow its authority through later grant, reserve and resolution batches.
@@ -15,7 +16,7 @@ namespace Hydra.CausalAdmission.Held
 
 open Cslib Scheduler SchedulerProgress Completion Filter
 open GrantAuthorization (Live)
-open Controller.JobsetRunRegistry.Recovery (Sweep)
+open Hydra.Semantics.KeysetScan (Sweep)
 
 variable {R : Type} {c : Candidate} {o : Outcome} {run : ωSequence (Scope R)}
 

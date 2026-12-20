@@ -19,7 +19,7 @@ notification journals. A caller observes its own ordered replies. -/
 
 namespace Hydra.Web.Jobsets.BuildNotifications.Subscription.Interleaving
 
-open Hydra.Controller.Notifications BuildDecisions JournalJson
+open Hydra.Controller.Notifications BuildDecisions JournalJson Hydra.Semantics
 open BuildDecisions.V1 (outboxScope inboxScope)
 open scoped Hydra.Controller.Notifications.OccurrenceJson
 open Backend Recovery Hydra.BackendSubstitution.Refinement
@@ -51,10 +51,10 @@ effects, independently of whether a worker was authorized to issue them. -/
 public def write (c : Cut) (a : Call) : Answer × Cut :=
   match a.operation with
   | .deposit =>
-    let p := c.inbox.record a.row
+    let p := c.inbox.record a.row.id a.row.binding
     ((a, p.1), {c with inbox := p.2})
   | .submit =>
-    let p := c.sender.acknowledge a.row a.row
+    let p := c.sender.acknowledge a.row.id a.row.binding a.row
     ((a, p.1), {c with sender := p.2})
 
 /-- Scope and client selection stay fixed for this comparison. Each
@@ -111,7 +111,7 @@ private theorem Returned.step (fmt : Format)
     rw [sql.answer] at answer
     cases answer
     have effect := sql.effect
-    have db : b.tables = {a.tables with inbox := (a.tables.inbox.record (encodeRow call.row)).2} := by
+    have db : b.tables = {a.tables with inbox := (a.tables.inbox.record (encodeRow call.row).id (encodeRow call.row).binding).2} := by
       exact congrArg₂ Tables.mk frame effect
     refine ⟨?_, db.symm ▸ Commit.recipient a.tables _ (.deposit _ call.row)⟩
     simp only [write, op, Prod.mk.injEq, true_and]
@@ -125,7 +125,7 @@ private theorem Returned.step (fmt : Format)
     have effect := sql.effect
     rw [← history, ← sub] at verified
     have db : b.tables = {a.tables with outbox :=
-        (a.tables.outbox.acknowledge (encodeRow call.row) (encode call.row)).2} := by
+        (a.tables.outbox.acknowledge (encodeRow call.row).id (encodeRow call.row).binding (encode call.row)).2} := by
       exact congrArg₂ Tables.mk effect frame
     refine ⟨?_, db.symm ▸ Commit.submit a.tables call.row call.row rep read verified since⟩
     simp only [write, op, Prod.mk.injEq, true_and]
@@ -161,18 +161,32 @@ public theorem Trace.refines (fmt : Format) {answers : List Answer}
 
 private def change (op : Operation) (h : History) (r : Row) : WriteResult × History :=
   match op with
-  | .deposit => h.record r
-  | .submit => h.acknowledge r r
+  | .deposit => h.record r.id r.binding
+  | .submit => h.acknowledge r.id r.binding r
 
 private theorem local_change (op : Operation) (h : History) (r : Row) :
     change op h r =
       let result := change op (fun _ => h r.id) r
       (result.1, Function.update h r.id (result.2 r.id)) := by
-  cases op <;> cases found : h r.id with
-  | none => simp [change, State.record, State.acknowledge, found]
-  | some entry =>
-    by_cases eq : entry.binding = r.binding <;> cases receipt : entry.receipt <;>
-      simp [change, State.record, State.acknowledge, found, receipt, eq]
+  cases op with
+  | deposit =>
+    cases found : h r.id with
+    | none =>
+      simp [change, TwoStageLedger.Keyed.State.record, found]
+      funext k; by_cases hk : k = r.id <;>
+        simp [TwoStageLedger.Keyed.updateEntry, Function.update, hk]
+    | some entry =>
+      by_cases eq : entry.binding = r.binding <;>
+        simp [change, TwoStageLedger.Keyed.State.record, found, eq]
+  | submit =>
+    cases found : h r.id with
+    | none =>
+      simp [change, TwoStageLedger.Keyed.State.acknowledge, found]
+    | some entry =>
+      by_cases eq : entry.binding = r.binding <;> cases receipt : entry.receipt <;>
+        simp [change, TwoStageLedger.Keyed.State.acknowledge, found, receipt, eq]
+      funext k; by_cases hk : k = r.id <;>
+        simp [TwoStageLedger.Keyed.updateEntry, Function.update, hk]
 
 private theorem disjoint (op : Operation) (h : History) (r s : Row) (different : r.id ≠ s.id) :
     (change op (change op h r).2 s).1 = (change op h s).1 ∧
@@ -255,7 +269,8 @@ public theorem isolated (c : Cut) (r : Row) (w : Nat)
     (owed : c.sender r.id = some ⟨r.binding, none⟩) (fresh : c.inbox r.id = none) :
     (execute write c [⟨w, .deposit, r⟩, ⟨w, .submit, r⟩]).1 =
       [(⟨w, .deposit, r⟩, .recorded), (⟨w, .submit, r⟩, .recorded)] := by
-  simp [execute_cons, write, State.record, State.acknowledge, owed, fresh]
+  simp [execute_cons, write, TwoStageLedger.Keyed.State.record,
+    TwoStageLedger.Keyed.State.acknowledge, owed, fresh]
   rfl
 
 /-- When the first depositor pauses, a second worker can win the
@@ -265,7 +280,8 @@ public theorem split_winners (c : Cut) (r : Row) (w v : Nat)
     (execute write c [⟨w, .deposit, r⟩, ⟨v, .deposit, r⟩, ⟨v, .submit, r⟩, ⟨w, .submit, r⟩]).1 =
       [(⟨w, .deposit, r⟩, .recorded), (⟨v, .deposit, r⟩, .replayed),
        (⟨v, .submit, r⟩, .recorded), (⟨w, .submit, r⟩, .replayed)] := by
-  simp [execute_cons, write, State.record, State.acknowledge, owed, fresh]
+  simp [execute_cons, write, TwoStageLedger.Keyed.State.record,
+    TwoStageLedger.Keyed.State.acknowledge, TwoStageLedger.Keyed.updateEntry, owed, fresh]
   rfl
 
 private theorem needs_empty (c : Cut) (calls : List Call) (r : Row) (w : Nat)
@@ -283,16 +299,16 @@ private theorem needs_empty (c : Cut) (calls : List Call) (r : Row) (w : Nat)
         cases found : c.inbox r.id with
         | none => rfl
         | some e =>
-          rw [State.record_known _ _ _ found] at status
+          rw [TwoStageLedger.Keyed.State.record_known _ _ _ _ found] at status
           split at status <;> contradiction
     · have empty := ih _ later
       unfold write at empty
       split at empty
-      · unfold State.record at empty
+      · unfold TwoStageLedger.Keyed.State.record at empty
         split at empty
         · by_cases same : r.id = x.row.id
-          · simp [same] at empty
-          · simpa [Function.update_of_ne same] using empty
+          · simp [TwoStageLedger.Keyed.updateEntry, same] at empty
+          · simpa [TwoStageLedger.Keyed.updateEntry, same] using empty
         · exact empty
       · exact empty
 
@@ -315,7 +331,7 @@ public theorem exclusive (c : Cut) (calls : List Call) (r : Row) (w v : Nat)
       have empty := needs_empty _ _ _ _ later
       have start := needs_empty c (⟨i, .deposit, r⟩ :: xs) r i
         (by rw [execute_cons]; exact List.mem_cons.mpr (.inl here))
-      simp [write, State.record, start] at empty
+      simp [write, TwoStageLedger.Keyed.State.record, TwoStageLedger.Keyed.updateEntry, start] at empty
     rcases List.mem_cons.mp first with a | a <;> rcases List.mem_cons.mp second with b | b
     · exact congrArg (fun p : Answer => p.1.caller) (a.trans b.symm)
     · exact (unique _ _ a b).elim
@@ -329,6 +345,7 @@ public theorem missing_admission (c : Cut) (r : Row) (w : Nat)
     ¬ Path c (write c ⟨w, .submit, r⟩).2 := by
   intro path
   have h := recover owed path
-  simp [write, State.acknowledge, owed, Admitted, fresh] at h
+  simp [write, TwoStageLedger.Keyed.State.acknowledge, TwoStageLedger.Keyed.updateEntry,
+    owed, Admitted, fresh] at h
 
 end Hydra.Web.Jobsets.BuildNotifications.Subscription.Interleaving

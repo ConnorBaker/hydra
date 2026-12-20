@@ -1,0 +1,9 @@
+defaultTargets = ["HydraFoundationAlgebras"]
+name = "hydra-lib-foundation-algebras"
+
+[leanOptions]
+warningAsError = true
+
+[[lean_lib]]
+globs = [ "HydraFoundationAlgebras.+" ]
+name = "HydraFoundationAlgebras"

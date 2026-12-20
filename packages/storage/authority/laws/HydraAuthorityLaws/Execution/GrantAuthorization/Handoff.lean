@@ -5,6 +5,7 @@ public import HydraAuthorityLaws.AuthorityHandoff
 import all HydraAuthorityLaws.AuthorityHandoff
 import all HydraAuthorityLaws.Execution.GrantAuthorization
 import all HydraAuthorityLaws.Execution.GrantAuthorization.Release
+public import HydraAuthorityLaws.Execution.GrantRecovery
 import all HydraCompletionApi.GrantRecovery
 import all HydraCompletionApi.ReservedGrant
 

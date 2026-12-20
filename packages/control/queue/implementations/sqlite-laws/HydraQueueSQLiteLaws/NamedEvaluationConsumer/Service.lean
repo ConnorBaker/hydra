@@ -11,15 +11,17 @@ import all HydraQueueSQLite.NamedEvaluationConsumer
 import all HydraQueue.NamedEvaluationConsumer
 import all HydraCompletionSQLite.ResourceReserved
 import all HydraCompletionApi.GrantRecovery
+public import HydraAuthorityLaws.Execution.GrantRecovery
 import all HydraAdmission.RemoteEvaluationWork.NamedCapacity
 import all HydraAdmission.RemoteEvaluationWork
 import HydraFoundationProof.WP
+import HydraSemantics.KeysetScan
 public import Mathlib.Order.Filter.AtTopBot.Basic
 
 namespace Hydra.Controller.NamedEvaluationConsumer
 
 open Hydra.Completion ResourceReservedSQLite RemoteEvaluationWork Hydra.Evaluator
-open Filter JobsetRunRegistry.Recovery
+open Filter Hydra.Semantics.KeysetScan
 open Hydra.WP Std.WP
 
 local notation "Token" => ST.Internal.Void IO.RealWorld

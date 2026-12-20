@@ -1,5 +1,6 @@
 module
 
+public import HydraSemantics.WithReceipts
 public import Mathlib.Data.Set.Finite.Basic
 
 /-!
@@ -17,6 +18,8 @@ own history. The frontier records which scopes still need an outcome.
 -/
 
 namespace Hydra.Evaluation.ShardAuthority
+
+open Hydra.Semantics
 
 /-- One child may act for one epoch of an obligation. -/
 public structure Assignment (Worker : Type*) where
@@ -81,9 +84,8 @@ public inductive Reply (Worker : Type*) where
   deriving DecidableEq, Repr
 
 /-- The immutable request and reply under one operation identity. -/
-public structure Record (Id Worker Scope Evidence : Type*) where
-  command : Command Id Worker Scope Evidence
-  receipt : Receipt Worker
+public abbrev Record (Id Worker Scope Evidence : Type*) :=
+  WithReceipts.Record (Command Id Worker Scope Evidence) (Receipt Worker)
 
 /-- The scope interpretation and validity relation for a certificate.
 `certifies id assignment requested covered evidence` establishes coverage
@@ -100,7 +102,7 @@ public structure State (Operation Id Worker Scope Evidence Name : Type*) where
   used : Set Id
   covered : Set Name
   failed : Set (Id × Scope)
-  records : Operation → Option (Record Id Worker Scope Evidence)
+  records : WithReceipts.Map Operation (Command Id Worker Scope Evidence) (Receipt Worker)
 
 namespace State
 
@@ -206,13 +208,14 @@ public noncomputable def perform (policy : Policy Id Worker Scope Evidence Name)
     (operation : Operation) (command : Command Id Worker Scope Evidence) :
     Reply Worker × State Operation Id Worker Scope Evidence Name := by
   classical
+  let outcome := state.attempt policy command
+  let replayed := WithReceipts.replayOrRun state.records operation command outcome.1
   exact match state.records operation with
-    | some record =>
-      if command = record.command then (.recorded record.receipt, state) else (.conflict, state)
-    | none =>
-      let outcome := state.attempt policy command
-      (.recorded outcome.1, { outcome.2 with
-        records := Function.update state.records operation (some ⟨command, outcome.1⟩) })
+    | some _ =>
+      (match replayed.1 with
+        | .recorded receipt => .recorded receipt
+        | .conflict => .conflict, state)
+    | none => (.recorded outcome.1, { outcome.2 with records := replayed.2 })
 
 omit [DecidableEq Operation] in
 /-- The parent initially accounts for its entire request even if no worker is available. -/
@@ -363,7 +366,7 @@ public theorem perform_replay (policy : Policy Id Worker Scope Evidence Name)
     (recorded : state.records operation = some ⟨command, receipt⟩) :
     state.perform policy operation command = (.recorded receipt, state) := by
   classical
-  simp [perform, recorded]
+  simp [perform, recorded, WithReceipts.replayOrRun_replay recorded]
 
 /-- A changed request cannot use another command's receipt. -/
 public theorem perform_conflict (policy : Policy Id Worker Scope Evidence Name)
@@ -371,7 +374,7 @@ public theorem perform_conflict (policy : Policy Id Worker Scope Evidence Name)
     (recorded : state.records operation = some ⟨original, receipt⟩) (changed : altered ≠ original) :
     state.perform policy operation altered = (.conflict, state) := by
   classical
-  simp [perform, recorded, changed]
+  simp [perform, recorded, WithReceipts.replayOrRun_conflict recorded (Ne.symm changed)]
 
 /-- A fresh command retains its exact result for retries, including refusals. -/
 public theorem perform_remembers (policy : Policy Id Worker Scope Evidence Name)
@@ -380,7 +383,9 @@ public theorem perform_remembers (policy : Policy Id Worker Scope Evidence Name)
     ∃ receipt, (state.perform policy operation command).1 = .recorded receipt ∧
       (state.perform policy operation command).2.records operation = some ⟨command, receipt⟩ := by
   classical
-  exact ⟨(state.attempt policy command).1, by simp [perform, fresh], by simp [perform, fresh]⟩
+  exact ⟨(state.attempt policy command).1,
+    by simp [perform, fresh],
+    by simp [perform, fresh, WithReceipts.replayOrRun_fresh fresh]⟩
 
 /-- Every existing record survives another operation, regardless of its reply. -/
 public theorem perform_preserves_record (policy : Policy Id Worker Scope Evidence Name)
@@ -388,13 +393,34 @@ public theorem perform_preserves_record (policy : Policy Id Worker Scope Evidenc
     (record : Record Id Worker Scope Evidence) (recorded : state.records other = some record) :
     (state.perform policy operation command).2.records other = some record := by
   classical
-  by_cases same : other = operation
-  · subst other
-    by_cases sameCommand : command = record.command <;> simp [perform, recorded, sameCommand]
-  · cases op : state.records operation with
-    | none => simp [perform, op, same, recorded]
-    | some existing =>
-      by_cases sameCommand : command = existing.command <;> simp [perform, op, sameCommand, recorded]
+  cases op : state.records operation with
+  | none =>
+    simpa [perform, op] using
+      WithReceipts.replayOrRun_preserves state.records operation command
+        (state.attempt policy command).1 other record recorded
+  | some _ => simp [perform, op, recorded]
+
+omit state in
+/-- Single-command transitions of a shard authority state under a fixed policy. -/
+public inductive Step (policy : Policy Id Worker Scope Evidence Name) :
+    State Operation Id Worker Scope Evidence Name → State Operation Id Worker Scope Evidence Name → Prop where
+  /-- Apply a fresh command or replay/reject an existing operation identity. -/
+  | perform (s : State Operation Id Worker Scope Evidence Name)
+      (operation : Operation) (command : Command Id Worker Scope Evidence) :
+    Step policy s (s.perform policy operation command).2
+
+omit state in
+/-- Receipt-preservation witness for finite shard authority histories. -/
+public noncomputable def receiptsHom (policy : Policy Id Worker Scope Evidence Name) :
+    WithReceipts.Hom (State Operation Id Worker Scope Evidence Name) Operation
+      (Command Id Worker Scope Evidence) (Receipt Worker) where
+  records := State.records
+  step := Step policy
+  preserves {before after} step := by
+    cases step with
+    | perform operation command =>
+      intro other record recorded
+      exact before.perform_preserves_record policy operation other command record recorded
 
 /-- Opening a fresh assignment preserves the obligation and expires every
 older assignment, even if it names the same worker. -/
@@ -477,7 +503,8 @@ public theorem settle_installs (policy : Policy Id Worker Scope Evidence Name)
         cases successor : successors id with
         | none => rfl
         | some scope => exact False.elim ((permitted.2.2.2.1 id scope successor).1 rfl)
-      simp [perform, fresh, attempt, found, permitted, delegated, delegatingFrontier, missing]
+      simp [perform, fresh, WithReceipts.replayOrRun_fresh fresh, attempt, found, permitted,
+        delegated, delegatingFrontier, missing]
       intro key different
       cases successors key <;> simp [different]
     · simp [perform, fresh, attempt, found, permitted] at accepted
@@ -529,7 +556,7 @@ public theorem perform_accounted (policy : Policy Id Worker Scope Evidence Name)
   classical
   unfold perform
   split
-  · split <;> rfl
+  · rfl
   · cases command with
     | claim id expected worker =>
       simp only [attempt]
@@ -602,8 +629,7 @@ public theorem readyToSeal_preserved (policy : Policy Id Worker Scope Evidence N
     (state.perform policy operation command).2.readyToSeal requested := by
   classical
   cases saved : state.records operation with
-  | some record =>
-    by_cases exactRequest : command = record.command <;> simpa [perform, saved, exactRequest] using ready
+  | some _ => simpa [perform, saved] using ready
   | none =>
     rcases ready with ⟨closed, succeeded, coverage⟩
     cases command <;> simp [perform, saved, attempt, closed, readyToSeal, succeeded, coverage]
@@ -625,7 +651,7 @@ private def exampleRequest : Command Bool Unit Bool Unit :=
   .settle false ⟨1, ()⟩ false () exampleSuccessors
 
 private theorem exampleFresh : exampleClaimed.records 1 = none := by
-  simp [exampleClaimed, exampleRoot, perform, initial]
+  simp [exampleClaimed, exampleRoot, perform, initial, WithReceipts.replayOrRun, WithReceipts.updateKey]
 
 private theorem exampleSettled : (exampleClaimed.perform examplePolicy 1 exampleRequest).1 =
     .recorded .settled := by

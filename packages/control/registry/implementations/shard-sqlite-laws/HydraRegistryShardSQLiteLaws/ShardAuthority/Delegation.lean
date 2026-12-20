@@ -216,7 +216,7 @@ private theorem valid_action {cmd : Action} (v : Valid c f) (op : String)
   classical
   unfold State.perform
   split
-  · split <;> exact unchanged v
+  · exact unchanged v
   apply with_records
   cases cmd with
   | claim i epoch worker =>

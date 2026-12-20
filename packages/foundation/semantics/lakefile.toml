@@ -9,6 +9,10 @@ name = "hydra-lib-foundation"
 path = "../core"
 
 [[require]]
+name = "hydra-lib-foundation-algebras"
+path = "../core-algebras"
+
+[[require]]
 git = "https://github.com/leanprover/cslib.git"
 name = "cslib"
 rev = "96d264a41f1584f752bfc3f1542e13349eed8526"
